@@ -21,6 +21,9 @@ use crate::{chat, input};
 /// A message from outside: `{"command": line}` runs the command, and the answer is what it wrote
 /// with its exit code.
 pub const RECEIVE: AsyncPoint<Settings, Value> = AsyncPoint::new("extensions.session.receive");
+/// How often, and how long apart, [`claim`] tries again for a chat that looks held: about 100 ms.
+const CLAIM_TRIES: u32 = 10;
+const CLAIM_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
 /// Bytes one message may have.
 pub const LIMIT: usize = 16 * 1024 * 1024;
 
@@ -186,7 +189,16 @@ pub fn claim(app: &App, id: &str, check: bool) -> Result<()> {
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {} // kept as it is
         made => made?,
     }
-    let Some(lock) = FileLock::try_exclusive(&lock_file(app, id))? else {
+    // someone who only looks at the lock (`held`) lets go in a moment: try again before refusing
+    let mut lock = FileLock::try_exclusive(&lock_file(app, id))?;
+    for _ in 0..CLAIM_TRIES {
+        if lock.is_some() {
+            break;
+        }
+        std::thread::sleep(CLAIM_PAUSE);
+        lock = FileLock::try_exclusive(&lock_file(app, id))?;
+    }
+    let Some(lock) = lock else {
         return Err(Error::Runtime(format!("The chat {id} is open in another session")));
     };
     if !check {
@@ -196,8 +208,8 @@ pub fn claim(app: &App, id: &str, check: bool) -> Result<()> {
     Ok(())
 }
 
-/// Whether some process holds the chat `id`, this one included. It takes the lock for a moment
-/// to find out, so a process that opens the chat at that very moment is refused.
+/// Whether some process holds the chat `id`, this one included. It looks with a shared lock, which
+/// another look joins; a process that opens the chat meanwhile waits for it in [`claim`].
 pub fn held(app: &App, id: &str) -> Result<bool> {
     if holding(app).as_deref() == Some(id) {
         return Ok(true);
@@ -206,7 +218,7 @@ pub fn held(app: &App, id: &str) -> Result<bool> {
     if !file.is_file() {
         return Ok(false); // nobody ever held it
     }
-    Ok(FileLock::try_exclusive(&file)?.is_none())
+    Ok(FileLock::try_shared(&file)?.is_none())
 }
 
 /// Even a chat in memory has a session: it holds its id, and its programs learn it.

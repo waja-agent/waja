@@ -189,6 +189,11 @@ pub fn add_api(app: &App, name: &str, api: Api) {
     app.state::<State>().apis.borrow_mut().insert(name.to_string(), api);
 }
 
+/// Whether an API of this name is there: one that Waja brings, or that a plugin added.
+pub fn api_known(app: &App, name: &str) -> bool {
+    app.state::<State>().apis.borrow().contains_key(name)
+}
+
 /// Defaults for a provider; the user's settings win, including nested fields.
 pub fn add_preset(app: &App, name: &str, preset: Settings) {
     let state = app.state::<State>();

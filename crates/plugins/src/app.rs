@@ -2,7 +2,6 @@
 //! `query` prints what the front end shows as one line of JSON ([`waja_protocol::Query`]). It only
 //! reads: it makes no chat, writes no file, holds no chat and asks nothing.
 
-use std::collections::HashMap;
 use std::fs;
 
 use futures_util::future::LocalBoxFuture;
@@ -11,17 +10,13 @@ use waja_core::commands::{self, Command};
 use waja_core::config::{self, Settings};
 use waja_core::hooks::{Plugin, Setup};
 use waja_core::{App, paths, ui};
-use waja_ext::{agent, chat, llm, session, tools};
+use waja_ext::{agent, background, chat, llm, model, session, tools};
 use waja_protocol::{ChatItem, FolderItem, Item, KeyState, ProviderItem, Query, Transcript, encode_query};
 use waja_util::{Error, Result};
 
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
 const USAGE: &str = "It is query chats | chat <id> | models | providers | setup | folder";
-/// What the command of a user that Waja tells the model of begins with: see `agent::note`.
-const RAN: &str = "The user ran `";
-/// What a background session that ended is told as: see `background::ended`.
-const BACKGROUND: &str = "[system] ";
 /// A secret shorter than this is no key; hiding it would only mangle the text it stands in.
 const SHORTEST_SECRET: usize = 4;
 
@@ -80,7 +75,7 @@ fn meta(app: &App, id: &str) -> Result<Settings> {
         return Err(Error::Lookup(format!("No chat with the id '{id}'")));
     }
     match serde_json::from_str(&fs::read_to_string(file)?) {
-        Ok(Value::Object(meta)) => Ok(meta),
+        Ok(Value::Object(meta)) if meta.get("id").and_then(Value::as_str) == Some(id) => Ok(meta),
         _ => Err(Error::Runtime(format!("Invalid chat {id}"))),
     }
 }
@@ -89,11 +84,13 @@ fn text(meta: &Settings, key: &str) -> String {
     meta.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
-/// What a chat is called: its title, else its last input as one line.
+/// What a chat is called: its title, else the first line of its last input, as the list of chats
+/// of the terminal shows it: white space collapsed.
 fn title(meta: &Settings, last: &str) -> String {
     let title = text(meta, "title");
     if title.is_empty() {
-        last.split_whitespace().collect::<Vec<_>>().join(" ")
+        let line = last.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+        line.split_whitespace().collect::<Vec<_>>().join(" ")
     } else {
         title
     }
@@ -109,7 +106,7 @@ fn chats(app: &App) -> Vec<ChatItem> {
                 title: title(&meta, &listed.last),
                 cwd: text(&meta, "cwd"),
                 updated: listed.updated,
-                open: session::held(app, &listed.id).unwrap_or(false),
+                open: session::held(app, &listed.id).unwrap_or(true), // a lock that cannot be looked at is not free
                 id: listed.id,
             })
         })
@@ -131,44 +128,20 @@ fn transcript(app: &App, id: &str) -> Result<Transcript> {
     })
 }
 
-/// The messages of a chat, read without its lock. A last line that is not whole, as the process
-/// that writes it is not done, is left out.
-fn messages(app: &App, id: &str) -> Result<Vec<Settings>> {
-    let file = chat::folder(app, id)?.join("messages.jsonl");
-    let bytes = match fs::read(&file) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()), // none yet
-        Err(error) => return Err(error.into()),
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    let whole = text.is_empty() || text.ends_with('\n');
-    let pieces: Vec<&str> = text.split('\n').filter(|piece| !piece.is_empty()).collect();
-    let mut found = Vec::with_capacity(pieces.len());
-    for (at, piece) in pieces.iter().enumerate() {
-        match serde_json::from_str::<Value>(piece) {
-            Ok(Value::Object(message)) if message.get("role").is_some_and(Value::is_string) => found.push(message),
-            Err(_) if !whole && at + 1 == pieces.len() => {}
-            _ => return Err(Error::Runtime(format!("Invalid messages for chat {id}"))),
-        }
-    }
-    Ok(found)
-}
-
 fn role(message: &Settings) -> &str {
     message.get("role").and_then(Value::as_str).unwrap_or_default()
 }
 
+/// What a chat said, read without its lock. A result stands with the call of the reply directly
+/// before it: ids repeat in a chat, and in a reply.
 fn items(app: &App, id: &str) -> Result<Vec<Item>> {
-    let all = messages(app, id)?;
-    let mut results: HashMap<&str, &str> = HashMap::new();
-    for message in all.iter().filter(|message| role(message) == "tool") {
-        if let Some(call) = message.get("tool_call_id").and_then(Value::as_str) {
-            let output = message.get("content").and_then(Value::as_str).unwrap_or_default();
-            results.entry(call).or_insert(output);
-        }
-    }
+    let file = chat::folder(app, id)?.join("messages.jsonl");
+    let (all, _) = agent::stored(&file, id)?;
     let mut found = Vec::new();
-    for message in &all {
+    let mut at = 0;
+    while at < all.len() {
+        let message = &all[at];
+        at += 1;
         match role(message) {
             "user" => {
                 if let Some(text) = typed(message.get("content").unwrap_or(&Value::Null)) {
@@ -180,13 +153,25 @@ fn items(app: &App, id: &str) -> Result<Vec<Item>> {
                 if !said.is_empty() {
                     found.push(Item::Assistant { text: said.to_string() });
                 }
+                // the results behind it, each given to one call
+                let mut results: Vec<(&str, &str)> = Vec::new();
+                while let Some(result) = all.get(at).filter(|next| role(next) == "tool") {
+                    let call = result.get("tool_call_id").and_then(Value::as_str).unwrap_or_default();
+                    let output = result.get("content").and_then(Value::as_str).unwrap_or_default();
+                    results.push((call, output));
+                    at += 1;
+                }
                 let calls = message.get("tool_calls").and_then(Value::as_array);
                 for call in calls.into_iter().flatten() {
-                    let output = call["id"].as_str().and_then(|call| results.get(call)).copied();
-                    found.push(step(app, call, output.unwrap_or_default()));
+                    let wanted = call["id"].as_str().unwrap_or_default();
+                    let output = match results.iter().position(|(have, _)| *have == wanted) {
+                        Some(found) => results.remove(found).1,
+                        None => "",
+                    };
+                    found.push(step(app, call, output));
                 }
             }
-            _ => {} // the system prompt is not shown; a result stands with its call
+            _ => {} // the system prompt is not shown
         }
     }
     Ok(found)
@@ -223,19 +208,24 @@ fn typed(content: &Value) -> Option<String> {
         Value::Array(parts) => {
             let first = parts.first().filter(|part| part["type"] == "text")?;
             let said = first["text"].as_str()?;
-            if said.starts_with(RAN) || told(said, agent::CHANGED) || told(said, agent::GONE) {
+            if [agent::RAN, agent::CHANGED, agent::GONE]
+                .iter()
+                .any(|form| told(said, form))
+            {
                 return None;
             }
             said
         }
         _ => return None,
     };
-    (!said.is_empty() && !said.starts_with(BACKGROUND)).then(|| said.to_string())
+    (!said.is_empty() && !told(said, background::FINISHED)).then(|| said.to_string())
 }
 
-/// Whether a text is the template of what the conversation is told of a section, with its name.
-fn told(said: &str, template: &str) -> bool {
-    let (head, tail) = template.split_once("{name}").unwrap_or((template, ""));
+/// Whether a text begins as `form` does, whose one `{name}` is anything, and goes on to the words
+/// behind the name: the form Waja writes, not a text that only starts like it.
+fn told(said: &str, form: &str) -> bool {
+    let (head, rest) = form.split_once('{').unwrap_or((form, ""));
+    let tail = rest.split_once('}').map_or("", |(_, tail)| tail);
     said.strip_prefix(head).is_some_and(|rest| rest.contains(tail))
 }
 
@@ -249,22 +239,92 @@ impl Secrets {
         let mut found: Vec<String> = llm::auth(app, provider)?.into_values().collect();
         found.push(config::resolve(app, &provider.key));
         found.extend(provider.headers.values().map(|value| config::resolve(app, value)));
-        found.retain(|secret| secret.len() >= SHORTEST_SECRET);
+        found.retain(|secret| !secret.is_empty());
         found.sort_by_key(|secret| std::cmp::Reverse(secret.len())); // `Bearer k` before `k`
         found.dedup();
         Ok(Secrets(found))
     }
 
-    fn hide(&self, text: &str) -> String {
-        self.0
-            .iter()
-            .fold(text.to_string(), |text, secret| text.replace(secret, "[hidden]"))
+    /// The secrets that are long enough to be looked for inside a text.
+    fn long(&self) -> impl Iterator<Item = &String> {
+        self.0.iter().filter(|secret| secret.len() >= SHORTEST_SECRET)
     }
 
-    /// An address as it is shown.
-    fn url(&self, provider: &llm::Provider) -> String {
-        self.hide(&llm::shown_url(&provider.url))
+    /// A text of a provider's error without the secrets. It may be cut where a key stood, so what
+    /// ends in the beginning of a secret is cut off too.
+    fn hide(&self, text: &str) -> String {
+        let mut text = self
+            .long()
+            .fold(text.to_string(), |text, secret| text.replace(secret, "[hidden]"));
+        let cut = self
+            .long()
+            .flat_map(|secret| {
+                secret
+                    .char_indices()
+                    .skip(1)
+                    .map(|(end, _)| &secret[..end])
+                    .filter(|start| text.ends_with(start))
+                    .map(str::len)
+                    .max()
+            })
+            .max();
+        if let Some(cut) = cut {
+            text.truncate(text.len() - cut);
+            text.push_str("[hidden]");
+        }
+        text
     }
+
+    /// An address as it is shown: scheme, host, port and path. No user and password, query or
+    /// fragment. A segment of the path that is a secret, as it stands or percent-decoded, is hidden.
+    fn address(&self, url: &str) -> String {
+        let (scheme, rest) = match url.split_once("://") {
+            Some((scheme, rest)) => (format!("{scheme}://"), rest),
+            None => (String::new(), url),
+        };
+        let rest = rest.split(['?', '#']).next().unwrap_or_default();
+        let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+        let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+        let path: Vec<String> = path
+            .split('/')
+            .map(|segment| {
+                let secret = !segment.is_empty()
+                    && self
+                        .0
+                        .iter()
+                        .any(|secret| secret == segment || *secret == decoded(segment));
+                if secret {
+                    "[hidden]".to_string()
+                } else {
+                    segment.to_string()
+                }
+            })
+            .collect();
+        format!("{scheme}{host}{}", path.join("/"))
+    }
+}
+
+/// A text with its `%XX` escapes read.
+fn decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok());
+        match (bytes[at], hex.and_then(|pair| u8::from_str_radix(pair, 16).ok())) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Whether the provider has the key it needs.
@@ -276,17 +336,6 @@ fn key_state(app: &App, provider: &llm::Provider) -> Result<KeyState> {
     } else {
         KeyState::Set
     })
-}
-
-/// The provider the config names.
-fn chosen(app: &App) -> Result<(String, Option<llm::Provider>)> {
-    let name = config::load(app)?
-        .get("provider")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let found = llm::providers(app)?.remove(&name);
-    Ok((name, found))
 }
 
 /// The providers, those placed first ahead of the others and those placed last behind them.
@@ -303,7 +352,7 @@ fn providers(app: &App) -> Result<Vec<ProviderItem>> {
                 name: provider.name.clone(),
                 title: provider.title.clone(),
                 description: provider.description.clone(),
-                url: Secrets::of(app, provider)?.url(provider),
+                url: Secrets::of(app, provider)?.address(&provider.url),
                 key: key_state(app, provider)?,
                 ask_url: provider.ask.iter().any(|field| field == "url"),
             })
@@ -312,19 +361,22 @@ fn providers(app: &App) -> Result<Vec<ProviderItem>> {
 }
 
 fn setup_of(app: &App) -> Result<waja_protocol::Setup> {
-    let (name, provider) = chosen(app)?;
-    let model = config::load(app)?
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let provider = model::chosen(app)?;
     let (url, key) = match &provider {
-        Some(provider) => (Secrets::of(app, provider)?.url(provider), key_state(app, provider)?),
+        Some(provider) => (
+            Secrets::of(app, provider)?.address(&provider.url),
+            key_state(app, provider)?,
+        ),
         None => (String::new(), KeyState::NotNeeded),
     };
+    let model = model::configured(app, "model")?;
+    // a message can go out: a model of a provider with an address, an API that is there, and a key
+    let ready = provider
+        .as_ref()
+        .is_some_and(|provider| !provider.url.is_empty() && llm::api_known(app, &provider.api));
     Ok(waja_protocol::Setup {
-        ready: provider.is_some() && !model.is_empty() && key != KeyState::Missing,
-        provider: name,
+        ready: ready && !model.is_empty() && key != KeyState::Missing,
+        provider: model::configured(app, "provider")?,
         model,
         url,
         key,
@@ -333,19 +385,21 @@ fn setup_of(app: &App) -> Result<waja_protocol::Setup> {
 
 /// What the provider offers: the one question that goes to the network.
 async fn models(app: &App) -> Result<Vec<String>> {
-    let Some(provider) = chosen(app)?.1 else {
-        return Err(Error::Runtime(
-            "No provider is set. Choose one with: provider <name>".into(),
-        ));
-    };
+    let provider = model::provider(app)?;
     match llm::models(app, &provider).await {
-        Ok(mut ids) => {
-            ids.sort_by_key(|id| id.to_lowercase());
-            Ok(ids)
-        }
+        Ok(ids) => Ok(model::sorted(ids)),
         Err(error @ (Error::Exit(_) | Error::Interrupted { .. })) => Err(error),
-        // what the provider answered may repeat the key it was sent
-        Err(error) => Err(Error::Runtime(Secrets::of(app, &provider)?.hide(&error.to_string()))),
+        Err(error) => {
+            // what the provider answered may repeat the key it was sent; the address is told as
+            // everywhere, not as the error of the request has it
+            let secrets = Secrets::of(app, &provider)?;
+            let said = error.to_string();
+            let said = match llm::shown_url(&provider.url) {
+                url if url.is_empty() => said,
+                url => said.replace(&url, &secrets.address(&provider.url)),
+            };
+            Err(Error::Runtime(secrets.hide(&said)))
+        }
     }
 }
 

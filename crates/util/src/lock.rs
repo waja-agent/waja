@@ -40,6 +40,17 @@ impl FileLock {
         }
     }
 
+    /// A lock that other shared locks may join, to look at whether an exclusive one is held.
+    /// `None` when another holder has the exclusive lock.
+    pub fn try_shared(path: &Path) -> Result<Option<FileLock>> {
+        let file = open(path)?;
+        match flock(&file, FlockOperation::NonBlockingLockShared) {
+            Ok(()) => Ok(Some(FileLock { _file: file })),
+            Err(Errno::WOULDBLOCK) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
     /// `None` when another holder has the lock.
     pub fn try_exclusive(path: &Path) -> Result<Option<FileLock>> {
         let file = open(path)?;

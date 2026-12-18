@@ -41,3 +41,24 @@ fn a_missing_lock_file_is_made_private_and_an_existing_one_keeps_its_mode() {
     let _kept = FileLock::try_exclusive(&old).unwrap().expect("free");
     assert_eq!(mode(&old), 0o644);
 }
+
+#[test]
+fn shared_locks_agree_and_an_exclusive_one_does_not_join_them() {
+    let dir = TempDir::new("waja-lock").unwrap();
+    let p = dir.path().join("x").join("lock");
+    let a = FileLock::try_shared(&p).unwrap().expect("free");
+    let b = FileLock::try_shared(&p)
+        .unwrap()
+        .expect("a shared lock joins a shared lock");
+    assert!(FileLock::try_exclusive(&p).unwrap().is_none());
+    drop(a);
+    assert!(FileLock::try_exclusive(&p).unwrap().is_none());
+    drop(b);
+    let e = FileLock::try_exclusive(&p).unwrap().expect("free");
+    assert!(
+        FileLock::try_shared(&p).unwrap().is_none(),
+        "an exclusive lock keeps a shared one out"
+    );
+    drop(e);
+    assert!(FileLock::try_shared(&p).unwrap().is_some());
+}

@@ -12,7 +12,7 @@ use waja_util::{Error, Result};
 use crate::statusline::{self, Item};
 use crate::{agent, llm};
 
-const NO_PROVIDER: &str = "No provider is set. Choose one with: provider <name>";
+pub const NO_PROVIDER: &str = "No provider is set. Choose one with: provider <name>";
 const BAD_ADDRESS: &str = "The address of a provider starts with http:// or https://";
 
 pub const PLUGIN: Plugin = Plugin { id: "model", setup };
@@ -68,7 +68,7 @@ fn settings(value: Value) -> Settings {
 }
 
 /// A string of the config, empty when it is missing or not a string.
-fn configured(app: &App, key: &str) -> Result<String> {
+pub fn configured(app: &App, key: &str) -> Result<String> {
     Ok(config::load(app)?
         .get(key)
         .and_then(Value::as_str)
@@ -77,8 +77,19 @@ fn configured(app: &App, key: &str) -> Result<String> {
 }
 
 /// The provider the config names; none when it is missing, empty or unknown.
-fn chosen(app: &App) -> Result<Option<llm::Provider>> {
+pub fn chosen(app: &App) -> Result<Option<llm::Provider>> {
     Ok(llm::providers(app)?.remove(&configured(app, "provider")?))
+}
+
+/// The provider the config names; without one, the error that says how to choose it.
+pub fn provider(app: &App) -> Result<llm::Provider> {
+    chosen(app)?.ok_or_else(|| Error::Runtime(NO_PROVIDER.into()))
+}
+
+/// Model ids in the order they are listed.
+pub fn sorted(mut ids: Vec<String>) -> Vec<String> {
+    ids.sort_by_key(|id| id.to_lowercase());
+    ids
 }
 
 fn provider_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
@@ -132,11 +143,8 @@ fn model_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
 
 fn models_command(app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
     Box::pin(async move {
-        let Some(provider) = chosen(app)? else {
-            return Err(Error::Runtime(NO_PROVIDER.into()));
-        };
-        let mut ids = llm::models(app, &provider).await?;
-        ids.sort_by_key(|id| id.to_lowercase());
+        let provider = provider(app)?;
+        let ids = sorted(llm::models(app, &provider).await?);
         if ids.is_empty() {
             return ui::write(app, &format!("No models listed by {}", provider.name));
         }

@@ -77,6 +77,14 @@ fn setup(setup: &mut Setup) -> Result<()> {
     Ok(())
 }
 
+/// What the agent is told of a background session that ended, ahead of its output.
+pub const FINISHED: &str = "[system] Background session {number} has finished\n";
+
+/// The message for the agent about the background session `number`, which ended with `text`.
+pub fn finished(number: impl std::fmt::Display, text: &str) -> String {
+    format!("{}{text}", FINISHED.replace("{number}", &number.to_string()))
+}
+
 /// A message for the agent from every background session that ended: that it did, and its output
 /// as a call would have returned it.
 pub async fn ended(app: &App) -> Result<Vec<String>> {
@@ -94,7 +102,7 @@ pub async fn ended(app: &App) -> Result<Vec<String>> {
                     .await
                     .map(|followed| followed.text)
                     .unwrap_or_default();
-                texts.push(format!("[system] Background session {number} has finished\n{text}"));
+                texts.push(finished(number, &text));
             }
         }
     }

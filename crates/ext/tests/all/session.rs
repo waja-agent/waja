@@ -276,3 +276,61 @@ fn a_chat_off_a_terminal_is_not_saved_unless_isolated() {
         assert_eq!(world.err.text(), "");
     }
 }
+
+fn lock_path(app: &App, id: &str) -> std::path::PathBuf {
+    app.home().join("locks").join(format!("{id}.lock"))
+}
+
+#[test]
+fn a_look_at_a_chat_does_not_see_another_look() {
+    let t = start(Vec::new(), json!({}), None);
+    let other = beside(&t, &TABLE, &[]);
+    session::claim(&other, "mine", false).unwrap();
+    assert!(session::held(&t.app, "mine").unwrap(), "a chat that is open is held");
+    assert!(
+        !session::held(&t.app, "nobody").unwrap(),
+        "no lock file: nobody held it"
+    );
+    // another look, going on right now, is not an owner
+    let look = FileLock::try_shared(&lock_path(&t.app, "peeked"))
+        .unwrap()
+        .expect("free");
+    assert!(!session::held(&t.app, "peeked").unwrap());
+    drop(look);
+    assert!(!session::held(&t.app, "peeked").unwrap());
+}
+
+#[test]
+fn a_look_leaves_the_chat_free_to_open() {
+    let t = start(Vec::new(), json!({}), None);
+    let other = beside(&t, &TABLE, &[]);
+    drop(FileLock::try_exclusive(&lock_path(&t.app, "c")).unwrap());
+    assert!(!session::held(&t.app, "c").unwrap());
+    session::claim(&other, "c", false).unwrap();
+}
+
+#[test]
+fn a_claim_waits_a_moment_for_a_look_that_ends() {
+    let t = start(Vec::new(), json!({}), None);
+    let look = FileLock::try_shared(&lock_path(&t.app, "late")).unwrap().expect("free");
+    let ends = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(20));
+        drop(look);
+    });
+    session::claim(&t.app, "late", false).expect("the look was over in a moment");
+    ends.join().unwrap();
+}
+
+#[test]
+fn a_claim_of_a_chat_that_is_really_held_is_refused() {
+    let t = start(Vec::new(), json!({}), None);
+    let held = FileLock::try_exclusive(&lock_path(&t.app, "taken"))
+        .unwrap()
+        .expect("free");
+    match session::claim(&t.app, "taken", false) {
+        Err(Error::Runtime(why)) => assert_eq!(why, "The chat taken is open in another session"),
+        other => panic!("{other:?}"),
+    }
+    drop(held);
+    session::claim(&t.app, "taken", false).unwrap();
+}

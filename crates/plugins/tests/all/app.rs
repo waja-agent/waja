@@ -223,7 +223,7 @@ fn chats_are_listed_newest_first() {
         said.value(),
         json!({"chats": [
             {"id": "newer", "title": "Named by the user", "cwd": "/work/b", "updated": 1_700_000_100, "open": false},
-            {"id": "older", "title": "the last real one", "cwd": "/work/a", "updated": 1_700_000_000, "open": true},
+            {"id": "older", "title": "the last", "cwd": "/work/a", "updated": 1_700_000_000, "open": true},
             {"id": "quiet", "title": "", "cwd": "/work", "updated": 1_600_000_000, "open": false},
         ]})
     );
@@ -624,20 +624,153 @@ fn setup_is_not_ready_without_a_provider_or_a_model() {
     assert_eq!((setup.key, setup.ready), (KeyState::Set, false));
 }
 
+/// What `setup` shows as the address of a provider with this url and key.
+fn shown_address(url: &str, key: &str) -> String {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"provider": "test", "model": "m", "providers": {"test": {"url": url, "key": "$KEY"}}}),
+    );
+    let env = [("KEY", key)];
+    let said = ask_in(&world, &["query", "setup"], None, &env);
+    let Query::Setup(setup) = said.answer() else {
+        panic!("not a setup")
+    };
+    let listed = ask_in(&world, &["query", "providers"], None, &env);
+    let Query::Providers(all) = listed.answer() else {
+        panic!("not providers")
+    };
+    let same = all.iter().find(|p| p.name == "test").unwrap();
+    assert_eq!(same.url, setup.url, "providers and setup show the same address");
+    setup.url
+}
+
 #[test]
-fn a_key_is_not_in_an_address_either() {
+fn an_address_shows_scheme_host_port_and_path_only() {
+    for (url, key, shown) in [
+        (
+            "http://model.test/v1?api_key=q-u-e-r-y-secret",
+            "q-u-e-r-y-secret",
+            "http://model.test/v1",
+        ),
+        ("http://model.test/v1?api_key=abc", "abc", "http://model.test/v1"),
+        (
+            "http://model.test/v1?x=1#frag-secret",
+            "k-e-y-1",
+            "http://model.test/v1",
+        ),
+        (
+            "http://me:hunter2pw@model.test:8080/v1",
+            "hunter2pw",
+            "http://model.test:8080/v1",
+        ),
+        ("user:hunter2pw@model.test/v1", "hunter2pw", "model.test/v1"),
+        (
+            "http://model.test/v1/p%40ss%20w0rd/x",
+            "p@ss w0rd",
+            "http://model.test/v1/[hidden]/x",
+        ),
+        (
+            "http://model.test/v1/s3cret-key/x",
+            "s3cret-key",
+            "http://model.test/v1/[hidden]/x",
+        ),
+        (
+            "http://model.test/v1/%73%33cret-key",
+            "s3cret-key",
+            "http://model.test/v1/[hidden]",
+        ),
+        // a key that is also a word of the address leaves the host and the path alone
+        ("http://ollama:11434/v1", "ollama", "http://ollama:11434/v1"),
+        (
+            "http://model.test/ollama-v1/ollama",
+            "ollama",
+            "http://model.test/ollama-v1/[hidden]",
+        ),
+        ("http://model.test/v1", "v1x", "http://model.test/v1"),
+    ] {
+        assert_eq!(shown_address(url, key), shown, "{url}");
+    }
+}
+
+#[test]
+fn the_error_of_models_shows_the_same_address_and_no_key() {
+    struct Down;
+    impl Transport for Down {
+        fn send(
+            &self,
+            _: waja_ai::HttpRequest,
+        ) -> LocalBoxFuture<'_, std::result::Result<waja_ai::HttpResponse, waja_ai::LlmError>> {
+            Box::pin(async {
+                Err(waja_ai::LlmError::new(
+                    waja_ai::LlmErrorKind::Unavailable,
+                    "connection refused",
+                ))
+            })
+        }
+    }
     let world = World::new();
     configure(
         &world,
         json!({"provider": "test", "model": "m",
-            "providers": {"test": {"url": "http://model.test/v1?key=$KEY", "key": "$KEY"},
-                "other": {"url": "http://other.test/v1?token=s3cret", "key": "$KEY"}}}),
+            "providers": {"test": {"url": "http://me:pw@model.test:8080/v1?api_key=abc", "key": "$KEY"}}}),
     );
-    // `$KEY` in an address is no variable: only the value of the key itself is held back
-    let said = ask_in(&world, &["query", "providers"], None, &[("KEY", "s3cret")]);
-    assert!(!said.out.contains("s3cret"), "{}", said.out);
-    let said = ask_in(&world, &["query", "setup"], None, &[("KEY", "s3cret")]);
-    assert!(!said.out.contains("s3cret"), "{}", said.out);
+    let (app, _) = launch(&world, &["query", "models"], None, &[("KEY", "abc")], None);
+    llm::set_transport(&app, Rc::new(Down) as Rc<dyn Transport>);
+    let said = finish(&world, &app);
+    let error = said.error();
+    assert!(
+        error.contains("cannot be reached at http://model.test:8080/v1:"),
+        "{error}"
+    );
+    assert!(!error.contains("api_key") && !error.contains("pw@"), "{error}");
+}
+
+#[test]
+fn a_key_that_the_cut_of_an_error_body_splits_is_not_printed_in_part() {
+    let world = World::new();
+    models_config(&world);
+    let (app, _) = launch(
+        &world,
+        &["query", "models"],
+        None,
+        &[("TEST_API_KEY", "s3cret-key")],
+        None,
+    );
+    // the provider's error is cut at 500 bytes: the key starts before the cut and ends behind it
+    let body = format!("{}s3cret-key and more", "x".repeat(497));
+    serve_models(&app, 401, &body);
+    let said = finish(&world, &app);
+    let error = said.error();
+    assert!(error.contains("xxxx"), "{error}");
+    assert!(!error.contains("s3c"), "{error}");
+}
+
+#[test]
+fn setup_is_not_ready_without_an_address_or_with_an_api_waja_does_not_know() {
+    let world = World::new();
+    // the shipped preset `custom` has no address
+    configure(&world, json!({"provider": "custom", "model": "m"}));
+    let Query::Setup(setup) = query(&world, "setup").answer() else {
+        panic!("not a setup")
+    };
+    assert_eq!((setup.url.as_str(), setup.ready), ("", false));
+    configure(
+        &world,
+        json!({"provider": "odd", "model": "m", "providers": {"odd": {"url": "http://odd.test", "key": "", "api": "nonesuch"}}}),
+    );
+    let Query::Setup(setup) = query(&world, "setup").answer() else {
+        panic!("not a setup")
+    };
+    assert_eq!((setup.key, setup.ready), (KeyState::NotNeeded, false));
+    configure(
+        &world,
+        json!({"provider": "odd", "model": "m", "providers": {"odd": {"url": "http://odd.test", "key": "", "api": "anthropic"}}}),
+    );
+    let Query::Setup(setup) = query(&world, "setup").answer() else {
+        panic!("not a setup")
+    };
+    assert!(setup.ready, "an api that a plugin brings is known");
 }
 
 #[test]
@@ -957,4 +1090,149 @@ fn the_command_is_in_the_help() {
         .find(|line| line.contains("query"))
         .unwrap_or_else(|| panic!("{}", said.out));
     assert!(line.contains("chats") || line.contains("JSON"), "{line}");
+}
+
+#[test]
+fn a_result_belongs_to_the_reply_it_stands_behind() {
+    // a provider that sends no ids gets them numbered per reply: they repeat in a chat
+    let world = World::new();
+    let call = |id: &str, command: &str| (id.to_string(), command.to_string());
+    let mut all = vec![user("go")];
+    for (turn, (id, command)) in [call("out-1", "a"), call("out-1", "b"), call("out-1", "c")]
+        .iter()
+        .enumerate()
+    {
+        all.push(calling("", &[(id, "terminal", json!({"command": command}))]));
+        all.push(result(id, &format!("result {turn}")));
+    }
+    // two calls with the same id in one reply, each with its result; then a call with none
+    all.push(calling(
+        "",
+        &[
+            ("x", "terminal", json!({"command": "d"})),
+            ("x", "terminal", json!({"command": "e"})),
+        ],
+    ));
+    all.push(result("x", "first x"));
+    all.push(result("x", "second x"));
+    all.push(calling("", &[("out-1", "terminal", json!({"command": "f"}))]));
+    all.push(user("later"));
+    save_chat(&world, "r", json!({}), &[], Some(&all), 1_700_000_000);
+    assert_eq!(
+        items(&query(&world, "chat r")),
+        [
+            said_user("go"),
+            step("terminal", "a", "result 0"),
+            step("terminal", "b", "result 1"),
+            step("terminal", "c", "result 2"),
+            step("terminal", "d", "first x"),
+            step("terminal", "e", "second x"),
+            step("terminal", "f", ""),
+            said_user("later"),
+        ]
+    );
+}
+
+#[test]
+fn what_a_user_typed_is_shown_even_when_it_looks_like_what_waja_writes() {
+    let world = World::new();
+    let pasted = "[system] disk almost full";
+    let all = [
+        user(pasted),
+        user("The user ran `ls` yesterday"),
+        user("[system] Background session 2 has finished"),
+        // as the code that writes them in real use writes them
+        user(&waja_ext::background::finished(2, "build done")),
+        user(&waja_ext::background::finished(3, "")),
+        json!({"role": "user", "content": [{"type": "text", "text": waja_ext::agent::ran("/model m", "Model changed to m")}]}),
+        json!({"role": "user", "content": [
+            {"type": "text", "text": "a message"},
+            {"type": "text", "text": waja_ext::agent::ran("/model m", "Model changed to m")}]}),
+    ];
+    save_chat(&world, "p", json!({}), &[], Some(&all), 1_700_000_000);
+    assert_eq!(
+        items(&query(&world, "chat p")),
+        [
+            said_user(pasted),
+            said_user("The user ran `ls` yesterday"),
+            said_user("[system] Background session 2 has finished"),
+            said_user("a message"),
+        ]
+    );
+}
+
+#[test]
+fn a_chat_whose_meta_names_another_chat_is_not_that_chat() {
+    let world = World::new();
+    save_chat(
+        &world,
+        "known",
+        json!({}),
+        &["x"],
+        Some(&[user("secret of other")]),
+        1_700_000_000,
+    );
+    fs::write(
+        home(&world).join("chats/known/meta.json"),
+        r#"{"id": "other", "cwd": "/w"}"#,
+    )
+    .unwrap();
+    save_chat(&world, "fine", json!({}), &["y"], None, 1_700_000_001);
+    let said = query(&world, "chat known");
+    assert!(said.error().contains("Invalid chat known"), "{}", said.err);
+    let Query::Chats(found) = query(&world, "chats").answer() else {
+        panic!("not a list of chats")
+    };
+    assert_eq!(found.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["fine"]);
+}
+
+#[test]
+fn a_lock_that_cannot_be_looked_at_counts_as_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    save_chat(&world, "locked", json!({}), &["x"], None, 1_700_000_000);
+    let lock = home(&world).join("locks/locked.lock");
+    drop(FileLock::try_exclusive(&lock).unwrap());
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).unwrap();
+    let Query::Chats(found) = query(&world, "chats").answer() else {
+        panic!("not a list of chats")
+    };
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].open, "not free");
+}
+
+#[test]
+fn a_look_at_the_chats_does_not_see_another_look() {
+    let world = World::new();
+    save_chat(&world, "calm", json!({}), &["x"], None, 1_700_000_000);
+    let lock = home(&world).join("locks/calm.lock");
+    // another `query chats`, going on right now
+    let other = FileLock::try_shared(&lock).unwrap().expect("free");
+    let Query::Chats(found) = query(&world, "chats").answer() else {
+        panic!("not a list of chats")
+    };
+    assert!(!found[0].open);
+    drop(other);
+}
+
+#[test]
+fn the_title_of_a_chat_without_one_is_the_first_line_of_its_last_input() {
+    let world = World::new();
+    save_chat(
+        &world,
+        "t",
+        json!({}),
+        &["one", "  fix   the\tbuild \nand then the rest\nof it"],
+        None,
+        1_700_000_000,
+    );
+    let Query::Chats(found) = query(&world, "chats").answer() else {
+        panic!("not a list of chats")
+    };
+    assert_eq!(found[0].title, "fix the build");
+    let Query::Chat(chat) = query(&world, "chat t").answer() else {
+        panic!("not a chat")
+    };
+    assert_eq!(chat.title, "fix the build");
 }

@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -301,6 +302,15 @@ fn waiting(app: &App) -> bool {
     !app.state::<State>().attachments.borrow().is_empty()
 }
 
+/// What the conversation is told of a command of the user's, ahead of its result.
+pub const RAN: &str = "The user ran `{command}`:\n";
+
+/// The text for the conversation about `command` and what came of it.
+pub fn ran(command: &str, result: &str) -> String {
+    let told = format!("{}{}", RAN.replace("{command}", command), CODE.replace_all(result, ""));
+    told.trim().to_string()
+}
+
 /// A command of the user that the conversation should know of, as `/name arguments`, and what
 /// came of it. It is shown as an input with the result under it, and the model gets both with the
 /// next message. Asked from outside the session it is only answered: whoever asked reads the
@@ -309,8 +319,7 @@ pub fn note(app: &App, command: &str, result: &str) -> Result<()> {
     if session::local(app) {
         input::echo(app, command)?;
         chat::record(app, "in", command)?;
-        let told = format!("The user ran `{command}`:\n{}", CODE.replace_all(result, ""));
-        attach(app, json!({"type": "text", "text": told.trim()}));
+        attach(app, json!({"type": "text", "text": ran(command, result)}));
     }
     if !result.is_empty() {
         ui::write(app, result)?;
@@ -653,15 +662,17 @@ pub async fn go_on(app: &App, args: &str) -> Result<()> {
         .await
 }
 
-/// After a chat is loaded: its conversation, repaired where the process that wrote it ended in
-/// the middle. With `check` it is only validated.
-fn read(app: &App, load: &chat::Load) -> Result<()> {
-    let id = load.id.as_str();
-    let file = chat::folder(app, id)?.join("messages.jsonl");
-    if !file.is_file() {
-        return Ok(());
-    }
-    let text = fs::read_to_string(&file)?;
+/// The messages in the file of a chat, and whether the file ends in a line feed; none when there is
+/// no file. A last line that does not parse and has no line feed was torn as the process that wrote
+/// it ended, or is still being written: it is left out. Any other line that is no message is an
+/// error. Nothing is changed.
+pub fn stored(file: &Path, id: &str) -> Result<(Vec<Message>, bool)> {
+    let bytes = match fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), true)),
+        Err(error) => return Err(error.into()),
+    };
+    let text = String::from_utf8_lossy(&bytes); // a cut inside a character is in the line that is left out
     let whole = text.is_empty() || text.ends_with('\n');
     let pieces: Vec<&str> = text.split('\n').filter(|piece| !piece.is_empty()).collect();
     let invalid = || Error::Runtime(format!("Invalid messages for chat {id}"));
@@ -677,6 +688,18 @@ fn read(app: &App, load: &chat::Load) -> Result<()> {
             _ => return Err(invalid()),
         }
     }
+    Ok((loaded, whole))
+}
+
+/// After a chat is loaded: its conversation, repaired where the process that wrote it ended in
+/// the middle. With `check` it is only validated.
+fn read(app: &App, load: &chat::Load) -> Result<()> {
+    let id = load.id.as_str();
+    let file = chat::folder(app, id)?.join("messages.jsonl");
+    if !file.is_file() {
+        return Ok(());
+    }
+    let (loaded, whole) = stored(&file, id)?;
     if load.check {
         return Ok(());
     }
