@@ -326,7 +326,7 @@ async fn call(
         shell.send(&format!("{typed}\n"))?;
     } else if !shell.busy() && !shell.buffered() {
         // output of a command that ended between calls is still handed over
-        return Ok(result(if reset { RESET } else { NOTHING }, None));
+        return Ok(ToolResult::text(if reset { RESET } else { NOTHING }));
     }
     let given = !command.is_empty() || !input.is_empty();
     if !shell.busy() && given {

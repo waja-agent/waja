@@ -205,7 +205,7 @@ fn terminal_keeps_its_session_and_hands_control_back() {
         assert_eq!(ran(json!({"session": 3})).await, "late\n[exit code 1]"); // ended between calls, its output is still handed over
         terminal::set_times(app, RUN, WAIT);
         assert!(ran(json!({"command": "exit 3"})).await.contains("exited with code 3"));
-        // from the question on; a call that finds nothing running goes on (`None`)
+        // from the question on; a call that finds nothing running is plain text (`Some(true)`)
         assert_eq!(
             states[5..],
             [
@@ -214,7 +214,7 @@ fn terminal_keeps_its_session_and_hands_control_back() {
                 Some(true),
                 None,
                 Some(true),
-                None,
+                Some(true),
                 None,
                 Some(false),
                 Some(false)
@@ -331,7 +331,7 @@ fn background_terminal_returns_at_once_and_tells_the_agent_when_it_ends() {
         );
         assert_eq!(
             call(&t, json!({"session": 8, "background": true})).await,
-            (NOTHING.to_string(), None)
+            (NOTHING.to_string(), Some(true))
         );
         let refused = waja_core::commands::run(app, "terminals kill 8").await;
         assert!(
@@ -522,9 +522,9 @@ fn a_command_while_another_runs_is_refused_and_input_answers() {
             call(&t, json!({"command": "echo again"})).await,
             ("again".to_string(), Some(true))
         );
-        assert_eq!(call(&t, json!({})).await, (NOTHING.to_string(), None));
+        assert_eq!(call(&t, json!({})).await, (NOTHING.to_string(), Some(true)));
         let before = text(&t, json!({"command": "echo $$"})).await;
-        assert_eq!(call(&t, json!({"reset": true})).await, (RESET.to_string(), None));
+        assert_eq!(call(&t, json!({"reset": true})).await, (RESET.to_string(), Some(true)));
         let after = text(&t, json!({"command": "echo $$"})).await;
         assert_ne!(before, after, "a new shell");
     });
