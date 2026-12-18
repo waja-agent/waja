@@ -4,6 +4,7 @@ pub mod anthropic;
 pub mod front;
 pub mod gemini;
 pub mod pipe;
+mod turns;
 
 use waja_core::hooks::Plugin;
 
