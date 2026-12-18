@@ -311,14 +311,24 @@ fn a_look_leaves_the_chat_free_to_open() {
 
 #[test]
 fn a_claim_waits_a_moment_for_a_look_that_ends() {
+    // the look is held when the claim begins and let go from another thread; on a busy machine
+    // the thread may be late, so the scene is tried again, while code that does not wait fails
+    // every time
     let t = start(Vec::new(), json!({}), None);
-    let look = FileLock::try_shared(&lock_path(&t.app, "late")).unwrap().expect("free");
-    let ends = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(20));
-        drop(look);
-    });
-    session::claim(&t.app, "late", false).expect("the look was over in a moment");
-    ends.join().unwrap();
+    let mut claimed = false;
+    for _ in 0..10 {
+        let look = FileLock::try_shared(&lock_path(&t.app, "late")).unwrap().expect("free");
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(look);
+        });
+        claimed = session::claim(&t.app, "late", false).is_ok();
+        ends.join().unwrap();
+        if claimed {
+            break;
+        }
+    }
+    assert!(claimed, "the look was over in a moment");
 }
 
 #[test]

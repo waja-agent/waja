@@ -858,3 +858,79 @@ fn a_result_that_cannot_be_kept_stops_no_other() {
         .collect();
     assert_eq!(results, [(json!("c1"), json!("A")), (json!("c2"), json!("B"))]);
 }
+
+/// A chat on disk with these bytes as its `messages.jsonl`.
+fn stored_bytes(t: &T, id: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let file = stored(t, id, "");
+    fs::write(&file, bytes).unwrap();
+    file
+}
+
+fn refused_and_left_as_it_is(t: &T, id: &str, bytes: &[u8]) {
+    let file = stored_bytes(t, id, bytes);
+    for check in [true, false] {
+        let error = chat::load(&t.app, id, check).unwrap_err().to_string();
+        assert_eq!(error, format!("Invalid messages for chat {id}"));
+        assert_eq!(fs::read(&file).unwrap(), bytes, "check {check}");
+    }
+    assert!(conversation(&t.app).is_empty());
+}
+
+#[test]
+fn bytes_that_are_no_text_in_the_middle_of_a_file_are_refused_and_it_stays() {
+    let t = start(Vec::new(), json!({}), Some(with_shout));
+    let first = lines(&[json!({"role": "system", "content": "s"})]);
+    let last = lines(&[json!({"role": "user", "content": "hi"})]);
+    let bad = b"{\"role\":\"user\",\"content\":\"a\xff\xfeb\"}\n";
+    let join = |parts: &[&[u8]]| parts.concat();
+    // a whole file
+    refused_and_left_as_it_is(&t, "whole", &join(&[first.as_bytes(), bad, last.as_bytes()]));
+    // with a last line that is torn too
+    let torn = b"{\"role\": \"assis";
+    refused_and_left_as_it_is(&t, "torn", &join(&[first.as_bytes(), bad, last.as_bytes(), torn]));
+    // with a call that has no result, which a load would repair by writing the file again
+    let call = lines(&[json!({"role": "assistant", "content": "", "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "shout", "arguments": "{}"}}]})]);
+    refused_and_left_as_it_is(&t, "call", &join(&[first.as_bytes(), call.as_bytes(), bad]));
+    refused_and_left_as_it_is(&t, "calls", &join(&[first.as_bytes(), bad, call.as_bytes()]));
+}
+
+#[test]
+fn a_last_line_torn_inside_a_character_is_left_out() {
+    let t = start(Vec::new(), json!({}), Some(with_shout));
+    let whole = [
+        json!({"role": "system", "content": "s"}),
+        json!({"role": "user", "content": "hi"}),
+    ];
+    let mut bytes = lines(&whole).into_bytes();
+    bytes.extend_from_slice(b"{\"role\":\"user\",\"content\":\"");
+    bytes.extend_from_slice(&"ก".as_bytes()[..2]);
+    let file = stored_bytes(&t, "cut", &bytes);
+    chat::load(&t.app, "cut", false).unwrap();
+    assert_eq!(conversation(&t.app), whole);
+    assert_eq!(fs::read_to_string(&file).unwrap(), lines(&whole));
+}
+
+#[test]
+fn a_continue_is_told_as_what_the_user_ran() {
+    let t = start(vec![chat_text("again")], json!({}), Some(with_shout));
+    let app = &t.app;
+    t.world.input.set_tty(true);
+    t.world.out.set_tty(true);
+    run(kernel::start(app)).unwrap();
+    agent::keep(app, object(json!({"role": "system", "content": "s"}))).unwrap();
+    agent::keep(app, object(json!({"role": "user", "content": "hi"}))).unwrap();
+    run(async {
+        waja_core::commands::run(app, "/continue").await.unwrap();
+        kernel::answered(app).await.unwrap();
+        until(|| !t.model.requests().is_empty()).await;
+    });
+    let sent = request(&t, 0)["messages"].as_array().unwrap().clone();
+    let told = sent.last().unwrap()["content"][0].clone(); // the sections that changed come behind it
+    assert_eq!(told, json!({"type": "text", "text": "The user ran `/continue`:\n"}));
+    assert_eq!(agent::ran("/continue", ""), "The user ran `/continue`:\n");
+    assert_eq!(
+        agent::ran("/thing", "\x1b[1mdone\x1b[0m \n"),
+        "The user ran `/thing`:\ndone"
+    );
+}

@@ -17,8 +17,10 @@ use waja_util::{Error, Result};
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
 const USAGE: &str = "It is query chats | chat <id> | models | providers | setup | folder";
-/// A secret shorter than this is no key; hiding it would only mangle the text it stands in.
-const SHORTEST_SECRET: usize = 4;
+/// A secret shorter than this is not looked for in a text: it would mangle the words it stands in.
+const SHORTEST_SECRET: usize = 8;
+/// The most characters of the title that a chat takes from its last input.
+const TITLE: usize = 200;
 
 fn setup(setup: &mut Setup) -> Result<()> {
     commands::register(
@@ -90,7 +92,8 @@ fn title(meta: &Settings, last: &str) -> String {
     let title = text(meta, "title");
     if title.is_empty() {
         let line = last.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
-        line.split_whitespace().collect::<Vec<_>>().join(" ")
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        line.chars().take(TITLE).collect()
     } else {
         title
     }
@@ -210,7 +213,7 @@ fn typed(content: &Value) -> Option<String> {
             let said = first["text"].as_str()?;
             if [agent::RAN, agent::CHANGED, agent::GONE]
                 .iter()
-                .any(|form| told(said, form))
+                .any(|form| told(said, form, |_| true))
             {
                 return None;
             }
@@ -218,80 +221,121 @@ fn typed(content: &Value) -> Option<String> {
         }
         _ => return None,
     };
-    (!said.is_empty() && !told(said, background::FINISHED)).then(|| said.to_string())
+    (!said.is_empty()
+        && !told(said, background::FINISHED, |number| {
+            number.chars().all(|c| c.is_ascii_digit())
+        }))
+    .then(|| said.to_string())
 }
 
-/// Whether a text begins as `form` does, whose one `{name}` is anything, and goes on to the words
-/// behind the name: the form Waja writes, not a text that only starts like it.
-fn told(said: &str, form: &str) -> bool {
+/// Whether a text is written as `form` is, whose one `{name}` is what `name` accepts, and goes on to
+/// the words behind it: the form Waja writes, not a text that only starts like it.
+fn told(said: &str, form: &str, name: impl Fn(&str) -> bool) -> bool {
     let (head, rest) = form.split_once('{').unwrap_or((form, ""));
     let tail = rest.split_once('}').map_or("", |(_, tail)| tail);
-    said.strip_prefix(head).is_some_and(|rest| rest.contains(tail))
+    let Some(rest) = said.strip_prefix(head) else {
+        return false;
+    };
+    rest.find(tail).is_some_and(|at| name(&rest[..at]))
 }
 
 // ---- providers, models, setup ----
 
 /// What must not be told: the key, and what goes out beside it.
-struct Secrets(Vec<String>);
+struct Secrets {
+    key: String,
+    /// The values of headers, and what the key makes of itself in them, without `Bearer `.
+    others: Vec<String>,
+}
 
 impl Secrets {
     fn of(app: &App, provider: &llm::Provider) -> Result<Secrets> {
-        let mut found: Vec<String> = llm::auth(app, provider)?.into_values().collect();
-        found.push(config::resolve(app, &provider.key));
-        found.extend(provider.headers.values().map(|value| config::resolve(app, value)));
-        found.retain(|secret| !secret.is_empty());
-        found.sort_by_key(|secret| std::cmp::Reverse(secret.len())); // `Bearer k` before `k`
+        let sent = llm::auth(app, provider)?;
+        let own = provider.headers.values().map(|value| config::resolve(app, value));
+        let mut others: Vec<String> = sent
+            .into_values()
+            .map(|value| value.strip_prefix("Bearer ").unwrap_or(&value).to_string())
+            .chain(own)
+            .collect();
+        others.retain(|value| value.len() >= SHORTEST_SECRET);
+        Ok(Secrets {
+            key: config::resolve(app, &provider.key),
+            others,
+        })
+    }
+
+    /// The secrets that are looked for inside a text, the longest first: values that are long enough
+    /// not to be a word of the text.
+    fn long(&self) -> Vec<&String> {
+        let mut found: Vec<&String> = std::iter::once(&self.key)
+            .chain(&self.others)
+            .filter(|secret| secret.len() >= SHORTEST_SECRET)
+            .collect();
+        found.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
         found.dedup();
-        Ok(Secrets(found))
+        found
     }
 
-    /// The secrets that are long enough to be looked for inside a text.
-    fn long(&self) -> impl Iterator<Item = &String> {
-        self.0.iter().filter(|secret| secret.len() >= SHORTEST_SECRET)
-    }
-
-    /// A text of a provider's error without the secrets. It may be cut where a key stood, so what
-    /// ends in the beginning of a secret is cut off too.
+    /// Free text of a provider's error without the secrets.
     fn hide(&self, text: &str) -> String {
-        let mut text = self
+        self.long().into_iter().fold(text.to_string(), |text, secret| {
+            text.replace(secret.as_str(), "[hidden]")
+        })
+    }
+
+    /// The end of a text, which a cut may have left in the middle of a secret: when at least
+    /// [`SHORTEST_SECRET`] characters of one stand there, they are replaced.
+    fn cut(&self, text: &str) -> String {
+        let begun = self
             .long()
-            .fold(text.to_string(), |text, secret| text.replace(secret, "[hidden]"));
-        let cut = self
-            .long()
+            .into_iter()
             .flat_map(|secret| {
                 secret
                     .char_indices()
-                    .skip(1)
-                    .map(|(end, _)| &secret[..end])
+                    .map(|(end, _)| end)
+                    .filter(|end| *end >= SHORTEST_SECRET)
+                    .map(|end| &secret[..end])
                     .filter(|start| text.ends_with(start))
                     .map(str::len)
-                    .max()
             })
             .max();
-        if let Some(cut) = cut {
-            text.truncate(text.len() - cut);
-            text.push_str("[hidden]");
+        match begun {
+            Some(len) => format!("{}[hidden]", &text[..text.len() - len]),
+            None => text.to_string(),
         }
-        text
+    }
+
+    /// An error as the provider's address is shown, and no secret is told.
+    fn error(&self, said: &str, shown_by_request: &str, address: &str) -> String {
+        if shown_by_request.is_empty() {
+            return self.cut(&self.hide(said));
+        }
+        // the address is taken out first and put in as it is, so nothing is hidden inside it
+        let pieces: Vec<String> = said.split(shown_by_request).map(|piece| self.hide(piece)).collect();
+        let (last, rest) = pieces.split_last().expect("a split has a piece");
+        let mut told: String = rest.iter().map(|piece| format!("{piece}{address}")).collect();
+        told.push_str(&self.cut(last));
+        told
     }
 
     /// An address as it is shown: scheme, host, port and path. No user and password, query or
-    /// fragment. A segment of the path that is a secret, as it stands or percent-decoded, is hidden.
+    /// fragment. A segment of the path that is the key or a long value of a header, as it stands or
+    /// percent-decoded, is hidden.
     fn address(&self, url: &str) -> String {
+        let url = url.split(['?', '#']).next().unwrap_or_default();
         let (scheme, rest) = match url.split_once("://") {
             Some((scheme, rest)) => (format!("{scheme}://"), rest),
             None => (String::new(), url),
         };
-        let rest = rest.split(['?', '#']).next().unwrap_or_default();
         let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
         let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
         let path: Vec<String> = path
             .split('/')
             .map(|segment| {
                 let secret = !segment.is_empty()
-                    && self
-                        .0
-                        .iter()
+                    && std::iter::once(&self.key)
+                        .chain(&self.others)
+                        .filter(|secret| !secret.is_empty())
                         .any(|secret| secret == segment || *secret == decoded(segment));
                 if secret {
                     "[hidden]".to_string()
@@ -390,15 +434,14 @@ async fn models(app: &App) -> Result<Vec<String>> {
         Ok(ids) => Ok(model::sorted(ids)),
         Err(error @ (Error::Exit(_) | Error::Interrupted { .. })) => Err(error),
         Err(error) => {
-            // what the provider answered may repeat the key it was sent; the address is told as
-            // everywhere, not as the error of the request has it
+            // what the provider answered may repeat the key it was sent
             let secrets = Secrets::of(app, &provider)?;
-            let said = error.to_string();
-            let said = match llm::shown_url(&provider.url) {
-                url if url.is_empty() => said,
-                url => said.replace(&url, &secrets.address(&provider.url)),
-            };
-            Err(Error::Runtime(secrets.hide(&said)))
+            let address = secrets.address(&provider.url);
+            Err(Error::Runtime(secrets.error(
+                &error.to_string(),
+                &llm::shown_url(&provider.url),
+                &address,
+            )))
         }
     }
 }

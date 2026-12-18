@@ -302,13 +302,17 @@ fn waiting(app: &App) -> bool {
     !app.state::<State>().attachments.borrow().is_empty()
 }
 
-/// What the conversation is told of a command of the user's, ahead of its result.
-pub const RAN: &str = "The user ran `{command}`:\n";
+/// What the conversation is told of a command of the user's, ahead of its line feed and result.
+pub const RAN: &str = "The user ran `{command}`:";
 
-/// The text for the conversation about `command` and what came of it.
+/// The text for the conversation about `command` and what came of it: the form, a line feed, and
+/// the result, also when there is none.
 pub fn ran(command: &str, result: &str) -> String {
-    let told = format!("{}{}", RAN.replace("{command}", command), CODE.replace_all(result, ""));
-    told.trim().to_string()
+    format!(
+        "{}\n{}",
+        RAN.replace("{command}", command),
+        CODE.replace_all(result, "").trim_end()
+    )
 }
 
 /// A command of the user that the conversation should know of, as `/name arguments`, and what
@@ -672,23 +676,36 @@ pub fn stored(file: &Path, id: &str) -> Result<(Vec<Message>, bool)> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), true)),
         Err(error) => return Err(error.into()),
     };
-    let text = String::from_utf8_lossy(&bytes); // a cut inside a character is in the line that is left out
-    let whole = text.is_empty() || text.ends_with('\n');
-    let pieces: Vec<&str> = text.split('\n').filter(|piece| !piece.is_empty()).collect();
     let invalid = || Error::Runtime(format!("Invalid messages for chat {id}"));
+    // up to the last line feed the file is whole and must be text; only what is behind it may be
+    // cut, also inside a character
+    let end = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
+    let (head, tail) = bytes.split_at(end);
+    let head = std::str::from_utf8(head).map_err(|_| invalid())?;
     let mut loaded = Vec::new();
-    for (at, piece) in pieces.iter().enumerate() {
-        match serde_json::from_str::<Value>(piece) {
-            Ok(Value::Object(message))
-                if message.get("role").is_some_and(Value::is_string) && message.contains_key("content") =>
-            {
-                loaded.push(message);
-            }
-            Err(_) if !whole && at + 1 == pieces.len() => {} // torn as the process ended while it wrote
-            _ => return Err(invalid()),
-        }
+    for piece in head.split('\n').filter(|piece| !piece.is_empty()) {
+        loaded.push(parsed(piece).ok_or_else(invalid)?);
     }
-    Ok((loaded, whole))
+    // behind the last line feed: a line that is whole stays, a torn one is left out
+    let last = std::str::from_utf8(tail)
+        .ok()
+        .filter(|text| serde_json::from_str::<Value>(text).is_ok());
+    if let Some(last) = last {
+        loaded.push(parsed(last).ok_or_else(invalid)?);
+    }
+    Ok((loaded, tail.is_empty()))
+}
+
+/// A line as a message.
+fn parsed(line: &str) -> Option<Message> {
+    match serde_json::from_str::<Value>(line) {
+        Ok(Value::Object(message))
+            if message.get("role").is_some_and(Value::is_string) && message.contains_key("content") =>
+        {
+            Some(message)
+        }
+        _ => None,
+    }
 }
 
 /// After a chat is loaded: its conversation, repaired where the process that wrote it ended in

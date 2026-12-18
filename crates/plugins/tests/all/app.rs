@@ -688,6 +688,8 @@ fn an_address_shows_scheme_host_port_and_path_only() {
             "http://model.test/ollama-v1/[hidden]",
         ),
         ("http://model.test/v1", "v1x", "http://model.test/v1"),
+        ("gw.test/v1?key=SECRET1&next=http://x", "SECRET1", "gw.test/v1"),
+        ("http://gw.test/v1#next=http://x", "SECRET1", "http://gw.test/v1"),
     ] {
         assert_eq!(shown_address(url, key), shown, "{url}");
     }
@@ -737,13 +739,13 @@ fn a_key_that_the_cut_of_an_error_body_splits_is_not_printed_in_part() {
         &[("TEST_API_KEY", "s3cret-key")],
         None,
     );
-    // the provider's error is cut at 500 bytes: the key starts before the cut and ends behind it
-    let body = format!("{}s3cret-key and more", "x".repeat(497));
+    // the provider's error is cut at 500 bytes: nine characters of the key stand before the cut
+    let body = format!("{}s3cret-key and more", "x".repeat(491));
     serve_models(&app, 401, &body);
     let said = finish(&world, &app);
     let error = said.error();
     assert!(error.contains("xxxx"), "{error}");
-    assert!(!error.contains("s3c"), "{error}");
+    assert!(!error.contains("s3cret-k"), "{error}");
 }
 
 #[test]
@@ -867,9 +869,9 @@ fn models_without_a_provider_is_an_error() {
 fn a_failed_models_asks_nothing_of_stdout_and_tells_no_key() {
     let world = World::new();
     models_config(&world);
-    let env = [("TEST_API_KEY", "s3cret"), ("ORG", "org-4711")];
+    let env = [("TEST_API_KEY", "s3cret-key"), ("ORG", "org-4711")];
     let (app, _) = launch(&world, &["query", "models"], None, &env, None);
-    serve_models(&app, 401, "Incorrect API key provided: s3cret for org-4711");
+    serve_models(&app, 401, "Incorrect API key provided: s3cret-key for org-4711");
     let said = finish(&world, &app);
     let error = said.error();
     assert!(error.contains("401") || error.contains("Incorrect"), "{error}");
@@ -1145,6 +1147,8 @@ fn what_a_user_typed_is_shown_even_when_it_looks_like_what_waja_writes() {
         user(&waja_ext::background::finished(2, "build done")),
         user(&waja_ext::background::finished(3, "")),
         json!({"role": "user", "content": [{"type": "text", "text": waja_ext::agent::ran("/model m", "Model changed to m")}]}),
+        json!({"role": "user", "content": [{"type": "text", "text": waja_ext::agent::ran("/continue", "")}]}),
+        user("[system] Background session abc has finished\nnot a number"),
         json!({"role": "user", "content": [
             {"type": "text", "text": "a message"},
             {"type": "text", "text": waja_ext::agent::ran("/model m", "Model changed to m")}]}),
@@ -1156,6 +1160,7 @@ fn what_a_user_typed_is_shown_even_when_it_looks_like_what_waja_writes() {
             said_user(pasted),
             said_user("The user ran `ls` yesterday"),
             said_user("[system] Background session 2 has finished"),
+            said_user("[system] Background session abc has finished\nnot a number"),
             said_user("a message"),
         ]
     );
@@ -1194,6 +1199,9 @@ fn a_lock_that_cannot_be_looked_at_counts_as_open() {
     let lock = home(&world).join("locks/locked.lock");
     drop(FileLock::try_exclusive(&lock).unwrap());
     fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::options().read(true).write(true).open(&lock).is_ok() {
+        return; // whoever runs this ignores modes: there is no lock it cannot look at
+    }
     let Query::Chats(found) = query(&world, "chats").answer() else {
         panic!("not a list of chats")
     };
@@ -1235,4 +1243,111 @@ fn the_title_of_a_chat_without_one_is_the_first_line_of_its_last_input() {
         panic!("not a chat")
     };
     assert_eq!(chat.title, "fix the build");
+}
+
+/// A provider that cannot be reached, with this reason.
+struct Down(&'static str);
+
+impl Transport for Down {
+    fn send(
+        &self,
+        _: waja_ai::HttpRequest,
+    ) -> LocalBoxFuture<'_, std::result::Result<waja_ai::HttpResponse, waja_ai::LlmError>> {
+        let why = self.0;
+        Box::pin(async move { Err(waja_ai::LlmError::new(waja_ai::LlmErrorKind::Unavailable, why)) })
+    }
+}
+
+#[test]
+fn an_error_keeps_the_address_whole_and_hides_long_secrets_only() {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"provider": "test", "model": "m",
+            "providers": {"test": {"url": "http://localhost:8080/v1", "key": "$KEY",
+                "headers": {"X-Org": "http", "X-Api-Version": "v1", "X-Long": "long-header-value"}}}}),
+    );
+    let env = [("KEY", "localhost")];
+    let (app, _) = launch(&world, &["query", "models"], None, &env, None);
+    llm::set_transport(
+        &app,
+        Rc::new(Down("refused: localhost, http, v1, long-header-value")) as Rc<dyn Transport>,
+    );
+    let error = finish(&world, &app).error().to_string();
+    // the address stays as it is; in the rest the key and the long value are hidden, the short ones are not
+    assert!(
+        error.contains("cannot be reached at http://localhost:8080/v1: refused: [hidden], http, v1, [hidden]"),
+        "{error}"
+    );
+    let said = ask_in(&world, &["query", "setup"], None, &env);
+    assert!(said.out.contains(r#""url":"http://localhost:8080/v1""#), "{}", said.out);
+}
+
+#[test]
+fn a_path_segment_that_is_a_long_header_value_is_hidden_and_a_short_one_is_not() {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"provider": "test", "model": "m",
+            "providers": {"test": {"url": "http://m.test/hdr-secret-1/v1", "key": "$KEY",
+                "headers": {"X-Id": "hdr-secret-1", "X-Api-Version": "v1"}}}}),
+    );
+    let said = ask_in(&world, &["query", "setup"], None, &[("KEY", "other-key")]);
+    assert!(
+        said.out.contains(r#""url":"http://m.test/[hidden]/v1""#),
+        "{}",
+        said.out
+    );
+}
+
+#[test]
+fn the_end_of_an_error_is_cut_only_where_a_long_part_of_a_secret_stands() {
+    for (body, shown) in [
+        ("Too many requests", "Too many requests"),
+        ("No such models", "No such models"),
+        ("Use the header Bearer", "Use the header Bearer"),
+        ("it began s3cret-", "it began s3cret-"),
+        ("it began s3cret-k", "it began [hidden]"),
+        ("it began s3cret-ke", "it began [hidden]"),
+    ] {
+        let world = World::new();
+        models_config(&world);
+        let (app, _) = launch(
+            &world,
+            &["query", "models"],
+            None,
+            &[("TEST_API_KEY", "s3cret-key")],
+            None,
+        );
+        serve_models(&app, 429, body);
+        let error = finish(&world, &app).error().to_string();
+        assert_eq!(error.trim_end(), format!("Error: test answered 429: {shown}"), "{body}");
+    }
+}
+
+#[test]
+fn a_chat_with_broken_bytes_is_refused_and_left_as_it_is() {
+    let world = World::new();
+    save_chat(&world, "bad", json!({}), &["x"], Some(&[user("a")]), 1_700_000_000);
+    let file = messages_file(&world, "bad");
+    let mut bytes = fs::read(&file).unwrap();
+    bytes.extend_from_slice(b"{\"role\":\"user\",\"content\":\"\xff\"}\n");
+    bytes.extend_from_slice(format!("{}\n", user("b")).as_bytes());
+    fs::write(&file, &bytes).unwrap();
+    let said = query(&world, "chat bad");
+    assert!(said.error().contains("Invalid messages for chat bad"), "{}", said.err);
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+}
+
+#[test]
+fn a_fallback_title_is_shortened_and_a_title_of_the_chat_is_not() {
+    let world = World::new();
+    let long = "é".repeat(300);
+    save_chat(&world, "a", json!({}), &[&long], None, 1_700_000_001);
+    save_chat(&world, "b", json!({"title": long}), &["x"], None, 1_700_000_000);
+    let Query::Chats(found) = query(&world, "chats").answer() else {
+        panic!("not a list of chats")
+    };
+    let title = |id: &str| found.iter().find(|c| c.id == id).unwrap().title.chars().count();
+    assert_eq!((title("a"), title("b")), (200, 300));
 }
