@@ -364,7 +364,11 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             let inputs = input::history(app);
             let taken = enter(app, text, &hints).await;
             if taken.is_err() {
-                input::set_history(app, inputs); // a message that was not taken is no input
+                // a message that was not taken is no input, nor in the file, which may be written by now
+                input::set_history(app, inputs);
+                if chat::saved(app) {
+                    let _ = chat::save(app); // the error to tell is the first one
+                }
             }
             taken
         }

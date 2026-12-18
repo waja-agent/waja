@@ -930,6 +930,28 @@ fn a_message_that_cannot_be_entered_leaves_no_input() {
 }
 
 #[test]
+fn a_refused_message_is_not_on_disk() {
+    let t = wired(vec![chat_text("a")]);
+    front(&t, async |wire| {
+        wire.turn("one").await;
+        let inputs = chat_folder(&t).join("inputs.json");
+        let said = wire.refused(|| wire.message("not begun")).await;
+        assert_eq!(said, "No turn for this one");
+        assert_eq!(read_json(inputs.clone()), json!(["one"]));
+
+        let meta = chat_folder(&t).join("meta.json"); // written last, behind the inputs
+        let kept = std::fs::read(&meta).unwrap();
+        std::fs::remove_file(&meta).unwrap();
+        std::fs::create_dir(&meta).unwrap();
+        let said = wire.refused(|| wire.message("lost")).await;
+        assert!(said.contains("directory"), "{said:?}");
+        assert_eq!(read_json(inputs), json!(["one"]));
+        std::fs::remove_dir(&meta).unwrap();
+        std::fs::write(&meta, kept).unwrap();
+    });
+}
+
+#[test]
 fn the_scrollback_says_why_a_turn_failed() {
     let t = wired(vec![status(400, "bad"), chat_text("b")]);
     front(&t, async |wire| {
@@ -940,9 +962,12 @@ fn the_scrollback_says_why_a_turn_failed() {
     let events: Vec<(String, String)> = scrollback(&t)
         .iter()
         .map(|event| {
-            let text = event["text"].as_str().unwrap();
-            let text = text.split_once(" 1").map_or(text, |(line, _)| line); // without the time of day
-            (event["kind"].as_str().unwrap().to_string(), text.to_string())
+            let mut text = event["text"].as_str().unwrap().to_string();
+            if text.starts_with(['▲', '✔']) {
+                // how a response ended, without the time of day and the rest of its line
+                text = text.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+            }
+            (event["kind"].as_str().unwrap().to_string(), text)
         })
         .collect();
     let events: Vec<(&str, &str)> = events
