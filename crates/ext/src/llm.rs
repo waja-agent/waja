@@ -360,26 +360,41 @@ async fn head(app: &App, mut body: Body) -> Result<Vec<u8>> {
     Ok(said)
 }
 
+/// The most bytes of an answer that [`json`] reads.
+const ANSWER_LIMIT: usize = 16 * 1024 * 1024;
+
+/// The body of a response, read to its end and parsed. Reading stops when the turn is cancelled,
+/// and an answer of more than 16 MiB is an error.
+pub async fn json(app: &App, provider: &Provider, response: HttpResponse) -> Result<Value> {
+    let cancel = kernel::cancel(app);
+    let mut body = response.body;
+    let mut bytes = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
+            next = body.next() => match next {
+                Some(chunk) => {
+                    let chunk = chunk?;
+                    if bytes.len() + chunk.len() > ANSWER_LIMIT {
+                        return Err(Error::Runtime(format!("{}: the answer is larger than 16 MiB", provider.name)));
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                None => break,
+            },
+        }
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 /// The model ids a provider offers, from its `GET /models`, sorted.
 pub async fn models(app: &App, provider: &Provider) -> Result<Vec<String>> {
     MODELS
         .call(app, provider.clone(), |app, provider| {
             Box::pin(async move {
                 let response = fetch(app, &provider, "/models", None).await?;
-                let cancel = kernel::cancel(app);
-                let mut body = response.body;
-                let mut bytes = Vec::new();
-                loop {
-                    tokio::select! {
-                        biased;
-                        () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
-                        next = body.next() => match next {
-                            Some(chunk) => bytes.extend_from_slice(&chunk?),
-                            None => break,
-                        },
-                    }
-                }
-                let list: Value = serde_json::from_slice(&bytes)?;
+                let list = json(app, &provider, response).await?;
                 let Some(data) = list.get("data").and_then(Value::as_array) else {
                     return Err(Error::Runtime(format!("{} listed no models", provider.name)));
                 };

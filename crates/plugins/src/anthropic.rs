@@ -7,13 +7,12 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use futures_util::StreamExt;
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
+use waja_ai::Message;
 use waja_ai::anthropic::{Anthropic, KEPT, whole};
-use waja_ai::{HttpResponse, Message};
 use waja_core::hooks::{Call, Plugin, Setup};
-use waja_core::{App, config, kernel};
+use waja_core::{App, config};
 use waja_ext::llm::{self, Exchange, Messages, Provider};
 use waja_util::{Error, Result};
 
@@ -60,24 +59,6 @@ fn setup(setup: &mut Setup) -> Result<()> {
     Ok(())
 }
 
-/// The body of a response, parsed.
-async fn json_of(app: &App, response: HttpResponse) -> Result<Value> {
-    let cancel = kernel::cancel(app);
-    let mut body = response.body;
-    let mut bytes = Vec::new();
-    loop {
-        tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
-            next = body.next() => match next {
-                Some(chunk) => bytes.extend_from_slice(&chunk?),
-                None => break,
-            },
-        }
-    }
-    Ok(serde_json::from_slice(&bytes)?)
-}
-
 /// The model ids of one page of `GET /models?limit=1000`, sorted.
 fn models<'a>(app: &'a App, call: &'a mut Call<'_, Provider, Vec<String>>) -> LocalBoxFuture<'a, Result<()>> {
     Box::pin(async move {
@@ -86,7 +67,7 @@ fn models<'a>(app: &'a App, call: &'a mut Call<'_, Provider, Vec<String>>) -> Lo
         }
         let provider = call.args.clone();
         let response = llm::fetch(app, &provider, "/models?limit=1000", None).await?;
-        let list = json_of(app, response).await?;
+        let list = llm::json(app, &provider, response).await?;
         let Some(data) = list.get("data").and_then(Value::as_array) else {
             return Err(Error::Runtime(format!("{} listed no models", provider.name)));
         };
@@ -119,7 +100,7 @@ async fn limit(app: &App, exchange: &Exchange) -> Result<Option<u64>> {
         return Ok(known);
     }
     let response = llm::fetch(app, provider, &format!("/models/{model}"), None).await?;
-    let found = json_of(app, response).await?;
+    let found = llm::json(app, provider, response).await?;
     let Some(found) = found.get("max_tokens").and_then(whole) else {
         return Err(Error::Runtime(format!(
             "{}: the API names no max_tokens for {model}; set max_tokens in the body of the provider",

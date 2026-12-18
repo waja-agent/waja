@@ -1,0 +1,8 @@
+data: {"candidates": [{"content": {"role": "model", "parts": [{"text": "\nhe"}]}}]}
+
+data: {"candidates": [{"content": {"role": "model", "parts": [{"text": "llo สวัสดี"}]}}]}
+
+data: {"candidates": [{"content": {"role": "model", "parts": [{"functionCall": {"name": "terminal", "args": {"command": "ls"}}, "thoughtSignature": "s"}]}, "finishReason": "STOP"}]}
+
+data: {"usageMetadata": {"promptTokenCount": 5, "cachedContentTokenCount": 3, "totalTokenCount": 9}}
+

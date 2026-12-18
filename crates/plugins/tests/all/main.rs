@@ -3,4 +3,5 @@
 mod support;
 
 mod anthropic;
+mod gemini;
 mod pipe;

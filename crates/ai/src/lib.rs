@@ -4,6 +4,7 @@ pub mod anthropic;
 pub mod chat;
 pub mod decode;
 pub mod error;
+pub mod gemini;
 pub mod http;
 pub mod sse;
 pub mod transport;
