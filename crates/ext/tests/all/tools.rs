@@ -351,6 +351,18 @@ fn steps_are_numbered_from_one() {
     });
 }
 
+/// Reads its step, lets the other call begin, and reads it again.
+fn look_run(_app: &App, _args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
+    Box::pin(async move {
+        let read = || tools::step().expect("a call has its step").id;
+        let before = read();
+        for _ in 0..3 {
+            tokio::task::yield_now().await;
+        }
+        Ok(ToolResult::text(format!("{before} {}", read())))
+    })
+}
+
 #[test]
 fn calls_at_the_same_time_each_know_their_own_step() {
     let t = start(vec![], json!({}), Some(setup_steps));
@@ -362,6 +374,20 @@ fn calls_at_the_same_time_each_know_their_own_step() {
         let seen = t.app.state::<Seen>().0.borrow().clone();
         assert_eq!(seen, vec![("a".to_string(), 1), ("b".to_string(), 2)]);
     });
+    // each still sees its own step after the other began
+    let t = start(vec![], json!({}), Some(setup_looking));
+    run_paused(async {
+        let (first, second) =
+            futures_util::future::join(tools::run(&t.app, call("a", "{}")), tools::run(&t.app, call("b", "{}"))).await;
+        assert_eq!(first.unwrap(), "1 1");
+        assert_eq!(second.unwrap(), "2 2");
+    });
+}
+
+fn setup_looking(setup: &mut Setup) -> Result<()> {
+    tools::register(setup, |_| Ok(make("a", look_run)));
+    tools::register(setup, |_| Ok(make("b", look_run)));
+    Ok(())
 }
 
 #[test]
