@@ -117,37 +117,16 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// A variable that is named like a secret: `$NAME` or `${NAME...}`.
 static VARIABLE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\$\{?[!#]?\w*(key|token|secret|password)"));
-/// A program that searches files.
-static SEARCH: LazyLock<Regex> = LazyLock::new(|| regex(r"\b([ef]?grep|rg)\b"));
-/// A quoted word, or value of an option, which may hold blanks.
-static QUOTED: LazyLock<Regex> = LazyLock::new(|| regex(r#"(^|[\s=])("(\\.|[^"\\])*"|'[^']*')"#));
 /// A character behind a backslash, or a quoted text on one line.
 static PAIR: LazyLock<Regex> = LazyLock::new(|| regex(r#"\\.|"(\\.|[^"\\\n])*"|'[^'\n]*'"#));
-/// What ends the words of a command: the next command, or a redirection.
-static END: LazyLock<Regex> = LazyLock::new(|| regex(r"[;|&()`\n]|\d*[<>]"));
 
 /// What may stand ahead of the name of a command.
 const AHEAD: &[&str] = &[
     "sudo", "exec", "command", "time", "nohup", "xargs", "sh", "bash", "zsh", "if", "then", "else", "while", "do", "{",
     "!",
 ];
-/// The long options of grep whose value may be a word of its own.
-const VALUED: &[&str] = &[
-    "--regexp",
-    "--file",
-    "--include",
-    "--exclude",
-    "--exclude-dir",
-    "--exclude-from",
-    "--context",
-    "--after-context",
-    "--before-context",
-    "--max-count",
-    "--directories",
-    "--devices",
-    "--binary-files",
-    "--label",
-];
+/// The letters of grep's options that take a value.
+const VALUED: &str = "ABCDdefm";
 
 #[derive(Default)]
 struct State {
@@ -255,26 +234,90 @@ fn secret(text: &str) -> bool {
 }
 
 /// Whether a text is seen to sweep up or print secrets without naming one. These are plain signs,
-/// looked for anywhere in it, also behind other commands and, but for [`patterns`], inside quotes.
+/// looked for in the whole of it, whatever stands around them.
 fn sweeps(text: &str) -> bool {
     let text = text.replace("\\\n", ""); // a command that goes on on the next line
     let quotes = ['\'', '"', '\\'];
+    let bare = text.replace(quotes, "");
     let splits = |c: char| ";|&()`\n".contains(c);
     VARIABLE.is_match(&text)
-        || text.replace(quotes, "").split(splits).any(environment)
+        || bare.split(splits).any(environment)
         || patterns(&text)
             .replace(quotes, "")
             .split(|c: char| splits(c) || c.is_whitespace())
             .any(|word| word.contains(['*', '?', '[']) && dotted(word))
-        || SEARCH.find_iter(&text).any(|found| {
-            let words = arguments(&text[found.end()..]);
-            let words: Vec<&str> = words.split_whitespace().collect();
-            if found.as_str() == "rg" {
-                uncovers(&words)
-            } else {
-                roams(&words)
-            }
+        || tokens(&bare).any(|word| word == "rg") && tokens(&bare).any(uncovers)
+        || tokens(&bare).any(grep) && tokens(&bare).any(roams) && !named(&text)
+}
+
+/// The names and options in a text: what is made of letters, digits, `_`, `-`, `/` and `.`. A program
+/// comes without the folder `bin` it is in.
+fn tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric() && !"_-/.".contains(c))
+        .filter_map(|token| token.rsplit("bin/").next())
+}
+
+fn grep(word: &str) -> bool {
+    matches!(word, "grep" | "egrep" | "fgrep")
+}
+
+/// Whether an option has ripgrep read hidden or ignored files.
+fn uncovers(word: &str) -> bool {
+    let short = bundle(word, "ABCEMTdefgjmrt").is_some_and(|(flags, _)| flags.contains(['u', '.']));
+    short || matches!(word, "--hidden" | "--unrestricted") || word.starts_with("--no-ignore")
+}
+
+/// Whether an option has grep go through folders: `-rn`, `--recursive`, `-d recurse`.
+fn roams(word: &str) -> bool {
+    let short = bundle(word, VALUED).is_some_and(|(flags, _)| flags.contains(['r', 'R']));
+    short || word == "recurse" || word.starts_with('-') && word.contains("recurs")
+}
+
+/// Whether every grep that goes through folders is sure to stay in ones named below this one.
+fn named(text: &str) -> bool {
+    commands(text).is_some_and(|commands| {
+        commands.iter().all(|words| {
+            let holds = |word: &String| tokens(word).any(grep);
+            let at = words.iter().position(holds).unwrap_or(words.len());
+            let through = words[at..].iter().flat_map(|word| tokens(word)).any(roams);
+            !through || grep(&words[at]) && stays(&words[at + 1..])
         })
+    })
+}
+
+/// Whether the words behind `grep` name paths, all of them below this folder.
+fn stays(words: &[String]) -> bool {
+    let mut pattern = false;
+    let mut named = Vec::new();
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        if let Some((_, value)) = bundle(word, VALUED) {
+            pattern |= value.starts_with(['e', 'f']);
+            if value.len() == 1 {
+                words.next();
+            }
+        } else if !word.starts_with("--") {
+            named.push(word);
+        } else if word != "--recursive" && !word.starts_with("--include=") && !word.starts_with("--exclude-dir=") {
+            return false; // it may hold the pattern, or take the next word
+        }
+    }
+    let paths = named.get(usize::from(!pattern)..).unwrap_or_default();
+    // this folder, all that is in it, or what may be outside of it
+    let wide = |path: &&String| {
+        path.starts_with(['/', '~'])
+            || path.contains("..")
+            || path.contains(['$', '{'])
+            || path.split('/').all(|part| matches!(part, "" | "." | "*"))
+    };
+    !paths.is_empty() && !paths.iter().any(wide)
+}
+
+/// The flags of a bundle such as `-rn`, and behind them the one of `valued` with its value, if any.
+fn bundle<'a>(word: &'a str, valued: &str) -> Option<(&'a str, &'a str)> {
+    let letters = word.strip_prefix('-').filter(|letters| !letters.starts_with('-'))?;
+    let at = letters.find(|c| valued.contains(c)).unwrap_or(letters.len());
+    Some(letters.split_at(at))
 }
 
 /// A text without the `*`, `?` and `[` in quotes or behind a backslash, where they are no pattern.
@@ -298,72 +341,8 @@ fn patterns(text: &str) -> String {
 /// Whether a command prints the environment.
 fn environment(command: &str) -> bool {
     let ahead = |word: &&str| AHEAD.contains(word) || word.starts_with('-') || word.contains('=');
-    let first = command.split_whitespace().find(|word| !ahead(word)).unwrap_or_default();
-    let name = first.split(['<', '>']).next(); // `env>a`
-    matches!(name, Some("env" | "printenv" | "/usr/bin/env" | "/usr/bin/printenv"))
-}
-
-/// The words behind the name of a command, up to its end. A quoted one stays one word: what would
-/// split it becomes `_`. A quote that is left at the end belongs to a text around the command; with
-/// one ahead of that the words are not sure, and this folder is put behind them.
-fn arguments(text: &str) -> String {
-    let quotes = ['\'', '"', '\\'];
-    let text = QUOTED.replace_all(text, |found: &Captures| {
-        let word = found[2].replace(|c: char| c.is_whitespace() || ";|&()<>`".contains(c), "_");
-        format!("{}{}", &found[1], word.replace(quotes, ""))
-    });
-    let end = END.find(&text).map_or(text.len(), |end| end.start());
-    let words = text[..end].trim_end_matches(|c: char| c.is_whitespace() || quotes.contains(&c));
-    let unsure = if words.contains(['\'', '"']) { " ." } else { "" };
-    words.replace(quotes, "") + unsure
-}
-
-/// Whether ripgrep is told to read hidden or ignored files.
-fn uncovers(words: &[&str]) -> bool {
-    words.iter().any(|word| {
-        let short = bundle(word, "ABCEMTdefgjmrt").is_some_and(|(flags, _)| flags.contains(['u', '.']));
-        short || matches!(*word, "--hidden" | "--unrestricted") || word.starts_with("--no-ignore")
-    })
-}
-
-/// Whether grep goes through folders, and not only through ones that are named below this one.
-fn roams(words: &[&str]) -> bool {
-    let (mut folders, mut pattern) = (false, false);
-    let mut named = Vec::new();
-    let mut words = words.iter();
-    while let Some(word) = words.next() {
-        if !word.starts_with('-') {
-            named.push(*word);
-            continue;
-        }
-        let mut valued = VALUED.contains(word);
-        if let Some((flags, value)) = bundle(word, "ABCDdefm") {
-            folders |= flags.contains(['r', 'R']);
-            pattern |= value.starts_with(['e', 'f']);
-            valued = value.len() == 1;
-        }
-        pattern |= word.starts_with("--regexp") || word.split('=').next() == Some("--file");
-        // `--recursive`, `--dereference-recursive`, `--directories=recurse`, `-d recurse`
-        let value = if valued { words.next() } else { None };
-        folders |= word.contains("recurs") || value == Some(&"recurse");
-    }
-    let paths = named.get(usize::from(!pattern)..).unwrap_or_default(); // behind the pattern
-    folders && (paths.is_empty() || paths.iter().any(|path| wide(path)))
-}
-
-/// Whether a path is this folder, all that is in it, or may be outside of it.
-fn wide(path: &str) -> bool {
-    path.starts_with(['/', '~'])
-        || path.contains("..")
-        || path.contains('$')
-        || path.split('/').all(|part| matches!(part, "" | "." | "*"))
-}
-
-/// The flags of a bundle such as `-rn`, and behind them the one of `valued` with its value, if any.
-fn bundle<'a>(word: &'a str, valued: &str) -> Option<(&'a str, &'a str)> {
-    let letters = word.strip_prefix('-').filter(|letters| !letters.starts_with('-'))?;
-    let at = letters.find(|c| valued.contains(c)).unwrap_or(letters.len());
-    Some(letters.split_at(at))
+    let first = command.split_whitespace().find(|word| !ahead(word));
+    matches!(first.and_then(|word| tokens(word).next()), Some("env" | "printenv"))
 }
 
 /// Whether a command is one of [`READS`] alone, with no other options than the ones listed there.
@@ -383,7 +362,8 @@ fn known_read(command: &str) -> bool {
     let Some((_, letters, number, long)) = READS.iter().find(|read| read.0 == name) else {
         return false;
     };
-    let Some(words) = words(command) else {
+    let commands = commands(command);
+    let Some([words]) = commands.as_deref() else {
         return false;
     };
     let args: Vec<&str> = words.iter().skip(taken).map(String::as_str).collect();
@@ -392,22 +372,39 @@ fn known_read(command: &str) -> bool {
         && !patch(&name, &args)
 }
 
-/// The words of a command without [`SPECIAL`] characters, their quotes taken off and empty ones
-/// left out; `None` when a quote is not closed.
-fn words(command: &str) -> Option<Vec<String>> {
-    let mut words = Vec::new();
-    let mut word: Option<String> = None;
-    let mut quote = None;
-    for c in command.chars() {
-        match quote {
-            Some(open) if c == open => quote = None,
-            None if c == '\'' || c == '"' => quote = Some(c),
-            None if c == ' ' => words.extend(word.take()),
-            _ => word.get_or_insert_default().push(c),
-        }
+/// The commands of a text and their words, without the quotes; `None` when they are not sure: a quote
+/// holds less than a word or the value of an option, or there is a comment, a redirection, a
+/// backslash or a command in a command.
+fn commands(text: &str) -> Option<Vec<Vec<String>>> {
+    if text.contains(['\\', '`', '<', '>']) || text.contains("$(") {
+        return None;
     }
-    words.extend(word);
-    quote.is_none().then_some(words)
+    let ends = |c: char| c.is_whitespace() || ";|&".contains(c);
+    let mut commands = vec![Vec::new()];
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        if ends(first) {
+            if ";|&\n".contains(first) {
+                commands.push(Vec::new());
+            }
+            rest = &rest[first.len_utf8()..];
+            continue;
+        }
+        let end = rest.find(|c| ends(c) || "'\"".contains(c)).unwrap_or(rest.len());
+        let (plain, mut behind) = rest.split_at(end);
+        let mut held = "";
+        let mut sure = !plain.starts_with('#');
+        if let Some(quote) = behind.chars().next().filter(|c| !ends(*c)) {
+            (held, behind) = behind[1..].split_once(quote)?;
+            sure &= (plain.is_empty() || plain.ends_with('=')) && !behind.starts_with(|c| !ends(c));
+        }
+        if !sure {
+            return None;
+        }
+        commands.last_mut()?.push(format!("{plain}{held}"));
+        rest = behind;
+    }
+    Some(commands)
 }
 
 /// Whether a word is no option, or one of these. A value is a word of its own: `-n 5`, not `-n5`.
@@ -428,13 +425,16 @@ fn option(word: &str, letters: &str, number: bool, long: &[&str]) -> bool {
 /// under names that [`SECRET`] does not list (`.npmrc`, `.zshrc`, `.docker`), and ripgrep reads
 /// hidden files once it is pointed at them.
 fn hidden(word: &str) -> bool {
-    dotted(word) || word.split('/').any(|part| part == "proc")
+    dotted(word) || word.split(['/', ':']).any(|part| part == "proc" || dot(part))
 }
 
 /// Whether some part of a path begins with a dot, but for `.` and `..`.
 fn dotted(word: &str) -> bool {
-    word.split(['/', ':', '=', ',', '{', '<', '>'])
-        .any(|part| part.starts_with('.') && part != "." && part != "..")
+    word.split(['/', ':', '=', ',', '{', '<', '>']).any(dot)
+}
+
+fn dot(part: &str) -> bool {
+    part.starts_with('.') && part != "." && part != ".."
 }
 
 /// Whether git would print a patch, or a file by its id. A patch shows files that nobody named, a

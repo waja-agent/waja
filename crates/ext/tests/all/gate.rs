@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
@@ -134,7 +134,7 @@ fn known_reads_run_at_once() {
             "du -sh .",
             "  ls   ../x  ",
             "cat บันทึก.txt 'ภาพ 1.txt'",
-            "cat '' a'b'\"c\"",
+            "cat '' 'a b' \"c\"",
             "tail -n +5 log",
             "head -n -5 log",
             "grep -n -A 3 foo a",
@@ -182,6 +182,23 @@ fn anything_else_is_asked_for() {
             "! ls",
         ],
     );
+}
+
+/// All of the program runs on one thread, which waits while a text is judged.
+#[test]
+fn a_long_text_is_judged_in_no_time() {
+    for (line, expected) in [
+        ("rg x ", None),
+        ("grep 'a b' x\n", Some(Reason::Change)),
+        ("grep -rn 'a b' x\n", Some(Reason::Change)),
+        ("echo \"$(ls 'a')\" .a\n", Some(Reason::Change)),
+    ] {
+        let text = line.repeat(200_000 / line.len());
+        let began = Instant::now();
+        assert_eq!(judged(&text), expected, "{line:?}");
+        let took = began.elapsed();
+        assert!(took < Duration::from_secs(2), "{line:?} took {took:?}");
+    }
 }
 
 /// Every letter and digit is tried as an option of every command: only those of the table pass.
@@ -455,6 +472,28 @@ fn a_grep_through_more_than_named_folders_is_a_secret() {
             "grep KEY \\\n  -r .",
             "grep -rn KEY 2>/dev/null",
             "grep -rn KEY > found",
+            "grep 2>/dev/null -rn KEY .",
+            "grep -rn KEY # src",
+            "find . -type d -exec grep -rn KEY {} +",
+            // quotes and backslashes hide nothing
+            "grep foo\\|bar -rn .",
+            "grep -e'foo|bar' -rn .",
+            "grep 'foo|bar' -rn .",
+            "bash -c \"grep \\\"foo|bar\\\" -rn .\"",
+            "'grep' \"-rn\" KEY .",
+            "(grep -rn KEY .)",
+            "gr''ep -rn KEY .",
+            "grep -'r'n KEY .",
+            "grep -rn KEY\nls a",
+            // the folders are named, but the text is not surely split
+            "bash -c 'grep -rn \"foo bar\" src'",
+            "grep -rn foo src 2>/dev/null",
+            "grep -rn foo\\|bar src",
+            "grep -rn a'b c' src",
+            "grep -rn foo `cat a`",
+            "grep -rn $(cat a) src",
+            "grep -rn --regexp=foo src",
+            "grep -rn --line-number foo src",
         ],
     );
     all_are(
@@ -464,19 +503,26 @@ fn a_grep_through_more_than_named_folders_is_a_secret() {
             "grep -rn foo ./src tests/",
             "grep -rn 'foo bar' src",
             "grep -rnE \"a|b\" src | head -5",
-            "grep -rn /api src 2>/dev/null",
+            "grep -rn \"foo bar\" src tests | head -20",
+            "cd ui && grep -rn foo src",
+            "ls\ngrep -rn foo src",
+            "grep -rn /api src",
             "grep -rn -A 3 foo src",
             "grep -rn --include=*.rs foo src",
+            "grep -rn --include='*.rs' --exclude-dir=a foo src",
             "grep -rn -e foo src",
-            "grep -rn --file=words src",
             "grep -rn foo \\\n  src",
-            "grep -rn -- foo src",
-            "bash -c 'grep -rn \"foo bar\" src'",
-            "grep --recursive --line-number foo src",
+            "grep --recursive foo src",
+            "rm -rf a; grep foo /b",
+            "ls | xargs -r grep foo",
+            "git commit -m 'the grep' && cp -r a b",
             "grep -rn foo src; ls .",
             "grep -n foo a.rs && cp -r . /tmp/x",
             "cat a | grep -v foo",
             "grep -A3 -error .",
+            "cp -r src/grep.rs a",
+            "cp -r a-grep a",
+            "./grep -r a",
         ],
     );
     none_is_a_secret(&["grep -n foo\"bar baz\" a", "grep -n recursion ."]);
@@ -498,6 +544,16 @@ fn a_ripgrep_that_reads_hidden_files_is_a_secret() {
             "rg --no-ignore-vcs x",
             "ls && rg --hidden x | head",
             "rg x \\\n  --hidden",
+            "/opt/homebrew/bin/rg --hidden x",
+            "rg 2>/dev/null --hidden KEY",
+            "rg x | sort -u", // it may be an option of `rg`
+            // quotes and backslashes hide nothing
+            "bash -c \"rg \\\"foo|bar\\\" --hidden\"",
+            "rg -e'foo|bar' --hidden",
+            "rg foo\"(a|b)\" --hidden",
+            "rg foo\\|bar --hidden",
+            "rg x --hid''den",
+            "r''g --hidden x",
         ],
     );
     all_are(
@@ -506,8 +562,12 @@ fn a_ripgrep_that_reads_hidden_files_is_a_secret() {
             "rg -t rust x",
             "rg -trust x",
             "rg -g'!build' x",
-            "rg x | sort -u",
             "rg --no-heading x",
+            "cargo run -u",
+            "a --rg-x -u",
+            "my_rg -u",
+            "cp src/rg.rs a -u",
+            "rg x | cut -d. -f1",
         ],
     );
 }
@@ -637,6 +697,10 @@ fn a_known_read_that_comes_to_a_hidden_file_is_asked_for() {
             "rg -t sh KEY .",
             "rg -t all KEY .",
             "rg KEY /proc/self",
+            "git show HEAD:proc/a",
+            "cat .=x",
+            "cat ./.,x",
+            "cat a=.b",
         ],
     );
     all_are(
