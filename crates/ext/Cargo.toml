@@ -7,3 +7,11 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+regex-lite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+waja-ai = { path = "../ai" }
+waja-core = { path = "../core" }
+waja-util = { path = "../util" }
