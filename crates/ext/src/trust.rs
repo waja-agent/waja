@@ -78,8 +78,8 @@ fn trust_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
 
 /// `trust` and `trust off` decide every project folder from here upward, with `only <folder>` that
 /// one alone. A terminal session starts again with what changed. A program that was asked from
-/// outside, as by a front end, goes on: `AGENTS.md` is looked up for each message, and the skills,
-/// settings and plugins of the folder count from the next program on.
+/// outside, as by a front end, goes on: the `AGENTS.md` and the prompts of the folder are looked up
+/// for each message, and its skills, settings and plugins count from the next program on.
 fn trust(app: &App, args: &str) -> Result<()> {
     let (on, rest) = match commands::word(args) {
         ("off", rest) => (false, rest),

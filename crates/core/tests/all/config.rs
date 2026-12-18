@@ -1,6 +1,6 @@
 //! Port of the `config` tests of `tests/test_llm.py::LlmTest`, plus the Rust-only contracts.
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -347,6 +347,62 @@ fn what_set_env_keeps_is_read_back_the_same() {
         assert!(config::set_env(&app, name, "1").is_err(), "{name:?}");
         assert_eq!(std::fs::read(own.join(".env")).unwrap(), file, "{name:?}");
     }
+}
+
+#[test]
+fn set_env_writes_through_a_link() {
+    let world = World::new();
+    let (app, own) = start(&world);
+    let link = own.join(".env");
+    let files = world.dir.path().join("dotfiles");
+    std::fs::create_dir(&files).unwrap();
+    let file = files.join("waja-env");
+    std::fs::write(&file, "A=1\nK=old\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    symlink("waja-env", files.join("env")).unwrap(); // a link to a link
+    symlink(files.join("env"), &link).unwrap();
+    let names = |folder: &Path| std::fs::read_dir(folder).unwrap().count();
+    let before = (names(&own), names(&files));
+
+    config::set_env(&app, "K", "new").unwrap();
+    assert_eq!(std::fs::read_link(&link).unwrap(), files.join("env"));
+    assert_eq!(std::fs::read_link(files.join("env")).unwrap(), Path::new("waja-env"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "A=1\nK=new\n");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(config::env(&app).unwrap()["K"], "new");
+    assert_eq!((names(&own), names(&files)), before, "no other file is left");
+}
+
+#[test]
+fn set_env_refuses_a_link_that_leads_nowhere() {
+    let world = World::new();
+    let (app, own) = start(&world);
+    let link = own.join(".env");
+    for target in [world.dir.path().join("nowhere"), link.clone()] {
+        symlink(&target, &link).unwrap();
+        let error = config::set_env(&app, "K", "secret-1").unwrap_err().to_string();
+        assert!(error.starts_with(&format!("{}: ", link.display())), "{error}");
+        assert!(!error.contains("secret-1"), "{error}");
+        assert_eq!(std::fs::read_link(&link).unwrap(), target, "the link stays");
+        assert!(!world.dir.path().join("nowhere").exists());
+        std::fs::remove_file(&link).unwrap();
+    }
+}
+
+#[test]
+fn set_env_leaves_a_file_of_another_owner_alone() {
+    let other = Path::new("/etc/hosts");
+    if std::fs::File::options().append(true).open(other).is_ok() {
+        return; // whoever runs this may write everywhere: there is no file to be refused
+    }
+    let world = World::new();
+    let (app, own) = start(&world);
+    let before = std::fs::read(other).unwrap();
+    symlink(other, own.join(".env")).unwrap();
+    let error = config::set_env(&app, "K", "secret-1").unwrap_err().to_string();
+    assert!(!error.contains("secret-1"), "{error}");
+    assert_eq!(std::fs::read_link(own.join(".env")).unwrap(), other);
+    assert_eq!(std::fs::read(other).unwrap(), before);
 }
 
 #[test]

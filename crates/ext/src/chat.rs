@@ -121,12 +121,21 @@ fn setup(setup: &mut Setup) -> Result<()> {
         said.and(ended)
     });
     setup.after(&builtins::CLEANUP, 0, |app, call| {
-        // a cleanup deletes the old chats, each with all its folder holds
-        let found = old(app, call.args)?;
-        for id in &found {
-            fs::remove_dir_all(folder(app, id)?)?;
+        // a cleanup deletes the old chats, each with all its folder holds. One that cannot be
+        // removed may stay for good: the others are deleted all the same
+        let mut deleted = 0;
+        let mut failed = None;
+        for id in old(app, call.args)? {
+            let folder = folder(app, &id)?;
+            match discard(&folder) {
+                Ok(()) => deleted += 1,
+                Err(error) => {
+                    failed.get_or_insert(format!("{} could not be removed: {error}", folder.display()));
+                }
+            }
         }
-        ui::write(app, &format!("Chats deleted: {}", found.len()))
+        ui::write(app, &format!("Chats deleted: {deleted}"))?;
+        failed.map_or(Ok(()), |why| Err(Error::Runtime(why)))
     });
     Ok(())
 }
@@ -356,6 +365,45 @@ pub fn write_meta(app: &App, info: &Settings) -> Result<()> {
     write_atomic(&file, serde_json::to_string_pretty(info)?.as_bytes())
 }
 
+/// The meta of a saved chat. A folder whose `meta.json` names another chat is none.
+pub fn stored(app: &App, id: &str) -> Result<Settings> {
+    let file = folder(app, id)?.join("meta.json");
+    if !file.is_file() {
+        return Err(Error::Lookup(format!("No chat with the id '{id}'")));
+    }
+    match serde_json::from_str(&fs::read_to_string(file)?) {
+        Ok(Value::Object(meta)) if meta.get("id").and_then(Value::as_str) == Some(id) => Ok(meta),
+        _ => Err(Error::Runtime(format!("Invalid chat {id}"))),
+    }
+}
+
+/// Removes the folder of a chat with all it holds, and nothing that a link in it leads to.
+/// `meta.json` goes first: what is left of the folder when something cannot be removed, or the
+/// process ends, is no chat. What cannot be removed keeps nothing else; the first error is given.
+pub fn discard(folder: &Path) -> std::io::Result<()> {
+    if !folder.is_symlink() {
+        let _ = fs::remove_file(folder.join("meta.json")); // if it cannot go, `remove` tells why
+    }
+    remove(folder)
+}
+
+/// Removes a file, a link, or a folder with as much of what it holds as can be removed.
+fn remove(path: &Path) -> std::io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return fs::remove_file(path);
+    }
+    let mut failed = None;
+    for entry in fs::read_dir(path)? {
+        if let Err(error) = entry.and_then(|entry| remove(&entry.path())) {
+            failed.get_or_insert(error);
+        }
+    }
+    match failed {
+        Some(error) => Err(error),
+        None => fs::remove_dir(path),
+    }
+}
+
 /// Sets a chat field, or removes it with `None`. Only a chat already on disk is saved.
 pub fn update(app: &App, key: &str, value: Option<Value>) -> Result<()> {
     if key == "id" {
@@ -502,7 +550,7 @@ pub fn chats(app: &App) -> Vec<Listed> {
     let mut found = Vec::new();
     for id in folders(app) {
         let Ok(path) = folder(app, &id) else { continue };
-        if !path.join("meta.json").is_file() {
+        if stored(app, &id).is_err() {
             continue;
         }
         let Ok(inputs) = history(&path) else { continue };

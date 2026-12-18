@@ -18,7 +18,7 @@ use waja_core::boot::{self, Table};
 use waja_core::config::Settings;
 use waja_core::hooks::Setup;
 use waja_core::testing::{World, run};
-use waja_core::{App, config, kernel, paths};
+use waja_core::{App, commands, config, kernel, paths};
 use waja_ext::tools::{self, Tool, ToolResult};
 use waja_ext::{chat, llm, session};
 use waja_protocol::{
@@ -1746,6 +1746,101 @@ fn deleting_a_chat_that_is_a_link_leaves_what_it_leads_to() {
     assert_eq!(tree(&outside), before);
 }
 
+/// The folders of `chats` but for that of the chat `two`.
+fn left_of_one(world: &World) -> Vec<PathBuf> {
+    let found = fs::read_dir(home(world).join("chats")).unwrap();
+    let found = found.map(|entry| entry.unwrap().path());
+    found.filter(|path| !path.ends_with("two")).collect()
+}
+
+/// The chat `one` is gone for whoever lists or opens chats, `two` is there, and the folder `left`
+/// is no chat either: opening it gives the error `why`, with its name for `{left}`.
+fn only_two_is_a_chat(world: &World, left: &Path, why: &str) {
+    let ids: Vec<String> = listed(world).into_iter().map(|(id, ..)| id).collect();
+    assert_eq!(ids, ["two"]);
+    let left = left.file_name().unwrap().to_str().unwrap();
+    let why = format!("Error: {}\n", why.replace("{left}", left));
+    let table = ask(world, &["resume"]).out;
+    assert!(table.contains("two") && table.lines().count() == 2, "{table}");
+    for argv in [
+        &["query", "chat"][..],
+        &["resume"],
+        &["chat", "delete"],
+        &["chat", "rename"],
+    ] {
+        let of = |id| ask(world, &[argv, &[id]].concat()).error().to_string();
+        assert_eq!(of("one"), "Error: No chat with the id 'one'\n", "{argv:?}");
+        assert_eq!(of(left), why, "{argv:?}");
+    }
+}
+
+#[test]
+fn a_chat_that_cannot_be_deleted_whole_is_no_chat_any_more() {
+    let world = World::new();
+    if ignores_modes(&world) {
+        return;
+    }
+    let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    for (id, time) in [("one", 1_700_000_001), ("two", 1_700_000_000)] {
+        save_chat(&world, id, json!({"title": id}), &[id], Some(&[user("a secret")]), time);
+    }
+    let folder = home(&world).join("chats/one");
+    for dir in ["a", "skills/a", "skills/m", "skills/z", "z"] {
+        fs::create_dir_all(folder.join(dir)).unwrap();
+        fs::write(folder.join(dir).join("file"), "x").unwrap();
+    }
+    mode(&folder.join("skills/m"), 0o500);
+
+    let said = ask(&world, &["chat", "delete", "one"]);
+    let left = left_of_one(&world);
+    let [left] = &left[..] else { panic!("{left:?}") };
+    assert_eq!(
+        said.error(),
+        format!(
+            "Error: The chat one is deleted, but {} could not be removed: Permission denied (os error 13)\n",
+            left.display()
+        )
+    );
+    let kept: Vec<PathBuf> = tree(left).into_keys().collect();
+    assert_eq!(
+        kept,
+        ["skills", "skills/m", "skills/m/file"].map(PathBuf::from),
+        "all that can go is gone"
+    );
+    assert_ne!(*left, folder);
+    only_two_is_a_chat(&world, left, "No chat with the id '{left}'");
+    mode(&left.join("skills/m"), 0o700);
+}
+
+#[test]
+fn what_is_left_with_its_meta_is_no_chat_either() {
+    let world = World::new();
+    if ignores_modes(&world) {
+        return;
+    }
+    let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    for (id, time) in [("one", 1_700_000_001), ("two", 1_700_000_000)] {
+        save_chat(&world, id, json!({}), &[id], Some(&[user("a")]), time);
+    }
+    let folder = home(&world).join("chats/one");
+    fs::create_dir(folder.join("uploads")).unwrap();
+    fs::write(folder.join("uploads/file"), "x").unwrap();
+    mode(&folder, 0o500); // nothing in it can go, nor its `meta.json`
+
+    let said = ask(&world, &["chat", "delete", "one"]);
+    let left = left_of_one(&world);
+    let [left] = &left[..] else { panic!("{left:?}") };
+    let told = format!(
+        "Error: The chat one is deleted, but {} could not be removed: ",
+        left.display()
+    );
+    assert!(said.error().starts_with(&told), "{}", said.err);
+    assert!(left.join("meta.json").is_file());
+    assert!(!left.join("uploads/file").exists(), "what can go is gone");
+    only_two_is_a_chat(&world, left, "Invalid chat {left}");
+    mode(left, 0o700);
+}
+
 #[test]
 fn only_a_saved_chat_is_renamed_or_deleted() {
     let world = World::new();
@@ -1780,6 +1875,31 @@ fn only_a_saved_chat_is_renamed_or_deleted() {
     }
     assert_eq!(tree(&home(&world).join("chats")), before);
     assert!(!home(&world).join("locks").exists(), "no lock for what is no chat");
+}
+
+#[test]
+fn a_name_given_before_the_first_save_is_kept_with_it() {
+    let world = World::new();
+    world.input.set_tty(true);
+    world.out.set_tty(true);
+    let (app, _) = launch(&world, &[], None, &[], None);
+    run(async {
+        kernel::start(&app).await.unwrap();
+        world.out.take();
+        let id = chat::open_id(&app).unwrap();
+        let command = async |line: &str| commands::run(&app, line).await.map_err(|error| error.to_string());
+        let refused = command(&format!("/chat rename {id}")).await;
+        assert_eq!(refused.unwrap_err(), "Give the name behind the id");
+        command(&format!("/chat rename {id} Named early")).await.unwrap();
+        assert_eq!(world.out.take(), DONE);
+        assert!(!home(&world).join("chats").exists(), "a name alone saves no chat");
+        let refused = command(&format!("/chat delete {id}")).await;
+        assert_eq!(refused.unwrap_err(), format!("The chat {id} is open here"));
+        // the first message saves it; that no model is set comes behind that
+        kernel::message(&app, "hello").await.unwrap_err();
+        let meta = read_json(&chat_file(&world, &id, "meta.json"));
+        assert_eq!(meta["title"], "Named early");
+    });
 }
 
 #[test]
@@ -1823,16 +1943,16 @@ fn a_change_that_cannot_be_written_is_not_made() {
     let folder = home(&world).join("chats/one");
     let before = tree(&folder);
     mode(&folder, 0o500);
-    for argv in [&["chat", "rename", "one", "New"][..], &["chat", "delete", "one"]] {
-        assert!(ask(&world, argv).error().contains("denied"), "{argv:?}");
-    }
-    assert_eq!(tree(&folder), before);
+    let said = ask(&world, &["chat", "rename", "one", "New"]);
     mode(&folder, 0o700);
+    assert!(said.error().contains("denied"), "{}", said.err);
+    assert_eq!(tree(&folder), before);
+    // a chat that cannot be moved away is not deleted
     let chats = home(&world).join("chats");
     mode(&chats, 0o500);
     let said = ask(&world, &["chat", "delete", "one"]);
     mode(&chats, 0o700);
-    assert!(said.error().contains("denied"), "{}", said.err);
+    assert_eq!(said.error(), "Error: Permission denied (os error 13)\n");
     assert_eq!(tree(&folder), before, "not one of its files is gone");
     assert_eq!(fs::read_dir(&chats).unwrap().count(), 1);
     // in the program that has it open, the name does not come back with the next save either

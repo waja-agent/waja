@@ -289,6 +289,77 @@ fn lines_split_only_at_newlines() {
 }
 
 #[test]
+fn a_folder_whose_meta_is_of_another_chat_is_not_listed() {
+    let t = chat();
+    let (app, chats) = (&t.app, t.app.home().join("chats"));
+    let (one, two) = (written(app, &["one"], 1000, 0), written(app, &["two"], 2000, 0));
+    fs::rename(chats.join(&two), chats.join("moved")).unwrap();
+    for folder in [chats.join(&one), chats.join("moved")] {
+        for entry in fs::read_dir(&folder).unwrap() {
+            touch(&entry.unwrap().path(), 1000, 0);
+        }
+        touch(&folder, 1000, 0);
+    }
+    let ids: Vec<String> = chat::chats(app).into_iter().map(|chat| chat.id).collect();
+    assert_eq!(ids, [one]);
+    assert!(chat::load(app, "moved", true).is_err(), "nor is it opened");
+    assert!(
+        chat::old(app, 15).unwrap().contains(&"moved".to_string()),
+        "`cleanup` finds it"
+    );
+}
+
+#[test]
+fn cleanup_goes_on_past_a_folder_that_cannot_be_removed() {
+    let t = chat();
+    let app = &t.app;
+    let old = u64::try_from(app.now()).unwrap() - 40 * 86400;
+    let folders = ["a", "b", "c"].map(|id| {
+        chat::write(app, &chat::fresh(app, id), &[], Some(&[])).unwrap();
+        let folder = chat::folder(app, id).unwrap();
+        for name in ["uploads", "zeta"] {
+            fs::create_dir(folder.join(name)).unwrap();
+            fs::write(folder.join(name).join("file"), "x").unwrap();
+        }
+        folder
+    });
+    let age = |folder: &Path| {
+        for entry in fs::read_dir(folder).unwrap() {
+            touch(&entry.unwrap().path(), old, 0);
+        }
+        touch(folder, old, 0);
+    };
+    let locked = folders[1].join("uploads");
+    let mode = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    if fs::write(locked.join("probe"), "").is_ok() {
+        return; // whoever runs this ignores modes: there is no folder it cannot remove
+    }
+    folders.iter().for_each(|folder| age(folder));
+    let why = match commands::cleanup(app, 15) {
+        Err(Error::Runtime(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    let left = folders[1].display();
+    assert_eq!(
+        why,
+        format!("{left} could not be removed: Permission denied (os error 13)")
+    );
+    assert_eq!(t.world.out.take(), "Chats deleted: 2\n");
+    assert_eq!(folders.each_ref().map(|folder| folder.exists()), [false, true, false]);
+    let names = fs::read_dir(&folders[1])
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    assert_eq!(names.collect::<Vec<_>>(), ["uploads"], "what can go is gone");
+    assert_eq!(chat::chats(app), [], "and the rest is no chat");
+    mode(0o700);
+    age(&folders[1]);
+    commands::cleanup(app, 15).unwrap();
+    assert_eq!(t.world.out.text(), "Chats deleted: 1\n");
+    assert!(!folders[1].exists());
+}
+
+#[test]
 fn what_is_not_a_chat_is_refused() {
     let t = chat();
     for id in ["../x", "nochat", "", "a/b", "a b"] {

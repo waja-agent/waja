@@ -1,7 +1,8 @@
 //! The commands a front end runs as short processes, beside the long ones that each hold a chat.
 //! Each prints one line of JSON, a [`waja_protocol::Query`], and asks nothing. `query` prints what
 //! the front end shows. It only reads: it makes no chat, writes no file and holds no chat. `chat`
-//! and `key` change one thing and answer `ok` once it is on disk; an error changed nothing.
+//! and `key` change one thing and answer `ok` once it is on disk. An error changed nothing, but for
+//! the one that says that a chat is deleted and that something of its folder could not be removed.
 
 use std::fs;
 
@@ -133,18 +134,6 @@ fn input_taken(app: &App) -> bool {
 
 // ---- chats ----
 
-/// The `meta.json` of a saved chat.
-fn meta(app: &App, id: &str) -> Result<Settings> {
-    let file = chat::folder(app, id)?.join("meta.json");
-    if !file.is_file() {
-        return Err(Error::Lookup(format!("No chat with the id '{id}'")));
-    }
-    match serde_json::from_str(&fs::read_to_string(file)?) {
-        Ok(Value::Object(meta)) if meta.get("id").and_then(Value::as_str) == Some(id) => Ok(meta),
-        _ => Err(Error::Runtime(format!("Invalid chat {id}"))),
-    }
-}
-
 fn text(meta: &Settings, key: &str) -> String {
     meta.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
 }
@@ -167,7 +156,7 @@ fn chats(app: &App) -> Vec<ChatItem> {
     chat::chats(app)
         .into_iter()
         .filter_map(|listed| {
-            let meta = meta(app, &listed.id).ok()?;
+            let meta = chat::stored(app, &listed.id).ok()?;
             Some(ChatItem {
                 title: title(&meta, &listed.last),
                 cwd: text(&meta, "cwd"),
@@ -180,7 +169,7 @@ fn chats(app: &App) -> Vec<ChatItem> {
 }
 
 fn transcript(app: &App, id: &str) -> Result<Transcript> {
-    let meta = meta(app, id)?;
+    let meta = chat::stored(app, id)?;
     let last = chat::chats(app)
         .into_iter()
         .find(|listed| listed.id == id)
@@ -530,9 +519,13 @@ fn folder(app: &App) -> Vec<FolderItem> {
 // ---- what changes something ----
 
 /// Gives a chat a name: the one behind its id, else a line of the input. The time of the chat and
-/// its place in the list stay.
+/// its place in the list stay. The name of the chat that is open here counts at once, and is
+/// written with its first save when it is not saved yet.
 async fn rename(app: &App, id: &str, name: &str) -> Result<()> {
-    meta(app, id)?; // an error ahead of asking for a name
+    let open = chat::open_id(app).as_deref() == Some(id);
+    if !open {
+        chat::stored(app, id)?; // an error ahead of asking for a name
+    }
     let given = if !name.is_empty() {
         name.to_string()
     } else if input_taken(app) || app.stdin().is_tty() {
@@ -541,14 +534,14 @@ async fn rename(app: &App, id: &str, name: &str) -> Result<()> {
         ui::read_line(app).await?.unwrap_or_default()
     };
     let name = checked(&given)?;
-    if chat::open_id(app).as_deref() == Some(id) {
+    if open {
         let before = chat::meta(app).get("title").cloned();
         return chat::update(app, "title", Some(name.into())).inspect_err(|_| {
             let _ = chat::update(app, "title", before); // the next save would write the name
         });
     }
     let _lock = session::lock(app, id)?;
-    let mut meta = meta(app, id)?; // as it is now that nobody else changes it
+    let mut meta = chat::stored(app, id)?; // as it is now that nobody else changes it
     meta.insert("title".into(), name.into());
     chat::write_meta(app, &meta)
 }
@@ -574,17 +567,21 @@ fn delete(app: &App, id: &str) -> Result<()> {
     if chat::open_id(app).as_deref() == Some(id) {
         return Err(Error::Runtime(format!("The chat {id} is open here")));
     }
-    meta(app, id)?; // no lock file for what is no chat
+    chat::stored(app, id)?; // no lock file for what is no chat
     let _lock = session::lock(app, id)?;
-    meta(app, id)?; // it may be gone by now
-    // the chat goes at once or not at all, also for whoever reads it meanwhile. What a crash leaves
-    // of it is no chat under the fresh id, and `cleanup` deletes it
+    chat::stored(app, id)?; // it may be gone by now
+    // With this move the chat is gone, at once for whoever reads it meanwhile; until then nothing
+    // has changed. What an error or a crash leaves under the fresh id has no `meta.json`, or one that
+    // names another chat: it is not listed and cannot be opened, and `cleanup` tries again to
+    // remove it once nothing was written to it for the days it is given.
     let (folder, away) = (chat::folder(app, id)?, chat::folder(app, &chat::identifier())?);
     fs::rename(&folder, &away)?;
-    fs::remove_dir_all(&away).inspect_err(|_| {
-        let _ = fs::rename(&away, &folder); // the error to tell is the first one
-    })?;
-    Ok(())
+    chat::discard(&away).map_err(|error| {
+        let left = away.display();
+        Error::Runtime(format!(
+            "The chat {id} is deleted, but {left} could not be removed: {error}"
+        ))
+    })
 }
 
 /// Keeps the key of a provider, a line of the input, in the variable that the config names for it.

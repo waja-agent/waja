@@ -238,8 +238,12 @@ pub fn set_env(app: &App, name: &str, value: &str) -> Result<()> {
         )));
     }
     app.set_env(name, Some(value));
-    let file = local(app).unwrap_or_else(|| paths::personal(app, None)).join(".env");
+    let mut file = local(app).unwrap_or_else(|| paths::personal(app, None)).join(".env");
     let _lock = paths::locked(app)?;
+    if file.is_symlink() {
+        // the file it leads to is written: the link stays, and nothing old is kept behind it
+        file = std::fs::canonicalize(&file).map_err(|error| Error::Runtime(format!("{}: {error}", file.display())))?;
+    }
     let mut lines = Vec::new();
     if file.exists() {
         set_private(&file)?;
