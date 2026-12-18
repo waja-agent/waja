@@ -460,23 +460,35 @@ async fn respond(app: &App) -> Result<()> {
         };
         cuts = 0;
         count(app, llm::usage(app))?;
-        keep(app, answer.clone())?;
-        if let Some(text) = answer
-            .get("content")
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty())
-        {
-            say(app, text)?;
-        }
-        state(app, "")?;
         let calls = match answer.get("tool_calls") {
             Some(Value::Array(calls)) => calls.clone(),
             _ => Vec::new(),
         };
-        tools::group(app, calls.len())?;
+        // from the moment the answer is in the conversation, every one of its calls gets a result
+        let begun = keep(app, answer.clone()).and_then(|()| {
+            if let Some(text) = answer
+                .get("content")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+            {
+                say(app, text)?;
+            }
+            state(app, "")?;
+            tools::group(app, calls.len())
+        });
+        if let Err(error) = begun {
+            if holds(app, &calls) {
+                let ended = format!("Error: {error}");
+                for call in &calls {
+                    let _ = keep_result(app, result(call, ended.clone())); // the error that ended the step is the one told
+                }
+            }
+            return Err(error);
+        }
         // all at the same time in this task, each to its end: every call keeps a result, in the order asked
         let results = join_all(calls.iter().map(|call| tools::run(app, call.clone()))).await;
         let mut exit = None;
+        let mut unkept = None;
         for (call, ran) in calls.iter().zip(results) {
             let kept = match ran {
                 Ok(text) => text,
@@ -489,10 +501,15 @@ async fn respond(app: &App) -> Result<()> {
                     text
                 }
             };
-            keep(app, result(call, kept))?;
+            if let Err(error) = keep_result(app, result(call, kept)) {
+                unkept.get_or_insert(error);
+            }
         }
         if let Some(code) = exit {
             return Err(Error::Exit(code));
+        }
+        if let Some(error) = unkept {
+            return Err(error);
         }
         if kernel::cancel(app).is_cancelled() {
             return Err(Error::Interrupted { partial: None });
@@ -509,6 +526,44 @@ async fn respond(app: &App) -> Result<()> {
             return Ok(());
         }
     }
+}
+
+/// Keeps the result of a call; when that fails it is still in the conversation in memory, and the
+/// error is returned.
+fn keep_result(app: &App, result: Message) -> Result<()> {
+    let kept = keep(app, result.clone());
+    if kept.is_err() {
+        let id = result.get("tool_call_id").cloned();
+        let all = messages(app);
+        let missing = !all
+            .borrow()
+            .iter()
+            .any(|message| role(message) == "tool" && message.get("tool_call_id") == id.as_ref());
+        if missing {
+            all.borrow_mut().push(result);
+        }
+    }
+    kept
+}
+
+/// Whether an answer with these calls is in the conversation in memory.
+fn holds(app: &App, calls: &[Value]) -> bool {
+    if calls.is_empty() {
+        return false;
+    }
+    let all = messages(app);
+    let all = all.borrow();
+    all.iter()
+        .rev()
+        .find(|message| role(message) == "assistant")
+        .and_then(|message| message.get("tool_calls"))
+        .and_then(Value::as_array)
+        .is_some_and(|found| found.as_slice() == calls)
+}
+
+/// How deep the work on the conversation is nested now: 0 when none runs.
+pub(crate) fn depth(app: &App) -> u32 {
+    app.state::<State>().depth.get()
 }
 
 /// Waits until no turn and no other work runs, before the next message is taken.

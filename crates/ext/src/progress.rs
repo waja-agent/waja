@@ -27,8 +27,6 @@ pub const PLUGIN: Plugin = Plugin { id: "progress", setup };
 struct State {
     /// Whether a response is shown: the main function of [`BEGIN`] ran.
     shown: Cell<bool>,
-    /// Of the work of the model that runs, one inside the other: the outermost is the response.
-    works: Cell<u32>,
     started: Cell<Option<Instant>>,
     /// In this response: requests to the model, tokens sent, tokens received.
     tokens: Cell<[u64; 3]>,
@@ -39,14 +37,11 @@ struct State {
 
 fn setup(setup: &mut Setup) -> Result<()> {
     setup.before(&agent::WORK, 0, |app, _| {
-        let state = app.state::<State>();
-        state.works.set(state.works.get() + 1);
-        if state.works.get() == 1 { begin(app) } else { Ok(()) }
+        // the outermost work is the response; the agent's depth comes back on every path
+        if agent::depth(app) == 0 { begin(app) } else { Ok(()) }
     });
     setup.after(&agent::WORK, 0, |app, call| {
-        let state = app.state::<State>();
-        state.works.set(state.works.get().saturating_sub(1));
-        if state.works.get() > 0 || !state.shown.get() {
+        if agent::depth(app) > 0 || !app.state::<State>().shown.get() {
             return Ok(());
         }
         let outcome = match &call.error {
@@ -128,8 +123,10 @@ pub fn line(app: &App, outcome: &str) -> String {
     format!("{icon} {outcome} {}", facts.join(" "))
 }
 
-/// A response starts, and its clock runs.
+/// A response starts, and its clock runs. Until its main function runs nothing is shown, also of
+/// a response before that never ended.
 fn begin(app: &App) -> Result<()> {
+    app.state::<State>().shown.set(false);
     BEGIN.call(app, (), |app, ()| {
         let state = app.state::<State>();
         state.shown.set(true);

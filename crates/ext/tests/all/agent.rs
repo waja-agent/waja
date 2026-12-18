@@ -756,3 +756,98 @@ fn a_note_in_the_session_is_told_with_the_next_message() {
         ])
     );
 }
+
+#[test]
+fn a_complete_last_line_without_a_line_feed_stays_and_gets_one() {
+    let t = start(Vec::new(), json!({}), Some(with_shout));
+    let whole = [
+        json!({"role": "system", "content": "s"}),
+        json!({"role": "user", "content": "hi"}),
+    ];
+    let text = lines(&whole);
+    let file = stored(&t, "nofeed", text.trim_end_matches('\n'));
+    chat::load(&t.app, "nofeed", false).unwrap();
+    assert_eq!(conversation(&t.app), whole);
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}
+
+/// Fails once, the first time it is asked to.
+#[derive(Default)]
+struct Once(Cell<bool>);
+
+fn once(app: &App) -> Result<()> {
+    if app.state::<Once>().0.replace(true) {
+        Ok(())
+    } else {
+        Err(Error::Runtime("refused once".into()))
+    }
+}
+
+fn fail_quiet_state(setup: &mut Setup) -> Result<()> {
+    with_shout(setup)?;
+    setup.after(
+        &agent::STATE,
+        0,
+        |app, call| if call.args.is_empty() { once(app) } else { Ok(()) },
+    );
+    Ok(())
+}
+
+fn fail_group(setup: &mut Setup) -> Result<()> {
+    with_shout(setup)?;
+    setup.before(&tools::GROUP, 0, |app, _| once(app));
+    Ok(())
+}
+
+/// The calls of the conversation without a result.
+fn unanswered(messages: &[Value]) -> Vec<Value> {
+    let answered: Vec<&Value> = messages.iter().filter_map(|m| m.get("tool_call_id")).collect();
+    messages
+        .iter()
+        .flat_map(|m| m["tool_calls"].as_array().cloned().unwrap_or_default())
+        .filter(|call| !answered.contains(&&call["id"]))
+        .collect()
+}
+
+#[test]
+fn a_step_that_ends_early_still_answers_every_call() {
+    for extra in [fail_quiet_state as fn(&mut Setup) -> Result<()>, fail_group] {
+        let calls = chat_tool_calls(&[("c1", "shout", r#"{"text": "a"}"#), ("c2", "shout", r#"{"text": "b"}"#)]);
+        let t = start(vec![calls, chat_text("fine")], json!({}), Some(extra));
+        assert_eq!(run(answer(&t.app, "go")), Outcome::Failed("refused once".into()));
+        let results: Vec<Value> = conversation(&t.app)
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| m["content"].clone())
+            .collect();
+        assert_eq!(results, [json!("Error: refused once"), json!("Error: refused once")]);
+        assert_eq!(run(answer(&t.app, "next")), Outcome::Done);
+        let sent = request(&t, 1)["messages"].as_array().unwrap().clone();
+        assert!(unanswered(&sent).is_empty(), "{sent:?}");
+    }
+}
+
+fn fail_first_result(setup: &mut Setup) -> Result<()> {
+    with_shout(setup)?;
+    setup.before(&agent::KEEP, 0, |app, call| {
+        if call.args.get("tool_call_id") == Some(&json!("c1")) {
+            once(app)
+        } else {
+            Ok(())
+        }
+    });
+    Ok(())
+}
+
+#[test]
+fn a_result_that_cannot_be_kept_stops_no_other() {
+    let calls = chat_tool_calls(&[("c1", "shout", r#"{"text": "a"}"#), ("c2", "shout", r#"{"text": "b"}"#)]);
+    let t = start(vec![calls], json!({}), Some(fail_first_result));
+    assert_eq!(run(answer(&t.app, "go")), Outcome::Failed("refused once".into()));
+    let results: Vec<(Value, Value)> = conversation(&t.app)
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .map(|m| (m["tool_call_id"].clone(), m["content"].clone()))
+        .collect();
+    assert_eq!(results, [(json!("c1"), json!("A")), (json!("c2"), json!("B"))]);
+}

@@ -109,3 +109,42 @@ fn the_line_tells_the_time_the_model_the_span_and_the_tokens() {
     let shown = t.world.out.text();
     assert_eq!(lines(&shown).last().copied(), Some(expected.as_str()), "{shown:?}");
 }
+
+/// Fails once, the first time it is asked to.
+#[derive(Default)]
+struct Once(std::cell::Cell<bool>);
+
+fn once(app: &waja_core::App) -> Result<()> {
+    if app.state::<Once>().0.replace(true) {
+        Ok(())
+    } else {
+        Err(waja_util::Error::Runtime("refused once".into()))
+    }
+}
+
+fn fail_work_once(setup: &mut Setup) -> Result<()> {
+    with_shout(setup)?;
+    setup.before(&waja_ext::agent::WORK, 0, |app, _| once(app));
+    Ok(())
+}
+
+fn fail_begin_once(setup: &mut Setup) -> Result<()> {
+    with_shout(setup)?;
+    setup.before(&BEGIN, 0, |app, _| once(app));
+    Ok(())
+}
+
+#[test]
+fn a_work_that_failed_before_it_began_leaves_the_next_turn_shown() {
+    for extra in [fail_work_once as fn(&mut Setup) -> Result<()>, fail_begin_once] {
+        let calls = chat_tool_calls(&[("c1", "shout", r#"{"text": "hi"}"#)]);
+        let t = start(vec![calls, chat_text("done")], json!({}), Some(extra));
+        assert!(matches!(run(answer(&t.app, "first")), Outcome::Failed(_)));
+        t.world.out.take();
+        assert_eq!(run(answer(&t.app, "second")), Outcome::Done);
+        let shown = t.world.out.text();
+        let shown = lines(&shown);
+        assert!(shown.contains(&"⬢ hi") && shown.contains(&"done"), "{shown:?}");
+        assert!(shown.last().unwrap().starts_with("✔ Done"), "{shown:?}");
+    }
+}
