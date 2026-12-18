@@ -11,8 +11,8 @@ Verified:
 - The offline suite and the gate pass on macOS arm64: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`. No test touches the network unless `WAJA_LIVE=1`.
 - A turn with several tool calls runs end to end and resumes, in an offline test (`a_turn_with_several_tool_calls_runs_end_to_end_and_resumes`).
 - The `anthropic` and `gemini` providers pass their offline tests.
-- Release build, macOS arm64: 5.9 MB binary, about 8.5 MB peak memory and about 7 ms per start for `waja help` (the first start after a build took 0.42 s).
-- Linux aarch64: the whole test suite passes in a `rust:1.98` container.
+- Release build, macOS arm64: 5.9 MB binary, about 8.5 MB peak memory and about 6 ms per start for `waja help` (the first start after a build took 0.52 s).
+- Linux aarch64: the whole test suite passes in a container, with Rust 1.100.1.
 
 Open:
 
@@ -26,7 +26,7 @@ Open:
 cargo build --release -p waja-cli
 ```
 
-The binary is `target/release/waja`. The toolchain is pinned to Rust 1.98.0 by `rust-toolchain.toml`. Supported: macOS arm64, Linux x86_64 (not yet run, see Status) and aarch64. There is no Windows support.
+The binary is `target/release/waja`. The toolchain is pinned to Rust 1.100.1 by `rust-toolchain.toml`. Supported: macOS arm64, Linux x86_64 (not yet run, see Status) and aarch64. There is no Windows support.
 
 Before a commit:
 

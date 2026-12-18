@@ -23,7 +23,7 @@ These are covered by offline tests that run on every `cargo test --workspace`.
 
 ## Measurements (Task 25)
 
-Machine: Apple M4, macOS 27.2.1 (build 26B131), `uname -m` = `arm64`. Release profile: `lto = "thin"`, `codegen-units = 1`, `strip = true`, `panic` at its default (`unwind`, because `App::register` catches the panic of a plugin).
+Machine: Apple M4, macOS 27.2.1 (build 26B131), `uname -m` = `arm64`. Toolchain: `rustc 1.100.1 (20ddd0171 2026-11-25)`; measured again on 2026-12-18, after the pin was raised from 1.98.0 (with 1.98.0: 5,862,352 bytes, 8,486,912 bytes, 0.42 s and 6.7 ms). Release profile: `lto = "thin"`, `codegen-units = 1`, `strip = true`, `panic` at its default (`unwind`, because `App::register` catches the panic of a plugin).
 
 The built program never ran with the inherited environment: every run used `env -i` and a temporary home.
 
@@ -40,14 +40,14 @@ rm -rf "$B"
 
 | What | Result |
 | --- | --- |
-| Binary size | 5,862,352 bytes |
-| Maximum resident set size | 8,486,912 bytes (two more first starts: 8,454,144 and 8,486,912 bytes) |
-| First start (empty `WAJA_HOME`: the assets are written) | 0.42 s the very first run after the build (cold binary on macOS). Two more first starts with an empty home: 0.01 s each (the resolution of `time -l`) |
-| 20 later starts | 0.133 s in all, mean 6.7 ms per start |
+| Binary size | 5,879,568 bytes |
+| Maximum resident set size | 8,503,296 bytes (two more first starts: 8,503,296 and 8,486,912 bytes) |
+| First start (empty `WAJA_HOME`: the assets are written) | 0.52 s the very first run after the build (cold binary on macOS). Two more first starts with an empty home: 0.01 s each (the resolution of `time -l`) |
+| 20 later starts | 0.116 s in all, mean 5.8 ms per start (a second round of 20: 0.105 s) |
 
 ## Linux aarch64 (Task 25)
 
-Run in a container (linux/arm64) with the repository mounted read-only, the build in `/tmp/target` inside the container, a user that is not root, no variable of the host. Image `rust:1.98` (551 MB, `docker pull --platform linux/arm64 rust:1.98`); the toolchain 1.98.0 of `rust-toolchain.toml` was installed by rustup in the container.
+Run in a container (linux/arm64) with the repository mounted read-only, the build in `/tmp/target` inside the container, a user that is not root, no variable of the host. Image `rust:1.98` (551 MB, `docker pull --platform linux/arm64 rust:1.98`); the toolchain 1.100.1 of `rust-toolchain.toml` was installed by rustup in the container. Run again on 2026-12-18, after the pin was raised from 1.98.0.
 
 ```bash
 docker run --rm --platform linux/arm64 --user 1000:1000 \
@@ -56,26 +56,26 @@ docker run --rm --platform linux/arm64 --user 1000:1000 \
   rust:1.98 sh -c 'mkdir -p /tmp/home && uname -m && rustc --version && cargo test --workspace --locked 2>&1 | grep -E "Running|Doc-tests|test result|FAILED|failed|panicked|error"'
 ```
 
-Result: `uname -m` = `aarch64`, `rustc 1.98.0 (88d9e12ae 2026-08-18)`. No test failed. Same counts as on macOS:
+Result: `uname -m` = `aarch64`, `rustc 1.100.1 (20ddd0171 2026-11-25)`. No test failed. Same counts as on macOS:
 
 | Crate | Unit tests | Tests in `tests/all` |
 | --- | --- | --- |
-| `waja-ai` | 2 passed | 86 passed |
+| `waja-ai` | 3 passed | 86 passed |
 | `waja-ai-replay` | 0 | 12 passed |
-| `waja-cli` | 2 passed | 15 passed |
-| `waja-core` | 1 passed | 68 passed |
-| `waja-ext` | 0 | 237 passed |
+| `waja-cli` | 2 passed | 20 passed |
+| `waja-core` | 1 passed | 69 passed |
+| `waja-ext` | 0 | 246 passed |
 | `waja-plugins` | 0 | 42 passed |
 | `waja-pty` | 0 | 18 passed (real bash in a PTY) |
-| `waja-util` | 1 passed | 22 passed |
+| `waja-util` | 2 passed | 22 passed |
 
-Doc tests: 0 in every crate. 506 tests in all. Linux x86_64: not run.
+Doc tests: 0 in every crate. 523 tests in all. Linux x86_64: not run.
 
 ## Criteria of "P1 is done" (spec section 8)
 
 1. **A turn with several tool calls runs end to end offline: met.** `a_turn_with_several_tool_calls_runs_end_to_end_and_resumes` (`crates/cli/tests/all/e2e.rs`) passes.
 2. **An interactive session does one real task with the user's LiteLLM proxy and the chat resumes: open.** Task 22 has not been run. It waits for the owner of the proxy. The live cassette (steps 5-6 of Task 11) is open for the same reason.
 3. **The `anthropic` and `gemini` protocols pass their offline tests: met offline.** `crates/ai/tests/all/anthropic.rs` (24 tests), `crates/ai/tests/all/gemini.rs` (35), `crates/plugins/tests/all/anthropic.rs` (16), `crates/plugins/tests/all/gemini.rs` (12) all pass. These tests use scripted SSE bodies, not recorded cassettes. A recorded cassette, as the spec's wording has it, exists for none of the providers yet (the LiteLLM one waits for the live run). No call to the live API of Anthropic or Gemini has been made.
-4. **The gate passes: met.** `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` passes on macOS arm64: 506 tests, 0 failed.
+4. **The gate passes: met.** `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` passes on macOS arm64: 523 tests, 0 failed.
 
 P1 is not declared done: criterion 2 is open.

@@ -53,7 +53,7 @@
 ## 3. ข้อจำกัด
 
 - **แพลตฟอร์ม:** macOS และ Linux โค้ด POSIX อยู่ได้เฉพาะใน crate `pty` และ `util`
-- **Toolchain:** pin ใน `rust-toolchain.toml` ที่ 1.98.0, edition 2024, resolver 3
+- **Toolchain:** pin ใน `rust-toolchain.toml` ที่ 1.100.1 (ขยับจาก 1.98.0 เมื่อ 2026-12-18 หลังงาน P1), edition 2024, resolver 3
 - **License:** MIT คงข้อความ copyright ของ Agent Zero, s.r.o. ไว้ใน `LICENSE` เพราะ prompt, `config.json` และตรรกะมาจากงานของเขา
 - **Dependency ที่ shipped (direct):** `tokio`, `reqwest` (rustls), `serde`, `serde_json` (`preserve_order`), `rustix`, `libc` (ใช้เฉพาะ `localtime_r`) เพิ่มได้โดยไม่ต้องถาม: `futures-util`, `unicode-width`, `regex-lite`, ตัวให้ SHA-256 หนึ่งตัว, `getrandom` ตัวอื่นต้องขออนุมัติผู้ใช้ก่อน
 - **โค้ดอ้างอิง:** ห้ามรันหรือ build โค้ดจาก repo ต้นทาง ใช้อ่านเท่านั้น

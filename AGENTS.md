@@ -8,7 +8,7 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && ca
 
 ## Global constraints
 
-- Toolchain `1.98.0`, edition `2024`, resolver `3`.
+- Toolchain `1.100.1`, edition `2024`, resolver `3`.
 - Platforms: macOS arm64, Linux x86_64 and aarch64. No Windows.
 - Shipped direct dependencies only from `deps-allow.txt`: `tokio`, `reqwest` (rustls, no default features), `serde`, `serde_json` (`preserve_order`), `rustix`, `libc`, `futures-util`, `unicode-width`, `regex-lite`, `sha2`, `getrandom`. Anything else needs the user's approval.
 - `libc` only for `localtime_r` in `util::time`.
