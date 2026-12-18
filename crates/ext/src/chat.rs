@@ -1,0 +1,492 @@
+//! Chats, the storage half: a chat lives in `<home>/chats/<id>/` as `meta.json`,
+//! `scrollback.jsonl` (what was written and what the user sent, in order) and `inputs.json` (the
+//! last inputs). It is written to disk with its first message, or at once when it has a local
+//! config layer. The state of the open chat is state of the `App`.
+
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use futures_util::future::LocalBoxFuture;
+use serde_json::Value;
+use tokio::task::AbortHandle;
+use waja_core::config::{self, Settings};
+use waja_core::hooks::{Plugin, Point, Setup};
+use waja_core::{App, Sink, ui};
+use waja_util::fs::{append_line, write_atomic};
+use waja_util::id::random_id;
+use waja_util::time::local_time;
+use waja_util::{Error, Result};
+
+use crate::input;
+
+/// Inputs kept in `inputs.json`.
+pub const INPUTS: usize = 10;
+/// Units of an age, largest first, in seconds.
+const UNITS: [(&str, u64); 7] = [
+    ("y", 31_536_000),
+    ("mo", 2_592_000),
+    ("w", 604_800),
+    ("d", 86_400),
+    ("h", 3_600),
+    ("m", 60),
+    ("s", 1),
+];
+
+/// Release resources before exit or process replacement.
+pub const END: Point<(), ()> = Point::new("extensions.chat.end");
+/// Read a saved chat. With `check` nothing changes.
+pub const LOAD: Point<Load, ()> = Point::new("extensions.chat.load");
+/// The ids of the chats nothing was written to for this many days.
+pub const OLD: Point<u64, Vec<String>> = Point::new("extensions.chat.old");
+
+pub const PLUGIN: Plugin = Plugin { id: "chat", setup };
+
+fn setup(_setup: &mut Setup) -> Result<()> {
+    Ok(())
+}
+
+/// What `load` is asked to do.
+#[derive(Clone)]
+pub struct Load {
+    pub id: String,
+    pub check: bool,
+}
+
+/// A piece of scrollback. `kind` is `out`, `err` (what was written) or `in` (what was typed).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Event {
+    pub kind: String,
+    pub text: String,
+}
+
+impl Event {
+    fn value(&self) -> Value {
+        serde_json::json!({"kind": self.kind, "text": self.text})
+    }
+}
+
+/// A saved chat as `chats` lists it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Listed {
+    pub id: String,
+    /// Unix seconds of the last change of `scrollback.jsonl`.
+    pub updated: i64,
+    /// The last input that was not a command, or empty.
+    pub last: String,
+}
+
+#[derive(Default)]
+struct State {
+    /// The open chat: `id`, `created`, `cwd` and what other modules keep there.
+    meta: RefCell<Settings>,
+    events: RefCell<Vec<Event>>,
+    saved: Cell<bool>,
+    /// Work that belongs to this chat, beyond any one turn.
+    tasks: RefCell<Vec<AbortHandle>>,
+}
+
+/// A fresh chat id.
+pub fn identifier() -> String {
+    random_id(10)
+}
+
+/// Whether `id` can name a chat folder: not empty, alphanumeric only. Check before building a
+/// path from an id.
+fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(char::is_alphanumeric)
+}
+
+fn open_id(app: &App) -> Option<String> {
+    let meta = app.state::<State>();
+    let meta = meta.meta.borrow();
+    meta.get("id").and_then(Value::as_str).map(str::to_string)
+}
+
+/// `<home>/chats/<id>`; an empty `id` is the open chat, and with none open the `chats` folder
+/// itself, which nothing writes into. The caller has checked `id`.
+pub fn folder(app: &App, id: &str) -> PathBuf {
+    let chats = app.home().join("chats");
+    match (id.is_empty(), open_id(app)) {
+        (true, Some(open)) => chats.join(open),
+        (true, None) => chats,
+        (false, _) => chats.join(id),
+    }
+}
+
+pub fn meta(app: &App) -> Settings {
+    app.state::<State>().meta.borrow().clone()
+}
+
+/// Whether the open chat is on disk.
+pub fn saved(app: &App) -> bool {
+    app.state::<State>().saved.get()
+}
+
+pub fn events(app: &App) -> Vec<Event> {
+    app.state::<State>().events.borrow().clone()
+}
+
+/// One JSON text on one line, without a line feed. Characters beyond ASCII are not escaped.
+fn json_text(value: &Value) -> String {
+    value.to_string()
+}
+
+/// A JSON record as one line of a `.jsonl` file, ending with a line feed.
+pub fn line(value: &Value) -> String {
+    let mut text = json_text(value);
+    text.push('\n');
+    text
+}
+
+/// What a `.jsonl` file holds, one piece of text per record: split at line feeds only, whatever
+/// the text holds, empty pieces left out. Parsing them is the caller's.
+pub fn lines(file: &Path) -> Result<Vec<String>> {
+    let text = fs::read_to_string(file)?;
+    Ok(text
+        .split('\n')
+        .filter(|piece| !piece.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// The meta of a new chat: `id`, `created` (local time) and `cwd`.
+pub fn fresh(app: &App, id: &str) -> Settings {
+    let when = local_time(app.now());
+    let mut meta = Settings::new();
+    meta.insert("id".into(), id.into());
+    meta.insert(
+        "created".into(),
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            when.year, when.month, when.day, when.hour, when.minute, when.second
+        )
+        .into(),
+    );
+    meta.insert("cwd".into(), app.cwd().to_string_lossy().into_owned().into());
+    meta
+}
+
+/// Opens an empty chat. An empty `id` is a fresh one. The chat is written at once when the
+/// program has a local config layer.
+pub fn new(app: &App, id: &str) -> Result<()> {
+    let id = if id.is_empty() { identifier() } else { id.to_string() };
+    if !is_id(&id) {
+        return Err(Error::Runtime(format!("Invalid chat {id}")));
+    }
+    let info = fresh(app, &id);
+    app.state::<State>().meta.borrow_mut().extend(info);
+    if config::local(app).is_some() {
+        save(app)?;
+    }
+    Ok(())
+}
+
+/// Adds a piece of scrollback to the chat, and to its file once the chat is saved.
+pub fn record(app: &App, kind: &str, text: &str) -> Result<()> {
+    let event = Event {
+        kind: kind.into(),
+        text: text.into(),
+    };
+    let record = json_text(&event.value());
+    app.state::<State>().events.borrow_mut().push(event);
+    if saved(app) {
+        append_line(&folder(app, "").join("scrollback.jsonl"), &record)?;
+    }
+    Ok(())
+}
+
+/// Writes the chat to disk.
+pub fn save(app: &App) -> Result<()> {
+    let state = app.state::<State>();
+    let info = meta(app);
+    let history = input::history(app);
+    let inputs = &history[history.len().saturating_sub(INPUTS)..];
+    let first = !state.saved.get();
+    let all = events(app);
+    write(app, &info, inputs, first.then_some(all.as_slice()))?;
+    state.saved.set(true);
+    Ok(())
+}
+
+/// Writes the files of a chat: the inputs, the scrollback when given, then the meta.
+pub fn write(app: &App, info: &Settings, inputs: &[String], scrollback: Option<&[Event]>) -> Result<()> {
+    let id = info.get("id").and_then(Value::as_str).unwrap_or_default();
+    if id.is_empty() {
+        return Err(Error::Runtime("No chat is open".into()));
+    }
+    if !is_id(id) {
+        return Err(Error::Runtime(format!("Invalid chat {id}")));
+    }
+    let path = folder(app, id);
+    write_atomic(
+        &path.join("inputs.json"),
+        serde_json::to_string_pretty(inputs)?.as_bytes(),
+    )?;
+    if let Some(events) = scrollback {
+        let text: String = events.iter().map(|event| line(&event.value())).collect();
+        write_atomic(&path.join("scrollback.jsonl"), text.as_bytes())?;
+    }
+    write_atomic(&path.join("meta.json"), serde_json::to_string_pretty(info)?.as_bytes())
+}
+
+/// Sets a chat field, or removes it with `None`. Only a chat already on disk is saved.
+pub fn update(app: &App, key: &str, value: Option<Value>) -> Result<()> {
+    {
+        let state = app.state::<State>();
+        let mut meta = state.meta.borrow_mut();
+        match value {
+            Some(value) => meta.insert(key.to_string(), value),
+            None => meta.shift_remove(key),
+        };
+    }
+    if saved(app) { save(app) } else { Ok(()) }
+}
+
+fn history(path: &Path) -> Result<Vec<String>> {
+    let id = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let value: Value = serde_json::from_str(&fs::read_to_string(path.join("inputs.json"))?)?;
+    let inputs = value.as_array().and_then(|list| {
+        list.iter()
+            .map(|text| text.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+    });
+    inputs.ok_or_else(|| Error::Runtime(format!("Invalid history for chat {id}")))
+}
+
+fn scrollback(path: &Path, id: &str) -> Result<Vec<Event>> {
+    let rows = lines(&path.join("scrollback.jsonl"))?
+        .iter()
+        .map(|piece| serde_json::from_str(piece))
+        .collect::<std::result::Result<Vec<Value>, _>>()?;
+    let event = |row: &Value| {
+        let kind = row
+            .get("kind")?
+            .as_str()
+            .filter(|kind| ["in", "out", "err"].contains(kind))?;
+        Some(Event {
+            kind: kind.into(),
+            text: row.get("text")?.as_str()?.into(),
+        })
+    };
+    rows.iter()
+        .map(event)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| Error::Runtime(format!("Invalid scrollback for chat {id}")))
+}
+
+/// Reads a saved chat. With `check` it only validates it and changes nothing.
+pub fn load(app: &App, id: &str, check: bool) -> Result<()> {
+    LOAD.call(
+        app,
+        Load {
+            id: id.to_string(),
+            check,
+        },
+        |app, load| read(app, &load),
+    )
+}
+
+fn read(app: &App, load: &Load) -> Result<()> {
+    let id = load.id.as_str();
+    if !is_id(id) || !folder(app, id).join("meta.json").is_file() {
+        return Err(Error::Lookup(format!("No chat with the id '{id}'")));
+    }
+    let path = folder(app, id);
+    let info: Value = serde_json::from_str(&fs::read_to_string(path.join("meta.json"))?)?;
+    let Value::Object(info) = info else {
+        return Err(Error::Runtime(format!("Invalid chat {id}")));
+    };
+    if info.get("id").and_then(Value::as_str) != Some(id) {
+        return Err(Error::Runtime(format!("Invalid chat {id}")));
+    }
+    let rows = scrollback(&path, id)?;
+    let inputs = history(&path)?;
+    if load.check {
+        return Ok(());
+    }
+    let state = app.state::<State>();
+    state.meta.borrow_mut().extend(info);
+    *state.events.borrow_mut() = rows;
+    input::set_history(app, inputs);
+    state.saved.set(true);
+    Ok(())
+}
+
+/// Whole seconds of a time, rounded down.
+fn seconds(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => {
+            let before = before.duration();
+            -i64::try_from(before.as_secs()).unwrap_or(i64::MAX) - i64::from(before.subsec_nanos() > 0)
+        }
+    }
+}
+
+/// The names of the folders in `chats`, sorted.
+fn folders(app: &App) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(app.home().join("chats"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Saved chats, latest first: by the full modification time of `scrollback.jsonl`, then by id.
+/// A chat whose files cannot be read or are not valid is left out.
+pub fn chats(app: &App) -> Vec<Listed> {
+    let mut found = Vec::new();
+    for id in folders(app) {
+        let path = folder(app, &id);
+        if !path.join("meta.json").is_file() {
+            continue;
+        }
+        let Ok(inputs) = history(&path) else { continue };
+        let Ok(time) = fs::metadata(path.join("scrollback.jsonl")).and_then(|file| file.modified()) else {
+            continue;
+        };
+        let last = inputs
+            .iter()
+            .rev()
+            .find(|text| !text.starts_with('/'))
+            .cloned()
+            .unwrap_or_default();
+        found.push((
+            time,
+            Listed {
+                id,
+                updated: seconds(time),
+                last,
+            },
+        ));
+    }
+    found.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| x.id.cmp(&y.id)));
+    found.into_iter().map(|(_, listed)| listed).collect()
+}
+
+/// The ids, sorted, of the chats other than the open one that nothing was written to for `days`
+/// days: the newest change of the folder and of its entries is that old.
+pub fn old(app: &App, days: u64) -> Result<Vec<String>> {
+    OLD.call(app, days, |app, days| {
+        let span = i64::try_from(days).unwrap_or(i64::MAX).saturating_mul(86_400);
+        let before = app.now().saturating_sub(span);
+        let open = open_id(app);
+        let mut found = Vec::new();
+        for id in folders(app).into_iter().filter(|id| Some(id) != open.as_ref()) {
+            let path = folder(app, &id);
+            let mut newest = fs::metadata(&path)?.modified()?;
+            for entry in fs::read_dir(&path)? {
+                newest = newest.max(entry?.metadata()?.modified()?);
+            }
+            if seconds(newest) < before {
+                found.push(id);
+            }
+        }
+        Ok(found)
+    })
+}
+
+/// A time span in its two largest units, such as `9d 5h`.
+pub fn age(seconds: u64) -> String {
+    for (&(unit, size), &(below, part)) in UNITS.iter().zip(&UNITS[1..]) {
+        if seconds >= size {
+            return format!("{}{unit} {}{below}", seconds / size, seconds % size / part);
+        }
+    }
+    format!("{seconds}s")
+}
+
+/// Writes the table of saved chats, one per line, cut where it is laid out for a window.
+pub fn list_chats(app: &App) -> Result<()> {
+    let found = chats(app);
+    if found.is_empty() {
+        return ui::write(app, "No saved chats");
+    }
+    ui::write(
+        app,
+        &ui::paint(
+            app,
+            &format!("{:10}  {:>7}  last message", "id", "updated"),
+            "muted",
+            false,
+        ),
+    )?;
+    for chat in found {
+        let ago = u64::try_from(app.now() - chat.updated).unwrap_or(0);
+        let message = chat.last.split_whitespace().collect::<Vec<_>>().join(" ");
+        ui::write(app, &format!("{}  {:>7}  {message}{}", chat.id, age(ago), ui::CUT))?;
+    }
+    Ok(())
+}
+
+/// Runs `work` for this chat, independent of the command or turn that started it. Must run in a
+/// `LocalSet`.
+pub fn start(app: &App, work: LocalBoxFuture<'static, ()>) {
+    let task = tokio::task::spawn_local(work).abort_handle();
+    let state = app.state::<State>();
+    let mut tasks = state.tasks.borrow_mut();
+    tasks.retain(|task| !task.is_finished());
+    tasks.push(task);
+}
+
+/// Releases resources before exit or process replacement: aborts the work of the chat that still
+/// runs, except the task that calls this, and forgets it all.
+pub fn end(app: &App) -> Result<()> {
+    END.call(app, (), |app, ()| {
+        let tasks = std::mem::take(&mut *app.state::<State>().tasks.borrow_mut());
+        let me = tokio::task::try_id();
+        for task in tasks.iter().filter(|task| !task.is_finished() && Some(task.id()) != me) {
+            task.abort();
+        }
+        Ok(())
+    })
+}
+
+/// Stands in for stdout or stderr: passes text on and records it line by line. It holds the
+/// `App` weakly; without it, it only passes text on.
+pub struct Recorder {
+    app: Weak<App>,
+    inner: Rc<dyn Sink>,
+    kind: &'static str,
+    pending: RefCell<String>,
+}
+
+impl Recorder {
+    pub fn new(app: &App, inner: Rc<dyn Sink>, kind: &'static str) -> Recorder {
+        Recorder {
+            app: Rc::downgrade(&app.rc()),
+            inner,
+            kind,
+            pending: RefCell::new(String::new()),
+        }
+    }
+}
+
+impl Sink for Recorder {
+    fn write(&self, text: &str) {
+        self.inner.write(text); // first: a command echoed on the way is recorded ahead of what it wrote
+        let whole = {
+            let mut pending = self.pending.borrow_mut();
+            pending.push_str(text);
+            pending.rfind('\n').map(|end| pending.drain(..=end).collect::<String>())
+        };
+        if let (Some(whole), Some(app)) = (whole, self.app.upgrade()) {
+            // `write` has no way to report: an error written here would be recorded again.
+            let _ = record(&app, self.kind, &whole);
+        }
+    }
+
+    fn is_tty(&self) -> bool {
+        self.inner.is_tty()
+    }
+}

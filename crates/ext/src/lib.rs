@@ -1,5 +1,6 @@
 //! The bundled extensions of Waja, one module per file of a0lite's `extensions/`.
 
+pub mod chat;
 pub mod commands;
 pub mod header;
 pub mod input;
@@ -15,6 +16,7 @@ pub static MODULES: &[Plugin] = &[
     header::PLUGIN,
     input::PLUGIN,
     commands::PLUGIN,
+    chat::PLUGIN,
     tooltext::PLUGIN,
     llm::PLUGIN,
     tools::PLUGIN,
