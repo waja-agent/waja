@@ -1,6 +1,7 @@
 //! The commands a front end runs as short processes, beside the long ones that each hold a chat.
-//! `query` prints what the front end shows as one line of JSON ([`waja_protocol::Query`]). It only
-//! reads: it makes no chat, writes no file, holds no chat and asks nothing.
+//! Each prints one line of JSON, a [`waja_protocol::Query`], and asks nothing. `query` prints what
+//! the front end shows. It only reads: it makes no chat, writes no file and holds no chat. `chat`
+//! and `key` change one thing and answer `ok` once it is on disk; an error changed nothing.
 
 use std::fs;
 
@@ -14,13 +15,21 @@ use waja_ext::{agent, background, chat, llm, model, session, tools};
 use waja_protocol::{ChatItem, FolderItem, Item, KeyState, ProviderItem, Query, Transcript, encode_query};
 use waja_util::{Error, Result};
 
+use crate::front;
+
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
 const USAGE: &str = "It is query chats | chat <id> | models | providers | setup | folder";
+const CHAT_USAGE: &str = "It is chat rename <id> [name], or chat delete <id>";
+const KEY_USAGE: &str = "It is key set <provider>, with the key on piped input";
 /// A secret shorter than this is not looked for in a text: it would mangle the words it stands in.
 const SHORTEST_SECRET: usize = 8;
 /// The most characters of the title that a chat takes from its last input.
 const TITLE: usize = 200;
+/// The most characters of a name the user gives a chat.
+const NAME: usize = 80;
+/// The most bytes of a key: more than any provider hands out, and as much as a header may have.
+const KEY: usize = 8 * 1024;
 
 fn setup(setup: &mut Setup) -> Result<()> {
     commands::register(
@@ -38,6 +47,29 @@ fn setup(setup: &mut Setup) -> Result<()> {
                 ("setup", "Whether a message can be sent"),
                 ("folder", "The project folders and their trust"),
             ],
+        },
+    );
+    commands::register(
+        setup,
+        Command {
+            name: "chat",
+            description: "Change a saved chat: chat rename <id> [name], which is read from piped input when left out, or chat delete <id>",
+            run: chat_command,
+            aliases: &[],
+            options: &[
+                ("rename", "Give a chat a name"),
+                ("delete", "Delete a chat with all its folder holds"),
+            ],
+        },
+    );
+    commands::register(
+        setup,
+        Command {
+            name: "key",
+            description: "Keep the key of a provider, read from piped input: key set <provider>",
+            run: key_command,
+            aliases: &[],
+            options: &[("set", "Keep a key")],
         },
     );
     Ok(())
@@ -66,6 +98,37 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
         };
         ui::write(app, &encode_query(&answer)) // once it is whole
     })
+}
+
+fn chat_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move {
+        let (verb, rest) = commands::word(&args);
+        let (id, name) = commands::word(rest);
+        match (verb, id, name) {
+            ("rename" | "delete", "", _) => return Err(Error::Runtime(CHAT_USAGE.into())),
+            ("rename", id, name) => rename(app, id, name).await?,
+            ("delete", id, "") => delete(app, id)?,
+            _ => return Err(Error::Runtime(CHAT_USAGE.into())),
+        }
+        ui::write(app, &encode_query(&Query::Ok {}))
+    })
+}
+
+fn key_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move {
+        // no word is repeated in an error: one of them may be the key
+        let ["set", provider] = args.split_whitespace().collect::<Vec<_>>()[..] else {
+            return Err(Error::Runtime(KEY_USAGE.into()));
+        };
+        set_key(app, provider).await?;
+        ui::write(app, &encode_query(&Query::Ok {}))
+    })
+}
+
+/// Whether the input carries something else than a line for one command: the messages of a front
+/// end, or what the user says in a session.
+fn input_taken(app: &App) -> bool {
+    front::serving(app) || chat::running(app)
 }
 
 // ---- chats ----
@@ -462,4 +525,110 @@ fn folder(app: &App) -> Vec<FolderItem> {
             path: project.display().to_string(),
         })
         .collect()
+}
+
+// ---- what changes something ----
+
+/// Gives a chat a name: the one behind its id, else a line of the input. The time of the chat and
+/// its place in the list stay.
+async fn rename(app: &App, id: &str, name: &str) -> Result<()> {
+    meta(app, id)?; // an error ahead of asking for a name
+    let given = if !name.is_empty() {
+        name.to_string()
+    } else if input_taken(app) || app.stdin().is_tty() {
+        return Err(Error::Runtime("Give the name behind the id".into()));
+    } else {
+        ui::read_line(app).await?.unwrap_or_default()
+    };
+    let name = checked(&given)?;
+    if chat::open_id(app).as_deref() == Some(id) {
+        let before = chat::meta(app).get("title").cloned();
+        return chat::update(app, "title", Some(name.into())).inspect_err(|_| {
+            let _ = chat::update(app, "title", before); // the next save would write the name
+        });
+    }
+    let _lock = session::lock(app, id)?;
+    let mut meta = meta(app, id)?; // as it is now that nobody else changes it
+    meta.insert("title".into(), name.into());
+    chat::write_meta(app, &meta)
+}
+
+/// The name as it is kept. It is printed in terminals, so nothing in it may control one.
+fn checked(name: &str) -> Result<&str> {
+    let name = name.trim();
+    let why = if name.is_empty() {
+        "A chat needs a name".to_string()
+    } else if name.contains(char::is_control) {
+        "The name of a chat has no control character, such as a line feed".to_string()
+    } else if name.chars().count() > NAME {
+        format!("The name of a chat has at most {NAME} characters")
+    } else {
+        return Ok(name);
+    };
+    Err(Error::Runtime(why))
+}
+
+/// Deletes a chat with all its folder holds, and nothing that a link in it leads to. Its lock file
+/// stays, as that of every chat: whoever waits for the lock then finds no chat.
+fn delete(app: &App, id: &str) -> Result<()> {
+    if chat::open_id(app).as_deref() == Some(id) {
+        return Err(Error::Runtime(format!("The chat {id} is open here")));
+    }
+    meta(app, id)?; // no lock file for what is no chat
+    let _lock = session::lock(app, id)?;
+    meta(app, id)?; // it may be gone by now
+    // the chat goes at once or not at all, also for whoever reads it meanwhile. What a crash leaves
+    // of it is no chat under the fresh id, and `cleanup` deletes it
+    let (folder, away) = (chat::folder(app, id)?, chat::folder(app, &chat::identifier())?);
+    fs::rename(&folder, &away)?;
+    fs::remove_dir_all(&away).inspect_err(|_| {
+        let _ = fs::rename(&away, &folder); // the error to tell is the first one
+    })?;
+    Ok(())
+}
+
+/// Keeps the key of a provider, a line of the input, in the variable that the config names for it.
+/// The key is in no error. A program that starts later takes it from the `.env` file, unless the
+/// variable is set in its environment already, or in the `.env` of a closer root: that one wins.
+async fn set_key(app: &App, provider: &str) -> Result<()> {
+    if input_taken(app) {
+        return Err(Error::Runtime(
+            "A key is set by a program of its own, not in a session".into(),
+        ));
+    }
+    let providers = llm::providers(app)?;
+    let Some(provider) = providers.get(provider) else {
+        return Err(Error::Lookup("Unknown provider. `query providers` lists them".into()));
+    };
+    if provider.key.is_empty() {
+        return Err(Error::Runtime(format!("{} needs no key", provider.name)));
+    }
+    let Some(variable) = provider.key.strip_prefix('$').filter(|name| is_variable(name)) else {
+        return Err(Error::Runtime(format!(
+            "The config of {} names no variable for its key, such as $NAME",
+            provider.name
+        )));
+    };
+    if app.stdin().is_tty() {
+        return Err(Error::Runtime("Give the key on piped input".into())); // a terminal would show it
+    }
+    let key = ui::read_line(app).await?.unwrap_or_default(); // past the hooks of `ui::READ`
+    // bytes that are not UTF-8 arrive as the replacement character
+    let odd = |c: char| c.is_whitespace() || c.is_control() || c == char::REPLACEMENT_CHARACTER;
+    let why = if key.is_empty() {
+        "The key is empty"
+    } else if key.len() > KEY {
+        "The key is too long"
+    } else if key.contains(odd) {
+        "A key has no blanks, control characters or broken bytes"
+    } else {
+        return config::set_env(app, variable, &key);
+    };
+    Err(Error::Runtime(why.into()))
+}
+
+/// Whether a shell takes `name` for the name of a variable.
+fn is_variable(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }

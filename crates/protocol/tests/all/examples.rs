@@ -259,6 +259,7 @@ fn an_answer_is_read_into_its_types() {
         decode_query(r#"{"hologram":[],"models":["a"]}"#),
         Ok(Query::Models(vec!["a".into()]))
     );
+    assert_eq!(decode_query(r#"{"ok":{"new":1}}"#), Ok(Query::Ok {}));
 }
 
 #[test]
@@ -277,6 +278,7 @@ fn a_bad_answer_is_an_error_naming_it() {
             "ready",
         ),
         (r#"{"folder":[{"path":"/","trust":"yes"}]}"#, "folder", "trust"),
+        (r#"{"ok":true}"#, "ok", "object"),
         (
             r#"{"chat":{"id":"a","title":"","cwd":"","items":[{"user":{}}]}}"#,
             "user",
@@ -309,6 +311,7 @@ fn an_answer_has_one_key_and_leaves_out_what_is_not_there() {
         r#"{"folder":[{"path":"/a","trust":false},{"path":"/"}]}"#
     );
     assert_eq!(encode_query(&Query::Models(vec![])), r#"{"models":[]}"#);
+    assert_eq!(encode_query(&Query::Ok {}), r#"{"ok":{}}"#);
     let setup = Query::Setup(Setup {
         provider: String::new(),
         model: String::new(),
@@ -333,6 +336,7 @@ fn the_schema_refuses_a_bad_answer() {
         r#"{"chat":{"id":"a","title":"","cwd":"","items":[{"step":{"tool":"t"}}]}}"#,
         r#"{"folder":[{"path":"/","trust":"yes"}]}"#,
         r#"{"folder":[],"models":[]}"#,
+        r#"{"ok":true}"#,
         r#"{}"#,
     ];
     for line in bad {

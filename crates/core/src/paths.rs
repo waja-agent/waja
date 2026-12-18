@@ -82,6 +82,12 @@ pub fn locked(app: &App) -> Result<FileLock> {
 /// Keeps the user's answer about a project folder in `<home>/trust.json`, where the folder
 /// cannot write it itself.
 pub fn set_trust(app: &App, project: &Path, trusted: bool) -> Result<()> {
+    set_trust_all(app, &[project.to_path_buf()], trusted)
+}
+
+/// As [`set_trust`], one answer for several project folders: it is kept for all of them or, on an
+/// error, for none.
+pub fn set_trust_all(app: &App, projects: &[PathBuf], trusted: bool) -> Result<()> {
     let file = app.home().join("trust.json");
     let _lock = locked(app)?;
     let mut known = match read_optional(&file)? {
@@ -92,7 +98,9 @@ pub fn set_trust(app: &App, project: &Path, trusted: bool) -> Result<()> {
             Err(error) => return Err(Error::Runtime(format!("{}: {error}", file.display()))),
         },
     };
-    known.insert(project.to_string_lossy().into_owned(), Value::Bool(trusted));
+    for project in projects {
+        known.insert(project.to_string_lossy().into_owned(), Value::Bool(trusted));
+    }
     let text = serde_json::to_string_pretty(&Value::Object(known))?;
     write_atomic(&file, format!("{text}\n").as_bytes())
 }

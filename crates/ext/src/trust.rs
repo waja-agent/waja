@@ -1,5 +1,8 @@
 //! Trust: use project instructions, config and skills only with the user's consent.
 
+use std::fs;
+use std::path::PathBuf;
+
 use futures_util::future::LocalBoxFuture;
 use waja_core::commands::{self, Command};
 use waja_core::hooks::{Plugin, Setup};
@@ -7,16 +10,21 @@ use waja_core::ui::{self, Write};
 use waja_core::{App, kernel, paths};
 use waja_util::{Error, Result};
 
-use crate::{commands as life, input};
+use crate::{commands as life, session};
 
 pub const PLUGIN: Plugin = Plugin { id: "trust", setup };
+
+/// The commands that say nothing of what is not decided on: `trust` decides, and the others are
+/// asked often by a front end, which reads only their answer and shows stderr as the error.
+const QUIET: &[&str] = &["trust", "query", "chat", "key"];
+/// What a front end reads when one folder was decided: the answer `ok` of `waja_protocol::Query`.
+const OK: &str = r#"{"ok":{}}"#;
 
 fn setup(setup: &mut Setup) -> Result<()> {
     // behind the session that takes a command sent to it
     setup.before(&kernel::RUN, 1, |app, call| {
         let first = call.args.first().map_or("", |arg| arg.trim_start_matches(['/', '-']));
-        // `query` is asked for often by a front end, which reads only its answer: it says nothing
-        if call.result.is_some() || first == "trust" || first == "query" {
+        if call.result.is_some() || QUIET.contains(&first) {
             return Ok(());
         }
         ask(app)
@@ -28,7 +36,10 @@ fn setup(setup: &mut Setup) -> Result<()> {
             description: "Use this project's AGENTS.md, .waja and .agents/skills",
             run: trust_command,
             aliases: &[],
-            options: &[("off", "Take the trust back")],
+            options: &[
+                ("off", "Take the trust back"),
+                ("only", "Decide one folder alone: only <folder>, or off only <folder>"),
+            ],
         },
     );
     Ok(())
@@ -65,24 +76,59 @@ fn trust_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
     Box::pin(async move { trust(app, &args) })
 }
 
+/// `trust` and `trust off` decide every project folder from here upward, with `only <folder>` that
+/// one alone. A terminal session starts again with what changed. A program that was asked from
+/// outside, as by a front end, goes on: `AGENTS.md` is looked up for each message, and the skills,
+/// settings and plugins of the folder count from the next program on.
 fn trust(app: &App, args: &str) -> Result<()> {
-    if !matches!(args, "" | "off") {
-        return Err(Error::Runtime("It is trust, or trust off".into()));
-    }
-    let projects = paths::projects(app, None);
+    let (on, rest) = match commands::word(args) {
+        ("off", rest) => (false, rest),
+        _ => (true, args),
+    };
+    let only = match commands::word(rest) {
+        ("", _) => None,
+        ("only", "") => {
+            return Err(Error::Runtime(
+                "It is trust only <folder>, or trust off only <folder>".into(),
+            ));
+        }
+        ("only", folder) => Some(folder),
+        _ => return Err(Error::Runtime("It is trust, or trust off".into())),
+    };
+    let mut projects = paths::projects(app, None);
     if projects.is_empty() {
         return Err(Error::Lookup(
             "No AGENTS.md, .waja or .agents/skills here or in a folder above".into(),
         ));
     }
-    let on = args.is_empty();
-    for project in &projects {
-        paths::set_trust(app, project, on)?;
-        let said = if on { "Trusted" } else { "Not trusted" };
-        ui::write(app, &format!("{said}: {}", project.display()))?;
+    if let Some(folder) = only {
+        projects = named(app, projects, folder)?;
     }
-    if input::in_session(app) {
+    paths::set_trust_all(app, &projects, on)?;
+    if only.is_some() {
+        ui::write(app, OK)?;
+    } else {
+        let said = if on { "Trusted" } else { "Not trusted" };
+        for project in &projects {
+            ui::write(app, &format!("{said}: {}", project.display()))?;
+        }
+    }
+    if session::local(app) {
         life::reload(app, "")?; // it starts again with what changed
     }
     Ok(())
+}
+
+/// Those of `projects` that are the folder the user named, as the same folder on disk: one, or
+/// more when the working directory goes through it by a link too.
+fn named(app: &App, projects: Vec<PathBuf>, folder: &str) -> Result<Vec<PathBuf>> {
+    let wanted = fs::canonicalize(app.cwd().join(folder)).ok();
+    let found: Vec<PathBuf> = projects
+        .into_iter()
+        .filter(|project| wanted.is_some() && fs::canonicalize(project).ok() == wanted)
+        .collect();
+    if found.is_empty() {
+        return Err(Error::Lookup(format!("No project folder here or above: {folder}")));
+    }
+    Ok(found)
 }

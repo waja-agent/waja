@@ -317,6 +317,39 @@ fn set_env_keeps_one_line_per_name_and_the_file_private() {
 }
 
 #[test]
+fn what_set_env_keeps_is_read_back_the_same() {
+    let world = World::new();
+    let (app, own) = start(&world);
+    for value in ["", "#1#", "a=b==", "=", "a\"b'c", "export", "export K=2", "\\n$HOME`x`"] {
+        config::set_env(&app, "K", value).unwrap();
+        assert_eq!(config::env(&app).unwrap()["K"], value);
+    }
+    config::set_env(&app, "K", "kept").unwrap();
+    let file = std::fs::read(own.join(".env")).unwrap();
+    for value in [
+        "\"quoted-1\"",
+        "'quoted-1'",
+        "quoted-1\"",
+        "'",
+        " quoted-1",
+        "quoted-1\t",
+        "a\nquoted-1=2",
+        "quoted-1\n",
+        "quoted-1\r\n",
+        "quoted-1\0",
+    ] {
+        let error = config::set_env(&app, "K", value).unwrap_err().to_string();
+        assert!(error.contains('K') && !error.contains("quoted-1"), "{value:?}: {error}");
+        assert_eq!(app.env("K").as_deref(), Some("kept"), "{value:?}");
+        assert_eq!(std::fs::read(own.join(".env")).unwrap(), file, "{value:?}");
+    }
+    for name in ["", "#K", "A=B", "export K", " K", "K\nL"] {
+        assert!(config::set_env(&app, name, "1").is_err(), "{name:?}");
+        assert_eq!(std::fs::read(own.join(".env")).unwrap(), file, "{name:?}");
+    }
+}
+
+#[test]
 fn load_is_a_hook_point_and_a_hook_may_use_the_state() {
     let world = World::new();
     let (app, _) = start(&world);

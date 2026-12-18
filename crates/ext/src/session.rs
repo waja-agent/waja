@@ -21,7 +21,7 @@ use crate::{chat, input};
 /// A message from outside: `{"command": line}` runs the command, and the answer is what it wrote
 /// with its exit code.
 pub const RECEIVE: AsyncPoint<Settings, Value> = AsyncPoint::new("extensions.session.receive");
-/// How often, and how long apart, [`claim`] tries again for a chat that looks held: about 100 ms.
+/// How often, and how long apart, [`lock`] tries again for a chat that looks held: about 100 ms.
 const CLAIM_TRIES: u32 = 10;
 const CLAIM_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
 /// Bytes one message may have.
@@ -178,11 +178,22 @@ fn holding(app: &App) -> Option<String> {
 /// Takes the chat `id` for this app, so no other process opens it. With `check` it only tries,
 /// and keeps nothing. This app keeps one chat at a time, until [`chat::end`].
 pub fn claim(app: &App, id: &str, check: bool) -> Result<()> {
-    if !chat::is_id(id) {
-        return Err(Error::Lookup(format!("No chat with the id '{id}'")));
-    }
     if holding(app).as_deref() == Some(id) {
         return Ok(());
+    }
+    let lock = lock(app, id)?;
+    if !check {
+        let old = app.state::<State>().held.replace(Some((id.to_string(), lock)));
+        drop(old); // the old lock goes once the new one is held
+    }
+    Ok(())
+}
+
+/// The lock of the chat `id`: no other process opens the chat while it lives. It stands beside
+/// the chat this app holds, which stays held, and is refused for that one too.
+pub fn lock(app: &App, id: &str) -> Result<FileLock> {
+    if !chat::is_id(id) {
+        return Err(Error::Lookup(format!("No chat with the id '{id}'")));
     }
     let folder = app.home().join("locks");
     match create_private_dir(&folder) {
@@ -198,18 +209,11 @@ pub fn claim(app: &App, id: &str, check: bool) -> Result<()> {
         std::thread::sleep(CLAIM_PAUSE);
         lock = FileLock::try_exclusive(&lock_file(app, id))?;
     }
-    let Some(lock) = lock else {
-        return Err(Error::Runtime(format!("The chat {id} is open in another session")));
-    };
-    if !check {
-        let old = app.state::<State>().held.replace(Some((id.to_string(), lock)));
-        drop(old); // the old lock goes once the new one is held
-    }
-    Ok(())
+    lock.ok_or_else(|| Error::Runtime(format!("The chat {id} is open in another session")))
 }
 
 /// Whether some process holds the chat `id`, this one included. It looks with a shared lock, which
-/// another look joins; a process that opens the chat meanwhile waits for it in [`claim`].
+/// another look joins; a process that opens the chat meanwhile waits for it in [`lock`].
 pub fn held(app: &App, id: &str) -> Result<bool> {
     if holding(app).as_deref() == Some(id) {
         return Ok(true);

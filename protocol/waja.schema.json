@@ -156,7 +156,8 @@
             "type": "object", "required": ["path"],
             "properties": {
               "path": { "type": "string" },
-              "trust": { "type": "boolean" } } } } } }
+              "trust": { "type": "boolean" } } } } } },
+        { "required": ["ok"], "properties": { "ok": { "type": "object" } } }
       ]
     }
   }

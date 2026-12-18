@@ -47,6 +47,14 @@ pub fn find(app: &App, name: &str) -> Result<Option<Command>> {
     Ok(commands.into_values().find(|command| command.aliases.contains(&name)))
 }
 
+/// The first word of an argument string, and the rest behind it as it stands.
+pub fn word(args: &str) -> (&str, &str) {
+    match args.split_once(char::is_whitespace) {
+        Some((word, rest)) => (word, rest.trim_start()),
+        None => (args, ""),
+    }
+}
+
 /// Run a command line such as `help` or `/init`.
 pub async fn run(app: &App, line: &str) -> Result<()> {
     let line = line.trim();

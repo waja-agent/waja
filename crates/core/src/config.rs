@@ -200,15 +200,17 @@ pub fn variables(root: &Path) -> Result<BTreeMap<String, String>> {
     let Some(text) = read_optional(&file)? else {
         return Ok(BTreeMap::new());
     };
-    if text.contains('\0') {
-        return Err(Error::Runtime(format!("Invalid environment in {}", file.display())));
-    }
-    Ok(text
+    parsed(&text).ok_or_else(|| Error::Runtime(format!("Invalid environment in {}", file.display())))
+}
+
+/// The variables in the text of a `.env` file; `None` for a text that is no environment.
+fn parsed(text: &str) -> Option<BTreeMap<String, String>> {
+    let found = text
         .lines()
         .map(variable)
         .filter(|(name, _)| !name.is_empty())
-        .map(|(name, value)| (name.to_string(), value.to_string()))
-        .collect())
+        .map(|(name, value)| (name.to_string(), value.to_string()));
+    (!text.contains('\0')).then(|| found.collect())
 }
 
 /// The variables in the `.env` files of all config roots, the closest winning, then the local
@@ -225,8 +227,16 @@ pub fn env(app: &App) -> Result<BTreeMap<String, String>> {
 }
 
 /// Set a variable for this app and keep it in the `.env` of the local or global root, readable
-/// by the user only.
+/// by the user only. One that would not be read back the same, as a value in quotation marks, is
+/// refused, and the error does not repeat the value. For a program that starts later, a variable
+/// that is set in its environment, or in the `.env` of a closer root, wins over the one kept here.
 pub fn set_env(app: &App, name: &str, value: &str) -> Result<()> {
+    let line = format!("{name}={value}");
+    if parsed(&line) != Some(BTreeMap::from([(name.to_string(), value.to_string())])) {
+        return Err(Error::Runtime(format!(
+            "The value for {name} cannot be kept: it would not be read back the same, as one in quotation marks"
+        )));
+    }
     app.set_env(name, Some(value));
     let file = local(app).unwrap_or_else(|| paths::personal(app, None)).join(".env");
     let _lock = paths::locked(app)?;
@@ -236,7 +246,7 @@ pub fn set_env(app: &App, name: &str, value: &str) -> Result<()> {
         let text = read_optional(&file)?.unwrap_or_default();
         lines.extend(text.lines().filter(|line| variable(line).0 != name).map(str::to_string));
     }
-    lines.push(format!("{name}={value}"));
+    lines.push(line);
     write_atomic(&file, format!("{}\n", lines.join("\n")).as_bytes())
 }
 

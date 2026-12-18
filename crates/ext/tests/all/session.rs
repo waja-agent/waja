@@ -241,6 +241,34 @@ fn claim_holds_one_chat_per_app_until_it_leaves() {
 }
 
 #[test]
+fn a_lock_stands_beside_the_chat_this_app_holds() {
+    let t = start(Vec::new(), json!({}), None);
+    let other = beside(&t, &TABLE, &[]);
+    session::claim(&t.app, "mine", false).unwrap();
+    let lock = session::lock(&t.app, "another").unwrap();
+    let refused = |app: &App, id: &str| match session::lock(app, id) {
+        Err(Error::Runtime(why)) => assert_eq!(why, format!("The chat {id} is open in another session")),
+        other => panic!("{id}: {other:?}"),
+    };
+    for id in ["mine", "another"] {
+        refused(&other, id);
+        assert!(session::claim(&other, id, false).is_err(), "{id}");
+    }
+    drop(lock);
+    session::claim(&other, "another", false).expect("free once the lock is gone");
+    refused(&t.app, "another");
+    assert!(
+        session::claim(&other, "mine", false).is_err(),
+        "the app still holds its own chat"
+    );
+    match session::lock(&t.app, "../x") {
+        Err(Error::Lookup(why)) => assert_eq!(why, "No chat with the id '../x'"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!t.app.home().join("x.lock").exists());
+}
+
+#[test]
 fn a_running_session_holds_its_chat_and_says_so_in_the_environment() {
     let t = start(Vec::new(), json!({}), None);
     chat::new(&t.app, "").unwrap();

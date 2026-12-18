@@ -205,7 +205,7 @@ pub(crate) fn is_id(id: &str) -> bool {
 }
 
 /// The id of the open chat.
-pub(crate) fn open_id(app: &App) -> Option<String> {
+pub fn open_id(app: &App) -> Option<String> {
     let meta = app.state::<State>();
     let meta = meta.meta.borrow();
     meta.get("id").and_then(Value::as_str).map(str::to_string)
@@ -323,8 +323,8 @@ pub fn save(app: &App) -> Result<()> {
     Ok(())
 }
 
-/// Writes the files of a chat: the inputs, the scrollback when given, then the meta.
-pub fn write(app: &App, info: &Settings, inputs: &[String], scrollback: Option<&[Event]>) -> Result<()> {
+/// The folder of the chat that `info`, its meta, names.
+fn place(app: &App, info: &Settings) -> Result<PathBuf> {
     let id = info.get("id").and_then(Value::as_str).unwrap_or_default();
     if id.is_empty() {
         return Err(Error::Runtime("No chat is open".into()));
@@ -332,7 +332,12 @@ pub fn write(app: &App, info: &Settings, inputs: &[String], scrollback: Option<&
     if !is_id(id) {
         return Err(Error::Runtime(format!("Invalid chat {id}")));
     }
-    let path = folder(app, id)?;
+    folder(app, id)
+}
+
+/// Writes the files of a chat: the inputs, the scrollback when given, then the meta.
+pub fn write(app: &App, info: &Settings, inputs: &[String], scrollback: Option<&[Event]>) -> Result<()> {
+    let path = place(app, info)?;
     write_atomic(
         &path.join("inputs.json"),
         serde_json::to_string_pretty(inputs)?.as_bytes(),
@@ -341,7 +346,14 @@ pub fn write(app: &App, info: &Settings, inputs: &[String], scrollback: Option<&
         let text: String = events.iter().map(|event| line(&event.value())).collect();
         write_atomic(&path.join("scrollback.jsonl"), text.as_bytes())?;
     }
-    write_atomic(&path.join("meta.json"), serde_json::to_string_pretty(info)?.as_bytes())
+    write_meta(app, info)
+}
+
+/// Writes the meta of a chat alone, so the chat keeps its place among the others: their order is
+/// that of the changes of `scrollback.jsonl`.
+pub fn write_meta(app: &App, info: &Settings) -> Result<()> {
+    let file = place(app, info)?.join("meta.json");
+    write_atomic(&file, serde_json::to_string_pretty(info)?.as_bytes())
 }
 
 /// Sets a chat field, or removes it with `None`. Only a chat already on disk is saved.

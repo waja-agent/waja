@@ -1,23 +1,29 @@
-//! The command `query`: what a front end shows, as one line of JSON. It only reads.
+//! The commands a front end runs as short processes: `query`, which only reads, and `chat`, `key`
+//! and `trust only`, which change one thing. Each answers with one line of JSON.
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
+use tokio::time::timeout;
 use waja_ai::Transport;
-use waja_ai_replay::{CassetteTransport, chat_text, chat_tool_calls, script, status};
+use waja_ai_replay::{CassetteTransport, Reply, chat_text, chat_tool_calls, script, status};
+use waja_core::app::Source;
 use waja_core::boot::{self, Table};
 use waja_core::config::Settings;
 use waja_core::hooks::Setup;
 use waja_core::testing::{World, run};
-use waja_core::{App, kernel};
+use waja_core::{App, config, kernel, paths};
 use waja_ext::tools::{self, Tool, ToolResult};
 use waja_ext::{chat, llm, session};
-use waja_protocol::{FolderItem, Item, KeyState, Query, decode_query};
+use waja_protocol::{
+    FolderItem, FromWaja, Item, KeyState, Query, ToWaja, decode_from, decode_query, encode_query, encode_to,
+};
 use waja_util::{FileLock, Result};
 
 use crate::schema::{check, load};
@@ -1196,7 +1202,6 @@ fn a_chat_whose_meta_names_another_chat_is_not_that_chat() {
 
 #[test]
 fn a_lock_that_cannot_be_looked_at_counts_as_open() {
-    use std::os::unix::fs::PermissionsExt;
     let world = World::new();
     save_chat(&world, "locked", json!({}), &["x"], None, 1_700_000_000);
     let lock = home(&world).join("locks/locked.lock");
@@ -1383,5 +1388,766 @@ fn a_key_written_into_a_header_of_the_provider_stays_out_of_errors() {
         let error = own_header_error(header, &body);
         assert!(!error.contains("sk-own-1"), "{header}: {error}");
         assert!(error.trim_end().ends_with("[hidden]"), "{header}: {error}");
+    }
+}
+
+// ---- what changes something ----
+
+const DONE: &str = "{\"ok\":{}}\n";
+
+impl Said {
+    /// Done: the answer `ok`, and nothing else.
+    fn ok(&self) {
+        assert_eq!(self.answer(), Query::Ok {});
+        assert_eq!(self.out, DONE);
+    }
+}
+
+/// `waja <argv>` with these lines as its input, which ends behind them.
+fn give(world: &World, argv: &[&str], lines: &[&str]) -> Said {
+    for line in lines {
+        world.input.push(line);
+    }
+    world.input.close();
+    let said = ask(world, argv);
+    world.input.reopen();
+    said
+}
+
+/// The lines of the input that nobody read.
+fn unread(world: &World) -> Vec<String> {
+    world.input.close();
+    let mut left = Vec::new();
+    run(async {
+        while let Some(line) = world.input.read_line().await.unwrap() {
+            left.push(line);
+        }
+    });
+    world.input.reopen();
+    left
+}
+
+fn chat_file(world: &World, id: &str, file: &str) -> PathBuf {
+    home(world).join("chats").join(id).join(file)
+}
+
+fn read_json(file: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
+}
+
+/// The id, the title and the time of every chat, in the order they are listed.
+fn listed(world: &World) -> Vec<(String, String, i64)> {
+    let Query::Chats(found) = query(world, "chats").answer() else {
+        panic!("not a list of chats")
+    };
+    found.into_iter().map(|c| (c.id, c.title, c.updated)).collect()
+}
+
+/// Whether modes of files are ignored here, as for root: nothing can be made unwritable then.
+fn ignores_modes(world: &World) -> bool {
+    let probe = world.dir.path().join("probe");
+    fs::create_dir_all(&probe).unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o500)).unwrap();
+    fs::write(probe.join("x"), "").is_ok()
+}
+
+/// A front end on the input and output of a program that serves one chat, `pipe 2`.
+struct Front<'a> {
+    world: &'a World,
+}
+
+impl Front<'_> {
+    fn sent(&self) -> Vec<FromWaja> {
+        let text = self.world.out.text();
+        text.lines()
+            .map(|line| decode_from(line).expect("only messages are on the output"))
+            .collect()
+    }
+
+    async fn until(&self, what: &str, ready: impl Fn(&[FromWaja]) -> bool) {
+        let waited = timeout(Duration::from_secs(20), async {
+            while !ready(&self.sent()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        if waited.await.is_err() {
+            panic!("it takes too long: {what}; sent: {:#?}", self.sent());
+        }
+    }
+
+    /// Runs a command in the program and gives its output and code.
+    async fn reply(&self, id: u64, line: &str) -> (String, i32) {
+        self.world
+            .input
+            .push(&encode_to(&ToWaja::Command { id, line: line.into() }));
+        let find = |sent: &[FromWaja]| {
+            sent.iter().find_map(|message| match message {
+                FromWaja::Reply { id: of, output, code } if *of == id => Some((output.clone(), *code)),
+                _ => None,
+            })
+        };
+        self.until(line, |sent| find(sent).is_some()).await;
+        find(&self.sent()).unwrap()
+    }
+
+    async fn done(&self, id: u64, line: &str) {
+        assert_eq!(self.reply(id, line).await, (DONE.to_string(), 0), "{line}");
+    }
+
+    async fn refused(&self, id: u64, line: &str, why: &str) {
+        assert_eq!(self.reply(id, line).await, (format!("Error: {why}\n"), 1), "{line}");
+    }
+
+    /// Sends a message and waits until its turn is done.
+    async fn turn(&self, id: u64, text: &str) {
+        let done = |sent: &[FromWaja]| sent.iter().filter(|m| matches!(m, FromWaja::Done {})).count();
+        let before = done(&self.sent());
+        self.world.input.push(&encode_to(&ToWaja::Message {
+            id,
+            text: text.into(),
+            hints: Vec::new(),
+        }));
+        self.until(text, |sent| done(sent) > before).await;
+    }
+}
+
+/// Serves the chat `id` with `pipe 2` while `script` runs, then the front end leaves.
+fn serve(world: &World, id: &str, replies: Vec<Reply>, script_of: impl AsyncFnOnce(&Rc<App>, &Front)) {
+    configure(
+        world,
+        json!({"provider": "test", "model": "m", "providers": {"test": {"url": "http://model.test/v1", "key": "k"}}}),
+    );
+    let (app, _) = launch(world, &["--isolated", "resume", id, "pipe", "2"], None, &[], None);
+    let model = CassetteTransport::new(script("POST", "http://model.test/v1/chat/completions", replies));
+    llm::set_transport(&app, Rc::new(model) as Rc<dyn Transport>);
+    run(async {
+        let program = {
+            let app = app.clone();
+            tokio::task::spawn_local(async move { kernel::run(&app, app.argv()).await })
+        };
+        let front = Front { world };
+        front.until("the session", |sent| !sent.is_empty()).await;
+        script_of(&app, &front).await;
+        world.input.close();
+        let code = timeout(Duration::from_secs(20), program)
+            .await
+            .expect("it ends in time");
+        assert_eq!(code.unwrap().unwrap(), 0);
+    });
+    waja_ext::commands::shutdown(&app, false).unwrap();
+    world.input.reopen();
+    world.out.take();
+    assert_eq!(world.err.take(), "");
+}
+
+#[test]
+fn a_chat_is_renamed_also_while_it_is_open() {
+    let world = World::new();
+    save_chat(
+        &world,
+        "one",
+        json!({"zeta": {"b": 1, "a": [2.5, null]}, "title": "Old", "agent": "x"}),
+        &["first input"],
+        Some(&[user("hi"), assistant("hello")]),
+        1_700_000_001,
+    );
+    save_chat(&world, "two", json!({}), &["second"], None, 1_700_000_002);
+    save_chat(&world, "nil", json!({}), &["third"], None, 1_700_000_000);
+    let before = tree(&home(&world).join("chats"));
+    let mut meta = read_json(&chat_file(&world, "one", "meta.json"));
+
+    // a process of its own, the name on its input: one line is read
+    give(&world, &["chat", "rename", "one"], &[" \tงาน  ใหม่ \r"]).ok();
+    meta["title"] = json!("งาน  ใหม่");
+    let kept = fs::read_to_string(chat_file(&world, "one", "meta.json")).unwrap();
+    assert_eq!(
+        kept,
+        serde_json::to_string_pretty(&meta).unwrap(),
+        "the rest as it was, in its order"
+    );
+    let after = tree(&home(&world).join("chats"));
+    assert_eq!(before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>());
+    for (path, was) in before.iter().filter(|(_, (folder, ..))| !folder) {
+        assert_eq!(after[path] == *was, path != Path::new("one/meta.json"), "{path:?}");
+    }
+    assert_eq!(
+        listed(&world),
+        [
+            ("two".into(), "second".into(), 1_700_000_002),
+            ("one".into(), "งาน  ใหม่".into(), 1_700_000_001),
+            ("nil".into(), "third".into(), 1_700_000_000),
+        ],
+        "a new name is no new activity"
+    );
+    // a chat without a title gets one, and the name may stand behind the id
+    world.input.push("not read");
+    ask(&world, &["chat", "rename", "nil", "Two", "words"]).ok();
+    assert_eq!(unread(&world), ["not read"]);
+    let named = fs::read_to_string(chat_file(&world, "nil", "meta.json")).unwrap();
+    assert!(named.ends_with(",\n  \"title\": \"Two words\"\n}"), "{named}");
+
+    // while a front end has it open
+    let chat = |file: &str| fs::read(chat_file(&world, "one", file)).unwrap();
+    let scrollback = chat("scrollback.jsonl");
+    serve(&world, "one", vec![chat_text("fine")], async |app, front| {
+        front.done(1, "chat rename one  Named  in the open ").await;
+        assert_eq!(
+            read_json(&chat_file(&world, "one", "meta.json"))["title"],
+            "Named  in the open"
+        );
+        assert_eq!(chat("scrollback.jsonl"), scrollback);
+        let time = chat::chats(app).into_iter().find(|c| c.id == "one").unwrap().updated;
+        assert_eq!(time, 1_700_000_001, "no new activity either");
+        front.turn(2, "go on").await;
+    });
+    meta["title"] = json!("Named  in the open");
+    let mut kept = read_json(&chat_file(&world, "one", "meta.json"));
+    kept.as_object_mut().unwrap().shift_remove("sections"); // the turn put it behind the rest
+    assert_eq!(kept.to_string(), meta.to_string());
+    assert_eq!(listed(&world)[0].1, "Named  in the open", "also after a turn");
+}
+
+#[test]
+fn a_name_is_checked_before_anything_is_written() {
+    let world = World::new();
+    save_chat(&world, "one", json!({"title": "Old"}), &["x"], None, 1_700_000_000);
+    let file = chat_file(&world, "one", "meta.json");
+    let before = fs::read(&file).unwrap();
+    let long = "ก".repeat(81);
+    for (name, why) in [
+        ("", "needs a name"),
+        (" \t ", "needs a name"),
+        (long.as_str(), "at most 80 characters"),
+        ("a\u{1b}[31mb", "control character"),
+        ("a\nb", "control character"),
+        ("a\tb", "control character"),
+        ("a\u{7f}b", "control character"),
+        ("a\u{9b}31mb", "control character"),
+    ] {
+        let piped = give(&world, &["chat", "rename", "one"], &[name]);
+        assert!(piped.error().contains(why), "{name:?}: {}", piped.err);
+        assert!(!piped.err.contains('\u{1b}'), "{:?}", piped.err);
+        if !name.trim().is_empty() {
+            let behind = ask(&world, &["chat", "rename", "one", name]);
+            assert_eq!(behind.error(), piped.err, "{name:?}");
+        }
+        assert_eq!(fs::read(&file).unwrap(), before, "{name:?}");
+    }
+    // the input ends without a line
+    assert!(
+        give(&world, &["chat", "rename", "one"], &[])
+            .error()
+            .contains("needs a name")
+    );
+    assert_eq!(fs::read(&file).unwrap(), before);
+    // characters are counted, not bytes
+    let most = "ก".repeat(80);
+    give(&world, &["chat", "rename", "one"], &[&format!("  {most}  ")]).ok();
+    assert_eq!(read_json(&file)["title"], most);
+}
+
+#[test]
+fn a_name_is_not_read_where_the_input_is_taken() {
+    const WHY: &str = "Give the name behind the id";
+    // a terminal: what is typed there is no answer to a program
+    let world = World::new();
+    save_chat(&world, "one", json!({"title": "Old"}), &["x"], None, 1_700_000_000);
+    world.input.set_tty(true);
+    let said = give(&world, &["chat", "rename", "one"], &["typed"]);
+    assert_eq!(said.error(), format!("Error: {WHY}\n"));
+    assert_eq!(unread(&world), ["typed"]);
+    ask(&world, &["chat", "rename", "one", "New"]).ok();
+    world.input.set_tty(false);
+    // a program that serves a front end: the next line is a message of the protocol
+    serve(&world, "one", Vec::new(), async |_, front| {
+        front.refused(1, "chat rename one", WHY).await;
+        front.refused(2, "chat rename one ", WHY).await;
+        front.done(3, "chat rename one Newer").await;
+    });
+    // a session on piped input: the next line is the user's
+    let said = give(&world, &[], &["/chat rename one", "/query setup"]);
+    assert_eq!((said.code, said.err), (0, format!("Error: {WHY}\n")));
+    assert!(said.out.starts_with("{\"setup\":"), "{}", said.out);
+    assert_eq!(read_json(&chat_file(&world, "one", "meta.json"))["title"], "Newer");
+}
+
+#[test]
+fn a_chat_open_elsewhere_is_neither_renamed_nor_deleted() {
+    let world = World::new();
+    save_chat(
+        &world,
+        "busy",
+        json!({"title": "Old"}),
+        &["x"],
+        Some(&[user("a")]),
+        1_700_000_000,
+    );
+    let before = tree(&home(&world).join("chats"));
+    let (other, _) = launch(&world, &[], None, &[], None);
+    session::claim(&other, "busy", false).unwrap();
+    for said in [
+        give(&world, &["chat", "rename", "busy"], &["New"]),
+        ask(&world, &["chat", "rename", "busy", "New"]),
+        ask(&world, &["chat", "delete", "busy"]),
+    ] {
+        assert_eq!(said.error(), "Error: The chat busy is open in another session\n");
+        assert_eq!(tree(&home(&world).join("chats")), before);
+    }
+    // once it is closed there, both can be done
+    chat::end(&other).unwrap();
+    ask(&world, &["chat", "rename", "busy", "New"]).ok();
+    ask(&world, &["chat", "delete", "busy"]).ok();
+    assert!(!home(&world).join("chats/busy").exists());
+}
+
+#[test]
+fn delete_removes_one_chat_only() {
+    let world = World::new();
+    for (id, time) in [("one", 1_700_000_000), ("two", 1_700_000_001), ("three", 1_700_000_002)] {
+        save_chat(&world, id, json!({}), &[id], Some(&[user("a")]), time);
+    }
+    let outside = world.dir.path().join("outside");
+    fs::create_dir_all(outside.join("deep")).unwrap();
+    fs::write(outside.join("deep/kept"), "kept").unwrap();
+    let folder = home(&world).join("chats/two");
+    fs::create_dir_all(folder.join("skills/own")).unwrap();
+    fs::write(folder.join("skills/own/SKILL.md"), "x").unwrap();
+    fs::write(folder.join(".env"), "A=1").unwrap();
+    symlink(&outside, folder.join("out")).unwrap();
+    symlink(home(&world).join("chats/one"), folder.join("skills/one")).unwrap();
+    symlink(outside.join("deep/kept"), folder.join("file")).unwrap();
+    ask(&world, &["chat", "rename", "two", "Two"]).ok(); // leaves a lock file
+    let (chats, beyond) = (tree(&home(&world).join("chats")), tree(&outside));
+
+    ask(&world, &["chat", "delete", "two"]).ok();
+    assert!(fs::symlink_metadata(&folder).is_err(), "all of it is gone");
+    let kept: BTreeMap<_, _> = chats.into_iter().filter(|(path, _)| !path.starts_with("two")).collect();
+    assert_eq!(tree(&home(&world).join("chats")), kept);
+    assert_eq!(tree(&outside), beyond);
+    assert!(home(&world).join("locks/two.lock").is_file(), "lock files stay");
+    let ids: Vec<String> = listed(&world).into_iter().map(|(id, ..)| id).collect();
+    assert_eq!(ids, ["three", "one"]);
+    assert!(query(&world, "chat two").error().contains("No chat with the id 'two'"));
+    // it is gone once
+    let said = ask(&world, &["chat", "delete", "two"]);
+    assert_eq!(said.error(), "Error: No chat with the id 'two'\n");
+}
+
+#[test]
+fn deleting_a_chat_that_is_a_link_leaves_what_it_leads_to() {
+    let world = World::new();
+    save_chat(&world, "far", json!({}), &["x"], Some(&[user("a")]), 1_700_000_000);
+    let outside = world.dir.path().join("outside");
+    fs::rename(home(&world).join("chats/far"), &outside).unwrap();
+    symlink(&outside, home(&world).join("chats/far")).unwrap();
+    let before = tree(&outside);
+    ask(&world, &["chat", "delete", "far"]).ok();
+    assert!(fs::symlink_metadata(home(&world).join("chats/far")).is_err());
+    assert_eq!(tree(&outside), before);
+}
+
+#[test]
+fn only_a_saved_chat_is_renamed_or_deleted() {
+    let world = World::new();
+    save_chat(&world, "known", json!({}), &["x"], None, 1_700_000_000);
+    fs::create_dir_all(home(&world).join("chats/empty")).unwrap();
+    // a folder whose meta names another chat, as one that is found by another name
+    save_chat(&world, "alias", json!({}), &["x"], None, 1_700_000_000);
+    fs::write(chat_file(&world, "alias", "meta.json"), r#"{"id": "known"}"#).unwrap();
+    save_chat(&world, "broken", json!({}), &["x"], None, 1_700_000_000);
+    fs::write(chat_file(&world, "broken", "meta.json"), "{no").unwrap();
+    let before = tree(&home(&world).join("chats"));
+    for (id, why) in [
+        ("nobody", "No chat with the id 'nobody'"),
+        ("empty", "No chat with the id 'empty'"),
+        ("../known", "No chat with the id '../known'"),
+        ("..", "No chat with the id '..'"),
+        (".", "No chat with the id '.'"),
+        ("known/", "No chat with the id 'known/'"),
+        ("/", "No chat with the id '/'"),
+        ("alias", "Invalid chat alias"),
+        ("broken", "Invalid chat broken"),
+    ] {
+        world.input.push("a name");
+        for argv in [
+            &["chat", "rename", id][..],
+            &["chat", "rename", id, "New"],
+            &["chat", "delete", id],
+        ] {
+            assert_eq!(ask(&world, argv).error(), format!("Error: {why}\n"), "{argv:?}");
+        }
+        assert_eq!(unread(&world), ["a name"], "{id}: nothing is asked for it");
+    }
+    assert_eq!(tree(&home(&world).join("chats")), before);
+    assert!(!home(&world).join("locks").exists(), "no lock for what is no chat");
+}
+
+#[test]
+fn a_session_changes_other_chats_and_keeps_its_own() {
+    let world = World::new();
+    for id in ["mine", "other", "third"] {
+        save_chat(&world, id, json!({"title": id}), &["x"], Some(&[]), 1_700_000_000);
+    }
+    serve(&world, "mine", vec![chat_text("still here")], async |_, front| {
+        front.refused(1, "chat delete mine", "The chat mine is open here").await;
+        front.done(2, "chat rename other Renamed").await;
+        front.done(3, "chat delete third").await;
+        // its own chat is still held, the other one is free again
+        let (rival, _) = launch(&world, &[], None, &[], None);
+        let refused = session::claim(&rival, "mine", false).unwrap_err().to_string();
+        assert_eq!(refused, "The chat mine is open in another session");
+        session::claim(&rival, "other", false).unwrap();
+        front
+            .refused(4, "chat delete other", "The chat other is open in another session")
+            .await;
+        front.turn(5, "go on").await;
+    });
+    let title = |id: &str| read_json(&chat_file(&world, id, "meta.json"))["title"].clone();
+    assert_eq!((title("mine"), title("other")), (json!("mine"), json!("Renamed")));
+    assert!(!home(&world).join("chats/third").exists());
+    assert!(
+        fs::read_to_string(messages_file(&world, "mine"))
+            .unwrap()
+            .contains("still here")
+    );
+}
+
+#[test]
+fn a_change_that_cannot_be_written_is_not_made() {
+    let world = World::new();
+    if ignores_modes(&world) {
+        return;
+    }
+    let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    save_chat(&world, "one", json!({"title": "Old"}), &["x"], Some(&[]), 1_700_000_000);
+    let folder = home(&world).join("chats/one");
+    let before = tree(&folder);
+    mode(&folder, 0o500);
+    for argv in [&["chat", "rename", "one", "New"][..], &["chat", "delete", "one"]] {
+        assert!(ask(&world, argv).error().contains("denied"), "{argv:?}");
+    }
+    assert_eq!(tree(&folder), before);
+    mode(&folder, 0o700);
+    let chats = home(&world).join("chats");
+    mode(&chats, 0o500);
+    let said = ask(&world, &["chat", "delete", "one"]);
+    mode(&chats, 0o700);
+    assert!(said.error().contains("denied"), "{}", said.err);
+    assert_eq!(tree(&folder), before, "not one of its files is gone");
+    assert_eq!(fs::read_dir(&chats).unwrap().count(), 1);
+    // in the program that has it open, the name does not come back with the next save either
+    serve(&world, "one", Vec::new(), async |app, front| {
+        mode(&folder, 0o500);
+        let (said, code) = front.reply(1, "chat rename one New").await;
+        mode(&folder, 0o700);
+        assert!(code == 1 && said.contains("denied"), "{said}");
+        assert_eq!(chat::meta(app)["title"], "Old");
+        chat::save(app).unwrap();
+    });
+    assert_eq!(read_json(&folder.join("meta.json"))["title"], "Old");
+
+    let root = home(&world).join("config/.waja");
+    fs::write(root.join(".env"), "A=1\n").unwrap();
+    mode(&root, 0o500);
+    let said = give(&world, &["key", "set", "litellm"], &["sk-abc-123"]);
+    mode(&root, 0o700);
+    assert!(said.error().contains("denied"), "{}", said.err);
+    assert!(!said.err.contains("abc"), "{}", said.err);
+    assert_eq!(fs::read_to_string(root.join(".env")).unwrap(), "A=1\n");
+}
+
+fn env_file(world: &World) -> PathBuf {
+    home(world).join("config/.waja/.env")
+}
+
+/// Every file under the home that holds `text`.
+fn holding(world: &World, text: &str) -> Vec<PathBuf> {
+    tree(&home(world))
+        .into_iter()
+        .filter(|(_, (_, bytes, _))| bytes.windows(text.len()).any(|piece| piece == text.as_bytes()))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// The variable as a program that starts now has it.
+fn variable(world: &World, name: &str) -> Option<String> {
+    let (app, _) = launch(world, &[], None, &[], None);
+    let kept = config::env(&app).unwrap().remove(name);
+    config::load_env(&app).unwrap();
+    assert_eq!(app.env(name), kept);
+    kept
+}
+
+#[test]
+fn a_key_is_kept_private() {
+    let world = World::new();
+    let file = env_file(&world);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let others = "# mine\nOPENAI_API_KEY='o'\n\nB=\"2\"\n";
+    fs::write(&file, format!("{others}export LITELLM_API_KEY=\"old\"\n")).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let said = give(&world, &["key", "set", "litellm"], &["abc"]);
+    said.ok();
+    assert!(!said.out.contains("abc") && !said.err.contains("abc"));
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        format!("{others}LITELLM_API_KEY=abc\n")
+    );
+    let mode = |file: &Path| fs::metadata(file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&file), 0o600);
+    assert_eq!(holding(&world, "abc"), [Path::new("config/.waja/.env")]);
+    // a program that starts now has it
+    let Query::Providers(all) = query(&world, "providers").answer() else {
+        panic!("not providers")
+    };
+    assert_eq!(all.iter().find(|p| p.name == "litellm").unwrap().key, KeyState::Set);
+
+    // a home with no such file yet
+    let world = World::new();
+    give(&world, &["key", "set", "anthropic"], &["abc"]).ok();
+    assert_eq!(fs::read_to_string(env_file(&world)).unwrap(), "ANTHROPIC_API_KEY=abc\n");
+    assert_eq!(mode(&env_file(&world)), 0o600);
+}
+
+#[test]
+fn a_key_comes_back_as_it_was_given() {
+    let world = World::new();
+    let most = "k".repeat(8 * 1024);
+    for key in [
+        "sk-ant-api03_AZaz09./+",
+        "#abc#",
+        "abc==",
+        "=",
+        "a\"b'c",
+        "export",
+        "$HOME",
+        "\\n",
+        "กุญแจ",
+        most.as_str(),
+    ] {
+        give(&world, &["key", "set", "litellm"], &[key]).ok();
+        assert_eq!(variable(&world, "LITELLM_API_KEY").as_deref(), Some(key));
+    }
+    // the line end is taken off, and what is behind the line is not read
+    give(&world, &["key", "set", "litellm"], &["first\r", "second"]).ok();
+    assert_eq!(variable(&world, "LITELLM_API_KEY").as_deref(), Some("first"));
+    assert_eq!(unread(&world), ["second"]);
+}
+
+#[test]
+fn a_key_is_refused_without_being_repeated() {
+    let world = World::new();
+    give(&world, &["key", "set", "litellm"], &["before"]).ok();
+    let kept = fs::read(env_file(&world)).unwrap();
+    let long = "xq".repeat(4 * 1024 + 1);
+    for key in [
+        "",
+        "\r",
+        "a b",
+        " xq1",
+        "xq1 ",
+        "xq1\t",
+        "xq1\r\r",
+        "xq1\u{a0}xq2",
+        "xq1\u{1b}[0m",
+        "xq1\0",
+        "xq1\nB=2",
+        "xq1\u{fffd}", // what is not UTF-8 arrives like this
+        "\"xq1\"",
+        "'xq1'",
+        "xq1'",
+        "\"",
+        long.as_str(),
+    ] {
+        let said = give(&world, &["key", "set", "litellm"], &[key]);
+        let error = said.error();
+        assert!(!error.contains("xq") && !error.contains("a b"), "{key:?}: {error}");
+        assert!(error.len() < 200, "{error}");
+        assert_eq!(fs::read(env_file(&world)).unwrap(), kept, "{key:?}");
+    }
+    // the input ends without a line
+    give(&world, &["key", "set", "litellm"], &[]).error();
+    assert_eq!(fs::read(env_file(&world)).unwrap(), kept);
+}
+
+#[test]
+fn a_key_is_set_for_a_provider_that_takes_one_from_a_variable() {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"providers": {
+            "own": {"url": "http://own.test", "key": "$My_Key2"},
+            "literal": {"url": "http://l.test", "key": "literal-secret"},
+            "odd": {"url": "http://o.test", "key": "$A B"},
+            "line": {"url": "http://o.test", "key": "$A\nB"},
+            "assigned": {"url": "http://o.test", "key": "$A=B"},
+            "digit": {"url": "http://o.test", "key": "$1A"},
+            "none": {"url": "http://o.test", "key": "$"},
+            "ไทย": {"url": "http://o.test"},
+        }}),
+    );
+    for (provider, why) in [
+        ("nobody", "Unknown provider"),
+        ("ollama", "ollama needs no key"),
+        ("literal", "literal"),
+        ("odd", "odd"),
+        ("line", "line"),
+        ("assigned", "assigned"),
+        ("digit", "digit"),
+        ("none", "none"),
+        ("ไทย", "ไทย"),
+    ] {
+        world.input.push("abc");
+        let said = ask(&world, &["key", "set", provider]);
+        assert!(said.error().contains(why), "{provider}: {}", said.err);
+        assert!(!said.err.contains("literal-secret"), "{}", said.err);
+        assert_eq!(unread(&world), ["abc"], "{provider}: the key is not read");
+        assert!(!env_file(&world).exists(), "{provider}");
+    }
+    give(&world, &["key", "set", "own"], &["abc"]).ok();
+    assert_eq!(fs::read_to_string(env_file(&world)).unwrap(), "My_Key2=abc\n");
+}
+
+#[test]
+fn a_key_is_not_read_where_the_input_is_taken() {
+    let world = World::new();
+    save_chat(&world, "one", json!({}), &["x"], Some(&[]), 1_700_000_000);
+    // a terminal would show it
+    world.input.set_tty(true);
+    let said = give(&world, &["key", "set", "litellm"], &["abc"]);
+    assert_eq!(said.error(), "Error: Give the key on piped input\n");
+    assert_eq!(unread(&world), ["abc"]);
+    world.input.set_tty(false);
+    // a program that serves a front end, and sessions on piped input: the next line is not a key
+    const WHY: &str = "A key is set by a program of its own, not in a session";
+    serve(&world, "one", Vec::new(), async |_, front| {
+        front.refused(1, "key set litellm", WHY).await;
+        front.done(2, "chat rename one Next").await;
+    });
+    for argv in [&[][..], &["resume", "one"]] {
+        let said = give(&world, argv, &["/key set litellm", "/query setup"]);
+        assert_eq!((said.code, said.err), (0, format!("Error: {WHY}\n")), "{argv:?}");
+        assert!(said.out.starts_with("{\"setup\":"), "{}", said.out);
+    }
+    world.input.push(r#"{"command": "key set litellm"}"#);
+    let said = give(&world, &["--isolated", "pipe"], &[r#"{"command": "query setup"}"#]);
+    let lines: Vec<Value> = said.out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(
+        lines[1],
+        json!({"output": format!("Error: {WHY}\n"), "code": 1}),
+        "{lines:?}"
+    );
+    assert_eq!(lines[2]["code"], 0, "{lines:?}");
+    assert!(!env_file(&world).exists());
+}
+
+#[test]
+fn words_that_are_no_command_name_the_forms_there_are() {
+    const CHAT: &str = "Error: It is chat rename <id> [name], or chat delete <id>\n";
+    const KEY: &str = "Error: It is key set <provider>, with the key on piped input\n";
+    let world = World::new();
+    save_chat(&world, "one", json!({}), &["x"], None, 1_700_000_000);
+    let before = tree(&home(&world).join("chats"));
+    world.input.push("abc");
+    for (line, forms) in [
+        ("chat", CHAT),
+        ("chat copy x", CHAT),
+        ("chat rename", CHAT),
+        ("chat delete", CHAT),
+        ("chat delete one two", CHAT),
+        ("chat deleted one", CHAT),
+        ("chat one", CHAT),
+        ("key", KEY),
+        ("key set", KEY),
+        ("key show litellm", KEY),
+        ("key litellm", KEY),
+        // a key on the command line is not repeated
+        ("key set litellm abc", KEY),
+        ("key set abc litellm", KEY),
+        ("key abc", KEY),
+    ] {
+        let argv: Vec<&str> = line.split(' ').collect();
+        assert_eq!(ask(&world, &argv).error(), forms, "{line}");
+    }
+    let said = ask(&world, &["key", "set", "abc"]);
+    assert!(!said.error().contains("abc"), "a key in the place of the provider");
+    assert_eq!(unread(&world), ["abc"]);
+    assert_eq!(tree(&home(&world).join("chats")), before);
+    assert!(!env_file(&world).exists());
+}
+
+#[test]
+fn one_folder_is_trusted_for_a_front_end() {
+    let world = World::new();
+    let outer = world.boot().cwd;
+    let inner = outer.join("in ner");
+    fs::create_dir_all(&inner).unwrap();
+    for folder in [&outer, &inner] {
+        fs::write(folder.join("AGENTS.md"), "rules").unwrap();
+    }
+    let argv = |line: &str| -> Vec<String> {
+        let mut argv: Vec<String> = line.split(' ').map(String::from).collect();
+        argv.push(inner.display().to_string());
+        argv
+    };
+    let decide = |line: &str| {
+        let argv = argv(line);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let said = ask_in(&world, &argv, Some(inner.clone()), &[]);
+        said.ok();
+        assert_eq!(said.out.trim_end(), encode_query(&Query::Ok {}));
+        let Query::Folder(found) = ask_in(&world, &["query", "folder"], Some(inner.clone()), &[]).answer() else {
+            panic!("not folders")
+        };
+        found.into_iter().map(|folder| folder.trust).collect::<Vec<_>>()
+    };
+    assert_eq!(decide("trust only"), [Some(true), None]);
+    assert_eq!(decide("trust off only"), [Some(false), None]);
+
+    // while a front end is served nothing starts anew
+    ask(&world, &["trust", "off", "only", "."]).ok();
+    save_chat(&world, "one", json!({}), &["x"], Some(&[]), 1_700_000_000);
+    serve(&world, "one", Vec::new(), async |app, front| {
+        let here = outer.display();
+        front.done(1, &format!("trust only {here}")).await;
+        assert_eq!(paths::trust(app, &outer), Some(true));
+        front.done(2, "trust off only .").await;
+        assert_eq!(paths::trust(app, &outer), Some(false));
+        assert_eq!(front.reply(3, "trust").await, (format!("Trusted: {here}\n"), 0));
+        let why = "No project folder here or above: in ner";
+        front.refused(4, "trust only in ner", why).await;
+        assert_eq!(paths::trust(app, &outer), Some(true));
+        assert_eq!(paths::trust(app, &inner), Some(false));
+    });
+}
+
+#[test]
+fn a_change_says_nothing_of_folders_that_are_not_decided() {
+    let world = World::new();
+    save_chat(&world, "one", json!({}), &["x"], None, 1_700_000_000);
+    fs::write(world.boot().cwd.join("AGENTS.md"), "rules").unwrap();
+    assert!(ask(&world, &["help"]).err.starts_with("Not trusted yet"));
+    ask(&world, &["chat", "rename", "one", "New"]).ok();
+    give(&world, &["key", "set", "litellm"], &["abc"]).ok();
+    ask(&world, &["chat", "delete", "one"]).ok();
+    assert_eq!(
+        ask(&world, &["chat", "delete", "one"]).error(),
+        "Error: No chat with the id 'one'\n"
+    );
+    assert!(ask(&world, &["key"]).error().starts_with("Error: It is key"));
+}
+
+#[test]
+fn the_commands_that_change_something_are_in_the_help() {
+    let world = World::new();
+    let help = ask(&world, &["help"]).out;
+    for (command, options) in [
+        ("/chat ", "[rename | delete]"),
+        ("/key ", "[set]"),
+        ("/trust ", "[off | only]"),
+    ] {
+        let line = help.lines().find(|line| line.contains(command)).expect(command);
+        assert!(line.ends_with(options), "{line}");
     }
 }

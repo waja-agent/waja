@@ -1,5 +1,6 @@
-//! What `waja query ...` prints: one JSON object with one key, the kind of the answer in
-//! snake_case. The value is an object, or a list for the answers that are lists.
+//! What `waja query ...` prints, and the short commands that change something: one JSON object
+//! with one key, the kind of the answer in snake_case. The value is an object, or a list for the
+//! answers that are lists.
 //!
 //! A reader skips fields and kinds it does not know, as for the messages of the protocol.
 
@@ -7,7 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::{Object, field, parse, text};
 
-/// One answer of `waja query`.
+/// One answer of `waja query` or of a command that changes something.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Query {
     Chats(Vec<ChatItem>),
@@ -16,6 +17,8 @@ pub enum Query {
     Providers(Vec<ProviderItem>),
     Setup(Setup),
     Folder(Vec<FolderItem>),
+    /// What was asked for is done, and kept.
+    Ok {},
     /// A kind this version does not know; its name.
     Unknown(String),
 }
@@ -87,7 +90,7 @@ pub struct FolderItem {
     pub trust: Option<bool>,
 }
 
-const KINDS: &[&str] = &["chats", "chat", "models", "providers", "setup", "folder"];
+const KINDS: &[&str] = &["chats", "chat", "models", "providers", "setup", "folder", "ok"];
 const ITEM_KINDS: &[&str] = &["user", "assistant", "step"];
 
 // ---- reading ----
@@ -233,6 +236,7 @@ pub fn decode_query(line: &str) -> Result<Query, String> {
         "providers" => Query::Providers(list(kind, value, provider_item)?),
         "setup" => Query::Setup(setup(object(kind, value)?)?),
         "folder" => Query::Folder(list(kind, value, folder_item)?),
+        "ok" => object(kind, value).map(|_| Query::Ok {})?,
         _ => unreachable!("kind is one of KINDS"),
     })
 }
@@ -344,6 +348,7 @@ pub fn encode_query(answer: &Query) -> String {
                 .collect::<Vec<_>>()
                 .into(),
         ),
+        Query::Ok {} => ("ok", Value::Object(Map::new())),
         Query::Unknown(name) => (name.as_str(), Value::Object(Map::new())),
     };
     row(&[(kind, value)]).to_string()

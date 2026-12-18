@@ -120,6 +120,18 @@ fn trust_is_kept_in_the_home_in_order() {
 }
 
 #[test]
+fn one_answer_is_kept_for_several_folders() {
+    let world = World::new();
+    let app = App::new(world.boot());
+    let trust = || ["/a", "/b", "/c"].map(|folder| paths::trust(&app, Path::new(folder)));
+    paths::set_trust(&app, Path::new("/c"), true).unwrap();
+    paths::set_trust_all(&app, &["/a".into(), "/b".into()], false).unwrap();
+    assert_eq!(trust(), [Some(false), Some(false), Some(true)]);
+    paths::set_trust_all(&app, &["/b".into(), "/c".into()], true).unwrap();
+    assert_eq!(trust(), [Some(false), Some(true), Some(true)]);
+}
+
+#[test]
 fn set_trust_refuses_a_file_that_is_not_an_object() {
     let world = World::new();
     let app = App::new(world.boot());
