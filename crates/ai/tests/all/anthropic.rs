@@ -429,6 +429,12 @@ fn no_max_tokens_is_an_error() {
     let extra = Map::new();
     let e = Anthropic.encode(&request(&messages, &[], &extra, None)).unwrap_err();
     assert_eq!(e.kind, LlmErrorKind::Rejected);
+    // only a number in the body counts as one
+    for bad in [Value::Null, json!("9")] {
+        let extra = msg(json!({"max_tokens": bad}));
+        let e = Anthropic.encode(&request(&messages, &[], &extra, None)).unwrap_err();
+        assert_eq!(e.kind, LlmErrorKind::Rejected);
+    }
 }
 
 #[test]

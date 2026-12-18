@@ -137,7 +137,7 @@ impl Protocol for Anthropic {
     }
 
     fn encode(&self, request: &Request) -> Result<Value, LlmError> {
-        if request.max_tokens.is_none() && !request.body.contains_key("max_tokens") {
+        if request.max_tokens.is_none() && !request.body.get("max_tokens").is_some_and(Value::is_number) {
             return Err(LlmError::new(
                 LlmErrorKind::Rejected,
                 format!("{}: the request has no max_tokens", request.provider),

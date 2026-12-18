@@ -442,12 +442,24 @@ fn thinking_comes_back_as_it_came_until_the_history_is_edited() {
     assert_eq!(messages.borrow()[2]["_extras"], json!({"llm.reasoning": "hm"}));
 }
 
+/// The documented error body of the API, with the text as its `message`.
+fn documented(message: &str) -> String {
+    json!({"type": "error", "error": {"type": "invalid_request_error", "message": message}, "request_id": "req_011CSHoEeqs5C35K2UUqR7Fy"})
+        .to_string()
+}
+
 #[test]
 fn both_documented_texts_of_a_refused_thinking_block_get_one_more_try_without_it() {
-    for text in [BAD_SIGNATURE, EDITED] {
+    for answer in [
+        BAD_SIGNATURE.to_string(),
+        EDITED.to_string(),
+        documented(BAD_SIGNATURE),
+        documented(EDITED),
+    ] {
+        let text = answer.clone();
         let claude = Claude::new(json!(9), move |body, _| {
             if has_thinking(body) {
-                (400, text.to_string())
+                (400, text.clone())
             } else {
                 say("fine")
             }
@@ -457,13 +469,44 @@ fn both_documented_texts_of_a_refused_thinking_block_get_one_more_try_without_it
         let reply = run(llm::complete(&t.app, messages.clone(), quiet(), Vec::new())).unwrap();
         assert_eq!(reply["content"], "fine");
         let posts = claude.posts();
-        assert_eq!(posts.len(), 2, "{text}");
+        assert_eq!(posts.len(), 2, "{answer}");
         assert!(has_thinking(&posts[0]));
         assert!(!has_thinking(&posts[1]));
         assert!(!has_kept(&messages));
         let held = messages.borrow();
         assert_eq!(held[2]["_extras"], json!({"llm.reasoning": "hm"}));
         assert!(held[4].get("_extras").is_none(), "an `_extras` left empty goes too");
+    }
+}
+
+#[test]
+fn a_phrase_beyond_the_500_bytes_the_error_keeps_is_not_seen_and_nothing_is_tried_again() {
+    // `http_error` keeps the first 500 bytes of the body; a long position prefix pushes the
+    // documented phrase out of them
+    let message = format!("messages.{}.content.0: {EDITED}", "1".repeat(600));
+    let answer = documented(&message);
+    let claude = Claude::new(json!(9), move |_, _| (400, answer.clone()));
+    let t = app_with(json!({}), &claude);
+    let messages = with_thinking();
+    let result = run(llm::complete(&t.app, messages.clone(), quiet(), Vec::new()));
+    assert!(matches!(result, Err(Error::Runtime(why)) if !why.contains("redacted_thinking")));
+    assert_eq!(claude.posts().len(), 1);
+    assert!(has_kept(&messages));
+}
+
+#[test]
+fn a_max_tokens_in_the_body_that_is_no_positive_whole_number_fails_before_any_request() {
+    for bad in [Value::Null, json!("9"), json!(0), json!(1.5)] {
+        let claude = Claude::new(json!(9), |_, _| say("hello"));
+        let t = app_with(json!({"providers": {"own": {"body": {"max_tokens": bad}}}}), &claude);
+        match run(llm::complete(&t.app, hi(), quiet(), Vec::new())) {
+            Err(Error::Runtime(why)) => assert_eq!(
+                why, "own: max_tokens in the body of the provider is not a positive whole number",
+                "{bad}"
+            ),
+            other => panic!("expected the error for {bad}, got {:?}", other.map(|_| ())),
+        }
+        assert!(claude.asked.borrow().is_empty(), "{bad}");
     }
 }
 

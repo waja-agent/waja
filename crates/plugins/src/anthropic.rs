@@ -112,7 +112,13 @@ fn whole(value: &Value) -> Option<u64> {
 /// The most tokens a reply of the model can have; `None` when the body of the provider names it.
 async fn limit(app: &App, exchange: &Exchange) -> Result<Option<u64>> {
     let (provider, model) = (&exchange.provider, &exchange.model);
-    if provider.body.contains_key("max_tokens") {
+    if let Some(own) = provider.body.get("max_tokens") {
+        if whole(own).is_none() {
+            return Err(Error::Runtime(format!(
+                "{}: max_tokens in the body of the provider is not a positive whole number",
+                provider.name
+            )));
+        }
         return Ok(None);
     }
     let key = (provider.name.clone(), model.clone());
