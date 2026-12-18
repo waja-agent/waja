@@ -24,10 +24,8 @@ pub fn command(app: &App) -> String {
     let Some(path) = app.env("PATH") else {
         return full;
     };
-    let Some(found) = path
-        .split(':')
-        .filter(|dir| !dir.is_empty())
-        .map(|dir| Path::new(dir).join("waja"))
+    let Some(found) = entries(&path)
+        .map(|dir| dir.join("waja"))
         .find(|candidate| candidate.is_file())
     else {
         return full;
@@ -36,6 +34,12 @@ pub fn command(app: &App) -> String {
         (Ok(a), Ok(b)) if a == b => "waja".to_string(),
         _ => full,
     }
+}
+
+/// The folders of a `PATH` value that can be looked at: non-empty and absolute. A relative entry
+/// would mean the process's working folder, which is not the app's.
+fn entries(path: &str) -> impl Iterator<Item = &Path> {
+    path.split(':').map(Path::new).filter(|dir| dir.is_absolute())
 }
 
 /// The user's own config root for a folder, `<home>/config/<the folder's path>/.waja`; without a
@@ -118,4 +122,15 @@ pub fn roots(app: &App, cwd: Option<&Path>, skills: bool) -> Vec<PathBuf> {
     }
     found.push(root(app));
     found.into_iter().filter(|root| root.is_dir()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entries_are_the_non_empty_absolute_ones() {
+        let found: Vec<&Path> = entries(":bin:/a::./x:/b").collect();
+        assert_eq!(found, [Path::new("/a"), Path::new("/b")]);
+    }
 }

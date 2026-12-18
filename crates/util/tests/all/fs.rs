@@ -1,5 +1,10 @@
+use std::os::unix::fs::PermissionsExt;
 use waja_util::TempDir;
-use waja_util::fs::{append_line, read_optional, write_atomic};
+use waja_util::fs::{append_line, read_optional, set_private, write_atomic};
+
+fn mode(path: &std::path::Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
 
 #[test]
 fn write_atomic_replaces_the_whole_file() {
@@ -25,4 +30,40 @@ fn append_line_adds_one_line_each_time() {
 fn read_optional_is_none_for_a_missing_file() {
     let dir = TempDir::new("waja-fs").unwrap();
     assert_eq!(read_optional(&dir.path().join("nope")).unwrap(), None);
+}
+
+#[test]
+fn a_new_file_is_private() {
+    let dir = TempDir::new("waja-fs").unwrap();
+    let path = dir.path().join("secret");
+    write_atomic(&path, b"k").unwrap();
+    assert_eq!(mode(&path), 0o600);
+}
+
+#[test]
+fn a_rewritten_file_keeps_its_mode() {
+    let dir = TempDir::new("waja-fs").unwrap();
+    for wanted in [0o644, 0o600] {
+        let path = dir.path().join(format!("f{wanted:o}"));
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(wanted)).unwrap();
+        write_atomic(&path, b"new").unwrap();
+        assert_eq!(mode(&path), wanted);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    }
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        2,
+        "no temporary file is left"
+    );
+}
+
+#[test]
+fn set_private_makes_the_file_readable_by_its_owner_only() {
+    let dir = TempDir::new("waja-fs").unwrap();
+    let path = dir.path().join("f");
+    std::fs::write(&path, "x").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    set_private(&path).unwrap();
+    assert_eq!(mode(&path), 0o600);
 }

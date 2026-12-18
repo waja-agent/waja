@@ -1,7 +1,8 @@
 use crate::error::Result;
 use crate::id::random_id;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 fn create_parent(path: &Path) -> Result<()> {
@@ -11,7 +12,8 @@ fn create_parent(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Replace `path` with `bytes`: temporary sibling, fsync, rename.
+/// Replace `path` with `bytes`: temporary sibling, fsync, rename. The temporary file is private
+/// (mode 0600) from its creation; an existing file passes its mode on to the new one.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     create_parent(path)?;
     let name = path
@@ -20,8 +22,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_id(8)));
     let written = (|| -> std::io::Result<()> {
-        let mut file = File::create(&tmp)?;
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         file.write_all(bytes)?;
+        if let Ok(old) = fs::metadata(path) {
+            file.set_permissions(old.permissions())?;
+        }
         file.sync_all()?;
         fs::rename(&tmp, path)
     })();
@@ -50,4 +55,10 @@ pub fn read_optional(path: &Path) -> Result<Option<String>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Make the file readable and writable by its owner only (mode 0600).
+pub fn set_private(path: &Path) -> Result<()> {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
 }
