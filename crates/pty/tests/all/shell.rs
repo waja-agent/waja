@@ -1,7 +1,8 @@
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use waja_pty::{Followed, RUN, Shell, Spawn, TIMEOUT_HINT, Timers, clean, follow, marker};
+use waja_pty::{Followed, RUN, Shell, Spawn, TIMEOUT_HINT, Timers, clean, close_all, follow, marker};
 use waja_util::{Cancel, TempDir};
 
 /// Real bash needs real time: a current-thread runtime, no paused clock.
@@ -259,6 +260,195 @@ fn close_hangs_up_the_foreground_job() {
         assert!(shell.exited().is_some());
         let hung = home.path().join("hung");
         until(|| hung.exists(), "the foreground job was told to hang up").await;
+    });
+}
+
+/// A program of a test, which writes its process id into a file when it runs. It is killed at the end
+/// of the test, however that comes.
+struct Program {
+    file: PathBuf,
+}
+
+impl Program {
+    fn new(home: &Path, name: &str) -> Program {
+        Program { file: home.join(name) }
+    }
+
+    /// A command that runs it: thirty seconds of sleep, after `first`.
+    fn command(&self, first: &str) -> String {
+        format!("sh -c '{first}; echo $$ > {}; exec sleep 30'", self.file.display())
+    }
+
+    fn pid(&self) -> Option<String> {
+        let text = std::fs::read_to_string(&self.file).ok()?;
+        text.strip_suffix('\n').map(str::to_string)
+    }
+
+    /// Sends it a signal; whether there was a process to take it.
+    fn signal(&self, signal: &str) -> bool {
+        self.pid().is_some_and(|pid| {
+            let mut kill = Command::new("/bin/kill");
+            let kill = kill.env_clear().args([signal, &pid]).stderr(Stdio::null());
+            kill.status().expect("run kill").success()
+        })
+    }
+
+    fn alive(&self) -> bool {
+        self.signal("-0")
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.signal("-KILL");
+    }
+}
+
+/// Runs `command` in a shell of its own, and waits until `program` runs.
+async fn running(home: &Path, command: &str, program: &Program) -> Shell {
+    let shell = ready(home).await;
+    shell.run(command).expect("run");
+    shell.set_busy();
+    until(|| program.pid().is_some(), "the program runs").await;
+    shell
+}
+
+/// Puts the command of a program into another one.
+type Wrap = fn(String) -> String;
+
+/// Ignores all that a closing terminal may send.
+const DEAF: &str = "trap \"\" INT HUP TERM";
+
+#[test]
+fn a_shell_closes_at_once_whatever_it_did_last() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    block_on(async {
+        for (what, interrupt) in [("it runs a command", false), ("a command was interrupted", true)] {
+            let shell = ready(home.path()).await;
+            run(&shell, "sleep 30", quick(0.2)).await;
+            if interrupt {
+                shell.send("\x03").unwrap();
+                // nobody reads the prompt that comes now
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            let began = Instant::now();
+            shell.close();
+            let took = began.elapsed();
+            assert!(took < Duration::from_secs(1), "{what}: {took:?}");
+            assert!(shell.exited().is_some(), "{what}");
+        }
+    });
+}
+
+#[test]
+fn shells_that_ignore_the_hang_up_end_together() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    block_on(async {
+        let programs = ["a", "b", "c", "d", "e", "f"].map(|name| Program::new(home.path(), name));
+        let mut shells = Vec::new();
+        for program in &programs {
+            let command = format!("{DEAF}; {}", program.command("true"));
+            shells.push(running(home.path(), &command, program).await);
+        }
+        let began = Instant::now();
+        close_all(&shells);
+        let took = began.elapsed();
+        assert!(took >= Duration::from_secs(1), "they had a second to end: {took:?}");
+        assert!(
+            took < Duration::from_secs(5),
+            "one after another, a second each: {took:?}"
+        );
+        for (shell, program) in shells.iter().zip(&programs) {
+            assert!(shell.exited().is_some());
+            until(|| !program.alive(), "the program is gone").await;
+        }
+    });
+}
+
+#[test]
+fn a_program_in_front_that_ignores_the_hang_up_is_ended() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    block_on(async {
+        let wrappers: [(&str, Wrap); 3] = [
+            ("alone", |program| program),
+            ("behind a pipe", |program| format!("true | {program}")),
+            // it runs in the process group of the shell itself
+            ("in a substitution", |program| format!("x=$({program})")),
+        ];
+        for (at, (what, wrapped)) in wrappers.into_iter().enumerate() {
+            let program = Program::new(home.path(), &format!("pid{at}"));
+            let shell = running(home.path(), &wrapped(program.command(DEAF)), &program).await;
+            shell.close();
+            assert!(shell.exited().is_some(), "{what}");
+            until(|| !program.alive(), what).await;
+        }
+    });
+}
+
+#[test]
+fn a_program_has_a_second_to_end_well() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    block_on(async {
+        let shell = ready(home.path()).await;
+        let command = "sh -c 'trap \"sleep 0.1; echo well >> ended; exit\" HUP; touch up; while :; do sleep 0.1; done'; touch next";
+        shell.run(command).unwrap();
+        shell.set_busy();
+        until(|| home.path().join("up").exists(), "the program runs").await;
+        shell.close();
+        let ended = std::fs::read_to_string(home.path().join("ended")).expect("it ended before the close did");
+        assert_eq!(ended, "well\n");
+        assert!(!home.path().join("next").exists(), "the shell does not go on");
+    });
+}
+
+#[test]
+fn what_was_put_in_the_background_may_live_on() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    block_on(async {
+        let wrappers: [Wrap; 2] = [
+            |program| format!("nohup {program} >/dev/null 2>&1 &"),
+            |program| format!("x=$(nohup {program} >/dev/null 2>&1 & echo $!)"),
+        ];
+        for (at, wrapped) in wrappers.into_iter().enumerate() {
+            let program = Program::new(home.path(), &format!("pid{at}"));
+            let shell = ready(home.path()).await;
+            let ran = run(&shell, &wrapped(program.command("true")), RUN).await;
+            assert_eq!(ran.ok, Some(true), "{}", ran.text);
+            until(|| program.pid().is_some(), "the program runs").await;
+            let began = Instant::now();
+            shell.close();
+            let took = began.elapsed();
+            assert!(took < Duration::from_secs(1), "nobody waits for it: {took:?}");
+            assert!(program.alive(), "{}", wrapped("x".into()));
+        }
+    });
+}
+
+#[test]
+fn a_program_is_not_told_to_hang_up_again_and_again() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    block_on(async {
+        // the shell does not end when it is told, so it is told again and again
+        let wrappers: [Wrap; 2] = [
+            |program| format!("trap : HUP; {program}"),
+            |program| format!("trap : HUP; x=$({program} >/dev/null 2>&1 & echo $!)"),
+        ];
+        for (at, wrapped) in wrappers.into_iter().enumerate() {
+            let program = Program::new(home.path(), &format!("pid{at}"));
+            let counts = format!(
+                "sh -c 'trap \"echo told >> told{at}\" HUP; echo $$ > {}; while :; do sleep 0.05; done'",
+                program.file.display()
+            );
+            let shell = running(home.path(), &wrapped(counts), &program).await;
+            if at == 1 {
+                let ran = follow(&shell, RUN, &Cancel::new()).await.expect("not cancelled");
+                assert_eq!(ran.ok, Some(true), "{}", ran.text);
+            }
+            shell.close();
+            let told = std::fs::read_to_string(home.path().join(format!("told{at}"))).expect("it was told");
+            // the system tells the group in front once more when the shell is gone
+            assert!(told.lines().count() <= 2, "{at}: {told:?}");
+        }
     });
 }
 

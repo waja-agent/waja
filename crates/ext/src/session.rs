@@ -76,7 +76,8 @@ fn setup(setup: &mut Setup) -> Result<()> {
         Ok(())
     });
     setup.after(&kernel::START, 0, |app, _| serve(app));
-    setup.after(&chat::END, 0, |app, _| {
+    // behind all others: whoever opens the chat next finds nothing of it still running, as its shells
+    setup.after(&chat::END, 1000, |app, _| {
         leave(app);
         Ok(())
     });

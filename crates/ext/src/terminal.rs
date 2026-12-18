@@ -15,7 +15,7 @@ use waja_core::commands::{self, Command};
 use waja_core::config::{self, Settings};
 use waja_core::hooks::{Plugin, Setup};
 use waja_core::{App, kernel, ui};
-use waja_pty::{Followed, RUN, Shell, Spawn, Timers, WAIT, follow, marker};
+use waja_pty::{Followed, RUN, Shell, Spawn, Timers, WAIT, close_all, follow, marker};
 use waja_util::{Cancel, Error, Result};
 
 use crate::progress::span;
@@ -105,9 +105,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
     setup.after(&chat::END, 0, |app, _| {
         // shells end with the chat they belong to, and with the process
         let all = std::mem::take(&mut *app.state::<State>().sessions.borrow_mut());
-        for session in all.into_values() {
-            session.shell.close();
-        }
+        close_all(all.values().map(|session| &session.shell));
         Ok(())
     });
     Ok(())
@@ -408,12 +406,12 @@ fn terminals(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
         if verb != "kill" || ended.is_empty() {
             return Err(Error::Runtime(NO_SESSION.into()));
         }
-        for number in &ended {
-            let session = app.state::<State>().sessions.borrow_mut().remove(number);
-            if let Some(session) = session {
-                session.shell.close();
-            }
-        }
+        let state = app.state::<State>();
+        let closing: Vec<Rc<Session>> = {
+            let mut sessions = state.sessions.borrow_mut();
+            ended.iter().filter_map(|number| sessions.remove(number)).collect()
+        };
+        close_all(closing.iter().map(|session| &session.shell));
         let numbers: Vec<String> = ended.iter().map(i64::to_string).collect();
         let plural = if ended.len() > 1 { "s" } else { "" };
         agent::note(

@@ -7,4 +7,4 @@ mod shell;
 
 pub use clean::clean;
 pub use follow::{Followed, LIMIT, POLL, RUN, TIMEOUT_HINT, Timers, WAIT, follow};
-pub use shell::{Shell, Spawn, marker};
+pub use shell::{Shell, Spawn, close_all, marker};

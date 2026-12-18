@@ -401,9 +401,10 @@ fn written(file: &Path) -> String {
 fn a_closed_input_leaves_no_lock_and_no_program() {
     let machine = Machine::new();
     let pidfile = machine.root().join("pid");
-    // a shell that ignores the hang-up of its terminal, and the interrupt, stays until it is ended
+    // a shell that ignores the hang-up of its terminal, and the interrupt, stays until it is ended, and
+    // so does the program it waits for
     let command = format!(
-        "trap '' HUP INT; echo $$ > {0}.tmp && mv {0}.tmp {0}; sleep 30",
+        "trap '' HUP INT TERM; sh -c 'echo $PPID $$ > {0}.tmp && mv {0}.tmp {0}; exec sleep 30'",
         pidfile.display()
     );
     let call = serde_json::json!({"command": command}).to_string();
@@ -422,13 +423,21 @@ fn a_closed_input_leaves_no_lock_and_no_program() {
     let mut front = Front::spawn(command);
     let id = session_id(front.next());
     front.send(MESSAGE);
-    let sleeping = written(&pidfile);
-    assert!(alive(&sleeping), "the shell of the model runs");
+    let pids = written(&pidfile);
+    let pids: Vec<&str> = pids.split(' ').collect();
+    assert_eq!(pids.len(), 2, "the shell of the model and its program: {pids:?}");
+    assert!(pids.iter().all(|pid| alive(pid)), "{pids:?}");
     let (code, _, err) = front.close(); // the turn is still running
     assert_eq!(code, Some(0), "{err}");
     let deadline = Instant::now() + ENDS;
-    while alive(&sleeping) {
-        assert!(Instant::now() < deadline, "the shell {sleeping} still runs");
+    while pids.iter().any(|pid| alive(pid)) {
+        if Instant::now() > deadline {
+            let left: Vec<&&str> = pids.iter().filter(|pid| alive(pid)).collect();
+            for pid in &left {
+                kill(pid.parse().unwrap(), "-KILL");
+            }
+            panic!("of the shell and its program {pids:?} still run: {left:?}");
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
 

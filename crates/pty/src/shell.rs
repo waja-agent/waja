@@ -12,7 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use waja_util::fs::write_atomic;
 use waja_util::id::random_hex;
 use waja_util::text::shorten;
@@ -240,34 +240,141 @@ impl Shell {
         self.code.get()
     }
 
-    /// End the shell: it is asked to hang up, which it passes on to what it started, then killed.
-    /// A shell that waits for a command ends without telling it, so what runs in the foreground
-    /// is told here, once the shell is gone. Then the terminal closes and the script is removed.
+    /// End the shell and what runs in front of its terminal, see [`close_all`].
     pub fn close(&self) {
-        let Some(master) = self.master.borrow_mut().take() else {
-            return;
-        };
-        let job = rustix::termios::tcgetpgrp(&master).ok();
-        for signal in [Signal::HUP, Signal::KILL] {
-            for _ in 0..20 {
-                if self.exited().is_some() {
-                    break;
-                }
-                let _ = rustix::process::kill_process(self.pid, signal);
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-        if let Some(job) = job {
-            let _ = rustix::process::kill_process_group(job, Signal::HUP);
-        }
-        drop(master);
-        self.folder.borrow_mut().take();
+        close_all([self]);
     }
 }
 
 impl Drop for Shell {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// How long a shell, and what runs in front of its terminal, may take to end once told to hang up.
+const GRACE: Duration = Duration::from_secs(1);
+/// How long they are waited for at most once they are killed, which no program can ignore.
+const KILLED: Duration = Duration::from_secs(1);
+/// How often a closing terminal is looked at.
+const LOOK: Duration = Duration::from_millis(10);
+/// How often a shell is told again: a signal that comes just ahead of its waiting for a command is
+/// not seen by it.
+const AGAIN: Duration = Duration::from_millis(50);
+
+/// End these shells together, and with each the process group in front of its terminal. All are told
+/// to hang up, and what is still there a second later is killed, so it takes little more than that
+/// second however many they are. What a command put in the background hears of the hang-up from its
+/// shell, and may live on. Then the terminals close and the scripts are removed.
+pub fn close_all<'a>(shells: impl IntoIterator<Item = &'a Shell>) {
+    let mut closing: Vec<Closing> = shells.into_iter().filter_map(Closing::new).collect();
+    let began = Instant::now();
+    let mut told = began;
+    for one in &mut closing {
+        one.hang_up();
+    }
+    loop {
+        closing.retain_mut(|one| !one.over()); // its terminal closes as it goes
+        let spent = began.elapsed();
+        if closing.is_empty() || spent >= GRACE + KILLED {
+            return;
+        }
+        if spent >= GRACE {
+            closing.iter_mut().for_each(Closing::kill);
+        } else if told.elapsed() >= AGAIN {
+            told = Instant::now();
+            closing.iter_mut().for_each(Closing::hang_up);
+        }
+        std::thread::sleep(LOOK);
+    }
+}
+
+/// A shell that is being closed. Its terminal is read until the end: on macOS a shell cannot finish
+/// exiting while what it printed last is still unread.
+struct Closing<'a> {
+    shell: &'a Shell,
+    master: OwnedFd,
+    /// Goes with the terminal.
+    _folder: Option<TempDir>,
+    /// The process groups seen in front of this terminal.
+    seen: Vec<Pid>,
+    /// Those of them that have to end with it. One that is gone is taken out at the next look: its
+    /// number may come to belong to somebody else.
+    front: Vec<Pid>,
+    /// Whether the shell itself is at its prompt. What is in its own process group then was put in
+    /// the background, as by `x=$(nohup program &)`.
+    idle: bool,
+}
+
+impl<'a> Closing<'a> {
+    /// `None` for a shell that is closed already.
+    fn new(shell: &'a Shell) -> Option<Closing<'a>> {
+        shell.absorb(); // its prompt may have come since it was last looked at
+        Some(Closing {
+            shell,
+            master: shell.master.borrow_mut().take()?,
+            _folder: shell.folder.borrow_mut().take(),
+            seen: Vec::new(),
+            front: Vec::new(),
+            idle: !shell.busy(),
+        })
+    }
+
+    /// The process group in front of the terminal. Only while the shell lives, which leads the
+    /// session of the terminal, does the number surely name a group of this terminal.
+    fn in_front(&self) -> Option<Pid> {
+        let group = rustix::termios::tcgetpgrp(&self.master).ok()?;
+        self.shell.exited().is_none().then_some(group)
+    }
+
+    /// Takes in the group that is in front now, and gives it when it is a new one.
+    fn look(&mut self) -> Option<Pid> {
+        let group = self.in_front().filter(|group| !self.seen.contains(group))?;
+        self.seen.push(group);
+        if group != self.shell.pid || !self.idle {
+            self.front.push(group);
+        }
+        Some(group)
+    }
+
+    /// Tells the shell to hang up, and once every group that comes in front. The shell comes first:
+    /// with its program gone, it would go on to the next command.
+    fn hang_up(&mut self) {
+        let new = self.look();
+        self.signal_shell(Signal::HUP);
+        if let Some(group) = new {
+            let _ = rustix::process::kill_process_group(group, Signal::HUP);
+        }
+    }
+
+    fn kill(&mut self) {
+        self.look();
+        self.signal_shell(Signal::KILL);
+        for group in &self.front {
+            let _ = rustix::process::kill_process_group(*group, Signal::KILL);
+        }
+    }
+
+    /// The number of the shell is its own until its end was taken note of.
+    fn signal_shell(&self, signal: Signal) {
+        if self.shell.exited().is_none() {
+            let _ = rustix::process::kill_process(self.shell.pid, signal);
+        }
+    }
+
+    /// Whether the shell and all that was in front have ended. What they still print is dropped.
+    fn over(&mut self) -> bool {
+        let mut buf = [0u8; 4096];
+        // at most so much at one look: a program may print faster than this reads
+        for _ in 0..64 {
+            match rustix::io::read(&self.master, &mut buf) {
+                Ok(0) | Err(Errno::AGAIN) | Err(Errno::IO) => break,
+                _ => {}
+            }
+        }
+        self.front
+            .retain(|group| rustix::process::test_kill_process_group(*group).is_ok());
+        self.shell.exited().is_some() && self.front.is_empty()
     }
 }
 

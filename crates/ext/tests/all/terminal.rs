@@ -18,7 +18,7 @@ use waja_ext::terminal::{self, GRACE, HEAD, SHOWN};
 use waja_ext::tools::{self, INTERRUPTED};
 use waja_ext::{background, chat, statusline};
 use waja_pty::{RUN, Timers, WAIT};
-use waja_util::{Error, Result};
+use waja_util::{Error, FileLock, Result};
 
 use crate::agent::{answer, conversation};
 use crate::support::{T, start};
@@ -498,6 +498,69 @@ fn shells_end_with_the_chat() {
     for pid in &pids {
         assert!(!alive(pid), "the shell {pid} still lives");
     }
+}
+
+/// Runs a program in these sessions that ignores what a closing terminal may send, each with its
+/// shell. Gives the ids of the programs.
+async fn deaf(t: &T, sessions: &[i64]) -> Vec<String> {
+    let mut pids = Vec::new();
+    for session in sessions {
+        let file = t.app.cwd().join(format!("pid{session}"));
+        let command = format!(
+            "trap '' INT HUP TERM; sh -c 'echo $$ > pid{session}.new; mv pid{session}.new pid{session}; exec sleep 30'"
+        );
+        call(t, json!({"command": command, "session": session, "background": true})).await;
+        until("the program runs", || file.exists()).await;
+        pids.push(std::fs::read_to_string(&file).expect("the id").trim().to_string());
+    }
+    pids
+}
+
+#[test]
+fn the_chat_is_free_only_once_its_programs_have_ended() {
+    let t = begin(Vec::new(), None);
+    let app = &t.app;
+    let pids = run(async {
+        kernel::start(app).await.unwrap();
+        deaf(&t, &[0, 1, 2]).await
+    });
+    assert!(pids.iter().all(|pid| alive(pid)), "{pids:?}");
+    let id = app.env("WAJA_SESSION").expect("a session");
+    let file = app.home().join("locks").join(format!("{id}.lock"));
+    assert!(FileLock::try_exclusive(&file).unwrap().is_none(), "the chat is held");
+    let others = pids.clone();
+    let other = std::thread::spawn(move || {
+        // another process that waits to open the chat
+        while FileLock::try_exclusive(&file).expect("look at the lock").is_none() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        others.iter().filter(|pid| alive(pid)).count()
+    });
+    chat::end(app).unwrap();
+    assert_eq!(other.join().unwrap(), 0, "programs of the chat still ran");
+}
+
+#[test]
+fn all_terminals_are_killed_together() {
+    let t = begin(Vec::new(), None);
+    run(async {
+        let pids = deaf(&t, &[1, 2, 3, 4, 5, 6]).await;
+        let began = Instant::now();
+        waja_core::commands::run(&t.app, "terminals kill all").await.unwrap();
+        let took = began.elapsed();
+        assert!(
+            took < Duration::from_secs(5),
+            "one after another, a second each: {took:?}"
+        );
+        assert_eq!(pids.iter().filter(|pid| alive(pid)).count(), 0);
+    });
+    assert!(
+        t.world
+            .out
+            .take()
+            .contains("Ended terminal sessions 1, 2, 3, 4, 5, 6\n")
+    );
+    chat::end(&t.app).unwrap();
 }
 
 #[test]
