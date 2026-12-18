@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use waja_ai::Transport;
@@ -13,7 +14,7 @@ use waja_core::hooks::Setup;
 use waja_core::testing::World;
 use waja_core::{App, config};
 use waja_ext::{commands, llm};
-use waja_util::Result;
+use waja_util::{FileLock, Result};
 
 /// The address of the scripted model.
 pub const URL: &str = "http://model.test/v1/chat/completions";
@@ -119,6 +120,19 @@ fn launch(
     let model = Rc::new(CassetteTransport::new(script("POST", URL, replies)));
     llm::set_transport(&app, model.clone() as Rc<dyn Transport>);
     (app, model)
+}
+
+/// Whether the lock of the chat `id` is free, now or in a moment: a child that another test forks
+/// on another thread shares the locks of the whole process until its `exec`.
+pub fn lock_comes_free(app: &App, id: &str) -> bool {
+    let file = app.home().join("locks").join(format!("{id}.lock"));
+    (0..1000).any(|_| {
+        let free = FileLock::try_exclusive(&file).expect("look at the lock").is_some();
+        if !free {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        free
+    })
 }
 
 /// As `testing::run`, on a clock that stands still and moves on by itself when every task waits.

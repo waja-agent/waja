@@ -4,8 +4,6 @@
 //! and `key` change one thing and answer `ok` once it is on disk. An error changed nothing, but for
 //! the one that says that a chat is deleted and that something of its folder could not be removed.
 
-use std::fs;
-
 use futures_util::future::LocalBoxFuture;
 use serde_json::Value;
 use waja_core::commands::{self, Command};
@@ -570,18 +568,10 @@ fn delete(app: &App, id: &str) -> Result<()> {
     chat::stored(app, id)?; // no lock file for what is no chat
     let _lock = session::lock(app, id)?;
     chat::stored(app, id)?; // it may be gone by now
-    // With this move the chat is gone, at once for whoever reads it meanwhile; until then nothing
-    // has changed. What an error or a crash leaves under the fresh id has no `meta.json`, or one that
-    // names another chat: it is not listed and cannot be opened, and `cleanup` tries again to
-    // remove it once nothing was written to it for the days it is given.
-    let (folder, away) = (chat::folder(app, id)?, chat::folder(app, &chat::identifier())?);
-    fs::rename(&folder, &away)?;
-    chat::discard(&away).map_err(|error| {
-        let left = away.display();
-        Error::Runtime(format!(
-            "The chat {id} is deleted, but {left} could not be removed: {error}"
-        ))
-    })
+    match chat::discard(app, id)? {
+        None => Ok(()),
+        Some(left) => Err(Error::Runtime(format!("The chat {id} is deleted, but {left}"))),
+    }
 }
 
 /// Keeps the key of a provider, a line of the input, in the variable that the config names for it.

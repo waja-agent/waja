@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -121,21 +122,31 @@ fn setup(setup: &mut Setup) -> Result<()> {
         said.and(ended)
     });
     setup.after(&builtins::CLEANUP, 0, |app, call| {
-        // a cleanup deletes the old chats, each with all its folder holds. One that cannot be
-        // removed may stay for good: the others are deleted all the same
+        // a cleanup deletes the old chats, each with all its folder holds. A folder that cannot be
+        // removed, or read, may stay like that: the others are deleted all the same, and it is named
         let mut deleted = 0;
-        let mut failed = None;
+        let mut failed = Vec::new();
         for id in old(app, call.args)? {
+            match discard(app, &id) {
+                Ok(None) => deleted += 1,
+                Ok(Some(left)) => failed.push(left),
+                Err(error) => failed.push(format!("{} could not be removed: {error}", folder(app, &id)?.display())),
+            }
+        }
+        for id in folders(app) {
             let folder = folder(app, &id)?;
-            match discard(&folder) {
-                Ok(()) => deleted += 1,
-                Err(error) => {
-                    failed.get_or_insert(format!("{} could not be removed: {error}", folder.display()));
+            match touched(&folder) {
+                Err(error) if error.kind() != ErrorKind::NotFound => {
+                    failed.push(format!("{} could not be read: {error}", folder.display()));
                 }
+                _ => {} // what is gone by now was deleted by somebody else
             }
         }
         ui::write(app, &format!("Chats deleted: {deleted}"))?;
-        failed.map_or(Ok(()), |why| Err(Error::Runtime(why)))
+        if failed.is_empty() {
+            return Ok(());
+        }
+        Err(Error::Runtime(failed.join("; ")))
     });
     Ok(())
 }
@@ -377,20 +388,30 @@ pub fn stored(app: &App, id: &str) -> Result<Settings> {
     }
 }
 
-/// Removes the folder of a chat with all it holds, and nothing that a link in it leads to.
-/// `meta.json` goes first: what is left of the folder when something cannot be removed, or the
-/// process ends, is no chat. What cannot be removed keeps nothing else; the first error is given.
-pub fn discard(folder: &Path) -> std::io::Result<()> {
-    if !folder.is_symlink() {
-        let _ = fs::remove_file(folder.join("meta.json")); // if it cannot go, `remove` tells why
+/// Takes a chat away: its folder moves to a fresh id, and is removed there with all it holds and
+/// nothing that a link in it leads to. An error is one of the move, which changed nothing. With the
+/// move the chat is gone, at once for whoever reads it meanwhile. What cannot be removed then keeps
+/// nothing else, and the answer names the folder and says why. Such a folder, or that of a process
+/// that ended here, has no `meta.json`, or one that names another chat: it is not listed and cannot
+/// be opened, and `cleanup` takes it up again once it is old enough.
+pub fn discard(app: &App, id: &str) -> Result<Option<String>> {
+    let (folder, away) = (folder(app, id)?, folder(app, &identifier())?);
+    fs::rename(folder, &away)?;
+    if !away.is_symlink() {
+        let _ = fs::remove_file(away.join("meta.json")); // if it cannot go, `remove` tells why
     }
-    remove(folder)
+    let left = remove(&away).err();
+    Ok(left.map(|error| format!("{} could not be removed: {error}", away.display())))
 }
 
 /// Removes a file, a link, or a folder with as much of what it holds as can be removed.
 fn remove(path: &Path) -> std::io::Result<()> {
     if !fs::symlink_metadata(path)?.is_dir() {
         return fs::remove_file(path);
+    }
+    // it stops at the first entry that cannot go, but reaches what no path is short enough for
+    if fs::remove_dir_all(path).is_ok() {
+        return Ok(());
     }
     let mut failed = None;
     for entry in fs::read_dir(path)? {
@@ -577,7 +598,8 @@ pub fn chats(app: &App) -> Vec<Listed> {
 }
 
 /// The ids, sorted, of the chats other than the open one that nothing was written to for `days`
-/// days: the newest change of the folder and of its entries is that old.
+/// days: the newest change of the folder and of its entries is that old. A folder that cannot be
+/// read is left out.
 pub fn old(app: &App, days: u64) -> Result<Vec<String>> {
     OLD.call(app, days, |app, days| {
         let span = i64::try_from(days).unwrap_or(i64::MAX).saturating_mul(86_400);
@@ -585,17 +607,21 @@ pub fn old(app: &App, days: u64) -> Result<Vec<String>> {
         let open = open_id(app);
         let mut found = Vec::new();
         for id in folders(app).into_iter().filter(|id| Some(id) != open.as_ref()) {
-            let path = folder(app, &id)?;
-            let mut newest = fs::metadata(&path)?.modified()?;
-            for entry in fs::read_dir(&path)? {
-                newest = newest.max(entry?.metadata()?.modified()?);
-            }
-            if seconds(newest) < before {
+            if touched(&folder(app, &id)?).is_ok_and(|newest| seconds(newest) < before) {
                 found.push(id);
             }
         }
         Ok(found)
     })
+}
+
+/// The newest change of a folder and of its entries.
+fn touched(folder: &Path) -> std::io::Result<SystemTime> {
+    let mut newest = fs::metadata(folder)?.modified()?;
+    for entry in fs::read_dir(folder)? {
+        newest = newest.max(entry?.metadata()?.modified()?);
+    }
+    Ok(newest)
 }
 
 /// A time span in its two largest units, such as `9d 5h`.

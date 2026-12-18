@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -20,7 +20,7 @@ use waja_ext::{commands, input, session};
 use waja_util::time::local_time;
 use waja_util::{Error, FileLock, Result};
 
-use crate::support::{T, again, beside, run_paused, start, start_with};
+use crate::support::{T, again, beside, lock_comes_free, run_paused, start, start_with};
 use crate::tree::header_lines;
 
 fn chat() -> T {
@@ -309,54 +309,165 @@ fn a_folder_whose_meta_is_of_another_chat_is_not_listed() {
     );
 }
 
+/// A chat on disk with a file in each of two folders, to be cleaned up.
+fn with_folders(app: &App, id: &str) -> PathBuf {
+    chat::write(app, &chat::fresh(app, id), &[], Some(&[])).unwrap();
+    let folder = chat::folder(app, id).unwrap();
+    for name in ["skills", "uploads"] {
+        fs::create_dir(folder.join(name)).unwrap();
+        fs::write(folder.join(name).join("file"), "x").unwrap();
+    }
+    aged(app, &folder);
+    folder
+}
+
+/// The folder and its entries were last changed 40 days ago.
+fn aged(app: &App, folder: &Path) {
+    let old = u64::try_from(app.now()).unwrap() - 40 * 86400;
+    for entry in fs::read_dir(folder).unwrap() {
+        touch(&entry.unwrap().path(), old, 0);
+    }
+    touch(folder, old, 0);
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Whether modes of files are ignored here, as for root: there is nothing that cannot be removed.
+fn ignores_modes(t: &T) -> bool {
+    let probe = t.world.dir.path().join("probe");
+    fs::create_dir(&probe).unwrap();
+    set_mode(&probe, 0o500);
+    fs::write(probe.join("x"), "").is_ok()
+}
+
+/// What `cleanup 15` writes, and its error, if it ends with one.
+fn cleaned(t: &T) -> (String, Option<String>) {
+    let done = commands::cleanup(&t.app, 15).map_err(|error| error.to_string());
+    (t.world.out.take(), done.err())
+}
+
+/// The paths in a folder, sorted.
+fn held_in(folder: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            found.extend(held_in(&entry.path()).into_iter().map(|path| format!("{name}/{path}")));
+        }
+        found.push(name);
+    }
+    found.sort();
+    found
+}
+
 #[test]
 fn cleanup_goes_on_past_a_folder_that_cannot_be_removed() {
     let t = chat();
-    let app = &t.app;
-    let old = u64::try_from(app.now()).unwrap() - 40 * 86400;
-    let folders = ["a", "b", "c"].map(|id| {
-        chat::write(app, &chat::fresh(app, id), &[], Some(&[])).unwrap();
-        let folder = chat::folder(app, id).unwrap();
-        for name in ["uploads", "zeta"] {
-            fs::create_dir(folder.join(name)).unwrap();
-            fs::write(folder.join(name).join("file"), "x").unwrap();
-        }
-        folder
-    });
-    let age = |folder: &Path| {
-        for entry in fs::read_dir(folder).unwrap() {
-            touch(&entry.unwrap().path(), old, 0);
-        }
-        touch(folder, old, 0);
-    };
-    let locked = folders[1].join("uploads");
-    let mode = |mode| fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
-    mode(0o500);
-    if fs::write(locked.join("probe"), "").is_ok() {
-        return; // whoever runs this ignores modes: there is no folder it cannot remove
+    if ignores_modes(&t) {
+        return;
     }
-    folders.iter().for_each(|folder| age(folder));
-    let why = match commands::cleanup(app, 15) {
-        Err(Error::Runtime(why)) => why,
-        other => panic!("{other:?}"),
-    };
-    let left = folders[1].display();
-    assert_eq!(
-        why,
-        format!("{left} could not be removed: Permission denied (os error 13)")
+    let app = &t.app;
+    let folders = ["a", "b", "c"].map(|id| with_folders(app, id));
+    set_mode(&folders[1].join("uploads"), 0o500);
+    let (said, why) = cleaned(&t);
+    let left = chat_folders(app);
+    let [left] = &left[..] else { panic!("{left:?}") };
+    assert!(!folders.contains(left), "it was moved away first");
+    let told = format!(
+        "{} could not be removed: Permission denied (os error 13)",
+        left.display()
     );
-    assert_eq!(t.world.out.take(), "Chats deleted: 2\n");
-    assert_eq!(folders.each_ref().map(|folder| folder.exists()), [false, true, false]);
-    let names = fs::read_dir(&folders[1])
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name());
-    assert_eq!(names.collect::<Vec<_>>(), ["uploads"], "what can go is gone");
+    assert_eq!((said.as_str(), why), ("Chats deleted: 2\n", Some(told)));
+    assert_eq!(held_in(left), ["uploads", "uploads/file"], "what can go is gone");
     assert_eq!(chat::chats(app), [], "and the rest is no chat");
-    mode(0o700);
-    age(&folders[1]);
-    commands::cleanup(app, 15).unwrap();
-    assert_eq!(t.world.out.text(), "Chats deleted: 1\n");
-    assert!(!folders[1].exists());
+    set_mode(&left.join("uploads"), 0o700);
+    aged(app, left);
+    assert_eq!(cleaned(&t), ("Chats deleted: 1\n".into(), None));
+    assert_eq!(chat_folders(app), [] as [PathBuf; 0]);
+}
+
+#[test]
+fn cleanup_takes_a_chat_away_whole_or_leaves_it() {
+    let t = chat();
+    if ignores_modes(&t) {
+        return;
+    }
+    let (app, chats) = (&t.app, t.app.home().join("chats"));
+    // it cannot be moved away: it stays as it is
+    let folder = with_folders(app, "one");
+    let whole = held_in(&folder);
+    set_mode(&chats, 0o500);
+    let (said, why) = cleaned(&t);
+    set_mode(&chats, 0o700);
+    let told = format!(
+        "{} could not be removed: Permission denied (os error 13)",
+        folder.display()
+    );
+    assert_eq!((said.as_str(), why), ("Chats deleted: 0\n", Some(told)));
+    assert_eq!(held_in(&folder), whole);
+    chat::load(app, "one", true).expect("it opens as before");
+    // it can be moved, and nothing that stands in it directly can go, as its `meta.json`
+    set_mode(&folder, 0o500);
+    let (said, why) = cleaned(&t);
+    let left = chat_folders(app);
+    let [left] = &left[..] else { panic!("{left:?}") };
+    set_mode(left, 0o700);
+    assert_eq!(said, "Chats deleted: 0\n");
+    assert!(why.unwrap().starts_with(&format!("{} could not be ", left.display())));
+    assert!(left.join("meta.json").is_file() && !left.join("skills/file").exists());
+    assert_eq!(chat::chats(app), [], "a chat that lost something is not listed");
+    let id = left.file_name().unwrap().to_str().unwrap();
+    for id in ["one", id] {
+        assert!(chat::load(app, id, true).is_err(), "nor opened: {id}");
+    }
+}
+
+#[test]
+fn cleanup_names_a_folder_that_cannot_be_read_and_goes_on() {
+    let t = chat();
+    if ignores_modes(&t) {
+        return;
+    }
+    let app = &t.app;
+    let folders = ["a", "b", "c", "d"].map(|id| with_folders(app, id));
+    set_mode(&folders[1], 0o000);
+    set_mode(&folders[3].join("uploads"), 0o500);
+    assert_eq!(chat::old(app, 15).unwrap(), ["a", "c", "d"]);
+    let (said, why) = cleaned(&t);
+    set_mode(&folders[1], 0o700);
+    let left: Vec<PathBuf> = chat_folders(app).into_iter().filter(|f| *f != folders[1]).collect();
+    let [left] = &left[..] else { panic!("{left:?}") };
+    let told = format!(
+        "{} could not be removed: Permission denied (os error 13); {} could not be read: Permission denied (os error 13)",
+        left.display(),
+        folders[1].display()
+    );
+    assert_eq!((said.as_str(), why), ("Chats deleted: 2\n", Some(told)));
+    assert_eq!(held_in(&folders[1]).len(), 7, "nothing of it is gone");
+    set_mode(&left.join("uploads"), 0o700);
+}
+
+#[test]
+fn a_chat_with_a_path_longer_than_the_system_allows_is_removed() {
+    let t = chat();
+    let app = &t.app;
+    let folder = with_folders(app, "deep");
+    // each round puts what there is into one more folder, so no path that is used is long
+    let (deep, outer, name) = (folder.join("deep"), folder.join("outer"), "n".repeat(200));
+    fs::create_dir(&deep).unwrap();
+    for _ in 0..25 {
+        fs::create_dir(&outer).unwrap();
+        fs::rename(&deep, outer.join(&name)).unwrap();
+        fs::rename(&outer, &deep).unwrap();
+    }
+    let bottom = (0..25).fold(deep, |path, _| path.join(&name));
+    assert!(fs::symlink_metadata(bottom).is_err(), "no path reaches the last one");
+    aged(app, &folder);
+    assert_eq!(cleaned(&t), ("Chats deleted: 1\n".into(), None));
+    assert_eq!(chat_folders(app), [] as [PathBuf; 0]);
 }
 
 #[test]
@@ -413,7 +524,7 @@ fn a_damaged_chat_is_refused_with_its_own_text() {
 }
 
 /// A chat on disk with no inputs, these bytes as its `scrollback.jsonl`; its id and that file.
-fn with_scrollback(app: &App, text: &str) -> (String, std::path::PathBuf) {
+fn with_scrollback(app: &App, text: &str) -> (String, PathBuf) {
     let id = written(app, &[], 1000, 0);
     let file = chat::folder(app, &id).unwrap().join("scrollback.jsonl");
     fs::write(&file, text).unwrap();
@@ -882,7 +993,7 @@ fn strings(argv: &[&str]) -> Vec<String> {
     argv.iter().map(ToString::to_string).collect()
 }
 
-fn chat_folders(app: &App) -> Vec<std::path::PathBuf> {
+fn chat_folders(app: &App) -> Vec<PathBuf> {
     let mut found: Vec<_> = fs::read_dir(app.home().join("chats"))
         .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
         .unwrap_or_default();
@@ -1148,7 +1259,7 @@ fn chat_work_ends_on_clear_reload_and_exit() {
             yield_now().await;
         });
         assert!(aborted.get(), "{action}");
-        assert!(lock_free(app, &id), "{action}");
+        assert!(lock_comes_free(app, &id), "{action}");
         assert_eq!(app.env("WAJA_SESSION"), None, "{action}");
         let expected = match action {
             "clear" => vec![Vec::new()],
