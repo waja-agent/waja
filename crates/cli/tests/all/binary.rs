@@ -201,3 +201,13 @@ fn an_argument_that_is_not_utf8_is_refused() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stderr), "Error: An argument is not valid UTF-8\n");
 }
+
+#[test]
+fn a_relative_home_is_in_the_working_directory() {
+    let machine = Machine::new();
+    let mut command = bare(&machine.root(), &os(&["help"]));
+    command.env("HOME", "user");
+    let output = finish(command.spawn().unwrap());
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert!(machine.root().join("user/.waja").is_dir());
+}

@@ -2,7 +2,7 @@
 //! from it, boots, runs the command line, releases what the process holds and exits.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use waja_ai::ReqwestTransport;
@@ -42,21 +42,28 @@ impl Process {
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
             .collect();
         let cwd = std::env::current_dir()?;
-        let set = |name: &str| env.get(name).filter(|value| !value.is_empty()).map(PathBuf::from);
-        let home = match (set("WAJA_HOME"), set("HOME")) {
-            (Some(home), _) => home,
-            (None, Some(user)) => user.join(".waja"),
-            (None, None) => return Err(Error::Runtime("Neither WAJA_HOME nor HOME is set".into())),
-        };
+        let (home, user_home) = homes(&env, &cwd)?;
         Ok(Process {
-            home: cwd.join(home), // a relative home is in the working directory
-            user_home: set("HOME").unwrap_or_else(|| PathBuf::from("/")),
+            home,
+            user_home,
             cwd,
             argv,
             program: std::env::current_exe()?,
             env,
         })
     }
+}
+
+/// Waja's home and the user's, absolute: a relative one is in the working directory `cwd`.
+fn homes(env: &BTreeMap<String, String>, cwd: &Path) -> Result<(PathBuf, PathBuf)> {
+    let set = |name: &str| env.get(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    let home = match (set("WAJA_HOME"), set("HOME")) {
+        (Some(home), _) => home,
+        (None, Some(user)) => user.join(".waja"),
+        (None, None) => return Err(Error::Runtime("Neither WAJA_HOME nor HOME is set".into())),
+    };
+    let user_home = set("HOME").unwrap_or_else(|| PathBuf::from("/"));
+    Ok((cwd.join(home), cwd.join(user_home)))
 }
 
 fn main() {
@@ -106,8 +113,7 @@ async fn run(process: Process) -> i32 {
         Ok(transport) => {
             llm::set_transport(&app, Rc::new(transport));
             match kernel::run(&app, app.argv()).await {
-                Ok(code) | Err(Error::Exit(code)) => code,
-                Err(Error::Interrupted { .. }) => 130,
+                Ok(code) => code,
                 Err(error) => report(&app, &error),
             }
         }
@@ -116,22 +122,76 @@ async fn run(process: Process) -> i32 {
     match commands::shutdown(&app, false) {
         Ok(()) => code,
         Err(error) => {
-            let failed = report(&app, &error);
-            if code == 0 { failed } else { code }
+            report(&app, &error);
+            if code == 0 { 1 } else { code }
         }
     }
 }
 
-/// Says `Error: <error>` on stderr before there is an `App`; gives the exit code 1.
-fn failed(error: &Error) -> i32 {
-    StdErr.write(&format!("Error: {error}\n"));
-    1
+/// How the program ends on `error`: the exit code, and the line it says, if any. An exit has its
+/// own code and an interruption 130, both without a word; anything else is said and gives 1.
+fn ending(error: &Error) -> (i32, Option<String>) {
+    match error {
+        Error::Exit(code) => (*code, None),
+        Error::Interrupted { .. } => (130, None),
+        error => (1, Some(format!("Error: {error}\n"))),
+    }
 }
 
-/// Says `Error: <error>` on the app's stderr; gives the exit code 1.
-fn report(app: &App, error: &Error) -> i32 {
-    if ui::fail(app, error).is_err() {
-        app.stderr().write(&format!("Error: {error}\n")); // the way through `ui` failed itself
+/// Ends on `error` before there is an `App`: what it says goes to stderr. Gives the exit code.
+fn failed(error: &Error) -> i32 {
+    let (code, said) = ending(error);
+    if let Some(said) = said {
+        StdErr.write(&said);
     }
-    1
+    code
+}
+
+/// Ends on `error` with an `App`: what it says goes through `ui::fail`. Gives the exit code.
+fn report(app: &App, error: &Error) -> i32 {
+    let (code, said) = ending(error);
+    if let Some(said) = said
+        && ui::fail(app, error).is_err()
+    {
+        app.stderr().write(&said); // the way through `ui` failed itself
+    }
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_ends_the_program_with_its_code_and_says_only_a_failure() {
+        assert_eq!(ending(&Error::Exit(3)), (3, None));
+        assert_eq!(ending(&Error::Interrupted { partial: None }), (130, None));
+        assert_eq!(
+            ending(&Error::Runtime("broken".into())),
+            (1, Some("Error: broken\n".to_string()))
+        );
+    }
+
+    #[test]
+    fn relative_homes_are_in_the_working_directory() {
+        let cwd = Path::new("/work");
+        let env = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        let homes = |pairs: &[(&str, &str)]| homes(&env(pairs), cwd).unwrap();
+        assert_eq!(
+            homes(&[("HOME", "user")]),
+            (PathBuf::from("/work/user/.waja"), PathBuf::from("/work/user"))
+        );
+        assert_eq!(
+            homes(&[("HOME", "/u"), ("WAJA_HOME", "w")]),
+            (PathBuf::from("/work/w"), PathBuf::from("/u"))
+        );
+        assert_eq!(
+            homes(&[("WAJA_HOME", "/w"), ("HOME", "")]),
+            (PathBuf::from("/w"), PathBuf::from("/"))
+        );
+        let none = super::homes(&env(&[("HOME", "")]), cwd).unwrap_err();
+        assert_eq!(none.to_string(), "Neither WAJA_HOME nor HOME is set");
+    }
 }

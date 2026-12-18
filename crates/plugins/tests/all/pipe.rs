@@ -400,3 +400,34 @@ fn only_protocol_lines_reach_the_output() {
     assert!(err.contains("said: On it.\n"), "{err:?}");
     assert!(!t.world.out.text().contains("said:"));
 }
+
+#[test]
+fn a_bad_line_while_the_turn_runs_ends_the_pipe_with_one_error_line() {
+    let t = piped(
+        &["--isolated", "pipe"],
+        vec![chat_tool_calls(&[("c1", "wait", "{}")])],
+        Some(with_tools),
+    );
+    let code = run(async {
+        let program = {
+            let app = t.app.clone();
+            tokio::task::spawn_local(async move { kernel::run(&app, app.argv()).await })
+        };
+        t.world.input.push(r#"{"message": "wait"}"#);
+        until("the tool runs", || has_line(&t, "tool")).await;
+        assert!(kernel::busy(&t.app));
+        t.world.input.push("nope");
+        timeout(LIMIT, program).await.unwrap().unwrap().unwrap()
+    });
+    assert_eq!(code, 0);
+    let lines = lines(&t);
+    let errors: Vec<&Value> = lines.iter().filter(|line| line.get("error").is_some()).collect();
+    let parse = serde_json::from_str::<Value>("nope").unwrap_err().to_string();
+    assert_eq!(errors, [&json!({"error": parse})], "{lines:?}");
+    assert_eq!(
+        lines.last(),
+        Some(&json!({"error": parse})),
+        "nothing after it: {lines:?}"
+    );
+    assert!(!lines.iter().any(|line| line.get("done").is_some()), "{lines:?}");
+}
