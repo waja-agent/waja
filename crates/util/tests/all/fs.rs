@@ -67,3 +67,16 @@ fn set_private_makes_the_file_readable_by_its_owner_only() {
     set_private(&path).unwrap();
     assert_eq!(mode(&path), 0o600);
 }
+
+#[test]
+fn append_line_creates_a_private_file_and_keeps_the_mode_of_an_existing_one() {
+    let dir = TempDir::new("waja-fs").unwrap();
+    let path = dir.path().join("log");
+    append_line(&path, "x").unwrap();
+    assert_eq!(mode(&path), 0o600);
+    let old = dir.path().join("old");
+    std::fs::write(&old, "a\n").unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+    append_line(&old, "b").unwrap();
+    assert_eq!(mode(&old), 0o644);
+}

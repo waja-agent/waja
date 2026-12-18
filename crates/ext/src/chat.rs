@@ -105,15 +105,18 @@ fn open_id(app: &App) -> Option<String> {
     meta.get("id").and_then(Value::as_str).map(str::to_string)
 }
 
-/// `<home>/chats/<id>`; an empty `id` is the open chat, and with none open the `chats` folder
-/// itself, which nothing writes into. The caller has checked `id`.
-pub fn folder(app: &App, id: &str) -> PathBuf {
-    let chats = app.home().join("chats");
-    match (id.is_empty(), open_id(app)) {
-        (true, Some(open)) => chats.join(open),
-        (true, None) => chats,
-        (false, _) => chats.join(id),
+/// `<home>/chats/<id>`; an empty `id` is the open chat's folder. No other path comes from it: an
+/// invalid id is `Lookup`, and an empty one with no chat open is `Runtime("No chat is open")`.
+pub fn folder(app: &App, id: &str) -> Result<PathBuf> {
+    let id = if id.is_empty() {
+        open_id(app).ok_or_else(|| Error::Runtime("No chat is open".into()))?
+    } else {
+        id.to_string()
+    };
+    if !is_id(&id) {
+        return Err(Error::Lookup(format!("No chat with the id '{id}'")));
     }
+    Ok(app.home().join("chats").join(id))
 }
 
 pub fn meta(app: &App) -> Settings {
@@ -193,7 +196,7 @@ pub fn record(app: &App, kind: &str, text: &str) -> Result<()> {
     let record = json_text(&event.value());
     app.state::<State>().events.borrow_mut().push(event);
     if saved(app) {
-        append_line(&folder(app, "").join("scrollback.jsonl"), &record)?;
+        append_line(&folder(app, "")?.join("scrollback.jsonl"), &record)?;
     }
     Ok(())
 }
@@ -220,7 +223,7 @@ pub fn write(app: &App, info: &Settings, inputs: &[String], scrollback: Option<&
     if !is_id(id) {
         return Err(Error::Runtime(format!("Invalid chat {id}")));
     }
-    let path = folder(app, id);
+    let path = folder(app, id)?;
     write_atomic(
         &path.join("inputs.json"),
         serde_json::to_string_pretty(inputs)?.as_bytes(),
@@ -234,6 +237,9 @@ pub fn write(app: &App, info: &Settings, inputs: &[String], scrollback: Option<&
 
 /// Sets a chat field, or removes it with `None`. Only a chat already on disk is saved.
 pub fn update(app: &App, key: &str, value: Option<Value>) -> Result<()> {
+    if key == "id" {
+        return Err(Error::Runtime("The id of a chat cannot be changed".into()));
+    }
     {
         let state = app.state::<State>();
         let mut meta = state.meta.borrow_mut();
@@ -294,10 +300,10 @@ pub fn load(app: &App, id: &str, check: bool) -> Result<()> {
 
 fn read(app: &App, load: &Load) -> Result<()> {
     let id = load.id.as_str();
-    if !is_id(id) || !folder(app, id).join("meta.json").is_file() {
+    if !is_id(id) || !folder(app, id)?.join("meta.json").is_file() {
         return Err(Error::Lookup(format!("No chat with the id '{id}'")));
     }
-    let path = folder(app, id);
+    let path = folder(app, id)?;
     let info: Value = serde_json::from_str(&fs::read_to_string(path.join("meta.json"))?)?;
     let Value::Object(info) = info else {
         return Err(Error::Runtime(format!("Invalid chat {id}")));
@@ -329,7 +335,7 @@ fn seconds(time: SystemTime) -> i64 {
     }
 }
 
-/// The names of the folders in `chats`, sorted.
+/// The names of the folders in `chats` that are valid chat ids, sorted.
 fn folders(app: &App) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(app.home().join("chats"))
         .into_iter()
@@ -337,6 +343,7 @@ fn folders(app: &App) -> Vec<String> {
         .flatten()
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| is_id(name))
         .collect();
     names.sort();
     names
@@ -347,7 +354,7 @@ fn folders(app: &App) -> Vec<String> {
 pub fn chats(app: &App) -> Vec<Listed> {
     let mut found = Vec::new();
     for id in folders(app) {
-        let path = folder(app, &id);
+        let Ok(path) = folder(app, &id) else { continue };
         if !path.join("meta.json").is_file() {
             continue;
         }
@@ -383,7 +390,7 @@ pub fn old(app: &App, days: u64) -> Result<Vec<String>> {
         let open = open_id(app);
         let mut found = Vec::new();
         for id in folders(app).into_iter().filter(|id| Some(id) != open.as_ref()) {
-            let path = folder(app, &id);
+            let path = folder(app, &id)?;
             let mut newest = fs::metadata(&path)?.modified()?;
             for entry in fs::read_dir(&path)? {
                 newest = newest.max(entry?.metadata()?.modified()?);
@@ -459,6 +466,8 @@ pub struct Recorder {
     inner: Rc<dyn Sink>,
     kind: &'static str,
     pending: RefCell<String>,
+    /// Whether the last `record` failed and was shown.
+    failing: Cell<bool>,
 }
 
 impl Recorder {
@@ -468,6 +477,7 @@ impl Recorder {
             inner,
             kind,
             pending: RefCell::new(String::new()),
+            failing: Cell::new(false),
         }
     }
 }
@@ -481,8 +491,12 @@ impl Sink for Recorder {
             pending.rfind('\n').map(|end| pending.drain(..=end).collect::<String>())
         };
         if let (Some(whole), Some(app)) = (whole, self.app.upgrade()) {
-            // `write` has no way to report: an error written here would be recorded again.
-            let _ = record(&app, self.kind, &whole);
+            // Shown on the inner sink, never recorded; once while it keeps failing.
+            match record(&app, self.kind, &whole) {
+                Ok(()) => self.failing.set(false),
+                Err(error) if !self.failing.replace(true) => self.inner.write(&format!("Error: {error}\n")),
+                Err(_) => {}
+            }
         }
     }
 

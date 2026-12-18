@@ -41,7 +41,11 @@ fn written(app: &App, inputs: &[&str], seconds: u64, millis: u32) -> String {
     let id = chat::identifier();
     let inputs: Vec<String> = inputs.iter().map(ToString::to_string).collect();
     chat::write(app, &chat::fresh(app, &id), &inputs, Some(&[])).expect("write the chat");
-    touch(&chat::folder(app, &id).join("scrollback.jsonl"), seconds, millis);
+    touch(
+        &chat::folder(app, &id).unwrap().join("scrollback.jsonl"),
+        seconds,
+        millis,
+    );
     id
 }
 
@@ -59,7 +63,7 @@ fn saved_chats_are_listed_latest_first_with_their_last_message() {
         chat::chats(&t.app),
         vec![listed(&second, 2000, ""), listed(&first, 1000, "first")]
     );
-    fs::write(chat::folder(&t.app, &second).join("inputs.json"), "null").expect("damage the history");
+    fs::write(chat::folder(&t.app, &second).unwrap().join("inputs.json"), "null").expect("damage the history");
     assert_eq!(chat::chats(&t.app), vec![listed(&first, 1000, "first")]);
 }
 
@@ -151,7 +155,10 @@ fn chat_is_saved_with_the_first_message_and_loads_again() {
     input::set_history(app, history);
     let id = chat::meta(app)["id"].as_str().expect("an id").to_string();
     assert_eq!(id.len(), 10);
-    assert!(!chat::folder(app, "").exists(), "nothing is on disk before save");
+    assert!(
+        !chat::folder(app, "").unwrap().exists(),
+        "nothing is on disk before save"
+    );
     assert!(!chat::saved(app));
     chat::save(app).expect("save");
     assert!(chat::saved(app));
@@ -160,7 +167,7 @@ fn chat_is_saved_with_the_first_message_and_loads_again() {
     chat::record(app, "in", odd).expect("record");
     chat::record(app, "out", "สวัสดี ชาวโลก\n").expect("record");
     let info: Value =
-        serde_json::from_str(&fs::read_to_string(chat::folder(app, "").join("meta.json")).unwrap()).unwrap();
+        serde_json::from_str(&fs::read_to_string(chat::folder(app, "").unwrap().join("meta.json")).unwrap()).unwrap();
     assert_eq!(info["cwd"], app.cwd().to_string_lossy().as_ref());
     assert_eq!(info["id"], id.as_str());
     let created = info["created"].as_str().expect("a time").to_string();
@@ -197,7 +204,7 @@ fn only_the_last_inputs_are_kept() {
     chat::new(&t.app, "abc").expect("open a chat");
     input::set_history(&t.app, (0..INPUTS + 5).map(|n| n.to_string()).collect());
     chat::save(&t.app).expect("save");
-    let text = fs::read_to_string(chat::folder(&t.app, "abc").join("inputs.json")).expect("inputs.json");
+    let text = fs::read_to_string(chat::folder(&t.app, "abc").unwrap().join("inputs.json")).expect("inputs.json");
     let kept: Vec<String> = serde_json::from_str(&text).expect("a list");
     assert_eq!(kept.len(), INPUTS);
     assert_eq!(kept[0], "5");
@@ -210,9 +217,9 @@ fn record_appends_one_line_once_saved() {
     let app = &t.app;
     chat::new(app, "").expect("open a chat");
     chat::record(app, "out", "before\n").expect("record");
-    assert!(!chat::folder(app, "").exists());
+    assert!(!chat::folder(app, "").unwrap().exists());
     chat::save(app).expect("save");
-    let file = chat::folder(app, "").join("scrollback.jsonl");
+    let file = chat::folder(app, "").unwrap().join("scrollback.jsonl");
     let count = || chat::lines(&file).expect("read the scrollback").len();
     assert_eq!(count(), 1);
     chat::record(app, "err", "after\n").expect("record");
@@ -247,14 +254,14 @@ fn new_keeps_the_other_keys_and_saves_only_with_a_local_config_layer() {
     assert_eq!(meta["id"], "abc123");
     assert_eq!(meta["title"], "kept");
     assert!(meta.contains_key("created") && meta.contains_key("cwd"));
-    assert!(!chat::folder(app, "abc123").exists());
-    config::set_local(app, Some(chat::folder(app, "abc123")));
+    assert!(!chat::folder(app, "abc123").unwrap().exists());
+    config::set_local(app, Some(chat::folder(app, "abc123").unwrap()));
     chat::new(app, "abc123").expect("open a chat");
     assert!(chat::saved(app));
-    assert!(chat::folder(app, "abc123").join("meta.json").is_file());
+    assert!(chat::folder(app, "abc123").unwrap().join("meta.json").is_file());
     // a field is set and removed, and saved while the chat is on disk
     chat::update(app, "title", None).expect("update");
-    let text = fs::read_to_string(chat::folder(app, "abc123").join("meta.json")).expect("meta.json");
+    let text = fs::read_to_string(chat::folder(app, "abc123").unwrap().join("meta.json")).expect("meta.json");
     assert!(!text.contains("title"));
     assert!(matches!(chat::new(app, "../x"), Err(Error::Runtime(_))));
 }
@@ -296,7 +303,7 @@ fn what_is_not_a_chat_is_refused() {
 fn a_damaged_chat_is_refused_with_its_own_text() {
     let t = chat();
     let id = written(&t.app, &["hi"], 1000, 0);
-    let folder = chat::folder(&t.app, &id);
+    let folder = chat::folder(&t.app, &id).unwrap();
     let runtime = |check: bool| match chat::load(&t.app, &id, check) {
         Err(Error::Runtime(why)) => why,
         other => panic!("{other:?}"),
@@ -349,7 +356,7 @@ fn check_reads_without_changing_the_open_chat() {
     let app = &t.app;
     let other = written(app, &["saved input"], 1000, 0);
     fs::write(
-        chat::folder(app, &other).join("scrollback.jsonl"),
+        chat::folder(app, &other).unwrap().join("scrollback.jsonl"),
         chat::line(&json!({"kind": "out", "text": "saved\n"})),
     )
     .unwrap();
@@ -387,7 +394,7 @@ fn old_leaves_out_the_open_chat_and_a_chat_with_one_recent_file() {
     let mut ids = Vec::new();
     for days in [40, 20, 10, 0] {
         let id = written(app, &[], now - days * day, 0);
-        let folder = chat::folder(app, &id);
+        let folder = chat::folder(app, &id).unwrap();
         fs::create_dir(folder.join("uploads")).unwrap();
         for entry in fs::read_dir(&folder).unwrap() {
             touch(&entry.unwrap().path(), now - days * day, 0);
@@ -396,21 +403,21 @@ fn old_leaves_out_the_open_chat_and_a_chat_with_one_recent_file() {
         ids.push(id);
     }
     // the second chat is old, except for one recent file
-    touch(&chat::folder(app, &ids[1]).join("uploads"), now - day, 0);
+    touch(&chat::folder(app, &ids[1]).unwrap().join("uploads"), now - day, 0);
     chat::new(app, "").expect("open a chat");
     chat::save(app).expect("save");
     let open = chat::meta(app)["id"].as_str().unwrap().to_string();
-    for entry in fs::read_dir(chat::folder(app, &open)).unwrap() {
+    for entry in fs::read_dir(chat::folder(app, &open).unwrap()).unwrap() {
         touch(&entry.unwrap().path(), 0, 0);
     }
-    touch(&chat::folder(app, &open), 0, 0);
+    touch(&chat::folder(app, &open).unwrap(), 0, 0);
 
     assert_eq!(chat::old(app, 15).unwrap(), [ids[0].clone()]);
     let mut all = vec![ids[0].clone(), ids[2].clone()];
     all.sort();
     assert_eq!(chat::old(app, 5).unwrap(), all, "the open chat is never listed");
     assert!(chat::old(app, 50).unwrap().is_empty());
-    assert!(chat::folder(app, &ids[0]).exists(), "old only lists");
+    assert!(chat::folder(app, &ids[0]).unwrap().exists(), "old only lists");
 }
 
 #[test]
@@ -545,4 +552,85 @@ fn list_chats_paints_the_header_and_cuts_rows_where_it_is_laid_out() {
         "{text:?}"
     );
     assert!(text.contains(&format!("{id}  ")) && text.contains(ui::CUT), "{text:?}");
+}
+
+#[test]
+fn folder_is_only_ever_a_chat_folder() {
+    let t = chat();
+    let Err(Error::Runtime(why)) = chat::folder(&t.app, "") else {
+        panic!("no chat is open");
+    };
+    assert_eq!(why, "No chat is open");
+    for id in ["../x", "a/b", "a b"] {
+        match chat::folder(&t.app, id) {
+            Err(Error::Lookup(why)) => assert_eq!(why, format!("No chat with the id '{id}'")),
+            other => panic!("{id:?}: {other:?}"),
+        }
+    }
+    assert_eq!(chat::folder(&t.app, "abc").unwrap(), t.app.home().join("chats/abc"));
+}
+
+#[test]
+fn the_id_of_a_saved_chat_cannot_be_removed_or_replaced() {
+    let t = chat();
+    let app = &t.app;
+    chat::new(app, "").expect("open a chat");
+    chat::save(app).expect("save");
+    let id = chat::meta(app)["id"].clone();
+    for value in [None, Some(json!("other"))] {
+        let Err(Error::Runtime(why)) = chat::update(app, "id", value) else {
+            panic!("the id stays");
+        };
+        assert_eq!(why, "The id of a chat cannot be changed");
+        assert_eq!(chat::meta(app)["id"], id);
+    }
+    chat::record(app, "out", "x\n").expect("record");
+    assert!(!app.home().join("chats/scrollback.jsonl").exists());
+}
+
+#[test]
+fn recorder_shows_a_failed_record_once_and_still_passes_text_on() {
+    let t = chat();
+    let app = &t.app;
+    chat::new(app, "").expect("open a chat");
+    chat::save(app).expect("save");
+    let file = chat::folder(app, "").unwrap().join("scrollback.jsonl");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap(); // appending to a directory fails
+    let inner = Rc::new(Counter::default());
+    let recorder = Recorder::new(app, inner.clone(), "out");
+    recorder.write("one\n");
+    recorder.write("two\n");
+    let text = inner.text.borrow().clone();
+    assert!(text.starts_with("one\n"), "{text:?}");
+    assert_eq!(text.matches("Error: ").count(), 1, "{text:?}");
+    assert!(text.ends_with("two\n"), "{text:?}");
+    assert_eq!(chat::events(app).len(), 2, "events stay in memory");
+    // after a success, a new failure is shown again
+    fs::remove_dir(&file).unwrap();
+    recorder.write("three\n");
+    assert_eq!(inner.text.borrow().matches("Error: ").count(), 1);
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    recorder.write("four\n");
+    assert_eq!(inner.text.borrow().matches("Error: ").count(), 2);
+}
+
+#[test]
+fn what_is_not_a_chat_id_is_not_a_chat_folder() {
+    let t = chat();
+    let app = &t.app;
+    let id = written(app, &["hi"], 1000, 0);
+    for name in [".hidden", "not-an-id"] {
+        let path = app.home().join("chats").join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("meta.json"), "{}").unwrap();
+        fs::write(path.join("inputs.json"), "[]").unwrap();
+        fs::write(path.join("scrollback.jsonl"), "").unwrap();
+        touch(&path.join("scrollback.jsonl"), 500, 0);
+        touch(&path, 500, 0);
+    }
+    let ids: Vec<String> = chat::chats(app).into_iter().map(|chat| chat.id).collect();
+    assert_eq!(ids, std::slice::from_ref(&id));
+    assert_eq!(chat::old(app, 1).unwrap(), [id]);
 }

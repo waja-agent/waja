@@ -40,7 +40,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Append `line` plus `\n` in one `O_APPEND` write.
 pub fn append_line(path: &Path, line: &str) -> Result<()> {
     create_parent(path)?;
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = OpenOptions::new().create(true).append(true).mode(0o600).open(path)?;
     let mut data = String::with_capacity(line.len() + 1);
     data.push_str(line);
     data.push('\n');
