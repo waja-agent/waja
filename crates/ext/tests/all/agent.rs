@@ -591,6 +591,7 @@ fn with_sections(setup: &mut Setup) -> Result<()> {
     setup.after(&agent::SECTIONS, 0, |app, call| {
         let parts = app.state::<Parts>().0.borrow().clone();
         if let Some(list) = call.result.as_mut() {
+            list.clear(); // only the sections of the test, not those of the bundled modules
             for (name, text) in parts {
                 agent::put(list, &name, &text);
             }
@@ -731,7 +732,14 @@ fn restart_keeps_the_old_file_and_note_tells_the_model() {
     assert!(t.world.out.text().contains("done"));
     assert_eq!(run(answer(app, "go")), Outcome::Done);
     let sent = request(&t, 0)["messages"].as_array().unwrap().clone();
-    assert_eq!(sent.last().unwrap()["content"], "go");
+    // the new conversation did not note the sections of the bundled modules: they are told now
+    let content = sent.last().unwrap()["content"].as_array().unwrap().clone();
+    assert_eq!(content[0], json!({"type": "text", "text": "go"}));
+    assert!(
+        content[1..]
+            .iter()
+            .all(|part| part["text"].as_str().unwrap().contains("section"))
+    );
 }
 
 #[test]

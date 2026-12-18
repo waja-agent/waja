@@ -541,6 +541,7 @@ fn terminals_lists_and_kills_what_runs() {
     t.world.out.set_tty(true);
     run(async {
         kernel::start(app).await.unwrap(); // in the session: a kill is told to the agent
+        t.world.out.take(); // the header
         waja_core::commands::run(app, "terminals").await.unwrap();
         assert_eq!(t.world.out.take(), "No running terminals\n");
         let long = format!("sleep 30 # {}", "x".repeat(120));

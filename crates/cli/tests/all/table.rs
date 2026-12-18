@@ -6,6 +6,8 @@ fn the_registration_order_is_pinned() {
     assert_eq!(
         modules,
         [
+            "context",
+            "skills",
             "header",
             "input",
             "commands",
@@ -19,8 +21,11 @@ fn the_registration_order_is_pinned() {
             "terminal",
             "statusline",
             "background",
+            "cwd",
             "model",
             "steer",
+            "today",
+            "trust",
         ]
     );
     let plugins: Vec<&str> = waja_plugins::PLUGINS.iter().map(|plugin| plugin.id).collect();

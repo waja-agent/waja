@@ -4,22 +4,29 @@ pub mod agent;
 pub mod background;
 pub mod chat;
 pub mod commands;
+pub mod context;
+pub mod cwd;
 pub mod header;
 pub mod input;
 pub mod llm;
 pub mod model;
 pub mod progress;
 pub mod session;
+pub mod skills;
 pub mod statusline;
 pub mod steer;
 pub mod terminal;
+pub mod today;
 pub mod tools;
 pub mod tooltext;
+pub mod trust;
 
 use waja_core::hooks::Plugin;
 
 /// The modules in registration order.
 pub static MODULES: &[Plugin] = &[
+    context::PLUGIN,
+    skills::PLUGIN,
     header::PLUGIN,
     input::PLUGIN,
     commands::PLUGIN,
@@ -33,6 +40,9 @@ pub static MODULES: &[Plugin] = &[
     terminal::PLUGIN,
     statusline::PLUGIN,
     background::PLUGIN,
+    cwd::PLUGIN,
     model::PLUGIN,
     steer::PLUGIN,
+    today::PLUGIN,
+    trust::PLUGIN,
 ];

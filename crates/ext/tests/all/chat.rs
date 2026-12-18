@@ -21,6 +21,7 @@ use waja_util::time::local_time;
 use waja_util::{Error, FileLock, Result};
 
 use crate::support::{T, again, beside, run_paused, start, start_with};
+use crate::tree::header_lines;
 
 fn chat() -> T {
     start(Vec::new(), json!({}), None)
@@ -1063,9 +1064,20 @@ fn resuming_replays_the_scrollback_plainly() {
     t.world.input.close();
     let code = run(async { timeout(LIMIT, kernel::run(&t.app, t.app.argv())).await.unwrap() });
     assert_eq!(code.unwrap(), 0);
-    assert_eq!(t.world.out.text(), format!("> hi\nhello\n{}", input::PROMPT_TEXT));
-    assert_eq!(chat::events(&t.app), events, "nothing is recorded twice");
-    assert_eq!(chat::lines(&file).unwrap(), lines);
+    let header = header_events(&t.app);
+    let shown: String = header_lines(&t.app).concat();
+    assert_eq!(
+        t.world.out.text(),
+        format!("> hi\nhello\n{shown}{}", input::PROMPT_TEXT)
+    );
+    let expected: Vec<Event> = events.iter().cloned().chain(header).collect();
+    assert_eq!(
+        chat::events(&t.app),
+        expected,
+        "what was replayed is not recorded twice"
+    );
+    let written: Vec<String> = lines.iter().cloned().chain(as_lines(&expected[2..])).collect();
+    assert_eq!(chat::lines(&file).unwrap(), written);
 }
 
 /// A terminal session in which a message and a command were entered, the chat saved.
@@ -1097,13 +1109,27 @@ fn recorded_with(extra: fn(&mut Setup) -> Result<()>) -> T {
     t
 }
 
-fn recorded_events() -> Vec<Event> {
-    vec![
+/// The header of the session, then what was entered and written.
+fn recorded_events(app: &App) -> Vec<Event> {
+    let mut events = header_events(app);
+    events.extend([
         event("in", "hi"),
         event("out", "reply hi\n"),
         event("in", "/ping x"),
         event("out", "pong x\n"),
-    ]
+    ]);
+    events
+}
+
+fn header_events(app: &App) -> Vec<Event> {
+    header_lines(app).iter().map(|text| event("out", text)).collect()
+}
+
+fn as_lines(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| json!({"kind": event.kind, "text": event.text}).to_string())
+        .collect()
 }
 
 fn scrollback(app: &App) -> Vec<String> {
@@ -1114,12 +1140,8 @@ fn scrollback(app: &App) -> Vec<String> {
 fn a_terminal_session_records_what_was_entered_and_written() {
     let t = recorded();
     assert!(chat::saved(&t.app), "saved with the first message");
-    assert_eq!(chat::events(&t.app), recorded_events());
-    let lines: Vec<String> = recorded_events()
-        .iter()
-        .map(|event| json!({"kind": event.kind, "text": event.text}).to_string())
-        .collect();
-    assert_eq!(scrollback(&t.app), lines);
+    assert_eq!(chat::events(&t.app), recorded_events(&t.app));
+    assert_eq!(scrollback(&t.app), as_lines(&recorded_events(&t.app)));
     assert_eq!(input::history(&t.app), ["hi", "/ping x"]);
 }
 
@@ -1165,21 +1187,18 @@ fn an_answer_written_while_the_next_prompt_is_open_is_recorded_without_it() {
         t.world.input.close();
         assert_eq!(reading.await.unwrap().unwrap(), None);
     });
-    let events = [
+    let mut events = header_events(app);
+    events.extend([
         event("in", "hi"),
         event("out", "reply hi\n"),
         event("in", "quote"),
         event("out", "> quoted\n"),
-    ];
+    ]);
     assert_eq!(chat::events(app), events);
-    let lines: Vec<String> = events
-        .iter()
-        .map(|event| json!({"kind": event.kind, "text": event.text}).to_string())
-        .collect();
-    assert_eq!(scrollback(app), lines);
+    assert_eq!(scrollback(app), as_lines(&events));
     assert_eq!(
         t.world.out.text(),
-        "> > reply hi\n> > quoted\n",
+        format!("{}> > reply hi\n> > quoted\n", header_lines(app).concat()),
         "the screen still shows the prompts"
     );
 }
@@ -1192,9 +1211,12 @@ fn redraw_draws_the_chat_again_and_records_nothing() {
     run(async { waja_core::commands::run(&t.app, "/redraw").await.unwrap() });
     assert_eq!(
         t.world.out.text(),
-        "\x1b[2J\x1b[3J\x1b[H> hi\nreply hi\n> /ping x\npong x\n"
+        format!(
+            "\x1b[2J\x1b[3J\x1b[H{}> hi\nreply hi\n> /ping x\npong x\n",
+            header_lines(&t.app).concat()
+        )
     );
-    assert_eq!(chat::events(&t.app), recorded_events());
+    assert_eq!(chat::events(&t.app), recorded_events(&t.app));
     assert_eq!(scrollback(&t.app), lines);
 }
 
@@ -1204,7 +1226,7 @@ fn a_clear_adds_nothing_to_the_next_recorded_line() {
     ui::clear(&t.app).unwrap();
     ui::write(&t.app, "after").unwrap();
     assert_eq!(chat::events(&t.app).last(), Some(&event("out", "after\n")));
-    assert_eq!(chat::events(&t.app).len(), recorded_events().len() + 1);
+    assert_eq!(chat::events(&t.app).len(), recorded_events(&t.app).len() + 1);
 }
 
 #[test]
@@ -1220,7 +1242,7 @@ fn farewell_says_how_to_resume_and_is_not_recorded() {
             paths::command(&t.app)
         )
     );
-    assert_eq!(chat::events(&t.app), recorded_events());
+    assert_eq!(chat::events(&t.app), recorded_events(&t.app));
 
     // none on a reload, and none where the output is not recorded
     let t = recorded();
