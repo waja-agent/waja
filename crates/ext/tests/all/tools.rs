@@ -317,3 +317,59 @@ fn start_is_an_error_when_a_hook_ends_it_with_nothing() {
     let t = start(vec![], json!({}), Some(setup));
     assert!(tools::start(&t.app, "x", "y").is_err());
 }
+
+/// What the hook of `INVOKE` learned about the step of each call.
+#[derive(Default)]
+struct Seen(RefCell<Vec<(String, u64)>>);
+
+fn setup_steps(setup: &mut Setup) -> Result<()> {
+    log_steps(setup)?;
+    tools::register(setup, |_| Ok(make("a", shout_run)));
+    tools::register(setup, |_| Ok(make("b", shout_run)));
+    setup.before(&tools::INVOKE, 0, |app, call| {
+        let id = tools::step().expect("a call has its step").id;
+        app.state::<Seen>().0.borrow_mut().push((call.args.0.clone(), id));
+        Ok(())
+    });
+    Ok(())
+}
+
+#[test]
+fn steps_are_numbered_from_one() {
+    let t = start(vec![], json!({}), Some(setup_steps));
+    run_paused(async {
+        tools::run(&t.app, call("a", "{}")).await.unwrap();
+        tools::run(&t.app, call("b", "{}")).await.unwrap();
+        let seen = t.app.state::<Seen>().0.borrow().clone();
+        assert_eq!(seen, vec![("a".to_string(), 1), ("b".to_string(), 2)]);
+    });
+    // another app in the same process starts over
+    let other = start(vec![], json!({}), Some(setup_steps));
+    run_paused(async {
+        tools::run(&other.app, call("b", "{}")).await.unwrap();
+        assert_eq!(other.app.state::<Seen>().0.borrow()[0], ("b".to_string(), 1));
+    });
+}
+
+#[test]
+fn calls_at_the_same_time_each_know_their_own_step() {
+    let t = start(vec![], json!({}), Some(setup_steps));
+    run_paused(async {
+        let (first, second) =
+            futures_util::future::join(tools::run(&t.app, call("a", "{}")), tools::run(&t.app, call("b", "{}"))).await;
+        first.unwrap();
+        second.unwrap();
+        let seen = t.app.state::<Seen>().0.borrow().clone();
+        assert_eq!(seen, vec![("a".to_string(), 1), ("b".to_string(), 2)]);
+    });
+}
+
+#[test]
+fn there_is_no_step_outside_a_call() {
+    assert!(tools::step().is_none());
+    let t = start(vec![], json!({}), Some(setup_steps));
+    run_paused(async {
+        tools::run(&t.app, call("a", "{}")).await.unwrap();
+        assert!(tools::step().is_none());
+    });
+}

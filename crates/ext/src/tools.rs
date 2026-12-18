@@ -44,6 +44,8 @@ impl ToolResult {
 
 /// One call of a tool as it is shown and told: running, then ended.
 pub struct StepState {
+    /// Counts from 1 in an app; a front end shows steps by it.
+    pub id: u64,
     /// The call in a few words, on one line.
     pub text: String,
     /// The name of the tool whose call it is.
@@ -59,6 +61,21 @@ pub struct StepState {
 }
 
 pub type Step = Rc<StepState>;
+
+/// The steps this app began so far.
+#[derive(Default)]
+struct Count(Cell<u64>);
+
+tokio::task_local! {
+    /// The step of the call that runs in this task.
+    static CURRENT: Step;
+}
+
+/// The step of the tool call the running code belongs to, also in a hook of [`INVOKE`];
+/// `None` outside a call.
+pub fn step() -> Option<Step> {
+    CURRENT.try_with(Step::clone).ok()
+}
 
 /// A tool's function: receives the arguments the model gave. A long call watches
 /// `kernel::cancel(app)` and returns `Err(Error::Interrupted { partial })` when it is set.
@@ -166,8 +183,11 @@ pub fn flat(text: &str) -> String {
 
 /// A step of that tool begins. Its text is one line ([`flat`]).
 pub fn start(app: &App, text: &str, tool: &str) -> Result<Step> {
-    let made = START.call(app, (text.to_string(), tool.to_string()), |_, (text, tool)| {
+    let made = START.call(app, (text.to_string(), tool.to_string()), |app, (text, tool)| {
+        let count = app.state::<Count>();
+        count.0.set(count.0.get() + 1);
         Ok(Some(Rc::new(StepState {
+            id: count.0.get(),
             text: flat(&text),
             tool,
             ok: Cell::new(None),
@@ -241,8 +261,9 @@ async fn attempt(app: &App, call: &Value, step: &mut Option<Step>) -> Result<Too
         _ => return Err(Error::Runtime("The arguments are not a JSON object".into())),
     };
     let text = title(app, name, &args)?;
-    *step = Some(start(app, &text, name)?);
-    invoke(app, name, args).await
+    let started = start(app, &text, name)?;
+    *step = Some(started.clone());
+    CURRENT.scope(started, invoke(app, name, args)).await
 }
 
 async fn run_call(app: &App, call: Value) -> Result<String> {
