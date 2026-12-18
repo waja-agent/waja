@@ -364,6 +364,42 @@ fn secrets_are_asked_for_however_they_are_written() {
     );
 }
 
+#[test]
+fn the_name_of_a_secret_is_a_whole_ending() {
+    let names = [
+        ".env", ".envrc", ".key", ".pem", ".p12", ".pfx", ".aws", ".ssh", ".gnupg", ".netrc",
+    ];
+    for name in names {
+        for end in [
+            "", "/", "/a", ".old", "_old", "-old", " b", "\nls", "\tb", ";ls", "*", "\"", "'b", "ก",
+        ] {
+            let line = format!("cp a{name}{end}");
+            assert_eq!(judged(&line), Some(Reason::Secret), "{line:?}");
+        }
+        for end in ["x", "2", "X"] {
+            let line = format!("cp a{name}{end} b");
+            assert_eq!(judged(&line), Some(Reason::Change), "{line:?}");
+        }
+    }
+    all_are(
+        Some(Reason::Secret),
+        &[
+            "cat .e''nv\nls",
+            "cat .env.local",
+            "cat .env_old",
+            "python3 -c \"open('.env')\"",
+            "echo id_rsa2",
+        ],
+    );
+    none_is_a_secret(&[
+        "python3 -c \"import os; print(os.environ['HOME'])\"",
+        "python3 -c \"print(d.keys())\"",
+        "node -e \"Object.keys(x)\"",
+        "cat a.keyboard",
+        "cat .environment",
+    ]);
+}
+
 #[track_caller]
 fn none_is_a_secret(commands: &[&str]) {
     for command in commands {
@@ -548,8 +584,19 @@ fn a_pattern_that_may_match_a_hidden_file_is_a_secret() {
             "cat <.en?",
             "cat {a,.e*}",
             "ls; cat .en?",
-            "find . -name '.e*'",
             "rg --glob=.e* x",
+            "cat \".e\"*",
+            "cat '.e'n? 'x'",
+            // the shell runs what is in `$(...)`, also inside quotes
+            "echo \"$(cat .e*)\"",
+            "echo \"`cat .e*`\"",
+            "echo \"$(grep \"a\" .e*)\"",
+            // not surely quoted
+            "echo \\' .e* \\'",
+            "echo \"a; cat .e*",
+            "# don't\ncat .e*\n# won't",
+            "# 2\" wide\ncat .e*\n# 3\" high",
+            "sed 's/.*foo//' a # don't",
         ],
     );
     all_are(
@@ -563,6 +610,14 @@ fn a_pattern_that_may_match_a_hidden_file_is_a_secret() {
             "cat .npmrc; ls *",
             "[ -d .git ]",
             "grep 'foo.*bar' a",
+            // in quotes it is no pattern of the shell
+            "sed 's/.*foo//' a",
+            "sed \"s/.*foo//\" a *.rs",
+            "grep -n 'x/.*y' src/a.rs",
+            "cat .e'*'",
+            "cat .e\\*",
+            "echo \"it's\" '.*' \"it's\"",
+            "x=\"$(sed 's/.*foo//' a)\"",
         ],
     );
 }

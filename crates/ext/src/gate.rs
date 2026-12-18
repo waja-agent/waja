@@ -76,26 +76,6 @@ pub const PLUGIN: Plugin = Plugin { id: "gate", setup };
 /// Characters that no known read holds, quoted or not.
 const SPECIAL: &str = ";|&<>$`(){}*?[]\\#";
 
-/// Parts of the names of files that hold keys, in lower case.
-const SECRETS: &[&str] = &[
-    ".env",
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    "keychains",
-    "id_rsa",
-    "id_ed25519",
-    "id_ecdsa",
-    "id_dsa",
-    ".netrc",
-    ".pem",
-    ".key",
-    ".p12",
-    ".pfx",
-    "credentials",
-    "/environ",
-];
-
 /// The known reads: the command, its options of one letter, whether `-<number>` is one too, and
 /// its long options. Left out is also what prints files that nobody named, though it only reads:
 /// `rg -t sh` comes to `.env`, `git log -p` to every file there was. See [`patch`] for the rest.
@@ -127,12 +107,22 @@ const READS: &[(&str, &str, bool, &[&str])] = &[
     ),
 ];
 
+/// The names of files that hold keys, in lower case. Those that begin with a dot are whole endings:
+/// `.env` and `.env.local`, not `os.environ`; `server.key`, not `d.keys()`.
+static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    regex(concat!(
+        r"\.(env|envrc|key|pem|p12|pfx|aws|ssh|gnupg|netrc)([^a-z0-9]|$)",
+        r"|id_rsa|id_ed25519|id_ecdsa|id_dsa|keychains|credentials|/environ",
+    ))
+});
 /// A variable that is named like a secret: `$NAME` or `${NAME...}`.
 static VARIABLE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\$\{?[!#]?\w*(key|token|secret|password)"));
 /// A program that searches files.
 static SEARCH: LazyLock<Regex> = LazyLock::new(|| regex(r"\b([ef]?grep|rg)\b"));
 /// A quoted word, or value of an option, which may hold blanks.
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| regex(r#"(^|[\s=])("(\\.|[^"\\])*"|'[^']*')"#));
+/// A character behind a backslash, or a quoted text on one line.
+static PAIR: LazyLock<Regex> = LazyLock::new(|| regex(r#"\\.|"(\\.|[^"\\\n])*"|'[^'\n]*'"#));
 /// What ends the words of a command: the next command, or a redirection.
 static END: LazyLock<Regex> = LazyLock::new(|| regex(r"[;|&()`\n]|\d*[<>]"));
 
@@ -254,25 +244,26 @@ pub fn reason(approve: Approve, tool: &str, args: &Settings) -> Option<Reason> {
     }
 }
 
-/// Whether a text names a file that holds keys. It is compared without quotes, backslashes and
-/// all that is not printed in ASCII, as `.e''nv` is `.env` to the shell; that finds all that is
-/// in the text as it stands too.
+/// Whether a text names a file that holds keys: as it stands, or without quotes, backslashes and
+/// all that is not printed in ASCII, as `.e''nv` is `.env` to the shell.
 fn secret(text: &str) -> bool {
     // macOS takes these letters for an `s` and `ss` in the name of a file
-    let mut plain = text.to_lowercase().replace('ſ', "s").replace('ß', "ss");
-    plain.retain(|c| matches!(c, ' '..='~') && !matches!(c, '\'' | '"' | '\\'));
-    SECRETS.iter().any(|name| plain.contains(name))
+    let text = text.to_lowercase().replace('ſ', "s").replace('ß', "ss");
+    let mut plain = text.replace("\\\n", "");
+    plain.retain(|c| (c.is_ascii_graphic() || c.is_ascii_whitespace()) && !matches!(c, '\'' | '"' | '\\'));
+    SECRET.is_match(&text) || SECRET.is_match(&plain)
 }
 
 /// Whether a text is seen to sweep up or print secrets without naming one. These are plain signs,
-/// looked for anywhere in it, also behind other commands and inside quotes.
+/// looked for anywhere in it, also behind other commands and, but for [`patterns`], inside quotes.
 fn sweeps(text: &str) -> bool {
     let text = text.replace("\\\n", ""); // a command that goes on on the next line
-    let bare = text.replace(['\'', '"', '\\'], "");
+    let quotes = ['\'', '"', '\\'];
     let splits = |c: char| ";|&()`\n".contains(c);
     VARIABLE.is_match(&text)
-        || bare.split(splits).any(environment)
-        || bare
+        || text.replace(quotes, "").split(splits).any(environment)
+        || patterns(&text)
+            .replace(quotes, "")
             .split(|c: char| splits(c) || c.is_whitespace())
             .any(|word| word.contains(['*', '?', '[']) && dotted(word))
         || SEARCH.find_iter(&text).any(|found| {
@@ -284,6 +275,24 @@ fn sweeps(text: &str) -> bool {
                 roams(&words)
             }
         })
+}
+
+/// A text without the `*`, `?` and `[` in quotes or behind a backslash, where they are no pattern.
+/// It stays as it is when the quotes are not sure: one has no pair on its line, or a pair holds half
+/// of a `$(...)`.
+fn patterns(text: &str) -> String {
+    let mut sure = !PAIR.replace_all(text, "").contains(['\'', '"']);
+    let plain = PAIR.replace_all(text, |found: &Captures| {
+        let part = &found[0];
+        if part.starts_with('"') && (part.contains("$(") || part.contains('`')) {
+            // a command in quotes has patterns and quotes of its own
+            let count = |c: char| part.matches(c).count();
+            sure &= count('(') == count(')') && count('`') % 2 == 0;
+            return patterns(&part[1..part.len() - 1]);
+        }
+        part.replace(['*', '?', '['], "")
+    });
+    if sure { plain.into_owned() } else { text.to_string() }
 }
 
 /// Whether a command prints the environment.
@@ -416,7 +425,7 @@ fn option(word: &str, letters: &str, number: bool, long: &[&str]) -> bool {
 }
 
 /// Whether a word leads to a hidden file or folder, or into `/proc`. Keys are often kept there
-/// under names that [`SECRETS`] does not list (`.npmrc`, `.zshrc`, `.docker`), and ripgrep reads
+/// under names that [`SECRET`] does not list (`.npmrc`, `.zshrc`, `.docker`), and ripgrep reads
 /// hidden files once it is pointed at them.
 fn hidden(word: &str) -> bool {
     dotted(word) || word.split('/').any(|part| part == "proc")
