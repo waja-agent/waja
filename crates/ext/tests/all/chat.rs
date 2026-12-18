@@ -651,7 +651,7 @@ const TABLE: Table = Table {
 #[derive(Default)]
 struct Restarts(RefCell<Vec<Vec<String>>>);
 
-fn restarts(app: &App) -> Vec<Vec<String>> {
+pub(crate) fn restarts(app: &App) -> Vec<Vec<String>> {
     app.state::<Restarts>().0.borrow().clone()
 }
 
@@ -680,7 +680,7 @@ fn ping(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
 /// A restart is noted and shuts the app down, as the real one does before it replaces the
 /// process; it never reaches exec. The commands the original's tests use, and a turn that
 /// answers at once.
-fn life(setup: &mut Setup) -> Result<()> {
+pub(crate) fn life(setup: &mut Setup) -> Result<()> {
     setup.before(&commands::RESTART, 1000, |app, call| {
         app.state::<Restarts>().0.borrow_mut().push(call.args.argv.clone());
         commands::shutdown(app, true)?;
@@ -1070,7 +1070,13 @@ fn resuming_replays_the_scrollback_plainly() {
 
 /// A terminal session in which a message and a command were entered, the chat saved.
 fn recorded() -> T {
-    recorded_with(life)
+    recorded_with(recorded_life)
+}
+
+/// `life`, with turns that never reach the agent: the original's tests mock `agent.work`.
+fn recorded_life(setup: &mut Setup) -> Result<()> {
+    life(setup)?;
+    crate::agent::without_model(setup)
 }
 
 fn recorded_with(extra: fn(&mut Setup) -> Result<()>) -> T {
@@ -1131,7 +1137,7 @@ fn slow_turns(setup: &mut Setup) -> Result<()> {
             ui::write(app, &reply)
         })
     });
-    Ok(())
+    crate::agent::without_model(setup)
 }
 
 #[test]
@@ -1267,7 +1273,7 @@ fn cleanup_deletes_old_chats_but_not_one_open_elsewhere() {
 #[test]
 fn recording_goes_on_after_a_clear_that_failed() {
     fn failing_clear(setup: &mut Setup) -> Result<()> {
-        life(setup)?;
+        recorded_life(setup)?;
         setup.before(&ui::CLEAR, 0, |_, _| Err(Error::Runtime("no screen".into())));
         Ok(())
     }

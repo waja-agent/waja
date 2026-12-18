@@ -1,0 +1,665 @@
+//! The agent: what the user says goes to the model together with the conversation so far.
+//!
+//! The conversation is kept in the chat's folder as `messages.jsonl`, one message per line, so a
+//! resumed chat goes on where it stopped. The conversation, what waits to join it and how deep
+//! the work on it is nested are state of the `App`.
+
+use std::cell::{Cell, RefCell};
+use std::fs;
+use std::rc::Rc;
+use std::sync::LazyLock;
+
+use futures_util::future::{LocalBoxFuture, join_all};
+use regex_lite::Regex;
+use serde_json::{Map, Value, json};
+use tokio::sync::Notify;
+use waja_ai::Message;
+use waja_core::commands::{self as core_commands, Command};
+use waja_core::config::{self, Settings};
+use waja_core::hooks::{AsyncPoint, Plugin, Point, Setup};
+use waja_core::{App, kernel, ui};
+use waja_util::fs::{append_line, write_atomic};
+use waja_util::hash::sha256_hex;
+use waja_util::{Error, Result};
+
+use crate::llm::{self, Messages, TextSink};
+use crate::{chat, commands, input, session, tools};
+
+/// Replies in a row that may break off and are asked for again.
+pub const CUTS: u32 = 3;
+/// What the conversation is told of a reload.
+pub const RELOADED: &str = "Waja was reloaded: extensions, skills, context files and settings are read again";
+/// A section that changed, with `{name}` for its name; the section follows it.
+pub const CHANGED: &str = "The <{name}> section of your system prompt changed. This replaces the earlier one:";
+/// A section that is gone, with `{name}` for its name.
+pub const GONE: &str = "The <{name}> section of your system prompt no longer applies.";
+/// The result of a call the process did not see to its end, given when the chat is resumed.
+pub const ENDED: &str = "[The session ended before this tool finished.]";
+
+/// The parts of the system prompt that depend on where and how Waja runs, as (name, text) in the
+/// order they were added; a name that is there already is replaced where it stands ([`put`]).
+pub const SECTIONS: Point<(), Vec<(String, String)>> = Point::new("extensions.agent.sections");
+pub const CONTENT: Point<String, Value> = Point::new("extensions.agent.content");
+pub const KEEP: Point<Message, ()> = Point::new("extensions.agent.keep");
+pub const RESTART: Point<Vec<Message>, ()> = Point::new("extensions.agent.restart");
+pub const STATE: Point<String, ()> = Point::new("extensions.agent.state");
+pub const STREAM: Point<String, ()> = Point::new("extensions.agent.stream");
+pub const SAY: Point<String, ()> = Point::new("extensions.agent.say");
+pub const COUNT: Point<Settings, ()> = Point::new("extensions.agent.count");
+pub const MORE: AsyncPoint<bool, Vec<String>> = AsyncPoint::new("extensions.agent.more");
+pub const TURN: AsyncPoint<String, ()> = AsyncPoint::new("extensions.agent.turn");
+/// The model works on the conversation: the work is the main function of the call.
+pub const WORK: AsyncPoint<(), ()> = AsyncPoint::new("extensions.agent.work");
+pub const GO_ON: AsyncPoint<String, ()> = AsyncPoint::new("extensions.agent.go_on");
+
+pub const PLUGIN: Plugin = Plugin { id: "agent", setup };
+
+/// A color or style code, which the model is not shown.
+static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").expect("the code pattern is valid"));
+
+tokio::task_local! {
+    /// Set around the job of [`work`]: this task works on the conversation.
+    static WORKING: ();
+}
+
+#[derive(Default)]
+struct State {
+    /// The conversation of the current chat, as chat-completions messages.
+    messages: Messages,
+    /// Content parts that wait to join the conversation.
+    attachments: RefCell<Vec<Value>>,
+    /// How deep [`work`] is nested.
+    depth: Cell<u32>,
+    /// Woken when the outermost work ends.
+    finished: Notify,
+}
+
+fn setup(setup: &mut Setup) -> Result<()> {
+    core_commands::register(
+        setup,
+        Command {
+            name: "continue",
+            description: "Go on with the conversation where it stopped",
+            run: continue_command,
+            aliases: &[],
+            options: &[],
+        },
+    );
+    setup.after_async(&kernel::MESSAGE, 0, |app, call| {
+        Box::pin(async move {
+            let text = call.args.clone();
+            turn(app, &text).await
+        })
+    });
+    setup.before_async(&kernel::ANSWER, 0, |app, _| Box::pin(ready(app)));
+    setup.before(&chat::CHANGE, -1, |app, _| idle(app));
+    setup.before(&kernel::MESSAGE, -1, |app, _| idle(app));
+    setup.before(&commands::RELOAD, -2, |app, call| {
+        // ahead of all that takes the session down
+        if reloading(app)? {
+            call.args = "continue reloaded".into(); // what the new session runs first
+        }
+        Ok(())
+    });
+    setup.after(&chat::LOAD, 0, |app, call| {
+        if call.error.is_some() {
+            return Ok(());
+        }
+        let load = call.args.clone();
+        read(app, &load)
+    });
+    Ok(())
+}
+
+fn continue_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move { go_on(app, &args).await })
+}
+
+/// The conversation, shared: a hook may change it in place. Hold no borrow of it across an
+/// `.await` or a call through a point.
+pub fn messages(app: &App) -> Messages {
+    app.state::<State>().messages.clone()
+}
+
+/// A named part of the system prompt.
+pub fn section(name: &str, text: &str) -> String {
+    format!("\n\n<{name}>\n{text}\n</{name}>")
+}
+
+/// Puts a section into a list of [`SECTIONS`]: in place of the one with its name, else behind the
+/// others.
+pub fn put(sections: &mut Vec<(String, String)>, name: &str, text: &str) {
+    match sections.iter_mut().find(|(have, _)| have == name) {
+        Some(found) => found.1 = text.to_string(),
+        None => sections.push((name.to_string(), text.to_string())),
+    }
+}
+
+/// The parts of the system prompt that depend on where and how Waja runs. Extensions add theirs
+/// to the result. One that changes during a chat is told to the model again, see `renew`.
+pub fn sections(app: &App) -> Result<Vec<(String, String)>> {
+    SECTIONS.call(app, (), |_, ()| Ok(Vec::new()))
+}
+
+/// What the model is told ahead of the conversation: `prompts/system.md` of the closest config
+/// root, then the sections.
+fn system_prompt(app: &App, parts: &[(String, String)]) -> Result<String> {
+    let mut prompt = config::prompt(app, "system")?;
+    for (name, text) in parts {
+        prompt.push_str(&section(name, text));
+    }
+    Ok(prompt)
+}
+
+/// A checksum of each section: the first 16 hex characters of its SHA-256.
+fn sums(parts: &[(String, String)]) -> Map<String, Value> {
+    parts
+        .iter()
+        .map(|(name, text)| {
+            (
+                name.clone(),
+                Value::String(sha256_hex(text.as_bytes())[..16].to_string()),
+            )
+        })
+        .collect()
+}
+
+/// Notes in the chat what the model knows of the sections: a checksum of each.
+fn told(app: &App, sums: &Map<String, Value>) -> Result<()> {
+    if chat::open_id(app).is_none() {
+        return Ok(());
+    }
+    let known = chat::meta(app).get("sections").cloned();
+    let sums = Value::Object(sums.clone());
+    if known.as_ref() != Some(&sums) {
+        chat::update(app, "sections", Some(sums))?;
+    }
+    Ok(())
+}
+
+/// The system message that starts a conversation, as things are now.
+fn opening(app: &App) -> Result<Message> {
+    let parts = sections(app)?;
+    let prompt = system_prompt(app, &parts)?;
+    told(app, &sums(&parts))?;
+    Ok(message("system", Value::String(prompt)))
+}
+
+/// Attaches the sections that are not as the model was told them: after a reload, a resume
+/// elsewhere, a changed file. The system prompt stays as it was sent, so what the provider has
+/// cached of the conversation stays valid.
+fn renew(app: &App) -> Result<()> {
+    if chat::open_id(app).is_none() {
+        return Ok(()); // without a chat nothing is noted, and nothing outlives the process
+    }
+    let parts = sections(app)?;
+    let known = match chat::meta(app).get("sections") {
+        Some(Value::Object(known)) => known.clone(),
+        _ => Map::new(),
+    };
+    let now = sums(&parts);
+    told(app, &now)?;
+    let gone = known.keys().filter(|name| !now.contains_key(*name));
+    let names: Vec<String> = parts.iter().map(|(name, _)| name).chain(gone).cloned().collect();
+    for name in names {
+        if now.get(&name) == known.get(&name) {
+            continue;
+        }
+        let text = match parts.iter().find(|(have, _)| *have == name) {
+            Some((_, text)) => CHANGED.replace("{name}", &name) + &section(&name, text),
+            None => GONE.replace("{name}", &name),
+        };
+        attach(app, json!({"type": "text", "text": text}));
+    }
+    Ok(())
+}
+
+/// The message with the result of a call.
+fn result(call: &Value, content: String) -> Message {
+    let mut message = Message::new();
+    message.insert("role".into(), "tool".into());
+    message.insert("tool_call_id".into(), call["id"].clone());
+    message.insert("content".into(), content.into());
+    message
+}
+
+fn role(message: &Message) -> &str {
+    message.get("role").and_then(Value::as_str).unwrap_or_default()
+}
+
+fn message(role: &str, content: Value) -> Message {
+    let mut message = Message::new();
+    message.insert("role".into(), role.into());
+    message.insert("content".into(), content);
+    message
+}
+
+/// Adds a finished message to the conversation, and to its file when the chat is on disk.
+pub fn keep(app: &App, message: Message) -> Result<()> {
+    KEEP.call(app, message, |app, message| {
+        let line = chat::line(&Value::Object(message.clone()));
+        messages(app).borrow_mut().push(message);
+        if chat::saved(app) {
+            let file = chat::folder(app, "")?.join("messages.jsonl");
+            append_line(&file, line.trim_end_matches('\n'))?;
+        }
+        Ok(())
+    })
+}
+
+/// Begins the conversation again from these messages; the file of the old one stays as
+/// `messages.<n>.jsonl`.
+pub fn restart(app: &App, start: Vec<Message>) -> Result<()> {
+    RESTART.call(app, start, |app, start| {
+        if chat::saved(app) {
+            let file = chat::folder(app, "")?.join("messages.jsonl");
+            if file.is_file() {
+                let archive = (1..)
+                    .map(|number| file.with_file_name(format!("messages.{number}.jsonl")))
+                    .find(|archive| !archive.exists())
+                    .expect("a free number");
+                fs::copy(&file, archive)?;
+            }
+            let text: String = start
+                .iter()
+                .map(|message| chat::line(&Value::Object(message.clone())))
+                .collect();
+            write_atomic(&file, text.as_bytes())?;
+        }
+        *messages(app).borrow_mut() = start;
+        Ok(())
+    })
+}
+
+/// What the model gets for an input: the text itself. Extensions put in what the text only
+/// stands for.
+pub fn content(app: &App, text: &str) -> Result<Value> {
+    CONTENT.call(app, text.to_string(), |_, text| Ok(Value::String(text)))
+}
+
+/// Hands the model a content part, such as an image. It joins the conversation with the user's
+/// next message, or during a turn as a message of its own behind the results of the tools.
+pub fn attach(app: &App, part: Value) {
+    app.state::<State>().attachments.borrow_mut().push(part);
+}
+
+/// The content with what is attached behind it; nothing stays attached.
+fn take(app: &App, content: Value) -> Value {
+    let waiting = std::mem::take(&mut *app.state::<State>().attachments.borrow_mut());
+    if waiting.is_empty() {
+        return content;
+    }
+    let mut parts = match content {
+        Value::Array(parts) => parts,
+        text => vec![json!({"type": "text", "text": text})],
+    };
+    parts.extend(waiting);
+    Value::Array(parts)
+}
+
+fn waiting(app: &App) -> bool {
+    !app.state::<State>().attachments.borrow().is_empty()
+}
+
+/// A command of the user that the conversation should know of, as `/name arguments`, and what
+/// came of it. It is shown as an input with the result under it, and the model gets both with the
+/// next message. Asked from outside the session it is only answered: whoever asked reads the
+/// result.
+pub fn note(app: &App, command: &str, result: &str) -> Result<()> {
+    if session::local(app) {
+        input::echo(app, command)?;
+        chat::record(app, "in", command)?;
+        let told = format!("The user ran `{command}`:\n{}", CODE.replace_all(result, ""));
+        attach(app, json!({"type": "text", "text": told.trim()}));
+    }
+    if !result.is_empty() {
+        ui::write(app, result)?;
+    }
+    Ok(())
+}
+
+/// Messages that join the turn behind a step, upon which the model is asked again; `calls` says
+/// whether the step called tools. None here.
+pub async fn more(app: &App, calls: bool) -> Result<Vec<String>> {
+    MORE.call(app, calls, |_, _| Box::pin(async { Ok(Vec::new()) })).await
+}
+
+/// The model does this now, such as "Thinking"; "" while it waits for its tools. Nothing here:
+/// whoever shows a turn hooks it.
+pub fn state(app: &App, text: &str) -> Result<()> {
+    STATE.call(app, text.to_string(), |_, _| Ok(()))
+}
+
+/// A piece of a reply arrived.
+pub fn stream(app: &App, text: &str) -> Result<()> {
+    STREAM.call(app, text.to_string(), |_, _| Ok(()))
+}
+
+/// A reply of the model is over: its text, or of one that broke off what came of it.
+pub fn say(app: &App, text: &str) -> Result<()> {
+    SAY.call(app, text.to_string(), |_, _| Ok(()))
+}
+
+/// A request to the model was answered, with the tokens the provider counted for it.
+pub fn count(app: &App, usage: Settings) -> Result<()> {
+    COUNT.call(app, usage, |_, _| Ok(()))
+}
+
+/// Answers a message: the model is asked, its tools run, and it is asked again until it answers
+/// without calling one. Behind it `call.error` says how the turn ended.
+pub async fn turn(app: &App, text: &str) -> Result<()> {
+    TURN.call(app, text.to_string(), |app, text| {
+        Box::pin(async move {
+            if messages(app).borrow().is_empty() {
+                let opening = opening(app)?; // built once per conversation, and stays as it was sent
+                keep(app, opening)?;
+            } else {
+                renew(app)?;
+            }
+            if !text.is_empty() || waiting(app) {
+                // `/continue` says nothing
+                let said = if text.is_empty() {
+                    json!([])
+                } else {
+                    content(app, &text)?
+                };
+                keep(app, message("user", take(app, said)))?;
+            }
+            work(app, |app| Box::pin(respond(app))).await
+        })
+    })
+    .await
+}
+
+/// Counts the work that runs, and wakes whoever waits in [`ready`] when the outermost ends, also
+/// when it fails or is dropped.
+struct Depth(Rc<State>);
+
+impl Depth {
+    fn enter(state: Rc<State>) -> Depth {
+        state.depth.set(state.depth.get() + 1);
+        Depth(state)
+    }
+}
+
+impl Drop for Depth {
+    fn drop(&mut self) {
+        let depth = self.0.depth.get() - 1;
+        self.0.depth.set(depth);
+        if depth == 0 {
+            self.0.finished.notify_waiters();
+        }
+    }
+}
+
+/// The model works until `job` is done: the steps of a turn. Whoever shows that hooks it; behind
+/// it `call.error` says how the work ended, as behind `turn`.
+pub async fn work<'a>(app: &'a App, job: impl Fn(&'a App) -> LocalBoxFuture<'a, Result<()>> + 'a) -> Result<()> {
+    WORK.call(app, (), move |app, ()| {
+        let pending = job(app);
+        Box::pin(async move {
+            let _depth = Depth::enter(app.state::<State>());
+            WORKING.scope((), pending).await
+        })
+    })
+    .await
+}
+
+/// The first error of a callback that cannot return one, raised when the work is done.
+#[derive(Clone, Default)]
+struct Failure(Rc<RefCell<Option<Error>>>);
+
+impl Failure {
+    fn keep(&self, result: Result<()>) {
+        if let Err(error) = result {
+            self.0.borrow_mut().get_or_insert(error);
+        }
+    }
+
+    fn take(&self) -> Option<Error> {
+        self.0.borrow_mut().take()
+    }
+}
+
+/// Asks the model, runs the tools it calls, and asks it again until it answers without calling
+/// one.
+async fn respond(app: &App) -> Result<()> {
+    let mut cuts = 0;
+    loop {
+        state(app, "Thinking")?;
+        let said = Rc::new(RefCell::new(String::new()));
+        let failure = Failure::default();
+        let sink: TextSink = {
+            let (app, said, failure) = (app.rc(), said.clone(), failure.clone());
+            Rc::new(move |text: &str| {
+                said.borrow_mut().push_str(text);
+                failure.keep(stream(&app, text));
+            })
+        };
+        let schemas = tools::schemas(app)?;
+        let asked = llm::complete(app, messages(app), Some(sink), schemas).await;
+        let asked = match failure.take() {
+            Some(error) => Err(error),
+            None => asked,
+        };
+        let arrived = std::mem::take(&mut *said.borrow_mut());
+        let answer = match asked {
+            Ok(answer) => answer,
+            Err(error @ (Error::Unavailable(_) | Error::Io(_))) if !arrived.is_empty() && cuts < CUTS => {
+                cuts += 1;
+                say(app, &arrived)?; // the piece stays on screen, and the whole reply is asked for again
+                llm::waiting(app, &error)?;
+                continue;
+            }
+            Err(error) => {
+                if !arrived.is_empty() {
+                    keep(app, message("assistant", Value::String(arrived)))?; // what arrived stays on screen, so it is kept
+                }
+                return Err(error);
+            }
+        };
+        cuts = 0;
+        count(app, llm::usage(app))?;
+        keep(app, answer.clone())?;
+        if let Some(text) = answer
+            .get("content")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+        {
+            say(app, text)?;
+        }
+        state(app, "")?;
+        let calls = match answer.get("tool_calls") {
+            Some(Value::Array(calls)) => calls.clone(),
+            _ => Vec::new(),
+        };
+        tools::group(app, calls.len())?;
+        // all at the same time in this task, each to its end: every call keeps a result, in the order asked
+        let results = join_all(calls.iter().map(|call| tools::run(app, call.clone()))).await;
+        let mut exit = None;
+        for (call, ran) in calls.iter().zip(results) {
+            let kept = match ran {
+                Ok(text) => text,
+                Err(Error::Interrupted { .. }) => tools::INTERRUPTED.to_string(),
+                Err(error) => {
+                    let text = format!("Error: {error}");
+                    if let Error::Exit(code) = error {
+                        exit = Some(code);
+                    }
+                    text
+                }
+            };
+            keep(app, result(call, kept))?;
+        }
+        if let Some(code) = exit {
+            return Err(Error::Exit(code));
+        }
+        if kernel::cancel(app).is_cancelled() {
+            return Err(Error::Interrupted { partial: None });
+        }
+        if waiting(app) {
+            keep(app, message("user", take(app, json!([]))))?; // what the tools attached comes behind all their results
+        }
+        let joined = more(app, !calls.is_empty()).await?;
+        for text in &joined {
+            let said = content(app, text)?;
+            keep(app, message("user", said))?;
+        }
+        if calls.is_empty() && joined.is_empty() {
+            return Ok(());
+        }
+    }
+}
+
+/// Waits until no turn and no other work runs, before the next message is taken.
+pub async fn ready(app: &App) -> Result<()> {
+    let state = app.state::<State>();
+    loop {
+        if let Some(turn) = kernel::turn(app).filter(|turn| !turn.is_done()) {
+            turn.wait().await;
+            continue;
+        }
+        let finished = state.finished.notified();
+        tokio::pin!(finished);
+        finished.as_mut().enable();
+        if state.depth.get() == 0 {
+            return Ok(());
+        }
+        finished.await;
+    }
+}
+
+/// Only the task that works on the conversation may change it.
+pub fn idle(app: &App) -> Result<()> {
+    if kernel::busy(app) && !kernel::in_turn() {
+        return Err(Error::Runtime(
+            "A message is being answered. Press Ctrl+C to interrupt it first.".into(),
+        ));
+    }
+    if app.state::<State>().depth.get() > 0 && WORKING.try_with(|()| ()).is_err() {
+        return Err(Error::Runtime("The agent is working on the conversation".into()));
+    }
+    Ok(())
+}
+
+/// A reload leaves the conversation whole and told of it; whether it goes on with the answer that
+/// runs, afterwards.
+fn reloading(app: &App) -> Result<bool> {
+    if !chat::saved(app) {
+        return Ok(false);
+    }
+    note(app, "/reload", RELOADED)?;
+    let (calls, answered) = {
+        let all = messages(app);
+        let all = all.borrow();
+        let last = all.iter().rev().find(|message| role(message) == "assistant");
+        let calls = match last.and_then(|message| message.get("tool_calls")) {
+            Some(Value::Array(calls)) => calls.clone(),
+            _ => Vec::new(),
+        };
+        let answered: Vec<Value> = all
+            .iter()
+            .filter_map(|message| message.get("tool_call_id").cloned())
+            .collect();
+        (calls, answered)
+    };
+    for cut in calls {
+        // the calls that run now end with the process
+        if !answered.contains(&cut["id"]) {
+            keep(
+                app,
+                result(&cut, format!("[{RELOADED}. What the tools had running has ended.]")),
+            )?;
+        }
+    }
+    if waiting(app) {
+        keep(app, message("user", take(app, json!([]))))?;
+    }
+    Ok(kernel::busy(app))
+}
+
+/// The model is asked again without a message: after an interruption, or in a chat that was
+/// resumed. Without arguments it is the user's own, and the conversation is told so.
+pub async fn go_on(app: &App, args: &str) -> Result<()> {
+    GO_ON
+        .call(app, args.to_string(), |app, args| {
+            Box::pin(async move {
+                idle(app)?;
+                if messages(app).borrow().is_empty() {
+                    return Err(Error::Runtime("There is no conversation to go on with".into()));
+                }
+                if args.is_empty() {
+                    note(app, "/continue", "")?; // after a reload the conversation says what happened
+                }
+                kernel::answer(app, "", false).await?;
+                Ok(())
+            })
+        })
+        .await
+}
+
+/// After a chat is loaded: its conversation, repaired where the process that wrote it ended in
+/// the middle. With `check` it is only validated.
+fn read(app: &App, load: &chat::Load) -> Result<()> {
+    let id = load.id.as_str();
+    let file = chat::folder(app, id)?.join("messages.jsonl");
+    if !file.is_file() {
+        return Ok(());
+    }
+    let text = fs::read_to_string(&file)?;
+    let whole = text.is_empty() || text.ends_with('\n');
+    let pieces: Vec<&str> = text.split('\n').filter(|piece| !piece.is_empty()).collect();
+    let invalid = || Error::Runtime(format!("Invalid messages for chat {id}"));
+    let mut loaded = Vec::new();
+    for (at, piece) in pieces.iter().enumerate() {
+        match serde_json::from_str::<Value>(piece) {
+            Ok(Value::Object(message))
+                if message.get("role").is_some_and(Value::is_string) && message.contains_key("content") =>
+            {
+                loaded.push(message);
+            }
+            Err(_) if !whole && at + 1 == pieces.len() => {} // torn as the process ended while it wrote
+            _ => return Err(invalid()),
+        }
+    }
+    if load.check {
+        return Ok(());
+    }
+    let (repaired, added) = answer_every_call(loaded);
+    if added || !whole {
+        let text: String = repaired
+            .iter()
+            .map(|message| chat::line(&Value::Object(message.clone())))
+            .collect();
+        write_atomic(&file, text.as_bytes())?;
+    }
+    *messages(app).borrow_mut() = repaired;
+    Ok(())
+}
+
+/// The messages with a result for every call that has none among the results that follow it;
+/// whether any was added.
+fn answer_every_call(loaded: Vec<Message>) -> (Vec<Message>, bool) {
+    let mut repaired = Vec::with_capacity(loaded.len());
+    let mut added = false;
+    let mut rest = loaded.into_iter().peekable();
+    while let Some(next) = rest.next() {
+        let calls = match (role(&next), next.get("tool_calls")) {
+            ("assistant", Some(Value::Array(calls))) => calls.clone(),
+            _ => Vec::new(),
+        };
+        repaired.push(next);
+        let mut answered = Vec::new();
+        while let Some(result) = rest.next_if(|message| role(message) == "tool") {
+            answered.push(result.get("tool_call_id").cloned().unwrap_or(Value::Null));
+            repaired.push(result);
+        }
+        for call in calls {
+            if !answered.contains(&call["id"]) {
+                repaired.push(result(&call, ENDED.into()));
+                added = true;
+            }
+        }
+    }
+    (repaired, added)
+}

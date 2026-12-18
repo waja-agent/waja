@@ -1,9 +1,11 @@
+mod agent;
 mod chat;
 mod commands;
 mod header;
 mod input;
 mod litellm;
 mod llm;
+mod progress;
 mod session;
 mod support;
 mod tools;

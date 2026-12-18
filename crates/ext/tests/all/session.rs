@@ -267,7 +267,9 @@ fn a_chat_off_a_terminal_is_not_saved_unless_isolated() {
         let world = World::new();
         world.input.push("hello");
         world.input.close();
-        let app = boot_with(&world, argv, &[]).unwrap();
+        let mut boot = world.boot();
+        boot.argv = argv.iter().map(ToString::to_string).collect();
+        let app = boot::boot(boot, &TABLE, Some(crate::agent::without_model)).unwrap(); // no model is set
         let code = run(async { timeout(LIMIT, kernel::run(&app, Vec::new())).await.unwrap() });
         assert_eq!(code.unwrap(), 0);
         assert_eq!(app.home().join("chats").exists(), saved, "{argv:?}");
