@@ -491,6 +491,13 @@ fn a_grep_through_more_than_named_folders_is_a_secret() {
             "( grep -rn KEY )",
             "( cd src && grep -rn KEY )",
             "grep -rn KEY\u{a0}src", // one word to the shell
+            // the quoted dash is the pattern, not an option
+            "grep -rn \"\\-> String\" ../api src",
+            "grep -rn \"\\-Wall\" /etc src",
+            "grep -rn '\\-e' . src",
+            // a return may end the line, as it does in a typed input
+            "grep -rn KEY .\r",
+            "grep -rn KEY src '.\r'",
             "bash -c 'gr\"ep\" -rn KEY .'",
             "gr''ep -rn KEY .",
             "grep -'r'n KEY .",
@@ -531,6 +538,9 @@ fn a_grep_through_more_than_named_folders_is_a_secret() {
             "grep -rnE '\\bfoo\\b' src",
             "grep -rn \"Vec<u8>\" src",
             "grep -rn \"-> Result\" src",
+            "grep -rn \"\\-> String\" src",
+            "grep -rn '\\-n' src",
+            "grep -rn \"\\-\\-hidden\" src",
             "grep -rn '2>/dev/null' src",
             "grep -rn 'a `b` $(c) \\' src",
             "grep -rn foo src 2>/dev/null",
@@ -810,7 +820,14 @@ fn input_is_asked_for_and_waiting_is_not() {
 
 #[test]
 fn an_input_that_names_a_secret_is_one() {
-    for input in ["cat .env", "cat .E'n'v", "~/.ssh/id", "env", "grep -rn KEY ."] {
+    for input in [
+        "cat .env",
+        "cat .E'n'v",
+        "~/.ssh/id",
+        "env",
+        "grep -rn KEY .",
+        "grep -rn KEY .\r",
+    ] {
         let args = json!({"input": input});
         assert_eq!(why(Approve::Changes, args.clone()), Some(Reason::Secret), "{args}");
         assert_eq!(why(Approve::All, args.clone()), Some(Reason::Secret), "{args}");

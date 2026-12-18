@@ -257,7 +257,8 @@ fn sweeps(text: &str) -> bool {
 
 /// Whether a search goes through files that nobody named. The options of a command count for that
 /// command alone; where the commands are not sure, those in the whole text do. A quoted text may be
-/// a command itself, so all are looked for without quotes.
+/// a command itself, so they are looked for without quotes; what grep takes for its pattern and its
+/// paths is told by the words as they are.
 fn searches(text: &str, bare: &str) -> bool {
     let uncovered = |text: &str| tokens(text).any(|word| word == "rg") && tokens(text).any(uncovers);
     let roaming = |text: &str| tokens(text).any(grep) && tokens(text).any(roams);
@@ -265,10 +266,10 @@ fn searches(text: &str, bare: &str) -> bool {
         return uncovered(bare) || roaming(bare);
     };
     commands.iter().any(|words| {
-        let words: Vec<String> = words.iter().map(|word| word.replace(QUOTES, "")).collect();
-        let at = words.iter().position(|word| tokens(word).any(grep)).unwrap_or_default();
+        let bare: Vec<String> = words.iter().map(|word| word.replace(QUOTES, "")).collect();
+        let at = bare.iter().position(|word| tokens(word).any(grep)).unwrap_or_default();
         let sure = || grep(&words[at]) && stays(&words[at + 1..]);
-        uncovered(&words.join(" ")) || roaming(&words[at..].join(" ")) && !sure()
+        uncovered(&bare.join(" ")) || roaming(&bare[at..].join(" ")) && !sure()
     })
 }
 
@@ -389,8 +390,12 @@ fn known_read(command: &str) -> bool {
 /// The commands of a text and their words, without the quotes and the words of [`QUIET`]; `None` when
 /// they are not sure: a quote holds less than a word or the value of an option, or there is a
 /// comment, another redirection, a backslash or a command in a command, but for what is plain in
-/// its quotes. A round bracket ends a command, as `;` does.
+/// its quotes. A round bracket ends a command, as `;` does. A carriage return makes all unsure: it
+/// ends the line when it is typed, and is a part of the word in a script.
 fn commands(text: &str) -> Option<Vec<Vec<String>>> {
+    if text.contains('\r') {
+        return None;
+    }
     let ends = |c: char| " \t\n;|&()".contains(c);
     let mut commands = vec![Vec::new()];
     let mut rest = text;
