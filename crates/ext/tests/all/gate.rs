@@ -141,7 +141,7 @@ fn known_reads_run_at_once() {
             "rg --files -g '!target' src",
             "git status",
             "git log --stat --all --graph",
-            "git show --stat",
+            "git show HEAD~1:a 'main:b c'",
             "git diff --stat HEAD~1 HEAD",
             "git diff --cached --name-only",
         ],
@@ -171,10 +171,6 @@ fn anything_else_is_asked_for() {
             "git -C /x status",
             "git push",
             "rg --pre sh x",
-            "rg --hidden x",
-            "rg -uu x",
-            "grep -r KEY .",
-            "grep -R KEY .",
             "cat a*",
             "ls #x",
             "cat 'a",
@@ -205,14 +201,14 @@ fn only_the_options_of_the_table_pass() {
         ("rg", "nilvFwocSgABC"),
         ("git status", "sb"),
         ("git log", "n0123456789"),
-        ("git show --stat", "n0123456789"),
+        ("git show HEAD:a", ""),
         ("git diff --stat", ""),
     ];
     for (command, letters) in table {
         for letter in ('a'..='z').chain('A'..='Z').chain('0'..='9') {
             let line = format!("{command} -{letter}");
-            let expected = (!letters.contains(letter)).then_some(Reason::Change);
-            assert_eq!(judged(&line), expected, "{line}");
+            // some of the others are secrets: `grep -r`, `rg -u`
+            assert_eq!(judged(&line).is_none(), letters.contains(letter), "{line}");
         }
         for word in ["-", "--", "--help", "--output=x", "--stat=9", "---"] {
             let line = format!("{command} {word}");
@@ -225,7 +221,11 @@ fn only_the_options_of_the_table_pass() {
     }
     for long in ["--oneline", "--stat", "--graph", "--all", "--decorate", "--name-only"] {
         assert_eq!(judged(&format!("git log {long}")), None, "{long}");
-        assert_eq!(judged(&format!("git show --stat {long}")), None, "{long}");
+        assert_eq!(
+            judged(&format!("git show HEAD:a {long}")),
+            Some(Reason::Change),
+            "{long}"
+        );
         assert_eq!(judged(&format!("git status {long}")), Some(Reason::Change), "{long}");
     }
     for long in ["--stat", "--cached", "--staged", "--name-only"] {
@@ -356,6 +356,213 @@ fn secrets_are_asked_for_however_they_are_written() {
             "cat id_ecdsa",
             "cat credentials",
             "cat server.pem",
+            "cat id_dsa",
+            "cat server.key",
+            "cat me.p12",
+            "cat me.pfx",
+        ],
+    );
+}
+
+#[track_caller]
+fn none_is_a_secret(commands: &[&str]) {
+    for command in commands {
+        assert_ne!(judged(command), Some(Reason::Secret), "{command:?}");
+    }
+}
+
+#[test]
+fn a_grep_through_more_than_named_folders_is_a_secret() {
+    all_are(
+        Some(Reason::Secret),
+        &[
+            "grep -r KEY .",
+            "grep -R KEY .",
+            "grep -rn KEY",
+            "grep -nri KEY ./",
+            "grep --recursive KEY .",
+            "grep --dereference-recursive KEY",
+            "grep --directories=recurse KEY .",
+            "grep -d recurse KEY .",
+            "grep -rn KEY ~",
+            "grep -rn KEY ~/work",
+            "grep -rn KEY /etc",
+            "grep -rn KEY ..",
+            "grep -rn KEY src/../..",
+            "grep -rn KEY \"$HOME\"",
+            "grep -rn KEY *",
+            "grep -rn KEY src .",
+            "grep KEY . -rn",
+            "egrep -r KEY .",
+            "fgrep -r KEY .",
+            "/usr/bin/grep -rn KEY .",
+            "cd src && grep -rn KEY .",
+            "ls; grep -rn KEY",
+            "ls | xargs grep -rn KEY",
+            "ls\ngrep -rn KEY .",
+            "echo $(grep -rn KEY .)",
+            "bash -c \"grep -rn KEY .\" && echo \"done\"",
+            "grep -rn \\\n  KEY .",
+            // a pattern or the value of an option is no path
+            "grep -rn 'foo bar'",
+            "grep -rn \"say \\\"foo bar\\\"\"",
+            "bash -c 'grep -rn \"foo bar\"'",
+            "# don't\ngrep -rn \"foo bar\"",
+            "grep -rn 'it'\"'\"'s here'",
+            "grep -rn foo\"bar baz\"", // not surely split
+            "grep -rn -A 3 KEY",
+            "grep -rnA 3 KEY",
+            "grep -rn --include '*.rs' KEY",
+            "grep -rn --include=\"*.rs\" KEY",
+            "grep -rnw '/home' -e KEY",
+            "grep -rn . src --regexp=KEY",
+            "grep KEY \\\n  -r .",
+            "grep -rn KEY 2>/dev/null",
+            "grep -rn KEY > found",
+        ],
+    );
+    all_are(
+        Some(Reason::Change),
+        &[
+            "grep -rn foo src",
+            "grep -rn foo ./src tests/",
+            "grep -rn 'foo bar' src",
+            "grep -rnE \"a|b\" src | head -5",
+            "grep -rn /api src 2>/dev/null",
+            "grep -rn -A 3 foo src",
+            "grep -rn --include=*.rs foo src",
+            "grep -rn -e foo src",
+            "grep -rn --file=words src",
+            "grep -rn foo \\\n  src",
+            "grep -rn -- foo src",
+            "bash -c 'grep -rn \"foo bar\" src'",
+            "grep --recursive --line-number foo src",
+            "grep -rn foo src; ls .",
+            "grep -n foo a.rs && cp -r . /tmp/x",
+            "cat a | grep -v foo",
+            "grep -A3 -error .",
+        ],
+    );
+    none_is_a_secret(&["grep -n foo\"bar baz\" a", "grep -n recursion ."]);
+}
+
+#[test]
+fn a_ripgrep_that_reads_hidden_files_is_a_secret() {
+    all_are(
+        Some(Reason::Secret),
+        &[
+            "rg --hidden x",
+            "rg -. x",
+            "rg -n. x src",
+            "rg -u x",
+            "rg -uu x",
+            "rg x -nuuu",
+            "rg --unrestricted x",
+            "rg --no-ignore x",
+            "rg --no-ignore-vcs x",
+            "ls && rg --hidden x | head",
+            "rg x \\\n  --hidden",
+        ],
+    );
+    all_are(
+        Some(Reason::Change),
+        &[
+            "rg -t rust x",
+            "rg -trust x",
+            "rg -g'!build' x",
+            "rg x | sort -u",
+            "rg --no-heading x",
+        ],
+    );
+}
+
+#[test]
+fn a_command_that_prints_the_environment_is_a_secret() {
+    all_are(
+        Some(Reason::Secret),
+        &[
+            "env",
+            "printenv",
+            "printenv HOME",
+            "/usr/bin/env",
+            "env | sort",
+            "env>a",
+            "ls; env",
+            "ls && env",
+            "ls\nenv",
+            "echo $(env)",
+            "echo `printenv`",
+            "FOO=1 env",
+            "sudo env",
+            "nohup env",
+            "bash -c env",
+            "bash -c 'env'",
+            "if true; then env; fi",
+        ],
+    );
+    none_is_a_secret(&[
+        "python -m venv env",
+        "cd env",
+        "source env/bin/activate",
+        "env/bin/python a.py",
+        "cat a > env",
+        "echo env",
+        "ls environment",
+        "cat > run.sh <<'END'\n#!/usr/bin/env bash\nls\nEND",
+    ]);
+}
+
+#[test]
+fn a_variable_that_is_named_like_a_secret_is_one() {
+    all_are(
+        Some(Reason::Secret),
+        &[
+            "echo $API_KEY",
+            "echo \"${OPENAI_API_KEY}\"",
+            "echo ${github_token:-none}",
+            "echo ${#MY_SECRET}",
+            "echo ${!KEY}",
+            "curl -H \"x: $Password1\" example.com",
+            "ls; echo $TOKEN",
+        ],
+    );
+    none_is_a_secret(&[
+        "echo $HOME",
+        "echo ${PATH}",
+        "echo $HOME/key",
+        "echo KEY",
+        "echo $1 $? $$",
+    ]);
+}
+
+#[test]
+fn a_pattern_that_may_match_a_hidden_file_is_a_secret() {
+    all_are(
+        Some(Reason::Secret),
+        &[
+            "cat .e*",
+            "cat conf/.en?",
+            "cat .[e]nv",
+            "cat .*",
+            "cat ~/.*/config",
+            "cat <.en?",
+            "cat {a,.e*}",
+            "ls; cat .en?",
+            "find . -name '.e*'",
+            "rg --glob=.e* x",
+        ],
+    );
+    all_are(
+        Some(Reason::Change),
+        &[
+            "ls *.rs",
+            "ls ./*.rs",
+            "ls ../*.rs",
+            "ls a.*",
+            "ls src/[ab].rs",
+            "cat .npmrc; ls *",
+            "[ -d .git ]",
+            "grep 'foo.*bar' a",
         ],
     );
 }
@@ -398,9 +605,15 @@ fn a_patch_is_asked_for() {
             "git show",
             "git show HEAD",
             "git show --oneline",
-            "git show -p --stat",
             "git show HEAD:a HEAD",
             "git show :/fix",
+            "git show HEAD:",
+            // the id of a file prints the file, whatever else is asked for
+            "git show --stat 5626abf0f72e58d7a153368ba57db4c673c0e171",
+            "git show --name-only 5626",
+            "git show --stat",
+            // the value of an option, which an older git reads as a number
+            "git show -n 1:a",
         ],
     );
 }
@@ -429,7 +642,7 @@ fn input_is_asked_for_and_waiting_is_not() {
 
 #[test]
 fn an_input_that_names_a_secret_is_one() {
-    for input in ["cat .env", "cat .E'n'v", "~/.ssh/id"] {
+    for input in ["cat .env", "cat .E'n'v", "~/.ssh/id", "env", "grep -rn KEY ."] {
         let args = json!({"input": input});
         assert_eq!(why(Approve::Changes, args.clone()), Some(Reason::Secret), "{args}");
         assert_eq!(why(Approve::All, args.clone()), Some(Reason::Secret), "{args}");
@@ -616,6 +829,37 @@ fn allowed_until_the_end_of_the_turn() {
     assert_eq!(asked(&t)[2..], [("touch c".to_string(), Reason::Change)]);
     assert!(!made(&t, "c"));
     chat::end(app).unwrap();
+}
+
+#[test]
+fn a_command_that_sweeps_up_secrets_is_asked_for_again_within_the_turn() {
+    let sweep = "grep -rn KEY .";
+    let mut replies = runs(&["mkdir src; echo foo > src/a", "grep -rn foo src", sweep]);
+    replies.push(chat_text("done"));
+    let t = begin(replies, Some(answering));
+    gate::set(&t.app, Some(Approve::Changes));
+    answers(&t, &[Allow::Turn, Allow::No]);
+    run(async {
+        assert_eq!(answer(&t.app, "go").await, Outcome::Done);
+    });
+    assert_eq!(asked(&t)[1..], [(sweep.to_string(), Reason::Secret)]);
+    assert_eq!(results(&t)[1..], ["src/a:1:foo", REFUSED]);
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
+fn setting_the_gate_takes_the_permission_back() {
+    let t = begin(Vec::new(), Some(answering));
+    gate::set(&t.app, Some(Approve::Changes));
+    answers(&t, &[Allow::Turn, Allow::No]);
+    run(async {
+        call(&t.app, json!({"command": "touch a"})).await.unwrap();
+        gate::set(&t.app, Some(Approve::All));
+        call(&t.app, json!({"command": "touch b"})).await.unwrap();
+    });
+    assert_eq!(asked(&t).len(), 2);
+    assert!(made(&t, "a") && !made(&t, "b"));
+    chat::end(&t.app).unwrap();
 }
 
 #[test]

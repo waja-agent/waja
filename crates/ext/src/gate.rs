@@ -2,12 +2,17 @@
 //!
 //! It is off until [`set`] turns it on, so a session in a terminal never asks. It knows of no
 //! front end: whoever can ask hooks [`ASK`]. What is not surely a read is asked for, and without
-//! an answer nothing runs. It is no sandbox: what the user allowed may do all the user may, also
+//! an answer nothing runs.
+//!
+//! It sees only what the text of a call shows: a script, a link or a name put together by the shell
+//! may still lead to a secret. It is no sandbox: what the user allowed may do all the user may, also
 //! to the shell that the next command runs in.
 
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
+use regex_lite::{Captures, Regex};
 use waja_core::config::Settings;
 use waja_core::hooks::{AsyncPoint, Call, Plugin, Setup};
 use waja_core::{App, kernel};
@@ -30,7 +35,7 @@ pub enum Approve {
 pub enum Reason {
     /// It is not a known read.
     Change,
-    /// It names a file that holds keys.
+    /// It names a file that holds keys, or is seen to sweep up or print secrets.
     Secret,
     /// It types into a program that runs.
     Input,
@@ -43,7 +48,7 @@ pub enum Reason {
 pub enum Allow {
     /// This call.
     Once,
-    /// This call and the rest of the turn, but for what names a secret.
+    /// This call and the rest of the turn, but for a [`Reason::Secret`].
     Turn,
     #[default]
     No,
@@ -81,18 +86,19 @@ const SECRETS: &[&str] = &[
     "id_rsa",
     "id_ed25519",
     "id_ecdsa",
+    "id_dsa",
     ".netrc",
     ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
     "credentials",
     "/environ",
 ];
 
-/// The long options of `git log` and `git show`.
-const HISTORY: &[&str] = &["--oneline", "--stat", "--graph", "--all", "--decorate", "--name-only"];
-
 /// The known reads: the command, its options of one letter, whether `-<number>` is one too, and
-/// its long options. An option that writes, starts a program or leads to files that are not named
-/// has no place here: `rg -t sh` also reads `.env`, and `git log -p` shows every file there was.
+/// its long options. Left out is also what prints files that nobody named, though it only reads:
+/// `rg -t sh` comes to `.env`, `git log -p` to every file there was. See [`patch`] for the rest.
 const READS: &[(&str, &str, bool, &[&str])] = &[
     ("pwd", "", false, &[]),
     ("ls", "aAlhtrSRFGdp1", false, &[]),
@@ -106,14 +112,51 @@ const READS: &[(&str, &str, bool, &[&str])] = &[
     ("grep", "nilvEFwochHABC", false, &[]),
     ("rg", "nilvFwocSgABC", false, &["--files"]),
     ("git status", "sb", false, &["--short", "--branch", "--porcelain"]),
-    ("git log", "n", true, HISTORY),
-    ("git show", "n", true, HISTORY),
+    (
+        "git log",
+        "n",
+        true,
+        &["--oneline", "--stat", "--graph", "--all", "--decorate", "--name-only"],
+    ),
+    ("git show", "", false, &[]),
     (
         "git diff",
         "",
         false,
         &["--stat", "--cached", "--staged", "--name-only"],
     ),
+];
+
+/// A variable that is named like a secret: `$NAME` or `${NAME...}`.
+static VARIABLE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\$\{?[!#]?\w*(key|token|secret|password)"));
+/// A program that searches files.
+static SEARCH: LazyLock<Regex> = LazyLock::new(|| regex(r"\b([ef]?grep|rg)\b"));
+/// A quoted word, or value of an option, which may hold blanks.
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| regex(r#"(^|[\s=])("(\\.|[^"\\])*"|'[^']*')"#));
+/// What ends the words of a command: the next command, or a redirection.
+static END: LazyLock<Regex> = LazyLock::new(|| regex(r"[;|&()`\n]|\d*[<>]"));
+
+/// What may stand ahead of the name of a command.
+const AHEAD: &[&str] = &[
+    "sudo", "exec", "command", "time", "nohup", "xargs", "sh", "bash", "zsh", "if", "then", "else", "while", "do", "{",
+    "!",
+];
+/// The long options of grep whose value may be a word of its own.
+const VALUED: &[&str] = &[
+    "--regexp",
+    "--file",
+    "--include",
+    "--exclude",
+    "--exclude-dir",
+    "--exclude-from",
+    "--context",
+    "--after-context",
+    "--before-context",
+    "--max-count",
+    "--directories",
+    "--devices",
+    "--binary-files",
+    "--label",
 ];
 
 #[derive(Default)]
@@ -133,9 +176,11 @@ fn setup(setup: &mut Setup) -> Result<()> {
     Ok(())
 }
 
-/// Turns the gate on, or off with `None`, which is how an app starts.
+/// Turns the gate on, or off with `None`, which is how an app starts. What was allowed until the
+/// end of the turn is taken back.
 pub fn set(app: &App, approve: Option<Approve>) {
     app.state::<State>().approve.set(approve);
+    forget(app);
 }
 
 /// Takes back what was allowed until the end of the turn.
@@ -198,7 +243,7 @@ pub fn reason(approve: Approve, tool: &str, args: &Settings) -> Option<Reason> {
     // read as the terminal reads them; it types the input when something runs, and runs the
     // command when nothing does
     let (command, input) = (string(args, "command"), string(args, "input"));
-    if secret(&command) || secret(&input) {
+    if [&command, &input].into_iter().any(|text| secret(text) || sweeps(text)) {
         Some(Reason::Secret)
     } else if !input.is_empty() {
         Some(Reason::Input)
@@ -217,6 +262,99 @@ fn secret(text: &str) -> bool {
     let mut plain = text.to_lowercase().replace('ſ', "s").replace('ß', "ss");
     plain.retain(|c| matches!(c, ' '..='~') && !matches!(c, '\'' | '"' | '\\'));
     SECRETS.iter().any(|name| plain.contains(name))
+}
+
+/// Whether a text is seen to sweep up or print secrets without naming one. These are plain signs,
+/// looked for anywhere in it, also behind other commands and inside quotes.
+fn sweeps(text: &str) -> bool {
+    let text = text.replace("\\\n", ""); // a command that goes on on the next line
+    let bare = text.replace(['\'', '"', '\\'], "");
+    let splits = |c: char| ";|&()`\n".contains(c);
+    VARIABLE.is_match(&text)
+        || bare.split(splits).any(environment)
+        || bare
+            .split(|c: char| splits(c) || c.is_whitespace())
+            .any(|word| word.contains(['*', '?', '[']) && dotted(word))
+        || SEARCH.find_iter(&text).any(|found| {
+            let words = arguments(&text[found.end()..]);
+            let words: Vec<&str> = words.split_whitespace().collect();
+            if found.as_str() == "rg" {
+                uncovers(&words)
+            } else {
+                roams(&words)
+            }
+        })
+}
+
+/// Whether a command prints the environment.
+fn environment(command: &str) -> bool {
+    let ahead = |word: &&str| AHEAD.contains(word) || word.starts_with('-') || word.contains('=');
+    let first = command.split_whitespace().find(|word| !ahead(word)).unwrap_or_default();
+    let name = first.split(['<', '>']).next(); // `env>a`
+    matches!(name, Some("env" | "printenv" | "/usr/bin/env" | "/usr/bin/printenv"))
+}
+
+/// The words behind the name of a command, up to its end. A quoted one stays one word: what would
+/// split it becomes `_`. A quote that is left at the end belongs to a text around the command; with
+/// one ahead of that the words are not sure, and this folder is put behind them.
+fn arguments(text: &str) -> String {
+    let quotes = ['\'', '"', '\\'];
+    let text = QUOTED.replace_all(text, |found: &Captures| {
+        let word = found[2].replace(|c: char| c.is_whitespace() || ";|&()<>`".contains(c), "_");
+        format!("{}{}", &found[1], word.replace(quotes, ""))
+    });
+    let end = END.find(&text).map_or(text.len(), |end| end.start());
+    let words = text[..end].trim_end_matches(|c: char| c.is_whitespace() || quotes.contains(&c));
+    let unsure = if words.contains(['\'', '"']) { " ." } else { "" };
+    words.replace(quotes, "") + unsure
+}
+
+/// Whether ripgrep is told to read hidden or ignored files.
+fn uncovers(words: &[&str]) -> bool {
+    words.iter().any(|word| {
+        let short = bundle(word, "ABCEMTdefgjmrt").is_some_and(|(flags, _)| flags.contains(['u', '.']));
+        short || matches!(*word, "--hidden" | "--unrestricted") || word.starts_with("--no-ignore")
+    })
+}
+
+/// Whether grep goes through folders, and not only through ones that are named below this one.
+fn roams(words: &[&str]) -> bool {
+    let (mut folders, mut pattern) = (false, false);
+    let mut named = Vec::new();
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        if !word.starts_with('-') {
+            named.push(*word);
+            continue;
+        }
+        let mut valued = VALUED.contains(word);
+        if let Some((flags, value)) = bundle(word, "ABCDdefm") {
+            folders |= flags.contains(['r', 'R']);
+            pattern |= value.starts_with(['e', 'f']);
+            valued = value.len() == 1;
+        }
+        pattern |= word.starts_with("--regexp") || word.split('=').next() == Some("--file");
+        // `--recursive`, `--dereference-recursive`, `--directories=recurse`, `-d recurse`
+        let value = if valued { words.next() } else { None };
+        folders |= word.contains("recurs") || value == Some(&"recurse");
+    }
+    let paths = named.get(usize::from(!pattern)..).unwrap_or_default(); // behind the pattern
+    folders && (paths.is_empty() || paths.iter().any(|path| wide(path)))
+}
+
+/// Whether a path is this folder, all that is in it, or may be outside of it.
+fn wide(path: &str) -> bool {
+    path.starts_with(['/', '~'])
+        || path.contains("..")
+        || path.contains('$')
+        || path.split('/').all(|part| matches!(part, "" | "." | "*"))
+}
+
+/// The flags of a bundle such as `-rn`, and behind them the one of `valued` with its value, if any.
+fn bundle<'a>(word: &'a str, valued: &str) -> Option<(&'a str, &'a str)> {
+    let letters = word.strip_prefix('-').filter(|letters| !letters.starts_with('-'))?;
+    let at = letters.find(|c| valued.contains(c)).unwrap_or(letters.len());
+    Some(letters.split_at(at))
 }
 
 /// Whether a command is one of [`READS`] alone, with no other options than the ones listed there.
@@ -281,21 +419,31 @@ fn option(word: &str, letters: &str, number: bool, long: &[&str]) -> bool {
 /// under names that [`SECRETS`] does not list (`.npmrc`, `.zshrc`, `.docker`), and ripgrep reads
 /// hidden files once it is pointed at them.
 fn hidden(word: &str) -> bool {
-    word.split(['/', ':'])
-        .any(|part| part == "proc" || part.starts_with('.') && part != "." && part != "..")
+    dotted(word) || word.split('/').any(|part| part == "proc")
 }
 
-/// Whether git would print a patch. It shows files that nobody named, a tracked `.env` too, and
-/// starts the programs that the git configuration names for it (`diff.external`, `textconv`).
-/// `<revision>:<path>` is the file itself.
+/// Whether some part of a path begins with a dot, but for `.` and `..`.
+fn dotted(word: &str) -> bool {
+    word.split(['/', ':', '=', ',', '{', '<', '>'])
+        .any(|part| part.starts_with('.') && part != "." && part != "..")
+}
+
+/// Whether git would print a patch, or a file by its id. A patch shows files that nobody named, a
+/// tracked `.env` too, and starts the programs that the git configuration names for it
+/// (`diff.external`, `textconv`). `git show` prints one unless it is given files alone, each as
+/// `<revision>:<path>`.
 fn patch(name: &str, args: &[&str]) -> bool {
-    if args.iter().any(|word| matches!(*word, "--stat" | "--name-only")) {
-        return false;
-    }
-    let names: Vec<&&str> = args.iter().filter(|word| !word.starts_with('-')).collect();
+    let file = |word: &&str| {
+        let parts = word.split_once(':');
+        parts.is_some_and(|(revision, path)| !revision.is_empty() && !path.is_empty())
+    };
     match name {
-        "git diff" => true,
-        "git show" => names.is_empty() || names.iter().any(|word| matches!(word.find(':'), None | Some(0))),
+        "git diff" => !args.iter().any(|word| matches!(*word, "--stat" | "--name-only")),
+        "git show" => args.is_empty() || !args.iter().all(file),
         _ => false,
     }
+}
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("a valid pattern")
 }
