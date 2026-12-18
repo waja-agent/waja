@@ -9,7 +9,7 @@ use std::time::Duration;
 use regex_lite::Regex;
 use serde_json::{Value, json};
 use tokio::time::Instant;
-use waja_ai_replay::{Reply, chat_text, chat_tool_calls};
+use waja_ai_replay::{Reply, chat_text, chat_tool_calls, status};
 use waja_core::config::Settings;
 use waja_core::hooks::Setup;
 use waja_core::kernel::{self, Outcome};
@@ -260,6 +260,8 @@ fn background_terminal_returns_at_once_and_tells_the_agent_when_it_ends() {
             (background::ended(app).await.unwrap(), shown(&t)),
             (vec![], String::new())
         );
+        // the shell of session 5 is started first: its first prompt is not timed
+        assert_eq!(text(&t, json!({"session": 5})).await, NOTHING);
         let began = Instant::now();
         let started = call(
             &t,
@@ -610,6 +612,99 @@ fn the_status_item_counts_what_runs() {
         assert_eq!(shown(&t), "❯ 1");
         waja_core::commands::run(app, "terminals kill 0").await.unwrap();
         assert_eq!(shown(&t), "");
+    });
+    chat::end(app).unwrap();
+}
+
+/// Whether the long call was interrupted already.
+#[derive(Default)]
+struct Stopped(Cell<bool>);
+
+/// Interrupts the turn once session 2 runs its command, a moment and a grace later.
+fn interrupt_session_2(setup: &mut Setup) -> Result<()> {
+    setup.after(&tools::START, 0, |app, _| {
+        if app.state::<Stopped>().0.replace(true) {
+            return Ok(());
+        }
+        let app = app.rc();
+        tokio::task::spawn_local(async move {
+            until("session 2 runs", || terminal::running(&app).contains(&2)).await;
+            tokio::time::sleep(GRACE + Duration::from_millis(500)).await;
+            assert!(kernel::interrupt(&app));
+        });
+        Ok(())
+    });
+    Ok(())
+}
+
+#[test]
+fn a_background_session_is_watched_after_an_interrupted_turn() {
+    let calls = chat_tool_calls(&[
+        (
+            "c1",
+            "terminal",
+            r#"{"command": "sleep 3; echo after", "session": 1, "background": true}"#,
+        ),
+        ("c2", "terminal", r#"{"command": "sleep 30", "session": 2}"#),
+    ]);
+    let t = begin(vec![calls, chat_text("noted")], Some(interrupt_session_2));
+    let app = &t.app;
+    run(async {
+        assert_eq!(answer(app, "go").await, Outcome::Interrupted);
+        assert_eq!(terminal::background(app), [1]);
+        until("the watch starts a turn", || t.model.requests().len() == 2).await;
+        until("that turn ends", || !kernel::busy(app)).await;
+        assert_eq!(
+            user_messages(&t, 1).last().map(String::as_str),
+            Some("[system] Background session 1 has finished\nafter")
+        );
+    });
+    chat::end(app).unwrap();
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_background_session_is_watched_after_a_failed_turn() {
+    let calls = chat_tool_calls(&[(
+        "c1",
+        "terminal",
+        r#"{"command": "sleep 2; echo after", "session": 1, "background": true}"#,
+    )]);
+    let t = begin(vec![calls, status(401, "denied"), chat_text("noted")], None);
+    let app = &t.app;
+    run(async {
+        assert!(matches!(answer(app, "go").await, Outcome::Failed(_)));
+        assert_eq!(terminal::background(app), [1]);
+        until("the watch starts a turn", || t.model.requests().len() == 3).await;
+        until("that turn ends", || !kernel::busy(app)).await;
+        assert_eq!(
+            user_messages(&t, 2).last().map(String::as_str),
+            Some("[system] Background session 1 has finished\nafter")
+        );
+    });
+    chat::end(app).unwrap();
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_call_waiting_for_its_session_runs_nothing_once_interrupted() {
+    let calls = chat_tool_calls(&[
+        ("c1", "terminal", r#"{"command": "sleep 30", "session": 2}"#),
+        ("c2", "terminal", r#"{"command": "touch mark", "session": 2}"#),
+    ]);
+    let again = chat_tool_calls(&[("c3", "terminal", r#"{"command": "echo ok", "session": 2}"#)]);
+    let t = begin(vec![calls, again, chat_text("done")], Some(interrupt_session_2));
+    let app = &t.app;
+    run(async {
+        assert_eq!(answer(app, "go").await, Outcome::Interrupted);
+        let results = tool_results(&t);
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|text| text.ends_with(INTERRUPTED)), "{results:?}");
+        until("the command stops", || !terminal::running(app).contains(&2)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!app.cwd().join("mark").exists(), "the waiting call ran its command");
+        assert_eq!(answer(app, "again").await, Outcome::Done);
+        assert_eq!(tool_results(&t)[2], "ok"); // the session lives on
     });
     chat::end(app).unwrap();
 }

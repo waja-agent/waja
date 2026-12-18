@@ -286,9 +286,12 @@ async fn terminal(app: &App, args: Settings) -> Result<ToolResult> {
     let cancel = kernel::cancel(app);
     let _turn = tokio::select! {
         biased;
-        turn = session.turn.lock() => turn,
         () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
+        turn = session.turn.lock() => turn,
     };
+    if cancel.is_cancelled() {
+        return Err(Error::Interrupted { partial: None }); // nothing is run or typed after Ctrl+C
+    }
     call(app, &session, command, &input, reset, background, &cancel).await
 }
 

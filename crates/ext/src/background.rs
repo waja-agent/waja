@@ -8,7 +8,7 @@ use std::time::Duration;
 use waja_core::hooks::{Plugin, Setup};
 use waja_core::{App, kernel, ui};
 use waja_pty::follow;
-use waja_util::{Cancel, Result};
+use waja_util::{Cancel, Error, Result};
 
 use crate::statusline::{self, Item};
 use crate::{agent, chat, input, terminal};
@@ -51,7 +51,8 @@ fn setup(setup: &mut Setup) -> Result<()> {
         })
     });
     setup.after(&agent::TURN, 0, |app, call| {
-        if call.error.is_none() {
+        // behind every turn, however it ended, but one that ends the process
+        if !matches!(call.error, Some(Error::Exit(_))) {
             waited(app);
         }
         Ok(())
