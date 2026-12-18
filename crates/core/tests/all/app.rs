@@ -119,3 +119,15 @@ fn a_dropped_stream_does_not_block_the_others() {
         assert_eq!(next_interrupt(&mut kept).await, Some(()));
     });
 }
+
+#[test]
+fn terminal_stays_the_first_output_after_set_stdout() {
+    let world = World::new();
+    let app = App::new(world.boot());
+    let other = waja_core::testing::Buffer::default();
+    app.set_stdout(Rc::new(other.clone()));
+    app.terminal().write("to the terminal");
+    app.stdout().write("to the new output");
+    assert_eq!(world.out.text(), "to the terminal");
+    assert_eq!(other.text(), "to the new output");
+}

@@ -179,7 +179,7 @@ pub fn fail(app: &App, error: &Error) -> Result<()> {
 /// Clear the screen and its scrollback.
 pub fn clear(app: &App) -> Result<()> {
     CLEAR.call(app, (), |app, ()| {
-        app.stdout().write("\x1b[2J\x1b[3J\x1b[H");
+        app.terminal().write("\x1b[2J\x1b[3J\x1b[H");
         Ok(())
     })
 }

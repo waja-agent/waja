@@ -20,7 +20,7 @@ use waja_ext::{commands, input, session};
 use waja_util::time::local_time;
 use waja_util::{Error, FileLock, Result};
 
-use crate::support::{T, again, beside, start, start_with};
+use crate::support::{T, again, beside, run_paused, start, start_with};
 
 fn chat() -> T {
     start(Vec::new(), json!({}), None)
@@ -1104,13 +1104,74 @@ fn scrollback(app: &App) -> Vec<String> {
 fn a_terminal_session_records_what_was_entered_and_written() {
     let t = recorded();
     assert!(chat::saved(&t.app), "saved with the first message");
-    assert_eq!(chat::events(&t.app), recorded_events(), "the prompt is not recorded");
+    assert_eq!(chat::events(&t.app), recorded_events());
     let lines: Vec<String> = recorded_events()
         .iter()
         .map(|event| json!({"kind": event.kind, "text": event.text}).to_string())
         .collect();
     assert_eq!(scrollback(&t.app), lines);
     assert_eq!(input::history(&t.app), ["hi", "/ping x"]);
+}
+
+/// A turn that answers once the next prompt is open: after a pause, with `> quoted` for a
+/// message `quote` (a markdown quote), else with `reply <message>`.
+fn slow_turns(setup: &mut Setup) -> Result<()> {
+    setup.before_async(&kernel::MESSAGE, 0, |app, call| {
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let reply = if call.args == "quote" {
+                "> quoted".to_string()
+            } else {
+                format!("reply {}", call.args)
+            };
+            ui::write(app, &reply)
+        })
+    });
+    Ok(())
+}
+
+#[test]
+fn an_answer_written_while_the_next_prompt_is_open_is_recorded_without_it() {
+    let t = start(Vec::new(), json!({}), Some(slow_turns));
+    t.world.input.set_tty(true);
+    t.world.out.set_tty(true);
+    let app = &t.app;
+    run_paused(async {
+        kernel::start(app).await.unwrap();
+        let mut reading = {
+            let app = app.clone();
+            tokio::task::spawn_local(async move { ui::read(&app).await })
+        };
+        for message in ["hi", "quote"] {
+            t.world.input.push(message);
+            let line = reading.await.unwrap().unwrap().unwrap();
+            kernel::answer(app, &line, false).await.unwrap();
+            let next = app.clone();
+            reading = tokio::task::spawn_local(async move { ui::read(&next).await }); // the prompt is open
+            yield_now().await;
+            assert!(kernel::busy(app), "the turn still answers");
+            timeout(LIMIT, kernel::turn(app).unwrap().wait()).await.unwrap();
+        }
+        t.world.input.close();
+        assert_eq!(reading.await.unwrap().unwrap(), None);
+    });
+    let events = [
+        event("in", "hi"),
+        event("out", "reply hi\n"),
+        event("in", "quote"),
+        event("out", "> quoted\n"),
+    ];
+    assert_eq!(chat::events(app), events);
+    let lines: Vec<String> = events
+        .iter()
+        .map(|event| json!({"kind": event.kind, "text": event.text}).to_string())
+        .collect();
+    assert_eq!(scrollback(app), lines);
+    assert_eq!(
+        t.world.out.text(),
+        "> > reply hi\n> > quoted\n",
+        "the screen still shows the prompts"
+    );
 }
 
 #[test]

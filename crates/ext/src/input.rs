@@ -119,7 +119,7 @@ pub async fn prompt(app: &App) -> Result<Option<String>> {
 
 async fn next_input(app: &App) -> Result<Option<String>> {
     let line = loop {
-        app.stdout().write(PROMPT_TEXT); // not through `ui::write`: the prompt is no output
+        app.terminal().write(PROMPT_TEXT); // past `ui` and any recorder: the prompt is no output
         let Some(line) = ui::read_line(app).await? else {
             return Ok(None);
         };

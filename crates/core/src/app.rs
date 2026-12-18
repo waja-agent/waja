@@ -56,6 +56,8 @@ pub struct App {
     cwd: RefCell<PathBuf>,
     argv: RefCell<Vec<String>>,
     env: RefCell<BTreeMap<String, String>>,
+    /// The output the app was started with; `set_stdout` never replaces it.
+    terminal: Rc<dyn Sink>,
     stdout: RefCell<Rc<dyn Sink>>,
     stderr: RefCell<Rc<dyn Sink>>,
     interrupts: RefCell<Option<LocalBoxStream<'static, ()>>>,
@@ -78,6 +80,7 @@ impl App {
             cwd: RefCell::new(boot.cwd),
             argv: RefCell::new(boot.argv),
             env: RefCell::new(boot.env),
+            terminal: boot.stdout.clone(),
             stdout: RefCell::new(boot.stdout),
             stderr: RefCell::new(boot.stderr),
             interrupts: RefCell::new(boot.interrupts),
@@ -176,6 +179,12 @@ impl App {
 
     pub fn stdout(&self) -> Rc<dyn Sink> {
         self.stdout.borrow().clone()
+    }
+
+    /// The output the app was started with, past whatever `set_stdout` put in front of it: for
+    /// what is drawn on the screen and is no output, as a prompt.
+    pub fn terminal(&self) -> Rc<dyn Sink> {
+        self.terminal.clone()
     }
 
     pub fn stderr(&self) -> Rc<dyn Sink> {

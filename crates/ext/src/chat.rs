@@ -128,7 +128,6 @@ fn setup(setup: &mut Setup) -> Result<()> {
         }
         ui::write(app, &format!("Chats deleted: {}", found.len()))
     });
-    setup.wrap(&ui::CLEAR, 0, |app, call, next| unrecorded(app, || next.run(app, call)));
     Ok(())
 }
 
@@ -188,8 +187,8 @@ struct State {
     first: RefCell<String>,
     /// The chat to open when the program runs, chosen at launch.
     open: RefCell<Option<String>>,
-    /// The recorder of the output, once the output is recorded.
-    recorder: RefCell<Option<Rc<Recorder>>>,
+    /// Whether the output is recorded.
+    recorded: Cell<bool>,
     /// While above zero the recorders pass text on and record nothing.
     unrecorded: Cell<u32>,
 }
@@ -594,16 +593,6 @@ impl Recorder {
             failing: Cell::new(false),
         }
     }
-
-    /// Takes back the prompts at the end of the line that is not whole yet: the prompt is no
-    /// output.
-    fn forget_prompts(&self) {
-        let mut pending = self.pending.borrow_mut();
-        while pending.ends_with(input::PROMPT_TEXT) {
-            let end = pending.len() - input::PROMPT_TEXT.len();
-            pending.truncate(end);
-        }
-    }
 }
 
 impl Sink for Recorder {
@@ -635,7 +624,8 @@ impl Sink for Recorder {
     }
 }
 
-/// Runs `body` while the recorders pass text on and record nothing, also when it fails.
+/// Runs `body` while the recorders pass text on and record nothing, also when it fails: while a
+/// chat is replayed.
 fn unrecorded<T>(app: &App, body: impl FnOnce() -> Result<T>) -> Result<T> {
     struct Resume(Rc<State>);
     impl Drop for Resume {
@@ -759,18 +749,16 @@ pub fn redraw(app: &App) -> Result<()> {
 
 /// A session with a saved chat ends: it says how to resume it.
 pub fn farewell(app: &App) -> Result<()> {
-    let recorder = app.state::<State>().recorder.borrow().clone();
-    let (Some(_), true, Some(id)) = (recorder, saved(app), open_id(app)) else {
+    let recorded = app.state::<State>().recorded.get();
+    let (true, true, Some(id)) = (recorded, saved(app), open_id(app)) else {
         return Ok(());
     };
     let text = format!(
         "To resume the conversation run:\n\x1b[1m{} resume {id}\x1b[0m\n",
         paths::command(app)
     );
-    unrecorded(app, || {
-        app.stdout().write(&text);
-        Ok(())
-    })
+    app.terminal().write(&text); // past the recorder: no part of the chat
+    Ok(())
 }
 
 /// The session begins: on a terminal it records the chat it was given, or opens its first one.
@@ -780,11 +768,9 @@ fn begin(app: &App) -> Result<()> {
     if !input::on_terminal(app) {
         return Ok(());
     }
-    if state.recorder.borrow().is_none() {
-        let out = Rc::new(Recorder::new(app, app.stdout(), "out"));
-        app.set_stdout(out.clone());
+    if !state.recorded.replace(true) {
+        app.set_stdout(Rc::new(Recorder::new(app, app.stdout(), "out")));
         app.set_stderr(Rc::new(Recorder::new(app, app.stderr(), "err")));
-        *state.recorder.borrow_mut() = Some(out);
     }
     if open_id(app).is_none() {
         new(app, "")?;
@@ -822,10 +808,6 @@ async fn run_first(app: &App) -> Result<()> {
 /// A line was entered: a message is recorded (a command is recorded when it is traced), and a
 /// saved chat keeps its inputs.
 fn entered(app: &App, line: Option<String>) -> Result<()> {
-    let recorder = app.state::<State>().recorder.borrow().clone();
-    if let Some(recorder) = recorder {
-        recorder.forget_prompts();
-    }
     let Some(line) = line else { return Ok(()) };
     if !line.starts_with('/') {
         record(app, "in", &line)?;
