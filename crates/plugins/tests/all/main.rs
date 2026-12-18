@@ -2,4 +2,5 @@
 #[path = "../../../ext/tests/all/support.rs"]
 mod support;
 
+mod anthropic;
 mod pipe;

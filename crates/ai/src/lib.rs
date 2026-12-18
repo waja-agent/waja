@@ -1,5 +1,6 @@
 //! Transport-level types shared by every provider adapter.
 
+pub mod anthropic;
 pub mod chat;
 pub mod decode;
 pub mod error;
