@@ -286,3 +286,171 @@ async fn comments_alone_are_not_a_stream() {
     assert_eq!(e.kind, LlmErrorKind::Rejected);
     assert_eq!(e.message, "p answered without a stream: : ping");
 }
+
+fn keeping<'a>(
+    provider: &'a str,
+    messages: &'a [Message],
+    body: &'a Map<String, Value>,
+    keep: &'a [String],
+    cache: &'a str,
+) -> Request<'a> {
+    Request {
+        provider,
+        model: "m",
+        messages,
+        tools: &[],
+        body,
+        keep,
+        cache,
+        max_tokens: None,
+    }
+}
+
+/// Decodes `deltas` as stream events, keeping `thinking_blocks`.
+fn decode_keeping(deltas: &[Value]) -> Message {
+    let (body, keep) = (Map::new(), vec!["thinking_blocks".to_string()]);
+    let request = keeping("a", &[], &body, &keep, "");
+    let mut decoder = Chat.decoder(&request);
+    for delta in deltas {
+        let event = json!({"choices": [{"delta": delta}]});
+        decoder.push(&event.to_string()).unwrap();
+    }
+    decoder.finish().unwrap().message
+}
+
+#[test]
+fn kept_fields_go_back_to_the_provider_that_sent_them() {
+    let reply = decode_keeping(&[
+        json!({"content": "hi", "thinking_blocks": [{"type": "thinking", "thinking": "x", "signature": "S"}]}),
+        json!({"unrelated": 1}),
+    ]);
+    let kept = json!({"provider": "a", "fields": {"thinking_blocks": [{"type": "thinking", "thinking": "x", "signature": "S"}]}});
+    assert_eq!(reply["_extras"], json!({"llm.keep": kept}));
+    let keep = vec!["thinking_blocks".to_string()];
+    let (history, body) = ([msg(json!({"role": "user", "content": "q"})), reply], Map::new());
+    let sent = Chat.encode(&keeping("a", &history, &body, &keep, "")).unwrap();
+    assert_eq!(
+        sent["messages"][1],
+        json!({"role": "assistant", "content": "hi", "thinking_blocks": [{"type": "thinking", "thinking": "x", "signature": "S"}]})
+    );
+    let sent = Chat.encode(&keeping("b", &history, &body, &keep, "")).unwrap();
+    assert_eq!(sent["messages"][1], json!({"role": "assistant", "content": "hi"}));
+    // a field the provider no longer keeps is not sent either
+    let sent = Chat.encode(&keeping("a", &history, &body, &[], "")).unwrap();
+    assert_eq!(sent["messages"][1], json!({"role": "assistant", "content": "hi"}));
+}
+
+#[test]
+fn nothing_arrives_nothing_is_kept_and_reasoning_stays_before_the_kept_fields() {
+    let reply = decode_keeping(&[json!({"content": "hi"})]);
+    assert!(reply.get("_extras").is_none());
+    let reply = decode_keeping(&[
+        json!({"reasoning_content": "why", "thinking_blocks": [{"type": "redacted_thinking", "data": "d"}]}),
+    ]);
+    let keys: Vec<&String> = reply["_extras"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["llm.reasoning", "llm.keep"]);
+    assert_eq!(reply.keys().next_back().map(String::as_str), Some("_extras"));
+}
+
+#[test]
+fn thinking_blocks_in_pieces_become_one_block() {
+    let reply = decode_keeping(&[
+        json!({"thinking_blocks": [{"type": "thinking", "thinking": "ab"}]}),
+        json!({"thinking_blocks": [{"type": "thinking", "thinking": "cd"}]}),
+        json!({"thinking_blocks": [{"type": "thinking", "thinking": "", "signature": "S"}]}),
+    ]);
+    assert_eq!(
+        reply["_extras"]["llm.keep"]["fields"]["thinking_blocks"],
+        json!([{"type": "thinking", "thinking": "abcd", "signature": "S"}])
+    );
+    // another kind stays whole and splits two runs of thinking; the last signature that is not empty wins
+    let reply = decode_keeping(&[
+        json!({"thinking_blocks": [{"type": "thinking", "thinking": "a", "signature": "1"}]}),
+        json!({"thinking_blocks": [{"type": "thinking", "thinking": "b", "signature": "2"}, {"type": "redacted_thinking", "data": "d"}]}),
+        json!({"thinking_blocks": [{"type": "thinking", "thinking": "c"}]}),
+    ]);
+    assert_eq!(
+        reply["_extras"]["llm.keep"]["fields"]["thinking_blocks"],
+        json!([
+            {"type": "thinking", "thinking": "ab", "signature": "2"},
+            {"type": "redacted_thinking", "data": "d"},
+            {"type": "thinking", "thinking": "c"},
+        ])
+    );
+}
+
+#[test]
+fn kept_strings_join_and_other_values_take_the_last() {
+    let (body, keep) = (Map::new(), vec!["s".to_string(), "n".to_string()]);
+    let request = keeping("a", &[], &body, &keep, "");
+    let mut decoder = Chat.decoder(&request);
+    for delta in [json!({"s": "ab", "n": 1}), json!({"s": "cd", "n": 2})] {
+        decoder
+            .push(&json!({"choices": [{"delta": delta}]}).to_string())
+            .unwrap();
+    }
+    let message = decoder.finish().unwrap().message;
+    assert_eq!(message["_extras"]["llm.keep"]["fields"], json!({"s": "abcd", "n": 2}));
+}
+
+#[test]
+fn cache_marks_the_system_prompt_and_the_last_message() {
+    let mark = json!({"type": "ephemeral"});
+    let messages = [
+        msg(json!({"role": "system", "content": "rules"})),
+        msg(json!({"role": "user", "content": "one"})),
+        msg(json!({"role": "assistant", "content": "two"})),
+        msg(json!({"role": "user", "content": "three"})),
+    ];
+    let body = Map::new();
+    let wire = Chat
+        .encode(&keeping("a", &messages, &body, &[], "cache_control"))
+        .unwrap();
+    assert_eq!(
+        wire["messages"],
+        json!([
+            {"role": "system", "content": [{"type": "text", "text": "rules", "cache_control": mark}]},
+            {"role": "user", "content": "one"},
+            {"role": "assistant", "content": "two"},
+            {"role": "user", "content": [{"type": "text", "text": "three", "cache_control": mark}]},
+        ])
+    );
+    // the conversation itself is not changed, and no setting means no marker
+    assert_eq!(messages[3]["content"], "three");
+    let wire = Chat.encode(&keeping("a", &messages, &body, &[], "")).unwrap();
+    assert!(!wire.to_string().contains("cache_control"));
+}
+
+#[test]
+fn cache_marks_a_message_once_and_leaves_an_array_and_empty_content_alone() {
+    let mark = json!({"type": "ephemeral"});
+    let body = Map::new();
+    let only = [msg(json!({"role": "system", "content": "rules"}))];
+    let wire = Chat.encode(&keeping("a", &only, &body, &[], "cache_control")).unwrap();
+    assert_eq!(
+        wire["messages"][0]["content"],
+        json!([{"type": "text", "text": "rules", "cache_control": mark}])
+    );
+
+    let parts = [
+        msg(json!({"role": "system", "content": "rules"})),
+        msg(
+            json!({"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "image_url", "image_url": {"url": "u"}}]}),
+        ),
+    ];
+    let wire = Chat.encode(&keeping("a", &parts, &body, &[], "cache_control")).unwrap();
+    assert_eq!(
+        wire["messages"][1]["content"],
+        json!([{"type": "text", "text": "a"}, {"type": "image_url", "image_url": {"url": "u"}, "cache_control": mark}])
+    );
+
+    let empty = [
+        msg(json!({"role": "user", "content": "q"})),
+        msg(json!({"role": "assistant", "content": "", "tool_calls": []})),
+    ];
+    let wire = Chat.encode(&keeping("a", &empty, &body, &[], "cache_control")).unwrap();
+    assert_eq!(wire["messages"][1]["content"], "");
+    let none = [msg(json!({"role": "assistant", "tool_calls": []}))];
+    let wire = Chat.encode(&keeping("a", &none, &body, &[], "cache_control")).unwrap();
+    assert!(wire["messages"][0].get("content").is_none());
+}

@@ -562,3 +562,58 @@ fn again_starts_a_new_app_with_the_same_extra_setup() {
     llm::calling(&t.app).unwrap();
     assert_eq!(t.world.out.take(), "calling noted\n");
 }
+
+#[test]
+fn a_provider_prints_without_its_key_or_header_values() {
+    let provider = Provider {
+        name: "own".into(),
+        url: "http://own.test".into(),
+        key: "sk-very-secret".into(),
+        headers: BTreeMap::from([("x-token".to_string(), "header-secret".to_string())]),
+        ..Provider::default()
+    };
+    let shown = format!("{provider:?} {provider:#?}");
+    assert!(!shown.contains("sk-very-secret") && !shown.contains("header-secret"));
+    assert!(shown.contains("own") && shown.contains("http://own.test") && shown.contains("REDACTED"));
+}
+
+#[test]
+fn a_fetch_hook_that_answers_leaves_no_status_of_an_earlier_request() {
+    fn answer(setup: &mut Setup) -> Result<()> {
+        setup.before(&llm::FETCH, 0, |_, call| {
+            if call.args.path == "/answered" {
+                call.result = Some(Some(HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: Box::pin(futures_util::stream::iter([Ok(b"{}".to_vec())])),
+                }));
+            }
+            Ok(())
+        });
+        Ok(())
+    }
+    let mut slow = status(429, "slow");
+    slow.headers.insert("retry-after".into(), "1000".into());
+    let t = start(vec![slow], json!({}), Some(answer));
+    let provider = llm::providers(&t.app).unwrap().remove("test").unwrap();
+    assert!(run(llm::fetch(&t.app, &provider, "/chat/completions", Some(json!({})))).is_err());
+    assert_eq!(llm::last_status(&t.app), Some(429));
+    assert!(llm::pace(&t.app, 2, Duration::ZERO) >= Duration::from_secs(900));
+    run(llm::fetch(&t.app, &provider, "/answered", None)).unwrap();
+    assert_eq!(llm::last_status(&t.app), None);
+    assert!(llm::pace(&t.app, 2, Duration::ZERO) <= Duration::from_secs(66));
+}
+
+#[test]
+fn the_text_fallback_is_not_taken_without_a_reason() {
+    // a 400 that does not speak of tools, with tools given
+    let t = start(vec![status(400, "bad")], json!({}), None);
+    let result = run(llm::complete(&t.app, hello(), Some(collect().0), vec![shout()]));
+    assert!(matches!(&result, Err(Error::Runtime(m)) if m == "test answered 400: bad"));
+    assert_eq!(t.model.requests().len(), 1);
+    // a 400 that speaks of tools, with none given
+    let t = start(vec![status(400, "tool x")], json!({}), None);
+    let result = run(llm::complete(&t.app, hello(), Some(collect().0), Vec::new()));
+    assert!(matches!(&result, Err(Error::Runtime(m)) if m == "test answered 400: tool x"));
+    assert_eq!(t.model.requests().len(), 1);
+}

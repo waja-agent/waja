@@ -29,7 +29,7 @@ pub const WAITS: [(u64, u64); 3] = [(0, 60), (900, 300), (7200, 900)];
 /// How long a request may wait to connect, for its headers, and for each piece of its body.
 const TIMEOUT: Duration = Duration::from_secs(600);
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Provider {
     pub name: String,
     /// The base address, such as `https://openrouter.ai/api/v1`.
@@ -56,6 +56,20 @@ pub struct Provider {
     pub cache: String,
     /// Free space for extensions.
     pub extras: Extras,
+}
+
+/// What a provider prints as: the key and the values of headers are not shown.
+impl std::fmt::Debug for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers: BTreeMap<&String, &str> = self.headers.keys().map(|name| (name, "REDACTED")).collect();
+        f.debug_struct("Provider")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("api", &self.api)
+            .field("key", &"REDACTED")
+            .field("headers", &headers)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The conversation, shared: a hook may change it in place.
@@ -154,8 +168,8 @@ fn transport(app: &App) -> Result<Rc<dyn Transport>> {
     }
 }
 
-/// Another API, named by the `api` of a provider. An API that does not go through [`stream`]
-/// clears and sets the usage itself.
+/// Another API, named by the `api` of a provider. Every API goes through [`stream`], which clears
+/// and sets the usage.
 pub fn add_api(app: &App, name: &str, api: Api) {
     app.state::<State>().apis.borrow_mut().insert(name.to_string(), api);
 }
@@ -275,6 +289,9 @@ pub async fn fetch(app: &App, provider: &Provider, path: &str, body: Option<Valu
         path: path.to_string(),
         body,
     };
+    let state = app.state::<State>();
+    state.status.set(None);
+    state.retry_after.set(None);
     let response = FETCH.call(app, args, |app, args| Box::pin(send(app, args))).await?;
     response.ok_or_else(|| Error::Runtime(format!("{} gave no response", provider.name)))
 }
@@ -282,8 +299,6 @@ pub async fn fetch(app: &App, provider: &Provider, path: &str, body: Option<Valu
 async fn send(app: &App, args: Fetch) -> Result<Option<HttpResponse>> {
     let Fetch { provider, path, body } = args;
     let state = app.state::<State>();
-    state.status.set(None);
-    state.retry_after.set(None);
     let mut headers = vec![
         ("Content-Type".to_string(), "application/json".to_string()),
         ("User-Agent".to_string(), format!("waja/{}", app.version())),
@@ -435,8 +450,44 @@ pub async fn stream(
     Ok(finished.message)
 }
 
+/// Whether the conversation holds fields the provider kept that go back to it with a request.
+fn carries_kept(exchange: &Exchange) -> bool {
+    let (name, keep) = (&exchange.provider.name, &exchange.provider.keep);
+    let messages = exchange.messages.borrow();
+    messages.iter().any(|message| {
+        let kept = message.get("_extras").and_then(|extras| extras.get("llm.keep"));
+        let fields = kept
+            .filter(|kept| kept["provider"] == name.as_str())
+            .and_then(|kept| kept["fields"].as_object());
+        fields.is_some_and(|fields| fields.keys().any(|field| keep.contains(field)))
+    })
+}
+
+/// Removes the kept fields from the conversation, for good.
+fn drop_kept(messages: &Messages) {
+    for message in messages.borrow_mut().iter_mut() {
+        let Some(Value::Object(extras)) = message.get_mut("_extras") else {
+            continue;
+        };
+        if extras.remove("llm.keep").is_some() && extras.is_empty() {
+            message.remove("_extras");
+        }
+    }
+}
+
+/// Chat completions. A provider that refuses with a 400 while kept fields went with the request
+/// gets it once more without them, and the conversation loses them.
 fn chat(app: &App, exchange: Exchange) -> LocalBoxFuture<'_, Result<Message>> {
-    Box::pin(async move { stream(app, &exchange, &Chat, None).await })
+    Box::pin(async move {
+        let sent_kept = carries_kept(&exchange);
+        match stream(app, &exchange, &Chat, None).await {
+            Err(Error::Runtime(_)) if sent_kept && last_status(app) == Some(400) => {
+                drop_kept(&exchange.messages);
+                stream(app, &exchange, &Chat, None).await
+            }
+            done => done,
+        }
+    })
 }
 
 /// Token counts the provider reported with the last reply; empty when it reported none.

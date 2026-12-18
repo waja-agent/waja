@@ -21,6 +21,56 @@ pub fn plain(messages: &[Message]) -> Vec<Message> {
         .collect()
 }
 
+/// What a provider that keeps fields said, per message: `{"provider": .., "fields": {..}}`.
+const KEEP: &str = "llm.keep";
+
+/// The messages as the provider gets them: without `_extras`, with the kept fields of its own
+/// earlier replies, and with the cache marker when the provider takes one.
+fn wire_messages(request: &Request) -> Vec<Message> {
+    let mut messages = plain(request.messages);
+    for (wire, original) in messages.iter_mut().zip(request.messages) {
+        let kept = original.get("_extras").and_then(|extras| extras.get(KEEP));
+        let Some(kept) = kept.filter(|kept| kept["provider"] == request.provider) else {
+            continue;
+        };
+        for (name, value) in kept["fields"].as_object().into_iter().flatten() {
+            if request.keep.contains(name) {
+                wire.insert(name.clone(), value.clone());
+            }
+        }
+    }
+    if request.cache == "cache_control" {
+        let first = messages
+            .iter()
+            .position(|m| m.get("role").and_then(Value::as_str) == Some("system"));
+        let last = messages.len().checked_sub(1);
+        let mut marked: Vec<usize> = first.into_iter().chain(last).collect();
+        marked.dedup();
+        for at in marked {
+            mark_cache(&mut messages[at]);
+        }
+    }
+    messages
+}
+
+/// Puts `cache_control` on the last block of a message; a text becomes one block. A message
+/// without content is left alone.
+fn mark_cache(message: &mut Message) {
+    let mark = json!({"type": "ephemeral"});
+    match message.get_mut("content") {
+        Some(Value::String(text)) if !text.is_empty() => {
+            let block = json!({"type": "text", "text": text.as_str(), "cache_control": mark});
+            message.insert("content".into(), Value::Array(vec![block]));
+        }
+        Some(Value::Array(blocks)) => {
+            if let Some(Value::Object(block)) = blocks.last_mut() {
+                block.insert("cache_control".into(), mark);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Protocol for Chat {
     fn path(&self, _request: &Request) -> String {
         "/chat/completions".to_string()
@@ -31,7 +81,7 @@ impl Protocol for Chat {
         wire.insert("model".into(), json!(request.model));
         wire.insert(
             "messages".into(),
-            Value::Array(plain(request.messages).into_iter().map(Value::Object).collect()),
+            Value::Array(wire_messages(request).into_iter().map(Value::Object).collect()),
         );
         wire.insert("stream".into(), json!(true));
         wire.insert("stream_options".into(), json!({"include_usage": true}));
@@ -45,7 +95,7 @@ impl Protocol for Chat {
     }
 
     fn decoder(&self, request: &Request) -> Box<dyn Decoder> {
-        Box::new(ChatDecoder::new(request.provider))
+        Box::new(ChatDecoder::new(request.provider, request.keep))
     }
 }
 
@@ -55,16 +105,53 @@ struct ChatDecoder {
     reasoning: String,
     calls: Vec<Value>,
     usage: Map<String, Value>,
+    /// The fields to keep, and what has come of them so far.
+    keep: Vec<String>,
+    kept: Map<String, Value>,
+}
+
+/// Adds a piece of a kept field: lists join, strings join, any other value replaces.
+fn join_piece(have: &mut Value, piece: &Value) {
+    match (have, piece) {
+        (Value::Array(have), Value::Array(piece)) => have.extend(piece.iter().cloned()),
+        (Value::String(have), Value::String(piece)) => have.push_str(piece),
+        (have, piece) => *have = piece.clone(),
+    }
+}
+
+/// Neighbouring `thinking` blocks as one: their text joined, the last signature that is not
+/// empty. Blocks of another kind stay whole.
+fn merge_thinking(blocks: &[Value]) -> Vec<Value> {
+    let is_thinking = |block: &Value| block.get("type").and_then(Value::as_str) == Some("thinking");
+    let mut merged: Vec<Value> = Vec::new();
+    for block in blocks {
+        if let (true, Some(last)) = (is_thinking(block), merged.last_mut().filter(|last| is_thinking(last))) {
+            let more = block.get("thinking").and_then(Value::as_str).unwrap_or("");
+            let text = format!("{}{more}", last.get("thinking").and_then(Value::as_str).unwrap_or(""));
+            last["thinking"] = Value::String(text);
+            if let Some(signature) = block
+                .get("signature")
+                .filter(|s| s.as_str().is_some_and(|s| !s.is_empty()))
+            {
+                last["signature"] = signature.clone();
+            }
+        } else {
+            merged.push(block.clone());
+        }
+    }
+    merged
 }
 
 impl ChatDecoder {
-    fn new(provider: &str) -> Self {
+    fn new(provider: &str, keep: &[String]) -> Self {
         ChatDecoder {
             provider: provider.to_string(),
             content: String::new(),
             reasoning: String::new(),
             calls: Vec::new(),
             usage: Map::new(),
+            keep: keep.to_vec(),
+            kept: Map::new(),
         }
     }
 
@@ -181,6 +268,16 @@ impl Decoder for ChatDecoder {
                 self.content.push_str(text);
                 events.push(StreamEvent::TextDelta(text.to_string()));
             }
+            for name in &self.keep {
+                if let Some(piece) = delta.get(name).filter(|piece| !piece.is_null()) {
+                    match self.kept.get_mut(name) {
+                        Some(have) => join_piece(have, piece),
+                        None => {
+                            self.kept.insert(name.clone(), piece.clone());
+                        }
+                    }
+                }
+            }
             for piece in delta.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
                 events.push(StreamEvent::ToolCallDelta);
                 self.call_piece(piece);
@@ -196,8 +293,23 @@ impl Decoder for ChatDecoder {
         if !self.calls.is_empty() {
             message.insert("tool_calls".into(), Value::Array(self.calls.clone()));
         }
+        let mut extras = Map::new();
         if !self.reasoning.trim().is_empty() {
-            message.insert("_extras".into(), json!({"llm.reasoning": self.reasoning.trim()}));
+            extras.insert("llm.reasoning".into(), json!(self.reasoning.trim()));
+        }
+        if !self.kept.is_empty() {
+            let fields: Map<String, Value> = self
+                .kept
+                .iter()
+                .map(|(name, value)| match value {
+                    Value::Array(blocks) => (name.clone(), Value::Array(merge_thinking(blocks))),
+                    other => (name.clone(), other.clone()),
+                })
+                .collect();
+            extras.insert(KEEP.into(), json!({"provider": self.provider, "fields": fields}));
+        }
+        if !extras.is_empty() {
+            message.insert("_extras".into(), Value::Object(extras));
         }
         Ok(Finished {
             message,
