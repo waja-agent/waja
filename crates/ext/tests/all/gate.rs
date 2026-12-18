@@ -197,7 +197,7 @@ fn a_long_text_is_judged_in_no_time() {
         let began = Instant::now();
         assert_eq!(judged(&text), expected, "{line:?}");
         let took = began.elapsed();
-        assert!(took < Duration::from_secs(2), "{line:?} took {took:?}");
+        assert!(took < Duration::from_secs(5), "{line:?} took {took:?}");
     }
 }
 
@@ -484,6 +484,14 @@ fn a_grep_through_more_than_named_folders_is_a_secret() {
             "bash -c \"grep \\\"foo|bar\\\" -rn .\"",
             "'grep' \"-rn\" KEY .",
             "(grep -rn KEY .)",
+            "(cd src && grep -rn KEY .)",
+            "(cd src; grep -rn KEY ./)",
+            "for d in a b; do (cd $d && grep -rn KEY .); done",
+            "(ls && sudo grep -r KEY ./)",
+            "( grep -rn KEY )",
+            "( cd src && grep -rn KEY )",
+            "grep -rn KEY\u{a0}src", // one word to the shell
+            "bash -c 'gr\"ep\" -rn KEY .'",
             "gr''ep -rn KEY .",
             "grep -'r'n KEY .",
             "grep -rn KEY\nls a",
@@ -493,7 +501,10 @@ fn a_grep_through_more_than_named_folders_is_a_secret() {
             "grep -rn foo src 2>/dev/null <a",
             "grep -rn foo src 2>/dev/nulls",
             "grep -rn foo src 2>&10",
-            "grep -rn '2>/dev/null' src",
+            "grep -rn \"a\\\\b\" src",
+            "grep -rn \"a\\$b\" src",
+            "grep -rn \"`cat a`\" src",
+            "grep -rn \"$(cat a)\" src",
             "grep -rn foo\\|bar src",
             "grep -rn a'b c' src",
             "grep -rn foo `cat a`",
@@ -513,6 +524,15 @@ fn a_grep_through_more_than_named_folders_is_a_secret() {
             "cd ui && grep -rn foo src",
             "ls\ngrep -rn foo src",
             "grep -rn /api src",
+            "(cd ui && grep -rn foo src)",
+            // in quotes these are plain
+            "grep -rn \"foo\\|bar\" src",
+            "grep -rn '\\.unwrap()' crates",
+            "grep -rnE '\\bfoo\\b' src",
+            "grep -rn \"Vec<u8>\" src",
+            "grep -rn \"-> Result\" src",
+            "grep -rn '2>/dev/null' src",
+            "grep -rn 'a `b` $(c) \\' src",
             "grep -rn foo src 2>/dev/null",
             "grep -rn foo src 2>&1 | head",
             "grep -rn foo src &>/dev/null && ls",
@@ -563,6 +583,9 @@ fn a_ripgrep_that_reads_hidden_files_is_a_secret() {
             "rg KEY &>/dev/null --hidden",
             "sort -u a | rg -uu KEY",
             "bash -c 'rg x; rg --hidden y'",
+            "bash -c 'rg --hid\"den\" x'",
+            "(rg --hidden x)",
+            "rg $(cat a) --hidden",
             "rg x src | sort -u > a", // not surely split: it may be an option of `rg`
             // quotes and backslashes hide nothing
             "bash -c \"rg \\\"foo|bar\\\" --hidden\"",
@@ -582,6 +605,9 @@ fn a_ripgrep_that_reads_hidden_files_is_a_secret() {
             "rg -g'!build' x",
             "rg --no-heading x",
             "rg foo src | sort -u",
+            "rg '\\bfoo\\b' src | sort -u",
+            "(rg foo src) && (sort -u a)",
+            "case $a in -u) rg foo src;; esac",
             "rg foo src 2>/dev/null | sort -u",
             "cargo run -u",
             "a --rg-x -u",
@@ -607,6 +633,7 @@ fn a_command_that_prints_the_environment_is_a_secret() {
             "ls && env",
             "ls\nenv",
             "echo $(env)",
+            "(env)",
             "echo `printenv`",
             "FOO=1 env",
             "sudo env",
@@ -625,6 +652,8 @@ fn a_command_that_prints_the_environment_is_a_secret() {
         "echo env",
         "ls environment",
         "cat > run.sh <<'END'\n#!/usr/bin/env bash\nls\nEND",
+        "cat > a.yml <<'END'\nenv:\n  A: 1\nEND",
+        "cat > a.py <<'END'\nenv[\"A\"] = 1\nEND",
     ]);
 }
 

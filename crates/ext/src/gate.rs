@@ -119,6 +119,9 @@ static SECRET: LazyLock<Regex> = LazyLock::new(|| {
 static VARIABLE: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\$\{?[!#]?\w*(key|token|secret|password)"));
 /// A character behind a backslash, or a quoted text on one line.
 static PAIR: LazyLock<Regex> = LazyLock::new(|| regex(r#"\\.|"(\\.|[^"\\\n])*"|'[^'\n]*'"#));
+/// What is not plain in a text in `"..."`: a command, or a backslash ahead of a special character,
+/// which is the closing quote when it stands at the end.
+static LIVE: LazyLock<Regex> = LazyLock::new(|| regex(r"\$\(|`|\\([\\$]|$)"));
 
 /// What may stand ahead of the name of a command.
 const AHEAD: &[&str] = &[
@@ -127,6 +130,8 @@ const AHEAD: &[&str] = &[
 ];
 /// Redirections that write to no file.
 const QUIET: &[&str] = &["2>/dev/null", ">/dev/null", "&>/dev/null", "2>&1"];
+/// What the shell takes off a text.
+const QUOTES: [char; 3] = ['\'', '"', '\\'];
 /// The letters of grep's options that take a value.
 const VALUED: &str = "ABCDdefm";
 
@@ -239,20 +244,20 @@ fn secret(text: &str) -> bool {
 /// looked for in the whole of it, whatever stands around them.
 fn sweeps(text: &str) -> bool {
     let text = text.replace("\\\n", ""); // a command that goes on on the next line
-    let quotes = ['\'', '"', '\\'];
-    let bare = text.replace(quotes, "");
+    let bare = text.replace(QUOTES, "");
     let splits = |c: char| ";|&()`\n".contains(c);
     VARIABLE.is_match(&text)
         || bare.split(splits).any(environment)
         || patterns(&text)
-            .replace(quotes, "")
+            .replace(QUOTES, "")
             .split(|c: char| splits(c) || c.is_whitespace())
             .any(|word| word.contains(['*', '?', '[']) && dotted(word))
         || searches(&text, &bare)
 }
 
 /// Whether a search goes through files that nobody named. The options of a command count for that
-/// command alone; where the commands are not sure, those in the whole text do, without its quotes.
+/// command alone; where the commands are not sure, those in the whole text do. A quoted text may be
+/// a command itself, so all are looked for without quotes.
 fn searches(text: &str, bare: &str) -> bool {
     let uncovered = |text: &str| tokens(text).any(|word| word == "rg") && tokens(text).any(uncovers);
     let roaming = |text: &str| tokens(text).any(grep) && tokens(text).any(roams);
@@ -260,6 +265,7 @@ fn searches(text: &str, bare: &str) -> bool {
         return uncovered(bare) || roaming(bare);
     };
     commands.iter().any(|words| {
+        let words: Vec<String> = words.iter().map(|word| word.replace(QUOTES, "")).collect();
         let at = words.iter().position(|word| tokens(word).any(grep)).unwrap_or_default();
         let sure = || grep(&words[at]) && stays(&words[at + 1..]);
         uncovered(&words.join(" ")) || roaming(&words[at..].join(" ")) && !sure()
@@ -345,8 +351,12 @@ fn patterns(text: &str) -> String {
 /// Whether a command prints the environment.
 fn environment(command: &str) -> bool {
     let ahead = |word: &&str| AHEAD.contains(word) || word.starts_with('-') || word.contains('=');
-    let first = command.split_whitespace().find(|word| !ahead(word));
-    matches!(first.and_then(|word| tokens(word).next()), Some("env" | "printenv"))
+    let first = command.split_whitespace().find(|word| !ahead(word)).unwrap_or_default();
+    let name = first.split(['<', '>']).next(); // `env>a`
+    let program = name
+        .filter(|name| !name.starts_with('#'))
+        .and_then(|name| name.rsplit("bin/").next());
+    matches!(program, Some("env" | "printenv"))
 }
 
 /// Whether a command is one of [`READS`] alone, with no other options than the ones listed there.
@@ -378,12 +388,10 @@ fn known_read(command: &str) -> bool {
 
 /// The commands of a text and their words, without the quotes and the words of [`QUIET`]; `None` when
 /// they are not sure: a quote holds less than a word or the value of an option, or there is a
-/// comment, another redirection, a backslash or a command in a command.
+/// comment, another redirection, a backslash or a command in a command, but for what is plain in
+/// its quotes. A round bracket ends a command, as `;` does.
 fn commands(text: &str) -> Option<Vec<Vec<String>>> {
-    if text.contains(['\\', '`']) || text.contains("$(") {
-        return None;
-    }
-    let ends = |c: char| c.is_whitespace() || ";|&".contains(c);
+    let ends = |c: char| " \t\n;|&()".contains(c);
     let mut commands = vec![Vec::new()];
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
@@ -393,21 +401,23 @@ fn commands(text: &str) -> Option<Vec<Vec<String>>> {
             continue;
         }
         if ends(first) {
-            if ";|&\n".contains(first) {
+            if !" \t".contains(first) {
                 commands.push(Vec::new());
             }
-            rest = &rest[first.len_utf8()..];
+            rest = &rest[1..];
             continue;
         }
         let end = rest.find(|c| ends(c) || "'\"".contains(c)).unwrap_or(rest.len());
         let (plain, mut behind) = rest.split_at(end);
         let mut held = "";
-        let mut sure = !plain.starts_with('#');
+        let mut sure = !plain.starts_with('#') && !plain.contains(['\\', '`', '<', '>']);
+        sure &= !(plain.ends_with('$') && behind.starts_with('('));
         if let Some(quote) = behind.chars().next().filter(|c| !ends(*c)) {
             (held, behind) = behind[1..].split_once(quote)?;
             sure &= (plain.is_empty() || plain.ends_with('=')) && !behind.starts_with(|c| !ends(c));
+            sure &= quote == '\'' || !LIVE.is_match(held);
         }
-        if !sure || plain.contains(['<', '>']) || held.contains(['<', '>']) {
+        if !sure {
             return None;
         }
         commands.last_mut()?.push(format!("{plain}{held}"));
