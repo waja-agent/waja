@@ -392,6 +392,10 @@ fn thinking_comes_back_as_it_came_until_the_history_is_edited() {
         json!({"role": "system", "content": "be brief"}),
         json!({"role": "user", "content": "hi"}),
     ]);
+    // test_llm.py:396: the models of the provider
+    let (provider, _) = llm::current(&t.app).unwrap();
+    assert_eq!(run(llm::models(&t.app, &provider)).unwrap(), ["a", "b"]);
+    // test_llm.py:398-401: the first reply with its kept content
     let reply = run(llm::complete(&t.app, messages.clone(), quiet(), tools.clone())).unwrap();
     let call =
         json!({"id": "t1", "type": "function", "function": {"name": "terminal", "arguments": "{\"command\": \"ls\"}"}});
@@ -412,17 +416,29 @@ fn thinking_comes_back_as_it_came_until_the_history_is_edited() {
     ] {
         messages.borrow_mut().push(next.as_object().unwrap().clone());
     }
+    // test_llm.py:404-405: the second reply
     let reply = run(llm::complete(&t.app, messages.clone(), quiet(), tools.clone())).unwrap();
     assert_eq!(Value::Object(reply), json!({"role": "assistant", "content": "hello"}));
     assert_eq!(
         Value::Object(llm::usage(&t.app)),
         json!({"prompt_tokens": 6, "completion_tokens": 4, "total_tokens": 10, "prompt_tokens_details": {"cached_tokens": 3}})
     );
+    // test_llm.py:406-407: what was read from the cache and written there is part of the prompt (usage above)
+    // test_llm.py:408-411: the first request
     let posts = claude.posts();
+    assert_eq!(posts[0]["stream"], true);
+    assert_eq!(posts[0]["system"], "be brief");
+    assert_eq!(posts[0]["max_tokens"], 9);
+    assert_eq!(posts[0]["cache_control"], json!({"type": "ephemeral"}));
+    assert_eq!(
+        posts[0]["messages"],
+        json!([{"role": "user", "content": [{"type": "text", "text": "hi"}]}])
+    );
     assert_eq!(
         posts[0]["tools"],
         json!([{"name": "terminal", "description": "", "input_schema": {"type": "object"}}])
     );
+    // test_llm.py:412-414: the second request
     let result = json!({"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "done"}]});
     let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "eA=="}});
     assert_eq!(
@@ -432,13 +448,14 @@ fn thinking_comes_back_as_it_came_until_the_history_is_edited() {
             json!({"role": "user", "content": [result, image]})
         ]
     );
+    // test_llm.py:415-417: edited, the API turns the thinking down and the conversation goes on without it
     // edited: the API turns the thinking down, and the conversation goes on without it
     messages.borrow_mut()[0].insert("content".into(), json!("edited"));
     let reply = run(llm::complete(&t.app, messages.clone(), quiet(), tools)).unwrap();
     assert_eq!(reply["content"], "hello");
     let posts = claude.posts();
     assert_eq!(posts.len(), 4);
-    assert_eq!(posts[3]["messages"][1]["content"], json!([came[1]]));
+    assert_eq!(posts[3]["messages"][1]["content"], json!([came[1]])); // what was read of it stays
     assert_eq!(messages.borrow()[2]["_extras"], json!({"llm.reasoning": "hm"}));
 }
 

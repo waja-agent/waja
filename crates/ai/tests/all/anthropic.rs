@@ -430,9 +430,12 @@ fn no_max_tokens_is_an_error() {
     let e = Anthropic.encode(&request(&messages, &[], &extra, None)).unwrap_err();
     assert_eq!(e.kind, LlmErrorKind::Rejected);
     // only a number in the body counts as one
-    for bad in [Value::Null, json!("9")] {
+    for bad in [Value::Null, json!("9"), json!(0), json!(-1), json!(1.5)] {
         let extra = msg(json!({"max_tokens": bad}));
+        // a value that is no positive whole number is never sent, with or without a limit of the API
         let e = Anthropic.encode(&request(&messages, &[], &extra, None)).unwrap_err();
+        assert_eq!(e.kind, LlmErrorKind::Rejected);
+        let e = Anthropic.encode(&request(&messages, &[], &extra, Some(9))).unwrap_err();
         assert_eq!(e.kind, LlmErrorKind::Rejected);
     }
 }

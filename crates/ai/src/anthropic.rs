@@ -17,6 +17,15 @@ pub const KEPT: &str = "anthropic.content";
 /// Errors inside a stream that another try can get past.
 const PASSING: [&str; 4] = ["overloaded_error", "api_error", "rate_limit_error", "timeout_error"];
 
+/// A count of tokens: a positive whole number.
+pub fn whole(value: &Value) -> Option<u64> {
+    let number = value.as_u64().or_else(|| {
+        let float = value.as_f64()?;
+        (float.fract() == 0.0 && (0.0..1e15).contains(&float)).then_some(float as u64)
+    });
+    number.filter(|number| *number > 0)
+}
+
 /// The arguments of a tool call as the object the API wants; empty when the model wrote none
 /// that can be read.
 fn given(arguments: &Value) -> Value {
@@ -137,7 +146,8 @@ impl Protocol for Anthropic {
     }
 
     fn encode(&self, request: &Request) -> Result<Value, LlmError> {
-        if request.max_tokens.is_none() && !request.body.get("max_tokens").is_some_and(Value::is_number) {
+        let own = request.body.get("max_tokens");
+        if own.is_some_and(|own| whole(own).is_none()) || (own.is_none() && request.max_tokens.is_none()) {
             return Err(LlmError::new(
                 LlmErrorKind::Rejected,
                 format!("{}: the request has no max_tokens", request.provider),

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use futures_util::StreamExt;
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
-use waja_ai::anthropic::{Anthropic, KEPT};
+use waja_ai::anthropic::{Anthropic, KEPT, whole};
 use waja_ai::{HttpResponse, Message};
 use waja_core::hooks::{Call, Plugin, Setup};
 use waja_core::{App, config, kernel};
@@ -98,15 +98,6 @@ fn models<'a>(app: &'a App, call: &'a mut Call<'_, Provider, Vec<String>>) -> Lo
         call.result = Some(ids);
         Ok(())
     })
-}
-
-/// A count of tokens: a positive whole number.
-fn whole(value: &Value) -> Option<u64> {
-    let number = value.as_u64().or_else(|| {
-        let float = value.as_f64()?;
-        (float.fract() == 0.0 && (0.0..1e15).contains(&float)).then_some(float as u64)
-    });
-    number.filter(|number| *number > 0)
 }
 
 /// The most tokens a reply of the model can have; `None` when the body of the provider names it.
