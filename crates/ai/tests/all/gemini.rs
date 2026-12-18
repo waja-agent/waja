@@ -245,7 +245,88 @@ async fn a_call_with_its_own_id_keeps_it() {
         .collect();
     assert_eq!(ids, ["g7", "call_2"]);
     assert_eq!(done.message["tool_calls"][0]["function"]["arguments"], "{}");
-    assert_eq!(done.message.get("_extras"), None); // nothing carries a signature
+    // a call with an id of its own is kept as it came, with that id, though nothing is signed
+    assert_eq!(
+        done.message["_extras"],
+        json!({"gemini.parts": [
+            {"functionCall": {"name": "a", "id": "g7", "args": {}}},
+            {"functionCall": {"name": "b", "args": {"y": 2}}},
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn a_reply_with_neither_a_signature_nor_an_id_of_its_own_is_not_kept() {
+    let done = decoded(&[parts(
+        json!([{"text": "x"}, {"functionCall": {"name": "a", "args": {"y": 2}}}]),
+    )])
+    .await;
+    assert_eq!(done.message.get("_extras"), None);
+}
+
+#[test]
+fn a_call_with_an_id_and_no_signature_goes_back_with_its_id_and_is_answered_with_it() {
+    let kept = json!([{"functionCall": {"name": "terminal", "id": "g7", "args": {"command": "ls"}}}]);
+    let wire = encode(&[
+        json!({"role": "user", "content": "go"}),
+        json!({"role": "assistant", "content": "", "_extras": {"gemini.parts": kept},
+               "tool_calls": [{"id": "g7", "type": "function", "function": {"name": "terminal", "arguments": "{\"command\": \"ls\"}"}}]}),
+        json!({"role": "tool", "tool_call_id": "g7", "content": "done"}),
+    ]);
+    assert_eq!(wire["contents"][1], json!({"role": "model", "parts": kept}));
+    assert_eq!(
+        wire["contents"][2]["parts"],
+        json!([{"functionResponse": {"name": "terminal", "id": "g7", "response": {"output": "done"}}}])
+    );
+}
+
+#[test]
+fn a_call_the_turn_does_not_hold_is_not_matched_to_an_earlier_one_of_the_same_id() {
+    let call =
+        |id: &str, name: &str| json!({"id": id, "type": "function", "function": {"name": name, "arguments": "{}"}});
+    let round = |first: &str, second: &str| {
+        vec![
+            json!({"role": "assistant", "content": "", "tool_calls": [call("call_1", first), call("call_2", second)]}),
+            json!({"role": "tool", "tool_call_id": "call_1", "content": "1"}),
+            json!({"role": "tool", "tool_call_id": "call_2", "content": "2"}),
+        ]
+    };
+    // two full rounds with repeated ids: each result has the name of the call of its own turn
+    let mut both = round("a", "b");
+    both.extend(round("c", "d"));
+    let wire = encode(&both);
+    let names: Vec<&Value> = wire["contents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|turn| turn["role"] == "user")
+        .flat_map(|turn| turn["parts"].as_array().unwrap())
+        .map(|part| &part["functionResponse"]["name"])
+        .collect();
+    assert_eq!(names, ["a", "b", "c", "d"]);
+    // the second round's kept parts hold one call only: its call_2 has no call before it
+    let mut stale = round("a", "b");
+    stale.push(json!({"role": "assistant", "content": "", "tool_calls": [call("call_1", "c"), call("call_2", "d")],
+                      "_extras": {"gemini.parts": [{"functionCall": {"name": "c", "args": {}}, "thoughtSignature": "s"}]}}));
+    stale.push(json!({"role": "tool", "tool_call_id": "call_1", "content": "1"}));
+    let ok = encode(&stale);
+    assert_eq!(ok["contents"].as_array().unwrap().len(), 4);
+    assert_eq!(ok["contents"][3]["parts"][0]["functionResponse"]["name"], "c");
+    stale.push(json!({"role": "tool", "tool_call_id": "call_2", "content": "2"}));
+    let e = try_encode(&stale).unwrap_err();
+    assert_eq!(
+        (e.kind, e.message.as_str()),
+        (LlmErrorKind::Rejected, "p: a tool result has no call before it")
+    );
+}
+
+#[tokio::test]
+async fn an_empty_usage_metadata_counts_as_none() {
+    let done = decoded(&[parts(json!([{"text": "x"}])), json!({"usageMetadata": {}})]).await;
+    assert!(done.usage.is_empty());
+    let done = decoded(&[usage(Some(5), Some(9), None), json!({"usageMetadata": {}})]).await;
+    assert_eq!(done.usage["total_tokens"], 9);
+    assert_eq!(done.usage["prompt_tokens"], 5);
 }
 
 #[tokio::test]

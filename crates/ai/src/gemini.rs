@@ -103,9 +103,16 @@ fn contents(provider: &str, messages: &[Message]) -> Result<Vec<Value>, LlmError
                     parts = kept.clone();
                 }
                 // the calls of the message against the function calls of its turn, in order
-                let ids = calls.iter().map(|call| call.get("id").and_then(Value::as_str));
+                let ids: Vec<Option<&str>> = calls
+                    .iter()
+                    .map(|call| call.get("id").and_then(Value::as_str))
+                    .collect();
+                // ids of an earlier turn are forgotten: a call this turn does not hold has no call before it
+                for id in ids.iter().flatten() {
+                    asked.remove(*id);
+                }
                 let made = parts.iter().filter_map(|piece| piece.get("functionCall"));
-                for (id, made) in ids.zip(made) {
+                for (id, made) in ids.into_iter().zip(made) {
                     if let Some(id) = id {
                         asked.insert(id.to_string(), made.clone());
                     }
@@ -384,7 +391,10 @@ impl Decoder for GeminiDecoder {
                 format!("{} turned the request down: {reason}", self.provider),
             ));
         }
-        if let Some(counted) = event.get("usageMetadata").filter(|counted| counted.is_object()) {
+        if let Some(counted) = event
+            .get("usageMetadata")
+            .filter(|counted| counted.is_object() && truthy(counted))
+        {
             self.counted = Some(counted.clone());
         }
         let mut events = Vec::new();
@@ -423,7 +433,16 @@ impl Decoder for GeminiDecoder {
         if !self.reasoning.trim().is_empty() {
             extras.insert("llm.reasoning".into(), json!(self.reasoning.trim()));
         }
-        if self.parts.iter().any(|piece| piece.get("thoughtSignature").is_some()) {
+        // signed parts go back as they came, and so do calls with an id of their own
+        let own_id = |piece: &Value| {
+            let id = piece.get("functionCall").and_then(|call| call.get("id"));
+            id.and_then(Value::as_str).is_some_and(|id| !id.is_empty())
+        };
+        if self
+            .parts
+            .iter()
+            .any(|piece| piece.get("thoughtSignature").is_some() || own_id(piece))
+        {
             extras.insert(KEPT.into(), Value::Array(self.parts.clone()));
         }
         if !extras.is_empty() {

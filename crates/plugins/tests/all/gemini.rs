@@ -435,6 +435,7 @@ fn test_gemini_takes_its_key_in_its_own_header_and_gets_what_it_signed_back() {
     });
     // test_llm.py:420-421: a provider of its own, with the key
     let t = app_with(json!({}), &google);
+    // test_llm.py:422: the tool
     let tools = vec![json!({"type": "function", "function": {"name": "terminal", "parameters": {"type": "object"}}})];
     // test_llm.py:423: the models, those that write text
     let (provider, _) = llm::current(&t.app).unwrap();
