@@ -177,7 +177,11 @@ fn asked() -> Messages {
 }
 
 fn called_shout(reply: &serde_json::Map<String, Value>) -> bool {
-    reply["tool_calls"][0]["function"]["name"] == "shout"
+    reply
+        .get("tool_calls")
+        .and_then(|calls| calls.get(0))
+        .and_then(|call| call["function"]["name"].as_str())
+        == Some("shout")
 }
 
 /// `http://host:port/path` as `http://localhost:4000/path`.
@@ -274,9 +278,18 @@ fn live_tool_call_with_litellm() {
     if std::env::var("WAJA_LIVE").as_deref() != Ok("1") {
         return;
     }
-    let url = std::env::var("WAJA_LIVE_URL").expect("WAJA_LIVE_URL is set");
-    let alias = std::env::var("WAJA_LIVE_MODEL").expect("WAJA_LIVE_MODEL is set");
-    let key = std::env::var("LITELLM_API_KEY").expect("LITELLM_API_KEY is set");
+    let url = match std::env::var("WAJA_LIVE_URL") {
+        Ok(value) => value,
+        Err(_) => panic!("WAJA_LIVE_URL is not set"),
+    };
+    let alias = match std::env::var("WAJA_LIVE_MODEL") {
+        Ok(value) => value,
+        Err(_) => panic!("WAJA_LIVE_MODEL is not set"),
+    };
+    let key = match std::env::var("LITELLM_API_KEY") {
+        Ok(value) => value,
+        Err(_) => panic!("LITELLM_API_KEY is not set"),
+    };
     assert!(
         !key.is_empty() && !url.is_empty() && !alias.is_empty(),
         "a live setting is empty"
@@ -369,4 +382,17 @@ fn the_sanitizer_keeps_no_address_model_or_header() {
     );
     assert_eq!(cassette.interactions[0].request.body.as_ref().unwrap()["model"], "m");
     assert_eq!(host_of("https://u:p@proxy.example.net:8443/v1"), "proxy.example.net");
+}
+
+#[test]
+fn a_reply_without_a_tool_call_is_not_a_shout() {
+    let call = |name: &str| json!({"id": "c", "type": "function", "function": {"name": name, "arguments": "{}"}});
+    let replies = [
+        json!({"role": "assistant", "content": "hi"}),
+        json!({"role": "assistant", "content": "", "tool_calls": []}),
+        json!({"role": "assistant", "content": "", "tool_calls": [call("other")]}),
+        json!({"role": "assistant", "content": "", "tool_calls": [call("shout")]}),
+    ];
+    let got: Vec<bool> = replies.into_iter().map(|reply| called_shout(&object(reply))).collect();
+    assert_eq!(got, [false, false, false, true]);
 }
