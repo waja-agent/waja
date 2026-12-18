@@ -61,7 +61,7 @@ impl World {
             cwd: root.join("work"),
             env: BTreeMap::new(),
             argv: Vec::new(),
-            program: PathBuf::from("/usr/local/bin/waja"),
+            program: root.join("bin/waja"), // never there: a test that reaches exec fails, and runs nothing
             version: "0.0.0-test",
             stdin: Rc::new(self.input.clone()),
             stdout: Rc::new(self.out.clone()),
@@ -134,6 +134,11 @@ impl Lines {
 
     pub fn set_tty(&self, tty: bool) {
         self.0.tty.set(tty);
+    }
+
+    /// Opens the input again after [`Lines::close`], as the input of the next process.
+    pub fn reopen(&self) {
+        self.0.closed.set(false);
     }
 }
 

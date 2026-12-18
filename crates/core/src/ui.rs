@@ -143,7 +143,7 @@ pub fn write_with(app: &App, write: Write) -> Result<()> {
 
 /// The text without its marks: a name of word characters in an application command,
 /// `ESC _ name ESC \`.
-fn unmarked(text: &str) -> String {
+pub fn unmarked(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("\x1b_") {

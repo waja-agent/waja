@@ -5,6 +5,7 @@ pub mod commands;
 pub mod header;
 pub mod input;
 pub mod llm;
+pub mod session;
 pub mod statusline;
 pub mod tools;
 pub mod tooltext;
@@ -19,6 +20,7 @@ pub static MODULES: &[Plugin] = &[
     chat::PLUGIN,
     tooltext::PLUGIN,
     llm::PLUGIN,
+    session::PLUGIN,
     tools::PLUGIN,
     statusline::PLUGIN,
 ];

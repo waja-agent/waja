@@ -99,7 +99,8 @@ fn cleanup_runs_its_hooks() {
     }
     let t = start(Vec::new(), json!({}), Some(cleaned));
     commands::cleanup(&t.app, 7).unwrap();
-    assert_eq!(t.world.out.text(), "cleaned 7\n");
+    // chat deletes its own old chats first: it registers before the test plugin
+    assert_eq!(t.world.out.text(), "Chats deleted: 0\ncleaned 7\n");
 }
 
 fn shutdown_shown(setup: &mut Setup) -> Result<()> {

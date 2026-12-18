@@ -1,7 +1,9 @@
-//! Chats, the storage half: a chat lives in `<home>/chats/<id>/` as `meta.json`,
-//! `scrollback.jsonl` (what was written and what the user sent, in order) and `inputs.json` (the
-//! last inputs). It is written to disk with its first message, or at once when it has a local
-//! config layer. The state of the open chat is state of the `App`.
+//! Chats: a terminal session records its scrollback, so it can be drawn again and resumed.
+//!
+//! A chat lives in `<home>/chats/<id>/` as `meta.json`, `scrollback.jsonl` (what was written and
+//! what the user sent, in order) and `inputs.json` (the last inputs). It is written to disk with
+//! its first message, or at once when it has a local config layer. Switching to another chat is a
+//! restart. The state of the open chat is state of the `App`.
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -12,14 +14,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use futures_util::future::LocalBoxFuture;
 use serde_json::Value;
 use tokio::task::AbortHandle;
+use waja_core::commands::{self, Command};
 use waja_core::config::{self, Settings};
 use waja_core::hooks::{Plugin, Point, Setup};
-use waja_core::{App, Sink, ui};
-use waja_util::fs::{append_line, write_atomic};
+use waja_core::{App, Sink, kernel, paths, ui};
+use waja_util::fs::{append_line, create_private_dir, write_atomic};
 use waja_util::id::random_id;
 use waja_util::time::local_time;
 use waja_util::{Error, Result};
 
+use crate::commands as builtins;
 use crate::input;
 
 /// Inputs kept in `inputs.json`.
@@ -41,11 +45,99 @@ pub const END: Point<(), ()> = Point::new("extensions.chat.end");
 pub const LOAD: Point<Load, ()> = Point::new("extensions.chat.load");
 /// The ids of the chats nothing was written to for this many days.
 pub const OLD: Point<u64, Vec<String>> = Point::new("extensions.chat.old");
+/// Leaves this session for another chat, or a new one: a restart.
+pub const CHANGE: Point<Change, ()> = Point::new("extensions.chat.change");
 
 pub const PLUGIN: Plugin = Plugin { id: "chat", setup };
 
-fn setup(_setup: &mut Setup) -> Result<()> {
+fn setup(setup: &mut Setup) -> Result<()> {
+    let commands: [(&'static str, &'static str, commands::Handler, &'static [&'static str]); 3] = [
+        (
+            "redraw",
+            "Clear the screen and draw the chat again",
+            redraw_command,
+            &[],
+        ),
+        (
+            "clear",
+            "Clear the screen and start a new chat",
+            clear_command,
+            &["new"],
+        ),
+        (
+            "resume",
+            "Continue a saved chat: resume, or resume <id> [command to run in it]",
+            resume_command,
+            &[],
+        ),
+    ];
+    for (name, description, run, aliases) in commands {
+        commands::register(
+            setup,
+            Command {
+                name,
+                description,
+                run,
+                aliases,
+                options: &[],
+            },
+        );
+    }
+    setup.before(&kernel::START, 0, |app, _| begin(app));
+    setup.before(&kernel::RUN, 2, |app, call| {
+        // after trust: a chat opened at launch
+        let id = app.state::<State>().open.take();
+        match id {
+            Some(id) if call.result.is_none() => new(app, &id),
+            _ => Ok(()),
+        }
+    });
+    setup.after_async(&kernel::START, 1000, |app, _| Box::pin(run_first(app))); // after the session is served
+    setup.before(&input::TRACE, 0, |app, call| record(app, "in", &call.args));
+    setup.after(&input::PROMPT, 0, |app, call| {
+        entered(app, call.result.clone().flatten())
+    });
+    setup.after(&kernel::MESSAGE, -1, |app, _| {
+        // after validation, ahead of the agent
+        if open_id(app).is_some() && !saved(app) {
+            save(app)?;
+        }
+        Ok(())
+    });
+    setup.before(&builtins::RESTART, 0, |app, call| {
+        // a reload goes on with the chat when it is on disk; a command it was given runs in it
+        if saved(app) && call.args.resume {
+            let id = open_id(app).unwrap_or_default();
+            call.args.argv.splice(0..0, ["resume".to_string(), id]);
+            if isolated(app) {
+                call.args.argv.insert(0, "--isolated".into());
+            }
+        }
+        Ok(())
+    });
+    setup.after(&builtins::SHUTDOWN, 0, |app, call| {
+        let said = if call.args { Ok(()) } else { farewell(app) };
+        let ended = end(app);
+        said.and(ended)
+    });
+    setup.after(&builtins::CLEANUP, 0, |app, call| {
+        // a cleanup deletes the old chats, each with all its folder holds
+        let found = old(app, call.args)?;
+        for id in &found {
+            fs::remove_dir_all(folder(app, id)?)?;
+        }
+        ui::write(app, &format!("Chats deleted: {}", found.len()))
+    });
+    setup.wrap(&ui::CLEAR, 0, |app, call, next| unrecorded(app, || next.run(app, call)));
     Ok(())
+}
+
+/// What `change` is asked to do: the chat to go on with (empty: a new one), and a command to run
+/// in it.
+#[derive(Clone)]
+pub struct Change {
+    pub id: String,
+    pub command: String,
 }
 
 /// What `load` is asked to do.
@@ -86,6 +178,20 @@ struct State {
     saved: Cell<bool>,
     /// Work that belongs to this chat, beyond any one turn.
     tasks: RefCell<Vec<AbortHandle>>,
+    /// An explicit `--isolated`.
+    isolated: Cell<bool>,
+    /// Whether the session runs.
+    running: Cell<bool>,
+    /// The launch values, saved into the chat's own layer.
+    overrides: RefCell<Settings>,
+    /// A command the resumed session runs when it is up.
+    first: RefCell<String>,
+    /// The chat to open when the program runs, chosen at launch.
+    open: RefCell<Option<String>>,
+    /// The recorder of the output, once the output is recorded.
+    recorder: RefCell<Option<Rc<Recorder>>>,
+    /// While above zero the recorders pass text on and record nothing.
+    unrecorded: Cell<u32>,
 }
 
 /// A fresh chat id.
@@ -95,11 +201,12 @@ pub fn identifier() -> String {
 
 /// Whether `id` can name a chat folder: not empty, alphanumeric only. Check before building a
 /// path from an id.
-fn is_id(id: &str) -> bool {
+pub(crate) fn is_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(char::is_alphanumeric)
 }
 
-fn open_id(app: &App) -> Option<String> {
+/// The id of the open chat.
+pub(crate) fn open_id(app: &App) -> Option<String> {
     let meta = app.state::<State>();
     let meta = meta.meta.borrow();
     meta.get("id").and_then(Value::as_str).map(str::to_string)
@@ -180,8 +287,11 @@ pub fn new(app: &App, id: &str) -> Result<()> {
         return Err(Error::Runtime(format!("Invalid chat {id}")));
     }
     let info = fresh(app, &id);
-    app.state::<State>().meta.borrow_mut().extend(info);
+    let state = app.state::<State>();
+    state.meta.borrow_mut().extend(info);
     if config::local(app).is_some() {
+        let overrides = state.overrides.borrow().clone();
+        config::save(app, overrides, true)?;
         save(app)?;
     }
     Ok(())
@@ -314,6 +424,10 @@ fn read(app: &App, load: &Load) -> Result<()> {
     let rows = scrollback(&path, id)?;
     let inputs = history(&path)?;
     if load.check {
+        if let Some(root) = layer(app, id) {
+            config::read(&root.join("config.json"))?;
+            config::variables(&root)?;
+        }
         return Ok(());
     }
     let state = app.state::<State>();
@@ -480,17 +594,33 @@ impl Recorder {
             failing: Cell::new(false),
         }
     }
+
+    /// Takes back the prompts at the end of the line that is not whole yet: the prompt is no
+    /// output.
+    fn forget_prompts(&self) {
+        let mut pending = self.pending.borrow_mut();
+        while pending.ends_with(input::PROMPT_TEXT) {
+            let end = pending.len() - input::PROMPT_TEXT.len();
+            pending.truncate(end);
+        }
+    }
 }
 
 impl Sink for Recorder {
     fn write(&self, text: &str) {
         self.inner.write(text); // first: a command echoed on the way is recorded ahead of what it wrote
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if app.state::<State>().unrecorded.get() > 0 {
+            return;
+        }
         let whole = {
             let mut pending = self.pending.borrow_mut();
             pending.push_str(text);
             pending.rfind('\n').map(|end| pending.drain(..=end).collect::<String>())
         };
-        if let (Some(whole), Some(app)) = (whole, self.app.upgrade()) {
+        if let Some(whole) = whole {
             // Shown on the inner sink, never recorded; once while it keeps failing.
             match record(&app, self.kind, &whole) {
                 Ok(()) => self.failing.set(false),
@@ -503,4 +633,241 @@ impl Sink for Recorder {
     fn is_tty(&self) -> bool {
         self.inner.is_tty()
     }
+}
+
+/// Runs `body` while the recorders pass text on and record nothing, also when it fails.
+fn unrecorded<T>(app: &App, body: impl FnOnce() -> Result<T>) -> Result<T> {
+    struct Resume(Rc<State>);
+    impl Drop for Resume {
+        fn drop(&mut self) {
+            self.0.unrecorded.set(self.0.unrecorded.get() - 1);
+        }
+    }
+    let state = app.state::<State>();
+    state.unrecorded.set(state.unrecorded.get() + 1);
+    let _resume = Resume(state);
+    body()
+}
+
+/// Selects the config layer of the launch, before the plugins are found. Only an opened chat
+/// writes it.
+pub fn launch(app: &App, argv: &[String], isolate: bool, values: Settings) -> Result<()> {
+    let state = app.state::<State>();
+    state.isolated.set(isolate);
+    let line = argv.join(" ");
+    let (command, args) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+    if command.trim_start_matches(['/', '-']) == "resume" {
+        let id = args.trim().split(' ').next().unwrap_or_default();
+        if is_id(id) {
+            config::set_local(app, layer(app, id));
+        }
+    } else if isolate {
+        let id = identifier();
+        config::set_local(app, layer(app, &id));
+        *state.open.borrow_mut() = Some(id);
+    }
+    let local = config::local(app).is_some();
+    if local {
+        *state.overrides.borrow_mut() = values.clone();
+    }
+    if !values.is_empty() || local {
+        config::save(app, values, false)?;
+    }
+    Ok(())
+}
+
+/// The chat's own writable config layer: its folder, with an explicit `--isolated` or a saved
+/// `config.json`.
+pub fn layer(app: &App, id: &str) -> Option<PathBuf> {
+    let root = folder(app, id).ok()?;
+    (isolated(app) || root.join("config.json").is_file()).then_some(root)
+}
+
+/// Whether the program was launched with `--isolated`.
+pub fn isolated(app: &App) -> bool {
+    app.state::<State>().isolated.get()
+}
+
+/// Whether the session runs.
+pub fn running(app: &App) -> bool {
+    app.state::<State>().running.get()
+}
+
+/// A new chat with only the settings and secrets of the layer `source`: its `config.json` and its
+/// `.env`. Returns its id. On failure nothing of it is left.
+pub fn clone(app: &App, source: &Path) -> Result<String> {
+    let id = identifier();
+    let root = folder(app, &id)?;
+    create_private_dir(&root)?;
+    let copied = (|| -> Result<()> {
+        let settings = fs::read_to_string(source.join("config.json"))?;
+        write_atomic(&root.join("config.json"), settings.as_bytes())?;
+        let secrets = source.join(".env");
+        if secrets.is_file() {
+            write_atomic(&root.join(".env"), fs::read_to_string(secrets)?.as_bytes())?;
+        }
+        write(app, &fresh(app, &id), &[], Some(&[]))
+    })();
+    if let Err(error) = copied {
+        let _ = fs::remove_dir_all(&root); // the error that matters is the one returned
+        return Err(error);
+    }
+    Ok(id)
+}
+
+/// Leaves this session for the chat `id` and runs `command` in it, or, with no id, for a new chat
+/// with this chat's own layer. The destination is checked first: a switch that is refused leaves
+/// the running chat as it is.
+pub fn change(app: &App, id: &str, command: &str) -> Result<()> {
+    let args = Change {
+        id: id.to_string(),
+        command: command.to_string(),
+    };
+    CHANGE.call(app, args, |app, change| {
+        let mut id = change.id;
+        if id.is_empty() {
+            if let Some(local) = config::local(app) {
+                id = clone(app, &local)?;
+            }
+            ui::clear(app)?;
+        } else {
+            load(app, &id, true)?;
+        }
+        let mut argv = Vec::new();
+        if isolated(app) {
+            argv.push("--isolated".to_string());
+        }
+        if !id.is_empty() {
+            argv.extend(["resume".to_string(), id]);
+            if !change.command.is_empty() {
+                argv.push(change.command);
+            }
+        }
+        builtins::restart(app, argv, false)
+    })
+}
+
+/// Writes the chat again, event by event, without recording it again.
+pub fn redraw(app: &App) -> Result<()> {
+    let events = events(app);
+    unrecorded(app, || {
+        events
+            .iter()
+            .try_for_each(|event| input::replay(app, &event.kind, &event.text))
+    })
+}
+
+/// A session with a saved chat ends: it says how to resume it.
+pub fn farewell(app: &App) -> Result<()> {
+    let recorder = app.state::<State>().recorder.borrow().clone();
+    let (Some(_), true, Some(id)) = (recorder, saved(app), open_id(app)) else {
+        return Ok(());
+    };
+    let text = format!(
+        "To resume the conversation run:\n\x1b[1m{} resume {id}\x1b[0m\n",
+        paths::command(app)
+    );
+    unrecorded(app, || {
+        app.stdout().write(&text);
+        Ok(())
+    })
+}
+
+/// The session begins: on a terminal it records the chat it was given, or opens its first one.
+fn begin(app: &App) -> Result<()> {
+    let state = app.state::<State>();
+    state.running.set(true);
+    if !input::on_terminal(app) {
+        return Ok(());
+    }
+    if state.recorder.borrow().is_none() {
+        let out = Rc::new(Recorder::new(app, app.stdout(), "out"));
+        app.set_stdout(out.clone());
+        app.set_stderr(Rc::new(Recorder::new(app, app.stderr(), "err")));
+        *state.recorder.borrow_mut() = Some(out);
+    }
+    if open_id(app).is_none() {
+        new(app, "")?;
+    } else if saved(app) && !state.events.borrow().is_empty() {
+        redraw(app)?;
+    }
+    Ok(())
+}
+
+/// Runs the command a resumed session was given, as work of the chat. Off a terminal it waits
+/// for it, before piped input can end the session.
+async fn run_first(app: &App) -> Result<()> {
+    let first = std::mem::take(&mut *app.state::<State>().first.borrow_mut());
+    if first.is_empty() {
+        return Ok(());
+    }
+    let line = format!("/{}", first.trim_start_matches('/'));
+    let (done, finished) = tokio::sync::oneshot::channel();
+    let me = app.rc();
+    start(
+        app,
+        Box::pin(async move {
+            if let Err(Error::Exit(code)) = kernel::attempt(&me, &line).await {
+                kernel::quit(&me, code);
+            }
+            let _ = done.send(()); // nobody waits on a terminal
+        }),
+    );
+    if !input::on_terminal(app) {
+        let _ = finished.await; // also when the work was ended
+    }
+    Ok(())
+}
+
+/// A line was entered: a message is recorded (a command is recorded when it is traced), and a
+/// saved chat keeps its inputs.
+fn entered(app: &App, line: Option<String>) -> Result<()> {
+    let recorder = app.state::<State>().recorder.borrow().clone();
+    if let Some(recorder) = recorder {
+        recorder.forget_prompts();
+    }
+    let Some(line) = line else { return Ok(()) };
+    if !line.starts_with('/') {
+        record(app, "in", &line)?;
+    }
+    if saved(app) { save(app) } else { Ok(()) }
+}
+
+fn redraw_command(app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move {
+        ui::clear(app)?;
+        redraw(app)
+    })
+}
+
+fn clear_command(app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move {
+        if running(app) {
+            return change(app, "", "");
+        }
+        ui::clear(app)?;
+        kernel::session(app).await
+    })
+}
+
+fn resume_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move {
+        if args.is_empty() {
+            return list_chats(app);
+        }
+        let (id, command) = args.split_once(' ').unwrap_or((&args, ""));
+        if running(app) {
+            return change(app, id, command);
+        }
+        load(app, id, false)?;
+        let state = app.state::<State>();
+        if let Some(local) = config::local(app) {
+            let overrides = state.overrides.borrow().clone();
+            if !overrides.is_empty() || !local.join("config.json").exists() {
+                config::save(app, overrides, true)?;
+            }
+        }
+        *state.first.borrow_mut() = command.to_string();
+        kernel::session(app).await
+    })
 }

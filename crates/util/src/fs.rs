@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::id::random_id;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 fn create_parent(path: &Path) -> Result<()> {
@@ -60,5 +60,14 @@ pub fn read_optional(path: &Path) -> Result<Option<String>> {
 /// Make the file readable and writable by its owner only (mode 0600).
 pub fn set_private(path: &Path) -> Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+/// Make the new directory `path`, readable by its owner only (mode 0700), its parents as needed.
+/// A `path` that exists already is an error.
+pub fn create_private_dir(path: &Path) -> Result<()> {
+    create_parent(path)?;
+    fs::DirBuilder::new().mode(0o700).create(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?; // whatever the umask took away
     Ok(())
 }

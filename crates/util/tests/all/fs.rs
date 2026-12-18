@@ -1,6 +1,6 @@
 use std::os::unix::fs::PermissionsExt;
 use waja_util::TempDir;
-use waja_util::fs::{append_line, read_optional, set_private, write_atomic};
+use waja_util::fs::{append_line, create_private_dir, read_optional, set_private, write_atomic};
 
 fn mode(path: &std::path::Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -79,4 +79,14 @@ fn append_line_creates_a_private_file_and_keeps_the_mode_of_an_existing_one() {
     std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
     append_line(&old, "b").unwrap();
     assert_eq!(mode(&old), 0o644);
+}
+
+#[test]
+fn create_private_dir_makes_a_new_folder_for_its_owner_only() {
+    let dir = TempDir::new("waja-fs").unwrap();
+    let path = dir.path().join("parent").join("new");
+    create_private_dir(&path).unwrap();
+    assert!(path.is_dir());
+    assert_eq!(mode(&path), 0o700);
+    assert!(create_private_dir(&path).is_err(), "an existing folder is refused");
 }

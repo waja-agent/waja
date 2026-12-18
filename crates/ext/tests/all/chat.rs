@@ -2,21 +2,25 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, UNIX_EPOCH};
 
+use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
 use tokio::task::yield_now;
-use waja_core::boot::Table;
+use tokio::time::timeout;
+use waja_core::boot::{self, Table};
+use waja_core::commands::{Command, Handler};
 use waja_core::testing::run;
-use waja_core::{App, Setup, Sink, config, ui};
+use waja_core::{App, Setup, Sink, config, kernel, paths, ui};
 use waja_ext::chat::{self, Event, INPUTS, Listed, Recorder};
-use waja_ext::input;
+use waja_ext::{commands, input, session};
 use waja_util::time::local_time;
-use waja_util::{Error, Result};
+use waja_util::{Error, FileLock, Result};
 
-use crate::support::{T, again, start};
+use crate::support::{T, again, beside, start, start_with};
 
 fn chat() -> T {
     start(Vec::new(), json!({}), None)
@@ -633,4 +637,577 @@ fn what_is_not_a_chat_id_is_not_a_chat_folder() {
     let ids: Vec<String> = chat::chats(app).into_iter().map(|chat| chat.id).collect();
     assert_eq!(ids, std::slice::from_ref(&id));
     assert_eq!(chat::old(app, 1).unwrap(), [id]);
+}
+
+// The life cycle: launch, switching chats through a restart, recording a session.
+
+const LIMIT: Duration = Duration::from_secs(5);
+const TABLE: Table = Table {
+    modules: waja_ext::MODULES,
+    plugins: &[],
+};
+
+/// The arguments of every restart, in order.
+#[derive(Default)]
+struct Restarts(RefCell<Vec<Vec<String>>>);
+
+fn restarts(app: &App) -> Vec<Vec<String>> {
+    app.state::<Restarts>().0.borrow().clone()
+}
+
+fn model(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move {
+        if args.is_empty() {
+            let settings = config::load(app)?;
+            return ui::write(app, settings["model"].as_str().unwrap_or_default());
+        }
+        config::save(app, settings(json!({ "model": args })), true)
+    })
+}
+
+fn verbosity(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move { config::save(app, settings(json!({ "verbosity": args })), true) })
+}
+
+fn title(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move { chat::update(app, "title", Some(json!(args))) })
+}
+
+fn ping(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move { ui::write(app, &format!("pong {args}")) })
+}
+
+/// A restart is noted and shuts the app down, as the real one does before it replaces the
+/// process; it never reaches exec. The commands the original's tests use, and a turn that
+/// answers at once.
+fn life(setup: &mut Setup) -> Result<()> {
+    setup.before(&commands::RESTART, 1000, |app, call| {
+        app.state::<Restarts>().0.borrow_mut().push(call.args.argv.clone());
+        commands::shutdown(app, true)?;
+        call.result = Some(());
+        Ok(())
+    });
+    setup.before_async(&kernel::MESSAGE, 0, |app, call| {
+        Box::pin(async move { ui::write(app, &format!("reply {}", call.args)) })
+    });
+    let all: [(&'static str, Handler); 4] = [
+        ("model", model),
+        ("verbosity", verbosity),
+        ("title", title),
+        ("ping", ping),
+    ];
+    for (name, run) in all {
+        waja_core::commands::register(
+            setup,
+            Command {
+                name,
+                description: "A test command",
+                run,
+                aliases: &[],
+                options: &[],
+            },
+        );
+    }
+    Ok(())
+}
+
+fn settings(value: Value) -> config::Settings {
+    let Value::Object(settings) = value else {
+        unreachable!("an object")
+    };
+    settings
+}
+
+fn living() -> T {
+    start(Vec::new(), json!({}), Some(life))
+}
+
+/// Waja as the next process on the world of `t`, with `argv` and these input lines, run to its
+/// end; its exit code.
+fn process(t: T, argv: &[String], lines: &[&str]) -> (T, i32) {
+    t.world.input.reopen();
+    for line in lines {
+        t.world.input.push(line);
+    }
+    t.world.input.close();
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let t = again(t, &TABLE, &argv, Vec::new());
+    let code = run(async { timeout(LIMIT, kernel::run(&t.app, t.app.argv())).await.unwrap() });
+    (t, code.expect("waja runs"))
+}
+
+fn strings(argv: &[&str]) -> Vec<String> {
+    argv.iter().map(ToString::to_string).collect()
+}
+
+fn chat_folders(app: &App) -> Vec<std::path::PathBuf> {
+    let mut found: Vec<_> = fs::read_dir(app.home().join("chats"))
+        .map(|entries| entries.map(|entry| entry.unwrap().path()).collect())
+        .unwrap_or_default();
+    found.sort();
+    found
+}
+
+fn json_file(path: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(path).expect("read")).expect("JSON")
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+}
+
+fn lock_free(app: &App, id: &str) -> bool {
+    FileLock::try_exclusive(&app.home().join("locks").join(format!("{id}.lock")))
+        .unwrap()
+        .is_some()
+}
+
+#[test]
+fn launch_settings() {
+    let t = living();
+    let file = paths::personal(&t.app, None).join("config.json");
+    let boot_error = |argv: &[&str]| {
+        let mut boot = t.world.boot();
+        boot.argv = strings(argv);
+        match boot::boot(boot, &TABLE, None) {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("booted with {argv:?}"),
+        }
+    };
+    for bad in ["[]", "{"] {
+        assert!(boot_error(&["--isolated", &format!("--config={bad}")]).contains("--config"));
+    }
+    assert!(boot_error(&["--session=parent", "--isolated", "model"]).contains("running session"));
+    let private = r#"--config={"model":"private"}"#;
+    let (t, code) = process(t, &strings(&["--isolated", private, "resume", "missing"]), &[]);
+    assert_eq!(code, 1);
+    assert!(t.world.err.take().contains("No chat"));
+    assert!(!t.app.home().join("chats").exists());
+    let temporary = r#"--config={"model":"temporary"}"#;
+    let before = json_file(&file);
+    let (t, _) = process(t, &strings(&[temporary, "model"]), &[]);
+    assert_eq!(t.world.out.take(), "temporary\n");
+    let (t, _) = process(t, &strings(&[temporary, "verbosity", "minimal"]), &[]);
+    let mut expected = before.clone();
+    expected["verbosity"] = json!("minimal");
+    assert_eq!(json_file(&file), expected, "launch values are not saved");
+    let normal = fs::read_to_string(&file).unwrap();
+    let values = json!({"model": "private", "providers": {"test": {"key": "private"}}});
+    let (t, code) = process(t, &strings(&["--isolated", &format!("--config={values}"), "new"]), &[]);
+    assert_eq!(code, 0);
+    let [folder] = chat_folders(&t.app).try_into().expect("one chat");
+    let local = folder.join("config.json");
+    assert_eq!(json_file(&local), values);
+    let id = folder.file_name().unwrap().to_string_lossy().into_owned();
+    t.world.out.take();
+    let (t, _) = process(t, &strings(&["resume", &id, "model"]), &[]);
+    assert_eq!(t.world.out.take(), "private\n");
+    let (t, _) = process(t, &strings(&["resume", &id, "model", "changed"]), &[]);
+    let mut changed = values.clone();
+    changed["model"] = json!("changed");
+    assert_eq!(json_file(&local), changed);
+    assert_eq!(fs::read_to_string(&file).unwrap(), normal);
+    assert_eq!(t.world.err.text(), "");
+}
+
+#[test]
+fn new_and_clear_clone_only_the_isolated_layer() {
+    let t = living();
+    let isolated = r#"--config={"provider":"test","model":"private"}"#;
+    let (t, _) = process(t, &strings(&["--isolated", isolated]), &["/model changed"]);
+    let [folder] = chat_folders(&t.app).try_into().expect("one chat");
+    let id = folder.file_name().unwrap().to_string_lossy().into_owned();
+    let local = folder.join("config.json");
+    fs::write(folder.join(".env"), "TEST_CHAT_ONLY=enabled\n").unwrap();
+    fs::write(
+        folder.join("messages.jsonl"),
+        "{\"role\":\"user\",\"content\":\"original\"}\n",
+    )
+    .unwrap();
+    let (t, _) = process(t, &strings(&["resume", &id]), &["/title Original", "/new"]);
+    let second = restarts(&t.app);
+    let (t, _) = process(t, &second[0], &["/title Second", "/clear"]);
+    let third = restarts(&t.app);
+    let (t, _) = process(t, &third[0], &["/title Third"]);
+    let mut titled = std::collections::BTreeMap::new();
+    for found in chat_folders(&t.app) {
+        let meta = json_file(&found.join("meta.json"));
+        titled.insert(meta["title"].as_str().unwrap().to_string(), found);
+    }
+    assert_eq!(titled.keys().collect::<Vec<_>>(), ["Original", "Second", "Third"]);
+    assert_eq!(titled["Original"], folder);
+    for name in ["Second", "Third"] {
+        let new = &titled[name];
+        let id = new.file_name().unwrap().to_string_lossy().into_owned();
+        let argv = if name == "Second" { &second[0] } else { &third[0] };
+        assert_eq!(*argv, strings(&["resume", &id]), "{name}");
+        assert_eq!(
+            config::read(&new.join("config.json")).unwrap(),
+            config::read(&local).unwrap()
+        );
+        let variables = config::variables(new).unwrap();
+        assert_eq!(
+            variables.into_iter().collect::<Vec<_>>(),
+            [("TEST_CHAT_ONLY".to_string(), "enabled".to_string())]
+        );
+        assert_eq!(mode(&new.join(".env")), 0o600);
+        assert_eq!(mode(new), 0o700);
+        assert!(!new.join("messages.jsonl").exists());
+    }
+    let third_id = titled["Third"].file_name().unwrap().to_string_lossy().into_owned();
+    let (t, _) = process(t, &strings(&["resume", &third_id, "model", "other"]), &[]);
+    let (t, _) = process(t, &[], &[&format!("/resume {id} model")]);
+    let switch = restarts(&t.app);
+    assert_eq!(switch, [strings(&["resume", &id, "model"])]);
+    t.world.out.take();
+    let (t, _) = process(t, &switch[0], &["/model"]);
+    assert_eq!(t.world.out.text(), "changed\nchanged\n");
+    assert!(!paths::personal(&t.app, None).join(".env").exists());
+    assert_eq!(t.world.err.text(), "");
+}
+
+#[test]
+fn clone_leaves_nothing_behind_when_it_fails() {
+    let t = living();
+    let source = t.app.home().join("chats/source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join(".env"), "A=b\n").unwrap();
+    assert!(chat::clone(&t.app, &source).is_err(), "config.json is needed");
+    assert_eq!(chat_folders(&t.app), std::slice::from_ref(&source));
+    fs::write(source.join("config.json"), "{}").unwrap();
+    let id = chat::clone(&t.app, &source).unwrap();
+    let new = chat::folder(&t.app, &id).unwrap();
+    let mut names: Vec<String> = fs::read_dir(&new)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [".env", "config.json", "inputs.json", "meta.json", "scrollback.jsonl"]
+    );
+    assert_eq!(json_file(&new.join("meta.json"))["id"], id.as_str());
+}
+
+#[test]
+fn layer_is_a_chat_of_its_own_when_isolated_or_configured() {
+    let t = living();
+    assert_eq!(chat::layer(&t.app, "abc"), None);
+    assert_eq!(chat::layer(&t.app, "../x"), None);
+    let folder = t.app.home().join("chats/abc");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("config.json"), "{}").unwrap();
+    assert_eq!(chat::layer(&t.app, "abc"), Some(folder));
+    let t = start_with(&TABLE, &["--isolated"], Vec::new(), json!({}), None);
+    assert!(chat::isolated(&t.app));
+    assert_eq!(chat::layer(&t.app, "new"), Some(t.app.home().join("chats/new")));
+}
+
+#[test]
+fn resume_claims_the_chat_before_reading_history() {
+    let t = living();
+    chat::write(&t.app, &chat::fresh(&t.app, "shared"), &[], Some(&[])).unwrap();
+    chat::load(&t.app, "shared", false).unwrap();
+    let scrollback = chat::folder(&t.app, "shared").unwrap().join("scrollback.jsonl");
+    fs::write(&scrollback, "{").unwrap();
+    let other = beside(&t, &TABLE, &["resume", "shared"]);
+    t.world.input.close();
+    let code = run(async { timeout(LIMIT, kernel::run(&other, other.argv())).await.unwrap() });
+    assert_eq!(code.unwrap(), 1);
+    assert_eq!(
+        t.world.err.take(),
+        "Error: The chat shared is open in another session\n",
+        "claimed before the files are read"
+    );
+    chat::end(&t.app).unwrap();
+    fs::write(&scrollback, "").unwrap();
+    let code = run(async { timeout(LIMIT, kernel::run(&other, other.argv())).await.unwrap() });
+    assert_eq!(code.unwrap(), 0);
+    assert_eq!(chat::meta(&other)["id"], "shared");
+    assert_eq!(t.world.err.text(), "");
+}
+
+#[test]
+fn refused_switch_leaves_the_running_chat_alone() {
+    let t = living();
+    let app = &t.app;
+    chat::new(app, "").unwrap();
+    chat::write(app, &chat::fresh(app, "target"), &[], Some(&[])).unwrap();
+    let target = chat::folder(app, "target").unwrap();
+    let current = chat::folder(app, "").unwrap();
+    chat::record(app, "out", "here\n").unwrap();
+    assert!(matches!(chat::change(app, "missing", ""), Err(Error::Lookup(_))));
+    let other = beside(&t, &TABLE, &[]);
+    chat::load(&other, "target", false).unwrap();
+    match chat::change(app, "target", "") {
+        Err(Error::Runtime(why)) => assert_eq!(why, "The chat target is open in another session"),
+        Err(error) => panic!("another error: {error}"),
+        Ok(()) => panic!("switched to a chat another session holds"),
+    }
+    chat::end(&other).unwrap();
+    fs::write(target.join("config.json"), "{}").unwrap();
+    let bad = [
+        ("inputs.json", "[1]"),
+        ("scrollback.jsonl", "{}"),
+        ("meta.json", "{}"),
+        (".env", "BAD=\0"),
+        ("config.json", "[]"),
+    ];
+    for (name, text) in bad {
+        let file = target.join(name);
+        let original = fs::read_to_string(&file).unwrap_or_default();
+        fs::write(&file, text).unwrap();
+        assert!(chat::change(app, "target", "title wrong").is_err(), "{name}");
+        fs::write(&file, original).unwrap();
+    }
+    assert!(restarts(app).is_empty());
+    assert_eq!(chat::folder(app, "").unwrap(), current);
+    assert!(!chat::saved(app));
+    assert_eq!(chat::events(app), [event("out", "here\n")]);
+    // no first command was set: the session starts without running one
+    run(async { timeout(LIMIT, kernel::start(app)).await.unwrap().unwrap() });
+    assert_eq!((t.world.out.text(), t.world.err.text()), (String::new(), String::new()));
+    // the files as they are again: the switch goes ahead
+    chat::change(app, "target", "title right").unwrap();
+    assert_eq!(restarts(app), [strings(&["resume", "target", "title right"])]);
+}
+
+#[test]
+fn chat_work_ends_on_clear_reload_and_exit() {
+    for action in ["clear", "reload", "exit"] {
+        let t = living();
+        let app = &t.app;
+        chat::new(app, "").unwrap();
+        chat::save(app).unwrap();
+        let id = chat::meta(app)["id"].as_str().unwrap().to_string();
+        let aborted = Rc::new(Cell::new(false));
+        run(async {
+            timeout(LIMIT, kernel::start(app)).await.unwrap().unwrap();
+            assert!(!lock_free(app, &id), "{action}");
+            assert_eq!(app.env("WAJA_SESSION").as_deref(), Some(id.as_str()));
+            let guard = Dropped(aborted.clone());
+            chat::start(
+                app,
+                Box::pin(async move {
+                    let _guard = guard;
+                    std::future::pending::<()>().await;
+                }),
+            );
+            yield_now().await;
+            if action == "exit" {
+                commands::shutdown(app, false).unwrap();
+            } else {
+                waja_core::commands::run(app, action).await.unwrap();
+            }
+            yield_now().await;
+        });
+        assert!(aborted.get(), "{action}");
+        assert!(lock_free(app, &id), "{action}");
+        assert_eq!(app.env("WAJA_SESSION"), None, "{action}");
+        let expected = match action {
+            "clear" => vec![Vec::new()],
+            "reload" => vec![strings(&["resume", &id])],
+            _ => Vec::new(),
+        };
+        assert_eq!(restarts(app), expected, "{action}");
+    }
+}
+
+#[test]
+fn a_reload_of_an_isolated_chat_stays_isolated() {
+    let t = start_with(&TABLE, &["--isolated"], Vec::new(), json!({}), Some(life));
+    let code = run(async { timeout(LIMIT, kernel::run(&t.app, strings(&["reload"]))).await.unwrap() });
+    assert_eq!(code.unwrap(), 0);
+    let id = chat::meta(&t.app)["id"].as_str().unwrap().to_string();
+    assert!(chat::saved(&t.app), "an isolated chat is opened and saved at once");
+    assert_eq!(restarts(&t.app), [strings(&["--isolated", "resume", &id])]);
+}
+
+#[test]
+fn the_life_cycle_commands_are_described() {
+    let t = living();
+    let described = |name: &str| {
+        let found = waja_core::commands::find(&t.app, name).unwrap().expect(name);
+        (found.name, found.description)
+    };
+    assert_eq!(
+        described("redraw"),
+        ("redraw", "Clear the screen and draw the chat again")
+    );
+    assert_eq!(described("clear"), ("clear", "Clear the screen and start a new chat"));
+    assert_eq!(described("new"), ("clear", "Clear the screen and start a new chat"));
+    assert_eq!(
+        described("resume"),
+        (
+            "resume",
+            "Continue a saved chat: resume, or resume <id> [command to run in it]"
+        )
+    );
+    run(async { waja_core::commands::run(&t.app, "resume").await.unwrap() });
+    assert_eq!(t.world.out.text(), "No saved chats\n");
+}
+
+#[test]
+fn resuming_replays_the_scrollback_plainly() {
+    let t = start_with(&TABLE, &["resume", "old"], Vec::new(), json!({}), None);
+    let events = [event("in", "hi"), event("out", "hello\n")];
+    chat::write(&t.app, &chat::fresh(&t.app, "old"), &strings(&["hi"]), Some(&events)).unwrap();
+    let file = chat::folder(&t.app, "old").unwrap().join("scrollback.jsonl");
+    let lines = chat::lines(&file).unwrap();
+    t.world.input.set_tty(true);
+    t.world.out.set_tty(true);
+    t.world.input.close();
+    let code = run(async { timeout(LIMIT, kernel::run(&t.app, t.app.argv())).await.unwrap() });
+    assert_eq!(code.unwrap(), 0);
+    assert_eq!(t.world.out.text(), format!("> hi\nhello\n{}", input::PROMPT_TEXT));
+    assert_eq!(chat::events(&t.app), events, "nothing is recorded twice");
+    assert_eq!(chat::lines(&file).unwrap(), lines);
+}
+
+/// A terminal session in which a message and a command were entered, the chat saved.
+fn recorded() -> T {
+    recorded_with(life)
+}
+
+fn recorded_with(extra: fn(&mut Setup) -> Result<()>) -> T {
+    let t = start(Vec::new(), json!({}), Some(extra));
+    t.world.input.set_tty(true);
+    t.world.out.set_tty(true);
+    let app = &t.app;
+    run(async {
+        timeout(LIMIT, kernel::start(app)).await.unwrap().unwrap();
+        t.world.input.push("hi");
+        let line = timeout(LIMIT, ui::read(app)).await.unwrap().unwrap().unwrap();
+        kernel::answer(app, &line, false).await.unwrap();
+        timeout(LIMIT, kernel::turn(app).unwrap().wait()).await.unwrap();
+        t.world.input.push("/ping x");
+        let line = timeout(LIMIT, ui::read(app)).await.unwrap().unwrap().unwrap();
+        kernel::attempt(app, &line).await.unwrap();
+    });
+    t
+}
+
+fn recorded_events() -> Vec<Event> {
+    vec![
+        event("in", "hi"),
+        event("out", "reply hi\n"),
+        event("in", "/ping x"),
+        event("out", "pong x\n"),
+    ]
+}
+
+fn scrollback(app: &App) -> Vec<String> {
+    chat::lines(&chat::folder(app, "").unwrap().join("scrollback.jsonl")).unwrap()
+}
+
+#[test]
+fn a_terminal_session_records_what_was_entered_and_written() {
+    let t = recorded();
+    assert!(chat::saved(&t.app), "saved with the first message");
+    assert_eq!(chat::events(&t.app), recorded_events(), "the prompt is not recorded");
+    let lines: Vec<String> = recorded_events()
+        .iter()
+        .map(|event| json!({"kind": event.kind, "text": event.text}).to_string())
+        .collect();
+    assert_eq!(scrollback(&t.app), lines);
+    assert_eq!(input::history(&t.app), ["hi", "/ping x"]);
+}
+
+#[test]
+fn redraw_draws_the_chat_again_and_records_nothing() {
+    let t = recorded();
+    let lines = scrollback(&t.app);
+    t.world.out.take();
+    run(async { waja_core::commands::run(&t.app, "/redraw").await.unwrap() });
+    assert_eq!(
+        t.world.out.text(),
+        "\x1b[2J\x1b[3J\x1b[H> hi\nreply hi\n> /ping x\npong x\n"
+    );
+    assert_eq!(chat::events(&t.app), recorded_events());
+    assert_eq!(scrollback(&t.app), lines);
+}
+
+#[test]
+fn a_clear_adds_nothing_to_the_next_recorded_line() {
+    let t = recorded();
+    ui::clear(&t.app).unwrap();
+    ui::write(&t.app, "after").unwrap();
+    assert_eq!(chat::events(&t.app).last(), Some(&event("out", "after\n")));
+    assert_eq!(chat::events(&t.app).len(), recorded_events().len() + 1);
+}
+
+#[test]
+fn farewell_says_how_to_resume_and_is_not_recorded() {
+    let t = recorded();
+    let id = chat::meta(&t.app)["id"].as_str().unwrap().to_string();
+    t.world.out.take();
+    commands::shutdown(&t.app, false).unwrap();
+    assert_eq!(
+        t.world.out.text(),
+        format!(
+            "To resume the conversation run:\n\x1b[1m{} resume {id}\x1b[0m\n",
+            paths::command(&t.app)
+        )
+    );
+    assert_eq!(chat::events(&t.app), recorded_events());
+
+    // none on a reload, and none where the output is not recorded
+    let t = recorded();
+    t.world.out.take();
+    commands::shutdown(&t.app, true).unwrap();
+    assert_eq!(t.world.out.text(), "");
+    let t = living();
+    chat::new(&t.app, "").unwrap();
+    chat::save(&t.app).unwrap();
+    commands::shutdown(&t.app, false).unwrap();
+    assert_eq!(t.world.out.text(), "");
+}
+
+#[test]
+fn the_output_is_recorded_once_however_often_a_session_starts() {
+    let t = recorded();
+    run(async { timeout(LIMIT, kernel::start(&t.app)).await.unwrap().unwrap() });
+    let before = chat::events(&t.app).len();
+    ui::write(&t.app, "once").unwrap();
+    assert_eq!(chat::events(&t.app).len(), before + 1);
+}
+
+#[test]
+fn cleanup_deletes_old_chats_but_not_one_open_elsewhere() {
+    let t = living();
+    let app = &t.app;
+    let now = u64::try_from(app.now()).unwrap();
+    let old = now - 40 * 86400;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let id = written(app, &[], old, 0);
+        let folder = chat::folder(app, &id).unwrap();
+        fs::create_dir(folder.join("uploads")).unwrap();
+        fs::write(folder.join("uploads/file"), "x").unwrap();
+        for entry in fs::read_dir(&folder).unwrap() {
+            touch(&entry.unwrap().path(), old, 0);
+        }
+        touch(&folder, old, 0);
+        ids.push(id);
+    }
+    let other = beside(&t, &TABLE, &[]);
+    session::claim(&other, &ids[1], false).unwrap();
+    session::claim(app, &ids[0], true).unwrap(); // a lock file that nobody holds
+    commands::cleanup(app, 15).unwrap();
+    assert_eq!(t.world.out.text(), "Chats deleted: 1\n");
+    assert!(!chat::folder(app, &ids[0]).unwrap().exists());
+    assert!(chat::folder(app, &ids[1]).unwrap().exists());
+}
+
+#[test]
+fn recording_goes_on_after_a_clear_that_failed() {
+    fn failing_clear(setup: &mut Setup) -> Result<()> {
+        life(setup)?;
+        setup.before(&ui::CLEAR, 0, |_, _| Err(Error::Runtime("no screen".into())));
+        Ok(())
+    }
+    let t = recorded_with(failing_clear);
+    assert!(ui::clear(&t.app).is_err());
+    ui::write(&t.app, "after").unwrap();
+    assert_eq!(chat::events(&t.app).last(), Some(&event("out", "after\n")));
 }

@@ -195,7 +195,7 @@ fn variable(line: &str) -> (&str, &str) {
 }
 
 /// The variables of one root.
-fn variables(root: &Path) -> Result<BTreeMap<String, String>> {
+pub fn variables(root: &Path) -> Result<BTreeMap<String, String>> {
     let file = root.join(".env");
     let Some(text) = read_optional(&file)? else {
         return Ok(BTreeMap::new());

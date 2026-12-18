@@ -81,6 +81,12 @@ pub fn again(t: T, table: &Table, argv: &[&str], replies: Vec<Reply>) -> T {
     }
 }
 
+/// A second app on the same world while the first one lives, as a second process on the same
+/// home: the same directories, buffers and `extra` setup, a fresh model.
+pub fn beside(t: &T, table: &Table, argv: &[&str]) -> Rc<App> {
+    launch(&t.world, table, argv, Vec::new(), t.extra).0
+}
+
 fn launch(
     world: &World,
     table: &Table,
