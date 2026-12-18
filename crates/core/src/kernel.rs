@@ -67,6 +67,9 @@ impl Turn {
     }
 }
 
+/// How a turn failed whose task broke off in a panic, which is told on stderr.
+pub const BROKEN: &str = "Waja broke off in the middle of this turn and has to end. The chat can be opened again.";
+
 /// `waja command args` runs one command and exits with its code; bare `waja` is interactive.
 pub const RUN: AsyncPoint<Vec<String>, i32> = AsyncPoint::new("core.kernel.run");
 /// The interactive session begins.
@@ -180,8 +183,30 @@ pub async fn answer(app: &App, text: &str, strict: bool) -> Result<Option<Turn>>
         .await
 }
 
+/// Ends a turn whose task breaks off without an outcome, as by a panic: whoever waits for it would
+/// wait for ever. The program ends with it, as the calls that were cut off get their results only
+/// when the chat is loaded.
+struct Ending {
+    app: Rc<App>,
+    turn: Turn,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        if !self.turn.is_done() {
+            cancel(&self.app).reset();
+            self.turn.end(Outcome::Failed(BROKEN.into()));
+            quit(&self.app, 1);
+        }
+    }
+}
+
 /// The task of one turn.
 async fn run_turn(app: Rc<App>, args: Answer, turn: Turn) {
+    let _ending = Ending {
+        app: app.clone(),
+        turn: turn.clone(),
+    };
     let done = if args.strict {
         message(&app, &args.text).await
     } else {

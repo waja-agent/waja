@@ -24,7 +24,7 @@ use waja_protocol::{Allow, Ask, FromWaja, Hint, Reason, Step, StepState, ToWaja,
 use waja_util::{Cancel, Error, Result};
 
 use crate::schema;
-use crate::support::{T, again, beside, start_with};
+use crate::support::{T, again, beside, lock_comes_free, start_with};
 
 const TABLE: Table = Table {
     modules: waja_ext::MODULES,
@@ -436,6 +436,14 @@ fn broken_run(_app: &App, _args: Settings) -> LocalBoxFuture<'_, Result<ToolResu
     Box::pin(async { Err(Error::Runtime("it broke".into())) })
 }
 
+/// A bug in a tool.
+fn panics_run(_app: &App, _args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
+    Box::pin(async {
+        tokio::task::yield_now().await;
+        panic!("a bug in a tool")
+    })
+}
+
 fn long_run(_app: &App, _args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
     Box::pin(async { Ok(ToolResult::text("ก".repeat(tools::LIMIT + 1))) })
 }
@@ -488,6 +496,7 @@ fn with_wire(setup: &mut Setup) -> Result<()> {
     tools::register(setup, |_| Ok(tool("quit", quit_run)));
     tools::register(setup, |_| Ok(tool("fine", fine_run)));
     tools::register(setup, |_| Ok(tool("broken", broken_run)));
+    tools::register(setup, |_| Ok(tool("panics", panics_run)));
     tools::register(setup, |_| Ok(tool("long", long_run)));
     tools::register(setup, |_| Ok(tool("going", going_run)));
     tools::register(setup, |_| Ok(tool("inside", inside_run)));
@@ -1314,6 +1323,50 @@ fn an_exit_inside_a_turn_still_ends_the_turn() {
     let sent = t.app.state::<Wire>().sent();
     assert_eq!(sent.last(), Some(&FromWaja::Done {}));
     assert_eq!(ends(&sent), 1);
+}
+
+#[test]
+fn a_tool_that_panics_ends_the_turn_and_the_program_and_the_chat_goes_on_later() {
+    let calls = || vec![chat_tool_calls(&[("c1", "fine", "{}"), ("c2", "panics", "{}")])];
+    // the front end stays, so it is the program that ends
+    let broken = |t: &T| {
+        let code = front(t, async |wire| {
+            wire.message("go");
+            wire.ends(1).await;
+        });
+        assert_eq!(code, 1);
+        let sent = t.app.state::<Wire>().sent();
+        assert_eq!(sent.last(), Some(&error(kernel::BROKEN)), "{sent:#?}");
+        assert_eq!(ends(&sent), 1, "told once");
+        let id = chat::meta(&t.app)["id"].as_str().unwrap().to_string();
+        assert!(lock_comes_free(&t.app, &id), "the chat can be opened again");
+        id
+    };
+    let t = wired(calls());
+    let id = broken(&t);
+
+    // a resumed chat is served by a task beside the program
+    let argv = ["--isolated", "resume", &id, "wire"];
+    let t = again(t, &TABLE, &argv, calls());
+    t.world.out.take();
+    assert_eq!(broken(&t), id);
+
+    let t = again(t, &TABLE, &argv, vec![chat_text("there")]);
+    t.world.out.take();
+    let code = front(&t, async |wire| {
+        wire.say(&ToWaja::Continue {});
+        wire.ends(1).await;
+        assert_eq!(wire.sent().last(), Some(&FromWaja::Done {}));
+        wire.input.close();
+        wire.until("serving ends", |_| !front::serving(&t.app)).await;
+        t.world.input.close(); // the session of the chat, which goes on beside it
+    });
+    assert_eq!(code, 0);
+    let mut results = conversation(&t, 0, 0);
+    results.retain(|(role, _)| role == "tool");
+    let ended = ("tool".to_string(), json!(agent::ENDED));
+    assert_eq!(results, vec![ended; 4], "every call has a result");
+    t.model.assert_exhausted();
 }
 
 #[test]

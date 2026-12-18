@@ -120,6 +120,33 @@ fn a_turn_reports_how_it_ended() {
     });
 }
 
+fn breaks_off(setup: &mut Setup) -> Result<()> {
+    setup.before_async(&kernel::MESSAGE, 0, |app, _call| {
+        Box::pin(async move {
+            kernel::cancel(app).cancel(); // as if the user had stopped it a moment before
+            panic!("a bug in a hook");
+        })
+    });
+    Ok(())
+}
+
+#[test]
+fn a_turn_that_panics_has_failed_and_ends_the_program() {
+    let world = World::new();
+    let app = boot(world.boot(), &NONE, Some(breaks_off)).unwrap();
+    run(async {
+        let turn = kernel::answer(&app, "hi", true);
+        let turn = timeout(LIMIT, turn).await.expect("the turn ends").unwrap().unwrap();
+        assert_eq!(turn.wait().await, Outcome::Failed(kernel::BROKEN.into()));
+        assert!(!kernel::busy(&app));
+        assert!(!kernel::cancel(&app).is_cancelled(), "reset when the turn ends");
+        assert!(kernel::quitting(&app));
+        // whoever runs ends at once: the conversation is put in order when the chat is opened again
+        assert_eq!(timeout(LIMIT, kernel::run(&app, Vec::new())).await.unwrap().unwrap(), 1);
+    });
+    assert!(!kernel::BROKEN.contains("a bug"), "the panic itself is told on stderr");
+}
+
 #[test]
 fn a_failed_command_is_reported_and_gives_exit_code_1() {
     let world = World::new();
