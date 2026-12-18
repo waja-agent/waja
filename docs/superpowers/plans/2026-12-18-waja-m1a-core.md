@@ -108,7 +108,7 @@ pub fn encode_to(message: &ToWaja) -> String;
 
 กติกาถอดรหัส: ต้องเป็น object, key ที่รู้จักตัวแรกคือชนิด key อื่นข้ามไป, field ที่ไม่รู้จักข้ามไป, ค่า enum ที่ไม่รู้จักเป็น `Unknown` แต่ `Allow` ที่ไม่รู้จักเป็น `No`, ชนิดที่ไม่รู้จักของ `FromWaja` เป็น `Unknown(ชื่อ)` ของ `ToWaja` เป็น `Err` · field ที่เป็น `None` ไม่เขียนออก
 
-- [ ] **Step 1: เขียน schema และตัวอย่าง** schema ใช้ได้เฉพาะ keyword `$defs`, `$ref`, `type`, `properties`, `required`, `enum`, `const`, `items`, `oneOf`, `minProperties` และไม่ใส่ `additionalProperties: false` ที่ไหน เพราะผู้รับต้องข้าม field ใหม่ได้ ตัวอย่างหนึ่งบรรทัดต่อหนึ่งข้อความ ครบทุกชนิดและทุกค่า enum ที่รู้จัก มีข้อความไทย และมี `member` หนึ่งบรรทัดใน schema สำหรับ M3 แม้ Rust ยังอ่านเป็น `Unknown`
+- [ ] **Step 1: เขียน schema และตัวอย่าง** schema ใช้ได้เฉพาะ keyword `$schema` (ที่หัวไฟล์ บอกรุ่น 2020-12), `$defs`, `$ref`, `type`, `properties`, `required`, `enum`, `const`, `items`, `oneOf`, `minProperties` และไม่ใส่ `additionalProperties: false` ที่ไหน เพราะผู้รับต้องข้าม field ใหม่ได้ ตัวอย่างหนึ่งบรรทัดต่อหนึ่งข้อความ ครบทุกชนิดและทุกค่า enum ที่รู้จัก มีข้อความไทย และมี `member` หนึ่งบรรทัดใน schema สำหรับ M3 แม้ Rust ยังอ่านเป็น `Unknown`
 - [ ] **Step 2: เขียน test ที่ยังไม่ผ่าน**
 
 ```rust
