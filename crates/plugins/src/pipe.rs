@@ -4,6 +4,8 @@
 //! Out: `{"session": id}` first; `{"code": 0}` once the message is taken; `{"delta": text}`,
 //! `{"assistant": text}` and `{"tool": text}` while the turn runs; what a received command gives;
 //! and at the end `{"done": true}` or `{"error": text}`. Only these lines reach the output.
+//!
+//! `pipe 2` is another protocol: a front end with many turns of one chat, see [`front`].
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,9 +16,11 @@ use waja_core::commands::{self, Command};
 use waja_core::config::Settings;
 use waja_core::hooks::{Plugin, Setup};
 use waja_core::kernel::{self, Outcome, Turn};
-use waja_core::{App, ui};
-use waja_ext::{agent, chat, input, progress, session, tools};
+use waja_core::{App, Sink, Source, ui};
+use waja_ext::{agent, chat, gate, input, progress, session, tools};
 use waja_util::{Error, Result};
+
+use crate::front;
 
 pub const PLUGIN: Plugin = Plugin { id: "waja/pipe", setup };
 
@@ -53,7 +57,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             description: "One steerable turn over JSON lines: --isolated [resume <id>] pipe",
             run: pipe_command,
             aliases: &[],
-            options: &[],
+            options: &[("2", "Many turns, for a front end: pipe 2 [approve=changes|all]")],
         },
     );
     // nothing is shown or read the usual way while a pipe is open
@@ -119,9 +123,16 @@ fn write(app: &App, event: &Value) {
 fn pipe_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
     Box::pin(async move {
         if args == "--check" {
-            return ui::write(app, "waja pipe 1");
+            return ui::write(app, "waja pipe 2"); // the latest protocol it speaks
         }
-        if !chat::isolated(app) || app.stdin().is_tty() || session::captured() || is_open(app) {
+        if app.stdin().is_tty() || session::captured() || is_open(app) || front::serving(app) {
+            return Err(Error::Runtime(REFUSED.into()));
+        }
+        let mut words = args.split_whitespace();
+        if words.next() == Some("2") {
+            return pipe_two(app, words.collect()).await;
+        }
+        if !chat::isolated(app) {
             return Err(Error::Runtime(REFUSED.into()));
         }
         let _open = Open::new(app);
@@ -148,6 +159,66 @@ fn pipe_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
         write(app, &last);
         Ok(())
     })
+}
+
+/// Serves a front end on the process's own input and output. What keeps it from that ends the
+/// program: the lines behind the command are messages of the protocol, and the session of a resumed
+/// chat would read them as the user's own, with no gate.
+async fn pipe_two(app: &App, options: Vec<&str>) -> Result<()> {
+    let served = match front_options(app, &options) {
+        Ok(open) => {
+            let channel = Stdio {
+                input: app.stdin(),
+                output: app.terminal(),
+            };
+            front::serve(app, Rc::new(channel), open).await
+        }
+        Err(error) => Err(error),
+    };
+    match served {
+        Ok(()) => Ok(()),
+        Err(error @ Error::Exit(_)) => Err(error),
+        Err(error) => {
+            ui::fail(app, &error)?;
+            Err(Error::Exit(1))
+        }
+    }
+}
+
+/// The options of `pipe 2`, which count for this process alone.
+fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
+    if !chat::isolated(app) {
+        return Err(Error::Runtime(REFUSED.into()));
+    }
+    let mut open = front::Open::default();
+    for option in options {
+        open.approve = Some(match *option {
+            "approve=changes" => gate::Approve::Changes,
+            "approve=all" => gate::Approve::All,
+            _ => {
+                return Err(Error::Runtime(format!(
+                    "Unknown option {option}. It is pipe 2 [approve=changes|all]"
+                )));
+            }
+        });
+    }
+    Ok(open)
+}
+
+/// The process's own input and output, past whatever stands in front of `stdout`.
+struct Stdio {
+    input: Rc<dyn Source>,
+    output: Rc<dyn Sink>,
+}
+
+impl front::Channel for Stdio {
+    fn send(&self, line: &str) {
+        self.output.write(&format!("{line}\n"));
+    }
+
+    fn recv(&self) -> LocalBoxFuture<'_, Result<Option<String>>> {
+        self.input.read_line()
+    }
 }
 
 /// Reads requests until the turn ends or the input does, and returns the turn, if one started.

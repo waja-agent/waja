@@ -827,9 +827,9 @@ async fn run_first(app: &App) -> Result<()> {
     Ok(())
 }
 
-/// A line was entered: a message is recorded (a command is recorded when it is traced), and a
-/// saved chat keeps its inputs.
-fn entered(app: &App, line: Option<String>) -> Result<()> {
+/// A line was entered and is in [`input::history`]: a message is recorded (a command is recorded
+/// when it is traced), and a saved chat keeps its inputs.
+pub fn entered(app: &App, line: Option<String>) -> Result<()> {
     let Some(line) = line else { return Ok(()) };
     if !line.starts_with('/') {
         record(app, "in", &line)?;

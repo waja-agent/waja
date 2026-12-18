@@ -201,12 +201,42 @@ fn pipe_needs_isolation_and_piped_input() {
 fn check_names_the_protocol() {
     let t = piped(&["pipe", "--check"], Vec::new(), None);
     assert_eq!(run_closed(&t, &[]), 0);
-    assert_eq!(t.world.out.text(), "waja pipe 1\n");
+    assert_eq!(t.world.out.text(), "waja pipe 2\n");
     let pipe = waja_core::commands::find(&t.app, "pipe").unwrap().unwrap();
     assert_eq!(
         pipe.description,
         "One steerable turn over JSON lines: --isolated [resume <id>] pipe"
     );
+}
+
+#[test]
+fn pipe_two_refuses_an_option_it_does_not_know() {
+    let message = r#"{"message": {"id": 1, "text": "never read"}}"#;
+    for option in ["approve=maybe", "approve", "approve=", "agent=x", "3"] {
+        let t = piped(&["--isolated", "pipe", "2", option], Vec::new(), None);
+        assert_eq!(run_closed(&t, &[message]), 1, "{option}");
+        assert_eq!(t.world.out.text(), "", "{option}");
+        assert!(t.world.err.text().contains(option), "{:?}", t.world.err.text());
+    }
+    let t = piped(&["pipe", "2"], Vec::new(), None);
+    assert_eq!(run_closed(&t, &[message]), 1);
+    assert!(t.world.err.text().contains(REFUSED), "{:?}", t.world.err.text());
+    assert_eq!(t.world.out.text(), "");
+}
+
+#[test]
+fn a_resumed_chat_does_not_read_the_lines_of_a_refused_pipe_two_as_messages() {
+    let t = piped(&["--isolated", "pipe"], vec![chat_text("a")], None);
+    assert_eq!(run_closed(&t, &[r#"{"message": "hi"}"#]), 0);
+    let id = lines(&t)[0]["session"].as_str().unwrap().to_string();
+    t.world.input.reopen();
+    let argv = ["--isolated", "resume", id.as_str(), "pipe", "2", "approve=maybe"];
+    let t = again(t, &TABLE, &argv, vec![chat_text("not asked for")]);
+    t.world.out.take();
+    let code = run_closed(&t, &[r#"{"message": {"id": 1, "text": "rm -r ."}}"#]);
+    assert_eq!(code, 1);
+    assert!(t.model.requests().is_empty(), "nothing is sent to the model");
+    assert_eq!(t.world.out.text(), "");
 }
 
 #[test]

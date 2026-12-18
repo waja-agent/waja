@@ -1447,6 +1447,7 @@ dependencies = [
  "waja-ai-replay",
  "waja-core",
  "waja-ext",
+ "waja-protocol",
  "waja-util",
 ]
 

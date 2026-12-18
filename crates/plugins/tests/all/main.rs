@@ -2,6 +2,10 @@
 #[path = "../../../ext/tests/all/support.rs"]
 mod support;
 
+#[path = "../../../protocol/tests/all/schema.rs"]
+mod schema;
+
 mod anthropic;
+mod front;
 mod gemini;
 mod pipe;

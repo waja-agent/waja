@@ -30,5 +30,5 @@ fn the_registration_order_is_pinned() {
         ]
     );
     let plugins: Vec<&str> = waja_plugins::PLUGINS.iter().map(|plugin| plugin.id).collect();
-    assert_eq!(plugins, ["waja/anthropic", "waja/gemini", "waja/pipe"]);
+    assert_eq!(plugins, ["waja/anthropic", "waja/gemini", "waja/pipe", "waja/front"]);
 }
