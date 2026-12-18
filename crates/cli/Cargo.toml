@@ -13,4 +13,4 @@ name = "waja"
 path = "src/main.rs"
 
 [dev-dependencies]
-serde_json = "1"
+serde_json = { workspace = true }
