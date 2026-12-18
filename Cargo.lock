@@ -1400,6 +1400,14 @@ name = "waja-cli"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "tokio",
+ "waja-ai",
+ "waja-ai-replay",
+ "waja-core",
+ "waja-ext",
+ "waja-plugins",
+ "waja-pty",
+ "waja-util",
 ]
 
 [[package]]
@@ -1431,6 +1439,16 @@ dependencies = [
 [[package]]
 name = "waja-plugins"
 version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "serde_json",
+ "tokio",
+ "waja-ai",
+ "waja-ai-replay",
+ "waja-core",
+ "waja-ext",
+ "waja-util",
+]
 
 [[package]]
 name = "waja-pty"

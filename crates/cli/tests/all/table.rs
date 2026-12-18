@@ -1,0 +1,28 @@
+//! The registration order of the program.
+
+#[test]
+fn the_registration_order_is_pinned() {
+    let modules: Vec<&str> = waja_ext::MODULES.iter().map(|module| module.id).collect();
+    assert_eq!(
+        modules,
+        [
+            "header",
+            "input",
+            "commands",
+            "chat",
+            "tooltext",
+            "llm",
+            "session",
+            "tools",
+            "agent",
+            "progress",
+            "terminal",
+            "statusline",
+            "background",
+            "model",
+            "steer",
+        ]
+    );
+    let plugins: Vec<&str> = waja_plugins::PLUGINS.iter().map(|plugin| plugin.id).collect();
+    assert_eq!(plugins, ["waja/pipe"]);
+}
