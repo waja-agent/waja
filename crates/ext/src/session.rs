@@ -13,6 +13,7 @@ use waja_core::boot::CONFIGURE;
 use waja_core::config::{self, Settings};
 use waja_core::hooks::{AsyncPoint, Plugin, Setup};
 use waja_core::{App, kernel, paths, ui};
+use waja_util::fs::create_private_dir;
 use waja_util::{Error, FileLock, Result};
 
 use crate::{chat, input};
@@ -49,15 +50,24 @@ fn setup(setup: &mut Setup) -> Result<()> {
     setup.before(&ui::WRITE, -1000, |_, call| {
         // ahead of all that reacts to output on the screen
         let write = &call.args;
-        let text = format!("{}{}", COLOR.replace_all(&ui::unmarked(&write.text), ""), write.end);
-        if CAPTURED.try_with(|output| output.borrow_mut().push_str(&text)).is_ok() {
+        let captured = CAPTURED.try_with(|output| {
+            let text = COLOR.replace_all(&ui::unmarked(&write.text), "").into_owned();
+            let mut output = output.borrow_mut();
+            output.push_str(&text);
+            output.push_str(&write.end);
+        });
+        if captured.is_ok() {
             call.result = Some(());
         }
         Ok(())
     });
     setup.before(&chat::LOAD, 0, |app, call| {
+        // only a chat that exists: for any other `load` gives its own error, and no lock is made
         let id = call.args.id.as_str();
-        if chat::is_id(id) && chat::open_id(app).as_deref() != Some(id) {
+        if chat::is_id(id)
+            && chat::open_id(app).as_deref() != Some(id)
+            && chat::folder(app, id)?.join("meta.json").is_file()
+        {
             claim(app, id, call.args.check)?;
         }
         Ok(())
@@ -170,6 +180,11 @@ pub fn claim(app: &App, id: &str, check: bool) -> Result<()> {
     }
     if holding(app).as_deref() == Some(id) {
         return Ok(());
+    }
+    let folder = app.home().join("locks");
+    match create_private_dir(&folder) {
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {} // kept as it is
+        made => made?,
     }
     let Some(lock) = FileLock::try_exclusive(&lock_file(app, id))? else {
         return Err(Error::Runtime(format!("The chat {id} is open in another session")));

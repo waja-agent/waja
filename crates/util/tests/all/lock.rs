@@ -20,3 +20,24 @@ fn a_directory_can_be_locked() {
     drop(a);
     assert!(FileLock::exclusive(dir.path()).is_ok());
 }
+
+fn mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn a_missing_lock_file_is_made_private_and_an_existing_one_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("waja-lock").unwrap();
+    let new = dir.path().join("new.lock");
+    let _held = FileLock::try_exclusive(&new).unwrap().expect("free");
+    assert_eq!(mode(&new), 0o600);
+    let _again = FileLock::exclusive(&dir.path().join("blocking.lock")).unwrap();
+    assert_eq!(mode(&dir.path().join("blocking.lock")), 0o600);
+    let old = dir.path().join("old.lock");
+    std::fs::write(&old, "").unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let _kept = FileLock::try_exclusive(&old).unwrap().expect("free");
+    assert_eq!(mode(&old), 0o644);
+}

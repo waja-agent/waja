@@ -2,6 +2,7 @@ use crate::error::Result;
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 use std::fs::{File, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// An advisory `flock` on a file or directory; released on drop.
@@ -22,6 +23,7 @@ fn open(path: &Path) -> Result<File> {
         .write(true)
         .create(true)
         .truncate(false)
+        .mode(0o600) // a new lock file is the owner's only; an existing one keeps its mode
         .open(path)?)
 }
 

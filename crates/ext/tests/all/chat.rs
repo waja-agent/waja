@@ -783,6 +783,10 @@ fn launch_settings() {
     assert_eq!(code, 1);
     assert!(t.world.err.take().contains("No chat"));
     assert!(!t.app.home().join("chats").exists());
+    assert!(
+        !t.app.home().join("locks/missing.lock").exists(),
+        "no lock for a chat that does not exist"
+    );
     let temporary = r#"--config={"model":"temporary"}"#;
     let before = json_file(&file);
     let (t, _) = process(t, &strings(&[temporary, "model"]), &[]);
@@ -1271,4 +1275,36 @@ fn recording_goes_on_after_a_clear_that_failed() {
     assert!(ui::clear(&t.app).is_err());
     ui::write(&t.app, "after").unwrap();
     assert_eq!(chat::events(&t.app).last(), Some(&event("out", "after\n")));
+}
+
+#[test]
+fn a_chat_that_does_not_exist_gets_no_lock_file() {
+    let t = living();
+    let app = &t.app;
+    assert!(matches!(chat::change(app, "missing", ""), Err(Error::Lookup(_))));
+    match run(async { waja_core::commands::run(app, "resume missing").await }) {
+        Err(Error::Lookup(why)) => assert_eq!(why, "No chat with the id 'missing'"),
+        Err(other) => panic!("another error: {other}"),
+        Ok(()) => panic!("resumed a missing chat"),
+    }
+    assert!(!app.home().join("locks").exists(), "no lock and no locks folder");
+    assert!(restarts(app).is_empty());
+}
+
+#[test]
+fn a_claimed_chat_has_a_private_lock() {
+    let t = living();
+    chat::write(&t.app, &chat::fresh(&t.app, "mine"), &[], Some(&[])).unwrap();
+    chat::load(&t.app, "mine", false).unwrap();
+    let locks = t.app.home().join("locks");
+    assert_eq!(mode(&locks), 0o700);
+    assert_eq!(mode(&locks.join("mine.lock")), 0o600);
+    // a locks folder that exists keeps its mode
+    let t = living();
+    let locks = t.app.home().join("locks");
+    fs::create_dir_all(&locks).unwrap();
+    fs::set_permissions(&locks, fs::Permissions::from_mode(0o755)).unwrap();
+    session::claim(&t.app, "other", false).unwrap();
+    assert_eq!(mode(&locks), 0o755);
+    assert_eq!(mode(&locks.join("other.lock")), 0o600);
 }
