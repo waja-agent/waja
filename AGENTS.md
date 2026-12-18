@@ -1,0 +1,25 @@
+# Waja agent notes
+
+## Gate (must pass before every commit)
+
+```bash
+cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+```
+
+## Global constraints
+
+- Toolchain `1.98.0`, edition `2024`, resolver `3`.
+- Platforms: macOS arm64, Linux x86_64 and aarch64. No Windows.
+- Shipped direct dependencies only from `deps-allow.txt`: `tokio`, `reqwest` (rustls, no default features), `serde`, `serde_json` (`preserve_order`), `rustix`, `libc`, `futures-util`, `unicode-width`, `regex-lite`, `sha2`, `getrandom`. Anything else needs the user's approval.
+- `libc` only for `localtime_r` in `util::time`.
+- `unsafe` only in `crates/util/src/time.rs` and `crates/pty`, each block with a `// SAFETY:` comment.
+- POSIX calls (flock, exec, isatty, signal, PTY) live in `util` and `pty` only.
+- No `print!`, `println!`, `eprint!`, `eprintln!`, `dbg!` in shipped code. Output goes through `core::ui`.
+- No process-level state in library crates: home, cwd, environment, input and output belong to `App`. No `std::env`, `set_current_dir` or `std::process::exit` outside `crates/cli`.
+- Never hold a `RefCell` borrow across `.await` or across any hook point call.
+- Names: binary `waja`, crates `waja-<folder>`, home `~/.waja` or `WAJA_HOME`, project folder `.waja`, env vars `WAJA_*`, `User-Agent: waja/<version>`.
+- Hook point names stay exactly as in a0lite.
+- All tests run offline with a temporary home. Live tests run only when `WAJA_LIVE=1`.
+- MIT license; keep the Agent Zero, s.r.o copyright line in `LICENSE`.
+- Do not present Waja as Agent Zero: no `a0` preset, no `HTTP-Referer`, `X-Title` or `X-OpenRouter-Categories` headers.
+- One commit per task, after the gate passes. Never push.

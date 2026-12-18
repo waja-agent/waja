@@ -1,0 +1,12 @@
+# shipped direct dependencies allowed in P1
+tokio
+reqwest
+serde
+serde_json
+rustix
+libc
+futures-util
+unicode-width
+regex-lite
+sha2
+getrandom
