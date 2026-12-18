@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waja island</title>
+<meta name="claude:search" content="Clickable prototype of Waja, a Thai voice agent for the Mac that lives in the notch like a Dynamic Island. Hold Space or press a button to run a simulated spoken task, approve a step, watch a team of agents work, then open the full window to manage chats, agents, teams and speech models. A limestone-bay desktop with a black island on top. All data and speech are samples.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anuphan:wght@400;500;600;700&display=swap">
+<style>
+:root{color-scheme:light dark;
+--paper:light-dark(#fff,#18161a);--ink:light-dark(#1b1520,#f4eff3);--mute:light-dark(#665d6b,#aaa2af);--line:light-dark(#e8e1e8,#322d36);--field:light-dark(#f6f1f5,#231f27);
+--voice:light-dark(#c2185b,#ff6aa3);--gold:#ffc53d;--goldbg:light-dark(#fff3d1,#3a2f12);--ok:light-dark(#2c7a30,#7fd483);
+--sky1:light-dark(#9fd6e4,#0b1d2a);--sky2:light-dark(#ffe3cb,#31505a);--sun:light-dark(#fff6e2,#e9e4cf);
+--k1:light-dark(#93c3c8,#27454f);--k2:light-dark(#5b9fa6,#1b3540);--k3:light-dark(#2b6f78,#0f232c);--sea1:light-dark(#8fd0d4,#1c3c47);--sea2:light-dark(#3a94a0,#0a1a22);
+--notch:190px;--spring:cubic-bezier(.3,1.28,.42,1)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{font:16px/1.55 Anuphan,"Sukhumvit Set","Noto Sans Thai",system-ui,sans-serif;color:var(--ink);background:var(--sea2);overflow:hidden}
+button,input,textarea,select{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;padding:0}
+:focus-visible{outline:2px solid var(--voice);outline-offset:2px}
+h1,h2,h3,p{margin:0}
+[hidden]{display:none!important}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#desk{position:relative;height:100%;overflow:hidden}
+#wall{position:absolute;inset:0;width:100%;height:100%}
+#bar{position:absolute;inset:0 0 auto;height:32px;display:flex;justify-content:space-between;align-items:center;padding:0 14px;font-size:14px;font-weight:500;color:light-dark(#12262c,#e8f1f2)}
+#bar span+span{margin-left:16px;font-weight:400}
+
+/* ตัวอย่างแอพที่เอเจนต์ทำงานให้ */
+#sheet{position:absolute;left:50%;bottom:96px;transform:translateX(-50%);width:min(680px,calc(100vw - 32px));background:var(--paper);border-radius:12px;box-shadow:0 18px 50px rgb(6 30 38/.32);overflow:hidden;font-size:14px}
+#sheet header{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line);font-weight:600}
+#sheet header i{width:11px;height:11px;border-radius:50%;background:var(--line)}
+#sheet header b{margin:0 auto;padding-right:52px}
+#sheet .in{display:grid;grid-template-columns:1.1fr 1fr;min-height:196px}
+#sheet table{border-collapse:collapse;width:100%;align-self:start}
+#sheet td,#sheet th{border-bottom:1px solid var(--line);border-right:1px solid var(--line);padding:7px 12px;text-align:left;font-weight:400}
+#sheet th{color:var(--mute)}#sheet td:last-child,#sheet th:last-child{text-align:right;font-variant-numeric:tabular-nums}
+#sheet tr.on td{background:light-dark(#fde7ef,#3b1f2c)}
+#chart{display:flex;align-items:flex-end;gap:10px;padding:16px;color:var(--mute)}
+#chart div{flex:1;display:grid;align-content:end;gap:4px;height:100%;text-align:center;font-size:13px}
+#chart u{display:block;height:0;background:#0f8a94;border-radius:4px 4px 0 0;transition:height .7s var(--spring)}
+#chart p{margin:auto;text-align:center}
+#cur{position:absolute;left:0;top:0;z-index:12;transition:transform .7s cubic-bezier(.5,0,.2,1),opacity .2s;opacity:0;pointer-events:none;display:flex;align-items:flex-start}
+#cur svg{width:22px;height:22px;filter:drop-shadow(0 2px 3px rgb(0 0 0/.35))}
+#cur b{margin:16px 0 0 -4px;background:#d6246e;color:#fff;font-size:13px;font-weight:600;border-radius:4px 12px 12px;padding:1px 9px}
+
+/* เกาะ */
+#isl{position:absolute;z-index:30;top:0;left:50%;transform:translateX(-50%);background:#000;color:#fff;border-radius:0 0 20px 20px;overflow:hidden;width:var(--notch);height:32px;transition:width .5s var(--spring),height .5s var(--spring),border-radius .4s;cursor:pointer;--voice:#ff6aa3;--mute:#b0a9b4;--line:#2c2930;--field:#1c1a1f;--ok:#7fd483}
+#isl.big{border-radius:0 0 32px 32px;cursor:default;box-shadow:0 20px 60px rgb(0 0 0/.35)}
+#isl::before,#isl::after{content:"";position:absolute;top:0}
+#in{position:absolute;top:0;left:50%;transform:translateX(-50%);animation:in .34s .06s both}
+@keyframes in{from{opacity:0;filter:blur(5px)}}
+.ears{display:grid;grid-template-columns:1fr var(--notch) 1fr;height:32px;align-items:center;font-size:13px;font-weight:500}
+.ears>div{display:flex;align-items:center;gap:6px;padding-left:12px;white-space:nowrap;overflow:hidden}
+.ears>div:last-child{justify-content:flex-end;padding:0 12px 0 0;color:var(--mute)}
+.bd{padding:10px 20px 18px;display:grid;gap:12px}
+.bd h2{font-size:19px;line-height:1.35;font-weight:600}
+.bd small,.hint{font-size:13px;color:var(--mute)}
+.row{display:flex;align-items:center;gap:10px}.row>.g,.g{flex:1}
+.av{display:inline-grid;place-items:center;flex:none;width:var(--s,36px);height:var(--s,36px);background:var(--c);color:#fff;font-weight:700;font-size:calc(var(--s,36px)*.54);line-height:1;border-radius:50%}
+.av.s1{border-radius:32%}.av.s2{border-radius:50% 50% 50% 14%}.av.s3{border-radius:50% 50% 22% 22%}.av.s4{border-radius:14% 50% 50% 50%}
+.pg{height:4px;border-radius:4px;background:var(--line);overflow:hidden}.pg i{display:block;height:100%;background:currentColor;border-radius:4px;transition:width .8s}
+.wave{display:flex;align-items:center;justify-content:center;gap:4px;height:48px;color:var(--voice)}
+.wave i{width:4px;height:100%;border-radius:4px;background:currentColor;transform:scaleY(.12);animation:w .9s ease-in-out infinite alternate}
+@keyframes w{to{transform:scaleY(var(--h))}}
+.tx{font-size:21px;line-height:1.45;font-weight:500;min-height:61px;text-align:center}
+.cnt{height:3px;border-radius:3px;background:var(--line);overflow:hidden}.cnt i{display:block;height:100%;background:var(--voice);transform-origin:left;transform:scaleX(0)}
+.b{min-height:44px;padding:0 18px;border-radius:22px;background:var(--field);font-weight:600;font-size:15px;display:inline-flex;align-items:center;justify-content:center;gap:8px;white-space:nowrap}
+.b:hover{filter:brightness(1.12)}
+#isl .b.pri{background:#fff;color:#000}#isl .b.go{background:var(--gold);color:#241a00}
+.b.pri{background:var(--ink);color:var(--paper)}.b.sm{min-height:44px;padding:0 14px}
+.ib{width:44px;height:44px;border-radius:50%;display:inline-grid;place-items:center;flex:none;background:var(--field)}
+.ib.mic{background:#d6246e;color:#fff}
+.st{display:grid;gap:8px;list-style:none;margin:0;padding:0;font-size:15px}
+.st li{display:flex;gap:10px;align-items:center;color:var(--mute)}.st li.now{color:inherit;font-weight:600}.st li.ok svg{color:var(--ok)}
+.dot{width:20px;height:20px;display:grid;place-items:center;flex:none}.dot::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--line)}
+.now .dot::after{background:var(--voice);animation:p .7s infinite alternate}@keyframes p{to{transform:scale(1.7)}}
+.say{display:flex;gap:8px;background:var(--field);border-radius:24px;padding:4px 4px 4px 18px}
+.say input{flex:1;border:0;background:none;outline:0;font-size:16px;min-height:44px}
+.say:focus-within{box-shadow:0 0 0 2px var(--voice)}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{min-height:36px;padding:0 14px;border-radius:18px;background:var(--field);font-size:14px}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;font-size:15px;margin:0}.facts dt{color:var(--mute)}.facts dd{margin:0;overflow-wrap:anywhere}
+
+/* หน้าต่างใหญ่ */
+#app{position:absolute;z-index:20;inset:44px 0 80px;margin:auto;width:min(1140px,calc(100vw - 32px));max-height:780px;background:var(--paper);border-radius:16px;overflow:hidden;box-shadow:0 30px 90px rgb(4 24 32/.45)}
+#cover{position:absolute;inset:0;background:#000;pointer-events:none;opacity:0;z-index:5}
+.win{height:100%;display:grid;grid-template-columns:232px 1fr}
+#side{background:var(--field);padding:14px 10px;display:flex;flex-direction:column;gap:2px;overflow-y:auto}
+#side .hd{display:flex;align-items:center;justify-content:space-between;padding:0 4px 10px 10px;font-weight:700;font-size:20px}
+.nav{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:0 10px;border-radius:10px;font-weight:500;text-align:left}
+.nav:hover{background:light-dark(#ece4eb,#2d2832)}.nav.on{background:var(--ink);color:var(--paper)}
+.nav em{margin-left:auto;font-style:normal;font-size:13px;font-weight:700;background:var(--gold);color:#241a00;border-radius:10px;padding:0 8px}
+#side h3{font-size:13px;font-weight:500;color:var(--mute);padding:16px 10px 4px}
+.cv{display:flex;gap:10px;align-items:center;width:100%;padding:8px 10px;border-radius:10px;text-align:left;font-size:14px;line-height:1.35}
+.cv span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cv.on{background:light-dark(#e6dce5,#39323e)}
+#page{overflow-y:auto;height:100%;position:relative}
+.pad{padding:26px clamp(16px,3vw,36px) 40px;display:grid;gap:22px;align-content:start}
+.top{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.top h1{flex:1;font-size:32px;line-height:1.15;font-weight:700;min-width:140px}
+.sub{color:var(--mute);max-width:62ch}
+
+.chat{height:100%;display:grid;grid-template-rows:auto 1fr auto}
+.chat>header{display:flex;gap:12px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line)}
+.chat>header b{display:block;line-height:1.3}.chat>header small{color:var(--mute);font-size:13px}
+#log{overflow-y:auto;padding:22px clamp(16px,4vw,48px);display:flex;flex-direction:column;gap:16px}
+.me{align-self:flex-end;background:var(--ink);color:var(--paper);padding:9px 16px;border-radius:20px 20px 4px;max-width:80%;overflow-wrap:anywhere}
+.me.q{background:none;color:var(--mute);border:1px dashed var(--mute)}
+.bot{max-width:66ch;display:grid;gap:10px;overflow-wrap:anywhere}
+.bot details{color:var(--mute);font-size:14px}.bot summary{cursor:pointer;min-height:28px}.bot ul{margin:4px 0 0;padding-left:20px}
+.askc{background:var(--goldbg);border-radius:16px;padding:16px;display:grid;gap:12px;max-width:520px}
+.cmp{padding:10px 16px 16px;display:flex;gap:8px;align-items:center}.cmp .say{flex:1}
+#pickchat{display:none}
+
+.crew{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:28px 24px}
+.ag{display:grid;grid-template-columns:76px 1fr;gap:4px 16px;text-align:left;align-items:start}
+.ag .av{--s:76px;grid-row:span 3}.ag b{font-size:19px;line-height:1.3}.ag p{font-size:15px;color:var(--mute);line-height:1.45}
+.ag .row{gap:8px;margin-top:6px;flex-wrap:wrap}
+.on-now{color:var(--ok);font-size:14px;font-weight:600}
+form.f{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:32px}
+.fl{display:grid;gap:20px;align-content:start}.fl label.t,.fl .t{display:grid;gap:6px;font-weight:600;border:0;padding:0;margin:0}
+.fl .t>span{font-weight:400;color:var(--mute);font-size:14px}
+.tf{width:100%;min-height:46px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--field);font-weight:400;font-size:16px}
+textarea.tf{min-height:92px;resize:vertical}
+.pk{display:flex;flex-wrap:wrap;gap:8px}.pk label{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border-radius:22px;background:var(--field);font-weight:500;font-size:15px;cursor:pointer}
+.pk input{position:absolute;opacity:0;width:1px;height:1px}.pk label:has(:checked){background:var(--ink);color:var(--paper)}.pk label:has(:focus-visible){outline:2px solid var(--voice);outline-offset:2px}
+.err{color:light-dark(#b3261e,#ff8a80);font-weight:600;font-size:15px;min-height:1.5em}
+.pre{align-self:start;border-radius:20px;background:linear-gradient(var(--sky1),var(--sky2));padding:0 16px 26px;display:grid;justify-items:center;gap:22px;text-align:center;color:light-dark(#12262c,#f1f5f3)}
+.mini{background:#000;color:#fff;border-radius:0 0 20px 20px;min-width:min(250px,100%);max-width:100%;padding:8px 16px 12px;display:flex;gap:10px;align-items:center;font-weight:600;text-align:left}
+.mini small{display:block;font-weight:400;font-size:13px;color:#b0a9b4}
+.pre .av.xl{--s:112px}
+
+.tm{display:grid;gap:18px;padding-bottom:26px;border-bottom:1px solid var(--line)}
+.flow{display:grid;grid-template-columns:auto 34px 1fr 34px auto;align-items:center;gap:8px}
+.flow .ar{height:2px;background:var(--mute);position:relative}.flow .ar::after{content:"";position:absolute;right:0;top:-4px;width:8px;height:8px;border:solid var(--mute);border-width:2px 2px 0 0;transform:rotate(45deg)}
+.nd{display:grid;justify-items:center;gap:4px;font-size:14px;text-align:center}
+.mem{display:flex;flex-wrap:wrap;justify-content:center;gap:14px 20px;background:var(--field);border-radius:20px;padding:14px}
+
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.md{background:var(--field);border-radius:18px;padding:18px;display:grid;gap:6px}
+.md b{font-size:21px;line-height:1.25}.md .row{font-size:14px;color:var(--mute)}
+.gr{display:flex;gap:16px;font-size:14px;color:var(--mute)}.gr strong{color:var(--ink)}
+.sp{display:inline-flex;gap:3px;align-items:flex-end;height:16px;margin-left:6px}.sp i{width:4px;background:var(--line);border-radius:2px}.sp i.y{background:var(--ink)}
+.set{display:grid}.set h2{font-size:18px;margin-bottom:4px}
+.sr{display:flex;align-items:center;gap:12px 20px;flex-wrap:wrap;padding:14px 0;border-top:1px solid var(--line)}.sr>div:first-child{flex:1 1 240px}.sr p{color:var(--mute);font-size:14px}
+.seg{display:inline-flex;background:var(--field);border-radius:22px;padding:2px;flex-wrap:wrap}.seg button{min-height:40px;padding:0 13px;border-radius:20px;font-size:15px}.seg .on{background:var(--ink);color:var(--paper);font-weight:600}
+.sw{width:54px;height:32px;border-radius:16px;background:light-dark(#b9afba,#4b444f);position:relative;flex:none}.sw::after{content:"";position:absolute;left:3px;top:3px;width:26px;height:26px;border-radius:50%;background:#fff;transition:left .2s}.sw[aria-checked=true]{background:#2f8f4e}.sw[aria-checked=true]::after{left:25px}
+.vc{display:inline-flex;align-items:center;gap:6px;background:var(--field);border-radius:18px;padding:0 4px 0 14px;font-size:15px;min-height:40px}.vc button{width:32px;height:32px;border-radius:50%;display:grid;place-items:center}.vc svg{width:14px;height:14px}
+.vf{display:flex;gap:8px;flex-wrap:wrap}.vf input{flex:1 1 130px}
+dialog{border:0;border-radius:20px;background:var(--paper);color:var(--ink);padding:0;width:min(620px,calc(100vw - 24px));max-height:min(720px,calc(100dvh - 40px));box-shadow:0 30px 90px rgb(0 0 0/.4)}dialog::backdrop{background:rgb(10 20 26/.45)}
+dialog .hd{position:sticky;top:0;background:var(--paper);padding:16px 20px;display:grid;gap:12px;border-bottom:1px solid var(--line);z-index:1}
+.mo{display:grid;grid-template-columns:24px 1fr auto;gap:4px 14px;width:100%;text-align:left;padding:14px 20px;border-bottom:1px solid var(--line);align-items:start}.mo:hover{background:var(--field)}.mo.on{background:light-dark(#fdebf2,#33202a)}.mo p{font-size:14px;color:var(--mute);line-height:1.45}.mo .gr{display:grid;justify-items:end;gap:2px}
+
+#demo{position:absolute;z-index:15;bottom:14px;left:50%;transform:translateX(-50%);max-width:calc(100vw - 16px);background:light-dark(rgb(255 255 255/.86),rgb(24 22 26/.88));border-radius:20px;padding:6px 8px;display:flex;align-items:center;gap:4px;overflow-x:auto;box-shadow:0 8px 30px rgb(4 24 32/.25)}
+#demo button{min-height:44px;padding:0 13px;border-radius:14px;white-space:nowrap;font-size:15px;font-weight:500;display:flex;gap:7px;align-items:center}#demo button:hover{background:var(--field)}
+#demo span{font-size:13px;color:var(--mute);padding:0 10px;white-space:nowrap}
+#demo>*,#side .hd{flex:none}#demo .f1{background:#d6246e;color:#fff}#demo .f1:hover{background:#b91c5d}
+
+@media(max-width:820px){
+ .win{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+ #side{flex-direction:row;padding:8px;gap:4px;overflow-x:auto}#side .hd{padding:0 6px;font-size:17px}#side .hd button{display:none}#side h3,#side .cv{display:none}
+ .nav{width:auto;padding:0 12px;flex:none;white-space:nowrap;font-size:15px}.nav svg{display:none}.nav em{margin-left:2px}
+ #pickchat{display:block;max-width:44%}form.f{grid-template-columns:1fr}.pre{grid-row:1}.pre .av.xl{--s:72px}.pre{gap:12px;padding-bottom:16px}
+}
+@media(max-width:600px){
+ :root{--notch:118px}#bar span+span{display:none}#app{width:calc(100vw - 12px)}.two{grid-template-columns:1fr}
+ #sheet .in{grid-template-columns:1fr}#chart{height:176px}.chat>header .g,#clock b{display:none}#pickchat{flex:1;max-width:none}.bd{padding-inline:14px}.flow{grid-template-columns:1fr;justify-items:center}.flow .ar{width:2px;height:18px}.flow .ar::after{display:none}
+ .top h1{font-size:27px}.b{padding:0 14px}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.wave i{transform:scaleY(calc(var(--h)*.7))}}
+</style>
+</head>
+<body>
+<div id="desk">
+<svg id="wall" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+<defs><linearGradient id="s" x2="0" y2="1"><stop style="stop-color:var(--sky1)"/><stop offset="1" style="stop-color:var(--sky2)"/></linearGradient><linearGradient id="w" x2="0" y2="1"><stop style="stop-color:var(--sea1)"/><stop offset="1" style="stop-color:var(--sea2)"/></linearGradient></defs>
+<rect width="1440" height="900" fill="url(#s)"/><circle cx="1010" cy="330" r="64" style="fill:var(--sun)"/>
+<path style="fill:var(--k1)" d="M380 620C392 500 410 452 452 448c40-4 50 40 62 88 10-70 34-128 82-130 50-2 62 70 72 132 12-34 30-58 58-56 40 4 48 70 56 138zM1060 620c8-74 30-120 70-122 36-2 48 36 58 72 12-60 36-104 78-102 50 4 62 84 70 152z"/>
+<path style="fill:var(--k2)" d="M-20 660C0 420 34 318 104 312c62-4 78 70 92 148 14-40 34-66 66-64 60 4 72 130 84 264zM1180 660c12-130 34-232 92-236 40-2 54 34 66 74 18-110 50-190 112-188v350z"/>
+<rect y="618" width="1440" height="282" fill="url(#w)"/>
+<path style="fill:var(--k3)" d="M-20 720C-10 520 10 440 60 436c50-2 64 74 74 140 10-28 24-44 46-42 44 4 54 92 62 186zM1270 720c8-120 30-196 76-198 30 0 42 30 52 62 10-30 24-46 60-44v180z"/>
+<g opacity=".5" style="stroke:var(--sun)" stroke-width="3" stroke-linecap="round"><path d="M940 650h140M970 672h84M900 694h60M1020 700h120M300 760h90M620 800h130M1120 800h90"/></g>
+<path d="M846 716c50 18 150 20 214-4l28-30c2 26-14 54-40 62H880c-18-4-30-14-34-28z" fill="#5b2c1c"/><path d="M1080 690l8-8 4 30-10 4z" fill="#d6246e"/><path d="M1076 700l5-8 4 28-8 2z" fill="#ffc53d"/><path d="M900 706c30-26 90-28 120 0z" fill="#fff" opacity=".9"/>
+</svg>
+<div id="bar"><div><span><b>Sheets</b></span><span>ไฟล์</span><span>แก้ไข</span><span>มุมมอง</span></div><div><span id="clock" style="font-weight:500"></span></div></div>
+
+<section id="sheet" aria-label="ตารางยอดขายตัวอย่าง"><header><i></i><i></i><i></i><b>ยอดขายธันวา</b></header><div class="in"><table><thead><tr><th>สาขา</th><th>บาท</th></tr></thead><tbody id="rows"></tbody></table><div id="chart"></div></div></section>
+<div id="cur" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 2l16 9.5-7.4 1.6L9 20z" fill="#d6246e" stroke="#fff" stroke-width="1.6"/></svg><b></b></div>
+
+<section id="app" hidden aria-label="หน้าต่าง Waja"><div class="win"><nav id="side" aria-label="เมนู"></nav><main id="page"></main></div><div id="cover"></div></section>
+
+<section id="isl" aria-label="เกาะ Waja" aria-live="polite" tabindex="0"><div id="in"></div></section>
+
+<div id="demo"><button class="f1" data-a="talk"><svg class="i" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/></svg>พูดสั่งงาน</button><button data-a="runTeam" data-v="t1">ให้ทีมเริ่มงาน</button><button data-a="toggleApp">เปิดแอพใหญ่</button><button data-a="rest">เกาะตอนว่าง</button><span>ต้นแบบ: เสียงจำลอง ข้อมูลตัวอย่าง</span></div>
+</div>
+<dialog id="dlg" aria-label="เลือกโมเดลเสียง"></dialog>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+const P={chat:'<path d="M4 5h16v11H9l-5 4z"/>',agent:'<circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 4-7 8-7s7 2 8 7"/>',team:'<circle cx="8" cy="9" r="3"/><circle cx="17" cy="9" r="3"/><path d="M2 20c.6-4 3-6 6-6s5.400 2 6 6M15 14c4-.6 6.500 1.500 7 5"/>',need:'<path d="M12 3a6 6 0 016 6c0 5 2 7 2 7H4s2-2 2-7a6 6 0 016-6zM10 20h4"/>',voice:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',up:'<path d="M12 19V5M6 11l6-6 6 6"/>',grow:'<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>',x:'<path d="M5 5l14 14M19 5L5 19"/>',ok:'<path d="M4 12.500l5 5L20 6.500"/>',cloud:'<path d="M7 18a4 4 0 010-8 6 6 0 0111.500 1.500A3.300 3.300 0 0118 18z"/>',mac:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6"/>',play:'<path d="M7 4l12 8-12 8z"/>'};
+const ic=n=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+const COL=['#d6246e','#0f7f88','#2a66d0','#c4500a','#3f7d25','#9a6700'];
+
+const seed=()=>({page:'chat',chat:'c1',sub:null,
+ agents:[
+  {id:'a1',n:'เลขา',job:'จัดนัด สรุปอีเมล เตือนก่อนประชุม',c:COL[0],s:0,tools:['ไฟล์','เบราว์เซอร์'],model:'ค่าเริ่มต้นของ Waja',voice:'กันยา (ไทย)',ask:'risk',doing:'สรุปอีเมลเช้านี้',pr:62},
+  {id:'a2',n:'นักวิเคราะห์',job:'อ่านตาราง ทำกราฟ หาตัวเลขที่ผิดปกติ',c:COL[1],s:1,tools:['หน้าจอ','ไฟล์'],model:'ค่าเริ่มต้นของ Waja',voice:'กันยา (ไทย)',ask:'risk'},
+  {id:'a3',n:'คนเขียน',job:'ร่างโพสต์ อีเมล และเอกสารภาษาไทย',c:COL[3],s:2,tools:['ไฟล์'],model:'anthropic',voice:'ไม่อ่านออกเสียง',ask:'risk'},
+  {id:'a4',n:'ช่างโค้ด',job:'แก้โค้ด รันเทสต์ ดูแลเทอร์มินัล',c:COL[2],s:3,tools:['เทอร์มินัล','ไฟล์'],model:'ollama (ในเครื่อง)',voice:'ไม่อ่านออกเสียง',ask:'all',doing:'รันชุดทดสอบ',pr:38}],
+ teams:[{id:'t1',n:'เปิดตัวสินค้า',goal:'ทำหน้าเปิดตัวสินค้าใหม่ พร้อมโพสต์และตัวเลขประกอบ',lead:'a1',mem:['a2','a3','a4'],mode:'par'}],
+ chats:[
+  {id:'c1',t:'กราฟยอดขายธันวา',a:'a2',m:[{me:1,t:'เดือนที่แล้วสาขาไหนขายดีสุด'},{t:'บางนา 398,000 บาท รองลงมาคือลาดพร้าว 341,000 บาท',st:['เปิดตาราง “ยอดขายพฤศจิกา”','เรียงยอดจากมากไปน้อย']}]},
+  {id:'c2',t:'อีเมลที่ต้องตอบวันนี้',a:'a1',m:[{me:1,t:'เช้านี้มีอีเมลอะไรต้องตอบบ้าง'},{t:'กำลังอ่านอยู่ เจอ 3 ฉบับที่รอคำตอบ: ใบเสนอราคา, นัดตรวจงาน และคำถามเรื่องส่งของ',st:['เปิดกล่องจดหมาย','อ่าน 14 ฉบับ']}]},
+  {id:'c3',t:'เทสต์ที่ไม่ผ่าน',a:'a4',m:[{me:1,t:'รันเทสต์ทั้งหมด แล้วแก้ตัวที่ไม่ผ่าน'},{t:'เริ่มรันแล้ว จะแจ้งบนเกาะเมื่อเสร็จ',st:['cargo test --workspace']}]}],
+ asks:[{id:'q1',a:'a4',t:'ลบโฟลเดอร์ target/ ขนาด 4.2 GB',w:'ต้องสร้างใหม่ตอน build ครั้งหน้า',go:'ลบเลย'}],
+ v:{stt:'zip',tts:'kanya',aloud:false,speed:'1',pause:'1.5',key:'space',vok:false,vocab:[['ชีต','Google Sheets'],['ซาฟารี','Safari'],['โฟโต้ชอป','Photoshop']]}});
+let S=seed();
+
+const STT=[
+ {id:'zip',n:'Zipformer Thai',at:'mac',sz:'ราว 157 MB',d:'ไทยล้วน เร็ว ข้อความขึ้นเมื่อจบแต่ละช่วงพูด',en:'—',th:'A−',sp:4},
+ {id:'loma',n:'Lomasub-open',at:'mac',sz:'103 MB',d:'ไทยล้วน ผิดน้อยกว่า Zipformer Thai แต่ช้ากว่า',en:'—',th:'A',sp:3},
+ {id:'turbo',n:'Whisper large-v3 turbo',at:'mac',d:'ราว 100 ภาษา พูดไทยปนอังกฤษได้ ช้ากว่า',en:'A',th:'B+',sp:1},
+ {id:'qwen',n:'Qwen3-ASR',at:'mac',d:'30 ภาษา ช้ากว่า',en:'A',th:'B',sp:2},
+ {id:'groq',n:'Groq Whisper large-v3',at:'cloud',d:'ส่งเสียงไปที่ Groq เมื่อพูดจบ',en:'A',th:'A−',sp:3},
+ {id:'el',n:'ElevenLabs Scribe v2 Realtime',at:'cloud',d:'ส่งเสียงไปที่ ElevenLabs ข้อความขึ้นระหว่างพูด',en:'A',th:'B+',sp:3}];
+const TTS=[
+ {id:'kanya',n:'กันยา (เสียงของ macOS)',at:'mac',sz:'มากับเครื่อง',d:'อ่านภาษาไทย ไม่ต้องดาวน์โหลด',en:'—',th:'มี',sp:4},
+ {id:'super',n:'Supertonic 3',at:'mac',sz:'138.6 MB',d:'31 ภาษา แต่ไม่มีภาษาไทย ใช้กับคำตอบภาษาอังกฤษ',en:'A−',th:'—',sp:3}];
+const BR=[['บางนา',412,1],['ลาดพร้าว',356,1],['เชียงใหม่',291,0],['ขอนแก่น',225,0]];
+
+const ag=id=>S.agents.find(a=>a.id===id);
+const letter=n=>(String(n).match(/[ก-ฮA-Za-z0-9]/)||['ว'])[0].toUpperCase();
+const av=(a,s)=>`<span class="av s${a.s}" style="--c:${a.c}${s?`;--s:${s}px`:''}" aria-hidden="true">${esc(letter(a.n))}</span>`;
+const wave=n=>`<div class="wave" aria-hidden="true">${Array.from({length:n},(_,i)=>`<i style="--h:${(.25+.75*Math.abs(Math.sin(i*1.7)*Math.cos(i*.45))).toFixed(2)};animation-delay:-${(i*137%900)}ms;animation-duration:${520+i*71%460}ms"></i>`).join('')}</div>`;
+const ears=(l,r)=>`<div class="ears"><div>${l}</div><i></i><div>${r}</div></div>`;
+const busy=()=>S.agents.filter(a=>a.doing);
+const steps=(list,at)=>`<ol class="st">${list.map((t,i)=>`<li class="${i<at?'ok':i===at?'now':''}">${i<at?ic('ok'):'<span class="dot"></span>'}${esc(t)}</li>`).join('')}</ol>`;
+
+/* ---------- เกาะ ---------- */
+let view='compact',D={},token=0,hover=false;
+const V={
+ rest:()=>[0,''],
+ compact:()=>{const b=busy(),w=S.asks.length;return[104,ears(b[0]?av(b[0],20):'',w?`<b style="color:var(--gold)">${w} รอ</b>`:b.length>1?`+${b.length-1}`:'')]},
+ peek:()=>[230,ears('Waja',busy().length?`${busy().length} งาน`:'ว่าง')+`<div class="bd">${busy().map(a=>`<div class="row">${av(a,32)}<div class="g"><div style="line-height:1.3">${esc(a.n)} <small>${esc(a.doing)}</small></div><div class="pg" style="color:${a.c==='#2a66d0'?'#6da0ff':a.c};margin-top:6px"><i style="width:${a.pr}%"></i></div></div></div>`).join('')}<p class="hint">กด Space ค้างเพื่อพูด หรือคลิกเพื่อพิมพ์</p></div>`],
+ panel:()=>[370,ears('Waja',busy().length?`${busy().length} งานกำลังทำ`:'พร้อม')+`<div class="bd"><form class="say" data-f="ask"><input id="isl-ask" aria-label="บอกงาน" placeholder="บอกงานที่อยากให้ทำ" autocomplete="off"><button type="button" class="ib mic" data-a="talk" aria-label="พูด">${ic('voice')}</button></form>
+  <div class="chips">${['ทำกราฟยอดขาย','สร้างเอเจนต์ตอบลูกค้า','ให้ทีมเปิดตัวสินค้าเริ่มงาน'].map(t=>`<button class="chip" data-a="say" data-v="${t}">${t}</button>`).join('')}</div>
+  ${S.asks.length?`<button class="row" style="text-align:left" data-a="go" data-v="need"><span style="color:var(--gold)">${ic('need')}</span><span class="g">${esc(ag(S.asks[0].a)?.n||'')} รอคุณตอบ: ${esc(S.asks[0].t)}</span></button>`:''}
+  <div class="row"><div class="g row" style="gap:6px">${S.agents.slice(0,6).map(a=>`<button data-a="chatWith" data-v="${a.id}" aria-label="คุยกับ${esc(a.n)}" title="${esc(a.n)}" style="min-height:44px;display:grid;place-items:center">${av(a,36)}</button>`).join('')}</div><button class="b pri sm" data-a="toggleApp">${ic('grow')}เปิดแอพใหญ่</button></div></div>`],
+ listen:()=>[310,ears('<b style="color:var(--voice)">กำลังฟัง</b>',STT.find(m=>m.id===S.v.stt).n.slice(0,14))+`<div class="bd">${wave(34)}<p class="tx" id="tx"></p><div class="cnt"><i id="cnt"></i></div><p class="hint" style="text-align:center" id="lh">หยุดพูด ${S.v.pause} วินาที แล้ว Waja จะเริ่มทำ</p></div>`],
+ think:()=>[310,ears('กำลังคิด','')+`<div class="bd"><h2>${esc(D.text)}</h2>${D.map?`<p class="hint">เข้าใจว่า “${esc(D.map[0])}” คือ ${esc(D.map[1])}</p>`:''}<div class="pg" style="color:var(--voice)"><i style="width:40%"></i></div></div>`],
+ act:()=>[310,ears(av(ag('a2')||S.agents[0],20)+'นักวิเคราะห์',`${Math.min(D.at+1,D.list.length)} จาก ${D.list.length}`)+`<div class="bd">${steps(D.list,D.at)}<div class="row"><button class="b g" data-a="stop">หยุด</button><button class="b g" data-a="cutin">${ic('voice')}พูดแทรก</button></div></div>`],
+ ask:()=>[330,ears('<b style="color:var(--gold)">รอคุณตอบ</b>','')+`<div class="bd"><h2>ส่งอีเมลนี้เลยไหม</h2><dl class="facts"><dt>ถึง</dt><dd>พี่นุช nuch@example.com</dd><dt>เรื่อง</dt><dd>ยอดขายธันวา${D.bkk?' เฉพาะกรุงเทพ':''}</dd><dt>แนบ</dt><dd>กราฟ 1 รูป</dd></dl><div class="row"><button class="b go g" data-a="allow">ส่งเลย</button><button class="b" data-a="deny">ไม่ส่ง</button></div><p class="hint">${S.v.vok?'พูดว่า “ส่งเลย” หรือกด Enter':'การส่งต้องกดยืนยัน เสียงอย่างเดียวไม่พอ'}</p></div>`],
+ say:()=>[330,ears(S.v.aloud?'<b style="color:var(--voice)">กำลังอ่าน</b>':'<b style="color:var(--ok)">เสร็จแล้ว</b>','')+`<div class="bd"><h2>${esc(D.text)}</h2><div class="row"><button class="b g" data-a="talk">${ic('voice')}พูดต่อ</button><button class="b pri g" data-a="go" data-v="chat">ดูในแชท</button></div></div>`],
+ team:()=>{const t=D.team;return[370,ears(`ทีม${esc(t.n)}`,D.end?'เสร็จ':'กำลังทำ')+`<div class="bd">${D.rows.map(r=>`<div class="row">${av(r.a,34)}<div class="g"><div style="line-height:1.3">${esc(r.a.n)} <small>${esc(r.p>=100?'ส่งงานแล้ว':r.p?r.w:'รอรับงาน')}</small></div><div class="pg" style="color:${r.p>=100?'var(--ok)':'#fff'};margin-top:6px"><i style="width:${r.p}%"></i></div></div></div>`).join('')}<div class="row"><button class="b g" data-a="${D.end?'settle':'stop'}">${D.end?'ปิด':'หยุดทั้งทีม'}</button><button class="b pri g" data-a="go" data-v="team">เปิดทีม</button></div></div>`]}
+};
+const BIG=['panel','listen','think','act','ask','say','team','peek'];
+function show(name,data){
+ if(data)D=data;view=name;
+ const isl=$('#isl'),box=$('#in'),nw=parseInt(getComputedStyle(document.documentElement).getPropertyValue('--notch'));
+ const [extra,html]=V[name](),w=Math.min(nw+extra,innerWidth-16);
+ const n=box.cloneNode(false);n.style.width=w+'px';n.innerHTML=html;box.replaceWith(n);
+ isl.className=BIG.includes(name)?'big':'';
+ isl.style.width=w+'px';isl.style.height=Math.max(32,n.offsetHeight)+'px';
+}
+const held=()=>['listen','think','act','ask','say','team'].includes(view);
+/* ทุกเหตุการณ์ (เมาส์ คลิก หุบ) จบที่ฟังก์ชันเดียว สถานะจึงไม่ขัดกัน */
+function settle(){token++;cursorOff();speechStop();const next=busy().length||S.asks.length?(hover?'peek':'compact'):'rest';show(next)}
+const isl=$('#isl');
+isl.addEventListener('pointerenter',e=>{if(e.pointerType==='touch')return;hover=true;if(view==='compact'||view==='rest')show('peek')});
+isl.addEventListener('pointerleave',()=>{hover=false;setTimeout(()=>{if(!hover&&view==='peek')settle()},220)});
+isl.addEventListener('click',e=>{if(e.target.closest('button,input'))return;if(!held()&&view!=='panel')openPanel()});
+isl.addEventListener('keydown',e=>{if(e.target===isl&&e.key==='Enter'&&!held()){e.preventDefault();e.stopPropagation();openPanel()}});
+document.addEventListener('pointerdown',e=>{if(view==='panel'&&!e.target.closest('#isl'))settle()});
+function openPanel(){show('panel');if(matchMedia('(hover:hover)').matches)$('#isl-ask')?.focus()}
+
+/* ---------- เดสก์ท็อปตัวอย่าง ---------- */
+function sheet(){$('#rows').innerHTML=BR.map(r=>`<tr><td>${r[0]}</td><td>${r[1]},000</td></tr>`).join('');$('#chart').innerHTML='<p>ยังไม่มีกราฟ</p>'}
+function chart(bkk){const r=BR.filter(b=>!bkk||b[2]);$('#chart').innerHTML=r.map(b=>`<div><span>${b[1]}k</span><u></u><span>${b[0]}</span></div>`).join('');requestAnimationFrame(()=>requestAnimationFrame(()=>[...document.querySelectorAll('#chart u')].forEach((u,i)=>u.style.height=r[i][1]/412*100+'px')))}
+function cursor(el,name){const c=$('#cur'),r=el.getBoundingClientRect();c.lastElementChild.textContent=name;c.style.opacity=1;c.style.transform=`translate(${r.left+r.width*.6}px,${r.top+r.height*.5}px)`}
+function cursorOff(){$('#cur').style.opacity=0;document.querySelectorAll('#rows tr').forEach(t=>t.className='')}
+
+/* ---------- พูด ---------- */
+const SALES='เอายอดขายในชีตทำกราฟ แล้วส่งให้พี่นุช';
+async function listen(words){
+ const my=++token;speechStop();show('listen');let t='';
+ /* โมเดลแบบสตรีมขึ้นทีละคำ โมเดลอื่นขึ้นทีละช่วงพูด */
+ const live=S.v.stt==='el',parts=live?words.match(/\S{1,5}|\s/g):words.match(/\S+\s?/g);
+ for(const p of parts||[]){await wait(live?110:Math.min(1500,500+p.length*45));if(my!==token)return false;t+=p;const tx=$('#tx');if(tx)tx.textContent=t}
+ const ms=+S.v.pause*1000,c=$('#cnt');c?.animate([{transform:'scaleX(0)'},{transform:'scaleX(1)'}],{duration:ms,fill:'forwards'});
+ await wait(ms);return my===token;
+}
+async function talk(text=SALES){closeApp();if(await listen(text))command(text)}
+function command(text){
+ text=text.trim();if(!text)return;
+ if(/สร้างเอเจนต์/.test(text)){settle();const n=text.replace(/.*สร้างเอเจนต์(ที่|สำหรับ)?/,'').trim();S.sub={k:'agent',pre:{n:n?n.slice(0,24):'',job:/ลูกค้า/.test(n)?'ตอบคำถามลูกค้าเรื่องสินค้า ราคา และการส่งของ':''}};return openApp('agent')}
+ const t=S.teams.find(t=>text.includes(t.n));if(/ทีม/.test(text)&&t)return runTeam(t.id);
+ if(/กราฟ|ยอดขาย/.test(text))return sales(text,false);
+ other(text);
+}
+async function other(text){const my=++token;closeApp();show('think',{text});await wait(1100);if(my!==token)return;const r='รับเรื่องไว้แล้ว ต้นแบบนี้ทำจริงได้เฉพาะงานตัวอย่าง';S.chats.unshift({id:'c'+Date.now(),t:text.slice(0,40),a:'a1',m:[{me:1,t:text},{t:r}]});S.chat=S.chats[0].id;show('say',{text:r});speak(r)}
+async function sales(text,bkk,prev){
+ const my=++token,ok=()=>my===token;closeApp();sheet();
+ const v=S.v.vocab.find(x=>text.includes(x[0]));show('think',{text,map:v});await wait(1300);if(!ok())return;
+ const list=['อ่านตารางยอดขายธันวา',bkk?'ทำกราฟเฉพาะสาขากรุงเทพ':'ทำกราฟแท่ง 4 สาขา','ร่างอีเมลถึงพี่นุช'],d={list,at:0,bkk,text,prev};
+ show('act',d);const rows=[...document.querySelectorAll('#rows tr')];
+ for(const[i,r]of rows.entries()){if(bkk&&!BR[i][2])continue;cursor(r.cells[1],'นักวิเคราะห์');await wait(480);if(!ok())return;r.className='on'}
+ d.at=1;show('act',d);cursor($('#chart'),'นักวิเคราะห์');await wait(700);if(!ok())return;chart(bkk);await wait(1500);if(!ok())return;
+ d.at=2;show('act',d);await wait(1400);if(!ok())return;cursorOff();show('ask',d);
+}
+function finish(sent){
+ const total=D.bkk?'768,000':'1,284,000',t=sent?`ส่งให้พี่นุชแล้ว ยอดรวม ${total} บาท บางนาสูงสุด`:'ไม่ได้ส่ง เก็บร่างอีเมลไว้ให้ในแชท';
+ const c=S.chats.find(c=>c.id==='c1');if(D.prev)c.m.push({me:1,t:D.prev});c.m.push({me:1,t:D.text},{t,st:[...D.list,sent?'ส่งอีเมล (คุณอนุญาต)':'ไม่ได้ส่ง (คุณไม่อนุญาต)']});S.chat='c1';
+ token++;show('say',{text:t});speak(t);
+}
+function speechStop(){try{speechSynthesis.cancel()}catch{}}
+function speak(t,force){if(!S.v.aloud&&!force)return;try{const u=new SpeechSynthesisUtterance(t);const th=/[ก-๙]/.test(t);u.lang=th?'th-TH':'en-US';const v=speechSynthesis.getVoices().find(v=>v.lang.replace('_','-')===u.lang);if(v)u.voice=v;u.rate=+S.v.speed;speechSynthesis.cancel();speechSynthesis.speak(u)}catch{}}
+
+/* ---------- ทีม ---------- */
+async function runTeam(id){
+ const t=S.teams.find(t=>t.id===id);if(!t)return;const my=++token,ok=()=>my===token;closeApp();
+ const W={a2:'หาตัวเลขประกอบ',a3:'ร่างโพสต์เปิดตัว',a4:'ทำหน้าเว็บ'},L=ag(t.lead);
+ const rows=[{a:L,w:'แบ่งงานให้ทีม',p:8},...t.mem.filter(m=>ag(m)).map(m=>({a:ag(m),w:W[m]||'ทำส่วนของตัวเอง',p:0}))],d={team:t,rows};show('team',d);
+ await wait(1100);if(!ok())return;rows[0].p=30;
+ for(let k=0;;k++){const r=rows.slice(1).filter(x=>x.p<100);if(!r.length)break;(t.mode==='seq'?r.slice(0,1):r).forEach((x,i)=>x.p=Math.min(100,x.p+(t.mode==='seq'?34:13+(i*7+k*5)%12)));paintTeam(d);await wait(620);if(!ok())return}
+ rows[0].w='รวมงานทุกคน';for(const p of[60,85,100]){rows[0].p=p;paintTeam(d);await wait(600);if(!ok())return}
+ d.end=true;show('team',d);
+}
+function paintTeam(d){const el=[...document.querySelectorAll('#in .bd>.row')];d.rows.forEach((r,i)=>{const e=el[i];if(!e)return;e.querySelector('small').textContent=r.p>=100?'ส่งงานแล้ว':r.p?r.w:'รอรับงาน';const b=e.querySelector('.pg');b.style.color=r.p>=100?'var(--ok)':'#fff';b.firstElementChild.style.width=r.p+'%'})}
+
+/* ---------- หน้าต่างใหญ่ ---------- */
+const EASE='cubic-bezier(.3,1,.3,1)',calm=matchMedia('(prefers-reduced-motion:reduce)');
+function morph(open){const a=$('#app').getBoundingClientRect(),i=isl.getBoundingClientRect(),from=`inset(${-(a.top-i.top)}px ${a.right-i.right}px ${a.bottom-i.bottom}px ${i.left-a.left}px round 0 0 24px 24px)`,to='inset(-60px -60px -120px -60px round 16px)',k=[{clipPath:from},{clipPath:to}],o=[{opacity:1},{opacity:0}];if(!open){k.reverse();o.reverse()}const opt={duration:calm.matches?1:open?520:300,easing:EASE};$('#cover').animate(o,opt);return $('#app').animate(k,opt).finished}
+function openApp(p){if(p)S.page=p;const a=$('#app'),was=!a.hidden;a.hidden=false;draw();const done=!held()||view==='say'||(view==='team'&&D.end);hover=false;if(!was)morph(true);if(done)settle();demoLabel()}
+function closeApp(){const a=$('#app');if(a.hidden||a.dataset.c)return;a.dataset.c=1;morph(false).finally(()=>{a.hidden=true;delete a.dataset.c;demoLabel()})}
+const demoLabel=()=>$('#demo [data-a=toggleApp]').textContent=$('#app').hidden?'เปิดแอพใหญ่':'หุบเป็นเกาะ';
+const NAV=[['chat','แชท'],['agent','เอเจนต์'],['team','ทีม'],['need','รอคุณตอบ'],['voice','เสียง']];
+function draw(){
+ $('#side').innerHTML=`<div class="hd">Waja<button class="ib" style="background:none" data-a="toggleApp" aria-label="หุบกลับเป็นเกาะ" title="หุบกลับเป็นเกาะ">${ic('up')}</button></div>`+NAV.map(([k,t])=>`<button class="nav ${S.page===k?'on':''}" data-a="go" data-v="${k}" ${S.page===k?'aria-current="page"':''}>${ic(k)}${t}${k==='need'&&S.asks.length?`<em>${S.asks.length}</em>`:''}</button>`).join('')+`<h3>แชทล่าสุด</h3>`+S.chats.map(c=>`<button class="cv ${S.page==='chat'&&S.chat===c.id?'on':''}" data-a="chat" data-v="${c.id}">${av(ag(c.a)||S.agents[0],26)}<span>${esc(c.t)}</span></button>`).join('');
+ $('#page').innerHTML=PG[S.page]();$('#page').scrollTop=0;const l=$('#log');if(l)l.scrollTop=l.scrollHeight;if(S.sub?.k==='agent')preA();if(S.sub?.k==='team')preT();
+}
+const askCard=q=>`<div class="askc"><div class="row">${av(ag(q.a)||S.agents[0],32)}<b>${esc(ag(q.a)?.n||'')} ขออนุญาต</b></div><div><b>${esc(q.t)}</b><p class="sub">${esc(q.w)}</p></div><div class="row"><button class="b pri" data-a="qyes" data-v="${q.id}">${esc(q.go)}</button><button class="b" style="background:none;box-shadow:inset 0 0 0 1px var(--mute)" data-a="qno" data-v="${q.id}">ไม่อนุญาต</button></div></div>`;
+const bars=n=>`<span class="sp" role="img" aria-label="ความเร็ว ${n} จาก 4">${[1,2,3,4].map(i=>`<i class="${i<=n?'y':''}" style="height:${i*4}px"></i>`).join('')}</span>`;
+const PG={
+ chat(){const c=S.chats.find(c=>c.id===S.chat)||S.chats[0],a=ag(c.a)||S.agents[0];return`<div class="chat"><header>${av(a,40)}<div class="g"><b>${esc(a.n)}</b><small>${a.doing?'กำลัง'+esc(a.doing):'ว่าง'} · ${esc(a.model)}</small></div><select id="pickchat" class="tf" aria-label="เลือกแชท">${S.chats.map(x=>`<option value="${x.id}" ${x.id===c.id?'selected':''}>${esc(x.t)}</option>`).join('')}</select><button class="b sm" data-a="newchat">แชทใหม่</button></header>
+ <div id="log">${c.m.map(m=>m.me?`<div class="me ${m.q?'q':''}">${esc(m.t)}${m.q?'<br><small>เข้าคิว จะอ่านในขั้นถัดไป</small>':''}</div>`:`<div class="bot">${m.st?`<details><summary>ทำไป ${m.st.length} ขั้น</summary><ul>${m.st.map(s=>`<li>${esc(s)}</li>`).join('')}</ul></details>`:''}<div>${esc(m.t)}</div></div>`).join('')}${S.asks.filter(q=>q.a===a.id).map(askCard).join('')}</div>
+ <form class="cmp" data-f="chat"><div class="say"><input id="chat-in" aria-label="ข้อความ" placeholder="${a.doing?'บอกเพิ่มได้ระหว่างที่ทำอยู่':'พิมพ์ถึง'+esc(a.n)}" autocomplete="off"><button class="ib" aria-label="ส่ง" style="background:var(--ink);color:var(--paper)">${ic('up')}</button></div><button type="button" class="ib mic" data-a="talk" aria-label="พูด">${ic('voice')}</button></form></div>`},
+ agent(){if(S.sub?.k==='agent')return agentForm();return`<div class="pad"><div class="top"><h1>เอเจนต์</h1><button class="b pri" data-a="newAgent">สร้างเอเจนต์</button></div><p class="sub">แต่ละตัวมีงานประจำ โมเดล เสียง และสิ่งที่แตะได้ของตัวเอง เรียกชื่อมันตอนพูดก็ได้ เช่น “ให้คนเขียนร่างโพสต์”</p><div class="crew">${S.agents.map(a=>`<div class="ag">${av(a)}<b>${esc(a.n)}</b><p>${esc(a.job)}</p><div>${a.doing?`<span class="on-now">กำลัง${esc(a.doing)}</span>`:`<span class="sub" style="font-size:14px">ใช้ได้: ${esc(a.tools.join(', ')||'คุยอย่างเดียว')}</span>`}<div class="row"><button class="b sm" data-a="chatWith" data-v="${a.id}">คุย</button><button class="b sm" data-a="editAgent" data-v="${a.id}">แก้ไข</button></div></div></div>`).join('')}</div></div>`},
+ team(){if(S.sub?.k==='team')return teamForm();return`<div class="pad"><div class="top"><h1>ทีม</h1><button class="b pri" data-a="newTeam">สร้างทีม</button></div><p class="sub">คุณคุยกับหัวหน้าทีมคนเดียว หัวหน้าแบ่งงาน แล้วรวมผลกลับมาให้</p>${S.teams.map(t=>`<section class="tm"><div class="top"><div class="g"><h2>${esc(t.n)}</h2><p class="sub">${esc(t.goal)}</p></div><button class="b sm" data-a="editTeam" data-v="${t.id}">แก้ไข</button><button class="b pri sm" data-a="runTeam" data-v="${t.id}">${ic('play')}เริ่มงาน</button></div>${flow(t)}</section>`).join('')}</div>`},
+ need(){return`<div class="pad"><h1 style="font-size:32px;line-height:1.15">รอคุณตอบ</h1>${S.asks.length?S.asks.map(askCard).join(''):'<p class="sub">ไม่มีเรื่องค้าง เมื่อเอเจนต์ต้องขออนุญาต เรื่องจะขึ้นที่นี่และบนเกาะ</p>'}<div class="set"><h2>เรื่องที่ต้องถามทุกครั้ง</h2>${[['ส่งหรือโพสต์ในชื่อคุณ','อีเมล ข้อความ โพสต์'],['ลบของที่กู้คืนไม่ได้','ไฟล์ แชท ข้อมูลในแอพ'],['จ่ายเงิน','Waja เตรียมให้ถึงหน้าสุดท้าย คุณเป็นคนกดเอง']].map(r=>`<div class="sr"><div><b>${r[0]}</b><p>${r[1]}</p></div></div>`).join('')}</div></div>`},
+ voice(){const v=S.v,s=STT.find(m=>m.id===v.stt),t=TTS.find(m=>m.id===v.tts),card=(k,h,m)=>`<div class="md"><div class="row"><span class="g">${h}</span><button class="b sm" style="background:var(--paper)" data-a="pick" data-v="${k}">เปลี่ยน</button></div><b>${m.n}</b><div class="row">${ic(m.at)}${m.at==='mac'?'อยู่ในเครื่องนี้':'ส่งเสียงขึ้นคลาวด์'}${m.sz?' · '+m.sz:''}</div><div class="gr"><span>ไทย <strong>${m.th}</strong></span><span>อังกฤษ <strong>${m.en}</strong></span><span>เร็ว${bars(m.sp)}</span></div></div>`,seg=(k,o,u='')=>`<div class="seg" role="group">${o.map(x=>`<button data-a="setv" data-v="${k}:${x[0]}" class="${v[k]===x[0]?'on':''}" aria-pressed="${v[k]===x[0]}">${x[1]}${u}</button>`).join('')}</div>`,sw=(k,l)=>`<button class="sw" role="switch" aria-checked="${v[k]}" aria-label="${l}" data-a="flip" data-v="${k}"></button>`;
+ return`<div class="pad"><h1 style="font-size:32px;line-height:1.15">เสียง</h1><div class="two">${card('stt','ฟังเสียงพูด',s)}${card('tts','เสียงตอบ',t)}</div>
+ <section class="set"><h2>ตอนพูด</h2><div class="sr"><div><b>เว้นเงียบก่อนส่ง</b><p>เลือกนานขึ้นถ้าพูดช้าหรือหยุดคิดบ่อย</p></div>${seg('pause',['0.5','1','1.5','2','3'].map(x=>[x,x]),' วิ')}</div><div class="sr"><div><b>ปุ่มกดค้างเพื่อพูด</b><p>ในแอพจริงใช้ได้ทุกหน้าจอ ต้นแบบนี้ใช้ Space</p></div>${seg('key',[['space','⌥ Space'],['fn','fn'],['cmd','⌘ ขวา']])}</div></section>
+ <section class="set"><h2>คำที่ Waja ต้องรู้จัก</h2><p class="sub">${s.en==='—'?esc(s.n)+' เขียนเป็นไทยทั้งหมด จึงต้องจับคู่ชื่อแอพและชื่อคนที่เป็นภาษาอังกฤษ':'ช่วยให้ชื่อเฉพาะถูกทุกครั้ง'}</p><div class="chips" style="margin:12px 0">${v.vocab.map((x,i)=>`<span class="vc">${esc(x[0])} = <b>${esc(x[1])}</b><button data-a="delv" data-v="${i}" aria-label="ลบ ${esc(x[0])}">${ic('x')}</button></span>`).join('')}</div><form class="vf" data-f="vocab"><input class="tf" id="vo-a" style="width:auto" aria-label="คำที่พูด" placeholder="คำที่พูด เช่น สแล็ก"><input class="tf" id="vo-b" style="width:auto" aria-label="หมายถึง" placeholder="หมายถึง เช่น Slack"><button class="b">เพิ่มคำ</button></form></section>
+ <section class="set"><h2>ตอนตอบ</h2><div class="sr"><div><b>อ่านคำตอบออกเสียง</b><p>เฉพาะงานที่สั่งด้วยเสียง พูดแทรกเมื่อไรก็หยุดทันที</p></div>${sw('aloud','อ่านคำตอบออกเสียง')}</div><div class="sr"><div><b>ความเร็ว</b><p>ต้นแบบนี้อ่านด้วยเสียงที่มีในเครื่องคุณ</p></div><button class="b sm" data-a="hear">${ic('play')}ลองฟัง</button>${seg('speed',['0.75','1','1.25','1.5'].map(x=>[x,x]),'×')}</div><div class="sr"><div><b>ยืนยันเรื่องสำคัญด้วยเสียง</b><p>ปิดไว้ก่อน เพราะเสียงคนอื่นหรือเสียงจากวิดีโออาจสั่งแทนคุณได้</p></div>${sw('vok','ยืนยันเรื่องสำคัญด้วยเสียง')}</div></section></div>`}
+};
+/* ฟอร์มเอเจนต์ */
+const TOOLS=['หน้าจอ','เทอร์มินัล','ไฟล์','เบราว์เซอร์'],MODELS=['ค่าเริ่มต้นของ Waja','anthropic','gemini','ollama (ในเครื่อง)'],VOICES=['กันยา (ไทย)','Supertonic 3 (อังกฤษ)','ไม่อ่านออกเสียง'];
+const radio=(n,o,c)=>o.map(([v,t])=>`<label><input type="radio" name="${n}" value="${v}" ${v===c?'checked':''}>${t}</label>`).join('');
+const opt=(l,c)=>l.map(x=>`<option ${x===c?'selected':''}>${x}</option>`).join('');
+const TPL=[['ตอบลูกค้า','ตอบคำถามเรื่องสินค้า ราคา และการส่งของ'],['ตามข่าว','อ่านข่าวในวงการทุกเช้า แล้วสรุป 5 ข้อ'],['ตรวจบิล','เทียบใบแจ้งหนี้กับใบสั่งซื้อ แล้วบอกจุดที่ไม่ตรง']];
+function agentForm(){const e=S.sub.id&&ag(S.sub.id),a=e||{n:'',job:'',tools:['ไฟล์'],model:MODELS[0],voice:VOICES[0],ask:'risk',...S.sub.pre};
+ return`<div class="pad"><div class="top"><h1>${e?'แก้ไข'+esc(e.n):'สร้างเอเจนต์'}</h1><button class="b" data-a="back">ยกเลิก</button></div><form class="f" data-f="agent"><div class="fl">
+ ${e?'':`<div class="t"><span>เริ่มจากตัวอย่าง</span><div class="chips">${TPL.map((t,i)=>`<button type="button" class="chip" data-a="tpl" data-v="${i}">${t[0]}</button>`).join('')}</div></div>`}
+ <label class="t">ชื่อที่ใช้เรียก<input class="tf" id="ag-n" maxlength="24" value="${esc(a.n)}" placeholder="เช่น ฝ่ายบัญชี" autocomplete="off"></label>
+ <label class="t">งานประจำ<span>เขียนเหมือนบอกคนใหม่ในทีม</span><textarea class="tf" id="ag-j" maxlength="400">${esc(a.job)}</textarea></label>
+ <fieldset class="t"><legend style="padding:0 0 6px">แตะอะไรได้บ้าง</legend><div class="pk">${TOOLS.map(t=>`<label><input type="checkbox" name="tool" value="${t}" ${a.tools.includes(t)?'checked':''}>${t}</label>`).join('')}</div></fieldset>
+ <fieldset class="t"><legend style="padding:0 0 6px">ถามก่อนทำ</legend><div class="pk">${radio('ask',[['risk','เฉพาะส่ง ลบ จ่าย'],['all','ทุกอย่างที่แก้ไขของ']],a.ask)}</div></fieldset>
+ <div class="two"><label class="t">โมเดล<select class="tf" id="ag-m">${opt(MODELS,a.model)}</select></label><label class="t">เสียงตอบ<select class="tf" id="ag-v">${opt(VOICES,a.voice)}</select></label></div>
+ <p class="err" id="ag-e" role="alert"></p><div class="row"><button class="b pri">${e?'บันทึก':'สร้าง'}</button>${e?`<button type="button" class="b" data-a="delAgent" data-v="${e.id}">ลบเอเจนต์</button>`:''}</div></div><div class="pre" id="ag-p"></div></form></div>`}
+function look(){const e=S.sub.id&&ag(S.sub.id),i=S.agents.length;return e?{c:e.c,s:e.s}:{c:COL[i%COL.length],s:i%5}}
+function preA(){const n=$('#ag-n').value.trim()||'เอเจนต์ใหม่',a={...look(),n};$('#ag-p').innerHTML=`<div class="mini">${av(a,30)}<div>${esc(n)}<small>กำลังทำงานแรก</small></div></div>${av(a).replace('class="av','class="av xl')}<p>พูดว่า “ให้${esc(n)}…”<br>แล้วงานจะไปถึงตัวนี้</p>`}
+/* ฟอร์มทีม */
+const nd=a=>`<div class="nd">${av(a,48)}<span>${esc(a.n)}</span></div>`;
+function flow(t){const L=ag(t.lead)||S.agents[0],m=t.mem.map(ag).filter(Boolean);return`<div class="flow"><div class="nd">${av(L,56)}<b>${esc(L.n)}</b><span class="sub">แบ่งงาน</span></div><span class="ar"></span><div><div class="mem">${m.map(nd).join('')||'<span class="sub">ยังไม่มีลูกทีม</span>'}</div><p class="sub" style="text-align:center;font-size:14px;margin:6px auto 0">${t.mode==='seq'?'ทำต่อกันทีละคน':'ทำพร้อมกัน'}</p></div><span class="ar"></span><div class="nd">${av(L,56)}<b>${esc(L.n)}</b><span class="sub">รวมผล</span></div></div>`}
+function teamForm(){const e=S.sub.id&&S.teams.find(t=>t.id===S.sub.id),t=e||{n:'',goal:'',lead:S.agents[0].id,mem:[],mode:'par'};
+ return`<div class="pad"><div class="top"><h1>${e?'แก้ไขทีม'+esc(e.n):'สร้างทีม'}</h1><button class="b" data-a="back">ยกเลิก</button></div><form class="fl" data-f="team"><div class="two"><label class="t">ชื่อทีม<input class="tf" id="tm-n" maxlength="30" value="${esc(t.n)}" placeholder="เช่น ปิดงบสิ้นเดือน" autocomplete="off"></label><label class="t">หัวหน้าทีม<select class="tf" id="tm-l">${S.agents.map(a=>`<option value="${a.id}" ${a.id===t.lead?'selected':''}>${esc(a.n)}</option>`).join('')}</select></label></div>
+ <label class="t">ผลที่อยากได้<textarea class="tf" id="tm-g" maxlength="400">${esc(t.goal)}</textarea></label>
+ <fieldset class="t"><legend style="padding:0 0 6px">ลูกทีม</legend><div class="pk">${S.agents.map(a=>`<label><input type="checkbox" name="mem" value="${a.id}" ${t.mem.includes(a.id)?'checked':''}>${av(a,26)}${esc(a.n)}</label>`).join('')}</div></fieldset>
+ <fieldset class="t"><legend style="padding:0 0 6px">วิธีทำงาน</legend><div class="pk">${radio('mode',[['par','ทำพร้อมกัน'],['seq','ทำต่อกันทีละคน']],t.mode)}</div></fieldset><div id="tm-p"></div><p class="err" id="tm-e" role="alert"></p><div class="row"><button class="b pri">${e?'บันทึก':'สร้างทีม'}</button>${e?`<button type="button" class="b" data-a="delTeam" data-v="${e.id}">ลบทีม</button>`:''}</div></form></div>`}
+const readT=()=>{const lead=$('#tm-l').value;return{n:$('#tm-n').value.trim(),goal:$('#tm-g').value.trim(),lead,mem:[...document.querySelectorAll('[name=mem]:checked')].map(x=>x.value).filter(x=>x!==lead),mode:$('[name=mode]:checked').value}};
+const preT=()=>$('#tm-p').innerHTML=flow(readT());
+
+/* ตัวเลือกโมเดลเสียง */
+let pk={k:'stt',at:'all',q:''};
+function drawPick(){const L=pk.k==='stt'?STT:TTS;$('#dlg').innerHTML=`<div class="hd"><div class="row"><h2 class="g">${pk.k==='stt'?'ฟังเสียงพูด':'เสียงตอบ'}</h2><button class="ib" data-a="unpick" aria-label="ปิด">${ic('x')}</button></div><div class="vf"><input class="tf" id="pk-q" style="width:auto" aria-label="ค้นหาโมเดล" placeholder="ค้นหาโมเดล" value="${esc(pk.q)}"><div class="seg">${[['all','ทั้งหมด'],['mac','ในเครื่อง'],['cloud','คลาวด์']].map(o=>`<button data-a="pkat" data-v="${o[0]}" class="${pk.at===o[0]?'on':''}">${o[1]}</button>`).join('')}</div></div></div><div id="pk-l"></div>`;listPick(L)}
+function listPick(L=pk.k==='stt'?STT:TTS){const r=L.filter(m=>(pk.at==='all'||m.at===pk.at)&&m.n.toLowerCase().includes(pk.q.toLowerCase()));$('#pk-l').innerHTML=r.map(m=>`<button class="mo ${S.v[pk.k]===m.id?'on':''}" data-a="choose" data-v="${m.id}">${ic(S.v[pk.k]===m.id?'ok':m.at)}<div><b>${m.n}</b><p>${m.d}${m.sz?' · '+m.sz:''}</p></div><div class="gr"><span>ไทย <strong>${m.th}</strong></span><span>อังกฤษ <strong>${m.en}</strong></span>${bars(m.sp)}</div></button>`).join('')||'<p class="sub" style="padding:24px 20px">ไม่มีโมเดลที่ตรงกัน</p>'}
+
+const re=()=>{const y=$('#page').scrollTop;draw();$('#page').scrollTop=y};
+const A={
+ talk:()=>talk(),say:t=>command(t),stop:()=>{const f=view==='act';settle();if(f)sheet()},settle,
+ cutin:async()=>{const t='เอาเฉพาะสาขากรุงเทพ',prev=D.prev||D.text;cursorOff();if(await listen(t))sales(t,true,prev)},
+ allow:()=>finish(true),deny:()=>finish(false),runTeam,
+ rest:()=>{closeApp();token++;cursorOff();show('rest')},
+ toggleApp:()=>$('#app').hidden?openApp():closeApp(),
+ go:p=>{S.sub=null;openApp(p)},chat:id=>{S.chat=id;S.page='chat';draw()},
+ chatWith:id=>{let c=S.chats.find(c=>c.a===id);if(!c){c={id:'c'+Date.now(),t:'คุยกับ'+ag(id).n,a:id,m:[]};S.chats.unshift(c)}S.chat=c.id;S.sub=null;openApp('chat')},
+ newchat:()=>{const c=S.chats.find(c=>c.id===S.chat);S.chats.unshift({id:'c'+Date.now(),t:'แชทใหม่',a:c.a,m:[]});S.chat=S.chats[0].id;draw();$('#chat-in').focus()},
+ newAgent:()=>{S.sub={k:'agent'};draw();$('#ag-n').focus()},editAgent:id=>{S.sub={k:'agent',id};draw()},newTeam:()=>{S.sub={k:'team'};draw();$('#tm-n').focus()},editTeam:id=>{S.sub={k:'team',id};draw()},back:()=>{S.sub=null;draw()},
+ tpl:i=>{$('#ag-n').value=TPL[i][0];$('#ag-j').value=TPL[i][1];preA()},
+ delAgent:id=>{if(S.agents.length<2)return $('#ag-e').textContent='ต้องเหลือเอเจนต์อย่างน้อยหนึ่งตัว';if(S.teams.some(t=>t.lead===id))return $('#ag-e').textContent='ตัวนี้เป็นหัวหน้าทีมอยู่ เปลี่ยนหัวหน้าทีมก่อน';S.agents=S.agents.filter(a=>a.id!==id);S.teams.forEach(t=>t.mem=t.mem.filter(m=>m!==id));S.asks=S.asks.filter(q=>q.a!==id);S.sub=null;draw();settle()},
+ delTeam:id=>{S.teams=S.teams.filter(t=>t.id!==id);S.sub=null;draw()},
+ qyes:id=>ansq(id,true),qno:id=>ansq(id,false),
+ setv:x=>{const[k,v]=x.split(':');S.v[k]=v;re()},flip:k=>{S.v[k]=!S.v[k];re()},delv:i=>{S.v.vocab.splice(i,1);re()},hear:()=>speak(S.v.tts==='kanya'?'ส่งให้พี่นุชแล้ว ยอดรวมหนึ่งล้านสองแสนแปดหมื่นสี่พันบาท':'Sent. The December total is 1,284,000 baht.',true),
+ pick:k=>{pk={k,at:'all',q:''};drawPick();$('#dlg').showModal()},unpick:()=>$('#dlg').close(),pkat:v=>{pk.at=v;drawPick()},choose:id=>{S.v[pk.k]=id;$('#dlg').close();re()}
+};
+function ansq(id,y){const q=S.asks.find(q=>q.id===id);if(!q)return;S.asks=S.asks.filter(x=>x!==q);const c=S.chats.find(c=>c.a===q.a);c?.m.push({t:(y?'ได้รับอนุญาตแล้ว: ':'ไม่ได้ทำ: ')+q.t});draw();if(!held())settle()}
+const F={
+ ask:()=>command($('#isl-ask').value),
+ vocab:()=>{const a=$('#vo-a').value.trim(),b=$('#vo-b').value.trim();if(a&&b){S.v.vocab.push([a,b]);re()}},
+ chat:()=>{const i=$('#chat-in'),t=i.value.trim();if(!t)return;const c=S.chats.find(c=>c.id===S.chat),a=ag(c.a);if(!c.m.length)c.t=t.slice(0,40);c.m.push({me:1,t,q:!!a?.doing});draw();$('#chat-in').focus();if(a?.doing)return;setTimeout(()=>{c.m.push({t:'รับทราบ นี่คือคำตอบตัวอย่างของต้นแบบ ของจริงจะมาจากโมเดลที่ตั้งให้'+(a?.n||'')});if(S.page==='chat'&&S.chat===c.id&&!$('#app').hidden){const k=$('#chat-in').value;draw();$('#chat-in').value=k;$('#chat-in').focus()}},900)},
+ agent:()=>{const n=$('#ag-n').value.trim(),job=$('#ag-j').value.trim(),id=S.sub.id,err=t=>$('#ag-e').textContent=t;if(!n)return err('ตั้งชื่อก่อน จะได้เรียกถูกตัว');if(S.agents.some(a=>a.n===n&&a.id!==id))return err('มีชื่อนี้แล้ว ใช้ชื่ออื่นเพื่อไม่ให้เรียกสลับกัน');if(!job)return err('บอกงานประจำสักหนึ่งประโยค');
+  const d={n,job,...look(),tools:[...document.querySelectorAll('[name=tool]:checked')].map(x=>x.value),ask:$('[name=ask]:checked').value,model:$('#ag-m').value,voice:$('#ag-v').value};if(id)Object.assign(ag(id),d);else S.agents.push({id:'a'+Date.now(),...d});S.sub=null;draw()},
+ team:()=>{const d=readT(),err=t=>$('#tm-e').textContent=t;if(!d.n)return err('ตั้งชื่อทีมก่อน');if(!d.goal)return err('บอกผลที่อยากได้จากทีมนี้');if(!d.mem.length)return err('เลือกลูกทีมอย่างน้อยหนึ่งตัว นอกจากหัวหน้า');const e=S.teams.find(t=>t.id===S.sub.id);if(e)Object.assign(e,d);else S.teams.push({id:'t'+Date.now(),...d});S.sub=null;draw()}
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)A[b.dataset.a]?.(b.dataset.v)});
+document.addEventListener('submit',e=>{const f=e.target.dataset.f;if(f){e.preventDefault();F[f]()}});
+document.addEventListener('input',e=>{const t=e.target;if(t.id==='ag-n')preA();if(t.closest('[data-f=team]'))preT();if(t.id==='pk-q'){pk.q=t.value;listPick()}});
+document.addEventListener('change',e=>{if(e.target.id==='pickchat')A.chat(e.target.value)});
+/* กดค้างเพื่อพูด */
+let hold=false;
+const typing=t=>t.closest?.('input,textarea,select,button,summary,dialog');
+addEventListener('keydown',e=>{
+ if(e.code==='Space'&&!typing(e.target)){e.preventDefault();if(!e.repeat&&!hold){hold=true;talk()}}
+ if(e.key==='Enter'&&view==='ask'&&!typing(e.target)){e.preventDefault();finish(true)}
+ if(e.key==='Escape'&&!$('#dlg').open){if(held()||view==='panel')A.stop();else if(!$('#app').hidden)closeApp()}
+});
+addEventListener('keyup',e=>{if(e.code==='Space')hold=false});
+addEventListener('resize',()=>show(view));
+setInterval(()=>{busy().forEach(a=>a.pr=Math.min(94,a.pr+1))},2600);
+const tick=()=>{const d=new Date();$('#clock').innerHTML=`<b style="font-weight:500">${d.toLocaleDateString('th-TH',{weekday:'short',day:'numeric',month:'short'})} </b>${d.toLocaleTimeString('th-TH',{hour:'2-digit',minute:'2-digit'})}`};tick();setInterval(tick,15000);
+const hot=window.claude?.hot;hot?.snapshot?.(()=>S);
+const start=d=>{if(d?.agents)S=d;sheet();show('compact');setTimeout(()=>{if(view==='compact'&&$('#app').hidden)show('peek');setTimeout(()=>{if(view==='peek'&&!hover)settle()},3200)},700)};
+hot?.ready?hot.ready(start):start(hot?.data);
+document.fonts?.ready.then(()=>show(view));
+}
+</script>
+</body>
+</html>
