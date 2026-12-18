@@ -8,7 +8,8 @@ use std::time::Duration;
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, timeout};
-use waja_ai_replay::{Reply, chat_text, chat_tool_calls, status};
+use waja_ai::Transport;
+use waja_ai_replay::{CassetteTransport, Reply, chat_text, chat_tool_calls, script, status};
 use waja_core::app::Source;
 use waja_core::boot::Table;
 use waja_core::commands::{self, Command};
@@ -18,13 +19,13 @@ use waja_core::testing::{Lines, run};
 use waja_core::{App, kernel, paths, ui};
 use waja_ext::gate::{self, Approve};
 use waja_ext::tools::{self, Tool, ToolResult};
-use waja_ext::{agent, chat, commands as life, input, session, terminal};
+use waja_ext::{agent, chat, commands as life, input, llm, session, terminal};
 use waja_plugins::front::{self, Channel, Open};
 use waja_protocol::{Allow, Ask, FromWaja, Hint, Reason, Step, StepState, ToWaja, Why, decode_from, encode_to};
 use waja_util::{Cancel, Error, Result};
 
 use crate::schema;
-use crate::support::{T, again, beside, lock_comes_free, start_with};
+use crate::support::{T, URL, again, beside, lock_comes_free, start_with};
 
 const TABLE: Table = Table {
     modules: waja_ext::MODULES,
@@ -1223,6 +1224,40 @@ fn the_scrollback_says_why_a_turn_failed() {
     ];
     wanted.extend(answered(Why::Message, "b"));
     assert_eq!(t.app.state::<Wire>().sent()[1..], wanted);
+}
+
+#[test]
+fn no_key_of_the_provider_reaches_the_front_end_or_the_chat() {
+    const KEY: &str = "sk-SECRETKEY12345";
+    let refused = || status(401, &format!("Incorrect API key provided: {KEY}"));
+    let mut broken = chat_text("so far");
+    let event = json!({"error": {"message": format!("{KEY} was taken back"), "code": 401}});
+    broken.body = format!("{}\n\ndata: {event}\n\n", broken.body.split("\n\n").next().unwrap());
+    let config = json!({"providers": {"test": {"key": KEY}}});
+    let t = start_with(&TABLE, &["--isolated", "wire"], Vec::new(), config, Some(with_wire));
+    let mut replies = script("POST", URL, vec![refused(), broken]);
+    let models = URL.replace("chat/completions", "models");
+    replies
+        .interactions
+        .extend(script("GET", &models, vec![refused()]).interactions);
+    let model = Rc::new(CassetteTransport::new(replies));
+    llm::set_transport(&t.app, model.clone() as Rc<dyn Transport>);
+    front(&t, async |wire| {
+        wire.turn("one").await;
+        let why = "test answered 401: Incorrect API key provided: [hidden]";
+        assert_eq!(wire.sent().last(), Some(&error(why)));
+        wire.turn("two").await;
+        let Some(FromWaja::Error { text }) = wire.sent().last().cloned() else {
+            panic!("the stream broke: {:?}", wire.sent().last());
+        };
+        assert!(text.contains("[hidden] was taken back"), "{text}");
+        assert_eq!(wire.reply(7, "models").await, (format!("Error: {why}\n"), 1));
+    });
+    model.assert_exhausted();
+    let sent = format!("{:?}", t.app.state::<Wire>().sent());
+    let kept = std::fs::read_to_string(chat_folder(&t).join("scrollback.jsonl")).unwrap();
+    assert!(kept.contains("[hidden]"), "{kept}");
+    assert!(!sent.contains(KEY) && !kept.contains(KEY), "{sent} {kept}");
 }
 
 #[test]

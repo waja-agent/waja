@@ -12,6 +12,7 @@ pub mod input;
 pub mod llm;
 pub mod model;
 pub mod progress;
+mod secrets;
 pub mod session;
 pub mod skills;
 pub mod statusline;

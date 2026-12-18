@@ -14,13 +14,14 @@ use futures_util::future::LocalBoxFuture;
 use serde_json::{Map, Value};
 use tokio::time::Instant;
 use waja_ai::decode::{Protocol, Request, StreamEvent, decode, http_error};
-use waja_ai::{Body, Chat, HttpRequest, HttpResponse, Message, ReqwestTransport, Transport};
+use waja_ai::{Body, Chat, HttpRequest, HttpResponse, LlmError, Message, ReqwestTransport, Transport};
 use waja_core::config::{self, Settings};
 use waja_core::hooks::{AsyncPoint, Extras, Plugin, Point, Setup};
 use waja_core::{App, kernel, ui};
 use waja_util::id::random_fraction;
 use waja_util::{Error, Result};
 
+pub use crate::secrets::Secrets;
 use crate::tooltext::{self, Visible};
 
 /// Seconds since the first failure, and seconds between tries from then on.
@@ -302,7 +303,8 @@ pub fn auth(app: &App, provider: &Provider) -> Result<BTreeMap<String, String>> 
     })
 }
 
-/// A request to the provider, a `POST` when there is a body. A status of 300 or more is an error.
+/// A request to the provider, a `POST` when there is a body. A status of 300 or more is an error. No
+/// error tells the [`Secrets`] of the provider, though it may have repeated them.
 pub async fn fetch(app: &App, provider: &Provider, path: &str, body: Option<Value>) -> Result<HttpResponse> {
     let args = Fetch {
         provider: provider.clone(),
@@ -327,7 +329,9 @@ async fn send(app: &App, args: Fetch) -> Result<Option<HttpResponse>> {
         .headers
         .iter()
         .map(|(name, value)| (name.clone(), config::resolve(app, value)));
-    for (name, value) in auth(app, &provider)?.into_iter().chain(own) {
+    let sent = auth(app, &provider)?;
+    let secrets = Secrets::with(app, &provider, &sent);
+    for (name, value) in sent.into_iter().chain(own) {
         headers.retain(|(have, _)| !have.eq_ignore_ascii_case(&name));
         headers.push((name, value));
     }
@@ -348,10 +352,10 @@ async fn send(app: &App, args: Fetch) -> Result<Option<HttpResponse>> {
     let response = match sent {
         Ok(response) => response,
         Err(error) if error.kind == waja_ai::LlmErrorKind::Unavailable => {
-            let (name, url, why) = (&provider.name, shown_url(&provider.url), &error.message);
+            let (name, url, why) = (&provider.name, secrets.url(&provider.url), secrets.told(&error.message));
             return Err(Error::Unavailable(format!("{name} cannot be reached at {url}: {why}")));
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(secrets.error(error.into())),
     };
     if response.status < 300 {
         return Ok(Some(response)); // a redirect is not followed: it is an answer like a refusal
@@ -360,7 +364,15 @@ async fn send(app: &App, args: Fetch) -> Result<Option<HttpResponse>> {
     let error = http_error(&provider.name, response.status, &response.headers, &said);
     state.status.set(error.status);
     state.retry_after.set(error.retry_after);
-    Err(error.into())
+    Err(secrets.error(error.into()))
+}
+
+/// What went wrong with the answer of a provider, without what it may repeat of its secrets.
+fn broken(app: &App, provider: &Provider, error: LlmError) -> Error {
+    match (error.into(), Secrets::of(app, provider)) {
+        (error @ Error::Interrupted { .. }, _) | (_, Err(error)) => error,
+        (error, Ok(secrets)) => secrets.error(error),
+    }
 }
 
 /// The start of a body that tells why a request failed; what cannot be read is left out.
@@ -395,7 +407,7 @@ pub async fn json(app: &App, provider: &Provider, response: HttpResponse) -> Res
             () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
             next = body.next() => match next {
                 Some(chunk) => {
-                    let chunk = chunk?;
+                    let chunk = chunk.map_err(|error| broken(app, provider, error))?;
                     if bytes.len() + chunk.len() > ANSWER_LIMIT {
                         return Err(Error::Runtime(format!("{}: the answer is larger than 16 MiB", provider.name)));
                     }
@@ -479,7 +491,9 @@ pub async fn stream(
         StreamEvent::ReasoningDelta(_) => {}
     };
     let cancel = kernel::cancel(app);
-    let finished = decode(&provider.name, response.body, decoder.as_mut(), &cancel, &mut on_event).await?;
+    let finished = decode(&provider.name, response.body, decoder.as_mut(), &cancel, &mut on_event)
+        .await
+        .map_err(|error| broken(app, provider, error))?;
     failure.check()?;
     *app.state::<State>().usage.borrow_mut() = finished.usage;
     Ok(finished.message)

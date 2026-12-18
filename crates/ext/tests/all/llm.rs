@@ -644,19 +644,20 @@ fn an_address_is_shown_without_its_user_and_password() {
     assert!(printed.contains("http://own.test/v1"), "{printed}");
 }
 
-/// A network that cannot be reached.
-struct Refused;
+/// A network that cannot be reached, and why.
+struct Refused(&'static str);
 
 impl Transport for Refused {
     fn send(&self, _: HttpRequest) -> LocalBoxFuture<'_, std::result::Result<HttpResponse, LlmError>> {
-        Box::pin(async { Err(LlmError::new(waja_ai::LlmErrorKind::Unavailable, "connection refused")) })
+        let why = self.0;
+        Box::pin(async move { Err(LlmError::new(waja_ai::LlmErrorKind::Unavailable, why)) })
     }
 }
 
 #[test]
 fn a_provider_that_cannot_be_reached_is_named_without_the_password_of_its_address() {
     let t = start(Vec::new(), json!({}), None);
-    llm::set_transport(&t.app, Rc::new(Refused));
+    llm::set_transport(&t.app, Rc::new(Refused("connection refused")));
     let provider = Provider {
         name: "own".into(),
         url: "http://me:pw-secret@own.test/v1".into(),
@@ -667,6 +668,83 @@ fn a_provider_that_cannot_be_reached_is_named_without_the_password_of_its_addres
             assert_eq!(why, "own cannot be reached at http://own.test/v1: connection refused");
         }
         other => panic!("expected the provider to be unavailable, got {:?}", other.map(|_| ())),
+    }
+}
+
+const KEY: &str = "sk-SECRETKEY12345";
+
+/// Waja whose provider has [`KEY`] for its key and another secret in a header.
+fn with_secrets(replies: Vec<Reply>) -> T {
+    let headers = json!({"X-Proxy": "Basic proxy-pass-1", "X-Org": "acme"});
+    let test = json!({"key": "$TEST_API_KEY", "headers": headers});
+    let t = start(replies, json!({"providers": {"test": test}}), None);
+    t.app.set_env("TEST_API_KEY", Some(KEY));
+    t
+}
+
+/// Why a conversation fails at the first try.
+fn refusal(t: &T) -> String {
+    match run(llm::complete(&t.app, hello(), Some(collect().0), Vec::new())) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("expected an error"),
+    }
+}
+
+#[test]
+fn a_refusal_that_repeats_a_secret_is_told_without_it() {
+    let body = format!("acme: no such key {KEY}, nor proxy-pass-1");
+    assert_eq!(
+        refusal(&with_secrets(vec![status(401, &body)])),
+        "test answered 401: acme: no such key [hidden], nor [hidden]"
+    );
+    // cut at 500 bytes, in the middle of the key
+    let body = format!("{}{KEY}", "x".repeat(490));
+    assert_eq!(
+        refusal(&with_secrets(vec![status(401, &body)])),
+        format!("test answered 401: {}[hidden]", "x".repeat(490))
+    );
+}
+
+#[test]
+fn a_stream_that_breaks_with_a_secret_is_told_without_it() {
+    let event = json!({"error": {"message": format!("the key {KEY} was taken back"), "code": 401}});
+    let mut reply = pieces(&["he"]);
+    let event = format!("data: {event}\n\n");
+    reply.body = reply.body.replace("data: [DONE]\n\n", &event);
+    let why = refusal(&with_secrets(vec![reply]));
+    assert!(why.contains("the key [hidden] was taken back"), "{why}");
+    let no_stream = status(200, &format!("hello {KEY}"));
+    assert_eq!(
+        refusal(&with_secrets(vec![no_stream])),
+        "test answered without a stream: hello [hidden]"
+    );
+}
+
+#[test]
+fn a_provider_that_cannot_be_reached_is_told_without_a_secret() {
+    let t = with_secrets(Vec::new());
+    llm::set_transport(&t.app, Rc::new(Refused("the proxy refused sk-SECRETKEY12345")));
+    let mut provider = llm::providers(&t.app).unwrap().remove("test").unwrap();
+    // only its host is shown whatever the key is, and a short value is no secret
+    for (url, shown) in [
+        ("http://own.test/v1", "http://own.test/v1"),
+        (
+            "http://own.test/v1?key=sk-SECRETKEY12345&x=acme",
+            "http://own.test/v1?key=[hidden]&x=acme",
+        ),
+        ("http://own.test/sk-SECRETKEY12345/v1", "http://own.test/[hidden]/v1"),
+        ("http://own.test/sk%2DSECRETKEY12345/v1", "http://own.test/[hidden]/v1"),
+        ("http://sk-SECRETKEY12345:80/v1", "http://sk-SECRETKEY12345:80/v1"),
+    ] {
+        provider.url = url.into();
+        let why = run(llm::fetch(&t.app, &provider, "/models", None))
+            .err()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            why,
+            format!("test cannot be reached at {shown}: the proxy refused [hidden]")
+        );
     }
 }
 
