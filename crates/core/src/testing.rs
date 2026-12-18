@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::task::{Poll, Waker};
 
 use futures_util::future::LocalBoxFuture;
@@ -161,35 +161,44 @@ impl Source for Lines {
     }
 }
 
-/// The user's Ctrl+C. Clones share the interrupts.
+/// The user's Ctrl+C, as a signal sent to the process. Clones share the streams.
 #[derive(Clone, Default)]
-pub struct Interrupter(Rc<InterrupterInner>);
+pub struct Interrupter(Rc<RefCell<Vec<Weak<Listener>>>>);
 
+/// The state of one interrupt stream.
 #[derive(Default)]
-struct InterrupterInner {
+struct Listener {
     pending: Cell<usize>,
     waker: RefCell<Option<Waker>>,
 }
 
 impl Interrupter {
-    /// Makes the interrupt stream of the booted program yield one `()`.
+    /// Makes every live interrupt stream handed out by [`World::boot`] yield one `()`.
     pub fn fire(&self) {
-        self.0.pending.set(self.0.pending.get() + 1);
-        if let Some(waker) = self.0.waker.borrow_mut().take() {
-            waker.wake();
+        let listeners: Vec<Rc<Listener>> = {
+            let mut all = self.0.borrow_mut();
+            all.retain(|listener| listener.strong_count() > 0); // dropped streams are forgotten
+            all.iter().filter_map(Weak::upgrade).collect()
+        };
+        for listener in listeners {
+            listener.pending.set(listener.pending.get() + 1);
+            let waker = listener.waker.borrow_mut().take();
+            if let Some(waker) = waker {
+                waker.wake();
+            }
         }
     }
 
-    /// A stream of the interrupts fired from now on. Streams of one interrupter share them:
-    /// each interrupt goes to one stream.
+    /// A stream of the interrupts fired from now on.
     fn stream(&self) -> LocalBoxStream<'static, ()> {
-        let inner = self.0.clone();
+        let listener = Rc::new(Listener::default());
+        self.0.borrow_mut().push(Rc::downgrade(&listener));
         stream::poll_fn(move |cx| {
-            if inner.pending.get() > 0 {
-                inner.pending.set(inner.pending.get() - 1);
+            if listener.pending.get() > 0 {
+                listener.pending.set(listener.pending.get() - 1);
                 Poll::Ready(Some(()))
             } else {
-                *inner.waker.borrow_mut() = Some(cx.waker().clone());
+                *listener.waker.borrow_mut() = Some(cx.waker().clone());
                 Poll::Pending
             }
         })

@@ -1,7 +1,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
-use futures_util::FutureExt;
+use futures_util::stream::LocalBoxStream;
+use futures_util::{FutureExt, StreamExt};
 use waja_core::App;
 use waja_core::testing::{World, run};
 
@@ -65,4 +67,55 @@ fn lines_wait_for_a_push_and_end_on_close() {
     let (lines, ()) = run(async { tokio::join!(reader, writer) });
     assert_eq!(lines, ["first", "ไทย"]);
     assert_eq!(run(stdin.read_line()).unwrap(), None); // stays at end
+}
+
+/// The next item of `stream`, or `None` when none comes within a second.
+async fn next_interrupt(stream: &mut LocalBoxStream<'static, ()>) -> Option<()> {
+    tokio::time::timeout(Duration::from_secs(1), stream.next())
+        .await
+        .ok()
+        .flatten()
+}
+
+#[test]
+fn fire_reaches_every_stream() {
+    let world = World::new();
+    let first = App::new(world.boot());
+    let second = App::new(world.boot());
+    let mut one = first.take_interrupts().unwrap();
+    let mut two = second.take_interrupts().unwrap();
+    run(async {
+        world.interrupt.fire();
+        assert_eq!(next_interrupt(&mut one).await, Some(()));
+        assert_eq!(next_interrupt(&mut two).await, Some(()));
+        assert!(one.next().now_or_never().is_none()); // exactly one each
+        assert!(two.next().now_or_never().is_none());
+        world.interrupt.fire();
+        world.interrupt.fire();
+        for stream in [&mut one, &mut two] {
+            assert_eq!(next_interrupt(stream).await, Some(()));
+            assert_eq!(next_interrupt(stream).await, Some(()));
+            assert!(stream.next().now_or_never().is_none());
+        }
+    });
+}
+
+#[test]
+fn interrupts_are_taken_once() {
+    let world = World::new();
+    let app = App::new(world.boot());
+    assert!(app.take_interrupts().is_some());
+    assert!(app.take_interrupts().is_none());
+}
+
+#[test]
+fn a_dropped_stream_does_not_block_the_others() {
+    let world = World::new();
+    let dropped = App::new(world.boot()).take_interrupts().unwrap();
+    let mut kept = App::new(world.boot()).take_interrupts().unwrap();
+    drop(dropped);
+    run(async {
+        world.interrupt.fire();
+        assert_eq!(next_interrupt(&mut kept).await, Some(()));
+    });
 }
