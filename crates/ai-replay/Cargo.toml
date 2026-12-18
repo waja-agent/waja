@@ -7,3 +7,13 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+futures-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+waja-ai = { path = "../ai" }
+waja-util = { path = "../util" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
