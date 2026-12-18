@@ -47,7 +47,8 @@ One `view` in a program and in the browser, with Anuphan embedded.
 - Thai lines break between words, and stacked vowels and tone marks sit right (ปั้น, น้ำ, ผู้ใหญ่, กตัญญู), the same in both.
 - In Chromium 156 with WebGPU: Thai typed into the field arrives whole, Backspace takes one character at a time, Enter sends the same text. The text was put in by automation, not by a keyboard. No errors in the console.
 - Markdown (bold, list, link, code) is drawn by `rune-kit` with the feature `markdown`.
-- `app_bg.wasm` is 21.9 MB, 8.5 MB with gzip, with Rune's default features and no size options.
+- Size of `app_bg.wasm`: 21.9 MB (8.5 MB with gzip) as it comes; 18.0 MB (7.0 MB) with the `--size` option; 16.2 MB (6.2 MB) with `--size` and only the features `accessibility`, `cpu-boot`, `layer-effects`, `partial-damage`, `retained-paint`, `text-edit`, `text-full`, `virtual-list`, `wgsl-compiler`. From this computer, as M4 plans it, the size does not matter; over a network it would.
+- **Turning features off breaks Thai without an error.** With that short list the lines break only at spaces and code loses its monospace font. The breaking of words in the browser comes with the feature `web-browser`, which is on by default.
 
 Open, for a person: a real Thai keyboard, Safari, pasting, and choosing a word with a double click.
 
@@ -55,5 +56,5 @@ Open, for a person: a real Thai keyboard, Safari, pasting, and choosing a word w
 
 - M1b Task 6 resizes the overlay: the notch at rest, the canvas when it is pointed at.
 - M1b needs one place with `unsafe` for the list of screens, or another source for it. The design said none is needed.
-- M1b turns off the features of Rune it does not use, and the size of the web build gets a goal before M4.
+- M1b starts with Rune's default features. Whoever turns one off looks at the pictures of a long Thai paragraph, in the browser too. The size of the web build gets a goal before M4.
 - Nothing measured so far speaks against Rune. The checks by hand decide.
