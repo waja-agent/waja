@@ -1434,6 +1434,12 @@ version = "0.1.0"
 [[package]]
 name = "waja-pty"
 version = "0.1.0"
+dependencies = [
+ "regex-lite",
+ "rustix",
+ "tokio",
+ "waja-util",
+]
 
 [[package]]
 name = "waja-util"
