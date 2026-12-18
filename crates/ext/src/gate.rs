@@ -125,6 +125,8 @@ const AHEAD: &[&str] = &[
     "sudo", "exec", "command", "time", "nohup", "xargs", "sh", "bash", "zsh", "if", "then", "else", "while", "do", "{",
     "!",
 ];
+/// Redirections that write to no file.
+const QUIET: &[&str] = &["2>/dev/null", ">/dev/null", "&>/dev/null", "2>&1"];
 /// The letters of grep's options that take a value.
 const VALUED: &str = "ABCDdefm";
 
@@ -246,8 +248,22 @@ fn sweeps(text: &str) -> bool {
             .replace(quotes, "")
             .split(|c: char| splits(c) || c.is_whitespace())
             .any(|word| word.contains(['*', '?', '[']) && dotted(word))
-        || tokens(&bare).any(|word| word == "rg") && tokens(&bare).any(uncovers)
-        || tokens(&bare).any(grep) && tokens(&bare).any(roams) && !named(&text)
+        || searches(&text, &bare)
+}
+
+/// Whether a search goes through files that nobody named. The options of a command count for that
+/// command alone; where the commands are not sure, those in the whole text do, without its quotes.
+fn searches(text: &str, bare: &str) -> bool {
+    let uncovered = |text: &str| tokens(text).any(|word| word == "rg") && tokens(text).any(uncovers);
+    let roaming = |text: &str| tokens(text).any(grep) && tokens(text).any(roams);
+    let Some(commands) = commands(text) else {
+        return uncovered(bare) || roaming(bare);
+    };
+    commands.iter().any(|words| {
+        let at = words.iter().position(|word| tokens(word).any(grep)).unwrap_or_default();
+        let sure = || grep(&words[at]) && stays(&words[at + 1..]);
+        uncovered(&words.join(" ")) || roaming(&words[at..].join(" ")) && !sure()
+    })
 }
 
 /// The names and options in a text: what is made of letters, digits, `_`, `-`, `/` and `.`. A program
@@ -271,18 +287,6 @@ fn uncovers(word: &str) -> bool {
 fn roams(word: &str) -> bool {
     let short = bundle(word, VALUED).is_some_and(|(flags, _)| flags.contains(['r', 'R']));
     short || word == "recurse" || word.starts_with('-') && word.contains("recurs")
-}
-
-/// Whether every grep that goes through folders is sure to stay in ones named below this one.
-fn named(text: &str) -> bool {
-    commands(text).is_some_and(|commands| {
-        commands.iter().all(|words| {
-            let holds = |word: &String| tokens(word).any(grep);
-            let at = words.iter().position(holds).unwrap_or(words.len());
-            let through = words[at..].iter().flat_map(|word| tokens(word)).any(roams);
-            !through || grep(&words[at]) && stays(&words[at + 1..])
-        })
-    })
 }
 
 /// Whether the words behind `grep` name paths, all of them below this folder.
@@ -372,17 +376,22 @@ fn known_read(command: &str) -> bool {
         && !patch(&name, &args)
 }
 
-/// The commands of a text and their words, without the quotes; `None` when they are not sure: a quote
-/// holds less than a word or the value of an option, or there is a comment, a redirection, a
-/// backslash or a command in a command.
+/// The commands of a text and their words, without the quotes and the words of [`QUIET`]; `None` when
+/// they are not sure: a quote holds less than a word or the value of an option, or there is a
+/// comment, another redirection, a backslash or a command in a command.
 fn commands(text: &str) -> Option<Vec<Vec<String>>> {
-    if text.contains(['\\', '`', '<', '>']) || text.contains("$(") {
+    if text.contains(['\\', '`']) || text.contains("$(") {
         return None;
     }
     let ends = |c: char| c.is_whitespace() || ";|&".contains(c);
     let mut commands = vec![Vec::new()];
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
+        let quiet = QUIET.iter().find_map(|word| rest.strip_prefix(word));
+        if let Some(behind) = quiet.filter(|behind| !behind.starts_with(|c| !ends(c))) {
+            rest = behind;
+            continue;
+        }
         if ends(first) {
             if ";|&\n".contains(first) {
                 commands.push(Vec::new());
@@ -398,7 +407,7 @@ fn commands(text: &str) -> Option<Vec<Vec<String>>> {
             (held, behind) = behind[1..].split_once(quote)?;
             sure &= (plain.is_empty() || plain.ends_with('=')) && !behind.starts_with(|c| !ends(c));
         }
-        if !sure {
+        if !sure || plain.contains(['<', '>']) || held.contains(['<', '>']) {
             return None;
         }
         commands.last_mut()?.push(format!("{plain}{held}"));
