@@ -6,6 +6,10 @@
 
 use serde_json::{Map, Value};
 
+mod query;
+
+pub use query::*;
+
 pub const VERSION: u32 = 2;
 
 type Object = Map<String, Value>;

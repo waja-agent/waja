@@ -196,8 +196,9 @@ pub fn claim(app: &App, id: &str, check: bool) -> Result<()> {
     Ok(())
 }
 
-/// Whether some process holds the chat `id`, this one included.
-fn held(app: &App, id: &str) -> Result<bool> {
+/// Whether some process holds the chat `id`, this one included. It takes the lock for a moment
+/// to find out, so a process that opens the chat at that very moment is refused.
+pub fn held(app: &App, id: &str) -> Result<bool> {
     if holding(app).as_deref() == Some(id) {
         return Ok(true);
     }

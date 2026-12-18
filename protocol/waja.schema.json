@@ -5,6 +5,7 @@
     "step_state": { "type": "string", "enum": ["running", "ok", "failed", "open"] },
     "reason": { "type": "string", "enum": ["change", "secret", "input", "every"] },
     "allow": { "type": "string", "enum": ["once", "turn", "no"] },
+    "key_state": { "type": "string", "enum": ["set", "missing", "not_needed"] },
     "hint": {
       "type": "object",
       "required": ["said", "means"],
@@ -92,6 +93,70 @@
         { "required": ["command"], "properties": { "command": {
           "type": "object", "required": ["id", "line"],
           "properties": { "id": { "type": "integer" }, "line": { "type": "string" } } } } }
+      ]
+    },
+    "item": {
+      "type": "object",
+      "minProperties": 1,
+      "oneOf": [
+        { "required": ["user"], "properties": { "user": {
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+        { "required": ["assistant"], "properties": { "assistant": {
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+        { "required": ["step"], "properties": { "step": {
+          "type": "object", "required": ["tool", "text", "output"],
+          "properties": {
+            "tool": { "type": "string" },
+            "text": { "type": "string" },
+            "output": { "type": "string" } } } } }
+      ]
+    },
+    "query": {
+      "type": "object",
+      "minProperties": 1,
+      "oneOf": [
+        { "required": ["chats"], "properties": { "chats": {
+          "type": "array", "items": {
+            "type": "object", "required": ["id", "title", "cwd", "updated", "open"],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "cwd": { "type": "string" },
+              "updated": { "type": "integer" },
+              "open": { "type": "boolean" } } } } } },
+        { "required": ["chat"], "properties": { "chat": {
+          "type": "object", "required": ["id", "title", "cwd", "items"],
+          "properties": {
+            "id": { "type": "string" },
+            "title": { "type": "string" },
+            "cwd": { "type": "string" },
+            "items": { "type": "array", "items": { "$ref": "#/$defs/item" } } } } } },
+        { "required": ["models"], "properties": { "models": {
+          "type": "array", "items": { "type": "string" } } } },
+        { "required": ["providers"], "properties": { "providers": {
+          "type": "array", "items": {
+            "type": "object", "required": ["name", "title", "description", "url", "key", "ask_url"],
+            "properties": {
+              "name": { "type": "string" },
+              "title": { "type": "string" },
+              "description": { "type": "string" },
+              "url": { "type": "string" },
+              "key": { "$ref": "#/$defs/key_state" },
+              "ask_url": { "type": "boolean" } } } } } },
+        { "required": ["setup"], "properties": { "setup": {
+          "type": "object", "required": ["provider", "model", "url", "key", "ready"],
+          "properties": {
+            "provider": { "type": "string" },
+            "model": { "type": "string" },
+            "url": { "type": "string" },
+            "key": { "$ref": "#/$defs/key_state" },
+            "ready": { "type": "boolean" } } } } },
+        { "required": ["folder"], "properties": { "folder": {
+          "type": "array", "items": {
+            "type": "object", "required": ["path"],
+            "properties": {
+              "path": { "type": "string" },
+              "trust": { "type": "boolean" } } } } } }
       ]
     }
   }

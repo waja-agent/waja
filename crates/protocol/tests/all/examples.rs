@@ -14,7 +14,11 @@ fn lines(file: &str) -> Vec<(String, Value)> {
     out
 }
 
-const FILES: [(&str, &str); 2] = [("from_waja.jsonl", "from_waja"), ("to_waja.jsonl", "to_waja")];
+const FILES: [(&str, &str); 3] = [
+    ("from_waja.jsonl", "from_waja"),
+    ("to_waja.jsonl", "to_waja"),
+    ("query.jsonl", "query"),
+];
 
 #[test]
 fn every_example_matches_the_schema() {
@@ -63,7 +67,7 @@ fn every_enum_value_of_the_schema_has_an_example() {
             strings(&v, &mut shown);
         }
     }
-    for name in ["why", "step_state", "reason", "allow"] {
+    for name in ["why", "step_state", "reason", "allow", "key_state"] {
         for option in schema["$defs"][name]["enum"].as_array().unwrap() {
             assert!(
                 shown.contains(option.as_str().unwrap()),
@@ -187,4 +191,152 @@ fn none_is_not_written_and_empty_hints_are_not_written() {
     assert_eq!(encode_to(&message), r#"{"message":{"id":1,"text":"ก"}}"#);
     assert_eq!(encode_from(&FromWaja::Unknown("x".into())), r#"{"x":{}}"#);
     assert_eq!(VERSION, 2);
+}
+
+#[test]
+fn every_answer_example_is_read_and_written_back_the_same() {
+    for (line, value) in lines("query.jsonl") {
+        let answer = decode_query(&line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        assert!(!matches!(answer, Query::Unknown(_)), "{line} is unknown");
+        let written = encode_query(&answer);
+        assert!(!written.contains('\n'));
+        assert_eq!(serde_json::from_str::<Value>(&written).unwrap(), value, "{line}");
+    }
+}
+
+#[test]
+fn an_answer_is_read_into_its_types() {
+    let chat = r#"{"chat":{"id":"a1","title":"t","cwd":"/w","items":[
+        {"user":{"text":"hi"}},{"hologram":{"x":1}},
+        {"step":{"tool":"terminal","text":"ls","output":"","new":true}},
+        {"assistant":{"text":"ok"}}],"extra":1},"x":2}"#
+        .replace('\n', "");
+    assert_eq!(
+        decode_query(&chat),
+        Ok(Query::Chat(Transcript {
+            id: "a1".into(),
+            title: "t".into(),
+            cwd: "/w".into(),
+            items: vec![
+                Item::User { text: "hi".into() },
+                Item::Step {
+                    tool: "terminal".into(),
+                    text: "ls".into(),
+                    output: String::new()
+                },
+                Item::Assistant { text: "ok".into() },
+            ],
+        }))
+    );
+    assert_eq!(
+        decode_query(r#"{"folder":[{"path":"/a","trust":true},{"path":"/","more":1}]}"#),
+        Ok(Query::Folder(vec![
+            FolderItem {
+                path: "/a".into(),
+                trust: Some(true)
+            },
+            FolderItem {
+                path: "/".into(),
+                trust: None
+            },
+        ]))
+    );
+    assert_eq!(
+        decode_query(r#"{"setup":{"provider":"p","model":"m","url":"","key":"from_the_future","ready":false}}"#),
+        Ok(Query::Setup(Setup {
+            provider: "p".into(),
+            model: "m".into(),
+            url: String::new(),
+            key: KeyState::Unknown,
+            ready: false
+        }))
+    );
+    assert_eq!(
+        decode_query(r#"{"hologram":[]}"#),
+        Ok(Query::Unknown("hologram".into()))
+    );
+    assert_eq!(
+        decode_query(r#"{"hologram":[],"models":["a"]}"#),
+        Ok(Query::Models(vec!["a".into()]))
+    );
+}
+
+#[test]
+fn a_bad_answer_is_an_error_naming_it() {
+    let cases = [
+        (r#"{"chats":{}}"#, "chats", "array"),
+        (
+            r#"{"chats":[{"id":"a","title":"","cwd":"","updated":"now","open":false}]}"#,
+            "chats",
+            "updated",
+        ),
+        (r#"{"models":[1]}"#, "models", "string"),
+        (
+            r#"{"setup":{"provider":"p","model":"m","url":"","key":"set"}}"#,
+            "setup",
+            "ready",
+        ),
+        (r#"{"folder":[{"path":"/","trust":"yes"}]}"#, "folder", "trust"),
+        (
+            r#"{"chat":{"id":"a","title":"","cwd":"","items":[{"user":{}}]}}"#,
+            "user",
+            "text",
+        ),
+    ];
+    for (line, kind, what) in cases {
+        let error = decode_query(line).expect_err(line);
+        assert!(error.contains(kind) && error.contains(what), "{line}: {error}");
+    }
+    for line in ["", "not json", "[]", "{}"] {
+        assert!(decode_query(line).is_err(), "{line:?}");
+    }
+}
+
+#[test]
+fn an_answer_has_one_key_and_leaves_out_what_is_not_there() {
+    let folder = Query::Folder(vec![
+        FolderItem {
+            path: "/a".into(),
+            trust: Some(false),
+        },
+        FolderItem {
+            path: "/".into(),
+            trust: None,
+        },
+    ]);
+    assert_eq!(
+        encode_query(&folder),
+        r#"{"folder":[{"path":"/a","trust":false},{"path":"/"}]}"#
+    );
+    assert_eq!(encode_query(&Query::Models(vec![])), r#"{"models":[]}"#);
+    let setup = Query::Setup(Setup {
+        provider: String::new(),
+        model: String::new(),
+        url: String::new(),
+        key: KeyState::NotNeeded,
+        ready: false,
+    });
+    assert_eq!(
+        encode_query(&setup),
+        r#"{"setup":{"provider":"","model":"","url":"","key":"not_needed","ready":false}}"#
+    );
+}
+
+#[test]
+fn the_schema_refuses_a_bad_answer() {
+    let schema = load();
+    let bad = [
+        r#"{"chats":[{"id":"a","title":"","cwd":"","updated":1}]}"#,
+        r#"{"chats":{}}"#,
+        r#"{"models":[1]}"#,
+        r#"{"setup":{"provider":"","model":"","url":"","key":"maybe","ready":true}}"#,
+        r#"{"chat":{"id":"a","title":"","cwd":"","items":[{"step":{"tool":"t"}}]}}"#,
+        r#"{"folder":[{"path":"/","trust":"yes"}]}"#,
+        r#"{"folder":[],"models":[]}"#,
+        r#"{}"#,
+    ];
+    for line in bad {
+        let value: Value = serde_json::from_str(line).unwrap();
+        assert!(check(&schema, "query", &value).is_err(), "query accepted {line}");
+    }
 }

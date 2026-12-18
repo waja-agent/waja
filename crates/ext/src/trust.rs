@@ -15,7 +15,8 @@ fn setup(setup: &mut Setup) -> Result<()> {
     // behind the session that takes a command sent to it
     setup.before(&kernel::RUN, 1, |app, call| {
         let first = call.args.first().map_or("", |arg| arg.trim_start_matches(['/', '-']));
-        if call.result.is_some() || first == "trust" {
+        // `query` is asked for often by a front end, which reads only its answer: it says nothing
+        if call.result.is_some() || first == "trust" || first == "query" {
             return Ok(());
         }
         ask(app)

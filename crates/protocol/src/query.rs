@@ -1,0 +1,350 @@
+//! What `waja query ...` prints: one JSON object with one key, the kind of the answer in
+//! snake_case. The value is an object, or a list for the answers that are lists.
+//!
+//! A reader skips fields and kinds it does not know, as for the messages of the protocol.
+
+use serde_json::{Map, Value};
+
+use crate::{Object, field, parse, text};
+
+/// One answer of `waja query`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Query {
+    Chats(Vec<ChatItem>),
+    Chat(Transcript),
+    Models(Vec<String>),
+    Providers(Vec<ProviderItem>),
+    Setup(Setup),
+    Folder(Vec<FolderItem>),
+    /// A kind this version does not know; its name.
+    Unknown(String),
+}
+
+/// A saved chat in the list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatItem {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    /// Unix seconds of the last change.
+    pub updated: i64,
+    /// Whether a running session holds the chat.
+    pub open: bool,
+}
+
+/// What a chat said, from its start.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transcript {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    pub items: Vec<Item>,
+}
+
+/// One piece of a transcript; on the wire an object with one key.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    User { text: String },
+    Assistant { text: String },
+    Step { tool: String, text: String, output: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProviderItem {
+    pub name: String,
+    pub title: String,
+    pub description: String,
+    pub url: String,
+    pub key: KeyState,
+    /// Whether the user gives the address when choosing it.
+    pub ask_url: bool,
+}
+
+/// Whether a provider has its key. Never the key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyState {
+    Set,
+    Missing,
+    NotNeeded,
+    /// A value this version does not know.
+    Unknown,
+}
+
+/// What a message needs to be sent, as far as the config says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setup {
+    pub provider: String,
+    pub model: String,
+    pub url: String,
+    pub key: KeyState,
+    pub ready: bool,
+}
+
+/// A project folder, and whether the user trusts it; `None` when not decided.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FolderItem {
+    pub path: String,
+    pub trust: Option<bool>,
+}
+
+const KINDS: &[&str] = &["chats", "chat", "models", "providers", "setup", "folder"];
+const ITEM_KINDS: &[&str] = &["user", "assistant", "step"];
+
+// ---- reading ----
+
+fn array<'a>(kind: &str, value: &'a Value) -> Result<&'a Vec<Value>, String> {
+    value
+        .as_array()
+        .ok_or_else(|| format!("{kind}: the value must be an array"))
+}
+
+fn object<'a>(kind: &str, value: &'a Value) -> Result<&'a Object, String> {
+    value
+        .as_object()
+        .ok_or_else(|| format!("{kind}: the value must be an object"))
+}
+
+fn list<T>(kind: &str, value: &Value, read: impl Fn(&Object) -> Result<T, String>) -> Result<Vec<T>, String> {
+    array(kind, value)?.iter().map(|row| read(object(kind, row)?)).collect()
+}
+
+fn flag(kind: &str, o: &Object, name: &str) -> Result<bool, String> {
+    field(kind, o, name)?
+        .as_bool()
+        .ok_or_else(|| format!("{kind}: field {name} must be true or false"))
+}
+
+fn key_state(kind: &str, o: &Object, name: &str) -> Result<KeyState, String> {
+    Ok(match field(kind, o, name)?.as_str() {
+        Some("set") => KeyState::Set,
+        Some("missing") => KeyState::Missing,
+        Some("not_needed") => KeyState::NotNeeded,
+        Some(_) => KeyState::Unknown,
+        None => return Err(format!("{kind}: field {name} must be a string")),
+    })
+}
+
+fn chat_item(o: &Object) -> Result<ChatItem, String> {
+    let kind = "chats";
+    Ok(ChatItem {
+        id: text(kind, o, "id")?,
+        title: text(kind, o, "title")?,
+        cwd: text(kind, o, "cwd")?,
+        updated: field(kind, o, "updated")?
+            .as_i64()
+            .ok_or_else(|| "chats: field updated must be an integer".to_string())?,
+        open: flag(kind, o, "open")?,
+    })
+}
+
+/// The item of a transcript; `None` for a kind this version does not know.
+fn item(value: &Value) -> Result<Option<Item>, String> {
+    let row = object("chat", value)?;
+    let Some((kind, body)) = row.iter().find(|(k, _)| ITEM_KINDS.contains(&k.as_str())) else {
+        return Ok(None);
+    };
+    let o = object(kind, body)?;
+    Ok(Some(match kind.as_str() {
+        "user" => Item::User {
+            text: text(kind, o, "text")?,
+        },
+        "assistant" => Item::Assistant {
+            text: text(kind, o, "text")?,
+        },
+        _ => Item::Step {
+            tool: text(kind, o, "tool")?,
+            text: text(kind, o, "text")?,
+            output: text(kind, o, "output")?,
+        },
+    }))
+}
+
+fn transcript(o: &Object) -> Result<Transcript, String> {
+    let kind = "chat";
+    let mut items = Vec::new();
+    for row in array(kind, field(kind, o, "items")?)? {
+        items.extend(item(row)?);
+    }
+    Ok(Transcript {
+        id: text(kind, o, "id")?,
+        title: text(kind, o, "title")?,
+        cwd: text(kind, o, "cwd")?,
+        items,
+    })
+}
+
+fn provider_item(o: &Object) -> Result<ProviderItem, String> {
+    let kind = "providers";
+    Ok(ProviderItem {
+        name: text(kind, o, "name")?,
+        title: text(kind, o, "title")?,
+        description: text(kind, o, "description")?,
+        url: text(kind, o, "url")?,
+        key: key_state(kind, o, "key")?,
+        ask_url: flag(kind, o, "ask_url")?,
+    })
+}
+
+fn setup(o: &Object) -> Result<Setup, String> {
+    let kind = "setup";
+    Ok(Setup {
+        provider: text(kind, o, "provider")?,
+        model: text(kind, o, "model")?,
+        url: text(kind, o, "url")?,
+        key: key_state(kind, o, "key")?,
+        ready: flag(kind, o, "ready")?,
+    })
+}
+
+fn folder_item(o: &Object) -> Result<FolderItem, String> {
+    let kind = "folder";
+    let trust = match o.get("trust") {
+        None => None,
+        Some(Value::Bool(trust)) => Some(*trust),
+        Some(_) => return Err("folder: field trust must be true or false".into()),
+    };
+    Ok(FolderItem {
+        path: text(kind, o, "path")?,
+        trust,
+    })
+}
+
+pub fn decode_query(line: &str) -> Result<Query, String> {
+    let message = parse(line)?;
+    let Some((kind, value)) = message.iter().find(|(k, _)| KINDS.contains(&k.as_str())) else {
+        return match message.keys().next() {
+            Some(name) => Ok(Query::Unknown(name.clone())),
+            None => Err("an answer needs a kind".into()),
+        };
+    };
+    Ok(match kind.as_str() {
+        "chats" => Query::Chats(list(kind, value, chat_item)?),
+        "chat" => Query::Chat(transcript(object(kind, value)?)?),
+        "models" => Query::Models(
+            array(kind, value)?
+                .iter()
+                .map(|id| {
+                    id.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| "models: a model must be a string".to_string())
+                })
+                .collect::<Result<_, _>>()?,
+        ),
+        "providers" => Query::Providers(list(kind, value, provider_item)?),
+        "setup" => Query::Setup(setup(object(kind, value)?)?),
+        "folder" => Query::Folder(list(kind, value, folder_item)?),
+        _ => unreachable!("kind is one of KINDS"),
+    })
+}
+
+// ---- writing ----
+
+fn row(fields: &[(&str, Value)]) -> Value {
+    Value::Object(
+        fields
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect(),
+    )
+}
+
+fn key_word(key: KeyState) -> &'static str {
+    match key {
+        KeyState::Set => "set",
+        KeyState::Missing => "missing",
+        KeyState::NotNeeded => "not_needed",
+        KeyState::Unknown => "unknown",
+    }
+}
+
+fn item_value(item: &Item) -> Value {
+    let (kind, body) = match item {
+        Item::User { text } => ("user", row(&[("text", text.as_str().into())])),
+        Item::Assistant { text } => ("assistant", row(&[("text", text.as_str().into())])),
+        Item::Step { tool, text, output } => (
+            "step",
+            row(&[
+                ("tool", tool.as_str().into()),
+                ("text", text.as_str().into()),
+                ("output", output.as_str().into()),
+            ]),
+        ),
+    };
+    row(&[(kind, body)])
+}
+
+/// One line, no line feed.
+pub fn encode_query(answer: &Query) -> String {
+    let (kind, value): (&str, Value) = match answer {
+        Query::Chats(chats) => (
+            "chats",
+            chats
+                .iter()
+                .map(|c| {
+                    row(&[
+                        ("id", c.id.as_str().into()),
+                        ("title", c.title.as_str().into()),
+                        ("cwd", c.cwd.as_str().into()),
+                        ("updated", c.updated.into()),
+                        ("open", c.open.into()),
+                    ])
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        ),
+        Query::Chat(t) => (
+            "chat",
+            row(&[
+                ("id", t.id.as_str().into()),
+                ("title", t.title.as_str().into()),
+                ("cwd", t.cwd.as_str().into()),
+                ("items", t.items.iter().map(item_value).collect::<Vec<_>>().into()),
+            ]),
+        ),
+        Query::Models(ids) => ("models", ids.clone().into()),
+        Query::Providers(providers) => (
+            "providers",
+            providers
+                .iter()
+                .map(|p| {
+                    row(&[
+                        ("name", p.name.as_str().into()),
+                        ("title", p.title.as_str().into()),
+                        ("description", p.description.as_str().into()),
+                        ("url", p.url.as_str().into()),
+                        ("key", key_word(p.key).into()),
+                        ("ask_url", p.ask_url.into()),
+                    ])
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        ),
+        Query::Setup(s) => (
+            "setup",
+            row(&[
+                ("provider", s.provider.as_str().into()),
+                ("model", s.model.as_str().into()),
+                ("url", s.url.as_str().into()),
+                ("key", key_word(s.key).into()),
+                ("ready", s.ready.into()),
+            ]),
+        ),
+        Query::Folder(folders) => (
+            "folder",
+            folders
+                .iter()
+                .map(|f| {
+                    let mut o = Map::new();
+                    o.insert("path".into(), f.path.as_str().into());
+                    if let Some(trust) = f.trust {
+                        o.insert("trust".into(), trust.into());
+                    }
+                    Value::Object(o)
+                })
+                .collect::<Vec<_>>()
+                .into(),
+        ),
+        Query::Unknown(name) => (name.as_str(), Value::Object(Map::new())),
+    };
+    row(&[(kind, value)]).to_string()
+}
