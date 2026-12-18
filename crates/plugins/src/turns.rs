@@ -4,7 +4,7 @@
 //! A message sent while a turn runs waits in a queue. It joins that turn behind a step
 //! ([`agent::MORE`]), and what no turn has read makes a turn of its own ([`follow`]).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use futures_util::FutureExt;
 use serde_json::{Value, json};
@@ -14,8 +14,8 @@ use waja_core::hooks::Setup;
 use waja_core::kernel::{self, Outcome, Turn};
 use waja_ext::{agent, chat, gate, tools};
 use waja_protocol::{FromWaja, Hint, Step, StepState, Why};
-use waja_util::Result;
 use waja_util::text::shorten;
+use waja_util::{Error, Result};
 
 use crate::front::{FIRST, LAST, PLUGIN, or_bad, serving, tell};
 
@@ -27,6 +27,8 @@ struct State {
     queue: RefCell<Vec<Message>>,
     /// Woken when one more waits there.
     queued: Notify,
+    /// How many turns were told of so far.
+    began: Cell<u64>,
 }
 
 /// A turn the front end was told of.
@@ -206,7 +208,9 @@ pub(crate) fn clear(app: &App) {
 }
 
 /// Starts a turn with the messages that the one before left in the queue, however it ended. They are
-/// out of the queue by then: when this turn fails as well, they are not tried again. It returns once
+/// out of the queue by then: when this turn fails as well, they are not tried again. A turn that
+/// cannot start at all is told as a `turn` with `why: queue` followed by an `error`, so the front end
+/// knows that these messages were dropped. It returns once
 /// the program was asked to end, as no turn follows then.
 pub(crate) async fn follow(app: &App) -> Result<()> {
     let state = app.state::<State>();
@@ -218,8 +222,18 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
         }
         let left = state.queue.take();
         if !left.is_empty() {
+            let before = state.began.get();
             let started = start(app, Why::Queue, Some(Message::joined(left))).await;
-            or_bad(app, started)?;
+            match started {
+                // no turn was told of, so the front end would wait for these messages for ever
+                Err(error) if state.began.get() == before && !matches!(error, Error::Exit(_)) => {
+                    tell(app, || FromWaja::Turn { why: Why::Queue });
+                    tell(app, || FromWaja::Error {
+                        text: error.to_string(),
+                    });
+                }
+                started => or_bad(app, started)?,
+            }
         }
     }
 }
@@ -228,6 +242,8 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
 fn began(app: &App) {
     let Some(turn) = kernel::turn(app) else { return };
     ended(app); // the one before is over, though its watcher may not have run yet
+    let state = app.state::<State>();
+    state.began.set(state.began.get() + 1);
     let start = START.try_with(Start::clone).unwrap_or(Start {
         why: Why::Background,
         message: None,

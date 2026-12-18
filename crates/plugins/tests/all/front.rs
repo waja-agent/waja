@@ -2168,8 +2168,11 @@ fn messages_that_fail_do_not_come_back() {
         wire.turn("one").await;
         wire.ends(2).await;
         wire.late.replace(vec![message(3, "not begun", SHEET)]); // no turn can be started for it
-        let said = wire.refused(|| wire.message("two")).await;
-        assert_eq!(said, "No turn for this one");
+        wire.message("two");
+        wire.until("the queue turn fails", |sent| {
+            sent.contains(&error("No turn for this one"))
+        })
+        .await;
         wire.turn("three").await;
     });
     let wanted = [
@@ -2181,7 +2184,8 @@ fn messages_that_fail_do_not_come_back() {
         turn(Why::Message),
         queued(3),
         FromWaja::Done {},
-        bad("No turn for this one"),
+        turn(Why::Queue),
+        error("No turn for this one"),
         turn(Why::Message),
         FromWaja::Done {},
     ];
@@ -2189,6 +2193,35 @@ fn messages_that_fail_do_not_come_back() {
     assert_eq!(asked(&t, 2), "three");
     let all = t.model.requests()[2].body.clone().unwrap().to_string();
     assert!(!all.contains("Google Sheets") && !all.contains("refused"), "{all}");
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_queue_turn_that_cannot_start_is_told_as_a_turn() {
+    let t = wired(vec![chat_text("a"), chat_text("b")]);
+    front(&t, async |wire| {
+        wire.late.replace(vec![message(2, "not begun", &[])]); // no turn can be started for it
+        wire.turn("one").await;
+        wire.until("the queue turn fails", |sent| {
+            sent.contains(&error("No turn for this one"))
+        })
+        .await;
+        wire.turn("three").await;
+    });
+    let sent = t.app.state::<Wire>().sent();
+    let wanted = [
+        turn(Why::Message),
+        queued(2),
+        FromWaja::Done {},
+        turn(Why::Queue),
+        error("No turn for this one"),
+        turn(Why::Message),
+        FromWaja::Done {},
+    ];
+    assert_eq!(quiet(&sent)[1..], wanted);
+    assert!(reads(&sent).is_empty(), "the message was never read");
+    assert!(!sent.iter().any(|m| matches!(m, FromWaja::Bad { .. })), "{sent:#?}");
+    assert_eq!(asked(&t, 1), "three", "the next message is answered as usual");
     t.model.assert_exhausted();
 }
 

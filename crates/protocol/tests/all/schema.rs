@@ -16,7 +16,7 @@ const CHECKING: &[&str] = &[
     "minProperties",
 ];
 /// Keywords that only describe, or hold definitions.
-const PASSIVE: &[&str] = &["$defs", "$schema"];
+const PASSIVE: &[&str] = &["$defs", "$schema", "description"];
 
 pub fn protocol_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../protocol")

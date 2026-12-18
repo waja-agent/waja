@@ -59,8 +59,10 @@
             "chat": { "type": "string" },
             "line": { "$ref": "#/$defs/from_waja" } } } } },
         { "required": ["queued"], "properties": { "queued": {
+          "description": "A message sent during a turn was taken in. If it is not read by the end of the next turn with why queue, it was dropped and has to be sent again; after any other turn it still waits.",
           "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } } },
         { "required": ["read"], "properties": { "read": {
+          "description": "The model got the message that was queued with this id.",
           "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } } },
         { "required": ["usage"], "properties": { "usage": { "type": "object" } } },
         { "required": ["done"], "properties": { "done": { "type": "object" } } },

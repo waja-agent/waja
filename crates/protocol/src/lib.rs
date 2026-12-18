@@ -37,9 +37,13 @@ pub enum FromWaja {
         id: u64,
         allow: Allow,
     },
+    /// A message sent during a turn was taken in. One that was `queued` before a `turn` with
+    /// `why: queue` and was not `read` by the end of that turn was dropped and has to be sent again.
+    /// After any other turn, unread messages still wait.
     Queued {
         id: u64,
     },
+    /// The model got the message that was queued with this `id`.
     Read {
         id: u64,
     },
