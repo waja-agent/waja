@@ -77,15 +77,80 @@ waja trust                    # trust the project folders found from here upward
 
 A project folder is a folder, from the working folder upward, that holds an `AGENTS.md`, a `.waja` folder or `.agents/skills`. Two do not count: the `.waja` that is Waja's own home, and `.agents/skills` in your own home folder. What a project folder brings is used only when you trust it. At every start, until you decide, Waja says on one line which project folders you have not decided on, and skips them. `waja trust` trusts every project folder from the working folder upward; `waja trust off` takes that back, and then they are skipped without a word.
 
-For a program that drives Waja, `waja --isolated pipe` reads from piped input and talks in JSON lines: one turn, which the program can steer and stop. It refuses to run without `--isolated`, or when input is a terminal. `--isolated` keeps the overrides, settings and secrets in the chat. `--config='{"model":"..."}'` overrides settings for one process.
+For a program that drives Waja, `waja --isolated pipe` reads from piped input and talks in JSON lines: one turn, which the program can steer and stop. It refuses to run without `--isolated`, or when input is a terminal. A front end that shows many turns of one chat uses `pipe 2`, see "For a front end". `--isolated` keeps the overrides, settings and secrets in the chat. `--config='{"model":"..."}'` overrides settings for one process.
+
+## For a front end
+
+A program that shows Waja to a person (an app, a web page) starts it as a child process and talks to it in JSON lines, one message per line, over stdin and stdout. This is protocol version 2.
+
+```bash
+waja --isolated pipe 2 approve=changes          # a new chat
+waja --isolated resume <id> pipe 2 approve=changes   # go on with a saved chat
+```
+
+`--isolated` is required. `approve` is optional: `approve=changes` asks before everything that is not a known read, `approve=all` asks before every call, and without it nothing is asked. The first line Waja writes is always `session`, with the id of the chat, `protocol: 2` and the `features` it has (today `approve` and `queue`). Then the front end can send:
+
+```json
+{"message":{"id":1,"text":"list the files here"}}
+```
+
+and Waja answers with lines such as these while it works (`turn`, `delta`, `step`, `ask`, `usage`, `assistant`, and at the end `done` or `error`):
+
+```json
+{"turn":{"why":"message"}}
+{"ask":{"id":7,"step":4,"tool":"shell","args":{"command":"rm -rf build"},"cwd":"/work/app","reason":"change"}}
+```
+
+A question is answered with `{"answer":{"id":7,"allow":"once"}}` (`once`, `turn` or `no`). The other messages to Waja are `continue` and `command` (the commands of a session, but not those that start a new program: `cwd`, `reload`, `resume`, `clear`).
+
+Rules a front end has to know:
+
+- **Closing stdin stops everything.** Every open question counts as not allowed, the turn is interrupted and the process ends with code 0. Nothing is left running and the chat is free to open again at once.
+- **Messages while Waja works.** A message sent during a turn is `queued` and joins the turn at its next step; the model then gets it and Waja says `read`. A message that was `queued` before a `turn` with `why: queue` and was not `read` by the end of that turn was dropped and has to be sent again. After any other turn, unread messages still wait. A turn of the queue that cannot start at all is told as that `turn` followed by an `error` with the text, not as `bad`.
+- A line that cannot be used gets `bad` and the process goes on.
+- A reader skips fields and kinds that it does not know. In version 2 the messages only get additions.
+- Only protocol lines go to stdout. Warnings (for instance that a project folder is not trusted yet) and the text of a failure go to stderr. When the program cannot start at all, stdout is empty, stderr has one line that begins with `Error: ` and the exit code is 1.
+
+Short commands run once and print one line of JSON on stdout (they are not part of a chat, and each needs its own process):
+
+```bash
+waja query chats | chat <id> | models | providers | setup | folder   # six questions
+echo "New name" | waja chat rename <id>
+waja chat delete <id>
+printf '%s\n' "$KEY" | waja key set <provider>      # the key comes on stdin, never as an argument
+waja trust only <folder>                              # and: waja trust off only <folder>
+```
+
+`query setup` says whether a message can be sent (`ready`) without showing a key. `chat rename`, `chat delete`, `key set` and `trust only` answer `{"ok":{}}`. A failure is one line on stderr that begins with `Error: ` and the exit code 1. A trusted folder's `AGENTS.md` and prompts count from the next message of a chat that is open; its skills, settings and plugins count from the next program.
+
+The messages are defined in `protocol/waja.schema.json` (JSON Schema 2020-12), with examples, one per line, in `protocol/examples/` (`from_waja.jsonl`, `to_waja.jsonl`, `query.jsonl`). The Rust types are in `crates/protocol`, which also builds for `wasm32-unknown-unknown`.
 
 ## What the model can reach
 
-- The commands of the model run in a real shell, as you. There is no sandbox, and Waja does not ask before a command runs.
+- The commands of the model run in a real shell, as you. There is no sandbox. In a terminal session, and in `pipe` without a number, Waja does not ask before a command runs.
+- With `pipe 2 approve=...` the front end asks you before a command runs. That is a question of the screen, not a sandbox: it is not part of the chat, so the same chat opened in a terminal does not ask. The terminal does not ask at all.
 - That shell has the environment Waja was started with, and the values of the `.env` files Waja read. The keys of your providers are among them, so the model can read them.
 - What a command prints goes into the conversation, which is sent to the provider with the next request, and into the saved chat when there is one.
 - A project folder you trust can change the settings, among them the address that the key of a provider is sent to. Trust only folders whose `.waja` you have read.
 - A relative `WAJA_HOME` is taken from the working folder, so the home, with its trust, settings and `.env`, would come from the folder you work in. Give an absolute one.
+
+### Known limits of `approve`
+
+The gate is a help for a person who reads each question. It is not a wall.
+
+What was allowed can do everything you can:
+
+- A script or a program that was allowed runs with your rights and can do all that you can do. `find -exec`, `set`, `export -p`, `rgrep`, `rg -t`, `rg -g` and reading `~/.zshrc` and the like are ordinary commands to the gate, not recognised reads of secrets. A permission "until the end of this work" (`turn`) covers them.
+
+The gate reads the text of a command, not what it will do. It does not follow:
+
+- `cd`, aliases, symbolic links and variables, so a name that the shell puts together may still reach a secret;
+- `xargs`, brace lists and `eval`, or odd quoting.
+
+Reads that run without a question can still start programs or show more than you expect:
+
+- Any `git` read runs what the configuration or the hooks of the repository name (`fsmonitor`, `gpg.program`, `filter.*.clean`, `post-index-change`). A repository that you did not write can therefore run a program on a read.
+- `rg` shows hidden files that `.gitignore`, `.ignore` or `.rgignore` take back in.
 
 ## Limits of P1
 
@@ -93,7 +158,7 @@ For a program that drives Waja, `waja --isolated pipe` reads from piped input an
 - You choose the provider and model with `provider` and `model`, and see model names with `models`. There is no dialog to choose from yet. `--config` holds for that process only and does not follow into `/new` or `/resume`.
 - A project folder you have not trusted is skipped; Waja names the folders you have not decided on at every start until you decide, and one you refused with `waja trust off` is skipped silently. You trust folders with the `trust` command (every project folder from the working folder upward); nothing asks you.
 - There is no compaction. A chat that grows past the context of the model gets an error from the provider, and you start a new chat.
-- You cannot send a message while the model works. Interrupt with Ctrl+C or `/stop`.
+- In a terminal session you cannot send a message while the model works. Interrupt with Ctrl+C or `/stop`. A front end can, see "For a front end".
 - `/cleanup` deletes old chats without asking, and `resume` without an id only lists them.
 - If the model answers with nothing, the turn ends quietly.
 - The `body` setting of a model is not used yet.

@@ -2,16 +2,21 @@
 //! `HOME` and `WAJA_HOME`, a temporary folder as its cwd, and never the network.
 
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use waja_protocol::{FromWaja, Query, Why, decode_from, decode_query};
 use waja_util::TempDir;
 
 const LIMIT: Duration = Duration::from_secs(30);
+
+/// The most a process of `pipe 2` takes to end once its input is closed. It is a bound, not a time
+/// the tests wait: they go on as soon as the process has ended.
+const ENDS: Duration = Duration::from_secs(5);
 
 const REFUSED: &str = "Use --isolated [resume <id>] pipe with piped input";
 
@@ -210,4 +215,181 @@ fn a_relative_home_is_in_the_working_directory() {
     let output = finish(command.spawn().unwrap());
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert!(machine.root().join("user/.waja").is_dir());
+}
+
+/// A front end: `waja --isolated ... pipe 2` on real pipes. What it says is read by a thread, so a
+/// test waits for a line or for the end of the output, never for a time.
+struct Front {
+    child: Child,
+    input: Option<ChildStdin>,
+    lines: mpsc::Receiver<String>,
+}
+
+impl Front {
+    fn start(machine: &Machine, args: &[&str]) -> Front {
+        Front::start_in(machine, &machine.root(), args)
+    }
+
+    fn start_in(machine: &Machine, cwd: &Path, args: &[&str]) -> Front {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let mut command = machine.waja(&args);
+        command.current_dir(cwd).stdin(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        let input = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (sent, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sent.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Front { child, input, lines }
+    }
+
+    fn send(&mut self, line: &str) {
+        let input = self.input.as_mut().expect("the input is open");
+        writeln!(input, "{line}")
+            .and_then(|()| input.flush())
+            .expect("write to waja");
+    }
+
+    /// The next line of stdout, as the front end decodes it; `None` once the output ended.
+    fn next(&mut self) -> Option<FromWaja> {
+        match self.lines.recv_timeout(LIMIT) {
+            Ok(line) => Some(decode_from(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = self.child.kill();
+                panic!("no line within {LIMIT:?}");
+            }
+        }
+    }
+
+    /// Closes the input and waits for the process to end, at most [`ENDS`]. Gives what it still said
+    /// and what it wrote to stderr.
+    fn close(mut self) -> (Option<i32>, Vec<FromWaja>, String) {
+        drop(self.input.take());
+        let mut rest = Vec::new();
+        while let Some(message) = self.next() {
+            rest.push(message);
+        }
+        let deadline = Instant::now() + ENDS;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!("waja did not end within {ENDS:?} of the end of its input");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let mut err = String::new();
+        std::io::Read::read_to_string(&mut self.child.stderr.take().unwrap(), &mut err).unwrap();
+        (status.code(), rest, err)
+    }
+}
+
+const MESSAGE: &str = r#"{"message":{"id":1,"text":"hello"}}"#;
+const NO_MODEL: &str = "No model is set. Run /model to choose one.";
+
+/// The id a `session` line gives.
+fn session_id(first: Option<FromWaja>) -> String {
+    match first {
+        Some(FromWaja::Session { id, protocol, .. }) => {
+            assert_eq!(protocol, 2);
+            id
+        }
+        other => panic!("the first line is a session, not {other:?}"),
+    }
+}
+
+#[test]
+fn pipe_two_talks_over_real_pipes() {
+    let machine = Machine::new();
+    let mut front = Front::start(&machine, &["--isolated", "pipe", "2", "approve=changes"]);
+    let id = session_id(front.next());
+    assert_eq!(id.len(), 10);
+    front.send(MESSAGE);
+    assert_eq!(front.next(), Some(FromWaja::Turn { why: Why::Message }));
+    assert_eq!(front.next(), Some(FromWaja::Error { text: NO_MODEL.into() }));
+    assert_eq!(
+        front.child.try_wait().unwrap(),
+        None,
+        "the process goes on after a turn"
+    );
+    let (code, rest, err) = front.close();
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(rest, [], "nothing is said once the input is closed");
+}
+
+#[test]
+fn a_closed_input_leaves_no_lock_and_no_program() {
+    let machine = Machine::new();
+    let mut front = Front::start(&machine, &["--isolated", "pipe", "2"]);
+    let id = session_id(front.next());
+    let pid = front.child.id();
+    let (code, _, err) = front.close();
+    assert_eq!(code, Some(0), "{err}");
+    let gone = Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    assert!(!gone.status.success(), "the process {pid} is still there");
+
+    let mut again = Front::start(&machine, &["--isolated", "resume", &id, "pipe", "2"]);
+    assert_eq!(session_id(again.next()), id, "the chat opens at once");
+    let (code, _, err) = again.close();
+    assert_eq!(code, Some(0), "{err}");
+
+    let output = finish(machine.waja(&os(&["query", "chats"])).spawn().unwrap());
+    let Ok(Query::Chats(chats)) = decode_query(text(&output.stdout).trim_end()) else {
+        panic!("chats: {}", text(&output.stdout));
+    };
+    assert_eq!(chats.len(), 1);
+    assert!(!chats[0].open, "nothing holds the chat");
+}
+
+#[test]
+fn stdout_holds_only_the_protocol() {
+    let machine = Machine::new();
+    let project = machine.root().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("AGENTS.md"), "Be brief.\n").unwrap();
+    let mut front = Front::start_in(&machine, &project, &["--isolated", "pipe", "2"]);
+    session_id(front.next());
+    front.send(MESSAGE);
+    let mut said = Vec::new();
+    while !matches!(said.last(), Some(FromWaja::Error { .. })) {
+        said.push(front.next().expect("the turn ends"));
+    }
+    assert_eq!(said[0], FromWaja::Turn { why: Why::Message });
+    let (code, rest, err) = front.close();
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(rest, [], "decode_from took every line of stdout");
+    assert!(err.starts_with("Not trusted yet, so not used: "), "{err:?}");
+    assert!(err.contains(&project.display().to_string()), "{err:?}");
+}
+
+#[test]
+fn query_works_on_an_empty_home() {
+    let machine = Machine::new();
+    let output = finish(machine.waja(&os(&["query", "chats"])).spawn().unwrap());
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "{\"chats\":[]}\n");
+    assert_eq!(text(&output.stderr), "");
+
+    let output = finish(machine.waja(&os(&["query", "setup"])).spawn().unwrap());
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let Ok(Query::Setup(setup)) = decode_query(text(&output.stdout).trim_end()) else {
+        panic!("setup: {}", text(&output.stdout));
+    };
+    assert!(!setup.ready);
+    assert_eq!(text(&output.stderr), "");
 }

@@ -79,3 +79,25 @@ Doc tests: 0 in every crate. 523 tests in all. Linux x86_64: not run.
 4. **The gate passes: met.** `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` passes on macOS arm64: 523 tests, 0 failed.
 
 P1 is not declared done: criterion 2 is open.
+
+## Measurements for a front end (M1a, Task 8)
+
+Dated 2026-12-19. Machine: Apple M4, macOS 27.2.1, `arm64`. Toolchain: `rustc 1.100.1 (20ddd0171 2026-11-25)`. Same release profile as above. The binary was built from the commit that adds these tests.
+
+Every run used an empty environment (`PATH`, `HOME` and `WAJA_HOME` only) and a temporary home that was not the home of any user. The time is read by a small loop (Python 3, `subprocess`): it starts the process with pipes, reads the first line of stdout, notes the time, closes stdin and waits for the exit code 0. Each figure is the median of 40 runs, after one run that is not counted. The loop is run twice; both rounds are given. The time includes starting the process from Python, which is the same for every row.
+
+```bash
+cargo build --release -p waja-cli
+ls -l target/release/waja
+# per run: waja --isolated pipe 2    (time to the line {"session":...})
+#          waja help                 (time of the whole process, as in the table above)
+```
+
+| What | Result | The figure it stands beside |
+| --- | --- | --- |
+| Binary size | 6,198,192 bytes | 5,879,568 bytes in the table above: 318,624 bytes more (+5.4%) (the code added since that table was measured) |
+| `pipe 2` from start to `session`, home that has run before | median 23.3 ms and 22.5 ms (smallest 19.4 ms, largest 29.5 ms) | no earlier figure: `pipe 2` did not exist |
+| `pipe 2` from start to `session`, empty home each run | median 23.1 ms and 23.9 ms | no earlier figure |
+| `waja help`, whole process, same loop | median 4.8 ms and 4.4 ms | mean 5.8 ms per start in the table above (another loop, so the two are close but not the same measure) |
+
+`pipe 2` takes about 18 ms more than `waja help` before it says `session`. It has not been looked into where that time goes. The peak memory of `pipe 2` was not measured.

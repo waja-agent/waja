@@ -1406,6 +1406,7 @@ dependencies = [
  "waja-core",
  "waja-ext",
  "waja-plugins",
+ "waja-protocol",
  "waja-pty",
  "waja-util",
 ]

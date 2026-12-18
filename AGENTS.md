@@ -19,6 +19,8 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && ca
 - Never hold a `RefCell` borrow across `.await` or across any hook point call.
 - Names: binary `waja`, crates `waja-<folder>`, home `~/.waja` or `WAJA_HOME`, project folder `.waja`, env vars `WAJA_*`, `User-Agent: waja/<version>`.
 - Hook point names stay exactly as in a0lite.
+- The messages of a front end change in `protocol/waja.schema.json` first, and in version 2 they only get additions.
+- `crates/protocol` may depend only on `serde` and `serde_json` (today `serde_json` alone) and must build for `wasm32-unknown-unknown` (`cargo build -p waja-protocol --target wasm32-unknown-unknown`).
 - All tests run offline with a temporary home. Live tests run only when `WAJA_LIVE=1`.
 - MIT license; keep the Agent Zero, s.r.o copyright line in `LICENSE`.
 - Do not present Waja as Agent Zero: no `a0` preset, no `HTTP-Referer`, `X-Title` or `X-OpenRouter-Categories` headers.
