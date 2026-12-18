@@ -493,7 +493,8 @@ fn carries_kept(exchange: &Exchange) -> bool {
     })
 }
 
-/// Removes the kept fields from the conversation, for good.
+/// Removes the kept fields from the conversation in memory, for this process; the saved chat
+/// still holds them.
 fn drop_kept(messages: &Messages) {
     for message in messages.borrow_mut().iter_mut() {
         let Some(Value::Object(extras)) = message.get_mut("_extras") else {

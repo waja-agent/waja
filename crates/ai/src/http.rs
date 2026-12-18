@@ -12,15 +12,25 @@ pub struct ReqwestTransport {
 }
 
 impl ReqwestTransport {
+    /// A client that reads the proxy settings of the process environment, as people behind a
+    /// company proxy need.
     pub fn new() -> Result<Self, LlmError> {
-        // A redirect is not followed: the keys of some providers go in headers that would be sent
-        // on to the other host. It comes back as the status it is.
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+        ReqwestTransport::with(configured())
+    }
+
+    fn with(builder: reqwest::ClientBuilder) -> Result<Self, LlmError> {
+        let client = builder
             .build()
             .map_err(|e| LlmError::new(LlmErrorKind::Rejected, format!("cannot build HTTP client: {e}")))?;
         Ok(ReqwestTransport { client })
     }
+}
+
+/// Everything the client is built with, but for the proxy. A redirect is not followed: the keys
+/// of some providers go in headers that would be sent on to the other host. It comes back as the
+/// status it is.
+fn configured() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
 }
 
 fn map_error(e: reqwest::Error) -> LlmError {
@@ -115,7 +125,9 @@ mod tests {
         assert_eq!(bytes, vec![0, 1, 2, 3, 4]);
     }
 
-    /// On loopback only: a server that sends every request elsewhere, and the place it names.
+    /// On loopback only: a server that sends every request elsewhere, and the place it names. The
+    /// client is the shipped one but for the proxy: a proxy set in the environment of the test
+    /// would get the request instead of the loopback server, and that is a host outside.
     #[tokio::test]
     async fn a_redirect_comes_back_as_its_status_and_is_not_followed() {
         use std::io::{ErrorKind, Read, Write};
@@ -126,7 +138,10 @@ mod tests {
         let first = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/v1", first.local_addr().unwrap());
         let server = std::thread::spawn(move || {
+            // the client connects before `send` returns; if it fails first the test ends there
             let (mut stream, _) = first.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
             let (mut seen, mut buffer) = (Vec::new(), [0u8; 1024]);
             while !seen.windows(4).any(|end| end == b"\r\n\r\n") {
                 let n = stream.read(&mut buffer).unwrap();
@@ -146,7 +161,8 @@ mod tests {
             body: None,
             timeout: Duration::from_secs(5), // a redirect that is followed waits there for this long
         };
-        let response = ReqwestTransport::new().unwrap().send(request).await.unwrap();
+        let transport = ReqwestTransport::with(configured().no_proxy()).unwrap();
+        let response = transport.send(request).await.unwrap();
         assert_eq!(response.status, 302);
         server.join().unwrap();
         match elsewhere.accept() {
