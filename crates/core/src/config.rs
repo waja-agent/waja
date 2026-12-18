@@ -11,7 +11,7 @@ use waja_util::fs::{read_optional, set_private, write_atomic};
 use waja_util::{Error, Result};
 
 use crate::hooks::Point;
-use crate::{App, paths};
+use crate::{App, paths, plugins};
 
 /// One `config.json`, or the merged settings.
 pub type Settings = serde_json::Map<String, Value>;
@@ -250,10 +250,14 @@ pub fn load_env(app: &App) -> Result<()> {
     Ok(())
 }
 
-/// The text of `prompts/<name>.md` of the closest config root that has it.
+/// The text of `prompts/<name>.md` of the closest config root that has it, else of the first
+/// loaded plugin that brings it.
 pub fn prompt(app: &App, name: &str) -> Result<String> {
-    for root in paths::roots(app, None, false) {
-        if let Some(text) = read_optional(&root.join("prompts").join(format!("{name}.md")))? {
+    let roots = paths::roots(app, None, false)
+        .into_iter()
+        .map(|root| root.join("prompts"));
+    for folder in roots.chain(plugins::folders(app, "prompts")) {
+        if let Some(text) = read_optional(&folder.join(format!("{name}.md")))? {
             return Ok(text.trim().to_string());
         }
     }

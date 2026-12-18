@@ -1,5 +1,9 @@
 mod app;
 mod assets;
+mod boot;
+mod commands;
 mod config;
 mod hooks;
+mod kernel;
 mod paths;
+mod ui;
