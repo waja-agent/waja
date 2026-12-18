@@ -1,7 +1,9 @@
 //! The kernel: the program state and the typed hook system every module and plugin builds on.
 
 pub mod app;
+pub mod assets;
 pub mod hooks;
+pub mod paths;
 pub mod testing;
 
 pub use app::{App, Boot, Sink, Source};

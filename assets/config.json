@@ -1,0 +1,31 @@
+{
+  "providers": {
+    "litellm": {"title": "LiteLLM", "description": "Your own LiteLLM proxy and every model it routes to", "url": "http://localhost:4000/v1", "ask": ["url"], "placement": "first", "keep": ["thinking_blocks"], "cache": "cache_control"},
+    "openrouter": {"title": "OpenRouter", "description": "One API for hundreds of models of many providers", "url": "https://openrouter.ai/api/v1", "reasoning": {"field": "reasoning/effort"}},
+    "venice": {"title": "Venice", "description": "Private, uncensored models", "url": "https://api.venice.ai/api/v1", "body": {"venice_parameters": {"include_venice_system_prompt": false}}},
+    "openai": {"title": "OpenAI API", "description": "OpenAI pay-as-you-go API", "url": "https://api.openai.com/v1"},
+    "groq": {"title": "Groq", "description": "Fast inference of open models", "url": "https://api.groq.com/openai/v1"},
+    "deepseek": {"title": "DeepSeek", "description": "DeepSeek models, pay-as-you-go API", "url": "https://api.deepseek.com/v1"},
+    "mistral": {"title": "Mistral AI", "description": "Mistral models, pay-as-you-go API", "url": "https://api.mistral.ai/v1"},
+    "xai": {"title": "xAI", "description": "Grok models, pay-as-you-go API", "url": "https://api.x.ai/v1"},
+    "together": {"title": "Together AI", "description": "Open models in the cloud", "url": "https://api.together.xyz/v1"},
+    "fireworks": {"title": "Fireworks AI", "description": "Open models in the cloud", "url": "https://api.fireworks.ai/inference/v1"},
+    "cerebras": {"title": "Cerebras", "description": "Very fast inference of open models", "url": "https://api.cerebras.ai/v1"},
+    "nvidia": {"title": "NVIDIA", "description": "Open models of the NVIDIA API catalog", "url": "https://integrate.api.nvidia.com/v1"},
+    "huggingface": {"title": "Hugging Face", "description": "Open models through Hugging Face Inference Providers", "url": "https://router.huggingface.co/v1"},
+    "moonshot": {"title": "Moonshot AI", "description": "Kimi models, pay-as-you-go API", "url": "https://api.moonshot.ai/v1"},
+    "alibaba": {"title": "Alibaba Cloud", "description": "Qwen models, pay-as-you-go API", "url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"},
+    "zai": {"title": "Z.ai", "description": "GLM models, pay-as-you-go API", "url": "https://api.z.ai/api/paas/v4"},
+    "minimax": {"title": "MiniMax", "description": "MiniMax models, pay-as-you-go API", "url": "https://api.minimax.io/v1"},
+    "deepinfra": {"title": "DeepInfra", "description": "Low-cost inference of open models", "url": "https://api.deepinfra.com/v1/openai"},
+    "sambanova": {"title": "SambaNova", "description": "Fast inference of open models", "url": "https://api.sambanova.ai/v1"},
+    "vercel": {"title": "Vercel AI Gateway", "description": "One API for models of many providers", "url": "https://ai-gateway.vercel.sh/v1"},
+    "opencode": {"title": "OpenCode Zen", "description": "Coding models chosen by OpenCode", "url": "https://opencode.ai/zen/v1", "headers": {"x-opencode-session": "$WAJA_SESSION"}},
+    "opencode-go": {"title": "OpenCode Go", "description": "Open coding models with a Go subscription", "url": "https://opencode.ai/inference/go/openai/v1", "headers": {"x-opencode-session": "$WAJA_SESSION"}},
+    "ollama": {"title": "Ollama", "description": "Local models, served by Ollama", "url": "http://localhost:11434/v1", "key": "", "ask": ["url"]},
+    "lmstudio": {"title": "LM Studio", "description": "Local models, served by LM Studio", "url": "http://localhost:1234/v1", "key": "", "ask": ["url"]},
+    "llamacpp": {"title": "llama.cpp", "description": "Local models, served by llama.cpp", "url": "http://localhost:8080/v1", "key": "", "ask": ["url"]},
+    "vllm": {"title": "vLLM", "description": "Local or self-hosted models, served by vLLM", "url": "http://localhost:8000/v1", "key": "", "ask": ["url"]},
+    "custom": {"title": "Custom provider", "description": "Enter own chat-completions endpoint", "url": "", "ask": ["url"], "placement": "last"}
+  }
+}

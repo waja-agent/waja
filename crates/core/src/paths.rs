@@ -1,0 +1,119 @@
+//! Where Waja lives and which config roots apply to a folder.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+use waja_util::fs::{read_optional, write_atomic};
+use waja_util::{Error, FileLock, Result};
+
+use crate::App;
+
+/// The name of a project's config folder.
+pub const DIR: &str = ".waja";
+
+/// The installation: `<home>/app/<version>`.
+pub fn root(app: &App) -> PathBuf {
+    app.home().join("app").join(app.version())
+}
+
+/// How a shell reaches this program: `waja` when the first `waja` on the app's `PATH` is this
+/// program, else its full path.
+pub fn command(app: &App) -> String {
+    let full = app.program().display().to_string();
+    let Some(path) = app.env("PATH") else {
+        return full;
+    };
+    let Some(found) = std::env::split_paths(&path)
+        .map(|dir| dir.join("waja"))
+        .find(|candidate| candidate.is_file())
+    else {
+        return full;
+    };
+    match (std::fs::canonicalize(&found), std::fs::canonicalize(app.program())) {
+        (Ok(a), Ok(b)) if a == b => "waja".to_string(),
+        _ => full,
+    }
+}
+
+/// The user's own config root for a folder, `<home>/config/<the folder's path>/.waja`; without a
+/// folder the global one.
+pub fn personal(app: &App, folder: Option<&Path>) -> PathBuf {
+    let folder = folder.unwrap_or(Path::new("/"));
+    let relative = folder.strip_prefix("/").unwrap_or(folder);
+    app.home().join("config").join(relative).join(DIR)
+}
+
+/// Folders from `cwd` upwards that bring instructions, config or shared skills, closest first.
+pub fn projects(app: &App, cwd: Option<&Path>) -> Vec<PathBuf> {
+    let cwd = cwd.map_or_else(|| app.cwd(), Path::to_path_buf);
+    cwd.ancestors()
+        .filter(|d| {
+            d.join("AGENTS.md").is_file()
+                || (d.join(DIR) != app.home() && d.join(DIR).is_dir())
+                || (*d != app.user_home() && d.join(".agents/skills").is_dir())
+        })
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// Whether the user trusts what a project folder brings, `None` when not asked yet.
+/// `<home>/trust.json` says so by path.
+pub fn trust(app: &App, project: &Path) -> Option<bool> {
+    let text = read_optional(&app.home().join("trust.json")).ok()??;
+    match serde_json::from_str::<Value>(&text).ok()? {
+        Value::Object(known) => known.get(project.to_string_lossy().as_ref())?.as_bool(),
+        _ => None,
+    }
+}
+
+/// Serializes shared edits of the home folder.
+pub fn locked(app: &App) -> Result<FileLock> {
+    std::fs::create_dir_all(app.home())?;
+    FileLock::exclusive(app.home())
+}
+
+/// Keeps the user's answer about a project folder in `<home>/trust.json`, where the folder
+/// cannot write it itself.
+pub fn set_trust(app: &App, project: &Path, trusted: bool) -> Result<()> {
+    let file = app.home().join("trust.json");
+    let _lock = locked(app)?;
+    let mut known = match read_optional(&file)? {
+        None => Map::new(),
+        Some(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(Value::Object(known)) => known,
+            Ok(_) => return Err(Error::Runtime(format!("Expected a JSON object in {}", file.display()))),
+            Err(error) => return Err(Error::Runtime(format!("{}: {error}", file.display()))),
+        },
+    };
+    known.insert(project.to_string_lossy().into_owned(), Value::Bool(trusted));
+    let text = serde_json::to_string_pretty(&Value::Object(known))?;
+    write_atomic(&file, format!("{text}\n").as_bytes())
+}
+
+/// Config roots, closest first, ending with the installation. Only skill discovery includes
+/// `.agents` after `.waja` at each level.
+pub fn roots(app: &App, cwd: Option<&Path>, skills: bool) -> Vec<PathBuf> {
+    let cwd = cwd.map_or_else(|| app.cwd(), Path::to_path_buf);
+    let trusted: HashSet<PathBuf> = projects(app, Some(&cwd))
+        .into_iter()
+        .filter(|d| trust(app, d) == Some(true))
+        .collect();
+    let mut found = Vec::new();
+    for d in cwd.ancestors() {
+        found.push(personal(app, Some(d)));
+        if trusted.contains(d) {
+            if d.join(DIR) != app.home() {
+                found.push(d.join(DIR));
+            }
+            if skills && d != app.user_home() {
+                found.push(d.join(".agents"));
+            }
+        }
+    }
+    if skills {
+        found.push(app.user_home().join(".agents"));
+    }
+    found.push(root(app));
+    found.into_iter().filter(|root| root.is_dir()).collect()
+}
