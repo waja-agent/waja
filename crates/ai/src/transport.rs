@@ -11,7 +11,8 @@ pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
-    /// Limit for connecting and receiving the response headers.
+    /// Bounds three waits: connecting, the response headers, and the idle gap before each
+    /// body chunk. It is not a limit on the whole response, which may stream for longer.
     pub timeout: Duration,
 }
 

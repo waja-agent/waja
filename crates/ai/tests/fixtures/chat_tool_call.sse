@@ -1,0 +1,14 @@
+data: {"choices":[{"delta":{"reasoning_content":"why"}}]}
+
+data: {"choices":[{"delta":{"content":"  สวัสดี"}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"shout","arguments":"{\"text\""}}]}}]}
+
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":": \"hi\"}"}}]}}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"choices":[],"usage":{"prompt_tokens":6,"completion_tokens":4,"total_tokens":10,"prompt_tokens_details":{"cached_tokens":3}}}
+
+data: [DONE]
+

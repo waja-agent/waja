@@ -1,0 +1,270 @@
+use std::cell::RefCell;
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use serde_json::{Map, Value, json};
+use waja_ai::{
+    Body, Chat, Finished, LlmError, LlmErrorKind, Message, Protocol, Request, StreamEvent, decode, http_error, plain,
+};
+use waja_util::Cancel;
+
+const FIXTURE: &[u8] = include_bytes!("../fixtures/chat_tool_call.sse");
+
+fn body(chunks: Vec<Vec<u8>>) -> Body {
+    futures_util::stream::iter(chunks.into_iter().map(Ok)).boxed_local()
+}
+
+fn msg(value: Value) -> Message {
+    value.as_object().unwrap().clone()
+}
+
+fn request<'a>(messages: &'a [Message], tools: &'a [Value], extra: &'a Map<String, Value>) -> Request<'a> {
+    Request {
+        provider: "p",
+        model: "m",
+        messages,
+        tools,
+        body: extra,
+        keep: &[],
+        cache: "",
+        max_tokens: None,
+    }
+}
+
+async fn run(chunks: Vec<Vec<u8>>) -> (Result<Finished, LlmError>, Vec<StreamEvent>) {
+    let request_body = Map::new();
+    let request = request(&[], &[], &request_body);
+    let mut decoder = Chat.decoder(&request);
+    let events = RefCell::new(Vec::new());
+    let got = decode("p", body(chunks), decoder.as_mut(), &Cancel::new(), &mut |e| {
+        events.borrow_mut().push(e.clone())
+    })
+    .await;
+    (got, events.into_inner())
+}
+
+fn lines(text: &str) -> Vec<Vec<u8>> {
+    vec![text.as_bytes().to_vec()]
+}
+
+#[test]
+fn the_request_is_encoded_as_the_original() {
+    let messages = [
+        msg(json!({"role": "user", "content": "hi", "_extras": {"x": 1}})),
+        msg(json!({"role": "assistant", "content": "yo"})),
+    ];
+    let extra = msg(json!({"temperature": 0}));
+    let wire = Chat.encode(&request(&messages, &[], &extra)).unwrap();
+    assert_eq!(Chat.path(&request(&messages, &[], &extra)), "/chat/completions");
+    assert_eq!(
+        wire,
+        json!({
+            "model": "m",
+            "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "yo"},
+            ],
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "temperature": 0,
+        })
+    );
+    assert!(wire.get("tools").is_none());
+    let keys: Vec<&String> = wire.as_object().unwrap().keys().collect();
+    assert_eq!(keys[..4], ["model", "messages", "stream", "stream_options"]);
+
+    let tools = [json!({"type": "function"})];
+    let wire = Chat.encode(&request(&messages, &tools, &extra)).unwrap();
+    assert_eq!(wire["tools"], json!([{"type": "function"}]));
+    assert!(plain(&messages).iter().all(|m| !m.contains_key("_extras")));
+}
+
+fn check_fixture(done: &Finished, events: &[StreamEvent]) {
+    assert_eq!(done.message["role"], "assistant");
+    assert_eq!(done.message["content"], "สวัสดี");
+    assert_eq!(done.message["_extras"]["llm.reasoning"], "why");
+    assert_eq!(
+        done.message["tool_calls"],
+        json!([{"id": "c1", "type": "function",
+                "function": {"name": "shout", "arguments": "{\"text\": \"hi\"}"}}])
+    );
+    let keys: Vec<&String> = done.message.keys().collect();
+    assert_eq!(keys, ["role", "content", "tool_calls", "_extras"]);
+    assert_eq!(done.usage["total_tokens"], 10);
+    assert_eq!(done.usage["prompt_tokens_details"]["cached_tokens"], 3);
+    assert_eq!(
+        events,
+        [
+            StreamEvent::ReasoningDelta("why".into()),
+            StreamEvent::TextDelta("สวัสดี".into()),
+            StreamEvent::ToolCallDelta,
+            StreamEvent::ToolCallDelta,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn text_reasoning_and_a_tool_call_are_decoded() {
+    let (got, events) = run(vec![FIXTURE.to_vec()]).await;
+    check_fixture(&got.unwrap(), &events);
+}
+
+#[tokio::test]
+async fn a_split_anywhere_decodes_the_same() {
+    for cut in 0..=FIXTURE.len() {
+        let (a, b) = FIXTURE.split_at(cut);
+        let (got, events) = run(vec![a.to_vec(), b.to_vec()]).await;
+        let done = got.unwrap();
+        check_fixture(&done, &events);
+        assert!(!format!("{:?}", done.message).contains('\u{fffd}'), "cut {cut}");
+    }
+}
+
+#[tokio::test]
+async fn a_stream_cut_inside_a_tool_call_keeps_what_came() {
+    let text = std::str::from_utf8(FIXTURE).unwrap();
+    let cut: Vec<&str> = text.split("\n\n").take(3).collect();
+    let (got, _) = run(lines(&format!("{}\n\n", cut.join("\n\n")))).await;
+    let done = got.unwrap();
+    assert_eq!(done.message["tool_calls"][0]["function"]["arguments"], "{\"text\"");
+}
+
+#[tokio::test]
+async fn a_200_that_is_not_a_stream_is_an_error() {
+    let (got, _) = run(lines("<html>busy</html>")).await;
+    let e = got.unwrap_err();
+    assert_eq!(e.kind, LlmErrorKind::Rejected);
+    assert_eq!(e.message, "p answered without a stream: <html>busy</html>");
+}
+
+#[tokio::test]
+async fn an_empty_body_is_not_that_error() {
+    let (got, _) = run(vec![]).await;
+    assert_eq!(got.unwrap().message["content"], "");
+}
+
+#[tokio::test]
+async fn an_error_event_fails_the_request() {
+    let (got, _) = run(lines("data: {\"error\":{\"message\":\"slow down\",\"code\":429}}\n\n")).await;
+    let e = got.unwrap_err();
+    assert_eq!(e.kind, LlmErrorKind::Unavailable);
+    assert_eq!(e.message, "p: slow down");
+    assert_eq!(e.status, Some(429));
+
+    let (got, _) = run(lines("data: {\"error\":{\"message\":\"slow down\",\"code\":400}}\n\n")).await;
+    assert_eq!(got.unwrap_err().kind, LlmErrorKind::Rejected);
+
+    let (got, _) = run(lines("data: {\"error\":\"nope\"}\n\n")).await;
+    let e = got.unwrap_err();
+    assert_eq!((e.kind, e.message.as_str()), (LlmErrorKind::Rejected, "p: nope"));
+
+    let (got, _) = run(lines("data: {\"error\":{\"code\":\"x\"}}\n\n")).await;
+    assert_eq!(got.unwrap_err().message, "p: {\"code\":\"x\"}");
+}
+
+#[tokio::test]
+async fn data_that_is_not_json_is_rejected() {
+    let (got, _) = run(lines("data: hello\n\n")).await;
+    let e = got.unwrap_err();
+    assert_eq!(e.kind, LlmErrorKind::Rejected);
+    assert_eq!(e.message, "p sent what is not JSON: hello");
+}
+
+#[tokio::test]
+async fn json_that_is_not_an_object_is_ignored() {
+    let (got, _) = run(lines("data: 1\n\ndata: {\"choices\":[null,{\"delta\":null}]}\n\n")).await;
+    assert_eq!(got.unwrap().message["content"], "");
+}
+
+#[tokio::test]
+async fn calls_without_an_index_are_appended_and_get_an_id() {
+    let (got, _) = run(lines(concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"a\",\"arguments\":\"{}\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"b\",\"arguments\":\"{}\"}}]}}]}\n\n",
+    )))
+    .await;
+    let calls = got.unwrap().message["tool_calls"].clone();
+    assert_eq!(calls.as_array().unwrap().len(), 2);
+    assert_eq!(calls[0]["id"], "call_1");
+    assert_eq!(calls[1]["id"], "call_2");
+    assert_eq!(calls[1]["function"]["name"], "b");
+}
+
+#[tokio::test]
+async fn usage_keys_merge_with_later_events_winning() {
+    let (got, _) = run(lines(concat!(
+        "data: {\"usage\":{\"a\":1,\"b\":1}}\n\n",
+        "data: {\"usage\":{\"b\":2}}\n\n",
+    )))
+    .await;
+    let usage = got.unwrap().usage;
+    assert_eq!((usage["a"].clone(), usage["b"].clone()), (json!(1), json!(2)));
+}
+
+#[tokio::test]
+async fn a_cancelled_stream_returns_what_was_said() {
+    let text = std::str::from_utf8(FIXTURE).unwrap();
+    let chunks: Vec<Vec<u8>> = text.split_inclusive("\n\n").map(|s| s.as_bytes().to_vec()).collect();
+    let request_body = Map::new();
+    let request = request(&[], &[], &request_body);
+    let mut decoder = Chat.decoder(&request);
+    let cancel = Cancel::new();
+    let mut seen = 0;
+    let e = decode("p", body(chunks), decoder.as_mut(), &cancel, &mut |_| {
+        seen += 1;
+        if seen == 2 {
+            cancel.cancel();
+        }
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(e.kind, LlmErrorKind::Interrupted);
+    assert_eq!(e.partial.unwrap()["content"], "สวัสดี");
+}
+
+#[tokio::test]
+async fn a_body_error_keeps_what_came() {
+    let first = b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n".to_vec();
+    let stream: Body = futures_util::stream::iter(vec![
+        Ok(first),
+        Err(LlmError::new(LlmErrorKind::Unavailable, "p dropped")),
+    ])
+    .boxed_local();
+    let request_body = Map::new();
+    let request = request(&[], &[], &request_body);
+    let mut decoder = Chat.decoder(&request);
+    let e = decode("p", stream, decoder.as_mut(), &Cancel::new(), &mut |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, LlmErrorKind::Unavailable);
+    assert_eq!(e.message, "p dropped");
+    assert_eq!(e.partial.unwrap()["content"], "hi");
+}
+
+#[test]
+fn an_http_error_names_the_provider_and_status() {
+    let headers = [("Retry-After".to_string(), "7".to_string())];
+    let e = http_error("p", 429, &headers, b" slow ");
+    assert_eq!(e.kind, LlmErrorKind::Unavailable);
+    assert_eq!(e.message, "p answered 429: slow");
+    assert_eq!(e.status, Some(429));
+    assert_eq!(e.retry_after, Some(Duration::from_secs(7)));
+
+    let headers = [("retry-after".to_string(), "Wed, 21 Oct".to_string())];
+    let e = http_error("p", 400, &headers, b"bad");
+    assert_eq!(e.kind, LlmErrorKind::Rejected);
+    assert_eq!(e.retry_after, None);
+}
+
+#[test]
+fn only_some_statuses_are_passing() {
+    assert!(waja_ai::passing(408) && waja_ai::passing(429) && waja_ai::passing(500));
+    assert!(!waja_ai::passing(400) && !waja_ai::passing(404));
+}
+
+#[test]
+fn an_http_error_body_is_cut_at_500_bytes() {
+    let long = vec![b'x'; 900];
+    let e = http_error("p", 500, &[], &long);
+    assert_eq!(e.message.len(), "p answered 500: ".len() + 500);
+}
