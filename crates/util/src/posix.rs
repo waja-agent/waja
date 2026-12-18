@@ -7,14 +7,20 @@ use std::path::Path;
 use std::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 
-/// Change to `cwd` and replace this process. Returns only on failure.
-pub fn exec(program: &Path, args: &[String], env: &[(String, String)], cwd: &Path) -> Error {
+/// Command for `exec`: program, args, cwd, and exactly the given environment (nothing inherited).
+fn prepared(program: &Path, args: &[String], env: &[(String, String)], cwd: &Path) -> Command {
     let mut command = Command::new(program);
-    command.args(args).current_dir(cwd);
+    command.args(args).current_dir(cwd).env_clear();
     for (key, value) in env {
         command.env(key, value);
     }
-    Error::Io(command.exec())
+    command
+}
+
+/// Change to `cwd` and replace this process, with its environment replaced by `env`.
+/// Returns only on failure.
+pub fn exec(program: &Path, args: &[String], env: &[(String, String)], cwd: &Path) -> Error {
+    Error::Io(prepared(program, args, env, cwd).exec())
 }
 
 /// One item per SIGINT. Must be called inside a tokio runtime.
@@ -49,5 +55,19 @@ pub fn read_stdin_line() -> std::io::Result<Option<Vec<u8>>> {
             Err(Errno::INTR) => continue,
             Err(e) => return Err(e.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exec_environment_is_replaced_not_extended() {
+        let env = [("WAJA_T".to_string(), "1".to_string())];
+        let out = prepared(Path::new("/usr/bin/env"), &[], &env, Path::new("/"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "WAJA_T=1\n");
     }
 }
