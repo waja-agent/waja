@@ -8,10 +8,10 @@ P1 (the kernel) is built, but it is not declared done. The details are in `docs/
 
 Verified:
 
-- The offline suite and the gate pass on macOS arm64: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`. No test touches the network.
+- The offline suite and the gate pass on macOS arm64: `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`. No test touches the network unless `WAJA_LIVE=1`.
 - A turn with several tool calls runs end to end and resumes, in an offline test (`a_turn_with_several_tool_calls_runs_end_to_end_and_resumes`).
 - The `anthropic` and `gemini` providers pass their offline tests.
-- Release build, macOS arm64: 5.9 MB binary, about 8.5 MB peak memory and about 7 ms per start for `waja help`.
+- Release build, macOS arm64: 5.9 MB binary, about 8.5 MB peak memory and about 7 ms per start for `waja help` (the first start after a build took 0.42 s).
 - Linux aarch64: the whole test suite passes in a `rust:1.98` container.
 
 Open:
@@ -26,7 +26,7 @@ Open:
 cargo build --release -p waja-cli
 ```
 
-The binary is `target/release/waja`. The toolchain is pinned to Rust 1.98.0 by `rust-toolchain.toml`. Supported: macOS arm64, Linux x86_64 and aarch64. There is no Windows support.
+The binary is `target/release/waja`. The toolchain is pinned to Rust 1.98.0 by `rust-toolchain.toml`. Supported: macOS arm64, Linux x86_64 (not yet run, see Status) and aarch64. There is no Windows support.
 
 Before a commit:
 
@@ -51,7 +51,7 @@ waja model <id>
 `waja models` lists what the proxy offers. Give the key in one of two ways:
 
 - the environment variable `LITELLM_API_KEY`, or
-- a line `LITELLM_API_KEY=...` in the file `.env` in `config/.waja/` of the Waja home (`~/.waja/config/.waja/.env`).
+- a line `LITELLM_API_KEY=...` in the file `.env` in `config/.waja/` of the Waja home (`~/.waja/config/.waja/.env`; make the folder if it is not there). A variable that is already set in the environment is not replaced by the file.
 
 Set the key yourself, in your own terminal or editor. Do not put it on a command line, in a config file under version control, or in a chat.
 
@@ -69,21 +69,21 @@ Set the key yourself, in your own terminal or editor. Do not put it on a command
 ```bash
 waja                          # a session in the terminal
 waja resume                   # list saved chats
-waja resume <id>              # go on with a saved chat
-waja trust                    # trust this project folder
+waja resume <id>              # go on with a saved chat, in a session
+waja trust                    # trust the project folders found from here upward
 ```
 
-A session starts when both input and output are a terminal. You type one line at a time. Commands start with `/` in a session: `/help` lists them, `/exit` leaves, `/new` starts a new chat, `/stop` or Ctrl+C interrupts the answer that is being made, `/cwd`, `/model`, `/provider`, `/models`, `/terminals`, `/cleanup <days>`.
+`waja` with no arguments starts a session. On a terminal (input and output both) Waja shows a prompt, creates a chat, saves it, and redraws a saved chat when you resume it. With piped input there is no prompt: Waja reads one message per line and answers each one, and it does not create or save a chat unless you pass `--isolated`. You type one line at a time. Commands start with `/` in a session: `/help` lists them, `/exit` leaves, `/new` starts a new chat, `/stop` or Ctrl+C interrupts the answer that is being made, `/cwd`, `/model`, `/provider`, `/models`, `/terminals`, `/cleanup <days>`.
 
-A project folder with an `AGENTS.md`, a `.waja` folder or `.agents/skills` is used only after you run `waja trust` in it.
+A project folder is a folder, from the working folder upward, that holds an `AGENTS.md`, a `.waja` folder or `.agents/skills`. Two do not count: the `.waja` that is Waja's own home, and `.agents/skills` in your own home folder. What a project folder brings is used only when you trust it. Waja says once, on one line, which project folders you have not decided on, and skips them. `waja trust` trusts every project folder from the working folder upward; `waja trust off` takes that back, and then they are skipped without a word.
 
-For a program that drives Waja, `waja --isolated pipe` reads from piped input and talks in JSON lines: one turn, which the program can steer and stop. `--isolated` keeps the overrides, settings and secrets in the chat. `--config='{"model":"..."}'` overrides settings for one process.
+For a program that drives Waja, `waja --isolated pipe` reads from piped input and talks in JSON lines: one turn, which the program can steer and stop. It refuses to run without `--isolated`, or when input is a terminal. `--isolated` keeps the overrides, settings and secrets in the chat. `--config='{"model":"..."}'` overrides settings for one process.
 
 ## Limits of P1
 
 - Input is plain line reading. The text of the model and its tool calls are shown as plain text: no input box, no markdown, no status line. A pasted text of several lines becomes one message per line.
 - You choose the provider and model with `provider` and `model`, and see model names with `models`. There is no dialog to choose from yet. `--config` holds for that process only and does not follow into `/new` or `/resume`.
-- A project folder that is not trusted is skipped, with one line to say so. You trust it with the `trust` command; nothing asks you.
+- A project folder you have not trusted is skipped; Waja names the folders you have not decided on, once, and one you refused with `waja trust off` is skipped silently. You trust folders with the `trust` command (every project folder from the working folder upward); nothing asks you.
 - There is no compaction. A chat that grows past the context of the model gets an error from the provider, and you start a new chat.
 - You cannot send a message while the model works. Interrupt with Ctrl+C or `/stop`.
 - `/cleanup` deletes old chats without asking, and `resume` without an id only lists them.

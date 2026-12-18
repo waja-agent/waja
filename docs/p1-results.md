@@ -75,7 +75,7 @@ Doc tests: 0 in every crate. 506 tests in all. Linux x86_64: not run.
 
 1. **A turn with several tool calls runs end to end offline: met.** `a_turn_with_several_tool_calls_runs_end_to_end_and_resumes` (`crates/cli/tests/all/e2e.rs`) passes.
 2. **An interactive session does one real task with the user's LiteLLM proxy and the chat resumes: open.** Task 22 has not been run. It waits for the owner of the proxy. The live cassette (steps 5-6 of Task 11) is open for the same reason.
-3. **The `anthropic` and `gemini` protocols pass their offline tests: met offline.** `crates/ai/tests/all/anthropic.rs` (24 tests), `crates/ai/tests/all/gemini.rs` (35), `crates/plugins/tests/all/anthropic.rs` (16), `crates/plugins/tests/all/gemini.rs` (12) all pass. No call to the live API of Anthropic or Gemini has been made.
+3. **The `anthropic` and `gemini` protocols pass their offline tests: met offline.** `crates/ai/tests/all/anthropic.rs` (24 tests), `crates/ai/tests/all/gemini.rs` (35), `crates/plugins/tests/all/anthropic.rs` (16), `crates/plugins/tests/all/gemini.rs` (12) all pass. These tests use scripted SSE bodies, not recorded cassettes. A recorded cassette, as the spec's wording has it, exists for none of the providers yet (the LiteLLM one waits for the live run). No call to the live API of Anthropic or Gemini has been made.
 4. **The gate passes: met.** `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` passes on macOS arm64: 506 tests, 0 failed.
 
 P1 is not declared done: criterion 2 is open.
