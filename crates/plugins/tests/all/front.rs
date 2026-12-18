@@ -18,13 +18,13 @@ use waja_core::testing::{Lines, run};
 use waja_core::{App, kernel, paths, ui};
 use waja_ext::gate::{self, Approve};
 use waja_ext::tools::{self, Tool, ToolResult};
-use waja_ext::{agent, chat, commands as life, input, session};
+use waja_ext::{agent, chat, commands as life, input, session, terminal};
 use waja_plugins::front::{self, Channel, Open};
-use waja_protocol::{Allow, FromWaja, Hint, Step, StepState, ToWaja, Why, decode_from, encode_to};
+use waja_protocol::{Allow, Ask, FromWaja, Hint, Reason, Step, StepState, ToWaja, Why, decode_from, encode_to};
 use waja_util::{Cancel, Error, Result};
 
 use crate::schema;
-use crate::support::{T, again, start_with};
+use crate::support::{T, again, beside, start_with};
 
 const TABLE: Table = Table {
     modules: waja_ext::MODULES,
@@ -42,11 +42,32 @@ struct Wire {
     input: Lines,
     schema: OnceCell<Value>,
     approve: Cell<Option<Approve>>,
-    /// Whether the command `slow` runs, and what it waits for.
+    /// Whether the command `slow` or `work` runs, and what they and the tool `hold` wait for.
     slow: Cell<bool>,
     go: Cancel,
     /// Turns the plugin of [`eager`] still starts.
     more: Cell<u32>,
+    /// Sent once the turn has asked for more messages for the last time.
+    late: RefCell<Vec<ToWaja>>,
+    /// Whether another turn is started behind the messages that are sent late.
+    another: Cell<bool>,
+    /// Whether the front end leaves behind them, while the turn is about to end.
+    leaves: Cell<bool>,
+    /// How the next call for more messages fails.
+    breaks: Cell<Option<Breaks>>,
+    /// Whether the turn is stopped the next time it asks for more messages.
+    halts: Cell<bool>,
+    /// What the tool `late` was answered.
+    allowed: Cell<Option<gate::Allow>>,
+}
+
+/// How a hook fails a call.
+#[derive(Clone, Copy)]
+enum Breaks {
+    /// It returns the error.
+    Returned,
+    /// It leaves the error in the call.
+    Left,
 }
 
 impl Channel for Wire {
@@ -80,15 +101,37 @@ impl Wire {
 
     /// Sends a message with words as they were said and what they mean.
     fn hinted(&self, text: &str, hints: &[(&str, &str)]) {
-        let hint = |(said, means): &(&str, &str)| Hint {
-            said: (*said).into(),
-            means: (*means).into(),
-        };
-        self.say(&ToWaja::Message {
-            id: 1,
-            text: text.into(),
-            hints: hints.iter().map(hint).collect(),
-        });
+        self.say(&message(1, text, hints));
+    }
+
+    /// Sends a message while a turn runs and waits until it is in the queue.
+    async fn queue(&self, id: u64, text: &str, hints: &[(&str, &str)]) {
+        self.say(&message(id, text, hints));
+        self.until("the message waits", |sent| sent.contains(&FromWaja::Queued { id }))
+            .await;
+    }
+
+    fn answer(&self, id: u64, allow: Allow) {
+        self.say(&ToWaja::Answer { id, allow });
+    }
+
+    /// Waits for the question with this number.
+    async fn question(&self, id: u64) -> Ask {
+        let find = |sent: &[FromWaja]| questions(sent).into_iter().find(|ask| ask.id == id);
+        self.until("the question is asked", |sent| find(sent).is_some()).await;
+        find(&self.sent()).expect("the question")
+    }
+
+    /// Waits until the tool `name` runs.
+    async fn running(&self, name: &str) {
+        self.until(name, |sent| {
+            steps(sent).iter().any(|step| step.tool.as_deref() == Some(name))
+        })
+        .await;
+    }
+
+    async fn ends(&self, count: usize) {
+        self.until("the turns end", |sent| ends(sent) == count).await;
     }
 
     fn command(&self, id: u64, line: &str) {
@@ -142,6 +185,18 @@ impl Wire {
     }
 }
 
+fn message(id: u64, text: &str, hints: &[(&str, &str)]) -> ToWaja {
+    let hint = |(said, means): &(&str, &str)| Hint {
+        said: (*said).into(),
+        means: (*means).into(),
+    };
+    ToWaja::Message {
+        id,
+        text: text.into(),
+        hints: hints.iter().map(hint).collect(),
+    }
+}
+
 /// How many turns ended.
 fn ends(sent: &[FromWaja]) -> usize {
     sent.iter().filter(|m| is_end(m)).count()
@@ -166,6 +221,43 @@ fn steps(sent: &[FromWaja]) -> Vec<Step> {
     steps.collect()
 }
 
+fn questions(sent: &[FromWaja]) -> Vec<Ask> {
+    let questions = sent.iter().filter_map(|message| match message {
+        FromWaja::Ask(ask) => Some(ask.clone()),
+        _ => None,
+    });
+    questions.collect()
+}
+
+/// How every question ended, by its number.
+fn closed(sent: &[FromWaja]) -> Vec<(u64, Allow)> {
+    let closed = sent.iter().filter_map(|message| match message {
+        FromWaja::Asked { id, allow } => Some((*id, *allow)),
+        _ => None,
+    });
+    closed.collect()
+}
+
+/// The numbers of the messages the model was told, in that order.
+fn reads(sent: &[FromWaja]) -> Vec<u64> {
+    let reads = sent.iter().filter_map(|message| match message {
+        FromWaja::Read { id } => Some(*id),
+        _ => None,
+    });
+    reads.collect()
+}
+
+/// What was sent, but for what the model said and what it cost.
+fn quiet(sent: &[FromWaja]) -> Vec<FromWaja> {
+    let said = |m: &&FromWaja| {
+        !matches!(
+            m,
+            FromWaja::Delta { .. } | FromWaja::Usage(_) | FromWaja::Assistant { .. }
+        )
+    };
+    sent.iter().filter(said).cloned().collect()
+}
+
 /// The output of every step that ended.
 fn outputs(sent: &[FromWaja]) -> Vec<String> {
     steps(sent).into_iter().filter_map(|step| step.output).collect()
@@ -187,6 +279,18 @@ fn error(text: &str) -> FromWaja {
 
 fn bad(text: &str) -> FromWaja {
     FromWaja::Bad { text: text.into() }
+}
+
+fn told(id: u64, allow: Allow) -> FromWaja {
+    FromWaja::Asked { id, allow }
+}
+
+fn queued(id: u64) -> FromWaja {
+    FromWaja::Queued { id }
+}
+
+fn read(id: u64) -> FromWaja {
+    FromWaja::Read { id }
 }
 
 /// What a turn that only answers sends.
@@ -216,6 +320,18 @@ fn slow_command(app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
         wire.go.cancelled().await;
         ui::write(app, "slow")
     })
+}
+
+/// Works on the conversation outside of any turn.
+fn work_command(app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(agent::work(app, |app| {
+        Box::pin(async move {
+            let wire = app.state::<Wire>();
+            wire.slow.set(true);
+            wire.go.cancelled().await;
+            Ok(())
+        })
+    }))
 }
 
 fn leave_command(_app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
@@ -257,6 +373,61 @@ fn linger_run(app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult
     })
 }
 
+/// Waits until it is let go.
+fn hold_run(app: &App, _args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
+    Box::pin(async move {
+        let (wire, cancel) = (app.state::<Wire>(), kernel::cancel(app));
+        tokio::select! {
+            () = cancel.cancelled() => Err(Error::Interrupted { partial: None }),
+            () = wire.go.cancelled() => Ok(ToolResult::text("held")),
+        }
+    })
+}
+
+/// Asks the user itself, and gives up when it is let go.
+fn impatient_run(app: &App, _args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
+    Box::pin(async move {
+        let wire = app.state::<Wire>();
+        tokio::select! {
+            allow = ask(app) => Ok(ToolResult::text(format!("{allow:?}"))),
+            () = wire.go.cancelled() => Ok(ToolResult::text("gave up")),
+        }
+    })
+}
+
+/// Waits until the turn is interrupted, and asks the user only then.
+fn late_run(app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
+    Box::pin(async move {
+        let ended = wait_run(app, args).await;
+        app.state::<Wire>().allowed.set(Some(ask(app).await));
+        ended
+    })
+}
+
+async fn ask(app: &App) -> gate::Allow {
+    let question = gate::Question {
+        step: None,
+        tool: "mine".into(),
+        args: Settings::new(),
+        cwd: app.cwd(),
+        reason: gate::Reason::Change,
+    };
+    let answered = gate::ASK.call(app, question, |_, _| Box::pin(async { Ok(gate::Allow::No) }));
+    answered.await.expect("an answer")
+}
+
+/// Ends the program once a message waits.
+fn quit_run(app: &App, _args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
+    Box::pin(async move {
+        let wire = app.state::<Wire>();
+        wire.until("a message waits", |sent| {
+            sent.iter().any(|m| matches!(m, FromWaja::Queued { .. }))
+        })
+        .await;
+        Err(Error::Exit(3))
+    })
+}
+
 fn fine_run(_app: &App, _args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
     Box::pin(async { Ok(ToolResult::text("it is fine")) })
 }
@@ -289,9 +460,10 @@ fn inside_run(app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult
 
 /// The front end in memory, and tools and commands that end in every way.
 fn with_wire(setup: &mut Setup) -> Result<()> {
-    let handlers: [(&'static str, commands::Handler); 5] = [
+    let handlers: [(&'static str, commands::Handler); 6] = [
         ("wire", wire_command),
         ("slow", slow_command),
+        ("work", work_command),
         ("leave", leave_command),
         ("anew", anew_command),
         ("read", read_command),
@@ -310,6 +482,10 @@ fn with_wire(setup: &mut Setup) -> Result<()> {
     }
     tools::register(setup, |_| Ok(tool("wait", wait_run)));
     tools::register(setup, |_| Ok(tool("linger", linger_run)));
+    tools::register(setup, |_| Ok(tool("hold", hold_run)));
+    tools::register(setup, |_| Ok(tool("impatient", impatient_run)));
+    tools::register(setup, |_| Ok(tool("late", late_run)));
+    tools::register(setup, |_| Ok(tool("quit", quit_run)));
     tools::register(setup, |_| Ok(tool("fine", fine_run)));
     tools::register(setup, |_| Ok(tool("broken", broken_run)));
     tools::register(setup, |_| Ok(tool("long", long_run)));
@@ -325,11 +501,18 @@ fn with_wire(setup: &mut Setup) -> Result<()> {
     });
     setup.before_async(&kernel::MESSAGE, 0, |app, call| {
         Box::pin(async move {
-            if call.args != "hasty" {
-                return Ok(());
+            let wire = app.state::<Wire>();
+            match call.args.as_str() {
+                "hasty" => {
+                    tokio::task::yield_now().await; // until everybody who waits for the turn does
+                    wire.message("two"); // read before any of them hears that it ended
+                }
+                "hasty, with one waiting" => {
+                    wire.queue(2, "two", &[]).await;
+                    wire.say(&message(3, "three", &[]));
+                }
+                _ => return Ok(()),
             }
-            tokio::task::yield_now().await; // until everybody who waits for the turn does
-            app.state::<Wire>().message("two"); // read before any of them hears that it ended
             Err(Error::Runtime("Not this one".into()))
         })
     });
@@ -339,11 +522,61 @@ fn with_wire(setup: &mut Setup) -> Result<()> {
         }
         Ok(())
     });
-    setup.after(&agent::CONTENT, 0, |_, call| {
-        if call.args == "in parts" {
-            call.result = Some(json!([{"type": "text", "text": "in"}, {"type": "text", "text": "parts"}]));
+    setup.before(&agent::CONTENT, 0, |_, call| {
+        if call.args == "another word" {
+            call.args = "a word of mine".into();
         }
         Ok(())
+    });
+    setup.after(&agent::CONTENT, 0, |_, call| match call.args.as_str() {
+        "in parts" => {
+            call.result = Some(json!([{"type": "text", "text": "in"}, {"type": "text", "text": "parts"}]));
+            Ok(())
+        }
+        "unreadable" => Err(Error::Runtime("What is this?".into())),
+        _ => Ok(()),
+    });
+    setup.after_async(&agent::MORE, 1, |app, call| {
+        Box::pin(async move {
+            let wire = app.state::<Wire>();
+            if wire.halts.take() {
+                wire.reply(90, "stop").await;
+            }
+            match wire.breaks.take() {
+                Some(Breaks::Returned) => Err(Error::Runtime("No more".into())),
+                Some(Breaks::Left) => {
+                    call.error = Some(Error::Runtime("No more".into()));
+                    Ok(())
+                }
+                None => Ok(()),
+            }
+        })
+    });
+    // behind everybody else: what is sent here comes too late for this turn
+    setup.after_async(&agent::MORE, i32::MAX, |app, call| {
+        Box::pin(async move {
+            let wire = app.state::<Wire>();
+            let late = if call.args { Vec::new() } else { wire.late.take() };
+            for message in &late {
+                wire.say(message);
+            }
+            let wait = |sent: &[FromWaja]| {
+                late.iter().all(|message| match message {
+                    ToWaja::Message { id, .. } => sent.contains(&queued(*id)),
+                    _ => true,
+                })
+            };
+            wire.until("the late messages wait", wait).await;
+            if wire.another.take() {
+                let app = app.rc();
+                tokio::task::spawn_local(async move { kernel::answer(&app, "more", false).await });
+                tokio::task::yield_now().await; // until it waits for this turn
+            }
+            if wire.leaves.take() {
+                wire.input.close();
+            }
+            Ok(())
+        })
     });
     Ok(())
 }
@@ -661,31 +894,17 @@ fn what_cannot_be_taken_now_is_bad() {
         wire.message("go");
         wire.until("the tool runs", |sent| !steps(sent).is_empty()).await;
         let before = wire.sent().len();
-        wire.message("more");
         wire.say(&ToWaja::Continue {});
-        wire.say(&ToWaja::Answer {
-            id: 3,
-            allow: Allow::Once,
-        });
-        wire.until("each is told", |sent| sent.len() == before + 3).await;
+        wire.answer(3, Allow::Once);
+        wire.until("each is told", |sent| sent.len() == before + 2).await;
         assert_eq!(
             wire.sent()[before..],
-            [
-                bad("A message is being answered"),
-                bad("A message is being answered"),
-                bad("No question 3 is open"),
-            ]
+            [bad("A message is being answered"), bad("No question 3 is open")]
         );
         assert!(kernel::busy(&t.app), "the turn goes on");
         wire.command(4, "stop");
         wire.until("the turn ends", |sent| ends(sent) == 1).await;
     });
-    let inputs = read_json(chat_folder(&t).join("inputs.json"));
-    assert_eq!(
-        inputs,
-        json!(["go"]),
-        "a message that was not taken leaves nothing behind"
-    );
     t.model.assert_exhausted();
 }
 
@@ -1178,7 +1397,10 @@ fn the_gate_is_on_from_the_first_turn() {
     shell_ready(&t);
     t.app.state::<Wire>().approve.set(Some(Approve::Changes));
     front(&t, async |wire| {
-        wire.turn("go").await;
+        wire.message("go");
+        wire.question(1).await;
+        wire.answer(1, Allow::No);
+        wire.ends(1).await;
         let ended: Vec<(u64, StepState)> = steps(&wire.sent())
             .iter()
             .filter(|step| step.state != StepState::Running)
@@ -1191,14 +1413,956 @@ fn the_gate_is_on_from_the_first_turn() {
     assert!(!t.app.cwd().join("made").exists());
 }
 
+// ---- questions ----
+
+/// A call of the terminal that runs `command` in a shell of its own.
+fn shell(number: u64, command: &str) -> String {
+    json!({"command": command, "session": number}).to_string()
+}
+
+/// A chat whose gate asks, with shells that work.
+fn gated(approve: Approve, replies: Vec<Reply>) -> T {
+    let t = wired(replies);
+    shell_ready(&t);
+    t.app.state::<Wire>().approve.set(Some(approve));
+    t
+}
+
+fn made(t: &T, name: &str) -> bool {
+    t.app.cwd().join(name).exists()
+}
+
+/// Waits until no program holds the chat. A shell that another test starts at this moment holds every
+/// lock of the process until it runs a program of its own.
+async fn free(app: &App, id: &str) {
+    let claimed = async {
+        while session::claim(app, id, true).is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    timeout(LIMIT, claimed).await.expect("the chat is free again");
+}
+
+/// Where the end of a step stands among what was sent.
+fn step_end(sent: &[FromWaja], wanted: u64) -> usize {
+    sent.iter()
+        .position(|m| matches!(m, FromWaja::Step(step) if step.id == wanted && step.state != StepState::Running))
+        .unwrap_or_else(|| panic!("step {wanted} did not end: {sent:#?}"))
+}
+
+#[test]
+fn a_question_waits_for_its_answer() {
+    let t = gated(
+        Approve::Changes,
+        vec![
+            chat_tool_calls(&[("c1", "terminal", r#"{"command":"touch made"}"#)]),
+            chat_text("a"),
+        ],
+    );
+    front(&t, async |wire| {
+        wire.message("go");
+        let args = json!({"command": "touch made"});
+        let wanted = Ask {
+            id: 1,
+            step: Some(1),
+            tool: "terminal".into(),
+            args: args.as_object().unwrap().clone(),
+            cwd: t.app.cwd().to_str().unwrap().into(),
+            reason: Reason::Change,
+            member: None,
+        };
+        assert_eq!(wire.question(1).await, wanted);
+        wire.reply(9, "help").await; // all the while other lines are read
+        assert_eq!(closed(&wire.sent()), []);
+        assert!(steps(&wire.sent()).iter().all(|step| step.state == StepState::Running));
+        assert!(!made(&t, "made"));
+        wire.answer(1, Allow::Once);
+        wire.ends(1).await;
+    });
+    let sent = t.app.state::<Wire>().sent();
+    assert_eq!(closed(&sent), [(1, Allow::Once)]);
+    assert!(at(&sent, &told(1, Allow::Once)) < step_end(&sent, 1));
+    assert_eq!(steps(&sent)[1].state, StepState::Ok);
+    assert!(made(&t, "made"));
+    assert_eq!(sent.last(), Some(&FromWaja::Done {}));
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn no_means_the_command_does_not_run() {
+    let t = gated(
+        Approve::Changes,
+        vec![
+            chat_tool_calls(&[("c1", "terminal", r#"{"command":"touch made"}"#)]),
+            chat_text("a"),
+        ],
+    );
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.question(1).await;
+        wire.answer(1, Allow::No);
+        wire.ends(1).await;
+    });
+    let sent = t.app.state::<Wire>().sent();
+    assert_eq!(closed(&sent), [(1, Allow::No)]);
+    assert!(at(&sent, &told(1, Allow::No)) < step_end(&sent, 1));
+    assert_eq!(steps(&sent)[1].state, StepState::Failed);
+    assert_eq!(outputs(&sent), [gate::REFUSED]);
+    assert!(!made(&t, "made"));
+    assert_eq!(asked(&t, 1), gate::REFUSED, "the model is told, and goes on");
+    assert_eq!(sent.last(), Some(&FromWaja::Done {}));
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn every_reason_is_told() {
+    let t = gated(
+        Approve::All,
+        vec![
+            chat_tool_calls(&[
+                ("c1", "fine", r#"{"what":{"deep":[1,"ก"]}}"#),
+                ("c2", "terminal", r#"{"command":"cat .env"}"#),
+                ("c3", "terminal", r#"{"input":"y"}"#),
+            ]),
+            chat_text("a"),
+        ],
+    );
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.question(3).await;
+        for id in 1..=3 {
+            wire.answer(id, Allow::No);
+        }
+        wire.ends(1).await;
+    });
+    let questions = questions(&t.app.state::<Wire>().sent());
+    let why: Vec<(u64, Option<u64>, &str, Reason)> = questions
+        .iter()
+        .map(|ask| (ask.id, ask.step, ask.tool.as_str(), ask.reason))
+        .collect();
+    assert_eq!(
+        why,
+        [
+            (1, Some(1), "fine", Reason::Every),
+            (2, Some(2), "terminal", Reason::Secret),
+            (3, Some(3), "terminal", Reason::Input),
+        ]
+    );
+    assert_eq!(questions[0].args["what"], json!({"deep": [1, "ก"]}), "all of it");
+}
+
+#[test]
+fn two_questions_at_once_are_answered_in_any_order() {
+    let t = gated(
+        Approve::Changes,
+        vec![
+            chat_tool_calls(&[
+                ("c1", "terminal", &shell(1, "echo one >> order")),
+                ("c2", "terminal", &shell(2, "echo two >> order")),
+            ]),
+            chat_text("a"),
+        ],
+    );
+    let order = || std::fs::read_to_string(t.app.cwd().join("order")).unwrap_or_default();
+    front(&t, async |wire| {
+        wire.message("go");
+        assert_eq!(wire.question(1).await.args["command"], "echo one >> order");
+        assert_eq!(wire.question(2).await.args["command"], "echo two >> order");
+        wire.answer(2, Allow::Once);
+        wire.until("the second step ends", |sent| outputs(sent).len() == 1)
+            .await;
+        assert_eq!(order(), "two\n");
+        wire.answer(1, Allow::Once);
+        wire.ends(1).await;
+        assert_eq!(order(), "two\none\n");
+    });
+    let sent = t.app.state::<Wire>().sent();
+    assert_eq!(closed(&sent), [(2, Allow::Once), (1, Allow::Once)]);
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_late_or_repeated_answer_allows_nothing() {
+    let t = gated(
+        Approve::Changes,
+        vec![
+            chat_tool_calls(&[
+                ("c1", "terminal", &shell(1, "touch one")),
+                ("c2", "terminal", &shell(2, "touch two")),
+            ]),
+            chat_tool_calls(&[("c3", "terminal", &shell(1, "touch three"))]),
+            chat_text("a"),
+        ],
+    );
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.question(2).await;
+        wire.answer(1, Allow::Once);
+        wire.until("the first step ends", |sent| outputs(sent).len() == 1).await;
+        for (id, allow) in [(1, Allow::Turn), (1, Allow::Once), (7, Allow::Turn)] {
+            let said = wire.refused(|| wire.answer(id, allow)).await;
+            assert_eq!(said, format!("No question {id} is open"));
+        }
+        assert_eq!(closed(&wire.sent()), [(1, Allow::Once)], "the second one still waits");
+        assert!(!made(&t, "two"));
+        wire.answer(2, Allow::No);
+        wire.question(3).await; // nothing was allowed for the rest of the turn
+        wire.answer(3, Allow::No);
+        wire.ends(1).await;
+        let said = wire.refused(|| wire.answer(3, Allow::Once)).await;
+        assert_eq!(said, "No question 3 is open");
+    });
+    assert!(made(&t, "one") && !made(&t, "two") && !made(&t, "three"));
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn an_answer_for_the_turn_leaves_open_questions_open() {
+    let t = gated(
+        Approve::Changes,
+        vec![
+            chat_tool_calls(&[
+                ("c1", "terminal", &shell(1, "touch one")),
+                ("c2", "terminal", &shell(2, "touch two")),
+            ]),
+            chat_tool_calls(&[("c3", "terminal", &shell(1, "touch three"))]),
+            chat_text("a"),
+        ],
+    );
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.question(2).await;
+        wire.answer(1, Allow::Turn);
+        wire.until("the first step ends", |sent| outputs(sent).len() == 1).await;
+        assert_eq!(closed(&wire.sent()), [(1, Allow::Turn)]);
+        wire.answer(2, Allow::No);
+        wire.ends(1).await;
+    });
+    let sent = t.app.state::<Wire>().sent();
+    assert_eq!(closed(&sent), [(1, Allow::Turn), (2, Allow::No)]);
+    assert_eq!(questions(&sent).len(), 2, "what came later was allowed");
+    assert!(made(&t, "one") && !made(&t, "two") && made(&t, "three"));
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn stop_closes_the_question() {
+    let touch = |name: &str| chat_tool_calls(&[("c1", "terminal", &shell(1, &format!("touch {name}")))]);
+    let t = gated(
+        Approve::Changes,
+        vec![touch("one"), touch("two"), touch("three"), chat_text("a")],
+    );
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.question(1).await;
+        wire.command(9, "stop");
+        wire.ends(1).await;
+        let sent = wire.sent();
+        assert_eq!(closed(&sent), [(1, Allow::No)]);
+        assert!(at(&sent, &told(1, Allow::No)) < step_end(&sent, 1));
+        assert_eq!(sent.last(), Some(&error("Interrupted")));
+        let said = wire.refused(|| wire.answer(1, Allow::Once)).await;
+        assert_eq!(said, "No question 1 is open");
+
+        // an answer that comes along with the stop, behind it and ahead of it
+        wire.message("go");
+        wire.question(2).await; // no number is used twice
+        let said = wire.refused(|| {
+            wire.command(10, "stop");
+            wire.answer(2, Allow::Once);
+        });
+        assert_eq!(said.await, "No question 2 is open");
+        wire.ends(2).await;
+        wire.message("go");
+        wire.question(3).await;
+        wire.answer(3, Allow::Once);
+        wire.command(11, "stop");
+        wire.ends(3).await;
+    });
+    let sent = t.app.state::<Wire>().sent();
+    assert_eq!(closed(&sent), [(1, Allow::No), (2, Allow::No), (3, Allow::Once)]);
+    assert_eq!(sent.last(), Some(&error("Interrupted")));
+    assert!(!made(&t, "one") && !made(&t, "two") && !made(&t, "three"));
+}
+
+#[test]
+fn a_question_nobody_waits_for_any_more_is_closed() {
+    let t = wired(vec![chat_tool_calls(&[("c1", "impatient", "{}")]), chat_text("a")]);
+    front(&t, async |wire| {
+        wire.message("go");
+        assert_eq!(wire.question(1).await.tool, "mine");
+        wire.go.cancel();
+        wire.ends(1).await;
+        let sent = wire.sent();
+        assert_eq!(closed(&sent), [(1, Allow::No)]);
+        assert!(at(&sent, &told(1, Allow::No)) < step_end(&sent, 1));
+        assert_eq!(outputs(&sent), ["gave up"]);
+        let said = wire.refused(|| wire.answer(1, Allow::Once)).await;
+        assert_eq!(said, "No question 1 is open");
+    });
+}
+
+#[test]
+fn the_front_end_leaves_while_a_question_waits() {
+    let t = gated(
+        Approve::Changes,
+        vec![chat_tool_calls(&[
+            ("c1", "terminal", &shell(1, "touch one")),
+            ("c2", "terminal", &shell(2, "touch two")),
+        ])],
+    );
+    let left = Cell::new(Instant::now());
+    let code = front(&t, async |wire| {
+        wire.message("go");
+        wire.question(2).await;
+        wire.queue(2, "and this", &[]).await;
+        left.set(Instant::now());
+    });
+    assert_eq!(code, 0);
+    assert!(left.get().elapsed() < Duration::from_secs(5));
+    let sent = t.app.state::<Wire>().sent();
+    assert_eq!(closed(&sent), [(1, Allow::No), (2, Allow::No)]);
+    assert!(at(&sent, &told(2, Allow::No)) < step_end(&sent, 1), "all of them first");
+    assert_eq!(sent.last(), Some(&error("Interrupted")));
+    assert_eq!(ends(&sent), 1, "what waited is dropped");
+    assert!(reads(&sent).is_empty());
+    assert!(!made(&t, "one") && !made(&t, "two"));
+    t.model.assert_exhausted();
+
+    let id = chat::meta(&t.app)["id"].as_str().unwrap().to_string();
+    let other = beside(&t, &TABLE, &["--isolated", "resume", &id, "wire"]);
+    run(async {
+        let wire = other.state::<Wire>();
+        wire.input.close();
+        t.world.input.close(); // the session goes on behind the command, and reads this
+        free(&other, &id).await;
+        let code = timeout(LIMIT, kernel::run(&other, other.argv())).await;
+        assert_eq!(code.expect("it ends in time").unwrap(), 0, "{}", t.world.err.text());
+        assert!(
+            matches!(&wire.sent()[0], FromWaja::Session { id: same, .. } if *same == id),
+            "{:?}",
+            wire.sent()
+        );
+        life::shutdown(&other, false).unwrap();
+    });
+}
+
+#[test]
+fn an_answer_from_a_front_end_that_leaves_runs_nothing() {
+    let t = gated(
+        Approve::Changes,
+        vec![chat_tool_calls(&[("c1", "terminal", &shell(1, "touch made"))])],
+    );
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.question(1).await;
+        wire.answer(1, Allow::Once); // the end comes right behind it
+    });
+    let sent = t.app.state::<Wire>().sent();
+    assert_eq!(closed(&sent), [(1, Allow::Once)]);
+    assert_eq!(sent.last(), Some(&error("Interrupted")));
+    assert!(!made(&t, "made"));
+}
+
+#[test]
+fn nobody_is_asked_once_the_front_end_left() {
+    let t = wired(vec![chat_tool_calls(&[
+        ("c1", "late", "{}"),
+        ("c2", "impatient", "{}"),
+    ])]);
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.question(1).await;
+    });
+    let wire = t.app.state::<Wire>();
+    assert_eq!(wire.allowed.get(), Some(gate::Allow::No), "it is answered at once");
+    assert_eq!(questions(&wire.sent()).len(), 1);
+    assert_eq!(closed(&wire.sent()), [(1, Allow::No)]);
+    assert_eq!(wire.sent().last(), Some(&error("Interrupted")));
+}
+
+#[test]
+fn an_exit_closes_the_question() {
+    let t = gated(
+        Approve::Changes,
+        vec![chat_tool_calls(&[("c1", "terminal", &shell(1, "touch made"))])],
+    );
+    let code = front(&t, async |wire| {
+        wire.message("go");
+        wire.question(1).await;
+        wire.queue(2, "and this", &[]).await;
+        wire.command(9, "leave");
+        wire.ends(1).await;
+    });
+    assert_eq!(code, 3);
+    let sent = t.app.state::<Wire>().sent();
+    assert_eq!(closed(&sent), [(1, Allow::No)]);
+    assert!(at(&sent, &told(1, Allow::No)) < step_end(&sent, 1));
+    assert_eq!(sent.last(), Some(&error("Interrupted")));
+    assert!(!made(&t, "made"));
+}
+
+/// Serves the [`Wire`] of an app in a task of its own, past the program.
+fn served(app: &Rc<App>) -> tokio::task::JoinHandle<Result<()>> {
+    let app = app.clone();
+    tokio::task::spawn_local(async move { front::serve(&app, app.state::<Wire>(), Open::default()).await })
+}
+
+/// An app on which [`served`] works, as its program only prints the help.
+fn unserved(replies: Vec<Reply>) -> T {
+    start_with(&TABLE, &["--isolated", "help"], replies, json!({}), Some(with_wire))
+}
+
+#[test]
+fn serving_that_is_cut_off_closes_the_question_and_stops_the_turn() {
+    let t = unserved(vec![chat_tool_calls(&[
+        ("c1", "impatient", "{}"),
+        ("c2", "wait", "{}"),
+    ])]);
+    run(async {
+        let wire = t.app.state::<Wire>();
+        let task = served(&t.app);
+        wire.message("go");
+        wire.question(1).await;
+        wire.queue(2, "and this", &[]).await;
+        task.abort();
+        assert!(timeout(LIMIT, task).await.expect("it is cut off").is_err());
+        assert!(!front::serving(&t.app));
+        assert_eq!(wire.sent().last(), Some(&told(1, Allow::No)));
+        let turn = kernel::turn(&t.app).expect("the turn");
+        let ended = timeout(LIMIT, turn.wait()).await.expect("the turn is stopped");
+        assert_eq!(ended, kernel::Outcome::Interrupted);
+        assert_eq!(closed(&wire.sent()), [(1, Allow::No)]);
+        assert_eq!(outputs(&wire.sent()), Vec::<String>::new());
+    });
+    t.model.assert_exhausted(); // the message that waited started nothing
+}
+
+#[test]
+fn a_second_front_end_starts_afresh_but_for_the_numbers() {
+    let call = || chat_tool_calls(&[("c1", "impatient", "{}")]);
+    let t = unserved(vec![call(), call(), chat_text("a")]);
+    run(async {
+        let wire = t.app.state::<Wire>();
+        let nobody = timeout(LIMIT, ask(&t.app)).await;
+        assert_eq!(nobody.expect("nobody is waited for"), gate::Allow::No);
+        let task = served(&t.app);
+        wire.message("go");
+        wire.question(1).await;
+        wire.queue(2, "left over", &[]).await;
+        wire.input.close();
+        timeout(LIMIT, task).await.expect("it ends in time").unwrap().unwrap();
+        wire.input.reopen();
+        let task = served(&t.app);
+        wire.message("go");
+        wire.question(2).await; // asked again, and no number is used twice
+        wire.answer(2, Allow::Once);
+        wire.ends(2).await;
+        wire.input.close();
+        timeout(LIMIT, task).await.expect("it ends in time").unwrap().unwrap();
+        assert_eq!(closed(&wire.sent()), [(1, Allow::No), (2, Allow::Once)]);
+        assert!(reads(&wire.sent()).is_empty());
+    });
+    assert_eq!(asked(&t, 2), "Once", "nothing is left over from the first one");
+    t.model.assert_exhausted();
+}
+
+// ---- messages that wait ----
+
+/// The messages of a request to the model, as their roles and contents, from `first` on.
+fn conversation(t: &T, request: usize, first: usize) -> Vec<(String, Value)> {
+    let body = t.model.requests()[request].body.clone().expect("a body");
+    let all = body["messages"].as_array().expect("messages");
+    all[first..]
+        .iter()
+        .map(|message| {
+            (
+                message["role"].as_str().unwrap().to_string(),
+                message["content"].clone(),
+            )
+        })
+        .collect()
+}
+
+fn user(content: impl Into<Value>) -> (String, Value) {
+    ("user".into(), content.into())
+}
+
+#[test]
+fn what_it_can_do_is_told_first() {
+    let t = wired(Vec::new());
+    front(&t, async |_| {});
+    let FromWaja::Session { features, .. } = &t.app.state::<Wire>().sent()[0] else {
+        panic!("the session comes first");
+    };
+    assert_eq!(features, &["approve", "queue"]);
+}
+
+#[test]
+fn a_message_while_it_works_joins_the_next_step() {
+    let t = wired(vec![chat_tool_calls(&[("c1", "hold", "{}")]), chat_text("a")]);
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.running("hold").await;
+        wire.queue(2, "and this", &[]).await;
+        wire.queue(3, "/etc/hosts too", &[]).await;
+        let inputs = read_json(chat_folder(&t).join("inputs.json"));
+        assert_eq!(inputs, json!(["go", "and this", "/etc/hosts too"]));
+        assert!(reads(&wire.sent()).is_empty(), "the model did not get them yet");
+        wire.go.cancel();
+        wire.ends(1).await;
+    });
+    let sent = t.app.state::<Wire>().sent();
+    let mut wanted = vec![
+        FromWaja::Step(steps(&sent)[0].clone()),
+        queued(2),
+        queued(3),
+        FromWaja::Step(steps(&sent)[1].clone()),
+        read(2),
+        read(3),
+    ];
+    wanted.extend(answered(Why::Message, "a").split_off(1));
+    assert_eq!(sent[3..], wanted); // behind the session, the turn and the usage
+    assert_eq!(
+        conversation(&t, 1, 3),
+        [("tool".into(), json!("held")), user("and this"), user("/etc/hosts too")]
+    );
+    let typed: Vec<Value> = scrollback(&t)
+        .iter()
+        .filter(|event| event["kind"] == "in")
+        .map(|event| event["text"].clone())
+        .collect();
+    assert_eq!(typed, ["go", "and this", "/etc/hosts too"]);
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn messages_left_over_make_one_turn() {
+    let t = wired(vec![chat_text("a"), chat_text("b")]);
+    front(&t, async |wire| {
+        wire.late.replace(vec![message(2, "ก", &[]), message(3, "ข", &[])]);
+        wire.message("go");
+        wire.ends(2).await;
+    });
+    let mut wanted = answered(Why::Message, "a");
+    wanted.splice(4..4, [queued(2), queued(3)]);
+    wanted.extend([turn(Why::Queue), read(2), read(3)]);
+    wanted.extend(answered(Why::Queue, "b").split_off(1));
+    assert_eq!(t.app.state::<Wire>().sent()[1..], wanted);
+    assert_eq!(
+        conversation(&t, 1, 1),
+        [user("go"), ("assistant".into(), json!("a")), user("ก\n\nข")]
+    );
+    assert_eq!(input::history(&t.app), ["go", "ก", "ข"]);
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_message_that_was_read_ends_the_permission_of_the_turn() {
+    let t = gated(
+        Approve::Changes,
+        vec![
+            chat_tool_calls(&[("c1", "terminal", &shell(1, "touch one"))]),
+            chat_tool_calls(&[("c2", "terminal", &shell(1, "touch two")), ("c3", "hold", "{}")]),
+            chat_tool_calls(&[("c4", "terminal", &shell(1, "touch three"))]),
+            chat_text("a"),
+        ],
+    );
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.question(1).await;
+        wire.answer(1, Allow::Turn);
+        wire.running("hold").await; // not asked for
+        wire.queue(2, "something else", &[]).await;
+        wire.go.cancel();
+        assert_eq!(wire.question(2).await.args["command"], "touch three");
+        assert_eq!(reads(&wire.sent()), [2]);
+        wire.answer(2, Allow::No);
+        wire.ends(1).await;
+    });
+    assert!(made(&t, "one") && made(&t, "two") && !made(&t, "three"));
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn hints_of_messages_that_wait_stay_with_them() {
+    let boss = &[("boss", "Somchai")];
+    let t = wired(vec![
+        chat_tool_calls(&[("c1", "hold", "{}")]),
+        chat_text("a"),
+        chat_text("b"),
+        chat_text("c"),
+    ]);
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.running("hold").await;
+        wire.queue(2, "open it", SHEET).await;
+        wire.queue(3, "open it", &[]).await;
+        wire.queue(4, "call them", boss).await;
+        wire.late.replace(vec![
+            message(5, "once more", SHEET),
+            message(6, "now", &[]),
+            message(7, "and again", boss),
+        ]);
+        wire.go.cancel();
+        wire.ends(2).await;
+        wire.turn("thanks").await;
+    });
+    let sheet = words("sheet", "Google Sheets");
+    let boss = words("boss", "Somchai");
+    assert_eq!(
+        conversation(&t, 1, 4),
+        [
+            user(json!([{"type": "text", "text": "open it"}, sheet])),
+            user("open it"),
+            user(json!([{"type": "text", "text": "call them"}, boss])),
+        ]
+    );
+    let joined = json!({"type": "text", "text": "once more\n\nnow\n\nand again"});
+    assert_eq!(asked(&t, 2), json!([joined, sheet, boss]));
+    assert_eq!(asked(&t, 3), "thanks");
+    assert_eq!(reads(&t.app.state::<Wire>().sent()), [2, 3, 4, 5, 6, 7]);
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_message_that_cannot_wait_is_bad() {
+    let t = wired(vec![chat_tool_calls(&[("c1", "hold", "{}")]), chat_text("a")]);
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.running("hold").await;
+        assert_eq!(wire.refused(|| wire.hinted(" \n", SHEET)).await, "The message is empty");
+        let file = chat_folder(&t).join("inputs.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap(); // nothing can be written there
+        for text in ["lost", "/lost"] {
+            wire.refused(|| wire.hinted(text, SHEET)).await;
+        }
+        assert_eq!(input::history(&t.app), ["go"]);
+        std::fs::remove_dir(&file).unwrap();
+        wire.queue(2, "kept", &[]).await;
+        assert_eq!(read_json(file), json!(["go", "kept"]));
+        wire.go.cancel();
+        wire.ends(1).await;
+    });
+    let sent = t.app.state::<Wire>().sent();
+    assert_eq!(sent.iter().filter(|m| matches!(m, FromWaja::Queued { .. })).count(), 1);
+    assert_eq!(conversation(&t, 1, 4), [user("kept")]);
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn no_message_waits_for_work_that_is_no_turn() {
+    let t = wired(vec![chat_text("a"), chat_text("b")]);
+    front(&t, async |wire| {
+        wire.turn("one").await;
+        wire.command(2, "work");
+        wire.until("the work runs", |_| wire.slow.get()).await;
+        let why = "The agent is working on the conversation";
+        assert_eq!(wire.refused(|| wire.message("two")).await, why);
+        assert_eq!(wire.refused(|| wire.say(&ToWaja::Continue {})).await, why);
+        assert_eq!(input::history(&t.app), ["one"]);
+        wire.go.cancel();
+        wire.until("the work ends", |sent| reply(sent, 2).is_some()).await;
+        wire.turn("three").await;
+    });
+    assert_eq!(asked(&t, 1), "three");
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_call_for_more_that_fails_leaves_the_messages_where_they_are() {
+    for how in [Breaks::Returned, Breaks::Left] {
+        let t = wired(vec![chat_tool_calls(&[("c1", "hold", "{}")]), chat_text("a")]);
+        front(&t, async |wire| {
+            wire.message("go");
+            wire.running("hold").await;
+            wire.queue(2, "open it", SHEET).await;
+            wire.breaks.set(Some(how));
+            wire.go.cancel();
+            wire.ends(2).await;
+        });
+        let sent = t.app.state::<Wire>().sent();
+        let mut wanted = vec![error("No more"), turn(Why::Queue), read(2)];
+        wanted.extend(answered(Why::Queue, "a").split_off(1));
+        assert_eq!(sent[sent.len() - wanted.len()..], wanted);
+        assert_eq!(reads(&sent), [2]);
+        let opened = json!([{"type": "text", "text": "open it"}, words("sheet", "Google Sheets")]);
+        assert_eq!(conversation(&t, 1, 3), [("tool".into(), json!("held")), user(opened)]);
+        t.model.assert_exhausted();
+    }
+}
+
+#[test]
+fn messages_stand_behind_the_results_of_background_commands() {
+    let background = r#"{"command":"until [ -e made ]; do :; done; echo after","background":true}"#;
+    let t = wired(vec![
+        chat_tool_calls(&[("c1", "terminal", background)]),
+        chat_tool_calls(&[("c2", "hold", "{}")]),
+        chat_text("a"),
+    ]);
+    shell_ready(&t);
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.running("hold").await;
+        wire.queue(2, "and this", &[]).await;
+        std::fs::write(t.app.cwd().join("made"), "").unwrap();
+        wire.until("the command ends", |_| terminal::running(&t.app).is_empty())
+            .await;
+        wire.go.cancel();
+        wire.ends(1).await;
+    });
+    let ended = "[system] Background session 0 has finished\nafter";
+    assert_eq!(conversation(&t, 2, 6), [user(ended), user("and this")]);
+    assert_eq!(reads(&t.app.state::<Wire>().sent()), [2]);
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn stop_leaves_the_messages_that_wait() {
+    let t = wired(vec![chat_tool_calls(&[("c1", "wait", "{}")]), chat_text("a")]);
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.running("wait").await;
+        wire.queue(2, "instead", &[]).await;
+        wire.command(9, "stop");
+        wire.ends(2).await;
+    });
+    let sent = t.app.state::<Wire>().sent();
+    let mut wanted = vec![error("Interrupted"), turn(Why::Queue), read(2)];
+    wanted.extend(answered(Why::Queue, "a").split_off(1));
+    assert_eq!(sent[sent.len() - wanted.len()..], wanted);
+    assert_eq!(asked(&t, 1), "instead");
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_turn_stopped_where_messages_would_join_leaves_them() {
+    let t = wired(vec![
+        chat_tool_calls(&[("c1", "hold", "{}")]),
+        chat_text("never heard"),
+        chat_text("a"),
+    ]);
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.running("hold").await;
+        wire.queue(2, "instead", &[]).await;
+        wire.halts.set(true);
+        wire.go.cancel();
+        wire.ends(2).await;
+    });
+    let sent = quiet(&t.app.state::<Wire>().sent());
+    let wanted = [error("Interrupted"), turn(Why::Queue), read(2), FromWaja::Done {}];
+    assert_eq!(sent[sent.len() - wanted.len()..], wanted);
+    assert_eq!(reads(&sent), [2]);
+    assert_eq!(asked(&t, 1), "held");
+    assert_eq!(asked(&t, 2), "instead");
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn messages_that_fail_do_not_come_back() {
+    let t = wired(vec![chat_text("a"), chat_text("b"), chat_text("c")]);
+    front(&t, async |wire| {
+        wire.late.replace(vec![message(2, "refused", SHEET)]); // fails before the model gets it
+        wire.turn("one").await;
+        wire.ends(2).await;
+        wire.late.replace(vec![message(3, "not begun", SHEET)]); // no turn can be started for it
+        let said = wire.refused(|| wire.message("two")).await;
+        assert_eq!(said, "No turn for this one");
+        wire.turn("three").await;
+    });
+    let wanted = [
+        turn(Why::Message),
+        queued(2),
+        FromWaja::Done {},
+        turn(Why::Queue),
+        error("Not this one"),
+        turn(Why::Message),
+        queued(3),
+        FromWaja::Done {},
+        bad("No turn for this one"),
+        turn(Why::Message),
+        FromWaja::Done {},
+    ];
+    assert_eq!(quiet(&t.app.state::<Wire>().sent())[1..], wanted);
+    assert_eq!(asked(&t, 2), "three");
+    let all = t.model.requests()[2].body.clone().unwrap().to_string();
+    assert!(!all.contains("Google Sheets") && !all.contains("refused"), "{all}");
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_message_is_read_once_when_the_one_behind_it_fails() {
+    let t = wired(vec![chat_tool_calls(&[("c1", "hold", "{}")]), chat_text("a")]);
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.running("hold").await;
+        wire.queue(2, "fine", SHEET).await;
+        wire.queue(3, "unreadable", SHEET).await;
+        wire.go.cancel();
+        wire.ends(2).await; // the one that has both, and one of its own for the second
+        wire.turn("next").await;
+    });
+    let sent = quiet(&t.app.state::<Wire>().sent());
+    let wanted = [
+        read(2),
+        error("What is this?"),
+        turn(Why::Queue),
+        error("What is this?"),
+        turn(Why::Message),
+        FromWaja::Done {},
+    ];
+    assert_eq!(sent[sent.len() - wanted.len()..], wanted);
+    let fine = json!([{"type": "text", "text": "fine"}, words("sheet", "Google Sheets")]);
+    assert_eq!(conversation(&t, 1, 4), [user(fine), user("next")]);
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_message_that_comes_as_the_turn_ends_stands_behind_those_that_wait() {
+    let t = wired(vec![chat_text("a")]);
+    front(&t, async |wire| {
+        wire.message("hasty, with one waiting");
+        wire.ends(2).await;
+    });
+    let mut wanted = vec![
+        turn(Why::Message),
+        queued(2),
+        error("Not this one"),
+        queued(3),
+        turn(Why::Queue),
+        read(2),
+        read(3),
+    ];
+    wanted.extend(answered(Why::Queue, "a").split_off(1));
+    assert_eq!(t.app.state::<Wire>().sent()[1..], wanted);
+    assert_eq!(asked(&t, 0), "two\n\nthree");
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn the_front_end_leaves_as_the_turn_ends_and_messages_wait() {
+    let t = wired(vec![chat_text("a")]);
+    front(&t, async |wire| {
+        wire.late.replace(vec![message(2, "and this", &[])]);
+        wire.leaves.set(true);
+        wire.turn("one").await;
+    });
+    let wanted = [turn(Why::Message), queued(2), FromWaja::Done {}];
+    assert_eq!(quiet(&t.app.state::<Wire>().sent())[1..], wanted);
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_message_that_a_hook_changes_is_read_once() {
+    let t = wired(vec![
+        chat_tool_calls(&[("c1", "hold", "{}")]),
+        chat_text("a"),
+        chat_text("b"),
+    ]);
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.running("hold").await;
+        wire.queue(2, "another word", SHEET).await;
+        wire.go.cancel();
+        wire.ends(1).await;
+        wire.turn("next").await;
+    });
+    assert_eq!(reads(&t.app.state::<Wire>().sent()), [2]);
+    let changed = json!([{"type": "text", "text": "a word of mine"}, words("sheet", "Google Sheets")]);
+    assert_eq!(
+        conversation(&t, 2, 4),
+        [user(changed), ("assistant".into(), json!("a")), user("next")]
+    );
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn the_queue_and_a_turn_waja_starts_run_one_after_the_other() {
+    for waja_first in [true, false] {
+        let replies = vec![chat_text("a"), chat_text("b"), chat_text("c")];
+        let t = start_with(&TABLE, &["--isolated", "wire"], replies, json!({}), Some(eager));
+        front(&t, async |wire| {
+            wire.more.set(u32::from(waja_first));
+            wire.another.set(!waja_first);
+            wire.late.replace(vec![message(2, "two", &[])]);
+            wire.message("one");
+            wire.until("the model is asked for all", |_| t.model.requests().len() == 3)
+                .await;
+            wire.until("the turns end", |sent| sent.last() == Some(&FromWaja::Done {}))
+                .await;
+        });
+        let sent = t.app.state::<Wire>().sent();
+        let edges: Vec<bool> = sent
+            .iter()
+            .filter(|m| is_end(m) || matches!(m, FromWaja::Turn { .. }))
+            .map(is_end)
+            .collect();
+        assert!(edges.chunks(2).all(|pair| pair == [false, true]), "{sent:#?}");
+        let turns: Vec<FromWaja> = quiet(&sent)
+            .into_iter()
+            .filter(|m| matches!(m, FromWaja::Turn { .. }))
+            .collect();
+        let (queue, waja) = (turn(Why::Queue), turn(Why::Background));
+        if waja_first {
+            assert_eq!(turns, [turn(Why::Message), waja], "the message joins");
+        } else {
+            assert_eq!(turns, [turn(Why::Message), queue, waja], "it follows");
+        }
+        assert_eq!(reads(&sent), [2]);
+        let said: Vec<Value> = conversation(&t, 2, 1)
+            .into_iter()
+            .filter_map(|(role, content)| (role == "user").then_some(content))
+            .collect();
+        let mut sorted = said.clone();
+        sorted.sort_by_key(Value::to_string);
+        assert_eq!(sorted, ["more", "one", "two"], "each once");
+        assert_eq!(said[0], "one");
+        t.model.assert_exhausted();
+    }
+}
+
+#[test]
+fn no_turn_of_the_queue_follows_an_exit_inside_a_turn() {
+    let replies = || vec![chat_tool_calls(&[("c1", "quit", "{}")]), chat_text("never heard")];
+    let t = wired(replies());
+    let script = async |wire: &Wire| {
+        wire.message("go");
+        wire.running("quit").await;
+        wire.say(&message(2, "and this", &[]));
+        wire.ends(1).await;
+    };
+    let check = |t: &T| {
+        let sent = t.app.state::<Wire>().sent();
+        assert_eq!(sent.last(), Some(&FromWaja::Done {}));
+        assert_eq!((ends(&sent), reads(&sent).len()), (1, 0));
+        assert_eq!(t.model.requests().len(), 1);
+    };
+    assert_eq!(front(&t, script), 3);
+    check(&t);
+
+    // in a resumed chat it is served by a task beside the program
+    let id = chat::meta(&t.app)["id"].as_str().unwrap().to_string();
+    let t = again(t, &TABLE, &["--isolated", "resume", &id, "wire"], replies());
+    t.world.out.take();
+    run(free(&t.app, &id));
+    assert_eq!(front(&t, script), 3);
+    check(&t);
+}
+
+// ---- on the input and output of the program ----
+
 /// The lines of the program's output as messages.
 fn out(t: &T) -> Vec<FromWaja> {
     let text = t.world.out.text();
     text.lines().map(|line| decode_from(line).expect("a message")).collect()
 }
 
-/// Runs the program on its own input and output: one message, then the input ends.
+/// Runs the program on its own input and output: one message, then the input ends. Every question
+/// is answered with no.
 fn one_message(t: &T) -> Vec<FromWaja> {
+    let mut answered = 0;
     run(async {
         let app = t.app.clone();
         let program = tokio::task::spawn_local(async move { kernel::run(&app, app.argv()).await });
@@ -1210,6 +2374,10 @@ fn one_message(t: &T) -> Vec<FromWaja> {
         let ended = async {
             while ends(&out(t)) == 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
+                for Ask { id, .. } in questions(&out(t)).split_off(answered) {
+                    t.world.input.push(&encode_to(&ToWaja::Answer { id, allow: Allow::No }));
+                    answered += 1;
+                }
             }
         };
         timeout(LIMIT, ended).await.expect("the turn ends in time");
@@ -1230,6 +2398,7 @@ fn options_are_not_kept_in_the_chat() {
         panic!("the session comes first: {sent:?}");
     };
     assert_eq!(outputs(&sent), [gate::REFUSED]);
+    assert_eq!(closed(&sent), [(1, Allow::No)]);
     assert_eq!(sent.last(), Some(&FromWaja::Done {}));
     for file in ["config.json", "meta.json"] {
         let kept = read_json(chat_folder(&t).join(file)).to_string();
@@ -1245,6 +2414,7 @@ fn options_are_not_kept_in_the_chat() {
         "{sent:?}"
     );
     assert_eq!(outputs(&sent), ["it is fine"]);
+    assert_eq!(questions(&sent), [], "nothing is asked without the option");
     assert_eq!(sent.last(), Some(&FromWaja::Done {}));
     t.model.assert_exhausted();
 }

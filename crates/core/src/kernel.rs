@@ -273,3 +273,8 @@ pub fn quit(app: &App, code: i32) {
     state.quit.set(Some(code));
     state.quitting.notify_waiters();
 }
+
+/// Whether the program was asked to end, with [`quit`].
+pub fn quitting(app: &App) -> bool {
+    app.state::<State>().quit.get().is_some()
+}

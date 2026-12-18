@@ -4,13 +4,13 @@
 //! It does not know what carries them: that is a [`Channel`]. While it serves, what the program
 //! writes goes into the scrollback of the chat as in a terminal session, and nothing but messages
 //! goes out through the channel. Every hook here does nothing when no front end is served. The
-//! turns, and what is told of them, are in `turns`.
+//! turns, and what is told of them, are in `turns`; what the user is asked for is in `questions`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use futures_util::future::LocalBoxFuture;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use waja_core::config::Settings;
 use waja_core::hooks::{Call, Plugin, Setup};
@@ -19,7 +19,8 @@ use waja_ext::{agent, chat, commands as life, gate, input, session};
 use waja_protocol::{FromWaja, Hint, ToWaja, VERSION, Why, decode_to, encode_from};
 use waja_util::{Error, Result};
 
-use crate::turns::{self, Beside, START, Start, start};
+use crate::questions;
+use crate::turns::{self, Message, START, Start};
 
 pub const PLUGIN: Plugin = Plugin {
     id: "waja/front",
@@ -27,7 +28,7 @@ pub const PLUGIN: Plugin = Plugin {
 };
 
 /// What this version can do beyond the messages every front end gets.
-pub const FEATURES: &[&str] = &[];
+pub const FEATURES: &[&str] = &["approve", "queue"];
 
 /// The commands that start a new program, which would not go on with the messages.
 const STARTS: &[&str] = &["clear", "cwd", "reload", "resume"];
@@ -61,6 +62,7 @@ struct State {
 
 fn setup(setup: &mut Setup) -> Result<()> {
     turns::setup(setup)?;
+    questions::setup(setup);
     // the input is the channel's, and there is no screen
     setup.before(&ui::READ, 0, |app, call| {
         if serving(app) {
@@ -102,6 +104,19 @@ pub(crate) fn tell(app: &App, message: impl FnOnce() -> FromWaja) {
     }
 }
 
+/// Tells why something was not done as `bad`. An exit goes through.
+pub(crate) fn or_bad(app: &App, done: Result<()>) -> Result<()> {
+    match done {
+        Err(error) if !matches!(error, Error::Exit(_)) => {
+            tell(app, || FromWaja::Bad {
+                text: error.to_string(),
+            });
+            Ok(())
+        }
+        done => done,
+    }
+}
+
 /// Takes what is written; the recorder in front of it keeps it in the chat.
 struct Nowhere;
 
@@ -119,21 +134,32 @@ struct Serving(Rc<App>);
 impl Serving {
     fn new(app: &App, channel: Rc<dyn Channel>) -> Serving {
         *app.state::<State>().channel.borrow_mut() = Some(channel);
+        questions::begin(app);
         Serving(app.rc())
     }
 }
 
 impl Drop for Serving {
     fn drop(&mut self) {
+        close(&self.0);
+        kernel::interrupt(&self.0); // it still runs only when serving was cut off
         turns::leave(&self.0);
         let closed = self.0.state::<State>().channel.take();
         drop(closed);
     }
 }
 
+/// Serving ends: nothing is allowed any more, and messages that no turn has read are dropped. It
+/// comes ahead of the interruption of the turn.
+fn close(app: &App) {
+    questions::end(app);
+    turns::clear(app);
+}
+
 /// Serves one chat, which is open by now, until the front end is gone. Then, or on an exit or an
-/// error of the channel, the running turn is interrupted and waited for. The gate and the output
-/// stay as they are here: what comes later is asked for too, and still reaches no channel.
+/// error of the channel, what waits for an answer gets a no, and the running turn is interrupted and
+/// waited for. The gate and the output stay as they are here: what comes later is refused, and still
+/// reaches no channel.
 pub async fn serve(app: &App, channel: Rc<dyn Channel>, open: Open) -> Result<()> {
     if serving(app) {
         return Err(Error::Runtime("A front end is served already".into()));
@@ -156,7 +182,10 @@ pub async fn serve(app: &App, channel: Rc<dyn Channel>, open: Open) -> Result<()
         biased;
         left = obey(app, lines) => left,
         left = listen(app, channel.as_ref(), queue) => left,
+        // last, so a message or an end that comes as a turn ends is seen first
+        left = turns::follow(app) => left,
     };
+    close(app);
     while kernel::interrupt(app) {
         if let Some(turn) = kernel::turn(app) {
             turn.wait().await; // whoever waited for this as well may have started another
@@ -171,13 +200,8 @@ type Line = (u64, String);
 /// Takes messages until the front end is gone. One that cannot be taken is told as `bad`.
 async fn listen(app: &App, channel: &dyn Channel, queue: UnboundedSender<Line>) -> Result<()> {
     while let Some(line) = channel.recv().await? {
-        match take(app, &line, &queue).await {
-            Err(error @ Error::Exit(_)) => return Err(error),
-            Err(error) => tell(app, || FromWaja::Bad {
-                text: error.to_string(),
-            }),
-            Ok(()) => {}
-        }
+        let taken = take(app, &line, &queue).await;
+        or_bad(app, taken)?;
     }
     Ok(())
 }
@@ -187,13 +211,15 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
         return Err(Error::Runtime("Line too long".into()));
     }
     match decode_to(line).map_err(Error::Runtime)? {
-        ToWaja::Message { text, hints, .. } => {
+        ToWaja::Message { id, text, hints } => {
             if text.trim().is_empty() {
                 return Err(Error::Runtime("The message is empty".into()));
             }
-            idle(app)?;
+            if !kernel::busy(app) {
+                idle(app)?; // only a turn reads messages that wait
+            }
             let inputs = input::history(app);
-            let taken = enter(app, text, &hints).await;
+            let taken = enter(app, id, text, &hints).await;
             if taken.is_err() {
                 // a message that was not taken is no input, nor in the file, which may be written by now
                 input::set_history(app, inputs);
@@ -208,9 +234,9 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             if agent::messages(app).borrow().is_empty() {
                 return Err(Error::Runtime("There is no conversation to go on with".into()));
             }
-            start(app, "", Why::Continue, None).await
+            turns::start(app, Why::Continue, None).await
         }
-        ToWaja::Answer { id, .. } => Err(Error::Runtime(format!("No question {id} is open"))),
+        ToWaja::Answer { id, allow } => questions::answer(app, id, allow),
         // at once, also while another command is answered
         ToWaja::Command { id, line } if name(app, &line) == "stop" => reply(app, id, line).await,
         ToWaja::Command { id, line } => {
@@ -223,14 +249,18 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
 /// Whether a turn may start now, so that starting it does not wait. The end of the one before is
 /// told by then, and in the chat.
 fn idle(app: &App) -> Result<()> {
-    agent::idle(app).map_err(|_| Error::Runtime(BUSY.into()))?;
+    if kernel::busy(app) {
+        return Err(Error::Runtime(BUSY.into()));
+    }
+    agent::idle(app)?;
     turns::ended(app);
     Ok(())
 }
 
 /// Leaves a message in the chat as a terminal session does, and starts its turn, with its hints
-/// beside it.
-async fn enter(app: &App, text: String, hints: &[Hint]) -> Result<()> {
+/// beside it. While another turn runs, or is about to with messages that were sent before this one,
+/// it waits in the queue.
+async fn enter(app: &App, id: u64, text: String, hints: &[Hint]) -> Result<()> {
     if text.starts_with('/') {
         chat::record(app, "in", &text)?; // `entered` takes it for a command
     }
@@ -238,18 +268,12 @@ async fn enter(app: &App, text: String, hints: &[Hint]) -> Result<()> {
     inputs.push(text.clone());
     input::set_history(app, inputs); // `entered` saves it
     chat::entered(app, Some(text.clone()))?;
-    let words: Vec<String> = hints
-        .iter()
-        .map(|hint| format!("{} = {}", hint.said, hint.means))
-        .collect();
-    let beside = (!words.is_empty()).then(|| {
-        let said = format!("Words in this message, as the user defines them: {}", words.join("; "));
-        Beside {
-            message: text.clone(),
-            part: json!({"type": "text", "text": said}),
-        }
-    });
-    start(app, &text, Why::Message, beside).await
+    let message = Message::new(text, hints);
+    if kernel::busy(app) || turns::waiting(app) {
+        turns::queue(app, id, message);
+        return Ok(());
+    }
+    turns::start(app, Why::Message, Some(message)).await
 }
 
 /// Answers the commands one after another, until one is an exit.
@@ -269,7 +293,7 @@ async fn reply(app: &App, id: u64, line: String) -> Result<()> {
         // a turn that a command starts is one the user asked for, as with `/continue`
         let start = Start {
             why: Why::Continue,
-            beside: None,
+            message: None,
         };
         START.scope(start, session::receive(app, request)).await
     };

@@ -138,6 +138,7 @@ fn quit_ends_a_waiting_run_with_its_code() {
     let world = World::new();
     let app = boot(world.boot(), &NONE, None).unwrap();
     run(async {
+        assert!(!kernel::quitting(&app));
         let quitting = async {
             sleep(Duration::from_millis(10)).await;
             kernel::quit(&app, 130);
@@ -146,6 +147,7 @@ fn quit_ends_a_waiting_run_with_its_code() {
             .await
             .unwrap();
         assert_eq!(code.unwrap(), 130);
+        assert!(kernel::quitting(&app));
         // latched: a run that starts after the quit ends at once
         assert_eq!(
             timeout(LIMIT, kernel::run(&app, Vec::new())).await.unwrap().unwrap(),
