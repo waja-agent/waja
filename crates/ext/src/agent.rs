@@ -302,17 +302,19 @@ fn waiting(app: &App) -> bool {
     !app.state::<State>().attachments.borrow().is_empty()
 }
 
-/// What the conversation is told of a command of the user's, ahead of its line feed and result.
+/// What the conversation is told of a command of the user's, ahead of its result.
 pub const RAN: &str = "The user ran `{command}`:";
 
-/// The text for the conversation about `command` and what came of it: the form, a line feed, and
-/// the result, also when there is none.
+/// The text for the conversation about `command` and what came of it: the form, and the result
+/// behind a line feed when there is one.
 pub fn ran(command: &str, result: &str) -> String {
     format!(
         "{}\n{}",
         RAN.replace("{command}", command),
-        CODE.replace_all(result, "").trim_end()
+        CODE.replace_all(result, "")
     )
+    .trim()
+    .to_string()
 }
 
 /// A command of the user that the conversation should know of, as `/name arguments`, and what

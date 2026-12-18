@@ -223,7 +223,8 @@ fn typed(content: &Value) -> Option<String> {
     };
     (!said.is_empty()
         && !told(said, background::FINISHED, |number| {
-            number.chars().all(|c| c.is_ascii_digit())
+            let digits = number.strip_prefix('-').unwrap_or(number);
+            !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
         }))
     .then(|| said.to_string())
 }
@@ -244,7 +245,7 @@ fn told(said: &str, form: &str, name: impl Fn(&str) -> bool) -> bool {
 /// What must not be told: the key, and what goes out beside it.
 struct Secrets {
     key: String,
-    /// The values of headers, and what the key makes of itself in them, without `Bearer `.
+    /// The values of headers, whole and the part behind their first blank.
     others: Vec<String>,
 }
 
@@ -252,10 +253,15 @@ impl Secrets {
     fn of(app: &App, provider: &llm::Provider) -> Result<Secrets> {
         let sent = llm::auth(app, provider)?;
         let own = provider.headers.values().map(|value| config::resolve(app, value));
-        let mut others: Vec<String> = sent
-            .into_values()
-            .map(|value| value.strip_prefix("Bearer ").unwrap_or(&value).to_string())
-            .chain(own)
+        // a value with a blank is a word and a secret, as `Bearer <key>`: the part behind the first
+        // blank is one too, whatever the word before it
+        let others: Vec<String> = sent.into_values().chain(own).collect();
+        let mut others: Vec<String> = others
+            .into_iter()
+            .flat_map(|value| {
+                let secret = value.split_once(' ').map(|(_, secret)| secret.to_string());
+                std::iter::once(value).chain(secret)
+            })
             .collect();
         others.retain(|value| value.len() >= SHORTEST_SECRET);
         Ok(Secrets {

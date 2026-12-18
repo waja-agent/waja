@@ -927,8 +927,8 @@ fn a_continue_is_told_as_what_the_user_ran() {
     });
     let sent = request(&t, 0)["messages"].as_array().unwrap().clone();
     let told = sent.last().unwrap()["content"][0].clone(); // the sections that changed come behind it
-    assert_eq!(told, json!({"type": "text", "text": "The user ran `/continue`:\n"}));
-    assert_eq!(agent::ran("/continue", ""), "The user ran `/continue`:\n");
+    assert_eq!(told, json!({"type": "text", "text": "The user ran `/continue`:"}));
+    assert_eq!(agent::ran("/continue", ""), "The user ran `/continue`:");
     assert_eq!(
         agent::ran("/thing", "\x1b[1mdone\x1b[0m \n"),
         "The user ran `/thing`:\ndone"

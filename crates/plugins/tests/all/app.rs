@@ -1146,9 +1146,11 @@ fn what_a_user_typed_is_shown_even_when_it_looks_like_what_waja_writes() {
         // as the code that writes them in real use writes them
         user(&waja_ext::background::finished(2, "build done")),
         user(&waja_ext::background::finished(3, "")),
+        user(&waja_ext::background::finished(-4, "negative")),
         json!({"role": "user", "content": [{"type": "text", "text": waja_ext::agent::ran("/model m", "Model changed to m")}]}),
         json!({"role": "user", "content": [{"type": "text", "text": waja_ext::agent::ran("/continue", "")}]}),
         user("[system] Background session abc has finished\nnot a number"),
+        user("[system] Background session - has finished\nnot a number"),
         json!({"role": "user", "content": [
             {"type": "text", "text": "a message"},
             {"type": "text", "text": waja_ext::agent::ran("/model m", "Model changed to m")}]}),
@@ -1161,6 +1163,7 @@ fn what_a_user_typed_is_shown_even_when_it_looks_like_what_waja_writes() {
             said_user("The user ran `ls` yesterday"),
             said_user("[system] Background session 2 has finished"),
             said_user("[system] Background session abc has finished\nnot a number"),
+            said_user("[system] Background session - has finished\nnot a number"),
             said_user("a message"),
         ]
     );
@@ -1350,4 +1353,35 @@ fn a_fallback_title_is_shortened_and_a_title_of_the_chat_is_not() {
     };
     let title = |id: &str| found.iter().find(|c| c.id == id).unwrap().title.chars().count();
     assert_eq!((title("a"), title("b")), (200, 300));
+}
+
+/// `query models` of a provider with this header of its own and no key, answering `body` with 401.
+fn own_header_error(header: &str, body: &str) -> String {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"provider": "test", "model": "m",
+            "providers": {"test": {"url": "http://model.test/v1", "key": "", "headers": {"Authorization": header}}}}),
+    );
+    let (app, _) = launch(&world, &["query", "models"], None, &[], None);
+    serve_models(&app, 401, body);
+    finish(&world, &app).error().to_string()
+}
+
+#[test]
+fn a_key_written_into_a_header_of_the_provider_stays_out_of_errors() {
+    for header in [
+        "Bearer sk-own-12345678",
+        "Token sk-own-12345678",
+        "Basic sk-own-12345678",
+    ] {
+        let error = own_header_error(header, "bad token sk-own-12345678 given");
+        assert!(!error.contains("sk-own-12345678"), "{header}: {error}");
+        assert!(error.contains("bad token [hidden] given"), "{header}: {error}");
+        // cut by the 500 bytes of the error: nine characters of it stand at the end
+        let body = format!("{}sk-own-12345678", "x".repeat(491));
+        let error = own_header_error(header, &body);
+        assert!(!error.contains("sk-own-1"), "{header}: {error}");
+        assert!(error.trim_end().ends_with("[hidden]"), "{header}: {error}");
+    }
 }
