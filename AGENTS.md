@@ -22,4 +22,5 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && ca
 - All tests run offline with a temporary home. Live tests run only when `WAJA_LIVE=1`.
 - MIT license; keep the Agent Zero, s.r.o copyright line in `LICENSE`.
 - Do not present Waja as Agent Zero: no `a0` preset, no `HTTP-Referer`, `X-Title` or `X-OpenRouter-Categories` headers.
+- A change under assets/ raises the workspace version (pinned by a test): an installed home keeps its assets per version.
 - One commit per task, after the gate passes. Never push.

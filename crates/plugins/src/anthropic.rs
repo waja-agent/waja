@@ -124,7 +124,8 @@ fn carries_kept(messages: &Messages) -> bool {
         .any(|message| message.get("_extras").is_some_and(|extras| extras.get(KEPT).is_some()))
 }
 
-/// Removes the kept content from the conversation, for good.
+/// Removes the kept content from the conversation in memory, for this process; the saved chat
+/// still holds it.
 fn drop_kept(messages: &Messages) {
     for message in messages.borrow_mut().iter_mut() {
         let Some(Value::Object(extras)) = message.get_mut("_extras") else {

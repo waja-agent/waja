@@ -18,7 +18,7 @@ These are covered by offline tests that run on every `cargo test --workspace`.
 ## Not yet confirmed
 
 - A real tool call through the user's own LiteLLM proxy. The test `live_tool_call_with_litellm` exists but has not been run; it runs only with `WAJA_LIVE=1`.
-- The real shape of streamed `thinking_blocks`. The joining rule above is written from the LiteLLM documentation and from the test fixtures, not from a recorded stream. It has to be compared with the recorded cassette, and only matters if the alias is an Anthropic model with thinking turned on.
+- The real shape of streamed `thinking_blocks`. The joining rule above was written from the plan and the test fixtures. It has not been compared with the documentation of LiteLLM nor with a recorded stream. It has to be compared with the recorded cassette, and only matters if the alias is an Anthropic model with thinking turned on.
 - The recorded cassette `crates/ext/tests/cassettes/litellm_tool_call.json`. It does not exist yet, so `the_recorded_litellm_tool_call_replays` returns without checking anything.
 
 ## Measurements (Task 25)
