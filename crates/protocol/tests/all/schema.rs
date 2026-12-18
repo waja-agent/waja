@@ -176,7 +176,7 @@ fn the_checker_refuses_what_the_schema_refuses() {
         r#"{"step":{"id":"1","state":"ok"}}"#,
         r#"{"step":{"id":1,"state":"sideways"}}"#,
         r#"{"turn":{}}"#,
-        r#"{"ask":{"id":1,"tool":"shell","args":[],"cwd":"/","reason":"change"}}"#,
+        r#"{"ask":{"id":1,"tool":"terminal","args":[],"cwd":"/","reason":"change"}}"#,
         r#"{"done":3}"#,
         r#"{"done":{},"bad":{"text":"two kinds"}}"#,
         r#"{}"#,

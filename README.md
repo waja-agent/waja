@@ -88,7 +88,7 @@ waja --isolated pipe 2 approve=changes          # a new chat
 waja --isolated resume <id> pipe 2 approve=changes   # go on with a saved chat
 ```
 
-`--isolated` is required. `approve` is optional: `approve=changes` asks before everything that is not a known read, `approve=all` asks before every call, and without it nothing is asked. The first line Waja writes is always `session`, with the id of the chat, `protocol: 2` and the `features` it has (today `approve` and `queue`). Then the front end can send:
+`--isolated` is required. `approve` is optional: `approve=changes` asks before everything that is not a known read, `approve=all` asks before every call, except one that only waits for a running command or resets a shell, and without it nothing is asked. The first line Waja writes is always `session`, with the id of the chat, `protocol: 2` and the `features` it has (today `approve` and `queue`). Then the front end can send:
 
 ```json
 {"message":{"id":1,"text":"list the files here"}}
@@ -98,14 +98,14 @@ and Waja answers with lines such as these while it works (`turn`, `delta`, `step
 
 ```json
 {"turn":{"why":"message"}}
-{"ask":{"id":7,"step":4,"tool":"shell","args":{"command":"rm -rf build"},"cwd":"/work/app","reason":"change"}}
+{"ask":{"id":7,"step":4,"tool":"terminal","args":{"command":"rm -rf build"},"cwd":"/work/app","reason":"change"}}
 ```
 
 A question is answered with `{"answer":{"id":7,"allow":"once"}}` (`once`, `turn` or `no`). The other messages to Waja are `continue` and `command` (the commands of a session, but not those that start a new program: `cwd`, `reload`, `resume`, `clear`).
 
 Rules a front end has to know:
 
-- **Closing stdin stops everything.** Every open question counts as not allowed, the turn is interrupted and the process ends with code 0. Nothing is left running and the chat is free to open again at once.
+- **Closing stdin stops everything.** Every open question counts as not allowed, the turn is interrupted and the process ends with code 0. The shells of the chat are closed and ended, which takes a moment for each shell that is busy: about 2 seconds with one shell that runs a command and 4 with two, and about 1 second for each shell that ignores the hang-up signal (measured on one machine). When the process has ended, nothing is left running and the chat can be opened again.
 - **Messages while Waja works.** A message sent during a turn is `queued` and joins the turn at its next step; the model then gets it and Waja says `read`. A message that was `queued` before a `turn` with `why: queue` and was not `read` by the end of that turn was dropped and has to be sent again. After any other turn, unread messages still wait. A turn of the queue that cannot start at all is told as that `turn` followed by an `error` with the text, not as `bad`.
 - A line that cannot be used gets `bad` and the process goes on.
 - A reader skips fields and kinds that it does not know. In version 2 the messages only get additions.
@@ -118,7 +118,7 @@ waja query chats | chat <id> | models | providers | setup | folder   # six quest
 echo "New name" | waja chat rename <id>
 waja chat delete <id>
 printf '%s\n' "$KEY" | waja key set <provider>      # the key comes on stdin, never as an argument
-waja trust only <folder>                              # and: waja trust off only <folder>
+waja trust only <folder>                              # and: waja trust off only <folder>; for a project folder (one with AGENTS.md, .waja or .agents/skills) at or above the folder it is run in
 ```
 
 `query setup` says whether a message can be sent (`ready`) without showing a key. `chat rename`, `chat delete`, `key set` and `trust only` answer `{"ok":{}}`. A failure is one line on stderr that begins with `Error: ` and the exit code 1. A trusted folder's `AGENTS.md` and prompts count from the next message of a chat that is open; its skills, settings and plugins count from the next program.
@@ -140,16 +140,17 @@ The gate is a help for a person who reads each question. It is not a wall.
 
 What was allowed can do everything you can:
 
-- A script or a program that was allowed runs with your rights and can do all that you can do. `find -exec`, `set`, `export -p`, `rgrep`, `rg -t`, `rg -g` and reading `~/.zshrc` and the like are ordinary commands to the gate, not recognised reads of secrets. A permission "until the end of this work" (`turn`) covers them.
+- A script or a program that was allowed runs with your rights and can do all that you can do. `find -exec`, `set`, `export -p`, `rgrep`, `rg -t` and reading `~/.zshrc` and the like are ordinary commands to the gate, not recognised reads of secrets. A permission "until the end of this work" (`turn`) covers them.
 
 The gate reads the text of a command, not what it will do. It does not follow:
 
 - `cd`, aliases, symbolic links and variables, so a name that the shell puts together may still reach a secret;
-- `xargs`, brace lists and `eval`, or odd quoting.
+- `xargs`, brace lists and `eval`, or some unusual quoting (quotes and backslashes in a name are taken off before it is judged).
 
 Reads that run without a question can still start programs or show more than you expect:
 
-- Any `git` read runs what the configuration or the hooks of the repository name (`fsmonitor`, `gpg.program`, `filter.*.clean`, `post-index-change`). A repository that you did not write can therefore run a program on a read.
+- Some `git` reads run programs that the repository names. In a try with a scratch repository, `git status` ran `core.fsmonitor`, the `filter.*.clean` of a changed file and the `post-index-change` hook; `git diff --name-only` ran the clean filter; `git log` ran `gpg.program` for a signed commit when `log.showSignature` was set. `git show <revision>:<path>` ran nothing. A repository that you did not write can therefore run a program on a read.
+- `rg -g` with a plain word (`rg -g foo x`) runs without a question; with a glob it is asked for, and a glob such as `.e*` that could match `.env` is not seen as a secret, though `.env*` is.
 - `rg` shows hidden files that `.gitignore`, `.ignore` or `.rgignore` take back in.
 
 ## Limits of P1

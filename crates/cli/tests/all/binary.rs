@@ -234,6 +234,10 @@ impl Front {
         let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
         let mut command = machine.waja(&args);
         command.current_dir(cwd).stdin(Stdio::piped());
+        Front::spawn(command)
+    }
+
+    fn spawn(mut command: Command) -> Front {
         let mut child = command.spawn().unwrap();
         let input = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
@@ -327,21 +331,106 @@ fn pipe_two_talks_over_real_pipes() {
     assert_eq!(rest, [], "nothing is said once the input is closed");
 }
 
-#[test]
-fn a_closed_input_leaves_no_lock_and_no_program() {
-    let machine = Machine::new();
-    let mut front = Front::start(&machine, &["--isolated", "pipe", "2"]);
-    let id = session_id(front.next());
-    let pid = front.child.id();
-    let (code, _, err) = front.close();
-    assert_eq!(code, Some(0), "{err}");
-    let gone = Command::new("kill")
-        .args(["-0", &pid.to_string()])
+/// A model on localhost that answers the first request with `reply` (a chat-completions stream) and
+/// every other with a short text. Gives its address and the requests it got, as they come.
+fn model(reply: String) -> (String, mpsc::Receiver<()>) {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen on localhost");
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (asked, requests) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut first = true;
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_lowercase();
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|n| n.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            let mut body = vec![0u8; length];
+            let _ = stream.read_exact(&mut body);
+            let _ = asked.send(());
+            let text = if std::mem::take(&mut first) {
+                reply.clone()
+            } else {
+                waja_ai_replay::chat_text("ok").body
+            };
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                text.len()
+            );
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    (url, requests)
+}
+
+/// Whether the process `pid` exists.
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .output()
-        .unwrap();
-    assert!(!gone.status.success(), "the process {pid} is still there");
+        .unwrap()
+        .status
+        .success()
+}
+
+/// Waits until `file` holds a line, and gives it. The program writes it when it runs.
+fn written(file: &Path) -> String {
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(file)
+            && text.ends_with('\n')
+        {
+            return text.trim().to_string();
+        }
+        assert!(Instant::now() < deadline, "{} was not written", file.display());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_closed_input_leaves_no_lock_and_no_program() {
+    let machine = Machine::new();
+    let pidfile = machine.root().join("pid");
+    // a shell that ignores the hang-up of its terminal, and the interrupt, stays until it is ended
+    let command = format!(
+        "trap '' HUP INT; echo $$ > {0}.tmp && mv {0}.tmp {0}; sleep 30",
+        pidfile.display()
+    );
+    let call = serde_json::json!({"command": command}).to_string();
+    let (url, _) = model(waja_ai_replay::chat_tool_calls(&[("c1", "terminal", &call)]).body);
+    let config = serde_json::json!({
+        "provider": "custom",
+        "model": "m1",
+        "providers": {"custom": {"key": "$CUSTOM_API_KEY", "url": url}},
+    });
+    let folder = machine.home().join("config/.waja");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("config.json"), config.to_string()).unwrap();
+
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2"]));
+    command.env("CUSTOM_API_KEY", "test").stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    let id = session_id(front.next());
+    front.send(MESSAGE);
+    let sleeping = written(&pidfile);
+    assert!(alive(&sleeping), "the shell of the model runs");
+    let (code, _, err) = front.close(); // the turn is still running
+    assert_eq!(code, Some(0), "{err}");
+    let deadline = Instant::now() + ENDS;
+    while alive(&sleeping) {
+        assert!(Instant::now() < deadline, "the shell {sleeping} still runs");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
     let mut again = Front::start(&machine, &["--isolated", "resume", &id, "pipe", "2"]);
     assert_eq!(session_id(again.next()), id, "the chat opens at once");

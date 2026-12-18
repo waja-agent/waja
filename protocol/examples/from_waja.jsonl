@@ -5,14 +5,14 @@
 {"turn":{"why":"continue"}}
 {"delta":{"text":"สวัสดี "}}
 {"assistant":{"text":"สวัสดีครับ มีอะไรให้ช่วย"}}
-{"step":{"id":1,"state":"running","tool":"shell","text":"ls -la"}}
+{"step":{"id":1,"state":"running","tool":"terminal","text":"ls -la"}}
 {"step":{"id":1,"state":"ok","took":1.5,"output":"total 0\n"}}
 {"step":{"id":2,"state":"failed","took":0.25,"output":"ไม่พบไฟล์"}}
-{"step":{"id":3,"state":"open","tool":"shell","text":"sleep 600"}}
-{"ask":{"id":7,"step":4,"tool":"shell","args":{"command":"rm -rf build"},"cwd":"/work/app","reason":"change"}}
+{"step":{"id":3,"state":"open","tool":"terminal","text":"sleep 600"}}
+{"ask":{"id":7,"step":4,"tool":"terminal","args":{"command":"rm -rf build"},"cwd":"/work/app","reason":"change"}}
 {"ask":{"id":8,"tool":"read","args":{"path":".env"},"cwd":"/work/app","reason":"secret"}}
 {"ask":{"id":9,"tool":"ask","args":{},"cwd":"/work/app","reason":"input"}}
-{"ask":{"id":10,"step":5,"tool":"shell","args":{"command":"git push"},"cwd":"/work/app","reason":"every","member":2}}
+{"ask":{"id":10,"step":5,"tool":"terminal","args":{"command":"git push"},"cwd":"/work/app","reason":"every","member":2}}
 {"asked":{"id":7,"allow":"once"}}
 {"asked":{"id":8,"allow":"turn"}}
 {"asked":{"id":9,"allow":"no"}}
