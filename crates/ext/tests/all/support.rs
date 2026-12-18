@@ -11,7 +11,7 @@ use waja_core::boot::{self, Table};
 use waja_core::hooks::Setup;
 use waja_core::testing::World;
 use waja_core::{App, config};
-use waja_ext::llm;
+use waja_ext::{commands, llm};
 use waja_util::Result;
 
 /// The address of the scripted model.
@@ -67,9 +67,10 @@ pub fn start_with(
 }
 
 /// A new app on the same world, as a new process: the same home, cwd, buffers and `extra` setup,
-/// a fresh model.
+/// a fresh model. The old app shuts down first, as a process that ended would.
 pub fn again(t: T, table: &Table, argv: &[&str], replies: Vec<Reply>) -> T {
     let T { world, app, extra, .. } = t;
+    commands::shutdown(&app, false).expect("the old app shuts down");
     drop(app);
     let (app, model) = launch(&world, table, argv, replies, extra);
     T {

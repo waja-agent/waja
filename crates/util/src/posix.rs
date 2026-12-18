@@ -17,8 +17,8 @@ fn prepared(program: &Path, args: &[String], env: &[(String, String)], cwd: &Pat
     command
 }
 
-/// Change to `cwd` and replace this process, with its environment replaced by `env`.
-/// Returns only on failure.
+/// Change to `cwd` and replace this process, with its environment replaced by `env`. `args` are
+/// the arguments after the program name: the call supplies `argv[0]`. Returns only on failure.
 pub fn exec(program: &Path, args: &[String], env: &[(String, String)], cwd: &Path) -> Error {
     Error::Io(prepared(program, args, env, cwd).exec())
 }

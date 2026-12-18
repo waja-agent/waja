@@ -1,10 +1,22 @@
 //! The bundled extensions of Waja, one module per file of a0lite's `extensions/`.
 
+pub mod commands;
+pub mod header;
+pub mod input;
 pub mod llm;
+pub mod statusline;
 pub mod tools;
 pub mod tooltext;
 
 use waja_core::hooks::Plugin;
 
 /// The modules in registration order.
-pub static MODULES: &[Plugin] = &[tooltext::PLUGIN, llm::PLUGIN, tools::PLUGIN];
+pub static MODULES: &[Plugin] = &[
+    header::PLUGIN,
+    input::PLUGIN,
+    commands::PLUGIN,
+    tooltext::PLUGIN,
+    llm::PLUGIN,
+    tools::PLUGIN,
+    statusline::PLUGIN,
+];

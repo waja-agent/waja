@@ -1,3 +1,6 @@
+mod commands;
+mod header;
+mod input;
 mod litellm;
 mod llm;
 mod support;
