@@ -3,10 +3,10 @@
 use serde_json::json;
 use waja_core::boot::Table;
 use waja_core::testing::run;
-use waja_core::{kernel, paths};
+use waja_core::{config, kernel, paths};
 use waja_ext::skills::{self, DESCRIPTION};
 
-use crate::support::{again, start};
+use crate::support::{again, again_in, start};
 use crate::tree::{go, write, write_bytes};
 
 const TABLE: Table = Table {
@@ -174,6 +174,16 @@ fn skills_are_empty_until_the_run_starts() {
     assert_eq!(skills::listing(app), format!("{} | One | first", file.display()));
 }
 
+/// A JSON file of a root, with these keys added to what the file has.
+fn add_json(app: &waja_core::App, relative: &str, extra: serde_json::Value) {
+    let file = app.user_home().join(relative);
+    let mut have: serde_json::Value = std::fs::read_to_string(&file)
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .unwrap_or_else(|_| json!({}));
+    have.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    write(app, relative, &have.to_string());
+}
+
 #[test]
 fn every_part_of_a_config_root_works_from_deep_inside_nested_roots() {
     let t = start(Vec::new(), json!({}), None);
@@ -189,27 +199,69 @@ fn every_part_of_a_config_root_works_from_deep_inside_nested_roots() {
             &format!("---\ndescription: {level}\n---"),
         );
         write(app, &format!("{root}/skills/{level}/SKILL.md"), "");
+        write(
+            app,
+            &format!("{root}/prompts/compaction.md"),
+            &format!("compaction of {level}"),
+        );
+        add_json(
+            app,
+            &format!("{root}/config.json"),
+            json!({"model": level, "levels": {level: true}}),
+        );
+        write(
+            app,
+            &format!("{root}/.env"),
+            &format!("WAJA_TEST_LEVEL={level}\nWAJA_TEST_{}=1", level.to_uppercase()),
+        );
         write(app, &format!("{root}/AGENTS.md"), level);
     }
+    write(app, ".waja/config/.waja/prompts/system.md", "system of home");
     write(
         app,
-        ".waja/config/.waja/plugins/acme/tools/skills/shared/SKILL.md",
+        "work/.waja/plugins/acme/tools/skills/shared/SKILL.md",
         "---\ndescription: plugin\n---",
     );
-    let plugged = write(app, ".waja/config/.waja/plugins/acme/tools/skills/plugged/SKILL.md", "");
-    let t = again(t, &TABLE, &[], Vec::new());
-    let app = &t.app;
-    let project = app.user_home().join("work/project");
+    let plugged = write(app, "work/.waja/plugins/acme/tools/skills/plugged/SKILL.md", "");
     let deep = go(app, "work/project/src/deep");
-    paths::set_trust(app, &project, true).unwrap();
+    paths::set_trust(app, &app.user_home().join("work/project"), true).unwrap();
     paths::set_trust(app, &app.user_home().join("work"), true).unwrap();
+    let t = again_in(t, &TABLE, deep.clone()); // a program that starts deep inside the roots
+    let app = &t.app;
+    assert_eq!(app.cwd(), deep);
+
     let found = skills::discover(app);
     assert_eq!(found["shared"].description, "project");
-    assert_eq!(found["plugged"].path, plugged);
+    assert_eq!(
+        found["plugged"].path, plugged,
+        "the plugin of a trusted nested root is loaded"
+    );
     for level in ["home", "work", "project"] {
         assert!(found.contains_key(level), "{level}");
     }
-    let texts: Vec<String> = waja_ext::context::files(app, Some(&deep))
+    assert_eq!(config::prompt(app, "system").unwrap(), "system of home");
+    assert_eq!(config::prompt(app, "compaction").unwrap(), "compaction of project");
+    assert!(
+        config::prompt(app, "tools").unwrap().contains("{tools}"),
+        "the installation's"
+    );
+    let settings = config::load(app).unwrap();
+    assert_eq!(settings["model"], "project");
+    assert_eq!(settings["levels"], json!({"home": true, "work": true, "project": true}));
+    assert!(
+        settings["providers"].get("litellm").is_some(),
+        "the bundled config is the furthest level"
+    );
+    let project = app.user_home().join("work/project");
+    assert_eq!(
+        config::closest(app),
+        paths::personal(app, Some(&project)),
+        "never the project folder itself"
+    );
+    let variables = config::env(app).unwrap();
+    assert_eq!(variables["WAJA_TEST_LEVEL"], "project");
+    assert_eq!(variables["WAJA_TEST_HOME"], "1");
+    let texts: Vec<String> = waja_ext::context::files(app, None)
         .iter()
         .map(|file| std::fs::read_to_string(file).unwrap())
         .collect();

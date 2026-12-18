@@ -2,6 +2,7 @@
 //! Shared with the tests of `plugins` and `cli` through `#[path]`.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use serde_json::{Value, json};
@@ -57,7 +58,7 @@ pub fn start_with(
     std::fs::create_dir_all(&folder).expect("make the global config root");
     let text = serde_json::to_string_pretty(&settings).expect("a JSON value serializes");
     std::fs::write(folder.join("config.json"), text).expect("write the test config");
-    let (app, model) = launch(&world, table, argv, replies, extra);
+    let (app, model) = launch(&world, table, argv, replies, extra, None);
     T {
         world,
         app,
@@ -72,7 +73,21 @@ pub fn again(t: T, table: &Table, argv: &[&str], replies: Vec<Reply>) -> T {
     let T { world, app, extra, .. } = t;
     commands::shutdown(&app, false).expect("the old app shuts down");
     drop(app);
-    let (app, model) = launch(&world, table, argv, replies, extra);
+    let (app, model) = launch(&world, table, argv, replies, extra, None);
+    T {
+        world,
+        app,
+        model,
+        extra,
+    }
+}
+
+/// As [`again`], with the working directory `cwd`.
+pub fn again_in(t: T, table: &Table, cwd: PathBuf) -> T {
+    let T { world, app, extra, .. } = t;
+    commands::shutdown(&app, false).expect("the old app shuts down");
+    drop(app);
+    let (app, model) = launch(&world, table, &[], Vec::new(), extra, Some(cwd));
     T {
         world,
         app,
@@ -84,7 +99,7 @@ pub fn again(t: T, table: &Table, argv: &[&str], replies: Vec<Reply>) -> T {
 /// A second app on the same world while the first one lives, as a second process on the same
 /// home: the same directories, buffers and `extra` setup, a fresh model.
 pub fn beside(t: &T, table: &Table, argv: &[&str]) -> Rc<App> {
-    launch(&t.world, table, argv, Vec::new(), t.extra).0
+    launch(&t.world, table, argv, Vec::new(), t.extra, None).0
 }
 
 fn launch(
@@ -93,8 +108,12 @@ fn launch(
     argv: &[&str],
     replies: Vec<Reply>,
     extra: Option<fn(&mut Setup) -> Result<()>>,
+    cwd: Option<PathBuf>,
 ) -> (Rc<App>, Rc<CassetteTransport>) {
     let mut boot = world.boot();
+    if let Some(cwd) = cwd {
+        boot.cwd = cwd;
+    }
     boot.argv = argv.iter().map(|arg| arg.to_string()).collect();
     let app = boot::boot(boot, table, extra).expect("boot");
     let model = Rc::new(CassetteTransport::new(script("POST", URL, replies)));

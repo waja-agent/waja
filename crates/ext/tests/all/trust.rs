@@ -133,6 +133,17 @@ fn nothing_is_said_for_the_command_trust_or_a_finished_run() {
         run(kernel::run(&t.app, argv)).unwrap();
         assert_eq!(t.world.err.text(), "");
     }
+    for argv in [vec!["trusted"], vec!["trust-me"]] {
+        let t = start(Vec::new(), json!({}), None);
+        let cwd = project(&t);
+        let argv = argv.into_iter().map(String::from).collect();
+        run(kernel::run(&t.app, argv)).unwrap(); // the command is unknown: its own error follows
+        let said = t.world.err.take();
+        assert!(
+            said.starts_with(&ask_line(&t.app, &cwd.display().to_string())),
+            "{said}"
+        );
+    }
     let t = start(Vec::new(), json!({}), Some(finished));
     project(&t);
     assert_eq!(run(kernel::run(&t.app, vec!["help".into()])).unwrap(), 7);

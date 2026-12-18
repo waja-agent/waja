@@ -167,6 +167,11 @@ fn the_system_prompt_holds_the_sections_in_order() {
         .map(|tag| prompt.find(tag).unwrap_or_else(|| panic!("{tag} is in the prompt")))
         .collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
+    assert!(prompt.starts_with(&waja_core::config::prompt(app, "system").unwrap()));
+    assert!(prompt.contains(&format!(
+        "\n\n<cwd>\nWorking directory, your shell starts here: {}\n</cwd>",
+        cwd.display()
+    )));
     assert!(prompt.contains("RULES"));
     assert!(prompt.contains("SKILL.md | pdf | Reads PDFs\n</skills>"));
 }
