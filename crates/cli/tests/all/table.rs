@@ -16,6 +16,7 @@ fn the_registration_order_is_pinned() {
             "llm",
             "session",
             "tools",
+            "gate",
             "agent",
             "progress",
             "terminal",

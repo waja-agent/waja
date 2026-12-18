@@ -215,14 +215,14 @@ fn text_of(value: &Value) -> String {
 }
 
 /// A text argument: nothing when it is missing or null.
-fn string(args: &Settings, key: &str) -> String {
+pub(crate) fn string(args: &Settings, key: &str) -> String {
     match args.get(key) {
         None | Some(Value::Null) => String::new(),
         Some(value) => text_of(value),
     }
 }
 
-fn flag(args: &Settings, key: &str) -> bool {
+pub(crate) fn flag(args: &Settings, key: &str) -> bool {
     args.get(key)
         .is_some_and(|value| text_of(value).to_lowercase() == "true")
 }

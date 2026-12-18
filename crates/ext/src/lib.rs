@@ -6,6 +6,7 @@ pub mod chat;
 pub mod commands;
 pub mod context;
 pub mod cwd;
+pub mod gate;
 pub mod header;
 pub mod input;
 pub mod llm;
@@ -35,6 +36,7 @@ pub static MODULES: &[Plugin] = &[
     llm::PLUGIN,
     session::PLUGIN,
     tools::PLUGIN,
+    gate::PLUGIN,
     agent::PLUGIN,
     progress::PLUGIN,
     terminal::PLUGIN,
