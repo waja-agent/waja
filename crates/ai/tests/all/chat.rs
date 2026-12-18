@@ -268,3 +268,21 @@ fn an_http_error_body_is_cut_at_500_bytes() {
     let e = http_error("p", 500, &[], &long);
     assert_eq!(e.message.len(), "p answered 500: ".len() + 500);
 }
+
+#[tokio::test]
+async fn a_stream_of_only_done_is_an_empty_reply() {
+    let (got, events) = run(lines("data: [DONE]\n\n")).await;
+    let done = got.unwrap();
+    assert_eq!(done.message["role"], "assistant");
+    assert_eq!(done.message["content"], "");
+    assert!(events.is_empty());
+    assert!(done.usage.is_empty());
+}
+
+#[tokio::test]
+async fn comments_alone_are_not_a_stream() {
+    let (got, _) = run(lines(": ping\n\n")).await;
+    let e = got.unwrap_err();
+    assert_eq!(e.kind, LlmErrorKind::Rejected);
+    assert_eq!(e.message, "p answered without a stream: : ping");
+}

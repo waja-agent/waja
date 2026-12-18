@@ -90,10 +90,8 @@ pub async fn decode(
 ) -> Result<Finished, LlmError> {
     let mut lines = SseLines::new();
     let mut head: Vec<u8> = Vec::new();
-    let mut seen_data = false;
     let mut feed = |decoder: &mut dyn Decoder, payloads: Vec<String>| -> Result<(), LlmError> {
         for payload in payloads {
-            seen_data = true;
             for event in decoder.push(&payload)? {
                 on_event(&event);
             }
@@ -122,7 +120,7 @@ pub async fn decode(
         }
     }
     feed(decoder, lines.finish())?;
-    if !seen_data && !head.is_empty() {
+    if !lines.seen_data() && !head.is_empty() {
         return Err(LlmError::new(
             LlmErrorKind::Rejected,
             format!("{provider} answered without a stream: {}", excerpt(&head)),

@@ -7,6 +7,7 @@
 #[derive(Debug, Default)]
 pub struct SseLines {
     pending: Vec<u8>,
+    seen_data: bool,
 }
 
 impl SseLines {
@@ -21,7 +22,7 @@ impl SseLines {
         let mut start = 0;
         while let Some(at) = self.pending[start..].iter().position(|&b| b == b'\n') {
             let end = start + at;
-            out.extend(payload(&self.pending[start..end]));
+            out.extend(self.line(start, end));
             start = end + 1;
         }
         self.pending.drain(..start);
@@ -30,15 +31,24 @@ impl SseLines {
 
     /// The payload of a last line that had no line break.
     pub fn finish(&mut self) -> Vec<String> {
-        let line = std::mem::take(&mut self.pending);
-        payload(&line).into_iter().collect()
+        let end = self.pending.len();
+        let found = self.line(0, end);
+        self.pending.clear();
+        found.into_iter().collect()
     }
-}
 
-fn payload(line: &[u8]) -> Option<String> {
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
-    let rest = line.strip_prefix(b"data:")?;
-    let text = String::from_utf8_lossy(rest);
-    let text = text.trim();
-    (text != "[DONE]").then(|| text.to_string())
+    /// Whether any `data:` line was seen, `[DONE]` included.
+    pub fn seen_data(&self) -> bool {
+        self.seen_data
+    }
+
+    fn line(&mut self, start: usize, end: usize) -> Option<String> {
+        let line = &self.pending[start..end];
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let rest = line.strip_prefix(b"data:")?;
+        self.seen_data = true;
+        let text = String::from_utf8_lossy(rest);
+        let text = text.trim();
+        (text != "[DONE]").then(|| text.to_string())
+    }
 }
