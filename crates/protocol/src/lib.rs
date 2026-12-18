@@ -1,0 +1,562 @@
+//! Messages between waja and a front end, one JSON object per line.
+//!
+//! `protocol/waja.schema.json` is the source of truth for every language.
+//! On the wire a message is an object with one key, the kind in snake_case,
+//! whose value is an object. A reader skips fields and kinds it does not know.
+
+use serde_json::{Map, Value};
+
+pub const VERSION: u32 = 2;
+
+type Object = Map<String, Value>;
+
+/// One message from waja; on the wire an object with one key, the kind in snake_case.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FromWaja {
+    Session {
+        id: String,
+        protocol: u32,
+        features: Vec<String>,
+    },
+    Turn {
+        why: Why,
+    },
+    Delta {
+        text: String,
+    },
+    Assistant {
+        text: String,
+    },
+    Step(Step),
+    Ask(Ask),
+    Asked {
+        id: u64,
+        allow: Allow,
+    },
+    Queued {
+        id: u64,
+    },
+    Read {
+        id: u64,
+    },
+    Usage(Map<String, Value>),
+    Done {},
+    Error {
+        text: String,
+    },
+    Reply {
+        id: u64,
+        output: String,
+        code: i32,
+    },
+    Bad {
+        text: String,
+    },
+    /// A kind this version does not know; its name.
+    Unknown(String),
+}
+
+/// One message to waja.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToWaja {
+    Message { id: u64, text: String, hints: Vec<Hint> },
+    Answer { id: u64, allow: Allow },
+    Continue {},
+    Command { id: u64, line: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub id: u64,
+    pub state: StepState,
+    pub tool: Option<String>,
+    pub text: Option<String>,
+    pub took: Option<f64>,
+    pub output: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    pub id: u64,
+    pub step: Option<u64>,
+    pub tool: String,
+    pub args: Map<String, Value>,
+    pub cwd: String,
+    pub reason: Reason,
+    pub member: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hint {
+    pub said: String,
+    pub means: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    Message,
+    Queue,
+    Background,
+    Continue,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Running,
+    Ok,
+    Failed,
+    Open,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Change,
+    Secret,
+    Input,
+    Every,
+    Unknown,
+}
+
+/// The answer to an `ask`. A value this version does not know is `No`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allow {
+    Once,
+    Turn,
+    No,
+}
+
+const FROM_KINDS: &[&str] = &[
+    "session",
+    "turn",
+    "delta",
+    "assistant",
+    "step",
+    "ask",
+    "asked",
+    "queued",
+    "read",
+    "usage",
+    "done",
+    "error",
+    "reply",
+    "bad",
+];
+const TO_KINDS: &[&str] = &["message", "answer", "continue", "command"];
+
+// ---- reading ----
+
+fn parse(line: &str) -> Result<Object, String> {
+    match serde_json::from_str::<Value>(line) {
+        Ok(Value::Object(object)) => Ok(object),
+        Ok(_) => Err("a message must be a JSON object".into()),
+        Err(e) => Err(format!("not JSON: {e}")),
+    }
+}
+
+/// The first key that is a known kind, and its value as an object.
+fn kind_of<'a>(message: &'a Object, known: &[&str]) -> Option<(&'a str, Result<&'a Object, String>)> {
+    let (kind, value) = message.iter().find(|(k, _)| known.contains(&k.as_str()))?;
+    let body = value
+        .as_object()
+        .ok_or_else(|| format!("{kind}: the value must be an object"));
+    Some((kind, body))
+}
+
+fn field<'a>(kind: &str, o: &'a Object, name: &str) -> Result<&'a Value, String> {
+    o.get(name).ok_or_else(|| format!("{kind}: missing field {name}"))
+}
+
+fn text(kind: &str, o: &Object, name: &str) -> Result<String, String> {
+    match field(kind, o, name)? {
+        Value::String(s) => Ok(s.clone()),
+        _ => Err(format!("{kind}: field {name} must be a string")),
+    }
+}
+
+fn number(kind: &str, o: &Object, name: &str) -> Result<u64, String> {
+    field(kind, o, name)?
+        .as_u64()
+        .ok_or_else(|| format!("{kind}: field {name} must be a non-negative integer"))
+}
+
+fn object(kind: &str, o: &Object, name: &str) -> Result<Object, String> {
+    match field(kind, o, name)? {
+        Value::Object(m) => Ok(m.clone()),
+        _ => Err(format!("{kind}: field {name} must be an object")),
+    }
+}
+
+fn some<T>(
+    o: &Object,
+    name: &str,
+    read: impl Fn(&Value) -> Option<T>,
+    want: &str,
+    kind: &str,
+) -> Result<Option<T>, String> {
+    match o.get(name) {
+        None => Ok(None),
+        Some(v) => read(v)
+            .map(Some)
+            .ok_or_else(|| format!("{kind}: field {name} must be {want}")),
+    }
+}
+
+fn some_text(kind: &str, o: &Object, name: &str) -> Result<Option<String>, String> {
+    some(o, name, |v| v.as_str().map(str::to_string), "a string", kind)
+}
+
+fn some_number(kind: &str, o: &Object, name: &str) -> Result<Option<u64>, String> {
+    some(o, name, Value::as_u64, "a non-negative integer", kind)
+}
+
+/// The string of an enum field; `None` when it is a string this version does not know.
+fn word<'a>(kind: &str, o: &'a Object, name: &str) -> Result<&'a str, String> {
+    match field(kind, o, name)? {
+        Value::String(s) => Ok(s),
+        _ => Err(format!("{kind}: field {name} must be a string")),
+    }
+}
+
+fn why(s: &str) -> Why {
+    match s {
+        "message" => Why::Message,
+        "queue" => Why::Queue,
+        "background" => Why::Background,
+        "continue" => Why::Continue,
+        _ => Why::Unknown,
+    }
+}
+
+fn state(s: &str) -> StepState {
+    match s {
+        "running" => StepState::Running,
+        "ok" => StepState::Ok,
+        "failed" => StepState::Failed,
+        "open" => StepState::Open,
+        _ => StepState::Unknown,
+    }
+}
+
+fn reason(s: &str) -> Reason {
+    match s {
+        "change" => Reason::Change,
+        "secret" => Reason::Secret,
+        "input" => Reason::Input,
+        "every" => Reason::Every,
+        _ => Reason::Unknown,
+    }
+}
+
+fn allow(s: &str) -> Allow {
+    match s {
+        "once" => Allow::Once,
+        "turn" => Allow::Turn,
+        _ => Allow::No,
+    }
+}
+
+pub fn decode_from(line: &str) -> Result<FromWaja, String> {
+    let message = parse(line)?;
+    let Some((kind, body)) = kind_of(&message, FROM_KINDS) else {
+        return match message.keys().next() {
+            Some(name) => Ok(FromWaja::Unknown(name.clone())),
+            None => Err("a message needs a kind".into()),
+        };
+    };
+    let o = body?;
+    Ok(match kind {
+        "session" => {
+            let features = match field(kind, o, "features")? {
+                Value::Array(list) => list
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| "session: features must hold strings".to_string())
+                    })
+                    .collect::<Result<_, _>>()?,
+                _ => return Err("session: field features must be an array".into()),
+            };
+            let protocol = u32::try_from(number(kind, o, "protocol")?)
+                .map_err(|_| "session: field protocol is too large".to_string())?;
+            FromWaja::Session {
+                id: text(kind, o, "id")?,
+                protocol,
+                features,
+            }
+        }
+        "turn" => FromWaja::Turn {
+            why: why(word(kind, o, "why")?),
+        },
+        "delta" => FromWaja::Delta {
+            text: text(kind, o, "text")?,
+        },
+        "assistant" => FromWaja::Assistant {
+            text: text(kind, o, "text")?,
+        },
+        "step" => FromWaja::Step(Step {
+            id: number(kind, o, "id")?,
+            state: state(word(kind, o, "state")?),
+            tool: some_text(kind, o, "tool")?,
+            text: some_text(kind, o, "text")?,
+            took: some(o, "took", Value::as_f64, "a number", kind)?,
+            output: some_text(kind, o, "output")?,
+        }),
+        "ask" => FromWaja::Ask(Ask {
+            id: number(kind, o, "id")?,
+            step: some_number(kind, o, "step")?,
+            tool: text(kind, o, "tool")?,
+            args: object(kind, o, "args")?,
+            cwd: text(kind, o, "cwd")?,
+            reason: reason(word(kind, o, "reason")?),
+            member: some_number(kind, o, "member")?,
+        }),
+        "asked" => FromWaja::Asked {
+            id: number(kind, o, "id")?,
+            allow: allow(word(kind, o, "allow")?),
+        },
+        "queued" => FromWaja::Queued {
+            id: number(kind, o, "id")?,
+        },
+        "read" => FromWaja::Read {
+            id: number(kind, o, "id")?,
+        },
+        "usage" => FromWaja::Usage(o.clone()),
+        "done" => FromWaja::Done {},
+        "error" => FromWaja::Error {
+            text: text(kind, o, "text")?,
+        },
+        "reply" => FromWaja::Reply {
+            id: number(kind, o, "id")?,
+            output: text(kind, o, "output")?,
+            code: field(kind, o, "code")?
+                .as_i64()
+                .and_then(|c| i32::try_from(c).ok())
+                .ok_or_else(|| "reply: field code must be an integer".to_string())?,
+        },
+        "bad" => FromWaja::Bad {
+            text: text(kind, o, "text")?,
+        },
+        _ => unreachable!("kind is one of FROM_KINDS"),
+    })
+}
+
+fn hints(o: &Object) -> Result<Vec<Hint>, String> {
+    let kind = "message";
+    match o.get("hints") {
+        None => Ok(vec![]),
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|v| {
+                let h = v
+                    .as_object()
+                    .ok_or_else(|| "message: a hint must be an object".to_string())?;
+                Ok(Hint {
+                    said: text(kind, h, "said")?,
+                    means: text(kind, h, "means")?,
+                })
+            })
+            .collect(),
+        Some(_) => Err("message: field hints must be an array".into()),
+    }
+}
+
+pub fn decode_to(line: &str) -> Result<ToWaja, String> {
+    let message = parse(line)?;
+    let Some((kind, body)) = kind_of(&message, TO_KINDS) else {
+        return Err(match message.keys().next() {
+            Some(name) => format!("unknown kind {name}"),
+            None => "a message needs a kind".into(),
+        });
+    };
+    let o = body?;
+    Ok(match kind {
+        "message" => ToWaja::Message {
+            id: number(kind, o, "id")?,
+            text: text(kind, o, "text")?,
+            hints: hints(o)?,
+        },
+        "answer" => ToWaja::Answer {
+            id: number(kind, o, "id")?,
+            allow: allow(word(kind, o, "allow")?),
+        },
+        "continue" => ToWaja::Continue {},
+        "command" => ToWaja::Command {
+            id: number(kind, o, "id")?,
+            line: text(kind, o, "line")?,
+        },
+        _ => unreachable!("kind is one of TO_KINDS"),
+    })
+}
+
+// ---- writing ----
+
+fn wrap(kind: &str, body: Object) -> String {
+    let mut message = Object::new();
+    message.insert(kind.to_string(), Value::Object(body));
+    Value::Object(message).to_string()
+}
+
+fn put(o: &mut Object, name: &str, value: impl Into<Value>) {
+    o.insert(name.to_string(), value.into());
+}
+
+fn put_some<T: Into<Value> + Clone>(o: &mut Object, name: &str, value: &Option<T>) {
+    if let Some(v) = value {
+        put(o, name, v.clone());
+    }
+}
+
+fn why_word(w: Why) -> &'static str {
+    match w {
+        Why::Message => "message",
+        Why::Queue => "queue",
+        Why::Background => "background",
+        Why::Continue => "continue",
+        Why::Unknown => "unknown",
+    }
+}
+
+fn state_word(s: StepState) -> &'static str {
+    match s {
+        StepState::Running => "running",
+        StepState::Ok => "ok",
+        StepState::Failed => "failed",
+        StepState::Open => "open",
+        StepState::Unknown => "unknown",
+    }
+}
+
+fn reason_word(r: Reason) -> &'static str {
+    match r {
+        Reason::Change => "change",
+        Reason::Secret => "secret",
+        Reason::Input => "input",
+        Reason::Every => "every",
+        Reason::Unknown => "unknown",
+    }
+}
+
+fn allow_word(a: Allow) -> &'static str {
+    match a {
+        Allow::Once => "once",
+        Allow::Turn => "turn",
+        Allow::No => "no",
+    }
+}
+
+/// One line, no line feed.
+pub fn encode_from(message: &FromWaja) -> String {
+    let mut o = Object::new();
+    let kind = match message {
+        FromWaja::Session { id, protocol, features } => {
+            put(&mut o, "id", id.as_str());
+            put(&mut o, "protocol", *protocol);
+            put(&mut o, "features", features.clone());
+            "session"
+        }
+        FromWaja::Turn { why } => {
+            put(&mut o, "why", why_word(*why));
+            "turn"
+        }
+        FromWaja::Delta { text } => {
+            put(&mut o, "text", text.as_str());
+            "delta"
+        }
+        FromWaja::Assistant { text } => {
+            put(&mut o, "text", text.as_str());
+            "assistant"
+        }
+        FromWaja::Step(s) => {
+            put(&mut o, "id", s.id);
+            put(&mut o, "state", state_word(s.state));
+            put_some(&mut o, "tool", &s.tool);
+            put_some(&mut o, "text", &s.text);
+            put_some(&mut o, "took", &s.took);
+            put_some(&mut o, "output", &s.output);
+            "step"
+        }
+        FromWaja::Ask(a) => {
+            put(&mut o, "id", a.id);
+            put_some(&mut o, "step", &a.step);
+            put(&mut o, "tool", a.tool.as_str());
+            put(&mut o, "args", a.args.clone());
+            put(&mut o, "cwd", a.cwd.as_str());
+            put(&mut o, "reason", reason_word(a.reason));
+            put_some(&mut o, "member", &a.member);
+            "ask"
+        }
+        FromWaja::Asked { id, allow } => {
+            put(&mut o, "id", *id);
+            put(&mut o, "allow", allow_word(*allow));
+            "asked"
+        }
+        FromWaja::Queued { id } => {
+            put(&mut o, "id", *id);
+            "queued"
+        }
+        FromWaja::Read { id } => {
+            put(&mut o, "id", *id);
+            "read"
+        }
+        FromWaja::Usage(map) => {
+            o = map.clone();
+            "usage"
+        }
+        FromWaja::Done {} => "done",
+        FromWaja::Error { text } => {
+            put(&mut o, "text", text.as_str());
+            "error"
+        }
+        FromWaja::Reply { id, output, code } => {
+            put(&mut o, "id", *id);
+            put(&mut o, "output", output.as_str());
+            put(&mut o, "code", *code);
+            "reply"
+        }
+        FromWaja::Bad { text } => {
+            put(&mut o, "text", text.as_str());
+            "bad"
+        }
+        FromWaja::Unknown(name) => name.as_str(),
+    };
+    wrap(kind, o)
+}
+
+/// One line, no line feed. Empty `hints` are not written.
+pub fn encode_to(message: &ToWaja) -> String {
+    let mut o = Object::new();
+    let kind = match message {
+        ToWaja::Message { id, text, hints } => {
+            put(&mut o, "id", *id);
+            put(&mut o, "text", text.as_str());
+            if !hints.is_empty() {
+                let list: Vec<Value> = hints
+                    .iter()
+                    .map(|h| {
+                        let mut m = Object::new();
+                        put(&mut m, "said", h.said.as_str());
+                        put(&mut m, "means", h.means.as_str());
+                        Value::Object(m)
+                    })
+                    .collect();
+                put(&mut o, "hints", list);
+            }
+            "message"
+        }
+        ToWaja::Answer { id, allow } => {
+            put(&mut o, "id", *id);
+            put(&mut o, "allow", allow_word(*allow));
+            "answer"
+        }
+        ToWaja::Continue {} => "continue",
+        ToWaja::Command { id, line } => {
+            put(&mut o, "id", *id);
+            put(&mut o, "line", line.as_str());
+            "command"
+        }
+    };
+    wrap(kind, o)
+}

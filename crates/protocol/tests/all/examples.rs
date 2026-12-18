@@ -1,0 +1,190 @@
+use crate::schema::{check, load, protocol_dir};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use waja_protocol::*;
+
+fn lines(file: &str) -> Vec<(String, Value)> {
+    let text = std::fs::read_to_string(protocol_dir().join("examples").join(file)).expect("read examples");
+    let out: Vec<_> = text
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| (l.to_string(), serde_json::from_str(l).expect("example is JSON")))
+        .collect();
+    assert!(!out.is_empty(), "{file} is empty");
+    out
+}
+
+const FILES: [(&str, &str); 2] = [("from_waja.jsonl", "from_waja"), ("to_waja.jsonl", "to_waja")];
+
+#[test]
+fn every_example_matches_the_schema() {
+    let schema = load();
+    for (file, part) in FILES {
+        for (line, value) in lines(file) {
+            assert_eq!(check(&schema, part, &value), Ok(()), "{file}: {line}");
+        }
+    }
+}
+
+#[test]
+fn every_kind_of_the_schema_has_an_example() {
+    let schema = load();
+    for (file, part) in FILES {
+        let kinds: BTreeSet<String> = schema["$defs"][part]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|o| o["properties"].as_object().unwrap().keys().cloned())
+            .collect();
+        let shown: BTreeSet<String> = lines(file)
+            .iter()
+            .flat_map(|(_, v)| v.as_object().unwrap().keys().cloned())
+            .collect();
+        assert_eq!(kinds, shown, "{file}");
+    }
+}
+
+#[test]
+fn every_enum_value_of_the_schema_has_an_example() {
+    let schema = load();
+    let mut shown = BTreeSet::new();
+    fn strings(v: &Value, out: &mut BTreeSet<String>) {
+        match v {
+            Value::String(s) => {
+                out.insert(s.clone());
+            }
+            Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+            Value::Object(o) => o.values().for_each(|x| strings(x, out)),
+            _ => {}
+        }
+    }
+    for (file, _) in FILES {
+        for (_, v) in lines(file) {
+            strings(&v, &mut shown);
+        }
+    }
+    for name in ["why", "step_state", "reason", "allow"] {
+        for option in schema["$defs"][name]["enum"].as_array().unwrap() {
+            assert!(
+                shown.contains(option.as_str().unwrap()),
+                "{name}: no example of {option}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_example_is_read_and_written_back_the_same() {
+    for (line, value) in lines("from_waja.jsonl") {
+        let message = decode_from(&line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        if value.get("member").is_some() {
+            // Rust reads `member` as a kind it does not know yet (M3).
+            assert_eq!(message, FromWaja::Unknown("member".into()));
+            continue;
+        }
+        assert!(!matches!(message, FromWaja::Unknown(_)), "{line} is unknown");
+        let written = encode_from(&message);
+        assert!(!written.contains('\n'));
+        assert_eq!(serde_json::from_str::<Value>(&written).unwrap(), value, "{line}");
+    }
+    for (line, value) in lines("to_waja.jsonl") {
+        let message = decode_to(&line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        let written = encode_to(&message);
+        assert!(!written.contains('\n'));
+        assert_eq!(serde_json::from_str::<Value>(&written).unwrap(), value, "{line}");
+    }
+}
+
+#[test]
+fn unknown_fields_kinds_and_values_are_passed_over() {
+    assert_eq!(decode_from(r#"{"done":{"new":1},"x":2}"#), Ok(FromWaja::Done {}));
+    assert_eq!(
+        decode_from(r#"{"hologram":{"a":1}}"#),
+        Ok(FromWaja::Unknown("hologram".into()))
+    );
+    assert_eq!(decode_from(r#"{"hologram":{},"done":{}}"#), Ok(FromWaja::Done {}));
+    assert_eq!(
+        decode_from(r#"{"turn":{"why":"dream"}}"#),
+        Ok(FromWaja::Turn { why: Why::Unknown })
+    );
+    assert_eq!(
+        decode_from(r#"{"step":{"id":1,"state":"paused"}}"#),
+        Ok(FromWaja::Step(Step {
+            id: 1,
+            state: StepState::Unknown,
+            tool: None,
+            text: None,
+            took: None,
+            output: None
+        }))
+    );
+    assert!(decode_to(r#"{"hologram":{}}"#).is_err());
+    assert_eq!(
+        decode_to(r#"{"answer":{"id":3,"allow":"forever"}}"#),
+        Ok(ToWaja::Answer {
+            id: 3,
+            allow: Allow::No
+        })
+    );
+    assert_eq!(
+        decode_to(r#"{"message":{"id":1,"text":"hi"}}"#),
+        Ok(ToWaja::Message {
+            id: 1,
+            text: "hi".into(),
+            hints: vec![]
+        })
+    );
+}
+
+#[test]
+fn a_known_kind_with_a_bad_value_is_an_error_naming_it() {
+    let cases = [
+        (r#"{"asked":{"id":1}}"#, "asked", "allow"),
+        (r#"{"step":{"id":"1","state":"ok"}}"#, "step", "id"),
+        (r#"{"delta":"x"}"#, "delta", "object"),
+        (
+            r#"{"ask":{"id":1,"tool":"t","args":[],"cwd":"/","reason":"change"}}"#,
+            "ask",
+            "args",
+        ),
+        (r#"{"step":{"id":1,"state":"ok","took":"fast"}}"#, "step", "took"),
+        (r#"{"usage":3}"#, "usage", "object"),
+    ];
+    for (line, kind, what) in cases {
+        let error = decode_from(line).expect_err(line);
+        assert!(error.contains(kind) && error.contains(what), "{line}: {error}");
+    }
+    let error = decode_to(r#"{"answer":{"id":1}}"#).unwrap_err();
+    assert!(error.contains("answer") && error.contains("allow"), "{error}");
+    let error = decode_to(r#"{"message":{"id":1,"text":"x","hints":[{"said":"a"}]}}"#).unwrap_err();
+    assert!(error.contains("message") && error.contains("means"), "{error}");
+}
+
+#[test]
+fn lines_that_are_not_objects_are_errors() {
+    for line in ["", "not json", "[]", "3", "{}"] {
+        assert!(decode_from(line).is_err(), "from {line:?}");
+        assert!(decode_to(line).is_err(), "to {line:?}");
+    }
+}
+
+#[test]
+fn none_is_not_written_and_empty_hints_are_not_written() {
+    let step = FromWaja::Step(Step {
+        id: 1,
+        state: StepState::Running,
+        tool: None,
+        text: None,
+        took: None,
+        output: None,
+    });
+    assert_eq!(encode_from(&step), r#"{"step":{"id":1,"state":"running"}}"#);
+    let message = ToWaja::Message {
+        id: 1,
+        text: "ก".into(),
+        hints: vec![],
+    };
+    assert_eq!(encode_to(&message), r#"{"message":{"id":1,"text":"ก"}}"#);
+    assert_eq!(encode_from(&FromWaja::Unknown("x".into())), r#"{"x":{}}"#);
+    assert_eq!(VERSION, 2);
+}

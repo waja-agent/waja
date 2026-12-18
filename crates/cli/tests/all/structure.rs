@@ -3,6 +3,7 @@ use std::process::Command;
 
 const RANK: &[(&str, u8)] = &[
     ("waja-util", 0),
+    ("waja-protocol", 0),
     ("waja-ai", 1),
     ("waja-pty", 1),
     ("waja-ai-replay", 2),

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "why": { "type": "string", "enum": ["message", "queue", "background", "continue"] },
+    "step_state": { "type": "string", "enum": ["running", "ok", "failed", "open"] },
+    "reason": { "type": "string", "enum": ["change", "secret", "input", "every"] },
+    "allow": { "type": "string", "enum": ["once", "turn", "no"] },
+    "hint": {
+      "type": "object",
+      "required": ["said", "means"],
+      "properties": { "said": { "type": "string" }, "means": { "type": "string" } }
+    },
+    "from_waja": {
+      "type": "object",
+      "minProperties": 1,
+      "oneOf": [
+        { "required": ["session"], "properties": { "session": {
+          "type": "object", "required": ["id", "protocol", "features"],
+          "properties": {
+            "id": { "type": "string" },
+            "protocol": { "type": "integer" },
+            "features": { "type": "array", "items": { "type": "string" } } } } } },
+        { "required": ["turn"], "properties": { "turn": {
+          "type": "object", "required": ["why"],
+          "properties": { "why": { "$ref": "#/$defs/why" } } } } },
+        { "required": ["delta"], "properties": { "delta": {
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+        { "required": ["assistant"], "properties": { "assistant": {
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+        { "required": ["step"], "properties": { "step": {
+          "type": "object", "required": ["id", "state"],
+          "properties": {
+            "id": { "type": "integer" },
+            "state": { "$ref": "#/$defs/step_state" },
+            "tool": { "type": "string" },
+            "text": { "type": "string" },
+            "took": { "type": "number" },
+            "output": { "type": "string" } } } } },
+        { "required": ["ask"], "properties": { "ask": {
+          "type": "object", "required": ["id", "tool", "args", "cwd", "reason"],
+          "properties": {
+            "id": { "type": "integer" },
+            "step": { "type": "integer" },
+            "tool": { "type": "string" },
+            "args": { "type": "object" },
+            "cwd": { "type": "string" },
+            "reason": { "$ref": "#/$defs/reason" },
+            "member": { "type": "integer" } } } } },
+        { "required": ["asked"], "properties": { "asked": {
+          "type": "object", "required": ["id", "allow"],
+          "properties": { "id": { "type": "integer" }, "allow": { "$ref": "#/$defs/allow" } } } } },
+        { "required": ["member"], "properties": { "member": {
+          "type": "object", "required": ["id", "agent", "chat", "line"],
+          "properties": {
+            "id": { "type": "integer" },
+            "step": { "type": "integer" },
+            "agent": { "type": "string" },
+            "chat": { "type": "string" },
+            "line": { "$ref": "#/$defs/from_waja" } } } } },
+        { "required": ["queued"], "properties": { "queued": {
+          "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } } },
+        { "required": ["read"], "properties": { "read": {
+          "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } } },
+        { "required": ["usage"], "properties": { "usage": { "type": "object" } } },
+        { "required": ["done"], "properties": { "done": { "type": "object" } } },
+        { "required": ["error"], "properties": { "error": {
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+        { "required": ["reply"], "properties": { "reply": {
+          "type": "object", "required": ["id", "output", "code"],
+          "properties": {
+            "id": { "type": "integer" },
+            "output": { "type": "string" },
+            "code": { "type": "integer" } } } } },
+        { "required": ["bad"], "properties": { "bad": {
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } }
+      ]
+    },
+    "to_waja": {
+      "type": "object",
+      "minProperties": 1,
+      "oneOf": [
+        { "required": ["message"], "properties": { "message": {
+          "type": "object", "required": ["id", "text"],
+          "properties": {
+            "id": { "type": "integer" },
+            "text": { "type": "string" },
+            "hints": { "type": "array", "items": { "$ref": "#/$defs/hint" } } } } } },
+        { "required": ["answer"], "properties": { "answer": {
+          "type": "object", "required": ["id", "allow"],
+          "properties": { "id": { "type": "integer" }, "allow": { "$ref": "#/$defs/allow" } } } } },
+        { "required": ["continue"], "properties": { "continue": { "type": "object" } } },
+        { "required": ["command"], "properties": { "command": {
+          "type": "object", "required": ["id", "line"],
+          "properties": { "id": { "type": "integer" }, "line": { "type": "string" } } } } }
+      ]
+    }
+  }
+}

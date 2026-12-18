@@ -1,0 +1,7 @@
+{"message":{"id":1,"text":"ช่วยดูไฟล์นี้หน่อย"}}
+{"message":{"id":2,"text":"fix it","hints":[{"said":"it","means":"the failing test"}]}}
+{"answer":{"id":7,"allow":"once"}}
+{"answer":{"id":8,"allow":"turn"}}
+{"answer":{"id":9,"allow":"no"}}
+{"continue":{}}
+{"command":{"id":3,"line":"stop"}}
