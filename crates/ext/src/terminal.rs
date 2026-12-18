@@ -1,0 +1,423 @@
+//! The terminal tool: shell commands in a bash that stays between calls, in a pseudo-terminal of
+//! its own. A command that runs long or asks something does not hang the agent: control goes back
+//! with what was printed so far, and the agent waits on, types an answer or resets the session.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use futures_util::future::LocalBoxFuture;
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+use tokio::time::Instant;
+use waja_core::commands::{self, Command};
+use waja_core::config::{self, Settings};
+use waja_core::hooks::{Plugin, Setup};
+use waja_core::{App, kernel, ui};
+use waja_pty::{Followed, RUN, Shell, Spawn, Timers, WAIT, follow, marker};
+use waja_util::{Cancel, Error, Result};
+
+use crate::progress::span;
+use crate::tools::{self, Tool, ToolResult};
+use crate::{agent, chat, input};
+
+/// How long a background command is followed, so one that ends or fails at once is answered at once.
+pub const GRACE: Duration = Duration::from_secs(1);
+/// Characters of a command in the list of sessions.
+pub const SHOWN: usize = 100;
+/// The head of that list.
+pub const HEAD: &str = "#   BG  Time      Command";
+
+const STILL: &str = "[A command is still running in this session: answer it with `input` alone, wait for it by calling without arguments, or reset.]";
+const MOVED: &str = "[Running in the background. A message comes when it ends.]";
+const RESET: &str = "[The session was reset.]";
+const NOTHING: &str = "[Nothing is running in this session.]";
+const NO_SESSION: &str = "Give a session that runs a command: terminals kill <session>|all";
+
+pub const PLUGIN: Plugin = Plugin { id: "terminal", setup };
+
+/// A shell and what is kept beside it.
+pub(crate) struct Session {
+    pub(crate) shell: Shell,
+    /// Calls to one shell take turns, in the order they came.
+    pub(crate) turn: Mutex<()>,
+    /// Whether its first prompt was waited for.
+    pub(crate) started: Cell<bool>,
+    /// Whether the agent was promised a message when what runs here ends.
+    pub(crate) background: Cell<bool>,
+    /// What was last run here, and when it started.
+    command: RefCell<String>,
+    since: Cell<Instant>,
+}
+
+struct State {
+    /// By session number.
+    sessions: RefCell<BTreeMap<i64, Rc<Session>>>,
+    /// For a command or input, and for waiting on what runs.
+    times: Cell<(Timers, Timers)>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            sessions: RefCell::default(),
+            times: Cell::new((RUN, WAIT)),
+        }
+    }
+}
+
+fn setup(setup: &mut Setup) -> Result<()> {
+    tools::register(setup, |app| {
+        Ok(Tool {
+            name: "terminal".into(),
+            description: config::prompt(app, "terminal")?,
+            parameters: parameters(),
+            run,
+        })
+    });
+    setup.after(&tools::TITLE, 0, |_, call| {
+        let (name, args) = &call.args;
+        let given = |key: &str| args.get(key).is_some_and(truthy);
+        if name == "terminal" && !given("command") && !given("input") {
+            let action = if given("reset") {
+                "Reset"
+            } else if given("background") {
+                "Background"
+            } else {
+                "Waiting for"
+            };
+            let number = args.get("session").map_or_else(|| "0".to_string(), text_of);
+            call.result = Some(format!("{action} session {number}"));
+        }
+        Ok(())
+    });
+    commands::register(
+        setup,
+        Command {
+            name: "terminals",
+            description: "List the terminal sessions that run a command",
+            run: terminals,
+            aliases: &["terminal"],
+            options: &[("kill", "End one or all of them: kill <session>|all")],
+        },
+    );
+    setup.after(&chat::END, 0, |app, _| {
+        // shells end with the chat they belong to, and with the process
+        let all = std::mem::take(&mut *app.state::<State>().sessions.borrow_mut());
+        for session in all.into_values() {
+            session.shell.close();
+        }
+        Ok(())
+    });
+    Ok(())
+}
+
+/// The JSON schema of the tool's arguments.
+pub fn parameters() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "command": {"type": "string", "description": "Shell command or script, any length"},
+            "input": {"type": "string", "description": "Text typed into running program, Enter added; \"\\n\" is Enter alone"},
+            "reset": {"type": "boolean", "description": "End session and all in it first"},
+            "session": {"type": "integer", "description": "Session number, default 0; other number is other shell"},
+            "background": {"type": "boolean", "description": "Run command in background, or move running session to background without command"},
+        },
+    })
+}
+
+/// How long control stays with a command or input (`run`), and with a call that waits (`wait`).
+pub fn set_times(app: &App, run: Timers, wait: Timers) {
+    app.state::<State>().times.set((run, wait));
+}
+
+/// The sessions, by number.
+pub(crate) fn sessions(app: &App) -> Vec<(i64, Rc<Session>)> {
+    let state = app.state::<State>();
+    let sessions = state.sessions.borrow();
+    sessions
+        .iter()
+        .map(|(number, session)| (*number, session.clone()))
+        .collect()
+}
+
+/// The timers of a command or input.
+pub(crate) fn run_times(app: &App) -> Timers {
+    app.state::<State>().times.get().0
+}
+
+/// The sessions in which a command runs.
+pub fn running(app: &App) -> Vec<i64> {
+    let all = sessions(app);
+    for (_, session) in &all {
+        session.shell.absorb(); // one that ended since it was last looked at no longer runs
+    }
+    all.into_iter()
+        .filter(|(_, session)| session.started.get() && session.shell.busy() && session.shell.exited().is_none())
+        .map(|(number, _)| number)
+        .collect()
+}
+
+/// The sessions whose end the agent was promised a message of.
+pub fn background(app: &App) -> Vec<i64> {
+    sessions(app)
+        .into_iter()
+        .filter(|(_, session)| session.background.get())
+        .map(|(number, _)| number)
+        .collect()
+}
+
+/// The sessions in which a command runs as a table under [`HEAD`]: the number, `Y` when in the
+/// background, how long it has run, and the command on one line, its first [`SHOWN`] characters.
+pub fn listing(app: &App) -> Vec<String> {
+    let numbers = running(app);
+    let all: BTreeMap<i64, Rc<Session>> = sessions(app).into_iter().collect();
+    let mut rows = Vec::new();
+    for number in numbers {
+        let Some(session) = all.get(&number) else {
+            continue;
+        };
+        let flag = if session.background.get() { "Y" } else { "N" };
+        let took = span(session.since.get().elapsed().as_secs_f64());
+        let text = tools::flat(&session.command.borrow());
+        let command = if text.chars().count() <= SHOWN {
+            text
+        } else {
+            text.chars().take(SHOWN).collect::<String>() + "…"
+        };
+        rows.push(format!("{number:<3} {flag:<3} {took:<9} {command}"));
+    }
+    if !rows.is_empty() {
+        rows.insert(0, HEAD.to_string());
+    }
+    rows
+}
+
+/// Whether a value counts as given, as Python's truth.
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(on) => *on,
+        Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+/// A value as text: a string's content, else its JSON text.
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// A text argument: nothing when it is missing or null.
+fn string(args: &Settings, key: &str) -> String {
+    match args.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(value) => text_of(value),
+    }
+}
+
+fn flag(args: &Settings, key: &str) -> bool {
+    args.get(key)
+        .is_some_and(|value| text_of(value).to_lowercase() == "true")
+}
+
+fn number(args: &Settings) -> Result<i64> {
+    let Some(value) = args.get("session") else {
+        return Ok(0);
+    };
+    let text = text_of(value);
+    text.trim()
+        .parse()
+        .map_err(|_| Error::Runtime(format!("Invalid session number '{text}'")))
+}
+
+fn run(app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
+    Box::pin(terminal(app, args))
+}
+
+/// A new session: a bash in the working folder with the App's environment.
+fn create(app: &App) -> Result<Session> {
+    let spawn = Spawn {
+        argv: ["bash", "--noprofile", "--norc", "--noediting"]
+            .map(String::from)
+            .to_vec(),
+        env: app.envs(),
+        cwd: app.cwd(),
+    };
+    Ok(Session {
+        shell: Shell::spawn(spawn, &marker())?,
+        turn: Mutex::new(()),
+        started: Cell::new(false),
+        background: Cell::new(false),
+        command: RefCell::new(String::new()),
+        since: Cell::new(Instant::now()),
+    })
+}
+
+async fn terminal(app: &App, args: Settings) -> Result<ToolResult> {
+    let number = number(&args)?;
+    let reset = flag(&args, "reset");
+    let background = flag(&args, "background");
+    let (command, input) = (string(&args, "command"), string(&args, "input"));
+    let state = app.state::<State>();
+    let found = state.sessions.borrow().get(&number).cloned();
+    let found = match found {
+        Some(session) if reset || session.shell.exited().is_some() => {
+            session.shell.close();
+            state.sessions.borrow_mut().remove(&number);
+            None
+        }
+        found => found,
+    };
+    let session = match found {
+        Some(session) => session,
+        None => {
+            let session = Rc::new(create(app)?);
+            state.sessions.borrow_mut().insert(number, session.clone());
+            session
+        }
+    };
+    let cancel = kernel::cancel(app);
+    let _turn = tokio::select! {
+        biased;
+        turn = session.turn.lock() => turn,
+        () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
+    };
+    call(app, &session, command, &input, reset, background, &cancel).await
+}
+
+/// One call in a session that no other call is using.
+async fn call(
+    app: &App,
+    session: &Session,
+    mut command: String,
+    input: &str,
+    reset: bool,
+    background: bool,
+    cancel: &Cancel,
+) -> Result<ToolResult> {
+    let (run, wait) = app.state::<State>().times.get();
+    let shell = &session.shell;
+    if !session.started.get() {
+        if follow(shell, run, cancel).await.is_none() {
+            return Err(Error::Interrupted { partial: None }); // until its first prompt
+        }
+        session.started.set(true);
+    }
+    shell.absorb(); // a command left running may have ended since
+    if shell.busy() && !input.is_empty() {
+        command.clear(); // what runs is answered, whatever else the call names
+    }
+    if !command.is_empty() && shell.busy() {
+        return Ok(result(STILL, Some(false)));
+    }
+    if !command.is_empty() {
+        shell.run(&command)?;
+    } else if !input.is_empty() {
+        // "\n" is Enter alone, also when a model writes the two characters
+        let typed = input.strip_suffix("\\n").unwrap_or(input);
+        let typed = typed.strip_suffix('\n').unwrap_or(typed);
+        shell.send(&format!("{typed}\n"))?;
+    } else if !shell.busy() && !shell.buffered() {
+        // output of a command that ended between calls is still handed over
+        return Ok(result(if reset { RESET } else { NOTHING }, None));
+    }
+    let given = !command.is_empty() || !input.is_empty();
+    if !shell.busy() && given {
+        // it starts now
+        shell.set_busy();
+        *session.command.borrow_mut() = if command.is_empty() { input.to_string() } else { command };
+        session.since.set(Instant::now());
+    }
+    session
+        .background
+        .set(session.background.get() || background && shell.busy());
+    let followed = if background {
+        // its output stays in the shell, for the message that comes when it ends
+        match tokio::time::timeout(GRACE, follow(shell, run, cancel)).await {
+            Ok(followed) => followed.map(told),
+            Err(_) => Some(result(MOVED, None)),
+        }
+    } else {
+        follow(shell, if given { run } else { wait }, cancel).await.map(told)
+    };
+    let ended = match followed {
+        Some(result) => Ok(result),
+        None => interrupted(shell),
+    };
+    // what ended in a call was handed over there, and needs no message
+    let promised = session.background.get() && shell.busy() && shell.exited().is_none();
+    session.background.set(promised);
+    ended
+}
+
+/// The user interrupted the turn: Ctrl+C for what runs, and its output so far is kept.
+fn interrupted(shell: &Shell) -> Result<ToolResult> {
+    shell.send("\x03")?;
+    shell.absorb();
+    let text = shell.take();
+    let partial = if text.is_empty() {
+        None
+    } else {
+        Some(Value::String(text))
+    };
+    Err(Error::Interrupted { partial })
+}
+
+fn told(followed: Followed) -> ToolResult {
+    result(&followed.text, followed.ok)
+}
+
+fn result(text: &str, ok: Option<bool>) -> ToolResult {
+    ToolResult {
+        text: text.to_string(),
+        ok,
+        ..ToolResult::default()
+    }
+}
+
+fn terminals(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move {
+        if args.is_empty() {
+            let lines = listing(app);
+            let text = if lines.is_empty() {
+                "No running terminals".to_string()
+            } else {
+                lines.join("\n")
+            };
+            return ui::write(app, &text);
+        }
+        let (verb, which) = args.split_once(' ').unwrap_or((&args, ""));
+        let which = which.trim();
+        let ended: Vec<i64> = running(app)
+            .into_iter()
+            .filter(|number| which == "all" || which == number.to_string())
+            .collect();
+        if verb == "kill" && which == "all" && ended.is_empty() {
+            return ui::write(app, "No running terminals");
+        }
+        if verb != "kill" || ended.is_empty() {
+            return Err(Error::Runtime(NO_SESSION.into()));
+        }
+        for number in &ended {
+            let session = app.state::<State>().sessions.borrow_mut().remove(number);
+            if let Some(session) = session {
+                session.shell.close();
+            }
+        }
+        let numbers: Vec<String> = ended.iter().map(i64::to_string).collect();
+        let plural = if ended.len() > 1 { "s" } else { "" };
+        agent::note(
+            app,
+            &format!("/terminals {args}"),
+            &format!("Ended terminal session{plural} {}", numbers.join(", ")),
+        )?;
+        input::refresh(app)
+    })
+}

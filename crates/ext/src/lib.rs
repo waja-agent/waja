@@ -1,6 +1,7 @@
 //! The bundled extensions of Waja, one module per file of a0lite's `extensions/`.
 
 pub mod agent;
+pub mod background;
 pub mod chat;
 pub mod commands;
 pub mod header;
@@ -9,6 +10,7 @@ pub mod llm;
 pub mod progress;
 pub mod session;
 pub mod statusline;
+pub mod terminal;
 pub mod tools;
 pub mod tooltext;
 
@@ -26,5 +28,7 @@ pub static MODULES: &[Plugin] = &[
     tools::PLUGIN,
     agent::PLUGIN,
     progress::PLUGIN,
+    terminal::PLUGIN,
     statusline::PLUGIN,
+    background::PLUGIN,
 ];

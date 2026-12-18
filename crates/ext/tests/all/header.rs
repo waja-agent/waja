@@ -78,10 +78,15 @@ fn status(setup: &mut Setup) -> Result<()> {
 #[test]
 fn status_items_are_those_modules_add() {
     let bare = start(Vec::new(), json!({}), None);
-    assert!(statusline::items(&bare.app).unwrap().is_empty());
+    let names: Vec<String> = statusline::items(&bare.app)
+        .unwrap()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(names, ["terminals"]); // the bundled modules' own
     let t = start(Vec::new(), json!({}), Some(status));
     let items = statusline::items(&t.app).unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!((items[0].0.as_str(), items[0].1.text.as_str()), ("model", "✻ m"));
-    assert!(!items[0].1.off);
+    assert_eq!(items.len(), 2);
+    assert_eq!((items[1].0.as_str(), items[1].1.text.as_str()), ("model", "✻ m"));
+    assert!(!items[1].1.off);
 }

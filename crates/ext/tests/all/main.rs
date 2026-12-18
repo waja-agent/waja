@@ -8,5 +8,6 @@ mod llm;
 mod progress;
 mod session;
 mod support;
+mod terminal;
 mod tools;
 mod tooltext;

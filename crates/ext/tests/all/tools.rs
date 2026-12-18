@@ -197,7 +197,7 @@ fn an_unknown_tool_and_broken_arguments_are_answered_not_raised() {
     let t = start(vec![], json!({}), Some(setup_shout));
     run_paused(async {
         let result = tools::run(&t.app, call("nope", "")).await.unwrap();
-        assert_eq!(result, "Error: Unknown tool 'nope'. The tools are: shout");
+        assert_eq!(result, "Error: Unknown tool 'nope'. The tools are: terminal, shout");
         let started = t.app.state::<Log>().started.borrow().clone();
         assert_eq!(started, vec![("nope".to_string(), String::new())]);
         assert_eq!(t.app.state::<Log>().ended.borrow()[0].0, Some(false));
@@ -242,8 +242,10 @@ fn the_title_is_made_of_the_string_arguments() {
 #[test]
 fn schemas_have_the_function_shape() {
     let t = start(vec![], json!({}), Some(setup_shout));
+    let schemas = tools::schemas(&t.app).unwrap();
+    assert_eq!(schemas[0]["function"]["name"], "terminal"); // bundled
     assert_eq!(
-        tools::schemas(&t.app).unwrap(),
+        schemas[1..],
         vec![json!({"type": "function", "function": {
             "name": "shout", "description": "The tool shout", "parameters": {"type": "object", "properties": {}}}})]
     );
@@ -268,10 +270,10 @@ fn a_tool_registered_twice_keeps_its_place_and_runs_the_second() {
         .into_iter()
         .map(|tool| tool.name)
         .collect();
-    assert_eq!(names, ["shout", "write"]);
+    assert_eq!(names, ["terminal", "shout", "write"]); // the bundled terminal first
     let schemas = tools::schemas(&t.app).unwrap();
-    assert_eq!(schemas[0]["function"]["description"], "Second");
-    assert_eq!(schemas[1]["function"]["name"], "write");
+    assert_eq!(schemas[1]["function"]["description"], "Second");
+    assert_eq!(schemas[2]["function"]["name"], "write");
     run_paused(async {
         let result = tools::run(&t.app, call("shout", "{\"path\": \"p\"}")).await.unwrap();
         assert_eq!(result, "wrote p");
