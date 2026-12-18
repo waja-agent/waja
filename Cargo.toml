@@ -18,6 +18,11 @@ dbg_macro = "deny"
 undocumented_unsafe_blocks = "deny"
 disallowed_macros = "deny"
 
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
 [workspace.dependencies]
 futures-util = "0.3.34"
 getrandom = "0.4.4"
