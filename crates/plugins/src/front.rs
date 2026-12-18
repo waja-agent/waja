@@ -34,8 +34,9 @@ const STARTS: &[&str] = &["clear", "cwd", "reload", "resume"];
 const REFUSED: &str = "This needs a new program, which a front end starts itself";
 const BUSY: &str = "A message is being answered";
 
-/// Ahead of the hooks of everybody else.
+/// Ahead of the hooks of everybody else, and behind them.
 const FIRST: i32 = -1000;
+const LAST: i32 = 1000;
 
 /// Carries messages between a front end and this program. It knows nothing of turns.
 pub trait Channel {
@@ -57,12 +58,34 @@ struct State {
     /// The way to the front end that is served.
     channel: RefCell<Option<Rc<dyn Channel>>>,
     /// The turn the front end was told of last, until it is told how that one ended.
-    told: RefCell<Option<Turn>>,
+    told: RefCell<Option<Told>>,
+}
+
+/// A turn the front end was told of.
+struct Told {
+    turn: Turn,
+    /// Waits for the conversation to take the message. What is left of it goes with the turn.
+    beside: Option<Beside>,
+}
+
+/// What the model gets beside a message. It is tied to the text of the message, as a hook may have
+/// the content of another text made in the same turn.
+#[derive(Clone)]
+struct Beside {
+    message: String,
+    part: Value,
+}
+
+/// What a turn is started with.
+#[derive(Clone)]
+struct Start {
+    why: Why,
+    beside: Option<Beside>,
 }
 
 tokio::task_local! {
-    /// Why the code that runs starts a turn. Without it, it is Waja that does.
-    static WHY: Why;
+    /// Set around the code that starts a turn for the front end. Without it, it is Waja that does.
+    static START: Start;
 }
 
 fn setup(setup: &mut Setup) -> Result<()> {
@@ -76,6 +99,21 @@ fn setup(setup: &mut Setup) -> Result<()> {
         if serving(app) {
             began(app);
             call.result = Some(()); // messages are read while the turn runs
+        }
+        Ok(())
+    });
+    // behind the hooks that make something else of the text
+    setup.after(&agent::CONTENT, LAST, |app, call| {
+        if call.error.is_none()
+            && let Some(part) = beside(app, &call.args)
+        {
+            call.result = Some(match call.result.take().unwrap_or_default() {
+                Value::Array(mut parts) => {
+                    parts.push(part);
+                    Value::Array(parts)
+                }
+                text => json!([{"type": "text", "text": text}, part]),
+            });
         }
         Ok(())
     });
@@ -161,9 +199,15 @@ fn tell(app: &App, message: impl FnOnce() -> FromWaja) {
 fn began(app: &App) {
     let Some(turn) = kernel::turn(app) else { return };
     ended(app); // the one before is over, though its watcher may not have run yet
-    *app.state::<State>().told.borrow_mut() = Some(turn.clone());
-    let why = WHY.try_with(|why| *why).unwrap_or(Why::Background);
-    tell(app, || FromWaja::Turn { why });
+    let start = START.try_with(Start::clone).unwrap_or(Start {
+        why: Why::Background,
+        beside: None,
+    });
+    *app.state::<State>().told.borrow_mut() = Some(Told {
+        turn: turn.clone(),
+        beside: start.beside,
+    });
+    tell(app, || FromWaja::Turn { why: start.why });
     let app = app.rc();
     tokio::task::spawn_local(async move {
         turn.wait().await;
@@ -171,14 +215,26 @@ fn began(app: &App) {
     });
 }
 
+/// What the model gets beside this text, once: it is handed over, and gone.
+fn beside(app: &App, text: &str) -> Option<Value> {
+    let state = app.state::<State>();
+    let mut told = state.told.borrow_mut();
+    let found = told.as_mut()?.beside.take_if(|beside| beside.message == text)?;
+    Some(found.part)
+}
+
 /// Tells how the turn told of last ended, if it has; only once, whoever comes first.
 fn ended(app: &App) {
     let state = app.state::<State>();
-    let turn = state.told.borrow().clone();
+    let turn = state.told.borrow().as_ref().map(|told| told.turn.clone());
     let Some(outcome) = turn.and_then(|turn| turn.wait().now_or_never()) else {
         return;
     };
     *state.told.borrow_mut() = None;
+    if let Outcome::Failed(text) = &outcome {
+        // the line a terminal session writes for it; the front end is told, also when this fails
+        let _ = chat::record(app, "err", &format!("Error: {text}\n"));
+    }
     tell(app, || match outcome {
         Outcome::Done => FromWaja::Done {},
         Outcome::Interrupted => FromWaja::Error {
@@ -301,16 +357,23 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
     }
     match decode_to(line).map_err(Error::Runtime)? {
         ToWaja::Message { text, hints, .. } => {
+            if text.trim().is_empty() {
+                return Err(Error::Runtime("The message is empty".into()));
+            }
             idle(app)?;
-            enter(app, &text, &hints)?;
-            start(app, Why::Message, &text).await
+            let inputs = input::history(app);
+            let taken = enter(app, text, &hints).await;
+            if taken.is_err() {
+                input::set_history(app, inputs); // a message that was not taken is no input
+            }
+            taken
         }
         ToWaja::Continue {} => {
             idle(app)?;
             if agent::messages(app).borrow().is_empty() {
                 return Err(Error::Runtime("There is no conversation to go on with".into()));
             }
-            start(app, Why::Continue, "").await
+            start(app, "", Why::Continue, None).await
         }
         ToWaja::Answer { id, .. } => Err(Error::Runtime(format!("No question {id} is open"))),
         // at once, also while another command is answered
@@ -322,34 +385,42 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
     }
 }
 
-/// Whether a turn may start now, so that starting it does not wait.
+/// Whether a turn may start now, so that starting it does not wait. The end of the one before is
+/// told by then, and in the chat.
 fn idle(app: &App) -> Result<()> {
-    agent::idle(app).map_err(|_| Error::Runtime(BUSY.into()))
-}
-
-/// Leaves a message in the chat as a terminal session does, and hands its hints to the model beside it.
-fn enter(app: &App, text: &str, hints: &[Hint]) -> Result<()> {
-    let mut inputs = input::history(app);
-    inputs.push(text.to_string());
-    input::set_history(app, inputs);
-    if text.starts_with('/') {
-        chat::record(app, "in", text)?; // `entered` takes it for a command
-    }
-    chat::entered(app, Some(text.to_string()))?;
-    if !hints.is_empty() {
-        let words: Vec<String> = hints
-            .iter()
-            .map(|hint| format!("{} = {}", hint.said, hint.means))
-            .collect();
-        let text = format!("Words in this message, as the user defines them: {}", words.join("; "));
-        agent::attach(app, json!({"type": "text", "text": text}));
-    }
+    agent::idle(app).map_err(|_| Error::Runtime(BUSY.into()))?;
+    ended(app);
     Ok(())
 }
 
+/// Leaves a message in the chat as a terminal session does, and starts its turn, with its hints
+/// beside it.
+async fn enter(app: &App, text: String, hints: &[Hint]) -> Result<()> {
+    if text.starts_with('/') {
+        chat::record(app, "in", &text)?; // `entered` takes it for a command
+    }
+    let mut inputs = input::history(app);
+    inputs.push(text.clone());
+    input::set_history(app, inputs); // `entered` saves it
+    chat::entered(app, Some(text.clone()))?;
+    let words: Vec<String> = hints
+        .iter()
+        .map(|hint| format!("{} = {}", hint.said, hint.means))
+        .collect();
+    let beside = (!words.is_empty()).then(|| {
+        let said = format!("Words in this message, as the user defines them: {}", words.join("; "));
+        Beside {
+            message: text.clone(),
+            part: json!({"type": "text", "text": said}),
+        }
+    });
+    start(app, &text, Why::Message, beside).await
+}
+
 /// Starts a turn and does not wait for its end.
-async fn start(app: &App, why: Why, text: &str) -> Result<()> {
-    WHY.scope(why, kernel::answer(app, text, true)).await.map(|_| ())
+async fn start(app: &App, text: &str, why: Why, beside: Option<Beside>) -> Result<()> {
+    let turn = kernel::answer(app, text, true);
+    START.scope(Start { why, beside }, turn).await.map(|_| ())
 }
 
 /// Answers the commands one after another, until one is an exit.
@@ -367,7 +438,11 @@ async fn reply(app: &App, id: u64, line: String) -> Result<()> {
     } else {
         let request = Settings::from_iter([("command".to_string(), Value::String(line))]);
         // a turn that a command starts is one the user asked for, as with `/continue`
-        WHY.scope(Why::Continue, session::receive(app, request)).await
+        let start = Start {
+            why: Why::Continue,
+            beside: None,
+        };
+        START.scope(start, session::receive(app, request)).await
     };
     let (output, code) = match done {
         Ok(answer) => (

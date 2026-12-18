@@ -218,6 +218,13 @@ fn pipe_two_refuses_an_option_it_does_not_know() {
         assert_eq!(t.world.out.text(), "", "{option}");
         assert!(t.world.err.text().contains(option), "{:?}", t.world.err.text());
     }
+    for second in ["approve=changes", "approve=all"] {
+        let t = piped(&["--isolated", "pipe", "2", "approve=all", second], Vec::new(), None);
+        assert_eq!(run_closed(&t, &[message]), 1, "{second}");
+        assert_eq!(t.world.out.text(), "", "{second}");
+        let said = t.world.err.text();
+        assert!(said.contains("twice") && said.contains(second), "{said:?}");
+    }
     let t = piped(&["pipe", "2"], Vec::new(), None);
     assert_eq!(run_closed(&t, &[message]), 1);
     assert!(t.world.err.text().contains(REFUSED), "{:?}", t.world.err.text());

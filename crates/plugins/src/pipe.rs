@@ -192,7 +192,7 @@ fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
     }
     let mut open = front::Open::default();
     for option in options {
-        open.approve = Some(match *option {
+        let approve = match *option {
             "approve=changes" => gate::Approve::Changes,
             "approve=all" => gate::Approve::All,
             _ => {
@@ -200,7 +200,12 @@ fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
                     "Unknown option {option}. It is pipe 2 [approve=changes|all]"
                 )));
             }
-        });
+        };
+        if open.approve.replace(approve).is_some() {
+            return Err(Error::Runtime(format!(
+                "approve is given twice, the second is {option}"
+            )));
+        }
     }
     Ok(open)
 }

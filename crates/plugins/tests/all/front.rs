@@ -15,10 +15,10 @@ use waja_core::commands::{self, Command};
 use waja_core::config::Settings;
 use waja_core::hooks::Setup;
 use waja_core::testing::{Lines, run};
-use waja_core::{App, kernel, ui};
+use waja_core::{App, kernel, paths, ui};
 use waja_ext::gate::{self, Approve};
 use waja_ext::tools::{self, Tool, ToolResult};
-use waja_ext::{agent, chat, commands as life, session};
+use waja_ext::{agent, chat, commands as life, input, session};
 use waja_plugins::front::{self, Channel, Open};
 use waja_protocol::{Allow, FromWaja, Hint, Step, StepState, ToWaja, Why, decode_from, encode_to};
 use waja_util::{Cancel, Error, Result};
@@ -75,10 +75,19 @@ impl Wire {
     }
 
     fn message(&self, text: &str) {
+        self.hinted(text, &[]);
+    }
+
+    /// Sends a message with words as they were said and what they mean.
+    fn hinted(&self, text: &str, hints: &[(&str, &str)]) {
+        let hint = |(said, means): &(&str, &str)| Hint {
+            said: (*said).into(),
+            means: (*means).into(),
+        };
         self.say(&ToWaja::Message {
             id: 1,
             text: text.into(),
-            hints: Vec::new(),
+            hints: hints.iter().map(hint).collect(),
         });
     }
 
@@ -100,9 +109,29 @@ impl Wire {
 
     /// Sends a message and waits for the end of its turn.
     async fn turn(&self, text: &str) {
+        self.hinted_turn(text, &[]).await;
+    }
+
+    async fn hinted_turn(&self, text: &str, hints: &[(&str, &str)]) {
         let before = ends(&self.sent());
-        self.message(text);
+        self.hinted(text, hints);
         self.until("the turn ends", |sent| ends(sent) > before).await;
+    }
+
+    /// Waits for the `bad` that a line gets.
+    async fn refused(&self, push: impl FnOnce()) -> String {
+        let told = |sent: &[FromWaja]| -> Vec<String> {
+            let texts = sent.iter().filter_map(|message| match message {
+                FromWaja::Bad { text } => Some(text.clone()),
+                _ => None,
+            });
+            texts.collect()
+        };
+        let before = told(&self.sent()).len();
+        push();
+        self.until("the line is refused", |sent| told(sent).len() > before)
+            .await;
+        told(&self.sent())[before].clone()
     }
 
     /// Runs a command and gives its output and code.
@@ -286,9 +315,35 @@ fn with_wire(setup: &mut Setup) -> Result<()> {
     tools::register(setup, |_| Ok(tool("long", long_run)));
     tools::register(setup, |_| Ok(tool("going", going_run)));
     tools::register(setup, |_| Ok(tool("inside", inside_run)));
+    setup.before(&kernel::ANSWER, 0, |_, call| match call.args.text.as_str() {
+        "not begun" => Err(Error::Runtime("No turn for this one".into())),
+        _ => Ok(()),
+    });
     setup.before(&kernel::MESSAGE, 0, |_, call| match call.args.as_str() {
         "refused" => Err(Error::Runtime("Not this one".into())),
         _ => Ok(()),
+    });
+    setup.before_async(&kernel::MESSAGE, 0, |app, call| {
+        Box::pin(async move {
+            if call.args != "hasty" {
+                return Ok(());
+            }
+            tokio::task::yield_now().await; // until everybody who waits for the turn does
+            app.state::<Wire>().message("two"); // read before any of them hears that it ended
+            Err(Error::Runtime("Not this one".into()))
+        })
+    });
+    setup.before(&agent::TURN, 0, |app, call| {
+        if call.args == "behind another" {
+            agent::content(app, "another")?;
+        }
+        Ok(())
+    });
+    setup.after(&agent::CONTENT, 0, |_, call| {
+        if call.args == "in parts" {
+            call.result = Some(json!([{"type": "text", "text": "in"}, {"type": "text", "text": "parts"}]));
+        }
+        Ok(())
     });
     Ok(())
 }
@@ -350,6 +405,15 @@ fn chat_folder(t: &T) -> PathBuf {
 fn read_json(file: PathBuf) -> Value {
     let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
     serde_json::from_str(&text).expect("JSON")
+}
+
+/// What the chat keeps of what was typed and written.
+fn scrollback(t: &T) -> Vec<Value> {
+    let lines = chat::lines(&chat_folder(t).join("scrollback.jsonl")).expect("a scrollback");
+    lines
+        .iter()
+        .map(|line| serde_json::from_str(line).expect("JSON"))
+        .collect()
 }
 
 /// The content of the last message of a request to the model.
@@ -719,17 +783,9 @@ fn a_turn_is_told_ended_before_the_next_one_is_told() {
 #[test]
 fn hints_reach_the_model_beside_the_text() {
     let t = wired(vec![chat_text("a"), chat_text("b")]);
-    let hint = |said: &str, means: &str| Hint {
-        said: said.into(),
-        means: means.into(),
-    };
     front(&t, async |wire| {
-        wire.say(&ToWaja::Message {
-            id: 1,
-            text: "เปิดชีตให้หน่อย".into(),
-            hints: vec![hint("ชีต", "Google Sheets"), hint("บอส", "Somchai")],
-        });
-        wire.until("the turn ends", |sent| ends(sent) == 1).await;
+        let hints = [("ชีต", "Google Sheets"), ("บอส", "Somchai")];
+        wire.hinted_turn("เปิดชีตให้หน่อย", &hints).await;
         wire.turn("ขอบคุณ").await;
     });
     assert_eq!(
@@ -743,6 +799,177 @@ fn hints_reach_the_model_beside_the_text() {
     assert_eq!(asked(&t, 1), "ขอบคุณ", "they belong to one message");
     let inputs = read_json(chat_folder(&t).join("inputs.json"));
     assert_eq!(inputs, json!(["เปิดชีตให้หน่อย", "ขอบคุณ"]));
+}
+
+const SHEET: &[(&str, &str)] = &[("sheet", "Google Sheets")];
+
+/// The text that a message with `said` and `means` is given beside it.
+fn words(said: &str, means: &str) -> Value {
+    let text = format!("Words in this message, as the user defines them: {said} = {means}");
+    json!({"type": "text", "text": text})
+}
+
+#[test]
+fn hints_of_a_message_that_failed_go_to_no_other() {
+    let t = wired(vec![chat_text("a"), chat_text("b")]);
+    front(&t, async |wire| {
+        wire.hinted_turn("refused", SHEET).await;
+        wire.turn("unrelated").await;
+        let said = wire.refused(|| wire.hinted("not begun", SHEET)).await;
+        assert_eq!(said, "No turn for this one");
+        wire.turn("unrelated too").await;
+    });
+    assert_eq!(asked(&t, 0), "unrelated");
+    assert_eq!(asked(&t, 1), "unrelated too");
+    assert_eq!(input::history(&t.app), ["refused", "unrelated", "unrelated too"]);
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn going_on_after_a_message_that_failed_leaves_its_hints_out() {
+    let t = wired(vec![chat_text("a"), chat_text("b")]);
+    front(&t, async |wire| {
+        wire.turn("one").await;
+        wire.hinted_turn("refused", SHEET).await;
+        wire.say(&ToWaja::Continue {});
+        wire.until("the turn ends", |sent| ends(sent) == 3).await;
+    });
+    assert_eq!(asked(&t, 1), "a", "the model said the last word");
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn hints_of_tries_that_failed_do_not_gather() {
+    let t = wired(vec![chat_text("a"), chat_text("b")]);
+    let folder = paths::personal(&t.app, Some(&t.app.cwd()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("AGENTS.md");
+    front(&t, async |wire| {
+        std::fs::write(&file, b"\xff").unwrap();
+        for _ in 0..2 {
+            wire.hinted_turn("open it", SHEET).await; // fails where the conversation begins
+        }
+        std::fs::write(&file, "Be brief.").unwrap();
+        wire.hinted_turn("open it", &[("boss", "Somchai")]).await;
+        std::fs::write(&file, b"\xff").unwrap();
+        wire.hinted_turn("open it", SHEET).await; // and where it goes on
+        std::fs::write(&file, "Be brief.").unwrap();
+        wire.turn("thanks").await;
+    });
+    assert_eq!(
+        asked(&t, 0),
+        json!([{"type": "text", "text": "open it"}, words("boss", "Somchai")])
+    );
+    assert_eq!(asked(&t, 1), "thanks");
+    let conversation = t.model.requests()[1].body.clone().unwrap().to_string();
+    assert!(!conversation.contains("Google Sheets"), "{conversation}");
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn hints_stay_with_the_text_they_came_with() {
+    let t = wired(vec![chat_text("a"), chat_text("b")]);
+    front(&t, async |wire| {
+        wire.hinted_turn("in parts", SHEET).await;
+        wire.hinted_turn("behind another", SHEET).await;
+    });
+    assert_eq!(
+        asked(&t, 0),
+        json!([
+            {"type": "text", "text": "in"},
+            {"type": "text", "text": "parts"},
+            words("sheet", "Google Sheets"),
+        ])
+    );
+    assert_eq!(
+        asked(&t, 1),
+        json!([{"type": "text", "text": "behind another"}, words("sheet", "Google Sheets")])
+    );
+}
+
+#[test]
+fn a_blank_message_is_refused() {
+    let t = wired(vec![chat_text("a")]);
+    front(&t, async |wire| {
+        for text in ["", " \n\t "] {
+            assert_eq!(wire.refused(|| wire.hinted(text, SHEET)).await, "The message is empty");
+        }
+        assert!(agent::messages(&t.app).borrow().is_empty());
+        assert!(input::history(&t.app).is_empty());
+        assert!(chat::events(&t.app).is_empty());
+        assert_eq!(wire.sent().len(), 3, "no turn began");
+        wire.turn("one").await;
+    });
+    assert_eq!(asked(&t, 0), "one");
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_message_that_cannot_be_entered_leaves_no_input() {
+    let t = wired(vec![chat_text("a"), chat_text("b"), chat_text("c")]);
+    front(&t, async |wire| {
+        wire.turn("one").await;
+        for (file, next) in [("scrollback.jsonl", "two"), ("inputs.json", "three")] {
+            let file = chat_folder(&t).join(file);
+            let kept = std::fs::read(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap(); // nothing can be written there
+            for text in ["lost", "/lost"] {
+                wire.refused(|| wire.hinted(text, SHEET)).await;
+            }
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::write(&file, kept).unwrap();
+            wire.turn(next).await;
+        }
+    });
+    assert_eq!(input::history(&t.app), ["one", "two", "three"]);
+    assert_eq!(
+        read_json(chat_folder(&t).join("inputs.json")),
+        json!(["one", "two", "three"])
+    );
+}
+
+#[test]
+fn the_scrollback_says_why_a_turn_failed() {
+    let t = wired(vec![status(400, "bad"), chat_text("b")]);
+    front(&t, async |wire| {
+        wire.turn("one").await;
+        wire.message("hasty"); // fails before the model is asked, and "two" follows at once
+        wire.until("the turns end", |sent| ends(sent) == 3).await;
+    });
+    let events: Vec<(String, String)> = scrollback(&t)
+        .iter()
+        .map(|event| {
+            let text = event["text"].as_str().unwrap();
+            let text = text.split_once(" 1").map_or(text, |(line, _)| line); // without the time of day
+            (event["kind"].as_str().unwrap().to_string(), text.to_string())
+        })
+        .collect();
+    let events: Vec<(&str, &str)> = events
+        .iter()
+        .map(|(kind, text)| (kind.as_str(), text.as_str()))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            ("in", "one"),
+            ("out", "▲ Failed"),
+            ("err", "Error: test answered 400: bad\n"),
+            ("in", "hasty"),
+            ("err", "Error: Not this one\n"),
+            ("in", "two"),
+            ("out", "b\n"),
+            ("out", "✔ Done"),
+        ]
+    );
+    let mut wanted = vec![
+        turn(Why::Message),
+        error("test answered 400: bad"),
+        turn(Why::Message),
+        error("Not this one"),
+    ];
+    wanted.extend(answered(Why::Message, "b"));
+    assert_eq!(t.app.state::<Wire>().sent()[1..], wanted);
 }
 
 #[test]
@@ -855,12 +1082,7 @@ fn the_terminal_shows_what_the_front_end_did() {
         let (help, _) = wire.reply(4, "help").await;
         assert!(help.contains("/stop"), "{help:?}");
     });
-    let folder = chat_folder(&t);
-    let events: Vec<Value> = chat::lines(&folder.join("scrollback.jsonl"))
-        .unwrap()
-        .iter()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let events = scrollback(&t);
     let typed: Vec<&Value> = events.iter().filter(|event| event["kind"] == "in").collect();
     assert_eq!(
         typed,
@@ -879,7 +1101,7 @@ fn the_terminal_shows_what_the_front_end_did() {
         "the reply of a command is the front end's: {all}"
     );
     assert_eq!(
-        read_json(folder.join("inputs.json")),
+        read_json(chat_folder(&t).join("inputs.json")),
         json!(["หนึ่ง", "สอง", "/etc/hosts มีอะไร"])
     );
     assert_eq!(asked(&t, 2), "/etc/hosts มีอะไร");
