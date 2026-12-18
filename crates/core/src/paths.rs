@@ -24,8 +24,10 @@ pub fn command(app: &App) -> String {
     let Some(path) = app.env("PATH") else {
         return full;
     };
-    let Some(found) = std::env::split_paths(&path)
-        .map(|dir| dir.join("waja"))
+    let Some(found) = path
+        .split(':')
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| Path::new(dir).join("waja"))
         .find(|candidate| candidate.is_file())
     else {
         return full;

@@ -158,3 +158,23 @@ fn command_is_the_short_name_when_path_leads_here() {
     assert_eq!(paths::command(&app_with(Some(join(&[&base])))), full);
     assert_eq!(paths::command(&app_with(None)), full);
 }
+
+#[test]
+fn command_skips_empty_path_entries() {
+    let world = World::new();
+    let base = world.dir.path().join("bin");
+    let link = base.join("link");
+    dirs(&[&link]);
+    let program = base.join("waja");
+    std::fs::write(&program, "").unwrap();
+    symlink(&program, link.join("waja")).unwrap();
+    let app_with = |path: String| {
+        let mut boot = world.boot();
+        boot.program = program.clone();
+        boot.cwd = base.clone(); // an empty entry must not mean the current folder
+        boot.env.insert("PATH".into(), path);
+        App::new(boot)
+    };
+    assert_eq!(paths::command(&app_with(format!(":{}:", link.display()))), "waja");
+    assert_eq!(paths::command(&app_with("::".into())), program.display().to_string());
+}
