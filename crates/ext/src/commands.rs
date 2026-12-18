@@ -1,13 +1,19 @@
-//! Built-in commands of the life cycle: `exit` (`quit`), `reload` (`restart`), and the shutdown
-//! and restart they go through.
+//! Built-in commands: `help`, `init`, `cleanup`, and those of the life cycle: `exit` (`quit`),
+//! `reload` (`restart`), with the shutdown and restart they go through.
 
 use std::cell::Cell;
 
 use futures_util::future::LocalBoxFuture;
-use waja_core::App;
 use waja_core::commands::{self, Command};
 use waja_core::hooks::{Plugin, Point, Setup};
+use waja_core::{App, paths, ui};
 use waja_util::{Error, Result, posix};
+
+use crate::{agent, header};
+
+const LAUNCH_OPTIONS: &str = "Launch options before the command
+  --config='{\"model\":\"...\"}'   Override settings for this process
+  --isolated                   Save overrides, settings and secrets in the chat";
 
 /// How to start again: the arguments, and whether to go on with the current session.
 #[derive(Clone)]
@@ -36,6 +42,39 @@ fn setup(setup: &mut Setup) -> Result<()> {
     commands::register(
         setup,
         Command {
+            name: "help",
+            description: "List commands",
+            run: help_command,
+            aliases: &["?"],
+            options: &[],
+        },
+    );
+    commands::register(
+        setup,
+        Command {
+            name: "init",
+            description: "Custom config for this dir",
+            run: init_command,
+            aliases: &[],
+            options: &[(
+                "shared",
+                "Put the config into the dir itself, to share with the project",
+            )],
+        },
+    );
+    commands::register(
+        setup,
+        Command {
+            name: "cleanup",
+            description: "Delete old Waja files such as chats: cleanup <days>, 7 by default",
+            run: cleanup_command,
+            aliases: &[],
+            options: &[],
+        },
+    );
+    commands::register(
+        setup,
+        Command {
             name: "reload",
             description: "Restart Waja and load extensions again",
             run: reload_command,
@@ -54,6 +93,85 @@ fn setup(setup: &mut Setup) -> Result<()> {
         },
     );
     Ok(())
+}
+
+fn help_command(app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move {
+        ui::write(app, LAUNCH_OPTIONS)?;
+        for command in commands::list_commands(app)?.into_values() {
+            let names = std::iter::once(command.name)
+                .chain(command.aliases.iter().copied())
+                .map(|name| format!("/{name}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let options: Vec<&str> = command.options.iter().map(|(name, _)| *name).collect();
+            let options = if options.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", options.join(" | "))
+            };
+            let names = ui::paint(app, &format!("{names:<20}"), "highlight", false);
+            ui::write(app, &format!("  {names} {}{options}", command.description))?;
+        }
+        Ok(())
+    })
+}
+
+fn init_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move { init(app, &args) })
+}
+
+/// Gives the working directory its own config: the user's own, or with `shared` one in the
+/// directory itself.
+fn init(app: &App, args: &str) -> Result<()> {
+    if !matches!(args, "" | "shared") {
+        return Err(Error::Runtime("It is init, or init shared".into()));
+    }
+    let cwd = app.cwd();
+    let own = cwd.join(paths::DIR) == app.home(); // the home folder: its config is the global one
+    if own && !args.is_empty() {
+        return Err(Error::Runtime(format!(
+            "{} is Waja's own folder. Config files of this directory are stored in {}",
+            app.home().display(),
+            paths::personal(app, None).display()
+        )));
+    }
+    let root = if args.is_empty() {
+        paths::personal(app, if own { None } else { Some(&cwd) })
+    } else {
+        cwd.join(paths::DIR)
+    };
+    for name in ["extensions", "skills"] {
+        std::fs::create_dir_all(root.join(name))?;
+    }
+    if !args.is_empty() {
+        paths::set_trust(app, &cwd, true)?; // the user's own folder needs no question
+    }
+    let mut rows = vec![
+        format!("Directory specific configuration initialized for {}.", cwd.display()),
+        format!("Config files stored in {}", root.display()),
+        "Current configs hierarchy:".to_string(),
+    ];
+    rows.extend(
+        header::hierarchy(app, false)?
+            .into_iter()
+            .map(|row| format!(" - {row}")),
+    );
+    agent::note(app, format!("/init {args}").trim(), &rows.join("\n"))
+}
+
+fn cleanup_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
+    Box::pin(async move {
+        let days = if args.is_empty() {
+            Some(7)
+        } else if args.bytes().all(|byte| byte.is_ascii_digit()) {
+            args.parse::<u64>().ok()
+        } else {
+            None
+        };
+        let days = days.ok_or_else(|| Error::Runtime("It is cleanup, or cleanup <days>".into()))?;
+        cleanup(app, days)
+    })
 }
 
 fn reload_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {

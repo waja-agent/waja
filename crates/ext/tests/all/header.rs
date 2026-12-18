@@ -83,10 +83,10 @@ fn status_items_are_those_modules_add() {
         .into_iter()
         .map(|(name, _)| name)
         .collect();
-    assert_eq!(names, ["terminals"]); // the bundled modules' own
+    assert_eq!(names, ["model", "terminals"]); // the bundled modules' own
     let t = start(Vec::new(), json!({}), Some(status));
     let items = statusline::items(&t.app).unwrap();
-    assert_eq!(items.len(), 2);
-    assert_eq!((items[1].0.as_str(), items[1].1.text.as_str()), ("model", "✻ m"));
-    assert!(!items[1].1.off);
+    assert_eq!(items.len(), 3);
+    assert_eq!((items[2].0.as_str(), items[2].1.text.as_str()), ("model", "✻ m"));
+    assert!(!items[2].1.off);
 }

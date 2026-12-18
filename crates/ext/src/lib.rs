@@ -7,9 +7,11 @@ pub mod commands;
 pub mod header;
 pub mod input;
 pub mod llm;
+pub mod model;
 pub mod progress;
 pub mod session;
 pub mod statusline;
+pub mod steer;
 pub mod terminal;
 pub mod tools;
 pub mod tooltext;
@@ -31,4 +33,6 @@ pub static MODULES: &[Plugin] = &[
     terminal::PLUGIN,
     statusline::PLUGIN,
     background::PLUGIN,
+    model::PLUGIN,
+    steer::PLUGIN,
 ];
