@@ -154,7 +154,8 @@ fn transport(app: &App) -> Result<Rc<dyn Transport>> {
     }
 }
 
-/// Another API, named by the `api` of a provider.
+/// Another API, named by the `api` of a provider. An API that does not go through [`stream`]
+/// clears and sets the usage itself.
 pub fn add_api(app: &App, name: &str, api: Api) {
     app.state::<State>().apis.borrow_mut().insert(name.to_string(), api);
 }

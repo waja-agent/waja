@@ -540,3 +540,25 @@ fn a_fetch_hook_can_answer_in_place_of_the_provider() {
     let auth = llm::auth(&t.app, &provider).unwrap();
     assert_eq!(auth, BTreeMap::new(), "no key, no header");
 }
+
+fn note_calls(setup: &mut Setup) -> Result<()> {
+    setup.before(&llm::CALLING, 0, |app, _| waja_core::ui::write(app, "calling noted"));
+    Ok(())
+}
+
+#[test]
+fn again_starts_a_new_app_with_the_same_extra_setup() {
+    let t = start(Vec::new(), json!({}), Some(note_calls));
+    llm::calling(&t.app).unwrap();
+    assert_eq!(t.world.out.take(), "calling noted\n");
+    let first = t.app.clone();
+    let table = Table {
+        modules: waja_ext::MODULES,
+        plugins: &[],
+    };
+    let t = support::again(t, &table, &[], Vec::new());
+    assert!(!Rc::ptr_eq(&first, &t.app));
+    assert_eq!(first.home(), t.app.home());
+    llm::calling(&t.app).unwrap();
+    assert_eq!(t.world.out.take(), "calling noted\n");
+}

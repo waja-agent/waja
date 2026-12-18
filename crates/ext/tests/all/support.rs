@@ -21,6 +21,8 @@ pub struct T {
     pub world: World,
     pub app: Rc<App>,
     pub model: Rc<CassetteTransport>,
+    /// The setup of the test plugin, applied again by [`again`].
+    pub extra: Option<fn(&mut Setup) -> Result<()>>,
 }
 
 /// Waja with every module, the provider `test` and the model `m`, answering with `replies`.
@@ -56,15 +58,26 @@ pub fn start_with(
     let text = serde_json::to_string_pretty(&settings).expect("a JSON value serializes");
     std::fs::write(folder.join("config.json"), text).expect("write the test config");
     let (app, model) = launch(&world, table, argv, replies, extra);
-    T { world, app, model }
+    T {
+        world,
+        app,
+        model,
+        extra,
+    }
 }
 
-/// A new app on the same world, as a new process: the same home, cwd and buffers, a fresh model.
+/// A new app on the same world, as a new process: the same home, cwd, buffers and `extra` setup,
+/// a fresh model.
 pub fn again(t: T, table: &Table, argv: &[&str], replies: Vec<Reply>) -> T {
-    let T { world, app, .. } = t;
+    let T { world, app, extra, .. } = t;
     drop(app);
-    let (app, model) = launch(&world, table, argv, replies, None);
-    T { world, app, model }
+    let (app, model) = launch(&world, table, argv, replies, extra);
+    T {
+        world,
+        app,
+        model,
+        extra,
+    }
 }
 
 fn launch(
