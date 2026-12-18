@@ -169,6 +169,11 @@ fn command_ignores_relative_path_entries() {
     let mut boot = world.boot();
     boot.program = program.clone();
     boot.cwd = base.parent().unwrap().to_path_buf();
-    boot.env.insert("PATH".into(), "bin:./bin:".into()); // would find it from the cwd
+    // From any working folder of the process, enough `..` reach the root: this relative entry
+    // finds the program wherever the tests run, as an entry that is taken would.
+    let up = "../".repeat(64);
+    let found = format!("{up}{}", base.strip_prefix("/").unwrap().display());
+    assert!(Path::new(&found).join("waja").is_file());
+    boot.env.insert("PATH".into(), format!("bin:./bin::{found}"));
     assert_eq!(paths::command(&App::new(boot)), program.display().to_string());
 }

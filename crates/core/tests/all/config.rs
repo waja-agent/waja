@@ -3,7 +3,9 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use waja_core::assets::materialize;
@@ -109,26 +111,30 @@ fn settings_are_the_process_own_until_it_starts_again() {
 fn concurrent_processes_keep_each_others_settings() {
     let world = World::new();
     let (app, own) = start(&world);
+    let file = own.join("config.json");
     let home = app.home().to_path_buf();
-    let writers: Vec<_> = ["one", "two"]
-        .into_iter()
-        .map(|name| {
-            let home = home.clone();
-            thread::spawn(move || {
-                let world = World::new();
-                let mut boot = world.boot();
-                boot.home = home;
-                let app = App::new(boot);
-                for i in 0..5 {
-                    config::save(&app, settings(json!({ name: i })), true).unwrap();
-                }
-            })
-        })
-        .collect();
-    for writer in writers {
-        writer.join().unwrap();
-    }
-    assert_eq!(file_json(&own.join("config.json")), json!({"one": 4, "two": 4}));
+    let held = paths::locked(&app).unwrap(); // as another process that saves now
+    let (started, starting) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    let writer = thread::spawn(move || {
+        let world = World::new();
+        let mut boot = world.boot();
+        boot.home = home;
+        let app = App::new(boot);
+        started.send(()).unwrap();
+        config::save(&app, settings(json!({"one": 1})), true).unwrap();
+        finished.send(()).unwrap();
+    });
+    starting.recv().unwrap();
+    let early = done.recv_timeout(Duration::from_millis(500));
+    assert!(early.is_err(), "saved while the home was locked");
+    assert!(!file.exists());
+    // what the holder writes before it lets go is read by the one that waited
+    std::fs::write(&file, "{\"two\": 2}\n").unwrap();
+    drop(held);
+    done.recv().unwrap();
+    writer.join().unwrap();
+    assert_eq!(file_json(&file), json!({"one": 1, "two": 2}));
 }
 
 #[test]

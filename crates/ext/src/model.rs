@@ -106,9 +106,11 @@ fn provider_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
         if !address.is_empty() {
             config::save(app, settings(json!({"providers": {name: {"url": address}}})), true)?;
         }
+        // the model is told the name only: the address, and who can be reached at it, is not its
+        // business (a ruled difference from the original, which repeats the whole command)
         agent::note(
             app,
-            &format!("/provider {args}"),
+            &format!("/provider {name}"),
             &format!("Provider changed to {name}"),
         )
     })

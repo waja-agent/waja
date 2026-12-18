@@ -341,6 +341,76 @@ fn a_damaged_chat_is_refused_with_its_own_text() {
     assert!(matches!(chat::load(&t.app, &id, false), Err(Error::Json(_))));
 }
 
+/// A chat on disk with no inputs, these bytes as its `scrollback.jsonl`; its id and that file.
+fn with_scrollback(app: &App, text: &str) -> (String, std::path::PathBuf) {
+    let id = written(app, &[], 1000, 0);
+    let file = chat::folder(app, &id).unwrap().join("scrollback.jsonl");
+    fs::write(&file, text).unwrap();
+    (id, file)
+}
+
+#[test]
+fn a_torn_last_line_of_the_scrollback_is_dropped_on_resume() {
+    let t = chat();
+    let whole = chat::line(&json!({"kind": "out", "text": "one\n"}));
+    let (id, file) = with_scrollback(&t.app, &format!("{whole}{{\"kind\":\"out\",\"te"));
+    chat::load(&t.app, &id, false).unwrap();
+    assert_eq!(chat::events(&t.app), [event("out", "one\n")]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), whole);
+    // the next line recorded is a whole line of its own
+    chat::record(&t.app, "err", "two\n").unwrap();
+    let two = chat::line(&json!({"kind": "err", "text": "two\n"}));
+    assert_eq!(fs::read_to_string(&file).unwrap(), format!("{whole}{two}"));
+}
+
+#[test]
+fn a_whole_last_line_of_the_scrollback_without_a_line_feed_stays() {
+    let t = chat();
+    let one = chat::line(&json!({"kind": "out", "text": "one\n"}));
+    let two = chat::line(&json!({"kind": "out", "text": "two\n"}));
+    let (id, file) = with_scrollback(&t.app, &format!("{one}{}", two.trim_end_matches('\n')));
+    chat::load(&t.app, &id, false).unwrap();
+    assert_eq!(chat::events(&t.app), [event("out", "one\n"), event("out", "two\n")]);
+    chat::record(&t.app, "out", "three\n").unwrap();
+    let three = chat::line(&json!({"kind": "out", "text": "three\n"}));
+    assert_eq!(fs::read_to_string(&file).unwrap(), format!("{one}{two}{three}"));
+}
+
+#[test]
+fn a_torn_last_line_of_the_scrollback_is_no_error_for_check_and_nothing_changes() {
+    let t = chat();
+    let before = format!(
+        "{}{{\"kind\":\"out\",\"te",
+        chat::line(&json!({"kind": "out", "text": "one\n"}))
+    );
+    let (id, file) = with_scrollback(&t.app, &before);
+    chat::load(&t.app, &id, true).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    assert!(chat::events(&t.app).is_empty());
+}
+
+#[test]
+fn a_broken_line_inside_the_scrollback_refuses_the_chat_and_names_the_file() {
+    let t = chat();
+    let whole = chat::line(&json!({"kind": "out", "text": "one\n"}));
+    for text in [
+        format!("{{\"kind\":\"out\",\"te\n{whole}"),
+        format!("{whole}{{\"kind\":\"out\",\"te\n"), // a torn line that ends in a line feed
+    ] {
+        let (id, file) = with_scrollback(&t.app, &text);
+        for check in [true, false] {
+            match chat::load(&t.app, &id, check) {
+                Err(Error::Runtime(why)) => {
+                    assert!(why.contains(&file.display().to_string()), "{why}");
+                    assert!(why.starts_with(&format!("Invalid scrollback for chat {id}: ")), "{why}");
+                }
+                other => panic!("{text:?}: {other:?}"),
+            }
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+}
+
 fn watch(setup: &mut Setup) -> Result<()> {
     setup.before(&chat::LOAD, 0, |app, call| {
         app.state::<Loads>()

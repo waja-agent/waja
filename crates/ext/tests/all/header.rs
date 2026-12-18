@@ -137,7 +137,10 @@ fn a_project_that_is_not_trusted_is_marked_in_the_header() {
     paths::set_trust(app, &cwd, true).unwrap();
     run(kernel::start(app)).unwrap();
     let text = t.world.out.take();
-    assert!(!text.contains("UNTRUSTED") && !text.contains("not trusted"), "{text}");
+    assert!(
+        !text.contains(header::UNTRUSTED) && !text.contains("not trusted"),
+        "{text}"
+    );
     assert!(text.contains("\nContext  ~/work/project/AGENTS.md\n"), "{text}");
 }
 

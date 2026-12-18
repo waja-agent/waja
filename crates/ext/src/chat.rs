@@ -374,11 +374,26 @@ fn history(path: &Path) -> Result<Vec<String>> {
     inputs.ok_or_else(|| Error::Runtime(format!("Invalid history for chat {id}")))
 }
 
-fn scrollback(path: &Path, id: &str) -> Result<Vec<Event>> {
-    let rows = lines(&path.join("scrollback.jsonl"))?
-        .iter()
-        .map(|piece| serde_json::from_str(piece))
-        .collect::<std::result::Result<Vec<Value>, _>>()?;
+/// The scrollback of a chat, and whether its file ends in a line feed. A last line that does not
+/// parse and has no line feed was torn as the process ended while it wrote: it is left out.
+fn scrollback(path: &Path, id: &str) -> Result<(Vec<Event>, bool)> {
+    let file = path.join("scrollback.jsonl");
+    let text = fs::read_to_string(&file)?;
+    let whole = text.is_empty() || text.ends_with('\n');
+    let pieces: Vec<&str> = text.split('\n').filter(|piece| !piece.is_empty()).collect();
+    let mut rows = Vec::with_capacity(pieces.len());
+    for (at, piece) in pieces.iter().enumerate() {
+        match serde_json::from_str::<Value>(piece) {
+            Ok(row) => rows.push(row),
+            Err(_) if !whole && at + 1 == pieces.len() => {}
+            Err(error) => {
+                let file = file.display();
+                return Err(Error::Runtime(format!(
+                    "Invalid scrollback for chat {id}: {file}: {error}"
+                )));
+            }
+        }
+    }
     let event = |row: &Value| {
         let kind = row
             .get("kind")?
@@ -389,10 +404,12 @@ fn scrollback(path: &Path, id: &str) -> Result<Vec<Event>> {
             text: row.get("text")?.as_str()?.into(),
         })
     };
-    rows.iter()
+    let events = rows
+        .iter()
         .map(event)
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| Error::Runtime(format!("Invalid scrollback for chat {id}")))
+        .ok_or_else(|| Error::Runtime(format!("Invalid scrollback for chat {id}")))?;
+    Ok((events, whole))
 }
 
 /// Reads a saved chat. With `check` it only validates it and changes nothing.
@@ -420,7 +437,7 @@ fn read(app: &App, load: &Load) -> Result<()> {
     if info.get("id").and_then(Value::as_str) != Some(id) {
         return Err(Error::Runtime(format!("Invalid chat {id}")));
     }
-    let rows = scrollback(&path, id)?;
+    let (rows, whole) = scrollback(&path, id)?;
     let inputs = history(&path)?;
     if load.check {
         if let Some(root) = layer(app, id) {
@@ -428,6 +445,11 @@ fn read(app: &App, load: &Load) -> Result<()> {
             config::variables(&root)?;
         }
         return Ok(());
+    }
+    if !whole {
+        // what is appended next starts a line of its own
+        let text: String = rows.iter().map(|event| line(&event.value())).collect();
+        write_atomic(&path.join("scrollback.jsonl"), text.as_bytes())?;
     }
     let state = app.state::<State>();
     state.meta.borrow_mut().extend(info);

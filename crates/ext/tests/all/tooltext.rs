@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
 use waja_ai::Message;
-use waja_core::assets::materialize;
+use waja_core::App;
+use waja_core::assets::{FILES, materialize};
 use waja_core::testing::World;
-use waja_core::{App, config};
 use waja_ext::tooltext::{self, Visible};
 
 fn message(value: Value) -> Message {
@@ -43,10 +43,10 @@ fn tools_go_into_the_system_prompt_and_results_become_user_text() {
     let plain = tooltext::write(&app, &messages, &[shout()]).unwrap();
 
     let listed = r#"{"name": "shout", "description": "Say it loud é", "parameters": {"type": "object"}}"#;
-    let expected = format!(
-        "S\n\n<tools>\n{}\n</tools>",
-        config::prompt(&app, "tools").unwrap().replace("{tools}", listed)
-    );
+    // the shipped prompt, read apart from the code: the tools go where it leaves a place for them
+    let (_, shipped) = FILES.iter().find(|(path, _)| *path == "prompts/tools.md").unwrap();
+    let (before, after) = shipped.trim().split_once("{tools}").expect("a place for the tools");
+    let expected = format!("S\n\n<tools>\n{before}{listed}{after}\n</tools>");
     assert_eq!(text(&plain[0]), expected);
     assert_eq!(plain[0]["role"], "system");
     assert_eq!(plain.len(), 4);

@@ -6,14 +6,17 @@ use futures_util::{FutureExt, StreamExt};
 use crate::error::{LlmError, LlmErrorKind};
 use crate::transport::{Body, HttpRequest, HttpResponse, Transport};
 
-/// The real network transport. HTTP status codes are not errors here.
+/// The real network transport. HTTP status codes are not errors here, and no redirect is followed.
 pub struct ReqwestTransport {
     client: reqwest::Client,
 }
 
 impl ReqwestTransport {
     pub fn new() -> Result<Self, LlmError> {
+        // A redirect is not followed: the keys of some providers go in headers that would be sent
+        // on to the other host. It comes back as the status it is.
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| LlmError::new(LlmErrorKind::Rejected, format!("cannot build HTTP client: {e}")))?;
         Ok(ReqwestTransport { client })
@@ -110,5 +113,45 @@ mod tests {
         let got: Vec<_> = idle_limited(slow, limit).collect().await;
         let bytes: Vec<u8> = got.into_iter().flat_map(|c| c.expect("ok")).collect();
         assert_eq!(bytes, vec![0, 1, 2, 3, 4]);
+    }
+
+    /// On loopback only: a server that sends every request elsewhere, and the place it names.
+    #[tokio::test]
+    async fn a_redirect_comes_back_as_its_status_and_is_not_followed() {
+        use std::io::{ErrorKind, Read, Write};
+        use std::net::TcpListener;
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let target = format!("http://{}/v1", elsewhere.local_addr().unwrap());
+        let first = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", first.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = first.accept().unwrap();
+            let (mut seen, mut buffer) = (Vec::new(), [0u8; 1024]);
+            while !seen.windows(4).any(|end| end == b"\r\n\r\n") {
+                let n = stream.read(&mut buffer).unwrap();
+                if n == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buffer[..n]);
+            }
+            let answer =
+                format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
+        let request = HttpRequest {
+            method: "GET",
+            url,
+            headers: vec![("x-api-key".into(), "k".into())],
+            body: None,
+            timeout: Duration::from_secs(5), // a redirect that is followed waits there for this long
+        };
+        let response = ReqwestTransport::new().unwrap().send(request).await.unwrap();
+        assert_eq!(response.status, 302);
+        server.join().unwrap();
+        match elsewhere.accept() {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            other => panic!("the redirect was followed: {other:?}"),
+        }
     }
 }

@@ -195,6 +195,40 @@ fn a_model_change_in_the_session_is_told_to_the_model_with_the_next_message() {
     );
 }
 
+/// Differs from the original by ruling: the note of `provider <name> <url>` names the provider
+/// only, as the address (of a proxy, with its user and password) is none of the model's business.
+#[test]
+fn a_provider_change_tells_the_model_the_name_and_not_the_address() {
+    let address = "http://me:pw-secret@proxy.test/v1";
+    let t = start(Vec::new(), json!({}), None);
+    let model = Rc::new(CassetteTransport::new(script(
+        "POST",
+        &format!("{address}/chat/completions"),
+        vec![chat_text("seen")],
+    )));
+    llm::set_transport(&t.app, model.clone() as Rc<dyn Transport>);
+    t.world.input.set_tty(true);
+    t.world.out.set_tty(true);
+    run(kernel::start(&t.app)).unwrap();
+    command(&t.app, &format!("provider test {address}")).unwrap();
+    assert_eq!(saved(&t)["providers"]["test"]["url"], address, "saved as typed");
+    let turn = run(async { kernel::answer(&t.app, "go", true).await.unwrap().unwrap().wait().await });
+    assert_eq!(turn, Outcome::Done);
+    let body = model.requests()[0].body.clone().unwrap();
+    assert_eq!(
+        body["messages"].as_array().unwrap().last().unwrap()["content"],
+        json!([
+            {"type": "text", "text": "go"},
+            {"type": "text", "text": "The user ran `/provider test`:\nProvider changed to test"}
+        ])
+    );
+    let sent = body.to_string();
+    let kept = format!("{:?}", waja_ext::chat::events(&t.app));
+    for text in [&sent, &kept, &t.world.out.text()] {
+        assert!(!text.contains("pw-secret") && !text.contains("proxy.test"), "{text}");
+    }
+}
+
 fn serve(app: &App, status_code: u16, body: &str) -> Rc<CassetteTransport> {
     let server = Rc::new(CassetteTransport::new(script(
         "GET",

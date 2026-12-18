@@ -617,3 +617,113 @@ fn the_text_fallback_is_not_taken_without_a_reason() {
     assert!(matches!(&result, Err(Error::Runtime(m)) if m == "test answered 400: tool x"));
     assert_eq!(t.model.requests().len(), 1);
 }
+
+#[test]
+fn an_address_is_shown_without_its_user_and_password() {
+    for (typed, shown) in [
+        ("http://me:pw-secret@own.test:8080/v1", "http://own.test:8080/v1"),
+        ("https://me@own.test", "https://own.test"),
+        ("http://me:pw@own.test?a=b", "http://own.test?a=b"),
+        ("http://own.test/v1/a@b", "http://own.test/v1/a@b"),
+        ("http://own.test/v1", "http://own.test/v1"),
+        ("me:pw@own.test", "me:pw@own.test"),
+        ("", ""),
+    ] {
+        assert_eq!(llm::shown_url(typed), shown, "{typed}");
+    }
+    let provider = Provider {
+        name: "own".into(),
+        url: "http://me:pw-secret@own.test/v1".into(),
+        ..Provider::default()
+    };
+    let printed = format!("{provider:?} {provider:#?}");
+    assert!(
+        !printed.contains("pw-secret") && !printed.contains("me:pw"),
+        "{printed}"
+    );
+    assert!(printed.contains("http://own.test/v1"), "{printed}");
+}
+
+/// A network that cannot be reached.
+struct Refused;
+
+impl Transport for Refused {
+    fn send(&self, _: HttpRequest) -> LocalBoxFuture<'_, std::result::Result<HttpResponse, LlmError>> {
+        Box::pin(async { Err(LlmError::new(waja_ai::LlmErrorKind::Unavailable, "connection refused")) })
+    }
+}
+
+#[test]
+fn a_provider_that_cannot_be_reached_is_named_without_the_password_of_its_address() {
+    let t = start(Vec::new(), json!({}), None);
+    llm::set_transport(&t.app, Rc::new(Refused));
+    let provider = Provider {
+        name: "own".into(),
+        url: "http://me:pw-secret@own.test/v1".into(),
+        ..Provider::default()
+    };
+    match run(llm::fetch(&t.app, &provider, "/models", None)) {
+        Err(Error::Unavailable(why)) => {
+            assert_eq!(why, "own cannot be reached at http://own.test/v1: connection refused");
+        }
+        other => panic!("expected the provider to be unavailable, got {:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn a_redirect_is_an_answer_that_names_its_status() {
+    let mut moved = status(302, "moved");
+    moved
+        .headers
+        .insert("location".into(), "http://elsewhere.test/v1".into());
+    let t = start(vec![moved], json!({}), None);
+    match run(llm::complete(&t.app, hello(), Some(collect().0), Vec::new())) {
+        Err(Error::Runtime(why)) => assert_eq!(why, "test answered 302: moved"),
+        other => panic!("expected the redirect to be refused, got {:?}", other.map(|_| ())),
+    }
+    assert_eq!(llm::last_status(&t.app), Some(302));
+    t.model.assert_exhausted();
+}
+
+/// Fails as an API does that cannot encode the conversation: before any request, with no status.
+fn unencodable(app: &App, exchange: llm::Exchange) -> LocalBoxFuture<'_, Result<Message>> {
+    Box::pin(async move {
+        let asked = app.state::<Asked>();
+        asked.0.borrow_mut().push(exchange.tools.len());
+        if asked.0.borrow().len() == 1 {
+            return Err(Error::Runtime("test: a tool result has no call before it".into()));
+        }
+        Ok(object(json!({"role": "assistant", "content": "ok"})))
+    })
+}
+
+/// How many tools the API was given, each time it was asked.
+#[derive(Default)]
+struct Asked(RefCell<Vec<usize>>);
+
+#[test]
+fn an_error_of_waja_that_names_a_tool_is_passed_on_and_switches_nothing() {
+    let t = start(
+        vec![status(400, "bad request")],
+        json!({"providers": {"own": {"api": "unencodable"}}}),
+        None,
+    );
+    let app = &t.app;
+    llm::add_api(app, "unencodable", unencodable);
+    // the status of an earlier request is not taken for this one
+    let test = llm::providers(app).unwrap().remove("test").unwrap();
+    assert!(run(llm::fetch(app, &test, "/chat/completions", Some(json!({})))).is_err());
+    assert_eq!(llm::last_status(app), Some(400));
+    config::save(app, object(json!({"provider": "own"})), true).unwrap();
+    match run(llm::complete(app, hello(), Some(collect().0), vec![shout()])) {
+        Err(Error::Runtime(why)) => assert_eq!(why, "test: a tool result has no call before it"),
+        other => panic!("expected the API's own error, got {:?}", other.map(|_| ())),
+    }
+    let reply = run(llm::complete(app, hello(), Some(collect().0), vec![shout()])).unwrap();
+    assert_eq!(reply["content"], "ok");
+    assert_eq!(
+        *app.state::<Asked>().0.borrow(),
+        [1, 1],
+        "asked with its tools both times"
+    );
+}

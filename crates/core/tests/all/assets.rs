@@ -46,3 +46,26 @@ fn assets_name_no_other_product() {
     let (_, system) = FILES.iter().find(|(path, _)| *path == "prompts/system.md").unwrap();
     assert!(system.starts_with("Waja on user's machine\n"));
 }
+
+/// An installed home keeps its assets per version: a change of them that kept the version would
+/// never reach a home that has the version already.
+#[test]
+fn a_change_of_the_assets_raises_the_version() {
+    const PINNED: (&str, &str) = (
+        "0.1.0",
+        "22d2c537b95972a0463cc8c96693b52e73be4dedbfa758bec3ee08046d5772df",
+    );
+    let mut all = Vec::new();
+    for (path, text) in FILES {
+        for part in [path.as_bytes(), text.as_bytes()] {
+            all.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            all.extend_from_slice(part);
+        }
+    }
+    let now = (env!("CARGO_PKG_VERSION"), waja_util::hash::sha256_hex(&all));
+    assert!(
+        now == (PINNED.0, PINNED.1.to_string()),
+        "the assets or the version changed: {now:?}, pinned {PINNED:?}. When the assets changed, \
+         raise the version in the workspace Cargo.toml, then pin the new pair here."
+    );
+}

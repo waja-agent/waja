@@ -58,17 +58,32 @@ pub struct Provider {
     pub extras: Extras,
 }
 
-/// What a provider prints as: the key and the values of headers are not shown.
+/// What a provider prints as: the key, the values of headers and the user and password of the
+/// address are not shown.
 impl std::fmt::Debug for Provider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let headers: BTreeMap<&String, &str> = self.headers.keys().map(|name| (name, "REDACTED")).collect();
         f.debug_struct("Provider")
             .field("name", &self.name)
-            .field("url", &self.url)
+            .field("url", &shown_url(&self.url))
             .field("api", &self.api)
             .field("key", &"REDACTED")
             .field("headers", &headers)
             .finish_non_exhaustive()
+    }
+}
+
+/// An address as it may be shown: without the `user:password@` before its host. What cannot be
+/// read as an address is shown as it is.
+pub fn shown_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    match authority.rsplit_once('@') {
+        Some((_, host)) => format!("{scheme}://{host}{tail}"),
+        None => url.to_string(),
     }
 }
 
@@ -282,7 +297,7 @@ pub fn auth(app: &App, provider: &Provider) -> Result<BTreeMap<String, String>> 
     })
 }
 
-/// A request to the provider, a `POST` when there is a body. A status of 400 or more is an error.
+/// A request to the provider, a `POST` when there is a body. A status of 300 or more is an error.
 pub async fn fetch(app: &App, provider: &Provider, path: &str, body: Option<Value>) -> Result<HttpResponse> {
     let args = Fetch {
         provider: provider.clone(),
@@ -328,13 +343,13 @@ async fn send(app: &App, args: Fetch) -> Result<Option<HttpResponse>> {
     let response = match sent {
         Ok(response) => response,
         Err(error) if error.kind == waja_ai::LlmErrorKind::Unavailable => {
-            let (name, url, why) = (&provider.name, &provider.url, &error.message);
+            let (name, url, why) = (&provider.name, shown_url(&provider.url), &error.message);
             return Err(Error::Unavailable(format!("{name} cannot be reached at {url}: {why}")));
         }
         Err(error) => return Err(error.into()),
     };
-    if response.status < 400 {
-        return Ok(Some(response));
+    if response.status < 300 {
+        return Ok(Some(response)); // a redirect is not followed: it is an answer like a refusal
     }
     let said = head(app, response.body).await?;
     let error = http_error(&provider.name, response.status, &response.headers, &said);
@@ -615,8 +630,12 @@ async fn answer(app: &App, args: Complete) -> Result<Message> {
             tools: args.tools.clone(),
             on_text: on_text.clone(),
         };
+        state.status.set(None); // what an earlier request was answered is not this one's
         match patient(app, api, exchange).await {
-            Err(Error::Runtime(why)) if !args.tools.is_empty() && why.to_lowercase().contains("tool") => {
+            // only a refusal over HTTP: an error of Waja's own may name a tool as well
+            Err(Error::Runtime(why))
+                if !args.tools.is_empty() && last_status(app).is_some() && why.to_lowercase().contains("tool") =>
+            {
                 state.without_tools.borrow_mut().insert(pair);
             }
             done => return done.and_then(|reply| failure.check().map(|()| reply)),
