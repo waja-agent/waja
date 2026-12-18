@@ -44,6 +44,15 @@ async fn run(shell: &Shell, command: &str, timers: Timers) -> Followed {
     follow(shell, timers, &Cancel::new()).await.expect("not cancelled")
 }
 
+/// Wait until `condition` holds, checking every 25 ms, for at most 5 seconds.
+async fn until(mut condition: impl FnMut() -> bool, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(Instant::now() < deadline, "not within 5 seconds: {what}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 fn quick(first: f64) -> Timers {
     Timers { first, ..RUN }
 }
@@ -82,6 +91,19 @@ fn the_environment_is_only_what_was_given() {
         assert_eq!(got.text, format!("unset|cat|cat|/dev/null|{}", home.path().display()));
         shell.close();
     });
+}
+
+#[test]
+fn a_spawn_shows_variable_names_but_no_values() {
+    let spawn = Spawn {
+        argv: vec!["bash".into()],
+        env: vec![("TOKEN".into(), "s3cret-value".into())],
+        cwd: "/tmp".into(),
+    };
+    let shown = format!("{spawn:?}");
+    assert!(shown.contains("TOKEN"), "{shown}");
+    assert!(shown.contains("bash") && shown.contains("/tmp"), "{shown}");
+    assert!(!shown.contains("s3cret-value"), "a value of the environment was shown");
 }
 
 #[test]
@@ -235,11 +257,8 @@ fn close_hangs_up_the_foreground_job() {
         assert_eq!(running.ok, None);
         shell.close();
         assert!(shell.exited().is_some());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            home.path().join("hung").exists(),
-            "the foreground job was not told to hang up"
-        );
+        let hung = home.path().join("hung");
+        until(|| hung.exists(), "the foreground job was told to hang up").await;
     });
 }
 
@@ -283,14 +302,16 @@ fn take_returns_what_is_buffered_and_empties_it() {
     block_on(async {
         let shell = ready(home.path()).await;
         assert!(!shell.buffered());
-        shell.run("echo one; printf 'two\\r\\x1b[1mthree'; sleep 30").unwrap();
+        // One write, so once any of it is buffered all of it has arrived.
+        shell.run("printf 'one\\ntwo\\r\\x1b[1mthree'; sleep 30").unwrap();
         shell.set_busy();
         let cancel = Cancel::new();
         let (followed, ()) = tokio::join!(follow(&shell, RUN, &cancel), async {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            until(|| shell.buffered(), "the output was buffered").await;
             cancel.cancel();
         });
         assert!(followed.is_none());
+        while shell.absorb() {}
         assert!(shell.buffered());
         assert_eq!(shell.take(), "one\nthree");
         assert!(!shell.buffered());

@@ -19,11 +19,23 @@ use waja_util::text::shorten;
 use waja_util::{Error, Result, TempDir, Utf8Stream};
 
 /// What a session runs: the program and its arguments, its whole environment and where it starts.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Spawn {
     pub argv: Vec<String>,
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
+}
+
+/// The environment shows its variable names only: its values may be secrets.
+impl std::fmt::Debug for Spawn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.env.iter().map(|(name, _)| name.as_str()).collect();
+        f.debug_struct("Spawn")
+            .field("argv", &self.argv)
+            .field("env", &names)
+            .field("cwd", &self.cwd)
+            .finish()
+    }
 }
 
 /// The start of a prompt no output can hold: the shell prints it, the exit code and `]`.
@@ -118,6 +130,7 @@ impl Shell {
         let mut rest = text.as_bytes();
         while !rest.is_empty() {
             match rustix::io::write(master, rest) {
+                Ok(0) => return Err(Error::Runtime("The terminal took no input".into())),
                 Ok(n) => rest = &rest[n..],
                 Err(Errno::INTR) => {}
                 Err(e) => return Err(e.into()),
