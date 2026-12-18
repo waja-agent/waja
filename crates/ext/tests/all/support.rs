@@ -1,0 +1,93 @@
+//! Apps for tests: a temporary world, Waja booted on it, and a model that answers from a script.
+//! Shared with the tests of `plugins` and `cli` through `#[path]`.
+
+use std::future::Future;
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+use waja_ai::Transport;
+use waja_ai_replay::{CassetteTransport, Reply, script};
+use waja_core::boot::{self, Table};
+use waja_core::hooks::Setup;
+use waja_core::testing::World;
+use waja_core::{App, config};
+use waja_ext::llm;
+use waja_util::Result;
+
+/// The address of the scripted model.
+pub const URL: &str = "http://model.test/v1/chat/completions";
+
+pub struct T {
+    pub world: World,
+    pub app: Rc<App>,
+    pub model: Rc<CassetteTransport>,
+}
+
+/// Waja with every module, the provider `test` and the model `m`, answering with `replies`.
+/// `config` is merged over that config.
+pub fn start(replies: Vec<Reply>, config: Value, extra: Option<fn(&mut Setup) -> Result<()>>) -> T {
+    let table = Table {
+        modules: waja_ext::MODULES,
+        plugins: &[],
+    };
+    start_with(&table, &[], replies, config, extra)
+}
+
+/// As [`start`], with the modules and plugins of `table` and the arguments `argv`.
+pub fn start_with(
+    table: &Table,
+    argv: &[&str],
+    replies: Vec<Reply>,
+    config: Value,
+    extra: Option<fn(&mut Setup) -> Result<()>>,
+) -> T {
+    let world = World::new();
+    let mut settings = json!({
+        "provider": "test",
+        "model": "m",
+        "providers": {"test": {"url": "http://model.test/v1", "key": "k"}},
+    });
+    let (Value::Object(base), Value::Object(more)) = (&mut settings, config) else {
+        panic!("the test config is a JSON object");
+    };
+    config::merge(base, more);
+    let folder = world.boot().home.join("config/.waja");
+    std::fs::create_dir_all(&folder).expect("make the global config root");
+    let text = serde_json::to_string_pretty(&settings).expect("a JSON value serializes");
+    std::fs::write(folder.join("config.json"), text).expect("write the test config");
+    let (app, model) = launch(&world, table, argv, replies, extra);
+    T { world, app, model }
+}
+
+/// A new app on the same world, as a new process: the same home, cwd and buffers, a fresh model.
+pub fn again(t: T, table: &Table, argv: &[&str], replies: Vec<Reply>) -> T {
+    let T { world, app, .. } = t;
+    drop(app);
+    let (app, model) = launch(&world, table, argv, replies, None);
+    T { world, app, model }
+}
+
+fn launch(
+    world: &World,
+    table: &Table,
+    argv: &[&str],
+    replies: Vec<Reply>,
+    extra: Option<fn(&mut Setup) -> Result<()>>,
+) -> (Rc<App>, Rc<CassetteTransport>) {
+    let mut boot = world.boot();
+    boot.argv = argv.iter().map(|arg| arg.to_string()).collect();
+    let app = boot::boot(boot, table, extra).expect("boot");
+    let model = Rc::new(CassetteTransport::new(script("POST", URL, replies)));
+    llm::set_transport(&app, model.clone() as Rc<dyn Transport>);
+    (app, model)
+}
+
+/// As `testing::run`, on a clock that stands still and moves on by itself when every task waits.
+pub fn run_paused<F: Future>(future: F) -> F::Output {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("build a tokio runtime");
+    tokio::task::LocalSet::new().block_on(&runtime, future)
+}

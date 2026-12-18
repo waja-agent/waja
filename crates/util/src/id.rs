@@ -26,3 +26,10 @@ pub fn random_hex(bytes: usize) -> String {
     fill(&mut buf);
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
+
+/// A random number in `[0, 1)`, every one of 2^53 steps equally likely.
+pub fn random_fraction() -> f64 {
+    let mut buf = [0u8; 8];
+    fill(&mut buf);
+    (u64::from_le_bytes(buf) >> 11) as f64 / (1u64 << 53) as f64
+}

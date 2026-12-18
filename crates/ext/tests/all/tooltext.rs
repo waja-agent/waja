@@ -179,3 +179,19 @@ fn text_that_only_looked_like_the_tag_is_shown_in_the_end() {
     assert_eq!(visible.push("b é"), ("<b é".to_string(), false));
     assert_eq!(visible.push("<tool_call>"), (String::new(), true));
 }
+
+#[test]
+fn thai_text_in_pieces_is_shown_whole_before_the_tag() {
+    let thai = "สวัสดีครับ ลองดู";
+    let split = thai.char_indices().nth(3).unwrap().0; // between two Thai characters
+    let mut visible = Visible::new();
+    let mut shown = String::new();
+    let mut starts = 0;
+    for piece in [&thai[..split], &thai[split..], "<tool", "_call>", "{\"name\": \"x\"}"] {
+        let (text, started) = visible.push(piece);
+        shown.push_str(&text);
+        starts += usize::from(started);
+    }
+    assert_eq!(shown, thai);
+    assert_eq!(starts, 1);
+}

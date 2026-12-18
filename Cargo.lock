@@ -1416,10 +1416,13 @@ dependencies = [
 name = "waja-ext"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "regex-lite",
  "serde",
  "serde_json",
+ "tokio",
  "waja-ai",
+ "waja-ai-replay",
  "waja-core",
  "waja-util",
 ]
