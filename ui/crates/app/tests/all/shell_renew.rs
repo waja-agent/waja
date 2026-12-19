@@ -1,7 +1,7 @@
 //! New settings, and what waits for something else to end: a program keeps the settings it was
 //! started with, and goes only when nothing runs in its terminals.
 
-use waja_app::chat::{From, Sent, Slot, Work};
+use waja_app::chat::{From, Sent, Slot, Trouble, Work};
 use waja_app::port::Secret;
 use waja_app::shell::{Action, Effect};
 
@@ -180,6 +180,133 @@ fn a_folder_that_is_not_trusted_any_more_gives_nothing() {
     assert!(!d.chat(beside).has_old_settings());
     renewed(&mut d); // which does not make it trusted
     assert_eq!(brief(&d.says(busy, DONE)), ["query chats", "close"]);
+}
+
+/// The trust in the folder of all chats is taken back. Gives what comes of it when that is done.
+fn distrusted(d: &mut Drive) -> Vec<Effect> {
+    let effects = d.act(Action::Trust {
+        folder: FOLDER.into(),
+        on: false,
+    });
+    d.answer(call(&effects, &format!("trust {FOLDER} false")), Ok(OK))
+}
+
+#[test]
+fn nothing_new_goes_to_a_program_whose_folder_lost_its_trust() {
+    let mut d = Drive::new();
+    let slot = d.working("a1");
+    d.says(slot, r#"{"delta":{"text":"I will"}}"#);
+    distrusted(&mut d);
+    assert!(d.send(From::Window, "two").is_empty());
+    assert!(d.send(From::Window, "three").is_empty());
+    assert_eq!(d.sent(slot)[1..], [("two", Sent::Queued), ("three", Sent::Queued)]);
+    assert!(matches!(d.chat(slot).work, Work::Busy { .. }), "the turn may finish");
+    assert_eq!(brief(&d.says(slot, DONE)), ["query chats", "close"]);
+    assert!(d.send(From::Window, "four").is_empty());
+    assert_eq!(
+        brief(&d.gone(slot, None)),
+        [
+            format!("open a1 in {FOLDER}"),
+            "message two".into(),
+            "message three".into(),
+            "message four".into()
+        ],
+        "all to the next one"
+    );
+    assert!(!d.chat(slot).has_old_settings());
+}
+
+#[test]
+fn a_queue_does_not_keep_a_program_whose_folder_lost_its_trust() {
+    let mut d = Drive::new();
+    let slot = d.working("a1");
+    for text in ["two", "three"] {
+        d.send(From::Window, text);
+    }
+    // one is in the queue, and nothing was said of the other yet
+    let number = d.number(slot, "two");
+    d.says(slot, &format!(r#"{{"queued":{{"id":{number}}}}}"#));
+    distrusted(&mut d);
+    d.send(From::Window, "four");
+    d.says(slot, r#"{"assistant":{"text":"hi"}}"#);
+    assert_eq!(
+        brief(&d.says(slot, DONE)),
+        ["query chats", "close"],
+        "it does not go on with them"
+    );
+    let effects = d.gone(slot, None);
+    assert_eq!(
+        d.sent(slot)[1..],
+        [("two", Sent::Lost), ("three", Sent::Lost), ("four", Sent::Read)]
+    );
+    assert_eq!(brief(&effects), [format!("open a1 in {FOLDER}"), "message four".into()]);
+    let id = d.number(slot, "two");
+    assert_eq!(brief(&d.act(Action::SendAgain { slot, id })), ["message two"]);
+}
+
+#[test]
+fn a_turn_that_begins_as_its_program_closes_can_be_gone_on_with() {
+    // a turn of the queue begins behind a failed one before the program hears that it has to end
+    for told in [true, false] {
+        let mut d = Drive::new();
+        let slot = d.working("a1");
+        d.says(slot, r#"{"delta":{"text":"I will"}}"#);
+        d.send(From::Window, "two");
+        let number = d.number(slot, "two");
+        d.says(slot, &format!(r#"{{"queued":{{"id":{number}}}}}"#));
+        distrusted(&mut d);
+        let failed = r#"{"error":{"text":"custom answered 401"}}"#;
+        assert_eq!(brief(&d.says(slot, failed)), ["query chats", "close"]);
+        d.says(slot, r#"{"turn":{"why":"queue"}}"#);
+        d.says(slot, &format!(r#"{{"read":{{"id":{number}}}}}"#));
+        d.says(slot, r#"{"usage":{}}"#);
+        assert_eq!(d.chat(slot).work, Work::Stopping);
+        if told {
+            d.says(slot, r#"{"error":{"text":"Interrupted"}}"#);
+        }
+        d.gone(slot, None);
+        assert_eq!(d.sent(slot)[1], ("two", Sent::Read));
+        assert_eq!(d.chat(slot).trouble, Some(Trouble::Died), "nobody answered it");
+        assert_eq!(
+            brief(&d.act(Action::GoOn { slot })),
+            [format!("open a1 in {FOLDER}"), "continue".into()]
+        );
+    }
+}
+
+#[test]
+fn what_is_sent_while_the_trust_is_taken_back_waits() {
+    let take_back = || Action::Trust {
+        folder: FOLDER.into(),
+        on: false,
+    };
+    let word = format!("trust {FOLDER} false");
+    for (answer, goes_on) in [(Ok(OK), false), (Err("no"), true)] {
+        let mut d = Drive::new();
+        let slot = d.working("a1");
+        let effects = d.act(take_back());
+        assert!(d.send(From::Window, "two").is_empty(), "it may be done by now");
+        let effects = brief(&d.answer(call(&effects, &word), answer));
+        assert_eq!(effects.contains(&"message two".to_string()), goes_on, "{effects:?}");
+        assert_eq!(d.sent(slot)[1], ("two", Sent::Queued));
+    }
+    // nor is a program started that might still find the trust
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    d.gone(slot, None);
+    let effects = d.act(take_back());
+    assert!(d.send(From::Window, "two").is_empty());
+    let effects = brief(&d.answer(call(&effects, &word), Ok(OK)));
+    let sent = [format!("open a1 in {FOLDER}"), "message two".to_string()];
+    assert!(effects.ends_with(&sent), "{effects:?}");
+    // a folder that gets trust holds nothing up
+    let mut d = Drive::new();
+    d.working("a1");
+    d.act(Action::Trust {
+        folder: FOLDER.into(),
+        on: true,
+    });
+    assert_eq!(brief(&d.send(From::Window, "two")), ["message two"]);
 }
 
 // ---- names ----

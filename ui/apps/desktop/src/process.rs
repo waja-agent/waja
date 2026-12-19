@@ -9,6 +9,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -136,7 +137,8 @@ impl Processes {
             let processes = self.clone();
             let started = spawn(move || {
                 while let Some(work) = processes.next_change() {
-                    processes.work(work);
+                    // who gets an answer may fail with it: the others behind it still run
+                    let _ = catch_unwind(AssertUnwindSafe(|| processes.work(work)));
                 }
             });
             if let Err(error) = started {

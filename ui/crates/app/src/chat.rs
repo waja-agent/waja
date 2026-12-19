@@ -90,7 +90,7 @@ pub enum Work {
 pub enum Trouble {
     /// The turn failed, or the program ended or did not start, for this reason.
     Said(String),
-    /// The program ended in the middle of a turn.
+    /// The program ended in the middle of a turn, and not because the user wanted it.
     Died,
     /// Another program has the chat, such as a terminal. Nothing can be sent.
     OpenElsewhere,
@@ -276,6 +276,15 @@ impl Chat {
         self.program.name(self.slot, id, title, way)
     }
 
+    /// Takes in what was typed for it in another place.
+    pub(crate) fn types_too(&mut self, text: String) {
+        if self.draft.trim().is_empty() {
+            self.draft = text;
+        } else if !text.trim().is_empty() {
+            self.draft = format!("{}\n{text}", self.draft);
+        }
+    }
+
     /// Gives it another folder, as long as `waja` knows nothing of it.
     pub(crate) fn move_to(&mut self, folder: String) -> bool {
         if self.is_unknown() {
@@ -297,36 +306,30 @@ impl Chat {
     }
 
     /// Whether what the user sends has to wait: for the end of a program, for its word whether it
-    /// ends, or for what was said before.
+    /// ends, for what was said before, or for a program that is trusted.
     fn holds(&self) -> bool {
-        self.program.is_closing() || self.program.is_asked_to_go() || self.past.is_asked()
+        let goes = self.program.is_closing() || self.program.is_asked_to_go() || self.program.is_distrusted();
+        goes || self.past.is_asked()
     }
 
-    /// Does what can be done now, whatever it was that happened. `naming` says that a short command
-    /// gives the chat a name: a program would be in its way. True when what `waja` has kept has to be
-    /// asked for before anything is sent.
-    pub(crate) fn settle(&mut self, naming: bool, way: &mut Way) -> bool {
-        if self.rests() {
-            match self.program.renewal() {
-                Renewal::Nothing => {}
-                Renewal::Ask => {
-                    if let Some(number) = self.program.command(self.slot, "terminals".into(), way) {
-                        self.program.asked_to_go(number, way.now);
-                    }
+    /// Does what can be done now, whatever it was that happened. `held` says that a short command has
+    /// to end before anything is sent. True when what `waja` has kept has to be asked for before that.
+    pub(crate) fn settle(&mut self, held: bool, way: &mut Way) -> bool {
+        match self.program.renewal() {
+            Renewal::Ask if self.rests() => {
+                if let Some(number) = self.program.command(self.slot, "terminals".into(), way) {
+                    self.program.asked_to_go(number, way.now);
                 }
-                Renewal::Go => self.let_go(way),
             }
+            // a turn begins with what is in its queue, and that is something new
+            Renewal::Go if self.work == Work::Idle => self.let_go(way),
+            _ => {}
         }
-        if self.waiting.is_empty() || self.holds() {
+        if self.waiting.is_empty() || held || self.holds() {
             return false;
         }
-        if !self.has_program() {
-            if naming {
-                return false;
-            }
-            if !self.past.gives_up() && self.asks_for_its_past() {
-                return true; // with the next program it could not be told any more
-            }
+        if !self.has_program() && !self.past.gives_up() && self.asks_for_its_past() {
+            return true; // with the next program it could not be told any more
         }
         for message in std::mem::take(&mut self.waiting) {
             if let ToWaja::Message { id, .. } = &message
@@ -402,8 +405,8 @@ impl Chat {
         }
         self.rest();
         match (ended.then, said) {
+            (None | Some(Then::Nothing), _) if worked => self.trouble = Some(Trouble::Died),
             (Some(_), _) => {} // the app asked for it
-            (None, _) if worked => self.trouble = Some(Trouble::Died),
             (None, Some(said)) => {
                 if said.contains(NO_CHAT) {
                     self.begins_anew();
@@ -504,6 +507,8 @@ impl Chat {
                 self.broken = true;
                 if text != INTERRUPTED {
                     self.trouble = Some(Trouble::Said(text));
+                } else if self.closes_for(Then::Nothing) {
+                    self.trouble = Some(Trouble::Died); // it began too late, and nobody stopped it
                 }
                 return true;
             }
@@ -548,10 +553,7 @@ impl Chat {
     /// A turn takes a message.
     fn takes(&mut self, number: u64) {
         self.items.mark([number], Sent::Read);
-        // a command is nothing that is said to the model, so it would not be found
-        if self.items.text(number).is_some_and(|text| !text.starts_with('/')) {
-            self.past.takes(number);
-        }
+        self.past.takes(number);
     }
 
     /// No turn runs, so nothing of one does.

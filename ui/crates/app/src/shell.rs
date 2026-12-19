@@ -19,6 +19,9 @@ use fields::Field;
 /// The first number the app gives. Smaller ones are those of the questions of `waja`: what it
 /// refuses comes back with the number of either.
 const FIRST: u64 = 1_000_000;
+/// How long a chat that the user wants to see waits for the id of another one. A program says it at
+/// once, unless it hangs.
+const SAYS_ITS_ID: f64 = 3.0;
 /// The most characters of a title, as `waja` has it.
 const TITLE: usize = 80;
 
@@ -51,8 +54,8 @@ pub struct Shell {
     /// The chat in the window.
     shown: Option<Slot>,
     /// A saved chat that the user wants to see, as soon as it is clear that it is not the one of a
-    /// program that has not said its id yet.
-    wanted: Option<String>,
+    /// program that has not said its id yet; and since when.
+    wanted: Option<(String, f64)>,
     /// The chat that had the last order from the island, or that its text was begun for.
     island: Option<Slot>,
     /// What was typed in the island.
@@ -144,6 +147,11 @@ impl Shell {
         })
     }
 
+    /// Whether the chat is about to be deleted. It takes no text meanwhile.
+    pub fn is_being_deleted(&self, slot: Slot) -> bool {
+        self.chat(slot).is_some_and(|chat| self.leaves(chat))
+    }
+
     /// What was typed in the window for the chat; without one, for a chat that is not there yet.
     pub fn draft(&self, slot: Option<Slot>) -> &str {
         match slot {
@@ -230,13 +238,15 @@ impl Shell {
                 }
             }
         }
-        if let Some(id) = self.wanted.take() {
-            self.pick(id, &mut way);
+        if let Some((id, since)) = self.wanted.take() {
+            self.pick(id, since, &mut way);
         }
         let mut asks = vec![];
         for chat in &mut self.chats {
+            // a program would be in the way of the name, and might still find the trust
             let naming = chat.id.as_ref().is_some_and(|id| self.calls.names(id));
-            if chat.settle(naming, &mut way) {
+            let held = (naming && !chat.has_program()) || self.calls.distrusts(chat);
+            if chat.settle(held, &mut way) {
                 asks.push(chat.slot);
             }
         }
@@ -257,6 +267,8 @@ impl Shell {
         match what {
             Incoming::Message(message) => {
                 if chat.hear(message, way) {
+                    self.unite(slot, way);
+                    let Some(chat) = self.chat_mut(slot) else { return };
                     let unknown = shown == Some(slot) && chat.asks_for_its_past();
                     self.ask(Question::Chats, way);
                     if unknown {
@@ -293,7 +305,7 @@ impl Shell {
                 }
             }
             Action::NewChat { from, cwd } => self.new_chat(from, cwd, way),
-            Action::Pick { chat } => self.pick(chat, way),
+            Action::Pick { chat } => self.pick(chat, way.now, way),
             Action::Show { slot } => self.look_at(slot, way),
             Action::SetChatFolder { slot, path } => {
                 let moved = self.chat_mut(slot).is_some_and(|chat| chat.move_to(path));
@@ -411,8 +423,8 @@ impl Shell {
         self.show(slot, way);
     }
 
-    /// Shows a saved chat.
-    fn pick(&mut self, id: String, way: &mut Way) {
+    /// Shows a saved chat, which the user wants to see `since` then.
+    fn pick(&mut self, id: String, since: f64, way: &mut Way) {
         self.wanted = None;
         if let Some(slot) = self.slot_of(&id) {
             self.look_at(slot, way);
@@ -421,8 +433,8 @@ impl Shell {
         let Some(item) = self.list.iter().find(|item| item.id == id) else {
             return;
         };
-        if item.open && self.chats.iter().any(Chat::is_nameless) {
-            self.wanted = Some(id); // it may be that one, so nobody makes a second
+        if item.open && self.chats.iter().any(Chat::is_nameless) && way.now - since < SAYS_ITS_ID {
+            self.wanted = Some((id, since)); // it may be that one, so nobody makes a second
             return;
         }
         let slot = way.number();
@@ -432,6 +444,26 @@ impl Shell {
         }
         self.chats.push(chat);
         self.look_at(slot, way);
+    }
+
+    /// A chat was told its id. If it was shown from the list meanwhile, as that of somebody else, there
+    /// is only this one from now on. Nothing could be sent there, but something may have been typed.
+    fn unite(&mut self, slot: Slot, way: &mut Way) {
+        let Some(id) = self.chat(slot).and_then(|chat| chat.id.clone()) else {
+            return;
+        };
+        let same = |chat: &Chat| chat.slot != slot && chat.id.as_ref() == Some(&id) && !chat.has_program();
+        let Some(at) = self.chats.iter().position(same) else {
+            return;
+        };
+        let other = self.chats.remove(at);
+        if let Some(chat) = self.chat_mut(slot) {
+            chat.types_too(other.draft);
+        }
+        if self.shown == Some(other.slot) {
+            self.shown = Some(slot);
+            self.ask(Question::Folder(slot), way);
+        }
     }
 
     /// New chats begin in another folder, and so does one that nothing was said in.

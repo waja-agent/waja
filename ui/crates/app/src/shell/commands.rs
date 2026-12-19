@@ -87,6 +87,13 @@ impl Calls {
         self.0.values().any(names)
     }
 
+    /// Whether the trust in a folder of the chat is being taken back.
+    pub fn distrusts(&self, chat: &Chat) -> bool {
+        let distrusts =
+            |asked: &Asked| matches!(asked, Asked::Trust { folder, on: false, .. } if chat.is_within(folder));
+        self.0.values().any(distrusts)
+    }
+
     pub fn deletes(&self, id: &str) -> bool {
         let deletes = |asked: &Asked| matches!(asked, Asked::Delete { chat } if chat == id);
         self.0.values().any(deletes)

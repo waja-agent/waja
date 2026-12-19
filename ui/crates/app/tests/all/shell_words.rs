@@ -156,6 +156,56 @@ fn a_chat_is_never_there_twice() {
     assert_eq!(d.shell.shown(), Some(slot));
 }
 
+#[test]
+fn a_chat_is_shown_although_another_one_hangs_at_its_start() {
+    let mut d = Drive::new();
+    d.started(vec![item("b2", "Two", "/work", true)]);
+    let slot = opened(&d.send(From::Window, "hello")); // and nothing is heard of it
+    let pick = || Action::Pick { chat: "b2".into() };
+    assert!(d.act(pick()).is_empty());
+    assert!(d.wait(2.9).is_empty());
+    let effects = brief(&d.wait(0.1));
+    assert!(effects.contains(&"show".to_string()), "{effects:?}");
+    let shown = d.shell.shown().unwrap();
+    assert_ne!(shown, slot);
+    assert_eq!(d.chat(shown).trouble, Some(Trouble::OpenElsewhere));
+    // if it is that one after all, there is one of them, and what was typed is there
+    d.types(From::Window, "half a tho");
+    d.says(slot, &session("b2"));
+    assert_eq!((d.shell.chats().len(), d.shell.shown()), (1, Some(slot)));
+    assert_eq!(d.chat(slot).draft, "half a tho");
+    assert_eq!(d.sent(slot), [("hello", Sent::Read)]);
+}
+
+#[test]
+fn a_chat_that_is_being_deleted_takes_no_text() {
+    for has_program in [false, true] {
+        let mut d = Drive::new();
+        let slot = d.rested("a1");
+        if !has_program {
+            d.gone(slot, None);
+        }
+        d.types(From::Window, "before");
+        let mut effects = d.act(Action::Delete { chat: "a1".into() });
+        let refused = |d: &mut Drive| {
+            assert!(d.shell.is_being_deleted(slot));
+            assert!(d.types(From::Window, "more").is_empty());
+            assert!(d.act(Action::Send { from: From::Window }).is_empty());
+            assert_eq!(d.chat(slot).draft, "before");
+        };
+        refused(&mut d);
+        if has_program {
+            effects = d.gone(slot, None);
+            refused(&mut d);
+        }
+        d.answer(call(&effects, "delete a1"), Err("no"));
+        assert!(!d.shell.is_being_deleted(slot));
+        d.types(From::Window, "after");
+        assert_eq!(d.chat(slot).draft, "after");
+        assert!(!d.act(Action::Send { from: From::Window }).is_empty());
+    }
+}
+
 // ---- what failed is asked again ----
 
 #[test]
@@ -457,13 +507,19 @@ fn a_message_that_got_an_answer_was_kept() {
         assert_eq!(brief(&d.gone(slot, None)), ["query chats"], "{sign}");
         assert_eq!(d.sent(slot), [("begin a1", Sent::Read)]);
     }
-    // a command is no message for the model, so it would not be found
-    let mut d = Drive::new();
-    let slot = d.rested("a1");
-    d.send(From::Window, "/skills");
-    d.says(slot, TURN);
-    assert_eq!(brief(&d.gone(slot, None)), ["query chats"]);
-    assert_eq!(d.sent(slot)[1], ("/skills", Sent::Read));
+}
+
+#[test]
+fn a_text_that_begins_like_a_command_is_a_message() {
+    for text in ["/help", "/Users/me/notes.txt read this"] {
+        let mut d = Drive::new();
+        let slot = d.rested("a1");
+        d.send(From::Window, text);
+        d.says(slot, TURN);
+        let effects = d.gone(slot, None);
+        d.answer(call(&effects, "query chat a1"), Ok(&kept("a1", &["user begin a1"])));
+        assert_eq!(d.sent(slot)[1], (text, Sent::Lost));
+    }
 }
 
 #[test]

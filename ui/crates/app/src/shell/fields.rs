@@ -33,7 +33,8 @@ impl Shell {
     }
 
     pub(super) fn types(&mut self, field: Field, text: String, way: &mut Way) {
-        if self.text(field) == text {
+        let goes = matches!(field, Field::Chat(slot) if self.is_being_deleted(slot));
+        if goes || self.text(field) == text {
             return;
         }
         self.held.retain(|held| *held != field); // this is not what the user sent

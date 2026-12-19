@@ -83,6 +83,8 @@ struct Seen {
     renewed: usize,
     deleted: usize,
     taken_away: usize,
+    refused: usize,
+    sent_without_trust: usize,
     held: usize,
     quit: usize,
 }
@@ -166,6 +168,11 @@ impl World {
         self.on(Event::User(action));
     }
 
+    /// Whether the trust in the folder of all chats is being taken back.
+    fn loses_trust(&self) -> bool {
+        self.calls.iter().any(|call| call.what.contains("on: false"))
+    }
+
     fn changes(&self, id: &str) -> bool {
         self.calls.iter().any(|call| call.changes && call.chat == id)
     }
@@ -181,6 +188,7 @@ impl World {
                 let twice = self.programs.iter().any(|(s, p)| *s == slot || p.id == id);
                 assert!(!twice, "{told}: a second program for {slot} {id}");
                 assert!(!self.changes(&id), "{told}: {id} is being changed");
+                assert!(!self.loses_trust(), "{told}: {id} may still find the trust");
                 self.seen.reopened += usize::from(known);
                 let mut program = Program {
                     id: id.clone(),
@@ -215,9 +223,13 @@ impl World {
                 self.programs.insert(slot, program);
             }
             Effect::Send { slot, message } => {
+                let new = matches!(message, ToWaja::Message { .. } | ToWaja::Continue {});
+                let losing = self.loses_trust();
                 let program = self.programs.get_mut(&slot);
                 let program = program.unwrap_or_else(|| panic!("{told}: {slot} is not open for {message:?}"));
                 assert!(!program.closed, "{told}: {slot} is closing, for {message:?}");
+                let trusted = !losing && !program.distrusted;
+                assert!(!new || trusted, "{told}: {slot} is not trusted with {message:?}");
                 program.inbox.push_back(message);
             }
             Effect::Close { slot } => {
@@ -226,7 +238,9 @@ impl World {
                 assert!(!program.closed, "{told}: {slot} is closed twice");
                 let by_user = ["ToTerminal", "Delete", "Renew", "Quit", "AskQuit"];
                 let by_user = by_user.iter().any(|action| told.starts_with(&format!("User({action}")));
-                let may = by_user || program.distrusted || !program.runs || program.dead.is_some();
+                // what it said last counts: a turn may have begun since
+                let free = !program.runs || told.contains("No running terminals");
+                let may = by_user || program.distrusted || free || program.dead.is_some();
                 assert!(may, "{told}: what runs in {slot} is ended without a word");
                 program.closed = true;
                 self.seen.closed += 1;
@@ -438,6 +452,12 @@ impl World {
                 self.calm = false;
                 return;
             }
+            // what somebody else deletes shows when the app looks again; a list that failed it asks
+            // for by itself
+            if self.programs.is_empty() && self.calls.is_empty() && self.d.shell.list_note().is_none() {
+                let path = self.d.shell.settings().folder.clone();
+                self.act(Action::SetFolder { path });
+            }
             self.step();
         }
         panic!("seed {seed}: something never ends: {:#?}", self.d.shell);
@@ -521,6 +541,14 @@ impl World {
             From::Island => shell.island_draft(),
             From::Window => shell.draft(shell.shown()),
         };
+        if from == From::Window && shell.shown().is_some_and(|slot| shell.is_being_deleted(slot)) {
+            let old = old.to_string();
+            let (slot, text) = (shell.shown(), "more".to_string());
+            self.act(Action::Type { slot, text });
+            assert_eq!(self.d.shell.draft(slot), old, "a chat that goes takes no text");
+            self.seen.refused += 1;
+            return;
+        }
         self.words.remove(old);
         self.typed += 1;
         let text = format!("text {}", self.typed);
@@ -539,6 +567,13 @@ impl World {
         self.types(from);
         let calls = self.calls.len();
         self.act(Action::Send { from });
+        let slot = match from {
+            From::Island => self.d.shell.island_chat(self.d.now),
+            From::Window => self.d.shell.shown(),
+        };
+        let program = slot.and_then(|slot| self.programs.get(&slot));
+        let distrusted = program.is_some_and(|program| program.distrusted && program.turn.is_some());
+        self.seen.sent_without_trust += usize::from(distrusted);
         let held = self.calls[calls..].iter().any(|call| call.what.contains("setup"));
         self.seen.held += usize::from(held);
     }
@@ -888,6 +923,8 @@ fn what_has_to_hold_holds_whatever_happens() {
             ("a chat was deleted", seen.deleted),
             ("somebody else deleted one", seen.taken_away),
             ("a message waited for the setup", seen.held),
+            ("a chat that goes took no text", seen.refused),
+            ("a message was sent in a turn without trust", seen.sent_without_trust),
         ] {
             *all.entry(what.into()).or_default() += count;
         }

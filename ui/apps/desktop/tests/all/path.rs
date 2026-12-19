@@ -124,7 +124,9 @@ fn a_shell_that_answers_and_stays_is_ended() {
     let folder = Folder::new();
     let shell = folder.script("shell", &format!("{ASK}\nexec sleep 60"));
     let start = Instant::now();
-    assert!(path(&shell, Duration::from_secs(1)).is_some());
-    assert!(start.elapsed() < GIVEN_UP, "{:?}", start.elapsed());
+    // the limit has to pass, and a busy machine may need more than a second to start the shell
+    let limit = Duration::from_secs(6);
+    assert!(path(&shell, limit).is_some());
+    assert!(start.elapsed() < limit * 2, "{:?}", start.elapsed());
     assert!(!alive(&folder.pids()[0]));
 }

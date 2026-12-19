@@ -47,7 +47,8 @@ enum Settings {
     Asked(u64, f64),
     /// Something runs there, so it goes on with what it has.
     Kept,
-    /// Some come from a folder that is not trusted any more: it goes, whatever runs.
+    /// Some come from a folder that is not trusted any more: it gets nothing new, and goes as soon as
+    /// no turn runs, whatever else does.
     Distrusted,
 }
 
@@ -105,11 +106,12 @@ pub(crate) enum Replied {
     Nothing,
 }
 
-/// What is to be done with a program that has old settings, once it has nothing to do.
+/// What is to be done with a program that has old settings.
 pub(crate) enum Renewal {
     Nothing,
-    /// It is asked what runs in its terminals.
+    /// Once it has nothing to do, it is asked what runs in its terminals.
     Ask,
+    /// It ends with the turn that runs.
     Go,
 }
 
@@ -370,6 +372,11 @@ impl Program {
             Program::Open(run) if run.settings == Settings::Distrusted => Renewal::Go,
             _ => Renewal::Nothing,
         }
+    }
+
+    /// Whether nothing new may go to it.
+    pub fn is_distrusted(&self) -> bool {
+        matches!(self, Program::Open(run) if run.settings == Settings::Distrusted)
     }
 
     /// It was asked under this number whether it can go.

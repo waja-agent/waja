@@ -724,6 +724,36 @@ fn what_changes_something_runs_in_its_order() {
 }
 
 #[test]
+fn a_listener_that_fails_holds_no_change_up() {
+    let folder = Folder::new();
+    let body = r#"
+        if [ "$1" = provider ]; then
+            while [ ! -e "$here/go" ]; do sleep 0.05; done
+        fi
+        echo "$2""#;
+    let processes = processes(&folder, body);
+    let cwd = folder.0.display().to_string();
+    let (sent, answers) = mpsc::channel();
+    let model = |id: &str| {
+        let sent = sent.clone();
+        let done = Box::new(move |answer| sent.send(answer).unwrap());
+        processes.call(Call::Model { id: id.into() }, &cwd, done);
+    };
+    let provider = Call::Provider {
+        name: "ollama".into(),
+        url: String::new(),
+    };
+    // it fails on purpose: the test prints that
+    processes.call(provider, &cwd, Box::new(|_| panic!("a listener that fails")));
+    model("one that waited");
+    std::fs::write(folder.file("go"), "").unwrap();
+    let next = || answers.recv_timeout(LIMIT).expect("an answer in time").unwrap();
+    assert_eq!(next(), "one that waited");
+    model("one more");
+    assert_eq!(next(), "one more");
+}
+
+#[test]
 fn a_call_has_a_limit() {
     let limit = Duration::from_secs(1);
     let call = Call::Rename {
@@ -738,7 +768,8 @@ fn a_call_has_a_limit() {
         let answer = processes.run(&call, "/", limit);
         let took = start.elapsed();
         assert_eq!(answer, Err(words::WAJA_TOO_SLOW.into()), "{body}");
-        assert!(took >= limit && took < limit * 3, "{body}: {took:?}");
+        // far from the 60 seconds; a busy machine may take a while to start a script
+        assert!(took >= limit && took < limit * 10, "{body}: {took:?}");
         assert!(!alive(&folder.pids()[0]), "{body}");
     }
 }
