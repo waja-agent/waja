@@ -65,6 +65,40 @@ fn shipped_dependencies_are_allowed() {
     assert!(used.contains("wasm-bindgen"), "the target table is read: {used:?}");
 }
 
+/// Whether a line of a manifest has a key that names a repository or a place in one: at its start,
+/// in a table of its own, or as the last part of a dotted key.
+fn names_a_repository(line: &str) -> bool {
+    let line: String = line.split_whitespace().collect();
+    ["git=", "rev=", "branch=", "tag="].iter().any(|key| {
+        line.match_indices(key)
+            .any(|(at, _)| at == 0 || line[..at].ends_with(['{', ',', '.']))
+    })
+}
+
+#[test]
+fn a_key_of_a_repository_is_known_from_other_keys() {
+    for line in [
+        r#"git = "https://example.org/a""#,
+        r#"rune = { git = "https://example.org/a" }"#,
+        r#"rune = {git="https://example.org/a"}"#,
+        r#"rune = { version = "1", rev = "9abba7e" }"#,
+        r#"rune = { version = "1", tag = "v1" }"#,
+        r#"rune = { version = "1", branch = "main" }"#,
+        r#"rune.git = "https://example.org/a""#,
+    ] {
+        assert!(names_a_repository(line), "missed in {line}");
+    }
+    for line in [
+        "stage = 1",
+        "prev = 1",
+        "a = { stage = 1 }",
+        "rune.workspace = true",
+        "",
+    ] {
+        assert!(!names_a_repository(line), "refused: {line}");
+    }
+}
+
 /// A member takes every git dependency from `[workspace.dependencies]`, where the revision is
 /// written once: a `git` key in the manifest of a member is refused, also at the same revision.
 #[test]
@@ -75,8 +109,7 @@ fn no_member_names_a_repository_of_its_own() {
         let path = p["manifest_path"].as_str().expect("manifest_path");
         let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
         for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
-            let key = |k: &str| line.contains(&format!("{k} =")) || line.contains(&format!("{k}="));
-            if key("git") || key("rev") || key("branch") || key("tag") {
+            if names_a_repository(line) {
                 seen.push(format!("{path}: {line}"));
             }
         }
@@ -275,7 +308,8 @@ fn touches(source: &str) -> Vec<String> {
             }
         }
         items.push(item);
-        for item in items {
+        // behind a trailing comma nothing stands
+        for item in items.into_iter().filter(|item| !item.is_empty()) {
             if !plain(&item) {
                 seen.push(RENAMED.to_string());
             }
@@ -316,6 +350,7 @@ fn the_check_catches_each_name() {
         ("use ::std as s;", RENAMED),
         ("use std::{*};", RENAMED),
         ("use std::{io, self};", RENAMED),
+        ("use std::{\n    fmt,\n    fs,\n};", "std::fs"),
     ];
     for (source, name) in cases {
         assert!(touches(source).iter().any(|s| s == name), "{name} missed in {source:?}");
@@ -333,6 +368,8 @@ fn the_check_leaves_out_what_is_not_the_system() {
         "use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};",
         "let a = std::mem::take(&mut b); let c = stdin(); let stdout = 1;",
         "use std::{io::{self, Read}, fmt};",
+        "use std::{\n    fmt,\n    rc::Rc,\n};",
+        "use std::{\n    fmt,\n    sync::{\n        Arc,\n        Mutex,\n    },\n};",
         "let std_fs = 1; let thread = 2; let time = 3; use std::{fmt::time_of, io::env_like};",
     ];
     for source in clean {
