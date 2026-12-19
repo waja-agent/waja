@@ -522,6 +522,45 @@ fn what_can_be_seen_stays_as_it_is() {
 }
 
 /// Another command in the same place is another text, also when nothing else has changed.
+/// To look at a character takes time, on the thread that draws, and the command is written by a
+/// model: it must not be able to hold up the question that it stands in.
+#[test]
+fn a_command_of_many_characters_is_not_measured_for_ever() {
+    let letters: Vec<char> = ('\u{4e00}'..).take(5000).collect();
+    let text: String = letters.iter().collect();
+    assert_eq!(parts::measured(&text), 400, "each one takes its time");
+    let read = read(&command(&text));
+    let coded = |letters: &[char]| -> String { letters.iter().map(|c| c.escape_unicode().to_string()).collect() };
+    let first: String = letters[..400].iter().collect();
+    // what a screen reader gets is what stands there
+    assert!(read.contains(&(first + &coded(&letters[400..]))));
+    // one that was measured before is shown also behind the others
+    let text = text + "一丁";
+    assert_eq!(parts::measured(&text), 400);
+    assert!(self::read(&command(&text)).iter().any(|read| read.ends_with("一丁")));
+}
+
+#[test]
+fn what_becomes_a_code_anyway_is_not_measured() {
+    // a private character, one that Unicode has not assigned, one that is blank, and tags
+    let text: String = ('\u{e000}'..)
+        .take(3000)
+        .chain(['\u{378}', '\u{3164}', '\u{e0041}'])
+        .collect();
+    assert_eq!(parts::measured(&text), 0);
+    assert_eq!(parts::measured("rm -rf ~/Waja"), 0);
+}
+
+#[test]
+fn a_long_thai_command_stays_whole() {
+    let all: String = ('ก'..='ฮ').chain('ะ'..='ฺ').chain('เ'..='๎').chain('๐'..='๙').collect();
+    let line = "echo \"ผู้ใหญ่ที่นี่กตัญญู น้ำท่วมทุ่ง ฐานะ ฌาน ฝั่ง ฟื้น ฎีกา ๑๒๓\" >> ~/Waja/ผลลัพธ์.txt\n";
+    let text = line.repeat(400);
+    assert!(parts::measured(&text) < 100, "{}", parts::measured(&text));
+    assert!(parts::measured(&all) < 100, "{}", parts::measured(&all));
+    assert!(read(&command(&text)).contains(&text));
+}
+
 #[test]
 fn a_new_command_takes_the_place_of_the_old_one() {
     let mut rt = command("ls");

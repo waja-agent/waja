@@ -1,5 +1,7 @@
 //! The small parts that all screens are made of. Each takes the ground it stands on.
 
+use std::collections::BTreeSet;
+
 use rune::{Color, Direction, El, Icon, IntoPressHandler, ScrollSpec, Span, col, el, rich};
 use rune_kit::{ButtonSkin, ControlSize, IconButton, ScrollBar, TextInput};
 
@@ -291,8 +293,21 @@ fn whole_command(on: &Ground, key: &str, command: &str) -> El {
 /// The command as it can be shown, and where in it a code stands for a character.
 ///
 /// A character is shown as it is if it is one that has a shape, and if that shape is really drawn
-/// here: a font may lack it, and then it would be a gap like a space.
+/// here: a font may lack it, and then it would be a gap like a space. Only the first [`MEASURED`]
+/// characters are looked at like that, and the others are codes.
 fn plain(command: &str) -> (String, Vec<(usize, usize)>) {
+    let (shown, codes, _) = looked_at(command);
+    (shown, codes)
+}
+
+/// How many characters of a command are measured, for the tests.
+#[doc(hidden)]
+pub fn measured(command: &str) -> usize {
+    looked_at(command).2
+}
+
+fn looked_at(command: &str) -> (String, Vec<(usize, usize)>, usize) {
+    let mut measured = BTreeSet::new();
     let mut shown = String::with_capacity(command.len());
     let mut codes = Vec::new();
     // What stands right before, a letter with its marks, and how many more it can have.
@@ -306,9 +321,13 @@ fn plain(command: &str) -> (String, Vec<(usize, usize)>) {
             room = if matches!(c, '\n' | ' ') { 0 } else { MARKS };
             continue;
         }
+        let looks = known(c) && (measured.contains(&c) || measured.len() < MEASURED);
+        if looks {
+            measured.insert(c);
+        }
         let with = format!("{before}{c}");
-        let mark = before != "\n" && wide(&with) - wide(&before) < 0.5;
-        let drawn = known(c)
+        let mark = looks && before != "\n" && wide(&with) - wide(&before) < 0.5;
+        let drawn = looks
             && if mark {
                 room > 0 && differ(shape(&before), shape(&with))
             } else {
@@ -328,8 +347,12 @@ fn plain(command: &str) -> (String, Vec<(usize, usize)>) {
             (before, room) = (c.to_string(), MARKS);
         }
     }
-    (shown, codes)
+    (shown, codes, measured.len())
 }
+
+/// The most different characters of a command that are measured, ASCII aside. That takes time, the
+/// thread that draws waits for it, and a model writes the command. Thai has less than 100.
+const MEASURED: usize = 400;
 
 /// The most marks on one letter. Thai needs two, and no language in daily use more than three; a
 /// pile of them would cover the lines above and below.
