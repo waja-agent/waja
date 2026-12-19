@@ -40,8 +40,8 @@ struct Glass {
     island: OverlayHandle<IslandScreen>,
     clock: Clock,
     place: Option<Place>,
-    /// The width of that screen.
-    wide: f32,
+    /// The width and height of that screen.
+    screen: (f32, f32),
     /// What the island shows.
     now: Island,
     /// Whether there is room around the island.
@@ -87,7 +87,7 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
         .macos_level(LEVEL)
         .animate_reveal() // it comes back in the middle of a motion when the keyboard has gone
         .on_key(island::on_key)
-        .on_focus(|s, has, _| s.keys(has));
+        .on_focus(|s, has, tx| s.keys(has, tx));
     let island = app.overlay(overlay, IslandScreen::new(NO_NOTCH, false, tell(&handle)));
     let post: Post = {
         let app = handle.clone();
@@ -99,7 +99,7 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
         island,
         clock,
         place: None,
-        wide: f32::MAX,
+        screen: (f32::MAX, f32::MAX),
         now: Island::Rest,
         room: false,
         there: false,
@@ -142,6 +142,11 @@ fn tell(app: &AppHandle<Screen>) -> island::Tell {
         Told::Keys(has) => with(&app, move |shell, glass, tx| {
             let now = glass.time();
             let all = glass.desk.keys(shell, has, now);
+            glass.does(all, tx);
+        }),
+        Told::Drawn(ask) => with(&app, move |shell, glass, tx| {
+            let now = glass.time();
+            let all = glass.desk.drawn(shell, ask, now);
             glass.does(all, tx);
         }),
     })
@@ -247,7 +252,9 @@ impl Glass {
         };
         let begins = self.place.is_none();
         let here = screens.iter().find(|screen| screen.display == found.display);
-        self.wide = here.map_or(f32::MAX, |screen| screen.bounds[2] as f32);
+        self.screen = here.map_or((f32::MAX, f32::MAX), |screen| {
+            (screen.bounds[2] as f32, screen.bounds[3] as f32)
+        });
         self.place = Some(found);
         self.island.set_display(match found.display {
             0 => DisplayTarget::Primary,
@@ -272,7 +279,7 @@ impl Glass {
 
     fn canvas(&self) -> (f32, f32) {
         let (width, height) = island::canvas(self.notch());
-        (width.min(self.wide), height)
+        (width.min(self.screen.0), height.min(self.screen.1))
     }
 
     /// Makes room for every state. Only the island itself takes the pointer then. What comes is shown

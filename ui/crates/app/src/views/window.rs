@@ -76,11 +76,14 @@ pub const SCENES: &[Scene] = &[
     ("island-act-waits", |s| s.island(island_scenes::act_waits())),
     ("island-ask", |s| s.island(island_scenes::ask_short())),
     ("island-ask-long", |s| s.island(island_scenes::ask_long())),
+    ("island-ask-facts", |s| s.island(island_scenes::ask_facts())),
+    ("island-ask-title", |s| s.island(island_scenes::ask_title())),
     ("island-ask-secret", |s| s.island(island_scenes::ask_secret())),
     ("island-say", |s| s.island(island_scenes::say())),
     ("island-say-failed", |s| s.island(island_scenes::say_failed())),
     ("island-panel", |s| s.island(island_scenes::panel())),
     ("island-panel-busy", |s| s.island(island_scenes::panel_busy())),
+    ("island-panel-title", |s| s.island(island_scenes::panel_title())),
 ];
 
 impl Screen {

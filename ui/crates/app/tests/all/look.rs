@@ -367,7 +367,9 @@ fn every_scene_can_be_read_and_pressed() {
             if let Some(style) = &e.text_style {
                 assert!(style.size >= 13.0, "{name}: {path} has {} points", style.size);
             }
-            assert!(!e.text_cut, "{name}: {path} is cut");
+            // these are there to show how a text ends that is too long
+            let too_long = name.contains("-title");
+            assert!(!e.text_cut || too_long, "{name}: {path} is cut");
             let [x, y, w, h] = e.rect;
             let inside = x >= 0.0 && y >= 0.0 && x + w <= PICTURE.0 + 0.5 && y + h <= PICTURE.1 + 0.5;
             let scrolled = all.iter().any(|o| o.clips && within(o));

@@ -50,9 +50,9 @@ fn run(script: &Value, seconds: f64) -> (Vec<String>, Vec<ToWaja>) {
         every: false,
     };
     // The script takes less time than it says. So the clock runs ahead: what the app waits for has
-    // come by the time Rune wakes it up.
+    // come by the time Rune wakes it up, but a click is over before the island gives its keyboard back.
     let began = Instant::now();
-    let clock = Box::new(move || began.elapsed().as_secs_f64() * 1000.0);
+    let clock = Box::new(move || began.elapsed().as_secs_f64() * 100.0);
     let app = overlay::app(settings, "/waja".into(), "/home/me".into(), clock);
     let sent = Arc::new(Mutex::new(Vec::new()));
     overlay::begin(&app.handle(), Arc::new(Heard(sent.clone())));
@@ -99,12 +99,15 @@ fn the_shortcut_a_text_and_a_click_go_the_whole_way() {
     };
     assert_eq!(text, "ลบ build");
 
-    script.push(json!({ "t": 5.0, "window": "waja-island", "type": "tap", "key": "once" }));
-    let (words, sent) = run(&json!(script), 6.0);
-    let last = sent.last();
-    assert!(
-        matches!(last, Some(ToWaja::Answer { allow: Allow::Once, .. })),
-        "{sent:?}"
-    );
-    assert!(!words.contains(&"rm -rf build".to_string()), "it is over: {words:?}");
+    // with the mouse, or with Tab: to the command, to the first button and to the second
+    let tap = vec![json!({ "t": 5.0, "window": "waja-island", "type": "tap", "key": "once" })];
+    let tabs = vec![key(5.0, "Tab"), key(5.1, "Tab"), key(5.2, "Tab"), key(5.3, "Enter")];
+    for (way, wanted) in [(tap, Allow::Once), (tabs, Allow::Turn)] {
+        let (words, sent) = run(&json!([script.clone(), way].concat()), 6.5);
+        let Some(ToWaja::Answer { allow, .. }) = sent.last() else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(*allow, wanted);
+        assert!(!words.contains(&"rm -rf build".to_string()), "it is over: {words:?}");
+    }
 }

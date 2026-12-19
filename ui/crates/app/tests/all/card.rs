@@ -126,6 +126,11 @@ fn everything_that_works_is_listed_with_what_it_does() {
             (three, words::STARTS.to_string(), String::new(), false),
         ]
     );
+    let Card::Peek { works } = k.card(Island::Peek) else {
+        panic!("work")
+    };
+    let stuck: Vec<bool> = works.iter().map(|work| work.stuck).collect();
+    assert_eq!(stuck, [false, true, false], "only the provider holds it up");
     k.d.says(one, &ended(1, "ok"));
     k.d.act(Action::Stop { slot: two });
     let doing: Vec<String> = listed(&k).into_iter().map(|work| work.1).collect();
@@ -391,6 +396,29 @@ fn the_panel_lists_what_waits_wherever_it_is() {
     let texts: Vec<&str> = panel.waits.iter().map(|waits| waits.text.as_str()).collect();
     assert_eq!(texts, ["rm 0 ls", "rm 1 ls", "rm 2 ls"]);
     assert_eq!(panel.more, 2);
+}
+
+/// The panel has no room for the same chat twice.
+#[test]
+fn a_chat_that_waits_for_an_answer_stands_once_in_the_panel() {
+    let mut k = Desk::new();
+    let (one, two) = (k.d.working("a1"), k.d.working("a2"));
+    k.question(one, "terminal", r#"{"command":"rm a"}"#, "/w", "change");
+    let rows = |k: &Desk| match k.card(Island::Panel) {
+        Card::Panel(panel) => (
+            panel.works.iter().map(|work| work.slot).collect::<Vec<_>>(),
+            panel.waits.len(),
+        ),
+        card => panic!("{card:?}"),
+    };
+    assert_eq!(rows(&k), (vec![two], 1));
+    let ask = k.d.chat(one).asks[0].id;
+    k.d.act(Action::Answer {
+        slot: one,
+        ask,
+        allow: waja_protocol::Allow::Once,
+    });
+    assert_eq!(rows(&k), (vec![one, two], 0), "it has its answer and works");
 }
 
 #[test]

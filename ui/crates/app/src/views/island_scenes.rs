@@ -24,11 +24,14 @@ pub const ALL: &[State] = &[
     ("island-act-waits", act_waits),
     ("island-ask", ask_short),
     ("island-ask-long", ask_long),
+    ("island-ask-facts", ask_facts),
+    ("island-ask-title", ask_title),
     ("island-ask-secret", ask_secret),
     ("island-say", say),
     ("island-say-failed", say_failed),
     ("island-panel", panel),
     ("island-panel-busy", panel_busy),
+    ("island-panel-title", panel_title),
 ];
 
 fn shown(now: Island, card: Card) -> Shown {
@@ -36,7 +39,8 @@ fn shown(now: Island, card: Card) -> Shown {
         now,
         card,
         ready: true,
-        clicked: false,
+        by_keys: false,
+        covers: false,
     }
 }
 
@@ -60,6 +64,7 @@ fn graph() -> Working {
         title: "กราฟยอดขายธันวา".into(),
         doing: "python3 graph.py".into(),
         waits: false,
+        stuck: false,
         time: "0:12".into(),
         stops: true,
     }
@@ -71,6 +76,7 @@ fn tests() -> Working {
         title: "เทสต์ที่ไม่ผ่าน".into(),
         doing: "cargo test --workspace".into(),
         waits: false,
+        stuck: false,
         time: "2:07".into(),
         stops: true,
     }
@@ -148,6 +154,34 @@ pub fn ask_long() -> Shown {
     })
 }
 
+/// More to decide by than there is room for: the facts scroll, and the buttons stay.
+pub fn ask_facts() -> Shown {
+    let lines = |what: &str| (1..=30).map(|n| format!("{what} {n}\n")).collect::<String>();
+    asking(Question {
+        texts: vec![
+            (Some(words::RUNS.into()), lines("python3 report.py --branch")),
+            (Some(words::TYPES.into()), lines("สาขา")),
+        ],
+        notes: vec![words::NOTE_RESET, words::NOTE_BACKGROUND],
+        title: Some("รายงานของทุกสาขา".into()),
+        ..question(
+            "",
+            "~/Projects/shop/packages/reports/2026/december/branches/ลาดพร้าว/ยอดขายรายวัน/แยกตามพนักงาน",
+            words::WHY_CHANGE,
+        )
+    })
+}
+
+/// A title that is one long word, as an address is.
+const LONG_TITLE: &str = "https://example.com/reports/2026/december/branches/north/sales-by-month-and-branch";
+
+pub fn ask_title() -> Shown {
+    asking(Question {
+        title: Some(LONG_TITLE.into()),
+        ..question("mkdir -p ~/Waja/ยอดขาย", "~/Waja", words::WHY_CHANGE)
+    })
+}
+
 pub fn ask_secret() -> Shown {
     asking(Question {
         whole_turn: false,
@@ -195,6 +229,23 @@ pub fn panel() -> Shown {
     shown(Island::Panel, card)
 }
 
+/// With a title, a folder and a reason that are too long for a line.
+pub fn panel_title() -> Shown {
+    let mut shown = panel_busy();
+    if let Card::Panel(panel) = &mut shown.card {
+        panel.title = LONG_TITLE.into();
+        panel.folder = "~/Projects/shop/packages/reports/2026/december/branches/north/ลาดพร้าว".into();
+        panel.works[0].title = LONG_TITLE.into();
+        panel.works[1].doing = format!(
+            "{} litellm cannot be reached at http://127.0.0.1:4000",
+            words::PROVIDER_WAITS
+        );
+        panel.works[1].stuck = true;
+        panel.waits[0].title = LONG_TITLE.into();
+    }
+    shown
+}
+
 pub fn panel_busy() -> Shown {
     let waits = Waits {
         ask: 8,
@@ -220,7 +271,7 @@ pub fn screen(shown: Shown) -> IslandScreen {
     if matches!(&shown.card, Card::Panel(panel) if panel.queues) {
         s.draft.replace_text("เพิ่มเส้นค่าเฉลี่ยในกราฟด้วย");
     }
-    (s.now, s.card, s.ready, s.clicked) = (shown.now, shown.card, shown.ready, shown.clicked);
+    (s.now, s.card, s.ready) = (shown.now, shown.card, shown.ready);
     s
 }
 

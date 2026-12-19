@@ -107,16 +107,21 @@ fn brief(told: &Told) -> String {
         Told::Action(Action::Page(page)) => format!("page {page:?}"),
         Told::Action(action) => format!("{action:?}"),
         Told::Keys(has) => format!("keys {has}"),
+        Told::Drawn(_) => "drawn".into(),
     }
 }
 
-/// A question that takes presses, and whose keys count when the user has clicked it.
-fn ask(clicked: bool, ready: bool) -> Shown {
+/// A question, and whether it takes a press.
+fn ask(ready: bool) -> Shown {
     Shown {
-        clicked,
         ready,
         ..scenes::ask_short()
     }
+}
+
+fn answers(g: &Glass) -> Vec<String> {
+    let told = g.told().into_iter();
+    told.filter(|told| told.starts_with("answer")).collect()
 }
 
 #[test]
@@ -279,10 +284,174 @@ fn a_folder_cannot_hide_characters() {
     assert!(y + h + 60.0 <= island::canvas(NOTCH).1, "{y}");
 }
 
+/// The buttons are whole and lie in the island, and nothing lies on them.
+fn question_stands(g: &Glass) {
+    let [x, y, w, h] = g.rect("island");
+    assert!(y + h <= island::canvas(NOTCH).1, "{h}");
+    let mut buttons = f32::MAX;
+    for name in [words::ALLOW_ONCE, words::ALLOW_TURN, words::REFUSE] {
+        let button = g.rt.find_by_role("button", name).expect(name);
+        let [bx, by, bw, bh] = button.rect;
+        assert!(bh >= 44.0, "{name}");
+        assert!(
+            bx >= x && bx + bw <= x + w && by + bh <= y + h,
+            "{name}: {:?}",
+            button.rect
+        );
+        assert_eq!(button.visible, button.rect, "{name} is whole");
+        buttons = buttons.min(by);
+    }
+    let named = |text: &str| [words::ALLOW_ONCE, words::ALLOW_TURN, words::REFUSE].contains(&text);
+    for e in g.rt.elements() {
+        if e.text.as_deref().is_some_and(|text| !named(text)) {
+            let [_, y, _, h] = e.visible;
+            assert!(h <= 0.0 || y + h <= buttons, "{:?} lies on the buttons", e.text);
+        }
+    }
+}
+
+#[test]
+fn the_buttons_of_a_question_are_whole_however_long_its_facts_are() {
+    let lines = "echo a line of a long command\n".repeat(300);
+    let mut g = Glass::new(NOTCH, true);
+    for (texts, notes, folder) in [(1, 0, 10), (2, 2, 10), (2, 2, 200), (2, 2, 1000)] {
+        let mut shown = scenes::ask_long();
+        let Card::Ask(question) = &mut shown.card else {
+            panic!("a question")
+        };
+        question.texts = (0..texts).map(|n| (Some(format!("{n}")), lines.clone())).collect();
+        question.notes = vec![words::NOTE_BACKGROUND; notes];
+        question.folder = "/a-folder".repeat(folder / 9 + 1);
+        g.shows(shown);
+        question_stands(&g);
+        g.told();
+        g.rt.click_by_role("button", words::REFUSE);
+        assert_eq!(answers(&g), ["answer No"]);
+        // what is above them can be reached
+        let reason = |g: &Glass| {
+            let all = g.rt.elements().into_iter();
+            let mut reason = all.filter(|e| e.text.as_deref() == Some(words::WHY_CHANGE));
+            reason.next().expect("the reason").visible[3] > 0.0
+        };
+        let [x, y, _, _] = g.rect("island");
+        g.rt.pointer_move(x + 30.0, y + 60.0);
+        for _ in 0..20 {
+            if !reason(&g) {
+                g.rt.wheel(x + 30.0, y + 60.0, 200.0);
+                g.settle();
+            }
+        }
+        assert!(reason(&g), "{texts} {notes} {folder}");
+        question_stands(&g);
+    }
+}
+
+/// What scrolls is cut at its edge, and the ring of a command lies four points outside of it.
+#[test]
+fn the_ring_around_a_command_is_whole() {
+    let mut g = Glass::new(NOTCH, true);
+    g.shows(scenes::ask_facts());
+    let [x, y, w, _] = g.rect("read-7");
+    let [cx, cy, cw, _] = g.rect("command-7-0");
+    assert!(cx - 4.0 >= x && cx + cw + 4.0 <= x + w && cy - 4.0 >= y);
+    g.shows(scenes::ask_long());
+    let [x, y, w, _] = g.rect("read-7");
+    let [cx, cy, cw, _] = g.rect("command-7-0");
+    assert!(cx - 4.0 >= x && cx + cw + 4.0 <= x + w && cy - 4.0 >= y);
+}
+
+#[test]
+fn a_screen_that_is_low_shows_the_buttons_too() {
+    let mut g = Glass::new(NOTCH, true);
+    g.rt.set_viewport((island::canvas(NOTCH).0, 500.0), 2.0);
+    g.shows(scenes::ask_facts());
+    let [_, y, _, h] = g.rect("island");
+    assert!(y + h <= 500.0, "{h}");
+    question_stands(&g);
+}
+
+#[test]
+fn both_answers_to_a_question_about_a_secret_are_as_wide() {
+    let mut g = Glass::new(NOTCH, true);
+    g.shows(scenes::ask_secret());
+    let wide = |name: &str| g.rt.find_by_role("button", name).unwrap().rect[2];
+    assert!((wide(words::ALLOW_ONCE) - wide(words::REFUSE)).abs() < 0.01);
+}
+
+/// A title comes from the first message: it may be one long word.
+#[test]
+fn a_long_title_ends_inside_its_box() {
+    let mut g = Glass::new(NOTCH, true);
+    let long = [
+        "https://example.com/reports/2026/december/branches/north/sales-by-month-and-branch",
+        "สรุปยอดขายเดือนธันวาคมของทุกสาขาแล้วทำกราฟเปรียบเทียบกับปีที่แล้วให้ด้วยนะครับผม",
+        "Compare the sales of December with those of last year in every branch, and draw it",
+    ];
+    for title in long {
+        for shown in [
+            scenes::ask_long(),
+            scenes::act(),
+            scenes::say(),
+            scenes::peek(),
+            scenes::panel_busy(),
+        ] {
+            let state = shown.now;
+            let mut shown = shown;
+            let long = || title.to_string();
+            match &mut shown.card {
+                Card::Ask(question) => question.title = Some(long()),
+                Card::Act(act) => (act.named, act.work.title) = (true, long()),
+                Card::Say(said) => (said.named, said.title) = (true, long()),
+                Card::Peek { works } => works[0].title = long(),
+                Card::Panel(panel) => {
+                    (panel.title, panel.works[0].title) = (long(), long());
+                    panel.waits[0].title = long();
+                }
+                card => panic!("{card:?}"),
+            }
+            g.shows(shown);
+            let [x, _, w, _] = g.rect("island");
+            let all = g.rt.elements().into_iter();
+            let titles: Vec<ElementInfo> = all
+                .filter(|e| e.text.as_deref().is_some_and(|t| t.contains(title)))
+                .collect();
+            assert!(!titles.is_empty(), "{state:?}");
+            for e in titles {
+                let fits = e.text_size.expect("a text")[0] <= e.rect[2];
+                assert!(fits || e.text_cut, "{state:?}: it ends in an ellipsis");
+                assert!(e.rect[0] + e.rect[2] <= x + w - 12.0, "{state:?}: {:?}", e.rect);
+            }
+            assert!(g.rt.overflow_warnings().is_empty(), "{state:?}");
+        }
+    }
+}
+
+/// It says what does not answer, and its address.
+#[test]
+fn the_reason_why_nothing_goes_on_is_told_whole() {
+    let why = format!(
+        "{} litellm cannot be reached at http://127.0.0.1:4000",
+        words::PROVIDER_WAITS
+    );
+    let mut g = Glass::new(NOTCH, true);
+    for mut shown in [scenes::peek(), scenes::panel_busy()] {
+        let state = shown.now;
+        let (Card::Peek { works } | Card::Panel(Panel { works, .. })) = &mut shown.card else {
+            panic!("work")
+        };
+        (works[0].doing, works[0].stuck) = (why.clone(), true);
+        g.shows(shown);
+        let mut all = g.rt.elements().into_iter();
+        let reason = all.find(|e| e.text.as_deref() == Some(&why)).expect("the reason");
+        assert!(!reason.text_cut, "{state:?}: {:?}", reason.rect);
+    }
+}
+
 #[test]
 fn each_button_gives_its_answer() {
     let mut g = Glass::new(NOTCH, true);
-    g.shows(ask(false, true));
+    g.shows(ask(true));
+    g.told();
     for (name, answer) in [
         (words::ALLOW_ONCE, "answer Once"),
         (words::ALLOW_TURN, "answer Turn"),
@@ -290,23 +459,16 @@ fn each_button_gives_its_answer() {
     ] {
         g.rt.click_by_role("button", name);
         let told = g.told();
-        assert_eq!(told.last().map(String::as_str), Some(answer), "{told:?}");
-        assert!(
-            told.contains(&"Press".to_string()),
-            "a click on it is told too: {told:?}"
-        );
-        assert_eq!(told.iter().filter(|told| told.starts_with("answer")).count(), 1);
+        assert!(!told.contains(&"Press".to_string()), "it is no click beside it");
+        let told = told.iter().filter(|told| told.starts_with("answer"));
+        assert_eq!(Vec::from_iter(told), [answer]);
     }
 }
 
 #[test]
 fn a_secret_has_no_button_for_the_whole_turn() {
     let mut g = Glass::new(NOTCH, true);
-    g.shows(Shown {
-        ready: true,
-        clicked: true,
-        ..scenes::ask_secret()
-    });
+    g.shows(scenes::ask_secret());
     assert!(g.rt.find_all_by_role("button", words::ALLOW_TURN).is_empty());
     assert_eq!(g.rt.find_all_by_role("button", words::ALLOW_ONCE).len(), 1);
     assert_eq!(g.rt.find_all_by_role("button", words::REFUSE).len(), 1);
@@ -315,7 +477,7 @@ fn a_secret_has_no_button_for_the_whole_turn() {
 #[test]
 fn a_question_that_is_not_ready_takes_no_press() {
     let mut g = Glass::new(NOTCH, true);
-    g.shows(ask(true, false));
+    g.shows(ask(false));
     g.told();
     let button = g.rt.find_by_role("button", words::ALLOW_ONCE).unwrap().rect;
     let (x, y) = (button[0] + button[2] / 2.0, button[1] + button[3] / 2.0);
@@ -328,7 +490,7 @@ fn a_question_that_is_not_ready_takes_no_press() {
     // a press that begins too early does not count when it ends in time
     g.rt.pointer_down(x, y);
     g.rt.frame(1.0 / 60.0);
-    g.shows(ask(true, true));
+    g.shows(ask(true));
     g.rt.pointer_up(x, y);
     g.rt.frame(1.0 / 60.0);
     let told = g.told();
@@ -343,7 +505,7 @@ fn a_question_that_is_not_ready_takes_no_press() {
 #[test]
 fn a_question_that_has_its_answer_takes_no_other() {
     let mut g = Glass::new(NOTCH, true);
-    let mut shown = ask(true, true);
+    let mut shown = ask(true);
     if let Card::Ask(question) = &mut shown.card {
         question.open = false;
     }
@@ -355,34 +517,36 @@ fn a_question_that_has_its_answer_takes_no_other() {
 }
 
 #[test]
-fn enter_answers_only_an_island_that_was_clicked() {
-    let space = || Key::Text(" ".into());
+fn a_key_answers_only_on_the_button_that_tab_went_to() {
+    let by_keys = |by_keys| Shown { by_keys, ..ask(true) };
     let mut g = Glass::new(NOTCH, true);
-    g.shows(ask(false, true));
-    g.told();
-    g.enter();
-    g.key(space());
-    // also with the keyboard on a button, as after Tab
-    g.rt.focus_by_role("button", words::ALLOW_ONCE);
-    g.rt.frame(1.0 / 60.0);
-    g.enter();
-    g.key(space());
-    let answers = |g: &Glass| -> Vec<String> {
-        let told = g.told().into_iter();
-        told.filter(|told| told.starts_with("answer")).collect()
-    };
-    assert!(answers(&g).is_empty(), "nobody has clicked it");
-
-    g.shows(ask(true, true));
-    g.enter();
-    assert_eq!(answers(&g), ["answer Once"]);
-    // it presses the button that has the keyboard, and not another one
-    g.rt.focus_by_role("button", words::REFUSE);
-    g.rt.frame(1.0 / 60.0);
-    g.enter();
-    assert_eq!(answers(&g), ["answer No"]);
-    g.key(space());
-    assert_eq!(answers(&g), ["answer No"]);
+    for (name, answer) in [
+        (words::ALLOW_ONCE, "answer Once"),
+        (words::ALLOW_TURN, "answer Turn"),
+        (words::REFUSE, "answer No"),
+    ] {
+        for key in [Key::Enter, Key::Text(" ".into())] {
+            g.shows(scenes::peek());
+            g.shows(by_keys(true));
+            g.key(key.clone());
+            assert!(answers(&g).is_empty(), "no button has the keyboard");
+            // the focus alone is not enough: something else than Tab may have put it there
+            g.shows(by_keys(false));
+            g.rt.focus_by_role("button", name);
+            g.rt.frame(1.0 / 60.0);
+            g.key(key.clone());
+            assert!(answers(&g).is_empty());
+            g.shows(by_keys(true));
+            for _ in 0..8 {
+                if !g.rt.find_by_role("button", name).unwrap().focused {
+                    g.key(Key::Tab);
+                }
+            }
+            g.told();
+            g.key(key);
+            assert_eq!(answers(&g), [answer]);
+        }
+    }
 }
 
 /// Who cannot see the screen presses without a mouse and without a key.
@@ -396,9 +560,9 @@ fn a_screen_reader_can_answer_once_the_question_takes_a_press() {
         g.rt.frame(1.0 / 60.0);
         g.told().into_iter().filter(|told| told.starts_with("answer")).collect()
     };
-    g.shows(ask(false, false));
+    g.shows(ask(false));
     assert!(press(&mut g).is_empty());
-    g.shows(ask(false, true));
+    g.shows(ask(true));
     assert_eq!(press(&mut g), ["answer No"]);
 }
 
@@ -424,14 +588,24 @@ fn keys_meant_for_the_field_answer_no_question() {
     g.shows(scenes::panel());
     g.rt.frame(1.0 / 60.0);
     g.told();
-    g.shows(ask(false, true));
-    for key in [Key::Text("ล".into()), Key::Text(" ".into()), Key::Enter, Key::Tab] {
+    g.shows(Shown {
+        covers: true,
+        ..ask(true)
+    });
+    for key in [
+        Key::Text(" ".into()),
+        Key::Enter,
+        Key::Text("ล".into()),
+        Key::Text(" ".into()),
+    ] {
         g.key(key);
     }
-    g.key(Key::Text(" ".into()));
     g.enter();
     let told = g.told();
     assert!(!told.iter().any(|told| told.starts_with("answer")), "{told:?}");
+    assert!(told.contains(&"type ล ".to_string()), "{told:?}");
+    assert!(told.contains(&"Typing(true)".to_string()), "{told:?}");
+    assert_eq!(g.rt.state.draft.text, "ล ", "no text begins with a space");
 }
 
 /// They type on while the panel goes: a space must not press what comes up in its place.
@@ -446,7 +620,7 @@ fn keys_meant_for_the_field_press_no_button() {
         for _ in 0..3 {
             g.key(Key::Text(" ".into()));
         }
-        assert!(g.told().is_empty(), "{name}");
+        assert!(g.told().iter().all(|told| told == "Stray"), "{name}");
         g.settle();
         assert_eq!(g.rt.next_wake(), None, "{name}: no caret goes on blinking");
     }
@@ -552,8 +726,10 @@ fn the_panel_gives_its_orders() {
     g.told();
     let orders = |g: &Glass| -> Vec<String> {
         let told = g.told().into_iter();
-        told.filter(|told| !told.starts_with("Typing") && !matches!(told.as_str(), "Enter" | "Leave { really: false }"))
-            .collect()
+        told.filter(|told| {
+            !told.starts_with("Typing") && !matches!(told.as_str(), "Enter" | "Down" | "Leave { really: false }")
+        })
+        .collect()
     };
     g.rt.click_by_role("button", words::NEW_CHAT);
     assert_eq!(orders(&g), ["new"]);
@@ -567,6 +743,48 @@ fn the_panel_gives_its_orders() {
     assert_eq!(orders(&g), [format!("page {:?}", Page::Needs)]);
     g.rt.click_by_role("button", words::OPEN_APP);
     assert_eq!(orders(&g), [format!("page {:?}", Page::Chat)]);
+}
+
+/// The work ends whose button has the keyboard: a second press must not stop the work beside it.
+#[test]
+fn a_button_that_goes_hands_the_keyboard_to_nobody() {
+    let mut g = Glass::new(NOTCH, true);
+    g.shows(scenes::panel_busy());
+    let focused = |g: &Glass| g.rt.elements().into_iter().find(|e| e.focused).map(|e| e.path);
+    let first = g.rt.find_all_by_role("button", words::STOP)[0].path.clone();
+    for _ in 0..8 {
+        if focused(&g).as_ref() != Some(&first) {
+            g.key(Key::Tab);
+        }
+    }
+    assert_eq!(focused(&g), Some(first));
+    let mut shown = scenes::panel_busy();
+    if let Card::Panel(panel) = &mut shown.card {
+        panel.works.remove(0);
+    }
+    g.shows(shown);
+    assert_eq!(focused(&g), None);
+    g.told();
+    g.key(Key::Text(" ".into()));
+    assert!(!g.told().iter().any(|told| told.starts_with("stop")));
+}
+
+/// A click beside the field takes the keyboard from it, but not from the panel.
+#[test]
+fn who_types_in_the_panel_types_into_its_field() {
+    let mut g = Glass::new(NOTCH, true);
+    g.shows(scenes::panel());
+    g.key(Key::Text("half".into()));
+    let [x, y, _, _] = g.rect("island");
+    g.rt.pointer_move(x + 30.0, y + 8.0);
+    g.rt.pointer_down(x + 30.0, y + 8.0);
+    g.rt.pointer_up(x + 30.0, y + 8.0);
+    g.rt.frame(1.0 / 60.0);
+    for key in [" ", "a", " tho"] {
+        g.key(Key::Text(key.into()));
+    }
+    assert_eq!(g.rt.state.draft.text, "half a tho");
+    assert!(g.told().contains(&"type half a tho".to_string()));
 }
 
 #[test]

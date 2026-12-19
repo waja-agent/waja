@@ -3,10 +3,10 @@
 //! that was on the screen then.
 
 use rune::{
-    Color, Cx, El, IntoTextStr, Key, KeyEvent, LiveRegion, Mods, PointerButton, ScrollSpec, Spring, TextEdit, Tx, col,
-    el, row, text,
+    Color, Cx, El, IntoTextStr, Key, KeyEvent, LiveRegion, Mods, PointerButton, PresentedOutcome, ScrollSpec, Spring,
+    TextEdit, Tx, col, el, row, text,
 };
-use rune_kit::TextInput;
+use rune_kit::{ScrollBar, TextInput};
 use waja_protocol::Allow;
 
 use super::parts::{self, Kind, icons};
@@ -41,8 +41,10 @@ pub struct Shown {
     pub card: Card,
     /// Whether the buttons of the question take a press.
     pub ready: bool,
-    /// Whether the keyboard may press them: the user has clicked the question.
-    pub clicked: bool,
+    /// Whether the user goes through them with the keyboard. Only then a key presses one.
+    pub by_keys: bool,
+    /// Whether the question covers the panel. What is typed goes into its field then.
+    pub covers: bool,
 }
 
 /// What it sends.
@@ -53,6 +55,8 @@ pub enum Told {
     Action(Action),
     /// Whether it has the keyboard now.
     Keys(bool),
+    /// The question with this [`Ask::id`](crate::chat::Ask::id) is on the screen.
+    Drawn(u64),
 }
 
 pub type Tell = Box<dyn Fn(Told)>;
@@ -62,7 +66,8 @@ pub struct IslandScreen {
     pub now: Island,
     pub card: Card,
     pub ready: bool,
-    pub clicked: bool,
+    pub by_keys: bool,
+    pub covers: bool,
     /// What is typed in the panel. Nothing that arrives changes it, but for [`took`](Self::took).
     pub draft: TextEdit,
     /// The width and height of the notch, or of what stands for it.
@@ -71,8 +76,8 @@ pub struct IslandScreen {
     pub real_notch: bool,
     /// Whether it was told that they type.
     typing: bool,
-    /// Whether the mouse went down on the question before it took a press. Then it does not count when
-    /// it is let go.
+    /// Whether the mouse last went down before the question took a press. Then it does not count when it
+    /// is let go.
     early: bool,
     /// Whether there is no room yet for what is to be shown, and what that is.
     holds: bool,
@@ -87,7 +92,8 @@ impl IslandScreen {
             now: Island::Rest,
             card: Card::Rest,
             ready: false,
-            clicked: false,
+            by_keys: false,
+            covers: false,
             draft: TextEdit::new(""),
             notch,
             real_notch,
@@ -122,7 +128,8 @@ impl IslandScreen {
             return;
         }
         let before = std::mem::replace(&mut self.now, shown.now);
-        (self.card, self.ready, self.clicked) = (shown.card, shown.ready, shown.clicked);
+        (self.card, self.ready) = (shown.card, shown.ready);
+        (self.by_keys, self.covers) = (shown.by_keys, shown.covers);
         tx.animated(); // also when it was not the user who brought it about
         if before == self.now {
             return;
@@ -130,11 +137,23 @@ impl IslandScreen {
         if matches!(self.now, Island::Ask { .. } | Island::Say { .. }) {
             tx.announce(name(&self.card), LiveRegion::Polite);
         }
-        (self.typing, self.early) = (false, false);
-        if self.now == Island::Panel {
-            tx.focus_when_shown(FIELD, false);
-            self.tell_typing();
+        self.typing = false;
+        match self.now {
+            Island::Panel => {
+                tx.focus_when_shown(FIELD, false);
+                self.tell_typing();
+            }
+            Island::Ask { ask, .. } => Self::tell_drawn(ask, tx),
+            _ => {}
         }
+    }
+
+    /// Tells when the question is on the screen. While the display sleeps nothing comes there.
+    fn tell_drawn(ask: u64, tx: &mut Tx) {
+        tx.after_presented(move |s: &mut IslandScreen, outcome, tx| match outcome {
+            PresentedOutcome::Presented(_) => (s.tell)(Told::Drawn(ask)),
+            PresentedOutcome::Discarded => Self::tell_drawn(ask, tx),
+        });
     }
 
     /// The app has taken this text out of the field. What was typed behind it meanwhile stays.
@@ -167,7 +186,10 @@ impl IslandScreen {
     // ---- what it sends ----
 
     /// The window of the island has got the keyboard, or lost it.
-    pub fn keys(&self, has: bool) {
+    pub fn keys(&self, has: bool, tx: &mut Tx) {
+        if !has {
+            tx.blur(); // no button waits for a key until it comes again
+        }
         (self.tell)(Told::Keys(has));
     }
 
@@ -194,6 +216,17 @@ impl IslandScreen {
         self.tell_typing();
     }
 
+    /// They type, and nothing has the keyboard that takes it: it goes into the field, also into the one
+    /// that a question has covered.
+    fn types(&mut self, what: &str, tx: &mut Tx) {
+        if self.draft.text.trim().is_empty() && what.trim().is_empty() {
+            return; // no text begins so, but a press on a button does
+        }
+        self.draft.insert(what);
+        self.typed();
+        tx.focus_when_shown(FIELD, false);
+    }
+
     fn send(&mut self) {
         if !self.draft.text.trim().is_empty() {
             self.act(Action::Send { from: From::Island });
@@ -201,10 +234,14 @@ impl IslandScreen {
         }
     }
 
-    /// The user presses a button of the question.
-    fn answer(&mut self, allow: Allow, by_keys: bool) {
-        let early = std::mem::take(&mut self.early);
-        let meant = if by_keys { self.clicked } else { !early };
+    /// The user presses a button of the question: with the pointer, with a screen reader, or with a key
+    /// when Tab has brought the ring to that button. Nothing else brings it there.
+    fn answer(&mut self, allow: Allow, tx: &Tx) {
+        let meant = if tx.by_keys() {
+            self.by_keys
+        } else {
+            tx.press_point().is_none() || !self.early
+        };
         if let (Card::Ask(question), true) = (&self.card, self.ready && meant)
             && question.open
         {
@@ -220,24 +257,30 @@ impl IslandScreen {
 }
 
 /// The keys that nothing in the island has taken. Rune presses a button with the space bar, not with
-/// Enter: an Enter that was on its way to the field must not press what comes up there.
+/// Enter: an Enter that was on its way to the field must not press what comes up there. So Enter
+/// answers a question here, and only with the button that has the keyboard.
 pub fn on_key(s: &mut IslandScreen, event: &KeyEvent, tx: &mut Tx) -> bool {
-    match event.key {
-        Key::Escape => {
-            s.touch(Touch::Escape);
-            true
+    let asks = matches!(s.now, Island::Ask { .. });
+    let panel = s.now == Island::Panel;
+    match &event.key {
+        Key::Escape => s.touch(Touch::Escape),
+        Key::Tab if asks && !s.ready => {} // it would go to a button that has only just come up
+        Key::Tab if asks => {
+            s.touch(Touch::Tab);
+            return false; // Rune goes there
         }
-        Key::Enter if s.now != Island::Panel && event.mods == Mods::default() => {
-            let allow = match tx.focused() {
-                Some(WHOLE_TURN) => Allow::Turn,
-                Some(REFUSE) => Allow::No,
-                _ => Allow::Once,
-            };
-            s.answer(allow, true);
-            true
+        Key::Text(what) if panel || s.covers => s.types(what, tx),
+        Key::Enter if panel || event.mods != Mods::default() => return false,
+        Key::Enter if asks && tx.focused() == Some(ONCE) => s.answer(Allow::Once, tx),
+        Key::Enter if asks && tx.focused() == Some(WHOLE_TURN) => s.answer(Allow::Turn, tx),
+        Key::Enter if asks && tx.focused() == Some(REFUSE) => s.answer(Allow::No, tx),
+        Key::Enter | Key::Text(_) => {
+            tx.blur();
+            s.touch(Touch::Stray);
         }
-        _ => false,
+        _ => return false,
     }
+    true
 }
 
 // ---- its size ----
@@ -274,6 +317,8 @@ pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
     }
     let on = &s.look;
     on.begin(cx);
+    cx.keyboard_focus_only(); // a click leaves no button behind that a key would press
+    cx.no_focus_rescue(); // nor does one that goes away hand it to its neighbour
     let room = cx.window_size().0;
     let folded = size(&s.now, s.notch).is_some();
     let beside = if folded { 0.0 } else { BESIDE };
@@ -284,13 +329,14 @@ pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
         _ => (30.0, 0.35),
     };
     let corners = [0.0, 0.0, round, round];
-    let body = Body { s, on, wide };
+    let high = HIGHEST.min(cx.window_size().1); // a screen may be lower
+    let body = Body { s, on, wide, high };
     let mut island = col()
         .key(ISLAND)
         .label(name(&s.card))
         .absolute((room - wide) / 2.0, 0.0)
         .w(wide)
-        .max_h(HIGHEST)
+        .max_h(high)
         .corners(corners)
         .fill(on.paper)
         .shadow(20.0, 60.0, Color::BLACK.alpha(shadow))
@@ -304,18 +350,14 @@ pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
             });
         })
         // the shadow lies outside of what is cut
-        .child(col().w_full().max_h(HIGHEST).clip_corners(corners).child(body.build()));
-    // a click on a question goes also to its buttons and its command
-    island = if matches!(s.now, Island::Ask { .. }) {
-        island.on_any_press(|s: &mut IslandScreen, _: PointerButton, _, tx: &mut Tx| {
-            if tx.is_hovered(ISLAND) {
-                s.early = !s.ready;
-                s.touch(Touch::Press);
-            }
-        })
-    } else {
-        island.on_press(|s: &mut IslandScreen| s.touch(Touch::Press))
-    };
+        .child(col().w_full().max_h(high).clip_corners(corners).child(body.build()));
+    island = island.on_any_press(|s: &mut IslandScreen, _: PointerButton, _, _: &mut Tx| {
+        s.early = !s.ready;
+        s.touch(Touch::Down);
+    });
+    if !matches!(s.now, Island::Ask { .. }) {
+        island = island.on_press(|s: &mut IslandScreen| s.touch(Touch::Press));
+    }
     // folded it is one button; else it holds some, and they are found only in a group
     window.child(island.role(if folded { "button" } else { "group" }))
 }
@@ -355,7 +397,18 @@ struct Body<'a> {
     s: &'a IslandScreen,
     on: &'a Ground,
     wide: f32,
+    /// The highest it can be.
+    high: f32,
 }
+
+/// The room between its edge and what it says.
+const SIDE: f32 = 20.0;
+const ABOVE: f32 = 10.0;
+const BELOW: f32 = 18.0;
+/// The room between its edge and a scroll bar.
+const BAR: f32 = 4.0;
+/// How far a ring goes beyond what has the keyboard.
+const RING: f32 = 4.0;
 
 impl Body<'_> {
     /// It is as wide as the island will be, so that nothing in it moves while the island grows.
@@ -402,7 +455,9 @@ impl Body<'_> {
                 ("say", ears, Some(self.say(said)))
             }
             Card::Panel(panel) => {
+                let waits = panel.waits.len() + panel.more;
                 let says = match (&panel.missing, panel.works.len()) {
+                    (_, 0) if waits > 0 => words::waits(waits),
                     (None, 0) => words::READY.into(),
                     (Some(_), 0) => String::new(),
                     (_, works) => words::works(works),
@@ -410,7 +465,7 @@ impl Body<'_> {
                 ("panel", self.named(says), Some(self.panel(panel)))
             }
         };
-        let body = body.map(|body| body.w_full().px(20.0).pt(10.0).pb(18.0));
+        let body = body.map(|body| body.w_full().px(SIDE).pt(ABOVE).pb(BELOW));
         col().key(key).w(self.wide).child(ears).children(body)
     }
 
@@ -458,7 +513,11 @@ impl Body<'_> {
             .grow(1.0)
             .w(0.0)
             .child(strong(&work.title, on.ink).truncate())
-            .child(doing.truncate());
+            .child(if work.stuck {
+                doing.max_lines(2)
+            } else {
+                doing.truncate()
+            });
         row()
             .w_full()
             .gap(10.0)
@@ -544,20 +603,20 @@ impl Body<'_> {
     fn ask(&self, question: &Question) -> El {
         let on = self.on;
         let ask = question.ask;
-        let mut body = col().gap(12.0);
         let head = if matches!(&question.texts[..], [(None, _)]) {
             words::MAY_IT_RUN
         } else {
             words::MAY_IT
         };
-        body = body.child(text(head).font(look::HEAD).color(on.ink));
+        let mut all = col().w_full().gap(12.0);
         for (n, (name, says)) in question.texts.iter().enumerate() {
             let text = parts::command_text(on, &format!("command-{ask}-{n}"), says);
             let name = name.as_ref().map(|name| small(name, on.mute));
-            body = body.child(col().w_full().gap(4.0).children(name).child(text));
+            all = all.child(col().w_full().gap(4.0).children(name).child(text));
         }
         let fact = |name: &str, says: El| {
             row()
+                .key(format!("fact-{name}"))
                 .w_full()
                 .gap(12.0)
                 .child(small(name, on.mute).w(60.0))
@@ -573,35 +632,54 @@ impl Body<'_> {
             .gap(2.0)
             .child(fact(words::FOLDER, folder))
             .child(fact(words::WHY, small(question.reason, on.ink)));
-        for note in &question.notes {
-            facts = facts.child(fact(words::ALSO, small(*note, on.ink)));
+        for (n, note) in question.notes.iter().enumerate() {
+            let note = fact(words::ALSO, small(*note, on.ink));
+            facts = facts.child(note.key(format!("note-{n}")));
         }
         if let Some(title) = &question.title {
-            facts = facts.child(fact(words::CHAT, small(title, on.ink)));
+            facts = facts.child(fact(words::CHAT, small(title, on.ink).truncate()));
         }
-        body.child(facts).child(self.answers(question))
+        // What there is to read gives way and scrolls, and the answers are always there whole. It is cut
+        // a little outside, where the ring of a command ends, and its bar stands beside those of the
+        // commands.
+        let read = col()
+            .key(format!("read-{ask}"))
+            .w(self.wide - 2.0 * BAR)
+            .mx(BAR - SIDE)
+            .px(SIDE - BAR)
+            .mt(-RING)
+            .pt(RING)
+            .min_h(0.0)
+            .shrink()
+            .scroll(ScrollSpec { stick_bottom: false })
+            .scroll_edge_fade(12.0)
+            .child(all.child(facts));
+        let bar = on.bar().thumb(on.mute).thumb_hover(on.ink);
+        col()
+            .max_h(self.high - self.s.notch.1)
+            .gap(12.0)
+            .child(text(head).font(look::HEAD).color(on.ink))
+            .child(read.scroll_bar_styled(bar.always_visible()))
+            .child(self.answers(question))
     }
 
     fn answers(&self, question: &Question) -> El {
         let button = |key: &str, kind: Kind, name: &str, allow: Allow| {
             parts::button(self.on, kind, name)
                 .off(!question.open)
-                .on_press(move |s: &mut IslandScreen, tx: &mut Tx| s.answer(allow, tx.by_keys()))
+                .on_press(move |s: &mut IslandScreen, tx: &mut Tx| s.answer(allow, tx))
                 .build()
                 .key(key)
         };
-        row()
-            .key(format!("answers-{}", question.ask))
-            .w_full()
-            .gap(10.0)
-            .flex_wrap()
-            .child(button(ONCE, Kind::Answer, words::ALLOW_ONCE, Allow::Once).grow(1.0))
-            .children(
-                question
-                    .whole_turn
-                    .then(|| button(WHOLE_TURN, Kind::Plain, words::ALLOW_TURN, Allow::Turn)),
-            )
-            .child(button(REFUSE, Kind::Plain, words::REFUSE, Allow::No))
+        let once = button(ONCE, Kind::Answer, words::ALLOW_ONCE, Allow::Once).grow(1.0);
+        let refuse = button(REFUSE, Kind::Plain, words::REFUSE, Allow::No);
+        let answers = row().key(format!("answers-{}", question.ask)).w_full().gap(10.0);
+        if question.whole_turn {
+            let turn = button(WHOLE_TURN, Kind::Plain, words::ALLOW_TURN, Allow::Turn);
+            answers.flex_wrap().child(once).child(turn).child(refuse)
+        } else {
+            answers.child(once.w(0.0)).child(refuse.grow(1.0).w(0.0))
+        }
     }
 
     // ---- an end ----
@@ -653,7 +731,13 @@ impl Body<'_> {
             .grow(1.0)
             .w(0.0)
             .child(strong(&panel.title, on.ink).truncate())
-            .child(small(format!("{} {}", words::IN, panel.folder), on.mute).truncate());
+            .child(
+                row()
+                    .w_full()
+                    .gap(4.0)
+                    .child(small(words::IN, on.mute))
+                    .child(small(&panel.folder, on.mute).truncate_head().grow(1.0).w(0.0)),
+            );
         let new = (!panel.new).then(|| {
             parts::button(on, Kind::Plain, words::NEW_CHAT)
                 .small()

@@ -12,8 +12,8 @@ pub const ACT: f64 = 4.0;
 pub const SAY: f64 = 8.0;
 /// How many seconds after the pointer left the host looks where it is.
 pub const LEAVE: f64 = 0.22;
-/// For how many seconds a question that has just unfolded takes no press: the finger was on its way
-/// to something else.
+/// For how many seconds a question that has just come up takes no press and no key: the finger was on
+/// its way to something else.
 pub const FRESH: f64 = 0.4;
 
 /// The states, the first that applies wins. Work, questions and answers unfold the island by
@@ -52,9 +52,15 @@ pub enum Touch {
     Leave {
         really: bool,
     },
-    /// A click on it, but on none of its buttons. On a question it is any click.
+    /// The mouse goes down on it, also on a button. Then the island has the keyboard.
+    Down,
+    /// A click on it, but on none of its buttons. On a question it does nothing.
     Press,
     PressOutside,
+    /// The key that goes from button to button.
+    Tab,
+    /// A key that nothing on the island is for.
+    Stray,
     /// The key that opens the panel from everywhere, and closes it.
     Shortcut,
     Escape,
@@ -90,10 +96,10 @@ pub struct Pointer {
 pub struct Asked {
     /// Its [`Ask::id`].
     pub ask: u64,
-    /// When it unfolded.
-    pub since: f64,
-    /// Whether the user has clicked the island since.
-    pub clicked: bool,
+    /// When it was first seen there. `None` until then, as long as the display sleeps too.
+    pub since: Option<f64>,
+    /// Whether the user goes through its buttons with the keyboard.
+    pub by_keys: bool,
 }
 
 /// What the user's hands did. What the shell knows is not here.
@@ -196,13 +202,9 @@ impl Hands {
                 }
             }
             Touch::Leave { really: true } => self.over = None,
-            Touch::Leave { really: false } => {} // the host looks again
-            Touch::Press => match (current, &mut self.asked) {
-                // it gets the keyboard, and no panel opens behind it
-                (Island::Ask { ask, .. }, Some(asked)) if asked.ask == *ask => asked.clicked = true,
-                (Island::Ask { .. }, _) => {}
-                _ => self.panel = true,
-            },
+            Touch::Leave { really: false } | Touch::Down => {} // the host looks again
+            Touch::Press if matches!(current, Island::Ask { .. }) => {} // no panel opens behind it
+            Touch::Press => self.panel = true,
             Touch::Shortcut if *current == Island::Panel => self.close(),
             Touch::Shortcut => {
                 // they want the field, so the questions wait as rows of the panel
@@ -210,7 +212,8 @@ impl Hands {
                 self.folded.extend(asks.map(|ask| Fold::Ask(ask.id)));
                 self.panel = true;
             }
-            Touch::PressOutside | Touch::Escape if self.is_fresh(current, now) => {} // it was meant for what stood there
+            // it was meant for what stood there
+            Touch::PressOutside | Touch::Escape | Touch::Tab if self.is_fresh(current, now) => {}
             Touch::PressOutside => {
                 // work and answers go by their time: this may be a click into another program
                 if matches!(current, Island::Ask { .. }) {
@@ -223,6 +226,11 @@ impl Hands {
                 Island::Panel => self.close(),
                 _ => self.fold(current, shell),
             },
+            Touch::Tab | Touch::Stray => {
+                if let Some(asked) = &mut self.asked {
+                    asked.by_keys = touch == Touch::Tab;
+                }
+            }
             Touch::Typing(typing) => {
                 if self.typing && !typing {
                     self.typed = Some(now);
@@ -234,14 +242,15 @@ impl Hands {
         self.forget(shell, now);
     }
 
-    /// Takes in what is on the screen from `now` on. The host calls it each time it has asked
-    /// [`island`]; to call it again with the same state changes nothing.
-    pub fn shows(&mut self, shown: &Island, shell: &Shell, now: f64) {
+    /// Takes in what is shown from now on. The host calls it each time it has asked [`island`]; to
+    /// call it again with the same state changes nothing. [`seen`](Self::seen) says when a question has
+    /// come to the screen.
+    pub fn shows(&mut self, shown: &Island, shell: &Shell) {
         self.asked = match *shown {
             Island::Ask { ask, .. } => self.asked.filter(|asked| asked.ask == ask).or(Some(Asked {
                 ask,
-                since: now,
-                clicked: false,
+                since: None,
+                by_keys: false,
             })),
             _ => None,
         };
@@ -251,25 +260,35 @@ impl Hands {
         }
     }
 
-    /// Whether the buttons of the question take a press.
-    pub fn takes_press(&self, ask: u64, now: f64) -> bool {
-        self.asked
-            .is_some_and(|asked| asked.ask == ask && now >= asked.since + FRESH)
+    /// Takes in that the question has come to the screen.
+    pub fn seen(&mut self, ask: u64, now: f64) {
+        if let Some(asked) = self.asked.as_mut().filter(|asked| asked.ask == ask) {
+            asked.since.get_or_insert(now);
+        }
     }
 
-    /// Whether the user has clicked the island since the question unfolded. Until then no key presses
-    /// one of its buttons.
-    pub fn clicked(&self, ask: u64) -> bool {
-        self.asked.is_some_and(|asked| asked.ask == ask && asked.clicked)
+    /// Whether the buttons of the question take a press.
+    pub fn takes_press(&self, ask: u64, now: f64) -> bool {
+        let since = self
+            .asked
+            .filter(|asked| asked.ask == ask)
+            .and_then(|asked| asked.since);
+        since.is_some_and(|since| now >= since + FRESH)
+    }
+
+    /// Whether the user goes through the buttons of the question with the keyboard.
+    pub fn by_keys(&self, ask: u64) -> bool {
+        self.asked.is_some_and(|asked| asked.ask == ask && asked.by_keys)
     }
 
     /// When the question on the screen begins to take a press.
     pub fn fresh_until(&self, now: f64) -> Option<f64> {
-        let until = self.asked?.since + FRESH;
+        let until = self.asked?.since? + FRESH;
         (until > now).then_some(until)
     }
 
-    fn is_fresh(&self, current: &Island, now: f64) -> bool {
+    /// Whether a question is on the screen that takes no press yet.
+    pub fn is_fresh(&self, current: &Island, now: f64) -> bool {
         let asked = |ask: &u64| self.asked.is_some_and(|asked| asked.ask == *ask);
         matches!(current, Island::Ask { ask, .. } if asked(ask) && !self.takes_press(*ask, now))
     }

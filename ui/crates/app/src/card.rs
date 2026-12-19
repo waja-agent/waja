@@ -40,6 +40,8 @@ pub struct Working {
     pub doing: String,
     /// Whether a question of it waits for the user.
     pub waits: bool,
+    /// Whether `doing` is why nothing goes on: the provider does not answer.
+    pub stuck: bool,
     /// How long it has taken. Empty before its turn begins.
     pub time: String,
     /// Whether it can be stopped.
@@ -123,6 +125,7 @@ pub struct Panel {
     pub queues: bool,
     /// Why nothing can be sent yet.
     pub missing: Option<String>,
+    /// What works. A chat that waits for an answer stands in `waits` alone.
     pub works: Vec<Working>,
     pub waits: Vec<Waits>,
     /// How many more wait than are listed.
@@ -205,8 +208,13 @@ fn working(shell: &Shell, now: f64) -> Vec<Working> {
     chats.map(|chat| work(chat, now)).collect()
 }
 
+/// Whether a question of it waits for the user.
+fn waits(chat: &Chat) -> bool {
+    chat.asks.iter().any(|ask| ask.answered.is_none())
+}
+
 fn work(chat: &Chat, now: f64) -> Working {
-    let waits = chat.asks.iter().any(|ask| ask.answered.is_none());
+    let waits = waits(chat);
     Working {
         slot: chat.slot,
         title: title(chat),
@@ -219,6 +227,7 @@ fn work(chat: &Chat, now: f64) -> Working {
             Work::Busy { now, .. } => line(now),
         },
         waits,
+        stuck: !waits && matches!(chat.work, Work::Busy { waiting: Some(_), .. }),
         time: time(chat, now, false),
         stops: matches!(chat.work, Work::Busy { .. }),
     }
@@ -450,13 +459,14 @@ fn panel(shell: &Shell, home: &str, now: f64) -> Panel {
         title: title(chat),
         text: row(ask),
     });
+    let works = shell.chats().iter().filter(|chat| chat.works() && !self::waits(chat));
     Panel {
         title: chat.map_or_else(|| words::NEW_CHAT.into(), title),
         folder: tilde(folder, home),
         new: chat.is_none_or(|chat| chat.items.is_empty() && chat.id.is_none()),
         queues: chat.is_some_and(Chat::works),
         missing: missing(shell),
-        works: working(shell, now),
+        works: works.map(|chat| work(chat, now)).collect(),
         waits: waits.collect(),
         more: all.len().saturating_sub(LAST),
     }
