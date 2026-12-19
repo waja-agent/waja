@@ -52,6 +52,13 @@ pub enum FromWaja {
     Error {
         text: String,
     },
+    /// The provider cannot be reached or is overloaded, and why. Waja goes on trying until it answers
+    /// or the turn is stopped; what comes next of the turn means that the waiting is over. Every
+    /// `delta` that no `usage` followed yet belongs to a reply that broke off: it is void, with the
+    /// `assistant` that repeats it, and the reply comes again from its start.
+    Waiting {
+        text: String,
+    },
     Reply {
         id: u64,
         output: String,
@@ -148,6 +155,7 @@ const FROM_KINDS: &[&str] = &[
     "usage",
     "done",
     "error",
+    "waiting",
     "reply",
     "bad",
 ];
@@ -336,6 +344,9 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
         "error" => FromWaja::Error {
             text: text(kind, o, "text")?,
         },
+        "waiting" => FromWaja::Waiting {
+            text: text(kind, o, "text")?,
+        },
         "reply" => FromWaja::Reply {
             id: number(kind, o, "id")?,
             output: text(kind, o, "output")?,
@@ -517,6 +528,10 @@ pub fn encode_from(message: &FromWaja) -> String {
         FromWaja::Error { text } => {
             put(&mut o, "text", text.as_str());
             "error"
+        }
+        FromWaja::Waiting { text } => {
+            put(&mut o, "text", text.as_str());
+            "waiting"
         }
         FromWaja::Reply { id, output, code } => {
             put(&mut o, "id", *id);

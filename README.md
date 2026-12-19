@@ -94,7 +94,7 @@ waja --isolated resume <id> pipe 2 approve=changes   # go on with a saved chat
 {"message":{"id":1,"text":"list the files here"}}
 ```
 
-and Waja answers with lines such as these while it works (`turn`, `delta`, `step`, `ask`, `usage`, `assistant`, and at the end `done` or `error`):
+and Waja answers with lines such as these while it works (`turn`, `delta`, `step`, `ask`, `usage`, `assistant`, `waiting`, and at the end `done` or `error`):
 
 ```json
 {"turn":{"why":"message"}}
@@ -108,6 +108,7 @@ Rules a front end has to know:
 - **Closing stdin stops everything.** Every open question counts as not allowed, the turn is interrupted and the process ends with code 0. The shells of the chat, and in each the program that runs in front, are told to hang up at the same time, and what is still there one second later is killed. So the process ends at once when they do as they are told (0.02 seconds after the closing, with one shell or two, also right after a `stop`) and after little more than one second when they do not (1.05 seconds, with one shell or four; all measured on one machine). Then these shells and programs are gone and the chat can be opened again. What a command put in the background or detached (`nohup x &`, `setsid`) is at most told to hang up, by its shell, and may go on running: Waja neither waits for it nor kills it.
 - **Messages while Waja works.** A message sent during a turn is `queued` and joins the turn at its next step; the model then gets it and Waja says `read`. A message that was `queued` before a `turn` with `why: queue` and was not `read` by the end of that turn was dropped and has to be sent again. After any other turn, unread messages still wait. A turn of the queue that cannot start at all is told as that `turn` followed by an `error` with the text, not as `bad`.
 - A line that cannot be used gets `bad` and the process goes on.
+- **When the provider cannot be reached or is overloaded**, Waja goes on trying, at once and then about every minute, later more seldom, until the provider answers or the turn is stopped with `{"command":{"id":2,"line":"stop"}}`. The front end gets `{"waiting":{"text":"..."}}` with the reason after the second failure in a row, or when a reply broke off. It is not repeated at every try. The next `delta`, `assistant`, `usage`, `step`, `done` or `error` means that the waiting is over. A `delta` that no `usage` followed yet belongs to a reply that broke off: it is void, with the `assistant` that repeats it, and the reply comes again from its start.
 - The text of an error never repeats the key of the provider: where the provider's answer holds the key, or the value of a header that was sent to it, there stands `[hidden]`. What is shorter than 8 characters is not looked for.
 - **When Waja itself breaks off in a turn** (a bug in it, told on stderr), that turn ends with `error` and the process ends with code 1. The chat is free then: open it again with `resume` and send `continue`.
 - A reader skips fields and kinds that it does not know. In version 2 the messages only get additions.

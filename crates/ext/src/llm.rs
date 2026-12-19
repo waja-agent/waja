@@ -128,6 +128,8 @@ pub const AUTH: Point<Provider, BTreeMap<String, String>> = Point::new("extensio
 pub const FETCH: AsyncPoint<Fetch, Option<HttpResponse>> = AsyncPoint::new("extensions.llm.fetch");
 pub const MODELS: AsyncPoint<Provider, Vec<String>> = AsyncPoint::new("extensions.llm.models");
 pub const CALLING: Point<(), ()> = Point::new("extensions.llm.calling");
+/// The argument says why the provider is unavailable.
+pub const WAITING: Point<String, ()> = Point::new("extensions.llm.waiting");
 pub const COMPLETE: AsyncPoint<Complete, Message> = AsyncPoint::new("extensions.llm.complete");
 
 pub const PLUGIN: Plugin = Plugin { id: "llm", setup };
@@ -557,8 +559,10 @@ pub fn calling(app: &App) -> Result<()> {
 
 /// The provider is unavailable and is tried again until it answers: say so.
 pub fn waiting(app: &App, error: &Error) -> Result<()> {
-    let said = format!("{error}. Trying again until it answers; Ctrl+C stops.");
-    ui::write(app, &ui::paint(app, &said, "muted", false))
+    WAITING.call(app, error.to_string(), |app, why| {
+        let said = format!("{why}. Trying again until it answers; Ctrl+C stops.");
+        ui::write(app, &ui::paint(app, &said, "muted", false))
+    })
 }
 
 /// The wait before the next try, behind `tries` failures in a row, the first `since` ago: none at

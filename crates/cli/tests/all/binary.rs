@@ -397,6 +397,43 @@ fn written(file: &Path) -> String {
     }
 }
 
+/// Sets the provider `custom` at this address with the model `m1`.
+fn configure(machine: &Machine, url: &str) {
+    let config = serde_json::json!({
+        "provider": "custom",
+        "model": "m1",
+        "providers": {"custom": {"key": "$CUSTOM_API_KEY", "url": url}},
+    });
+    let folder = machine.home().join("config/.waja");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("config.json"), config.to_string()).unwrap();
+}
+
+#[test]
+fn a_closed_port_is_told_and_can_be_stopped() {
+    let machine = Machine::new();
+    configure(&machine, "http://127.0.0.1:1/v1"); // a port nothing listens on
+    let mut front = Front::start(&machine, &["--isolated", "pipe", "2"]);
+    session_id(front.next());
+    front.send(MESSAGE);
+    assert_eq!(front.next(), Some(FromWaja::Turn { why: Why::Message }));
+    match front.next() {
+        Some(FromWaja::Waiting { text }) => assert!(
+            text.starts_with("custom cannot be reached at http://127.0.0.1:1/v1: "),
+            "{text}"
+        ),
+        other => panic!("the front end is told why nothing comes, not {other:?}"),
+    }
+    front.send(r#"{"command":{"id":2,"line":"stop"}}"#);
+    let said = [front.next(), front.next()];
+    let stopped = FromWaja::Error {
+        text: "Interrupted".into(),
+    };
+    assert!(said.contains(&Some(stopped)), "{said:?}");
+    let (code, rest, err) = front.close();
+    assert_eq!((code, rest), (Some(0), Vec::new()), "{err}");
+}
+
 #[test]
 fn a_closed_input_leaves_no_lock_and_no_program() {
     let machine = Machine::new();
@@ -409,14 +446,7 @@ fn a_closed_input_leaves_no_lock_and_no_program() {
     );
     let call = serde_json::json!({"command": command}).to_string();
     let (url, _) = model(waja_ai_replay::chat_tool_calls(&[("c1", "terminal", &call)]).body);
-    let config = serde_json::json!({
-        "provider": "custom",
-        "model": "m1",
-        "providers": {"custom": {"key": "$CUSTOM_API_KEY", "url": url}},
-    });
-    let folder = machine.home().join("config/.waja");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("config.json"), config.to_string()).unwrap();
+    configure(&machine, &url);
 
     let mut command = machine.waja(&os(&["--isolated", "pipe", "2"]));
     command.env("CUSTOM_API_KEY", "test").stdin(Stdio::piped());

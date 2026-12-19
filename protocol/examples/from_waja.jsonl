@@ -22,6 +22,7 @@
 {"usage":{"input_tokens":120,"output_tokens":34}}
 {"done":{}}
 {"error":{"text":"provider unreachable"}}
+{"waiting":{"text":"custom cannot be reached at http://127.0.0.1:4000/v1: error sending request"}}
 {"reply":{"id":3,"output":"ok\n","code":0}}
 {"reply":{"id":4,"output":"cannot start a new process here","code":1}}
 {"bad":{"text":"not a json line"}}

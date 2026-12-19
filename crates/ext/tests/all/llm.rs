@@ -292,6 +292,25 @@ fn a_429_is_tried_again_and_said_once() {
     assert_eq!(llm::last_status(&t.app), None, "the last request did not fail");
 }
 
+#[derive(Default)]
+struct Waits(RefCell<Vec<String>>);
+
+fn note_waits(setup: &mut Setup) -> Result<()> {
+    setup.after(&llm::WAITING, 0, |app, call| {
+        app.state::<Waits>().0.borrow_mut().push(call.args.clone());
+        Ok(())
+    });
+    Ok(())
+}
+
+#[test]
+fn a_hook_is_told_why_waja_waits() {
+    let replies = vec![status(503, "down"), status(429, "busy"), chat_text("hi")];
+    let t = start(replies, json!({}), Some(note_waits));
+    run_paused(llm::complete(&t.app, hello(), Some(collect().0), Vec::new())).unwrap();
+    assert_eq!(*t.app.state::<Waits>().0.borrow(), ["test answered 429: busy"]);
+}
+
 #[test]
 fn retry_after_is_respected() {
     let mut busy = status(429, "busy");

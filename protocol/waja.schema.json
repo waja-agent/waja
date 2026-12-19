@@ -68,6 +68,9 @@
         { "required": ["done"], "properties": { "done": { "type": "object" } } },
         { "required": ["error"], "properties": { "error": {
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+        { "required": ["waiting"], "properties": { "waiting": {
+          "description": "The provider cannot be reached or is overloaded; text says why. Waja goes on trying until the provider answers or the turn is stopped. The next delta, assistant, usage, step, done or error means that the waiting is over. Every delta that no usage followed yet belongs to a reply that broke off: it is void, with the assistant that repeats it, and the reply comes again from its start.",
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["reply"], "properties": { "reply": {
           "type": "object", "required": ["id", "output", "code"],
           "properties": {

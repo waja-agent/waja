@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 use waja_core::App;
 use waja_core::hooks::Setup;
 use waja_core::kernel::{self, Outcome, Turn};
-use waja_ext::{agent, chat, gate, tools};
+use waja_ext::{agent, chat, gate, llm, tools};
 use waja_protocol::{FromWaja, Hint, Step, StepState, Why};
 use waja_util::text::shorten;
 use waja_util::{Error, Result};
@@ -160,6 +160,14 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
     setup.after(&agent::COUNT, 0, |app, call| {
         if call.error.is_none() {
             tell(app, || FromWaja::Usage(call.args.clone()));
+        }
+        Ok(())
+    });
+    setup.after(&llm::WAITING, 0, |app, call| {
+        if call.error.is_none() {
+            tell(app, || FromWaja::Waiting {
+                text: call.args.clone(),
+            });
         }
         Ok(())
     });

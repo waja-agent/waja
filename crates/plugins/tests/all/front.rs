@@ -25,7 +25,7 @@ use waja_protocol::{Allow, Ask, FromWaja, Hint, Reason, Step, StepState, ToWaja,
 use waja_util::{Cancel, Error, Result};
 
 use crate::schema;
-use crate::support::{T, URL, again, beside, lock_comes_free, start_with};
+use crate::support::{T, URL, again, beside, lock_comes_free, run_paused, start_with};
 
 const TABLE: Table = Table {
     modules: waja_ext::MODULES,
@@ -628,17 +628,19 @@ fn shell_ready(t: &T) {
 
 /// Runs the program and `script` beside it, then the front end leaves. Gives the exit code.
 fn front(t: &T, script: impl AsyncFnOnce(&Wire)) -> i32 {
-    run(async {
-        let app = t.app.clone();
-        let program = tokio::task::spawn_local(async move { kernel::run(&app, app.argv()).await });
-        let wire = t.app.state::<Wire>();
-        script(&wire).await;
-        wire.input.close();
-        let code = timeout(LIMIT, program).await.expect("the program ends in time");
-        life::shutdown(&t.app, false).expect("what the program holds is released");
-        assert_eq!(t.world.out.text(), "", "all that is said goes through the channel");
-        code.expect("the program does not panic").expect("run gives a code")
-    })
+    run(beside_program(t, script))
+}
+
+async fn beside_program(t: &T, script: impl AsyncFnOnce(&Wire)) -> i32 {
+    let app = t.app.clone();
+    let program = tokio::task::spawn_local(async move { kernel::run(&app, app.argv()).await });
+    let wire = t.app.state::<Wire>();
+    script(&wire).await;
+    wire.input.close();
+    let code = timeout(LIMIT, program).await.expect("the program ends in time");
+    life::shutdown(&t.app, false).expect("what the program holds is released");
+    assert_eq!(t.world.out.text(), "", "all that is said goes through the channel");
+    code.expect("the program does not panic").expect("run gives a code")
 }
 
 fn chat_folder(t: &T) -> PathBuf {
@@ -1258,6 +1260,111 @@ fn no_key_of_the_provider_reaches_the_front_end_or_the_chat() {
     let kept = std::fs::read_to_string(chat_folder(&t).join("scrollback.jsonl")).unwrap();
     assert!(kept.contains("[hidden]"), "{kept}");
     assert!(!sent.contains(KEY) && !kept.contains(KEY), "{sent} {kept}");
+}
+
+fn waiting(text: &str) -> FromWaja {
+    FromWaja::Waiting { text: text.into() }
+}
+
+#[test]
+fn an_overloaded_provider_is_waited_for_until_it_answers() {
+    let t = wired(vec![status(503, "busy"), status(503, "still busy"), chat_text("a")]);
+    // the clock moves on by itself while everybody waits
+    let code = run_paused(beside_program(&t, async |wire| {
+        wire.message("go");
+        wire.until("the front end is told", |sent| {
+            sent.contains(&waiting("test answered 503: still busy"))
+        })
+        .await;
+        assert_eq!(ends(&wire.sent()), 0);
+        tokio::time::sleep(Duration::from_secs(70)).await; // the next try comes after a minute
+        wire.ends(1).await;
+    }));
+    assert_eq!(code, 0);
+    let mut wanted = answered(Why::Message, "a");
+    wanted.insert(1, waiting("test answered 503: still busy"));
+    assert_eq!(t.app.state::<Wire>().sent()[1..], wanted);
+    // the chat keeps what a terminal session shows
+    let said = scrollback(&t);
+    let line = json!("test answered 503: still busy. Trying again until it answers; Ctrl+C stops.\n");
+    assert!(said.iter().any(|event| event["text"] == line), "{said:?}");
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn stop_ends_the_waiting_for_a_provider() {
+    let t = wired(Vec::new());
+    llm::set_transport(&t.app, Rc::new(Unreachable) as Rc<dyn Transport>);
+    front(&t, async |wire| {
+        wire.message("go");
+        let why = "test cannot be reached at http://model.test/v1: connection refused";
+        wire.until("the front end is told", |sent| sent.contains(&waiting(why)))
+            .await;
+        assert_eq!(wire.reply(2, "stop").await.1, 0);
+        wire.ends(1).await;
+        assert_eq!(wire.sent().last(), Some(&error("Interrupted")));
+        assert_eq!(wire.sent().iter().filter(|m| **m == waiting(why)).count(), 1);
+    });
+}
+
+/// A network that cannot be reached.
+struct Unreachable;
+
+impl Transport for Unreachable {
+    fn send(
+        &self,
+        _: waja_ai::HttpRequest,
+    ) -> LocalBoxFuture<'_, std::result::Result<waja_ai::HttpResponse, waja_ai::LlmError>> {
+        let down = waja_ai::LlmError::new(waja_ai::LlmErrorKind::Unavailable, "connection refused");
+        Box::pin(async move { Err(down) })
+    }
+}
+
+#[test]
+fn a_reply_that_breaks_off_comes_again_from_its_start() {
+    let mut broken = chat_text("so far");
+    broken.cut = Some(broken.body.find("\n\n").unwrap() + 2);
+    let t = wired(vec![
+        chat_text("one"),
+        broken,
+        chat_text("so far so good"),
+        chat_text("b"),
+    ]);
+    front(&t, async |wire| {
+        wire.turn("first").await;
+        wire.turn("go").await;
+        wire.turn("on").await;
+    });
+    let sent = t.app.state::<Wire>().sent();
+    let second = &sent[1 + answered(Why::Message, "one").len()..];
+    assert!(
+        matches!(&second[3], FromWaja::Waiting { text } if !text.contains("Ctrl")),
+        "{second:#?}"
+    );
+    // what no `usage` followed is void
+    let text = |text: &str| text.to_string();
+    let wanted = [
+        turn(Why::Message),
+        FromWaja::Delta { text: text("so far") },
+        FromWaja::Assistant { text: text("so far") },
+        second[3].clone(),
+        FromWaja::Delta {
+            text: text("so far so good"),
+        },
+        FromWaja::Usage(Map::new()),
+        FromWaja::Assistant {
+            text: text("so far so good"),
+        },
+        FromWaja::Done {},
+    ];
+    assert_eq!(second[..wanted.len()], wanted);
+    let told: Vec<(String, Value)> = conversation(&t, 3, 3);
+    assert_eq!(
+        told,
+        [user("go"), ("assistant".into(), json!("so far so good")), user("on")],
+        "the part is not in the conversation"
+    );
+    t.model.assert_exhausted();
 }
 
 #[test]
