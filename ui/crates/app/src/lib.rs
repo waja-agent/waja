@@ -5,6 +5,7 @@
 pub mod chat;
 pub mod demo;
 mod event;
+pub mod island;
 mod items;
 mod past;
 pub mod port;

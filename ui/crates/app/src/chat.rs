@@ -46,6 +46,9 @@ pub struct Chat {
     pub from: From,
     pub items: Items,
     pub work: Work,
+    /// The last turn that the user began, with a message, the queue or going on. One that `waja`
+    /// begins by itself takes nothing away from it.
+    pub turn: Option<Turn>,
     /// The questions that are open, in the order they came.
     pub asks: Vec<Ask>,
     pub draft: String,
@@ -84,6 +87,16 @@ pub enum Work {
     },
     /// The turn was told to stop, or its program to end.
     Stopping,
+}
+
+/// When a turn ran. One whose program did not live to begin it began and ended at once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turn {
+    /// A number of the app. A later turn has a higher one.
+    pub id: u64,
+    pub began: f64,
+    /// `None` while it runs, also when it was told to stop.
+    pub ended: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +141,7 @@ impl Chat {
             from,
             items: Items::default(),
             work: Work::Idle,
+            turn: None,
             asks: vec![],
             draft: String::new(),
             used: now,
@@ -403,7 +417,15 @@ impl Chat {
         } else {
             self.past.settles();
         }
-        self.rest();
+        self.rest(way.now);
+        if sent && ended.then.is_none() {
+            // no turn will begin with what was sent
+            self.turn = Some(Turn {
+                id: way.number(),
+                began: way.now,
+                ended: Some(way.now),
+            });
+        }
         match (ended.then, said) {
             (None | Some(Then::Nothing), _) if worked => self.trouble = Some(Trouble::Died),
             (Some(_), _) => {} // the app asked for it
@@ -449,7 +471,7 @@ impl Chat {
                 self.id = Some(id);
                 return new;
             }
-            FromWaja::Turn { why } => self.begin(why, way.now),
+            FromWaja::Turn { why } => self.begin(why, way),
             FromWaja::Delta { text } => {
                 self.answers();
                 self.items.piece(&text);
@@ -519,13 +541,21 @@ impl Chat {
         false
     }
 
-    fn begin(&mut self, why: Why, now: f64) {
+    fn begin(&mut self, why: Why, way: &mut Way) {
+        let now = way.now;
         if self.work != Work::Idle {
             self.end(now); // no turn begins within another
         }
         self.past.goes_on();
         if let Some(first) = self.program.begins(why) {
             self.takes(first);
+        }
+        if matches!(why, Why::Message | Why::Queue | Why::Continue) {
+            self.turn = Some(Turn {
+                id: way.number(),
+                began: now,
+                ended: None,
+            });
         }
         self.trouble = None;
         self.broken = false;
@@ -547,7 +577,7 @@ impl Chat {
         self.items.mark(unread, Sent::Lost);
         self.used = now;
         self.past.settles();
-        self.rest();
+        self.rest(now);
     }
 
     /// A turn takes a message.
@@ -557,8 +587,11 @@ impl Chat {
     }
 
     /// No turn runs, so nothing of one does.
-    fn rest(&mut self) {
+    fn rest(&mut self, now: f64) {
         self.work = Work::Idle;
+        if let Some(turn) = &mut self.turn {
+            turn.ended.get_or_insert(now);
+        }
         self.asks.clear();
         self.items.rest();
     }
