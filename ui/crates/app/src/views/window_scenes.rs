@@ -5,6 +5,7 @@ use waja_protocol::{Allow, ChatItem, KeyState, Query, Setup, decode_from, encode
 
 use super::setup::Moves;
 use super::sure::{Place, Sure};
+use super::unfit::Unfit;
 use super::window::Screen;
 use crate::chat::{From, Item, Slot};
 use crate::port::{Call, Incoming, Secret};
@@ -342,7 +343,17 @@ pub fn to_terminal(s: &mut Screen) {
 
 pub fn quit(s: &mut Screen) {
     works(s);
-    s.ask_to_quit(2);
+    s.ask_to_quit(2, false);
+}
+
+pub fn not_started(s: &mut Screen) {
+    s.unfit = Some(Unfit::Start(words::WAJA_TOO_SLOW.into()));
+}
+
+/// Nothing works, and a server that a chat has started runs on.
+pub fn quit_open(s: &mut Screen) {
+    answer(s);
+    s.ask_to_quit(0, true);
 }
 
 pub fn name(s: &mut Screen) {

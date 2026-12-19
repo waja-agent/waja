@@ -431,8 +431,11 @@ impl Shell {
                     if !self.fresh {
                         self.setup = None; // it is another one by now, and nobody knows which
                     }
-                    if !std::mem::take(&mut self.held).is_empty() {
+                    // at the first start nobody has asked for anything yet, so they are told unasked, once
+                    let silent = !self.told && !std::mem::replace(&mut self.complained, true);
+                    if !std::mem::take(&mut self.held).is_empty() || silent {
                         self.open_setup(way);
+                        self.leads |= silent; // it goes again when nothing is missing after all
                     }
                 }
             }

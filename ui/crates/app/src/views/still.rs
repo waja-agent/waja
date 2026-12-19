@@ -74,11 +74,11 @@ impl Still {
     }
 
     /// Takes a look at all buttons. The places are those of the frame that was drawn last, at `drawn`;
-    /// `covers` tells what something lies over at this moment.
-    pub fn look(&mut self, drawn: f64, now: f64, covers: impl Fn(&str, Place) -> bool) {
+    /// `covers` tells which ones something lies over at this moment.
+    pub fn look(&mut self, drawn: f64, now: f64, covers: impl Fn(&str) -> bool) {
         for (key, button) in &mut self.buttons {
             let place = button.seen();
-            let covered = place.is_some_and(|place| covers(key, place));
+            let covered = place.is_some() && covers(key);
             button.stands = place.map(|place| match button.stands {
                 // also when it has just been uncovered: that is seen in the next frame
                 _ if covered || button.covered => Stands {
@@ -204,11 +204,6 @@ impl Button {
 
 fn same(one: Place, other: Place) -> bool {
     one.iter().zip(other).all(|(one, other)| (one - other).abs() <= SAME)
-}
-
-/// Whether one lies over the other.
-pub fn overlap([x, y, w, h]: Place, [a, b, c, d]: Place) -> bool {
-    a < x + w && a + c > x && b < y + h && b + d > y
 }
 
 /// Hears every press in the window. It has to lie around everything, and inside whatever takes all

@@ -33,6 +33,22 @@ pub fn program(app: &Path, named: Option<PathBuf>) -> PathBuf {
     named.filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| waja(app))
 }
 
+/// What a program of the app gets of the environment, beside `PATH`. The rest may hold secrets.
+const NAMES: [&str; 7] = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "WAJA_HOME"];
+/// The language of programs when the app has none, as when it was started from Finder. Without one they
+/// know no letters but the English ones.
+const LANGUAGE: &str = "en_US.UTF-8";
+
+/// The environment of the programs of the app, as far as `of` tells it, but for `PATH`.
+pub fn children(of: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    let all = NAMES.iter().filter_map(|name| {
+        let value = of(name).filter(|value| !value.is_empty());
+        let value = value.or_else(|| (*name == "LANG").then(|| LANGUAGE.into()))?;
+        Some((name.to_string(), value))
+    });
+    all.collect()
+}
+
 /// What the shell runs. Its files may print anything around it, but not this mark.
 const ASK: &str = r#"printf "\036%s\036" "$PATH""#;
 const MARK: u8 = 0x1e;

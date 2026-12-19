@@ -10,7 +10,7 @@ use waja_app::card::{Card, card};
 use waja_app::chat::Slot;
 use waja_app::island::{Hands, Island, LEAVE, Touch, is_open, island, until};
 use waja_app::port::{Incoming, Link, Port};
-use waja_app::shell::{Action, Effect, Event, Settings, Shell};
+use waja_app::shell::{Action, Effect, Event, Places, Settings, Shell};
 use waja_app::views::island::{FOLD, Shown};
 
 use crate::folder;
@@ -41,12 +41,17 @@ pub enum Do {
     OpenLink(String),
     /// The window asks whether the chat is to be stopped for the terminal.
     AskToTerminal(Slot),
-    /// The window asks whether to quit while so many chats work. [`Do::Window`] comes with it.
-    AskToQuit(usize),
+    /// The window asks whether to quit while so many chats are `working`, or something runs in others that
+    /// was left `open` there. [`Do::Window`] comes with it.
+    AskToQuit {
+        working: usize,
+        open: bool,
+    },
     /// The window comes to the front, wherever it is.
     Window,
     /// These are the settings when the app starts again.
     Keep(Settings),
+    KeepPlaces(Places),
     /// Nothing of the app is seen any more. It ends as soon as its programs have.
     Leave,
     Quit,
@@ -340,7 +345,8 @@ impl Desk {
             (Effect::Keep(settings), _) => out.push(Do::Keep(settings)),
             (Effect::Copy(text), _) => out.push(Do::Copy(text)),
             (Effect::ShowWindow, _) => out.push(Do::Window),
-            (Effect::AskQuit { working }, _) => out.extend([Do::AskToQuit(working), Do::Window]),
+            (Effect::KeepPlaces(places), _) => out.push(Do::KeepPlaces(places)),
+            (Effect::AskQuit { working, open }, _) => out.extend([Do::AskToQuit { working, open }, Do::Window]),
             (Effect::OpenLink(url), _) => out.push(Do::OpenLink(url)),
             (Effect::AskToTerminal { slot }, _) => out.push(Do::AskToTerminal(slot)),
             (Effect::Quit, _) => {

@@ -41,7 +41,7 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool)
     };
     // a long note scrolls, and earlier where there is less room
     let note = |key, says: &str| parts::why(on, key, says, room).max_h(if size.1 < LOW { 44.0 } else { 84.0 });
-    let foot = chat.map(|chat| foot(chat, look, room, note));
+    let foot = chat.map(|chat| foot(s, chat, look, room, note));
     col()
         .w_full()
         .h_full()
@@ -271,7 +271,7 @@ pub(super) fn folder_dialog(tx: &mut Tx, then: impl FnOnce(&mut Screen, String, 
 // ---- between the conversation and the field ----
 
 /// What goes on, and what there is to be told of the chat as a whole.
-fn foot(chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static str, &str) -> El) -> El {
+fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static str, &str) -> El) -> El {
     let on = &look.window;
     let slot = chat.slot;
     let mut foot = col().key("foot").w_full().gap(6.0);
@@ -289,13 +289,18 @@ fn foot(chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static str, &str) -
         );
     }
     if chat.has_old_settings() && !chat.works() {
+        let key = format!("renew-{slot}");
+        let own = key.clone();
         let renew = parts::button(on, Kind::Plain, words::RENEW)
             .small()
             .on_press(move |s: &mut Screen, tx: &mut Tx| {
-                s.act(Action::Renew { slot }, tx);
-                s.back_to_field(tx);
+                if s.is_meant(&own, tx) {
+                    s.act(Action::Renew { slot }, tx);
+                    s.back_to_field(tx);
+                }
             })
             .build();
+        let renew = s.careful(renew, &key, None); // it ends what runs there
         let says = col()
             .grow(1.0)
             .w(0.0)

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use waja_app::port::{Call, Incoming, Link, Open, Port, Secret};
+use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_desktop::process::{Processes, check, threads};
 use waja_protocol::{Allow, FromWaja, ToWaja, encode_to};
@@ -830,9 +831,10 @@ fn a_call_waits_for_its_own_program_alone() {
 fn only_a_waja_of_this_version_is_taken() {
     let folder = Folder::new();
     let body = |answer: &str| format!("[ \"$*\" = 'pipe --check' ] || exit 1\n{answer}");
-    let answers = |answer: &str| check(&folder.script("waja", &body(answer)));
+    let one = Duration::from_secs(1); // it is tried once
+    let answers = |answer: &str| check(&folder.script("waja", &body(answer)), one);
     assert_eq!(answers("echo 'a note' >&2; echo hello; echo 'waja pipe 2'"), Ok(()));
-    let other = Err(words::WAJA_OTHER_VERSION.to_string());
+    let other = Err(Unfit::Files);
     for answer in [
         "echo 'waja pipe 1'",
         "echo 'waja pipe 20'",
@@ -843,9 +845,10 @@ fn only_a_waja_of_this_version_is_taken() {
     }
     assert_eq!(
         answers("echo 'waja pipe 2'; echo 'Error: broken' >&2; exit 1"),
-        Err("broken".into())
+        Err(Unfit::Start("broken".into())),
+        "it may work the next time"
     );
-    assert!(check(&folder.file("nothing")).is_err());
+    assert_eq!(check(&folder.file("nothing"), one), Err(Unfit::Files));
 }
 
 #[test]
@@ -853,20 +856,32 @@ fn a_check_that_hangs_is_given_up() {
     let folder = Folder::new();
     let program = folder.script("waja", "exec sleep 60");
     let start = Instant::now();
-    assert_eq!(check(&program), Err(words::WAJA_TOO_SLOW.into()));
+    let limit = Duration::from_secs(2);
+    assert_eq!(check(&program, limit), Err(Unfit::Start(words::WAJA_TOO_SLOW.into())));
     let took = start.elapsed();
-    assert!(
-        took >= Duration::from_secs(5) && took < Duration::from_millis(6500),
-        "{took:?}"
-    );
+    assert!(took >= limit && took < Duration::from_secs(10), "{took:?}");
     assert!(!alive(&folder.pids()[0]));
+}
+
+/// A Mac that is busy does not make a broken installation of it.
+#[test]
+fn a_waja_that_does_not_start_at_once_is_tried_again() {
+    let folder = Folder::new();
+    let body = r#"if mkdir "$here/first" 2>/dev/null; then echo 'Error: too many open files' >&2; exit 1; fi
+echo 'waja pipe 2'"#;
+    assert_eq!(check(&folder.script("waja", body), LIMIT), Ok(()));
+    assert_eq!(folder.pids().len(), 2);
+    // and one that takes its time is waited for
+    let slow = folder.script("slow", "sleep 1.5\necho 'waja pipe 2'");
+    assert_eq!(check(&slow, LIMIT), Ok(()));
+    assert_eq!(folder.pids().len(), 3, "it was started once");
 }
 
 #[test]
 fn a_check_leaves_no_folder() {
     let folder = Folder::new();
     let body = r#"echo "$WAJA_HOME" > "$here/home"; pwd > "$here/pwd"; ls -A "$WAJA_HOME" >> "$here/home"; echo 'waja pipe 2'"#;
-    assert_eq!(check(&folder.script("waja", body)), Ok(()));
+    assert_eq!(check(&folder.script("waja", body), LIMIT), Ok(()));
     let home = folder.read("home");
     assert_eq!(home.lines().count(), 1, "an empty home: {home:?}");
     assert!(!Path::new(home.trim_end()).exists(), "{home}");

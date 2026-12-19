@@ -96,6 +96,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::GoOn { .. } => "go on",
         Action::Rename { .. } => "rename",
         Action::Delete { .. } => "delete",
+        Action::Look { .. } => "look",
         Action::ToTerminal { .. } => "to terminal",
         Action::ToTerminalNow { .. } => "to terminal now",
         Action::Trust { .. } => "trust",

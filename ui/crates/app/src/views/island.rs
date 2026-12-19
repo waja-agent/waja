@@ -264,7 +264,7 @@ impl IslandScreen {
     /// Whether the buttons have stood long enough where they are drawn now.
     fn stands(&mut self, tx: &Tx) -> bool {
         let now = self.now(tx);
-        self.still.look(now, now, |_, _| false); // nothing ever lies over the island
+        self.still.look(now, now, |_| false); // nothing ever lies over the island
         self.still.rests(now)
     }
 

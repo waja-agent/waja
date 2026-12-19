@@ -5,7 +5,7 @@
 //! neither a step that runs nor a question outlives its program here, and none can be taken for one
 //! of the next.
 
-use waja_protocol::{self as protocol, Allow, FolderItem, FromWaja, ToWaja, Transcript, Why};
+use waja_protocol::{self as protocol, Allow, FolderItem, FromWaja, StepState, ToWaja, Transcript, Why};
 
 use crate::event::Way;
 pub use crate::items::{Item, Items, Sent};
@@ -18,6 +18,10 @@ pub type Slot = u64;
 
 /// For how long a chat counts as in use: the island goes on with it, and its program stays.
 pub const IN_USE: f64 = 600.0;
+
+/// For how long a question to the user waits for the word of a program whether something runs in its
+/// terminals.
+const LOOKS: f64 = 1.0;
 
 /// What `waja` answers when nothing runs in the terminals of a chat.
 const NOTHING_RUNS: &str = "No running terminals";
@@ -66,6 +70,11 @@ pub struct Chat {
     /// The project folders at and above `cwd`, as far as they were asked for.
     pub folders: Vec<FolderItem>,
     program: Program,
+    /// Whether something was left running in the terminals of its program, as far as that is known.
+    left: bool,
+    /// The number of the command that asks what runs there, and since when, while a question to the user
+    /// waits for it.
+    look: Option<(u64, f64)>,
     /// The messages of the user that the program was not given yet, and `continue`, in their order.
     waiting: Vec<ToWaja>,
     past: Past,
@@ -154,6 +163,8 @@ impl Chat {
             broken: false,
             folders: vec![],
             program: Program::None,
+            left: false,
+            look: None,
             waiting: vec![],
             past: Past::new(true),
             gone: 0,
@@ -187,6 +198,17 @@ impl Chat {
     /// [`Action::Renew`](crate::shell::Action::Renew) ends it.
     pub fn has_old_settings(&self) -> bool {
         self.program.has_old_settings()
+    }
+
+    /// Whether something runs in its terminals that ends with its program, as far as that is known. The
+    /// turn that began it is over.
+    pub fn leaves_open(&self) -> bool {
+        self.left && self.has_program()
+    }
+
+    /// Whether its program was asked for that, and has not answered yet.
+    pub fn is_looked_at(&self) -> bool {
+        self.look.is_some()
     }
 
     pub fn in_use(&self, now: f64) -> bool {
@@ -392,6 +414,15 @@ impl Chat {
         self.program.outdate(distrusted);
     }
 
+    /// Asks an idle program what runs in its terminals, before the user is asked whether it may end: what
+    /// was left there may have ended long ago.
+    pub(crate) fn look(&mut self, way: &mut Way) {
+        if self.look.is_none() && self.rests() {
+            let number = self.program.command(self.slot, "terminals".into(), way);
+            self.look = number.map(|number| (number, way.now));
+        }
+    }
+
     /// Ends a program with old settings, whatever runs in its terminals.
     pub(crate) fn renew(&mut self, way: &mut Way) {
         if self.has_old_settings() && self.rests() && !self.program.is_closing() {
@@ -408,7 +439,8 @@ impl Chat {
 
     /// When [`tick`](Chat::tick) does something next.
     pub(crate) fn until(&self) -> Option<f64> {
-        let times = [self.due(), self.program.answers_until()];
+        let looks = self.look.map(|(_, since)| since + LOOKS);
+        let times = [self.due(), self.program.answers_until(), looks];
         times.into_iter().flatten().min_by(f64::total_cmp)
     }
 
@@ -416,6 +448,7 @@ impl Chat {
     /// of what goes on behind a step that is `open`.
     pub(crate) fn tick(&mut self, way: &mut Way) {
         self.program.tick(way.now);
+        self.look.take_if(|(_, since)| way.now >= *since + LOOKS);
         if self.due().is_some_and(|due| way.now >= due)
             && let Some(number) = self.program.command(self.slot, "terminals".into(), way)
         {
@@ -427,6 +460,7 @@ impl Chat {
     pub(crate) fn gone(&mut self, said: Option<String>, way: &mut Way) -> Option<Gone> {
         let sent = self.program.has_mail();
         let ended = self.program.gone()?;
+        (self.left, self.look) = (false, None);
         self.gone = way.next;
         self.items.mark(ended.unread, Sent::Lost);
         let worked = self.work != Work::Idle;
@@ -508,6 +542,7 @@ impl Chat {
             }
             FromWaja::Step(step) => {
                 self.answers();
+                self.left |= step.state == StepState::Open;
                 let begins = self.items.step(step);
                 let running = self.items.running().unwrap_or_default();
                 if let Work::Busy { steps, now, .. } = &mut self.work {
@@ -638,15 +673,21 @@ impl Chat {
 
     /// What became of a command. True when the chat has another name now.
     fn replied(&mut self, number: u64, output: &str, code: i32, way: &mut Way) -> bool {
-        match self.program.replied(number) {
+        let nothing = code == 0 && output == NOTHING_RUNS;
+        let looked = self.look.take_if(|(look, _)| *look == number).is_some();
+        let replied = self.program.replied(number);
+        if code == 0 && (looked || matches!(replied, Replied::Terminals | Replied::MayGo)) {
+            self.left = !nothing;
+        }
+        match replied {
             Replied::Rename if code == 0 => return true,
             Replied::Rename => self.note = Some(output.strip_prefix("Error: ").unwrap_or(output).to_string()),
             Replied::Terminals => {
-                if code == 0 && output == NOTHING_RUNS && !self.works() && self.rests() {
+                if nothing && !self.works() && self.rests() {
                     self.let_go(way);
                 }
             }
-            Replied::MayGo if code == 0 && output == NOTHING_RUNS => {
+            Replied::MayGo if nothing => {
                 if self.rests() {
                     self.let_go(way);
                 } else {
@@ -694,6 +735,9 @@ impl Chat {
         let lost = self.items.not_there(&told.items, &past.open);
         self.items.mark(lost, Sent::Lost);
         if past.replaces {
+            // an answer is the end of a turn: without one it was broken off, and nobody here has seen it
+            let last = told.items.last();
+            self.broken = matches!(last, Some(protocol::Item::User { .. } | protocol::Item::Step { .. }));
             let waiting = self.waiting.iter().filter_map(|message| match message {
                 ToWaja::Message { id, .. } => Some(*id),
                 _ => None,

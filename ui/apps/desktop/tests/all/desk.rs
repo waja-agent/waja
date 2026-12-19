@@ -444,7 +444,8 @@ fn brief(what: &Do) -> String {
         Do::Copy(text) => format!("copy {text}"),
         Do::OpenLink(url) => format!("link {url}"),
         Do::AskToTerminal(slot) => format!("ask to terminal {slot}"),
-        Do::AskToQuit(working) => format!("ask to quit {working}"),
+        Do::AskToQuit { working, open } => format!("ask to quit {working} {open}"),
+        Do::KeepPlaces(places) => format!("keep {places:?}"),
         Do::Window => "window".into(),
         Do::Keep(settings) => format!("keep {} {}", settings.folder, settings.every),
         Do::Leave => "leave".into(),
@@ -664,7 +665,7 @@ fn quitting_asks_in_the_window_while_something_works() {
     b.did();
     b.act(Action::AskQuit);
     let did = b.did();
-    assert!(did.contains(&"ask to quit 1".to_string()), "{did:?}");
+    assert!(did.contains(&"ask to quit 1 false".to_string()), "{did:?}");
     assert!(did.contains(&"window".to_string()) && !did.contains(&"quit".to_string()));
     assert_ne!(b.shows(), Island::Panel, "the window has the keyboard");
     assert!(!b.said().contains(&"0 closes".to_string()), "nobody has said yes");
@@ -1873,6 +1874,10 @@ fn at_rest_nothing_wakes_up() {
     b.said();
     b.gone(0, None);
     assert_eq!(b.desk.until(), None);
+    assert!(b.wait(100_000.0).is_empty());
+    // nor while the window is open
+    b.act(Action::Page(Page::Chat));
+    b.wait(1.0);
     assert!(b.wait(100_000.0).is_empty());
 }
 

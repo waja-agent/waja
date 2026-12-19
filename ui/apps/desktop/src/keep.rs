@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use waja_app::shell::Settings;
+use waja_app::shell::{Places, Settings};
 
 use crate::screen::Frame;
 
@@ -20,8 +20,20 @@ const LOOK: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
     pub settings: Settings,
+    /// The names of providers and the places that their keys were given for.
+    pub places: Places,
     /// Where the window was, and how large. `None` before it was open once.
     pub window: Option<Frame>,
+}
+
+impl From<Settings> for Kept {
+    fn from(settings: Settings) -> Kept {
+        Kept {
+            settings,
+            places: Places::new(),
+            window: None,
+        }
+    }
 }
 
 /// What stands in the file. What cannot be read there is as at the first start, with `folder`, and the
@@ -31,6 +43,8 @@ pub fn read(path: &Path, folder: &str) -> Kept {
     let all: Value = serde_json::from_slice(&text).unwrap_or_default();
     let own = all["folder"].as_str().filter(|folder| !folder.is_empty());
     let made = all["made"] == true && own.is_some_and(is_there);
+    let places = all["places"].as_object().into_iter().flatten();
+    let places = places.filter_map(|(name, place)| Some((name.clone(), place.as_str()?.to_string())));
     let sides = ["x", "y", "width", "height"].map(|side| all["window"][side].as_f64());
     Kept {
         settings: Settings {
@@ -38,6 +52,7 @@ pub fn read(path: &Path, folder: &str) -> Kept {
             every: all["every"] == true,
             made,
         },
+        places: places.collect(),
         window: match sides {
             [Some(x), Some(y), Some(width), Some(height)] => Some([x, y, width, height]),
             _ => None,
@@ -57,6 +72,9 @@ fn is_there(folder: &str) -> bool {
 pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     let Settings { folder, every, made } = &kept.settings;
     let mut all = json!({ "folder": folder, "every": every, "made": made });
+    if !kept.places.is_empty() {
+        all["places"] = json!(kept.places);
+    }
     if let Some([x, y, width, height]) = kept.window {
         all["window"] = json!({ "x": x, "y": y, "width": width, "height": height });
     }

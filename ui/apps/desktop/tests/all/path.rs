@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use waja_desktop::path::{path, waja};
+use waja_desktop::path::{children, path, waja};
 
 use crate::{Folder, LIMIT, alive, until};
 
@@ -27,6 +27,41 @@ fn the_path_is_read_past_what_a_shell_prints() {
     assert_eq!(path(&shell, LIMIT).as_deref(), Some("/opt/my tools/bin:/usr/bin:/bin"));
     assert_eq!(folder.read("args"), "-l\n-i\n-c\nprintf \"\\036%s\\036\" \"$PATH\"\n");
     assert!(!alive(&folder.pids()[0]), "the shell was waited for");
+}
+
+/// An app that was started from Finder has no language, and without one programs know no Thai letter.
+#[test]
+fn the_programs_of_the_app_get_a_language_and_no_secret() {
+    let given = |all: &[(&str, &str)]| {
+        let all: Vec<(String, String)> = crate::pairs(all);
+        children(|name| {
+            all.iter()
+                .find(|(given, _)| given == name)
+                .map(|(_, value)| value.clone())
+        })
+    };
+    let language = |all: &[(&str, &str)]| {
+        let given = given(all);
+        let mut language = given.iter().filter(|(name, _)| name == "LANG");
+        let (_, value) = language.next().expect("there is one").clone();
+        assert!(language.next().is_none(), "and only one");
+        value
+    };
+    assert_eq!(language(&[("HOME", "/home/me")]), "en_US.UTF-8");
+    assert_eq!(language(&[("LANG", "")]), "en_US.UTF-8");
+    assert_eq!(
+        language(&[("LANG", "th_TH.UTF-8")]),
+        "th_TH.UTF-8",
+        "that of the user stays"
+    );
+    let all = given(&[
+        ("HOME", "/home/me"),
+        ("SECRET_KEY", "x"),
+        ("PATH", "/bin"),
+        ("WAJA_HOME", "/w"),
+    ]);
+    let names: Vec<&str> = all.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["HOME", "LANG", "WAJA_HOME"]);
 }
 
 #[test]

@@ -4,7 +4,7 @@ use waja_protocol::{Allow, ToWaja};
 
 use crate::chat::{From, Slot};
 use crate::port::{Call, Incoming, Open, Secret};
-use crate::shell::Settings;
+use crate::shell::{Places, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -118,7 +118,13 @@ pub enum Action {
     Delete {
         chat: String,
     },
-    /// Goes on with a chat in a terminal. One that works is asked about first.
+    /// Asks the program of a chat what runs in its terminals. The user is about to be asked whether it may
+    /// end: see [`Chat::is_looked_at`](crate::chat::Chat::is_looked_at).
+    Look {
+        slot: Slot,
+    },
+    /// Goes on with a chat in a terminal. One that works, or in which something runs, is asked about
+    /// first.
     ToTerminal {
         slot: Slot,
     },
@@ -166,7 +172,7 @@ pub enum Action {
     },
     /// Opens a page of the window. The one of the setup asks for what it shows, each time.
     Page(Page),
-    /// The user wants to quit. When something works they are asked first.
+    /// The user wants to quit. When something works or was left running they are asked first.
     AskQuit,
     Quit,
 }
@@ -209,9 +215,14 @@ pub enum Effect {
     OpenLink(String),
     /// The window is wanted on the screen. It may be there already.
     ShowWindow,
-    /// Asks the user whether to quit while so many chats work, and then for [`Action::Quit`].
+    /// The providers whose key may not go to their address yet, each with the place that it was given for.
+    /// They are to be there when the app starts again: see [`Shell::with_places`](crate::shell::Shell).
+    KeepPlaces(Places),
+    /// Asks the user whether to quit while so many chats are `working`, or something runs on in the
+    /// terminals of others that was left `open` there, and then for [`Action::Quit`].
     AskQuit {
         working: usize,
+        open: bool,
     },
     /// Asks the user whether to stop the chat, and then for [`Action::ToTerminalNow`].
     AskToTerminal {

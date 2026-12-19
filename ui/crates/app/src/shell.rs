@@ -41,6 +41,9 @@ pub struct Settings {
     pub made: bool,
 }
 
+/// Names of providers, and for each the place that its key was given for: see [`address::origin`].
+pub type Places = BTreeMap<String, String>;
+
 /// Why nothing can be sent to a chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Closed {
@@ -90,8 +93,8 @@ pub struct Shell {
     told: bool,
     fresh: bool,
     /// The providers whose address was changed while nobody has said yet that their key may go there, and
-    /// the place that it was given for: see [`address::origin`]. No program starts that could carry it.
-    strange: BTreeMap<String, String>,
+    /// the place that it was given for. No program starts that could carry it.
+    strange: Places,
     providers: Vec<ProviderItem>,
     /// `None` until they were told for the provider as it is now.
     models: Option<Vec<String>>,
@@ -105,6 +108,10 @@ pub struct Shell {
     leads: bool,
     calls: Calls,
     failed: Failed,
+    /// Whether the user was told that nobody knows how `waja` is set.
+    complained: bool,
+    /// Whether the user is to be asked about quitting, as soon as it is known what runs.
+    asks_quit: bool,
     quit: Quit,
 }
 
@@ -128,7 +135,7 @@ impl Shell {
             setup: None,
             told: false,
             fresh: true,
-            strange: BTreeMap::new(),
+            strange: Places::new(),
             providers: vec![],
             models: None,
             setup_note: None,
@@ -137,8 +144,16 @@ impl Shell {
             leads: false,
             calls: Calls::default(),
             failed: Failed::default(),
+            complained: false,
+            asks_quit: false,
             quit: Quit::No,
         }
+    }
+
+    /// With what [`Effect::KeepPlaces`] gave the last time.
+    pub fn with_places(mut self, places: Places) -> Shell {
+        self.strange = places;
+        self
     }
 
     // ---- what the screens read ----
@@ -374,7 +389,7 @@ impl Shell {
         if self.quit == Quit::Done || (self.quit == Quit::Closing && !ends) {
             return vec![]; // nothing begins any more
         }
-        let before = self.settings.clone();
+        let before = (self.settings.clone(), self.strange.clone());
         let mut way = Way {
             now,
             every: self.settings.every,
@@ -399,6 +414,9 @@ impl Shell {
                 }
             }
         }
+        if self.asks_quit && !self.chats.iter().any(Chat::is_looked_at) {
+            self.quit_or_ask(&mut way);
+        }
         if let Some((id, since)) = self.wanted.take() {
             self.pick(id, since, &mut way);
         }
@@ -415,8 +433,11 @@ impl Shell {
         for slot in asks {
             self.ask(Question::Past(slot), &mut way);
         }
-        if self.settings != before {
+        if self.settings != before.0 {
             way.effects.push(Effect::Keep(self.settings.clone()));
+        }
+        if self.strange != before.1 {
+            way.effects.push(Effect::KeepPlaces(self.strange.clone()));
         }
         if self.quit == Quit::Closing && !self.chats.iter().any(Chat::has_program) && !self.calls.change() {
             self.quit = Quit::Done;
@@ -500,6 +521,11 @@ impl Shell {
             }
             Action::Rename { chat, title } => self.rename(chat, title, way),
             Action::Delete { chat } => self.delete(chat, way),
+            Action::Look { slot } => {
+                if let Some(chat) = self.chat_mut(slot) {
+                    chat.look(way);
+                }
+            }
             Action::ToTerminal { slot } => self.go_to_terminal(slot, false, way),
             Action::ToTerminalNow { slot } => self.go_to_terminal(slot, true, way),
             Action::Trust { folder, on } => {
@@ -562,12 +588,10 @@ impl Shell {
                 way.effects.push(Effect::ShowWindow);
             }
             Action::AskQuit => {
-                let working = self.chats.iter().filter(|chat| chat.works()).count();
-                if working > 0 {
-                    way.effects.push(Effect::AskQuit { working });
-                } else {
-                    self.close_all(way);
+                for chat in &mut self.chats {
+                    chat.look(way);
                 }
+                self.asks_quit = true;
             }
             Action::Quit => self.close_all(way),
         }
@@ -771,7 +795,7 @@ impl Shell {
         if chat.id.is_none() || self.leaves(chat) {
             return;
         }
-        if chat.works() && !sure {
+        if (chat.works() || chat.leaves_open()) && !sure {
             way.effects.push(Effect::AskToTerminal { slot });
             return;
         }
@@ -797,6 +821,18 @@ impl Shell {
                 way.effects.push(Effect::Copy(line));
             }
             Then::Delete => self.delete_now(id, way),
+        }
+    }
+
+    /// It is known now what would end with the app.
+    fn quit_or_ask(&mut self, way: &mut Way) {
+        self.asks_quit = false;
+        let working = self.chats.iter().filter(|chat| chat.works()).count();
+        let open = self.chats.iter().any(|chat| chat.leaves_open() && !chat.works());
+        if working > 0 || open {
+            way.effects.push(Effect::AskQuit { working, open });
+        } else {
+            self.close_all(way);
         }
     }
 

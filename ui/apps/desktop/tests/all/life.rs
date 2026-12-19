@@ -3,6 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -14,6 +15,7 @@ use waja_app::port::{Incoming, Secret};
 use waja_app::shell::{Action, Event, Page, Settings, Shell};
 use waja_app::views::island::{self, FADES, FOLDS, IslandScreen, OPENS, Rect, grow};
 use waja_app::views::island_scenes;
+use waja_app::views::unfit::Unfit;
 use waja_app::{look, words};
 use waja_desktop::desk::{Desk, Do};
 use waja_desktop::keep::{self, Kept};
@@ -281,19 +283,18 @@ fn kept(folder: &str) -> Kept {
             every: true,
             made: true,
         },
+        places: [("custom".to_string(), "https://old.example".to_string())].into(),
         window: Some([40.0, 60.5, 900.0, 600.0]),
     }
 }
 
 fn defaults() -> Kept {
-    Kept {
-        settings: Settings {
-            folder: "/home/me/Waja".into(),
-            every: false,
-            made: false,
-        },
-        window: None,
-    }
+    let settings = Settings {
+        folder: "/home/me/Waja".into(),
+        every: false,
+        made: false,
+    };
+    settings.into()
 }
 
 #[test]
@@ -380,18 +381,18 @@ fn a_folder_that_is_gone_is_confirmed_again() {
 fn another_version_of_waja_is_not_used() {
     let folder = Folder::new();
     let old = folder.script("old", "echo 'waja pipe 1'");
-    assert!(check(&old).is_err());
-    assert!(check(&folder.file("missing")).is_err());
+    assert_eq!(check(&old, crate::LIMIT), Err(Unfit::Files), "and not tried again");
+    assert_eq!(check(&folder.file("missing"), crate::LIMIT), Err(Unfit::Files));
     let good = folder.script("good", "echo 'waja pipe 2'");
-    assert_eq!(check(&good), Ok(()));
+    assert_eq!(check(&good, crate::LIMIT), Ok(()));
     // the window says so, and there is no island, whatever is pressed
     let script = json!([
         { "t": 1.0, "shortcut": "alt+space" },
         { "t": 2.0, "window": WINDOW, "type": "key", "name": "a" },
     ]);
     let broken = |window: &str| {
-        let app = overlay::app(defaults().settings, "/waja".into(), "/home/me".into(), clock());
-        overlay::broken(&app.handle());
+        let app = overlay::app(defaults(), "/waja".into(), "/home/me".into(), clock());
+        overlay::unfit(&app.handle(), Unfit::Files);
         play(window, app, &script, 3.0)
     };
     let seen = broken(WINDOW);
@@ -404,6 +405,26 @@ fn another_version_of_waja_is_not_used() {
     let seen = broken(ISLAND);
     assert!(!seen.words.contains(&words::TELL_HINT.to_string()), "{:?}", seen.words);
     assert!(!seen.keys.contains(&"island".to_string()), "{:?}", seen.keys);
+}
+
+/// It may work the next time, so it can be tried again in the window, and then the island is there.
+#[test]
+fn an_app_that_did_not_start_is_started_again() {
+    let app = overlay::app(defaults(), "/waja".into(), "/home/me".into(), clock());
+    let (handle, tries) = (app.handle(), Arc::new(AtomicUsize::new(0)));
+    let count = tries.clone();
+    let start = move || match count.fetch_add(1, Ordering::SeqCst) {
+        0 => overlay::unfit(&handle, Unfit::Start("too many open files".into())),
+        _ => overlay::begin(&handle, Arc::new(waja_app::demo::Demo)),
+    };
+    overlay::start(&app.handle(), Box::new(start));
+    let script = json!([
+        { "t": 2.0, "window": WINDOW, "type": "tap", "key": "try-again" },
+        { "t": 3.0, "shortcut": "alt+space" },
+    ]);
+    let seen = play(ISLAND, app, &script, 4.0);
+    assert_eq!(tries.load(Ordering::SeqCst), 2);
+    assert!(seen.keys.contains(&"island".to_string()), "{:?}", seen.keys);
 }
 
 /// Only who makes the app can name another program.
@@ -516,7 +537,10 @@ while read -r line; do :; done"#
     real.until(|shell, _| working(shell) == 3);
     let asked = real.act(Action::AskQuit);
     assert!(
-        asked.contains(&Do::AskToQuit(3)) && asked.contains(&Do::Window),
+        asked.contains(&Do::AskToQuit {
+            working: 3,
+            open: false
+        }) && asked.contains(&Do::Window),
         "{asked:?}"
     );
     assert!(!asked.contains(&Do::Quit));
@@ -666,11 +690,14 @@ fn app(folder: &Folder, window: Option<[f64; 4]>) -> rune::App<waja_app::Screen>
         every: false,
         made: true,
     };
-    let app = overlay::app(settings, "/waja".into(), "/home/me".into(), clock());
+    let kept = Kept {
+        window,
+        ..settings.into()
+    };
+    let app = overlay::app(kept, "/waja".into(), "/home/me".into(), clock());
     let files = Files {
         settings: folder.file("settings.json"),
         log: Log::new(folder.file("Waja.log")),
-        window,
     };
     overlay::files(&app.handle(), files);
     overlay::begin(&app.handle(), Arc::new(waja_app::demo::Demo));
@@ -761,6 +788,26 @@ fn quitting_with_work_asks_in_the_window() {
         !window(&goes, WINDOW).0 && !window(&goes, ISLAND).0,
         "nothing of it is seen"
     );
+}
+
+/// A message may have been sent while the app was still trying to start. The page that says why it did
+/// not draws no question, and nothing runs behind it.
+#[test]
+fn an_app_that_could_not_start_quits_without_a_question() {
+    let folder = Folder::new();
+    let quits = json!([{ "t": 4.0, "window": WINDOW, "quit_request": true }]);
+    let seen = |at: f64| {
+        let app = app(&folder, None);
+        app.handle().update(|s, tx| {
+            let text = "ลบ build".into();
+            s.on(Event::User(Action::TypeIsland { text }), tx);
+            s.on(Event::User(Action::Send { from: From::Island }), tx);
+        });
+        overlay::unfit(&app.handle(), Unfit::Files);
+        play(WINDOW, app, &quits, at)
+    };
+    assert!(window(&seen(3.5), WINDOW).0, "the page is there");
+    assert!(!window(&seen(8.5), WINDOW).0, "and goes");
 }
 
 /// The panel may close and open again faster than the overlay goes and comes to lose the keyboard.

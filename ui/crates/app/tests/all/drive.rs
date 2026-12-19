@@ -168,11 +168,12 @@ pub fn opened(effects: &[Effect]) -> Slot {
 
 /// What is to be done, in a word or two each.
 pub fn brief(effects: &[Effect]) -> Vec<String> {
-    effects.iter().map(word).collect()
+    effects.iter().filter_map(word).collect()
 }
 
-fn word(effect: &Effect) -> String {
-    match effect {
+/// `None` for what is kept of places: that follows each change of an address, and has a test of its own.
+fn word(effect: &Effect) -> Option<String> {
+    Some(match effect {
         Effect::Open { open, .. } => {
             let every = if open.every { " every" } else { "" };
             format!("open {} in {}{every}", open.chat.as_deref().unwrap_or("new"), open.cwd)
@@ -189,11 +190,13 @@ fn word(effect: &Effect) -> String {
         Effect::OpenLink(url) => format!("link {url}"),
         Effect::MakeFolder { path } => format!("make {path}"),
         Effect::Keep(_) => "keep".into(),
+        Effect::KeepPlaces(_) => return None,
         Effect::ShowWindow => "show".into(),
-        Effect::AskQuit { working } => format!("ask quit {working}"),
+        Effect::AskQuit { working, open: false } => format!("ask quit {working}"),
+        Effect::AskQuit { working, .. } => format!("ask quit {working} and what is open"),
         Effect::AskToTerminal { .. } => "ask to terminal".into(),
         Effect::Quit => "quit".into(),
-    }
+    })
 }
 
 fn called(call: &Call) -> String {

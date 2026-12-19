@@ -72,7 +72,7 @@ fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End
     // come by the time Rune wakes it up.
     let began = Instant::now();
     let clock = Box::new(move || began.elapsed().as_secs_f64() * 100.0);
-    let app = overlay::app(settings, "/waja".into(), "/home/me".into(), clock);
+    let app = overlay::app(settings.into(), "/waja".into(), "/home/me".into(), clock);
     let sent = Arc::new(Mutex::new(Vec::new()));
     overlay::begin(&app.handle(), Arc::new(Heard(sent.clone())));
     if let Some(event) = begins {

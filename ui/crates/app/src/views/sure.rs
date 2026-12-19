@@ -51,12 +51,13 @@ pub enum Sure {
     },
     ToTerminal {
         id: String,
-        /// Whether the chat works, so that this stops it.
+        /// Whether the chat works or something runs in its terminals, so that this stops it.
         stops: bool,
     },
-    /// To quit, while so many chats work.
+    /// To quit, while so many chats work, or something runs in the terminals of others.
     Quit {
         working: usize,
+        open: bool,
     },
 }
 
@@ -169,9 +170,34 @@ impl Screen {
 
     // ---- what is asked first ----
 
-    /// The shell wants to know whether to quit while so many chats work.
-    pub fn ask_to_quit(&mut self, working: usize) {
-        self.sure = Some(Sure::Quit { working });
+    /// The shell wants to know whether to quit while so many chats work, or something runs in others.
+    pub fn ask_to_quit(&mut self, working: usize, open: bool) {
+        self.sure = Some(Sure::Quit { working, open });
+    }
+
+    /// Asks this as soon as it is known whether something runs in the terminals of its chat.
+    fn asks_soon(&mut self, sure: Sure, tx: &mut Tx) {
+        let slot = sure.chat().and_then(|id| self.chat_of(id)).map(|chat| chat.slot);
+        self.soon = Some(sure);
+        match slot {
+            Some(slot) => self.act(Action::Look { slot }, tx),
+            None => self.comes_to_ask(),
+        }
+    }
+
+    /// Something has happened: it may be known now.
+    pub(super) fn comes_to_ask(&mut self) {
+        let Some(mut sure) = self.soon.take() else { return };
+        let chat = sure.chat().and_then(|id| self.chat_of(id));
+        if chat.is_some_and(Chat::is_looked_at) {
+            self.soon = Some(sure);
+            return;
+        }
+        let runs = chat.is_some_and(|chat| chat.works() || chat.leaves_open());
+        if let Sure::ToTerminal { stops, .. } = &mut sure {
+            *stops = runs;
+        }
+        self.sure = Some(sure);
     }
 
     /// The window has closed, and with it the question whether to quit.
@@ -179,16 +205,15 @@ impl Screen {
         self.sure.take_if(|sure| matches!(sure, Sure::Quit { .. }));
     }
 
-    fn ask_before_deleting(&mut self) {
+    fn ask_before_deleting(&mut self, tx: &mut Tx) {
         if let Some(Menu { id, .. }) = self.menu.take() {
-            self.sure = Some(Sure::Delete { id });
+            self.asks_soon(Sure::Delete { id }, tx);
         }
     }
 
-    fn ask_before_the_terminal(&mut self) {
+    fn ask_before_the_terminal(&mut self, tx: &mut Tx) {
         if let Some(Menu { id, .. }) = self.menu.take() {
-            let stops = self.chat_of(&id).is_some_and(Chat::works);
-            self.sure = Some(Sure::ToTerminal { id, stops });
+            self.asks_soon(Sure::ToTerminal { id, stops: false }, tx);
         }
     }
 
@@ -253,7 +278,7 @@ pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     if !s.is_elsewhere(&menu.id) {
         all = all.item(
             item(words::TO_TERMINAL, &icons::TERMINAL)
-                .on_select_tx(|s: &mut Screen, _: &mut Tx| s.ask_before_the_terminal()),
+                .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.ask_before_the_terminal(tx)),
         );
     }
     all.separator()
@@ -261,7 +286,7 @@ pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             MenuItem::new(words::DELETE)
                 .lead(parts::icon(&icons::DELETE, on.bad))
                 .danger(true)
-                .on_select_tx(|s: &mut Screen, _: &mut Tx| s.ask_before_deleting()),
+                .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.ask_before_deleting(tx)),
         )
         .build_overlay(&on.kit, over);
 }
@@ -303,22 +328,30 @@ pub fn name_field(on: &Ground, naming: &Naming) -> El {
 
 pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let Some(sure) = s.asks() else { return };
+    let of = sure.chat().and_then(|id| s.chat_of(id));
+    let works = of.is_some_and(Chat::works);
+    // a chat that works says so, and that tells enough
+    let open = (!works && of.is_some_and(Chat::leaves_open)).then_some(words::OPEN_STOPS);
     let (title, says, kind, name) = match sure {
-        Sure::Delete { id } => {
-            let works = s.chat_of(id).is_some_and(Chat::works);
-            let says = [Some(words::DELETE_MEANS), works.then_some(words::DELETE_STOPS)];
+        Sure::Delete { .. } => {
+            let stops = works.then_some(words::DELETE_STOPS).or(open);
+            let says = [Some(words::DELETE_MEANS), stops];
             (words::DELETE_ASKS.to_string(), says, Kind::Danger, words::DELETE)
         }
         Sure::ToTerminal { stops, .. } => {
             let (more, name) = if *stops {
-                (words::TERMINAL_STOPS, words::STOP_AND_COPY)
+                (open.unwrap_or(words::TERMINAL_STOPS), words::STOP_AND_COPY)
             } else {
                 (words::TERMINAL_COPIES, words::COPY_COMMAND)
             };
             let says = [Some(words::TERMINAL_MEANS), Some(more)];
             (words::TERMINAL_ASKS.to_string(), says, Kind::First, name)
         }
-        Sure::Quit { working } => (words::quit_stops(*working), [None, None], Kind::Danger, words::QUIT_NOW),
+        Sure::Quit { working: 0, .. } => (words::OPEN_STOPS.into(), [None, None], Kind::Danger, words::QUIT_NOW),
+        Sure::Quit { working, open } => {
+            let says = [open.then_some(words::OPEN_STOPS), None];
+            (words::quit_stops(*working), says, Kind::Danger, words::QUIT_NOW)
+        }
     };
     let key = sure.button();
     let chat = sure.chat().and_then(|id| s.title_of(id));
