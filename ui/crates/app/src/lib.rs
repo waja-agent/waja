@@ -2,8 +2,13 @@
 //! the system: files, processes, threads, time and the environment belong to the programs that
 //! host it.
 
+pub mod chat;
 pub mod demo;
+mod event;
+mod items;
 pub mod port;
+mod program;
+pub mod shell;
 pub mod views;
 pub mod words;
 

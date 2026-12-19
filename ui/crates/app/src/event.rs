@@ -1,0 +1,173 @@
+//! What goes into [`Shell::on`](crate::shell::Shell::on) and what comes out of it.
+
+use waja_protocol::{Allow, ToWaja};
+
+use crate::chat::{From, Slot};
+use crate::port::{Call, Incoming, Open, Secret};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Chat,
+    /// Everything that waits for an answer.
+    Needs,
+    Setup,
+}
+
+/// Something that happened.
+#[derive(Debug)]
+pub enum Event {
+    /// The app is there.
+    Started,
+    /// The program of a chat says something. When it could not be started, it is gone, and why is
+    /// what it said.
+    Incoming {
+        slot: Slot,
+        what: Incoming,
+    },
+    /// The answer to [`Effect::Call`].
+    Called {
+        call: u64,
+        result: Result<String, String>,
+    },
+    User(Action),
+    /// Time went by. Once a second is enough.
+    Tick,
+}
+
+/// Something the user does.
+#[derive(Debug)]
+pub enum Action {
+    /// The text of a field is this now. Without a slot it is the field of a chat that is not there
+    /// yet.
+    Type {
+        slot: Option<Slot>,
+        text: String,
+    },
+    /// Sends what was typed: from the island to the chat of
+    /// [`island_chat`](crate::shell::Shell::island_chat), from the window to the one it shows, and
+    /// to a new one when there is none.
+    Send {
+        from: From,
+    },
+    /// Sends a lost message again.
+    SendAgain {
+        slot: Slot,
+        id: u64,
+    },
+    /// Begins a chat, in the folder `cwd` or the one of the settings. Until its first message it can
+    /// be called again with another folder.
+    NewChat {
+        from: From,
+        cwd: Option<String>,
+    },
+    /// Shows a saved chat in the window.
+    Pick {
+        chat: String,
+    },
+    Answer {
+        slot: Slot,
+        ask: u64,
+        allow: Allow,
+    },
+    Stop {
+        slot: Slot,
+    },
+    /// Goes on with a turn that broke off.
+    GoOn {
+        slot: Slot,
+    },
+    Rename {
+        chat: String,
+        title: String,
+    },
+    Delete {
+        chat: String,
+    },
+    /// Goes on with a chat in a terminal. One that works is asked about first.
+    ToTerminal {
+        slot: Slot,
+    },
+    /// The same, when the user wants it although the chat works.
+    ToTerminalNow {
+        slot: Slot,
+    },
+    Trust {
+        folder: String,
+        on: bool,
+    },
+    SetProvider {
+        name: String,
+        url: String,
+    },
+    SetKey {
+        provider: String,
+        key: Secret,
+    },
+    SetModel {
+        id: String,
+    },
+    SetFolder {
+        path: String,
+    },
+    /// Opens a page of the window. The one of the setup asks for what it shows, each time.
+    Page(Page),
+    /// The user wants to quit. When something works they are asked first.
+    AskQuit,
+    Quit,
+}
+
+/// Something to be done, in the order given.
+#[derive(Debug)]
+pub enum Effect {
+    /// Starts a program for a chat that has none. When that fails, the reason comes back as its end:
+    /// [`Incoming::Gone`].
+    Open {
+        slot: Slot,
+        open: Open,
+    },
+    /// Only for a chat that is open. After an `Open` that failed there is nobody to send it to.
+    Send {
+        slot: Slot,
+        message: ToWaja,
+    },
+    Close {
+        slot: Slot,
+    },
+    /// Runs a short command in the folder `cwd` and gives its answer back as [`Event::Called`].
+    Call {
+        call: u64,
+        what: Call,
+        cwd: String,
+    },
+    /// Puts a text on the clipboard.
+    Copy(String),
+    /// The window is wanted on the screen. It may be there already.
+    ShowWindow,
+    /// Asks the user whether to quit while so many chats work, and then for [`Action::Quit`].
+    AskQuit {
+        working: usize,
+    },
+    /// Asks the user whether to stop the chat, and then for [`Action::ToTerminalNow`].
+    AskToTerminal {
+        slot: Slot,
+    },
+    /// Every program is gone: the app ends.
+    Quit,
+}
+
+/// What an event brings along for the chats, and what is to be done for it.
+pub(crate) struct Way {
+    pub now: f64,
+    /// Whether a program that starts now asks before every step.
+    pub every: bool,
+    /// The next number; none is given twice.
+    pub next: u64,
+    pub effects: Vec<Effect>,
+}
+
+impl Way {
+    pub fn number(&mut self) -> u64 {
+        self.next += 1;
+        self.next - 1
+    }
+}
