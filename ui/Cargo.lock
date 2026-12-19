@@ -968,6 +968,7 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "serde_json",
+ "waja-protocol",
 ]
 
 [[package]]
@@ -975,7 +976,16 @@ name = "waja-desktop"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "serde_json",
  "waja-app",
+ "waja-protocol",
+]
+
+[[package]]
+name = "waja-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

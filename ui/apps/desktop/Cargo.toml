@@ -9,6 +9,10 @@ publish = false
 [lints]
 workspace = true
 
+[lib]
+name = "waja_desktop"
+path = "src/lib.rs"
+
 [[bin]]
 name = "Waja"
 path = "src/main.rs"
@@ -19,3 +23,7 @@ tooling = ["rune/tooling"]
 [dependencies]
 rune.workspace = true
 waja-app = { path = "../../crates/app" }
+waja-protocol.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

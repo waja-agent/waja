@@ -1,0 +1,110 @@
+//! What the screens need of `waja`: a link to each open chat, and short commands beside them. The
+//! program that hosts the screens brings its own [`Port`].
+
+use std::fmt;
+use std::sync::Arc;
+
+use waja_protocol::{FromWaja, ToWaja};
+
+/// The chat a [`Link`] is opened for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Open {
+    /// The id of a saved chat; without one a new chat begins.
+    pub chat: Option<String>,
+    /// The folder `waja` runs in.
+    pub cwd: String,
+    /// Whether `waja` asks before every call, not only before one that may change something.
+    pub every: bool,
+}
+
+/// What comes from an open chat.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Incoming {
+    Message(FromWaja),
+    /// The program of the chat has ended. It comes once, behind every message.
+    Gone {
+        /// The last error it told on stderr, without the `Error: ` in front.
+        said: Option<String>,
+    },
+}
+
+/// Takes what comes from an open chat, on any thread.
+pub type Sink = Arc<dyn Fn(Incoming) + Send + Sync>;
+
+/// An open chat. Both methods return at once. Dropping the link closes it.
+pub trait Link: Send {
+    /// Sends a message. One that the program does not live to read is lost; then [`Incoming::Gone`]
+    /// comes.
+    fn send(&self, message: &ToWaja);
+    /// Ends the program of the chat, behind the messages that were sent. [`Incoming::Gone`] tells
+    /// when it is done.
+    fn close(&self);
+}
+
+/// The key of a provider on its way to `waja`. It is not printed.
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(text: String) -> Secret {
+        Secret(text)
+    }
+
+    /// The text, for the input of `waja key set` and nothing else.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+/// A short command, a program of its own beside the open chats.
+#[derive(Debug)]
+pub enum Call {
+    /// `waja query <what>`, such as `chats` or `chat <id>`.
+    Query {
+        what: String,
+    },
+    /// Chooses the provider; an empty `url` leaves its address as it is.
+    Provider {
+        name: String,
+        url: String,
+    },
+    Model {
+        id: String,
+    },
+    Key {
+        provider: String,
+        key: Secret,
+    },
+    /// Decides whether the files of a project folder are used. It is the folder of the call or one
+    /// above it.
+    Trust {
+        folder: String,
+        on: bool,
+    },
+    /// Names a chat that is not open.
+    Rename {
+        chat: String,
+        title: String,
+    },
+    Delete {
+        chat: String,
+    },
+}
+
+/// Takes the answer to a [`Call`], on any thread: what it printed, or why it failed.
+pub type Done = Box<dyn FnOnce(Result<String, String>) + Send>;
+
+/// The way to `waja`.
+pub trait Port: Send + Sync {
+    /// Opens a chat. What it says goes to `sink`, which may be called before this returns. An error
+    /// says why the program cannot be started; nothing goes to `sink` then.
+    fn open(&self, open: Open, sink: Sink) -> Result<Box<dyn Link>, String>;
+    /// Runs a command in the folder `cwd` and returns at once. `done` is called once, whatever
+    /// happens.
+    fn call(&self, call: Call, cwd: &str, done: Done);
+}

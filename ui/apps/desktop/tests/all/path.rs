@@ -1,0 +1,130 @@
+use std::time::{Duration, Instant};
+
+use waja_desktop::path::path;
+
+use crate::{Folder, LIMIT, alive, until};
+
+/// The limit of the app, and the most a shell that does not answer may hold it up.
+const SHELL: Duration = Duration::from_secs(3);
+const GIVEN_UP: Duration = Duration::from_millis(3500);
+
+/// Runs what the app asks, as a shell does that gets `-l -i -c <text>`, with this `PATH`.
+const ASK: &str = r#"PATH='/opt/my tools/bin:/usr/bin:/bin'; eval "$4""#;
+
+#[test]
+fn the_path_is_read_past_what_a_shell_prints() {
+    let folder = Folder::new();
+    let body = format!(
+        r#"
+        for arg; do printf '%s\n' "$arg"; done > "$here/args"
+        echo 'Welcome back! PATH=/wrong'
+        echo 'a complaint' >&2
+        {ASK}
+        echo
+        echo 'Goodbye'"#
+    );
+    let shell = folder.script("shell", &body);
+    assert_eq!(path(&shell, LIMIT).as_deref(), Some("/opt/my tools/bin:/usr/bin:/bin"));
+    assert_eq!(folder.read("args"), "-l\n-i\n-c\nprintf \"\\036%s\\036\" \"$PATH\"\n");
+    assert!(!alive(&folder.pids()[0]), "the shell was waited for");
+}
+
+#[test]
+fn a_shell_gets_its_names_and_nothing_else() {
+    let folder = Folder::new();
+    // The names, and only the values that are no secret.
+    let body = format!(
+        r#"
+        awk 'BEGIN {{ for (name in ENVIRON) print name }}' > "$here/names"
+        echo "$TERM $SHELL" > "$here/values"
+        if read -r line; then echo "$line" > "$here/input"; fi
+        ps -o pgid= -p $$ > "$here/group"
+        {ASK}"#
+    );
+    let shell = folder.script("shell", &body);
+    assert!(path(&shell, LIMIT).is_some());
+    let names = folder.read("names");
+    let allowed = [
+        "HOME", "USER", "LOGNAME", "SHELL", "TERM", "PWD", "OLDPWD", "SHLVL", "_", "PATH",
+    ];
+    let more: Vec<&str> = names.lines().filter(|name| !allowed.contains(name)).collect();
+    assert!(more.is_empty(), "{more:?}");
+    for name in ["HOME", "SHELL", "TERM"] {
+        assert!(names.lines().any(|given| given == name), "{name} in {names:?}");
+    }
+    assert_eq!(folder.read("values"), format!("dumb {}\n", shell.display()));
+    assert!(!folder.file("input").exists(), "there is no input");
+    assert_eq!(folder.read("group").trim(), folder.pids()[0], "a group of its own");
+}
+
+#[test]
+fn only_one_whole_line_between_the_marks_counts() {
+    let folder = Folder::new();
+    let answers = |body: &str| path(&folder.script("shell", body), LIMIT);
+    for body in [
+        "",
+        "exit 1",
+        "echo /usr/bin:/bin",
+        r"printf '\036\036'",
+        r"printf '\036/usr/bin\n/bin\036'",
+        r"printf '\036/usr/bin:/bin'",
+        r"printf '\036/usr/bin\377\036'",
+    ] {
+        assert_eq!(answers(body), None, "{body:?}");
+    }
+    let pieces = r"printf '\036/usr/'; sleep 0.05; printf 'bin:/bin\036'";
+    assert_eq!(answers(pieces).as_deref(), Some("/usr/bin:/bin"));
+    assert_eq!(path(&folder.file("nothing"), LIMIT), None, "a shell that is not there");
+}
+
+#[test]
+fn a_shell_that_hangs_is_given_up() {
+    let bodies = [
+        // it hangs itself; what it started does, and would not be told by a hang-up; it left
+        // something that holds its output open; it never stops talking
+        "exec sleep 60",
+        "trap '' HUP INT TERM; sleep 60 & echo $! >> \"$here/pids\"; wait",
+        "sleep 60 & echo $! >> \"$here/pids\"",
+        "exec yes Welcome",
+    ];
+    std::thread::scope(|scope| {
+        for body in bodies {
+            scope.spawn(move || {
+                let folder = Folder::new();
+                let shell = folder.script("shell", body);
+                let start = Instant::now();
+                assert_eq!(path(&shell, SHELL), None, "{body}");
+                let took = start.elapsed();
+                assert!(took >= SHELL && took < GIVEN_UP, "{body}: {took:?}");
+                until(&format!("everything of it is gone: {body}"), || {
+                    !folder.pids().iter().any(|pid| alive(pid))
+                });
+            });
+        }
+    });
+}
+
+#[test]
+fn an_answer_does_not_wait_for_what_a_shell_left_behind() {
+    let folder = Folder::new();
+    let body = format!("sleep 60 & echo $! >> \"$here/pids\"\n{ASK}");
+    let shell = folder.script("shell", &body);
+    let start = Instant::now();
+    assert!(path(&shell, LIMIT).is_some());
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    let pids = folder.pids();
+    assert!(
+        !alive(&pids[0]) && alive(&pids[1]),
+        "it is not for the app to end what the user starts"
+    );
+}
+
+#[test]
+fn a_shell_that_answers_and_stays_is_ended() {
+    let folder = Folder::new();
+    let shell = folder.script("shell", &format!("{ASK}\nexec sleep 60"));
+    let start = Instant::now();
+    assert!(path(&shell, Duration::from_secs(1)).is_some());
+    assert!(start.elapsed() < GIVEN_UP, "{:?}", start.elapsed());
+    assert!(!alive(&folder.pids()[0]));
+}

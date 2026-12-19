@@ -1,0 +1,107 @@
+//! Where the programs of the user are. An app that was not started in a terminal does not know: the
+//! login shell of the user is asked for its `PATH`.
+
+use std::io::{ErrorKind, Read};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::process::stream;
+
+/// The `PATH` when the shell of the user gives none.
+pub const USUAL: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// What the shell runs. Its files may print anything around it, but not this mark.
+const ASK: &str = r#"printf "\036%s\036" "$PATH""#;
+const MARK: u8 = 0x1e;
+
+/// The `PATH` that `shell` has when the user opens a terminal; `None` when it gives none within
+/// `limit`. What else it prints is kept nowhere. A shell that does not end in time is ended with all
+/// it runs. What one that answered left in the background belongs to the user and stays.
+pub fn path(shell: &Path, limit: Duration) -> Option<String> {
+    let until = Instant::now() + limit;
+    let (output, stdout) = stream().ok()?;
+    let mut command = Command::new(shell);
+    command.args(["-l", "-i", "-c", ASK]).env_clear();
+    for name in ["HOME", "USER", "LOGNAME"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    let mut child = command
+        .env("SHELL", shell)
+        .env("TERM", "dumb")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    drop(command); // it holds the end of the output that is the shell's
+    let path = marked(&output, until);
+    if path.is_none() || !ended(&mut child, until) {
+        end_group(&mut child);
+    }
+    path
+}
+
+/// Reads until something stands between two marks: not nothing, and no more than one line.
+fn marked(mut output: &UnixStream, until: Instant) -> Option<String> {
+    let mut buffer = vec![0; 16 * 1024];
+    let mut text: Option<Vec<u8>> = None; // what came behind the last mark
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        // This fails only when the other end is closed, and then no read waits.
+        let _ = output.set_read_timeout(Some(left));
+        let count = match output.read(&mut buffer) {
+            Ok(0) => return None,
+            Ok(count) => count,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None, // the time is over
+        };
+        for byte in &buffer[..count] {
+            match (*byte, &mut text) {
+                (MARK, _) => {
+                    let found = text.replace(Vec::new()).filter(|found| !found.is_empty());
+                    if let Some(path) = found.and_then(|found| String::from_utf8(found).ok()) {
+                        return Some(path);
+                    }
+                }
+                (b'\n', _) => text = None,
+                (byte, Some(text)) => text.push(byte),
+                (_, None) => {}
+            }
+        }
+    }
+}
+
+/// Whether the shell ends by itself in time.
+fn ended(child: &mut Child, until: Instant) -> bool {
+    loop {
+        match child.try_wait() {
+            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => return false,
+            _ => return true,
+        }
+    }
+}
+
+/// Ends the shell and what runs in its group. It was not waited for before, so the number of the
+/// group is still its own. The standard library can signal one process only.
+fn end_group(child: &mut Child) {
+    let _ = Command::new("/bin/kill")
+        .args(["-KILL", "--", &format!("-{}", child.id())])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
