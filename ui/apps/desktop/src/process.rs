@@ -164,7 +164,7 @@ impl Processes {
         home.map(|(_, path)| Path::new(path)).filter(|home| home.is_dir())
     }
 
-    /// Runs a short command in the folder `cwd`, or in the home when that is not there, as before the
+    /// Runs a short command in the folder `cwd`, or in the home when it cannot be entered, as before the
     /// first use, and gives what it printed, or why it failed. It
     /// blocks until the command has ended, for up to `limit`: then the command is ended.
     /// [`Port::call`] does the same on a thread of its own.
@@ -183,8 +183,10 @@ impl Processes {
         };
         let input = input.map(one_line).transpose()?;
         let cwd = Path::new(cwd);
-        let there = if cwd.is_dir() { cwd } else { self.home().unwrap_or(cwd) };
-        Program::start(&self.program, &args, &self.env, there)?.answer(input, until)
+        let start = |there: &Path| Program::start(&self.program, &args, &self.env, there);
+        // the system says whether it can be entered, by not starting the program
+        let program = start(cwd).or_else(|error| self.home().map_or(Err(error), start))?;
+        program.answer(input, until)
     }
 }
 

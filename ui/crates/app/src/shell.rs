@@ -5,13 +5,16 @@
 mod commands;
 mod fields;
 
+use std::collections::BTreeMap;
+
 use waja_protocol::{ChatItem, KeyState, ProviderItem, Setup};
 
+use crate::address;
 use crate::chat::{Chat, Slot, Trouble, Work};
 use crate::event::Way;
 pub use crate::event::{Action, Effect, Event, Page, Step};
 use crate::link;
-use crate::port::{Call, Incoming};
+use crate::port::{Call, Incoming, Secret};
 use crate::program::Then;
 use crate::words;
 use commands::{Asked, Calls, Failed, Question};
@@ -83,6 +86,12 @@ pub struct Shell {
     /// Why something was not done with a chat that is only in the list.
     list_note: Option<String>,
     setup: Option<Setup>,
+    /// Whether it was ever told, and whether it was told since the last change.
+    told: bool,
+    fresh: bool,
+    /// The providers whose address was changed while nobody has said yet that their key may go there, and
+    /// the place that it was given for: see [`address::origin`]. No program starts that could carry it.
+    strange: BTreeMap<String, String>,
     providers: Vec<ProviderItem>,
     /// `None` until they were told for the provider as it is now.
     models: Option<Vec<String>>,
@@ -117,6 +126,9 @@ impl Shell {
             list: vec![],
             list_note: None,
             setup: None,
+            told: false,
+            fresh: true,
+            strange: BTreeMap::new(),
             providers: vec![],
             models: None,
             setup_note: None,
@@ -238,14 +250,56 @@ impl Shell {
         note.or_else(|| questions.iter().find_map(|question| self.failed.why(*question)))
     }
 
-    /// What went wrong with this step of the setup.
+    /// Why this step of the setup was not done.
     pub fn wrong(&self, step: Step) -> Option<&str> {
         let note = self.setup_note.as_ref().filter(|(of, _)| *of == step);
-        note.map(|(_, why)| why.as_str()).or_else(|| match step {
-            Step::Provider => self.failed.why(Question::Providers),
-            Step::Model => self.failed.why(Question::Models),
-            Step::Key | Step::Folder => None,
-        })
+        let providers = || self.failed.why(Question::Providers).filter(|_| step == Step::Provider);
+        note.map(|(_, why)| why.as_str()).or_else(providers)
+    }
+
+    /// Why the provider does not tell its models.
+    pub fn no_models(&self) -> Option<&str> {
+        self.failed.why(Question::Models)
+    }
+
+    /// Whether the provider does not take the key, as far as its answer says so.
+    pub fn refuses_key(&self) -> bool {
+        let says = |status: &str| self.no_models().is_some_and(|why| why.contains(status));
+        says(" answered 401") || says(" answered 403")
+    }
+
+    /// Whether the setup was told since the last change.
+    pub fn knows_setup(&self) -> bool {
+        self.fresh && self.setup.is_some()
+    }
+
+    /// The place that the key of a provider was given for, and the one it would go to when the provider
+    /// gets this address, if these are two. An empty `url` leaves the address as it is.
+    pub fn key_moves(&self, name: &str, url: &str) -> Option<(String, String)> {
+        let item = self.providers.iter().find(|item| item.name == name)?;
+        let from = self.key_place(item);
+        let to = address::origin(if url.is_empty() { &item.url } else { url });
+        let has_key = !matches!(item.key, KeyState::Missing | KeyState::NotNeeded);
+        (has_key && from != to).then_some((from, to))
+    }
+
+    /// The same for the provider as `waja` has it, when nobody has said yet that the key may go there.
+    pub fn key_waits(&self) -> Option<(&str, String)> {
+        let setup = self.setup.as_ref()?;
+        let from = self.strange.get(&setup.provider)?;
+        Some((from, address::origin(&setup.url)))
+    }
+
+    fn key_place(&self, item: &ProviderItem) -> String {
+        let strange = self.strange.get(&item.name).cloned();
+        strange.unwrap_or_else(|| address::origin(&item.url))
+    }
+
+    /// Whether a program that starts now could carry a key to a place that nobody has said yes to.
+    fn is_unsure(&self) -> bool {
+        let is_set = |setup: &Setup| self.strange.contains_key(&setup.provider);
+        let changes = self.calls.sets().is_some() || !self.fresh;
+        !self.strange.is_empty() && (changes || self.setup.as_ref().is_none_or(is_set))
     }
 
     /// Why it is not known how `waja` is set.
@@ -257,11 +311,12 @@ impl Shell {
     /// how it is set.
     pub fn missing(&self) -> Option<Step> {
         let setup = self.setup.as_ref()?;
-        if setup.ready {
+        let strange = self.strange.contains_key(&setup.provider);
+        if setup.ready && !strange {
             (!self.settings.made).then_some(Step::Folder)
         } else if setup.provider.is_empty() || setup.url.is_empty() {
             Some(Step::Provider)
-        } else if setup.key == KeyState::Missing {
+        } else if setup.key == KeyState::Missing || strange {
             Some(Step::Key)
         } else if setup.model.is_empty() {
             Some(Step::Model)
@@ -284,7 +339,10 @@ impl Shell {
     /// Whether the provider is being asked for its models. What comes back shows that its address and
     /// the key are good.
     pub fn asks_models(&self) -> bool {
-        self.calls.asks(Question::Models) || (self.models.is_none() && self.calls.asks(Question::Setup))
+        // as soon as the setup is told, unless it is clear that there is no key to ask with
+        let has_key = |setup: &Setup| setup.key != KeyState::Missing;
+        let soon = self.calls.asks(Question::Setup) && self.setup.as_ref().is_some_and(has_key);
+        self.calls.asks(Question::Models) || (self.models.is_none() && soon)
     }
 
     /// Whether the page of the setup leads the user through what is missing. Else they came to change
@@ -345,10 +403,11 @@ impl Shell {
             self.pick(id, since, &mut way);
         }
         let mut asks = vec![];
+        let unsure = self.is_unsure();
         for chat in &mut self.chats {
             // a program would be in the way of the name, and might still find the trust
             let naming = chat.id.as_ref().is_some_and(|id| self.calls.names(id));
-            let held = (naming && !chat.has_program()) || self.calls.distrusts(chat);
+            let held = (naming && !chat.has_program()) || self.calls.distrusts(chat) || unsure;
             if chat.settle(held, &mut way) {
                 asks.push(chat.slot);
             }
@@ -455,8 +514,31 @@ impl Shell {
                 };
                 self.calls.call(what, cwd, Asked::Trust { folder, on, shown }, way);
             }
-            Action::SetProvider { name, url } => self.set(Call::Provider { name, url }, Asked::Provider, way),
-            Action::SetKey { provider, key } => self.set(Call::Key { provider, key }, Asked::Key, way),
+            Action::SetProvider { name, url } => {
+                if self.key_moves(&name, &url).is_none() {
+                    self.set_provider(name, url, None, way);
+                }
+            }
+            Action::MoveProvider { name, url, key: None } => {
+                let moved = name.clone();
+                self.set_provider(name, url, None, way);
+                self.strange.remove(&moved); // they have said yes
+            }
+            Action::MoveProvider { name, url, key } => self.set_provider(name, url, key, way),
+            Action::KeepKey => {
+                let setup = self.setup.as_ref();
+                if setup.is_some_and(|setup| self.strange.remove(&setup.provider).is_some()) {
+                    self.setup_note = None;
+                    self.ask(Question::Setup, way); // and then for its models
+                }
+            }
+            Action::SetKey { provider, key } => {
+                let asked = Asked::Key {
+                    provider: provider.clone(),
+                    back: None,
+                };
+                self.set(Call::Key { provider, key }, asked, way);
+            }
             Action::SetModel { id } => self.set(Call::Model { id }, Asked::Model, way),
             Action::SetFolder { path } => {
                 self.setup_note = None;
@@ -581,6 +663,22 @@ impl Shell {
             self.shown = Some(slot);
             self.ask(Question::Folder(slot), way);
         }
+    }
+
+    /// Gives a provider an address, and then its new `key`, if there is one. As long as `waja` has not told
+    /// that no key is there, or the user has said yes, the one that is set belongs to the old place.
+    fn set_provider(&mut self, name: String, url: String, key: Option<Secret>, way: &mut Way) {
+        let item = self.providers.iter().find(|item| item.name == name);
+        let old = item.map(|item| (self.key_place(item), item.url.clone()));
+        if let Some((place, _)) = old.as_ref().filter(|_| !url.is_empty()) {
+            self.strange.insert(name.clone(), place.clone());
+        }
+        let asked = Asked::Provider {
+            name: name.clone(),
+            old: old.map(|(_, url)| url).unwrap_or_default(),
+            key,
+        };
+        self.set(Call::Provider { name, url }, asked, way);
     }
 
     /// A folder was made, or not. Only the one that was confirmed last counts.

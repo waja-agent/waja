@@ -100,6 +100,8 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::ToTerminalNow { .. } => "to terminal now",
         Action::Trust { .. } => "trust",
         Action::SetProvider { .. } => "set provider",
+        Action::MoveProvider { .. } => "move provider",
+        Action::KeepKey => "keep key",
         Action::SetKey { .. } => "set key",
         Action::SetModel { .. } => "set model",
         Action::SetFolder { .. } => "set folder",

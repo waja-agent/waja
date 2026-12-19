@@ -45,6 +45,19 @@ pub fn is_open(url: &str) -> bool {
     scheme.eq_ignore_ascii_case("http") && !host.is_empty() && !is_near(host.trim_end_matches('.'))
 }
 
+/// Where an address leads to, whatever the path: how it is reached, the computer and the port. Two that
+/// are equal are the same place for a key.
+pub fn origin(url: &str) -> String {
+    let Some((scheme, rest)) = url.trim().split_once("://") else {
+        return String::new();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let place = place(rest);
+    let place = place.rsplit_once('@').map_or(place, |(_, place)| place).to_lowercase();
+    let usual = if scheme == "https" { ":443" } else { ":80" };
+    format!("{scheme}://{}", place.strip_suffix(usual).unwrap_or(&place))
+}
+
 /// The name of the computer with what stands around it, from what is behind the `://`.
 fn place(rest: &str) -> &str {
     rest.split(['/', '?', '#', '\\']).next().unwrap_or_default()

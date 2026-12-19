@@ -66,7 +66,8 @@ impl Shell {
             return;
         }
         // as long as nobody has confirmed the folder, a chat could not even start
-        if self.missing().is_some() || (self.setup.is_none() && !self.settings.made) {
+        let unknown = self.setup.is_none() && (self.told || !self.settings.made);
+        if self.missing().is_some() || unknown {
             self.held.push(field); // it may have changed since
             self.ask(Question::Setup, way);
         } else {

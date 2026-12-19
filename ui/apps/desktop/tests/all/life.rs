@@ -564,6 +564,11 @@ fn the_log_holds_kinds_and_times_only() {
             name: "custom".into(),
             url: "http://tiger.example".into(),
         },
+        Action::MoveProvider {
+            name: "custom".into(),
+            url: "http://tiger.example".into(),
+            key: Some(Secret::new("sk-Zq82-tiger".into())),
+        },
         Action::Rename {
             chat: "a1".into(),
             title: secret.into(),

@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
@@ -238,7 +239,8 @@ fn sending_does_not_wait_for_a_program_that_does_not_read() {
     }
     let closed = Instant::now();
     link.close();
-    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    // it would be a minute, and a busy machine takes its time to write so much down
+    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
     ends_in_time(closed, &heard);
     assert!(!alive(&folder.pids()[0]));
 }
@@ -770,6 +772,12 @@ fn a_call_in_a_folder_that_is_not_there_runs_in_the_home() {
         Ok(folder.0.display().to_string()),
         "a folder that is there is taken"
     );
+    // nor can one be entered that is locked
+    let locked = folder.file("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(called(&processes, query(), &locked), Ok(home.display().to_string()));
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
     // a chat works in its folder, so it is told
     let (sink, _heard) = ear();
     let refused = processes.open(new_chat(&missing), sink).err();

@@ -130,10 +130,21 @@ pub enum Action {
         folder: String,
         on: bool,
     },
+    /// Chooses a provider. Nothing is done when its key would go to another place by that: see
+    /// [`Shell::key_moves`](crate::shell::Shell::key_moves).
     SetProvider {
         name: String,
         url: String,
     },
+    /// The same for an address to which the key that is set would go for the first time. The user has been
+    /// asked: `key` is a new one for that place, and without it the old one may go there.
+    MoveProvider {
+        name: String,
+        url: String,
+        key: Option<Secret>,
+    },
+    /// The key that is set may go to the address that `waja` has now.
+    KeepKey,
     SetKey {
         provider: String,
         key: Secret,
