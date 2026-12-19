@@ -1024,6 +1024,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "waja-speech"
+version = "0.1.0"
+
+[[package]]
 name = "waja-web"
 version = "0.1.0"
 dependencies = [
