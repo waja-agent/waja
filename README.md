@@ -165,6 +165,23 @@ Reads that run without a question can still start programs or show more than you
 - `rg -g` with a plain word (`rg -g foo x`) runs without a question; with a glob it is asked for, unless the glob leaves files out (`!*.min.js`), and a glob such as `.e*` that could match `.env` is not seen as a secret, though `.env*` is.
 - `rg` shows hidden files that `.gitignore`, `.ignore` or `.rgignore` take back in.
 
+## The Mac app
+
+`Waja.app` shows the chats of `waja` round the notch of the screen and in a window. It is a front end like any other: it starts `waja --isolated pipe 2` for each chat, and it carries its own `waja` in `Contents/Helpers`. Its words are Thai. It lives in `ui/`, a workspace of its own, and is drawn with [Rune](https://github.com/anomalyco/rune).
+
+```bash
+ui/scripts/bundle.sh          # makes ui/target/Waja.app
+```
+
+The app is signed ad-hoc unless `WAJA_SIGN` names a certificate. macOS arm64 only.
+
+- Alt+Space opens the panel on the island. The first start asks for the provider, the key and the folder to work in.
+- A question is answered by pressing its button, by a screen reader, or with Tab to the button and then Enter. Enter in a text field never answers one.
+- Closing the window leaves the app running. To end it, choose "ออกจาก Waja" in its menu bar item.
+- The app does not hand `SSH_AUTH_SOCK` to `waja`, so `git push` with a key of the ssh-agent does not work from it.
+
+What was measured, and what has not been tested, is in `docs/m1-results.md`.
+
 ## Limits of P1
 
 - Input is plain line reading. The text of the model and its tool calls are shown as plain text: no input box, no markdown, no status line. A pasted text of several lines becomes one message per line.
