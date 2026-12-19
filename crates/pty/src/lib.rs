@@ -2,6 +2,7 @@
 //! output can hold, so the end of a command and its exit code are known and not guessed.
 
 mod clean;
+mod folder;
 mod follow;
 mod shell;
 

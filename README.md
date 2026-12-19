@@ -101,7 +101,7 @@ and Waja answers with lines such as these while it works (`turn`, `delta`, `step
 {"ask":{"id":7,"step":4,"tool":"terminal","args":{"command":"rm -rf build"},"cwd":"/work/app","reason":"change"}}
 ```
 
-A question is answered with `{"answer":{"id":7,"allow":"once"}}` (`once`, `turn` or `no`). The other messages to Waja are `continue` and `command` (the commands of a session, but not those that start a new program: `cwd`, `reload`, `resume`, `clear`).
+A question is answered with `{"answer":{"id":7,"allow":"once"}}` (`once`, `turn` or `no`). `cwd` is the folder in which the command would run now: the one the shell of that session is in, also after an earlier `cd`, or the one a new session starts in. The system tells it, not the output of the shell, so nothing a command prints can change it; it is empty when the system does not tell. Where the shell has moved between the question and an `once`, the command is not run and the model is told to call again. A `cd` inside the command itself is not followed: read the command. The other messages to Waja are `continue` and `command` (the commands of a session, but not those that start a new program: `cwd`, `reload`, `resume`, `clear`).
 
 Rules a front end has to know:
 

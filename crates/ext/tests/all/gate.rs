@@ -1222,6 +1222,113 @@ fn the_gate_sees_what_other_hooks_made_of_the_arguments() {
     chat::end(&t.app).unwrap();
 }
 
+/// The folder of the last question, below the working folder of the chat.
+fn asked_in(t: &T) -> String {
+    let asked = t.app.state::<Asked>();
+    let questions = asked.questions.borrow();
+    let folder = &questions.last().expect("a question").cwd;
+    let below = folder.strip_prefix(t.app.cwd());
+    below.map_or_else(|_| format!("{folder:?}"), |path| path.display().to_string())
+}
+
+#[test]
+fn a_question_names_the_folder_of_its_session() {
+    let t = begin(Vec::new(), Some(answering));
+    gate::set(&t.app, Some(Approve::Changes));
+    for folder in ["docs", "docs/ไฟล์ ของ\nฉัน"] {
+        std::fs::create_dir(t.app.cwd().join(folder)).unwrap();
+    }
+    run(async {
+        let question = async |args: Value| {
+            answers(&t, &[Allow::Once]);
+            let result = call(&t.app, args).await.unwrap();
+            (asked_in(&t), result.ok)
+        };
+        let root = (String::new(), Some(true));
+        assert_eq!(question(json!({"command": "cd docs"})).await, root, "no session yet");
+        let docs = ("docs".to_string(), Some(true));
+        assert_eq!(question(json!({"command": "touch here"})).await, docs);
+        assert!(made(&t, "docs/here"));
+        // every session has its own
+        assert_eq!(question(json!({"command": "cd /", "session": 1})).await, root);
+        let top = (format!("{:?}", "/"), Some(true));
+        assert_eq!(question(json!({"command": "cd .", "session": 1})).await, top);
+        assert_eq!(question(json!({"command": "cd 'ไฟล์ ของ\nฉัน'"})).await, docs);
+        let odd = ("docs/ไฟล์ ของ\nฉัน".to_string(), Some(true));
+        assert_eq!(question(json!({"command": "cd .", "session": "0"})).await, odd);
+        // a session that is reset starts where the chat is, and so does one whose shell has ended
+        assert_eq!(question(json!({"command": "touch anew", "reset": true})).await, root);
+        assert!(made(&t, "anew"));
+        question(json!({"command": "cd docs; exit 0"})).await;
+        assert_eq!(question(json!({"command": "touch again"})).await, root);
+        assert!(made(&t, "again"));
+    });
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
+fn nothing_a_command_prints_changes_the_folder_of_a_question() {
+    let t = begin(Vec::new(), Some(answering));
+    gate::set(&t.app, Some(Approve::Changes));
+    std::fs::create_dir(t.app.cwd().join("docs")).unwrap();
+    run(async {
+        answers(&t, &[Allow::Once; 3]);
+        // the shell hands its prompt to what it runs, so a program can print one, with any folder
+        let trick = r#"cd docs; OLDPWD=/; PWD=/; cd() { :; }
+            sh -c 'p=${PS1%%\$*}; printf "%s0:/]\n%s0 /]\n%s0]/\n%s0]" "$p" "$p" "$p" "$p"'"#;
+        call(&t.app, json!({"command": trick})).await.unwrap();
+        call(&t.app, json!({"command": "touch here"})).await.unwrap();
+        assert_eq!(asked_in(&t), "docs");
+        assert!(made(&t, "docs/here"));
+    });
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
+fn a_command_does_not_run_in_another_folder_than_the_question_named() {
+    // the calls of one answer are asked for together, and run one after another
+    let both = |second: &str| {
+        let second = json!({"command": second}).to_string();
+        chat_tool_calls(&[
+            ("c1", "terminal", r#"{"command": "sleep 0.1; cd docs"}"#),
+            ("c2", "terminal", &second),
+        ])
+    };
+    let mut replies = vec![both("rm -f *")];
+    replies.extend(runs(&["rm -f *"]));
+    replies.push(chat_text("done"));
+    let t = begin(replies, Some(answering));
+    gate::set(&t.app, Some(Approve::Changes));
+    std::fs::create_dir(t.app.cwd().join("docs")).unwrap();
+    std::fs::write(t.app.cwd().join("docs/mine"), "").unwrap();
+    answers(&t, &[Allow::Once, Allow::Once, Allow::No]);
+    run(async {
+        assert_eq!(answer(&t.app, "go").await, Outcome::Done);
+    });
+    assert!(made(&t, "docs/mine"));
+    let results = results(&t);
+    let moved = format!(
+        "[Nothing was run. The user allowed it in {}, and this session is in {} by now: call again.]",
+        t.app.cwd().display(),
+        t.app.cwd().join("docs").display()
+    );
+    assert_eq!(results[1], moved);
+    assert_eq!(results[2], REFUSED);
+    assert_eq!(asked_in(&t), "docs", "the next question names the folder it is in");
+    chat::end(&t.app).unwrap();
+
+    // who allows the rest of the turn is asked for no folder
+    let t = begin(vec![both("touch here"), chat_text("done")], Some(answering));
+    gate::set(&t.app, Some(Approve::Changes));
+    std::fs::create_dir(t.app.cwd().join("docs")).unwrap();
+    answers(&t, &[Allow::Once, Allow::Turn]);
+    run(async {
+        assert_eq!(answer(&t.app, "go").await, Outcome::Done);
+    });
+    assert!(made(&t, "docs/here"));
+    chat::end(&t.app).unwrap();
+}
+
 fn browse(_app: &App, _args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
     Box::pin(async { Ok(ToolResult::text("a page")) })
 }

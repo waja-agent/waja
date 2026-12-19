@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ use waja_util::{Cancel, Error, Result};
 
 use crate::progress::span;
 use crate::tools::{self, Tool, ToolResult};
-use crate::{agent, chat, input};
+use crate::{agent, chat, gate, input};
 
 /// How long a background command is followed, so one that ends or fails at once is answered at once.
 pub const GRACE: Duration = Duration::from_secs(1);
@@ -128,6 +129,19 @@ pub fn parameters() -> Value {
 /// How long control stays with a command or input (`run`), and with a call that waits (`wait`).
 pub fn set_times(app: &App, run: Timers, wait: Timers) {
     app.state::<State>().times.set((run, wait));
+}
+
+/// The folder in which a call with these arguments would run its command now: the one its session is
+/// in, or that a new session starts in. `None` when nobody can tell.
+pub(crate) fn folder(app: &App, args: &Settings) -> Option<PathBuf> {
+    let state = app.state::<State>();
+    let found = number(args)
+        .ok()
+        .and_then(|number| state.sessions.borrow().get(&number).cloned());
+    match found {
+        Some(session) if !flag(args, "reset") && session.shell.exited().is_none() => session.shell.folder(),
+        _ => Some(app.cwd()),
+    }
 }
 
 /// The sessions, by number.
@@ -319,6 +333,9 @@ async fn call(
         return Ok(result(STILL, Some(false)));
     }
     if !command.is_empty() {
+        if let Some(moved) = gate::moved(shell.folder()) {
+            return Ok(result(&moved, Some(false)));
+        }
         shell.run(&command)?;
     } else if !input.is_empty() {
         // "\n" is Enter alone, also when a model writes the two characters

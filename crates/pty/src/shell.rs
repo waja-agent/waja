@@ -1,4 +1,5 @@
 use crate::clean::clean;
+use crate::folder::folder;
 use crate::follow::LIMIT;
 use regex_lite::Regex;
 use rustix::fd::{AsFd, OwnedFd};
@@ -238,6 +239,15 @@ impl Shell {
             self.code.set(status.code().or_else(|| status.signal().map(|s| -s)));
         }
         self.code.get()
+    }
+
+    /// The folder the shell is in now, with its links resolved. The system tells it, so nothing that
+    /// was printed here or set in the shell can change it. `None` when the shell or the folder is gone.
+    pub fn folder(&self) -> Option<PathBuf> {
+        if self.exited().is_some() {
+            return None;
+        }
+        folder(self.pid)
     }
 
     /// End the shell and what runs in front of its terminal, see [`close_all`].

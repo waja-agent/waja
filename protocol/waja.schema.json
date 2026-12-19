@@ -44,7 +44,9 @@
             "step": { "type": "integer" },
             "tool": { "type": "string" },
             "args": { "type": "object" },
-            "cwd": { "type": "string" },
+            "cwd": {
+              "description": "The folder in which the call would run now. For the tool terminal it is the folder its session is in, which an earlier cd may have changed, or the one a new session starts in. It is empty when nobody can tell. A cd inside the command itself is not followed.",
+              "type": "string" },
             "reason": { "$ref": "#/$defs/reason" },
             "member": { "type": "integer" } } } } },
         { "required": ["asked"], "properties": { "asked": {

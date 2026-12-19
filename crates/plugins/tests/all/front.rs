@@ -1684,6 +1684,35 @@ fn a_question_waits_for_its_answer() {
 }
 
 #[test]
+fn a_question_names_the_folder_the_command_runs_in() {
+    let t = gated(
+        Approve::Changes,
+        vec![
+            chat_tool_calls(&[("c1", "terminal", &shell(0, "cd 'my files'"))]),
+            chat_tool_calls(&[("c2", "terminal", &shell(0, "rm -f *"))]),
+            chat_tool_calls(&[("c3", "terminal", &shell(1, "touch made"))]),
+            chat_text("a"),
+        ],
+    );
+    let folder = t.app.cwd().join("my files");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("mine"), "").unwrap();
+    front(&t, async |wire| {
+        wire.message("go");
+        let chat = t.app.cwd().to_str().unwrap().to_string();
+        assert_eq!(wire.question(1).await.cwd, chat);
+        wire.answer(1, Allow::Once);
+        assert_eq!(wire.question(2).await.cwd, folder.to_str().unwrap());
+        wire.answer(2, Allow::No);
+        assert_eq!(wire.question(3).await.cwd, chat, "another session");
+        wire.answer(3, Allow::No);
+        wire.ends(1).await;
+    });
+    assert!(folder.join("mine").exists());
+    t.model.assert_exhausted();
+}
+
+#[test]
 fn no_means_the_command_does_not_run() {
     let t = gated(
         Approve::Changes,

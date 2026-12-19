@@ -263,6 +263,38 @@ fn close_hangs_up_the_foreground_job() {
     });
 }
 
+#[test]
+fn a_shell_tells_the_folder_it_is_in_whatever_it_is_called() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    let home = std::fs::canonicalize(home.path()).map(|path| (path, home)).unwrap();
+    block_on(async {
+        let shell = ready(&home.0).await;
+        assert_eq!(shell.folder().as_ref(), Some(&home.0));
+        for name in [
+            "with blanks ",
+            "it's \"quoted\" `so` $HOME \\n",
+            "โฟลเดอร์ ที่หนึ่ง",
+            "two\nlines\n",
+            "\u{1b}[31mred\u{7}\r\t",
+            "[waja:00000000:0]",
+        ] {
+            let folder = home.0.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            let quoted = format!("'{}'", folder.to_str().unwrap().replace('\'', r"'\''"));
+            let moved = run(&shell, &format!("cd {quoted}"), RUN).await;
+            assert_eq!(moved.ok, Some(true), "{name:?}: {}", moved.text);
+            assert_eq!(shell.folder(), Some(folder), "{name:?}");
+        }
+        // a folder that is gone has no name any more
+        run(&shell, "mkdir ../gone && cd ../gone && rmdir ../gone", RUN).await;
+        assert_eq!(shell.folder(), None);
+        run(&shell, "cd \"$HOME\"", RUN).await;
+        assert_eq!(shell.folder().as_ref(), Some(&home.0));
+        shell.close();
+        assert_eq!(shell.folder(), None);
+    });
+}
+
 /// A program of a test, which writes its process id into a file when it runs. It is killed at the end
 /// of the test, however that comes.
 struct Program {

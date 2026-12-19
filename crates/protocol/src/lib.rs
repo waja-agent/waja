@@ -96,6 +96,8 @@ pub struct Ask {
     pub step: Option<u64>,
     pub tool: String,
     pub args: Map<String, Value>,
+    /// The folder in which the call would run now: for the terminal the one its session is in, or
+    /// that a new session starts in. Empty when nobody can tell.
     pub cwd: String,
     pub reason: Reason,
     pub member: Option<u64>,

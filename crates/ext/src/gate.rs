@@ -18,7 +18,7 @@ use waja_core::hooks::{AsyncPoint, Call, Plugin, Setup};
 use waja_core::{App, kernel};
 use waja_util::{Error, Result};
 
-use crate::terminal::{flag, string};
+use crate::terminal::{self, flag, string};
 use crate::tools::{self, ToolResult};
 
 /// What is asked for.
@@ -61,7 +61,8 @@ pub struct Question {
     pub tool: String,
     /// As the tool will get them.
     pub args: Settings,
-    /// The app's working folder; a shell may have gone elsewhere since it started there.
+    /// Where the call would run now: for the terminal the folder of its session, else that of the app.
+    /// Empty when nobody can tell.
     pub cwd: PathBuf,
     pub reason: Reason,
 }
@@ -72,6 +73,9 @@ pub const ASK: AsyncPoint<Question, Allow> = AsyncPoint::new("extensions.gate.as
 pub const REFUSED: &str = "The user did not allow this";
 
 pub const PLUGIN: Plugin = Plugin { id: "gate", setup };
+
+/// The folder that was in the question of a step which was allowed, among its extras.
+const FOLDER: &str = "gate.folder";
 
 /// Characters that no known read holds, quoted or not.
 const SPECIAL: &str = ";|&<>$`(){}*?[]\\#";
@@ -180,11 +184,16 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     if state.allowed.get() && reason != Reason::Secret {
         return Ok(());
     }
+    let folder = match tool.as_str() {
+        "terminal" => terminal::folder(app, args),
+        _ => Some(app.cwd()),
+    };
+    let cwd = folder.unwrap_or_default();
     let question = Question {
         step: tools::step().map(|step| step.id),
         tool: tool.clone(),
         args: args.clone(),
-        cwd: app.cwd(),
+        cwd: cwd.clone(),
         reason,
     };
     let cancel = kernel::cancel(app);
@@ -194,7 +203,12 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         allow = ASK.call(app, question, |_, _| Box::pin(async { Ok(Allow::No) })) => allow?,
     };
     match allow {
-        Allow::Once => {}
+        Allow::Once => {
+            if let Some(step) = tools::step() {
+                let cwd = cwd.to_string_lossy().into_owned();
+                step.extras.borrow_mut().insert(FOLDER.into(), cwd.into());
+            }
+        }
         Allow::Turn => state.allowed.set(true),
         Allow::No => {
             call.result = Some(ToolResult {
@@ -205,6 +219,30 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         }
     }
     Ok(())
+}
+
+/// What the model gets when the session of the call that runs now is not in the folder any more that
+/// the user was asked for: the calls of one answer are asked for together and run one after another,
+/// so one of them may have moved the shell since. `None` when it is there, or no folder was asked for.
+pub(crate) fn moved(now: Option<PathBuf>) -> Option<String> {
+    let step = tools::step()?;
+    let asked = step.extras.borrow().get(FOLDER)?.as_str()?.to_string();
+    let now = now.unwrap_or_default().to_string_lossy().into_owned();
+    // a new session is asked for by the app's folder, which may be named through a link
+    let real = std::fs::canonicalize(&asked);
+    if now == asked || real.is_ok_and(|real| real.to_string_lossy() == now) {
+        return None;
+    }
+    let [asked, now] = [asked, now].map(|folder| {
+        if folder.is_empty() {
+            "an unknown folder".to_string()
+        } else {
+            folder
+        }
+    });
+    Some(format!(
+        "[Nothing was run. The user allowed it in {asked}, and this session is in {now} by now: call again.]"
+    ))
 }
 
 /// Why a call has to be asked for; `None`: it runs at once.
