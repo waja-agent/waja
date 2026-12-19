@@ -2,6 +2,7 @@
 //! with a `waja` that a test speaks for, and with the island in a window that nobody sees.
 
 use std::cell::RefCell;
+use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +16,7 @@ use waja_app::shell::{Action, Event, Page, Settings, Shell, Step};
 use waja_app::views::island::{self, FOLD, IslandScreen, Told};
 use waja_app::words;
 use waja_desktop::desk::{Desk, Do};
+use waja_desktop::folder;
 use waja_protocol::{Allow, ToWaja, decode_from, encode_to};
 
 use crate::{Folder, until};
@@ -574,6 +576,27 @@ fn the_folder_is_made_when_the_user_confirms_it() {
     let why = b.shell.wrong(Step::Folder).expect("it is told");
     assert!(why.starts_with(words::FOLDER_NOT_MADE), "{why}");
     assert_eq!(b.shell.settings().folder, new, "the old one is kept");
+}
+
+/// It is tried before anybody says that it is fine.
+#[test]
+fn a_folder_in_which_nothing_can_be_written_is_refused() {
+    let folder = Folder::new();
+    let place = folder.file("locked");
+    std::fs::create_dir(&place).unwrap();
+    let rights = |mode| std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode)).unwrap();
+    let makes = || folder::make(&place.display().to_string());
+    for mode in [0o000, 0o500, 0o300] {
+        rights(mode);
+        let made = makes();
+        rights(0o700);
+        let why = made.expect_err("it cannot be used");
+        assert!(why.starts_with(words::FOLDER_NOT_WRITTEN), "{mode:o}: {why}");
+    }
+    std::fs::write(place.join("notes"), "mine").unwrap();
+    assert_eq!(makes(), Ok(()));
+    let left = std::fs::read_dir(&place).unwrap().map(|file| file.unwrap().file_name());
+    assert_eq!(left.collect::<Vec<_>>(), ["notes"], "nothing of ours stays");
 }
 
 #[test]

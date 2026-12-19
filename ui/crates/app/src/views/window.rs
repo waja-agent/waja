@@ -158,6 +158,7 @@ pub const SCENES: &[Scene] = &[
     ("window-settings", scenes::settings),
     ("window-settings-failed", scenes::settings_failed),
     ("window-settings-key", scenes::settings_key),
+    ("window-settings-key-moves", scenes::key_moves),
     ("window-answer-760", scenes::answer),
     ("window-works-760", scenes::works),
     ("window-answer-360", scenes::answer),
@@ -172,6 +173,7 @@ pub const SCENES: &[Scene] = &[
     ("window-setup-models-360", scenes::models),
     ("window-setup-folder-360", scenes::folder),
     ("window-settings-360", scenes::settings),
+    ("window-settings-key-moves-360", scenes::key_moves),
 ];
 
 /// The size of the picture of a scene. One whose name ends in a number is as wide as that.

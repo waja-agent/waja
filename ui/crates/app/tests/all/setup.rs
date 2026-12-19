@@ -64,11 +64,15 @@ type Does = (&'static str, fn(&mut Window));
 impl Window {
     /// Answers what was asked: with this setup, and with these providers.
     fn tells(&mut self, setup: &str) -> Vec<Effect> {
+        self.told(setup, &providers())
+    }
+
+    fn told(&mut self, setup: &str, providers: &str) -> Vec<Effect> {
         let effects = self.did();
-        for (what, answer) in [("setup", setup.to_string()), ("providers", providers())] {
+        for (what, answer) in [("providers", providers), ("setup", setup)] {
             let asked = effects.iter().any(|effect| is_query(effect, what));
             if asked {
-                self.answer(call(&effects, &format!("query {what}")), Ok(&answer));
+                self.answer(call(&effects, &format!("query {what}")), Ok(answer));
             }
         }
         self.settle();
@@ -133,12 +137,17 @@ impl Window {
     /// Everything that can be read of the app from outside: what is drawn, also as a page of the web, what a
     /// screen reader gets, what is announced, and what `Debug` tells of its state.
     fn seen(&mut self) -> String {
+        self.seen_at(words::KEY_SEEN)
+    }
+
+    /// The same, on a page that says `here`.
+    fn seen_at(&mut self, here: &str) -> String {
         let drawn = self.rt.elements();
         let heard = self.rt.accessibility_json().to_string();
         let told = self.announced();
         let page = self.rt.snapshot_static_html(rune::StaticHtmlOptions::default());
         let page = page.map(|page| page.body).unwrap_or_else(|e| panic!("{e}"));
-        assert!(page.contains(words::KEY_SEEN), "it is the page with the field");
+        assert!(page.contains(here), "it is the page that was meant");
         let state = &self.rt.state;
         format!("{drawn:?} {heard} {told:?} {page} {:?} {state:?}", state.shell)
     }
@@ -517,6 +526,250 @@ fn another_provider_brings_its_own_address() {
     assert!(!w.is_off(&words::use_provider("LiteLLM")), "it can be tried again");
 }
 
+// ---- a key and its place ----
+
+const PLACE: &str =
+    r#"{"setup":{"provider":"litellm","model":"gpt-5","url":"http://localhost:4000/v1","key":"set","ready":true}}"#;
+
+fn with_key() -> String {
+    providers().replacen(
+        r#""url":"http://localhost:4000/v1","key":"missing""#,
+        r#""url":"http://localhost:4000/v1","key":"set""#,
+        1,
+    )
+}
+
+/// The settings with a key for LiteLLM at `localhost:4000`, where another address is typed and used.
+fn moving(url: &str) -> Window {
+    let mut w = Window::with(WIDE, PLACE, vec![]);
+    w.act(Action::Page(Page::Setup));
+    w.told(PLACE, &with_key());
+    w.models(Ok(MODELS));
+    w.button(words::CHANGE_PROVIDER);
+    w.rt.click("address");
+    w.key_with(Key::Text("a".into()), command());
+    w.key(Key::Text(url.into()));
+    w.button(&words::use_provider("LiteLLM"));
+    w
+}
+
+const NEW: &str = "https://llm.other.example/v1";
+
+fn at_new(key: &str) -> String {
+    PLACE
+        .replace("http://localhost:4000/v1", NEW)
+        .replace(r#""key":"set""#, &format!(r#""key":"{key}""#))
+}
+
+#[test]
+fn a_key_goes_to_no_new_place_without_a_yes() {
+    let mut w = moving(NEW);
+    assert!(w.did().is_empty(), "it is asked before anything is changed");
+    let asks = words::key_moves("LiteLLM", "http://localhost:4000", "https://llm.other.example");
+    assert!(w.says_it(&asks), "both are named: {:?}", w.texts());
+    assert_eq!(w.announced(), [asks.clone()]);
+    w.key(Key::Enter);
+    w.key(Key::Text(" ".into()));
+    w.key(Key::Enter);
+    assert!(w.did().is_empty(), "no key answers by accident");
+    w.key_with(Key::Text("a".into()), command());
+    w.key(Key::Text(NEW.into()));
+    w.key(Key::Enter);
+    w.button(words::CANCEL);
+    assert!(w.did().is_empty() && !w.says_it(&asks));
+
+    // the old one may go there
+    let mut w = moving(NEW);
+    w.button(words::OLD_KEY);
+    let (called, what) = w.changed();
+    assert_eq!(what, format!("provider litellm {NEW}"));
+    w.answer(called, Ok("Provider changed"));
+    w.told(&at_new("set"), &with_key().replace("http://localhost:4000/v1", NEW));
+    assert_eq!(brief(&w.did()), ["query models"]);
+
+    // another place is another computer, another port or another way to it, and not another path
+    for (url, asks) in [
+        ("http://localhost:4001/v1", true),
+        ("https://localhost:4000/v1", true),
+        ("http://127.0.0.1:4000/v1", true),
+        ("http://LOCALHOST:4000", false),
+        ("http://localhost:4000/other", false),
+    ] {
+        let mut w = moving(url);
+        assert_eq!(w.did().is_empty(), asks, "{url}");
+    }
+    // a provider without a key is not asked about
+    let mut w = Window::first_use(WIDE, LITELLM);
+    w.did();
+    w.button(words::CHANGE_PROVIDER);
+    w.type_into("address", "0");
+    w.button(&words::use_provider("LiteLLM"));
+    assert!(w.changed().1.starts_with("provider litellm"));
+}
+
+/// A new key for the new address was given. Gives the command for the address, which is called first.
+fn begins() -> (Window, u64) {
+    let mut w = moving(NEW);
+    w.button(words::NEW_KEY);
+    w.type_into("key", SECRET);
+    w.key(Key::Enter);
+    assert!(!w.seen_at(words::PROVIDER_MEANS).contains("tiger"));
+    let (called, what) = w.changed();
+    assert_eq!(what, format!("provider litellm {NEW}"));
+    (w, called)
+}
+
+#[test]
+fn a_new_key_goes_behind_the_new_address_and_before_the_models() {
+    let (mut w, called) = begins();
+    // nothing is sent to a model meanwhile
+    w.act(Action::TypeIsland { text: "hello".into() });
+    w.act(Action::Send { from: From::Island });
+    assert!(brief(&w.did()).iter().all(|did| !did.starts_with("open")));
+    w.answer(called, Ok("Provider changed"));
+    let effects = w.did();
+    let [
+        Effect::Call {
+            call: called,
+            what: Call::Key { provider, key },
+            ..
+        },
+    ] = &effects[..]
+    else {
+        panic!("the key and nothing else: {:?}", brief(&effects))
+    };
+    assert_eq!((provider.as_str(), key.reveal()), ("litellm", SECRET));
+    w.answer(*called, Ok(OK));
+    w.told(&at_new("set"), &with_key().replace("http://localhost:4000/v1", NEW));
+    let did = brief(&w.did());
+    assert!(did.contains(&"query models".to_string()), "{did:?}");
+}
+
+/// The address does not work: the key goes nowhere.
+#[test]
+fn a_new_key_goes_nowhere_without_its_address() {
+    let (mut w, called) = begins();
+    w.answer(called, Err("The disk is full"));
+    assert!(
+        brief(&w.did())
+            .iter()
+            .all(|did| did.starts_with("query") && did != "query models")
+    );
+}
+
+/// The old one does not stay with the new address.
+#[test]
+fn a_new_key_that_does_not_work_takes_the_address_back() {
+    let (mut w, called) = begins();
+    w.answer(called, Ok("Provider changed"));
+    let (called, _) = w.changed();
+    w.answer(called, Err("The disk is full"));
+    let (called, what) = w.changed();
+    assert_eq!(what, "provider litellm http://localhost:4000/v1");
+    w.answer(called, Ok("Provider changed"));
+    w.told(PLACE, &with_key());
+    assert!(w.says_it("The disk is full"), "it is told: {:?}", w.texts());
+}
+
+/// Nobody knows which key is there when that took too long, so it goes to neither place.
+#[test]
+fn a_key_that_may_have_been_kept_does_not_go_to_the_old_place() {
+    let (mut w, called) = begins();
+    w.answer(called, Ok("Provider changed"));
+    let (called, _) = w.changed();
+    w.answer(called, Err(words::WAJA_TOO_SLOW));
+    assert!(brief(&w.did()).iter().all(|did| did.starts_with("query")));
+}
+
+/// And when the old address does not come back either.
+#[test]
+fn nothing_goes_out_as_long_as_the_key_is_in_doubt() {
+    let (mut w, called) = begins();
+    w.answer(called, Ok("Provider changed"));
+    let (called, _) = w.changed();
+    w.answer(called, Err("The disk is full"));
+    let (called, _) = w.changed();
+    w.answer(called, Err("The disk is full"));
+    w.told(&at_new("set"), &with_key().replace("http://localhost:4000/v1", NEW));
+    w.act(Action::NewChat {
+        from: From::Window,
+        cwd: None,
+    });
+    w.types("hello");
+    w.key(Key::Enter);
+    w.told(&at_new("set"), &with_key().replace("http://localhost:4000/v1", NEW));
+    let did = brief(&w.did());
+    assert!(
+        did.iter().all(|did| did != "query models" && !did.starts_with("open")),
+        "{did:?}"
+    );
+    assert_eq!(w.rt.state.shell.missing(), Some(Step::Key));
+    w.button(words::OLD_KEY);
+    w.tells(&at_new("set"));
+    assert_eq!(w.rt.state.shell.page(), Page::Chat, "now they have said yes");
+    w.act(Action::Send { from: From::Window });
+    assert!(brief(&w.did()).contains(&"message hello".to_string()));
+}
+
+/// The key was set elsewhere after the app had looked.
+#[test]
+fn a_key_that_nobody_knew_of_stays_too() {
+    let mut w = Window::first_use(WIDE, NOTHING);
+    w.press("option", "LiteLLM");
+    w.rt.click("address");
+    w.key_with(Key::Text("a".into()), command());
+    w.key(Key::Text(NEW.into()));
+    w.button(&words::use_provider("LiteLLM"));
+    let (called, _) = w.changed();
+    w.answer(called, Ok("Provider changed"));
+    w.tells(&at_new("set"));
+    assert!(w.did().is_empty(), "no models are asked for");
+    let asks = words::key_moves("LiteLLM", "http://localhost:4000", "https://llm.other.example");
+    assert!(w.says_it(&asks) && w.has_button(words::OLD_KEY), "{:?}", w.texts());
+}
+
+#[test]
+fn a_key_belongs_to_the_provider_it_was_typed_for() {
+    const ANTHROPIC: &str = r#"{"setup":{"provider":"anthropic","model":"","url":"https://api.anthropic.com/v1","key":"missing","ready":false}}"#;
+    let elsewhere = LITELLM.replace("localhost:4000", "localhost:4001");
+    // a terminal changes the provider or its address while the key is typed
+    for other in [ANTHROPIC, &elsewhere] {
+        let mut w = Window::first_use(WIDE, LITELLM);
+        w.did();
+        w.type_into("key", SECRET);
+        w.act(Action::Page(Page::Setup));
+        w.tells(LITELLM);
+        assert!(!w.key_is_empty(), "it is the same one");
+        w.act(Action::Page(Page::Setup));
+        w.tells(other);
+        assert!(w.key_is_empty(), "{other}");
+    }
+    // nobody types a key before it is known for whom
+    let mut w = Window::first_use(WIDE, LITELLM);
+    w.did();
+    w.button(words::CHANGE_PROVIDER);
+    w.press("option", "Anthropic API");
+    w.button(&words::use_provider("Anthropic API"));
+    let (called, _) = w.changed();
+    w.answer(called, Ok("Provider changed"));
+    let effects = w.did();
+    w.answer(call(&effects, "query setup"), Err("waja is too slow"));
+    w.settle();
+    assert!(w.rt.find("key").is_none() && w.says_it("waja is too slow"));
+    w.button(words::AGAIN);
+    w.tells(ANTHROPIC);
+    assert!(w.says_it(&words::key_of("Anthropic API")));
+    // what failed may have been done all the same
+    let mut w = Window::first_use(WIDE, LITELLM);
+    w.did();
+    w.button(words::CHANGE_PROVIDER);
+    w.press("option", "Anthropic API");
+    w.button(&words::use_provider("Anthropic API"));
+    let (called, _) = w.changed();
+    w.answer(called, Err("waja is too slow"));
+    assert!(brief(&w.did()).contains(&"query setup".to_string()), "it is looked at");
+}
+
 // ---- the key ----
 
 #[test]
@@ -611,8 +864,7 @@ fn a_key_with_a_blank_or_a_line_feed_inside_is_refused() {
     for odd in [
         "sk-Zq81 tiger",
         "sk-Zq81\ttiger",
-        " sk-Zq81-tiger",
-        "sk-Zq81-tiger\u{a0}",
+        "sk-Zq81\u{a0}tiger",
         "sk-Zq81\u{7}tiger",
     ] {
         let mut w = Window::first_use(WIDE, LITELLM);
@@ -624,12 +876,7 @@ fn a_key_with_a_blank_or_a_line_feed_inside_is_refused() {
     }
     // a line feed goes before anybody could see it in a field of one line
     let mut w = Window::first_use(WIDE, LITELLM);
-    for odd in [
-        "sk-Zq81\ntiger",
-        "sk-Zq81\r\ntiger\n",
-        "\nsk-Zq81",
-        "sk-Zq81\u{2028}tiger",
-    ] {
+    for odd in ["sk-Zq81\ntiger", "sk-Zq81\r\ntiger\n", "sk-Zq81\u{2028}tiger"] {
         w.pastes("key", odd);
         assert!(w.says_it(words::KEY_ODD) && w.key_is_empty(), "{odd:?}");
         assert!(!w.seen().contains("tiger"));
@@ -653,6 +900,60 @@ fn a_key_with_a_blank_or_a_line_feed_inside_is_refused() {
     }
 }
 
+#[test]
+fn blanks_around_a_key_are_cut_off_and_other_letters_are_named() {
+    for typed in [
+        format!(" {SECRET}  "),
+        format!("\u{feff}{SECRET}\u{200b}"),
+        format!("\n\t{SECRET}\u{a0}\n"),
+    ] {
+        let mut w = Window::first_use(WIDE, LITELLM);
+        w.did();
+        w.pastes("key", &typed);
+        w.button(words::SAVE_KEY);
+        let effects = w.did();
+        let Some(Effect::Call {
+            what: Call::Key { key, .. },
+            ..
+        }) = effects.first()
+        else {
+            panic!("{typed:?}: {:?}", w.texts())
+        };
+        assert_eq!(key.reveal(), SECRET);
+    }
+    // the keyboard was on Thai
+    let mut w = Window::first_use(WIDE, LITELLM);
+    w.did();
+    w.type_into("key", "หา-ๆ๘๑");
+    w.button(words::SAVE_KEY);
+    assert!(w.did().is_empty() && w.says_it(words::KEY_LETTERS) && w.key_is_empty());
+}
+
+#[test]
+fn a_key_that_is_dragged_is_looked_at_too() {
+    let drops = |text: &str| {
+        let mut w = Window::first_use(WIDE, LITELLM);
+        w.did();
+        let [x, y, wide, h] = w.rt.presented("key").expect("the field").0;
+        w.rt.drop_text(text, Some((x + wide / 2.0, y + h / 2.0)));
+        w.settle();
+        w
+    };
+    let w = drops("sk-Zq81\ntiger");
+    assert!(w.key_is_empty() && w.says_it(words::KEY_ODD));
+    let mut w = drops(&format!("{SECRET}\n"));
+    w.button(words::SAVE_KEY);
+    let effects = w.did();
+    let Some(Effect::Call {
+        what: Call::Key { key, .. },
+        ..
+    }) = effects.first()
+    else {
+        panic!("{:?}", brief(&effects))
+    };
+    assert_eq!(key.reveal(), SECRET);
+}
+
 /// Enter in the field does what the button does.
 #[test]
 fn enter_sends_the_key_once() {
@@ -670,6 +971,7 @@ fn enter_sends_the_key_once() {
     w.key(Key::Enter);
     assert!(w.did().is_empty());
     w.answer(called, Err("The disk is full"));
+    w.tells(LITELLM);
     w.key(Key::Enter);
     assert_eq!(w.changed().1, "key litellm", "it was not lost");
 }
@@ -733,6 +1035,72 @@ fn a_long_list_of_models_is_searched_by_typing() {
     w.settle();
     w.button(&words::use_model("m1"));
     assert_eq!(w.changed().1, "model m1");
+}
+
+/// Not every provider tells its models.
+#[test]
+fn a_model_can_be_named_when_there_is_no_list() {
+    for told in [Err("custom answered 404: not found"), Ok(r#"{"models":[]}"#)] {
+        let mut w = Window::first_use(WIDE, NO_MODEL);
+        w.models(told);
+        w.type_into("search", "my/own");
+        w.settle();
+        w.button(&words::use_model("my/own"));
+        let (called, what) = w.changed();
+        assert_eq!(what, "model my/own");
+        // it is told when that fails, and can be tried again
+        w.answer(called, Err("The disk is full"));
+        w.tells(NO_MODEL);
+        assert!(w.says_it("The disk is full"), "{:?}", w.texts());
+        if told.is_err() {
+            w.models(told); // it is asked once more
+        }
+        assert!(w.says_it("The disk is full") && w.rt.find("search").is_some());
+    }
+}
+
+#[test]
+fn the_models_are_those_of_the_provider_that_is_set() {
+    let ollama = OLLAMA
+        .replace(r#""model":"""#, r#""model":"qwen""#)
+        .replace("false", "true");
+    let moved = SETUP.replace("localhost:4000", "localhost:4001");
+    let other_key = SETUP.replace(r#""key":"set""#, r#""key":"unknown""#);
+    for other in [&ollama, &moved, &other_key] {
+        let mut w = Window::set_up(WIDE, SETUP);
+        w.models(Ok(MODELS));
+        assert!(w.says_it(&words::models_told(2)));
+        w.button(words::CHAT);
+        w.did();
+        w.button(words::SET_UP);
+        w.tells(SETUP);
+        assert!(
+            w.did().is_empty() && w.says_it(&words::models_told(2)),
+            "nothing has changed"
+        );
+        w.act(Action::Page(Page::Setup)); // a terminal has changed it
+        w.tells(other);
+        assert_eq!(brief(&w.did()), ["query models"], "{other}");
+        assert!(!w.says_it(&words::models_told(2)), "nobody has asked that one yet");
+    }
+}
+
+#[test]
+fn why_the_provider_gives_no_models_is_told_in_plain_words() {
+    let mut w = Window::first_use(WIDE, NO_MODEL);
+    w.models(Err(
+        "litellm cannot be reached at http://localhost:4000/v1: error sending request",
+    ));
+    assert!(w.says_it(words::NOT_REACHED) && w.says_it(words::KEY_IS_SET));
+    let mut w = Window::first_use(WIDE, NO_MODEL);
+    w.models(Err("litellm answered 401: the key is not valid"));
+    assert!(!w.says_it(words::NOT_REACHED));
+    assert!(
+        w.says_it(words::KEY_REFUSED) && !w.says_it(words::KEY_IS_SET),
+        "that is no tick"
+    );
+    let w = Window::first_use(WIDE, NOTHING);
+    assert!(w.says_it(words::PROVIDER_HELP) && w.says_it(words::PROVIDER_KEY));
 }
 
 /// A name of a model comes from somebody else's computer.
@@ -802,6 +1170,36 @@ fn another_folder_is_shown_before_it_is_confirmed() {
     assert_eq!(d.shell.settings().folder, FOLDER);
     d.on(made("/b"));
     assert_eq!(d.shell.settings().folder, "/b");
+}
+
+/// The setup may not be told because of the folder, so the way to another one stays.
+#[test]
+fn the_folder_can_be_changed_when_nothing_else_is_known() {
+    for made in [true, false] {
+        let mut w = if made {
+            Window::new(WIDE, vec![])
+        } else {
+            Window::first(WIDE, "garbage")
+        };
+        w.act(Action::Page(Page::Setup));
+        let path = "/locked".to_string();
+        if made {
+            w.did();
+            w.act(Action::SetFolder { path: path.clone() });
+            w.on(Event::FolderMade { path, result: Ok(()) });
+        }
+        let effects = w.did();
+        w.answer(call(&effects, "query setup"), Err("Permission denied"));
+        w.settle();
+        assert!(w.says_it("Permission denied"), "{:?}", w.texts());
+        if made {
+            w.button(words::CHANGE_FOLDER);
+        }
+        w.rt.update(|s, _| s.choose_work_folder("/home/me/Waja".into()));
+        w.settle();
+        w.button(words::USE_FOLDER);
+        assert_eq!(brief(&w.did()), ["make /home/me/Waja"]);
+    }
 }
 
 // ---- what was typed before ----

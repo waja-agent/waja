@@ -589,8 +589,8 @@ fn the_first_use_with_the_real_waja() {
     app.types("key", WRONG);
     assert!(!app.seen().contains("tiger"));
     app.press("button", words::SAVE_KEY);
-    app.until("the key is tried", |s| s.shell.wrong(Step::Model).is_some());
-    let why = app.rt.state.shell.wrong(Step::Model).unwrap().to_string();
+    app.until("the key is tried", |s| s.shell.no_models().is_some());
+    let why = app.rt.state.shell.no_models().unwrap().to_string();
     assert!(why.contains("401") && !why.contains("tiger"), "{why}");
     assert!(app.says("401"), "it is told");
     assert!(std::fs::read_to_string(&kept).unwrap().contains(WRONG), "waja has it");
@@ -628,5 +628,67 @@ fn the_first_use_with_the_real_waja() {
         requests[2..]
             .iter()
             .all(|(first, is_right)| first.starts_with("POST") && *is_right)
+    );
+}
+
+/// The same provider gets another address: the key of the first server reaches the second one only when
+/// the user says so.
+#[test]
+fn the_key_of_one_server_goes_to_no_other_one() {
+    const FIRST: &str = "sk-first-tiger-0123456789";
+    const SECOND: &str = "sk-second-lily-9876543210";
+    let machine = Machine::new();
+    let (first, _) = provider(FIRST);
+    let (second, requests) = provider(SECOND);
+    let url = first.clone();
+    machine
+        .run(Call::Provider {
+            name: "custom".into(),
+            url,
+        })
+        .unwrap();
+    let key = Secret::new(FIRST.into());
+    machine
+        .run(Call::Key {
+            provider: "custom".into(),
+            key,
+        })
+        .unwrap();
+    machine.run(Call::Model { id: "m-one".into() }).unwrap();
+    let mut app = Whole::new(&machine);
+    app.until("the first one is reached", |s| {
+        s.shell.providers().len() > 1 && s.shell.models().len() == 2
+    });
+
+    app.press("button", words::CHANGE_PROVIDER);
+    app.rt.click("address");
+    app.settle();
+    let mods = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    let key = Key::Text("a".into());
+    app.rt.key(KeyEvent { key, mods });
+    app.key(Key::Text(second.clone()));
+    app.press("button", &words::use_provider("Custom provider"));
+    assert!(
+        app.says(&first["http://".len()..first.len() - 3]) && app.says(words::OLD_KEY),
+        "it is asked"
+    );
+    let Query::Setup(setup) = machine.query("setup") else {
+        panic!("the setup")
+    };
+    assert_eq!(setup.url, first, "and nothing is changed before");
+
+    app.press("button", words::NEW_KEY);
+    app.types("key", SECOND);
+    app.press("button", words::SAVE_KEY);
+    app.until("the second one is reached", |s| {
+        s.shell.setup().is_some_and(|setup| setup.url == second) && s.shell.models().len() == 2
+    });
+    let requests = requests.lock().unwrap();
+    assert!(
+        !requests.is_empty() && requests.iter().all(|(_, is_right)| *is_right),
+        "only the new key: {requests:?}"
     );
 }

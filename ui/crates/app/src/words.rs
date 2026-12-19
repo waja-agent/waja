@@ -128,6 +128,8 @@ pub const SAVES: &str = "กำลังบันทึก";
 
 pub const PROVIDER: &str = "ผู้ให้บริการ";
 pub const PROVIDER_MEANS: &str = "ผู้ให้บริการคือที่ที่ AI ทำงานอยู่ อาจเป็นบริษัทหรือเครื่องของคุณเอง Waja จะส่งข้อความของคุณไปที่นั่น";
+pub const PROVIDER_HELP: &str = "ไม่แน่ใจให้เลือก LiteLLM ถ้าบริษัทมีให้ใช้ หรือ Ollama ถ้าใช้โมเดลในเครื่องตัวเอง นอกนั้นเลือกเจ้าที่คุณมีบัญชี";
+pub const PROVIDER_KEY: &str = "key ขอได้จากหน้าเว็บของผู้ให้บริการเจ้านั้น";
 pub const CHANGE_PROVIDER: &str = "เปลี่ยนผู้ให้บริการ";
 pub const SEARCH_PROVIDER: &str = "ค้นหาผู้ให้บริการ";
 pub const HAS_KEY: &str = "มี key แล้ว";
@@ -188,12 +190,25 @@ pub const KEY_SEEN: &str = "คำสั่งที่ Waja รันมอง�
 pub const KEY_ANY: &str = "ถ้าเซิร์ฟเวอร์ของคุณไม่ได้ตั้ง key ไว้ ใส่คำอะไรก็ได้";
 pub const KEY_HINT: &str = "วาง key ที่นี่";
 pub const KEY_ODD: &str = "key ต้องเป็นบรรทัดเดียวและไม่มีช่องว่าง คัดลอกใหม่แล้ววางอีกครั้ง";
+pub const KEY_LETTERS: &str = "key มีตัวอักษรที่ไม่ใช่ภาษาอังกฤษ ลองดูแป้นพิมพ์";
+pub const KEY_REFUSED: &str = "ผู้ให้บริการไม่รับ key นี้";
 pub const KEY_IS_SET: &str = "ตั้งไว้แล้ว";
 pub const SAVE_KEY: &str = "บันทึก key";
 pub const CHANGE_KEY: &str = "เปลี่ยน key";
 pub fn key_of(title: &str) -> String {
     format!("key ของ {title}")
 }
+
+/// A key that is set would go to another place. Both are named, and it is the user who decides.
+pub fn key_moves(title: &str, from: &str, to: &str) -> String {
+    if from.is_empty() {
+        format!("{title} มี key อยู่แล้ว\nที่อยู่ใหม่คือ {to}\nจะส่ง key ไหนไปที่นั่น")
+    } else {
+        format!("key ของ {title} ใส่ไว้สำหรับ {from}\nที่อยู่ใหม่คือ {to}\nจะส่ง key ไหนไปที่นั่น")
+    }
+}
+pub const OLD_KEY: &str = "ใช้ key เดิมกับที่อยู่ใหม่";
+pub const NEW_KEY: &str = "ใส่ key ใหม่";
 
 pub const MODEL: &str = "โมเดล";
 pub const MODEL_MEANS: &str = "โมเดลคือตัว AI ที่อ่านข้อความแล้วตอบ แต่ละตัวเก่งและคิดราคาไม่เท่ากัน";
@@ -202,6 +217,8 @@ pub const SEARCH_MODEL: &str = "ค้นหาโมเดล";
 pub const NO_MATCH: &str = "ไม่มีชื่อที่ตรงกัน";
 pub const MODELS_NONE: &str = "ผู้ให้บริการไม่ได้บอกว่ามีโมเดลอะไร พิมพ์ชื่อโมเดลเองได้";
 pub const MODELS_FAILED: &str = "ขอรายชื่อโมเดลไม่ได้ ที่อยู่หรือ key อาจไม่ถูกต้อง แก้ได้ที่ขั้นด้านบน";
+pub const NOT_REACHED: &str = "โปรแกรมที่ที่อยู่นี้อาจยังไม่ได้เปิด";
+pub const TYPE_MODEL: &str = "ถ้ารู้ชื่อโมเดลอยู่แล้ว พิมพ์เองที่นี่ได้";
 pub fn asks_models(title: &str) -> String {
     format!("กำลังขอรายชื่อโมเดลจาก {title}")
 }
@@ -218,6 +235,7 @@ pub const CHANGE_FOLDER: &str = "เปลี่ยนโฟลเดอร์";
 pub const USE_FOLDER: &str = "ใช้โฟลเดอร์นี้";
 pub const OTHER_FOLDER: &str = "เลือกโฟลเดอร์อื่น";
 pub const FOLDER_NOT_MADE: &str = "สร้างโฟลเดอร์ไม่ได้";
+pub const FOLDER_NOT_WRITTEN: &str = "สร้างไฟล์ในโฟลเดอร์นี้ไม่ได้";
 
 pub const ASKS: &str = "การขออนุญาต";
 pub const ASKS_CHANGES: &str = "ถามเมื่อจะเปลี่ยนแปลงอะไร";

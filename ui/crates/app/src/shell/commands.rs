@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 
-use waja_protocol::{ChatItem, KeyState, Query, decode_query};
+use waja_protocol::{ChatItem, KeyState, Query, Setup, decode_query};
 
 use super::{Quit, Shell};
+use crate::address;
 use crate::chat::{Chat, Slot, Trouble};
 use crate::event::{Effect, Page, Step, Way};
-use crate::port::Call;
+use crate::port::{Call, Secret};
 use crate::words;
 
 /// How long to wait before a question that had no answer is asked again, at first and then.
@@ -19,8 +20,21 @@ const LATER: f64 = 30.0;
 pub(super) enum Asked {
     Question(Question),
     /// The provider, its key or the model was changed.
-    Provider,
-    Key,
+    Provider {
+        name: String,
+        /// The address that it had, as far as `waja` shows it.
+        old: String,
+        /// The key for the new address. It waits here until that is set, and goes nowhere when it is not.
+        key: Option<Secret>,
+    },
+    Key {
+        provider: String,
+        /// The address that the provider gets back when the key does not work, as the one that is set
+        /// still belongs there. `None` when the address has not changed.
+        back: Option<String>,
+    },
+    /// The address that a provider had, after the key for the new one did not work.
+    Back,
     Model,
     Trust {
         folder: String,
@@ -39,8 +53,8 @@ impl Asked {
     /// The step of the setup that it was called for.
     fn step(&self) -> Option<Step> {
         match self {
-            Asked::Provider => Some(Step::Provider),
-            Asked::Key => Some(Step::Key),
+            Asked::Provider { .. } | Asked::Back | Asked::Key { back: Some(_), .. } => Some(Step::Provider),
+            Asked::Key { .. } => Some(Step::Key),
             Asked::Model => Some(Step::Model),
             _ => None,
         }
@@ -225,16 +239,8 @@ impl Shell {
                     Err(why) => self.not_told(question, why, way),
                 }
             }
-            Asked::Provider | Asked::Key | Asked::Model => {
-                let sentence = !matches!(asked, Asked::Key); // in words, for a terminal
-                let step = asked.step();
-                match result.and_then(|text| if sentence { Ok(()) } else { done(&text) }) {
-                    Ok(()) => {
-                        self.settles = step;
-                        self.changed(step != Some(Step::Model), way);
-                    }
-                    Err(why) => self.setup_note = step.map(|step| (step, why)),
-                }
+            asked @ (Asked::Provider { .. } | Asked::Key { .. } | Asked::Back | Asked::Model) => {
+                self.set_or_not(asked, result, way);
             }
             Asked::Trust { folder, on, shown } => match result.and_then(|text| done(&text)) {
                 Ok(()) => {
@@ -270,6 +276,50 @@ impl Shell {
         }
     }
 
+    /// What comes of a command that changes the setup. One that failed may have done it all the same, as
+    /// when it took too long, so the setup is looked at in any case.
+    fn set_or_not(&mut self, asked: Asked, result: Result<String, String>, way: &mut Way) {
+        let sentence = !matches!(asked, Asked::Key { .. }); // in words, for a terminal
+        let step = asked.step();
+        let result = result.and_then(|text| if sentence { Ok(()) } else { done(&text) });
+        self.fresh = false;
+        let Err(why) = result else {
+            match asked {
+                Asked::Provider {
+                    name,
+                    old,
+                    key: Some(key),
+                } => {
+                    let provider = name.clone();
+                    let back = Some(old);
+                    let asked = Asked::Key { provider, back };
+                    self.call_anywhere(Call::Key { provider: name, key }, asked, way);
+                    return; // nobody looks before that is done
+                }
+                Asked::Key { provider, .. } => drop(self.strange.remove(&provider)),
+                _ => {}
+            }
+            // the address is back, and why it had to be is still to be seen
+            self.settles = step.filter(|_| self.setup_note.is_none());
+            self.changed(step != Some(Step::Model), way);
+            return;
+        };
+        // one that gave no reason may have kept the new key, which must not go to the old place either
+        let has_failed = ![words::WAJA_TOO_SLOW, words::WAJA_SAID_NOTHING].contains(&why.as_str());
+        if self.setup_note.is_none() {
+            self.setup_note = step.map(|step| (step, why));
+        }
+        match asked {
+            Asked::Key {
+                provider,
+                back: Some(url),
+            } if has_failed && !url.is_empty() => {
+                self.call_anywhere(Call::Provider { name: provider, url }, Asked::Back, way);
+            }
+            _ => self.changed(step != Some(Step::Model), way),
+        }
+    }
+
     /// `waja` has another provider, key or model. A program keeps those it was started with, so each
     /// ends as soon as it has nothing to do and nothing runs in its terminals, and the next message
     /// starts one with the new ones.
@@ -279,13 +329,18 @@ impl Shell {
         }
         self.ask(Question::Setup, way);
         if provider {
-            self.models = None;
-            self.calls.forget(Question::Models); // it would be the list of the last one
-            self.failed.remove(Question::Models);
+            self.forget_models();
             if self.page == Page::Setup {
                 self.ask(Question::Providers, way);
             }
         }
+    }
+
+    /// What was or will be told of the models is no longer about the provider that is set.
+    fn forget_models(&mut self) {
+        self.models = None;
+        self.calls.forget(Question::Models);
+        self.failed.remove(Question::Models);
     }
 
     fn deleted(&mut self, id: &str, way: &mut Way) {
@@ -303,10 +358,24 @@ impl Shell {
         match (question, answer) {
             (Question::Setup, Query::Setup(setup)) => {
                 // the page opens for a message, and when the app has just begun
-                let first = self.setup.is_none();
-                let can_ask = !setup.provider.is_empty() && !setup.url.is_empty() && setup.key != KeyState::Missing;
+                let first = !std::mem::replace(&mut self.told, true);
+                let is = |setup: &Setup| (setup.provider.clone(), setup.url.clone(), setup.key);
+                if self.setup.as_ref().map(is) != Some(is(&setup)) {
+                    self.forget_models(); // they are those of another one
+                }
+                // a key that is not there goes nowhere, and one may go where it was given for
+                let place = address::origin(&setup.url);
+                let has_key = !matches!(setup.key, KeyState::Missing | KeyState::NotNeeded);
+                let is_home = self.strange.get(&setup.provider).is_some_and(|from| *from == place);
+                if self.calls.sets().is_none() && (!has_key || is_home) {
+                    self.strange.remove(&setup.provider);
+                }
+                let can_ask = !setup.provider.is_empty()
+                    && !setup.url.is_empty()
+                    && setup.key != KeyState::Missing
+                    && !self.strange.contains_key(&setup.provider);
                 self.setup = Some(setup);
-                self.settles = None;
+                (self.settles, self.fresh) = (None, true);
                 let held = std::mem::take(&mut self.held);
                 if self.missing().is_none() {
                     if std::mem::take(&mut self.leads) && self.page == Page::Setup {
@@ -359,6 +428,9 @@ impl Shell {
                 self.failed.add(question, why, way.now);
                 if question == Question::Setup {
                     self.settles = None;
+                    if !self.fresh {
+                        self.setup = None; // it is another one by now, and nobody knows which
+                    }
                     if !std::mem::take(&mut self.held).is_empty() {
                         self.open_setup(way);
                     }

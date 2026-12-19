@@ -3,6 +3,7 @@
 
 use waja_protocol::{Allow, ChatItem, KeyState, Query, Setup, decode_from, encode_query};
 
+use super::setup::Moves;
 use super::sure::{Place, Sure};
 use super::window::Screen;
 use crate::chat::{From, Item, Slot};
@@ -492,7 +493,7 @@ pub fn models_search(s: &mut Screen) {
 }
 
 pub fn models_failed(s: &mut Screen) {
-    let why = "litellm answered 401 Unauthorized at http://localhost:4000/v1/models: the key is not valid";
+    let why = "litellm answered 401: the key is not valid";
     set_up(s, Done::Key, Some(Err(why)));
 }
 
@@ -517,9 +518,26 @@ pub fn settings_failed(s: &mut Screen) {
     let p = set_up(
         s,
         Done::Folder,
-        Some(Err("litellm cannot be reached at http://localhost:4000/v1/models")),
+        Some(Err(
+            "litellm cannot be reached at http://localhost:4000/v1: error sending request",
+        )),
     );
     p.s.shortcut = Some(Err("shortcut is already registered".into()));
+}
+
+/// The key that is set would go to another computer, so it is asked first.
+pub fn key_moves(s: &mut Screen) {
+    let p = set_up(s, Done::Folder, Some(Ok(MODELS)));
+    let url = "https://llm.example.com/v1";
+    p.s.set_up.open = Some(Step::Provider);
+    p.s.address().replace_text(url);
+    p.s.set_up.moves = Some(Moves {
+        name: "litellm".into(),
+        url: url.into(),
+        from: "http://localhost:4000".into(),
+        to: "https://llm.example.com".into(),
+        new: false,
+    });
 }
 
 /// One thing is changed, and the rest stays.
