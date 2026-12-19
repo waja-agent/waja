@@ -29,6 +29,7 @@
         { "required": ["assistant"], "properties": { "assistant": {
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["step"], "properties": { "step": {
+          "description": "A tool begins (running, with tool and text) or returns (with took and output). Nothing follows a step that is open: the tool returned while its program goes on. Whether programs still run is asked with the command terminals, whose output is No running terminals when there are none.",
           "type": "object", "required": ["id", "state"],
           "properties": {
             "id": { "type": "integer" },
@@ -71,7 +72,7 @@
         { "required": ["error"], "properties": { "error": {
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["waiting"], "properties": { "waiting": {
-          "description": "The provider cannot be reached or is overloaded; text says why. Waja goes on trying until the provider answers or the turn is stopped. The next delta, assistant, usage, step, done or error means that the waiting is over. Every delta that no usage followed yet belongs to a reply that broke off: it is void, with the assistant that repeats it, and the reply comes again from its start.",
+          "description": "The provider cannot be reached or is overloaded; text says why. Waja goes on trying until the provider answers or the turn is stopped. The next delta, assistant, usage, step, done or error means that the waiting is over. Every delta that came before waiting with no usage behind it belongs to a reply that broke off: it is void, with the assistant that repeats it, and the reply comes again from its start.",
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["reply"], "properties": { "reply": {
           "type": "object", "required": ["id", "output", "code"],
@@ -80,7 +81,9 @@
             "output": { "type": "string" },
             "code": { "type": "integer" } } } } },
         { "required": ["bad"], "properties": { "bad": {
-          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } }
+          "description": "A line that waja got and cannot use; text says why. With an id it is the message, answer or command with that id that was refused: the front end's own number, or for an answer that of the question. Without one the line had none that could be read.",
+          "type": "object", "required": ["text"],
+          "properties": { "id": { "type": "integer" }, "text": { "type": "string" } } } } }
       ]
     },
     "to_waja": {

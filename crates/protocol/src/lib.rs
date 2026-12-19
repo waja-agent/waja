@@ -54,8 +54,8 @@ pub enum FromWaja {
     },
     /// The provider cannot be reached or is overloaded, and why. Waja goes on trying until it answers
     /// or the turn is stopped; what comes next of the turn means that the waiting is over. Every
-    /// `delta` that no `usage` followed yet belongs to a reply that broke off: it is void, with the
-    /// `assistant` that repeats it, and the reply comes again from its start.
+    /// `delta` that came before it with no `usage` behind it belongs to a reply that broke off: it is
+    /// void, with the `assistant` that repeats it, and the reply comes again from its start.
     Waiting {
         text: String,
     },
@@ -64,7 +64,11 @@ pub enum FromWaja {
         output: String,
         code: i32,
     },
+    /// A line that cannot be used, and why.
     Bad {
+        /// The number of the `message`, `answer` or `command` that was refused, when it had one that
+        /// could be read, see [`number_of`].
+        id: Option<u64>,
         text: String,
     },
     /// A kind this version does not know; its name.
@@ -83,6 +87,7 @@ pub enum ToWaja {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     pub id: u64,
+    /// Nothing follows a step that is [`StepState::Open`].
     pub state: StepState,
     pub tool: Option<String>,
     pub text: Option<String>,
@@ -358,6 +363,7 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
                 .ok_or_else(|| "reply: field code must be an integer".to_string())?,
         },
         "bad" => FromWaja::Bad {
+            id: some_number(kind, o, "id")?,
             text: text(kind, o, "text")?,
         },
         _ => unreachable!("kind is one of FROM_KINDS"),
@@ -410,6 +416,14 @@ pub fn decode_to(line: &str) -> Result<ToWaja, String> {
         },
         _ => unreachable!("kind is one of TO_KINDS"),
     })
+}
+
+/// The number of a line to waja, also of one that [`decode_to`] refuses: the `id` of a `message`, an
+/// `answer` or a `command`.
+pub fn number_of(line: &str) -> Option<u64> {
+    let message = parse(line).ok()?;
+    let (kind, body) = kind_of(&message, TO_KINDS)?;
+    number(kind, body.ok()?, "id").ok().filter(|_| kind != "continue")
 }
 
 // ---- writing ----
@@ -541,7 +555,8 @@ pub fn encode_from(message: &FromWaja) -> String {
             put(&mut o, "code", *code);
             "reply"
         }
-        FromWaja::Bad { text } => {
+        FromWaja::Bad { id, text } => {
+            put_some(&mut o, "id", id);
             put(&mut o, "text", text.as_str());
             "bad"
         }

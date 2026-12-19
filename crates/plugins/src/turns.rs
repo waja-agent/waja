@@ -240,7 +240,7 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
                         text: error.to_string(),
                     });
                 }
-                started => or_bad(app, started)?,
+                started => or_bad(app, started, || None)?,
             }
         }
     }

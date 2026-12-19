@@ -165,6 +165,28 @@ fn a_known_kind_with_a_bad_value_is_an_error_naming_it() {
 }
 
 #[test]
+fn the_number_of_a_line_that_is_refused_is_read_where_there_is_one() {
+    for (line, number) in [
+        (r#"{"message":{"id":4}}"#, Some(4)),
+        (r#"{"answer":{"id":5,"allow":3}}"#, Some(5)),
+        (r#"{"command":{"id":6,"line":[]}}"#, Some(6)),
+        (r#"{"message":{"id":"4","text":"x"}}"#, None),
+        (r#"{"message":{"id":-1,"text":"x"}}"#, None),
+        (r#"{"message":"x"}"#, None),
+        (r#"{"continue":{"id":7}}"#, None),
+        (r#"{"hologram":{"id":8}}"#, None),
+        (r#"{"message":{"id":9"#, None),
+        ("[]", None),
+    ] {
+        assert_eq!(number_of(line), number, "{line}");
+    }
+    let bad = |id| FromWaja::Bad { id, text: "no".into() };
+    assert_eq!(encode_from(&bad(None)), r#"{"bad":{"text":"no"}}"#);
+    assert_eq!(encode_from(&bad(Some(4))), r#"{"bad":{"id":4,"text":"no"}}"#);
+    assert_eq!(decode_from(r#"{"bad":{"id":4,"text":"no"}}"#), Ok(bad(Some(4))));
+}
+
+#[test]
 fn lines_that_are_not_objects_are_errors() {
     for line in ["", "not json", "[]", "3", "{}"] {
         assert!(decode_from(line).is_err(), "from {line:?}");

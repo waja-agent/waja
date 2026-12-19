@@ -1,28 +1,69 @@
-{"session":{"id":"c-20261218-1","protocol":2,"features":["queue","hints"]}}
+{"session":{"id":"pquc5rwjx8","protocol":2,"features":["approve","queue"]}}
 {"turn":{"why":"message"}}
+{"delta":{"text":"ขอดูโฟลเดอร์"}}
+{"delta":{"text":"ก่อนครับ"}}
+{"usage":{"prompt_tokens":812,"completion_tokens":34,"total_tokens":846}}
+{"assistant":{"text":"ขอดูโฟลเดอร์ก่อนครับ"}}
+{"step":{"id":1,"state":"running","tool":"terminal","text":"ls"}}
+{"step":{"id":1,"state":"ok","took":0.110723667,"output":"README.md\tbuild"}}
+{"usage":{"prompt_tokens":871,"completion_tokens":21,"total_tokens":892}}
+{"step":{"id":2,"state":"running","tool":"terminal","text":"rm -rf build"}}
+{"ask":{"id":1,"step":2,"tool":"terminal","args":{"command":"rm -rf build"},"cwd":"/work/app","reason":"change"}}
+{"queued":{"id":2}}
+{"asked":{"id":1,"allow":"once"}}
+{"step":{"id":2,"state":"ok","took":4.065632875,"output":"[no output]"}}
+{"read":{"id":2}}
+{"usage":{"prompt_tokens":930,"completion_tokens":18,"total_tokens":948}}
+{"step":{"id":3,"state":"running","tool":"terminal","text":"cat missing.txt"}}
+{"step":{"id":3,"state":"failed","took":0.057536417,"output":"cat: missing.txt: No such file or directory\n[exit code 1]"}}
+{"usage":{"prompt_tokens":984,"completion_tokens":17,"total_tokens":1001}}
+{"step":{"id":4,"state":"running","tool":"terminal","text":"cat .env"}}
+{"ask":{"id":2,"step":4,"tool":"terminal","args":{"command":"cat .env"},"cwd":"/work/app","reason":"secret"}}
+{"asked":{"id":2,"allow":"no"}}
+{"step":{"id":4,"state":"failed","took":2.700027875,"output":"The user did not allow this"}}
+{"usage":{"prompt_tokens":1032,"completion_tokens":29,"total_tokens":1061}}
+{"step":{"id":5,"state":"running","tool":"terminal","text":"npm create vite"}}
+{"ask":{"id":3,"step":5,"tool":"terminal","args":{"command":"npm create vite","session":1},"cwd":"/work/app","reason":"change"}}
+{"asked":{"id":3,"allow":"once"}}
+{"step":{"id":5,"state":"open","took":6.137043834,"output":"Project name: \n[It seems to wait for an answer. Type one with `input` alone, \"\\n\" for Enter, or call without arguments to wait if it does not.]"}}
+{"usage":{"prompt_tokens":1124,"completion_tokens":22,"total_tokens":1146}}
+{"step":{"id":6,"state":"running","tool":"terminal","text":"web"}}
+{"ask":{"id":4,"step":6,"tool":"terminal","args":{"input":"web","session":1},"cwd":"/work/app","reason":"input"}}
+{"asked":{"id":4,"allow":"turn"}}
+{"step":{"id":6,"state":"ok","took":3.053450084,"output":"Done."}}
+{"usage":{"prompt_tokens":1180,"completion_tokens":31,"total_tokens":1211}}
+{"step":{"id":7,"state":"running","tool":"terminal","text":"sleep 600"}}
+{"step":{"id":7,"state":"open","took":1.06552725,"output":"[Running in the background. A message comes when it ends.]"}}
+{"queued":{"id":3}}
+{"error":{"text":"custom answered 401: Incorrect API key provided: [hidden]"}}
 {"turn":{"why":"queue"}}
-{"turn":{"why":"background"}}
-{"turn":{"why":"continue"}}
-{"delta":{"text":"สวัสดี "}}
-{"assistant":{"text":"สวัสดีครับ มีอะไรให้ช่วย"}}
-{"step":{"id":1,"state":"running","tool":"terminal","text":"ls -la"}}
-{"step":{"id":1,"state":"ok","took":1.5,"output":"total 0\n"}}
-{"step":{"id":2,"state":"failed","took":0.25,"output":"ไม่พบไฟล์"}}
-{"step":{"id":3,"state":"open","tool":"terminal","text":"sleep 600"}}
-{"ask":{"id":7,"step":4,"tool":"terminal","args":{"command":"rm -rf build"},"cwd":"/work/app","reason":"change"}}
-{"ask":{"id":8,"tool":"read","args":{"path":".env"},"cwd":"/work/app","reason":"secret"}}
-{"ask":{"id":9,"tool":"ask","args":{},"cwd":"/work/app","reason":"input"}}
-{"ask":{"id":10,"step":5,"tool":"terminal","args":{"command":"git push"},"cwd":"/work/app","reason":"every","member":2}}
-{"asked":{"id":7,"allow":"once"}}
-{"asked":{"id":8,"allow":"turn"}}
-{"asked":{"id":9,"allow":"no"}}
-{"member":{"id":2,"step":5,"agent":"reviewer","chat":"c-20261218-2","line":{"delta":{"text":"ตรวจแล้ว"}}}}
-{"queued":{"id":12}}
-{"read":{"id":12}}
-{"usage":{"input_tokens":120,"output_tokens":34}}
-{"done":{}}
-{"error":{"text":"provider unreachable"}}
+{"read":{"id":3}}
 {"waiting":{"text":"custom cannot be reached at http://127.0.0.1:4000/v1: error sending request"}}
-{"reply":{"id":3,"output":"ok\n","code":0}}
-{"reply":{"id":4,"output":"cannot start a new process here","code":1}}
-{"bad":{"text":"not a json line"}}
+{"reply":{"id":4,"output":"","code":0}}
+{"error":{"text":"Interrupted"}}
+{"bad":{"id":5,"text":"message: missing field text"}}
+{"bad":{"text":"not JSON: expected value at line 1 column 1"}}
+{"turn":{"why":"continue"}}
+{"delta":{"text":"เรียบร้อยครับ"}}
+{"usage":{"prompt_tokens":1240,"completion_tokens":9,"total_tokens":1249}}
+{"assistant":{"text":"เรียบร้อยครับ"}}
+{"done":{}}
+{"turn":{"why":"background"}}
+{"delta":{"text":"โปรแกรมจบแล้วครับ"}}
+{"usage":{"prompt_tokens":1290,"completion_tokens":11,"total_tokens":1301}}
+{"assistant":{"text":"โปรแกรมจบแล้วครับ"}}
+{"done":{}}
+{"reply":{"id":6,"output":"No running terminals\n","code":0}}
+{"reply":{"id":7,"output":"Error: This needs a new program, which a front end starts itself\n","code":1}}
+{"session":{"id":"cbikc7qezr","protocol":2,"features":["approve","queue"]}}
+{"turn":{"why":"message"}}
+{"usage":{"prompt_tokens":815,"completion_tokens":19,"total_tokens":834}}
+{"step":{"id":1,"state":"running","tool":"terminal","text":"ls"}}
+{"ask":{"id":1,"step":1,"tool":"terminal","args":{"command":"ls"},"cwd":"/work/app","reason":"every"}}
+{"asked":{"id":1,"allow":"once"}}
+{"step":{"id":1,"state":"ok","took":1.11732875,"output":"README.md"}}
+{"member":{"id":2,"step":1,"agent":"reviewer","chat":"t81wn4qk2c","line":{"delta":{"text":"ตรวจแล้ว"}}}}
+{"delta":{"text":"มีไฟล์เดียวครับ"}}
+{"usage":{"prompt_tokens":860,"completion_tokens":12,"total_tokens":872}}
+{"assistant":{"text":"มีไฟล์เดียวครับ"}}
+{"done":{}}

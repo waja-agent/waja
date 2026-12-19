@@ -1,6 +1,7 @@
 //! The plugin `waja/front`: many turns of one chat, served on a channel in memory.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -166,7 +167,7 @@ impl Wire {
     async fn refused(&self, push: impl FnOnce()) -> String {
         let told = |sent: &[FromWaja]| -> Vec<String> {
             let texts = sent.iter().filter_map(|message| match message {
-                FromWaja::Bad { text } => Some(text.clone()),
+                FromWaja::Bad { text, .. } => Some(text.clone()),
                 _ => None,
             });
             texts.collect()
@@ -278,8 +279,8 @@ fn error(text: &str) -> FromWaja {
     FromWaja::Error { text: text.into() }
 }
 
-fn bad(text: &str) -> FromWaja {
-    FromWaja::Bad { text: text.into() }
+fn bad(id: Option<u64>, text: &str) -> FromWaja {
+    FromWaja::Bad { id, text: text.into() }
 }
 
 fn told(id: u64, allow: Allow) -> FromWaja {
@@ -806,7 +807,7 @@ fn continue_goes_on_without_a_message() {
         let end = async |count: usize| wire.until("the turn ends", |sent| ends(sent) == count).await;
         wire.say(&ToWaja::Continue {});
         wire.until("it is refused", |sent| sent.len() == 2).await;
-        assert_eq!(wire.sent()[1], bad("There is no conversation to go on with"));
+        assert_eq!(wire.sent()[1], bad(None, "There is no conversation to go on with"));
         wire.turn("one").await;
         wire.say(&ToWaja::Continue {});
         end(2).await;
@@ -867,6 +868,63 @@ fn stop_is_heard_while_another_command_is_answered() {
     t.model.assert_exhausted();
 }
 
+/// A front end plays the examples to show what Waja does, so they are what this program sends. Only
+/// `member` is of a version to come.
+#[test]
+fn the_examples_are_what_this_program_sends() {
+    let t = start_with(&TABLE, &[], Vec::new(), json!({}), None);
+    let tools: Vec<String> = tools::schemas(&t.app)
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap().to_string())
+        .collect();
+    let file = schema::protocol_dir().join("examples/from_waja.jsonl");
+    let lines = std::fs::read_to_string(file).expect("the examples");
+    let mut going: Vec<(u64, bool)> = Vec::new(); // the steps that run, and whether a question waits
+    let mut asked = BTreeMap::new();
+    let mut in_turn = false;
+    assert!(lines.starts_with("{\"session\""));
+    for line in lines.lines() {
+        match &decode_from(line).expect("a message") {
+            FromWaja::Session { features, .. } => {
+                assert_eq!(features, front::FEATURES, "{line}");
+                assert!(going.is_empty() && asked.is_empty() && !in_turn, "{line}");
+            }
+            FromWaja::Turn { .. } => assert!(!std::mem::replace(&mut in_turn, true), "{line}"),
+            FromWaja::Done {} | FromWaja::Error { .. } => {
+                assert!(std::mem::take(&mut in_turn) && going.is_empty(), "{line}");
+            }
+            FromWaja::Step(step) if step.state == StepState::Running => {
+                assert!(tools.contains(step.tool.as_ref().unwrap()), "{line}");
+                assert!(step.text.is_some() && step.took.is_none() && step.output.is_none());
+                going.push((step.id, false));
+            }
+            FromWaja::Step(step) => {
+                assert!(step.took.is_some() && step.output.is_some(), "{line}");
+                assert!(step.tool.is_none() && step.text.is_none(), "{line}");
+                let before = going.len();
+                going.retain(|running| *running != (step.id, false));
+                assert_eq!(going.len() + 1, before, "one end of a step that runs: {line}");
+            }
+            FromWaja::Ask(ask) => {
+                assert!(tools.contains(&ask.tool) && ask.member.is_none(), "{line}");
+                let step = ask.step.expect("a step");
+                let running = going.iter_mut().find(|running| **running == (step, false));
+                running.unwrap_or_else(|| panic!("the step runs: {line}")).1 = true;
+                asked.insert(ask.id, step);
+            }
+            FromWaja::Asked { id, .. } => {
+                let step = asked.remove(id).expect("a question that is open");
+                let running = going.iter_mut().find(|running| **running == (step, true));
+                running.expect("the step that waits").1 = false;
+            }
+            FromWaja::Unknown(kind) => assert_eq!(kind, "member"),
+            _ => {}
+        }
+    }
+    assert!(!in_turn && going.is_empty() && asked.is_empty());
+}
+
 #[test]
 fn a_bad_line_is_told_and_the_chat_goes_on() {
     let t = wired(vec![chat_text("a")]);
@@ -879,21 +937,17 @@ fn a_bad_line_is_told_and_the_chat_goes_on() {
         wire.turn("one").await;
     });
     let sent = t.app.state::<Wire>().sent();
-    let said: Vec<&str> = sent[1..6]
-        .iter()
-        .map(|message| match message {
-            FromWaja::Bad { text } => text.as_str(),
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    assert!(said[0].starts_with("not JSON"), "{said:?}");
+    let FromWaja::Bad { id: None, text } = &sent[1] else {
+        panic!("{:?}", sent[1]);
+    };
+    assert!(text.starts_with("not JSON"), "{text}");
     assert_eq!(
-        said[1..],
+        sent[2..6],
         [
-            "a message must be a JSON object",
-            "unknown kind hologram",
-            "message: missing field text",
-            "Line too long",
+            bad(None, "a message must be a JSON object"),
+            bad(None, "unknown kind hologram"),
+            bad(Some(1), "message: missing field text"),
+            bad(None, "Line too long"),
         ]
     );
     assert_eq!(sent[6..], answered(Why::Message, "a"));
@@ -911,12 +965,52 @@ fn what_cannot_be_taken_now_is_bad() {
         wire.until("each is told", |sent| sent.len() == before + 2).await;
         assert_eq!(
             wire.sent()[before..],
-            [bad("A message is being answered"), bad("No question 3 is open")]
+            [
+                bad(None, "A message is being answered"),
+                bad(Some(3), "No question 3 is open")
+            ]
         );
         assert!(kernel::busy(&t.app), "the turn goes on");
         wire.command(4, "stop");
         wire.until("the turn ends", |sent| ends(sent) == 1).await;
     });
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn whether_programs_still_run_is_asked_with_a_command() {
+    let none = || ("No running terminals\n".to_string(), 0);
+    let t = wired(vec![
+        chat_tool_calls(&[(
+            "c1",
+            "terminal",
+            r#"{"command":"while [ ! -e go ]; do sleep 0.05; done","background":true}"#,
+        )]),
+        chat_text("it runs"),
+        chat_text("it ended"),
+    ]);
+    shell_ready(&t);
+    front(&t, async |wire| {
+        assert_eq!(wire.reply(2, "terminals").await, none());
+        wire.turn("go").await;
+        let (output, code) = wire.reply(3, "terminals").await;
+        assert!(
+            output.starts_with(terminal::HEAD) && output.contains("while"),
+            "{output}"
+        );
+        assert_eq!(code, 0);
+        std::fs::write(t.app.cwd().join("go"), "").unwrap();
+        wire.ends(2).await; // the turn that Waja starts when the program ended
+        assert_eq!(wire.reply(4, "terminals").await, none());
+    });
+    let steps = steps(&t.app.state::<Wire>().sent());
+    let states: Vec<(u64, StepState)> = steps.iter().map(|step| (step.id, step.state)).collect();
+    assert_eq!(
+        states,
+        [(1, StepState::Running), (1, StepState::Open)],
+        "nothing follows"
+    );
+    assert!(steps[1].took.is_some() && steps[1].output.is_some());
     t.model.assert_exhausted();
 }
 
@@ -2255,7 +2349,10 @@ fn a_message_that_cannot_wait_is_bad() {
     front(&t, async |wire| {
         wire.message("go");
         wire.running("hold").await;
-        assert_eq!(wire.refused(|| wire.hinted(" \n", SHEET)).await, "The message is empty");
+        wire.say(&message(12, " \n", SHEET));
+        let empty = bad(Some(12), "The message is empty");
+        wire.until("the empty one is refused", |sent| sent.contains(&empty))
+            .await;
         let file = chat_folder(&t).join("inputs.json");
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap(); // nothing can be written there

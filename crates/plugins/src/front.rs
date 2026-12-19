@@ -16,7 +16,7 @@ use waja_core::config::Settings;
 use waja_core::hooks::{Call, Plugin, Setup};
 use waja_core::{App, Sink, commands, kernel, plugins, ui};
 use waja_ext::{agent, chat, commands as life, gate, input, session};
-use waja_protocol::{FromWaja, Hint, ToWaja, VERSION, Why, decode_to, encode_from};
+use waja_protocol::{FromWaja, Hint, ToWaja, VERSION, Why, decode_to, encode_from, number_of};
 use waja_util::{Error, Result};
 
 use crate::questions;
@@ -104,11 +104,12 @@ pub(crate) fn tell(app: &App, message: impl FnOnce() -> FromWaja) {
     }
 }
 
-/// Tells why something was not done as `bad`. An exit goes through.
-pub(crate) fn or_bad(app: &App, done: Result<()>) -> Result<()> {
+/// Tells why something was not done as `bad`, with the number `id` gives for it. An exit goes through.
+pub(crate) fn or_bad(app: &App, done: Result<()>, id: impl FnOnce() -> Option<u64>) -> Result<()> {
     match done {
         Err(error) if !matches!(error, Error::Exit(_)) => {
             tell(app, || FromWaja::Bad {
+                id: id(),
                 text: error.to_string(),
             });
             Ok(())
@@ -201,7 +202,9 @@ type Line = (u64, String);
 async fn listen(app: &App, channel: &dyn Channel, queue: UnboundedSender<Line>) -> Result<()> {
     while let Some(line) = channel.recv().await? {
         let taken = take(app, &line, &queue).await;
-        or_bad(app, taken)?;
+        // a line that is too long is not read for its number either
+        let id = || number_of(&line).filter(|_| line.len() <= session::LIMIT);
+        or_bad(app, taken, id)?;
     }
     Ok(())
 }
