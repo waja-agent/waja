@@ -13,8 +13,17 @@ fn metadata(resolved: bool) -> serde_json::Value {
     if !resolved {
         args.push("--no-deps");
     }
-    let out = Command::new(cargo)
+    // Nothing of the environment goes in but what cargo needs to find its tools; no network.
+    let mut command = Command::new(cargo);
+    command.env_clear();
+    for key in ["HOME", "PATH", "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let out = command
         .args(args)
+        .args(["--locked", "--offline"])
         .current_dir(dir)
         .output()
         .expect("run cargo metadata");
@@ -44,11 +53,10 @@ fn shipped_dependencies_are_allowed() {
             .all(|m| members.contains(m)),
         "the three crates are members: {members:?}"
     );
-    // `kind` is null for a shipped dependency; a `[target...]` table keeps it null and sets `target`.
+    // Every kind of dependency, and a `[target...]` table too: `kind` and `target` do not matter.
     let used: BTreeSet<&str> = packages
         .iter()
         .flat_map(|p| p["dependencies"].as_array().expect("dependencies"))
-        .filter(|d| d["kind"].is_null())
         .map(|d| d["name"].as_str().expect("dep name"))
         .filter(|d| !members.contains(d))
         .collect();
@@ -57,14 +65,40 @@ fn shipped_dependencies_are_allowed() {
     assert!(used.contains("wasm-bindgen"), "the target table is read: {used:?}");
 }
 
+/// A member takes every git dependency from `[workspace.dependencies]`, where the revision is
+/// written once: a `git` key in the manifest of a member is refused, also at the same revision.
+#[test]
+fn no_member_names_a_repository_of_its_own() {
+    let meta = metadata(false);
+    let mut seen = Vec::new();
+    for p in meta["packages"].as_array().expect("packages") {
+        let path = p["manifest_path"].as_str().expect("manifest_path");
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+            let key = |k: &str| line.contains(&format!("{k} =")) || line.contains(&format!("{k}="));
+            if key("git") || key("rev") || key("branch") || key("tag") {
+                seen.push(format!("{path}: {line}"));
+            }
+        }
+    }
+    assert!(seen.is_empty(), "a member must use `.workspace = true`: {seen:#?}");
+}
+
 #[test]
 fn every_rune_crate_has_one_revision() {
     let meta = metadata(true);
+    // A Rune crate is one from the repository of Rune, or one named for it from anywhere but the
+    // registry; an unrelated name such as `runestone` from the registry is not.
     let sources: BTreeSet<&str> = meta["packages"]
         .as_array()
         .expect("packages")
         .iter()
-        .filter(|p| p["name"].as_str().expect("name").starts_with("rune"))
+        .filter(|p| {
+            let name = p["name"].as_str().expect("name");
+            let source = p["source"].as_str().unwrap_or("a path");
+            source.contains("github.com/anomalyco/rune")
+                || ((name == "rune" || name.starts_with("rune-")) && !source.starts_with("registry+"))
+        })
         .map(|p| p["source"].as_str().unwrap_or("a path"))
         .collect();
     assert!(sources.len() == 1, "Rune comes from more than one source: {sources:?}");
@@ -179,11 +213,15 @@ fn squashed(code: &str) -> String {
     out
 }
 
+/// What `touches` says of a `std` that is renamed, globbed or `self`: a path it cannot follow.
+const RENAMED: &str = "std without a plain path";
+
 /// The parts of the system that `waja-app` must not touch, as modules of `std`.
 const SYSTEM: &[&str] = &["process", "thread", "fs", "env", "net", "time"];
 
 /// What in `source` reaches the system: a path `std::<module>`, one of the modules inside a group
-/// as in `use std::{fs, env}`, or `target_os`.
+/// as in `use std::{fs, env}`, `target_os`, or a `std` that is renamed, globbed or `self`, which
+/// hides what comes after it.
 fn touches(source: &str) -> Vec<String> {
     let code = squashed(&code_only(source));
     let name = |c: char| c.is_alphanumeric() || c == '_';
@@ -198,14 +236,26 @@ fn touches(source: &str) -> Vec<String> {
     if code.match_indices("target_os").any(|(at, _)| word_at(at, "target_os")) {
         seen.push("target_os".to_string());
     }
-    for (at, _) in code.match_indices("std::{") {
-        if code[..at].ends_with(name) {
+    for (at, _) in code.match_indices("std") {
+        if !word_at(at, "std") {
+            continue;
+        }
+        // After `std` only `::` and a plain name or a group of plain names can be followed here.
+        let Some(after) = code[at + "std".len()..].strip_prefix("::") else {
+            seen.push(RENAMED.to_string());
+            continue;
+        };
+        let plain = |item: &str| item.starts_with(name) && !(item.starts_with("self") && !item[4..].starts_with(name));
+        if !after.starts_with('{') {
+            if !plain(after) {
+                seen.push(RENAMED.to_string());
+            }
             continue;
         }
         let mut depth = 0;
         let mut item = String::new();
         let mut items = Vec::new();
-        for c in code[at + "std::".len()..].chars() {
+        for c in after.chars() {
             match c {
                 '{' => {
                     depth += 1;
@@ -226,6 +276,9 @@ fn touches(source: &str) -> Vec<String> {
         }
         items.push(item);
         for item in items {
+            if !plain(&item) {
+                seen.push(RENAMED.to_string());
+            }
             for module in SYSTEM {
                 if item.starts_with(module) && !item[module.len()..].starts_with(name) {
                     seen.push(format!("std::{module}"));
@@ -256,6 +309,13 @@ fn the_check_catches_each_name() {
         ),
         ("use std::{time::Duration, sync::Arc};", "std::time"),
         ("use std :: { fs as f };", "std::fs"),
+        ("use std as s;\nlet a = s::fs::read(p);", RENAMED),
+        ("extern crate std as s;", RENAMED),
+        ("use std::{self as s};", RENAMED),
+        ("use std::*;\nlet a = fs::read(p);", RENAMED),
+        ("use ::std as s;", RENAMED),
+        ("use std::{*};", RENAMED),
+        ("use std::{io, self};", RENAMED),
     ];
     for (source, name) in cases {
         assert!(touches(source).iter().any(|s| s == name), "{name} missed in {source:?}");
@@ -270,6 +330,9 @@ fn the_check_leaves_out_what_is_not_the_system() {
         "use std::{cell::RefCell, rc::Rc};",
         "// std::fs and std::env are not for us\nlet a = \"std::process\";",
         "/* std::thread */ let b = r#\"target_os\"#;",
+        "use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};",
+        "let a = std::mem::take(&mut b); let c = stdin(); let stdout = 1;",
+        "use std::{io::{self, Read}, fmt};",
         "let std_fs = 1; let thread = 2; let time = 3; use std::{fmt::time_of, io::env_like};",
     ];
     for source in clean {

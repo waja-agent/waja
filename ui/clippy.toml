@@ -1,6 +1,6 @@
 disallowed-macros = [
-    { path = "std::print", reason = "output goes through core::ui" },
-    { path = "std::println", reason = "output goes through core::ui" },
-    { path = "std::eprint", reason = "output goes through core::ui" },
-    { path = "std::eprintln", reason = "output goes through core::ui" },
+    { path = "std::print", reason = "nothing in ui/ prints: what has to be told goes on the screen or into the log" },
+    { path = "std::println", reason = "nothing in ui/ prints: what has to be told goes on the screen or into the log" },
+    { path = "std::eprint", reason = "nothing in ui/ prints: what has to be told goes on the screen or into the log" },
+    { path = "std::eprintln", reason = "nothing in ui/ prints: what has to be told goes on the screen or into the log" },
 ]
