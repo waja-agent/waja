@@ -52,17 +52,19 @@ pub enum Touch {
     Leave {
         really: bool,
     },
-    /// The mouse goes down on it, also on a button. Then the island has the keyboard.
-    Down,
     /// A click on it, but on none of its buttons. On a question it does nothing.
     Press,
     PressOutside,
-    /// The key that goes from button to button.
-    Tab,
+    /// The mouse was let go somewhere. `on_button` when that may be a press that is still on its way.
+    LetGo {
+        on_button: bool,
+    },
+    /// The key that opens the panel from everywhere, and closes it. A question gets the keyboard by it.
+    Shortcut,
     /// A key that nothing on the island is for.
     Stray,
-    /// The key that opens the panel from everywhere, and closes it.
-    Shortcut,
+    /// The keyboard went to another program.
+    Away,
     Escape,
     /// Whether they type in the field of the panel.
     Typing(bool),
@@ -98,8 +100,8 @@ pub struct Asked {
     pub ask: u64,
     /// When it was first seen there. `None` until then, as long as the display sleeps too.
     pub since: Option<f64>,
-    /// Whether the user goes through its buttons with the keyboard.
-    pub by_keys: bool,
+    /// Whether the user has called it with the shortcut. Then the keyboard is with it.
+    pub called: bool,
 }
 
 /// What the user's hands did. What the shell knows is not here.
@@ -170,6 +172,12 @@ pub fn until(shell: &Shell, hands: &Hands, now: f64) -> Option<f64> {
     ends.into_iter().find(|end| island(shell, hands, *end) != state)
 }
 
+/// Whether the question still takes an answer.
+pub fn is_open(shell: &Shell, slot: Slot, ask: u64) -> bool {
+    let mut asks = shell.chat(slot).into_iter().flat_map(|chat| &chat.asks);
+    asks.any(|open| open.id == ask && open.answered.is_none())
+}
+
 /// The last turns that were given from the island.
 fn given(shell: &Shell) -> impl Iterator<Item = (&Chat, &Turn)> {
     let chats = shell.chats().iter().filter(|chat| chat.from == From::Island);
@@ -202,10 +210,12 @@ impl Hands {
                 }
             }
             Touch::Leave { really: true } => self.over = None,
-            Touch::Leave { really: false } | Touch::Down => {} // the host looks again
+            Touch::Leave { really: false } => {}     // the host looks again
+            Touch::LetGo { .. } | Touch::Stray => {} // they concern only the keyboard, which the host has
             Touch::Press if matches!(current, Island::Ask { .. }) => {} // no panel opens behind it
             Touch::Press => self.panel = true,
             Touch::Shortcut if *current == Island::Panel => self.close(),
+            Touch::Shortcut if self.calls(current, shell) => {}
             Touch::Shortcut => {
                 // they want the field, so the questions wait as rows of the panel
                 let asks = given(shell).flat_map(|(chat, _)| &chat.asks);
@@ -213,7 +223,7 @@ impl Hands {
                 self.panel = true;
             }
             // it was meant for what stood there
-            Touch::PressOutside | Touch::Escape | Touch::Tab if self.is_fresh(current, now) => {}
+            Touch::PressOutside | Touch::Escape if self.is_fresh(current, now) => {}
             Touch::PressOutside => {
                 // work and answers go by their time: this may be a click into another program
                 if matches!(current, Island::Ask { .. }) {
@@ -226,9 +236,12 @@ impl Hands {
                 Island::Panel => self.close(),
                 _ => self.fold(current, shell),
             },
-            Touch::Tab | Touch::Stray => {
+            Touch::Away => {
                 if let Some(asked) = &mut self.asked {
-                    asked.by_keys = touch == Touch::Tab;
+                    asked.called = false; // the question stays
+                }
+                if self.panel {
+                    self.close(); // also behind a question
                 }
             }
             Touch::Typing(typing) => {
@@ -250,7 +263,7 @@ impl Hands {
             Island::Ask { ask, .. } => self.asked.filter(|asked| asked.ask == ask).or(Some(Asked {
                 ask,
                 since: None,
-                by_keys: false,
+                called: false,
             })),
             _ => None,
         };
@@ -276,9 +289,23 @@ impl Hands {
         since.is_some_and(|since| now >= since + FRESH)
     }
 
-    /// Whether the user goes through the buttons of the question with the keyboard.
-    pub fn by_keys(&self, ask: u64) -> bool {
-        self.asked.is_some_and(|asked| asked.ask == ask && asked.by_keys)
+    /// Whether the user has called the keyboard to the question.
+    pub fn called(&self, ask: u64) -> bool {
+        self.asked.is_some_and(|asked| asked.ask == ask && asked.called)
+    }
+
+    /// Calls the keyboard to the question that is on the screen. It is there already when they have done
+    /// so before, or when the question covers the panel; then they want the panel, as they do when the
+    /// question has its answer.
+    fn calls(&mut self, current: &Island, shell: &Shell) -> bool {
+        let Island::Ask { slot, ask } = *current else {
+            return false;
+        };
+        if !is_open(shell, slot, ask) {
+            return false;
+        }
+        let asked = self.asked.as_mut().filter(|asked| asked.ask == ask && !self.panel);
+        asked.is_some_and(|asked| !std::mem::replace(&mut asked.called, true))
     }
 
     /// When the question on the screen begins to take a press.

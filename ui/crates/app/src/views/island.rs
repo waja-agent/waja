@@ -41,8 +41,8 @@ pub struct Shown {
     pub card: Card,
     /// Whether the buttons of the question take a press.
     pub ready: bool,
-    /// Whether the user goes through them with the keyboard. Only then a key presses one.
-    pub by_keys: bool,
+    /// Whether the user has called the keyboard to the question.
+    pub called: bool,
     /// Whether the question covers the panel. What is typed goes into its field then.
     pub covers: bool,
 }
@@ -66,7 +66,7 @@ pub struct IslandScreen {
     pub now: Island,
     pub card: Card,
     pub ready: bool,
-    pub by_keys: bool,
+    pub called: bool,
     pub covers: bool,
     /// What is typed in the panel. Nothing that arrives changes it, but for [`took`](Self::took).
     pub draft: TextEdit,
@@ -92,7 +92,7 @@ impl IslandScreen {
             now: Island::Rest,
             card: Card::Rest,
             ready: false,
-            by_keys: false,
+            called: false,
             covers: false,
             draft: TextEdit::new(""),
             notch,
@@ -129,7 +129,7 @@ impl IslandScreen {
         }
         let before = std::mem::replace(&mut self.now, shown.now);
         (self.card, self.ready) = (shown.card, shown.ready);
-        (self.by_keys, self.covers) = (shown.by_keys, shown.covers);
+        (self.called, self.covers) = (shown.called, shown.covers);
         tx.animated(); // also when it was not the user who brought it about
         if before == self.now {
             return;
@@ -183,6 +183,18 @@ impl IslandScreen {
         }
     }
 
+    /// A button of the mouse was let go somewhere on the screen. The press that this may be can come
+    /// later than it is told here.
+    pub fn let_go(&mut self, tx: &mut Tx) {
+        let buttons: &[&str] = match self.now {
+            Island::Ask { .. } if self.ready => &[ONCE, WHOLE_TURN, REFUSE],
+            Island::Ask { .. } => &[],
+            _ => &[ISLAND], // all of it can be pressed
+        };
+        let on_button = buttons.iter().any(|key| tx.is_hovered(key));
+        self.touch(Touch::LetGo { on_button });
+    }
+
     // ---- what it sends ----
 
     /// The window of the island has got the keyboard, or lost it.
@@ -234,11 +246,17 @@ impl IslandScreen {
         }
     }
 
+    /// Whether keys are meant for the question: the user has called the keyboard to it, or had it in the
+    /// panel that the question covers. A key that comes otherwise was on its way to something else.
+    fn takes_keys(&self) -> bool {
+        self.ready && (self.called || self.covers)
+    }
+
     /// The user presses a button of the question: with the pointer, with a screen reader, or with a key
     /// when Tab has brought the ring to that button. Nothing else brings it there.
     fn answer(&mut self, allow: Allow, tx: &Tx) {
         let meant = if tx.by_keys() {
-            self.by_keys
+            self.takes_keys()
         } else {
             tx.press_point().is_none() || !self.early
         };
@@ -264,18 +282,14 @@ pub fn on_key(s: &mut IslandScreen, event: &KeyEvent, tx: &mut Tx) -> bool {
     let panel = s.now == Island::Panel;
     match &event.key {
         Key::Escape => s.touch(Touch::Escape),
-        Key::Tab if asks && !s.ready => {} // it would go to a button that has only just come up
-        Key::Tab if asks => {
-            s.touch(Touch::Tab);
-            return false; // Rune goes there
-        }
+        Key::Tab if asks && !s.takes_keys() => s.touch(Touch::Stray), // no button gets the ring by accident
         Key::Text(what) if panel || s.covers => s.types(what, tx),
         Key::Enter if panel || event.mods != Mods::default() => return false,
         Key::Enter if asks && tx.focused() == Some(ONCE) => s.answer(Allow::Once, tx),
         Key::Enter if asks && tx.focused() == Some(WHOLE_TURN) => s.answer(Allow::Turn, tx),
         Key::Enter if asks && tx.focused() == Some(REFUSE) => s.answer(Allow::No, tx),
         Key::Enter | Key::Text(_) => {
-            tx.blur();
+            tx.blur(); // who types does not press
             s.touch(Touch::Stray);
         }
         _ => return false,
@@ -351,13 +365,11 @@ pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
         })
         // the shadow lies outside of what is cut
         .child(col().w_full().max_h(high).clip_corners(corners).child(body.build()));
-    island = island.on_any_press(|s: &mut IslandScreen, _: PointerButton, _, _: &mut Tx| {
-        s.early = !s.ready;
-        s.touch(Touch::Down);
-    });
-    if !matches!(s.now, Island::Ask { .. }) {
-        island = island.on_press(|s: &mut IslandScreen| s.touch(Touch::Press));
-    }
+    island = if matches!(s.now, Island::Ask { .. }) {
+        island.on_any_press(|s: &mut IslandScreen, _: PointerButton, _, _: &mut Tx| s.early = !s.ready)
+    } else {
+        island.on_press(|s: &mut IslandScreen| s.touch(Touch::Press))
+    };
     // folded it is one button; else it holds some, and they are found only in a group
     window.child(island.role(if folded { "button" } else { "group" }))
 }

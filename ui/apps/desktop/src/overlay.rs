@@ -329,13 +329,16 @@ impl Glass {
     fn watch(&self) -> Option<DesktopPointerSubscription> {
         let island = self.island.clone();
         let watch = self.app.observe_desktop_pointer(move |event| {
-            if matches!(event.kind, DesktopPointerKind::Down(_)) {
-                island.update_if(|s, tx| {
-                    s.pressed_somewhere(tx);
-                    false
-                });
-            }
+            let tell = match event.kind {
+                DesktopPointerKind::Down(_) => IslandScreen::pressed_somewhere,
+                DesktopPointerKind::Up(_) => IslandScreen::let_go,
+                _ => return,
+            };
+            island.update_if(move |s, tx| {
+                tell(s, tx);
+                false
+            });
         });
-        watch.ok() // without it Escape folds
+        watch.ok() // without it Escape folds, and the next key gives the keyboard back
     }
 }

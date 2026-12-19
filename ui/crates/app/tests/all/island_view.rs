@@ -518,7 +518,7 @@ fn a_question_that_has_its_answer_takes_no_other() {
 
 #[test]
 fn a_key_answers_only_on_the_button_that_tab_went_to() {
-    let by_keys = |by_keys| Shown { by_keys, ..ask(true) };
+    let called = |called| Shown { called, ..ask(true) };
     let mut g = Glass::new(NOTCH, true);
     for (name, answer) in [
         (words::ALLOW_ONCE, "answer Once"),
@@ -527,16 +527,16 @@ fn a_key_answers_only_on_the_button_that_tab_went_to() {
     ] {
         for key in [Key::Enter, Key::Text(" ".into())] {
             g.shows(scenes::peek());
-            g.shows(by_keys(true));
+            g.shows(called(true));
             g.key(key.clone());
             assert!(answers(&g).is_empty(), "no button has the keyboard");
             // the focus alone is not enough: something else than Tab may have put it there
-            g.shows(by_keys(false));
+            g.shows(called(false));
             g.rt.focus_by_role("button", name);
             g.rt.frame(1.0 / 60.0);
             g.key(key.clone());
             assert!(answers(&g).is_empty());
-            g.shows(by_keys(true));
+            g.shows(called(true));
             for _ in 0..8 {
                 if !g.rt.find_by_role("button", name).unwrap().focused {
                     g.key(Key::Tab);

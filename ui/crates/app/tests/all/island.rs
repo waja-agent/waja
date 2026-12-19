@@ -1206,31 +1206,51 @@ fn a_click_on_a_question_arms_nothing() {
         k.touch(Touch::Press);
         assert_eq!(k.hands, before, "and no panel opens behind it");
     }
-    assert!(!k.hands.by_keys(ask));
+    assert!(!k.hands.called(ask));
 }
 
 #[test]
-fn the_keyboard_goes_through_the_buttons_of_one_question_only() {
+fn the_shortcut_calls_the_keyboard_to_one_question_only() {
     let mut k = Desk::new();
     let slot = k.works("a1");
     let ask = k.asks(slot);
-    k.touch(Touch::Tab);
-    assert!(!k.hands.by_keys(ask), "it was not on the screen yet");
     k.draws();
-    k.wait(0.1);
-    k.touch(Touch::Tab);
-    assert!(!k.hands.by_keys(ask), "it has only just come up");
-    k.wait(1.0);
-    k.touch(Touch::Tab);
-    assert!(k.hands.by_keys(ask));
-    k.touch(Touch::Stray);
-    assert!(!k.hands.by_keys(ask), "they type something else");
-    k.touch(Touch::Tab);
+    assert!(!k.hands.called(ask));
+    k.touch(Touch::Shortcut);
+    assert!(k.hands.called(ask), "also while it takes no press yet");
+    assert_eq!(k.draws(), Island::Ask { slot, ask }, "and nothing is folded");
+    assert!(!k.hands.panel);
+    for touch in [Touch::Press, Touch::Stray, Touch::LetGo { on_button: false }] {
+        k.touch(touch);
+        assert!(k.hands.called(ask), "{touch:?}");
+    }
+    k.touch(Touch::Away);
+    assert!(!k.hands.called(ask), "they went to another program");
+    assert_eq!(k.draws(), Island::Ask { slot, ask });
+    k.touch(Touch::Shortcut);
     k.d.says(slot, ASKED);
     let next = k.asks(slot);
     assert_eq!(k.draws(), Island::Ask { slot, ask: next });
-    k.wait(1.0);
-    assert!(!k.hands.by_keys(next));
+    assert!(!k.hands.called(next));
+}
+
+/// What they typed is kept by the shell.
+#[test]
+fn who_goes_to_another_program_closes_the_panel_and_folds_no_question() {
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    k.touch(Touch::Press);
+    k.touch(Touch::Typing(true));
+    k.touch(Touch::Away);
+    assert_eq!(k.draws(), Island::Act { slot });
+    assert!(!k.hands.panel && !k.hands.typing);
+    // the panel is behind a question
+    k.touch(Touch::Press);
+    let ask = k.asks(slot);
+    assert_eq!(k.draws(), Island::Ask { slot, ask });
+    k.touch(Touch::Away);
+    assert_eq!(k.draws(), Island::Ask { slot, ask });
+    assert!(!k.hands.panel);
 }
 
 /// Two keys or two clicks that close the panel: the second one must not fold the question that came
@@ -1274,12 +1294,14 @@ fn the_shortcut_opens_the_panel_and_closes_it() {
 }
 
 #[test]
-fn the_shortcut_opens_the_panel_over_questions_and_they_wait() {
+fn pressed_again_the_shortcut_opens_the_panel_and_all_questions_wait() {
     let mut k = Desk::new();
     let (one, two) = (k.works("a1"), k.works("a2"));
     let first = k.asks(one);
     k.asks(two);
     assert_eq!(k.draws(), Island::Ask { slot: one, ask: first });
+    k.touch(Touch::Shortcut);
+    assert_eq!(k.draws(), Island::Ask { slot: one, ask: first }, "it is called");
     k.touch(Touch::Shortcut);
     assert_eq!(k.draws(), Island::Panel);
     k.touch(Touch::Shortcut);

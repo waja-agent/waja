@@ -39,7 +39,7 @@ fn shown(now: Island, card: Card) -> Shown {
         now,
         card,
         ready: true,
-        by_keys: false,
+        called: false,
         covers: false,
     }
 }

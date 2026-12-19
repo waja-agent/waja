@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use waja_app::card::{Card, card};
 use waja_app::chat::Slot;
-use waja_app::island::{Hands, Island, LEAVE, Touch, island, until};
+use waja_app::island::{Hands, Island, LEAVE, Touch, is_open, island, until};
 use waja_app::port::{Incoming, Link, Port};
 use waja_app::shell::{Action, Effect, Event, Shell};
 use waja_app::views::island::{FOLD, Shown};
@@ -30,16 +30,15 @@ pub enum Do {
     Took(String),
     /// Looks whether the pointer is on the island.
     Look,
-    /// Whether clicks anywhere on the screen are told.
+    /// Whether it is told when the mouse goes down or is let go anywhere on the screen.
     Watch(bool),
     Copy(String),
     Window,
     Quit,
 }
 
-/// For how many seconds the island keeps a keyboard that a click on it brought and nothing needs yet:
-/// the mouse may still be down on a button, and Tab may go to one.
-pub const CLICK: f64 = 5.0;
+/// How many seconds after the mouse was let go every press on a button has come.
+const PRESSES: f64 = 0.1;
 
 pub struct Desk {
     /// `None` until it is known where the programs of the user are.
@@ -63,7 +62,9 @@ pub struct Desk {
     keys: bool,
     /// Whether it has asked for it and not got it yet.
     asks_keys: bool,
-    /// When it gives back one that a click has brought, or that came too late.
+    /// Whether something on it needs the keyboard.
+    needs_keys: bool,
+    /// When it gives back one that nothing needs.
     gives_keys: Option<f64>,
     watches: bool,
     /// When the shell was last told that time went by.
@@ -86,7 +87,7 @@ impl Desk {
                 now: Island::Rest,
                 card: Card::Rest,
                 ready: false,
-                by_keys: false,
+                called: false,
                 covers: false,
             },
             room: false,
@@ -95,6 +96,7 @@ impl Desk {
             look: None,
             keys: false,
             asks_keys: false,
+            needs_keys: false,
             gives_keys: None,
             watches: false,
             ticked: f64::NEG_INFINITY,
@@ -154,16 +156,15 @@ impl Desk {
             Touch::Leave { really: true } => (self.over, self.look) = (false, None),
             _ => {}
         }
-        if touch == Touch::Down {
-            let early = self.hands.is_fresh(current, now);
-            self.gives_keys = Some(if early { now } else { now + CLICK });
+        if let Touch::LetGo { on_button } = touch {
+            self.gives_keys = Some(if on_button { now + PRESSES } else { now });
         }
         self.hands.on(touch, current, shell, now);
         let mut out = vec![];
         // a button may still be down while these come
         let done = !matches!(
             touch,
-            Touch::Enter | Touch::Leave { .. } | Touch::Down | Touch::Typing(_)
+            Touch::Enter | Touch::Leave { .. } | Touch::LetGo { .. } | Touch::Typing(_)
         );
         self.refresh(shell, done, now, &mut out);
         out
@@ -172,16 +173,14 @@ impl Desk {
     /// The island has the keyboard, or has it no more.
     pub fn keys(&mut self, shell: &mut Shell, has: bool, now: f64) -> Vec<Do> {
         let had = std::mem::replace(&mut self.keys, has);
-        let asked = std::mem::take(&mut self.asks_keys);
-        if has && asked {
+        if has && std::mem::take(&mut self.asks_keys) {
             self.gives_keys = Some(now); // unless it is still needed
+        } else {
+            // a click may be over before the keyboard is there, but not for long
+            self.gives_keys = self.gives_keys.filter(|at| now < at + PRESSES);
         }
-        if !has {
-            self.hands.on(Touch::Stray, &self.shown.now, shell, now); // Tab begins anew
-        }
-        if !has && had && self.hands.panel {
-            // They turned to another program. That closes the panel, also behind a question, which stays.
-            self.hands.on(Touch::PressOutside, &Island::Panel, shell, now);
+        if had && !has {
+            self.hands.on(Touch::Away, &self.shown.now, shell, now);
         }
         let mut out = vec![];
         self.refresh(shell, false, now, &mut out);
@@ -273,15 +272,15 @@ impl Desk {
         let before = self.shown.now;
         let state = island(shell, &self.hands, now);
         self.hands.shows(&state, shell);
-        let (ready, by_keys) = match state {
-            Island::Ask { ask, .. } => (self.hands.takes_press(ask, now), self.hands.by_keys(ask)),
+        let (ready, called) = match state {
+            Island::Ask { ask, .. } => (self.hands.takes_press(ask, now), self.hands.called(ask)),
             _ => (false, false),
         };
         let shown = Shown {
             now: state,
             card: card(shell, &state, &self.home, now),
             ready,
-            by_keys,
+            called,
             covers: self.hands.panel && state != Island::Panel,
         };
         let changes = state != before;
@@ -295,21 +294,23 @@ impl Desk {
             self.shown = shown.clone();
             out.push(Do::Show(Box::new(shown)));
         }
-        let watches = matches!(state, Island::Ask { .. } | Island::Panel);
-        if std::mem::replace(&mut self.watches, watches) != watches {
-            out.push(Do::Watch(watches));
-        }
         let needs = self.needs_keys(shell, &state);
+        let needed = std::mem::replace(&mut self.needs_keys, needs);
         let gives = changes || done || self.gives_keys.is_some_and(|at| now >= at);
-        if done && changes && state == Island::Panel {
+        if needs {
+            self.gives_keys = None;
+        }
+        if needs && !needed {
             self.asks_keys = !self.keys;
             out.push(Do::TakeKeys);
         } else if self.keys && !needs && gives {
             (self.keys, self.gives_keys) = (false, None);
             out.push(Do::GiveKeys);
         }
-        if needs {
-            self.gives_keys = None;
+        // a click can fold something, or it has brought a keyboard that is given back when it is over
+        let watches = matches!(state, Island::Ask { .. } | Island::Panel) || (self.keys && !needs);
+        if std::mem::replace(&mut self.watches, watches) != watches {
+            out.push(Do::Watch(watches));
         }
         self.wakes = self.next(shell, now);
     }
@@ -329,15 +330,11 @@ impl Desk {
     }
 
     /// Whether the island keeps the keyboard that it has. A question over the panel does: the user
-    /// was typing to Waja. One whose buttons they go through with it does, until it is answered.
+    /// was typing to Waja. One that they have called it to does, until it is answered.
     fn needs_keys(&self, shell: &Shell, state: &Island) -> bool {
         match *state {
             Island::Panel => true,
-            Island::Ask { slot, ask } => {
-                let mut asks = shell.chat(slot).into_iter().flat_map(|chat| &chat.asks);
-                let open = asks.any(|open| open.id == ask && open.answered.is_none());
-                self.hands.panel || (open && self.hands.by_keys(ask))
-            }
+            Island::Ask { slot, ask } => self.hands.panel || (self.hands.called(ask) && is_open(shell, slot, ask)),
             _ => false,
         }
     }

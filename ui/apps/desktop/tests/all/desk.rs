@@ -92,6 +92,10 @@ struct Bench {
     keyboard: bool,
     /// The system has not given the keyboard yet that the island asked for.
     late: bool,
+    /// Whether it is told what the mouse does anywhere on the screen.
+    watched: bool,
+    /// The keys that went to the program in front.
+    elsewhere: Vec<Key>,
 }
 
 impl Bench {
@@ -132,6 +136,8 @@ impl Bench {
             dark: false,
             keyboard: false,
             late: false,
+            watched: false,
+            elsewhere: vec![],
         }
     }
 
@@ -160,6 +166,7 @@ impl Bench {
                 Do::Show(shown) => self.island.update(move |s, tx| s.show(*shown, tx)),
                 Do::Took(text) => self.island.update(move |s, _| s.took(&text)),
                 Do::Look => self.island.update(|s, tx| s.look(tx)),
+                Do::Watch(on) => self.watched = on,
                 // who loses the keyboard is told, and who gets it
                 Do::TakeKeys if self.late => {}
                 Do::TakeKeys => self.keys(true),
@@ -341,6 +348,15 @@ impl Bench {
         }
     }
 
+    /// Somebody types: the key goes where the keyboard is.
+    fn types(&mut self, key: Key) {
+        if self.keyboard {
+            self.key(key);
+        } else {
+            self.elsewhere.push(key);
+        }
+    }
+
     fn key(&mut self, key: Key) {
         self.island.key(KeyEvent {
             key,
@@ -357,8 +373,13 @@ impl Bench {
         self.frame(0.001);
     }
 
+    /// The mouse is let go there. Who watches the screen may be told before the press has been handled.
     fn up(&mut self, (x, y): (f32, f32)) {
         self.island.pointer_up(x, y);
+        if self.watched {
+            self.island.update(|s, tx| s.let_go(tx));
+            self.run();
+        }
         self.frame(0.001);
     }
 
@@ -663,14 +684,17 @@ fn a_screen_reader_presses_also_after_an_early_click() {
     }
 }
 
-/// What somebody does with the mouse or a screen reader.
+/// What somebody does before they type.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Press {
-    None,
+enum Begin {
+    Nothing,
+    /// With the mouse on the words of the question.
     Words,
     /// With the mouse on this button.
     Mouse(&'static str),
     Reader(&'static str),
+    /// They call the question with the shortcut.
+    Shortcut,
 }
 
 const BUTTONS: [(&str, &str); 3] = [
@@ -696,81 +720,144 @@ const KEYS: [(&str, &[&str]); 13] = [
     ("Tab, Space, Space, Enter", &["Tab", " ", " ", "Enter"]),
 ];
 
-/// The only ways to an answer: a button that is pressed when the question has stood there for 400 ms,
-/// or one that has the ring of the keyboard, and then Space or Enter.
-fn answer(press: Press, pressed_at: f64, keys: &str, keys_at: f64, button: &'static str) -> Option<&'static str> {
-    match press {
-        Press::Mouse(name) | Press::Reader(name) if pressed_at >= FRESH => Some(name),
-        _ if keys_at < FRESH => None,
-        _ => (keys.starts_with("Tab, Space") || keys == "Tab, Enter").then_some(button),
-    }
+/// One row of the table.
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    begin: Begin,
+    /// Whether the panel was open when the question came.
+    over_panel: bool,
+    /// How long the question has been there then, and how much later the keys come.
+    at: f64,
+    pause: f64,
+    keys: (&'static str, &'static [&'static str]),
+    /// Where Tab goes.
+    button: &'static str,
+    /// The keys were on their way: they reach the island though it has no keyboard any more.
+    on_the_way: bool,
 }
 
-/// Every press, followed by all sorts of keys, early and late, over nothing and over an open panel.
-/// The keys always reach the island here, also when it has given the keyboard back: they may have
-/// been on their way.
-#[test]
-fn a_question_is_answered_on_purpose_or_not_at_all() {
-    let mut presses = vec![Press::None, Press::Words];
-    presses.extend(BUTTONS.map(|(name, _)| Press::Mouse(name)));
-    presses.extend(BUTTONS.map(|(name, _)| Press::Reader(name)));
-    let all = presses.iter().flat_map(|press| [(*press, false), (*press, true)]);
-    let wrong: Vec<String> = std::thread::scope(|scope| {
-        let each: Vec<_> = all
-            .map(|(press, panel)| scope.spawn(move || keys_after(press, panel)))
-            .collect();
-        each.into_iter().flat_map(|one| one.join().unwrap()).collect()
-    });
-    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
-}
-
-/// What goes wrong when this press is followed by keys.
-fn keys_after(press: Press, over_panel: bool) -> Vec<String> {
-    let mut wrong = vec![];
-    for (pressed_at, pause) in [(0.1, 0.0), (0.1, 0.9), (1.0, 0.0)] {
-        for (keys, all) in KEYS {
-            for (button, _) in BUTTONS {
-                if !keys.starts_with("Tab") && button != words::ALLOW_ONCE {
-                    continue; // the button matters only to Tab
-                }
-                let mut b = Bench::started();
-                b.island.set_system_reduced_motion(true); // there are many to try
-                b.works();
-                if over_panel {
-                    b.touch(Touch::Shortcut);
-                    b.frame(0.0);
-                }
-                b.says(0, ASK);
-                assert!(matches!(b.shows(), Island::Ask { .. }));
-                b.wait(pressed_at);
-                match press {
-                    Press::None => {}
-                    Press::Words => b.click_at(b.words()),
-                    Press::Mouse(name) => b.click(name),
-                    Press::Reader(name) => b.reader(name),
-                }
-                b.wait(pause);
-                for key in all {
-                    match *key {
-                        "Enter" => b.key(Key::Enter),
-                        "Escape" => b.key(Key::Escape),
-                        "Tab" => b.tab_to(button),
-                        text => b.key(Key::Text(text.into())),
+impl Row {
+    fn all() -> Vec<Row> {
+        let mut begins = vec![Begin::Nothing, Begin::Words, Begin::Shortcut];
+        begins.extend(BUTTONS.map(|(name, _)| Begin::Mouse(name)));
+        begins.extend(BUTTONS.map(|(name, _)| Begin::Reader(name)));
+        let mut all = vec![];
+        for begin in begins {
+            for over_panel in [false, true] {
+                for (at, pause) in [(0.1, 0.0), (0.1, 0.9), (1.0, 0.0)] {
+                    for keys in KEYS {
+                        for (button, _) in BUTTONS {
+                            for on_the_way in [false, true] {
+                                all.push(Row {
+                                    begin,
+                                    over_panel,
+                                    at,
+                                    pause,
+                                    keys,
+                                    button,
+                                    on_the_way,
+                                });
+                            }
+                        }
                     }
-                }
-                b.wait(1.0);
-                let wanted = answer(press, pressed_at, keys, pressed_at + pause, button);
-                let wanted = wanted.map(|name| BUTTONS.iter().find(|(button, _)| *button == name).unwrap().1);
-                let wanted = wanted.map(|allow| format!(r#"0 <- {{"answer":{{"id":4,"allow":"{allow}"}}}}"#));
-                let found = b.answers();
-                if found != Vec::from_iter(wanted) {
-                    let at = format!("{press:?} at {pressed_at}, {keys} {pause} later, panel {over_panel}");
-                    wrong.push(format!("{at}, {button}: {found:?}"));
                 }
             }
         }
+        // the button matters only to Tab, and what is on its way only where the keyboard is gone
+        all.retain(|row| row.keys.0.starts_with("Tab") || row.button == words::ALLOW_ONCE);
+        all.retain(|row| !row.on_the_way || !row.has_keys());
+        all
     }
-    wrong
+
+    /// Whether the keyboard is with the island when the keys come: only because the panel was open, or
+    /// because they called.
+    fn has_keys(&self) -> bool {
+        self.over_panel || self.begin == Begin::Shortcut
+    }
+
+    /// The only ways to an answer: a button that is pressed when the question has stood there for 400
+    /// ms, or Tab to a button when the island has the keyboard, and then Space or Enter.
+    fn answer(&self) -> Option<&'static str> {
+        let pressed = match self.begin {
+            Begin::Mouse(name) | Begin::Reader(name) if self.at >= FRESH => Some(name),
+            _ => None,
+        };
+        // the shortcut over a question that covers the panel brings the panel back
+        let there = self.has_keys() && !(self.over_panel && self.begin == Begin::Shortcut);
+        let by_keys = self.keys.0.starts_with("Tab, Space") || self.keys.0 == "Tab, Enter";
+        let keyed = there && by_keys && self.at + self.pause >= FRESH;
+        pressed.or(keyed.then_some(self.button))
+    }
+
+    /// What goes wrong.
+    fn fails(&self) -> Option<String> {
+        let mut b = Bench::started();
+        b.island.set_system_reduced_motion(true); // there are many to try
+        b.works();
+        if self.over_panel {
+            b.touch(Touch::Shortcut);
+            b.frame(0.0);
+        }
+        b.says(0, ASK);
+        assert!(matches!(b.shows(), Island::Ask { .. }));
+        b.wait(self.at);
+        match self.begin {
+            Begin::Nothing => {}
+            Begin::Words => b.click_at(b.words()),
+            Begin::Mouse(name) => b.click(name),
+            Begin::Reader(name) => b.reader(name),
+            Begin::Shortcut => b.touch(Touch::Shortcut),
+        }
+        // an answer is read at once, so a click on a button may still be on its way
+        b.wait(self.pause.max(0.11));
+        b.elsewhere.clear();
+        for key in self.keys.1 {
+            let key = match *key {
+                "Enter" => Key::Enter,
+                "Escape" => Key::Escape,
+                "Tab" if self.has_keys() || self.on_the_way => {
+                    b.tab_to(self.button);
+                    continue;
+                }
+                "Tab" => Key::Tab,
+                text => Key::Text(text.into()),
+            };
+            if self.on_the_way {
+                b.key(key);
+            } else {
+                b.types(key);
+            }
+        }
+        let elsewhere = b.elsewhere.len();
+        b.wait(1.0);
+        let answer = self.answer();
+        let wanted = answer.map(|name| BUTTONS.iter().find(|(button, _)| *button == name).unwrap().1);
+        let wanted = wanted.map(|allow| format!(r#"0 <- {{"answer":{{"id":4,"allow":"{allow}"}}}}"#));
+        let found = b.answers();
+        if found != Vec::from_iter(wanted) {
+            return Some(format!("{self:?}: {found:?}"));
+        }
+        // nobody's letter gets lost
+        let all = self.keys.1.len();
+        let lost = !self.has_keys() && !self.on_the_way && elsewhere != all;
+        lost.then(|| format!("{self:?}: {elsewhere} of {all} keys reached the other program"))
+    }
+}
+
+/// Every beginning, followed by all sorts of keys, early and late, over nothing and over an open panel.
+#[test]
+fn a_question_is_answered_on_purpose_or_not_at_all() {
+    let all = Row::all();
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let part = all.len().div_ceil(threads);
+        let parts = all
+            .chunks(part)
+            .map(|rows| scope.spawn(|| rows.iter().filter_map(Row::fails).collect()));
+        let parts: Vec<std::thread::ScopedJoinHandle<Vec<String>>> = parts.collect();
+        parts.into_iter().flat_map(|part| part.join().unwrap()).collect()
+    });
+    assert!(wrong.is_empty(), "{} of {}: {wrong:#?}", wrong.len(), all.len());
 }
 
 /// A question never finds the focus of somebody else on one of its buttons.
@@ -808,6 +895,10 @@ fn an_early_tab_goes_nowhere() {
         }
         b.says(0, ASK);
         b.wait(0.1);
+        // a question that covers the panel has the keyboard, and another one is called
+        if !over_panel {
+            b.touch(Touch::Shortcut);
+        }
         let ring = |b: &Bench| b.island.elements().iter().any(|e| e.focused || e.focus_visible);
         b.key(Key::Tab);
         assert!(!ring(&b));
@@ -924,7 +1015,7 @@ fn the_keyboard_goes_back_when_the_island_needs_it_no_more() {
     let asks = |b: &mut Bench| {
         b.says(0, ASK);
         b.wait(1.0);
-        b.click_at(b.words());
+        b.touch(Touch::Shortcut);
         b.tab_to(words::ALLOW_ONCE);
         assert!(b.keyboard && !gives(b));
     };
@@ -966,82 +1057,200 @@ fn the_keyboard_goes_back_when_the_island_needs_it_no_more() {
     assert!(!gives(&mut b), "once");
 }
 
-/// A click gives the island the keyboard. Somebody who clicked too early types somewhere else.
+/// A click gives the island the keyboard, but nobody has called it.
 #[test]
-fn an_early_click_leaves_the_keyboard_where_it_was() {
-    for place in [
+fn a_click_on_a_question_leaves_the_keyboard_where_it_was() {
+    let places = [
         None,
         Some(words::ALLOW_ONCE),
         Some(words::ALLOW_TURN),
         Some(words::REFUSE),
-    ] {
-        let mut b = Bench::started();
-        b.works();
-        b.says(0, ASK);
-        b.wait(0.1);
-        b.did();
-        let place = place.map_or_else(|| b.words(), |name| b.button(name));
-        b.click_at(place);
-        assert_eq!(b.did(), ["give keys"], "at once");
-        assert!(!b.keyboard);
-        assert!(matches!(b.shows(), Island::Ask { .. }), "and the question stays");
-        // the system may also tell of the click first
-        b.touch(Touch::Down);
-        b.keys(true);
-        assert_eq!(b.did(), ["give keys"]);
-        // a press in time goes the usual way
-        b.wait(1.0);
-        b.click(words::REFUSE);
-        assert!(!b.keyboard);
-        assert_eq!(b.answers().len(), 1);
+    ];
+    for at in [0.1, 1.0] {
+        for place in places {
+            let mut b = Bench::started();
+            b.works();
+            b.says(0, ASK);
+            b.wait(at);
+            let place = place.map_or_else(|| b.words(), |name| b.button(name));
+            b.down(place);
+            assert!(b.keyboard, "a press must not be cut off");
+            b.up(place);
+            if place == b.words() || at < FRESH {
+                assert!(!b.keyboard, "at once");
+            }
+            b.wait(0.11);
+            assert!(!b.keyboard, "{at}");
+            let answered = at > FRESH && place != b.words();
+            assert_eq!(b.answers().len(), usize::from(answered));
+            assert!(matches!(b.shows(), Island::Ask { .. }), "and the question stays");
+            b.types(Key::Text("o".into()));
+            assert_eq!(b.elsewhere.len(), 1);
+        }
     }
+    // the system may tell of the keyboard after the click is over
+    let mut b = Bench::started();
+    b.works();
+    b.says(0, ASK);
+    b.wait(1.0);
+    b.touch(Touch::LetGo { on_button: false });
+    b.keys(true);
+    assert!(!b.keyboard);
+    // but a click that was over long before has nothing to do with the next one
+    b.touch(Touch::LetGo { on_button: false });
+    b.wait(1.0);
+    b.keys(true);
+    b.wait(1.0);
+    assert!(b.keyboard, "the mouse is still down");
+    b.touch(Touch::LetGo { on_button: false });
+    assert!(!b.keyboard);
 }
 
+/// They mark a part of the command, or pull its bar.
 #[test]
-fn a_click_on_the_words_of_a_question_keeps_the_keyboard_only_for_tab() {
-    let clicked = || {
+fn the_keyboard_stays_until_the_mouse_is_let_go() {
+    let mut b = Bench::started();
+    b.works();
+    b.says(0, ASK);
+    b.wait(1.0);
+    let (x, y) = b.words();
+    b.down((x, y));
+    for n in 0..5_u8 {
+        b.island.pointer_move(x + 20.0 * f32::from(n), y + 20.0);
+        b.wait(10.0);
+        assert!(b.keyboard);
+    }
+    b.up((x + 80.0, y + 20.0));
+    assert!(!b.keyboard);
+    assert!(b.answers().is_empty());
+    // On a button it stays a little longer: the overlay would go in the middle of the press.
+    let once = b.button(words::ALLOW_ONCE);
+    b.down(once);
+    b.island.update(|s, tx| s.let_go(tx));
+    b.run();
+    assert!(b.keyboard, "the press may still be on its way");
+    b.up(once);
+    assert_eq!(b.answers().len(), 1);
+}
+
+/// The way by keyboard.
+#[test]
+fn the_shortcut_calls_the_keyboard_to_a_question() {
+    let called = || {
         let mut b = Bench::started();
         b.works();
         b.says(0, ASK);
         b.wait(1.0);
-        b.click_at(b.words());
-        assert!(b.keyboard, "Tab may follow");
+        b.did();
+        b.touch(Touch::Shortcut);
+        assert_eq!(b.did().iter().filter(|did| *did == "take keys").count(), 1);
+        assert!(b.keyboard);
+        assert!(matches!(b.shows(), Island::Ask { .. }), "nothing is folded");
+        b.frame(0.0);
+        assert_eq!(b.focus(), None);
         b
     };
-    for key in [Key::Text("o".into()), Key::Text(" ".into()), Key::Enter, Key::Escape] {
-        let mut b = clicked();
-        b.key(key.clone());
-        assert!(!b.keyboard, "{key:?} was meant for something else");
-        assert_eq!(matches!(b.shows(), Island::Ask { .. }), key != Key::Escape);
-        assert_eq!(b.island.state.draft.text, "");
+    let text = |text: &str| Key::Text(text.into());
+    // what nothing there is for does nothing, and the keyboard stays
+    let mut b = called();
+    for key in [text("o"), text(" "), Key::Enter] {
+        b.types(key);
+        b.wait(60.0);
+        assert!(b.keyboard && matches!(b.shows(), Island::Ask { .. }));
     }
-    let mut b = clicked();
-    b.wait(60.0);
-    assert!(!b.keyboard, "nothing followed");
-    assert!(b.did().contains(&"give keys".to_string()));
-    let mut b = clicked();
-    b.keys(false);
-    b.wait(60.0);
-    let did = b.did();
-    assert!(!did.contains(&"give keys".to_string()), "it has none to give: {did:?}");
-    // they go through the buttons, turn to another program and come again with a click
-    let mut b = clicked();
+    assert!(b.answers().is_empty());
+    assert_eq!(b.island.state.draft.text, "");
+    // the first button that Tab comes to, behind the command, is the first one
+    b.types(Key::Tab);
+    b.types(Key::Tab);
+    assert_eq!(b.focus().as_deref(), Some(words::ALLOW_ONCE));
+    b.types(text(" "));
+    assert_eq!(b.answers(), [r#"0 <- {"answer":{"id":4,"allow":"once"}}"#]);
+    assert!(!b.keyboard, "it has its answer");
+    // Escape folds it
+    let mut b = called();
+    b.types(Key::Escape);
+    assert_eq!(b.shows(), Island::Compact);
+    assert!(!b.keyboard);
+    // it is gone
+    let mut b = called();
+    b.says(0, ASKED);
+    assert!(!b.keyboard);
+    // the next one was not called
+    let mut b = called();
+    b.says(0, ASKED);
+    b.says(0, ASK);
+    b.wait(1.0);
+    assert!(!b.keyboard);
+    // somebody answers it with the mouse
+    let mut b = called();
+    b.click(words::REFUSE);
+    b.wait(0.11);
+    assert_eq!(b.answers().len(), 1);
+    assert!(!b.keyboard);
+    // a click on its words takes nothing away
+    let mut b = called();
+    b.click_at(b.words());
+    b.wait(1.0);
+    assert!(b.keyboard);
+    // it has its answer, and waja has not said so yet: there is nothing to call
+    let mut b = Bench::started();
+    b.works();
+    b.says(0, ASK);
+    b.wait(1.0);
+    b.click(words::REFUSE);
+    assert!(matches!(b.shows(), Island::Ask { .. }));
+    b.touch(Touch::Shortcut);
+    assert_eq!(b.shows(), Island::Panel);
+    // pressed again it folds the question and opens the panel
+    let mut b = called();
+    b.touch(Touch::Shortcut);
+    assert_eq!(b.shows(), Island::Panel);
+    assert!(b.keyboard);
+    let Card::Panel(panel) = &b.island.state.card else {
+        panic!("{:?}", b.island.state.card)
+    };
+    assert_eq!(panel.waits.len(), 1, "the question is a row");
+    // they go elsewhere, and it has to be called again
+    let mut b = called();
     b.tab_to(words::REFUSE);
     b.keys(false);
     b.frame(0.0);
+    assert!(matches!(b.shows(), Island::Ask { .. }), "the question stays");
     assert_eq!(b.focus(), None);
     b.click_at(b.words());
+    assert!(!b.keyboard);
+    b.touch(Touch::Shortcut);
+    assert!(b.keyboard && matches!(b.shows(), Island::Ask { .. }));
+}
+
+/// Nobody can tell when the mouse is let go: the next key gives the keyboard back.
+#[test]
+fn a_keyboard_that_is_left_behind_goes_with_the_next_key() {
+    for key in [Key::Text("o".into()), Key::Enter, Key::Tab] {
+        let mut b = Bench::started();
+        b.works();
+        b.says(0, ASK);
+        b.wait(1.0);
+        b.keys(true);
+        b.key(key.clone());
+        assert!(!b.keyboard, "{key:?}");
+        assert!(b.answers().is_empty() && b.focus().is_none());
+    }
+}
+
+/// Where a question covers the panel the island has the keyboard already, so there is nothing to call.
+#[test]
+fn the_shortcut_brings_back_a_panel_that_a_question_covers() {
+    let mut b = Bench::started();
+    b.works();
+    b.touch(Touch::Shortcut);
+    b.frame(0.0);
+    b.says(0, ASK);
+    b.wait(1.0);
+    b.touch(Touch::Shortcut);
+    assert_eq!(b.shows(), Island::Panel);
     assert!(b.keyboard);
-    b.wait(60.0);
-    assert!(!b.keyboard, "they have not used Tab again");
-    let mut b = clicked();
-    b.tab_to(words::REFUSE);
-    b.wait(60.0);
-    assert!(b.keyboard, "they go through the buttons");
-    b.key(Key::Text("o".into()));
-    assert!(!b.keyboard, "and type on somewhere else");
-    assert_eq!(b.focus(), None);
-    assert!(b.answers().is_empty());
 }
 
 /// The keyboard comes a moment after it was asked for, and the panel may be closed again by then.
@@ -1069,15 +1278,16 @@ fn a_keyboard_that_comes_too_late_is_given_back() {
 #[test]
 fn a_keyboard_that_a_click_brought_for_nothing_is_given_back() {
     let mut b = Bench::started();
-    b.works();
-    b.touch(Touch::Enter);
-    b.wait(1.0);
+    b.sends("hello");
+    b.says(0, TURN);
+    b.wait(0.5);
     let stop = b.button(words::STOP);
     b.down(stop);
     assert!(b.keyboard, "the button is still down");
     b.island.pointer_move(stop.0, 700.0);
     b.up((stop.0, 700.0));
-    b.wait(60.0);
+    b.wait(0.11);
+    assert!(matches!(b.shows(), Island::Act { .. }), "nothing else has happened");
     assert!(!b.keyboard);
 }
 
@@ -1139,6 +1349,10 @@ fn the_keyboard_is_taken_only_for_something_that_the_user_does() {
     b.says(0, ASK);
     b.says(0, ASKED);
     assert_eq!(b.shows(), Island::Panel);
+    b.act(Action::Type {
+        slot: b.shell.shown(),
+        text: "in the window".into(),
+    });
     let did = b.did();
     assert_eq!(did.iter().filter(|did| *did == "take keys").count(), 1, "{did:?}");
     // the text in the field stays too
