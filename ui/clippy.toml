@@ -1,0 +1,6 @@
+disallowed-macros = [
+    { path = "std::print", reason = "output goes through core::ui" },
+    { path = "std::println", reason = "output goes through core::ui" },
+    { path = "std::eprint", reason = "output goes through core::ui" },
+    { path = "std::eprintln", reason = "output goes through core::ui" },
+]

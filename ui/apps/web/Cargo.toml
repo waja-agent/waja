@@ -1,0 +1,23 @@
+[package]
+name = "waja-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+tooling = ["rune/tooling"]
+
+[dependencies]
+rune.workspace = true
+waja-app = { path = "../../crates/app" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true

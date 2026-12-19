@@ -6,6 +6,12 @@
 cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
+The screens live in `ui/`, a workspace of its own with its own `Cargo.lock`. Its gate, before every commit that touches `ui/`:
+
+```bash
+cargo build -p waja-cli && cd ui && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo check -p waja-web --target wasm32-unknown-unknown
+```
+
 ## Global constraints
 
 - Toolchain `1.100.1`, edition `2024`, resolver `3`.
@@ -25,4 +31,7 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && ca
 - MIT license; keep the Agent Zero, s.r.o copyright line in `LICENSE`.
 - Do not present Waja as Agent Zero: no `a0` preset, no `HTTP-Referer`, `X-Title` or `X-OpenRouter-Categories` headers.
 - A change under assets/ raises the workspace version (pinned by a test): an installed home keeps its assets per version.
+- `ui/`: shipped direct dependencies only from `ui/deps-allow.txt`. Anything else needs the user's approval.
+- `ui/`: `waja-app` does not touch the system: no `std::process`, `std::thread`, `std::fs`, `std::env`, `std::net`, `std::time`, no `target_os`. The programs in `ui/apps/` do that.
+- `ui/`: moving the Rune revision is a commit of its own, with pictures of the screens in `ui/shots/` for the user to look at first.
 - One commit per task, after the gate passes. Never push.

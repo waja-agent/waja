@@ -1,0 +1,8 @@
+# shipped direct dependencies allowed in ui/
+rune
+rune-kit
+rune-objc
+serde
+serde_json
+waja-protocol
+wasm-bindgen

@@ -1,0 +1,21 @@
+[package]
+name = "waja-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "Waja"
+path = "src/main.rs"
+
+[features]
+tooling = ["rune/tooling"]
+
+[dependencies]
+rune.workspace = true
+waja-app = { path = "../../crates/app" }
