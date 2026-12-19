@@ -1,5 +1,11 @@
+pub mod chat;
 pub mod island;
 pub mod island_scenes;
 pub mod parts;
+pub mod question;
 mod sheet;
+mod side;
+mod sure;
+mod talk;
 pub mod window;
+mod window_scenes;

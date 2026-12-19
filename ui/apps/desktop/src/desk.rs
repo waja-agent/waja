@@ -33,6 +33,10 @@ pub enum Do {
     /// Whether it is told when the mouse goes down or is let go anywhere on the screen.
     Watch(bool),
     Copy(String),
+    /// Opens an address in the program of the user for it.
+    OpenLink(String),
+    /// The window asks whether the chat is to be stopped for the terminal.
+    AskToTerminal(Slot),
     Window,
     Quit,
 }
@@ -260,8 +264,8 @@ impl Desk {
             (Effect::Copy(text), _) => out.push(Do::Copy(text)),
             (Effect::ShowWindow, _) => out.push(Do::Window),
             (Effect::AskQuit { .. }, _) => post(Event::User(Action::Quit)), // nobody asks yet
-            // only the window leads there, and it is what has to ask
-            (Effect::AskToTerminal { .. }, _) => {}
+            (Effect::OpenLink(url), _) => out.push(Do::OpenLink(url)),
+            (Effect::AskToTerminal { slot }, _) => out.push(Do::AskToTerminal(slot)),
             (Effect::Quit, _) => out.push(Do::Quit),
         }
     }

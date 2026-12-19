@@ -21,6 +21,7 @@ fn list(d: &Drive, slot: Slot) -> Vec<String> {
             text,
             state,
             output,
+            ..
         } => format!("{tool} {id} {state:?} {text}: {output}").trim_end().to_string(),
     };
     d.chat(slot).items.iter().map(line).collect()
@@ -650,4 +651,62 @@ fn a_step_of_an_open_program_is_over() {
         panic!("a step");
     };
     assert_eq!(state, StepState::Open);
+}
+
+#[test]
+fn a_step_says_how_long_it_took() {
+    let mut d = Drive::new();
+    let slot = d.working("a1");
+    d.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"make"}}"#,
+    );
+    let took = |d: &Drive| match &d.chat(slot).items[1] {
+        Item::Step { took, .. } => *took,
+        item => panic!("a step, not {item:?}"),
+    };
+    assert_eq!(took(&d), None, "it runs");
+    d.says(slot, r#"{"step":{"id":1,"state":"ok","took":2.5,"output":""}}"#);
+    assert_eq!(took(&d), Some(2.5));
+}
+
+/// The views tell the pieces of a list apart by it: what is folded open, and what is kept where it is
+/// while others come and go.
+#[test]
+fn each_piece_of_a_list_keeps_its_number() {
+    let mut d = Drive::new();
+    let slot = d.working("a1");
+    d.send(From::Window, "two");
+    d.send(From::Window, "three");
+    let numbers = |d: &Drive| -> Vec<(String, u64)> {
+        let items = &d.chat(slot).items;
+        list(d, slot)
+            .into_iter()
+            .enumerate()
+            .map(|(n, line)| (line, items.number(n)))
+            .collect()
+    };
+    let number = |d: &Drive, line: &str| {
+        let found = numbers(d).into_iter().find(|(all, _)| all.starts_with(line));
+        found.unwrap_or_else(|| panic!("no {line}")).1
+    };
+    let (one, three) = (number(&d, "user begin"), number(&d, "user three"));
+    d.says(slot, r#"{"delta":{"text":"half"}}"#);
+    let half = number(&d, "piece half");
+    d.says(slot, r#"{"waiting":{"text":"busy"}}"#); // it is taken back
+    d.says(slot, r#"{"delta":{"text":"again"}}"#);
+    assert_ne!(number(&d, "piece again"), half, "that is another one");
+    let again = number(&d, "piece again");
+    d.says(slot, r#"{"usage":{}}"#);
+    d.says(slot, r#"{"assistant":{"text":"again."}}"#);
+    assert_eq!(number(&d, "whole again."), again, "a piece that has become whole");
+    // the second message is taken out and stands at the end
+    d.gone(slot, None);
+    let id = d.number(slot, "two");
+    d.act(Action::SendAgain { slot, id });
+    assert_eq!((number(&d, "user begin"), number(&d, "user three")), (one, three));
+    let mut all: Vec<u64> = numbers(&d).into_iter().map(|(_, number)| number).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), d.chat(slot).items.len(), "no number is there twice");
 }

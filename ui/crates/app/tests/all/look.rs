@@ -9,9 +9,6 @@ use waja_app::views::parts::{Kind, State};
 use waja_app::views::window;
 use waja_app::{SCENES, Screen};
 
-/// The size of the pictures in `ui/shots/`.
-const PICTURE: (f32, f32) = (1280.0, 800.0);
-
 /// The contrast of WCAG 2 between two colours without transparency.
 fn contrast(a: Color, b: Color) -> f32 {
     assert!(a.a >= 1.0 && b.a >= 1.0, "a colour one can look through: {a:?} {b:?}");
@@ -236,9 +233,10 @@ fn runtime(scene: fn(&mut Screen), dark: bool, size: (f32, f32)) -> Runtime<Scre
 
 fn each_picture(mut f: impl FnMut(&str, Runtime<Screen>)) {
     for (name, scene) in SCENES {
+        let size = window::picture_size(name);
         for dark in [false, true] {
             let name = format!("{name}-{}", if dark { "dark" } else { "light" });
-            f(&name, runtime(*scene, dark, PICTURE));
+            f(&name, runtime(*scene, dark, size));
         }
     }
 }
@@ -252,7 +250,8 @@ fn every_scene_builds_in_both_themes() {
             .into_iter()
             .find(|e| e.key.as_deref() == Some("window"))
             .unwrap_or_else(|| panic!("{name} has no window"));
-        assert_eq!(window.rect, [0.0, 0.0, PICTURE.0, PICTURE.1], "{name}");
+        let (width, height) = rt.viewport();
+        assert_eq!(window.rect, [0.0, 0.0, width, height], "{name}");
         grounds.push((name.to_string(), window.fill));
         assert!(rt.elements().iter().any(|e| e.text.is_some()), "{name} says nothing");
     });
@@ -350,6 +349,7 @@ fn every_scene_can_be_read_and_pressed() {
         let issues = rt.a11y_audit_with(&options);
         assert!(issues.is_empty(), "{name}: {issues:#?}");
         let all = rt.elements();
+        let (width, height) = rt.viewport();
         for e in &all {
             let path = &e.path;
             let within = |o: &ElementInfo| path.starts_with(&format!("{}/", o.path));
@@ -371,7 +371,7 @@ fn every_scene_can_be_read_and_pressed() {
             let too_long = name.contains("-title");
             assert!(!e.text_cut || too_long, "{name}: {path} is cut");
             let [x, y, w, h] = e.rect;
-            let inside = x >= 0.0 && y >= 0.0 && x + w <= PICTURE.0 + 0.5 && y + h <= PICTURE.1 + 0.5;
+            let inside = x >= 0.0 && y >= 0.0 && x + w <= width + 0.5 && y + h <= height + 0.5;
             let scrolled = all.iter().any(|o| o.clips && within(o));
             assert!(inside || scrolled, "{name}: {path} is outside: {:?}", e.rect);
         }
@@ -390,16 +390,17 @@ fn every_scene_can_be_read_and_pressed() {
 #[test]
 fn a_scene_is_the_same_every_time() {
     for (name, scene) in SCENES {
-        let once = |size| {
+        let size = window::picture_size(name);
+        let once = || {
             let mut rt = runtime(*scene, true, size);
             // later frames too: nothing moves by itself
             rt.frame(0.5);
             rt.frame(2.0);
             (rt.accessibility_json().to_string(), format!("{:?}", rt.instances))
         };
-        assert_eq!(once(PICTURE), once(PICTURE), "{name}");
-        let first = runtime(*scene, true, PICTURE);
-        assert_eq!(format!("{:?}", first.instances), once(PICTURE).1, "{name} moves");
+        assert_eq!(once(), once(), "{name}");
+        let first = runtime(*scene, true, size);
+        assert_eq!(format!("{:?}", first.instances), once().1, "{name} moves");
     }
 }
 

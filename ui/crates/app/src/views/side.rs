@@ -1,0 +1,345 @@
+//! The menu of the window and the list of the chats.
+
+use std::borrow::Cow;
+use std::rc::Rc;
+
+use rune::{Color, Current, El, GrowthSpec, Icon, PointerPress, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::ScrollBar;
+
+use super::chat::FIELD;
+use super::parts::{self, Kind, icons, small, strong};
+use super::sure::{self, Place};
+use super::window::Screen;
+use crate::card;
+use crate::chat::{Chat, From, Slot, Trouble};
+use crate::look::{self, Ground, Look, radius};
+use crate::shell::{Action, Page};
+use crate::words;
+
+const WIDE: f32 = 232.0;
+
+/// At the side of a wide window.
+pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
+    let on = &look.panel;
+    col()
+        .key("side")
+        .role("navigation")
+        .label(words::MENU)
+        .w(WIDE)
+        .h_full()
+        .pt(14.0)
+        .px(10.0)
+        .gap(2.0)
+        .fill(on.paper)
+        .child(
+            row()
+                .px(10.0)
+                .pb(10.0)
+                .child(text(words::TITLE).font(look::HEAD).color(on.ink)),
+        )
+        .children(pages(s, on, false))
+        .child(
+            el().px(10.0)
+                .pt(16.0)
+                .pb(4.0)
+                .child(small(words::CHATS, on.mute).role("heading")),
+        )
+        .child(list(s, on, dark))
+}
+
+/// Above the page of a narrow window.
+pub fn top(s: &Screen, look: &Look) -> El {
+    let on = &look.panel;
+    row()
+        .key("side")
+        .role("navigation")
+        .label(words::MENU)
+        .w_full()
+        .padding(8.0)
+        .gap(4.0)
+        .fill(on.paper)
+        .children(pages(s, on, true))
+}
+
+/// The list of the chats as a page of a narrow window.
+pub fn lists(s: &Screen, look: &Look, dark: bool) -> El {
+    let on = &look.window;
+    let back = parts::button(on, Kind::Plain, words::BACK)
+        .small()
+        .round(&icons::CLOSE)
+        .on_press(|s: &mut Screen| s.lists = false)
+        .build();
+    let head = row()
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .items_center()
+        .child(
+            text(words::ALL_CHATS)
+                .role("heading")
+                .font(look::HEAD)
+                .color(on.ink)
+                .grow(1.0)
+                .w(0.0)
+                .truncate(),
+        )
+        .child(new(on, false))
+        .child(back);
+    col().w_full().h_full().px(4.0).child(head).child(list(s, on, dark))
+}
+
+/// Begins a chat for the user to type in.
+pub fn new(on: &Ground, round: bool) -> El {
+    let button = parts::button(on, Kind::Plain, words::NEW_CHAT).small();
+    let button = if round {
+        button.round(&icons::NEW)
+    } else {
+        button.icon(&icons::NEW)
+    };
+    let begin = |s: &mut Screen, tx: &mut Tx| {
+        s.lists = false;
+        let from = From::Window;
+        s.act(Action::NewChat { from, cwd: None }, tx);
+        tx.focus_when_shown(FIELD, false); // also when a key brought it here
+    };
+    button.on_press(begin).build().key("new-chat")
+}
+
+// ---- the pages ----
+
+fn pages(s: &Screen, on: &Ground, narrow: bool) -> Vec<El> {
+    let waits = card::waiting(&s.shell).len();
+    [
+        (Page::Chat, words::CHAT, &icons::CHAT),
+        (Page::Needs, words::NEEDS_YOU, &icons::NEEDS),
+        (Page::Setup, words::SET_UP, &icons::SET_UP),
+    ]
+    .into_iter()
+    .map(|(page, name, icon)| {
+        let count = if page == Page::Needs { waits } else { 0 };
+        let is_here = s.shell.page() == page;
+        entry(on, name, icon, count, is_here, narrow)
+            .key(name)
+            .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                s.lists = false;
+                s.act(Action::Page(page), tx);
+            })
+    })
+    .collect()
+}
+
+fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_here: bool, narrow: bool) -> El {
+    let (ground, ink) = if is_here {
+        (on.ink, on.paper)
+    } else {
+        (on.paper, on.ink)
+    };
+    let number = (count > 0).then(|| {
+        el().h(22.0)
+            .min_w(22.0)
+            .px(7.0)
+            .radius(11.0)
+            .center()
+            .fill(on.wait)
+            .child(strong(count.to_string(), on.on_wait))
+    });
+    let says = if count > 0 { words::needs(count) } else { name.into() };
+    let mut entry = row()
+        .role("button")
+        .label(says)
+        .h(44.0)
+        .px(if narrow { 12.0 } else { 10.0 })
+        .gap(10.0)
+        .items_center()
+        .radius(radius::ROW)
+        .fill(ground)
+        .focusable(true);
+    if !is_here {
+        entry = entry.hover_fill(on.touched(ground)).press_fill(on.pressed(ground));
+    } else {
+        entry = entry.current(Current::Page);
+    }
+    let name = text(name).font(look::TEXT).color(ink);
+    if narrow {
+        entry.gap(6.0).child(name).children(number)
+    } else {
+        entry
+            .w_full()
+            .child(parts::icon(icon, ink))
+            .child(name.grow(1.0))
+            .children(number)
+    }
+}
+
+// ---- the chats ----
+
+/// A row of the list: a chat that `waja` has kept, or one that only the app has.
+struct Entry {
+    key: String,
+    /// What `waja` calls it.
+    id: Option<String>,
+    slot: Option<Slot>,
+    title: String,
+    does: Option<Does>,
+    is_shown: bool,
+}
+
+/// What a chat does that is worth a word in the list.
+#[derive(Clone, Copy, PartialEq)]
+enum Does {
+    Waits,
+    Works,
+    InTerminal,
+}
+
+fn does(chat: &Chat) -> Option<Does> {
+    if card::waits(chat) {
+        Some(Does::Waits)
+    } else if chat.works() {
+        Some(Does::Works)
+    } else {
+        (chat.trouble == Some(Trouble::OpenElsewhere)).then_some(Does::InTerminal)
+    }
+}
+
+/// The chats, the newest first. Those that `waja` does not know yet are newer than all others.
+fn entries(s: &Screen) -> Vec<Entry> {
+    let shown = s.shell.shown();
+    let new = s.shell.unlisted().into_iter().map(|chat| Entry {
+        key: format!("new-{}", chat.slot),
+        id: chat.id.clone(),
+        slot: Some(chat.slot),
+        title: card::title(chat),
+        does: does(chat),
+        is_shown: shown == Some(chat.slot),
+    });
+    let kept = s.shell.list().iter().map(|item| {
+        let here = s.shell.chats().iter().find(|chat| chat.id.as_ref() == Some(&item.id));
+        let open = item.open.then_some(Does::InTerminal);
+        Entry {
+            key: format!("chat-{}", item.id),
+            id: Some(item.id.clone()),
+            slot: None,
+            title: if item.title.trim().is_empty() {
+                words::NEW_CHAT.into()
+            } else {
+                item.title.clone()
+            },
+            does: here.map_or(open, does),
+            is_shown: here.is_some_and(|chat| shown == Some(chat.slot)),
+        }
+    });
+    new.chain(kept).collect()
+}
+
+fn list(s: &Screen, on: &Ground, dark: bool) -> El {
+    let entries: Rc<[Entry]> = entries(s).into();
+    let shown = entries
+        .iter()
+        .find(|entry| entry.is_shown)
+        .map(|entry| entry.key.clone());
+    let keys = Rc::clone(&entries);
+    let is_panel = on.paper != s.look.of(dark).window.paper;
+    let rows = col()
+        .key("chats")
+        .role("listbox")
+        .label(words::CHATS)
+        .w_full()
+        .focus_group()
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            entries.len(),
+            44.0,
+            move |_: &Screen, n| Cow::Owned(keys[n].key.clone()),
+            move |s: &Screen, n| {
+                let look = s.look.of(dark);
+                let on = if is_panel { &look.panel } else { &look.window };
+                chat(s, on, &entries[n]).position_in_set(n + 1, entries.len())
+            },
+        )
+        .reveal_selected(true)
+        .virtual_selected_row(shown.as_deref());
+    let note = s
+        .shell
+        .list_note()
+        .map(|why| el().w_full().pb(8.0).child(parts::why(on, "note-list", why, 10.0)));
+    let scroll = col()
+        .key("chats-view")
+        .w_full()
+        .h_full()
+        .pb(10.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(rows);
+    let scroll = el()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(scroll.scroll_bar_styled(on.bar()));
+    col().w_full().grow(1.0).min_h(0.0).children(note).child(scroll)
+}
+
+fn chat(s: &Screen, on: &Ground, entry: &Entry) -> El {
+    if let Some(naming) = s.naming.as_ref().filter(|naming| naming.is(&entry.id, Place::List)) {
+        return el().w_full().padding(2.0).child(sure::name_field(on, naming));
+    }
+    let ground = if entry.is_shown { on.pressed(on.paper) } else { on.paper };
+    let title = text(&entry.title)
+        .font(look::TEXT)
+        .color(on.ink)
+        .truncate_middle()
+        .help_when_truncated(&entry.title)
+        .w_full();
+    let (id, slot) = (entry.id.clone(), entry.slot);
+    let mut chat = row()
+        .role("option")
+        .focus_selected(entry.is_shown)
+        .w_full()
+        .min_h(44.0)
+        .px(10.0)
+        .py(7.0)
+        .items_center()
+        .radius(radius::ROW)
+        .fill(ground)
+        .hover_fill(on.touched(ground))
+        .press_fill(on.pressed(ground))
+        .focusable(true)
+        .on_press(move |s: &mut Screen, tx: &mut Tx| {
+            s.lists = false;
+            let action = match (slot, &id) {
+                (Some(slot), _) => Action::Show { slot },
+                (None, Some(chat)) => Action::Pick { chat: chat.clone() },
+                (None, None) => return,
+            };
+            s.act(action, tx);
+        })
+        .child(
+            col()
+                .grow(1.0)
+                .w(0.0)
+                .child(title)
+                .children(entry.does.map(|does| sign(on, does))),
+        );
+    if let Some(id) = entry.id.clone() {
+        chat = chat.on_secondary_press(move |s: &mut Screen, at: PointerPress, _: &mut Tx| {
+            s.open_menu(id.clone(), Place::List, Some(at));
+        });
+    }
+    chat
+}
+
+/// What a chat does, in a word with its mark. The colour never says it alone.
+fn sign(on: &Ground, does: Does) -> El {
+    let dot = |colour: Color| el().size(8.0, 8.0).radius(4.0).fill(colour);
+    let (mark, says) = match does {
+        Does::Waits => (dot(on.wait), words::NEEDS_YOU),
+        Does::Works => (dot(on.ink), words::WORKS),
+        Does::InTerminal => (dot(on.mute), words::IN_TERMINAL),
+    };
+    let colour = if does == Does::InTerminal { on.mute } else { on.ink };
+    row()
+        .w_full()
+        .gap(6.0)
+        .items_center()
+        .child(mark)
+        .child(small(says, colour).truncate().grow(1.0).w(0.0))
+}

@@ -1,22 +1,1613 @@
-use rune::{Env, Runtime};
-use waja_app::views::window;
-use waja_app::{Screen, words};
+//! The window with its chats, as it is drawn, and what it sends when it is used. The shell is the
+//! real one; a test speaks for `waja`.
 
-fn runtime() -> Runtime<Screen> {
-    let mut rt = Runtime::new(Screen::default(), window::window, window::SIZE, Env::new(false, 1.0));
-    rt.frame(0.0);
-    rt
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use rune::{ElementInfo, Env, Ime, Key, KeyEvent, Mods, Runtime, Tx};
+use waja_app::chat::{Chat, From, Sent, Slot, Trouble, Work};
+use waja_app::port::Incoming;
+use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell};
+use waja_app::views::chat;
+use waja_app::views::window::{self, Host};
+use waja_app::{SCENES, Screen, words};
+use waja_protocol::{ChatItem, decode_from};
+
+use crate::drive::{DONE, FOLDER, NO_MODEL, OK, SETUP, TURN, WAJA, brief, call, chats, item, kept, opened, session};
+
+const WIDE: (f32, f32) = (1140.0, 780.0);
+const ASK: &str = r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"rm a"}}
+    {"ask":{"id":4,"step":1,"tool":"terminal","args":{"command":"rm a"},"cwd":"/home/me/Waja","reason":"change"}}"#;
+
+/// The program around the window, without a screen or a `waja`.
+struct Fake {
+    now: Rc<Cell<f64>>,
+    heard: Rc<RefCell<Vec<Effect>>>,
+}
+
+impl Host for Fake {
+    fn on(&mut self, shell: &mut Shell, event: Event, _: &mut Tx) {
+        let effects = shell.on(event, self.now.get());
+        self.heard.borrow_mut().extend(effects);
+    }
+}
+
+struct Window {
+    rt: Runtime<Screen>,
+    heard: Rc<RefCell<Vec<Effect>>>,
+}
+
+impl Window {
+    /// The app has begun, and `waja` has told these chats.
+    fn new(size: (f32, f32), items: Vec<ChatItem>) -> Window {
+        Window::with(size, SETUP, items)
+    }
+
+    fn with(size: (f32, f32), setup: &str, items: Vec<ChatItem>) -> Window {
+        let heard = Rc::default();
+        let host = Fake {
+            now: Rc::new(Cell::new(1000.0)),
+            heard: Rc::clone(&heard),
+        };
+        let settings = Settings {
+            folder: FOLDER.into(),
+            every: false,
+        };
+        let shell = Shell::new(settings, WAJA.into());
+        let screen = Screen::new(shell, "/home/me".into(), Some(Box::new(host)));
+        let rt = window::spec()
+            .with_state(screen)
+            .tab_visits_controls(true)
+            .headless_runtime(size, Env::new(false, 2.0));
+        let mut w = Window { rt, heard };
+        w.rt.frame(0.0);
+        w.on(Event::Started);
+        let effects = w.did();
+        w.answer(call(&effects, "query setup"), Ok(setup));
+        w.answer(call(&effects, "query chats"), Ok(&chats(items)));
+        w.did();
+        w.settle();
+        w
+    }
+
+    /// A wide window with one chat that has a turn running.
+    fn working() -> (Window, Slot) {
+        let mut w = Window::new(WIDE, vec![]);
+        let slot = w.begin("a1");
+        (w, slot)
+    }
+
+    // ---- what happens ----
+
+    fn on(&mut self, event: Event) {
+        self.rt.update(|s, tx| s.on(event, tx));
+        self.frame();
+    }
+
+    fn act(&mut self, action: Action) {
+        self.on(Event::User(action));
+    }
+
+    /// What was to be done since this was last asked.
+    fn did(&mut self) -> Vec<Effect> {
+        self.heard.borrow_mut().drain(..).collect()
+    }
+
+    fn answer(&mut self, call: u64, result: Result<&str, &str>) {
+        let result = result.map(str::to_string).map_err(str::to_string);
+        self.on(Event::Called { call, result });
+    }
+
+    fn says(&mut self, slot: Slot, lines: &str) {
+        for line in lines.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            let what = Incoming::Message(decode_from(line).unwrap_or_else(|e| panic!("{line}: {e}")));
+            self.on(Event::Incoming { slot, what });
+        }
+        self.settle();
+    }
+
+    fn gone(&mut self, slot: Slot, said: Option<&str>) {
+        let said = said.map(str::to_string);
+        let what = Incoming::Gone { said };
+        self.on(Event::Incoming { slot, what });
+        self.settle();
+    }
+
+    /// A new chat of the window that has an id, with a turn that runs. Its first message is `begin`.
+    fn begin(&mut self, id: &str) -> Slot {
+        self.act(Action::NewChat {
+            from: From::Window,
+            cwd: None,
+        });
+        self.did();
+        let slot = self.shown();
+        let text = "begin".to_string();
+        self.act(Action::Type { slot: Some(slot), text });
+        self.act(Action::Send { from: From::Window });
+        assert_eq!(opened(&self.did()), slot);
+        self.says(slot, &session(id));
+        self.says(slot, TURN);
+        self.did();
+        slot
+    }
+
+    /// A saved chat that holds these pieces, each `user <text>` or `said <text>`.
+    fn saved(&mut self, id: &str, lines: &[&str]) -> Slot {
+        self.act(Action::Pick { chat: id.into() });
+        let effects = self.did();
+        self.answer(call(&effects, &format!("query chat {id}")), Ok(&kept(id, lines)));
+        self.settle();
+        self.shown()
+    }
+
+    fn frame(&mut self) {
+        self.rt.frame(1.0 / 60.0);
+    }
+
+    fn wait(&mut self, seconds: f64) {
+        for _ in 0..(seconds * 60.0).round() as usize {
+            self.frame();
+        }
+    }
+
+    /// Nothing moves any more, and a question takes a press.
+    fn settle(&mut self) {
+        self.wait(1.5);
+        assert!(!self.rt.animating(), "nothing moves for ever");
+    }
+
+    // ---- what the user does ----
+
+    /// A click in the middle of it. Rune's own function for this would bring the conversation to its
+    /// end first.
+    fn click(&mut self, role: &str, name: &str) {
+        let found = self.rt.find_by_role(role, name);
+        let [x, y, w, h] = found.unwrap_or_else(|e| panic!("{e}")).visible;
+        assert!(w > 0.0 && h > 0.0, "{name} is not seen");
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        self.rt.pointer_move(x, y);
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
+        self.frame();
+    }
+
+    fn press(&mut self, role: &str, name: &str) {
+        self.click(role, name);
+        self.settle();
+    }
+
+    /// Presses the row of so many steps.
+    fn unfold(&mut self, steps: usize) {
+        let name = |e: &ElementInfo| e.accessible_name.clone().unwrap_or_default();
+        let all = self.all().into_iter();
+        let mut names = all.filter(|e| e.role == "button").map(|e| name(&e));
+        let name = names.find(|name| name.starts_with(&words::steps(steps)));
+        self.button(&name.expect("there are so many steps"));
+    }
+
+    fn button(&mut self, name: &str) {
+        self.press("button", name);
+    }
+
+    fn key(&mut self, key: Key) {
+        self.key_with(key, Mods::default());
+    }
+
+    fn key_with(&mut self, key: Key, mods: Mods) {
+        self.rt.key(KeyEvent { key, mods });
+        self.frame();
+        self.frame();
+    }
+
+    fn types(&mut self, text: &str) {
+        if !self.focused().contains("message") {
+            self.rt.click("message");
+        }
+        self.key(Key::Text(text.into()));
+    }
+
+    /// A screen reader presses it.
+    fn told_to_press(&mut self, role: &str, name: &str) {
+        let click = rune::a11y::Action::Click;
+        let pressed = self.rt.accessibility_action_by_role(role, name, click, None);
+        assert!(pressed.is_ok(), "{role} {name}: {pressed:?}");
+        self.settle();
+    }
+
+    // ---- what is there ----
+
+    fn shown(&self) -> Slot {
+        self.rt.state.shell.shown().expect("a chat is shown")
+    }
+
+    fn chat(&self) -> &Chat {
+        self.rt.state.shell.chat(self.shown()).expect("the chat is there")
+    }
+
+    fn all(&self) -> Vec<ElementInfo> {
+        self.rt.elements()
+    }
+
+    /// The texts on the screen, from the top to the bottom.
+    fn texts(&self) -> Vec<String> {
+        self.all().into_iter().filter_map(|e| e.text).collect()
+    }
+
+    fn says_it(&self, text: &str) -> bool {
+        self.texts().iter().any(|all| all.contains(text))
+    }
+
+    /// Where a text stands, top and bottom.
+    fn place(&self, text: &str) -> [f32; 4] {
+        let found = self.all().into_iter().find(|e| e.text.as_deref() == Some(text));
+        found.unwrap_or_else(|| panic!("no {text}: {:?}", self.texts())).rect
+    }
+
+    fn has(&self, role: &str, name: &str) -> bool {
+        !self.rt.find_all_by_role(role, name).is_empty()
+    }
+
+    fn has_button(&self, name: &str) -> bool {
+        self.has("button", name)
+    }
+
+    /// The path of what has the keyboard.
+    fn focused(&self) -> String {
+        let found = self.all().into_iter().find(|e| e.focused);
+        found.map(|e| e.path).unwrap_or_default()
+    }
+
+    /// How far the conversation is scrolled, and how far it can be.
+    fn scrolled(&self) -> (f64, f64) {
+        let log = chat::log(self.shown());
+        let offset = self.rt.scroll_offset_f64(&log).expect("it scrolls").1;
+        (offset, self.rt.scroll_max_f64(&log).expect("it scrolls").1)
+    }
+
+    fn wheel(&mut self, lines: f32) {
+        let [x, y, w, h] = self.rt.presented(&chat::log(self.shown())).expect("the conversation").0;
+        self.rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        self.rt.wheel(x + w / 2.0, y + h / 2.0, lines);
+        self.settle();
+    }
+
+    fn announced(&mut self) -> Vec<String> {
+        self.rt.take_announcements().into_iter().map(|(text, _)| text).collect()
+    }
+}
+
+fn shift() -> Mods {
+    Mods {
+        shift: true,
+        ..Mods::default()
+    }
+}
+
+fn answer(text: &str) -> String {
+    format!("{{\"usage\":{{}}}}\n{{\"assistant\":{{\"text\":{text:?}}}}}")
+}
+
+// ---- the conversation ----
+
+#[test]
+fn a_conversation_is_shown_in_order() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.saved(
+        "a1",
+        &["user first question", "said first answer", "user second", "said last"],
+    );
+    let places = ["first question", "first answer", "second", "last"].map(|text| w.place(text)[1]);
+    assert!(places.is_sorted(), "{places:?}");
+    let right = |w: &Window, text: &str| {
+        let [x, _, wide, _] = w.place(text);
+        x + wide
+    };
+    assert!(
+        right(&w, "first question") > right(&w, "first answer"),
+        "what the user said stands at the right"
+    );
 }
 
 #[test]
-fn the_empty_window_is_drawn() {
-    let rt = runtime();
-    assert!(rt.find("window").is_some(), "the window has its key");
-    assert!(rt.find("empty").is_some(), "the empty note is there");
+fn steps_fold_and_open() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"ls src"}}
+           {"step":{"id":1,"state":"ok","took":0.11,"output":"main.rs\nlib.rs"}}
+           {"step":{"id":2,"state":"running","tool":"terminal","text":"make"}}
+           {"step":{"id":2,"state":"failed","took":75.0,"output":"no rule"}}
+           {"step":{"id":3,"state":"running","tool":"terminal","text":"npm start"}}
+           {"step":{"id":3,"state":"open","output":"[Running in the background]"}}"#,
+    );
+    w.says(slot, &answer("it runs"));
+    w.says(slot, DONE);
+    assert!(w.says_it(&words::steps(3)));
+    assert!(!w.says_it("main.rs"), "they are folded");
+    assert!(w.says_it(&words::steps_failed(1)), "that is not hidden");
+    assert!(w.says_it(&words::steps_open(1)));
+    w.unfold(3);
+    for text in ["ls src", "main.rs\nlib.rs", "make", "no rule", "npm start"] {
+        assert!(w.says_it(text), "{text}: {:?}", w.texts());
+    }
+    for word in [words::STEP_DONE, words::STEP_FAILED, words::STEP_OPEN] {
+        assert!(w.texts().iter().any(|text| text == word), "{word}");
+    }
+    assert!(w.says_it(&words::took(0.11)) && w.says_it(&words::took(75.0)));
+    assert!(w.place("ls src")[1] < w.place("it runs")[1], "above the answer");
+    w.unfold(3);
+    assert!(!w.says_it("main.rs"));
 }
 
 #[test]
-fn the_empty_window_says_its_words() {
-    let json = runtime().accessibility_json().to_string();
-    assert!(json.contains(words::EMPTY), "{json}");
+fn a_time_is_told_in_seconds_or_minutes() {
+    assert_eq!(words::took(0.114), "0.1 วิ");
+    assert_eq!(words::took(0.0), "0.0 วิ");
+    assert_eq!(words::took(12.4), "12 วิ");
+    assert_eq!(words::took(75.0), "1 น. 15 วิ");
+    assert_eq!(words::took(7320.0), "2 ชม. 2 น.");
+}
+
+/// What a program prints is not to be trusted, and can be long.
+#[test]
+fn the_output_of_a_step_is_honest_and_has_a_limit() {
+    let (mut w, slot) = Window::working();
+    let lines: Vec<String> = (1..=450).map(|n| format!("line {n}")).collect();
+    let step = |id: u64, output: &str| {
+        format!(
+            "{{\"step\":{{\"id\":{id},\"state\":\"running\",\"tool\":\"terminal\",\"text\":\"cat \\u202e{id}\"}}}}
+            {{\"step\":{{\"id\":{id},\"state\":\"ok\",\"took\":1,\"output\":{output:?}}}}}"
+        )
+    };
+    w.says(slot, &step(1, &lines.join("\n")));
+    w.says(slot, DONE);
+    w.unfold(1);
+    assert!(w.says_it("line 200") && !w.says_it("line 201"));
+    assert!(w.says_it(&words::first_lines(200, 450)), "{:?}", w.texts());
+    assert!(w.says_it(r"cat \u{202e}1"));
+    // one line can be as long
+    let (mut w, slot) = Window::working();
+    w.says(slot, &step(1, &"ab ".repeat(40_000)));
+    w.says(slot, DONE);
+    w.unfold(1);
+    let longest = w.texts().into_iter().map(|text| text.len()).max();
+    assert!(longest.is_some_and(|long| long <= 20_000), "{longest:?}");
+    assert!(w.says_it(words::ONLY_THE_BEGINNING));
+}
+
+#[test]
+fn only_what_is_seen_of_a_long_conversation_is_drawn() {
+    let mut w = Window::new(
+        WIDE,
+        vec![item("a1", "One", FOLDER, false), item("b2", "Two", FOLDER, false)],
+    );
+    w.saved("b2", &["user short", "said short"]);
+    let short = w.all().len();
+    let lines: Vec<String> = (0..1000)
+        .flat_map(|n| [format!("user question {n}"), format!("said answer {n}")])
+        .collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let slot = w.saved("a1", &lines);
+    assert_eq!(w.chat().items.len(), 2000);
+    assert!(w.says_it("answer 999"), "it begins at its end");
+    assert!(!w.says_it("question 0"));
+    let long = w.all().len();
+    assert!(long < short + 600, "{short} elements of 2, {long} of 2000");
+    // and what comes does not make more of it
+    let text = "more".into();
+    w.act(Action::Type { slot: Some(slot), text });
+    w.act(Action::Send { from: From::Window });
+    w.says(slot, &session("a1"));
+    w.says(slot, TURN);
+    for _ in 0..20 {
+        w.says(slot, r#"{"delta":{"text":"a piece "}}"#);
+    }
+    assert!(w.all().len() < long + 100, "{}", w.all().len());
+    // its beginning can be reached
+    w.rt.update(move |_, tx| tx.scroll_to(chat::log(slot), 0.0, 0.0));
+    w.settle();
+    assert!(w.says_it("question 0"));
+}
+
+/// One answer can be as long as a conversation.
+#[test]
+fn only_what_is_seen_of_a_long_answer_is_drawn() {
+    let (mut w, slot) = Window::working();
+    let long: String = (0..2000).map(|n| format!("paragraph {n}\n\n")).collect();
+    w.says(slot, &answer(&long));
+    assert!(w.says_it("paragraph 1999") && !w.says_it("paragraph 3"));
+    assert!(w.all().len() < 800, "{}", w.all().len());
+    let (offset, max) = w.scrolled();
+    assert!(max > 10_000.0 && (max - offset).abs() < 1.0, "{offset} of {max}");
+}
+
+fn long_answer() -> String {
+    (0..60).map(|n| format!("line {n}\n\n")).collect()
+}
+
+#[test]
+fn it_follows_its_end_until_the_user_scrolls_up() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &answer(&long_answer()));
+    let (offset, max) = w.scrolled();
+    assert!(max > 100.0 && (max - offset).abs() < 1.0, "{offset} of {max}");
+    assert!(!w.has_button(words::TO_END));
+    w.says(slot, &answer(&long_answer()));
+    let (offset, more) = w.scrolled();
+    assert!(more > max && (more - offset).abs() < 1.0, "it has followed");
+    // they read something further up: nothing moves it
+    w.wheel(400.0);
+    let before = w.scrolled().0;
+    assert!(before < more - 100.0, "{before} of {more}");
+    let seen = |w: &Window| -> Vec<(Option<String>, [f32; 4])> {
+        let said = w
+            .all()
+            .into_iter()
+            .filter(|e| e.text.as_ref().is_some_and(|text| text.starts_with("line")));
+        said.filter(|e| e.visible[3] > 0.0).map(|e| (e.text, e.rect)).collect()
+    };
+    let reads = seen(&w);
+    assert!(reads.len() > 5);
+    w.says(slot, &answer(&long_answer()));
+    w.says(slot, ASK);
+    assert_eq!(w.scrolled().0, before);
+    assert_eq!(seen(&w), reads, "each line is where it was");
+    // and a button leads back
+    w.button(words::TO_END);
+    let (offset, max) = w.scrolled();
+    assert!((max - offset).abs() < 1.0);
+    assert!(!w.has_button(words::TO_END));
+}
+
+/// Who marks something at the end of a conversation that goes on keeps it under the pointer.
+#[test]
+fn what_is_marked_does_not_move() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &answer(&long_answer()));
+    let [x, y, _, h] = w.place("line 58");
+    w.rt.pointer_move(x + 2.0, y + h / 2.0);
+    w.rt.pointer_down(x + 2.0, y + h / 2.0);
+    w.rt.pointer_move(x + 30.0, y + h / 2.0);
+    w.frame();
+    w.rt.pointer_up(x + 30.0, y + h / 2.0);
+    w.settle();
+    let marked = w.rt.selection().map(|marked| marked.text.clone());
+    assert!(marked.as_ref().is_some_and(|text| !text.is_empty()), "{marked:?}");
+    w.says(slot, r#"{"delta":{"text":"more and more"}}"#);
+    w.says(slot, &answer(&long_answer()));
+    assert_eq!(w.place("line 58"), [x, y, w.place("line 58")[2], h]);
+    assert_eq!(w.rt.selection().map(|marked| marked.text.clone()), marked);
+}
+
+#[test]
+fn another_chat_begins_at_its_end() {
+    let mut w = Window::new(WIDE, vec![item("b2", "Two", FOLDER, false)]);
+    let slot = w.begin("a1");
+    w.says(slot, &answer(&long_answer()));
+    w.says(slot, DONE);
+    w.wheel(400.0);
+    assert!(w.has_button(words::TO_END));
+    let chat = "b2".to_string();
+    w.rt.update(move |s, tx| s.on(Event::User(Action::Pick { chat }), tx));
+    let effects = w.did();
+    w.answer(call(&effects, "query chat b2"), Ok(&kept("b2", &["user x"])));
+    assert!(!w.has_button(words::TO_END), "not for a moment");
+}
+
+#[test]
+fn a_message_of_the_user_brings_the_end_back() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &answer(&long_answer()));
+    w.says(slot, DONE);
+    w.wheel(400.0);
+    w.types("again");
+    w.key(Key::Enter);
+    w.settle();
+    let (offset, max) = w.scrolled();
+    assert!((max - offset).abs() < 1.0, "{offset} of {max}");
+}
+
+// ---- what a model writes ----
+
+#[test]
+fn a_picture_of_the_web_is_not_fetched() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        &answer("before\n\n![a chart of sales](https://example.com/a.png)\n\nafter"),
+    );
+    assert!(w.says_it("a chart of sales"), "its words stand there: {:?}", w.texts());
+    assert!(w.rt.web_images().is_empty());
+    assert!(w.rt.take_url_requests().is_empty());
+    assert!(!w.did().iter().any(|effect| matches!(effect, Effect::OpenLink(_))));
+}
+
+#[test]
+fn a_link_opens_only_by_a_press() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        &answer("see [the site](https://example.com/a), [hosts](file:///etc/hosts) and [a trick](https://bank.example@evil.example)"),
+    );
+    w.settle();
+    assert!(w.did().is_empty(), "not by itself");
+    assert!(w.has("link", "the site"));
+    for words in ["hosts", "a trick"] {
+        assert!(!w.has("link", words), "{words} is only text");
+        assert!(w.says_it(words));
+    }
+    // Rune has a menu of its own for links, which would open them without us
+    let [x, y, wide, h] = w.rt.find_by_role("link", "the site").unwrap().rect;
+    w.rt.secondary_down(x + wide / 2.0, y + h / 2.0);
+    w.rt.secondary_up(x + wide / 2.0, y + h / 2.0);
+    w.frame();
+    let menu = w.rt.popup_menu().map(|menu| format!("{menu:?}")).unwrap_or_default();
+    assert!(!menu.contains("Link"), "{menu}");
+    w.settle();
+    w.press("link", "the site");
+    assert_eq!(brief(&w.did()), ["link https://example.com/a"]);
+    assert!(
+        w.rt.take_url_requests().is_empty(),
+        "the program around it opens it, not Rune"
+    );
+}
+
+#[test]
+fn where_a_link_leads_is_seen_before() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &answer("see [https://bank.example](https://evil.example/a)"));
+    w.says(slot, DONE);
+    let tip = |w: &Window| w.rt.help_tooltip().map(|(text, _)| text.to_string());
+    assert_eq!(tip(&w), None);
+    let [x, y, wide, h] = w.rt.find_by_role("link", "https://bank.example").unwrap().rect;
+    w.rt.pointer_move(x + wide / 2.0, y + h / 2.0);
+    w.frame();
+    w.frame();
+    assert_eq!(tip(&w).as_deref(), Some("https://evil.example/a"), "at once");
+    w.rt.pointer_move(1.0, 1.0);
+    w.settle();
+    assert_eq!(tip(&w), None);
+    // with the keyboard
+    for _ in 0..30 {
+        if tip(&w).is_some_and(|tip| tip.starts_with("https")) {
+            break;
+        }
+        w.key(Key::Tab);
+    }
+    assert_eq!(tip(&w).as_deref(), Some("https://evil.example/a"));
+    w.key(Key::Enter);
+    assert_eq!(
+        brief(&w.did()).last().map(String::as_str),
+        Some("link https://evil.example/a")
+    );
+    // a screen reader says the words of the link, so the first press tells the rest
+    w.announced();
+    w.told_to_press("link", "https://bank.example");
+    assert!(w.did().is_empty());
+    assert_eq!(w.announced(), [words::link_goes("https://evil.example/a")]);
+    w.told_to_press("link", "https://bank.example");
+    assert_eq!(brief(&w.did()), ["link https://evil.example/a"]);
+}
+
+#[test]
+fn html_is_text() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        &answer("a <b>bold</b> word\n\n<script>alert(1)</script>\n\n- [ ] a task"),
+    );
+    assert!(w.says_it("<b>"), "{:?}", w.texts());
+    assert!(w.says_it("<script>alert(1)</script>"));
+    let boxes = w.all().into_iter().filter(|e| e.role == "checkbox");
+    assert!(
+        boxes.into_iter().all(|e| !e.focusable),
+        "nothing in an answer can be changed"
+    );
+}
+
+// ---- the field ----
+
+#[test]
+fn enter_sends_and_shift_enter_does_not() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("one");
+    w.key_with(Key::Enter, shift());
+    w.types("two");
+    assert!(w.did().is_empty());
+    w.key(Key::Enter);
+    let effects = brief(&w.did());
+    assert!(effects.contains(&"message one\ntwo".to_string()), "{effects:?}");
+    w.settle();
+    assert!(w.says_it("one\ntwo"), "it stands in the conversation");
+    assert_eq!(w.rt.state.shell.draft(w.rt.state.shell.shown()), "");
+    // and nothing is sent of nothing
+    w.key(Key::Enter);
+    w.types(" ");
+    w.key(Key::Enter);
+    assert!(!brief(&w.did()).iter().any(|effect| effect.starts_with("message")));
+    // the button does the same
+    w.types("three");
+    w.button(words::SEND);
+    assert_eq!(w.chat().items.len(), 2);
+}
+
+#[test]
+fn enter_while_composing_sends_nothing() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("ก");
+    w.rt.ime(Ime::Preedit("ำ".into(), None, vec![]));
+    w.frame();
+    w.key(Key::Enter);
+    assert!(w.did().is_empty(), "the Enter belongs to the word");
+    w.rt.ime(Ime::Commit("ำ".into()));
+    w.frame();
+    w.frame();
+    w.key(Key::Enter);
+    assert!(brief(&w.did()).contains(&"message กำ".to_string()));
+}
+
+#[test]
+fn each_chat_keeps_its_own_text() {
+    let mut w = Window::new(
+        WIDE,
+        vec![item("a1", "One", FOLDER, false), item("b2", "Two", FOLDER, false)],
+    );
+    w.saved("a1", &["user x"]);
+    w.types("for one");
+    w.saved("b2", &["user y"]);
+    assert!(!w.says_it("for one"));
+    w.types("for two");
+    w.press("option", "One");
+    assert!(w.says_it("for one") && !w.says_it("for two"), "{:?}", w.texts());
+    w.types("!");
+    assert_eq!(w.chat().draft, "for one!", "the caret is at its end");
+    w.press("option", "Two");
+    assert!(w.says_it("for two"));
+    w.key(Key::Enter);
+    assert!(
+        brief(&w.did()).contains(&"message for two".to_string()),
+        "they can go on at once"
+    );
+}
+
+/// Who goes through the list with the keyboard stays there.
+#[test]
+fn a_chat_that_is_picked_with_the_pointer_can_be_typed_to_at_once() {
+    let items = vec![item("a1", "One", FOLDER, false), item("b2", "Two", FOLDER, false)];
+    let mut w = Window::new(WIDE, items);
+    w.press("option", "One");
+    assert!(w.focused().contains("message"), "{}", w.focused());
+    w.rt.focus_by_role("option", "Two");
+    w.key(Key::Enter);
+    w.settle();
+    assert_eq!(w.chat().id.as_deref(), Some("b2"));
+    assert!(w.focused().contains("chat-b2"), "{}", w.focused());
+}
+
+#[test]
+fn a_waiting_message_looks_different_until_it_is_read() {
+    let (mut w, slot) = Window::working();
+    assert!(!w.says_it(words::QUEUED));
+    assert!(w.says_it(words::QUEUES), "the field says that it will wait");
+    w.types("and this");
+    w.key(Key::Enter);
+    w.settle();
+    assert!(w.says_it(words::QUEUED));
+    let looks = |w: &Window, text: &str| {
+        let text = w.all().into_iter().find(|e| e.text.as_deref() == Some(text)).unwrap();
+        text.text_color.map(|colour| colour.hex())
+    };
+    let waits = looks(&w, "and this");
+    assert_ne!(waits, looks(&w, "begin"), "it is not read");
+    let number = |w: &Window| {
+        let found = w.chat().items.iter().find_map(|item| match item {
+            waja_app::chat::Item::User { id, text, .. } if text == "and this" => Some(*id),
+            _ => None,
+        });
+        found.unwrap()
+    };
+    let id = number(&w);
+    w.says(slot, &format!(r#"{{"read":{{"id":{id}}}}}"#));
+    assert!(!w.says_it(words::QUEUED));
+    assert_eq!(looks(&w, "and this"), looks(&w, "begin"));
+}
+
+#[test]
+fn a_lost_message_is_sent_again() {
+    let (mut w, slot) = Window::working();
+    w.types("and this");
+    w.key(Key::Enter);
+    w.gone(slot, None);
+    let effects = w.did();
+    w.answer(call(&effects, "query chat a1"), Ok(&kept("a1", &["user begin"])));
+    w.settle();
+    w.did();
+    assert!(w.says_it(words::LOST), "{:?}", w.texts());
+    w.button(words::SEND_AGAIN);
+    assert!(brief(&w.did()).contains(&"message and this".to_string()));
+    assert!(!w.says_it(words::LOST));
+}
+
+#[test]
+fn a_closed_field_says_why() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, true)]);
+    w.saved("a1", &["user x"]);
+    assert!(w.says_it(words::OPEN_ELSEWHERE));
+    assert!(w.rt.find("message").is_none(), "nothing can be typed");
+    assert!(!w.has_button(words::SEND));
+    // it may be free by now
+    w.did();
+    w.button(words::LOOK_AGAIN);
+    let effects = w.did();
+    w.answer(
+        call(&effects, "query chats"),
+        Ok(&chats(vec![item("a1", "One", FOLDER, false)])),
+    );
+    assert!(w.rt.find("message").is_some());
+    // on its way to the terminal, and to nowhere
+    let (mut w, slot) = Window::working();
+    w.act(Action::ToTerminalNow { slot });
+    w.settle();
+    assert!(w.says_it(words::CLOSES_FOR_TERMINAL));
+    let (mut w, _) = Window::working();
+    w.act(Action::Delete { chat: "a1".into() });
+    w.settle();
+    assert!(w.says_it(words::IS_DELETED));
+}
+
+// ---- how a turn goes ----
+
+#[test]
+fn what_works_can_be_stopped() {
+    let (mut w, slot) = Window::working();
+    assert!(w.says_it(words::THINKS));
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"make all"}}"#,
+    );
+    assert!(w.says_it("make all"));
+    w.says(slot, r#"{"waiting":{"text":"ollama cannot be reached"}}"#);
+    assert!(w.says_it("ollama cannot be reached"));
+    w.button(words::STOP);
+    assert_eq!(brief(&w.did()), ["command stop"]);
+    assert!(w.says_it(words::STOPS));
+    assert!(!w.has_button(words::STOP), "that is done");
+    w.says(slot, r#"{"error":{"text":"Interrupted"}}"#);
+    assert!(!w.says_it(words::STOPS));
+    assert!(w.says_it(words::INTERRUPTED));
+    w.button(words::GO_ON);
+    assert!(brief(&w.did()).contains(&"continue".to_string()));
+}
+
+#[test]
+fn a_dead_program_offers_to_go_on_and_keeps_the_draft() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, r#"{"delta":{"text":"half an answer"}}"#);
+    w.types("a text that is not sent");
+    w.gone(slot, None);
+    assert!(w.says_it(words::DIED));
+    assert!(w.says_it("half an answer"));
+    assert!(!w.says_it(words::DONE));
+    assert!(w.says_it("a text that is not sent"), "{:?}", w.texts());
+    w.did();
+    w.button(words::GO_ON);
+    let effects = brief(&w.did());
+    assert!(effects.contains(&"continue".to_string()), "{effects:?}");
+    assert!(w.says_it("a text that is not sent"));
+    assert!(!w.says_it(words::DIED));
+}
+
+#[test]
+fn an_error_of_waja_can_be_tried_again() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, r#"{"error":{"text":"The provider said 500"}}"#);
+    assert!(w.says_it("The provider said 500"));
+    w.did();
+    w.button(words::AGAIN);
+    assert!(brief(&w.did()).contains(&"continue".to_string()));
+}
+
+#[test]
+fn what_was_not_done_is_told_in_its_chat() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, r#"{"bad":{"text":"Unknown command"}}"#);
+    assert!(w.says_it("Unknown command"));
+    w.says(slot, DONE);
+    assert!(w.says_it("Unknown command"), "until something else is done");
+    w.types("x");
+    w.key(Key::Enter);
+    w.settle();
+    assert!(!w.says_it("Unknown command"));
+}
+
+#[test]
+fn a_chat_with_old_settings_can_begin_anew() {
+    let (mut w, slot) = Window::working();
+    let id = "gpt-6".to_string();
+    w.act(Action::SetModel { id });
+    let effects = w.did();
+    w.answer(call(&effects, "model gpt-6"), Ok("Model changed"));
+    w.settle();
+    assert!(!w.has_button(words::RENEW), "it works, so nothing can be done yet");
+    w.did();
+    w.says(slot, DONE);
+    let effects = w.did();
+    assert!(!brief(&effects).contains(&"close".to_string()));
+    assert!(w.says_it(words::OLD_SETTINGS) && w.says_it(words::RENEW_ENDS));
+    w.button(words::RENEW);
+    assert!(brief(&w.did()).contains(&"close".to_string()));
+}
+
+// ---- questions ----
+
+#[test]
+fn a_question_is_shown_as_on_the_island() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, ASK);
+    for text in [words::MAY_IT_RUN, "rm a", "~/Waja", words::WHY_CHANGE] {
+        assert!(w.says_it(text), "{text}: {:?}", w.texts());
+    }
+    for name in [words::ALLOW_ONCE, words::ALLOW_TURN, words::REFUSE] {
+        assert!(w.has_button(name), "{name}");
+    }
+    w.button(words::ALLOW_ONCE);
+    assert_eq!(brief(&w.did()), ["answer 4 Once"]);
+    w.button(words::REFUSE);
+    assert!(w.did().is_empty(), "it has its answer");
+    w.says(slot, r#"{"asked":{"id":4,"allow":"once"}}"#);
+    assert!(!w.has_button(words::ALLOW_ONCE));
+    // a secret has no button for the whole turn, and an unknown folder is told as such
+    let secret = ASK.replace("change", "secret").replace("/home/me/Waja", "");
+    w.says(slot, &secret);
+    assert!(!w.has_button(words::ALLOW_TURN));
+    assert!(w.says_it(words::FOLDER_UNKNOWN));
+}
+
+/// Each button, by the mouse, a key and a screen reader; early and late.
+#[test]
+fn a_question_is_answered_on_purpose_or_not_at_all() {
+    for (name, wanted) in [
+        (words::ALLOW_ONCE, "answer 4 Once"),
+        (words::ALLOW_TURN, "answer 4 Turn"),
+        (words::REFUSE, "answer 4 No"),
+    ] {
+        for late in [false, true] {
+            for way in ["mouse", "key", "reader"] {
+                let (mut w, slot) = Window::working();
+                // the keyboard stood just before the card
+                w.types("a text");
+                for line in ASK.lines() {
+                    let what = Incoming::Message(decode_from(line.trim()).unwrap());
+                    w.on(Event::Incoming { slot, what });
+                }
+                w.wait(if late { 1.0 } else { 0.2 });
+                match way {
+                    "mouse" => {
+                        let [x, y, wide, h] = w.rt.find_by_role("button", name).unwrap().rect;
+                        w.rt.pointer_move(x + wide / 2.0, y + h / 2.0);
+                        w.rt.pointer_down(x + wide / 2.0, y + h / 2.0);
+                        w.wait(if late { 0.1 } else { 1.0 }); // when it began is what counts
+                        w.rt.pointer_up(x + wide / 2.0, y + h / 2.0);
+                    }
+                    "key" => {
+                        w.rt.focus_by_role("button", name);
+                        w.key(Key::Enter);
+                    }
+                    _ => {
+                        let click = rune::a11y::Action::Click;
+                        let _ = w.rt.accessibility_action_by_role("button", name, click, None);
+                    }
+                }
+                w.frame();
+                w.frame();
+                let effects = brief(&w.did());
+                let wanted: Vec<&str> = if late { vec![wanted] } else { vec![] };
+                assert_eq!(effects, wanted, "{name}, {way}, late: {late}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_enter_for_the_field_never_answers() {
+    let (mut w, slot) = Window::working();
+    w.types("a text");
+    w.says(slot, ASK);
+    w.key(Key::Enter);
+    let effects = brief(&w.did());
+    assert!(
+        effects.iter().all(|effect| effect.starts_with("message")),
+        "{effects:?}"
+    );
+    for _ in 0..3 {
+        w.key(Key::Enter);
+        w.key(Key::Text(" ".into()));
+    }
+    assert!(w.did().is_empty(), "the field has the keyboard");
+    // a click on the words brings no button near the keyboard
+    w.click("text", words::MAY_IT_RUN);
+    w.key(Key::Enter);
+    w.key(Key::Text(" ".into()));
+    assert!(w.did().is_empty());
+    // only Tab does
+    for _ in 0..40 {
+        w.key(Key::Tab);
+        if w.focused().contains("once") {
+            break;
+        }
+    }
+    w.key(Key::Enter);
+    assert_eq!(brief(&w.did()), ["answer 4 Once"]);
+}
+
+/// The button that a question leaves behind hands the keyboard to no other question.
+#[test]
+fn the_next_question_does_not_get_the_keyboard_of_the_last() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, ASK);
+    w.rt.focus_by_role("button", words::ALLOW_ONCE);
+    w.key(Key::Enter);
+    assert_eq!(w.did().len(), 1);
+    w.says(slot, r#"{"asked":{"id":4,"allow":"once"}}"#);
+    w.says(slot, &ASK.replace("\"id\":4", "\"id\":5"));
+    w.key(Key::Enter);
+    w.key(Key::Text(" ".into()));
+    assert!(!brief(&w.did()).iter().any(|effect| effect.starts_with("answer")));
+}
+
+/// Nor does one that went away by itself, with the ring still on it.
+#[test]
+fn a_question_that_goes_leaves_the_keyboard_to_nobody() {
+    for button in ["once", "whole-turn", "refuse"] {
+        for goes in [4, 5] {
+            let (mut w, slot) = Window::working();
+            w.says(slot, ASK);
+            w.says(
+                slot,
+                &ASK.replace("\"id\":4", "\"id\":5").replace("\"id\":1,", "\"id\":2,"),
+            );
+            let keys: Vec<String> = w.all().into_iter().filter_map(|e| e.key).collect();
+            let mut keys = keys.into_iter().filter(|key| key.starts_with(&format!("{button}-")));
+            let key = keys.nth(goes - 4).expect("two questions");
+            w.rt.update(move |_, tx| tx.focus(key, true));
+            w.frame();
+            assert!(w.focused().contains(button));
+            w.says(slot, &format!(r#"{{"asked":{{"id":{goes},"allow":"no"}}}}"#));
+            assert_eq!(w.focused(), "", "{button} of {goes}");
+            w.key(Key::Enter);
+            w.key(Key::Text(" ".into()));
+            assert!(w.did().is_empty(), "the other one is not answered");
+        }
+    }
+}
+
+/// A click that came too early must not leave its button ready for the next key.
+#[test]
+fn an_early_click_leaves_no_button_with_the_keyboard() {
+    let (mut w, slot) = Window::working();
+    for line in ASK.lines() {
+        let what = Incoming::Message(decode_from(line.trim()).unwrap());
+        w.on(Event::Incoming { slot, what });
+    }
+    w.wait(0.2);
+    w.click("button", words::ALLOW_ONCE);
+    w.wait(1.0);
+    w.key(Key::Enter);
+    w.key(Key::Text(" ".into()));
+    assert!(w.did().is_empty(), "{}", w.focused());
+}
+
+#[test]
+fn a_question_that_has_moved_takes_no_press_at_once() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, ASK);
+    w.wait(1.0);
+    // something above it goes, so it comes to lie elsewhere
+    w.rt.set_viewport((1140.0, 600.0), 2.0);
+    w.frame();
+    w.frame();
+    w.click("button", words::ALLOW_ONCE);
+    w.frame();
+    assert!(w.did().is_empty());
+    w.wait(0.5);
+    w.button(words::ALLOW_ONCE);
+    assert_eq!(brief(&w.did()), ["answer 4 Once"]);
+}
+
+// ---- the menu and the list ----
+
+#[test]
+fn the_list_has_the_newest_first() {
+    let items = vec![
+        item("a1", "Newest", FOLDER, false),
+        item("b2", "", FOLDER, false),
+        item("c3", "Oldest", FOLDER, false),
+    ];
+    let mut w = Window::new(WIDE, items);
+    let names = |w: &Window| -> Vec<String> {
+        let mut rows: Vec<ElementInfo> = w.all().into_iter().filter(|e| e.role == "option").collect();
+        rows.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+        rows.into_iter()
+            .map(|e| e.accessible_name.or(e.label).unwrap_or_default())
+            .collect()
+    };
+    assert_eq!(names(&w), ["Newest", words::NEW_CHAT, "Oldest"]);
+    // one that waja does not know yet stands above them
+    w.types("a text");
+    w.act(Action::NewChat {
+        from: From::Window,
+        cwd: None,
+    });
+    w.settle();
+    assert_eq!(names(&w), [words::NEW_CHAT, "Newest", words::NEW_CHAT, "Oldest"]);
+    w.press("option", "Oldest");
+    assert_eq!(w.chat().id.as_deref(), Some("c3"));
+}
+
+#[test]
+fn the_list_says_what_a_chat_does() {
+    let mut w = Window::new(WIDE, vec![item("b2", "Two", FOLDER, true)]);
+    assert!(w.says_it(words::IN_TERMINAL));
+    let slot = w.begin("a1");
+    assert!(w.says_it(words::WORKS));
+    let needs = |w: &Window| {
+        let all = w.all().into_iter();
+        all.filter(|e| e.text.as_deref() == Some(words::NEEDS_YOU)).count()
+    };
+    let before = needs(&w);
+    w.says(slot, ASK);
+    assert_eq!(needs(&w), before + 3, "in the list, on the card and above the field");
+    assert!(w.has("button", &words::needs(1)), "the menu has the number");
+}
+
+#[test]
+fn a_list_that_cannot_be_had_is_told_above_the_old_one() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    let slot = w.begin("b2");
+    w.says(slot, DONE);
+    let effects = w.did();
+    w.answer(call(&effects, "query chats"), Err("no such file"));
+    w.settle();
+    assert!(w.place("no such file")[1] < w.place("One")[1]);
+}
+
+#[test]
+fn what_cannot_be_done_yet_has_no_button() {
+    let mut w = Window::new(WIDE, vec![]);
+    for word in ["เสียง", "เอเจนต์", "ทีม"] {
+        assert!(!w.texts().iter().any(|text| text == word), "{word}");
+    }
+    w.button(words::NEEDS_YOU);
+    assert!(w.says_it(words::NEEDS_LATER));
+    w.button(words::SET_UP);
+    assert_eq!(w.rt.state.shell.page(), Page::Setup);
+    assert!(w.says_it(words::SET_UP_LATER));
+    w.button(words::CHAT);
+    assert!(w.rt.find("message").is_some());
+    let w = Window::with(WIDE, NO_MODEL, vec![]);
+    assert!(
+        w.says_it(words::NO_MODEL),
+        "it opens by itself, and says what is missing"
+    );
+}
+
+// ---- what can be done with a chat ----
+
+/// With the pointer, the keyboard and a screen reader.
+#[test]
+fn the_menu_of_a_chat_is_reached_in_every_way() {
+    let open = |w: &Window| w.has("menuitem", words::DELETE);
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.saved("a1", &["user x"]);
+    w.button(words::CHAT_MENU);
+    assert!(open(&w));
+    w.key(Key::Escape);
+    w.settle();
+    assert!(!open(&w));
+    w.told_to_press("button", words::CHAT_MENU);
+    assert!(open(&w));
+    w.key(Key::Escape);
+    w.settle();
+    w.rt.focus_by_role("button", words::CHAT_MENU);
+    w.key(Key::Enter);
+    w.settle();
+    assert!(open(&w));
+    w.key(Key::Escape);
+    w.settle();
+    // on its row in the list
+    let [x, y, wide, h] = w.rt.find_by_role("option", "One").unwrap().rect;
+    w.rt.secondary_down(x + wide / 2.0, y + h / 2.0);
+    w.rt.secondary_up(x + wide / 2.0, y + h / 2.0);
+    w.settle();
+    assert!(open(&w));
+    // one that waja does not know has none
+    let w = Window::new(WIDE, vec![]);
+    assert!(!w.has_button(words::CHAT_MENU));
+}
+
+fn choose(w: &mut Window, what: &str) {
+    w.button(words::CHAT_MENU);
+    w.press("menuitem", what);
+}
+
+#[test]
+fn a_chat_is_renamed_in_place() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.saved("a1", &["user x"]);
+    let title = w.chat().title.clone();
+    choose(&mut w, words::RENAME);
+    assert!(w.has("textbox", words::NAME));
+    assert!(w.focused().contains("name"), "{}", w.focused());
+    w.key(Key::Text("Sales".into()));
+    w.key(Key::Enter);
+    assert_eq!(brief(&w.did()), ["rename a1 Sales"], "the old name was marked");
+    w.settle();
+    assert!(!w.has("textbox", words::NAME));
+    // nothing is named by Escape
+    choose(&mut w, words::RENAME);
+    w.key(Key::Text("No".into()));
+    w.key(Key::Escape);
+    w.settle();
+    assert!(w.did().is_empty());
+    assert!(!w.has("textbox", words::NAME));
+    assert!(w.says_it(&title));
+    // a name that is refused stays to be corrected
+    choose(&mut w, words::RENAME);
+    w.key(Key::Text("x".repeat(81)));
+    w.key(Key::Enter);
+    w.settle();
+    assert!(w.says_it(words::TITLE_TOO_LONG));
+    assert!(w.has("textbox", words::NAME));
+}
+
+#[test]
+fn a_chat_is_renamed_in_the_list_too() {
+    let mut w = Window::new(
+        WIDE,
+        vec![item("a1", "One", FOLDER, false), item("b2", "Two", FOLDER, false)],
+    );
+    w.saved("a1", &["user x"]);
+    let [x, y, wide, h] = w.rt.find_by_role("option", "Two").unwrap().rect;
+    w.rt.secondary_down(x + wide / 2.0, y + h / 2.0);
+    w.rt.secondary_up(x + wide / 2.0, y + h / 2.0);
+    w.settle();
+    w.press("menuitem", words::RENAME);
+    let field = w.rt.find_by_role("textbox", words::NAME).unwrap().rect;
+    assert!(
+        field[1] >= y && field[1] + field[3] <= y + h,
+        "it stands in its row at {y}: {field:?}"
+    );
+    w.key(Key::Text("Too".into()));
+    w.key(Key::Enter);
+    assert_eq!(brief(&w.did()), ["rename b2 Too"]);
+    assert_eq!(w.chat().id.as_deref(), Some("a1"), "the window shows the same chat");
+}
+
+#[test]
+fn deleting_asks_first() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.saved("a1", &["user x"]);
+    choose(&mut w, words::DELETE);
+    assert!(w.did().is_empty());
+    assert!(w.says_it(words::DELETE_MEANS), "it cannot be taken back");
+    let focused = w.all().into_iter().find(|e| e.focused).and_then(|e| e.accessible_name);
+    assert_eq!(focused.as_deref(), Some(words::CANCEL));
+    w.key(Key::Enter);
+    w.settle();
+    assert!(w.did().is_empty(), "Enter does not delete");
+    assert!(!w.says_it(words::DELETE_MEANS));
+    choose(&mut w, words::DELETE);
+    w.key(Key::Escape);
+    w.settle();
+    assert!(w.did().is_empty());
+    choose(&mut w, words::DELETE);
+    w.button(words::DELETE);
+    assert_eq!(brief(&w.did()), ["delete a1"]);
+    assert!(w.says_it(words::IS_DELETED));
+    // work that runs is told of
+    let (mut w, _) = Window::working();
+    choose(&mut w, words::DELETE);
+    assert!(w.says_it(words::DELETE_STOPS));
+}
+
+/// The second press of a double click must not go through the question.
+#[test]
+fn the_second_press_of_a_double_click_deletes_nothing() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.saved("a1", &["user x"]);
+    w.button(words::CHAT_MENU);
+    w.click("menuitem", words::DELETE);
+    w.wait(0.1);
+    w.click("button", words::DELETE);
+    w.settle();
+    assert!(w.did().is_empty());
+    assert!(w.says_it(words::DELETE_MEANS), "it still asks");
+}
+
+#[test]
+fn the_way_to_the_terminal_says_first_that_nothing_is_asked_there() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &answer("ok"));
+    w.says(slot, DONE);
+    w.did();
+    choose(&mut w, words::TO_TERMINAL);
+    assert!(w.says_it(words::TERMINAL_MEANS));
+    assert!(!w.says_it(words::TERMINAL_STOPS));
+    assert!(w.did().is_empty());
+    w.button(words::CANCEL);
+    assert!(w.did().is_empty());
+    choose(&mut w, words::TO_TERMINAL);
+    w.button(words::COPY_COMMAND);
+    assert_eq!(brief(&w.did()), ["close"]);
+    w.gone(slot, None);
+    let effects = brief(&w.did());
+    assert!(effects.iter().any(|effect| effect.starts_with("copy ")), "{effects:?}");
+    assert!(w.says_it(words::COPIED));
+    // a chat that works is asked about
+    let (mut w, slot) = Window::working();
+    choose(&mut w, words::TO_TERMINAL);
+    assert!(w.says_it(words::TERMINAL_STOPS));
+    w.button(words::STOP_AND_COPY);
+    assert_eq!(brief(&w.did()), ["close"]);
+    assert_eq!(w.chat().work, Work::Stopping);
+    // also one that began to work while the window asked; the second press of a double click is not for
+    // the new question
+    w.gone(slot, None);
+    w.did();
+    choose(&mut w, words::TO_TERMINAL);
+    assert!(!w.says_it(words::TERMINAL_STOPS));
+    w.rt.update(move |s, _| s.ask_to_terminal(slot));
+    w.frame();
+    w.frame();
+    assert!(w.says_it(words::TERMINAL_STOPS));
+    w.click("button", words::STOP_AND_COPY);
+    assert!(w.did().is_empty());
+    w.wait(0.6);
+    w.button(words::STOP_AND_COPY);
+    assert!(!w.did().is_empty());
+}
+
+// ---- the folder ----
+
+#[test]
+fn a_new_chat_chooses_its_folder_until_its_first_message() {
+    let mut w = Window::new(WIDE, vec![]);
+    assert!(w.says_it("~/Waja"));
+    w.button(words::CHOOSE_FOLDER);
+    assert!(w.rt.file_dialog().is_some());
+    w.rt.resolve_file_dialog(None).unwrap();
+    w.settle();
+    assert!(w.says_it("~/Waja"), "they thought better of it");
+    w.button(words::CHOOSE_FOLDER);
+    w.rt.resolve_file_dialog(Some("/home/me/work".into())).unwrap();
+    w.settle();
+    assert_eq!(w.chat().cwd, "/home/me/work");
+    assert!(w.says_it("~/work"));
+    // and another one
+    w.button(words::CHOOSE_FOLDER);
+    w.rt.resolve_file_dialog(Some("/home/me/other".into())).unwrap();
+    w.settle();
+    assert_eq!(w.chat().cwd, "/home/me/other");
+    w.types("go");
+    w.key(Key::Enter);
+    w.settle();
+    assert!(brief(&w.did()).contains(&"open new in /home/me/other".to_string()));
+    assert!(!w.has_button(words::CHOOSE_FOLDER));
+    assert!(w.says_it("~/other"), "it is still shown");
+    // one that `waja` has kept has its folder, also when nothing was said there
+    let mut w = Window::new(WIDE, vec![item("a1", "", FOLDER, false)]);
+    w.saved("a1", &[]);
+    assert!(w.says_it(words::EMPTY_ASKS) && !w.has_button(words::CHOOSE_FOLDER));
+}
+
+#[test]
+fn each_folder_is_trusted_by_itself() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, DONE);
+    w.did();
+    w.act(Action::Show { slot });
+    let effects = w.did();
+    let folders = r#"{"folder":[{"path":"/home/me/Waja"},{"path":"/home/me","trust":true},{"path":"/home"}]}"#;
+    w.answer(call(&effects, "query folder"), Ok(folders));
+    w.settle();
+    w.did();
+    assert!(w.says_it(words::TRUST_MEANS));
+    assert!(w.has_button(&words::trust("~/Waja")) && w.has_button(&words::trust("/home")));
+    assert!(!w.has_button(&words::trust("~")), "that one is decided");
+    w.button(&words::distrust("/home"));
+    assert_eq!(brief(&w.did()), ["trust /home false"]);
+    w.button(&words::trust("~/Waja"));
+    let effects = w.did();
+    assert_eq!(brief(&effects), ["trust /home/me/Waja true"]);
+    w.answer(call(&effects, "trust /home/me/Waja true"), Ok(OK));
+    let effects = w.did();
+    let decided = folders
+        .replace("Waja\"}", "Waja\",\"trust\":true}")
+        .replace("home\"}", "home\",\"trust\":false}");
+    w.answer(call(&effects, "query folder"), Ok(&decided));
+    w.settle();
+    assert!(!w.says_it(words::TRUST_MEANS));
+}
+
+/// What was refused can be tried again: the same buttons, at the same place.
+#[test]
+fn an_answer_that_did_not_work_can_be_given_again() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, ASK);
+    w.button(words::ALLOW_ONCE);
+    assert_eq!(brief(&w.did()), ["answer 4 Once"]);
+    w.says(slot, r#"{"bad":{"id":4,"text":"No question 4 is open"}}"#);
+    w.button(words::REFUSE);
+    assert_eq!(brief(&w.did()), ["answer 4 No"]);
+    let (mut w, slot) = Window::working();
+    w.act(Action::Show { slot });
+    let effects = w.did();
+    let folders = r#"{"folder":[{"path":"/home/me/Waja"}]}"#;
+    w.answer(call(&effects, "query folder"), Ok(folders));
+    w.settle();
+    for _ in 0..2 {
+        w.button(&words::trust("~/Waja"));
+        let effects = w.did();
+        w.answer(call(&effects, "trust /home/me/Waja true"), Err("no"));
+        w.settle();
+    }
+}
+
+/// The bar comes when `waja` answers, which is when the user may be pressing something else.
+#[test]
+fn a_folder_is_not_trusted_by_an_early_press() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::Show { slot });
+    let effects = w.did();
+    let folders = r#"{"folder":[{"path":"/home/me/Waja"}]}"#;
+    w.answer(call(&effects, "query folder"), Ok(folders));
+    w.wait(0.2);
+    w.click("button", &words::trust("~/Waja"));
+    w.frame();
+    assert!(w.did().is_empty());
+    w.wait(0.5);
+    w.button(&words::trust("~/Waja"));
+    assert_eq!(w.did().len(), 1);
+}
+
+// ---- for everybody ----
+
+#[test]
+fn everything_is_reached_with_the_keyboard() {
+    let items = vec![item("a1", "One", FOLDER, false), item("b2", "Two", FOLDER, false)];
+    let mut w = Window::new(WIDE, items);
+    let slot = w.begin("c3");
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"ls"}}
+           {"step":{"id":1,"state":"ok","took":1,"output":"a"}}"#,
+    );
+    w.says(slot, &answer("see [the site](https://example.com)"));
+    w.says(slot, ASK);
+    w.types("a text");
+    // what can be pressed or typed into, by its name
+    let mut wanted = BTreeSet::new();
+    for e in w.all() {
+        let named = |e: &ElementInfo| e.accessible_name.clone().or(e.label.clone()).unwrap_or_default();
+        if ["button", "link", "textbox"].contains(&e.role) && !e.disabled && !named(&e).is_empty() {
+            wanted.insert(named(&e));
+        }
+    }
+    for name in [
+        words::CHAT,
+        words::SEND,
+        words::NEW_CHAT,
+        words::CHAT_MENU,
+        words::ALLOW_TURN,
+    ] {
+        assert!(wanted.contains(name), "{name}: {wanted:?}");
+    }
+    w.rt.update(|_, tx| tx.blur());
+    w.frame();
+    let mut order = vec![];
+    for _ in 0..60 {
+        w.key(Key::Tab);
+        let all = w.all();
+        let Some(e) = all.iter().find(|e| e.focused) else {
+            continue;
+        };
+        let name = e.accessible_name.clone().or(e.label.clone()).unwrap_or_default();
+        if order.contains(&name) && order.first() == Some(&name) {
+            break;
+        }
+        assert!(e.focus_visible, "{name} has no ring");
+        order.push(name);
+    }
+    let reached: BTreeSet<String> = order.iter().cloned().collect();
+    let missing: Vec<&String> = wanted.difference(&reached).collect();
+    assert!(missing.is_empty(), "never reached: {missing:?} of {order:?}");
+    let at = |name: &str| order.iter().position(|found| found == name).unwrap();
+    assert!(
+        at(words::CHAT) < at(words::CHAT_MENU),
+        "the menu comes first: {order:?}"
+    );
+    assert!(at(words::CHAT_MENU) < at(words::ALLOW_ONCE) && at(words::ALLOW_ONCE) < at(words::MESSAGE));
+    // in the list the arrows go on
+    w.rt.focus_by_role("option", "One");
+    w.key(Key::Down);
+    w.key(Key::Enter);
+    w.settle();
+    assert_eq!(w.chat().id.as_deref(), Some("b2"));
+}
+
+#[test]
+fn what_is_new_is_told_once_and_whole() {
+    let (mut w, slot) = Window::working();
+    w.announced();
+    for piece in ["one ", "two ", "three"] {
+        w.says(slot, &format!(r#"{{"delta":{{"text":"{piece}"}}}}"#));
+    }
+    assert!(w.announced().is_empty(), "not piece by piece");
+    w.says(slot, &answer("one **two** three"));
+    assert_eq!(w.announced(), ["one two three"]);
+    w.says(slot, ASK);
+    let told = w.announced();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(words::NEEDS_YOU) && told[0].contains(words::WHY_CHANGE));
+    w.says(slot, r#"{"asked":{"id":4,"allow":"no"}}"#);
+    w.says(slot, r#"{"error":{"text":"The provider said 500"}}"#);
+    assert_eq!(w.announced(), [format!("{} The provider said 500", words::FAILED)]);
+    // what was said long ago is not news
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.saved("a1", &["user x", "said y"]);
+    assert!(w.announced().is_empty());
+}
+
+/// The island tells what belongs to it.
+#[test]
+fn what_the_island_tells_is_not_told_twice() {
+    let mut w = Window::new(WIDE, vec![]);
+    let text = "go".to_string();
+    w.act(Action::TypeIsland { text });
+    w.act(Action::Send { from: From::Island });
+    let slot = opened(&w.did());
+    w.says(slot, &session("a1"));
+    w.says(slot, TURN);
+    w.act(Action::Show { slot });
+    w.says(slot, &answer("done"));
+    w.says(slot, ASK);
+    assert!(w.announced().is_empty());
+}
+
+#[test]
+fn nothing_is_cut_at_360_points() {
+    for (name, scene) in SCENES.iter().filter(|(name, _)| name.starts_with("window")) {
+        for width in [360.0, 500.0, 819.0, 821.0] {
+            let mut screen = Screen::default();
+            scene(&mut screen);
+            let mut rt = window::spec()
+                .with_state(screen)
+                .headless_runtime((width, 700.0), Env::new(false, 2.0));
+            for _ in 0..90 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(
+                rt.overflow_warnings().is_empty(),
+                "{name}: {:?}",
+                rt.overflow_warnings()
+            );
+            let all = rt.elements();
+            for e in &all {
+                let [x, _, w, _] = e.rect;
+                // what scrolls sideways by itself can be reached
+                let scrolls = all
+                    .iter()
+                    .any(|o| o.scroll_axes[0] && e.path.starts_with(&format!("{}/", o.path)));
+                assert!(
+                    x >= -0.5 && x + w <= width + 0.5 || scrolls || w == 0.0,
+                    "{name} at {width}: {} {:?} {:?}",
+                    e.path,
+                    e.text,
+                    e.rect
+                );
+                // a text that does not break its lines runs out of its box
+                let wide = e.text_size.map_or(0.0, |size| size[0]);
+                assert!(
+                    wide <= w + 0.5 || e.truncate || scrolls || e.role == "textbox",
+                    "{name} at {width}: {:?} is {wide} wide in {w}",
+                    e.text
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_narrow_window_has_its_menu_at_the_top() {
+    let items = vec![item("a1", "One", FOLDER, false), item("b2", "Two", FOLDER, false)];
+    let mut w = Window::new((819.0, 700.0), items.clone());
+    let menu = w.rt.find_by_role("button", words::SET_UP).unwrap().rect;
+    assert!(menu[1] < 60.0, "{menu:?}");
+    assert!(!w.has("option", "One"), "the list has a place of its own");
+    w.button(words::ALL_CHATS);
+    assert!(w.has("option", "One"));
+    w.press("option", "Two");
+    assert!(!w.has("option", "One"), "the chat is shown");
+    assert_eq!(w.chat().id.as_deref(), Some("b2"));
+    let w = Window::new((821.0, 700.0), items);
+    assert!(w.has("option", "One"), "beside the chat");
+}
+
+#[test]
+fn a_long_folder_keeps_its_end() {
+    let folder = "/home/me/Projects/shop/packages/reports/2026/december/branches/north/sales/by-month/ลาดพร้าว";
+    let mut w = Window::new((400.0, 700.0), vec![item("a1", "One", folder, false)]);
+    w.act(Action::Pick { chat: "a1".into() });
+    let line = w
+        .all()
+        .into_iter()
+        .find(|e| e.text.as_deref().is_some_and(|text| text.ends_with("ลาดพร้าว")));
+    let line = line.unwrap_or_else(|| panic!("{:?}", w.texts()));
+    assert!(line.text_cut, "there is no room for all of it");
+    assert!(
+        line.help.is_some_and(|whole| whole.starts_with("~/Projects")),
+        "the whole is shown beside it"
+    );
+}
+
+#[test]
+fn the_menus_of_rune_speak_thai_too() {
+    let _ = window::spec();
+    for label in [
+        rune::Label::Cut,
+        rune::Label::Copy,
+        rune::Label::Paste,
+        rune::Label::SelectAll,
+    ] {
+        let word = rune::labels::label(label);
+        assert!(!word.is_ascii(), "{word}");
+    }
+}
+
+#[test]
+fn a_new_chat_has_no_button_for_a_new_chat() {
+    let mut w = Window::new(WIDE, vec![]);
+    assert!(!w.has_button(words::NEW_CHAT), "it would do nothing");
+    let slot = w.begin("a1");
+    w.button(words::NEW_CHAT);
+    assert_ne!(w.shown(), slot);
+    assert!(
+        w.focused().contains("message"),
+        "they can type at once: {}",
+        w.focused()
+    );
+    assert!(!w.has_button(words::NEW_CHAT));
+}
+
+/// A view keeps no state of a chat: what the shell says is what is shown.
+#[test]
+fn a_chat_that_goes_takes_what_was_open_for_it() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.saved("a1", &["user x"]);
+    choose(&mut w, words::DELETE);
+    w.act(Action::Delete { chat: "a1".into() });
+    let effects = w.did();
+    w.answer(call(&effects, "delete a1"), Ok(OK));
+    w.settle();
+    assert!(!w.says_it(words::DELETE_MEANS), "there is nothing left to ask about");
+    assert_eq!(w.rt.state.shell.shown(), None);
+    assert!(w.rt.find("message").is_some());
+}
+
+#[test]
+fn a_chat_that_failed_to_begin_is_there_with_its_message() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("go");
+    w.key(Key::Enter);
+    let slot = opened(&w.did());
+    w.gone(slot, Some("cannot open the folder"));
+    assert_eq!(w.chat().trouble, Some(Trouble::Said("cannot open the folder".into())));
+    assert!(matches!(
+        &w.chat().items[0],
+        waja_app::chat::Item::User { state: Sent::Lost, .. }
+    ));
+    assert!(w.says_it("cannot open the folder") && w.says_it(words::LOST));
+    w.button(words::AGAIN);
+    assert!(brief(&w.did()).contains(&"message go".to_string()));
 }

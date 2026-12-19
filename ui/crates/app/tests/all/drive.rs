@@ -166,6 +166,7 @@ fn word(effect: &Effect) -> String {
         Effect::Close { .. } => "close".into(),
         Effect::Call { what, .. } => called(what),
         Effect::Copy(text) => format!("copy {text}"),
+        Effect::OpenLink(url) => format!("link {url}"),
         Effect::ShowWindow => "show".into(),
         Effect::AskQuit { working } => format!("ask quit {working}"),
         Effect::AskToTerminal { .. } => "ask to terminal".into(),

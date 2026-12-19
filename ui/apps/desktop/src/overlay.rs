@@ -10,16 +10,15 @@ use std::time::Duration;
 
 use rune::{
     Align, App, AppHandle, AppSpec, DesktopPointerKind, DesktopPointerSubscription, DisplayTarget, KeyPolicy,
-    NativeDisplayId, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge, Tx,
-    WakeKey,
+    NativeDisplayId, OpenUrlError, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec,
+    ScreenEdge, Tx, WakeKey,
 };
 use waja_app::Screen;
 use waja_app::island::{Island, Touch};
-use waja_app::look::Looks;
 use waja_app::port::Port;
 use waja_app::shell::{Event, Settings, Shell};
 use waja_app::views::island::{self, IslandScreen, Told};
-use waja_app::views::window::{self, Host, Picture};
+use waja_app::views::window::{self, Host};
 
 use crate::desk::{Desk, Do, Post};
 use crate::screen::{Place, place, screens};
@@ -65,6 +64,7 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
     let mut app = App::new(spec)
         .windowless()
         .accessory()
+        .tab_visits_controls(true)
         .global_shortcut(SHORTCUT, |s, tx| {
             if let Some((shell, glass)) = glass(s) {
                 let now = glass.now;
@@ -94,7 +94,7 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
         Arc::new(move |event| app.update(move |s, tx| s.on(event, tx)))
     };
     let glass = Glass {
-        desk: Desk::new(post, home),
+        desk: Desk::new(post, home.clone()),
         app: handle.clone(),
         island,
         clock,
@@ -107,13 +107,7 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
     };
     let moves = handle.clone();
     let app = app
-        .with_state(Screen {
-            shell: Shell::new(settings, waja),
-            look: Looks::default(),
-            picture: Picture::None,
-            host: Some(Box::new(glass)),
-            shortcut: None,
-        })
+        .with_state(Screen::new(Shell::new(settings, waja), home, Some(Box::new(glass))))
         .on_displays(move |_, _| with(&moves, |_, glass, _| glass.stand()));
     // the screens are known as soon as the app runs
     with(&handle, |_, glass, _| glass.stand());
@@ -237,6 +231,16 @@ impl Glass {
             Do::Look => self.look(),
             Do::Watch(on) => self.clicks = on.then(|| self.watch()).flatten(),
             Do::Copy(text) => tx.copy(text),
+            Do::OpenLink(url) => {
+                let told = |s: &mut Screen, opened: Result<(), OpenUrlError>, _: &mut Tx| {
+                    if opened.is_err() {
+                        s.link_not_opened();
+                    }
+                };
+                // Rune too takes addresses of the web and of mail only
+                drop(tx.open_url_then(&url, told));
+            }
+            Do::AskToTerminal(slot) => self.app.update(move |s, _| s.ask_to_terminal(slot)),
             Do::Window => self.app.open(),
             Do::Quit => self.app.quit(),
         }

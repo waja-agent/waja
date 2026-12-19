@@ -10,6 +10,7 @@ use waja_protocol::{ChatItem, ProviderItem, Setup};
 use crate::chat::{Chat, Slot, Trouble, Work};
 use crate::event::Way;
 pub use crate::event::{Action, Effect, Event, Page};
+use crate::link;
 use crate::port::{Call, Incoming};
 use crate::program::Then;
 use crate::words;
@@ -32,6 +33,17 @@ pub struct Settings {
     pub folder: String,
     /// Whether `waja` asks before every step, not only before one that may change something.
     pub every: bool,
+}
+
+/// Why nothing can be sent to a chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closed {
+    /// Another program has it.
+    Elsewhere,
+    /// Its program ends, for the user to go on with it in a terminal.
+    ToTerminal,
+    /// It is about to be deleted.
+    Deleted,
 }
 
 #[derive(Debug, PartialEq)]
@@ -138,13 +150,21 @@ impl Shell {
         (here && stays).then_some(chat.slot)
     }
 
-    /// Whether a message can be sent to the chat: no other program has it, and it is not on its way
-    /// to a terminal or about to be deleted.
+    /// Whether a message can be sent to the chat.
     pub fn writable(&self, slot: Slot) -> bool {
-        self.chat(slot).is_some_and(|chat| {
-            let elsewhere = chat.trouble == Some(Trouble::OpenElsewhere) || chat.closes_for(Then::Copy);
-            !elsewhere && !self.leaves(chat)
-        })
+        self.chat(slot).is_some() && self.closed(slot).is_none()
+    }
+
+    /// Why no message can be sent to the chat, if that is so.
+    pub fn closed(&self, slot: Slot) -> Option<Closed> {
+        let chat = self.chat(slot)?;
+        if self.leaves(chat) {
+            Some(Closed::Deleted)
+        } else if chat.closes_for(Then::Copy) {
+            Some(Closed::ToTerminal)
+        } else {
+            (chat.trouble == Some(Trouble::OpenElsewhere)).then_some(Closed::Elsewhere)
+        }
     }
 
     /// Whether the chat is about to be deleted. It takes no text meanwhile.
@@ -362,6 +382,11 @@ impl Shell {
             Action::SetKey { provider, key } => self.set(Call::Key { provider, key }, Asked::Key, way),
             Action::SetModel { id } => self.set(Call::Model { id }, Asked::Model, way),
             Action::SetFolder { path } => self.set_folder(path, way),
+            Action::OpenLink { url } => {
+                if link::opens(&url) {
+                    way.effects.push(Effect::OpenLink(url));
+                }
+            }
             Action::Page(Page::Setup) => {
                 self.ask(Question::Setup, way);
                 self.open_setup(way);
@@ -570,6 +595,7 @@ impl Shell {
             Then::Nothing => {}
             Then::Copy => {
                 chat.forget_its_past(); // it goes on there
+                chat.copied = true;
                 let cwd = quoted(&chat.cwd);
                 let line = format!("cd {cwd} && {waja} resume {id}");
                 way.effects.push(Effect::Copy(line));

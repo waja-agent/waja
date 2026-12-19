@@ -2,7 +2,7 @@
 //! on their way. And what failed is asked again.
 
 use waja_app::chat::{From, Sent, Slot, Trouble};
-use waja_app::shell::{Action, Effect, Event, Page};
+use waja_app::shell::{Action, Closed, Effect, Event, Page};
 use waja_app::words;
 
 use crate::drive::{DONE, Drive, FOLDER, NO_MODEL, OK, SETUP, TURN, brief, call, chats, item, kept, opened, session};
@@ -769,4 +769,56 @@ fn a_name_of_a_chat_does_not_hide_a_message() {
             ]
         );
     }
+}
+
+// ---- what the window tells of a chat ----
+
+#[test]
+fn a_chat_that_takes_no_text_says_why() {
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    assert_eq!(d.shell.closed(slot), None);
+    d.act(Action::ToTerminal { slot });
+    assert_eq!(d.shell.closed(slot), Some(Closed::ToTerminal));
+    d.gone(slot, None);
+    assert_eq!(d.shell.closed(slot), None);
+    let effects = d.act(Action::Delete { chat: "a1".into() });
+    assert_eq!(d.shell.closed(slot), Some(Closed::Deleted));
+    d.answer(call(&effects, "delete a1"), Err("no"));
+    assert_eq!(d.shell.closed(slot), None);
+    let slot = d.rested("b2");
+    d.gone(slot, None);
+    d.send(From::Window, "more");
+    d.gone(slot, Some("The chat b2 is open in another session"));
+    assert_eq!(d.shell.closed(slot), Some(Closed::Elsewhere));
+}
+
+#[test]
+fn the_command_for_the_terminal_is_told_until_something_else_is_done() {
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    d.act(Action::ToTerminal { slot });
+    assert!(!d.chat(slot).copied, "its program still ends");
+    d.gone(slot, None);
+    assert!(d.chat(slot).copied);
+    d.types(From::Window, "a text for later");
+    assert!(d.chat(slot).copied, "typing takes nothing from the clipboard");
+    d.pick("a1");
+    assert!(!d.chat(slot).copied);
+}
+
+#[test]
+fn a_saved_chat_is_read_before_it_is_shown_as_empty() {
+    let mut d = Drive::new();
+    d.started(vec![item("a1", "One", FOLDER, false)]);
+    let (slot, effects) = d.pick("a1");
+    assert!(d.chat(slot).is_being_read());
+    d.answer(call(&effects, "query chat a1"), Ok(&kept("a1", &[])));
+    assert!(!d.chat(slot).is_being_read(), "it is empty");
+    d.act(Action::NewChat {
+        from: From::Window,
+        cwd: None,
+    });
+    let new = d.shell.shown().expect("a chat is shown");
+    assert!(!d.chat(new).is_being_read());
 }

@@ -4,6 +4,7 @@ mod demo;
 mod drive;
 mod island;
 mod island_view;
+mod link;
 mod look;
 mod parts;
 mod port;

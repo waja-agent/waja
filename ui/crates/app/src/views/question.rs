@@ -1,0 +1,53 @@
+//! A question of `waja`, as the island and the window show it: both say the same, in the same words.
+
+use rune::{El, col, row};
+
+use super::parts::{self, small};
+use crate::card::Question;
+use crate::look::Ground;
+use crate::words;
+
+pub fn head(question: &Question) -> &'static str {
+    if matches!(&question.texts[..], [(None, _)]) {
+        words::MAY_IT_RUN
+    } else {
+        words::MAY_IT
+    }
+}
+
+/// All that a person decides by: what would run or be typed, whole, where, and why it is asked.
+pub fn says(on: &Ground, question: &Question) -> El {
+    let ask = question.ask;
+    let mut all = col().w_full().gap(12.0);
+    for (n, (name, says)) in question.texts.iter().enumerate() {
+        let text = parts::command_text(on, &format!("command-{ask}-{n}"), says);
+        let name = name.as_ref().map(|name| small(name, on.mute));
+        all = all.child(col().w_full().gap(4.0).children(name).child(text));
+    }
+    let fact = |name: &str, says: El| {
+        row()
+            .key(format!("fact-{name}"))
+            .w_full()
+            .gap(12.0)
+            .child(small(name, on.mute).w(60.0))
+            .child(says.grow(1.0).w(0.0))
+    };
+    let folder = if question.folder.is_empty() {
+        small(words::FOLDER_UNKNOWN, on.ink)
+    } else {
+        parts::folder_text(on, &format!("folder-{ask}"), &question.folder)
+    };
+    let mut facts = col()
+        .w_full()
+        .gap(2.0)
+        .child(fact(words::FOLDER, folder))
+        .child(fact(words::WHY, small(question.reason, on.ink)));
+    for (n, note) in question.notes.iter().enumerate() {
+        let note = fact(words::ALSO, small(*note, on.ink));
+        facts = facts.child(note.key(format!("note-{n}")));
+    }
+    if let Some(title) = &question.title {
+        facts = facts.child(fact(words::CHAT, small(title, on.ink).truncate()));
+    }
+    all.child(facts)
+}

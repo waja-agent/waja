@@ -163,7 +163,10 @@ pub fn card(shell: &Shell, shown: &Island, home: &str, now: f64) -> Card {
             works: working(shell, now),
         }),
         Island::Act { slot } => shell.chat(slot).map(|chat| Card::Act(act(shell, chat, now))),
-        Island::Ask { slot, ask } => question(shell, slot, ask, home, now).map(Card::Ask),
+        Island::Ask { slot, ask } => shell.chat(slot).and_then(|chat| {
+            let named = shell.island_chat(now) != Some(slot);
+            question(chat, ask, home, named).map(Card::Ask)
+        }),
         Island::Say { slot } => shell.chat(slot).map(|chat| Card::Say(said(shell, chat, now))),
         Island::Panel => Some(Card::Panel(panel(shell, home, now))),
     };
@@ -172,7 +175,7 @@ pub fn card(shell: &Shell, shown: &Island, home: &str, now: f64) -> Card {
 
 // ---- work ----
 
-fn title(chat: &Chat) -> String {
+pub(crate) fn title(chat: &Chat) -> String {
     if chat.title.trim().is_empty() {
         words::NEW_CHAT.into()
     } else {
@@ -181,7 +184,7 @@ fn title(chat: &Chat) -> String {
 }
 
 /// The questions that wait for the user, those that wait longest first.
-fn waiting(shell: &Shell) -> Vec<(&Chat, &Ask)> {
+pub(crate) fn waiting(shell: &Shell) -> Vec<(&Chat, &Ask)> {
     let chats = shell.chats().iter();
     let asks = chats.flat_map(|chat| chat.asks.iter().map(move |ask| (chat, ask)));
     let mut open: Vec<_> = asks.filter(|(_, ask)| ask.answered.is_none()).collect();
@@ -209,7 +212,7 @@ fn working(shell: &Shell, now: f64) -> Vec<Working> {
 }
 
 /// Whether a question of it waits for the user.
-fn waits(chat: &Chat) -> bool {
+pub(crate) fn waits(chat: &Chat) -> bool {
     chat.asks.iter().any(|ask| ask.answered.is_none())
 }
 
@@ -218,18 +221,23 @@ fn work(chat: &Chat, now: f64) -> Working {
     Working {
         slot: chat.slot,
         title: title(chat),
-        doing: match &chat.work {
-            Work::Stopping => words::STOPS.into(),
-            _ if waits => words::NEEDS_YOU.into(),
-            Work::Idle => words::STARTS.into(),
-            Work::Busy { waiting: Some(why), .. } => provider_waits(why),
-            Work::Busy { now, .. } if now.trim().is_empty() => words::THINKS.into(),
-            Work::Busy { now, .. } => line(now),
-        },
+        doing: doing(chat),
         waits,
         stuck: !waits && matches!(chat.work, Work::Busy { waiting: Some(_), .. }),
         time: time(chat, now, false),
         stops: matches!(chat.work, Work::Busy { .. }),
+    }
+}
+
+/// What a chat that works does now.
+pub(crate) fn doing(chat: &Chat) -> String {
+    match &chat.work {
+        Work::Stopping => words::STOPS.into(),
+        _ if waits(chat) => words::NEEDS_YOU.into(),
+        Work::Idle => words::STARTS.into(),
+        Work::Busy { waiting: Some(why), .. } => provider_waits(why),
+        Work::Busy { now, .. } if now.trim().is_empty() => words::THINKS.into(),
+        Work::Busy { now, .. } => line(now),
     }
 }
 
@@ -301,14 +309,14 @@ fn mark(state: StepState) -> Mark {
 
 // ---- a question ----
 
-fn question(shell: &Shell, slot: Slot, id: u64, home: &str, now: f64) -> Option<Question> {
-    let chat = shell.chat(slot)?;
+/// The question with the number `id`. It is `named` where it is seen without its chat.
+pub(crate) fn question(chat: &Chat, id: u64, home: &str, named: bool) -> Option<Question> {
     let ask = chat.asks.iter().find(|ask| ask.id == id)?;
     let flag = |name: &str| ask.what.args.get(name).and_then(|value| value.as_bool()) == Some(true);
     let notes = [("reset", words::NOTE_RESET), ("background", words::NOTE_BACKGROUND)];
     let notes = notes.into_iter().filter(|(name, _)| flag(name));
     Some(Question {
-        slot,
+        slot: chat.slot,
         ask: id,
         texts: texts(&ask.what),
         folder: tilde(&ask.what.cwd, home),
@@ -320,7 +328,7 @@ fn question(shell: &Shell, slot: Slot, id: u64, home: &str, now: f64) -> Option<
             Reason::Unknown => words::WHY_UNKNOWN,
         },
         notes: notes.map(|(_, note)| note).collect(),
-        title: (shell.island_chat(now) != Some(slot)).then(|| title(chat)),
+        title: named.then(|| title(chat)),
         // a reason that this version does not know may be one that is asked about each time
         whole_turn: !matches!(ask.what.reason, Reason::Secret | Reason::Unknown),
         open: ask.answered.is_none() && matches!(chat.work, Work::Busy { .. }),
@@ -358,7 +366,7 @@ fn row(ask: &Ask) -> String {
     texts.join(" ")
 }
 
-fn tilde(path: &str, home: &str) -> String {
+pub(crate) fn tilde(path: &str, home: &str) -> String {
     let home = home.trim_end_matches('/');
     match path.strip_prefix(home) {
         Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
@@ -368,21 +376,44 @@ fn tilde(path: &str, home: &str) -> String {
 
 // ---- the end of a turn ----
 
-fn said(shell: &Shell, chat: &Chat, now: f64) -> Said {
+/// Why a turn did not come to its end.
+pub(crate) struct Failed {
+    pub head: &'static str,
+    pub text: String,
+    /// The way on, and its name.
+    pub again: Option<(&'static str, Again)>,
+}
+
+/// Why the last turn of a chat did not come to its end, if it did not.
+pub(crate) fn failed(chat: &Chat) -> Option<Failed> {
     let go_on = |name| chat.broken.then_some((name, Again::GoOn));
-    // those that were lost with it, at the end of the list
+    let (head, text, again) = match &chat.trouble {
+        Some(Trouble::Died) => (words::BROKE, words::DIED.into(), go_on(words::GO_ON).or(lost(chat))),
+        Some(Trouble::Said(why)) => (words::FAILED, why.trim().into(), go_on(words::AGAIN).or(lost(chat))),
+        Some(Trouble::OpenElsewhere) => (words::FAILED, words::OPEN_ELSEWHERE.into(), None),
+        None if chat.broken => (words::BROKE, words::INTERRUPTED.into(), go_on(words::GO_ON)),
+        None => return None,
+    };
+    Some(Failed { head, text, again })
+}
+
+/// The first of the messages that were lost with the last turn, at the end of the list.
+fn lost(chat: &Chat) -> Option<(&'static str, Again)> {
     let lost = chat.items.iter().rev().map_while(|item| match item {
         Item::User {
             id, state: Sent::Lost, ..
         } => Some(*id),
         _ => None,
     });
-    let lost = lost.last().map(|id| (words::AGAIN, Again::Message(id)));
-    let (head, text, again) = match &chat.trouble {
-        Some(Trouble::Died) => (words::BROKE, words::DIED.into(), go_on(words::GO_ON).or(lost)),
-        Some(Trouble::Said(why)) => (words::FAILED, why.trim().into(), go_on(words::AGAIN).or(lost)),
-        Some(Trouble::OpenElsewhere) => (words::FAILED, words::OPEN_ELSEWHERE.into(), None),
-        None if chat.broken => (words::BROKE, words::INTERRUPTED.into(), go_on(words::GO_ON)),
+    lost.last().map(|id| (words::AGAIN, Again::Message(id)))
+}
+
+fn said(shell: &Shell, chat: &Chat, now: f64) -> Said {
+    let failed = failed(chat);
+    let lost = lost(chat);
+    let good = failed.is_none() && lost.is_none();
+    let (head, text, again) = match failed {
+        Some(failed) => (failed.head, failed.text, failed.again),
         None if lost.is_some() => (words::FAILED, words::NOT_SENT.into(), lost),
         None => (words::DONE, answer(chat), None),
     };
@@ -390,7 +421,7 @@ fn said(shell: &Shell, chat: &Chat, now: f64) -> Said {
         slot: chat.slot,
         title: title(chat),
         named: shell.island_chat(now) != Some(chat.slot),
-        good: chat.trouble.is_none() && !chat.broken && lost.is_none(),
+        good,
         head,
         text,
         again,
@@ -408,7 +439,7 @@ fn answer(chat: &Chat) -> String {
 }
 
 /// The words of a text in markdown, without its marks. Whoever wants to see it whole opens the chat.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut lines = vec![];
     let start: String = text.chars().take(ANSWER).collect();
     for line in start.lines() {
@@ -472,7 +503,7 @@ fn panel(shell: &Shell, home: &str, now: f64) -> Panel {
     }
 }
 
-fn missing(shell: &Shell) -> Option<String> {
+pub(crate) fn missing(shell: &Shell) -> Option<String> {
     match shell.setup() {
         Some(setup) if setup.ready => None,
         Some(setup) if setup.provider.is_empty() => Some(words::NO_PROVIDER.into()),

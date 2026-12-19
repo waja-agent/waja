@@ -10,6 +10,7 @@ use rune_kit::{ScrollBar, TextInput};
 use waja_protocol::Allow;
 
 use super::parts::{self, Kind, icons};
+use super::question;
 use crate::card::{Act, Again, Card, Mark, Panel, Question, Said, Waits, Working};
 use crate::chat::{From, Slot};
 use crate::island::{Island, Touch};
@@ -615,42 +616,6 @@ impl Body<'_> {
     fn ask(&self, question: &Question) -> El {
         let on = self.on;
         let ask = question.ask;
-        let head = if matches!(&question.texts[..], [(None, _)]) {
-            words::MAY_IT_RUN
-        } else {
-            words::MAY_IT
-        };
-        let mut all = col().w_full().gap(12.0);
-        for (n, (name, says)) in question.texts.iter().enumerate() {
-            let text = parts::command_text(on, &format!("command-{ask}-{n}"), says);
-            let name = name.as_ref().map(|name| small(name, on.mute));
-            all = all.child(col().w_full().gap(4.0).children(name).child(text));
-        }
-        let fact = |name: &str, says: El| {
-            row()
-                .key(format!("fact-{name}"))
-                .w_full()
-                .gap(12.0)
-                .child(small(name, on.mute).w(60.0))
-                .child(says.grow(1.0).w(0.0))
-        };
-        let folder = if question.folder.is_empty() {
-            small(words::FOLDER_UNKNOWN, on.ink)
-        } else {
-            parts::folder_text(on, &format!("folder-{ask}"), &question.folder)
-        };
-        let mut facts = col()
-            .w_full()
-            .gap(2.0)
-            .child(fact(words::FOLDER, folder))
-            .child(fact(words::WHY, small(question.reason, on.ink)));
-        for (n, note) in question.notes.iter().enumerate() {
-            let note = fact(words::ALSO, small(*note, on.ink));
-            facts = facts.child(note.key(format!("note-{n}")));
-        }
-        if let Some(title) = &question.title {
-            facts = facts.child(fact(words::CHAT, small(title, on.ink).truncate()));
-        }
         // What there is to read gives way and scrolls, and the answers are always there whole. It is cut
         // a little outside, where the ring of a command ends, and its bar stands beside those of the
         // commands.
@@ -665,12 +630,12 @@ impl Body<'_> {
             .shrink()
             .scroll(ScrollSpec { stick_bottom: false })
             .scroll_edge_fade(12.0)
-            .child(all.child(facts));
+            .child(question::says(on, question));
         let bar = on.bar().thumb(on.mute).thumb_hover(on.ink);
         col()
             .max_h(self.high - self.s.notch.1)
             .gap(12.0)
-            .child(text(head).font(look::HEAD).color(on.ink))
+            .child(text(question::head(question)).font(look::HEAD).color(on.ink))
             .child(read.scroll_bar_styled(bar.always_visible()))
             .child(self.answers(question))
     }

@@ -28,6 +28,8 @@ pub enum Item {
         tool: String,
         text: String,
         state: StepState,
+        /// How many seconds it took, once it has ended and if that is known.
+        took: Option<f64>,
         output: String,
     },
 }
@@ -46,6 +48,10 @@ pub enum Sent {
 #[derive(Debug, Default)]
 pub struct Items {
     all: Vec<Item>,
+    /// One for each item.
+    numbers: Vec<u64>,
+    /// The number of the next one.
+    next: u64,
     reply: Reply,
 }
 
@@ -70,11 +76,28 @@ impl Deref for Items {
 }
 
 impl Items {
+    /// The number of the item at `index`. It stays with the item, wherever others come and go, and no
+    /// other one of the chat ever gets it.
+    pub fn number(&self, index: usize) -> u64 {
+        self.numbers[index]
+    }
+
+    fn push(&mut self, item: Item) {
+        self.all.push(item);
+        self.numbers.push(self.next);
+        self.next += 1;
+    }
+
+    fn remove(&mut self, index: usize) -> Item {
+        self.numbers.remove(index);
+        self.all.remove(index)
+    }
+
     // ---- the user ----
 
     pub(crate) fn say(&mut self, id: u64, text: String) {
         let state = Sent::Queued;
-        self.all.push(Item::User { id, text, state });
+        self.push(Item::User { id, text, state });
     }
 
     pub(crate) fn mark(&mut self, numbers: impl IntoIterator<Item = u64>, sent: Sent) {
@@ -93,7 +116,7 @@ impl Items {
     pub(crate) fn take_lost(&mut self, number: u64) -> Option<String> {
         let lost = |item: &Item| matches!(item, Item::User { id, state: Sent::Lost, .. } if *id == number);
         let at = self.all.iter().position(lost)?;
-        match self.all.remove(at) {
+        match self.remove(at) {
             Item::User { text, .. } => Some(text),
             _ => None,
         }
@@ -130,7 +153,7 @@ impl Items {
             Some((text, _)) if same => text.push_str(more),
             _ => {
                 let text = more.to_string();
-                self.all.push(Item::Assistant { text, whole: false });
+                self.push(Item::Assistant { text, whole: false });
             }
         }
         self.reply = Reply::Loose;
@@ -141,7 +164,7 @@ impl Items {
         if let Some((text, whole)) = self.coming() {
             (*text, *whole) = (all, true);
         } else {
-            self.all.push(Item::Assistant { text: all, whole: true });
+            self.push(Item::Assistant { text: all, whole: true });
         }
         if self.reply == Reply::Counted {
             self.reply = Reply::None;
@@ -160,7 +183,7 @@ impl Items {
         if self.reply == Reply::Loose
             && let Some(at) = self.last_said()
         {
-            self.all.remove(at);
+            self.remove(at);
         }
         self.reply = Reply::None;
     }
@@ -176,17 +199,24 @@ impl Items {
         match (step.state, self.all.iter_mut().rev().find(this)) {
             (StepState::Unknown, _) | (StepState::Running, Some(_)) => {}
             (StepState::Running, None) => {
-                self.all.push(Item::Step {
+                self.push(Item::Step {
                     id: step.id,
                     tool: step.tool.unwrap_or_default(),
                     text: step.text.unwrap_or_default(),
                     state: StepState::Running,
+                    took: None,
                     output: String::new(),
                 });
                 return true;
             }
-            (ended, Some(Item::Step { state, output, .. })) => {
+            (
+                ended,
+                Some(Item::Step {
+                    state, took, output, ..
+                }),
+            ) => {
                 *state = ended;
+                *took = step.took;
                 *output = step.output.unwrap_or_default();
             }
             _ => {} // the end of nothing
@@ -286,10 +316,13 @@ impl Items {
         let gone =
             |item: &Item| read(item).is_some_and(|text| !told.iter().filter_map(said).any(|all| holds(all, text)));
         let here = std::mem::take(&mut self.all);
+        self.numbers.clear();
         let (end, rest): (Vec<Item>, Vec<Item>) = here.into_iter().partition(stays);
-        self.all = rest.into_iter().filter(gone).collect();
-        self.all.extend(told.into_iter().map(|item| kept(item, way)));
-        self.all.extend(end);
+        let rest: Vec<Item> = rest.into_iter().filter(gone).collect();
+        let told = told.into_iter().map(|item| kept(item, way));
+        for item in rest.into_iter().chain(told).chain(end) {
+            self.push(item);
+        }
     }
 }
 
@@ -337,6 +370,7 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             tool,
             text,
             state: StepState::Unknown,
+            took: None,
             output,
         },
     }

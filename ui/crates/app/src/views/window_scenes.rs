@@ -1,0 +1,374 @@
+//! The states of the window as their pictures show them. Each is played through the shell, as `waja`
+//! and the user would bring it about. The words in them are content, not words of the screens.
+
+use waja_protocol::{Allow, ChatItem, Query, decode_from, encode_query};
+
+use super::sure::{Place, Sure};
+use super::window::Screen;
+use crate::chat::{From, Item, Slot};
+use crate::port::{Call, Incoming};
+use crate::shell::{Action, Effect, Event, Settings, Shell};
+
+const HOME: &str = "/Users/me";
+const FOLDER: &str = "/Users/me/Waja";
+
+/// The app around a screen, as far as a picture needs it.
+struct Play<'a> {
+    s: &'a mut Screen,
+    slot: Slot,
+}
+
+fn play(s: &mut Screen) -> Play<'_> {
+    let chats = [
+        ("c1", "กราฟยอดขายธันวา", false),
+        ("c2", "อีเมลที่ต้องตอบวันนี้", false),
+        ("c3", "เทสต์ที่ไม่ผ่าน", true),
+        ("c4", "สรุปประชุมสาขาลาดพร้าว", false),
+        ("c5", "", false),
+    ];
+    let chats = chats.map(|(id, title, open)| kept(id, title, FOLDER, open));
+    begin(s, chats.into())
+}
+
+fn kept(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
+    ChatItem {
+        id: id.into(),
+        title: title.into(),
+        cwd: cwd.into(),
+        updated: 1_800_000_000,
+        open,
+    }
+}
+
+fn begin(s: &mut Screen, chats: Vec<ChatItem>) -> Play<'_> {
+    let settings = Settings {
+        folder: FOLDER.into(),
+        every: false,
+    };
+    *s = Screen::new(Shell::new(settings, "/waja".into()), HOME.into(), None);
+    let mut play = Play { s, slot: 0 };
+    let effects = play.on(Event::Started);
+    let setup = r#"{"setup":{"provider":"litellm","model":"gpt-5","url":"","key":"set","ready":true}}"#;
+    play.answer(&effects, "setup", setup);
+    play.answer(&effects, "chats", &encode_query(&Query::Chats(chats)));
+    play
+}
+
+impl Play<'_> {
+    fn on(&mut self, event: Event) -> Vec<Effect> {
+        self.s.shell.on(event, 0.0)
+    }
+
+    fn act(&mut self, action: Action) -> Vec<Effect> {
+        self.on(Event::User(action))
+    }
+
+    /// Answers the question that stands among the effects.
+    fn answer(&mut self, effects: &[Effect], question: &str, answer: &str) {
+        let call = effects.iter().find_map(|effect| match effect {
+            Effect::Call {
+                call,
+                what: Call::Query { what },
+                ..
+            } if what == question => Some(*call),
+            _ => None,
+        });
+        if let Some(call) = call {
+            self.on(Event::Called {
+                call,
+                result: Ok(answer.into()),
+            });
+        }
+    }
+
+    /// Shows a saved chat, in which these lines of a transcript stand.
+    fn pick(&mut self, id: &str, items: &str) {
+        let effects = self.act(Action::Pick { chat: id.into() });
+        let listed = self.s.shell.list().iter().find(|item| item.id == id);
+        let (title, cwd) = listed
+            .map(|item| (item.title.clone(), item.cwd.clone()))
+            .unwrap_or_default();
+        let items: Vec<&str> = items.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        let items = items.join(",");
+        let chat = format!(r#"{{"chat":{{"id":"{id}","title":"{title}","cwd":"{cwd}","items":[{items}]}}}}"#);
+        self.answer(&effects, &format!("chat {id}"), &chat);
+        self.slot = self.s.shell.shown().unwrap_or_default();
+    }
+
+    fn send(&mut self, text: &str) {
+        let slot = Some(self.slot);
+        self.act(Action::Type {
+            slot,
+            text: text.into(),
+        });
+        self.act(Action::Send { from: From::Window });
+    }
+
+    /// The program of the chat says these lines.
+    fn says(&mut self, lines: &str) {
+        let slot = self.slot;
+        for line in lines.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            if let Ok(message) = decode_from(line) {
+                let what = Incoming::Message(message);
+                self.on(Event::Incoming { slot, what });
+            }
+        }
+    }
+
+    fn gone(&mut self) {
+        let slot = self.slot;
+        let what = Incoming::Gone { said: None };
+        self.on(Event::Incoming { slot, what });
+    }
+
+    /// The first chat, with a message that is sent and a turn that runs.
+    fn turn(&mut self, text: &str) {
+        self.pick("c1", SALES);
+        self.send(text);
+        self.says(
+            r#"{"session":{"id":"c1","protocol":2,"features":["approve","queue"]}}
+               {"turn":{"why":"message"}}"#,
+        );
+    }
+}
+
+/// What was said in the first chat before.
+const SALES: &str = r#"
+{"user":{"text":"เดือนที่แล้วสาขาไหนขายดีสุด"}}
+{"step":{"tool":"terminal","text":"ls ~/Waja/ยอดขาย","output":"พฤศจิกา.csv\nธันวา.csv"}}
+{"step":{"tool":"terminal","text":"head -n 3 พฤศจิกา.csv","output":"สาขา,บาท\nบางนา,398000\nลาดพร้าว,341000"}}
+{"assistant":{"text":"บางนา **398,000 บาท** รองลงมาคือลาดพร้าว 341,000 บาท"}}
+"#;
+
+const STEPS: &str = r#"
+{"step":{"id":1,"state":"running","tool":"terminal","text":"ls -la ~/Waja/ยอดขาย"}}
+{"step":{"id":1,"state":"ok","took":0.11,"output":"total 16\n-rw-r--r--  1 me  staff  2210 Dec 18 09:41 ธันวา.csv\n-rw-r--r--  1 me  staff  2154 Nov 30 18:02 พฤศจิกา.csv"}}
+{"step":{"id":2,"state":"running","tool":"terminal","text":"python3 graph.py --month 12"}}
+{"step":{"id":2,"state":"failed","took":2.4,"output":"Traceback (most recent call last):\n  File \"graph.py\", line 1, in <module>\n    import matplotlib\nModuleNotFoundError: No module named 'matplotlib'"}}
+{"step":{"id":3,"state":"running","tool":"terminal","text":"python3 -m http.server 8000"}}
+{"step":{"id":3,"state":"open","output":"[Running in the background] Serving HTTP on :: port 8000"}}
+"#;
+
+const GRAPH: &str = r###"{"usage":{}}
+{"assistant":{"text":"## ยอดขายธันวา\n\nบางนาขายได้มากที่สุด **412,000 บาท** เพิ่มจากเดือนก่อน *3.5%* ดูกราฟได้ที่ [หน้ากราฟ](http://127.0.0.1:8000/graph.html)\n\n| สาขา | พฤศจิกา | ธันวา |\n| --- | ---: | ---: |\n| บางนา | 398,000 | 412,000 |\n| ลาดพร้าว | 341,000 | 356,000 |\n| เชียงใหม่ | 280,000 | 291,000 |\n\n1. รวมยอดจาก `ธันวา.csv` แล้ว\n2. ยังไม่ได้นับสาขาที่เปิดใหม่\n\n```python\ntotal = sum(row[\"บาท\"] for row in rows)\nprint(total)\n```"}}
+{"done":{}}"###;
+
+fn ask(command: &str, reason: &str) -> String {
+    format!(
+        r#"{{"step":{{"id":9,"state":"running","tool":"terminal","text":"{command}"}}}}
+           {{"ask":{{"id":9,"step":9,"tool":"terminal","args":{{"command":"{command}"}},"cwd":"{FOLDER}","reason":"{reason}"}}}}"#
+    )
+}
+
+pub fn new(s: &mut Screen) {
+    let mut p = play(s);
+    let from = From::Window;
+    p.act(Action::NewChat { from, cwd: None });
+}
+
+pub fn answer(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา แล้วเทียบกับเดือนก่อน");
+    p.says(STEPS);
+    p.says(GRAPH);
+}
+
+pub fn steps(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา");
+    p.says(STEPS);
+    p.says(
+        r#"{"assistant":{"text":"เปิดหน้ากราฟไว้ที่พอร์ต 8000 แล้ว แต่ยังวาดไม่ได้ เพราะเครื่องนี้ไม่มี matplotlib"}}
+           {"done":{}}"#,
+    );
+    let slot = p.slot;
+    let chat = p.s.shell.chat(slot);
+    let last = chat.and_then(|chat| {
+        let is_step = |item: &Item| matches!(item, Item::Step { id: 1, .. });
+        Some(chat.items.number(chat.items.iter().position(is_step)?))
+    });
+    p.s.unfolded.extend(last.map(|number| (slot, number)));
+}
+
+pub fn works(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา แล้วเทียบกับเดือนก่อน");
+    p.says(
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"ls ~/Waja/ยอดขาย"}}
+           {"step":{"id":1,"state":"ok","took":0.1,"output":"ธันวา.csv"}}
+           {"usage":{}}
+           {"assistant":{"text":"เจอไฟล์ของเดือนธันวาแล้ว กำลังรวมยอดของแต่ละสาขา"}}
+           {"step":{"id":2,"state":"running","tool":"terminal","text":"python3 graph.py --month 12"}}"#,
+    );
+    p.send("ใส่เส้นค่าเฉลี่ยด้วย");
+    let slot = Some(p.slot);
+    let text = "แล้วส่งให้พี่นุช".into();
+    p.act(Action::Type { slot, text });
+}
+
+pub fn asks(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา");
+    p.says(&ask("python3 -m pip install matplotlib", "change"));
+}
+
+/// A question whose answer is on its way.
+pub fn asks_secret(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ใช้ key ในโฟลเดอร์นี้ได้ไหม");
+    p.says(&ask("cat .env", "secret"));
+    let slot = p.slot;
+    let ask = p.s.shell.chat(slot).and_then(|chat| chat.asks.last()).map(|ask| ask.id);
+    if let Some(ask) = ask {
+        let allow = Allow::No;
+        p.act(Action::Answer { slot, ask, allow });
+    }
+}
+
+pub fn died(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา");
+    p.says(r#"{"delta":{"text":"เจอไฟล์ของเดือนธันวาแล้ว กำลังรวมยอดของ"}}"#);
+    let slot = Some(p.slot);
+    let text = "ใส่เส้นค่าเฉลี่ยด้วย".into();
+    p.act(Action::Type { slot, text });
+    p.gone();
+}
+
+pub fn error(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา");
+    p.says(
+        r#"{"error":{"text":"litellm answered 401 Unauthorized at http://127.0.0.1:4000/v1/chat/completions: the key is not valid"}}"#,
+    );
+}
+
+pub fn lost(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา");
+    p.says(
+        r#"{"usage":{}}
+           {"assistant":{"text":"เจอไฟล์ของเดือนธันวาแล้ว"}}"#,
+    );
+    p.send("ใส่เส้นค่าเฉลี่ยด้วย");
+    p.send("แล้วบันทึกเป็น PNG");
+    p.gone();
+}
+
+pub fn terminal(s: &mut Screen) {
+    let mut p = play(s);
+    p.pick(
+        "c3",
+        r#"{"user":{"text":"รันเทสต์ทั้งหมด แล้วแก้ตัวที่ไม่ผ่าน"}}
+           {"step":{"tool":"terminal","text":"cargo test --workspace","output":"test result: FAILED. 211 passed; 2 failed"}}
+           {"assistant":{"text":"มี 2 ตัวที่ไม่ผ่าน กำลังดูตัวแรก"}}"#,
+    );
+}
+
+pub fn copied(s: &mut Screen) {
+    let mut p = play(s);
+    p.pick("c1", SALES);
+    let slot = p.slot;
+    p.act(Action::ToTerminal { slot });
+}
+
+/// A chat whose program keeps what it was started with, as something still runs there.
+pub fn old(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา");
+    p.says(STEPS);
+    p.says(GRAPH);
+    let id = "gpt-6".into();
+    let effects = p.act(Action::SetModel { id });
+    for effect in effects {
+        if let Effect::Call { call, .. } = effect {
+            let result = Ok(String::new());
+            p.on(Event::Called { call, result });
+        }
+    }
+}
+
+pub fn trust(s: &mut Screen) {
+    let mut p = play(s);
+    p.pick("c1", SALES);
+    let slot = p.slot;
+    let effects = p.act(Action::Show { slot });
+    p.answer(
+        &effects,
+        "folder",
+        r#"{"folder":[{"path":"/Users/me/Waja"},{"path":"/Users/me/Projects/shop/packages/reports/2026/december/branches/ลาดพร้าว"}]}"#,
+    );
+}
+
+pub fn menu(s: &mut Screen) {
+    answer(s);
+    s.open_menu("c1".into(), Place::Head, None);
+}
+
+pub fn delete(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา");
+    p.s.ask(Sure::Delete { id: "c1".into() });
+}
+
+pub fn to_terminal(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา");
+    let slot = p.slot;
+    p.s.ask_to_terminal(slot);
+}
+
+pub fn name(s: &mut Screen) {
+    let mut p = play(s);
+    p.pick("c1", SALES);
+    p.s.name_anew("c1".into(), Place::Head);
+}
+
+/// More chats than there is room for, with long titles, when the last list could not be had.
+pub fn list(s: &mut Screen) {
+    let long = "รายงานยอดขายรายวันของทุกสาขาในกรุงเทพและปริมณฑล แยกตามพนักงานขายและช่วงเวลา";
+    let mut chats = vec![
+        kept("c1", "กราฟยอดขายธันวา", FOLDER, false),
+        kept("t1", long, FOLDER, false),
+        kept(
+            "t2",
+            "https://example.com/reports/2026/december/branches/north/sales-by-month",
+            FOLDER,
+            true,
+        ),
+    ];
+    chats.extend((1..=60).map(|n| kept(&format!("n{n}"), &format!("งานที่ {n}"), FOLDER, false)));
+    let mut p = begin(s, chats);
+    p.pick("t1", SALES);
+    p.act(Action::Rename {
+        chat: "n1".into(),
+        title: String::new(),
+    });
+}
+
+pub fn list_narrow(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา");
+    p.says(&ask("python3 -m pip install matplotlib", "change"));
+    p.s.lists = true;
+}
+
+pub fn title_narrow(s: &mut Screen) {
+    let folder = "/Users/me/Projects/shop/packages/reports/2026/december/branches/north/ลาดพร้าว";
+    let title = "รายงานยอดขายรายวันของทุกสาขาในกรุงเทพและปริมณฑล แยกตามพนักงานขาย";
+    let mut p = begin(s, vec![kept("c1", title, folder, false)]);
+    p.pick("c1", SALES);
+}
+
+pub fn needs(s: &mut Screen) {
+    asks(s);
+    let mut p = Play { s, slot: 0 };
+    p.act(Action::Page(crate::shell::Page::Needs));
+}
+
+pub fn set_up(s: &mut Screen) {
+    let mut p = play(s);
+    let effects = p.act(Action::Page(crate::shell::Page::Setup));
+    let setup = r#"{"setup":{"provider":"","model":"","url":"","key":"missing","ready":false}}"#;
+    p.answer(&effects, "setup", setup);
+}

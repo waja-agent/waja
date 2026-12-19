@@ -1,0 +1,313 @@
+//! What can be done with a chat beside talking to it: its menu, its name, and the questions before
+//! something that cannot be taken back.
+
+use rune::{El, Key, KeyEvent, PointerPress, TextEdit, Tx, col, row, text};
+use rune_kit::{Dialog, MenuItem, Placement, TextInput};
+
+use super::parts::{self, Kind, icons};
+use super::window::Screen;
+use crate::card;
+use crate::chat::{Chat, Slot, Trouble};
+use crate::look::{self, Ground};
+use crate::shell::Action;
+use crate::words;
+
+/// Where something for a chat was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Above its conversation.
+    Head,
+    /// On its row in the list.
+    List,
+}
+
+/// The menu of a chat that is open.
+pub struct Menu {
+    /// What `waja` calls the chat.
+    id: String,
+    place: Place,
+    /// Where the pointer was. Without it the menu hangs on its button.
+    at: Option<PointerPress>,
+}
+
+/// A chat that is getting another name.
+pub struct Naming {
+    id: String,
+    place: Place,
+    edit: TextEdit,
+}
+
+impl Naming {
+    pub fn is(&self, id: &Option<String>, place: Place) -> bool {
+        Some(&self.id) == id.as_ref() && self.place == place
+    }
+}
+
+/// What the user is asked before it is done.
+pub enum Sure {
+    Delete {
+        id: String,
+    },
+    ToTerminal {
+        slot: Slot,
+        /// Whether the chat works, so that this stops it.
+        stops: bool,
+    },
+}
+
+impl Sure {
+    /// The name of the button that does it. Each question has its own, so that a press that was meant for
+    /// one does not do the other.
+    fn button(&self) -> &'static str {
+        match self {
+            Sure::Delete { .. } => "delete-now",
+            Sure::ToTerminal { stops: false, .. } => "copy-command",
+            Sure::ToTerminal { stops: true, .. } => "stop-and-copy",
+        }
+    }
+}
+
+/// The button that hangs the menu of the shown chat below it.
+const MENU: &str = "chat-menu";
+const NAME: &str = "name";
+
+impl Screen {
+    pub(super) fn open_menu(&mut self, id: String, place: Place, at: Option<PointerPress>) {
+        self.menu = Some(Menu { id, place, at });
+    }
+
+    /// The chat that `waja` calls so, if the app has it.
+    fn chat_of(&self, id: &str) -> Option<&Chat> {
+        self.shell.chats().iter().find(|chat| chat.id.as_deref() == Some(id))
+    }
+
+    /// Whether there is such a chat, in the list or not.
+    fn knows(&self, id: &str) -> bool {
+        self.chat_of(id).is_some() || self.shell.list().iter().any(|item| item.id == id)
+    }
+
+    fn is_elsewhere(&self, id: &str) -> bool {
+        let listed = || self.shell.list().iter().any(|item| item.id == id && item.open);
+        self.chat_of(id)
+            .map_or_else(listed, |chat| chat.trouble == Some(Trouble::OpenElsewhere))
+    }
+
+    // ---- its name ----
+
+    fn begin_naming(&mut self, tx: &mut Tx) {
+        if let Some(Menu { id, place, .. }) = self.menu.take() {
+            self.name_anew(id, place);
+            tx.focus_when_shown(NAME, false);
+        }
+    }
+
+    pub(super) fn name_anew(&mut self, id: String, place: Place) {
+        let listed = self.shell.list().iter().find(|item| item.id == id);
+        let title = self.chat_of(&id).map(|chat| &chat.title);
+        let title = title.or(listed.map(|item| &item.title)).cloned().unwrap_or_default();
+        let mut edit = TextEdit::new(&title);
+        edit.set_selection(0, title.len());
+        self.naming = Some(Naming { id, place, edit });
+    }
+
+    fn name_it(&mut self, tx: &mut Tx) {
+        let Some(naming) = &self.naming else { return };
+        let (chat, title) = (naming.id.clone(), naming.edit.text.clone());
+        self.act(
+            Action::Rename {
+                chat: chat.clone(),
+                title,
+            },
+            tx,
+        );
+        // a name that is refused at once stays to be corrected
+        let note = self
+            .chat_of(&chat)
+            .map_or(self.shell.list_note(), |chat| chat.note.as_deref());
+        let refused = [words::TITLE_EMPTY, words::ONE_LINE, words::TITLE_TOO_LONG];
+        if !note.is_some_and(|note| refused.contains(&note)) {
+            self.naming = None;
+        }
+    }
+
+    // ---- what is asked first ----
+
+    pub(super) fn ask(&mut self, sure: Sure) {
+        self.is_new(sure.button());
+        self.sure = Some(sure);
+    }
+
+    fn ask_before_deleting(&mut self) {
+        if let Some(Menu { id, .. }) = self.menu.take() {
+            self.ask(Sure::Delete { id });
+        }
+    }
+
+    fn ask_before_the_terminal(&mut self, tx: &mut Tx) {
+        let Some(Menu { id, .. }) = self.menu.take() else {
+            return;
+        };
+        if self.chat_of(&id).is_none() {
+            self.act(Action::Pick { chat: id.clone() }, tx); // the app has to have it
+        }
+        if let Some(chat) = self.chat_of(&id) {
+            let (slot, stops) = (chat.slot, chat.works());
+            self.ask(Sure::ToTerminal { slot, stops });
+        }
+    }
+
+    fn do_it(&mut self, key: &str, tx: &mut Tx) {
+        if !self.is_meant(key, tx) {
+            return;
+        }
+        let action = match self.sure.take() {
+            Some(Sure::Delete { id }) => Action::Delete { chat: id },
+            Some(Sure::ToTerminal { slot, stops: true }) => Action::ToTerminalNow { slot },
+            Some(Sure::ToTerminal { slot, stops: false }) => Action::ToTerminal { slot },
+            None => return,
+        };
+        self.act(action, tx);
+    }
+}
+
+/// The button of the menu, above the conversation of the chat `id`.
+pub fn menu_button(on: &Ground, id: &str) -> El {
+    let id = id.to_string();
+    let button = parts::button(on, Kind::Plain, words::CHAT_MENU)
+        .small()
+        .round(&icons::MORE)
+        .on_press(move |s: &mut Screen| s.open_menu(id.clone(), Place::Head, None))
+        .build();
+    rune_kit::Menu::new(MENU).trigger(button).build_trigger(&on.kit)
+}
+
+pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
+    let Some(menu) = s.menu.as_ref().filter(|menu| s.knows(&menu.id)) else {
+        return;
+    };
+    let item = |name: &str, icon| MenuItem::new(name).lead(parts::icon(icon, on.ink));
+    let mut all = rune_kit::Menu::new(MENU)
+        .label(words::CHAT_MENU)
+        .open(true)
+        .placement(Placement::BottomEnd)
+        .min_width(220.0)
+        .on_close(|s: &mut Screen| s.menu = None)
+        .item(item(words::RENAME, &icons::RENAME).on_select_tx(|s: &mut Screen, tx: &mut Tx| s.begin_naming(tx)));
+    if let Some(at) = &menu.at {
+        all = all.at(at.x, at.y);
+    }
+    if !s.is_elsewhere(&menu.id) {
+        all = all.item(
+            item(words::TO_TERMINAL, &icons::TERMINAL)
+                .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.ask_before_the_terminal(tx)),
+        );
+    }
+    all.separator()
+        .item(
+            MenuItem::new(words::DELETE)
+                .lead(parts::icon(&icons::DELETE, on.bad))
+                .danger(true)
+                .on_select_tx(|s: &mut Screen, _: &mut Tx| s.ask_before_deleting()),
+        )
+        .build_overlay(&on.kit, over);
+}
+
+/// The field for the name, in the place of the title.
+pub fn name_field(on: &Ground, naming: &Naming) -> El {
+    let input = TextInput::new(&naming.edit)
+        .label(words::NAME)
+        .placeholder(words::NAME)
+        .width(None)
+        .on_edit_opt(|s: &mut Screen| Some(&mut s.naming.as_mut()?.edit))
+        .on_submit(|s: &mut Screen, tx: &mut Tx| s.name_it(tx))
+        .on_key_preview(|s: &mut Screen, event: &KeyEvent, _: &mut Tx| {
+            let composes = s.naming.as_ref().is_some_and(|naming| naming.edit.is_composing());
+            let ends = event.key == Key::Escape && !composes;
+            if ends {
+                s.naming = None;
+            }
+            ends
+        });
+    let save = parts::button(on, Kind::First, words::SAVE)
+        .small()
+        .round(&icons::DONE)
+        .on_press(|s: &mut Screen, tx: &mut Tx| s.name_it(tx));
+    let cancel = parts::button(on, Kind::Plain, words::CANCEL)
+        .small()
+        .round(&icons::CLOSE)
+        .on_press(|s: &mut Screen| s.naming = None);
+    // the list is narrow, and Escape does the same
+    let cancel = (naming.place == Place::Head).then(|| cancel.build());
+    row()
+        .w_full()
+        .gap(6.0)
+        .items_center()
+        .child(parts::field(on, input).key(NAME).grow(1.0).w(0.0))
+        .child(save.build())
+        .children(cancel)
+}
+
+pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
+    let Some(sure) = &s.sure else { return };
+    let (title, says, kind, name) = match sure {
+        Sure::Delete { id } if s.knows(id) => {
+            let works = s.chat_of(id).is_some_and(Chat::works);
+            let says = [Some(words::DELETE_MEANS), works.then_some(words::DELETE_STOPS)];
+            (words::DELETE_ASKS, says, Kind::Danger, words::DELETE)
+        }
+        Sure::ToTerminal { slot, stops } if s.shell.chat(*slot).is_some() => {
+            let (more, name) = if *stops {
+                (words::TERMINAL_STOPS, words::STOP_AND_COPY)
+            } else {
+                (words::TERMINAL_COPIES, words::COPY_COMMAND)
+            };
+            let says = [Some(words::TERMINAL_MEANS), Some(more)];
+            (words::TERMINAL_ASKS, says, Kind::First, name)
+        }
+        _ => return, // the chat is gone
+    };
+    let key = sure.button();
+    let chat = match sure {
+        Sure::ToTerminal { slot, .. } => s.shell.chat(*slot).map(card::title),
+        Sure::Delete { id } => s.title_of(id),
+    };
+    let line = |says: &str| text(says).font(look::TEXT).color(on.ink).wrap().w_full();
+    let cancel = parts::button(on, Kind::Plain, words::CANCEL)
+        .on_press(|s: &mut Screen| s.sure = None)
+        .build();
+    let does_it = parts::button(on, kind, name)
+        .on_press(move |s: &mut Screen, tx: &mut Tx| s.do_it(key, tx))
+        .build();
+    let body = col()
+        .w_full()
+        .gap(8.0)
+        .children(chat.map(|title| parts::strong(title, on.mute).truncate_middle().w_full()))
+        .children(says.into_iter().flatten().map(line))
+        .child(
+            row()
+                .w_full()
+                .pt(8.0)
+                .gap(10.0)
+                .flex_wrap()
+                .justify_end()
+                .child(cancel) // the first one gets the keyboard
+                .child(Screen::careful(does_it, key.into())),
+        );
+    Dialog::alert("sure", title)
+        .open(true)
+        .fit()
+        .body_padded(true)
+        .width(440.0)
+        .close_button(false)
+        .on_close(|s: &mut Screen| s.sure = None)
+        .child(body)
+        .build(&on.kit, over);
+}
+
+impl Screen {
+    fn title_of(&self, id: &str) -> Option<String> {
+        let listed = self.shell.list().iter().find(|item| item.id == id);
+        let title = self.chat_of(id).map(card::title);
+        title.or_else(|| Some(listed?.title.clone()).filter(|title| !title.is_empty()))
+    }
+}

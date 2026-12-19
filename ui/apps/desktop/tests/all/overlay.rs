@@ -7,7 +7,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use waja_app::demo::Demo;
 use waja_app::port::{Call, Done, Link, Open, Port, Sink};
-use waja_app::shell::Settings;
+use waja_app::shell::{Action, Event, Page, Settings};
 use waja_desktop::overlay;
 use waja_protocol::{Allow, ToWaja};
 
@@ -39,9 +39,18 @@ impl Link for HeardLink {
     }
 }
 
-/// Lets the app run through a script, and gives the words on its island at the end and what `waja`
-/// was told.
-fn run(script: &Value, seconds: f64) -> (Vec<String>, Vec<ToWaja>) {
+const ISLAND: &str = "waja-island";
+const WINDOW: &str = "main";
+
+/// What is on one of its windows at the end, by key and by text, and what `waja` was told.
+struct End {
+    keys: Vec<String>,
+    words: Vec<String>,
+    sent: Vec<ToWaja>,
+}
+
+/// Lets the app run through a script. `begins` is what happens as soon as it is there.
+fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End {
     let folder = Folder::new();
     let file = |name: &str| folder.file(name).display().to_string();
     std::fs::write(folder.file("script.json"), script.to_string()).unwrap();
@@ -56,10 +65,13 @@ fn run(script: &Value, seconds: f64) -> (Vec<String>, Vec<ToWaja>) {
     let app = overlay::app(settings, "/waja".into(), "/home/me".into(), clock);
     let sent = Arc::new(Mutex::new(Vec::new()));
     overlay::begin(&app.handle(), Arc::new(Heard(sent.clone())));
+    if let Some(event) = begins {
+        app.handle().update(|s, tx| s.on(event, tx));
+    }
     let backdrop = format!("{}/../../shots/empty-light.png", env!("CARGO_MANIFEST_DIR"));
     let args = [
         ["--desktop", &backdrop],
-        ["--window", "waja-island"],
+        ["--window", window],
         ["--script", &file("script.json")],
         ["--tree", &file("tree.json")],
         ["--at", &seconds.to_string()],
@@ -67,14 +79,19 @@ fn run(script: &Value, seconds: f64) -> (Vec<String>, Vec<ToWaja>) {
     let args = args.into_iter().flatten().map(str::to_string);
     app.args(args).try_run().expect("the script runs to its end");
     let tree: Value = serde_json::from_str(&folder.read("tree.json")).unwrap();
-    let elements = tree["elements"].as_array().expect("elements").iter();
-    let words = elements.filter_map(|e| Some(e["text"].as_str()?.to_string())).collect();
-    let sent = sent.lock().unwrap().clone();
-    (words, sent)
+    let all = |what: &str| -> Vec<String> {
+        let elements = tree["elements"].as_array().expect("elements").iter();
+        elements.filter_map(|e| Some(e[what].as_str()?.to_string())).collect()
+    };
+    End {
+        keys: all("key"),
+        words: all("text"),
+        sent: sent.lock().unwrap().clone(),
+    }
 }
 
 fn key(t: f64, name: &str) -> Value {
-    json!({ "t": t, "window": "waja-island", "type": "key", "name": name })
+    json!({ "t": t, "window": ISLAND, "type": "key", "name": name })
 }
 
 #[test]
@@ -83,7 +100,7 @@ fn the_shortcut_a_text_and_a_click_go_the_whole_way() {
         json!({ "t": 0.5, "shortcut": "alt+space" }),
         json!({ "t": 1.0, "window": "waja-island", "type": "type", "text": "ลบ build" }),
     ];
-    let (words, sent) = run(&json!(script), 2.5);
+    let End { words, sent, .. } = run(ISLAND, None, &json!(script), 2.5);
     assert!(
         words.contains(&"ลบ build".to_string()),
         "the field has the keyboard: {words:?}"
@@ -92,7 +109,7 @@ fn the_shortcut_a_text_and_a_click_go_the_whole_way() {
 
     // a second and a third Enter, when the question is there
     script.extend([key(2.0, "Enter"), key(2.1, "Enter"), key(4.0, "Enter")]);
-    let (words, sent) = run(&json!(script), 5.0);
+    let End { words, sent, .. } = run(ISLAND, None, &json!(script), 5.0);
     assert!(words.contains(&"rm -rf build".to_string()), "{words:?}");
     let [ToWaja::Message { text, .. }] = &sent[..] else {
         panic!("only the message: {sent:?}")
@@ -104,11 +121,52 @@ fn the_shortcut_a_text_and_a_click_go_the_whole_way() {
     let mut keys = vec![json!({ "t": 5.0, "shortcut": "alt+space" })];
     keys.extend([key(5.1, "Tab"), key(5.2, "Tab"), key(5.3, "Tab"), key(5.4, "Enter")]);
     for (way, wanted) in [(tap, Allow::Once), (keys, Allow::Turn)] {
-        let (words, sent) = run(&json!([script.clone(), way].concat()), 6.5);
+        let End { words, sent, .. } = run(ISLAND, None, &json!([script.clone(), way].concat()), 6.5);
         let Some(ToWaja::Answer { allow, .. }) = sent.last() else {
             panic!("{sent:?}")
         };
         assert_eq!(*allow, wanted);
         assert!(!words.contains(&"rm -rf build".to_string()), "it is over: {words:?}");
     }
+}
+
+/// The window is the other half of the same app: a text, the question that comes of it, and its answer.
+#[test]
+fn a_text_and_an_answer_go_the_whole_way_from_the_window() {
+    let in_window = |t: f64, what: Value| {
+        let mut event = json!({ "t": t, "window": WINDOW });
+        let fields = what.as_object().unwrap().clone();
+        event.as_object_mut().unwrap().extend(fields);
+        event
+    };
+    let enter = json!({ "type": "key", "name": "Enter" });
+    let mut script = vec![
+        in_window(1.0, json!({ "type": "tap", "key": "message" })),
+        in_window(1.2, json!({ "type": "type", "text": "ลบ build" })),
+        in_window(1.5, enter.clone()),
+        // these are for the field too, and answer nothing
+        in_window(1.6, enter.clone()),
+        in_window(3.0, enter),
+    ];
+    let opens = || Some(Event::User(Action::Page(Page::Chat)));
+    let End { keys, words, sent } = run(WINDOW, opens(), &json!(script), 4.0);
+    assert!(words.contains(&"rm -rf build".to_string()), "{words:?}");
+    assert!(
+        matches!(&sent[..], [ToWaja::Message { text, .. }] if text == "ลบ build"),
+        "{sent:?}"
+    );
+    let once = keys
+        .iter()
+        .find(|key| key.starts_with("once-"))
+        .expect("it can be allowed");
+    script.push(in_window(4.0, json!({ "type": "tap", "key": once })));
+    let End { words, sent, .. } = run(WINDOW, opens(), &json!(script), 6.0);
+    let Some(ToWaja::Answer { allow, .. }) = sent.last() else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(*allow, Allow::Once);
+    assert!(
+        words.iter().any(|word| word.contains("ลบโฟลเดอร์ build แล้วครับ")),
+        "{words:?}"
+    );
 }

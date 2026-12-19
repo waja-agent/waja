@@ -59,6 +59,8 @@ pub struct Chat {
     pub trouble: Option<Trouble>,
     /// Why something that was asked for here was not done. It takes nothing away from the chat.
     pub note: Option<String>,
+    /// Whether the command that goes on with it in a terminal has just been put on the clipboard.
+    pub copied: bool,
     /// Whether the last turn broke off, so that there is something to go on with.
     pub broken: bool,
     /// The project folders at and above `cwd`, as far as they were asked for.
@@ -148,6 +150,7 @@ impl Chat {
             used: now,
             trouble: None,
             note: None,
+            copied: false,
             broken: false,
             folders: vec![],
             program: Program::None,
@@ -190,8 +193,13 @@ impl Chat {
         self.works() || now - self.used <= IN_USE
     }
 
+    /// Whether nothing is shown of it only because `waja` was asked for what it has kept.
+    pub fn is_being_read(&self) -> bool {
+        self.items.is_empty() && self.past.is_asked()
+    }
+
     /// Whether nothing has happened in it yet, so that it can still become another one.
-    pub(crate) fn is_blank(&self) -> bool {
+    pub fn is_blank(&self) -> bool {
         self.id.is_none() && self.items.is_empty() && !self.has_program()
     }
 
@@ -238,6 +246,7 @@ impl Chat {
     pub(crate) fn turns_to(&mut self, now: f64) {
         self.touch(now);
         self.note = None;
+        self.copied = false;
     }
 
     pub(crate) fn say(&mut self, text: String, way: &mut Way) {

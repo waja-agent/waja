@@ -1,7 +1,6 @@
 //! Every word on a screen.
 
 pub const TITLE: &str = "Waja";
-pub const EMPTY: &str = "ยังไม่มีอะไรให้ดู";
 /// The name of the place where a command stands, for a screen reader.
 pub const COMMAND: &str = "คำสั่ง";
 
@@ -99,6 +98,118 @@ pub const SET_UP: &str = "ตั้งค่า";
 pub const OPEN_APP: &str = "เปิดแอพใหญ่";
 pub fn more(count: usize) -> String {
     format!("และอีก {count} เรื่อง")
+}
+
+// The window: its menu and the list of chats.
+pub const MENU: &str = "เมนู";
+pub const CHATS: &str = "แชทล่าสุด";
+pub const ALL_CHATS: &str = "แชททั้งหมด";
+pub const BACK: &str = "กลับไปที่แชท";
+pub const IN_TERMINAL: &str = "เปิดอยู่ในเทอร์มินัล";
+/// What stands on the pages that are still to be made.
+pub const NEEDS_LATER: &str = "เรื่องที่ทุกแชทรอคำตอบจากคุณจะรวมอยู่ที่นี่ ตอนนี้ตอบได้ในแชทของแต่ละเรื่อง";
+pub const SET_UP_LATER: &str = "ผู้ให้บริการ โมเดล และโฟลเดอร์ทำงานจะตั้งได้ที่นี่ ตอนนี้ตั้งได้ด้วย waja ในเทอร์มินัล";
+pub fn needs(count: usize) -> String {
+    format!("{NEEDS_YOU} {count} เรื่อง")
+}
+
+// What can be done with a chat.
+pub const CHAT_MENU: &str = "เมนูของแชท";
+pub const RENAME: &str = "เปลี่ยนชื่อ";
+pub const NAME: &str = "ชื่อแชท";
+pub const SAVE: &str = "บันทึก";
+pub const CANCEL: &str = "ยกเลิก";
+pub const DELETE: &str = "ลบแชท";
+pub const DELETE_ASKS: &str = "ลบแชทนี้ไหม";
+pub const DELETE_MEANS: &str = "ข้อความทั้งหมดในแชทนี้จะหายไป และกู้คืนไม่ได้";
+pub const DELETE_STOPS: &str = "งานที่กำลังทำอยู่จะหยุดด้วย";
+pub const IS_DELETED: &str = "กำลังลบแชทนี้";
+pub const TO_TERMINAL: &str = "เปิดในเทอร์มินัล";
+pub const TERMINAL_ASKS: &str = "ไปต่อในเทอร์มินัลไหม";
+pub const TERMINAL_MEANS: &str = "ในเทอร์มินัล Waja รันคำสั่งโดยไม่ถาม";
+pub const TERMINAL_COPIES: &str = "แอพจะคัดลอกคำสั่งที่เปิดแชทนี้ ให้คุณวางในเทอร์มินัล";
+pub const TERMINAL_STOPS: &str = "แชทนี้กำลังทำงาน งานจะหยุดก่อน";
+pub const COPY_COMMAND: &str = "คัดลอกคำสั่ง";
+pub const STOP_AND_COPY: &str = "หยุดงานแล้วคัดลอก";
+pub const CLOSES_FOR_TERMINAL: &str = "กำลังปิดแชทนี้เพื่อไปต่อในเทอร์มินัล";
+pub const COPIED: &str = "คัดลอกคำสั่งแล้ว วางในเทอร์มินัลเพื่อคุยต่อที่นั่น";
+
+// The conversation.
+pub const TALK: &str = "บทสนทนา";
+pub const EMPTY_ASKS: &str = "อยากให้ทำอะไร";
+pub const IS_READ: &str = "กำลังอ่านแชท";
+pub const QUEUED: &str = "เข้าคิว จะอ่านในขั้นถัดไป";
+pub const LOST: &str = "ไม่ได้ส่ง";
+pub const SEND_AGAIN: &str = "ส่งอีกครั้ง";
+pub const TO_END: &str = "ไปท้ายสุด";
+/// How a step ended that nobody kept.
+pub const STEP_UNKNOWN: &str = "ไม่มีบันทึกว่าจบอย่างไร";
+pub const ONLY_THE_BEGINNING: &str = "แสดงแค่ส่วนต้น เพราะยาวเกินไป";
+pub fn steps(count: usize) -> String {
+    format!("ทำไป {count} ขั้น")
+}
+pub fn steps_failed(count: usize) -> String {
+    format!("{STEP_FAILED} {count}")
+}
+pub fn steps_open(count: usize) -> String {
+    format!("{STEP_OPEN} {count}")
+}
+pub fn first_lines(shown: usize, all: usize) -> String {
+    format!("แสดง {shown} บรรทัดแรก จาก {all} บรรทัด")
+}
+/// How long a step took.
+pub fn took(seconds: f64) -> String {
+    let whole = seconds.clamp(0.0, 1e9) as u64;
+    match (whole / 3600, whole / 60 % 60, whole % 60) {
+        (0, 0, 0..10) => format!("{:.1} วิ", seconds.max(0.0)),
+        (0, 0, seconds) => format!("{seconds} วิ"),
+        (0, minutes, seconds) => format!("{minutes} {MINUTES} {seconds} วิ"),
+        (hours, minutes, _) => format!("{hours} {HOURS} {minutes} {MINUTES}"),
+    }
+}
+/// What a screen reader is told at the first press of a link.
+pub fn link_goes(address: &str) -> String {
+    format!("ลิงก์นี้ไปที่ {address} กดอีกครั้งเพื่อเปิด")
+}
+
+pub const LINK_NOT_OPENED: &str = "เปิดลิงก์นี้ไม่ได้";
+
+// The field, and what stands around it.
+pub const MESSAGE: &str = "ข้อความ";
+pub const MESSAGE_HINT: &str = "พิมพ์ถึง Waja";
+pub const MESSAGE_HINT_BUSY: &str = "บอกเพิ่มได้ระหว่างที่ทำอยู่";
+pub const SEND_KEYS: &str = "Enter ส่ง, Shift+Enter ขึ้นบรรทัดใหม่";
+pub const LOOK_AGAIN: &str = "ดูอีกครั้ง";
+pub const OLD_SETTINGS: &str = "แชทนี้ยังใช้การตั้งค่าเดิม เพราะมีโปรแกรมที่เปิดไว้รันอยู่";
+pub const RENEW: &str = "ใช้ค่าใหม่";
+pub const RENEW_ENDS: &str = "กดแล้วโปรแกรมนั้นจะหยุด";
+
+// The folder of a chat.
+pub const CHOOSE_FOLDER: &str = "เลือกโฟลเดอร์";
+pub const TRUST_ASKS: &str = "จะใช้ไฟล์ของโปรเจกต์นี้ไหม";
+pub const TRUST_MEANS: &str =
+    "ถ้าเชื่อ Waja จะทำตาม AGENTS.md และ .waja ในโฟลเดอร์นั้น ซึ่งรันโปรแกรมและเปลี่ยนการตั้งค่าได้ รวมถึงที่อยู่ที่ key ของคุณถูกส่งไป";
+pub const TRUST: &str = "เชื่อ";
+pub const DISTRUST: &str = "ไม่ใช้";
+pub fn trust(folder: &str) -> String {
+    format!("{TRUST} {folder}")
+}
+pub fn distrust(folder: &str) -> String {
+    format!("{DISTRUST} {folder}")
+}
+
+/// What Rune itself writes into the menus of texts and fields.
+pub fn of_rune(label: rune::Label<'_>) -> Option<String> {
+    let word = match label {
+        rune::Label::Cut => "ตัด",
+        rune::Label::Copy => "คัดลอก",
+        rune::Label::Paste => "วาง",
+        rune::Label::SelectAll => "เลือกทั้งหมด",
+        rune::Label::Undo => "เลิกทำ",
+        rune::Label::Redo => "ทำอีกครั้ง",
+        _ => return None,
+    };
+    Some(word.into())
 }
 
 /// The sheet with every part. Only its pictures are looked at, by the people who make the app.

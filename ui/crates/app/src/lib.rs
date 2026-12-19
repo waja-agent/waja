@@ -8,6 +8,7 @@ pub mod demo;
 mod event;
 pub mod island;
 mod items;
+pub mod link;
 pub mod look;
 mod past;
 pub mod port;

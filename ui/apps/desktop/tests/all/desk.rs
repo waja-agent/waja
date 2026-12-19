@@ -429,6 +429,8 @@ fn brief(what: &Do) -> String {
         Do::Look => "look".into(),
         Do::Watch(on) => format!("watch {on}"),
         Do::Copy(text) => format!("copy {text}"),
+        Do::OpenLink(url) => format!("link {url}"),
+        Do::AskToTerminal(slot) => format!("ask to terminal {slot}"),
         Do::Window => "window".into(),
         Do::Quit => "quit".into(),
     }
@@ -576,6 +578,27 @@ fn each_effect_is_carried_out() {
     assert!(b.did().contains(&"window".to_string()));
     b.act(Action::Quit);
     assert!(b.did().contains(&"quit".to_string()));
+}
+
+#[test]
+fn a_chat_that_works_is_asked_about_in_the_window() {
+    let mut b = Bench::started();
+    b.works();
+    b.did();
+    let slot = b.shell.chats()[0].slot;
+    b.act(Action::ToTerminal { slot });
+    assert_eq!(b.did(), [format!("ask to terminal {slot}")]);
+    assert!(!b.said().contains(&"0 closes".to_string()), "nobody has said yes");
+}
+
+#[test]
+fn an_address_is_opened_only_if_it_may_be() {
+    let mut b = Bench::started();
+    b.did();
+    for url in ["file:///etc/hosts", "https://example.com/a"] {
+        b.act(Action::OpenLink { url: url.into() });
+    }
+    assert_eq!(b.did(), ["link https://example.com/a"]);
 }
 
 #[test]

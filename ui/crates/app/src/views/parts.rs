@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use rune::{Color, Direction, El, Icon, IntoPressHandler, ScrollSpec, Span, col, el, rich};
+use rune::{Color, Direction, El, Icon, IntoPressHandler, IntoTextStr, ScrollSpec, Span, col, el, rich, text};
 use rune_kit::{ButtonSkin, ControlSize, IconButton, ScrollBar, TextInput};
 
 pub use rune_kit::State;
@@ -42,12 +42,34 @@ pub mod icons {
         CLOSE "close" r#"<path d="M6 6l12 12M18 6L6 18"/>"#;
         /// From the island to the window.
         GROW "grow" r#"<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>"#;
-        /// Points to the right, for what is folded. Who shows it open turns it.
+        /// What is folded.
         FOLD "fold" r#"<path d="M9 5l7 7-7 7"/>"#;
+        UNFOLDED "unfolded" r#"<path d="M5 9l7 7 7-7"/>"#;
         FOLDER "folder" r#"<path d="M3 18V6h6l2 3h10v9z"/>"#;
         AGAIN "again" r#"<path d="M20 11a8 8 0 1 0-2.300 6.300M20 5v6h-6"/>"#;
+        SET_UP "set-up" r#"<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.500"/><circle cx="8" cy="17" r="2.500"/>"#;
+        /// The list of all chats.
+        LIST "list" r#"<path d="M4 6h16M4 12h16M4 18h16"/>"#;
+        /// To the end of a conversation.
+        DOWN "down" r#"<path d="M12 5v14M6 13l6 6 6-6"/>"#;
+        RENAME "rename" r#"<path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/>"#;
+        DELETE "delete" r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>"#;
+        TERMINAL "terminal" r#"<path d="M4 5h16v14H4zM7.500 9.500l3 2.500-3 2.500M13 15h4"/>"#;
         MORE "more" r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#;
     }
+}
+
+pub fn small(words: impl IntoTextStr, colour: Color) -> El {
+    text(words).font(look::SMALL).color(colour)
+}
+
+/// The same, as wide as there is room, in as many lines as it needs.
+pub fn lines(words: impl IntoTextStr, colour: Color) -> El {
+    small(words, colour).wrap().w_full()
+}
+
+pub fn strong(words: impl IntoTextStr, colour: Color) -> El {
+    text(words).font(look::strong(look::SMALL)).color(colour)
 }
 
 pub fn icon(icon: &'static Icon, colour: Color) -> El {
@@ -235,6 +257,18 @@ pub fn field(on: &Ground, input: TextInput) -> El {
     input.build(&on.kit).fill(on.field)
 }
 
+/// Why something was not done, in the words of somebody else: it may be long, and then it scrolls.
+pub fn why(on: &Ground, key: &'static str, why: &str, room: f32) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .max_h(84.0)
+        .px(room)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(lines(why, on.bad).wrap_anywhere().selectable(true))
+        .scroll_bar_styled(on.bar())
+}
+
 /// The highest a command gets before it scrolls.
 const COMMAND: f32 = 160.0;
 
@@ -262,7 +296,7 @@ pub fn folder_text(on: &Ground, key: &str, folder: &str) -> El {
     let colours = [on.ink, on.mute, on.bad];
     let long = folder.chars().count() > 200;
     rune::memo(key.to_string(), (folder, colours, rune::text::font_epoch()), || {
-        let mut text = col().w_full().child(coded(on, folder));
+        let mut text = col().w_full().child(coded(on, folder, on.ink));
         if long {
             text = text
                 .key("long")
@@ -279,7 +313,7 @@ pub fn folder_text(on: &Ground, key: &str, folder: &str) -> El {
 }
 
 /// The characters of a text as they are, or as their codes.
-fn coded(on: &Ground, text: &str) -> El {
+fn coded(on: &Ground, text: &str, ink: Color) -> El {
     let (shown, codes) = plain(text);
     let spans = codes
         .into_iter()
@@ -287,7 +321,7 @@ fn coded(on: &Ground, text: &str) -> El {
         .collect();
     rich(shown, spans)
         .font(look::CODE)
-        .color(on.ink)
+        .color(ink)
         .dir(Direction::Ltr)
         .wrap_anywhere()
         .w_full()
@@ -311,10 +345,50 @@ fn whole_command(on: &Ground, key: &str, command: &str) -> El {
         .fill(on.field)
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(12.0)
-        .child(coded(on, command));
+        .child(coded(on, command, on.ink));
     // The bar stays, also on a system that hides them: it says that the command goes on.
     let bar = on.bar().thumb(on.mute).thumb_hover(on.ink).track_inset(radius::FIELD);
     scroll.scroll_bar_styled(bar.always_visible())
+}
+
+/// The highest a step gets before it scrolls, and about as many lines are seen of it then.
+const STEP: f32 = 300.0;
+const STEP_LINES: usize = 13;
+
+/// What a step ran and below it what that printed, as honestly as a command. Whoever draws it keeps it,
+/// as it takes time.
+pub fn step_text(on: &Ground, key: &str, command: &str, output: &str) -> El {
+    let lines = |text: &str| text.lines().map(|line| 1 + line.len() / 80).sum::<usize>();
+    let long = lines(command) + lines(output) > STEP_LINES;
+    let printed = (!output.trim().is_empty()).then(|| {
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(el().w_full().h(1.0).fill(on.line))
+            .child(coded(on, output, on.mute))
+    });
+    let mut text = col()
+        .key(key)
+        .w_full()
+        .gap(8.0)
+        .px(14.0)
+        .py(10.0)
+        .radius(radius::FIELD)
+        .fill(on.field)
+        .child(coded(on, command, on.ink))
+        .children(printed);
+    if !long {
+        return text;
+    }
+    text = text
+        .role("scrollview")
+        .label(words::COMMAND)
+        .focusable(true)
+        .tab_always(true)
+        .max_h(STEP)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(12.0);
+    text.scroll_bar_styled(on.bar().track_inset(radius::FIELD).always_visible())
 }
 
 /// The command as it can be shown, and where in it a code stands for a character.
@@ -325,6 +399,12 @@ fn whole_command(on: &Ground, key: &str, command: &str) -> El {
 fn plain(command: &str) -> (String, Vec<(usize, usize)>) {
     let (shown, codes, _) = looked_at(command);
     (shown, codes)
+}
+
+/// A short text that somebody else wrote, with codes for the characters that nobody would see. It is
+/// measured each time, so a view keeps what it gives.
+pub fn honest(text: &str) -> String {
+    plain(text).0
 }
 
 /// How many characters of a command are measured, for the tests.
@@ -418,7 +498,7 @@ fn is_mark(c: char) -> bool {
 
 /// A letter, a digit, a mark or a sign. What is none of these is told by its code, also when a font
 /// might have it.
-fn known(c: char) -> bool {
+pub(crate) fn known(c: char) -> bool {
     !blank(c) && (is_mark(c) || !has_code(c) && (c.is_alphanumeric() || sign(c)))
 }
 

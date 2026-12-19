@@ -2,10 +2,10 @@
 //! from them. No view names a colour by its value.
 
 use rune::tok::TextStyle;
-use rune::{Color, Cx, Shadow};
+use rune::{Color, Cx, HelpLook, Shadow};
 use rune_kit::{
-    ButtonMetrics, BySize, FieldMetrics, IconButtonMetrics, Kit, MarkdownStyle, PaletteFocus, PaletteSeed, Radius,
-    ScrollBarStyle, StateColors,
+    ButtonMetrics, BySize, DialogMetrics, FieldMetrics, IconButtonMetrics, Kit, MarkdownStyle, MenuMetrics,
+    PaletteFocus, PaletteSeed, PopupRowMetrics, Radius, ScrollBarStyle, StateColors, TextAreaMetrics,
 };
 
 /// The font of all words, in the program itself, so that the desktop and the web look alike.
@@ -101,6 +101,22 @@ impl Ground {
         ScrollBarStyle::from_kit(&self.kit)
             .thumb(toward(self.paper, self.ink, 0.45))
             .thumb_hover(self.mute)
+    }
+
+    /// The words that come up beside what the pointer rests on or the keyboard is at. They come at once:
+    /// among them is where a link leads, which has to be seen before it is pressed.
+    pub(crate) fn help(&self) -> HelpLook {
+        HelpLook::system(self.kit.dark)
+            .fill(self.ink)
+            .ink(self.paper)
+            .ring(0.0, self.ink)
+            .radius(radius::ROW)
+            .padding(10.0, 6.0)
+            .font(SMALL)
+            .max_width(Some(420.0))
+            .margin(8.0)
+            .delay(0.0)
+            .on_focus(true)
     }
 
     /// The ground of something under the pointer, and of something pressed.
@@ -318,6 +334,33 @@ fn kit(on: &Ground) -> Kit {
         radius: radius::FIELD,
         focus_width: 2.0,
         focus_offset: 0.0,
+    });
+    // one line of it is as high as a button
+    kit.metrics.text_area = Some(TextAreaMetrics {
+        style: TEXT,
+        padding: 10.0,
+    });
+    kit.metrics.popup_row = Some(PopupRowMetrics {
+        height: 36.0,
+        radius: 8.0,
+        selected_fill: None,
+    });
+    kit.metrics.menu = Some(MenuMetrics {
+        padding: 6.0,
+        separator_above: 6.0,
+        separator_below: 6.0,
+        border_width: 1.0,
+        border_color: Some(on.line),
+        fill: Some(on.paper),
+        ..MenuMetrics::kit(&kit)
+    });
+    kit.metrics.dialog = Some(DialogMetrics {
+        radius: radius::CARD,
+        padding: 20.0,
+        title: Some(HEAD),
+        fill: Some(on.paper),
+        border_color: Some(on.line),
+        ..DialogMetrics::kit(&kit)
     });
     kit
 }

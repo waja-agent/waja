@@ -271,7 +271,11 @@ impl World {
                 assert!(left.is_none(), "{told}: not done: {:?}", left.map(|call| &call.what));
                 self.seen.quit += 1;
             }
-            Effect::Copy(_) | Effect::ShowWindow | Effect::AskQuit { .. } | Effect::AskToTerminal { .. } => {}
+            Effect::Copy(_)
+            | Effect::OpenLink(_)
+            | Effect::ShowWindow
+            | Effect::AskQuit { .. }
+            | Effect::AskToTerminal { .. } => {}
         }
     }
 

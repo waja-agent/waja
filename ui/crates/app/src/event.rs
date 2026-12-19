@@ -127,6 +127,10 @@ pub enum Action {
     SetFolder {
         path: String,
     },
+    /// Opens an address that stands in a text, if it is one of those that are opened.
+    OpenLink {
+        url: String,
+    },
     /// Opens a page of the window. The one of the setup asks for what it shows, each time.
     Page(Page),
     /// The user wants to quit. When something works they are asked first.
@@ -161,6 +165,8 @@ pub enum Effect {
     },
     /// Puts a text on the clipboard.
     Copy(String),
+    /// Opens an address of the web or of mail in the program of the user for it.
+    OpenLink(String),
     /// The window is wanted on the screen. It may be there already.
     ShowWindow,
     /// Asks the user whether to quit while so many chats work, and then for [`Action::Quit`].
