@@ -53,6 +53,10 @@ pub enum Sure {
         /// Whether the chat works, so that this stops it.
         stops: bool,
     },
+    /// To quit, while so many chats work.
+    Quit {
+        working: usize,
+    },
 }
 
 impl Sure {
@@ -63,6 +67,7 @@ impl Sure {
             Sure::Delete { .. } => "delete-now",
             Sure::ToTerminal { stops: false, .. } => "copy-command",
             Sure::ToTerminal { stops: true, .. } => "stop-and-copy",
+            Sure::Quit { .. } => "quit-now",
         }
     }
 }
@@ -137,6 +142,16 @@ impl Screen {
         self.sure = Some(sure);
     }
 
+    /// The shell wants to know whether to quit while so many chats work.
+    pub fn ask_to_quit(&mut self, working: usize) {
+        self.ask(Sure::Quit { working });
+    }
+
+    /// The window has closed, and with it the question whether to quit.
+    pub(super) fn asks_quit_no_more(&mut self) {
+        self.sure.take_if(|sure| matches!(sure, Sure::Quit { .. }));
+    }
+
     fn ask_before_deleting(&mut self) {
         if let Some(Menu { id, .. }) = self.menu.take() {
             self.ask(Sure::Delete { id });
@@ -164,6 +179,7 @@ impl Screen {
             Some(Sure::Delete { id }) => Action::Delete { chat: id },
             Some(Sure::ToTerminal { slot, stops: true }) => Action::ToTerminalNow { slot },
             Some(Sure::ToTerminal { slot, stops: false }) => Action::ToTerminal { slot },
+            Some(Sure::Quit { .. }) => Action::Quit,
             None => return,
         };
         self.act(action, tx);
@@ -253,7 +269,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         Sure::Delete { id } if s.knows(id) => {
             let works = s.chat_of(id).is_some_and(Chat::works);
             let says = [Some(words::DELETE_MEANS), works.then_some(words::DELETE_STOPS)];
-            (words::DELETE_ASKS, says, Kind::Danger, words::DELETE)
+            (words::DELETE_ASKS.to_string(), says, Kind::Danger, words::DELETE)
         }
         Sure::ToTerminal { slot, stops } if s.shell.chat(*slot).is_some() => {
             let (more, name) = if *stops {
@@ -262,17 +278,23 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                 (words::TERMINAL_COPIES, words::COPY_COMMAND)
             };
             let says = [Some(words::TERMINAL_MEANS), Some(more)];
-            (words::TERMINAL_ASKS, says, Kind::First, name)
+            (words::TERMINAL_ASKS.to_string(), says, Kind::First, name)
         }
+        Sure::Quit { working } => (words::quit_stops(*working), [None, None], Kind::Danger, words::QUIT_NOW),
         _ => return, // the chat is gone
     };
     let key = sure.button();
     let chat = match sure {
         Sure::ToTerminal { slot, .. } => s.shell.chat(*slot).map(card::title),
         Sure::Delete { id } => s.title_of(id),
+        Sure::Quit { .. } => None,
+    };
+    let not = match sure {
+        Sure::Quit { .. } => words::QUIT_NOT,
+        _ => words::CANCEL,
     };
     let line = |says: &str| text(says).font(look::TEXT).color(on.ink).wrap().w_full();
-    let cancel = parts::button(on, Kind::Plain, words::CANCEL)
+    let cancel = parts::button(on, Kind::Plain, not)
         .on_press(|s: &mut Screen| s.sure = None)
         .build();
     let does_it = parts::button(on, kind, name)
@@ -290,7 +312,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                 .gap(10.0)
                 .flex_wrap()
                 .justify_end()
-                .child(cancel) // the first one gets the keyboard
+                .child(cancel.key("sure-not")) // the first one gets the keyboard
                 .child(Screen::careful(does_it, key.into())),
         );
     Dialog::alert("sure", title)

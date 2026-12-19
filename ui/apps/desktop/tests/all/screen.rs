@@ -8,6 +8,7 @@ fn screen(display: u32, main: bool, notch: Option<(f64, f64)>) -> Screen {
     Screen {
         display,
         bounds: [f64::from(display) * 2000.0, 0.0, 1470.0, 956.0],
+        work: [f64::from(display) * 2000.0, 33.0, 1470.0, 860.0],
         main,
         notch,
     }

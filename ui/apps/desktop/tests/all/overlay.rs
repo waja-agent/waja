@@ -4,7 +4,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use rune::App;
 use serde_json::{Value, json};
+use waja_app::Screen;
 use waja_app::demo::Demo;
 use waja_app::port::{Call, Done, Link, Open, Port, Sink};
 use waja_app::shell::{Action, Event, Page, Settings};
@@ -40,8 +42,8 @@ impl Link for HeardLink {
     }
 }
 
-const ISLAND: &str = "waja-island";
-const WINDOW: &str = "main";
+pub const ISLAND: &str = "waja-island";
+pub const WINDOW: &str = "main";
 
 /// What is on one of its windows at the end, by key and by text, and what `waja` was told.
 struct End {
@@ -52,11 +54,15 @@ struct End {
     sent: Vec<ToWaja>,
 }
 
+/// The first three of those.
+pub struct Seen {
+    pub tree: String,
+    pub keys: Vec<String>,
+    pub words: Vec<String>,
+}
+
 /// Lets the app run through a script. `begins` is what happens as soon as it is there.
 fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End {
-    let folder = Folder::new();
-    let file = |name: &str| folder.file(name).display().to_string();
-    std::fs::write(folder.file("script.json"), script.to_string()).unwrap();
     let settings = Settings {
         folder: "/home/me/Waja".into(),
         every: false,
@@ -72,6 +78,20 @@ fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End
     if let Some(event) = begins {
         app.handle().update(|s, tx| s.on(event, tx));
     }
+    let Seen { tree, keys, words } = play(window, app, script, seconds);
+    End {
+        tree,
+        keys,
+        words,
+        sent: sent.lock().unwrap().clone(),
+    }
+}
+
+/// Lets an app that was put together run through a script, and looks at one of its windows then.
+pub fn play(window: &str, app: App<Screen>, script: &Value, seconds: f64) -> Seen {
+    let folder = Folder::new();
+    let file = |name: &str| folder.file(name).display().to_string();
+    std::fs::write(folder.file("script.json"), script.to_string()).unwrap();
     let backdrop = format!("{}/../../shots/empty-light.png", env!("CARGO_MANIFEST_DIR"));
     let args = [
         ["--desktop", &backdrop],
@@ -87,15 +107,14 @@ fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End
         let elements = tree["elements"].as_array().expect("elements").iter();
         elements.filter_map(|e| Some(e[what].as_str()?.to_string())).collect()
     };
-    End {
+    Seen {
         tree: tree.to_string(),
         keys: all("key"),
         words: all("text"),
-        sent: sent.lock().unwrap().clone(),
     }
 }
 
-fn key(t: f64, name: &str) -> Value {
+pub fn key(t: f64, name: &str) -> Value {
     json!({ "t": t, "window": ISLAND, "type": "key", "name": name })
 }
 
@@ -202,11 +221,12 @@ fn a_window_that_closes_takes_the_key_along() {
     assert_ne!(save(&end)["disabled"], json!(true), "something is typed");
     assert!(!end.tree.contains("tiger"));
     script.push(json!({ "t": 2.0, "window": WINDOW, "close_request": true }));
-    script.push(json!({ "t": 2.5, "shortcut": "alt+space" }));
-    script.push(json!({ "t": 3.0, "window": ISLAND, "type": "tap", "key": "open-app" }));
-    script.push(in_window(3.5, json!({ "type": "tap", "key": "ตั้งค่า" })));
-    script.push(in_window(4.0, json!({ "type": "tap", "key": "step-key-change" })));
-    let end = run(WINDOW, opens(), &json!(script), 5.0);
+    script.push(json!({ "t": 3.5, "shortcut": "alt+space" }));
+    script.push(json!({ "t": 4.0, "window": ISLAND, "type": "tap", "key": "open-app" }));
+    // the island becomes the window first
+    script.push(in_window(6.0, json!({ "type": "tap", "key": "ตั้งค่า" })));
+    script.push(in_window(6.5, json!({ "type": "tap", "key": "step-key-change" })));
+    let end = run(WINDOW, opens(), &json!(script), 7.5);
     assert_eq!(save(&end)["disabled"], json!(true), "{:?}", end.words);
     assert!(
         end.words.iter().any(|text| text == words::SHORTCUT_WORKS),

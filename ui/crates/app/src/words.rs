@@ -52,6 +52,8 @@ pub const CHAT: &str = "แชท";
 pub const ALLOW_ONCE: &str = "อนุญาตครั้งนี้";
 pub const ALLOW_TURN: &str = "อนุญาตจนจบงานนี้";
 pub const REFUSE: &str = "ไม่อนุญาต";
+/// How a question is answered with the keyboard, once that is with it.
+pub const TAB_CHOOSES: &str = "กด Tab เพื่อเลือกคำตอบ";
 
 // The end of a turn.
 pub const DONE: &str = "เสร็จแล้ว";
@@ -225,6 +227,16 @@ pub const ASKS_CHANGES_MEANS: &str = "คำสั่งที่แค่อ่
 pub const ASKS_EVERY: &str = "ถามทุกคำสั่ง";
 pub const ASKS_EVERY_MEANS: &str = "ถามคุณก่อน แม้แต่คำสั่งที่แค่อ่าน";
 pub const ASKS_FROM_NOW: &str = "มีผลกับแชทที่เปิดหลังจากนี้ แชทที่เปิดอยู่ยังถามแบบเดิม";
+
+// The app itself: whether it can be used, and its end.
+pub const WAJA_BROKEN: &str = "ไฟล์ของแอพไม่ครบหรือคนละรุ่น ติดตั้ง Waja ใหม่";
+pub const QUIT: &str = "ออกจาก Waja";
+pub const QUIT_NOW: &str = "ปิด";
+pub const QUIT_NOT: &str = "กลับไป";
+pub fn quit_stops(working: usize) -> String {
+    format!("มี {working} งานกำลังทำ ปิดแล้วงานจะหยุด")
+}
+
 pub const SHORTCUT: &str = "ปุ่มลัด";
 pub const SHORTCUT_WORKS: &str = "กด Option+Space เพื่อเปิดเกาะจากโปรแกรมไหนก็ได้";
 pub const SHORTCUT_FAILED: &str = "ใช้ Option+Space ไม่ได้ โปรแกรมอื่นอาจใช้อยู่ คลิกที่เกาะแทนได้";
@@ -323,6 +335,19 @@ pub fn of_rune(label: rune::Label<'_>) -> Option<String> {
         rune::Label::SelectAll => "เลือกทั้งหมด",
         rune::Label::Undo => "เลิกทำ",
         rune::Label::Redo => "ทำอีกครั้ง",
+        // the menu bar, while the window is open
+        rune::Label::About(app) => return Some(format!("เกี่ยวกับ {app}")),
+        rune::Label::Services => "บริการ",
+        rune::Label::Hide(app) => return Some(format!("ซ่อน {app}")),
+        rune::Label::HideOthers => "ซ่อนแอพอื่น",
+        rune::Label::ShowAll => "แสดงทั้งหมด",
+        rune::Label::Quit(_) => QUIT,
+        rune::Label::Menu("Edit") => "แก้ไข",
+        rune::Label::Menu("Window") => "หน้าต่าง",
+        rune::Label::Minimize => "ย่อลง Dock",
+        rune::Label::Zoom => "ขยาย",
+        rune::Label::Close => "ปิดหน้าต่าง",
+        rune::Label::BringAllToFront => "นำทั้งหมดมาไว้ด้านหน้า",
         _ => return None,
     };
     Some(word.into())

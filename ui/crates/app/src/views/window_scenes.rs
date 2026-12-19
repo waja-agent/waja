@@ -330,6 +330,11 @@ pub fn to_terminal(s: &mut Screen) {
     p.s.ask_to_terminal(slot);
 }
 
+pub fn quit(s: &mut Screen) {
+    works(s);
+    s.ask_to_quit(2);
+}
+
 pub fn name(s: &mut Screen) {
     let mut p = play(s);
     p.pick("c1", SALES);

@@ -1,0 +1,81 @@
+//! What the app keeps from one start to the next: the settings of the user and the place of the window.
+//! No key and no text of the user is among it.
+
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use waja_app::shell::Settings;
+
+use crate::screen::Frame;
+
+/// How long the start of the app may wait for the disk of a folder.
+const LOOK: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kept {
+    pub settings: Settings,
+    /// Where the window was, and how large. `None` before it was open once.
+    pub window: Option<Frame>,
+}
+
+/// What stands in the file. What cannot be read there is as at the first start, with `folder`, and the
+/// file stays as it is. What is not known there does not matter.
+pub fn read(path: &Path, folder: &str) -> Kept {
+    let text = fs::read(path).unwrap_or_default();
+    let all: Value = serde_json::from_slice(&text).unwrap_or_default();
+    let own = all["folder"].as_str().filter(|folder| !folder.is_empty());
+    let made = all["made"] == true && own.is_some_and(is_there);
+    let sides = ["x", "y", "width", "height"].map(|side| all["window"][side].as_f64());
+    Kept {
+        settings: Settings {
+            folder: own.unwrap_or(folder).into(),
+            every: all["every"] == true,
+            made,
+        },
+        window: match sides {
+            [Some(x), Some(y), Some(width), Some(height)] => Some([x, y, width, height]),
+            _ => None,
+        },
+    }
+}
+
+/// Whether there is such a folder. One on another computer may take its time; then it counts as there.
+fn is_there(folder: &str) -> bool {
+    let (told, there) = mpsc::channel();
+    let folder = folder.to_string();
+    let looks = thread::Builder::new().spawn(move || told.send(Path::new(&folder).is_dir()));
+    looks.is_err() || there.recv_timeout(LOOK).unwrap_or(true)
+}
+
+/// Puts it into the file, whole or not at all. Only the user can read it.
+pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
+    let Settings { folder, every, made } = &kept.settings;
+    let mut all = json!({ "folder": folder, "every": every, "made": made });
+    if let Some([x, y, width, height]) = kept.window {
+        all["window"] = json!({ "x": x, "y": y, "width": width, "height": height });
+    }
+    if let Some(folder) = path.parent() {
+        DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    }
+    let beside = path.with_extension("new");
+    let _ = fs::remove_file(&beside); // one that was left there may be open to others
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&beside)?;
+    let written = file
+        .write_all(format!("{all:#}\n").as_bytes())
+        .and_then(|()| file.sync_all());
+    let written = written.and_then(|()| fs::rename(&beside, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&beside);
+    }
+    written
+}

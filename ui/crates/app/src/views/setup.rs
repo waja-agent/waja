@@ -133,6 +133,7 @@ impl Screen {
 
     /// The window is not seen any more.
     pub fn closed(&mut self) {
+        self.asks_quit_no_more();
         self.set_up.turn(None);
     }
 

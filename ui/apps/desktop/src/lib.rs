@@ -2,7 +2,10 @@
 
 pub mod desk;
 pub mod folder;
+pub mod keep;
+pub mod log;
 pub mod overlay;
 pub mod path;
 pub mod process;
 pub mod screen;
+pub mod tray;

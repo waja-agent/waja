@@ -1220,10 +1220,14 @@ fn the_shortcut_calls_the_keyboard_to_one_question_only() {
     assert!(k.hands.called(ask), "also while it takes no press yet");
     assert_eq!(k.draws(), Island::Ask { slot, ask }, "and nothing is folded");
     assert!(!k.hands.panel);
-    for touch in [Touch::Press, Touch::Stray, Touch::LetGo { on_button: false }] {
+    for touch in [Touch::Press, Touch::Stray, Touch::LetGo { on_button: true }] {
         k.touch(touch);
         assert!(k.hands.called(ask), "{touch:?}");
     }
+    k.touch(Touch::LetGo { on_button: false });
+    assert!(!k.hands.called(ask), "they use the mouse");
+    k.touch(Touch::Shortcut);
+    assert!(k.hands.called(ask));
     k.touch(Touch::Away);
     assert!(!k.hands.called(ask), "they went to another program");
     assert_eq!(k.draws(), Island::Ask { slot, ask });

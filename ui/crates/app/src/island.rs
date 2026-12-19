@@ -55,7 +55,8 @@ pub enum Touch {
     /// A click on it, but on none of its buttons. On a question it does nothing.
     Press,
     PressOutside,
-    /// The mouse was let go somewhere. `on_button` when that may be a press that is still on its way.
+    /// The mouse was let go somewhere. `on_button` when that may be a press that is still on its way;
+    /// else it ends the call of a question.
     LetGo {
         on_button: bool,
     },
@@ -210,7 +211,8 @@ impl Hands {
                 }
             }
             Touch::Leave { really: true } => self.over = None,
-            Touch::Leave { really: false } => {}     // the host looks again
+            Touch::Leave { really: false } => {} // the host looks again
+            Touch::LetGo { on_button: false } if matches!(current, Island::Ask { .. }) => self.ends_call(), // they use the mouse
             Touch::LetGo { .. } | Touch::Stray => {} // they concern only the keyboard, which the host has
             Touch::Press if matches!(current, Island::Ask { .. }) => {} // no panel opens behind it
             Touch::Press => self.panel = true,
@@ -237,9 +239,7 @@ impl Hands {
                 _ => self.fold(current, shell),
             },
             Touch::Away => {
-                if let Some(asked) = &mut self.asked {
-                    asked.called = false; // the question stays
-                }
+                self.ends_call(); // the question stays
                 if self.panel {
                     self.close(); // also behind a question
                 }
@@ -306,6 +306,12 @@ impl Hands {
         }
         let asked = self.asked.as_mut().filter(|asked| asked.ask == ask && !self.panel);
         asked.is_some_and(|asked| !std::mem::replace(&mut asked.called, true))
+    }
+
+    fn ends_call(&mut self) {
+        if let Some(asked) = &mut self.asked {
+            asked.called = false;
+        }
     }
 
     /// When the question on the screen begins to take a press.

@@ -2,9 +2,12 @@
 //! It decides nothing. What it shows comes as a [`Shown`], and each touch goes back with the state
 //! that was on the screen then.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use rune::{
-    Color, Cx, El, IntoTextStr, Key, KeyEvent, LiveRegion, Mods, PointerButton, PresentedOutcome, ScrollSpec, Spring,
-    TextEdit, Tx, col, el, row, text,
+    Color, Cx, El, IntoTextStr, Key, KeyEvent, Live, LiveRegion, Mods, PointerButton, PresentedOutcome, ScrollSpec,
+    Spring, TextEdit, Transition, Tx, col, el, row, text,
 };
 use rune_kit::{ScrollBar, TextInput};
 use waja_protocol::Allow;
@@ -32,6 +35,21 @@ const MOTION: Spring = Spring::new(0.4, 0.15);
 /// How long the host leaves the room around an island that folds.
 pub const FOLD: f64 = 0.7;
 
+/// How many seconds it takes to become the window, and to come back from it.
+pub const OPENS: f64 = 0.5;
+pub const FOLDS: f64 = 0.3;
+/// How many seconds it fades instead under Reduce Motion.
+pub const FADES: f64 = 0.15;
+/// How many seconds the black shape takes to go from the window that has come below it.
+const CLEARS: f64 = 0.12;
+/// How many seconds it waits for that window, and for itself to be seen over one that closes. Neither
+/// may come, as while the display sleeps.
+const COMES: f64 = 1.0;
+const COVERS: f64 = 0.3;
+
+/// How round the corners of a window of the system are, or nearly.
+const WINDOW_ROUND: f32 = 12.0;
+
 const ISLAND: &str = "island";
 const FIELD: &str = "field";
 
@@ -48,6 +66,41 @@ pub struct Shown {
     pub covers: bool,
 }
 
+/// The left and the upper edge of something, its width and its height, in points.
+pub type Rect = [f32; 4];
+
+/// Where something is on its way from one place to another, when `t` of the time is over. It is fast
+/// first and goes beyond neither. The four corners go their way like the four numbers of a place.
+pub fn grow(from: Rect, to: Rect, t: f32) -> Rect {
+    let left = (1.0 - t.clamp(0.0, 1.0)).powi(3);
+    std::array::from_fn(|n| from[n] * left + to[n] * (1.0 - left))
+}
+
+/// The black shape, while the island becomes the window or the window the island.
+struct Growth {
+    stage: Stage,
+    /// When the stage began: at the first frame that shows it.
+    since: Option<f64>,
+    /// How much of its time is over.
+    over: f32,
+    island: Rect,
+    window: Rect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stage {
+    /// The island becomes the window.
+    Opens,
+    /// The shape stands where the window is about to come.
+    Waits,
+    /// It goes from the window.
+    Clears,
+    /// It lies over the window, which is to close once that is seen.
+    Covers,
+    /// The window becomes the island.
+    Folds,
+}
+
 /// What it sends.
 #[derive(Debug)]
 pub enum Told {
@@ -58,6 +111,12 @@ pub enum Told {
     Keys(bool),
     /// The question with this [`Ask::id`](crate::chat::Ask::id) is on the screen.
     Drawn(u64),
+    /// The shape is as large as the window, which can come below it now.
+    Grown,
+    /// The shape lies over the window, which can close now.
+    Covered,
+    /// The shape is gone.
+    Settled,
 }
 
 pub type Tell = Box<dyn Fn(Told)>;
@@ -80,9 +139,16 @@ pub struct IslandScreen {
     /// Whether the mouse last went down before the question took a press. Then it does not count when it
     /// is let go.
     early: bool,
+    /// The clock of the host, if it has one of its own.
+    clock: Option<Rc<dyn Fn() -> f64>>,
     /// Whether there is no room yet for what is to be shown, and what that is.
     holds: bool,
     next: Option<Shown>,
+    growth: Option<Growth>,
+    /// Rune writes here where each frame draws the island.
+    drawn: Live<Rect>,
+    /// Whether the user wants nothing to move. Only who draws is told.
+    still: Cell<bool>,
     look: Ground,
     tell: Tell,
 }
@@ -100,11 +166,21 @@ impl IslandScreen {
             real_notch,
             typing: false,
             early: false,
+            clock: None,
             holds: false,
             next: None,
+            growth: None,
+            drawn: Live::new([0.0, 0.0, notch.0, notch.1]),
+            still: Cell::new(false),
             look: look::theme(true).island, // it is the same in both
             tell,
         }
+    }
+
+    /// With the clock of the host, so that both count the same seconds.
+    pub fn clock(mut self, clock: Rc<dyn Fn() -> f64>) -> IslandScreen {
+        self.clock = Some(clock);
+        self
     }
 
     // ---- what the host does with it ----
@@ -129,6 +205,9 @@ impl IslandScreen {
             return;
         }
         let before = std::mem::replace(&mut self.now, shown.now);
+        if shown.called && !self.called {
+            tx.announce(words::TAB_CHOOSES, LiveRegion::Polite);
+        }
         (self.card, self.ready) = (shown.card, shown.ready);
         (self.called, self.covers) = (shown.called, shown.covers);
         tx.animated(); // also when it was not the user who brought it about
@@ -194,6 +273,65 @@ impl IslandScreen {
         };
         let on_button = buttons.iter().any(|key| tx.is_hovered(key));
         self.touch(Touch::LetGo { on_button });
+    }
+
+    // ---- growing into the window and back ----
+
+    /// Becomes a window that stands there in this one, which is as large as the screen by now: so
+    /// wide.
+    pub fn opens(&mut self, window: Rect, screen: f32, tx: &mut Tx) {
+        let [.., wide, high] = self.drawn.get();
+        let island = size(&self.now, self.notch).unwrap_or((wide, high));
+        self.grows(Stage::Opens, island, window, screen, tx);
+    }
+
+    /// Comes back from the window that stands there.
+    pub fn folds(&mut self, window: Rect, screen: f32, tx: &mut Tx) {
+        let island = size(&self.now, self.notch).unwrap_or(self.notch);
+        self.grows(Stage::Covers, island, window, screen, tx);
+        tx.after_presented(|s: &mut IslandScreen, _, _| s.stage_is_over(Stage::Covers));
+    }
+
+    /// The window is on the screen.
+    pub fn uncover(&mut self) {
+        self.stage_is_over(Stage::Waits);
+    }
+
+    /// Where the shape is, and how much of it is seen.
+    pub fn grown(&self) -> Option<(Rect, f32)> {
+        Some(self.growth.as_ref()?.at(self.still.get()))
+    }
+
+    fn grows(&mut self, stage: Stage, (wide, high): (f32, f32), window: Rect, screen: f32, tx: &mut Tx) {
+        self.growth = Some(Growth {
+            stage,
+            since: None,
+            over: 0.0,
+            island: [(screen - wide) / 2.0, 0.0, wide, high], // it hangs in the middle of the upper edge
+            window,
+        });
+        tx.request_poll();
+    }
+
+    /// Goes on from this stage, if it is still the one there is.
+    fn stage_is_over(&mut self, stage: Stage) {
+        let Some(growth) = self.growth.as_mut().filter(|growth| growth.stage == stage) else {
+            return;
+        };
+        (growth.since, growth.over) = (None, 0.0);
+        let (next, told) = match stage {
+            Stage::Opens => (Some(Stage::Waits), Some(Told::Grown)),
+            Stage::Waits => (Some(Stage::Clears), None),
+            Stage::Covers => (Some(Stage::Folds), Some(Told::Covered)),
+            Stage::Clears | Stage::Folds => (None, Some(Told::Settled)),
+        };
+        match next {
+            Some(next) => growth.stage = next,
+            None => self.growth = None,
+        }
+        if let Some(told) = told {
+            (self.tell)(told);
+        }
     }
 
     // ---- what it sends ----
@@ -275,6 +413,57 @@ impl IslandScreen {
     }
 }
 
+impl Growth {
+    fn lasts(&self, still: bool) -> f64 {
+        match self.stage {
+            Stage::Opens | Stage::Folds if still => FADES,
+            Stage::Opens => OPENS,
+            Stage::Waits => COMES,
+            Stage::Clears => CLEARS,
+            Stage::Covers => COVERS,
+            Stage::Folds => FOLDS,
+        }
+    }
+
+    /// Where it is, and how much of it is seen.
+    fn at(&self, still: bool) -> (Rect, f32) {
+        match self.stage {
+            Stage::Opens if still => (self.window, self.over),
+            Stage::Opens | Stage::Folds if !still => (self.way(self.island, self.window), 1.0),
+            Stage::Clears | Stage::Folds => (self.window, 1.0 - self.over),
+            Stage::Opens | Stage::Waits | Stage::Covers => (self.window, 1.0),
+        }
+    }
+
+    /// What is like this for the island and like that for the window.
+    fn way(&self, island: Rect, window: Rect) -> Rect {
+        match self.stage {
+            Stage::Opens => grow(island, window, self.over),
+            Stage::Folds => grow(window, island, self.over),
+            Stage::Waits | Stage::Clears | Stage::Covers => window,
+        }
+    }
+}
+
+/// Rune calls it at the beginning of each frame that the shape asks for. Nothing else needs it.
+pub fn poll(s: &mut IslandScreen, clock: f64, tx: &mut Tx) -> bool {
+    let still = s.still.get();
+    let clock = s.clock.as_ref().map_or(clock, |own| own());
+    let Some(growth) = &mut s.growth else { return false };
+    let lasts = growth.lasts(still);
+    let left = lasts - (clock - *growth.since.get_or_insert(clock));
+    growth.over = (1.0 - left / lasts).clamp(0.0, 1.0) as f32;
+    let stage = growth.stage;
+    if left <= 0.0 {
+        s.stage_is_over(stage);
+    }
+    let waits = matches!(stage, Stage::Waits | Stage::Covers) && left > 0.0;
+    if s.growth.is_some() {
+        tx.wake_at(tx.clock() + if waits { left } else { 0.0 }); // or with the next frame
+    }
+    !waits
+}
+
 /// The keys that nothing in the island has taken. Rune presses a button with the space bar, not with
 /// Enter: an Enter that was on its way to the field must not press what comes up there. So Enter
 /// answers a question here, and only with the button that has the keyboard.
@@ -284,6 +473,7 @@ pub fn on_key(s: &mut IslandScreen, event: &KeyEvent, tx: &mut Tx) -> bool {
     match &event.key {
         Key::Escape => s.touch(Touch::Escape),
         Key::Tab if asks && !s.takes_keys() => s.touch(Touch::Stray), // no button gets the ring by accident
+        Key::Text(_) if (panel || s.covers) && event.mods.ctrl => return false, // it is an order, and no text
         Key::Text(what) if panel || s.covers => s.types(what, tx),
         Key::Enter if panel || event.mods != Mods::default() => return false,
         Key::Enter if asks && tx.focused() == Some(ONCE) => s.answer(Allow::Once, tx),
@@ -327,6 +517,14 @@ pub fn canvas(notch: (f32, f32)) -> (f32, f32) {
 /// It hangs in the middle of the upper edge of the window.
 pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
     let window = el().w_full().h_full();
+    s.still.set(cx.is_reduced_motion());
+    if let Some(growth) = &s.growth {
+        let ([x, y, wide, high], seen) = growth.at(s.still.get());
+        let round = growth.way([0.0, 0.0, 14.0, 14.0], [WINDOW_ROUND; 4]);
+        let shape = el().key("grows").absolute(x, y).size(wide, high).corners(round);
+        let shape = shape.fill(s.look.paper).opacity(seen).a11y_hidden();
+        return window.child(shape.transition(Transition::none())); // it has its own time
+    }
     if s.now == Island::Rest && !s.real_notch {
         return window;
     }
@@ -364,6 +562,7 @@ pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
                 Touch::Leave { really: false }
             });
         })
+        .drawn_rect_into(&s.drawn)
         // the shadow lies outside of what is cut
         .child(col().w_full().max_h(high).clip_corners(corners).child(body.build()));
     island = if matches!(s.now, Island::Ask { .. }) {
@@ -463,7 +662,9 @@ impl Body<'_> {
                 ("act", self.named(says), Some(self.act(act)))
             }
             Card::Ask(question) => {
-                let ears = self.ears(vec![strong(words::NEEDS_YOU, on.wait)], vec![]);
+                // up here nothing moves by it, least of all a button
+                let says = (self.s.called && question.open).then(|| small(words::TAB_CHOOSES, on.mute).truncate());
+                let ears = self.ears(vec![strong(words::NEEDS_YOU, on.wait)], says.into_iter().collect());
                 ("ask", ears, Some(self.ask(question)))
             }
             Card::Say(said) => {

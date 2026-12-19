@@ -2,26 +2,31 @@
 //! it. Here stands what the desk gives back to be done with the screen, and nothing decides anything.
 //!
 //! The overlay is as large as the notch while the island rests, so nothing has to follow the
-//! pointer. It grows before something is shown and shrinks when that has folded.
+//! pointer. It grows before something is shown and shrinks when that has folded. While the island
+//! becomes the window or the window the island, it is as large as the screen and takes no pointer.
 
 use std::any::Any;
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rune::{
-    Align, App, AppHandle, AppSpec, DesktopPointerKind, DesktopPointerSubscription, DisplayTarget, KeyPolicy,
-    NativeDisplayId, OpenUrlError, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec,
-    ScreenEdge, Tx, WakeKey,
+    Align, App, AppHandle, AppSpec, CloseResponse, DesktopPointerKind, DesktopPointerSubscription, DisplayTarget,
+    KeyPolicy, NativeDisplayId, OpenUrlError, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement,
+    OverlaySpec, QuitResponse, ScreenEdge, Tx, WakeKey, WindowPlacement,
 };
 use waja_app::Screen;
 use waja_app::island::{Island, Touch};
 use waja_app::port::Port;
-use waja_app::shell::{Event, Settings, Shell};
-use waja_app::views::island::{self, IslandScreen, Told};
+use waja_app::shell::{Action, Event, Settings, Shell};
+use waja_app::views::island::{self, IslandScreen, Rect, Told};
 use waja_app::views::window::{self, Host};
 
 use crate::desk::{Desk, Do, Post};
-use crate::screen::{Place, place, screens};
+use crate::keep::{self, Kept};
+use crate::log::Log;
+use crate::screen::{Frame, Place, SMALLEST, WINDOW, frame, place, screens};
 
 /// The key that opens the panel.
 const SHORTCUT: &str = "alt+space";
@@ -37,10 +42,12 @@ struct Glass {
     desk: Desk,
     app: AppHandle<Screen>,
     island: OverlayHandle<IslandScreen>,
-    clock: Clock,
+    clock: Rc<dyn Fn() -> f64>,
+    /// Whether it is known that the app can be used. There is no island before that.
+    good: bool,
     place: Option<Place>,
-    /// The width and height of that screen.
-    screen: (f32, f32),
+    /// Where that screen is, and how large.
+    screen: Frame,
     /// What the island shows.
     now: Island,
     /// Whether there is room around the island.
@@ -49,15 +56,73 @@ struct Glass {
     there: bool,
     /// Clicks anywhere on the screen, while they matter.
     clicks: Option<DesktopPointerSubscription>,
+    away: Away,
+    way: Way,
+    full_screen: bool,
+    /// Where the window is or was last, and what else is kept.
+    kept: Kept,
+    /// The file for that, and what stands there. `None` where nothing is kept.
+    file: Option<(PathBuf, Kept)>,
 }
+
+/// The moment in which the overlay is hidden, so that it loses the keyboard. Nobody hears it when it asks
+/// for it again meanwhile, so it asks once it is back.
+#[derive(Default)]
+pub struct Away {
+    is: bool,
+    wants_keys: bool,
+}
+
+impl Away {
+    pub fn goes(&mut self) {
+        (self.is, self.wants_keys) = (true, false);
+    }
+
+    /// The keyboard is wanted. Gives whether to ask for it now.
+    pub fn wants_keys(&mut self) -> bool {
+        self.wants_keys = self.is;
+        !self.is
+    }
+
+    /// It is there again. Gives whether to ask for the keyboard now.
+    pub fn is_back(&mut self) -> bool {
+        self.is = false;
+        std::mem::take(&mut self.wants_keys)
+    }
+}
+
+/// What the island and the window have to do with each other now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Apart,
+    /// The island becomes the window.
+    Opens,
+    /// The window becomes the island; `again` when it is wanted again by now.
+    Folds {
+        again: bool,
+    },
+}
+
+/// Where the app keeps something, and what it knows from there.
+pub struct Files {
+    pub settings: PathBuf,
+    pub log: Log,
+    /// Where the window was.
+    pub window: Option<Frame>,
+}
+
+/// A screen that is not known. It is as large as any.
+const NO_SCREEN: Frame = [0.0, 0.0, f64::MAX, f64::MAX];
 
 /// Tells the time in seconds. It only goes forward.
 pub type Clock = Box<dyn Fn() -> f64>;
 
 /// The app, ready to run. `waja` is the full path of the program, and `home` the folder that is
-/// written as `~`. The island is there at once; [`begin`] gives it the way to `waja`.
+/// written as `~`. The island is there after [`stand`], and [`begin`] gives it the way to `waja`.
 pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<Screen> {
     let spec = AppSpec {
+        size: WINDOW,
+        min_size: Some(SMALLEST),
         poll: Some(poll),
         ..window::spec()
     };
@@ -65,9 +130,46 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
         .windowless()
         .accessory()
         .tab_visits_controls(true)
-        .on_close(|s, _| s.closed())
+        .on_close_request(|s, _| {
+            if glass(s).is_some_and(|(_, glass)| glass.folds()) {
+                CloseResponse::Defer // it closes below the shape
+            } else {
+                CloseResponse::Close
+            }
+        })
+        .on_close(|s, _| {
+            s.closed();
+            if let Some((_, glass)) = glass(s) {
+                glass.closed();
+            }
+        })
+        .on_placement(|s, placement, _| {
+            if let Some((_, glass)) = glass(s) {
+                glass.moved(&placement);
+            }
+            false
+        })
+        .on_reopen(|s, _, tx| {
+            wanted(s, tx);
+            true
+        })
+        // the menu of the app, Cmd+Q, the Dock and the menu bar; who turns the computer off has said so
+        .on_quit_request_with_reason(|s, reason, tx| {
+            if reason.is_session_end() {
+                return QuitResponse::Quit;
+            }
+            s.on(Event::User(Action::AskQuit), tx);
+            QuitResponse::Defer // it quits when its programs have ended
+        })
+        .on_quit(|s, _| {
+            if let Some((_, glass)) = glass(s) {
+                glass.keep();
+            }
+        })
         .global_shortcut(SHORTCUT, |s, tx| {
-            if let Some((shell, glass)) = glass(s) {
+            if let Some((shell, glass)) = glass(s)
+                && glass.good
+            {
                 let now = glass.now;
                 glass.touch(shell, Touch::Shortcut, &now, tx);
             }
@@ -88,8 +190,11 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
         .macos_level(LEVEL)
         .animate_reveal() // it comes back in the middle of a motion when the keyboard has gone
         .on_key(island::on_key)
+        .poll(island::poll)
         .on_focus(|s, has, tx| s.keys(has, tx));
-    let island = app.overlay(overlay, IslandScreen::new(NO_NOTCH, false, tell(&handle)));
+    let clock: Rc<dyn Fn() -> f64> = clock.into();
+    let screen = IslandScreen::new(NO_NOTCH, false, tell(&handle)).clock(clock.clone());
+    let island = app.overlay(overlay, screen);
     let post: Post = {
         let app = handle.clone();
         Arc::new(move |event| app.update(move |s, tx| s.on(event, tx)))
@@ -99,25 +204,74 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
         app: handle.clone(),
         island,
         clock,
+        good: false,
         place: None,
-        screen: (f32::MAX, f32::MAX),
+        screen: NO_SCREEN,
         now: Island::Rest,
         room: false,
         there: false,
         clicks: None,
+        away: Away::default(),
+        way: Way::Apart,
+        full_screen: false,
+        kept: Kept {
+            settings: settings.clone(),
+            window: None,
+        },
+        file: None,
     };
     let moves = handle.clone();
     let app = app
         .with_state(Screen::new(Shell::new(settings, waja), home, Some(Box::new(glass))))
         .on_displays(move |_, _| with(&moves, |_, glass, _| glass.stand()));
-    // the screens are known as soon as the app runs
-    with(&handle, |_, glass, _| glass.stand());
     handle.update(|s, _| shortcut(s));
     app
 }
 
+/// The app keeps its settings and the place of its window from now on, and writes down what happens.
+pub fn files(app: &AppHandle<Screen>, files: Files) {
+    with(app, move |_, glass, _| {
+        glass.kept.window = files.window;
+        glass.file = Some((files.settings, glass.kept.clone()));
+        glass.desk.log(files.log);
+    });
+}
+
+/// The files of the app belong together, so the island comes.
+pub fn stand(app: &AppHandle<Screen>) {
+    with(app, |shell, glass, _| {
+        glass.good = !shell.ends();
+        glass.stand();
+    });
+}
+
+/// They do not. The window says so, and there is no island.
+pub fn broken(app: &AppHandle<Screen>) {
+    app.update(|s, _| {
+        s.broken = true;
+        if let Some((_, glass)) = glass(s) {
+            glass.desk.note("broken");
+            glass.window();
+        }
+    });
+}
+
+/// Opens the window, or brings it to the front.
+pub fn window(app: &AppHandle<Screen>) {
+    app.update(wanted);
+}
+
+fn wanted(s: &mut Screen, tx: &mut Tx) {
+    if let Some((shell, glass)) = glass(s) {
+        let now = glass.time();
+        let all = glass.desk.window(shell, now);
+        glass.does(all, tx);
+    }
+}
+
 /// Gives the app its way to `waja`.
 pub fn begin(app: &AppHandle<Screen>, port: Arc<dyn Port>) {
+    stand(app);
     with(app, |shell, glass, tx| {
         let now = glass.time();
         let all = glass.desk.begin(port, shell, now);
@@ -144,6 +298,9 @@ fn tell(app: &AppHandle<Screen>) -> island::Tell {
             let all = glass.desk.drawn(shell, ask, now);
             glass.does(all, tx);
         }),
+        Told::Grown => with(&app, |_, glass, tx| glass.grown(tx)),
+        Told::Covered => with(&app, |_, glass, _| glass.app.close()),
+        Told::Settled => with(&app, |_, glass, _| glass.settled()),
     })
 }
 
@@ -204,6 +361,9 @@ impl Glass {
     }
 
     fn does(&mut self, all: Vec<Do>, tx: &mut Tx) {
+        if all.contains(&Do::Window) {
+            self.window(); // before the island folds, so that it grows as it is now
+        }
         for what in all {
             self.does_one(what, tx);
         }
@@ -228,7 +388,12 @@ impl Glass {
                 self.room = false;
                 self.fit();
             }
-            Do::TakeKeys => self.island.request_keys(),
+            Do::TakeKeys => {
+                if self.away.wants_keys() {
+                    self.island.request_keys();
+                }
+            }
+            Do::GiveKeys if self.way == Way::Opens => {} // the window takes it
             Do::GiveKeys => self.give_keys(),
             Do::Took(text) => self.island.update(move |s, _| s.took(&text)),
             Do::Look => self.look(),
@@ -244,7 +409,19 @@ impl Glass {
                 drop(tx.open_url_then(&url, told));
             }
             Do::AskToTerminal(slot) => self.app.update(move |s, _| s.ask_to_terminal(slot)),
-            Do::Window => self.app.open(),
+            Do::AskToQuit(working) => self.app.update(move |s, _| s.ask_to_quit(working)),
+            Do::Window => {} // done before the others
+            Do::Keep(settings) => {
+                self.kept.settings = settings;
+                self.keep();
+            }
+            Do::Leave => {
+                self.good = false;
+                self.there = false;
+                self.island.hide();
+                self.app.hide();
+                self.app.set_dock_icon(false);
+            }
             Do::Quit => self.app.quit(),
         }
     }
@@ -253,15 +430,16 @@ impl Glass {
 
     /// Goes to the screen it belongs on, when that is another one now.
     fn stand(&mut self) {
+        if !self.good {
+            return;
+        }
         let screens = screens();
         let Some(found) = place(&screens).filter(|found| self.place.as_ref() != Some(found)) else {
             return;
         };
         let begins = self.place.is_none();
         let here = screens.iter().find(|screen| screen.display == found.display);
-        self.screen = here.map_or((f32::MAX, f32::MAX), |screen| {
-            (screen.bounds[2] as f32, screen.bounds[3] as f32)
-        });
+        self.screen = here.map_or(NO_SCREEN, |screen| screen.bounds);
         self.place = Some(found);
         self.island.set_display(match found.display {
             0 => DisplayTarget::Primary,
@@ -269,11 +447,7 @@ impl Glass {
         });
         let (notch, real) = (self.notch(), found.notch.is_some());
         self.island.update(move |s, _| (s.notch, s.real_notch) = (notch, real));
-        if self.room {
-            self.island.resize(self.canvas());
-        } else {
-            self.fit();
-        }
+        self.takes_room();
         if begins {
             self.island.after_presented(|s, _, tx| s.look(tx)); // the pointer may be there already
         }
@@ -286,15 +460,29 @@ impl Glass {
 
     fn canvas(&self) -> (f32, f32) {
         let (width, height) = island::canvas(self.notch());
-        (width.min(self.screen.0), height.min(self.screen.1))
+        (width.min(self.screen[2] as f32), height.min(self.screen[3] as f32))
+    }
+
+    /// Is as large as it has to be now.
+    fn takes_room(&mut self) {
+        match (self.way, self.room) {
+            (Way::Apart, true) => {
+                self.island.resize(self.canvas());
+                self.island.set_input(OverlayInput::Regions);
+            }
+            (Way::Apart, false) => self.fit(),
+            _ => {} // it is as large as the screen, for a moment
+        }
     }
 
     /// Makes room for every state. Only the island itself takes the pointer then. What comes is shown
     /// once the room is there, as the island would jump to it otherwise.
     fn widen(&mut self) {
         self.room = true;
-        self.island.resize(self.canvas());
-        self.island.set_input(OverlayInput::Regions);
+        if self.way != Way::Apart {
+            return;
+        }
+        self.takes_room();
         self.island.update(|s, _| s.hold());
         if !std::mem::replace(&mut self.there, true) {
             self.island.show();
@@ -304,6 +492,9 @@ impl Glass {
 
     /// Takes the size of the island, which has folded. Without a notch there is nothing to cover.
     fn fit(&mut self) {
+        if self.way != Way::Apart {
+            return;
+        }
         let notch = self.place.and_then(|place| place.notch);
         let there = notch.is_some() || self.now != Island::Rest;
         if let Some(size) = island::size(&self.now, self.notch()) {
@@ -317,13 +508,155 @@ impl Glass {
         }
     }
 
+    // ---- the window ----
+
+    /// The window is wanted. One that is open comes to the front; else the island becomes it.
+    fn window(&mut self) {
+        match self.way {
+            Way::Opens => self.open(), // they do not want to wait for it
+            Way::Folds { .. } => self.way = Way::Folds { again: true },
+            Way::Apart if self.app.is_visible() => self.app.open(),
+            Way::Apart => {
+                let screens = screens();
+                if let Some(at) = self.place.or_else(|| place(&screens)) {
+                    self.kept.window = Some(frame(self.kept.window, &screens, &at));
+                }
+                match self.in_view() {
+                    // without a notch there may be nothing yet that could become it
+                    Some(window) if self.there => {
+                        self.way = Way::Opens;
+                        self.covers_screen(move |s, screen, tx| s.opens(window, screen, tx));
+                    }
+                    _ => self.open(),
+                }
+            }
+        }
+    }
+
+    /// Opens it where it belongs, with its icon in the Dock.
+    fn open(&self) {
+        if let Some([x, y, width, height]) = self.kept.window.map(|sides| sides.map(|side| side as f32)) {
+            // on the first screen a place counts for the desk of all of them
+            let at = OverlayPlacement::Rect { x, y, width, height };
+            self.app.place(DisplayTarget::Primary, at);
+        }
+        self.app.set_dock_icon(true);
+        self.app.open();
+    }
+
+    /// Where the window is on the screen of the island. `None` when its middle is on another one, or when
+    /// there is no island: then it comes and goes without the shape.
+    fn in_view(&self) -> Option<Rect> {
+        let there = self.good && self.place.is_some() && self.island.failure().is_none();
+        let [left, top, wide, high] = self.screen;
+        let [x, y, width, height] = self.kept.window.filter(|_| there)?;
+        let (x, y) = (x - left, y - top);
+        let middle = (x + width / 2.0, y + height / 2.0);
+        let inside = (0.0..wide).contains(&middle.0) && (0.0..high).contains(&middle.1);
+        inside.then(|| [x, y, width, height].map(|side| side as f32))
+    }
+
+    /// Makes the overlay as large as the screen, and lets the island do something there.
+    fn covers_screen(&mut self, then: impl FnOnce(&mut IslandScreen, f32, &mut Tx) + Send + 'static) {
+        let [.., wide, high] = self.screen.map(|side| side as f32);
+        self.island.update(|s, _| s.hold());
+        self.island.resize((wide, high));
+        self.island.set_input(OverlayInput::None);
+        if !std::mem::replace(&mut self.there, true) {
+            self.island.show();
+        }
+        self.island.after_presented(move |s, _, tx| {
+            then(s, wide, tx);
+            s.release(tx);
+        });
+    }
+
+    /// The shape is as large as the window, which comes below it. It goes when that is seen.
+    fn grown(&mut self, tx: &mut Tx) {
+        if !self.good {
+            return; // the app ends
+        }
+        let island = self.island.clone();
+        self.open();
+        tx.after_presented(move |_: &mut Screen, _, _| island.update(|s, _| s.uncover()));
+    }
+
+    /// Whether the window becomes the island, and so closes in a moment. Else it closes as any other, as
+    /// it does when they press again.
+    fn folds(&mut self) -> bool {
+        let apart = self.way == Way::Apart && !self.full_screen;
+        let window = self.in_view().filter(|_| apart);
+        if let Some(window) = window {
+            self.way = Way::Folds { again: false };
+            self.covers_screen(move |s, screen, tx| s.folds(window, screen, tx));
+        }
+        window.is_some()
+    }
+
+    /// The shape is gone.
+    fn settled(&mut self) {
+        let way = std::mem::replace(&mut self.way, Way::Apart);
+        if !self.good {
+            return; // the app ends
+        }
+        self.takes_room();
+        self.island.after_presented(|s, _, tx| s.look(tx)); // the pointer did not count meanwhile
+        self.keep();
+        if way == (Way::Folds { again: true }) {
+            self.window();
+        }
+    }
+
+    fn closed(&mut self) {
+        self.app.set_dock_icon(false);
+        self.full_screen = false;
+        if self.way == Way::Apart {
+            self.keep();
+        }
+    }
+
+    fn moved(&mut self, window: &WindowPlacement) {
+        self.full_screen = window.full_screen;
+        if window.full_screen || window.minimized {
+            return;
+        }
+        let (x, y) = window.logical_position();
+        let (width, height) = window.logical_content_size();
+        let bar = f64::from(window.content_position.1 - window.position.1) / window.scale;
+        self.kept.window = Some([x, y, width.into(), f64::from(height) + bar]);
+    }
+
+    /// Writes down what is new of what is kept.
+    fn keep(&mut self) {
+        if let Some((path, there)) = &mut self.file
+            && *there != self.kept
+        {
+            match keep::write(path, &self.kept) {
+                Ok(()) => *there = self.kept.clone(),
+                Err(_) => self.desk.note("settings: not kept"),
+            }
+        }
+    }
+
     // ---- the keyboard and the pointer ----
 
     /// An overlay of macOS loses the keyboard only when it goes, and it comes again without it.
-    fn give_keys(&self) {
-        let island = self.island.clone();
+    fn give_keys(&mut self) {
+        self.away.goes();
+        let app = self.app.clone();
         self.island.hide();
-        self.island.after_hidden(move |_, _| island.show());
+        self.island
+            .after_hidden(move |_, _| with(&app, |_, glass, _| glass.is_back()));
+    }
+
+    /// The overlay was hidden and has no keyboard any more.
+    fn is_back(&mut self) {
+        if self.there {
+            self.island.show();
+        }
+        if self.away.is_back() {
+            self.island.request_keys();
+        }
     }
 
     fn look(&self) {

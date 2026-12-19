@@ -10,10 +10,11 @@ use waja_app::card::{Card, card};
 use waja_app::chat::Slot;
 use waja_app::island::{Hands, Island, LEAVE, Touch, is_open, island, until};
 use waja_app::port::{Incoming, Link, Port};
-use waja_app::shell::{Action, Effect, Event, Shell};
+use waja_app::shell::{Action, Effect, Event, Settings, Shell};
 use waja_app::views::island::{FOLD, Shown};
 
 use crate::folder;
+use crate::log::{self, Log};
 
 /// Brings an event to the desk, from any thread. It is never handled before this returns.
 pub type Post = Arc<dyn Fn(Event) + Send + Sync>;
@@ -40,12 +41,21 @@ pub enum Do {
     OpenLink(String),
     /// The window asks whether the chat is to be stopped for the terminal.
     AskToTerminal(Slot),
+    /// The window asks whether to quit while so many chats work. [`Do::Window`] comes with it.
+    AskToQuit(usize),
+    /// The window comes to the front, wherever it is.
     Window,
+    /// These are the settings when the app starts again.
+    Keep(Settings),
+    /// Nothing of the app is seen any more. It ends as soon as its programs have.
+    Leave,
     Quit,
 }
 
 /// How many seconds after the mouse was let go every press on a button has come.
 const PRESSES: f64 = 0.1;
+/// How long the app waits for its programs when it quits. They are ended before that.
+const ENDS: f64 = 4.0;
 
 pub struct Desk {
     /// `None` until it is known where the programs of the user are.
@@ -76,6 +86,10 @@ pub struct Desk {
     watches: bool,
     /// When the shell was last told that time went by.
     ticked: f64,
+    /// Whether the app is about to end, and when it does although a program of it does not.
+    left: bool,
+    ends: Option<f64>,
+    log: Option<Log>,
     /// When [`due`](Desk::due) has something to do.
     wakes: Option<f64>,
 }
@@ -107,7 +121,22 @@ impl Desk {
             gives_keys: None,
             watches: false,
             ticked: f64::NEG_INFINITY,
+            left: false,
+            ends: None,
+            log: None,
             wakes: None,
+        }
+    }
+
+    /// Writes down from now on what kinds of events there are, and when.
+    pub fn log(&mut self, log: Log) {
+        self.log = Some(log);
+    }
+
+    /// Writes something down that is no event.
+    pub fn note(&mut self, kind: &'static str) {
+        if let Some(log) = &mut self.log {
+            log.say(kind);
         }
     }
 
@@ -115,6 +144,9 @@ impl Desk {
 
     /// The way to `waja` is there.
     pub fn begin(&mut self, port: Arc<dyn Port>, shell: &mut Shell, now: f64) -> Vec<Do> {
+        if shell.ends() {
+            return vec![]; // too late
+        }
         self.port = Some(port);
         let mut out = vec![];
         for effect in std::mem::take(&mut self.early) {
@@ -132,14 +164,22 @@ impl Desk {
         {
             self.links.remove(slot); // the shell may open the next one at once
         }
+        if let Some(kind) = log::kind(&event) {
+            self.note(kind);
+        }
         let user = matches!(event, Event::User(_));
         let typed = matches!(event, Event::User(Action::TypeIsland { .. }));
         let draft = shell.island_draft().to_string();
         let mut out = vec![];
-        for effect in shell.on(event, now) {
-            if matches!(effect, Effect::ShowWindow) {
-                self.hands.on(Touch::OpenedWindow, &self.shown.now, shell, now);
-                self.refresh(shell, user, now, &mut out); // the window is what gets the keyboard
+        let effects = shell.on(event, now);
+        if shell.ends() && !std::mem::replace(&mut self.left, true) {
+            // nothing runs before it is known where the programs are
+            self.ends = Some(if self.port.is_some() { now + ENDS } else { now });
+            out.push(Do::Leave);
+        }
+        for effect in effects {
+            if matches!(effect, Effect::ShowWindow | Effect::AskQuit { .. }) {
+                self.gives_way(shell, user, now, &mut out);
             }
             self.carry_out(effect, &mut out);
         }
@@ -148,6 +188,23 @@ impl Desk {
         }
         self.refresh(shell, user, now, &mut out);
         out
+    }
+
+    /// The window is wanted, and nothing in it has asked for that: from the menu bar, the Dock or
+    /// another start of the app.
+    pub fn window(&mut self, shell: &Shell, now: f64) -> Vec<Do> {
+        let mut out = vec![];
+        if !shell.ends() {
+            self.gives_way(shell, true, now, &mut out);
+            out.push(Do::Window);
+        }
+        out
+    }
+
+    /// The island folds for the window, which is what gets the keyboard.
+    fn gives_way(&mut self, shell: &Shell, user: bool, now: f64, out: &mut Vec<Do>) {
+        self.hands.on(Touch::OpenedWindow, &self.shown.now, shell, now);
+        self.refresh(shell, user, now, out);
     }
 
     /// The user touched the island when it showed `current`.
@@ -213,6 +270,10 @@ impl Desk {
             return vec![];
         }
         let mut out = vec![];
+        if self.ends.take_if(|at| now >= *at).is_some() {
+            self.note("quit: not all have ended");
+            out.push(Do::Quit);
+        }
         if self.look.take_if(|at| now >= *at).is_some() {
             out.push(Do::Look);
         }
@@ -276,19 +337,26 @@ impl Desk {
                     answer(Err(error.to_string()));
                 }
             }
-            (Effect::Keep(_), _) => {} // nobody writes them yet
+            (Effect::Keep(settings), _) => out.push(Do::Keep(settings)),
             (Effect::Copy(text), _) => out.push(Do::Copy(text)),
             (Effect::ShowWindow, _) => out.push(Do::Window),
-            (Effect::AskQuit { .. }, _) => post(Event::User(Action::Quit)), // nobody asks yet
+            (Effect::AskQuit { working }, _) => out.extend([Do::AskToQuit(working), Do::Window]),
             (Effect::OpenLink(url), _) => out.push(Do::OpenLink(url)),
             (Effect::AskToTerminal { slot }, _) => out.push(Do::AskToTerminal(slot)),
-            (Effect::Quit, _) => out.push(Do::Quit),
+            (Effect::Quit, _) => {
+                self.ends = None;
+                out.push(Do::Quit);
+            }
         }
     }
 
     /// Brings the screen to what there is now. `done` says that the user has done something, and not
     /// only begun it.
     fn refresh(&mut self, shell: &Shell, done: bool, now: f64, out: &mut Vec<Do>) {
+        if self.left {
+            self.wakes = self.ends; // there is no island any more
+            return;
+        }
         let before = self.shown.now;
         let state = island(shell, &self.hands, now);
         self.hands.shows(&state, shell);
@@ -343,6 +411,7 @@ impl Desk {
             self.folds,
             self.look,
             self.gives_keys.filter(|_| self.keys),
+            self.ends,
             shell.until().map(|at| at.max(self.ticked + 1.0)),
             self.shown.card.ticks().then(|| now.floor() + 1.0),
         ];

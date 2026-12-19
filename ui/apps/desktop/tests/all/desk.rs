@@ -226,6 +226,7 @@ impl Bench {
                     let done = self.desk.drawn(&self.shell, ask, self.now);
                     self.does(done);
                 }
+                Some(what @ (Told::Grown | Told::Covered | Told::Settled)) => panic!("{what:?} is for the screen"),
                 None => return,
             }
         }
@@ -434,7 +435,10 @@ fn brief(what: &Do) -> String {
         Do::Copy(text) => format!("copy {text}"),
         Do::OpenLink(url) => format!("link {url}"),
         Do::AskToTerminal(slot) => format!("ask to terminal {slot}"),
+        Do::AskToQuit(working) => format!("ask to quit {working}"),
         Do::Window => "window".into(),
+        Do::Keep(settings) => format!("keep {} {}", settings.folder, settings.every),
+        Do::Leave => "leave".into(),
         Do::Quit => "quit".into(),
     }
 }
@@ -611,6 +615,75 @@ fn each_effect_is_carried_out() {
     assert!(b.did().contains(&"window".to_string()));
     b.act(Action::Quit);
     assert!(b.did().contains(&"quit".to_string()));
+}
+
+#[test]
+fn other_settings_are_kept() {
+    let mut b = Bench::started();
+    b.act(Action::SetEvery { every: true });
+    assert_eq!(b.did(), ["keep /home/me/Waja true"]);
+    b.act(Action::SetEvery { every: true });
+    assert!(b.did().is_empty(), "they are the same");
+}
+
+#[test]
+fn quitting_asks_in_the_window_while_something_works() {
+    let mut b = Bench::started();
+    b.works();
+    b.touch(Touch::Shortcut);
+    b.did();
+    b.act(Action::AskQuit);
+    let did = b.did();
+    assert!(did.contains(&"ask to quit 1".to_string()), "{did:?}");
+    assert!(did.contains(&"window".to_string()) && !did.contains(&"quit".to_string()));
+    assert_ne!(b.shows(), Island::Panel, "the window has the keyboard");
+    assert!(!b.said().contains(&"0 closes".to_string()), "nobody has said yes");
+    b.act(Action::Quit);
+    assert_eq!(b.said(), ["0 closes"]);
+    let did = b.did();
+    assert!(did.contains(&"leave".to_string()) && !did.contains(&"quit".to_string()));
+    b.gone(0, None);
+    assert_eq!(b.did(), ["quit"]);
+}
+
+/// One that does not end at all must not hold the app.
+#[test]
+fn the_app_ends_after_four_seconds_whatever_its_programs_do() {
+    let mut b = Bench::started();
+    b.works();
+    b.act(Action::Quit);
+    b.did();
+    b.wait(3.9);
+    assert!(!b.did().contains(&"quit".to_string()), "they have their time");
+    b.wait(0.2);
+    assert_eq!(b.did(), ["quit"]);
+    assert_eq!(b.wait(60.0), Vec::<f64>::new(), "it was said once");
+}
+
+/// Nothing runs yet, though a text waits for its chat.
+#[test]
+fn an_app_that_has_started_nothing_ends_at_once() {
+    let mut b = Bench::new();
+    b.sends("make a graph");
+    b.act(Action::Quit);
+    b.wait(0.01);
+    assert_eq!(b.did().iter().filter(|did| *did == "quit").count(), 1);
+}
+
+/// The Dock, the menu bar and a second start of the app open it too.
+#[test]
+fn the_window_is_opened_from_elsewhere() {
+    let mut b = Bench::started();
+    b.touch(Touch::Shortcut);
+    b.did();
+    let done = b.desk.window(&b.shell, b.now);
+    b.does(done);
+    let did = b.did();
+    assert_eq!(b.shows(), Island::Rest, "the panel closes");
+    assert_eq!(did.last().map(String::as_str), Some("window"), "{did:?}");
+    b.act(Action::Quit);
+    b.did();
+    assert!(b.desk.window(&b.shell, b.now).is_empty(), "it is about to end");
 }
 
 #[test]
@@ -1244,11 +1317,11 @@ fn the_shortcut_calls_the_keyboard_to_a_question() {
     b.wait(0.11);
     assert_eq!(b.answers().len(), 1);
     assert!(!b.keyboard);
-    // a click on its words takes nothing away
+    // a click on its words ends the call
     let mut b = called();
     b.click_at(b.words());
-    b.wait(1.0);
-    assert!(b.keyboard);
+    assert!(!b.keyboard);
+    assert!(b.answers().is_empty());
     // it has its answer, and waja has not said so yet: there is nothing to call
     let mut b = Bench::started();
     b.works();
@@ -1423,6 +1496,77 @@ fn the_keyboard_is_taken_only_for_something_that_the_user_does() {
     b.key(Key::Text("ught".into()));
     assert_eq!(b.island.state.draft.text, "half a thought");
     assert_eq!(b.shell.island_draft(), "half a thought");
+}
+
+/// A click on the words ends the call: who uses the mouse does not wait for Tab.
+#[test]
+fn a_click_on_the_words_ends_a_call() {
+    let mut b = Bench::started();
+    b.works();
+    b.says(0, ASK);
+    b.wait(1.0);
+    b.touch(Touch::Shortcut);
+    assert!(b.keyboard && b.island.state.called);
+    b.did();
+    b.click_at(b.words());
+    assert!(!b.keyboard, "{:?}", b.did());
+    assert!(!b.island.state.called);
+    assert!(matches!(b.shows(), Island::Ask { .. }), "the question stays");
+    // and it can be called again
+    b.touch(Touch::Shortcut);
+    assert!(b.keyboard && b.island.state.called);
+}
+
+/// No button has its ring before Tab, so the island says what to press.
+#[test]
+fn a_question_that_was_called_says_how_it_is_answered() {
+    let mut b = Bench::started();
+    b.works();
+    b.says(0, ASK);
+    b.wait(1.0);
+    let says = |b: &mut Bench| {
+        b.frame(0.5);
+        let all = b.island.elements();
+        all.iter().any(|e| e.text.as_deref() == Some(words::TAB_CHOOSES))
+    };
+    assert!(!says(&mut b));
+    b.touch(Touch::Shortcut);
+    assert!(says(&mut b));
+    b.click_at(b.words());
+    assert!(!says(&mut b));
+}
+
+/// A press with Ctrl is an order, and nothing on the island knows it.
+#[test]
+fn a_letter_with_ctrl_is_no_text() {
+    for covered in [false, true] {
+        let mut b = Bench::started();
+        b.works();
+        b.touch(Touch::Shortcut);
+        b.frame(0.0);
+        if covered {
+            b.says(0, ASK);
+            b.wait(1.0);
+        } else {
+            b.island.update(|_, tx| tx.blur());
+        }
+        let shown = b.shows();
+        let mods = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        let key = Key::Text("a".into());
+        b.island.update(move |s, tx| {
+            assert!(
+                !island::on_key(s, &KeyEvent { key, mods }, tx),
+                "somebody else may know it"
+            );
+        });
+        b.run();
+        assert_eq!(b.island.state.draft.text, "");
+        assert_eq!(b.shell.island_draft(), "");
+        assert_eq!(b.shows(), shown);
+    }
 }
 
 /// The panel is open and empty, and a question covers it in the moment in which they begin to type.

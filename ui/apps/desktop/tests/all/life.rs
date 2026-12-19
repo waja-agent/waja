@@ -1,0 +1,772 @@
+//! From the start of the app to its end: what it keeps, how it grows into its window and back, how it
+//! ends, and what it writes down about that.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use rune::{AppSpec, Env, Runtime};
+use serde_json::{Value, json};
+use waja_app::chat::From;
+use waja_app::port::{Incoming, Secret};
+use waja_app::shell::{Action, Event, Page, Settings, Shell};
+use waja_app::views::island::{self, FADES, FOLDS, IslandScreen, OPENS, Rect, grow};
+use waja_app::{look, words};
+use waja_desktop::desk::{Desk, Do};
+use waja_desktop::keep::{self, Kept};
+use waja_desktop::log::{self, Log};
+use waja_desktop::overlay::{self, Away, Files};
+use waja_desktop::path::program;
+use waja_desktop::process::{Processes, check};
+use waja_desktop::screen::{Place, Screen, frame};
+use waja_desktop::tray;
+use waja_protocol::decode_from;
+
+use crate::overlay::{ISLAND, Seen, WINDOW, key, play};
+use crate::{Folder, alive, pairs};
+
+// ---- growing ----
+
+const NOTCH: Rect = [645.0, 0.0, 179.0, 32.0];
+const FRAME: Rect = [165.0, 100.0, 1140.0, 780.0];
+
+#[test]
+fn growing_starts_at_the_island_and_ends_at_the_window() {
+    let (width, height) = (1470.0, 956.0);
+    for (from, to) in [(NOTCH, FRAME), (FRAME, NOTCH), ([0.1, 0.2, 0.3, 0.7], FRAME)] {
+        assert_eq!(grow(from, to, 0.0), from);
+        assert_eq!(grow(from, to, 1.0), to);
+        assert_eq!((grow(from, to, -1.0), grow(from, to, 7.0)), (from, to), "never beyond");
+        let mut before = from;
+        for step in 1..=100 {
+            let now = grow(from, to, step as f32 / 100.0);
+            let [x, y, w, h] = now;
+            assert!(x >= -0.01 && y >= -0.01, "{now:?}");
+            assert!(x + w <= width + 0.01 && y + h <= height + 0.01, "{now:?}");
+            // each edge goes one way
+            for n in 0..4 {
+                assert!((now[n] - before[n]) * (to[n] - from[n]) >= 0.0, "{before:?} {now:?}");
+            }
+            before = now;
+        }
+    }
+}
+
+/// The island in a window of the size of the screen, as it is while it grows.
+struct Shape {
+    island: Runtime<IslandScreen>,
+    told: Arc<Mutex<Vec<String>>>,
+}
+
+impl Shape {
+    fn new(still: bool) -> Shape {
+        let told = Arc::new(Mutex::new(vec![]));
+        let tell = told.clone();
+        let screen = IslandScreen::new(
+            (179.0, 32.0),
+            true,
+            Box::new(move |what| {
+                tell.lock().unwrap().push(format!("{what:?}"));
+            }),
+        );
+        let spec = AppSpec {
+            fonts: look::FONTS,
+            families: look::FAMILIES,
+            poll: Some(island::poll),
+            ..AppSpec::without_init("island", (1470.0, 956.0), island::view)
+        };
+        let mut island = spec
+            .with_state(screen)
+            .headless_runtime((1470.0, 956.0), Env::new(false, 2.0));
+        island.set_system_reduced_motion(still);
+        island.frame(0.0);
+        Shape { island, told }
+    }
+
+    fn told(&self) -> Vec<String> {
+        std::mem::take(&mut self.told.lock().unwrap())
+    }
+
+    /// Where the shape is, if there is one, and how much of it is seen.
+    fn at(&self) -> Option<(Rect, f32)> {
+        self.island.state.grown()
+    }
+}
+
+#[test]
+fn the_shape_grows_to_the_window_and_goes_when_that_has_come() {
+    let mut s = Shape::new(false);
+    assert_eq!(s.at(), None);
+    s.island.update(|s, tx| s.opens(FRAME, 1470.0, tx));
+    s.island.frame(0.0);
+    let Some((start, seen)) = s.at() else {
+        panic!("it grows")
+    };
+    assert_eq!((start, seen), (NOTCH_IN_THE_MIDDLE, 1.0));
+    s.island.frame(OPENS / 2.0);
+    let Some((half, _)) = s.at() else { panic!("it grows") };
+    assert!(
+        half[2] > start[2] && half[2] < FRAME[2] && half[3] < FRAME[3],
+        "{half:?}"
+    );
+    assert!(s.told().is_empty(), "the window does not come before it is there");
+    s.island.frame(OPENS / 2.0 + 0.01);
+    assert_eq!(s.at(), Some((FRAME, 1.0)));
+    assert_eq!(s.told(), ["Grown"]);
+    s.island.frame(0.2);
+    assert_eq!(s.at(), Some((FRAME, 1.0)), "it stays until the window is seen");
+    s.island.update(|s, _| s.uncover());
+    s.island.frame(0.01);
+    s.island.frame(0.06);
+    let Some((at, seen)) = s.at() else { panic!("it fades") };
+    assert!(at == FRAME && seen > 0.0 && seen < 1.0, "{at:?} {seen}");
+    s.island.frame(0.5);
+    s.island.frame(0.01);
+    assert_eq!(s.at(), None);
+    assert_eq!(s.told(), ["Settled"]);
+}
+
+const NOTCH_IN_THE_MIDDLE: Rect = [645.5, 0.0, 179.0, 32.0];
+
+/// A window that does not come must not leave a black shape over the whole screen.
+#[test]
+fn the_shape_goes_also_when_no_window_comes() {
+    let mut s = Shape::new(false);
+    s.island.update(|s, tx| s.opens(FRAME, 1470.0, tx));
+    for _ in 0..40 {
+        s.island.frame(0.1);
+    }
+    assert_eq!(s.at(), None);
+    assert_eq!(s.told(), ["Grown", "Settled"]);
+}
+
+#[test]
+fn the_shape_covers_the_window_before_it_folds() {
+    let mut s = Shape::new(false);
+    s.island.update(|s, tx| s.folds(FRAME, 1470.0, tx));
+    s.island.frame(0.0);
+    assert_eq!(s.at(), Some((FRAME, 1.0)));
+    assert!(s.told().is_empty(), "the window stays until the shape is over it");
+    let screen = s.island.core_mut();
+    for id in screen.take_after_presented() {
+        screen.answer_after_presented(id, rune::PresentedOutcome::Presented(None));
+    }
+    s.island.frame(0.0);
+    assert_eq!(s.told(), ["Covered"]);
+    s.island.frame(FOLDS / 2.0);
+    let Some((half, _)) = s.at() else { panic!("it folds") };
+    assert!(half[2] < FRAME[2] && half[2] > 179.0, "{half:?}");
+    s.island.frame(FOLDS);
+    s.island.frame(0.01);
+    assert_eq!(s.at(), None);
+    assert_eq!(s.told(), ["Settled"]);
+}
+
+/// While the display sleeps nothing comes to the screen, and the window closes all the same.
+#[test]
+fn a_shape_that_nobody_sees_still_closes_the_window() {
+    let mut s = Shape::new(false);
+    s.island.update(|s, tx| s.folds(FRAME, 1470.0, tx));
+    for _ in 0..20 {
+        s.island.frame(0.1);
+    }
+    assert_eq!(s.told(), ["Covered", "Settled"]);
+    assert_eq!(s.at(), None);
+}
+
+#[test]
+fn with_reduce_motion_nothing_moves_and_it_fades() {
+    let mut s = Shape::new(true);
+    s.island.update(|s, tx| s.opens(FRAME, 1470.0, tx));
+    s.island.frame(0.0);
+    assert_eq!(s.at(), Some((FRAME, 0.0)));
+    s.island.frame(FADES / 2.0);
+    let Some((at, seen)) = s.at() else {
+        panic!("it fades in")
+    };
+    assert!(at == FRAME && seen > 0.2 && seen < 0.8, "{at:?} {seen}");
+    s.island.frame(FADES / 2.0 + 0.01);
+    assert_eq!(s.told(), ["Grown"]);
+    let mut s = Shape::new(true);
+    s.island.update(|s, tx| s.folds(FRAME, 1470.0, tx));
+    s.island.frame(0.0);
+    s.island.frame(0.31);
+    s.told();
+    s.island.frame(0.0);
+    s.island.frame(FADES / 2.0);
+    let Some((at, seen)) = s.at() else {
+        panic!("it fades out")
+    };
+    assert!(at == FRAME && seen > 0.2 && seen < 0.8, "{at:?} {seen}");
+}
+
+// ---- where the window is ----
+
+fn screen(display: u32, x: f64, main: bool) -> Screen {
+    Screen {
+        display,
+        bounds: [x, 0.0, 1470.0, 956.0],
+        work: [x, 33.0, 1470.0, 860.0],
+        main,
+        notch: None,
+    }
+}
+
+#[test]
+fn the_window_comes_where_it_was_or_in_the_middle_of_the_screen_of_the_island() {
+    let screens = [screen(1, 0.0, true), screen(2, 1470.0, false)];
+    let at = Place {
+        display: 1,
+        center_x: 735.0,
+        notch: None,
+    };
+    let middle = [165.0, 73.0, 1140.0, 780.0];
+    assert_eq!(frame(None, &screens, &at), middle);
+    for kept in [[40.0, 60.0, 900.0, 600.0], [1600.0, 100.0, 1140.0, 780.0]] {
+        assert_eq!(frame(Some(kept), &screens, &at), kept, "also on the other screen");
+    }
+    // the other screen is gone: its size stays
+    let [x, y, w, h] = frame(Some([1600.0, 100.0, 900.0, 600.0]), &screens[..1], &at);
+    assert_eq!((w, h), (900.0, 600.0));
+    assert!(x >= 0.0 && x + w <= 1470.0 && y >= 33.0 && y + h <= 893.0);
+    // a bar that nobody can take hold of
+    let [_, y, ..] = frame(Some([40.0, 940.0, 900.0, 600.0]), &screens, &at);
+    assert!((33.0..893.0).contains(&y));
+    // neither too small nor larger than the screen
+    let [.., w, h] = frame(Some([40.0, 60.0, 10.0, 10.0]), &screens, &at);
+    assert!(w >= 720.0 && h >= 480.0);
+    let [.., w, h] = frame(Some([0.0, 33.0, 9000.0, 9000.0]), &screens, &at);
+    assert_eq!((w, h), (1470.0, 860.0));
+}
+
+// ---- the settings ----
+
+fn kept(folder: &str) -> Kept {
+    Kept {
+        settings: Settings {
+            folder: folder.into(),
+            every: true,
+            made: true,
+        },
+        window: Some([40.0, 60.5, 900.0, 600.0]),
+    }
+}
+
+fn defaults() -> Kept {
+    Kept {
+        settings: Settings {
+            folder: "/home/me/Waja".into(),
+            every: false,
+            made: false,
+        },
+        window: None,
+    }
+}
+
+#[test]
+fn settings_come_back_as_they_were_kept() {
+    let folder = Folder::new();
+    let work = folder.file("งาน ของฉัน");
+    std::fs::create_dir(&work).unwrap();
+    let path = folder.file("Application Support/Waja/settings.json");
+    let kept = kept(work.to_str().unwrap());
+    keep::write(&path, &kept).unwrap();
+    assert_eq!(keep::read(&path, "/home/me/Waja"), kept);
+    let mode = |path: &PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o600, "only for the user");
+    // again, over the first one, and nothing is left beside it
+    let other = Kept { window: None, ..kept };
+    keep::write(&path, &other).unwrap();
+    assert_eq!(keep::read(&path, "/home/me/Waja"), other);
+    let names = std::fs::read_dir(path.parent().unwrap()).unwrap();
+    assert_eq!(names.count(), 1);
+    assert_eq!(mode(&path), 0o600);
+}
+
+#[test]
+fn broken_settings_are_defaults() {
+    let folder = Folder::new();
+    let path = folder.file("settings.json");
+    assert_eq!(keep::read(&path, "/home/me/Waja"), defaults(), "there is none yet");
+    for text in [
+        "",
+        "{",
+        "[]",
+        "7",
+        "null",
+        "\u{0}",
+        r#"{"folder":"/x""#,
+        r#"{"folder":7,"every":"yes","made":1}"#,
+    ] {
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(keep::read(&path, "/home/me/Waja"), defaults(), "{text:?}");
+        assert_eq!(folder.read("settings.json"), text, "it is left as it is");
+    }
+    std::fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
+    assert_eq!(keep::read(&path, "/home/me/Waja"), defaults());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(keep::read(&path, "/home/me/Waja"), defaults());
+}
+
+#[test]
+fn what_is_not_known_in_the_settings_does_no_harm() {
+    let folder = Folder::new();
+    let path = folder.file("settings.json");
+    let work = folder.0.display();
+    let text =
+        |window: &str| format!(r#"{{"folder":"{work}","made":true,"every":true,"voice":{{"a":1}},"window":{window}}}"#);
+    let read = |window: &str| {
+        std::fs::write(&path, text(window)).unwrap();
+        keep::read(&path, "/home/me/Waja")
+    };
+    let good = read(r#"{"x":1,"y":2,"width":900,"height":600,"more":true}"#);
+    assert_eq!(good.settings.folder, work.to_string());
+    assert!(good.settings.made && good.settings.every);
+    assert_eq!(good.window, Some([1.0, 2.0, 900.0, 600.0]));
+    for window in ["7", r#"{"x":1}"#, r#"{"x":1,"y":2,"width":"a","height":3}"#, "null"] {
+        let kept = read(window);
+        assert_eq!((kept.window, kept.settings.made), (None, true), "{window}");
+    }
+}
+
+/// It may be on a disk that is not there any more. The user is asked again, and it is made again.
+#[test]
+fn a_folder_that_is_gone_is_confirmed_again() {
+    let folder = Folder::new();
+    let path = folder.file("settings.json");
+    let gone = folder.file("gone").display().to_string();
+    keep::write(&path, &kept(&gone)).unwrap();
+    let read = keep::read(&path, "/home/me/Waja").settings;
+    assert_eq!((read.folder, read.made, read.every), (gone, false, true));
+}
+
+// ---- the program waja ----
+
+#[test]
+fn another_version_of_waja_is_not_used() {
+    let folder = Folder::new();
+    let old = folder.script("old", "echo 'waja pipe 1'");
+    assert!(check(&old).is_err());
+    assert!(check(&folder.file("missing")).is_err());
+    let good = folder.script("good", "echo 'waja pipe 2'");
+    assert_eq!(check(&good), Ok(()));
+    // the window says so, and there is no island, whatever is pressed
+    let script = json!([
+        { "t": 1.0, "shortcut": "alt+space" },
+        { "t": 2.0, "window": WINDOW, "type": "key", "name": "a" },
+    ]);
+    let broken = |window: &str| {
+        let app = overlay::app(defaults().settings, "/waja".into(), "/home/me".into(), clock());
+        overlay::broken(&app.handle());
+        play(window, app, &script, 3.0)
+    };
+    let seen = broken(WINDOW);
+    assert!(seen.words.contains(&words::WAJA_BROKEN.to_string()), "{:?}", seen.words);
+    assert!(
+        !seen.keys.contains(&"message".to_string()),
+        "nothing can be sent: {:?}",
+        seen.keys
+    );
+    let seen = broken(ISLAND);
+    assert!(!seen.words.contains(&words::TELL_HINT.to_string()), "{:?}", seen.words);
+    assert!(!seen.keys.contains(&"island".to_string()), "{:?}", seen.keys);
+}
+
+/// Only who makes the app can name another program.
+#[test]
+fn a_named_program_is_for_debug_builds() {
+    let folder = Folder::new();
+    let app = folder.file("Waja.app/Contents/MacOS/Waja");
+    let bundled = folder.file("Waja.app/Contents/Helpers/waja");
+    assert_eq!(program(&app, None), bundled);
+    let named = folder.file("mine/waja");
+    let taken = program(&app, Some(named.clone()));
+    assert_eq!(taken, if cfg!(debug_assertions) { named } else { bundled });
+}
+
+// ---- the end ----
+
+/// The desk with programs that really run.
+struct Real {
+    shell: Shell,
+    desk: Desk,
+    events: mpsc::Receiver<Event>,
+    began: Instant,
+}
+
+impl Real {
+    fn new(program: PathBuf, folder: &Folder) -> Real {
+        let (sent, events) = mpsc::channel();
+        let settings = Settings {
+            folder: folder.0.display().to_string(),
+            every: false,
+            made: true,
+        };
+        let mut real = Real {
+            shell: Shell::new(settings, "/waja".into()),
+            desk: Desk::new(Arc::new(move |event| drop(sent.send(event))), String::new()),
+            events,
+            began: Instant::now(),
+        };
+        let env = pairs(&[("PATH", "/usr/bin:/bin")]);
+        let now = real.now();
+        real.desk
+            .begin(Arc::new(Processes::new(program, env)), &mut real.shell, now);
+        real
+    }
+
+    fn now(&self) -> f64 {
+        self.began.elapsed().as_secs_f64()
+    }
+
+    fn act(&mut self, action: Action) -> Vec<Do> {
+        let now = self.now();
+        self.desk.on(&mut self.shell, Event::User(action), now)
+    }
+
+    /// Lives as the app does, until `done`, and gives what was to be done.
+    fn until(&mut self, mut done: impl FnMut(&Shell, &[Do]) -> bool) -> Vec<Do> {
+        let mut all = vec![];
+        while !done(&self.shell, &all) {
+            assert!(self.began.elapsed() < crate::LIMIT, "it takes too long");
+            if let Ok(event) = self.events.recv_timeout(Duration::from_millis(10)) {
+                let now = self.now();
+                all.extend(self.desk.on(&mut self.shell, event, now));
+            }
+            let now = self.now();
+            all.extend(self.desk.due(&mut self.shell, now));
+        }
+        all
+    }
+}
+
+/// Answers the questions of the app at its start, and is a chat that works.
+const CHAT: &str = r#"
+case "$1" in
+query)
+    case "$2" in
+    setup) echo '{"setup":{"provider":"ollama","model":"m","url":"","key":"not_needed","ready":true}}' ;;
+    chats) echo '{"chats":[]}' ;;
+    esac
+    exit ;;
+esac
+read -r line
+echo '{"turn":{"why":"message"}}'
+"#;
+
+#[test]
+fn quitting_ends_every_program_within_four_seconds() {
+    let folder = Folder::new();
+    // the second chat does not listen: neither to the end of its input nor to a signal it can refuse
+    let chat = format!(
+        r#"{CHAT}
+if mkdir "$here/second" 2>/dev/null; then echo $$ > "$here/deaf"; trap '' TERM HUP INT; while :; do sleep 0.2; done; fi
+while read -r line; do :; done"#
+    );
+    let waja = folder.script("waja", &chat);
+    let mut real = Real::new(waja, &folder);
+    real.until(|shell, _| shell.setup().is_some());
+    for text in ["one", "two", "three"] {
+        real.act(Action::NewChat {
+            from: From::Window,
+            cwd: None,
+        });
+        let slot = real.shell.shown();
+        real.act(Action::Type {
+            slot,
+            text: text.into(),
+        });
+        real.act(Action::Send { from: From::Window });
+    }
+    let working = |shell: &Shell| shell.chats().iter().filter(|chat| chat.turn.is_some()).count();
+    real.until(|shell, _| working(shell) == 3);
+    let asked = real.act(Action::AskQuit);
+    assert!(
+        asked.contains(&Do::AskToQuit(3)) && asked.contains(&Do::Window),
+        "{asked:?}"
+    );
+    assert!(!asked.contains(&Do::Quit));
+    let pids = folder.pids();
+    let start = Instant::now();
+    let mut all = real.act(Action::Quit);
+    assert!(all.contains(&Do::Leave), "nothing is seen of it any more: {all:?}");
+    all.extend(real.until(|_, all| all.contains(&Do::Quit)));
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    let deaf = folder.read("deaf");
+    assert!(pids.contains(&deaf.trim().to_string()));
+    for pid in pids {
+        assert!(!alive(&pid), "{pid} is gone");
+    }
+}
+
+// ---- the log ----
+
+#[test]
+fn the_log_holds_kinds_and_times_only() {
+    let folder = Folder::new();
+    let path = folder.file("Logs/Waja.log");
+    let settings = Settings {
+        folder: "/home/ความลับ".into(),
+        every: false,
+        made: true,
+    };
+    let mut shell = Shell::new(settings, "/waja".into());
+    let mut desk = Desk::new(Arc::new(|_| {}), "/home/ความลับ".into());
+    desk.log(Log::new(path.clone()));
+    let secret = "ความลับ";
+    let user = [
+        Action::TypeIsland { text: secret.into() },
+        Action::Send { from: From::Island },
+        Action::Type {
+            slot: None,
+            text: secret.into(),
+        },
+        Action::SetKey {
+            provider: "litellm".into(),
+            key: Secret::new("sk-Zq81-tiger".into()),
+        },
+        Action::SetProvider {
+            name: "custom".into(),
+            url: "http://tiger.example".into(),
+        },
+        Action::Rename {
+            chat: "a1".into(),
+            title: secret.into(),
+        },
+        Action::Trust {
+            folder: "/home/ความลับ".into(),
+            on: true,
+        },
+        Action::OpenLink {
+            url: "https://tiger.example/".into(),
+        },
+        Action::Page(Page::Chat),
+    ];
+    let mut now = 0.0;
+    for action in user {
+        now += 1.0;
+        desk.on(&mut shell, Event::User(action), now);
+    }
+    let ask = r#"{"ask":{"id":4,"step":1,"tool":"terminal","args":{"command":"rm ความลับ"},"cwd":"/w/tiger","reason":"change"}}"#;
+    let lines = [
+        r#"{"session":{"id":"tiger","protocol":2,"features":[]}}"#,
+        r#"{"turn":{"why":"message"}}"#,
+        ask,
+        r#"{"assistant":{"text":"ความลับ"}}"#,
+        r#"{"done":{}}"#,
+    ];
+    for line in lines {
+        let what = Incoming::Message(decode_from(line).expect(line));
+        desk.on(&mut shell, Event::Incoming { slot: 1, what }, now);
+    }
+    let gone = Incoming::Gone {
+        said: Some(secret.into()),
+    };
+    desk.on(&mut shell, Event::Incoming { slot: 1, what: gone }, now);
+    let result = Err(secret.to_string());
+    desk.on(&mut shell, Event::Called { call: 1, result }, now);
+    let text = folder.read("Logs/Waja.log");
+    for word in ["ความลับ", "tiger", "rm", "/home", "/w", "a1", "litellm", "custom"] {
+        assert!(!text.contains(word), "{word} in {text}");
+    }
+    for kind in ["send", "set key", "incoming ask", "incoming gone", "called: failed"] {
+        assert!(text.lines().any(|line| line.ends_with(kind)), "{kind} in {text}");
+    }
+    let form = |line: &str| {
+        let (time, kind) = line.split_at(24);
+        time.ends_with('Z')
+            && time.chars().all(|c| c.is_ascii_digit() || "-:.TZ".contains(c))
+            && kind.chars().all(|c| c.is_ascii_lowercase() || " :".contains(c))
+    };
+    assert!(text.lines().all(form), "{text}");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn the_time_is_told_in_the_usual_way() {
+    for (seconds, told) in [
+        (0, "1970-01-01T00:00:00.000Z"),
+        (951_782_399, "2000-02-28T23:59:59.000Z"),
+        (951_782_400, "2000-02-29T00:00:00.000Z"),
+        (1_798_761_599, "2026-12-31T23:59:59.000Z"),
+        (1_798_761_600, "2027-01-01T00:00:00.000Z"),
+    ] {
+        assert_eq!(log::time(UNIX_EPOCH + Duration::from_secs(seconds)), told);
+    }
+}
+
+#[test]
+fn the_log_begins_anew_before_it_is_too_large() {
+    let folder = Folder::new();
+    let path = folder.file("Waja.log");
+    std::fs::write(&path, "x".repeat(1_000_000 - 40)).unwrap();
+    let mut log = Log::new(path.clone());
+    let size = || std::fs::metadata(&path).unwrap().len();
+    log.say("started");
+    assert!(size() > 999_900, "there was room for one line: {}", size());
+    log.say("started");
+    assert!(size() < 100, "{}", size());
+    // one that nobody can write stops nothing
+    Log::new(folder.file("Waja.log/below/a/file")).say("started");
+}
+
+// ---- the whole app ----
+
+/// As in `overlay.rs`, it runs ahead of the script.
+fn clock() -> overlay::Clock {
+    let began = Instant::now();
+    Box::new(move || began.elapsed().as_secs_f64() * 100.0)
+}
+
+/// The app with the demo, as it keeps its files in `folder`.
+fn app(folder: &Folder, window: Option<[f64; 4]>) -> rune::App<waja_app::Screen> {
+    let settings = Settings {
+        folder: "/home/me/Waja".into(),
+        every: false,
+        made: true,
+    };
+    let app = overlay::app(settings, "/waja".into(), "/home/me".into(), clock());
+    let files = Files {
+        settings: folder.file("settings.json"),
+        log: Log::new(folder.file("Waja.log")),
+        window,
+    };
+    overlay::files(&app.handle(), files);
+    overlay::begin(&app.handle(), Arc::new(waja_app::demo::Demo));
+    app
+}
+
+/// Whether a window is seen, and where it is.
+fn window(seen: &Seen, key: &str) -> (bool, Value) {
+    let tree: Value = serde_json::from_str(&seen.tree).unwrap();
+    let all = tree["windows"].as_array().unwrap().clone();
+    let one = all.into_iter().find(|window| window["key"] == key).expect(key);
+    (one["visible"] == true, one["frame"].clone())
+}
+
+#[test]
+fn the_window_opens_from_the_island_and_closes_into_it() {
+    let folder = Folder::new();
+    let place = [100.0, 50.0, 900.0, 600.0];
+    let script = json!([
+        { "t": 1.0, "shortcut": "alt+space" },
+        { "t": 2.0, "window": ISLAND, "type": "tap", "key": "open-app" },
+        { "t": 5.0, "window": WINDOW, "close_request": true },
+        { "t": 7.0, "window": WINDOW, "reopen": true },
+    ]);
+    let at = |seconds: f64| play(ISLAND, app(&folder, Some(place)), &script, seconds);
+    let before = at(1.9);
+    assert!(!window(&before, WINDOW).0);
+    for seconds in [4.5, 9.0] {
+        let open = at(seconds);
+        assert_eq!(
+            window(&open, WINDOW),
+            (true, json!(place)),
+            "where it was the last time"
+        );
+        assert!(!open.keys.contains(&"grows".to_string()), "and the shape is gone");
+        let [.., high] = frame_of(&window(&open, ISLAND).1);
+        assert!(high < 100.0, "the overlay is small again: {high}");
+    }
+    let closed = at(6.5);
+    assert!(!window(&closed, WINDOW).0);
+    assert!(!closed.keys.contains(&"grows".to_string()));
+}
+
+fn frame_of(value: &Value) -> [f64; 4] {
+    serde_json::from_value(value.clone()).unwrap()
+}
+
+/// What was set and where the window was is there the next time.
+#[test]
+fn the_app_keeps_what_is_new_and_nothing_else() {
+    let folder = Folder::new();
+    let script = json!([
+        { "t": 1.0, "shortcut": "alt+space" },
+        { "t": 2.0, "window": ISLAND, "type": "tap", "key": "open-app" },
+        { "t": 5.0, "window": WINDOW, "close_request": true },
+    ]);
+    play(ISLAND, app(&folder, None), &json!([]), 1.0);
+    assert!(!folder.file("settings.json").exists(), "nothing is new");
+    play(ISLAND, app(&folder, None), &script, 6.5);
+    let kept: Value = serde_json::from_str(&folder.read("settings.json")).unwrap();
+    let names: Vec<&String> = kept.as_object().unwrap().keys().collect();
+    assert_eq!(names, ["folder", "every", "made", "window"]);
+    assert!(kept["window"]["width"].as_f64().unwrap() >= 720.0, "{kept}");
+    assert!(folder.read("Waja.log").lines().any(|line| line.ends_with(" page")));
+}
+
+/// Cmd+Q, the menus and the Dock all ask the app in this way.
+#[test]
+fn quitting_with_work_asks_in_the_window() {
+    let folder = Folder::new();
+    let works = [
+        json!({ "t": 1.0, "shortcut": "alt+space" }),
+        json!({ "t": 1.5, "window": ISLAND, "type": "type", "text": "ลบ build" }),
+        key(2.0, "Enter"),
+        json!({ "t": 4.0, "window": WINDOW, "quit_request": true }),
+    ];
+    let asks = words::quit_stops(1);
+    let seen = |more: &[Value], at: f64| play(WINDOW, app(&folder, None), &json!([&works[..], more].concat()), at);
+    let asked = seen(&[], 7.0);
+    assert!(window(&asked, WINDOW).0, "the window comes with the question");
+    assert!(asked.words.contains(&asks), "{:?}", asked.words);
+    let tap = |t: f64, key: &str| json!({ "t": t, "window": WINDOW, "type": "tap", "key": key });
+    let stays = seen(&[tap(7.0, "sure-not")], 8.5);
+    assert!(!stays.words.contains(&asks), "{:?}", stays.words);
+    assert!(window(&stays, WINDOW).0);
+    let goes = seen(&[tap(7.0, "quit-now")], 7.5);
+    assert!(
+        !window(&goes, WINDOW).0 && !window(&goes, ISLAND).0,
+        "nothing of it is seen"
+    );
+}
+
+/// The panel may close and open again faster than the overlay goes and comes to lose the keyboard.
+#[test]
+fn a_keyboard_that_is_wanted_while_the_overlay_is_hidden_is_asked_for_again() {
+    let mut away = Away::default();
+    assert!(away.wants_keys(), "it is there and can ask");
+    away.goes();
+    assert!(!away.is_back(), "nobody wants it");
+    away.goes();
+    assert!(!away.wants_keys(), "nobody would hear it");
+    assert!(away.is_back());
+    assert!(away.wants_keys());
+    assert!(!away.is_back(), "it was asked for");
+    // it is given back once more before the overlay has come
+    away.goes();
+    away.wants_keys();
+    away.goes();
+    assert!(!away.is_back());
+}
+
+// ---- the menu bar ----
+
+#[test]
+fn the_tray_opens_the_window_and_quits() {
+    let items: Vec<(String, String)> = tray::menu()
+        .into_iter()
+        .filter_map(|item| match item {
+            rune::TrayItem::Action { id, label, .. } => Some((id, label)),
+            _ => None,
+        })
+        .collect();
+    let ids: Vec<&str> = items.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, [tray::OPEN, tray::QUIT]);
+    assert_eq!(items[1].1, words::QUIT);
+    // the sign: something is drawn, with room around it, and the letter is left free
+    let (side, pixels) = tray::sign();
+    let solid = |x: usize, y: usize| pixels[(y * side + x) * 4 + 3] > 200;
+    assert_eq!(pixels.len(), side * side * 4);
+    assert!(solid(side / 8, side / 2) && !solid(0, 0) && !solid(side / 2, side / 4));
+    assert!(
+        solid(side / 7, side * 6 / 7) && !solid(side * 6 / 7, side * 6 / 7),
+        "it hangs to the left"
+    );
+}

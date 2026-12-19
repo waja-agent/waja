@@ -2,6 +2,7 @@
 //! its own and with no environment but the one the test names.
 
 mod desk;
+mod life;
 mod overlay;
 mod path;
 mod process;

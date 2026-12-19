@@ -27,6 +27,12 @@ pub fn waja(app: &Path) -> PathBuf {
     }
 }
 
+/// The `waja` that the app runs. Who makes the app can name another one in `WAJA_PROGRAM`; a build for
+/// others does not take it.
+pub fn program(app: &Path, named: Option<PathBuf>) -> PathBuf {
+    named.filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| waja(app))
+}
+
 /// What the shell runs. Its files may print anything around it, but not this mark.
 const ASK: &str = r#"printf "\036%s\036" "$PATH""#;
 const MARK: u8 = 0x1e;

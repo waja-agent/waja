@@ -293,6 +293,11 @@ impl Shell {
         self.leads
     }
 
+    /// Whether the app is about to end: every chat was told to close, and nothing begins any more.
+    pub fn ends(&self) -> bool {
+        self.quit != Quit::No
+    }
+
     // ---- what happens ----
 
     /// When an [`Event::Tick`] does something next, though nothing else happens, so that the host

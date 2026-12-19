@@ -11,7 +11,7 @@ use waja_protocol::FromWaja;
 use super::island::{IslandScreen, Shown};
 use super::setup::SetUp;
 use super::sure::{Menu, Naming, Sure};
-use super::{chat, island_scenes, needs, setup, sheet, side, sure, window_scenes as scenes};
+use super::{broken, chat, island_scenes, needs, setup, sheet, side, sure, window_scenes as scenes};
 use crate::card;
 use crate::chat::{From, Slot};
 use crate::island::FRESH;
@@ -37,6 +37,8 @@ pub struct Screen {
     pub host: Option<Box<dyn Host>>,
     /// Whether the shortcut that opens the panel works, and why not. `None` where there is none.
     pub shortcut: Option<Result<(), String>>,
+    /// Whether the files of the app do not belong together. Then the window says so and nothing else.
+    pub broken: bool,
     /// The folder that is written as `~`.
     pub home: String,
     pub(super) field: Field,
@@ -119,6 +121,7 @@ pub const SCENES: &[Scene] = &[
     ("island-ask-facts", |s| s.island(island_scenes::ask_facts())),
     ("island-ask-title", |s| s.island(island_scenes::ask_title())),
     ("island-ask-secret", |s| s.island(island_scenes::ask_secret())),
+    ("island-ask-called", |s| s.island(island_scenes::ask_called())),
     ("island-say", |s| s.island(island_scenes::say())),
     ("island-say-failed", |s| s.island(island_scenes::say_failed())),
     ("island-panel", |s| s.island(island_scenes::panel())),
@@ -158,6 +161,8 @@ pub const SCENES: &[Scene] = &[
     ("window-settings", scenes::settings),
     ("window-settings-failed", scenes::settings_failed),
     ("window-settings-key", scenes::settings_key),
+    ("window-quit", scenes::quit),
+    ("window-broken", |s| s.broken = true),
     ("window-answer-760", scenes::answer),
     ("window-works-760", scenes::works),
     ("window-answer-360", scenes::answer),
@@ -191,6 +196,7 @@ impl Screen {
             picture: Picture::None,
             host,
             shortcut: None,
+            broken: false,
             home,
             field: Field::default(),
             at_end: true,
@@ -426,6 +432,7 @@ pub fn window(s: &Screen, cx: &mut Cx<Screen>) -> El {
     let look = s.look.of(cx.system_dark());
     look.window.begin(cx);
     let page = match &s.picture {
+        Picture::None if s.broken => broken::page(&look.window),
         Picture::None => app(s, look, cx),
         Picture::Parts => sheet::view(look),
         Picture::Island(island) => {

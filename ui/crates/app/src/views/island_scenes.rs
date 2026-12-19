@@ -190,6 +190,14 @@ pub fn ask_secret() -> Shown {
     })
 }
 
+/// The user has called the keyboard to it.
+pub fn ask_called() -> Shown {
+    Shown {
+        called: true,
+        ..ask_short()
+    }
+}
+
 pub fn say() -> Shown {
     let card = Card::Say(Said {
         slot: 1,
@@ -282,6 +290,7 @@ pub fn screen(shown: Shown) -> IslandScreen {
         s.draft.replace_text("เพิ่มเส้นค่าเฉลี่ยในกราฟด้วย");
     }
     (s.now, s.card, s.ready) = (shown.now, shown.card, shown.ready);
+    s.called = shown.called;
     s
 }
 

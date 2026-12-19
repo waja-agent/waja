@@ -108,6 +108,7 @@ fn brief(told: &Told) -> String {
         Told::Action(action) => format!("{action:?}"),
         Told::Keys(has) => format!("keys {has}"),
         Told::Drawn(_) => "drawn".into(),
+        Told::Grown | Told::Covered | Told::Settled => format!("{told:?}"),
     }
 }
 

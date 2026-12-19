@@ -1,3 +1,4 @@
+pub mod broken;
 pub mod chat;
 pub mod island;
 pub mod island_scenes;
