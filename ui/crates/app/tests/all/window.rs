@@ -1476,6 +1476,153 @@ fn the_second_press_of_a_double_click_deletes_nothing() {
     assert!(w.says_it(words::DELETE_MEANS), "it still asks");
 }
 
+/// A question of the window before it does something.
+struct AsksFirst {
+    /// A window with a chat for it.
+    window: fn() -> Window,
+    opens: fn(&mut Window),
+    /// The button that does it, and the one that does not.
+    does_it: &'static str,
+    does_not: &'static str,
+}
+
+fn dialogs() -> [AsksFirst; 4] {
+    fn idle() -> Window {
+        let (mut w, slot) = Window::working();
+        w.says(slot, &answer("ok"));
+        w.says(slot, DONE);
+        w
+    }
+    fn working() -> Window {
+        Window::working().0
+    }
+    fn from_menu(w: &mut Window, what: &str) {
+        w.button(words::CHAT_MENU);
+        w.click("menuitem", what);
+    }
+    let to_terminal = |w: &mut Window| from_menu(w, words::TO_TERMINAL);
+    [
+        AsksFirst {
+            window: idle,
+            opens: |w| from_menu(w, words::DELETE),
+            does_it: words::DELETE,
+            does_not: words::CANCEL,
+        },
+        AsksFirst {
+            window: idle,
+            opens: to_terminal,
+            does_it: words::COPY_COMMAND,
+            does_not: words::CANCEL,
+        },
+        AsksFirst {
+            window: working,
+            opens: to_terminal,
+            does_it: words::STOP_AND_COPY,
+            does_not: words::CANCEL,
+        },
+        AsksFirst {
+            window: working,
+            opens: |w| {
+                w.rt.update(|s, _| s.ask_to_quit(1));
+                w.frame();
+            },
+            does_it: words::QUIT_NOW,
+            does_not: words::QUIT_NOT,
+        },
+    ]
+}
+
+/// Brings the ring to a button, as somebody does who has no mouse.
+fn tab_to(w: &mut Window, name: &str) {
+    for _ in 0..8 {
+        let focused = w.all().into_iter().find(|e| e.focused && e.role == "button");
+        if focused.and_then(|e| e.accessible_name).as_deref() == Some(name) {
+            return;
+        }
+        w.key(Key::Tab);
+    }
+    panic!("no Tab leads to {name}");
+}
+
+fn space() -> Key {
+    Key::Text(" ".into())
+}
+
+#[test]
+fn a_dialog_is_answered_with_the_keyboard() {
+    for key in [Key::Enter, space()] {
+        for asks in dialogs() {
+            let AsksFirst {
+                opens,
+                does_it,
+                does_not,
+                ..
+            } = asks;
+            let mut w = (asks.window)();
+            // the button that does nothing has the keyboard first
+            opens(&mut w);
+            w.settle();
+            w.did();
+            w.key(key.clone());
+            w.settle();
+            assert!(w.did().is_empty() && !w.has_button(does_not), "{does_it}: {key:?}");
+            opens(&mut w);
+            tab_to(&mut w, does_it);
+            w.wait(0.5);
+            w.did();
+            w.key(key.clone());
+            let once = brief(&w.did());
+            assert!(!once.is_empty(), "{does_it}: {key:?} does it");
+            w.settle();
+            assert!(!w.has_button(does_it), "{does_it}: it does not ask any more");
+            w.did();
+            w.key(key.clone());
+            assert!(w.did().is_empty(), "{does_it}: {key:?} does it once");
+        }
+    }
+}
+
+/// A key is a press like any other, so what comes right behind it was not meant for the question.
+#[test]
+fn a_dialog_takes_no_press_right_after_another() {
+    let press = |w: &mut Window, key: &Option<Key>, name: &str| match key {
+        Some(key) => w.key(key.clone()),
+        None => w.click("button", name),
+    };
+    let ways = [Some(Key::Enter), Some(space()), None];
+    for asks in dialogs() {
+        let AsksFirst { opens, does_it, .. } = asks;
+        let mut refused = 0;
+        for first in &ways {
+            for then in &ways {
+                let mut w = (asks.window)();
+                // at some time the first one comes too early, and the second one by itself would not
+                for frames in (2..40).step_by(3) {
+                    opens(&mut w);
+                    tab_to(&mut w, does_it);
+                    for _ in 0..frames {
+                        w.frame();
+                    }
+                    w.did();
+                    press(&mut w, first, does_it);
+                    if w.did().is_empty() {
+                        w.wait(0.05);
+                        press(&mut w, then, does_it);
+                        let did = brief(&w.did());
+                        assert!(did.is_empty(), "{does_it}: {first:?}, {then:?} after {frames}: {did:?}");
+                        refused += 1;
+                        w.key(Key::Escape);
+                        w.settle();
+                    } else {
+                        break; // it was long enough, and later ones are too
+                    }
+                }
+            }
+        }
+        assert!(refused >= 9, "{does_it}: {refused}");
+    }
+}
+
 #[test]
 fn the_way_to_the_terminal_says_first_that_nothing_is_asked_there() {
     let (mut w, slot) = Window::working();

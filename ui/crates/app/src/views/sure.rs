@@ -348,7 +348,8 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                 .child(cancel.key("sure-not")) // the first one gets the keyboard
                 .child(s.careful(does_it, key, None)),
         );
-    let body = still::hears::<Screen>(body);
+    // a dialog keeps its presses and its keys to itself
+    let body = still::hears_keys::<Screen>(still::hears::<Screen>(body));
     Dialog::alert("sure", title)
         .open(true)
         .fit()
