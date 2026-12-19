@@ -12,3 +12,4 @@ pub const WAJA_NOT_UNDERSTOOD: &str = "อ่านคำตอบของ waja
 pub const ONE_LINE: &str = "ข้อความนี้ต้องอยู่ในบรรทัดเดียว";
 pub const FOLDER_NOT_THERE: &str = "เปิดโฟลเดอร์ที่จะทำงานไม่ได้";
 pub const TITLE_TOO_LONG: &str = "ชื่อแชทยาวได้ไม่เกิน 80 ตัวอักษร";
+pub const TITLE_EMPTY: &str = "ชื่อแชทว่างไม่ได้";

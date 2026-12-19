@@ -106,7 +106,8 @@ pub trait Port: Send + Sync {
     /// Opens a chat. What it says goes to `sink`, which may be called before this returns. An error
     /// says why the program cannot be started; nothing goes to `sink` then.
     fn open(&self, open: Open, sink: Sink) -> Result<Box<dyn Link>, String>;
-    /// Runs a command in the folder `cwd` and returns at once. `done` is called once, whatever
-    /// happens, and may be called before this returns.
+    /// Runs a command in the folder `cwd` and returns at once. Those that change something, all but
+    /// [`Call::Query`], run one after another, in the order they were called. `done` is called once,
+    /// whatever happens, and may be called before this returns.
     fn call(&self, call: Call, cwd: &str, done: Done);
 }

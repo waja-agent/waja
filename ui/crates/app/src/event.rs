@@ -43,6 +43,10 @@ pub enum Action {
         slot: Option<Slot>,
         text: String,
     },
+    /// The text of the field of the island is this now.
+    TypeIsland {
+        text: String,
+    },
     /// Sends what was typed: from the island to the chat of
     /// [`island_chat`](crate::shell::Shell::island_chat), from the window to the one it shows, and
     /// to a new one when there is none.
@@ -63,6 +67,20 @@ pub enum Action {
     /// Shows a saved chat in the window.
     Pick {
         chat: String,
+    },
+    /// Shows a chat that the app has, also one that `waja` does not know yet.
+    Show {
+        slot: Slot,
+    },
+    /// Gives another folder to a chat that `waja` does not know yet.
+    SetChatFolder {
+        slot: Slot,
+        path: String,
+    },
+    /// Ends the program of a chat that has old settings, whatever runs in its terminals. The next
+    /// message starts one with the new ones.
+    Renew {
+        slot: Slot,
     },
     Answer {
         slot: Slot,
@@ -133,7 +151,9 @@ pub enum Effect {
     Close {
         slot: Slot,
     },
-    /// Runs a short command in the folder `cwd` and gives its answer back as [`Event::Called`].
+    /// Runs a short command in the folder `cwd` and gives its answer back as [`Event::Called`]. Those
+    /// that change something run in the order given, as [`Port::call`](crate::port::Port::call) does
+    /// it: a key is not kept here, so it cannot wait here.
     Call {
         call: u64,
         what: Call,

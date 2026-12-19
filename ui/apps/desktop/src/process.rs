@@ -4,6 +4,7 @@
 //! and ends when the socket is shut, also while something that the child started holds the other end
 //! and goes on. So no thread here waits for anything but the child itself, and none stays behind it.
 
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -46,8 +47,21 @@ const MOST_SAID: usize = 64 * 1024;
 /// Starts `waja` at `program` with the variables of `env` and no others.
 #[derive(Clone)]
 pub struct Processes {
-    pub program: PathBuf,
-    pub env: Vec<(String, String)>,
+    program: PathBuf,
+    env: Vec<(String, String)>,
+    changes: Arc<Mutex<Changes>>,
+}
+
+/// A short command, its folder and who gets the answer.
+type Work = (Call, String, Done);
+
+/// The commands that change something. They run one after another, in the order they were called:
+/// two of them would write the same files, and the last one called is to count.
+#[derive(Default)]
+struct Changes {
+    waiting: VecDeque<Work>,
+    /// Whether a thread runs them.
+    runs: bool,
 }
 
 impl Port for Processes {
@@ -74,24 +88,74 @@ impl Port for Processes {
     }
 
     fn call(&self, call: Call, cwd: &str, done: Done) {
-        let (processes, cwd) = (self.clone(), cwd.to_string());
-        // A thread that does not start drops what it was given, so it is given `done` once it runs.
-        let (work, given) = mpsc::channel::<(Call, Done)>();
-        let started = spawn(move || {
-            if let Ok((call, done)) = given.recv() {
-                done(processes.run(&call, &cwd, CALL));
-            }
-        });
-        match started {
-            Ok(_) => {
-                let _ = work.send((call, done));
-            }
-            Err(error) => done(Err(not_started(error))),
+        let work = (call, cwd.to_string(), done);
+        let back = if matches!(work.0, Call::Query { .. }) {
+            self.run_beside(work)
+        } else {
+            self.run_in_turn(work)
+        };
+        if let Err((done, error)) = back {
+            done(Err(not_started(error)));
         }
     }
 }
 
 impl Processes {
+    pub fn new(program: PathBuf, env: Vec<(String, String)>) -> Processes {
+        let changes = Arc::default();
+        Processes { program, env, changes }
+    }
+
+    fn work(&self, (call, cwd, done): Work) {
+        done(self.run(&call, &cwd, CALL));
+    }
+
+    /// Runs a command on a thread of its own. Without one, who gets the answer comes back.
+    fn run_beside(&self, work: Work) -> Result<(), (Done, std::io::Error)> {
+        let processes = self.clone();
+        // a thread that does not start drops what it was given, so it is given the work once it runs
+        let (sends, given) = mpsc::channel::<Work>();
+        let started = spawn(move || {
+            if let Ok(work) = given.recv() {
+                processes.work(work);
+            }
+        });
+        match started {
+            Ok(_) => {
+                let _ = sends.send(work);
+                Ok(())
+            }
+            Err(error) => Err((work.2, error)),
+        }
+    }
+
+    /// Runs a command behind those that were called before it.
+    fn run_in_turn(&self, work: Work) -> Result<(), (Done, std::io::Error)> {
+        let mut changes = self.changes.lock().unwrap_or_else(PoisonError::into_inner);
+        if !changes.runs {
+            let processes = self.clone();
+            let started = spawn(move || {
+                while let Some(work) = processes.next_change() {
+                    processes.work(work);
+                }
+            });
+            if let Err(error) = started {
+                return Err((work.2, error));
+            }
+            changes.runs = true;
+        }
+        changes.waiting.push_back(work);
+        Ok(())
+    }
+
+    /// The next command that changes something. Without one the thread that asks is done.
+    fn next_change(&self) -> Option<Work> {
+        let mut changes = self.changes.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = changes.waiting.pop_front();
+        changes.runs = next.is_some();
+        next
+    }
+
     /// Runs a short command in the folder `cwd` and gives what it printed, or why it failed. It
     /// blocks until the command has ended, for up to `limit`: then the command is ended.
     /// [`Port::call`] does the same on a thread of its own.

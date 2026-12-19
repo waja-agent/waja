@@ -1,9 +1,9 @@
 //! A [`Shell`] with a clock, and short words for what goes in and comes out.
 
-use waja_app::chat::{Chat, From, Item, Sent, Slot};
+use waja_app::chat::{self, Chat, From, Sent, Slot};
 use waja_app::port::{Call, Incoming};
 use waja_app::shell::{Action, Effect, Event, Settings, Shell};
-use waja_protocol::{ToWaja, decode_from};
+use waja_protocol::{ChatItem, FromWaja, Item, Query, ToWaja, Transcript, decode_from, encode_from, encode_query};
 
 pub const FOLDER: &str = "/home/me/Waja";
 pub const WAJA: &str = "/Applications/Waja.app/Contents/Helpers/waja";
@@ -62,16 +62,21 @@ impl Drive {
         self.on(Event::Called { call, result })
     }
 
-    /// Types a text where it is to go, and sends it.
+    /// Types a text into the field of the island or of the window.
+    pub fn types(&mut self, from: From, text: &str) -> Vec<Effect> {
+        let text = text.into();
+        self.act(match from {
+            From::Island => Action::TypeIsland { text },
+            From::Window => Action::Type {
+                slot: self.shell.shown(),
+                text,
+            },
+        })
+    }
+
+    /// Types a text and sends it.
     pub fn send(&mut self, from: From, text: &str) -> Vec<Effect> {
-        let slot = match from {
-            From::Island => self.shell.island_chat(self.now),
-            From::Window => self.shell.shown(),
-        };
-        let typed = self.act(Action::Type {
-            slot,
-            text: text.into(),
-        });
+        let typed = self.types(from, text);
         assert!(typed.is_empty(), "typing does nothing else: {typed:?}");
         self.act(Action::Send { from })
     }
@@ -103,7 +108,7 @@ impl Drive {
     /// The messages of the user in a chat, and what became of them.
     pub fn sent(&self, slot: Slot) -> Vec<(&str, Sent)> {
         let sent = self.chat(slot).items.iter().filter_map(|item| match item {
-            Item::User { text, state, .. } => Some((text.as_str(), *state)),
+            chat::Item::User { text, state, .. } => Some((text.as_str(), *state)),
             _ => None,
         });
         sent.collect()
@@ -112,7 +117,7 @@ impl Drive {
     /// The number of the message with this text.
     pub fn number(&self, slot: Slot, wanted: &str) -> u64 {
         let found = self.chat(slot).items.iter().find_map(|item| match item {
-            Item::User { id, text, .. } if text == wanted => Some(*id),
+            chat::Item::User { id, text, .. } if text == wanted => Some(*id),
             _ => None,
         });
         found.unwrap_or_else(|| panic!("no message {wanted}"))
@@ -195,3 +200,76 @@ pub fn command(effects: &[Effect], wanted: &str) -> u64 {
     });
     found.unwrap_or_else(|| panic!("no command {wanted}: {:?}", brief(effects)))
 }
+
+pub const DONE: &str = r#"{"done":{}}"#;
+pub const OK: &str = r#"{"ok":{}}"#;
+
+pub fn item(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
+    ChatItem {
+        id: id.into(),
+        title: title.into(),
+        cwd: cwd.into(),
+        updated: 1_800_000_000,
+        open,
+    }
+}
+
+pub fn chats(items: Vec<ChatItem>) -> String {
+    encode_query(&Query::Chats(items))
+}
+
+pub const SETUP: &str = r#"{"setup":{"provider":"litellm","model":"gpt-5","url":"","key":"set","ready":true}}"#;
+pub const NO_KEY: &str = r#"{"setup":{"provider":"anthropic","model":"","url":"","key":"missing","ready":false}}"#;
+pub const NO_MODEL: &str = r#"{"setup":{"provider":"litellm","model":"","url":"","key":"set","ready":false}}"#;
+
+impl Drive {
+    /// The app has begun, and `waja` has told these chats.
+    pub fn started(&mut self, items: Vec<ChatItem>) {
+        let effects = self.on(Event::Started);
+        self.answer(call(&effects, "query setup"), Ok(SETUP));
+        self.answer(call(&effects, "query chats"), Ok(&chats(items)));
+    }
+
+    pub fn pick(&mut self, id: &str) -> (Slot, Vec<Effect>) {
+        let effects = self.act(Action::Pick { chat: id.into() });
+        (self.shell.shown().expect("a chat is shown"), effects)
+    }
+}
+
+pub fn transcript(id: &str, texts: &[&str]) -> String {
+    let items: Vec<String> = texts
+        .iter()
+        .map(|text| format!(r#"{{"user":{{"text":"{text}"}}}},{{"assistant":{{"text":"re {text}"}}}}"#))
+        .collect();
+    let items = items.join(",");
+    format!(r#"{{"chat":{{"id":"{id}","title":"The {id}","cwd":"/work","items":[{items}]}}}}"#)
+}
+
+/// What `waja` has kept of a chat: a line for each piece, `user <text>` or `said <text>`.
+pub fn kept(id: &str, lines: &[&str]) -> String {
+    let piece = |line: &&str| match line.split_once(' ') {
+        Some(("user", text)) => Item::User { text: text.into() },
+        Some(("said", text)) => Item::Assistant { text: text.into() },
+        _ => panic!("user or said, not {line}"),
+    };
+    encode_query(&Query::Chat(Transcript {
+        id: id.into(),
+        title: format!("The {id}"),
+        cwd: FOLDER.into(),
+        items: lines.iter().map(piece).collect(),
+    }))
+}
+
+/// The reply of a program to the one command with this line.
+pub fn reply(effects: &[Effect], line: &str, output: &str) -> String {
+    let number = command(effects, line);
+    encode_from(&FromWaja::Reply {
+        id: number,
+        output: output.into(),
+        code: i32::from(output.starts_with("Error")),
+    })
+}
+
+pub const TURN: &str = r#"{"turn":{"why":"message"}}"#;
+pub const NOTHING: &str = "No running terminals\n";
+pub const SERVER: &str = "1  npm run dev\n";

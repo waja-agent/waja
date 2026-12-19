@@ -1,9 +1,9 @@
-//! The shell under some ten thousand events in an order nobody thought of, with a `waja` that
+//! The shell under more than ten thousand events in an order nobody thought of, with a `waja` that
 //! answers sensibly, sometimes late and sometimes not at all. The seeds are fixed.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use waja_app::chat::{From, Item, Sent, Slot, Trouble, Work};
+use waja_app::chat::{Chat, From, Item, Sent, Slot, Trouble, Work};
 use waja_app::port::{Call, Incoming};
 use waja_app::shell::{Action, Effect, Event, Page};
 use waja_protocol::{
@@ -11,7 +11,7 @@ use waja_protocol::{
     encode_query,
 };
 
-use crate::drive::Drive;
+use crate::drive::{Drive, FOLDER, NO_MODEL, NOTHING, SERVER, SETUP};
 
 /// Numbers that only look like chance.
 struct Dice(u64);
@@ -52,46 +52,81 @@ struct Program {
     /// What it said and the app has not heard yet.
     out: VecDeque<FromWaja>,
     turn: Option<Turn>,
-    queue: Vec<(u64, String)>,
+    /// What the turn took and is not kept yet: that was told, and is done a moment later.
+    taken: Vec<String>,
+    queue: VecDeque<(u64, String)>,
+    /// The messages of the queue that the turn still takes, one after another.
+    joining: usize,
     steps: u64,
     asks: u64,
+    /// Whether something runs in its terminals.
+    runs: bool,
     /// Whether the app closed it.
     closed: bool,
+    /// Whether it has to go although something runs: its folder is not trusted any more.
+    distrusted: bool,
     /// It has ended, with this reason. The app hears of it behind all it said.
     dead: Option<Option<String>>,
 }
 
-#[derive(Default)]
+/// How often the runs came to what is interesting.
+#[derive(Debug, Default)]
 struct Seen {
     died: usize,
-    lost: usize,
+    not_kept: usize,
+    not_started: usize,
     again: usize,
     elsewhere: usize,
     reopened: usize,
     closed: usize,
+    kept_for_what_runs: usize,
+    renewed: usize,
     deleted: usize,
+    taken_away: usize,
+    held: usize,
     quit: usize,
+}
+
+/// A command that runs.
+struct Running {
+    number: u64,
+    what: String,
+    /// The chat it is about.
+    chat: String,
+    changes: bool,
+    /// The answer it will give. It has looked already.
+    result: Result<String, String>,
 }
 
 struct World {
     d: Drive,
     dice: Dice,
     programs: BTreeMap<Slot, Program>,
-    /// The saved chats: what the user said in each, as far as `waja` took it.
+    /// The saved chats: the messages of the user in each, as far as `waja` has kept them.
     saved: BTreeMap<String, Vec<String>>,
     /// The chats that a terminal has open.
     terminal: BTreeSet<String>,
-    /// The calls that run, with the answer each will give.
-    calls: Vec<(u64, Result<String, String>)>,
-    /// Every text the user sent in the app, and the chat it went to.
-    texts: BTreeMap<String, Slot>,
-    taken: BTreeSet<String>,
+    calls: Vec<Running>,
+    /// Every text the user typed and did not write over, with the chat it was in last.
+    words: BTreeMap<String, Option<Slot>>,
+    typed: usize,
+    /// The texts that `waja` has kept.
+    kept: BTreeSet<String>,
+    /// Those that went with a chat.
+    deleted: BTreeSet<String>,
+    /// Those of which the app cannot know that, as the answer failed.
+    unknown: BTreeSet<String>,
     ids: u64,
     /// Whether nothing new is begun: what runs comes to its end.
     calm: bool,
     /// Whether the app was told to end. It takes nothing in from the user any more.
     quitting: bool,
     seen: Seen,
+}
+
+/// The messages in a text: `waja` makes one of those that wait in the queue together.
+fn parts(text: &str) -> impl Iterator<Item = &str> {
+    text.split("\n\n")
 }
 
 impl World {
@@ -103,8 +138,11 @@ impl World {
             saved: BTreeMap::new(),
             terminal: BTreeSet::new(),
             calls: vec![],
-            texts: BTreeMap::new(),
-            taken: BTreeSet::new(),
+            words: BTreeMap::new(),
+            typed: 0,
+            kept: BTreeSet::new(),
+            deleted: BTreeSet::new(),
+            unknown: BTreeSet::new(),
             ids: 0,
             calm: false,
             quitting: false,
@@ -128,32 +166,46 @@ impl World {
         self.on(Event::User(action));
     }
 
+    fn changes(&self, id: &str) -> bool {
+        self.calls.iter().any(|call| call.changes && call.chat == id)
+    }
+
     fn host(&mut self, effect: Effect, told: &str) {
         match effect {
             Effect::Open { slot, open } => {
+                let known = open.chat.is_some();
                 let id = open.chat.unwrap_or_else(|| {
                     self.ids += 1;
                     format!("c{}", self.ids)
                 });
                 let twice = self.programs.iter().any(|(s, p)| *s == slot || p.id == id);
                 assert!(!twice, "{told}: a second program for {slot} {id}");
-                self.seen.reopened += usize::from(self.saved.contains_key(&id));
+                assert!(!self.changes(&id), "{told}: {id} is being changed");
+                self.seen.reopened += usize::from(known);
                 let mut program = Program {
                     id: id.clone(),
                     inbox: VecDeque::new(),
                     out: VecDeque::new(),
                     turn: None,
-                    queue: vec![],
+                    taken: vec![],
+                    queue: VecDeque::new(),
+                    joining: 0,
                     steps: 0,
                     asks: 0,
+                    runs: false,
                     closed: false,
+                    distrusted: false,
                     dead: None,
                 };
                 if self.terminal.contains(&id) {
                     program.dead = Some(Some(format!("The chat {id} is open in another session")));
-                } else if self.dice.once_in(15) {
+                } else if known && !self.saved.contains_key(&id) {
+                    program.dead = Some(Some(format!("No chat with the id '{id}'")));
+                } else if self.dice.once_in(12) {
+                    self.seen.not_started += 1;
                     program.dead = Some(Some("config.json: expected value".into()));
                 } else {
+                    self.saved.entry(id.clone()).or_default(); // kept before its id is told
                     program.out.push_back(FromWaja::Session {
                         id,
                         protocol: 2,
@@ -172,15 +224,37 @@ impl World {
                 let program = self.programs.get_mut(&slot);
                 let program = program.unwrap_or_else(|| panic!("{told}: {slot} is not open to be closed"));
                 assert!(!program.closed, "{told}: {slot} is closed twice");
+                let by_user = ["ToTerminal", "Delete", "Renew", "Quit", "AskQuit"];
+                let by_user = by_user.iter().any(|action| told.starts_with(&format!("User({action}")));
+                let may = by_user || program.distrusted || !program.runs || program.dead.is_some();
+                assert!(may, "{told}: what runs in {slot} is ended without a word");
                 program.closed = true;
                 self.seen.closed += 1;
+                self.seen.renewed += usize::from(told.starts_with("User(Renew"));
             }
             Effect::Call { call, what, .. } => {
-                let answer = self.answer(&what);
-                self.calls.push((call, answer));
+                let (chat, changes) = match &what {
+                    Call::Query { what } => (what.strip_prefix("chat ").unwrap_or_default().to_string(), false),
+                    Call::Rename { chat, .. } | Call::Delete { chat } => (chat.clone(), true),
+                    _ => (String::new(), true),
+                };
+                // a program that has not told its id yet cannot be known
+                let ours = |c: &Chat| c.id.as_ref() == Some(&chat) && self.programs.contains_key(&c.slot);
+                let ours = changes && self.d.shell.chats().iter().any(ours);
+                assert!(!ours, "{told}: {chat} is changed while its program runs");
+                let result = self.answer(&what);
+                self.calls.push(Running {
+                    number: call,
+                    what: format!("{what:?}"),
+                    chat,
+                    changes,
+                    result,
+                });
             }
             Effect::Quit => {
                 assert!(self.programs.is_empty(), "{told}: a program is left behind");
+                let left = self.calls.iter().find(|call| call.changes);
+                assert!(left.is_none(), "{told}: not done: {:?}", left.map(|call| &call.what));
                 self.seen.quit += 1;
             }
             Effect::Copy(_) | Effect::ShowWindow | Effect::AskQuit { .. } | Effect::AskToTerminal { .. } => {}
@@ -200,33 +274,28 @@ impl World {
             Call::Query { what } => {
                 let answer = match what.split_once(' ') {
                     Some((_, id)) => {
-                        let items = self.saved.get(id).ok_or("No such chat")?;
+                        let items = self.saved.get(id).ok_or(format!("No chat with the id '{id}'"))?;
+                        let item = |text: &String| protocol::Item::User { text: text.clone() };
                         Query::Chat(Transcript {
                             id: id.into(),
                             title: format!("The {id}"),
-                            cwd: "/work".into(),
-                            items: items
-                                .iter()
-                                .map(|text| protocol::Item::User { text: text.clone() })
-                                .collect(),
+                            cwd: FOLDER.into(),
+                            items: items.iter().map(item).collect(),
                         })
                     }
-                    None if what == "chats" => Query::Chats(
-                        self.saved
-                            .keys()
-                            .map(|id| ChatItem {
-                                id: id.clone(),
-                                title: format!("The {id}"),
-                                cwd: "/work".into(),
-                                updated: 1,
-                                open: held(self, id),
-                            })
-                            .collect(),
-                    ),
+                    None if what == "chats" => {
+                        let item = |id: &String| ChatItem {
+                            id: id.clone(),
+                            title: format!("The {id}"),
+                            cwd: FOLDER.into(),
+                            updated: 1,
+                            open: held(self, id),
+                        };
+                        Query::Chats(self.saved.keys().map(item).collect())
+                    }
                     None if what == "setup" => {
-                        return Ok(
-                            r#"{"setup":{"provider":"p","model":"m","url":"","key":"set","ready":true}}"#.into(),
-                        );
+                        let ready = !self.dice.once_in(4);
+                        return Ok(if ready { SETUP } else { NO_MODEL }.into());
                     }
                     None if what == "models" => Query::Models(vec!["m".into()]),
                     None if what == "providers" => Query::Providers(vec![]),
@@ -238,7 +307,10 @@ impl World {
                 if held(self, chat) {
                     return Err(format!("The chat {chat} is open in another session"));
                 }
-                self.saved.remove(chat).ok_or("No such chat")?;
+                let texts = self.saved.remove(chat);
+                let texts = texts.ok_or(format!("No chat with the id '{chat}'"))?;
+                self.deleted
+                    .extend(texts.iter().flat_map(|text| parts(text)).map(str::to_string));
                 self.seen.deleted += 1;
                 if self.dice.once_in(4) {
                     return Err(format!("The chat {chat} is deleted, but /x stays"));
@@ -256,44 +328,81 @@ impl World {
     fn check(&mut self, told: &str) {
         let shell = &self.d.shell;
         let mut ids = BTreeSet::new();
-        let mut found: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut found: BTreeMap<String, Vec<Option<Slot>>> = BTreeMap::new();
+        let mut put = |text: &str, slot| found.entry(text.to_string()).or_default().push(slot);
+        put(shell.island_draft(), None);
+        put(shell.draft(None), None);
+        let unlisted: BTreeSet<Slot> = shell.unlisted().iter().map(|chat| chat.slot).collect();
         for chat in shell.chats() {
             if let Some(id) = &chat.id {
                 assert!(ids.insert(id), "{told}: two chats are {id}");
             }
-            let busy = chat.work != Work::Idle;
-            assert!(chat.asks.is_empty() || busy, "{told}: a question without a turn");
-            assert!(!busy || chat.works(), "{told}: {chat:?}");
-            let program = self.programs.get(&chat.slot);
-            assert!(program.is_some() || !busy, "{told}: work without a program");
-            let quiet = program.is_none_or(|p| {
-                p.inbox.is_empty() && p.out.is_empty() && p.turn.is_none() && p.queue.is_empty() && p.dead.is_none()
-            });
-            assert!(!quiet || !busy, "{told}: waja rests and the chat does not: {chat:?}");
-            for item in chat.items.iter() {
-                let Item::User { text, state, .. } = item else { continue };
-                *found.entry(text).or_default() += 1;
-                if !chat.works() {
-                    assert_ne!(*state, Sent::Queued, "{told}: {text} waits in a chat that rests");
-                }
-                if !chat.works() && quiet {
-                    let taken = self.taken.contains(text);
-                    assert_eq!(*state == Sent::Read, taken, "{told}: {text} is {state:?}");
-                }
-            }
-        }
-        for (text, slot) in &self.texts {
-            if shell.chat(*slot).is_some() {
-                assert_eq!(found.get(text.as_str()), Some(&1), "{told}: {text} is there once");
-            }
-        }
-        if self.seen.quit == 0
-            && let Some(slot) = shell.island_chat(self.d.now)
-        {
+            put(&chat.draft, Some(chat.slot));
+            let said = !chat.items.is_empty() || !chat.draft.trim().is_empty();
+            let listed = shell.list().iter().any(|item| Some(&item.id) == chat.id.as_ref());
             assert!(
-                shell.writable(slot),
-                "{told}: the island goes where nothing can be sent"
+                !said || listed || unlisted.contains(&chat.slot),
+                "{told}: {} cannot be reached",
+                chat.slot
             );
+            for item in chat.items.iter() {
+                if let Item::User { text, .. } = item {
+                    parts(text).for_each(|text| put(text, Some(chat.slot)));
+                }
+            }
+            self.check_chat(chat, told);
+        }
+        self.words
+            .retain(|text, place| match found.get(text).map(Vec::as_slice) {
+                Some([here]) => {
+                    *place = *here;
+                    true
+                }
+                Some(more) => panic!("{told}: {text} is there {} times", more.len()),
+                None => {
+                    let deleted = place.is_some_and(|slot| shell.chat(slot).is_none());
+                    assert!(deleted, "{told}: {text} is gone");
+                    false
+                }
+            });
+        if let Some(slot) = shell.island_chat(self.d.now).filter(|_| !self.quitting) {
+            let chat = shell.chat(slot).expect("it is there");
+            assert_ne!(
+                chat.trouble,
+                Some(Trouble::OpenElsewhere),
+                "{told}: nothing can be sent there"
+            );
+        }
+    }
+
+    fn check_chat(&self, chat: &Chat, told: &str) {
+        let busy = chat.work != Work::Idle;
+        assert!(chat.asks.is_empty() || busy, "{told}: a question without a turn");
+        assert!(!busy || chat.works(), "{told}: {chat:?}");
+        let program = self.programs.get(&chat.slot);
+        assert!(program.is_some() || !busy, "{told}: work without a program");
+        let quiet = program.is_none_or(|p| {
+            p.inbox.is_empty() && p.out.is_empty() && p.turn.is_none() && p.queue.is_empty() && p.dead.is_none()
+        });
+        assert!(!quiet || !busy, "{told}: waja rests and the chat does not: {chat:?}");
+        if chat.works() {
+            return;
+        }
+        // what waja has kept may be asked for now, or the chat may be about to go
+        let asked = |call: &Running| !call.chat.is_empty() && Some(&call.chat) == chat.id.as_ref();
+        let asked = self.calls.iter().any(asked);
+        for item in chat.items.iter() {
+            let Item::User { text, state, .. } = item else { continue };
+            assert_ne!(*state, Sent::Queued, "{told}: {text} waits in a chat that rests");
+            for text in parts(text).filter(|_| quiet && !self.quitting) {
+                if self.deleted.contains(text) {
+                    continue; // whatever it says: waja has it no more
+                }
+                let kept = self.kept.contains(text);
+                assert!(*state == Sent::Read || !kept, "{told}: {text} is not lost");
+                let known = !asked && !self.unknown.contains(text);
+                assert!(*state == Sent::Lost || kept || !known, "{told}: {text} is lost");
+            }
         }
     }
 
@@ -307,6 +416,8 @@ impl World {
             3..=5 => self.work(),
             6..=8 => self.hear(),
             9 => self.called(),
+            // in the calm part a program has answered before much time goes by
+            10 if self.calm && self.programs.values().any(Program::has_to_do) => {}
             10 => {
                 self.d.now += [0.1, 5.0, 61.0, 601.0][self.dice.roll(4) as usize];
                 self.on(Event::Tick);
@@ -315,11 +426,13 @@ impl World {
         }
     }
 
-    /// Nobody begins anything. Then every chat has to come to rest, and let its program go.
+    /// Nobody begins anything. Then every chat has to come to rest and let its program go, and the
+    /// list is the one of `waja`.
     fn settle(&mut self, seed: u64) {
         self.calm = true;
         for _ in 0..50_000 {
-            if self.programs.is_empty() && self.calls.is_empty() {
+            let list: Vec<&String> = self.d.shell.list().iter().map(|item| &item.id).collect();
+            if self.programs.is_empty() && self.calls.is_empty() && list.into_iter().eq(self.saved.keys()) {
                 let chats = self.d.shell.chats();
                 assert!(chats.iter().all(|chat| !chat.works()), "seed {seed}: {chats:#?}");
                 self.calm = false;
@@ -335,18 +448,16 @@ impl World {
         let slot = self.dice.pick(&slots).unwrap_or(0);
         let saved: Vec<String> = self.saved.keys().cloned().collect();
         let chat = self.dice.pick(&saved).unwrap_or_default();
-        let from = if self.dice.once_in(2) {
-            From::Island
-        } else {
-            From::Window
-        };
-        match self.dice.roll(24) {
-            0..=7 => self.send(from),
-            8..=9 => self.act(Action::Pick { chat }),
-            10..=13 => self.answer_a_question(),
-            14 => self.act(Action::Stop { slot }),
-            15..=16 => self.act(Action::GoOn { slot }),
-            17 => {
+        let from = [From::Island, From::Window][self.dice.roll(2) as usize];
+        let folder = ["/home/me/Waja", "/home/me/Other"][self.dice.roll(2) as usize].to_string();
+        match self.dice.roll(38) {
+            0..=8 => self.send(from),
+            9..=10 => self.act(Action::Pick { chat }),
+            11..=12 => self.act(Action::Show { slot }),
+            13..=16 => self.answer_a_question(),
+            17 => self.act(Action::Stop { slot }),
+            18..=19 => self.act(Action::GoOn { slot }),
+            20 => {
                 let lost = self.d.shell.chats().iter().fold(vec![], |mut all, chat| {
                     all.extend(chat.items.iter().filter_map(|item| match item {
                         Item::User {
@@ -361,32 +472,37 @@ impl World {
                     self.act(Action::SendAgain { slot, id });
                 }
             }
-            18 => self.act(Action::Rename {
+            21..=22 => self.act(Action::Rename {
                 chat,
                 title: "New".into(),
             }),
-            19 if self.dice.once_in(4) => self.act(Action::Delete { chat }),
-            20 if self.dice.once_in(2) => self.act(Action::ToTerminalNow { slot }),
-            20 => self.act(Action::ToTerminal { slot }),
-            21 => self.act(Action::NewChat { from, cwd: None }),
-            22 if self.dice.once_in(2) => self.act(Action::SetModel { id: "m".into() }),
-            22 => self.act(Action::Trust {
-                folder: "/work".into(),
-                on: true,
-            }),
-            _ => {
-                self.act(Action::Type {
-                    slot: Some(slot),
-                    text: "half a tho".into(),
-                });
-                self.act(Action::Page(Page::Needs));
+            23 if self.dice.once_in(3) => self.act(Action::Delete { chat }),
+            24 if self.dice.once_in(2) => self.act(Action::ToTerminalNow { slot }),
+            24 => self.act(Action::ToTerminal { slot }),
+            25 => self.act(Action::NewChat { from, cwd: None }),
+            26 | 33 => self.act(Action::SetModel { id: "m".into() }),
+            27 => {
+                let on = !self.dice.once_in(3);
+                let folder = "/home/me".into();
+                self.act(Action::Trust { folder, on });
             }
+            28..=29 | 34..=36 => {
+                let chats = self.d.shell.chats().iter();
+                let old = chats.filter(|c| c.has_old_settings() && !c.works());
+                let old: Vec<Slot> = old.map(|c| c.slot).collect();
+                let slot = self.dice.pick(&old).unwrap_or(slot);
+                self.act(Action::Renew { slot });
+            }
+            30 => self.act(Action::SetFolder { path: folder }),
+            31 => self.act(Action::SetChatFolder { slot, path: folder }),
+            32 => self.act(Action::Page(Page::Needs)),
+            _ => self.types(from),
         }
     }
 
     fn answer_a_question(&mut self) {
         let asks: Vec<(Slot, u64)> = self.d.shell.chats().iter().fold(vec![], |mut all, chat| {
-            all.extend(chat.asks.iter().map(|ask| (chat.slot, ask.what.id)));
+            all.extend(chat.asks.iter().map(|ask| (chat.slot, ask.id)));
             all
         });
         if let Some((slot, ask)) = self.dice.pick(&asks) {
@@ -395,28 +511,36 @@ impl World {
         }
     }
 
-    fn send(&mut self, from: From) {
-        let shell = &self.d.shell;
-        let slot = match from {
-            From::Island => shell.island_chat(self.d.now),
-            From::Window => shell.shown(),
-        };
-        let text = format!("text {}", self.texts.len());
-        self.act(Action::Type {
-            slot,
-            text: text.clone(),
-        });
-        self.act(Action::Send { from });
-        let went = self.d.shell.chats().iter().find(|chat| {
-            let here = |item: &Item| matches!(item, Item::User { text: t, .. } if *t == text);
-            chat.items.iter().any(here)
-        });
-        if let Some(chat) = went {
-            self.texts.insert(text, chat.slot);
-        } else if !self.quitting {
-            let kept = self.d.shell.draft(slot) == text;
-            assert!(kept, "what is not sent stays: {text}");
+    /// Types another text into a field, over the one that stands there.
+    fn types(&mut self, from: From) {
+        if self.quitting {
+            return;
         }
+        let shell = &self.d.shell;
+        let old = match from {
+            From::Island => shell.island_draft(),
+            From::Window => shell.draft(shell.shown()),
+        };
+        self.words.remove(old);
+        self.typed += 1;
+        let text = format!("text {}", self.typed);
+        let action = match from {
+            From::Island => Action::TypeIsland { text: text.clone() },
+            From::Window => Action::Type {
+                slot: shell.shown(),
+                text: text.clone(),
+            },
+        };
+        self.words.insert(text, None);
+        self.act(action);
+    }
+
+    fn send(&mut self, from: From) {
+        self.types(from);
+        let calls = self.calls.len();
+        self.act(Action::Send { from });
+        let held = self.calls[calls..].iter().any(|call| call.what.contains("setup"));
+        self.seen.held += usize::from(held);
     }
 
     /// The app hears the next thing that a program said.
@@ -424,35 +548,61 @@ impl World {
         let slots: Vec<Slot> = self.programs.keys().copied().collect();
         let Some(slot) = self.dice.pick(&slots) else { return };
         let program = self.programs.get_mut(&slot).expect("it is open");
-        let what = match program.out.pop_front() {
-            Some(message) => Incoming::Message(message),
-            None => {
-                let Some(said) = program.dead.take() else { return };
-                self.programs.remove(&slot);
-                let closed_by_itself = said.is_some();
-                self.on(Event::Incoming {
-                    slot,
-                    what: Incoming::Gone { said },
-                });
-                if let Some(chat) = self.d.shell.chat(slot) {
-                    self.seen.died += usize::from(chat.trouble == Some(Trouble::Died));
-                    let elsewhere = chat.trouble == Some(Trouble::OpenElsewhere);
-                    self.seen.elsewhere += usize::from(closed_by_itself && elsewhere);
-                    let lost = |item: &&Item| matches!(item, Item::User { state: Sent::Lost, .. });
-                    self.seen.lost += chat.items.iter().filter(lost).count();
-                }
-                return;
-            }
-        };
+        if let Some(message) = program.out.pop_front() {
+            let runs = program.runs && matches!(&message, FromWaja::Reply { output, .. } if output == SERVER);
+            let what = Incoming::Message(message);
+            self.on(Event::Incoming { slot, what });
+            let old = self.d.shell.chat(slot).is_some_and(|chat| chat.has_old_settings());
+            self.seen.kept_for_what_runs += usize::from(runs && old);
+            return;
+        }
+        let Some(said) = program.dead.take() else { return };
+        let not_kept = !program.taken.is_empty();
+        self.programs.remove(&slot);
+        let what = Incoming::Gone { said };
         self.on(Event::Incoming { slot, what });
+        if let Some(chat) = self.d.shell.chat(slot) {
+            let died = chat.trouble == Some(Trouble::Died);
+            self.seen.died += usize::from(died);
+            self.seen.not_kept += usize::from(died && not_kept);
+            self.seen.elsewhere += usize::from(chat.trouble == Some(Trouble::OpenElsewhere));
+        }
     }
 
     fn called(&mut self) {
-        if !self.calls.is_empty() {
-            let at = self.dice.roll(self.calls.len() as u64) as usize;
-            let (call, result) = self.calls.remove(at); // in any order
-            self.on(Event::Called { call, result });
+        if self.calls.is_empty() {
+            return;
         }
+        let at = self.dice.roll(self.calls.len() as u64) as usize; // in any order
+        let Running {
+            number: call,
+            what,
+            chat,
+            changes,
+            result,
+        } = self.calls.remove(at);
+        if what.contains("on: false") && result.as_ref().is_ok_and(|text| text != "{") {
+            self.programs.values_mut().for_each(|program| program.distrusted = true);
+        }
+        let failed = result.as_ref().is_ok_and(|text| text == "{")
+            || result.as_ref().is_err_and(|why| !why.starts_with("No chat"));
+        if failed && !changes {
+            // so nobody can tell the app which messages were kept
+            let here = |other: &&Chat| !chat.is_empty() && other.id.as_ref() == Some(&chat);
+            for item in self
+                .d
+                .shell
+                .chats()
+                .iter()
+                .filter(here)
+                .flat_map(|chat| chat.items.iter())
+            {
+                if let Item::User { text, .. } = item {
+                    self.unknown.extend(parts(text).map(str::to_string));
+                }
+            }
+        }
+        self.on(Event::Called { call, result });
     }
 
     /// Somebody opens a chat in a terminal, says something there, or leaves.
@@ -462,19 +612,30 @@ impl World {
         if self.terminal.contains(&id) {
             if self.dice.once_in(2) {
                 let text = format!("there {}", self.dice.0);
-                self.taken.insert(text.clone());
+                self.kept.insert(text.clone());
                 self.saved.get_mut(&id).expect("it is saved").push(text);
             } else {
                 self.terminal.remove(&id);
             }
-        } else if !self.calm && self.dice.once_in(3) && !self.programs.values().any(|program| program.id == id) {
-            self.terminal.insert(id);
+        } else if !self.calm
+            && self.dice.once_in(3)
+            && !self.changes(&id)
+            && !self.programs.values().any(|program| program.id == id)
+        {
+            if self.dice.once_in(6) {
+                let texts = self.saved.remove(&id).unwrap_or_default(); // or deletes it
+                let texts = texts.iter().flat_map(|text| parts(text));
+                self.deleted.extend(texts.map(str::to_string));
+                self.seen.taken_away += 1;
+            } else {
+                self.terminal.insert(id);
+            }
         }
     }
 
     // ---- the programs ----
 
-    /// A program does one thing: it reads a line, or goes on with its turn.
+    /// A program does one thing: it keeps what it took, reads a line, or goes on with its turn.
     fn work(&mut self) {
         let slots: Vec<Slot> = self.programs.keys().copied().collect();
         let Some(slot) = self.dice.pick(&slots) else { return };
@@ -482,8 +643,17 @@ impl World {
         if program.dead.is_some() {
             return;
         }
-        if !self.calm && self.dice.once_in(60) {
-            program.dead = Some(None); // it dies, and what it has not read is lost
+        let risk = if program.taken.is_empty() { 50 } else { 10 }; // the moment that matters most
+        if !self.calm && self.dice.once_in(risk) {
+            program.dead = Some(None); // it dies, and what it has not read or kept is lost
+            return;
+        }
+        if !program.taken.is_empty() {
+            let text = std::mem::take(&mut program.taken);
+            self.kept.extend(text.iter().cloned());
+            let chat = self.saved.entry(program.id.clone()).or_default();
+            chat.push(text.join("\n\n"));
+            program.join();
             return;
         }
         if program.closed && program.inbox.is_empty() {
@@ -493,12 +663,6 @@ impl World {
             program.dead = Some(None);
             return;
         }
-        let told = &mut self.saved;
-        let taken = &mut self.taken;
-        let mut take = |id: &str, text: &str| {
-            taken.insert(text.to_string());
-            told.entry(id.to_string()).or_default().push(text.to_string());
-        };
         match program.inbox.pop_front() {
             Some(message) if self.dice.once_in(2) || program.closed => match message {
                 ToWaja::Message { id, text, .. } => {
@@ -507,15 +671,15 @@ impl World {
                         let text = "Line too long".into();
                         program.out.push_back(FromWaja::Bad { id, text });
                     } else if program.turn.is_some() || !program.queue.is_empty() {
-                        program.queue.push((id, text));
+                        program.queue.push_back((id, text));
                         program.out.push_back(FromWaja::Queued { id });
                     } else {
-                        take(&program.id, &text);
                         program.begin(Why::Message);
+                        program.taken = vec![text];
                     }
                 }
                 ToWaja::Continue {} => {
-                    if program.turn.is_some() || !self.saved.contains_key(&program.id) {
+                    if program.turn.is_some() || self.saved.get(&program.id).is_none_or(Vec::is_empty) {
                         let text = "A message is being answered".into();
                         program.out.push_back(FromWaja::Bad { id: None, text });
                     } else {
@@ -535,8 +699,8 @@ impl World {
                 ToWaja::Command { id, line } => {
                     let stops = line == "stop" && program.turn.is_some();
                     let output = match line.as_str() {
-                        "terminals" if self.dice.once_in(2) => "1  sleep 600\n",
-                        "terminals" => "No running terminals\n",
+                        "terminals" if program.runs => SERVER,
+                        "terminals" => NOTHING,
                         _ => "",
                     };
                     let code = i32::from(line == "stop" && !stops);
@@ -548,12 +712,7 @@ impl World {
                 }
             },
             Some(message) => program.inbox.push_front(message),
-            None if program.turn.is_some() => {
-                for (id, text) in program.go_on(&mut self.dice) {
-                    take(&program.id, &text);
-                    program.out.push_back(FromWaja::Read { id });
-                }
-            }
+            None if program.turn.is_some() => program.go_on(&mut self.dice),
             None if !program.queue.is_empty() => {
                 program.begin(Why::Queue);
                 let queue = std::mem::take(&mut program.queue);
@@ -563,23 +722,39 @@ impl World {
                     program.out.push_back(FromWaja::Error { text });
                 } else {
                     for (id, text) in queue {
-                        take(&program.id, &text);
+                        program.taken.push(text); // as one message
                         program.out.push_back(FromWaja::Read { id });
                     }
                 }
             }
-            None if !self.calm && self.dice.once_in(20) && self.saved.contains_key(&program.id) => {
-                program.begin(Why::Background)
+            None if !self.calm && self.dice.once_in(20) => {
+                program.begin(Why::Background);
             }
+            None if program.runs && self.dice.once_in(if self.calm { 8 } else { 100 }) => program.runs = false,
             None => {}
         }
     }
 }
 
 impl Program {
+    fn has_to_do(&self) -> bool {
+        !self.inbox.is_empty() || !self.out.is_empty() || self.dead.is_some()
+    }
+
     fn begin(&mut self, why: Why) {
         self.turn = Some(Turn::default());
         self.out.push_back(FromWaja::Turn { why });
+    }
+
+    /// The turn takes the next message of those that join it.
+    fn join(&mut self) {
+        if self.joining > 0
+            && let Some((id, text)) = self.queue.pop_front()
+        {
+            self.joining -= 1;
+            self.taken = vec![text];
+            self.out.push_back(FromWaja::Read { id });
+        }
     }
 
     /// The end of what the turn has open.
@@ -607,11 +782,11 @@ impl Program {
         self.out.push_back(FromWaja::Error { text });
     }
 
-    /// The turn does one thing more. Gives the messages of the queue that it reads.
-    fn go_on(&mut self, dice: &mut Dice) -> Vec<(u64, String)> {
+    /// The turn does one thing more.
+    fn go_on(&mut self, dice: &mut Dice) {
         let turn = self.turn.as_mut().expect("a turn runs");
         if turn.ask.is_some() {
-            return vec![]; // it waits for the user
+            return; // it waits for the user
         }
         if let Some(step) = turn.step {
             if dice.once_in(2) {
@@ -626,10 +801,14 @@ impl Program {
                     reason: Reason::Change,
                     member: None,
                 }));
-                return vec![];
+                return;
             }
-            self.finish(Allow::No, [StepState::Ok, StepState::Open][dice.roll(2) as usize]);
-            return std::mem::take(&mut self.queue);
+            let state = [StepState::Ok, StepState::Open][dice.roll(2) as usize];
+            self.runs |= state == StepState::Open;
+            self.finish(Allow::No, state);
+            self.joining = self.queue.len();
+            self.join();
+            return;
         }
         let mut say = |message| self.out.push_back(message);
         match dice.roll(8) {
@@ -669,14 +848,13 @@ impl Program {
                 self.turn = None;
             }
         }
-        vec![]
     }
 }
 
 #[test]
 fn what_has_to_hold_holds_whatever_happens() {
-    let mut all = Seen::default();
-    for seed in 1..=12_u64 {
+    let mut all: BTreeMap<String, usize> = BTreeMap::new();
+    for seed in 1..=20_u64 {
         let mut world = World::new(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed));
         world.on(Event::Started);
         for _ in 0..1000 {
@@ -697,27 +875,23 @@ fn what_has_to_hold_holds_whatever_happens() {
         }
         assert_eq!(world.seen.quit, 1, "seed {seed}: the app ends");
         let seen = &world.seen;
-        for (sum, one) in [
-            (&mut all.died, seen.died),
-            (&mut all.lost, seen.lost),
-            (&mut all.again, seen.again),
-            (&mut all.elsewhere, seen.elsewhere),
-            (&mut all.reopened, seen.reopened),
-            (&mut all.closed, seen.closed),
-            (&mut all.deleted, seen.deleted),
+        for (what, count) in [
+            ("a program died in a turn", seen.died),
+            ("and had not kept what it took", seen.not_kept),
+            ("a program did not start", seen.not_started),
+            ("a message was sent again", seen.again),
+            ("a terminal had the chat", seen.elsewhere),
+            ("a chat was opened again", seen.reopened),
+            ("a program was closed", seen.closed),
+            ("one stayed for what runs there", seen.kept_for_what_runs),
+            ("and was closed by the user", seen.renewed),
+            ("a chat was deleted", seen.deleted),
+            ("somebody else deleted one", seen.taken_away),
+            ("a message waited for the setup", seen.held),
         ] {
-            *sum += one;
+            *all.entry(what.into()).or_default() += count;
         }
     }
     // the runs went where it is interesting
-    let seen = [
-        all.died,
-        all.lost,
-        all.again,
-        all.elsewhere,
-        all.reopened,
-        all.closed,
-        all.deleted,
-    ];
-    assert!(seen.iter().all(|count| *count >= 10), "{seen:?}");
+    assert!(all.values().all(|count| *count >= 10), "{all:#?}");
 }

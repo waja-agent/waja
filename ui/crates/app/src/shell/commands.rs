@@ -10,6 +10,10 @@ use crate::event::{Effect, Page, Way};
 use crate::port::Call;
 use crate::words;
 
+/// How long to wait before a question that had no answer is asked again, at first and then.
+const SOON: f64 = 5.0;
+const LATER: f64 = 30.0;
+
 /// What a command was called for.
 #[derive(Debug)]
 pub(super) enum Asked {
@@ -20,6 +24,7 @@ pub(super) enum Asked {
     Model,
     Trust {
         folder: String,
+        on: bool,
         shown: Option<Slot>,
     },
     Rename {
@@ -31,7 +36,7 @@ pub(super) enum Asked {
 }
 
 /// A question that can be asked again. Only the last answer counts.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Question {
     Setup,
     Chats,
@@ -71,9 +76,49 @@ impl Calls {
         self.0.remove(&call)
     }
 
+    /// Whether something is changed now.
+    pub fn change(&self) -> bool {
+        self.0.values().any(|asked| !matches!(asked, Asked::Question(_)))
+    }
+
+    /// Whether a short command gives a chat its name.
+    pub fn names(&self, id: &str) -> bool {
+        let names = |asked: &Asked| matches!(asked, Asked::Rename { chat } if chat == id);
+        self.0.values().any(names)
+    }
+
     pub fn deletes(&self, id: &str) -> bool {
         let deletes = |asked: &Asked| matches!(asked, Asked::Delete { chat } if chat == id);
         self.0.values().any(deletes)
+    }
+}
+
+/// The questions that had no answer, with the reason, until they have one.
+#[derive(Debug, Default)]
+pub(super) struct Failed(BTreeMap<Question, (String, f64)>);
+
+impl Failed {
+    fn add(&mut self, question: Question, why: String, now: f64) {
+        let pause = if self.0.contains_key(&question) { LATER } else { SOON };
+        self.0.insert(question, (why, now + pause));
+    }
+
+    fn remove(&mut self, question: Question) {
+        self.0.remove(&question);
+    }
+
+    pub fn why(&self, question: Question) -> Option<&str> {
+        self.0.get(&question).map(|(why, _)| why.as_str())
+    }
+
+    /// Those that nothing works without, when it is time to ask again. Each is given once: the next
+    /// answer sets the next time.
+    pub fn due(&mut self, now: f64) -> Vec<Question> {
+        let asked = [Question::Setup, Question::Chats].into_iter().filter(|question| {
+            let failed = self.0.get_mut(question).filter(|(_, at)| now >= *at);
+            failed.map(|(_, at)| *at = f64::INFINITY).is_some()
+        });
+        asked.collect()
     }
 }
 
@@ -132,10 +177,12 @@ impl Shell {
     pub(super) fn called(&mut self, call: u64, result: Result<String, String>, way: &mut Way) {
         let Some(asked) = self.calls.take(call) else { return };
         match asked {
+            Asked::Question(_) if self.quit != Quit::No => {}
             Asked::Question(question) => {
                 let known = result.and_then(|text| read(&text));
-                if let Err(why) = known.and_then(|answer| self.learn(question, call, answer, way)) {
-                    self.not_told(question, why);
+                match known.and_then(|answer| self.learn(question, call, answer, way)) {
+                    Ok(()) => self.failed.remove(question),
+                    Err(why) => self.not_told(question, why, way),
                 }
             }
             Asked::Provider | Asked::Key | Asked::Model => {
@@ -145,10 +192,10 @@ impl Shell {
                     Err(why) => self.setup_note = Some(why),
                 }
             }
-            Asked::Trust { folder, shown } => match result.and_then(|text| done(&text)) {
+            Asked::Trust { folder, on, shown } => match result.and_then(|text| done(&text)) {
                 Ok(()) => {
                     for chat in self.chats.iter_mut().filter(|chat| chat.is_within(&folder)) {
-                        chat.outdate();
+                        chat.outdate(!on);
                     }
                     if let Some(slot) = self.shown {
                         self.ask(Question::Folder(slot), way);
@@ -166,21 +213,31 @@ impl Shell {
                     self.deleted(&chat, way);
                     self.list_note = Some(why);
                 }
-                Err(why) => self.tell(self.slot_of(&chat), why),
+                Err(why) => {
+                    let slot = self.slot_of(&chat);
+                    self.tell(slot, why);
+                    if let Some(slot) = slot
+                        && self.chat_mut(slot).is_some_and(Chat::asks_for_its_past)
+                    {
+                        self.ask(Question::Past(slot), way); // it stays, so it matters again
+                    }
+                }
             },
         }
     }
 
     /// `waja` has another provider, key or model. A program keeps those it was started with, so each
-    /// ends as soon as it has nothing to do, and the next message starts one with the new ones.
+    /// ends as soon as it has nothing to do and nothing runs in its terminals, and the next message
+    /// starts one with the new ones.
     fn changed(&mut self, provider: bool, way: &mut Way) {
         for chat in &mut self.chats {
-            chat.outdate();
+            chat.outdate(false);
         }
         self.ask(Question::Setup, way);
         if provider {
             self.models = None;
             self.calls.forget(Question::Models); // it would be the list of the last one
+            self.failed.remove(Question::Models);
             if self.page == Page::Setup {
                 self.ask(Question::Providers, way);
             }
@@ -201,8 +258,14 @@ impl Shell {
     fn learn(&mut self, question: Question, call: u64, answer: Query, way: &mut Way) -> Result<(), String> {
         match (question, answer) {
             (Question::Setup, Query::Setup(setup)) => {
-                if !setup.ready && self.page != Page::Setup {
+                // the page opens for a message, and when the app has just begun
+                let first = self.setup.is_none() && self.page != Page::Setup;
+                if !setup.ready && (first || !self.held.is_empty()) {
                     self.open_setup(way);
+                }
+                let held = std::mem::take(&mut self.held);
+                for field in held.into_iter().filter(|_| setup.ready) {
+                    self.send_text(field, way);
                 }
                 let can_ask = !setup.provider.is_empty() && setup.key != KeyState::Missing;
                 if can_ask && self.page == Page::Setup && self.models.is_none() {
@@ -228,16 +291,23 @@ impl Shell {
         Ok(())
     }
 
-    fn not_told(&mut self, question: Question, why: String) {
+    fn not_told(&mut self, question: Question, why: String, way: &mut Way) {
         match question {
-            Question::Setup | Question::Providers | Question::Models => self.setup_note = Some(why),
-            Question::Chats => self.list_trouble = Some(why),
-            Question::Past(slot) | Question::Folder(slot) => {
+            Question::Past(slot) => {
                 if let Some(chat) = self.chat_mut(slot) {
-                    if matches!(question, Question::Past(_)) {
-                        chat.forget_its_past(); // so it is asked again
-                    }
+                    chat.not_told(why);
+                }
+            }
+            Question::Folder(slot) => {
+                if let Some(chat) = self.chat_mut(slot) {
                     chat.note = Some(why);
+                }
+            }
+            _ => {
+                self.failed.add(question, why, way.now);
+                if question == Question::Setup && !self.held.is_empty() {
+                    self.held.clear();
+                    self.open_setup(way);
                 }
             }
         }
@@ -266,7 +336,6 @@ impl Shell {
             }
         }
         self.list = list;
-        self.list_trouble = None;
     }
 }
 

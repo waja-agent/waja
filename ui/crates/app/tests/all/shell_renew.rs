@@ -1,0 +1,298 @@
+//! New settings, and what waits for something else to end: a program keeps the settings it was
+//! started with, and goes only when nothing runs in its terminals.
+
+use waja_app::chat::{From, Sent, Slot, Work};
+use waja_app::port::Secret;
+use waja_app::shell::{Action, Effect};
+
+use crate::drive::{
+    DONE, Drive, FOLDER, NO_MODEL, NOTHING, OK, SERVER, TURN, brief, call, command, item, kept, opened, reply, session,
+};
+
+/// Changes the model, and gives what comes of it.
+fn renewed(d: &mut Drive) -> Vec<Effect> {
+    let effects = d.act(Action::SetModel { id: "m".into() });
+    d.answer(call(&effects, "model m"), Ok("Model changed to m"))
+}
+
+/// A chat in the folder `cwd` that rests.
+fn chat_in(d: &mut Drive, id: &str, cwd: &str) -> Slot {
+    d.act(Action::NewChat {
+        from: From::Window,
+        cwd: Some(cwd.into()),
+    });
+    let slot = opened(&d.send(From::Window, "hi"));
+    d.says(slot, &session(id));
+    d.says(slot, TURN);
+    d.says(slot, DONE);
+    slot
+}
+
+#[test]
+fn an_idle_chat_is_asked_before_it_goes() {
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    assert!(!d.chat(slot).has_old_settings());
+    let effects = renewed(&mut d);
+    assert_eq!(brief(&effects), ["query setup", "command terminals"]);
+    let effects = d.says(slot, &reply(&effects, "terminals", NOTHING));
+    assert_eq!(brief(&effects), ["close"]);
+    d.gone(slot, None);
+    assert!(!d.chat(slot).has_old_settings());
+    assert_eq!(
+        brief(&d.send(From::Window, "more")),
+        [format!("open a1 in {FOLDER}"), "message more".into()]
+    );
+}
+
+#[test]
+fn what_runs_in_a_chat_keeps_its_program() {
+    for output in [SERVER, "Error: no\n"] {
+        let mut d = Drive::new();
+        let slot = d.rested("a1");
+        let effects = renewed(&mut d);
+        assert!(d.says(slot, &reply(&effects, "terminals", output)).is_empty());
+        assert!(d.chat(slot).has_old_settings(), "the screens say so");
+        assert!(d.wait(5.0).is_empty(), "it is not asked over and over");
+        // it goes on as before
+        assert_eq!(brief(&d.send(From::Window, "more")), ["message more"]);
+        d.says(slot, TURN);
+        assert!(d.act(Action::Renew { slot }).is_empty(), "not while it works");
+        // the turn may have ended what ran
+        let effects = d.says(slot, DONE);
+        assert_eq!(brief(&effects), ["query chats", "command terminals"]);
+        d.says(slot, &reply(&effects, "terminals", output));
+        assert!(d.chat(slot).has_old_settings());
+        // until the user says so
+        assert_eq!(brief(&d.act(Action::Renew { slot })), ["close"]);
+        assert!(d.act(Action::Renew { slot }).is_empty());
+        d.gone(slot, None);
+        assert!(!d.chat(slot).has_old_settings());
+        assert!(
+            d.act(Action::Renew { slot }).is_empty(),
+            "there is nothing to begin anew"
+        );
+        assert_eq!(brief(&d.send(From::Window, "again"))[0], format!("open a1 in {FOLDER}"));
+    }
+}
+
+#[test]
+fn what_is_sent_meanwhile_waits_for_the_answer() {
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    let effects = renewed(&mut d);
+    assert!(d.send(From::Window, "two").is_empty());
+    assert_eq!(d.sent(slot)[1], ("two", Sent::Queued));
+    assert_eq!(
+        brief(&d.says(slot, &reply(&effects, "terminals", SERVER))),
+        ["message two"],
+        "to the program that stays"
+    );
+    d.says(slot, TURN);
+    let effects = d.says(slot, DONE);
+    d.send(From::Window, "three");
+    assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
+    assert_eq!(
+        brief(&d.gone(slot, None)),
+        [format!("open a1 in {FOLDER}"), "message three".into()],
+        "to a new one"
+    );
+    assert_eq!(d.sent(slot)[2], ("three", Sent::Read));
+}
+
+#[test]
+fn a_program_that_does_not_answer_keeps_no_message() {
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    let effects = renewed(&mut d);
+    d.send(From::Window, "two");
+    assert!(d.wait(9.9).is_empty());
+    assert_eq!(brief(&d.wait(0.1)), ["message two"]);
+    assert!(d.chat(slot).has_old_settings());
+    assert!(
+        d.says(slot, &reply(&effects, "terminals", NOTHING)).is_empty(),
+        "a late answer closes nothing"
+    );
+}
+
+#[test]
+fn a_turn_that_begins_meanwhile_comes_first() {
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    let effects = renewed(&mut d);
+    d.send(From::Window, "two");
+    let turn = d.says(slot, r#"{"turn":{"why":"background"}}"#);
+    assert_eq!(brief(&turn), ["message two"], "it joins that turn");
+    assert!(d.says(slot, &reply(&effects, "terminals", NOTHING)).is_empty());
+    let number = d.number(slot, "two");
+    d.says(slot, &format!(r#"{{"queued":{{"id":{number}}}}}"#));
+    d.says(slot, &format!(r#"{{"read":{{"id":{number}}}}}"#));
+    let effects = d.says(slot, DONE);
+    assert_eq!(brief(&effects), ["query chats", "command terminals"]);
+}
+
+#[test]
+fn a_busy_chat_is_asked_when_it_comes_to_rest() {
+    let mut d = Drive::new();
+    let slot = d.working("a1");
+    d.send(From::Window, "next");
+    let number = d.number(slot, "next");
+    d.says(slot, &format!(r#"{{"queued":{{"id":{number}}}}}"#));
+    assert_eq!(brief(&renewed(&mut d)), ["query setup"]);
+    assert!(d.chat(slot).has_old_settings(), "this turn goes on with them");
+    assert_eq!(brief(&d.says(slot, DONE)), ["query chats"], "there is a queue");
+    d.says(slot, r#"{"turn":{"why":"queue"}}"#);
+    d.says(slot, &format!(r#"{{"read":{{"id":{number}}}}}"#));
+    let effects = d.says(slot, DONE);
+    assert_eq!(brief(&effects), ["query chats", "command terminals"]);
+}
+
+#[test]
+fn a_folder_that_is_not_trusted_any_more_gives_nothing() {
+    let mut d = Drive::new();
+    let (idle, busy) = (
+        chat_in(&mut d, "a1", "/work/app"),
+        chat_in(&mut d, "b2", "/work/app/src"),
+    );
+    let beside = chat_in(&mut d, "c3", "/work/apple");
+    d.act(Action::Show { slot: busy });
+    d.send(From::Window, "more");
+    d.says(busy, TURN);
+    let trust = |d: &mut Drive, on: bool| {
+        let folder = "/work/app".to_string();
+        let effects = d.act(Action::Trust { folder, on });
+        d.answer(call(&effects, &format!("trust /work/app {on}")), Ok(OK))
+    };
+    // a folder that is trusted now is like any other change
+    let effects = trust(&mut d, true);
+    assert_eq!(brief(&effects), ["query folder", "command terminals"]);
+    d.says(idle, &reply(&effects, "terminals", SERVER));
+    assert!(d.chat(idle).has_old_settings());
+    assert!(!d.chat(beside).has_old_settings());
+    // the trust is taken back: nothing is asked
+    let effects = trust(&mut d, false);
+    assert_eq!(brief(&effects), ["query folder", "close"]);
+    assert!(matches!(effects[1], Effect::Close { slot } if slot == idle));
+    assert!(
+        matches!(d.chat(busy).work, Work::Busy { .. }),
+        "a turn comes to its end"
+    );
+    assert!(!d.chat(beside).has_old_settings());
+    renewed(&mut d); // which does not make it trusted
+    assert_eq!(brief(&d.says(busy, DONE)), ["query chats", "close"]);
+}
+
+// ---- names ----
+
+#[test]
+fn a_name_that_waits_for_the_end_is_given_behind_it() {
+    let rename = || Action::Rename {
+        chat: "a1".into(),
+        title: "First".into(),
+    };
+    // the chat was closed by itself, and for the terminal
+    for leaves in [false, true] {
+        let mut d = Drive::new();
+        let slot = d.rested("a1");
+        if leaves {
+            d.act(Action::ToTerminal { slot });
+        } else {
+            let asked = d.wait(600.0);
+            assert_eq!(brief(&d.says(slot, &reply(&asked, "terminals", NOTHING))), ["close"]);
+        }
+        assert!(d.act(rename()).is_empty());
+        let effects = d.gone(slot, None);
+        assert_eq!(brief(&effects)[0], "rename a1 First");
+        assert_eq!(brief(&effects).len(), if leaves { 2 } else { 1 });
+        let effects = d.answer(call(&effects, "rename a1 First"), Ok(OK));
+        assert_eq!(brief(&effects), ["query chats"]);
+    }
+    // a message has to wait for it
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    let asked = d.wait(600.0);
+    d.says(slot, &reply(&asked, "terminals", NOTHING));
+    d.act(rename());
+    d.send(From::Window, "two");
+    let effects = d.gone(slot, None);
+    assert_eq!(brief(&effects), ["rename a1 First"]);
+    let effects = d.answer(call(&effects, "rename a1 First"), Err("no"));
+    assert_eq!(brief(&effects), [format!("open a1 in {FOLDER}"), "message two".into()]);
+    assert_eq!(d.chat(slot).note.as_deref(), Some("no"));
+}
+
+#[test]
+fn a_name_for_a_chat_that_is_gone_holds_nothing_up() {
+    let mut d = Drive::new();
+    d.started(vec![item("a1", "One", FOLDER, false)]);
+    let (slot, effects) = d.pick("a1");
+    let named = d.act(Action::Rename {
+        chat: "a1".into(),
+        title: "First".into(),
+    });
+    let why = "No chat with the id 'a1'";
+    d.answer(call(&effects, "query chat a1"), Err(why));
+    assert_eq!(d.chat(slot).note.as_deref(), Some(why));
+    assert_eq!(
+        brief(&d.send(From::Window, "hello")),
+        [format!("open new in {FOLDER}"), "message hello".into()]
+    );
+    d.answer(call(&named, "rename a1 First"), Err(why));
+    assert_eq!(d.shell.list_note(), Some(why));
+}
+
+#[test]
+fn a_name_that_the_program_did_not_give_is_given_behind_it() {
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    let effects = d.act(Action::Rename {
+        chat: "a1".into(),
+        title: "First".into(),
+    });
+    command(&effects, "chat rename a1 First");
+    assert_eq!(brief(&d.gone(slot, None)), ["rename a1 First"]);
+}
+
+// ---- the end ----
+
+#[test]
+fn quitting_waits_for_what_changes_something() {
+    let deleted = Action::Delete { chat: "z9".into() };
+    let key = Action::SetKey {
+        provider: "litellm".into(),
+        key: Secret::new("sk-test-1234".into()),
+    };
+    for (action, word, answer) in [
+        (Action::SetModel { id: "m".into() }, "model m", "Changed"),
+        (key, "key litellm", OK),
+        (deleted, "delete z9", OK),
+    ] {
+        let mut d = Drive::new();
+        d.started(vec![item("z9", "Nine", FOLDER, false)]);
+        let running = d.act(action);
+        assert!(d.act(Action::AskQuit).is_empty(), "{word} runs");
+        assert!(d.wait(5.0).is_empty());
+        assert_eq!(brief(&d.answer(call(&running, word), Ok(answer))), ["quit"]);
+    }
+    // a question is nothing to wait for
+    let mut d = Drive::new();
+    d.started(vec![item("z9", "Nine", FOLDER, false)]);
+    let (_, asked) = d.pick("z9");
+    assert_eq!(brief(&d.act(Action::Quit)), ["quit"]);
+    assert!(d.answer(call(&asked, "query chat z9"), Ok(&kept("z9", &[]))).is_empty());
+    // what is told meanwhile does not matter
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    let asked = d.act(Action::SetFolder { path: FOLDER.into() });
+    d.act(Action::Quit);
+    assert!(d.answer(call(&asked, "query setup"), Ok(NO_MODEL)).is_empty());
+    assert_eq!(brief(&d.gone(slot, None)), ["quit"]);
+    // what waits for a program is done first
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    d.act(Action::Delete { chat: "a1".into() });
+    assert!(d.act(Action::Quit).is_empty());
+    let effects = d.gone(slot, None);
+    assert_eq!(brief(&effects), ["delete a1"]);
+    assert_eq!(brief(&d.answer(call(&effects, "delete a1"), Ok(OK))), ["quit"]);
+}

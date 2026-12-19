@@ -6,6 +6,7 @@ pub mod chat;
 pub mod demo;
 mod event;
 mod items;
+mod past;
 pub mod port;
 mod program;
 pub mod shell;

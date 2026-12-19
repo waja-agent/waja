@@ -209,20 +209,25 @@ fn a_question_leaves_only_when_waja_says_so() {
     d.now = 1007.0;
     d.says(slot, ASK);
     let ask = d.chat(slot).asks[0].clone();
+    let number = ask.id;
     assert_eq!((ask.came, ask.answered), (1007.0, None));
     assert_eq!((ask.what.id, ask.what.cwd.as_str()), (4, "/work"));
     assert_eq!(ask.what.args["command"], "rm -rf build");
-    let answer = |allow| Action::Answer { slot, ask: 4, allow };
+    let answer = |allow| Action::Answer {
+        slot,
+        ask: number,
+        allow,
+    };
     assert_eq!(brief(&d.act(answer(Allow::Once))), ["answer 4 Once"]);
     assert_eq!(d.chat(slot).asks[0].answered, Some(Allow::Once), "it is there still");
     assert!(d.act(answer(Allow::No)).is_empty(), "a second answer goes nowhere");
     assert_eq!(d.chat(slot).asks[0].answered, Some(Allow::Once));
     let of_no_question = Action::Answer {
         slot,
-        ask: 5,
+        ask: 4,
         allow: Allow::Once,
     };
-    assert!(d.act(of_no_question).is_empty());
+    assert!(d.act(of_no_question).is_empty(), "that is the number of waja");
     d.says(slot, r#"{"asked":{"id":4,"allow":"once"}}"#);
     assert!(d.chat(slot).asks.is_empty());
 }
@@ -232,9 +237,10 @@ fn a_question_whose_answer_was_refused_can_be_answered_again() {
     let mut d = Drive::new();
     let slot = d.working("a1");
     d.says(slot, ASK);
+    let ask = d.chat(slot).asks[0].id;
     let answer = || Action::Answer {
         slot,
-        ask: 4,
+        ask,
         allow: Allow::Once,
     };
     d.act(answer());
@@ -249,11 +255,12 @@ fn questions_go_with_the_program() {
     let mut d = Drive::new();
     let slot = d.working("a1");
     d.says(slot, ASK);
+    let ask = d.chat(slot).asks[0].id;
     d.gone(slot, None);
     assert!(d.chat(slot).asks.is_empty());
     let late = Action::Answer {
         slot,
-        ask: 4,
+        ask,
         allow: Allow::Once,
     };
     assert!(d.act(late).is_empty());
@@ -264,12 +271,13 @@ fn a_stop_is_sent_once_and_is_no_trouble() {
     let mut d = Drive::new();
     let slot = d.working("a1");
     d.says(slot, ASK);
+    let ask = d.chat(slot).asks[0].id;
     assert_eq!(brief(&d.act(Action::Stop { slot })), ["command stop"]);
     assert_eq!(d.chat(slot).work, Work::Stopping);
     assert!(d.act(Action::Stop { slot }).is_empty());
     let answer = Action::Answer {
         slot,
-        ask: 4,
+        ask,
         allow: Allow::Once,
     };
     assert!(d.act(answer).is_empty(), "what is stopped is not allowed any more");
@@ -429,6 +437,7 @@ fn a_program_that_dies_leaves_the_chat_and_the_draft() {
 fn going_on_opens_the_chat_again() {
     let mut d = Drive::new();
     let slot = d.working("a1");
+    d.says(slot, r#"{"delta":{"text":"I will"}}"#);
     d.gone(slot, None);
     let effects = d.act(Action::GoOn { slot });
     assert_eq!(brief(&effects), [format!("open a1 in {FOLDER}"), "continue".into()]);
@@ -456,6 +465,7 @@ fn going_on_opens_the_chat_again() {
 fn going_on_is_still_there_when_the_program_does_not_start() {
     let mut d = Drive::new();
     let slot = d.working("a1");
+    d.says(slot, r#"{"delta":{"text":"I will"}}"#);
     d.gone(slot, None);
     d.act(Action::GoOn { slot });
     d.gone(slot, Some("no such folder"));
@@ -467,6 +477,7 @@ fn going_on_is_still_there_when_the_program_does_not_start() {
 fn going_on_can_be_tried_again_when_the_program_dies_at_once() {
     let mut d = Drive::new();
     let slot = d.working("a1");
+    d.says(slot, r#"{"delta":{"text":"I will"}}"#);
     d.gone(slot, None);
     d.act(Action::GoOn { slot });
     d.gone(slot, None);
@@ -581,7 +592,11 @@ fn what_is_sent_while_it_closes_waits_for_the_end() {
     assert_eq!(brief(&d.says(slot, &none)), ["close"]);
     assert!(d.send(From::Window, "one").is_empty());
     assert!(d.send(From::Window, "two").is_empty());
-    assert_eq!(d.sent(slot)[1..], [("one", Sent::Read), ("two", Sent::Queued)]);
+    assert_eq!(
+        d.sent(slot)[1..],
+        [("one", Sent::Queued), ("two", Sent::Queued)],
+        "nobody has them yet"
+    );
     assert!(d.chat(slot).works());
     let effects = d.gone(slot, None);
     assert_eq!(
@@ -619,10 +634,6 @@ fn a_title_is_one_line_of_80_characters_at_most() {
     let effects = d.act(rename(&title));
     assert_eq!(brief(&effects), [format!("command chat rename a1 {title}")]);
     assert_eq!(d.chat(slot).note, None);
-    // nobody answers it any more
-    d.gone(slot, None);
-    assert_eq!(d.chat(slot).note.as_deref(), Some(words::WAJA_SAID_NOTHING));
-    assert_eq!(d.chat(slot).trouble, None);
 }
 
 #[test]

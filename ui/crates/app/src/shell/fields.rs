@@ -1,0 +1,127 @@
+//! What the user types, and where it goes. The island has one field of its own; the window has one
+//! for each chat, and one for the chat that is not there yet.
+
+use super::Shell;
+use super::commands::Question;
+use crate::chat::{Chat, From, Slot};
+use crate::event::Way;
+
+/// A field that the user types in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Field {
+    Island,
+    Chat(Slot),
+    /// The one of a chat that is not there yet, in the window.
+    New,
+}
+
+impl Shell {
+    fn text(&self, field: Field) -> &str {
+        match field {
+            Field::Island => &self.island_draft,
+            Field::Chat(slot) => self.draft(Some(slot)),
+            Field::New => &self.draft,
+        }
+    }
+
+    fn text_mut(&mut self, field: Field) -> Option<&mut String> {
+        match field {
+            Field::Island => Some(&mut self.island_draft),
+            Field::Chat(slot) => self.chat_mut(slot).map(|chat| &mut chat.draft),
+            Field::New => Some(&mut self.draft),
+        }
+    }
+
+    pub(super) fn types(&mut self, field: Field, text: String, way: &mut Way) {
+        if self.text(field) == text {
+            return;
+        }
+        self.held.retain(|held| *held != field); // this is not what the user sent
+        let chat = match field {
+            Field::Island => {
+                if self.island_draft.trim().is_empty() {
+                    self.island = self.island_chat(way.now); // the text stays with this one
+                }
+                self.island
+            }
+            Field::Chat(slot) => Some(slot),
+            Field::New => None,
+        };
+        if let Some(chat) = chat.and_then(|slot| self.chat_mut(slot)) {
+            chat.touch(way.now);
+        }
+        if let Some(old) = self.text_mut(field) {
+            *old = text;
+        }
+    }
+
+    pub(super) fn send(&mut self, from: From, way: &mut Way) {
+        let field = match (from, self.shown) {
+            (From::Island, _) => Field::Island,
+            (From::Window, Some(slot)) => Field::Chat(slot),
+            (From::Window, None) => Field::New,
+        };
+        if self.text(field).trim().is_empty() || self.held.contains(&field) {
+            return;
+        }
+        if self.setup.as_ref().is_some_and(|setup| !setup.ready) {
+            self.held.push(field); // it may have changed since
+            self.ask(Question::Setup, way);
+        } else {
+            self.send_text(field, way);
+        }
+    }
+
+    /// Sends what stands in a field, unless the chat it belongs to takes nothing now.
+    pub(super) fn send_text(&mut self, field: Field, way: &mut Way) {
+        let (from, to) = match field {
+            Field::Island => (From::Island, self.island_chat(way.now)),
+            Field::Chat(slot) => (From::Window, Some(slot)),
+            Field::New => (From::Window, None),
+        };
+        if self.text(field).trim().is_empty() || to.is_some_and(|slot| !self.writable(slot)) {
+            return;
+        }
+        let text = self.text_mut(field).map(std::mem::take).unwrap_or_default();
+        let slot = to.unwrap_or_else(|| self.begin(from, None, way));
+        if let Some(chat) = self.chat_mut(slot) {
+            chat.from = from;
+            chat.say(text, way);
+        }
+    }
+
+    /// Makes a chat for a place. An empty one that was begun there is taken again.
+    fn begin(&mut self, from: From, cwd: Option<String>, way: &mut Way) -> Slot {
+        let cwd = cwd.unwrap_or_else(|| self.settings.folder.clone());
+        let shown = self.shown;
+        let empty = |chat: &&mut Chat| {
+            chat.is_blank() && chat.from == from && (chat.draft.trim().is_empty() || Some(chat.slot) == shown)
+        };
+        let slot = if let Some(chat) = self.chats.iter_mut().find(empty) {
+            chat.touch(way.now);
+            chat.move_to(cwd);
+            chat.slot
+        } else {
+            let slot = way.number();
+            self.chats.push(Chat::new(slot, from, cwd, way.now));
+            slot
+        };
+        match from {
+            From::Island => self.island = Some(slot),
+            From::Window => self.show(slot, way),
+        }
+        slot
+    }
+
+    /// Begins a chat for the user to type in. What was typed for a chat that is not there yet goes
+    /// with it; what stands in the island goes there by itself.
+    pub(super) fn new_chat(&mut self, from: From, cwd: Option<String>, way: &mut Way) {
+        let slot = self.begin(from, cwd, way);
+        if from == From::Window && self.draft(Some(slot)).trim().is_empty() {
+            let typed = std::mem::take(&mut self.draft);
+            if let Some(chat) = self.chat_mut(slot) {
+                chat.draft = typed;
+            }
+        }
+    }
+}

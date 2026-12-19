@@ -19,10 +19,7 @@ const GRACE: Duration = Duration::from_secs(3);
 const ENDS: Duration = Duration::from_secs(4);
 
 fn processes(folder: &Folder, body: &str) -> Processes {
-    Processes {
-        program: folder.script("waja", body),
-        env: pairs(&[("PATH", "/usr/bin:/bin")]),
-    }
+    Processes::new(folder.script("waja", body), pairs(&[("PATH", "/usr/bin:/bin")]))
 }
 
 fn new_chat(cwd: &Path) -> Open {
@@ -490,10 +487,7 @@ fn a_slow_sink_gets_the_last_line() {
 #[test]
 fn a_program_that_cannot_be_started_is_told() {
     let folder = Folder::new();
-    let missing = Processes {
-        program: folder.file("nothing"),
-        env: vec![],
-    };
+    let missing = Processes::new(folder.file("nothing"), vec![]);
     let (sink, heard) = ear();
     let error = missing.open(new_chat(&folder.0), sink).err().expect("an error");
     assert!(error.starts_with(words::WAJA_NOT_STARTED), "{error}");
@@ -522,10 +516,7 @@ fn the_child_gets_only_the_named_variables() {
         ("PATH", "/usr/bin:/bin"),
         ("WAJA_HOME", "/nowhere/.waja"),
     ];
-    let processes = Processes {
-        program: folder.script("waja", body),
-        env: pairs(&named),
-    };
+    let processes = Processes::new(folder.script("waja", body), pairs(&named));
     let names = || {
         let text = folder.read("names");
         // what the shell sets of itself
@@ -679,12 +670,57 @@ fn a_call_that_fails_says_why() {
     assert_eq!(fails("echo half; echo 'just so' >&2; exit 3"), words::WAJA_SAID_NOTHING);
     assert_eq!(fails("kill -KILL $$"), words::WAJA_SAID_NOTHING);
     let folder = Folder::new();
-    let missing = Processes {
-        program: folder.file("nothing"),
-        env: vec![],
-    };
+    let missing = Processes::new(folder.file("nothing"), vec![]);
     let error = called(&missing, query(), &folder.0).expect_err("it is not there");
     assert!(error.starts_with(words::WAJA_NOT_STARTED), "{error}");
+}
+
+#[test]
+fn what_changes_something_runs_in_its_order() {
+    let folder = Folder::new();
+    // the provider takes its time, until the file `go` is there
+    let body = r#"
+        echo "begin $1 $2" >> "$here/log"
+        if [ "$1" = provider ]; then
+            while [ ! -e "$here/go" ]; do sleep 0.05; done
+        fi
+        echo "end $1 $2" >> "$here/log"
+        echo "$1""#;
+    let processes = processes(&folder, body);
+    let (sent, answers) = mpsc::channel();
+    let call = |call: Call| {
+        let sent = sent.clone();
+        let done = Box::new(move |answer| sent.send(answer).unwrap());
+        processes.call(call, &folder.0.display().to_string(), done);
+    };
+    let text = str::to_string;
+    call(Call::Provider {
+        name: text("ollama"),
+        url: text(""),
+    });
+    call(Call::Key {
+        provider: text("ollama"),
+        key: Secret::new(text("k")),
+    });
+    call(Call::Model { id: text("m1") });
+    call(Call::Delete { chat: text("k3j9") });
+    // a question does not wait for them
+    call(Call::Query { what: text("chats") });
+    let next = || answers.recv_timeout(LIMIT).expect("an answer in time").unwrap();
+    assert_eq!(next(), "query");
+    std::fs::write(folder.file("go"), "").unwrap();
+    assert_eq!([next(), next(), next(), next()], ["provider", "key", "model", "chat"]);
+    let log = folder.read("log");
+    let log: Vec<&str> = log.lines().filter(|line| !line.ends_with("query chats")).collect();
+    let runs = ["provider ollama", "key set", "model m1", "chat delete"];
+    let wanted: Vec<String> = runs
+        .iter()
+        .flat_map(|run| [format!("begin {run}"), format!("end {run}")])
+        .collect();
+    assert_eq!(log, wanted);
+    // and one more begins anew
+    call(Call::Model { id: text("m2") });
+    assert_eq!(next(), "model");
 }
 
 #[test]

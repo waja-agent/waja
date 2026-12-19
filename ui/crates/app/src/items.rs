@@ -6,6 +6,9 @@ use waja_protocol::{self as protocol, StepState};
 
 use crate::event::Way;
 
+/// What stands between the messages that `waja` makes one of.
+const BETWEEN: &str = "\n\n";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     User {
@@ -94,6 +97,14 @@ impl Items {
             Item::User { text, .. } => Some(text),
             _ => None,
         }
+    }
+
+    /// The text of a message.
+    pub(crate) fn text(&self, number: u64) -> Option<&str> {
+        self.all.iter().find_map(|item| match item {
+            Item::User { id, text, .. } if *id == number => Some(text.as_str()),
+            _ => None,
+        })
     }
 
     // ---- the model ----
@@ -208,22 +219,109 @@ impl Items {
         }
     }
 
-    // ---- what was said before ----
+    // ---- what waja has kept ----
 
-    /// Puts what `waja` has kept ahead of the list.
-    pub(crate) fn put_before(&mut self, told: Vec<protocol::Item>, way: &mut Way) {
+    /// Which of `last` are not in what `waja` has kept. They are the last messages that a turn took,
+    /// in their order, and nothing came behind them: what was kept of them stands at the very end,
+    /// with nothing but messages around it. If somebody else went on with the chat since, it stands
+    /// further up, and is told from what was said before by how often it is there.
+    pub(crate) fn not_kept(&self, told: &[protocol::Item], last: &[u64]) -> Vec<u64> {
+        let last: Vec<(u64, &str)> = last.iter().filter_map(|id| Some((*id, self.text(*id)?))).collect();
+        let mut told_end: Vec<&str> = told.iter().rev().map_while(said).collect();
+        told_end.reverse();
+        let told_end = told_end.join(BETWEEN);
+        // the same may have been said before, and be there for that
+        let is_last = |item: &&Item| matches!(item, Item::User { id, .. } if last.iter().any(|(this, _)| this == id));
+        let here_end = self
+            .all
+            .iter()
+            .rev()
+            .take_while(|item| matches!(item, Item::User { .. }));
+        let mut before: Vec<&str> = here_end.filter(|item| !is_last(item)).filter_map(read).collect();
+        before.reverse();
+        let before = before.join(BETWEEN);
+        let stands_there = |count: &usize| {
+            let wanted: Vec<&str> = last[..*count].iter().map(|(_, text)| *text).collect();
+            let wanted = wanted.join(BETWEEN);
+            let all = format!("{before}{BETWEEN}{wanted}");
+            ends_with(&told_end, &all) || (ends_with(&told_end, &wanted) && !ends_with(&before, &wanted))
+        };
+        let count = (1..=last.len()).rev().find(stands_there).unwrap_or(0);
+
+        let rest: Vec<u64> = last[count..].iter().map(|(id, _)| *id).collect();
+        self.not_there(told, &rest)
+    }
+
+    /// Which of these messages are nowhere in what `waja` has kept. The same may have been said at
+    /// another time: a message is there when its text is there more often than the others tell.
+    pub(crate) fn not_there(&self, told: &[protocol::Item], numbers: &[u64]) -> Vec<u64> {
+        let others = self.all.iter().filter(|item| match item {
+            Item::User { id, .. } => !numbers.contains(id),
+            _ => false,
+        });
+        let others: Vec<&str> = others.filter_map(read).collect();
+        let mut found: Vec<&str> = vec![];
+        let mut lost = vec![];
+        for number in numbers {
+            let Some(text) = self.text(*number) else { continue };
+            let told = told.iter().filter_map(said).filter(|all| holds(all, text)).count();
+            let here = others.iter().chain(&found).filter(|all| holds(all, text)).count();
+            if told > here {
+                found.push(text);
+            } else {
+                lost.push(*number);
+            }
+        }
+        lost
+    }
+
+    /// Takes what `waja` has kept in place of the list. It knows nothing of the lost messages and of
+    /// those in `waiting`, which were not sent yet: they stay, at the end. And it may have made a
+    /// long conversation shorter: what the user said there stays, ahead of the rest.
+    pub(crate) fn replace(&mut self, told: Vec<protocol::Item>, waiting: &[u64], way: &mut Way) {
+        let stays = |item: &Item| match item {
+            Item::User { id, state, .. } => *state == Sent::Lost || waiting.contains(id),
+            _ => false,
+        };
+        let gone =
+            |item: &Item| read(item).is_some_and(|text| !told.iter().filter_map(said).any(|all| holds(all, text)));
         let here = std::mem::take(&mut self.all);
-        self.all = told.into_iter().map(|item| kept(item, way)).collect();
-        self.all.extend(here);
+        let (end, rest): (Vec<Item>, Vec<Item>) = here.into_iter().partition(stays);
+        self.all = rest.into_iter().filter(gone).collect();
+        self.all.extend(told.into_iter().map(|item| kept(item, way)));
+        self.all.extend(end);
     }
+}
 
-    /// Takes what `waja` has kept in place of the list. It knows nothing of the lost messages, so
-    /// they stay, at the end.
-    pub(crate) fn replace(&mut self, told: Vec<protocol::Item>, way: &mut Way) {
-        self.all
-            .retain(|item| matches!(item, Item::User { state: Sent::Lost, .. }));
-        self.put_before(told, way);
+/// A message of the user, as `waja` has kept it.
+fn said(item: &protocol::Item) -> Option<&str> {
+    match item {
+        protocol::Item::User { text } => Some(text),
+        _ => None,
     }
+}
+
+/// A message of the user that a turn took.
+fn read(item: &Item) -> Option<&str> {
+    match item {
+        Item::User {
+            text,
+            state: Sent::Read,
+            ..
+        } => Some(text),
+        _ => None,
+    }
+}
+
+/// Whether a message is in a text that `waja` made of one or more.
+fn holds(all: &str, message: &str) -> bool {
+    format!("{BETWEEN}{all}{BETWEEN}").contains(&format!("{BETWEEN}{message}{BETWEEN}"))
+}
+
+/// Whether the messages in `all` end with those in `last`.
+fn ends_with(all: &str, last: &str) -> bool {
+    let rest = all.strip_suffix(last);
+    rest.is_some_and(|rest| rest.is_empty() || rest.ends_with(BETWEEN))
 }
 
 fn kept(item: protocol::Item, way: &mut Way) -> Item {

@@ -1,11 +1,16 @@
 //! The built `waja`, with a home of its own and a model on this machine.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use waja_app::port::{Call, Link, Open, Port, Secret};
+use waja_app::chat::{Chat, From, Item, Sent, Slot, Work};
+use waja_app::port::{Call, Incoming, Link, Open, Port, Secret};
+use waja_app::shell::{Action, Effect, Event, Settings, Shell};
 use waja_desktop::process::{Processes, check};
 use waja_protocol::{Allow, FromWaja, KeyState, Query, Reason, StepState, ToWaja, decode_query};
 
@@ -29,10 +34,8 @@ impl Machine {
             ("PATH", "/usr/bin:/bin".to_string()),
             ("SHELL", "/bin/sh".to_string()),
         ];
-        let waja = Processes {
-            program: waja(),
-            env: pairs(&env.each_ref().map(|(name, value)| (*name, value.as_str()))),
-        };
+        let env = env.each_ref().map(|(name, value)| (*name, value.as_str()));
+        let waja = Processes::new(waja(), pairs(&env));
         Machine { folder, waja }
     }
 
@@ -226,4 +229,178 @@ fn the_real_waja_takes_every_call() {
     assert_eq!(machine.query("chats"), Query::Chats(vec![]));
     let error = machine.run(Call::Delete { chat: id.clone() }).expect_err("it is gone");
     assert_eq!(error, format!("No chat with the id '{id}'"));
+}
+
+/// The rules of the app over the built program, without a screen.
+struct App<'a> {
+    machine: &'a Machine,
+    shell: Shell,
+    links: BTreeMap<Slot, Box<dyn Link>>,
+    sends: mpsc::Sender<Event>,
+    events: mpsc::Receiver<Event>,
+    start: Instant,
+    copied: Option<String>,
+}
+
+impl App<'_> {
+    fn new(machine: &Machine) -> App<'_> {
+        let (sends, events) = mpsc::channel();
+        let settings = Settings {
+            folder: machine.work(),
+            every: false,
+        };
+        App {
+            machine,
+            shell: Shell::new(settings, waja().display().to_string()),
+            links: BTreeMap::new(),
+            sends,
+            events,
+            start: Instant::now(),
+            copied: None,
+        }
+    }
+
+    fn on(&mut self, event: Event) {
+        for effect in self.shell.on(event, self.start.elapsed().as_secs_f64()) {
+            let sends = self.sends.clone();
+            match effect {
+                Effect::Open { slot, open } => {
+                    let sends = Mutex::new(sends);
+                    let sink = move |what| {
+                        let _ = sends.lock().unwrap().send(Event::Incoming { slot, what });
+                    };
+                    match self.machine.waja.open(open, Arc::new(sink)) {
+                        Ok(link) => drop(self.links.insert(slot, link)),
+                        Err(error) => {
+                            let what = Incoming::Gone { said: Some(error) };
+                            self.sends.send(Event::Incoming { slot, what }).unwrap();
+                        }
+                    }
+                }
+                Effect::Send { slot, message } => self.links[&slot].send(&message),
+                Effect::Close { slot } => self.links[&slot].close(),
+                Effect::Call { call, what, cwd } => {
+                    let done = move |result| {
+                        let _ = sends.send(Event::Called { call, result });
+                    };
+                    self.machine.waja.call(what, &cwd, Box::new(done));
+                }
+                Effect::Copy(text) => self.copied = Some(text),
+                _ => {}
+            }
+        }
+    }
+
+    fn act(&mut self, action: Action) {
+        self.on(Event::User(action));
+    }
+
+    fn send(&mut self, text: &str) {
+        let (slot, text) = (self.shell.shown(), text.to_string());
+        self.act(Action::Type { slot, text });
+        self.act(Action::Send { from: From::Window });
+    }
+
+    fn chat(&self) -> &Chat {
+        let slot = self.shell.shown().expect("a chat is shown");
+        self.shell.chat(slot).expect("it is there")
+    }
+
+    /// Takes in what comes until `done`.
+    fn until(&mut self, what: &str, done: impl Fn(&App) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(start.elapsed() < LIMIT, "within {LIMIT:?}: {what}: {:#?}", self.shell);
+            if let Ok(event) = self.events.recv_timeout(Duration::from_millis(50)) {
+                self.on(event);
+            }
+        }
+    }
+}
+
+/// The model wants a command to run on in the background.
+fn leaves_running(command: &str) -> String {
+    let arguments = json!({ "command": command, "background": true }).to_string();
+    let call = json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+        "function": {"name": "terminal", "arguments": arguments}}]});
+    stream(call, "tool_calls")
+}
+
+#[test]
+fn the_rules_of_the_app_hold_with_the_real_waja() {
+    let machine = Machine::new();
+    let says = |text: &str| stream(json!({"role": "assistant", "content": text}), "stop");
+    machine.choose(&model(vec![
+        says("one"),
+        says("two"),
+        leaves_running("sleep 60"),
+        says("three"),
+        says("four"),
+    ]));
+    let mut app = App::new(&machine);
+    app.on(Event::Started);
+    app.until("the setup is told", |app| {
+        app.shell.setup().is_some_and(|setup| setup.ready)
+    });
+    let rests = |app: &App| !app.chat().works() && app.chat().work == Work::Idle;
+    let said = |app: &App, wanted: &str| {
+        let is = |item: &Item| matches!(item, Item::Assistant { text, whole: true } if text == wanted);
+        app.chat().items.iter().any(is)
+    };
+    let set_model = || Action::SetModel { id: "m1".into() };
+
+    app.send("first");
+    app.until("the first turn", |app| said(app, "one") && rests(app));
+    let id = app.chat().id.clone().expect("it has an id");
+    app.until("the chat is listed", |app| {
+        app.shell.list().iter().any(|item| item.id == id)
+    });
+    assert!(app.shell.unlisted().is_empty());
+
+    // nothing runs in its terminals, so its program goes for the new settings
+    app.act(set_model());
+    app.until("the model is set", |app| app.chat().has_old_settings());
+    app.until("the program goes", |app| !app.chat().has_old_settings());
+    app.send("second");
+    app.until("the second turn", |app| said(app, "two") && rests(app));
+    assert_eq!(app.chat().id.as_ref(), Some(&id), "it is the same chat");
+
+    // something runs there, so it stays until the user says so
+    app.send("third");
+    app.until("the question", |app| !app.chat().asks.is_empty());
+    let (slot, ask) = (app.chat().slot, app.chat().asks[0].id);
+    app.act(Action::Answer {
+        slot,
+        ask,
+        allow: Allow::Once,
+    });
+    app.until("the third turn", |app| said(app, "three") && rests(app));
+    app.act(set_model());
+    app.until("the model is set", |app| app.chat().has_old_settings());
+    app.send("fourth"); // waits for the answer what runs
+    app.until("the fourth turn", |app| said(app, "four") && rests(app));
+    assert!(app.chat().has_old_settings());
+    app.act(Action::Renew { slot });
+    app.until("the program goes", |app| !app.chat().has_old_settings());
+
+    // the list is what the program has kept
+    let Query::Chat(kept) = machine.query(&format!("chat {id}")) else {
+        panic!("the chat")
+    };
+    let read = app.chat().items.iter().filter_map(|item| match item {
+        Item::User {
+            text,
+            state: Sent::Read,
+            ..
+        } => Some(text.as_str()),
+        _ => None,
+    });
+    let kept = kept.items.iter().filter_map(|item| match item {
+        waja_protocol::Item::User { text } => Some(text.as_str()),
+        _ => None,
+    });
+    assert!(read.eq(kept));
+    app.act(Action::ToTerminal { slot });
+    let line = app.copied.expect("a line for the terminal");
+    assert!(line.ends_with(&format!("resume {id}")), "{line}");
 }

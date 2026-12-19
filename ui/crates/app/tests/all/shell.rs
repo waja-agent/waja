@@ -6,53 +6,12 @@ use waja_app::demo::Demo;
 use waja_app::port::{Call, Incoming, Link, Port, Secret};
 use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell};
 use waja_app::words;
-use waja_protocol::{Allow, ChatItem, Query, encode_query};
+use waja_protocol::Allow;
 
-use crate::drive::{Drive, FOLDER, WAJA, brief, call, command, opened, session};
-
-const DONE: &str = r#"{"done":{}}"#;
-const OK: &str = r#"{"ok":{}}"#;
-
-fn item(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
-    ChatItem {
-        id: id.into(),
-        title: title.into(),
-        cwd: cwd.into(),
-        updated: 1_800_000_000,
-        open,
-    }
-}
-
-fn chats(items: Vec<ChatItem>) -> String {
-    encode_query(&Query::Chats(items))
-}
-
-const SETUP: &str = r#"{"setup":{"provider":"litellm","model":"gpt-5","url":"","key":"set","ready":true}}"#;
-const NO_KEY: &str = r#"{"setup":{"provider":"anthropic","model":"","url":"","key":"missing","ready":false}}"#;
-const NO_MODEL: &str = r#"{"setup":{"provider":"litellm","model":"","url":"","key":"set","ready":false}}"#;
-
-impl Drive {
-    /// The app has begun, and `waja` has told these chats.
-    fn started(&mut self, items: Vec<ChatItem>) {
-        let effects = self.on(Event::Started);
-        self.answer(call(&effects, "query setup"), Ok(SETUP));
-        self.answer(call(&effects, "query chats"), Ok(&chats(items)));
-    }
-
-    fn pick(&mut self, id: &str) -> (Slot, Vec<Effect>) {
-        let effects = self.act(Action::Pick { chat: id.into() });
-        (self.shell.shown().expect("a chat is shown"), effects)
-    }
-}
-
-fn transcript(id: &str, texts: &[&str]) -> String {
-    let items: Vec<String> = texts
-        .iter()
-        .map(|text| format!(r#"{{"user":{{"text":"{text}"}}}},{{"assistant":{{"text":"re {text}"}}}}"#))
-        .collect();
-    let items = items.join(",");
-    format!(r#"{{"chat":{{"id":"{id}","title":"The {id}","cwd":"/work","items":[{items}]}}}}"#)
-}
+use crate::drive::{
+    DONE, Drive, FOLDER, NO_KEY, NO_MODEL, NOTHING, OK, SETUP, TURN, WAJA, brief, call, chats, command, item, opened,
+    reply, session, transcript,
+};
 
 // ---- the beginning, and where a message goes ----
 
@@ -155,43 +114,6 @@ fn a_new_chat_begins_with_what_was_typed() {
 }
 
 #[test]
-fn the_button_of_the_island_takes_the_text_to_a_new_chat() {
-    let mut d = Drive::new();
-    let slot = opened(&d.send(From::Island, "one"));
-    d.act(Action::Type {
-        slot: Some(slot),
-        text: "another matter".into(),
-    });
-    d.act(Action::NewChat {
-        from: From::Island,
-        cwd: None,
-    });
-    let new = d.shell.island_chat(d.now).unwrap();
-    assert_ne!(new, slot);
-    assert_eq!(
-        (d.shell.draft(Some(new)), d.shell.draft(Some(slot))),
-        ("another matter", "")
-    );
-    assert_eq!(d.shell.shown(), None, "the window stays as it is");
-    // nothing that was typed is written over
-    d.send(From::Island, "two");
-    d.act(Action::Type {
-        slot: Some(new),
-        text: "for the island".into(),
-    });
-    d.act(Action::Type {
-        slot: None,
-        text: "for the window".into(),
-    });
-    for from in [From::Island, From::Window] {
-        d.act(Action::NewChat { from, cwd: None });
-    }
-    let island = d.shell.island_chat(d.now);
-    assert_eq!(d.shell.draft(island), "for the island");
-    assert_eq!(d.shell.draft(d.shell.shown()), "for the window");
-}
-
-#[test]
 fn numbers_begin_at_a_million_and_come_once() {
     let mut d = Drive::new();
     let mut seen = vec![];
@@ -259,18 +181,20 @@ fn a_chat_that_could_not_be_read_is_read_again() {
     let (slot, effects) = d.pick("a1");
     d.answer(call(&effects, "query chat a1"), Err("messages.jsonl: broken"));
     assert_eq!(d.chat(slot).note.as_deref(), Some("messages.jsonl: broken"));
-    d.send(From::Window, "y");
+    // it is tried once more, and then the message goes out all the same
+    let effects = d.send(From::Window, "y");
+    assert_eq!(brief(&effects), ["query chat a1"]);
+    let effects = d.answer(call(&effects, "query chat a1"), Err("messages.jsonl: broken"));
+    assert_eq!(brief(&effects), ["open a1 in /work", "message y"]);
     d.says(slot, &session("a1"));
     d.says(slot, r#"{"turn":{"why":"message"}}"#);
-    let (_, effects) = d.pick("a1");
-    d.answer(call(&effects, "query chat a1"), Ok(&transcript("a1", &["x", "y"])));
     assert_eq!(
-        d.sent(slot),
-        [("y", Sent::Read)],
-        "not while it works: it may be told twice"
+        brief(&d.pick("a1").1),
+        ["show", "query folder"],
+        "not while it works: it would be there twice"
     );
-    d.says(slot, DONE);
-    let (_, effects) = d.pick("a1");
+    let effects = d.says(slot, DONE);
+    assert_eq!(brief(&effects), ["query chats", "query chat a1"]);
     d.answer(call(&effects, "query chat a1"), Ok(&transcript("a1", &["x", "y"])));
     assert_eq!(d.sent(slot), [("x", Sent::Read), ("y", Sent::Read)]);
 }
@@ -471,71 +395,20 @@ fn settings() -> [(Action, &'static str); 3] {
 // ---- settings ----
 
 #[test]
-fn new_settings_count_from_the_next_message() {
+fn every_new_setting_is_for_the_next_program() {
     for (action, word) in settings() {
         let mut d = Drive::new();
-        let (idle, busy) = (d.rested("a1"), d.working("b2"));
-        d.send(From::Window, "next");
-        let number = d.number(busy, "next");
-        d.says(busy, &format!(r#"{{"queued":{{"id":{number}}}}}"#));
+        let slot = d.rested("a1");
         let effects = d.act(action);
         let answer = if word.starts_with("key") { OK } else { "Changed\n" };
         let effects = d.answer(call(&effects, word), Ok(answer));
-        assert_eq!(brief(&effects), ["query setup", "close"], "{word}");
-        assert!(matches!(effects[1], Effect::Close { slot } if slot == idle));
-        // the busy one ends what it has to do first, with its queue
-        assert_eq!(brief(&d.says(busy, DONE)), ["query chats"]);
-        d.says(busy, r#"{"turn":{"why":"queue"}}"#);
-        d.says(busy, &format!(r#"{{"read":{{"id":{number}}}}}"#));
-        assert_eq!(brief(&d.says(busy, DONE)), ["query chats", "close"]);
-        d.gone(busy, None);
-        d.gone(idle, None);
-        // and the next one has the new settings
-        assert_eq!(
-            brief(&d.send(From::Window, "go on")),
-            [format!("open b2 in {FOLDER}"), "message go on".into()]
-        );
-        d.says(busy, r#"{"turn":{"why":"message"}}"#);
-        assert_eq!(brief(&d.says(busy, DONE)), ["query chats"], "it is closed once");
+        assert_eq!(brief(&effects), ["query setup", "command terminals"], "{word}");
+        assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
+        d.gone(slot, None);
+        d.send(From::Window, "go on");
+        d.says(slot, TURN);
+        assert_eq!(brief(&d.says(slot, DONE)), ["query chats"], "it is renewed once");
     }
-}
-
-#[test]
-fn a_decided_folder_counts_for_the_chats_in_it() {
-    let mut d = Drive::new();
-    let mut chat = |id: &str, cwd: &str| {
-        d.act(Action::NewChat {
-            from: From::Window,
-            cwd: Some(cwd.into()),
-        });
-        let slot = opened(&d.send(From::Window, "hi"));
-        d.says(slot, &session(id));
-        d.says(slot, r#"{"turn":{"why":"message"}}"#);
-        d.says(slot, DONE);
-        slot
-    };
-    let (_, inside, beside) = (
-        chat("a1", "/work/app"),
-        chat("b2", "/work/app/src"),
-        chat("c3", "/work/apple"),
-    );
-    let effects = d.act(Action::Trust {
-        folder: "/work/app".into(),
-        on: false,
-    });
-    assert!(matches!(&effects[..], [Effect::Call { cwd, .. }] if cwd == "/work/app"));
-    let effects = d.answer(call(&effects, "trust /work/app false"), Ok(OK));
-    let closed: Vec<Slot> = effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Close { slot } => Some(*slot),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(closed.len(), 2);
-    assert!(closed.contains(&inside) && !closed.contains(&beside));
-    // the chat on the screen is asked how its folders stand now
-    assert!(brief(&effects).contains(&"query folder".to_string()));
 }
 
 #[test]
@@ -556,7 +429,10 @@ fn a_folder_behind_a_link_is_the_one_that_waja_names() {
         on: true,
     });
     let effects = d.answer(call(&effects, "trust /private/tmp/app true"), Ok(OK));
-    assert!(brief(&effects).contains(&"close".to_string()), "{effects:?}");
+    assert!(
+        brief(&effects).contains(&"command terminals".to_string()),
+        "{effects:?}"
+    );
 }
 
 #[test]
@@ -571,8 +447,9 @@ fn the_setup_opens_at_what_is_missing() {
     assert_eq!(d.shell.providers().len(), 1);
     // a message waits for it
     d.act(Action::Page(Page::Chat));
-    assert_eq!(brief(&d.send(From::Island, "hello"))[0], "show");
-    assert_eq!((d.shell.page(), d.shell.draft(None)), (Page::Setup, "hello"));
+    let effects = d.send(From::Island, "hello");
+    d.answer(call(&effects, "query setup"), Ok(NO_KEY));
+    assert_eq!((d.shell.page(), d.shell.island_draft()), (Page::Setup, "hello"));
     assert!(d.shell.chats().is_empty());
     // with a key the models can be asked for
     let effects = d.act(Action::SetKey {
@@ -616,6 +493,15 @@ fn the_models_of_the_last_provider_do_not_count() {
     let effects = d.answer(call(&effects, "provider local "), Ok("Provider changed to local"));
     d.answer(old, Ok(r#"{"models":["of the last one"]}"#));
     assert!(d.shell.models().is_empty());
+    let first = d.answer(call(&effects, "query setup"), Ok(SETUP));
+    d.answer(call(&first, "query models"), Err("local cannot be reached"));
+    assert_eq!(d.shell.setup_note(), Some("local cannot be reached"));
+    let effects = d.act(Action::SetProvider {
+        name: "ollama".into(),
+        url: String::new(),
+    });
+    let effects = d.answer(call(&effects, "provider ollama "), Ok("Provider changed to ollama"));
+    assert_eq!(d.shell.setup_note(), None, "that was about another provider");
     let effects = d.answer(call(&effects, "query setup"), Ok(SETUP));
     d.answer(call(&effects, "query models"), Ok(r#"{"models":["of this one"]}"#));
     assert_eq!(d.shell.models(), ["of this one"]);
@@ -710,7 +596,7 @@ fn a_program_stays_until_it_has_given_the_name() {
     assert_eq!(brief(&effects), ["query setup"]);
     assert!(d.wait(700.0).is_empty());
     let reply = format!(r#"{{"reply":{{"id":{number},"output":"","code":0}}}}"#);
-    assert_eq!(brief(&d.says(slot, &reply)), ["query chats", "close"]);
+    assert_eq!(brief(&d.says(slot, &reply)), ["query chats", "command terminals"]);
 }
 
 #[test]
@@ -719,7 +605,7 @@ fn a_name_that_waja_refuses_is_told_in_the_chat() {
     let slot = d.rested("a1");
     let effects = d.act(Action::Rename {
         chat: "a1".into(),
-        title: " ".into(),
+        title: "a\tb".into(),
     });
     let Effect::Send { message, .. } = &effects[0] else {
         panic!("a command: {effects:?}");
@@ -727,9 +613,9 @@ fn a_name_that_waja_refuses_is_told_in_the_chat() {
     let waja_protocol::ToWaja::Command { id, .. } = message else {
         panic!("a command: {message:?}");
     };
-    let reply = format!(r#"{{"reply":{{"id":{id},"output":"Error: A chat needs a name\n","code":1}}}}"#);
+    let reply = format!(r#"{{"reply":{{"id":{id},"output":"Error: No control characters\n","code":1}}}}"#);
     assert!(d.says(slot, &reply).is_empty());
-    assert_eq!(d.chat(slot).note.as_deref(), Some("A chat needs a name"));
+    assert_eq!(d.chat(slot).note.as_deref(), Some("No control characters"));
 }
 
 #[test]
@@ -804,6 +690,7 @@ fn a_chat_goes_to_the_terminal_once_its_program_is_gone() {
         matches!(d.chat(slot).work, Work::Busy { .. }),
         "it goes on until the user says so"
     );
+    d.says(slot, r#"{"delta":{"text":"I will"}}"#);
     assert_eq!(brief(&d.act(Action::ToTerminalNow { slot })), ["close"]);
     let copy = format!(r"copy cd '/work/it'\''s here' && '{WAJA}' resume a1");
     assert_eq!(brief(&d.gone(slot, None)), ["query chats", copy.as_str()]);
@@ -881,15 +768,13 @@ fn quitting_asks_when_something_works() {
 fn quitting_drops_what_waits_for_a_program_to_end() {
     let mut d = Drive::new();
     let slot = d.rested("a1");
-    d.act(Action::ToTerminal { slot });
+    let asked = d.wait(600.0);
+    d.says(slot, &reply(&asked, "terminals", NOTHING));
     d.send(From::Window, "more");
     assert_eq!(brief(&d.act(Action::AskQuit)), ["ask quit 1"], "it is about to begin");
     assert!(d.act(Action::Quit).is_empty(), "it is closing already");
     assert_eq!(d.sent(slot)[1], ("more", Sent::Lost));
-    let effects = brief(&d.gone(slot, None));
-    assert_eq!(effects.len(), 2);
-    assert!(effects[0].starts_with("copy "), "{effects:?}");
-    assert_eq!(effects[1], "quit");
+    assert_eq!(brief(&d.gone(slot, None)), ["quit"]);
 }
 
 #[test]
@@ -981,7 +866,7 @@ fn the_demo_goes_through_the_shell() {
         if let Some(ask) = h.d.chat(slot).asks.first() {
             asked += 1;
             let allow = if ask.what.id == 2 { Allow::No } else { Allow::Once };
-            let ask = ask.what.id;
+            let ask = ask.id;
             h.on(Event::User(Action::Answer { slot, ask, allow }));
         } else {
             h.on(Event::User(Action::Type {

@@ -9,7 +9,9 @@ use crate::port::Open;
 
 /// How long to wait before a chat is asked again whether something runs in its terminals.
 const ASK_AGAIN: f64 = 60.0;
-const RENAME: &str = "chat rename ";
+/// How long messages wait for the answer whether the program can go. It does nothing else then, so
+/// it answers at once.
+const ANSWERS: f64 = 10.0;
 
 #[derive(Debug, Default)]
 pub(crate) enum Program {
@@ -25,12 +27,28 @@ pub(crate) enum Program {
 pub(crate) struct Run {
     /// What was sent and no turn has taken yet, in that order.
     mail: Vec<Mail>,
-    /// The numbers of the commands that give the chat a name.
-    renames: Vec<u64>,
+    /// The names it was told to give the chat, with the numbers of the commands.
+    names: Vec<(u64, String)>,
     /// The last command that asked for its terminals, and when, since the chat was used.
     asked: Option<(u64, f64)>,
-    /// Whether it was started with settings that do not count any more.
-    old: bool,
+    settings: Settings,
+}
+
+/// The settings a program was started with: its provider, key and model, and what the folders that
+/// are trusted give it.
+#[derive(Debug, Default, PartialEq)]
+enum Settings {
+    /// They are those that count.
+    #[default]
+    Current,
+    /// They were changed since. Once nothing is done there, it is asked whether it can go.
+    Old,
+    /// It was asked what runs in its terminals, under this number and at this time.
+    Asked(u64, f64),
+    /// Something runs there, so it goes on with what it has.
+    Kept,
+    /// Some come from a folder that is not trusted any more: it goes, whatever runs.
+    Distrusted,
 }
 
 #[derive(Debug)]
@@ -52,9 +70,19 @@ enum Stage {
 /// What comes once a closing program is gone.
 #[derive(Debug)]
 pub(crate) struct After {
-    pub then: Then,
-    /// What was sent meanwhile. The chat is opened again for it.
-    pub send: Vec<ToWaja>,
+    then: Then,
+    /// The name that the chat is to get then.
+    name: Option<String>,
+}
+
+/// What is left of a program that has ended.
+pub(crate) struct Ended {
+    /// The messages that no turn has taken.
+    pub unread: Vec<u64>,
+    /// The name that it did not give the chat.
+    pub name: Option<String>,
+    /// What the app closed it for; `None` when it ended by itself.
+    pub then: Option<Then>,
 }
 
 /// What the app closes a chat for. A later one counts more.
@@ -69,9 +97,20 @@ pub(crate) enum Then {
 /// What a reply is the reply to.
 pub(crate) enum Replied {
     Rename,
+    /// What runs in the terminals of a chat that nobody used for long.
     Terminals,
+    /// What runs there, for a program with old settings.
+    MayGo,
     /// To nothing that matters now.
     Nothing,
+}
+
+/// What is to be done with a program that has old settings, once it has nothing to do.
+pub(crate) enum Renewal {
+    Nothing,
+    /// It is asked what runs in its terminals.
+    Ask,
+    Go,
 }
 
 /// What a refusal is the refusal of.
@@ -88,13 +127,7 @@ impl Run {
         let message = match message {
             ToWaja::Message { id, .. } => Some(*id),
             ToWaja::Continue {} => None,
-            ToWaja::Command { id, line } => {
-                if line.starts_with(RENAME) {
-                    self.renames.push(*id);
-                }
-                return;
-            }
-            ToWaja::Answer { .. } => return,
+            ToWaja::Command { .. } | ToWaja::Answer { .. } => return,
         };
         let stage = Stage::Sent;
         self.mail.push(Mail { message, stage });
@@ -106,15 +139,10 @@ impl Run {
         Some(self.mail.remove(at))
     }
 
-    fn take_rename(&mut self, number: u64) -> bool {
-        let at = self.renames.iter().position(|id| *id == number);
-        at.map(|at| self.renames.remove(at)).is_some()
+    fn take_name(&mut self, number: u64) -> bool {
+        let at = self.names.iter().position(|(id, _)| *id == number);
+        at.map(|at| self.names.remove(at)).is_some()
     }
-}
-
-/// The command that names a chat.
-pub(crate) fn rename(id: &str, title: &str) -> String {
-    format!("{RENAME}{id} {title}")
 }
 
 fn numbers(mail: impl IntoIterator<Item = Mail>) -> Vec<u64> {
@@ -141,87 +169,86 @@ impl Program {
         matches!(self, Program::Closing(_, after) if after.then == what)
     }
 
-    /// Whether something was sent that a turn has to take.
+    /// Whether something was sent that no turn has taken.
     pub fn has_mail(&self) -> bool {
-        match self {
-            Program::None => false,
-            Program::Open(run) => !run.mail.is_empty(),
-            Program::Closing(run, after) => {
-                let for_a_turn = |message: &ToWaja| !matches!(message, ToWaja::Command { .. });
-                !run.mail.is_empty() || after.send.iter().any(for_a_turn)
-            }
-        }
+        matches!(self, Program::Open(run) | Program::Closing(run, _) if !run.mail.is_empty())
     }
 
     /// Whether the chat is about to get a name from it.
-    pub fn renames(&self) -> bool {
-        matches!(self, Program::Open(run) | Program::Closing(run, _) if !run.renames.is_empty())
+    pub fn is_naming(&self) -> bool {
+        matches!(self, Program::Open(run) | Program::Closing(run, _) if !run.names.is_empty())
     }
 
     // ---- its beginning and its end ----
 
-    /// The one way to the program: it is opened as `open` says when there is none, and waited for
-    /// when it closes.
+    /// Sends a message. Without a program one is opened as `open` says. One that closes takes
+    /// nothing any more.
     pub fn send(&mut self, slot: Slot, message: ToWaja, way: &mut Way, open: impl FnOnce() -> Open) {
-        if let Program::Closing(_, after) = self {
-            after.send.push(message);
-            return;
-        }
         if !self.is_there() {
             let open = open();
             way.effects.push(Effect::Open { slot, open });
             *self = Program::Open(Run::default());
         }
-        if let Some(run) = self.run() {
+        if let Program::Open(run) = self {
             run.note(&message);
+            way.effects.push(Effect::Send { slot, message });
         }
-        way.effects.push(Effect::Send { slot, message });
     }
 
-    /// Tells the program to end, whatever it does, for `then`. What waits for that end already is
-    /// not wanted any more: its numbers come back.
-    pub fn close(&mut self, slot: Slot, then: Then, way: &mut Way) -> Vec<u64> {
-        match std::mem::take(self) {
-            Program::None => vec![],
+    /// Runs a command in a program that is open, and gives its number.
+    pub fn command(&mut self, slot: Slot, line: String, way: &mut Way) -> Option<u64> {
+        if !matches!(self, Program::Open(_)) {
+            return None;
+        }
+        let id = way.number();
+        let message = ToWaja::Command { id, line };
+        way.effects.push(Effect::Send { slot, message });
+        Some(id)
+    }
+
+    /// Gives the chat `id` a name, at once or when the program is gone. False without a program.
+    pub fn name(&mut self, slot: Slot, id: &str, title: &str, way: &mut Way) -> bool {
+        if let Program::Closing(_, after) = self {
+            after.name = Some(title.into());
+            return true;
+        }
+        let number = self.command(slot, format!("chat rename {id} {title}"), way);
+        if let (Some(number), Some(run)) = (number, self.run()) {
+            run.names.push((number, title.into()));
+        }
+        number.is_some()
+    }
+
+    /// Tells the program to end, whatever it does, for `then`.
+    pub fn close(&mut self, slot: Slot, then: Then, way: &mut Way) {
+        *self = match std::mem::take(self) {
+            Program::None => Program::None,
             Program::Open(run) => {
                 way.effects.push(Effect::Close { slot });
-                let send = vec![];
-                *self = Program::Closing(run, After { then, send });
-                vec![]
+                let name = None;
+                Program::Closing(run, After { then, name })
             }
             Program::Closing(run, after) => {
-                let dropped = after.send.iter().filter_map(|message| match message {
-                    ToWaja::Message { id, .. } => Some(*id),
-                    _ => None,
-                });
-                let dropped = dropped.collect();
-                let then = after.then.max(then);
-                let send = vec![];
-                *self = Program::Closing(run, After { then, send });
-                dropped
+                let (then, name) = (after.then.max(then), after.name);
+                Program::Closing(run, After { then, name })
             }
-        }
+        };
     }
 
-    /// The program has ended. Gives the messages that no turn has read, and what comes now when the
-    /// app closed it.
-    pub fn gone(&mut self) -> (Vec<u64>, Option<After>) {
-        match std::mem::take(self) {
-            Program::None => (vec![], None),
-            Program::Open(run) => (numbers(run.mail), None),
-            Program::Closing(run, after) => (numbers(run.mail), Some(after)),
-        }
-    }
-
-    /// The settings it was started with do not count any more.
-    pub fn outdate(&mut self) {
-        if let Some(run) = self.run() {
-            run.old = true;
-        }
-    }
-
-    pub fn is_old(&self) -> bool {
-        matches!(self, Program::Open(run) if run.old)
+    /// The program has ended.
+    pub fn gone(&mut self) -> Option<Ended> {
+        let (mut run, after) = match std::mem::take(self) {
+            Program::None => return None,
+            Program::Open(run) => (run, None),
+            Program::Closing(run, after) => (run, Some(after)),
+        };
+        let asked = run.names.pop().map(|(_, title)| title);
+        let (then, name) = after.map_or((None, None), |after| (Some(after.then), after.name));
+        Some(Ended {
+            unread: numbers(run.mail),
+            name: name.or(asked),
+            then,
+        })
     }
 
     // ---- what it says of what was sent ----
@@ -243,6 +270,9 @@ impl Program {
     pub fn begins(&mut self, why: Why) -> Option<u64> {
         let run = self.run()?;
         run.asked = None;
+        if matches!(run.settings, Settings::Asked(..) | Settings::Kept) {
+            run.settings = Settings::Old; // the turn may end what runs, so it is asked behind it
+        }
         match why {
             Why::Message => {
                 run.take(|mail| mail.stage == Stage::Sent && mail.message.is_some())?
@@ -270,8 +300,10 @@ impl Program {
 
     pub fn replied(&mut self, number: u64) -> Replied {
         let Some(run) = self.run() else { return Replied::Nothing };
-        if run.take_rename(number) {
+        if run.take_name(number) {
             Replied::Rename
+        } else if matches!(run.settings, Settings::Asked(id, _) if id == number) {
+            Replied::MayGo
         } else if run.asked.is_some_and(|(id, _)| id == number) {
             Replied::Terminals
         } else {
@@ -289,7 +321,7 @@ impl Program {
         };
         match (mail, number) {
             (Some(Mail { message: Some(id), .. }), _) => Refused::Message(id),
-            (None, Some(number)) if !run.take_rename(number) => Refused::Nothing,
+            (None, Some(number)) if !run.take_name(number) => Refused::Nothing,
             _ => Refused::Order,
         }
     }
@@ -312,6 +344,57 @@ impl Program {
     pub fn used(&mut self) {
         if let Some(run) = self.run() {
             run.asked = None;
+        }
+    }
+
+    // ---- its settings ----
+
+    /// The settings it was started with do not count any more.
+    pub fn outdate(&mut self, distrusted: bool) {
+        if let Some(run) = self.run() {
+            if distrusted {
+                run.settings = Settings::Distrusted;
+            } else if run.settings != Settings::Distrusted {
+                run.settings = Settings::Old;
+            }
+        }
+    }
+
+    pub fn has_old_settings(&self) -> bool {
+        matches!(self, Program::Open(run) | Program::Closing(run, _) if run.settings != Settings::Current)
+    }
+
+    pub fn renewal(&self) -> Renewal {
+        match self {
+            Program::Open(run) if run.settings == Settings::Old => Renewal::Ask,
+            Program::Open(run) if run.settings == Settings::Distrusted => Renewal::Go,
+            _ => Renewal::Nothing,
+        }
+    }
+
+    /// It was asked under this number whether it can go.
+    pub fn asked_to_go(&mut self, number: u64, now: f64) {
+        if let Some(run) = self.run() {
+            run.settings = Settings::Asked(number, now);
+        }
+    }
+
+    /// Whether the answer to that is still to come.
+    pub fn is_asked_to_go(&self) -> bool {
+        matches!(self, Program::Open(run) if matches!(run.settings, Settings::Asked(..)))
+    }
+
+    /// It goes on with what it has.
+    pub fn keep(&mut self) {
+        if let Some(run) = self.run() {
+            run.settings = Settings::Kept;
+        }
+    }
+
+    /// Time went by: an answer that does not come is none.
+    pub fn tick(&mut self, now: f64) {
+        if matches!(self, Program::Open(run) if matches!(run.settings, Settings::Asked(_, at) if now - at >= ANSWERS)) {
+            self.keep();
         }
     }
 }
