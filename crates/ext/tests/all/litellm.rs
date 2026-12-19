@@ -339,15 +339,15 @@ fn live_tool_call_with_litellm() {
 #[test]
 fn the_recorded_litellm_tool_call_replays() {
     let path = PathBuf::from(CASSETTE);
-    if !path.exists() {
-        return;
-    }
     let cassette = Cassette::load(&path).expect("the cassette loads");
     let t = start(Vec::new(), json!({"provider": "litellm", "model": "m"}), None);
     let model = Rc::new(CassetteTransport::new(cassette));
     llm::set_transport(&t.app, model.clone() as Rc<dyn Transport>);
     let reply = run(llm::complete(&t.app, asked(), quiet(), vec![shout()])).unwrap();
     assert!(called_shout(&reply), "no tool call named shout came back");
+    let arguments = &reply["tool_calls"][0]["function"]["arguments"];
+    let arguments: Value = serde_json::from_str(arguments.as_str().expect("arguments")).unwrap();
+    assert_eq!(arguments, json!({"text": "hi"}));
     model.assert_exhausted();
 }
 

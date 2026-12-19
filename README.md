@@ -1,10 +1,10 @@
 # Waja
 
-Waja is a terminal coding agent written in Rust. You talk to a model in your terminal. The model can run commands in a real shell and read the results. Waja is a port of the a0lite agent: a small kernel with hook points, and every feature built as an extension on top of it.
+Waja is a Rust coding agent for the terminal and Mac desktop. A model can run commands in a real shell and read the results. Waja ports the a0lite agent's kernel and its extension hooks.
 
 ## Status
 
-P1 (the kernel) is built, but it is not declared done. The details are in `docs/p1-results.md`.
+The [kernel](docs/p1-results.md) and [Mac app](docs/m1-results.md) have run real tasks with LiteLLM. The browser build uses sample data. Voice input is planned for M2.
 
 Verified:
 
@@ -12,11 +12,10 @@ Verified:
 - A turn with several tool calls runs end to end and resumes, in an offline test (`a_turn_with_several_tool_calls_runs_end_to_end_and_resumes`).
 - The `anthropic` and `gemini` providers pass their offline tests.
 - Release build, macOS arm64: 5.9 MB binary, about 8.5 MB peak memory and about 6 ms per start for `waja help` (the first start after a build took 0.52 s).
-- Linux aarch64: the whole test suite passes in a container, with Rust 1.100.1.
+- The P1 suite passed on Linux aarch64 in a container with Rust 1.100.1. The latest M1 changes were tested on macOS arm64.
 
 Open:
 
-- One real task against a LiteLLM proxy, and the recorded cassette of that run. Both wait for the owner of the proxy.
 - `anthropic` and `gemini` are written from the official documentation and tested offline against it. They have not been run against the live API.
 - Linux x86_64 has not been run.
 
@@ -33,6 +32,36 @@ Before a commit:
 ```bash
 cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
+
+## Mac app
+
+Build on Apple silicon with macOS 15 or later. The app includes its own copy of `waja`. Run the script from the repository root with the app closed.
+
+```bash
+ui/scripts/bundle.sh
+open ui/target/Waja.app
+```
+
+The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signing identity to sign both executables with the hardened runtime. The app and CLI share the same Waja home. The [Rune](https://github.com/anomalyco/rune) interface runs a separate `waja --isolated pipe 2` process per active chat. The app leaves `SSH_AUTH_SOCK` out of its environment, so the shell cannot use keys from your SSH agent.
+
+1. Click the island at the top of the screen or press Option+Space. Select a provider, model and working folder on first use. Enter a key in the app if needed.
+2. Type a task and press Enter. Read the command and working folder before approving it. Choose **อนุญาตครั้งนี้** to allow a single request. You can also use Tab and Enter to choose a button. Enter in a text field never approves a command. The app can ask about every command. See [what the model can reach](#what-the-model-can-reach).
+3. Open the full window for chat history, settings and pending questions. Closing the window leaves the island running. Quit from the menu bar to end the app.
+4. To continue in a terminal, open the chat menu and choose **เปิดในเทอร์มินัล** and **คัดลอกคำสั่ง**. Review the copied command and paste it in a terminal. It changes to the chat folder and resumes the same chat. **The terminal runs commands without asking for approval.**
+
+## Browser demo
+
+The Thai demo plays a sample conversation locally. It cannot run commands or connect to a provider. Use `wasm-bindgen-cli` 0.2.129 to match the UI lockfile. Run Cargo from `ui/` so it picks up the WebAssembly stack setting.
+
+```bash
+cd ui
+CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p waja-web --target wasm32-unknown-unknown
+wasm-bindgen --target web --out-dir target/web --out-name app target/wasm32-unknown-unknown/debug/waja_web.wasm
+cp apps/web/index.html target/web/
+python3 -m http.server 8080 --bind 127.0.0.1 --directory target/web
+```
+
+Open [the local demo](http://127.0.0.1:8080/) in a browser. The debug build is large and intended for local testing.
 
 ## Set up a provider
 
@@ -164,23 +193,6 @@ Reads that run without a question can still start programs or show more than you
 - `diff` of two folders shows the files in them. It is asked for unless one of the two looks like a file with an extension, which a folder such as `conf.d` does too.
 - `rg -g` with a plain word (`rg -g foo x`) runs without a question; with a glob it is asked for, unless the glob leaves files out (`!*.min.js`), and a glob such as `.e*` that could match `.env` is not seen as a secret, though `.env*` is.
 - `rg` shows hidden files that `.gitignore`, `.ignore` or `.rgignore` take back in.
-
-## The Mac app
-
-`Waja.app` shows the chats of `waja` round the notch of the screen and in a window. It is a front end like any other: it starts `waja --isolated pipe 2` for each chat, and it carries its own `waja` in `Contents/Helpers`. Its words are Thai. It lives in `ui/`, a workspace of its own, and is drawn with [Rune](https://github.com/anomalyco/rune).
-
-```bash
-ui/scripts/bundle.sh          # makes ui/target/Waja.app
-```
-
-The app is signed ad-hoc unless `WAJA_SIGN` names a certificate. macOS arm64 only.
-
-- Alt+Space opens the panel on the island. The first start asks for the provider, the key and the folder to work in.
-- A question is answered by pressing its button, by a screen reader, or with Tab to the button and then Enter. Enter in a text field never answers one.
-- Closing the window leaves the app running. To end it, choose "ออกจาก Waja" in its menu bar item.
-- The app does not hand `SSH_AUTH_SOCK` to `waja`, so `git push` with a key of the ssh-agent does not work from it.
-
-What was measured, and what has not been tested, is in `docs/m1-results.md`.
 
 ## Limits of P1
 

@@ -1,6 +1,6 @@
 # P1 results
 
-Dated 2026-12-18. Updated as the live checks are run.
+First measured on 2026-12-18. Live checks updated on 2026-12-20.
 
 ## Confirmed
 
@@ -15,11 +15,11 @@ These are covered by offline tests that run on every `cargo test --workspace`.
 - A provider prints without its key and without the values of its headers.
 - The status and the retry-after of an earlier request do not survive into a request that a `FETCH` hook answers.
 
-## Not yet confirmed
+## Live checks on 2026-12-20
 
-- A real tool call through the user's own LiteLLM proxy. The test `live_tool_call_with_litellm` exists but has not been run; it runs only with `WAJA_LIVE=1`.
-- The real shape of streamed `thinking_blocks`. The joining rule above was written from the plan and the test fixtures. It has not been compared with the documentation of LiteLLM nor with a recorded stream. It has to be compared with the recorded cassette, and only matters if the alias is an Anthropic model with thinking turned on.
-- The recorded cassette `crates/ext/tests/cassettes/litellm_tool_call.json`. It does not exist yet, so `the_recorded_litellm_tool_call_replays` returns without checking anything.
+The configured LiteLLM proxy returned a call to `shout` in one request. The streaming deltas contained `role`, `content` and `tool_calls`. The arguments arrived in pieces and replay as `{"text":"hi"}`. The recording in `crates/ext/tests/cassettes/litellm_tool_call.json` uses a local address, a placeholder model, synthetic IDs and timestamp, and only content-type headers. The offline replay now requires this file. No `thinking_blocks` arrived in this run. Their joining rules still have only fixture coverage.
+
+In a temporary home the island requested approval before writing the date to `hello.txt` and reading it back. The file and answer both contained `2026-12-20`. The same chat opened in a PTY with its prior messages. Asked which file it had created, the model recalled `hello.txt`. Ctrl+C during `sleep 30` displayed `Interrupted` and returned the prompt. The command `/exit` printed a resume command for the same ID. See [M1 results](m1-results.md) for the split between automated and native checks.
 
 ## Measurements (Task 25)
 
@@ -74,11 +74,11 @@ Doc tests: 0 in every crate. 523 tests in all. Linux x86_64: not run.
 ## Criteria of "P1 is done" (spec section 8)
 
 1. **A turn with several tool calls runs end to end offline: met.** `a_turn_with_several_tool_calls_runs_end_to_end_and_resumes` (`crates/cli/tests/all/e2e.rs`) passes.
-2. **An interactive session does one real task with the user's LiteLLM proxy and the chat resumes: open.** Task 22 has not been run. It waits for the owner of the proxy. The live cassette (steps 5-6 of Task 11) is open for the same reason.
-3. **The `anthropic` and `gemini` protocols pass their offline tests: met offline.** `crates/ai/tests/all/anthropic.rs` (24 tests), `crates/ai/tests/all/gemini.rs` (35), `crates/plugins/tests/all/anthropic.rs` (16), `crates/plugins/tests/all/gemini.rs` (12) all pass. These tests use scripted SSE bodies, not recorded cassettes. A recorded cassette, as the spec's wording has it, exists for none of the providers yet (the LiteLLM one waits for the live run). No call to the live API of Anthropic or Gemini has been made.
+2. **An interactive session does one real task with the user's LiteLLM proxy and the chat resumes: met.** See the December 20 checks above.
+3. **The `anthropic` and `gemini` protocols pass their offline tests: met offline.** `crates/ai/tests/all/anthropic.rs` (24 tests), `crates/ai/tests/all/gemini.rs` (35), `crates/plugins/tests/all/anthropic.rs` (16), `crates/plugins/tests/all/gemini.rs` (12) all pass. These tests use scripted SSE bodies, not recorded cassettes. Only LiteLLM has a recorded cassette. No call to the live API of Anthropic or Gemini has been made.
 4. **The gate passes: met.** `cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` passes on macOS arm64: 523 tests, 0 failed.
 
-P1 is not declared done: criterion 2 is open.
+All four checks have passed on macOS arm64. The test counts above describe the original P1 run.
 
 ## Measurements for a front end (M1a, Task 8)
 

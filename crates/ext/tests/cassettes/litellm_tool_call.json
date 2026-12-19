@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "interactions": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "http://localhost:4000/v1/chat/completions",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "model": "m",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Call the tool shout with the text hi.",
+                  "cache_control": {
+                    "type": "ephemeral"
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "stream_options": {
+            "include_usage": true
+          },
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "shout",
+                "description": "Say the text loud",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream; charset=utf-8"
+        },
+        "body": "data: {\"id\":\"chatcmpl-sample\",\"created\":1,\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\",\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-sample\",\"created\":1,\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call_sample\",\"function\":{\"arguments\":\"\",\"name\":\"shout\"},\"type\":\"function\",\"index\":0}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-sample\",\"created\":1,\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{\"},\"type\":\"function\",\"index\":0}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-sample\",\"created\":1,\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"text\\\":\"},\"type\":\"function\",\"index\":0}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-sample\",\"created\":1,\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"\"},\"type\":\"function\",\"index\":0}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-sample\",\"created\":1,\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"hi\"},\"type\":\"function\",\"index\":0}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-sample\",\"created\":1,\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"\"},\"type\":\"function\",\"index\":0}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-sample\",\"created\":1,\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"}\"},\"type\":\"function\",\"index\":0}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-sample\",\"created\":1,\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"finish_reason\":\"tool_calls\",\"index\":0,\"delta\":{}}]}\n\ndata: {\"id\":\"chatcmpl-sample\",\"created\":1,\"model\":\"m\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"completion_tokens\":27,\"prompt_tokens\":233,\"total_tokens\":260,\"prompt_tokens_details\":{\"cached_tokens\":0},\"cost\":0.0}}\n\ndata: [DONE]\n\n"
+      }
+    }
+  ]
+}

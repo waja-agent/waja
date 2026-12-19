@@ -1,0 +1,4 @@
+# Rune's unoptimized screen initialization overflows the default WebAssembly
+# stack before the first frame. Keep the extra space local to the web target.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=16777216"]
