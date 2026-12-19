@@ -4,8 +4,8 @@
 //! front end: whoever can ask hooks [`ASK`]. What is not surely a read is asked for, and without
 //! an answer nothing runs.
 //!
-//! It sees only what the text of a call shows: a script, a link or a name put together by the shell
-//! may still lead to a secret. It is no sandbox: what the user allowed may do all the user may, also
+//! It sees what the text of a call shows, and of the disk where the command runs and the names there,
+//! see [`Place`]: a script, a link or a name put together by the shell may still lead to a secret. It is no sandbox: what the user allowed may do all the user may, also
 //! to the shell that the next command runs in.
 
 use std::cell::Cell;
@@ -18,6 +18,7 @@ use waja_core::hooks::{AsyncPoint, Call, Plugin, Setup};
 use waja_core::{App, kernel};
 use waja_util::{Error, Result};
 
+use crate::ground::Place;
 use crate::terminal::{self, flag, string};
 use crate::tools::{self, ToolResult};
 
@@ -256,16 +257,17 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         return Ok(()); // the tool does not run
     }
     let (tool, args) = &call.args;
-    let Some(reason) = reason(approve, tool, args) else {
+    let folder = match tool.as_str() {
+        "terminal" => terminal::folder(app, args),
+        _ => Some(app.cwd()),
+    };
+    let place = Place::new(&app.cwd(), folder.clone(), app.env("HOME").map(PathBuf::from));
+    let Some(reason) = judge(approve, tool, args, &place) else {
         return Ok(());
     };
     if state.allowed.get() && reason != Reason::Secret {
         return Ok(());
     }
-    let folder = match tool.as_str() {
-        "terminal" => terminal::folder(app, args),
-        _ => Some(app.cwd()),
-    };
     let cwd = folder.unwrap_or_default();
     let question = Question {
         step: tools::step().map(|step| step.id),
@@ -323,7 +325,149 @@ pub(crate) fn moved(now: Option<PathBuf>) -> Option<String> {
     ))
 }
 
-/// Why a call has to be asked for; `None`: it runs at once.
+/// Why a call has to be asked for; `None`: it runs at once. What its text allows may still be asked for
+/// because of where it runs.
+pub fn judge(approve: Approve, tool: &str, args: &Settings, place: &Place) -> Option<Reason> {
+    let command = string(args, "command");
+    // a `cd` to where the chat is anyway changes nothing: the rest is judged as if it stood alone
+    let (rest, place) = enter(&command, place);
+    let mut args = args.clone();
+    if rest.len() < command.len() {
+        args.insert("command".into(), rest.into());
+    }
+    let reason = reason(approve, tool, &args);
+    if tool != "terminal" || command.is_empty() && string(&args, "input").is_empty() {
+        return reason;
+    }
+    match ground(rest, &place) {
+        Some(Reason::Secret) => Some(Reason::Secret),
+        found => reason.or(found),
+    }
+}
+
+/// A command without a `cd` ahead of it that leads to the folder of the chat or one below it, and where
+/// it runs then.
+fn enter<'a>(text: &'a str, place: &Place) -> (&'a str, Place) {
+    let commands = commands(text).unwrap_or_default();
+    if let Some(Command { words, end, behind }) = commands.first()
+        && let [cd, folder] = words.as_slice()
+        && cd.bare() == "cd"
+        && cd.text == "cd"
+        && matches!(*end, "&&" | ";" | "\n")
+        && !folder.bare().contains(['$', '*', '?', '[', '{'])
+    {
+        let there = place.moved(Some(&folder.text), folder.quoted > 0);
+        if there.is_the_chats() {
+            return (&text[*behind..], there);
+        }
+    }
+    (text, place.clone())
+}
+
+/// Why a command has to be asked for because of where it runs, if its text allows it.
+fn ground(text: &str, place: &Place) -> Option<Reason> {
+    if let Some(reason) = of_folder(place) {
+        return Some(reason);
+    }
+    let commands = commands(text)?;
+    let (mut place, mut left) = (place.clone(), MOST);
+    for (at, command) in commands.iter().enumerate() {
+        let words = &command.words;
+        if let Some(reason) = words.get(1..).and_then(|words| of_paths(words, &place, &mut left)) {
+            return Some(reason);
+        }
+        let fine = match words.first().map(Word::bare) {
+            Some("cd") => {
+                let folder = words.get(1);
+                place = if surely_runs(&commands, at) {
+                    place.moved(
+                        folder.map(|word| word.text.as_str()),
+                        folder.is_none_or(|word| word.quoted > 0),
+                    )
+                } else {
+                    place.lost()
+                };
+                if let Some(reason) = of_folder(&place) {
+                    return Some(reason);
+                }
+                true
+            }
+            // the settings and hooks of another repository may name programs of their own
+            Some("git") => place.is_the_chats(),
+            Some("grep") if words.iter().any(|word| roams(&word.text)) => {
+                finds_no_secret(&words[1..], &place, &mut left)
+            }
+            _ => true,
+        };
+        if !fine {
+            return Some(Reason::Change);
+        }
+    }
+    None
+}
+
+/// Why a folder makes all that is read there worth a question: keys may lie in it under any name.
+fn of_folder(place: &Place) -> Option<Reason> {
+    place.way().map_or(Some(Reason::Change), |way| of_way(&way))
+}
+
+fn of_way(way: &str) -> Option<Reason> {
+    match secret(way) {
+        true => Some(Reason::Secret),
+        false => hidden(way).then_some(Reason::Change),
+    }
+}
+
+/// Why one of the paths that a command names leads to what may hold keys, though its name tells
+/// nothing: by a link. Of a pattern it is the folder that is looked at.
+fn of_paths(words: &[Word], place: &Place, left: &mut usize) -> Option<Reason> {
+    for word in words.iter().filter(|word| !word.text.starts_with('-')) {
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            return Some(Reason::Change);
+        }
+        let folder = match word.bare().find(['*', '?']) {
+            Some(at) => word.text[..at].rsplit_once('/').map_or(".", |(folder, _)| folder),
+            None => &word.text,
+        };
+        let way = place.leads_to(folder, word.quoted > 0);
+        if let Some(reason) = way.and_then(|way| of_way(&way)) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+/// Whether a `cd` among these commands has surely run when the ones behind it do: none ahead of it may
+/// keep it from that, or all behind it wait for it. In a pipe it moves nothing.
+fn surely_runs(commands: &[Command], at: usize) -> bool {
+    let (ahead, behind) = commands.split_at(at);
+    let pipes = |end: &str| matches!(end, "|" | "||" | "&");
+    let first = |command: &Command| {
+        matches!(command.end, ";" | "\n") || command.words.first().is_some_and(|word| word.text == "cd")
+    };
+    let last = |command: &Command| matches!(command.end, "&&" | "|" | "");
+    !pipes(behind[0].end)
+        && !ahead.last().is_some_and(|command| pipes(command.end))
+        && (ahead.iter().all(first) || behind.iter().all(last))
+}
+
+/// Whether a search of `grep` through folders meets no file that may hold keys.
+fn finds_no_secret(words: &[Word], place: &Place, left: &mut usize) -> bool {
+    let values = |name: &'static str| words.iter().filter_map(move |word| word.text.strip_prefix(name));
+    let mut only = values("--include=").peekable();
+    if only.peek().is_some() && only.all(told) {
+        return true;
+    }
+    let without: Vec<&str> = values("--exclude-dir=").collect();
+    let paths = paths(words).unwrap_or_default();
+    !paths.is_empty() && paths.iter().all(|path| place.is_harmless(path, &without, left))
+}
+
+/// How many names a question may look at.
+const MOST: usize = 5_000;
+
+/// Why a call has to be asked for by its text alone; `None`: that allows it.
 pub fn reason(approve: Approve, tool: &str, args: &Settings) -> Option<Reason> {
     let other = match approve {
         Approve::Changes => Reason::Change,
@@ -348,7 +492,7 @@ pub fn reason(approve: Approve, tool: &str, args: &Settings) -> Option<Reason> {
 
 /// Whether a text names a file that holds keys: as it stands, or without quotes, backslashes and
 /// all that is not printed in ASCII, as `.e''nv` is `.env` to the shell.
-fn secret(text: &str) -> bool {
+pub(crate) fn secret(text: &str) -> bool {
     // macOS takes these letters for an `s` and `ss` in the name of a file
     let text = text.to_lowercase().replace('ſ', "s").replace('ß', "ss");
     let mut plain = text.replace("\\\n", "");
@@ -438,6 +582,14 @@ fn roams(word: &str) -> bool {
 
 /// Whether the words behind `grep` name paths, all of them below this folder.
 fn stays(words: &[Word]) -> bool {
+    // this folder, all that is in it, or what may be outside of it
+    let wide = |path: &&str| outside(path) || path.split('/').all(|part| matches!(part, "" | "." | "*"));
+    paths(words).is_some_and(|paths| !paths.is_empty() && !paths.iter().any(wide))
+}
+
+/// The paths among the words behind `grep`; `None` when an option may hold the pattern, or take the
+/// next word.
+fn paths(words: &[Word]) -> Option<Vec<&str>> {
     let mut pattern = false;
     let mut named = Vec::new();
     let mut words = words.iter().map(|word| word.text.as_str());
@@ -450,13 +602,10 @@ fn stays(words: &[Word]) -> bool {
         } else if !word.starts_with("--") {
             named.push(word);
         } else if word != "--recursive" && !word.starts_with("--include=") && !word.starts_with("--exclude-dir=") {
-            return false; // it may hold the pattern, or take the next word
+            return None;
         }
     }
-    let paths = named.get(usize::from(!pattern)..).unwrap_or_default();
-    // this folder, all that is in it, or what may be outside of it
-    let wide = |path: &&str| outside(path) || path.split('/').all(|part| matches!(part, "" | "." | "*"));
-    !paths.is_empty() && !paths.iter().any(wide)
+    Some(named.split_off(named.len().min(usize::from(!pattern))))
 }
 
 /// Whether a path may lead out of this folder.
@@ -508,7 +657,7 @@ fn known_reads(text: &str) -> bool {
     }
     let commands = commands(text).unwrap_or_default();
     commands.iter().any(|command| !command.words.is_empty())
-        && commands.iter().all(|Command { words, end }| match *end {
+        && commands.iter().all(|Command { words, end, .. }| match *end {
             "" | "\n" => words.is_empty() || known_read(words),
             "|" | "&&" | "||" | ";" => known_read(words),
             _ => false,
@@ -716,6 +865,8 @@ fn fits(name: &str, operands: &[&str], values: &[&str]) -> bool {
 struct Command<'a> {
     words: Vec<Word>,
     end: &'a str,
+    /// Where the text goes on behind that.
+    behind: usize,
 }
 
 /// A word without its quotes.
@@ -754,7 +905,9 @@ fn commands(text: &str) -> Option<Vec<Command<'_>>> {
             let double = ["&&", "||"].iter().any(|joint| rest.starts_with(joint));
             let (end, behind) = rest.split_at(if double { 2 } else { 1 });
             if !" \t".contains(first) {
-                commands.last_mut()?.end = end;
+                let command = commands.last_mut()?;
+                command.end = end;
+                command.behind = text.len() - behind.len();
                 commands.push(Command::default());
             }
             rest = behind;

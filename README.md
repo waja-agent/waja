@@ -150,16 +150,16 @@ What was allowed can do everything you can:
 
 - A script or a program that was allowed runs with your rights and can do all that you can do. `find -exec`, `set`, `export -p`, `rgrep`, `rg -t` and reading `~/.zshrc` and the like are ordinary commands to the gate, not recognised reads of secrets. A permission "until the end of this work" (`turn`) covers them.
 
-The gate reads the text of a command, not what it will do. It does not follow:
+The gate reads the text of a command, and of the disk only where the shell of the session is, where a `cd` in the command and the paths that it names lead, links included, and the names of the files below a folder that `grep -r` goes through. It looks into no file. It does not follow:
 
-- a `cd` in an earlier command, which runs without a question and moves the shell for all that follows (a `cd` in the same command counts: behind one that may lead out of the folder, such as `cd ~` or `cd /work/app`, a `grep -r` is asked for as a secret);
-- aliases, symbolic links and variables, so a name that the shell puts together may still reach a secret;
+- a link that a pattern of the shell (`cat */a.txt`), `rg` or a program comes upon;
+- aliases and variables, so a name that the shell puts together may still reach a secret;
 - `xargs`, brace lists and `eval`, or some unusual quoting (quotes and backslashes in a name are taken off before it is judged).
 
 Reads that run without a question can still start programs or show more than you expect:
 
-- Some `git` reads run programs that the repository names. In a try with a scratch repository, `git status` ran `core.fsmonitor`, the `filter.*.clean` of a changed file and the `post-index-change` hook; `git diff --name-only` ran the clean filter; `git log` ran `gpg.program` for a signed commit when `log.showSignature` was set. `git show <revision>:<path>` ran nothing. `git status`, `git log` and `git ls-files` also ran the pager that the repository names (`core.pager`, `pager.<command>`) when their output went to a terminal, as it does in Waja. A repository that you did not write can therefore run a program on a read, also behind a `cd` into it.
-- `grep -r` in a named folder (`grep -rn foo src`) reads all files there, hidden ones such as `src/.env` too.
+- Some `git` reads run programs that the repository names. In a try with a scratch repository, `git status` ran `core.fsmonitor`, the `filter.*.clean` of a changed file and the `post-index-change` hook; `git diff --name-only` ran the clean filter; `git log` ran `gpg.program` for a signed commit when `log.showSignature` was set. `git show <revision>:<path>` ran nothing. `git status`, `git log` and `git ls-files` also ran the pager that the repository names (`core.pager`, `pager.<command>`) when their output went to a terminal, as it does in Waja. A repository that you did not write can therefore run a program on a read. That is why these run without a question only in the folder of the chat and below it.
+- `grep -r` in a named folder (`grep -rn foo src`) runs without a question when no name below it tells of a secret and no hidden file lies there (`.gitignore` and its like aside), among at most 5,000 names. A key in a file with an ordinary name is not seen.
 - A pattern with an extension (`cat *.csv`, `head data/*.txt`) prints every file that has it, also one named `credentials.csv`. `*.json`, and a pattern without an extension (`cat *`), are asked for.
 - `diff` of two folders shows the files in them. It is asked for unless one of the two looks like a file with an extension, which a folder such as `conf.d` does too.
 - `rg -g` with a plain word (`rg -g foo x`) runs without a question; with a glob it is asked for, unless the glob leaves files out (`!*.min.js`), and a glob such as `.e*` that could match `.env` is not seen as a secret, though `.env*` is.

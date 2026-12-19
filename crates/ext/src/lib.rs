@@ -7,6 +7,7 @@ pub mod commands;
 pub mod context;
 pub mod cwd;
 pub mod gate;
+pub mod ground;
 pub mod header;
 pub mod input;
 pub mod llm;

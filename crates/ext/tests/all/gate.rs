@@ -16,6 +16,7 @@ use waja_core::hooks::Setup;
 use waja_core::kernel::{self, Outcome};
 use waja_core::testing::run;
 use waja_ext::gate::{self, ASK, Allow, Approve, Question, REFUSED, Reason};
+use waja_ext::ground::Place;
 use waja_ext::tools::{self, INTERRUPTED, ToolResult};
 use waja_ext::{chat, terminal};
 use waja_util::{Error, Result, TempDir};
@@ -44,6 +45,51 @@ fn judged(command: &str) -> Option<Reason> {
 fn all_are(expected: Option<Reason>, commands: &[&str]) {
     let others: Vec<_> = commands.iter().filter(|command| judged(command) != expected).collect();
     assert!(others.is_empty(), "not {expected:?}: {others:#?}");
+}
+
+/// A folder `work` to chat in, with files and secrets in it and beside it.
+fn disk() -> (TempDir, PathBuf) {
+    let root = TempDir::new("waja-gate").unwrap();
+    let put = |name: &str| {
+        let file = root.path().join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "KEY=made-up\n").unwrap();
+    };
+    for name in [
+        "work/src/a.rs",
+        "work/src/deep/b.rs",
+        "work/src/.gitignore",
+        "work/app/a.js",
+        "work/app/deep/.env",
+        "work/keys/server.key",
+        "work/rc/.npmrc",
+        "work/with space/a.txt",
+        "work/mods/node_modules/x/.env",
+        "work/.hidden/config",
+        "home/.ssh/config",
+        "home/notes/a.txt",
+        "other/src/a.rs",
+    ] {
+        put(name);
+    }
+    let link = |to: &str, name: &str| std::os::unix::fs::symlink(root.path().join(to), root.path().join(name)).unwrap();
+    link("home/.ssh", "work/safe");
+    link("other/src", "work/away");
+    link("work", "door");
+    let work = root.path().join("work").canonicalize().unwrap();
+    (root, work)
+}
+
+/// Why a command is asked for when a chat in `chat` has its session in `now`.
+fn judged_in(chat: &Path, now: &Path, command: &str) -> Option<Reason> {
+    let home = chat.parent().map(|root| root.join("home"));
+    let place = Place::new(chat, Some(now.to_path_buf()), home);
+    gate::judge(
+        Approve::Changes,
+        "terminal",
+        &object(json!({"command": command})),
+        &place,
+    )
 }
 
 /// What was asked, and the answers to give, first to last; without one left, nobody answers.
@@ -2118,4 +2164,193 @@ fn a_call_that_does_not_run_is_not_asked_for() {
         assert_eq!(invoke("run").await.unwrap().text, "a page");
     });
     assert_eq!(asked(&t).len(), 2);
+}
+
+// ---- what the disk tells ----
+
+#[test]
+fn a_search_through_a_folder_runs_at_once_when_no_secret_lies_there() {
+    let (_root, work) = disk();
+    let judged = |command: &str| judged_in(&work, &work, command);
+    for command in [
+        "grep -rn KEY src",
+        "grep -rn KEY src 'with space' | head",
+        "cd src && grep -rn KEY deep",
+        "grep -rn KEY src/a.rs",
+        // these look only at files that cannot be one
+        "grep -rn --include=*.js KEY app",
+        "grep -rn --exclude-dir=node_modules KEY mods",
+    ] {
+        assert_eq!(judged(command), None, "{command}");
+    }
+    for command in [
+        "grep -rn KEY app",
+        "grep -rn KEY src app",
+        "ls && grep -rn KEY app | sort",
+        "cd app && grep -rn KEY deep",
+        "grep -rn KEY keys",
+        "grep -rn KEY rc",
+        "grep -rn KEY mods",
+        "grep -rn --include=*.js --include=*.json KEY app",
+        "grep -rn --exclude-dir=node* KEY mods",
+        // out of this folder, or not there at all
+        "grep -rn KEY away",
+        "grep -rn KEY nowhere",
+    ] {
+        assert_eq!(judged(command), Some(Reason::Change), "{command}");
+    }
+}
+
+#[test]
+fn a_walk_through_a_folder_has_an_end() {
+    let root = TempDir::new("waja-gate").unwrap();
+    let many = root.path().join("many");
+    std::fs::create_dir(&many).unwrap();
+    for number in 0..5_001 {
+        std::fs::write(many.join(number.to_string()), "").unwrap();
+    }
+    let judged = |command: &str| judged_in(root.path(), root.path(), command);
+    assert_eq!(judged("grep -rn KEY many"), Some(Reason::Change));
+    assert_eq!(judged("ls many"), None);
+}
+
+#[test]
+fn the_folder_of_the_chat_is_no_other_folder_when_a_command_goes_there() {
+    let (root, work) = disk();
+    let there = work.display();
+    let door = root.path().join("door");
+    for command in [
+        format!("cd {there} && grep -rn KEY src"),
+        format!("cd {there}; grep -rn KEY src"),
+        format!("cd {there}\ngrep -rn KEY src | head"),
+        format!("cd '{there}' && cat src/a.rs"),
+        format!("cd {there}/src && grep -rn KEY deep"),
+        format!("cd \"{there}/with space\" && cat a.txt"),
+        format!("cd {} && grep -rn KEY src", door.display()),
+        "cd src/../ && grep -rn KEY src".into(),
+        format!("cd {there} && git status"),
+    ] {
+        assert_eq!(judged_in(&work, &work, &command), None, "{command}");
+        assert_eq!(judged_in(&door, &door, &command), None, "{command}");
+    }
+    for (command, reason) in [
+        (format!("cd {there} && rm a"), Reason::Change),
+        (format!("cd {there} && cat .env"), Reason::Secret),
+        (format!("cd {there} && grep -rn KEY ."), Reason::Secret),
+        (format!("cd {there} && grep -rn KEY app"), Reason::Change),
+        // elsewhere all is as careful as before
+        (
+            format!("cd {}/other && grep -rn KEY src", root.path().display()),
+            Reason::Secret,
+        ),
+        (format!("cd {there}/nowhere && grep -rn KEY src"), Reason::Secret),
+        (format!("cd {there} || grep -rn KEY src"), Reason::Secret),
+        (format!("cd {there} | grep -rn KEY src"), Reason::Secret),
+    ] {
+        assert_eq!(judged_in(&work, &work, &command), Some(reason), "{command}");
+    }
+}
+
+#[test]
+fn a_folder_that_hides_keys_is_known_by_every_way_there() {
+    let (root, work) = disk();
+    let ssh = root.path().join("home/.ssh").canonicalize().unwrap();
+    // the session has moved there with an earlier command
+    for command in ["cat config", "ls", "grep -n KEY config"] {
+        assert_eq!(judged_in(&work, &ssh, command), Some(Reason::Secret), "{command}");
+    }
+    assert_eq!(
+        judged_in(&work, &work.join(".hidden"), "cat config"),
+        Some(Reason::Change)
+    );
+    // a link with a harmless name
+    for command in ["cd safe && cat config", "cd safe; ls"] {
+        assert_eq!(judged_in(&work, &work, command), Some(Reason::Secret), "{command}");
+    }
+    for command in [
+        "cat safe/config",
+        "head -n 2 src/a.rs safe/config",
+        "ls && cat safe/*.txt",
+        "uniq ./safe/config",
+    ] {
+        assert_eq!(judged_in(&work, &work, command), Some(Reason::Secret), "{command}");
+    }
+    assert_eq!(judged_in(&work, &work, "cat away/a.rs"), None);
+    // the home is the folder of the chat: what is hidden in it stays so
+    let home = root.path().join("home");
+    let place = Place::new(&home, Some(home.clone()), Some(home.clone()));
+    let judge = |command: &str| {
+        let args = object(json!({"command": command}));
+        gate::judge(Approve::Changes, "terminal", &args, &place)
+    };
+    assert_eq!(judge("cd ~/.ssh && cat config"), Some(Reason::Secret));
+    assert_eq!(judge("cd ~/notes && cat a.txt"), None);
+    assert_eq!(judge("cd ~ && cat notes/a.txt"), None);
+}
+
+#[test]
+fn a_session_elsewhere_still_reads_but_starts_no_git() {
+    let (root, work) = disk();
+    let other = root.path().join("other").canonicalize().unwrap();
+    let judged = |command: &str| judged_in(&work, &other, command);
+    for command in ["ls", "cat src/a.rs", "grep -rn KEY src"] {
+        assert_eq!(judged(command), None, "{command}");
+    }
+    assert_eq!(
+        judged("git status"),
+        Some(Reason::Change),
+        "its settings may name programs"
+    );
+    assert_eq!(
+        judged_in(&work, &work, "cd ../other && git status"),
+        Some(Reason::Change)
+    );
+    assert_eq!(judged_in(&work, &work, "cd src && git status"), None);
+    // a folder that is gone, or that nobody can tell
+    assert_eq!(judged_in(&work, &root.path().join("gone"), "ls"), Some(Reason::Change));
+}
+
+/// Where a command runs is sure only when the `cd` ahead of it has surely run.
+#[test]
+fn a_cd_that_may_not_have_run_makes_the_rest_unsure() {
+    let (_root, work) = disk();
+    let judged = |command: &str| judged_in(&work, &work, command);
+    for command in [
+        "grep -q x src/a.rs && cd src ; grep -rn KEY deep",
+        "ls nowhere || cd src && ls",
+        "cd src | ls",
+        "ls | cd src ; ls",
+    ] {
+        assert_eq!(judged(command), Some(Reason::Change), "{command}");
+    }
+    for command in [
+        "ls ; cd src ; grep -rn KEY deep",
+        "ls && cd src && grep -rn KEY deep | head",
+        "cd src && cd deep && cat b.rs",
+    ] {
+        assert_eq!(judged(command), None, "{command}");
+    }
+}
+
+/// The gate asks the session itself where it is.
+#[test]
+fn an_earlier_command_that_moved_the_session_counts() {
+    let mut replies = runs(&["cd app", "cat a.js", "cd ../keep && cat config", "cat config"]);
+    replies.push(chat_text("done"));
+    let t = begin(replies, Some(answering));
+    let work = t.app.cwd();
+    for (name, text) in [("app/a.js", "js"), ("keep.d/.aws/config", "made-up")] {
+        let file = work.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    std::os::unix::fs::symlink(work.join("keep.d/.aws"), work.join("keep")).unwrap();
+    answers(&t, &[Allow::Turn]);
+    run(async {
+        gate::set(&t.app, Some(Approve::Changes));
+        answer(&t.app, "look").await;
+    });
+    let asked = asked(&t);
+    assert_eq!(asked.len(), 2, "each time, also after leave for the turn: {asked:?}");
+    assert!(asked.iter().all(|(_, reason)| *reason == Reason::Secret), "{asked:?}");
 }
