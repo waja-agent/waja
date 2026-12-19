@@ -8,12 +8,12 @@ use waja_app::address::{checked, is_open};
 use waja_app::card::{Card, card};
 use waja_app::chat::From;
 use waja_app::island::Island;
-use waja_app::port::{Call, Incoming};
-use waja_app::shell::{Action, Effect, Event, Page, Step};
+use waja_app::port::{Call, Incoming, Secret};
+use waja_app::shell::{Action, Effect, Event, Page, Shell, Step};
 use waja_app::words;
 use waja_protocol::{KeyState, ProviderItem, Query, decode_from, encode_query};
 
-use crate::drive::{DONE, Drive, FOLDER, NO_MODEL, OK, SETUP, TURN, brief, call, item, session};
+use crate::drive::{DONE, Drive, FOLDER, NO_MODEL, OK, SETUP, TURN, WAJA, brief, call, item, session};
 use crate::window::{WIDE, Window};
 
 const NOTHING: &str = r#"{"setup":{"provider":"","model":"","url":"","key":"not_needed","ready":false}}"#;
@@ -103,7 +103,7 @@ impl Window {
                 Effect::Call {
                     what: Call::Query { .. },
                     ..
-                }
+                } | Effect::KeepPlaces(_)
             )
         });
         let Some(Effect::Call { call, .. }) = calls.next() else {
@@ -716,6 +716,51 @@ fn nothing_goes_out_as_long_as_the_key_is_in_doubt() {
     assert!(brief(&w.did()).contains(&"message hello".to_string()));
 }
 
+/// The app ends between the new address and the answer about the key. The next start still asks.
+#[test]
+fn the_question_about_a_key_survives_a_start() {
+    let kept = |effects: &[Effect]| {
+        let places = effects.iter().find_map(|effect| match effect {
+            Effect::KeepPlaces(places) => Some(places.clone()),
+            _ => None,
+        });
+        places.expect("it is kept")
+    };
+    let starts = |d: &mut Drive, setup: &str, providers: &str| {
+        let effects = d.on(Event::Started);
+        d.answer(call(&effects, "query setup"), Ok(setup));
+        let effects = d.act(Action::Page(Page::Setup));
+        d.answer(call(&effects, "query providers"), Ok(providers));
+        d.answer(call(&effects, "query setup"), Ok(setup));
+    };
+    let mut d = Drive::new();
+    starts(&mut d, PLACE, &with_key());
+    let places = kept(&d.act(Action::MoveProvider {
+        name: "litellm".into(),
+        url: NEW.into(),
+        key: Some(Secret::new(SECRET.into())),
+    }));
+    assert_eq!(
+        places,
+        [("litellm".to_string(), "http://localhost:4000".to_string())].into()
+    );
+
+    let mut d = Drive::new();
+    d.shell = Shell::new(d.shell.settings().clone(), WAJA.into()).with_places(places);
+    starts(
+        &mut d,
+        &at_new("set"),
+        &with_key().replace("http://localhost:4000/v1", NEW),
+    );
+    assert_eq!(d.shell.missing(), Some(Step::Key));
+    let asks = ("http://localhost:4000", "https://llm.other.example".to_string());
+    assert_eq!(d.shell.key_waits(), Some(asks));
+    let did = brief(&d.send(From::Window, "hello"));
+    assert!(did.iter().all(|did| !did.starts_with("open")), "{did:?}");
+    assert!(kept(&d.act(Action::KeepKey)).is_empty(), "they have said yes");
+    assert_eq!(d.shell.missing(), None);
+}
+
 /// The key was set elsewhere after the app had looked.
 #[test]
 fn a_key_that_nobody_knew_of_stays_too() {
@@ -843,7 +888,7 @@ fn a_key_that_was_not_sent_does_not_stay() {
         ("the shell alone", |w| {
             w.rt.update(|s, _| {
                 s.shell.on(Event::User(Action::Page(Page::Needs)), 1000.0);
-                s.leaves_setup();
+                let _ = s.catches_up();
             });
         }),
     ];

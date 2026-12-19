@@ -15,10 +15,11 @@ use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell, Step};
 use waja_app::views::window::{self, Host};
 use waja_app::{Screen, words};
 use waja_desktop::desk::Desk;
+use waja_desktop::path::children;
 use waja_desktop::process::{Processes, check};
 use waja_protocol::{Allow, FromWaja, KeyState, Query, Reason, StepState, ToWaja, decode_query};
 
-use crate::{Folder, Heard, LIMIT, ear, pairs, waja};
+use crate::{Folder, Heard, LIMIT, ear, waja};
 
 /// A user's machine: `HOME` is the folder, where `work` is a project.
 struct Machine {
@@ -28,6 +29,11 @@ struct Machine {
 
 impl Machine {
     fn new() -> Machine {
+        Machine::with(|_| None)
+    }
+
+    /// With more of the environment, as the app hands it on.
+    fn with(more: impl Fn(&str) -> Option<String>) -> Machine {
         let folder = Folder::new();
         let path = |name: &str| folder.file(name).display().to_string();
         std::fs::create_dir(folder.file("work")).unwrap();
@@ -35,11 +41,15 @@ impl Machine {
         let env = [
             ("HOME", folder.0.display().to_string()),
             ("WAJA_HOME", path("home")),
-            ("PATH", "/usr/bin:/bin".to_string()),
             ("SHELL", "/bin/sh".to_string()),
         ];
-        let env = env.each_ref().map(|(name, value)| (*name, value.as_str()));
-        let waja = Processes::new(waja(), pairs(&env));
+        let of = |name: &str| {
+            let known = env.iter().find(|(known, _)| *known == name);
+            known.map(|(_, value)| value.clone()).or_else(|| more(name))
+        };
+        let mut all = children(of);
+        all.push(("PATH".into(), "/usr/bin:/bin".into()));
+        let waja = Processes::new(waja(), all);
         Machine { folder, waja }
     }
 
@@ -123,7 +133,7 @@ fn session(heard: &Heard) -> String {
 
 #[test]
 fn a_turn_with_the_real_waja() {
-    assert_eq!(check(&waja()), Ok(()));
+    assert_eq!(check(&waja(), LIMIT), Ok(()));
     let machine = Machine::new();
     let call = json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
         "function": {"name": "terminal", "arguments": json!({"command": "touch made"}).to_string()}}]});
@@ -235,6 +245,83 @@ fn the_real_waja_takes_every_call() {
     assert_eq!(error, format!("No chat with the id '{id}'"));
 }
 
+/// The model wants this command to run.
+fn runs(command: &str) -> String {
+    let call = json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+        "function": {"name": "terminal", "arguments": json!({"command": command}).to_string()}}]});
+    stream(call, "tool_calls")
+}
+
+/// The app was started from Finder, so it has no `LANG`.
+#[test]
+fn a_thai_name_of_a_file_is_not_lost() {
+    let machine = Machine::new();
+    let says = stream(json!({"role": "assistant", "content": "ok"}), "stop");
+    machine.choose(&model(vec![runs("ls"), says]));
+    std::fs::write(Path::new(&machine.work()).join("ยอดขาย.csv"), "1").unwrap();
+    let (link, heard) = machine.open(None, false);
+    session(&heard);
+    link.send(&ToWaja::Message {
+        id: 1_000_000,
+        text: "มีไฟล์อะไรบ้าง".into(),
+        hints: vec![],
+    });
+    let mut printed = String::new();
+    loop {
+        match heard.message() {
+            FromWaja::Step(step) => printed += &step.output.unwrap_or_default(),
+            FromWaja::Done {} => break,
+            other @ (FromWaja::Ask(_) | FromWaja::Error { .. }) => panic!("{other:?}"),
+            _ => {}
+        }
+    }
+    assert!(printed.contains("ยอดขาย.csv"), "{printed}");
+    link.close();
+    heard.end();
+}
+
+/// The user quits while a command runs, starts the app again and goes on.
+#[test]
+fn work_that_was_broken_off_goes_on_after_a_start() {
+    let machine = Machine::new();
+    let says = stream(json!({"role": "assistant", "content": "finished"}), "stop");
+    machine.choose(&model(vec![runs("touch began; sleep 60"), says]));
+    let began = Path::new(&machine.work()).join("began");
+    let mut app = App::new(&machine);
+    app.on(Event::Started);
+    app.until("the setup is told", |app| app.shell.setup().is_some());
+    app.send("take your time");
+    app.until("the question", |app| !app.chat().asks.is_empty());
+    let (slot, ask) = (app.chat().slot, app.chat().asks[0].id);
+    app.act(Action::Answer {
+        slot,
+        ask,
+        allow: Allow::Once,
+    });
+    app.until("the command runs", |_| began.exists());
+    let id = app.chat().id.clone().expect("it has an id");
+    app.act(Action::AskQuit);
+    app.act(Action::Quit);
+    app.until("the app ends", |app| app.quits);
+    drop(app);
+
+    let mut app = App::new(&machine);
+    app.on(Event::Started);
+    app.until("the chat is listed", |app| {
+        app.shell.list().iter().any(|item| item.id == id)
+    });
+    app.act(Action::Pick { chat: id });
+    app.until("what was said is there", |app| !app.chat().items.is_empty());
+    assert!(app.chat().broken, "{:#?}", app.chat().items);
+    let slot = app.chat().slot;
+    app.act(Action::GoOn { slot });
+    let said = |item: &Item| matches!(item, Item::Assistant { text, whole: true } if text == "finished");
+    app.until("it has gone on", |app| {
+        app.chat().items.iter().any(said) && !app.chat().works()
+    });
+    assert!(!app.chat().broken);
+}
+
 /// The rules of the app over the built program, without a screen.
 struct App<'a> {
     machine: &'a Machine,
@@ -244,6 +331,9 @@ struct App<'a> {
     events: mpsc::Receiver<Event>,
     start: Instant,
     copied: Option<String>,
+    quits: bool,
+    /// What the user was asked before that: how many chats work, and whether something was left open.
+    asked: Option<(usize, bool)>,
 }
 
 impl App<'_> {
@@ -262,6 +352,8 @@ impl App<'_> {
             events,
             start: Instant::now(),
             copied: None,
+            quits: false,
+            asked: None,
         }
     }
 
@@ -291,6 +383,8 @@ impl App<'_> {
                     self.machine.waja.call(what, &cwd, Box::new(done));
                 }
                 Effect::Copy(text) => self.copied = Some(text),
+                Effect::Quit => self.quits = true,
+                Effect::AskQuit { working, open } => self.asked = Some((working, open)),
                 _ => {}
             }
         }
@@ -380,6 +474,9 @@ fn the_rules_of_the_app_hold_with_the_real_waja() {
         allow: Allow::Once,
     });
     app.until("the third turn", |app| said(app, "three") && rests(app));
+    app.act(Action::AskQuit);
+    app.until("what runs is told before it ends", |app| app.asked == Some((0, true)));
+    assert!(!app.quits && app.copied.is_none());
     app.act(set_model());
     app.until("the model is set", |app| app.chat().has_old_settings());
     app.send("fourth"); // waits for the answer what runs

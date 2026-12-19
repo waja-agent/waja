@@ -8,7 +8,6 @@ pub const COMMAND: &str = "คำสั่ง";
 pub const WAJA_NOT_STARTED: &str = "เปิดโปรแกรม waja ไม่ได้";
 pub const WAJA_SAID_NOTHING: &str = "waja จบการทำงานโดยไม่บอกเหตุผล";
 pub const WAJA_TOO_SLOW: &str = "waja ไม่ตอบภายในเวลาที่กำหนด";
-pub const WAJA_OTHER_VERSION: &str = "waja ที่มากับแอพเป็นคนละรุ่น";
 pub const WAJA_NOT_UNDERSTOOD: &str = "อ่านคำตอบของ waja ไม่ได้";
 pub const ONE_LINE: &str = "ข้อความนี้ต้องอยู่ในบรรทัดเดียว";
 pub const FOLDER_NOT_THERE: &str = "เปิดโฟลเดอร์ที่จะทำงานไม่ได้";
@@ -254,6 +253,7 @@ pub const ASKS_FROM_NOW: &str = "มีผลกับแชทที่เป�
 
 // The app itself: whether it can be used, and its end.
 pub const WAJA_BROKEN: &str = "ไฟล์ของแอพไม่ครบหรือคนละรุ่น ติดตั้ง Waja ใหม่";
+pub const WAJA_DOES_NOT_START: &str = "ยังเริ่ม Waja ไม่ได้";
 pub const QUIT: &str = "ออกจาก Waja";
 pub const QUIT_NOW: &str = "ปิด";
 pub const QUIT_NOT: &str = "กลับไป";
@@ -274,6 +274,8 @@ pub const CANCEL: &str = "ยกเลิก";
 pub const DELETE: &str = "ลบแชท";
 pub const DELETE_ASKS: &str = "ลบแชทนี้ไหม";
 pub const DELETE_MEANS: &str = "ข้อความทั้งหมดในแชทนี้จะหายไป และกู้คืนไม่ได้";
+/// What the user is told before a program of `waja` ends with what it has left running.
+pub const OPEN_STOPS: &str = "มีโปรแกรมที่เปิดไว้ ปิดแล้วจะหยุด";
 pub const DELETE_STOPS: &str = "งานที่กำลังทำอยู่จะหยุดด้วย";
 pub const IS_DELETED: &str = "กำลังลบแชทนี้";
 pub const TO_TERMINAL: &str = "เปิดในเทอร์มินัล";

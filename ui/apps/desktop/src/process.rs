@@ -19,6 +19,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use waja_app::port::{Call, Done, Incoming, Link, Open, Port, Sink};
+use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_protocol::{ToWaja, decode_from, encode_to};
 
@@ -29,8 +30,8 @@ const SPEAKS: &str = "waja pipe 2";
 const GRACE: Duration = Duration::from_secs(3);
 /// How long a short command may take: `query models` waits for the provider.
 const CALL: Duration = Duration::from_secs(60);
-/// How long `waja` may take to say what it speaks.
-const CHECK: Duration = Duration::from_secs(5);
+/// How long to wait before a `waja` that did not start is started again.
+const AGAIN: Duration = Duration::from_secs(1);
 
 /// How often a program that says nothing is looked at: whether it has ended, or is to be ended.
 const GLANCE: Duration = Duration::from_millis(500);
@@ -202,10 +203,30 @@ fn one_line(text: &str) -> Result<&str, String> {
     }
 }
 
-/// Whether the program is a `waja` that speaks with this app. It is asked in an empty home of its
-/// own: the answer is about the program, not about the settings of the user.
-pub fn check(program: &Path) -> Result<(), String> {
-    let until = Instant::now() + CHECK;
+/// Whether the program is a `waja` that speaks with this app. A Mac that is busy, or that looks at a
+/// program for the first time, may need some time to start it, so one that does not start is tried again
+/// until `limit` is over. What is missing or of another version stays so.
+pub fn check(program: &Path, limit: Duration) -> Result<(), Unfit> {
+    let until = Instant::now() + limit;
+    loop {
+        if !program.is_file() {
+            return Err(Unfit::Files);
+        }
+        let why = match speaks(program, until) {
+            Ok(true) => return Ok(()),
+            Ok(false) => return Err(Unfit::Files),
+            Err(why) => why,
+        };
+        if left(until) <= AGAIN {
+            return Err(Unfit::Start(why));
+        }
+        thread::sleep(AGAIN);
+    }
+}
+
+/// Whether the program speaks the protocol of this app. It is asked in an empty home of its own: the
+/// answer is about the program, not about the settings of the user.
+fn speaks(program: &Path, until: Instant) -> Result<bool, String> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let home = std::env::temp_dir().join(format!("waja-check-{}-{}", std::process::id(), now.as_nanos()));
     std::fs::create_dir(&home).map_err(not_started)?;
@@ -213,11 +234,7 @@ pub fn check(program: &Path) -> Result<(), String> {
     let answer =
         Program::start(program, &["pipe", "--check"], &env, &home).and_then(|program| program.answer(None, until));
     let _ = std::fs::remove_dir_all(&home);
-    if answer?.lines().last() == Some(SPEAKS) {
-        Ok(())
-    } else {
-        Err(words::WAJA_OTHER_VERSION.into())
-    }
+    Ok(answer?.lines().last() == Some(SPEAKS))
 }
 
 fn not_started(error: std::io::Error) -> String {

@@ -19,8 +19,9 @@ use rune::{
 use waja_app::Screen;
 use waja_app::island::{Island, Touch};
 use waja_app::port::Port;
-use waja_app::shell::{Action, Event, Settings, Shell};
+use waja_app::shell::{Action, Event, Shell};
 use waja_app::views::island::{self, IslandScreen, Rect, Told};
+use waja_app::views::unfit::Unfit;
 use waja_app::views::window::{self, Host};
 
 use crate::desk::{Desk, Do, Post};
@@ -63,6 +64,7 @@ struct Glass {
     kept: Kept,
     /// The file for that, and what stands there. `None` where nothing is kept.
     file: Option<(PathBuf, Kept)>,
+    start: Option<Start>,
 }
 
 /// The moment in which the overlay is hidden, so that it loses the keyboard. Nobody hears it when it asks
@@ -103,13 +105,15 @@ enum Way {
     },
 }
 
-/// Where the app keeps something, and what it knows from there.
+/// Where the app keeps something.
 pub struct Files {
     pub settings: PathBuf,
     pub log: Log,
-    /// Where the window was.
-    pub window: Option<Frame>,
 }
+
+/// Finds out whether the app can be used, and then calls [`stand`] and [`begin`], or [`unfit`]. It does so
+/// on a thread of its own.
+pub type Start = Box<dyn Fn() + Send>;
 
 /// A screen that is not known. It is as large as any.
 const NO_SCREEN: Frame = [0.0, 0.0, f64::MAX, f64::MAX];
@@ -119,7 +123,7 @@ pub type Clock = Box<dyn Fn() -> f64>;
 
 /// The app, ready to run. `waja` is the full path of the program, and `home` the folder that is
 /// written as `~`. The island is there after [`stand`], and [`begin`] gives it the way to `waja`.
-pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<Screen> {
+pub fn app(kept: Kept, waja: String, home: String, clock: Clock) -> App<Screen> {
     let spec = AppSpec {
         size: WINDOW,
         min_size: Some(SMALLEST),
@@ -214,15 +218,14 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
         away: Away::default(),
         way: Way::Apart,
         full_screen: false,
-        kept: Kept {
-            settings: settings.clone(),
-            window: None,
-        },
+        kept: kept.clone(),
         file: None,
+        start: None,
     };
+    let shell = Shell::new(kept.settings, waja).with_places(kept.places);
     let moves = handle.clone();
     let app = app
-        .with_state(Screen::new(Shell::new(settings, waja), home, Some(Box::new(glass))))
+        .with_state(Screen::new(shell, home, Some(Box::new(glass))))
         .on_displays(move |_, _| with(&moves, |_, glass, _| glass.stand()));
     handle.update(|s, _| shortcut(s));
     app
@@ -231,7 +234,6 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
 /// The app keeps its settings and the place of its window from now on, and writes down what happens.
 pub fn files(app: &AppHandle<Screen>, files: Files) {
     with(app, move |_, glass, _| {
-        glass.kept.window = files.window;
         glass.file = Some((files.settings, glass.kept.clone()));
         glass.desk.log(files.log);
     });
@@ -239,20 +241,29 @@ pub fn files(app: &AppHandle<Screen>, files: Files) {
 
 /// The files of the app belong together, so the island comes.
 pub fn stand(app: &AppHandle<Screen>) {
+    app.update_if(|s, _| s.unfit.take().is_some());
     with(app, |shell, glass, _| {
         glass.good = !shell.ends();
         glass.stand();
     });
 }
 
-/// They do not. The window says so, and there is no island.
-pub fn broken(app: &AppHandle<Screen>) {
+/// The app cannot be used. The window says why, and there is no island.
+pub fn unfit(app: &AppHandle<Screen>, why: Unfit) {
     app.update(|s, _| {
-        s.broken = true;
         if let Some((_, glass)) = glass(s) {
-            glass.desk.note("broken");
+            glass.desk.note("unfit");
             glass.window();
         }
+        s.unfit = Some(why);
+    });
+}
+
+/// Starts what the app needs, now and whenever the user wants to try it again.
+pub fn start(app: &AppHandle<Screen>, start: Start) {
+    with(app, |_, glass, _| {
+        start();
+        glass.start = Some(start);
     });
 }
 
@@ -338,8 +349,7 @@ fn poll(s: &mut Screen, clock: f64, tx: &mut Tx) -> bool {
     let all = glass.desk.due(shell, now);
     let due = !all.is_empty();
     glass.does(all, tx); // and waits again, also when this was a moment too early
-    s.leaves_setup();
-    due
+    s.catches_up() || due
 }
 
 impl Host for Glass {
@@ -347,6 +357,12 @@ impl Host for Glass {
         let now = self.time();
         let all = self.desk.on(shell, event, now);
         self.does(all, tx);
+    }
+
+    fn tries_again(&mut self) {
+        if let Some(start) = &self.start {
+            start();
+        }
     }
 }
 
@@ -412,10 +428,14 @@ impl Glass {
                 }
             }
             Do::AskToTerminal(slot) => self.app.update(move |s, _| s.ask_to_terminal(slot)),
-            Do::AskToQuit(working) => self.app.update(move |s, _| s.ask_to_quit(working)),
+            Do::AskToQuit { working, open } => self.app.update(move |s, _| s.ask_to_quit(working, open)),
             Do::Window => {} // done before the others
             Do::Keep(settings) => {
                 self.kept.settings = settings;
+                self.keep();
+            }
+            Do::KeepPlaces(places) => {
+                self.kept.places = places;
                 self.keep();
             }
             Do::Leave => {

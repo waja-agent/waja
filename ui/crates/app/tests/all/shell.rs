@@ -6,11 +6,11 @@ use waja_app::demo::Demo;
 use waja_app::port::{Call, Incoming, Link, Port, Secret};
 use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell};
 use waja_app::words;
-use waja_protocol::Allow;
+use waja_protocol::{self as protocol, Allow, Query, Transcript, encode_query};
 
 use crate::drive::{
-    DONE, Drive, FOLDER, NO_KEY, NO_MODEL, NOTHING, OK, SETUP, TURN, WAJA, brief, call, chats, command, item, opened,
-    reply, session, transcript,
+    DONE, Drive, FOLDER, NO_KEY, NO_MODEL, NOTHING, OK, SERVER, SETUP, TURN, WAJA, brief, call, chats, command, item,
+    opened, reply, session, transcript,
 };
 
 // ---- the beginning, and where a message goes ----
@@ -746,7 +746,13 @@ fn what_was_said_in_the_terminal_is_there_when_the_user_comes_back() {
 fn quitting_asks_when_something_works() {
     let mut d = Drive::new();
     let (a, b, c) = (d.working("a1"), d.working("b2"), d.rested("c3"));
-    assert_eq!(brief(&d.act(Action::AskQuit)), ["ask quit 2"]);
+    let asked = d.act(Action::AskQuit);
+    assert_eq!(
+        brief(&asked),
+        ["command terminals"],
+        "the one that rests may have left something"
+    );
+    assert_eq!(brief(&d.says(c, &reply(&asked, "terminals", NOTHING))), ["ask quit 2"]);
     assert!(matches!(d.chat(a).work, Work::Busy { .. }));
     let effects = d.act(Action::Quit);
     assert_eq!(brief(&effects), ["close", "close", "close"]);
@@ -763,8 +769,145 @@ fn quitting_asks_when_something_works() {
     assert_eq!(brief(&d.act(Action::AskQuit)), ["quit"], "nothing is open");
     let mut d = Drive::new();
     let slot = d.rested("a1");
-    assert_eq!(brief(&d.act(Action::AskQuit)), ["close"], "nothing works");
+    let asked = d.act(Action::AskQuit);
+    let effects = d.says(slot, &reply(&asked, "terminals", NOTHING));
+    assert_eq!(brief(&effects), ["close"], "nothing works");
     assert_eq!(brief(&d.gone(slot, None)), ["quit"]);
+}
+
+/// A chat whose turn is over, and in which a server runs on.
+fn leaves_open(d: &mut Drive, id: &str) -> Slot {
+    let slot = d.working(id);
+    d.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"npm start"}}
+           {"step":{"id":1,"state":"open","took":5.0,"output":"listening"}}"#,
+    );
+    d.says(slot, DONE);
+    slot
+}
+
+#[test]
+fn quitting_asks_when_something_was_left_running() {
+    for (output, told) in [(SERVER, "ask quit 0 and what is open"), (NOTHING, "close")] {
+        let mut d = Drive::new();
+        let slot = leaves_open(&mut d, "a1");
+        let asked = d.act(Action::AskQuit);
+        assert_eq!(brief(&asked), ["command terminals"]);
+        assert!(d.act(Action::AskQuit).is_empty(), "it is asked once");
+        let effects = d.says(slot, &reply(&asked, "terminals", output));
+        assert_eq!(brief(&effects), [told]);
+        assert!(d.wait(5.0).is_empty(), "and so are they");
+    }
+    // a program that does not answer is not waited for longer than a second
+    let mut d = Drive::new();
+    let slot = leaves_open(&mut d, "a1");
+    d.act(Action::AskQuit);
+    assert_eq!(d.shell.until(), Some(d.now + 1.0));
+    assert!(d.wait(0.9).is_empty());
+    assert_eq!(brief(&d.wait(0.2)), ["ask quit 0 and what is open"]);
+    assert_eq!(brief(&d.act(Action::Quit)), ["close"]);
+    assert_eq!(brief(&d.gone(slot, None)), ["quit"]);
+    // nor is one of which nothing is known
+    let mut d = Drive::new();
+    d.rested("a1");
+    d.act(Action::AskQuit);
+    assert_eq!(brief(&d.wait(1.1)), ["close"]);
+    // what is left there is not known of one that has ended
+    let mut d = Drive::new();
+    let slot = leaves_open(&mut d, "a1");
+    d.act(Action::AskQuit);
+    assert_eq!(brief(&d.gone(slot, None)), ["quit"]);
+    // work and something that runs on, each in its chat
+    let mut d = Drive::new();
+    let slot = leaves_open(&mut d, "a1");
+    d.working("b2");
+    let asked = d.act(Action::AskQuit);
+    let effects = d.says(slot, &reply(&asked, "terminals", SERVER));
+    assert_eq!(brief(&effects), ["ask quit 1 and what is open"]);
+}
+
+/// It stays with old settings because something runs there.
+#[test]
+fn a_program_that_was_kept_is_not_ended_without_a_word() {
+    let mut d = Drive::new();
+    let slot = d.rested("a1");
+    d.act(Action::SetModel { id: "other".into() });
+    let effects = d.answer(d.last_call, Ok("Model changed to other"));
+    d.says(slot, &reply(&effects, "terminals", SERVER));
+    assert!(d.chat(slot).has_old_settings() && d.chat(slot).leaves_open());
+    assert_eq!(brief(&d.act(Action::ToTerminal { slot })), ["ask to terminal"]);
+    let asked = d.act(Action::AskQuit);
+    let effects = d.says(slot, &reply(&asked, "terminals", SERVER));
+    assert_eq!(brief(&effects), ["ask quit 0 and what is open"]);
+    assert_eq!(brief(&d.act(Action::ToTerminalNow { slot })), ["close"]);
+}
+
+// ---- after a start ----
+
+/// What `waja` has kept ends with what no answer followed: the app was ended in the middle of it.
+#[test]
+fn work_that_was_broken_off_can_be_gone_on_with_after_a_start() {
+    let user = |text: &str| protocol::Item::User { text: text.into() };
+    let said = |text: &str| protocol::Item::Assistant { text: text.into() };
+    let step = || protocol::Item::Step {
+        tool: "terminal".into(),
+        text: "sleep 60".into(),
+        output: String::new(),
+    };
+    for (items, broken) in [
+        (vec![user("go")], true),
+        (vec![user("go"), step()], true),
+        (vec![user("go"), said("I look"), step()], true),
+        (vec![user("go"), step(), said("done")], false),
+        (vec![], false),
+    ] {
+        let mut d = Drive::new();
+        d.started(vec![item("a1", "One", FOLDER, false)]);
+        let (slot, asked) = d.pick("a1");
+        let told = encode_query(&Query::Chat(Transcript {
+            id: "a1".into(),
+            title: "One".into(),
+            cwd: FOLDER.into(),
+            items: items.clone(),
+        }));
+        d.answer(call(&asked, "query chat a1"), Ok(&told));
+        assert_eq!(d.chat(slot).broken, broken, "{items:?}");
+        let goes = d.act(Action::GoOn { slot });
+        assert_eq!(brief(&goes), [format!("open a1 in {FOLDER}"), "continue".to_string()]);
+        d.says(slot, &session("a1"));
+        d.says(slot, r#"{"turn":{"why":"continue"}}"#);
+        assert!(!d.chat(slot).broken, "it goes on");
+    }
+}
+
+/// Nothing works and nobody has asked for anything: the window comes by itself and says why, once.
+#[test]
+fn a_first_start_that_fails_is_told() {
+    let mut d = Drive::new();
+    let asked = d.on(Event::Started);
+    let effects = d.answer(call(&asked, "query setup"), Err("config.json: expected value"));
+    assert!(brief(&effects).contains(&"show".to_string()), "{:?}", brief(&effects));
+    assert_eq!(d.shell.page(), Page::Setup);
+    assert_eq!(d.shell.unknown(), Some("config.json: expected value"));
+    d.act(Action::Page(Page::Chat));
+    let asked = d.wait(6.0);
+    let effects = d.answer(call(&asked, "query setup"), Err("config.json: expected value"));
+    assert_eq!(d.shell.page(), Page::Chat, "they have seen it");
+    assert!(!brief(&effects).contains(&"show".to_string()));
+
+    // it was a passing thing, and they did nothing: the chat comes
+    let mut d = Drive::new();
+    let asked = d.on(Event::Started);
+    d.answer(call(&asked, "query setup"), Err("waja did not answer"));
+    let asked = d.wait(6.0);
+    d.answer(call(&asked, "query setup"), Ok(SETUP));
+    assert_eq!(d.shell.page(), Page::Chat);
+    // one that was told before is told in its place
+    d.act(Action::Page(Page::Setup));
+    d.act(Action::Page(Page::Chat));
+    d.answer(d.last_call, Err("waja did not answer"));
+    assert_eq!(d.shell.page(), Page::Chat);
 }
 
 #[test]

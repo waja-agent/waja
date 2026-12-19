@@ -183,8 +183,17 @@ impl Screen {
         self.set_up.turn(None);
     }
 
-    /// Looks whether another page is shown, for who has told the shell something past [`Screen::on`].
-    pub fn leaves_setup(&mut self) {
+    /// Takes in what has changed, for who has told the shell something past [`Screen::on`]. Gives whether
+    /// there is something to be asked now, which has to be drawn.
+    pub fn catches_up(&mut self) -> bool {
+        let waits = self.soon.is_some();
+        self.comes_to_ask();
+        self.leaves_setup();
+        waits && self.soon.is_none()
+    }
+
+    /// Looks whether another page is shown.
+    fn leaves_setup(&mut self) {
         if self.shell.page() != Page::Setup {
             self.set_up.turn(None);
         }

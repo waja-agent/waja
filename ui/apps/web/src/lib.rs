@@ -165,7 +165,7 @@ impl Sample {
             }
             Effect::AskToTerminal { slot } => self.terminal.push(slot),
             // nobody keeps settings, there is no other window, and a page does not quit
-            Effect::Keep(_) | Effect::ShowWindow | Effect::AskQuit { .. } | Effect::Quit => {}
+            Effect::Keep(_) | Effect::KeepPlaces(_) | Effect::ShowWindow | Effect::AskQuit { .. } | Effect::Quit => {}
         }
     }
 }
@@ -189,8 +189,7 @@ fn poll(s: &mut Screen, now: f64, tx: &mut Tx) -> bool {
     for slot in &slots {
         s.ask_to_terminal(*slot);
     }
-    s.leaves_setup();
-    begins || due || !slots.is_empty()
+    s.catches_up() || begins || due || !slots.is_empty()
 }
 
 fn shell_due(shell: &Shell, now: f64) -> bool {

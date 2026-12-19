@@ -12,7 +12,8 @@ use super::island::{IslandScreen, Shown};
 use super::setup::SetUp;
 use super::still::{self, Knows, Place, Still};
 use super::sure::{Menu, Naming, Sure};
-use super::{broken, chat, island_scenes, needs, setup, sheet, side, sure, window_scenes as scenes};
+use super::unfit::{self, Unfit};
+use super::{chat, island_scenes, needs, setup, sheet, side, sure, window_scenes as scenes};
 use crate::card;
 use crate::chat::{From, Slot};
 use crate::link;
@@ -37,8 +38,8 @@ pub struct Screen {
     pub host: Option<Box<dyn Host>>,
     /// Whether the shortcut that opens the panel works, and why not. `None` where there is none.
     pub shortcut: Option<Result<(), String>>,
-    /// Whether the files of the app do not belong together. Then the window says so and nothing else.
-    pub broken: bool,
+    /// Why the app cannot be used, if that is so. Then the window says that and nothing else.
+    pub unfit: Option<Unfit>,
     /// The folder that is written as `~`.
     pub home: String,
     pub(super) field: Field,
@@ -53,6 +54,8 @@ pub struct Screen {
     pub(super) menu: Option<Menu>,
     pub(super) naming: Option<Naming>,
     pub(super) sure: Option<Sure>,
+    /// What is to be asked once it is known what runs in the terminals of its chat.
+    pub(super) soon: Option<Sure>,
     pub(super) set_up: SetUp,
     /// The buttons that must not be pressed by accident.
     still: Still,
@@ -61,8 +64,6 @@ pub struct Screen {
     showed: (Page, Option<Slot>, bool),
     /// Where those that scroll are seen: in the conversation, or on the page of what waits.
     pub(super) view: Live<Place>,
-    /// Where the button lies that leads to the end of the conversation, while there is one.
-    pub(super) to_end: Live<Place>,
     /// The link whose address a screen reader has told last.
     told: Option<String>,
     /// Why something that the window did itself did not work.
@@ -73,6 +74,9 @@ pub struct Screen {
 /// shell asks for.
 pub trait Host: Any {
     fn on(&mut self, shell: &mut Shell, event: Event, tx: &mut Tx);
+
+    /// The user wants an app that could not be used to be tried again.
+    fn tries_again(&mut self) {}
 }
 
 /// What stands in place of the window. Only a picture has something there.
@@ -171,7 +175,9 @@ pub const SCENES: &[Scene] = &[
     ("window-settings-key", scenes::settings_key),
     ("window-settings-key-moves", scenes::key_moves),
     ("window-quit", scenes::quit),
-    ("window-broken", |s| s.broken = true),
+    ("window-quit-open", scenes::quit_open),
+    ("window-broken", |s| s.unfit = Some(Unfit::Files)),
+    ("window-not-started", scenes::not_started),
     ("window-answer-760", scenes::answer),
     ("window-works-760", scenes::works),
     ("window-answer-360", scenes::answer),
@@ -207,7 +213,7 @@ impl Screen {
             picture: Picture::None,
             host,
             shortcut: None,
-            broken: false,
+            unfit: None,
             home,
             field: Field::default(),
             at_end: true,
@@ -217,12 +223,12 @@ impl Screen {
             menu: None,
             naming: None,
             sure: None,
+            soon: None,
             set_up: SetUp::default(),
             still: Still::default(),
             drawn: 0.0,
             showed: (Page::Chat, None, false),
             view: Live::new([0.0; 4]),
-            to_end: Live::new([0.0; 4]),
             told: None,
             note: None,
         }
@@ -246,6 +252,7 @@ impl Screen {
             host.on(&mut self.shell, event, tx);
         }
         self.goes_on(&stage, by_user, tx);
+        self.comes_to_ask();
         if self.shell.page() != page || self.shell.shown() != shown {
             self.menu = None; // what it hangs on may be gone
         }
@@ -322,11 +329,7 @@ impl Screen {
         }
         let asks = self.sure_button();
         let lies_over = self.open_menu().is_some() || asks.is_some() || !tx.window_visible();
-        let to_end = self.to_end.get();
-        self.still.look(self.drawn, now, |key, place| {
-            let dialog = asks == Some(key);
-            !dialog && (lies_over || still::overlap(to_end, place))
-        });
+        self.still.look(self.drawn, now, |key| lies_over && asks != Some(key));
         self.drawn = now;
     }
 
@@ -452,8 +455,10 @@ pub fn window(s: &Screen, cx: &mut Cx<Screen>) -> El {
     let look = s.look.of(cx.system_dark());
     look.window.begin(cx);
     let page = match &s.picture {
-        Picture::None if s.broken => broken::page(&look.window),
-        Picture::None => app(s, look, cx),
+        Picture::None => match &s.unfit {
+            Some(unfit) => unfit::page(unfit, &look.window, cx),
+            None => app(s, look, cx),
+        },
         Picture::Parts => sheet::view(look),
         Picture::Island(island) => {
             let mut inner = cx.retype();

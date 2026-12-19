@@ -10,11 +10,14 @@ use waja_app::chat::{Chat, From, Sent, Slot, Trouble, Work};
 use waja_app::port::{Call, Incoming};
 use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell};
 use waja_app::views::chat;
+use waja_app::views::unfit::Unfit;
 use waja_app::views::window::{self, Host};
 use waja_app::{SCENES, Screen, words};
-use waja_protocol::{ChatItem, decode_from};
+use waja_protocol::{ChatItem, FromWaja, ToWaja, decode_from};
 
-use crate::drive::{DONE, FOLDER, NO_MODEL, OK, SETUP, TURN, WAJA, brief, call, chats, item, kept, opened, session};
+use crate::drive::{
+    DONE, FOLDER, NO_MODEL, NOTHING, OK, SERVER, SETUP, TURN, WAJA, brief, call, chats, item, kept, opened, session,
+};
 
 pub const WIDE: (f32, f32) = (1140.0, 780.0);
 const ASK: &str = r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"rm a"}}
@@ -24,18 +27,50 @@ const ASK: &str = r#"{"step":{"id":1,"state":"running","tool":"terminal","text":
 struct Fake {
     now: Rc<Cell<f64>>,
     heard: Rc<RefCell<Vec<Effect>>>,
+    /// What each program answers at once when it is asked what runs in its terminals. Nothing when it
+    /// hangs.
+    runs: Rc<Cell<&'static str>>,
+    /// How often the app was to be tried again.
+    tried: Rc<Cell<usize>>,
 }
 
 impl Host for Fake {
     fn on(&mut self, shell: &mut Shell, event: Event, _: &mut Tx) {
-        let effects = shell.on(event, self.now.get());
+        let mut effects = shell.on(event, self.now.get());
+        while let Some(at) = effects
+            .iter()
+            .position(asks_terminals)
+            .filter(|_| !self.runs.get().is_empty())
+        {
+            let Effect::Send {
+                slot,
+                message: ToWaja::Command { id, .. },
+            } = effects.remove(at)
+            else {
+                unreachable!()
+            };
+            let output = self.runs.get().to_string();
+            let what = Incoming::Message(FromWaja::Reply { id, output, code: 0 });
+            effects.extend(shell.on(Event::Incoming { slot, what }, self.now.get()));
+        }
         self.heard.borrow_mut().extend(effects);
     }
+
+    fn tries_again(&mut self) {
+        self.tried.set(self.tried.get() + 1);
+    }
+}
+
+fn asks_terminals(effect: &Effect) -> bool {
+    matches!(effect, Effect::Send { message: ToWaja::Command { line, .. }, .. } if line == "terminals")
 }
 
 pub struct Window {
     pub rt: Runtime<Screen>,
     heard: Rc<RefCell<Vec<Effect>>>,
+    runs: Rc<Cell<&'static str>>,
+    tried: Rc<Cell<usize>>,
+    now: Rc<Cell<f64>>,
     /// The question for the models that was asked last.
     asks_models: Option<u64>,
     /// What can be seen of the answers of each question, frame by frame.
@@ -72,10 +107,14 @@ impl Window {
     }
 
     fn begins(size: (f32, f32), made: bool, setup: &str, items: Vec<ChatItem>) -> Window {
-        let heard = Rc::default();
+        let (heard, tried) = (Rc::default(), Rc::default());
+        let runs = Rc::new(Cell::new(NOTHING));
+        let now = Rc::new(Cell::new(1000.0));
         let host = Fake {
-            now: Rc::new(Cell::new(1000.0)),
+            now: Rc::clone(&now),
             heard: Rc::clone(&heard),
+            runs: Rc::clone(&runs),
+            tried: Rc::clone(&tried),
         };
         let settings = Settings {
             folder: FOLDER.into(),
@@ -91,6 +130,9 @@ impl Window {
         let mut w = Window {
             rt,
             heard,
+            runs,
+            tried,
+            now,
             asks_models: None,
             seen: vec![],
         };
@@ -538,6 +580,15 @@ fn long_answer() -> String {
     (0..60).map(|n| format!("line {n}\n\n")).collect()
 }
 
+type Lines = [(Option<String>, [f32; 4])];
+
+/// Each line is where it was. The last ones may be gone: the button that leads to the end has their place
+/// as long as there is something to decide, so that it lies over no answer.
+fn stays(now: &Lines, before: &Lines) {
+    assert!(now.len() + 3 > before.len(), "{now:?}");
+    assert_eq!(*now, before[..now.len()], "each line is where it was");
+}
+
 #[test]
 fn it_follows_its_end_until_the_user_scrolls_up() {
     let (mut w, slot) = Window::working();
@@ -564,7 +615,7 @@ fn it_follows_its_end_until_the_user_scrolls_up() {
     w.says(slot, &answer(&long_answer()));
     w.says(slot, ASK);
     assert_eq!(w.scrolled().0, before);
-    assert_eq!(seen(&w), reads, "each line is where it was");
+    stays(&seen(&w), &reads);
     // and a button leads back
     w.button(words::TO_END);
     let (offset, max) = w.scrolled();
@@ -1078,6 +1129,7 @@ fn what_was_not_done_is_told_in_its_chat() {
 fn a_chat_with_old_settings_can_begin_anew() {
     let (mut w, slot) = Window::working();
     let id = "gpt-6".to_string();
+    w.runs.set(SERVER);
     w.act(Action::SetModel { id });
     let effects = w.did();
     w.answer(call(&effects, "model gpt-6"), Ok("Model changed"));
@@ -1523,13 +1575,129 @@ fn dialogs() -> [AsksFirst; 4] {
         AsksFirst {
             window: working,
             opens: |w| {
-                w.rt.update(|s, _| s.ask_to_quit(1));
+                w.rt.update(|s, _| s.ask_to_quit(1, false));
                 w.frame();
             },
             does_it: words::QUIT_NOW,
             does_not: words::QUIT_NOT,
         },
     ]
+}
+
+/// A server that a chat has started runs on behind its answer, and would end without a word.
+#[test]
+fn what_was_left_running_is_told_before_it_ends() {
+    const LEFT: &str = r#"{"step":{"id":7,"state":"running","tool":"terminal","text":"npm start"}}
+        {"step":{"id":7,"state":"open","took":5.0,"output":"listening"}}"#;
+    let left = |runs: &'static str| {
+        let (mut w, slot) = Window::working();
+        w.says(slot, LEFT);
+        w.says(slot, DONE);
+        w.runs.set(runs);
+        w.did();
+        w
+    };
+    for (runs, told) in [(SERVER, true), (NOTHING, false)] {
+        let mut w = left(runs);
+        choose(&mut w, words::DELETE);
+        assert!(w.says_it(words::DELETE_MEANS));
+        assert_eq!(w.says_it(words::OPEN_STOPS), told, "{runs}");
+        w.button(words::CANCEL);
+        choose(&mut w, words::TO_TERMINAL);
+        assert_eq!(w.says_it(words::OPEN_STOPS), told, "{runs}");
+        assert!(!w.says_it(words::TERMINAL_STOPS), "nothing works");
+        assert!(w.did().is_empty());
+        w.button(if told {
+            words::STOP_AND_COPY
+        } else {
+            words::COPY_COMMAND
+        });
+        assert_eq!(brief(&w.did()), ["close"], "{runs}");
+        let mut w = left(runs);
+        w.act(Action::AskQuit);
+        let asked = brief(&w.did());
+        assert_eq!(asked, [if told { "ask quit 0 and what is open" } else { "close" }]);
+    }
+    let mut w = left(SERVER);
+    w.rt.update(|s, _| s.ask_to_quit(0, true));
+    w.settle();
+    assert!(w.says_it(words::OPEN_STOPS));
+    w.button(words::QUIT_NOW);
+    assert_eq!(brief(&w.did()), ["close"]);
+    let mut w = left(SERVER);
+    w.rt.update(|s, _| s.ask_to_quit(2, true));
+    w.settle();
+    assert!(w.says_it(&words::quit_stops(2)) && w.says_it(words::OPEN_STOPS));
+}
+
+/// A program that hangs is waited for no longer than a second, and then the dialog is drawn although
+/// nobody has touched anything.
+#[test]
+fn a_program_that_does_not_answer_holds_up_no_question() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, DONE);
+    w.runs.set(""); // it says nothing
+    choose(&mut w, words::DELETE);
+    assert!(!w.says_it(words::DELETE_MEANS), "it is not known yet what runs there");
+    let now = w.now.get();
+    let late = w.rt.state.shell.until().expect("somebody waits");
+    assert!(late <= now + 1.0);
+    w.now.set(late);
+    w.rt.update(move |s, _| {
+        s.shell.on(Event::Tick, late); // as the desk does, past the window
+        assert!(s.catches_up(), "there is something to draw");
+        assert!(!s.catches_up());
+    });
+    w.settle();
+    assert!(w.says_it(words::DELETE_MEANS));
+}
+
+/// It ends what runs there, so it is pressed on purpose or not at all.
+#[test]
+fn the_second_press_of_a_double_click_ends_no_program() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, DONE);
+    w.runs.set(SERVER);
+    let effects = {
+        w.act(Action::SetModel { id: "m2".into() });
+        w.did()
+    };
+    w.answer(call(&effects, "model m2"), Ok("Model changed to m2"));
+    w.frame();
+    w.click("button", words::RENEW);
+    assert!(!brief(&w.did()).contains(&"close".to_string()), "it has only just come");
+    w.settle();
+    w.button(words::RENEW);
+    assert!(brief(&w.did()).contains(&"close".to_string()));
+}
+
+/// `waja` does not start: the window says why, and what to do.
+#[test]
+fn an_app_that_cannot_be_used_says_why() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.rt.update(|s, _| s.unfit = Some(Unfit::Files));
+    w.settle();
+    assert!(w.says_it(words::WAJA_BROKEN) && !w.has_button(words::AGAIN));
+    for key in [None, Some(Key::Enter)] {
+        w.rt.update(|s, _| s.unfit = Some(Unfit::Start("too many open files".into())));
+        w.settle();
+        assert!(w.says_it(words::WAJA_DOES_NOT_START) && w.says_it("too many open files"));
+        assert!(!w.says_it(words::WAJA_BROKEN), "nothing is wrong with its files");
+        w.tried.set(0);
+        match key {
+            Some(key) => {
+                tab_to(&mut w, words::AGAIN);
+                w.key(key);
+            }
+            None => w.button(words::AGAIN),
+        }
+        w.settle();
+        assert_eq!(w.tried.get(), 1);
+        assert!(
+            w.says_it(words::STARTS) && !w.has_button(words::AGAIN),
+            "it is tried now"
+        );
+    }
 }
 
 /// Brings the ring to a button, as somebody does who has no mouse.
@@ -2171,9 +2339,9 @@ fn the_question_for_trust_moves_nothing_that_is_read() {
     assert!(reads.len() > 5);
     w.answer(call(&effects, "query folder"), Ok(TWO));
     w.frame();
-    assert_eq!(seen(&w), reads);
+    stays(&seen(&w), &reads);
     w.settle();
-    assert_eq!(seen(&w), reads, "each line is where it was");
+    stays(&seen(&w), &reads);
     w.button(words::TO_END);
     assert!(w.says_it(words::TRUST_ASKS));
 }
@@ -2405,4 +2573,33 @@ fn a_folder_that_is_chosen_too_late_changes_nothing() {
         assert!(w.did().is_empty());
         assert!(w.says_it(words::FOLDER_TOO_LATE), "{there}: {:?}", w.texts());
     }
+}
+
+/// Whatever is shown: when nobody does anything the window asks for no frame and no wake, so it costs
+/// nothing. The caret blinks by itself.
+#[test]
+fn nothing_is_drawn_while_nothing_happens() {
+    let rests = |w: &mut Window, what: &str| {
+        w.settle();
+        assert!(w.rt.rests() && w.rt.wake_deadline().is_none(), "{what}");
+    };
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    rests(&mut w, "a new chat");
+    w.rt.click("message");
+    rests(&mut w, "the keyboard in the field");
+    let (mut w, slot) = Window::working();
+    rests(&mut w, "a chat that works");
+    w.says(slot, ASK);
+    rests(&mut w, "a question");
+    let (mut w, slot) = Window::working();
+    w.says(slot, &answer(&long_answer()));
+    w.says(slot, DONE);
+    w.wheel(400.0);
+    rests(&mut w, "a long conversation");
+    for page in [Page::Setup, Page::Needs, Page::Chat] {
+        w.act(Action::Page(page));
+        rests(&mut w, &format!("{page:?}"));
+    }
+    choose(&mut w, words::DELETE);
+    rests(&mut w, "a dialog");
 }

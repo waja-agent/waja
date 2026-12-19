@@ -152,21 +152,22 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
             .small()
             .icon(&icons::DOWN)
             .on_press(move |_: &mut Screen, tx: &mut Tx| tx.scroll_to_bottom(log(slot)))
-            .build()
-            .drawn_rect_into(&s.to_end)
-            .on_unmount(|s: &mut Screen, tx: &mut Tx| {
-                s.to_end.set([0.0; 4]);
-                tx.live_only();
-            });
-        row()
-            .pin(Some(0.0), None, Some(0.0), Some(8.0))
-            .justify_center()
-            .child(button)
+            .build();
+        row().key("to-end").justify_center().child(button)
     });
-    el().w_full()
+    // it lies over what is read, and never over an answer: that would look as if it took a press
+    let (below, over): (Vec<El>, Vec<El>) = to_end
+        .into_iter()
+        .partition(|_| !chat.asks.is_empty() || chat::asks_for_trust(chat));
+    let over = over
+        .into_iter()
+        .map(|way| way.pin(Some(0.0), None, Some(0.0), Some(8.0)));
+    let seen = el().w_full().grow(1.0).min_h(0.0);
+    col()
+        .w_full()
         .h_full()
-        .child(scroll.scroll_bar_styled(on.bar()))
-        .children(to_end)
+        .child(seen.child(scroll.scroll_bar_styled(on.bar())).children(over))
+        .children(below.into_iter().map(|way| way.w_full().py(8.0)))
 }
 
 /// How many lists and quotes may lie in one another, so that there is room for words in the innermost one.

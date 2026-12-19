@@ -277,6 +277,7 @@ impl World {
             }
             Effect::Copy(_)
             | Effect::Keep(_)
+            | Effect::KeepPlaces(_)
             | Effect::OpenLink(_)
             | Effect::ShowWindow
             | Effect::AskQuit { .. }
@@ -898,7 +899,7 @@ impl Program {
 #[test]
 fn what_has_to_hold_holds_whatever_happens() {
     let mut all: BTreeMap<String, usize> = BTreeMap::new();
-    for seed in 1..=20_u64 {
+    for seed in 1..=24_u64 {
         let mut world = World::new(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed));
         world.on(Event::Started);
         for _ in 0..1000 {

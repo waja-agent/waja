@@ -32,6 +32,7 @@ impl Glass {
             fonts: look::FONTS,
             families: look::FAMILIES,
             on_key: Some(island::on_key),
+            poll: Some(island::poll),
             ..AppSpec::without_init("island", (800.0, 800.0), island::view)
         };
         let mut rt = spec
@@ -168,6 +169,29 @@ fn every_state_has_its_width() {
                 "{state:?} is as high as what it says"
             );
         }
+    }
+}
+
+/// When nobody does anything no state asks for a frame or a wake. The host wakes up by itself.
+#[test]
+fn nothing_is_drawn_while_nothing_happens() {
+    use waja_app::views::island_scenes as scenes;
+    for scene in [
+        scenes::rest,
+        scenes::compact,
+        scenes::peek,
+        scenes::act,
+        scenes::ask_short,
+        scenes::ask_called,
+        scenes::say,
+        scenes::panel,
+        scenes::panel_busy,
+    ] {
+        let mut g = Glass::new(NOTCH, true);
+        let shown = scene();
+        let now = shown.now;
+        g.shows(shown);
+        assert!(g.rt.rests() && g.rt.wake_deadline().is_none(), "{now:?}");
     }
 }
 

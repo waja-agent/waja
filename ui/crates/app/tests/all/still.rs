@@ -125,7 +125,7 @@ impl One {
         for _ in 0..(seconds * 100.0).round() as usize {
             let drawn = self.now;
             self.now += 0.01;
-            self.still.look(drawn, self.now, |_, _| covered);
+            self.still.look(drawn, self.now, |_| covered);
         }
     }
 
@@ -496,23 +496,35 @@ fn a_folder_can_be_trusted_while_an_answer_comes() {
     assert!(stood > 20);
 }
 
-/// The button that leads to the end of the conversation lies over it, and only there.
+/// The button that leads to the end of the conversation lies over no answer, wherever they have scrolled
+/// to: what looks as if it could be pressed can be.
 #[test]
-fn the_way_to_the_end_covers_what_lies_below_it() {
+fn the_way_to_the_end_lies_over_no_answer() {
+    let mut partly = 0;
+    for size in SIZES {
+        for lines in [10.0, 20.0, 40.0, 60.0, 80.0, 120.0] {
+            let (mut w, _) = asked(size);
+            w.wheel(lines);
+            let Ok(way) = w.rt.find_by_role("button", words::TO_END) else {
+                continue;
+            };
+            let way = way.rect;
+            for name in ANSWERS {
+                let Some(place) = visible(&w, "button", name).filter(|place| place[3] > 4.0) else {
+                    continue;
+                };
+                assert_eq!(shared(place, way), None, "{name} at {place:?} below {way:?}, {size:?}");
+                let at = middle(&w, "button", name).unwrap();
+                click_at(&mut w, at);
+                w.frame();
+                assert_eq!(answers(&mut w).len(), 1, "{name} at {place:?}, {size:?}");
+                partly += 1;
+                break;
+            }
+        }
+    }
+    assert!(partly > 3, "answers were seen beside it: {partly}");
     let (mut w, slot) = asked((900.0, 700.0));
-    w.wheel(40.0);
-    let way = visible(&w, "button", words::TO_END).expect("they have scrolled up");
-    let below = ANSWERS
-        .into_iter()
-        .find_map(|name| shared(visible(&w, "button", name)?, way));
-    let below = below.expect("it lies over an answer");
-    // it goes by itself when the end is seen
-    w.rt.update(move |_, tx| tx.scroll_to_bottom(waja_app::views::chat::log(slot)));
-    w.wait(0.3);
-    click_at(&mut w, below);
-    w.frame();
-    assert!(answers(&mut w).is_empty());
-    w.settle();
     // on another page there is none
     w.wheel(40.0);
     w.act(Action::Page(Page::Needs));
