@@ -790,6 +790,26 @@ fn quitting_with_work_asks_in_the_window() {
     );
 }
 
+/// A message may have been sent while the app was still trying to start. The page that says why it did
+/// not draws no question, and nothing runs behind it.
+#[test]
+fn an_app_that_could_not_start_quits_without_a_question() {
+    let folder = Folder::new();
+    let quits = json!([{ "t": 4.0, "window": WINDOW, "quit_request": true }]);
+    let seen = |at: f64| {
+        let app = app(&folder, None);
+        app.handle().update(|s, tx| {
+            let text = "ลบ build".into();
+            s.on(Event::User(Action::TypeIsland { text }), tx);
+            s.on(Event::User(Action::Send { from: From::Island }), tx);
+        });
+        overlay::unfit(&app.handle(), Unfit::Files);
+        play(WINDOW, app, &quits, at)
+    };
+    assert!(window(&seen(3.5), WINDOW).0, "the page is there");
+    assert!(!window(&seen(8.5), WINDOW).0, "and goes");
+}
+
 /// The panel may close and open again faster than the overlay goes and comes to lose the keyboard.
 #[test]
 fn a_keyboard_that_is_wanted_while_the_overlay_is_hidden_is_asked_for_again() {

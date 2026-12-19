@@ -162,7 +162,13 @@ pub fn app(kept: Kept, waja: String, home: String, clock: Clock) -> App<Screen> 
             if reason.is_session_end() {
                 return QuitResponse::Quit;
             }
-            s.on(Event::User(Action::AskQuit), tx);
+            // the page that says why the app did not start draws no question, and nothing runs behind it
+            let quit = if s.unfit.is_some() {
+                Action::Quit
+            } else {
+                Action::AskQuit
+            };
+            s.on(Event::User(quit), tx);
             QuitResponse::Defer // it quits when its programs have ended
         })
         .on_quit(|s, _| {
