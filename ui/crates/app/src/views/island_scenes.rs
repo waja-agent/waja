@@ -32,6 +32,7 @@ pub const ALL: &[State] = &[
     ("island-panel", panel),
     ("island-panel-busy", panel_busy),
     ("island-panel-title", panel_title),
+    ("island-panel-setup", panel_setup),
 ];
 
 fn shown(now: Island, card: Card) -> Shown {
@@ -242,6 +243,15 @@ pub fn panel_title() -> Shown {
         );
         panel.works[1].stuck = true;
         panel.waits[0].title = LONG_TITLE.into();
+    }
+    shown
+}
+
+/// Something has to be set before anything can be sent.
+pub fn panel_setup() -> Shown {
+    let mut shown = panel();
+    if let Card::Panel(panel) = &mut shown.card {
+        panel.missing = Some(words::NO_MODEL.into());
     }
     shown
 }

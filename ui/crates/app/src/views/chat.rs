@@ -8,6 +8,7 @@ use rune_kit::{ScrollBar, TextArea};
 
 use super::parts::{self, Kind, icons, lines, small, strong};
 use super::side;
+use super::side_room;
 use super::sure::{self, Place};
 use super::talk;
 use super::window::Screen;
@@ -23,11 +24,6 @@ pub const FIELD: &str = "message";
 /// The conversation of a chat.
 pub fn log(slot: Slot) -> String {
     format!("log-{slot}")
-}
-
-/// The room at both sides of what is said.
-pub fn side_room(width: f32) -> f32 {
-    (width * 0.04).clamp(16.0, 48.0)
 }
 
 pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool) -> El {
@@ -221,30 +217,31 @@ fn nothing_yet(s: &Screen, on: &Ground, chat: Option<&Chat>) -> El {
 
 /// Lets the user choose the folder of a chat in which nothing was said, or of one that is not there yet.
 fn choose_folder(slot: Option<Slot>, tx: &mut Tx) {
+    folder_dialog(tx, move |s: &mut Screen, path, tx| {
+        let action = match slot {
+            Some(slot) => Action::SetChatFolder { slot, path },
+            None => Action::NewChat {
+                from: From::Window,
+                cwd: Some(path),
+            },
+        };
+        s.act(action, tx);
+        tx.focus_when_shown(FIELD, false);
+    });
+}
+
+/// Opens the dialog of the system for a folder, and does something with the one that is chosen.
+pub(super) fn folder_dialog(tx: &mut Tx, then: impl FnOnce(&mut Screen, String, &mut Tx) + 'static) {
     let options = FileDialogOptions {
         title: words::CHOOSE_FOLDER.into(),
         ..FileDialogOptions::default()
     };
     tx.open_folder(
         options,
-        move |s: &mut Screen, chosen: Result<Option<PathBuf>, FileDialogError>, tx: &mut Tx| {
-            let path = match chosen {
-                Ok(Some(path)) => path.to_string_lossy().into_owned(),
-                Ok(None) => return, // they thought better of it
-                Err(why) => {
-                    s.note = Some(why.to_string());
-                    return;
-                }
-            };
-            let action = match slot {
-                Some(slot) => Action::SetChatFolder { slot, path },
-                None => Action::NewChat {
-                    from: From::Window,
-                    cwd: Some(path),
-                },
-            };
-            s.act(action, tx);
-            tx.focus_when_shown(FIELD, false);
+        move |s: &mut Screen, chosen: Result<Option<PathBuf>, FileDialogError>, tx: &mut Tx| match chosen {
+            Ok(Some(path)) => then(s, path.to_string_lossy().into_owned(), tx),
+            Ok(None) => {} // they thought better of it
+            Err(why) => s.note = Some(why.to_string()),
         },
     );
 }

@@ -11,11 +11,13 @@ use waja_app::chat::{From, Sent, Slot};
 use waja_app::island::{ACT, FRESH, Island, LEAVE, SAY, Touch};
 use waja_app::look;
 use waja_app::port::{Call, Done, Incoming, Link, Open, Port, Sink};
-use waja_app::shell::{Action, Event, Page, Settings, Shell};
+use waja_app::shell::{Action, Event, Page, Settings, Shell, Step};
 use waja_app::views::island::{self, FOLD, IslandScreen, Told};
 use waja_app::words;
 use waja_desktop::desk::{Desk, Do};
 use waja_protocol::{Allow, ToWaja, decode_from, encode_to};
+
+use crate::{Folder, until};
 
 const TURN: &str = r#"{"turn":{"why":"message"}}"#;
 const DONE: &str = r#"{"done":{}}"#;
@@ -106,6 +108,7 @@ impl Bench {
         let settings = Settings {
             folder: "/home/me/Waja".into(),
             every: false,
+            made: true,
         };
         let told = Rc::new(RefCell::new(Vec::new()));
         let tell = told.clone();
@@ -541,6 +544,36 @@ fn a_text_for_an_app_that_is_not_ready_stays_and_the_setup_opens() {
     b.act(Action::Send { from: From::Island });
     b.answer("setup", Ok(READY));
     assert_eq!(b.island.state.draft.text, "");
+}
+
+#[test]
+fn the_folder_is_made_when_the_user_confirms_it() {
+    let folder = Folder::new();
+    let path = |name: &str| folder.file(name).display().to_string();
+    let mut b = Bench::started();
+    let confirms = |b: &mut Bench, path: String| {
+        b.act(Action::SetFolder { path });
+        until("the folder is there or not", || {
+            b.run();
+            b.shell.changing().is_none() || !b.said().is_empty()
+        });
+        if b.shell.changing().is_some() {
+            b.answer("setup", Ok(READY));
+        }
+    };
+    let new = path("a/Waja");
+    confirms(&mut b, new.clone());
+    assert!(folder.file("a/Waja").is_dir(), "with the one above it");
+    assert_eq!(b.shell.settings().folder, new);
+    // what is in there stays
+    std::fs::write(folder.file("a/Waja/notes"), "mine").unwrap();
+    confirms(&mut b, new.clone());
+    assert_eq!(folder.read("a/Waja/notes"), "mine");
+    // something else is in its place
+    confirms(&mut b, path("a/Waja/notes"));
+    let why = b.shell.wrong(Step::Folder).expect("it is told");
+    assert!(why.starts_with(words::FOLDER_NOT_MADE), "{why}");
+    assert_eq!(b.shell.settings().folder, new, "the old one is kept");
 }
 
 #[test]

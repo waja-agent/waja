@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::thread;
 
 use waja_app::card::{Card, card};
 use waja_app::chat::Slot;
@@ -11,6 +12,8 @@ use waja_app::island::{Hands, Island, LEAVE, Touch, is_open, island, until};
 use waja_app::port::{Incoming, Link, Port};
 use waja_app::shell::{Action, Effect, Event, Shell};
 use waja_app::views::island::{FOLD, Shown};
+
+use crate::folder;
 
 /// Brings an event to the desk, from any thread. It is never handled before this returns.
 pub type Post = Arc<dyn Fn(Event) + Send + Sync>;
@@ -261,6 +264,19 @@ impl Desk {
             (Effect::Call { call, what, cwd }, Some(port)) => {
                 port.call(what, &cwd, Box::new(move |result| post(Event::Called { call, result })));
             }
+            (Effect::MakeFolder { path }, _) => {
+                let made = {
+                    let path = path.clone();
+                    move |result| post(Event::FolderMade { path, result })
+                };
+                let answer = made.clone();
+                // one on another computer may take its time, and the screens do not wait for it
+                let makes = thread::Builder::new().spawn(move || made(folder::make(&path)));
+                if let Err(error) = makes {
+                    answer(Err(error.to_string()));
+                }
+            }
+            (Effect::Keep(_), _) => {} // nobody writes them yet
             (Effect::Copy(text), _) => out.push(Do::Copy(text)),
             (Effect::ShowWindow, _) => out.push(Do::Window),
             (Effect::AskQuit { .. }, _) => post(Event::User(Action::Quit)), // nobody asks yet

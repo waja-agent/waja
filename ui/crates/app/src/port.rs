@@ -4,6 +4,7 @@
 use std::fmt;
 use std::sync::Arc;
 
+use rune::SecretString;
 use waja_protocol::{FromWaja, ToWaja};
 
 /// The chat a [`Link`] is opened for.
@@ -42,8 +43,15 @@ pub trait Link: Send {
     fn close(&self);
 }
 
-/// The key of a provider on its way to `waja`. It is not printed.
+/// The key of a provider on its way to `waja`. It is not printed, and it is wiped out of the memory
+/// when it has arrived.
 pub struct Secret(String);
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        drop(SecretString::from(std::mem::take(&mut self.0))); // which does that
+    }
+}
 
 impl Secret {
     pub fn new(text: String) -> Secret {

@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use waja_app::demo::Demo;
 use waja_app::port::{Call, Done, Link, Open, Port, Sink};
 use waja_app::shell::{Action, Event, Page, Settings};
+use waja_app::words;
 use waja_desktop::overlay;
 use waja_protocol::{Allow, ToWaja};
 
@@ -44,6 +45,8 @@ const WINDOW: &str = "main";
 
 /// What is on one of its windows at the end, by key and by text, and what `waja` was told.
 struct End {
+    /// All that Rune tells of it.
+    tree: String,
     keys: Vec<String>,
     words: Vec<String>,
     sent: Vec<ToWaja>,
@@ -57,6 +60,7 @@ fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End
     let settings = Settings {
         folder: "/home/me/Waja".into(),
         every: false,
+        made: true,
     };
     // The script takes less time than it says. So the clock runs ahead: what the app waits for has
     // come by the time Rune wakes it up.
@@ -84,6 +88,7 @@ fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End
         elements.filter_map(|e| Some(e[what].as_str()?.to_string())).collect()
     };
     End {
+        tree: tree.to_string(),
         keys: all("key"),
         words: all("text"),
         sent: sent.lock().unwrap().clone(),
@@ -149,7 +154,7 @@ fn a_text_and_an_answer_go_the_whole_way_from_the_window() {
         in_window(3.0, enter),
     ];
     let opens = || Some(Event::User(Action::Page(Page::Chat)));
-    let End { keys, words, sent } = run(WINDOW, opens(), &json!(script), 4.0);
+    let End { keys, words, sent, .. } = run(WINDOW, opens(), &json!(script), 4.0);
     assert!(words.contains(&"rm -rf build".to_string()), "{words:?}");
     assert!(
         matches!(&sent[..], [ToWaja::Message { text, .. }] if text == "ลบ build"),
@@ -168,5 +173,44 @@ fn a_text_and_an_answer_go_the_whole_way_from_the_window() {
     assert!(
         words.iter().any(|word| word.contains("ลบโฟลเดอร์ build แล้วครับ")),
         "{words:?}"
+    );
+}
+
+/// A key that was typed and not sent is gone when the window is, and the app says whether it has its
+/// shortcut.
+#[test]
+fn a_window_that_closes_takes_the_key_along() {
+    let in_window = |t: f64, what: Value| {
+        let mut event = json!({ "t": t, "window": WINDOW });
+        event.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+        event
+    };
+    let opens = || Some(Event::User(Action::Page(Page::Setup)));
+    let mut script = vec![
+        in_window(0.5, json!({ "type": "tap", "key": "step-key-change" })),
+        in_window(1.0, json!({ "type": "tap", "key": "key" })),
+        in_window(1.2, json!({ "type": "type", "text": "sk-Zq81-tiger" })),
+    ];
+    let save = |end: &End| {
+        let all: Value = serde_json::from_str(&end.tree).unwrap();
+        let all = all["elements"].as_array().unwrap().clone();
+        all.into_iter()
+            .find(|e| e["key"] == "save-key")
+            .expect("the field is there")
+    };
+    let end = run(WINDOW, opens(), &json!(script), 2.0);
+    assert_ne!(save(&end)["disabled"], json!(true), "something is typed");
+    assert!(!end.tree.contains("tiger"));
+    script.push(json!({ "t": 2.0, "window": WINDOW, "close_request": true }));
+    script.push(json!({ "t": 2.5, "shortcut": "alt+space" }));
+    script.push(json!({ "t": 3.0, "window": ISLAND, "type": "tap", "key": "open-app" }));
+    script.push(in_window(3.5, json!({ "type": "tap", "key": "ตั้งค่า" })));
+    script.push(in_window(4.0, json!({ "type": "tap", "key": "step-key-change" })));
+    let end = run(WINDOW, opens(), &json!(script), 5.0);
+    assert_eq!(save(&end)["disabled"], json!(true), "{:?}", end.words);
+    assert!(
+        end.words.iter().any(|text| text == words::SHORTCUT_WORKS),
+        "{:?}",
+        end.words
     );
 }

@@ -124,7 +124,7 @@ fn a_chat_is_never_there_twice() {
     let slot = opened(&d.send(From::Window, "hello"));
     // the list overtakes the program, which has told its id but was not heard yet
     let list = vec![item("a1", "hello", FOLDER, true), item("b2", "Two", "/work", false)];
-    let asked = d.act(Action::SetFolder { path: FOLDER.into() });
+    let asked = d.moves(FOLDER);
     d.answer(call(&asked, "query chats"), Ok(&chats(list)));
     d.act(Action::Page(Page::Needs));
     let pick = |id: &str| Action::Pick { chat: id.into() };
@@ -145,7 +145,7 @@ fn a_chat_is_never_there_twice() {
         });
         d.send(From::Window, "another")
     });
-    let effects = d.act(Action::SetFolder { path: FOLDER.into() });
+    let effects = d.moves(FOLDER);
     d.answer(
         call(&effects, "query chats"),
         Ok(&chats(vec![item("c3", "another", FOLDER, true)])),
@@ -243,10 +243,10 @@ fn another_folder_asks_again_at_once() {
     let mut d = Drive::new();
     let effects = d.on(Event::Started);
     d.answer(call(&effects, "query chats"), Err("cannot open the folder"));
-    let effects = d.act(Action::SetFolder { path: "/there".into() });
-    assert_eq!(brief(&effects), ["query setup", "query chats"]);
+    let effects = d.moves("/there");
+    assert_eq!(brief(&effects), ["query setup", "query chats", "keep"]);
     assert!(
-        effects
+        effects[..2]
             .iter()
             .all(|e| matches!(e, Effect::Call { cwd, .. } if cwd == "/there"))
     );
@@ -725,16 +725,16 @@ fn a_chat_that_has_not_begun_moves_to_the_new_folder() {
     };
     d.act(new(None));
     let slot = d.shell.shown().unwrap();
-    let effects = d.act(Action::SetFolder { path: "/there".into() });
+    let effects = d.moves("/there");
     assert_eq!(d.chat(slot).cwd, "/there");
     assert_eq!(
         brief(&effects),
-        ["query setup", "query chats", "query folder"],
+        ["query setup", "query chats", "query folder", "keep"],
         "its folders are others"
     );
     // a folder that the user chose for it stays
     d.act(new(Some("/chosen")));
-    d.act(Action::SetFolder { path: "/else".into() });
+    d.moves("/else");
     assert_eq!(d.chat(slot).cwd, "/chosen");
 }
 

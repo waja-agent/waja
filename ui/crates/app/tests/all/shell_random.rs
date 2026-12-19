@@ -271,7 +271,12 @@ impl World {
                 assert!(left.is_none(), "{told}: not done: {:?}", left.map(|call| &call.what));
                 self.seen.quit += 1;
             }
+            Effect::MakeFolder { path } => {
+                let result = Ok(());
+                self.on(Event::FolderMade { path, result });
+            }
             Effect::Copy(_)
+            | Effect::Keep(_)
             | Effect::OpenLink(_)
             | Effect::ShowWindow
             | Effect::AskQuit { .. }

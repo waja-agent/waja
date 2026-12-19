@@ -391,7 +391,11 @@ fn name(card: &Card) -> String {
             format!("{} {} {title}", words::NEEDS_YOU, question.reason)
         }
         Card::Say(said) => format!("{} {}", said.head, said.text),
-        Card::Panel(panel) => format!("{} {} {}", words::TELL, panel.title, words::works(panel.works.len())),
+        Card::Panel(panel) => {
+            let works = words::works(panel.works.len());
+            let says = panel.missing.as_deref().unwrap_or(&works); // what is in the way matters more
+            format!("{} {} {says}", words::TELL, panel.title)
+        }
     };
     format!("{}: {says}", words::TITLE)
 }
@@ -757,7 +761,7 @@ impl Body<'_> {
         let open = parts::button(on, Kind::Plain, words::OPEN_APP)
             .icon(&icons::GROW)
             .on_press(|s: &mut IslandScreen| s.act(Action::Page(Page::Chat)));
-        body.child(row().w_full().justify_end().child(open.build()))
+        body.child(row().w_full().justify_end().child(open.build().key("open-app")))
     }
 
     fn field(&self) -> El {

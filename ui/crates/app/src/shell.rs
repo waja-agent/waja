@@ -5,11 +5,11 @@
 mod commands;
 mod fields;
 
-use waja_protocol::{ChatItem, ProviderItem, Setup};
+use waja_protocol::{ChatItem, KeyState, ProviderItem, Setup};
 
 use crate::chat::{Chat, Slot, Trouble, Work};
 use crate::event::Way;
-pub use crate::event::{Action, Effect, Event, Page};
+pub use crate::event::{Action, Effect, Event, Page, Step};
 use crate::link;
 use crate::port::{Call, Incoming};
 use crate::program::Then;
@@ -26,13 +26,16 @@ const SAYS_ITS_ID: f64 = 3.0;
 /// The most characters of a title, as `waja` has it.
 const TITLE: usize = 80;
 
-/// What the app keeps itself. The program that hosts it stores it.
+/// What the app keeps itself. The program that hosts it stores it: see [`Effect::Keep`]. A key is never
+/// among it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// The folder of a new chat, and of every command that belongs to no chat.
     pub folder: String,
     /// Whether `waja` asks before every step, not only before one that may change something.
     pub every: bool,
+    /// Whether the user has confirmed the folder. It was made then; before, it may not be there.
+    pub made: bool,
 }
 
 /// Why nothing can be sent to a chat.
@@ -83,7 +86,14 @@ pub struct Shell {
     providers: Vec<ProviderItem>,
     /// `None` until they were told for the provider as it is now.
     models: Option<Vec<String>>,
-    setup_note: Option<String>,
+    /// Why a step of the setup was not done.
+    setup_note: Option<(Step, String)>,
+    /// The folder that is being made, for the settings.
+    makes: Option<String>,
+    /// The step that was changed last, until `waja` has told how it is set since then.
+    settles: Option<Step>,
+    /// Whether the page of the setup came for something that is missing. It goes again when nothing is.
+    leads: bool,
     calls: Calls,
     failed: Failed,
     quit: Quit,
@@ -110,6 +120,9 @@ impl Shell {
             providers: vec![],
             models: None,
             setup_note: None,
+            makes: None,
+            settles: None,
+            leads: false,
             calls: Calls::default(),
             failed: Failed::default(),
             quit: Quit::No,
@@ -118,7 +131,6 @@ impl Shell {
 
     // ---- what the screens read ----
 
-    /// To be stored whenever they have changed.
     pub fn settings(&self) -> &Settings {
         &self.settings
     }
@@ -219,11 +231,66 @@ impl Shell {
         self.models.as_deref().unwrap_or_default()
     }
 
-    /// What went wrong with the provider, its key or the model, or with asking for them.
+    /// What went wrong with the setup, or with asking for what it needs.
     pub fn setup_note(&self) -> Option<&str> {
         let questions = [Question::Setup, Question::Providers, Question::Models];
-        let note = self.setup_note.as_deref();
+        let note = self.setup_note.as_ref().map(|(_, why)| why.as_str());
         note.or_else(|| questions.iter().find_map(|question| self.failed.why(*question)))
+    }
+
+    /// What went wrong with this step of the setup.
+    pub fn wrong(&self, step: Step) -> Option<&str> {
+        let note = self.setup_note.as_ref().filter(|(of, _)| *of == step);
+        note.map(|(_, why)| why.as_str()).or_else(|| match step {
+            Step::Provider => self.failed.why(Question::Providers),
+            Step::Model => self.failed.why(Question::Models),
+            Step::Key | Step::Folder => None,
+        })
+    }
+
+    /// Why it is not known how `waja` is set.
+    pub fn unknown(&self) -> Option<&str> {
+        self.failed.why(Question::Setup)
+    }
+
+    /// The first thing that a message needs and that is not there. `None` also before `waja` has told
+    /// how it is set.
+    pub fn missing(&self) -> Option<Step> {
+        let setup = self.setup.as_ref()?;
+        if setup.ready {
+            (!self.settings.made).then_some(Step::Folder)
+        } else if setup.provider.is_empty() || setup.url.is_empty() {
+            Some(Step::Provider)
+        } else if setup.key == KeyState::Missing {
+            Some(Step::Key)
+        } else if setup.model.is_empty() {
+            Some(Step::Model)
+        } else {
+            Some(Step::Provider) // `waja` does not know how to talk to it
+        }
+    }
+
+    /// The step of the setup that is being changed, until it is known how it stands then.
+    pub fn changing(&self) -> Option<Step> {
+        let makes = self.makes.as_ref().map(|_| Step::Folder);
+        makes.or_else(|| self.calls.sets()).or(self.settles)
+    }
+
+    /// The folder that is being made.
+    pub fn makes(&self) -> Option<&str> {
+        self.makes.as_deref()
+    }
+
+    /// Whether the provider is being asked for its models. What comes back shows that its address and
+    /// the key are good.
+    pub fn asks_models(&self) -> bool {
+        self.calls.asks(Question::Models) || (self.models.is_none() && self.calls.asks(Question::Setup))
+    }
+
+    /// Whether the page of the setup leads the user through what is missing. Else they came to change
+    /// something.
+    pub fn leads(&self) -> bool {
+        self.leads
     }
 
     // ---- what happens ----
@@ -244,6 +311,7 @@ impl Shell {
         if self.quit == Quit::Done || (self.quit == Quit::Closing && !ends) {
             return vec![]; // nothing begins any more
         }
+        let before = self.settings.clone();
         let mut way = Way {
             now,
             every: self.settings.every,
@@ -257,6 +325,7 @@ impl Shell {
             }
             Event::Incoming { slot, what } => self.incoming(slot, what, &mut way),
             Event::Called { call, result } => self.called(call, result, &mut way),
+            Event::FolderMade { path, result } => self.folder_made(path, result, &mut way),
             Event::User(action) => self.act(action, &mut way),
             Event::Tick => {
                 for question in self.failed.due(now) {
@@ -281,6 +350,9 @@ impl Shell {
         }
         for slot in asks {
             self.ask(Question::Past(slot), &mut way);
+        }
+        if self.settings != before {
+            way.effects.push(Effect::Keep(self.settings.clone()));
         }
         if self.quit == Quit::Closing && !self.chats.iter().any(Chat::has_program) && !self.calls.change() {
             self.quit = Quit::Done;
@@ -381,13 +453,19 @@ impl Shell {
             Action::SetProvider { name, url } => self.set(Call::Provider { name, url }, Asked::Provider, way),
             Action::SetKey { provider, key } => self.set(Call::Key { provider, key }, Asked::Key, way),
             Action::SetModel { id } => self.set(Call::Model { id }, Asked::Model, way),
-            Action::SetFolder { path } => self.set_folder(path, way),
+            Action::SetFolder { path } => {
+                self.setup_note = None;
+                self.makes = Some(path.clone());
+                way.effects.push(Effect::MakeFolder { path });
+            }
+            Action::SetEvery { every } => self.settings.every = every,
             Action::OpenLink { url } => {
                 if link::opens(&url) {
                     way.effects.push(Effect::OpenLink(url));
                 }
             }
             Action::Page(Page::Setup) => {
+                self.wanted = None;
                 self.ask(Question::Setup, way);
                 self.open_setup(way);
             }
@@ -497,6 +575,21 @@ impl Shell {
         if self.shown == Some(other.slot) {
             self.shown = Some(slot);
             self.ask(Question::Folder(slot), way);
+        }
+    }
+
+    /// A folder was made, or not. Only the one that was confirmed last counts.
+    fn folder_made(&mut self, path: String, result: Result<(), String>, way: &mut Way) {
+        if self.makes.take_if(|makes| *makes == path).is_none() {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                self.settings.made = true;
+                self.settles = Some(Step::Folder);
+                self.set_folder(path, way);
+            }
+            Err(why) => self.setup_note = Some((Step::Folder, why)),
         }
     }
 

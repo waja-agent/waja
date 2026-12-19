@@ -511,7 +511,7 @@ fn the_models_of_the_last_provider_do_not_count() {
 fn a_new_folder_is_for_new_chats() {
     let mut d = Drive::new();
     let slot = d.rested("a1");
-    d.act(Action::SetFolder { path: "/other".into() });
+    d.moves("/other");
     assert_eq!(d.shell.settings().folder, "/other");
     assert_eq!(d.chat(slot).cwd, FOLDER);
     assert_eq!(brief(&d.send(From::Island, "x")), ["open new in /other", "message x"]);
@@ -522,6 +522,7 @@ fn asking_before_every_step_is_told_to_the_program() {
     let settings = Settings {
         folder: FOLDER.into(),
         every: true,
+        made: true,
     };
     let mut shell = Shell::new(settings, WAJA.into());
     shell.on(
@@ -708,6 +709,7 @@ fn quotes_in_the_place_of_waja_are_written_too() {
     let settings = Settings {
         folder: "/w".into(),
         every: false,
+        made: true,
     };
     let mut d = Drive {
         last_call: 0,

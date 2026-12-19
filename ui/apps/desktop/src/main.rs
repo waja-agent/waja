@@ -26,6 +26,7 @@ fn main() {
     let settings = Settings {
         folder: format!("{home}/Waja"),
         every: false,
+        made: false,
     };
     let program = waja(&std::env::current_exe().unwrap_or_default());
     let began = Instant::now();

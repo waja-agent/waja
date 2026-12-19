@@ -6,7 +6,7 @@ use waja_protocol::{ChatItem, KeyState, Query, decode_query};
 
 use super::{Quit, Shell};
 use crate::chat::{Chat, Slot, Trouble};
-use crate::event::{Effect, Page, Way};
+use crate::event::{Effect, Page, Step, Way};
 use crate::port::Call;
 use crate::words;
 
@@ -33,6 +33,18 @@ pub(super) enum Asked {
     Delete {
         chat: String,
     },
+}
+
+impl Asked {
+    /// The step of the setup that it was called for.
+    fn step(&self) -> Option<Step> {
+        match self {
+            Asked::Provider => Some(Step::Provider),
+            Asked::Key => Some(Step::Key),
+            Asked::Model => Some(Step::Model),
+            _ => None,
+        }
+    }
 }
 
 /// A question that can be asked again. Only the last answer counts.
@@ -74,6 +86,17 @@ impl Calls {
     /// The command with this number has ended. `None` when its answer does not count.
     pub fn take(&mut self, call: u64) -> Option<Asked> {
         self.0.remove(&call)
+    }
+
+    /// Whether an answer to this question is still to come.
+    pub fn asks(&self, question: Question) -> bool {
+        let asks = |asked: &Asked| matches!(asked, Asked::Question(other) if *other == question);
+        self.0.values().any(asks)
+    }
+
+    /// The step of the setup that a command changes now.
+    pub fn sets(&self) -> Option<Step> {
+        self.0.values().find_map(Asked::step)
     }
 
     /// Whether something is changed now.
@@ -174,6 +197,9 @@ impl Shell {
     }
 
     pub(super) fn open_setup(&mut self, way: &mut Way) {
+        if self.page != Page::Setup {
+            self.leads = self.missing().is_some();
+        }
         self.page = Page::Setup;
         self.setup_note = None;
         way.effects.push(Effect::ShowWindow);
@@ -201,9 +227,13 @@ impl Shell {
             }
             Asked::Provider | Asked::Key | Asked::Model => {
                 let sentence = !matches!(asked, Asked::Key); // in words, for a terminal
+                let step = asked.step();
                 match result.and_then(|text| if sentence { Ok(()) } else { done(&text) }) {
-                    Ok(()) => self.changed(!matches!(asked, Asked::Model), way),
-                    Err(why) => self.setup_note = Some(why),
+                    Ok(()) => {
+                        self.settles = step;
+                        self.changed(step != Some(Step::Model), way);
+                    }
+                    Err(why) => self.setup_note = step.map(|step| (step, why)),
                 }
             }
             Asked::Trust { folder, on, shown } => match result.and_then(|text| done(&text)) {
@@ -273,19 +303,27 @@ impl Shell {
         match (question, answer) {
             (Question::Setup, Query::Setup(setup)) => {
                 // the page opens for a message, and when the app has just begun
-                let first = self.setup.is_none() && self.page != Page::Setup;
-                if !setup.ready && (first || !self.held.is_empty()) {
-                    self.open_setup(way);
-                }
+                let first = self.setup.is_none();
+                let can_ask = !setup.provider.is_empty() && !setup.url.is_empty() && setup.key != KeyState::Missing;
+                self.setup = Some(setup);
+                self.settles = None;
                 let held = std::mem::take(&mut self.held);
-                for field in held.into_iter().filter(|_| setup.ready) {
-                    self.send_text(field, way);
+                if self.missing().is_none() {
+                    if std::mem::take(&mut self.leads) && self.page == Page::Setup {
+                        self.page = Page::Chat; // where they were on their way to
+                    }
+                    for field in held {
+                        self.send_text(field, way);
+                    }
+                } else if (first && self.page != Page::Setup) || !held.is_empty() {
+                    self.open_setup(way);
+                } else {
+                    self.leads |= first;
                 }
-                let can_ask = !setup.provider.is_empty() && setup.key != KeyState::Missing;
-                if can_ask && self.page == Page::Setup && self.models.is_none() {
+                let asks = self.models.is_none() && !self.calls.asks(Question::Models);
+                if can_ask && self.page == Page::Setup && asks {
                     self.ask(Question::Models, way);
                 }
-                self.setup = Some(setup);
             }
             (Question::Providers, Query::Providers(providers)) => self.providers = providers,
             (Question::Models, Query::Models(models)) => self.models = Some(models),
@@ -319,9 +357,11 @@ impl Shell {
             }
             _ => {
                 self.failed.add(question, why, way.now);
-                if question == Question::Setup && !self.held.is_empty() {
-                    self.held.clear();
-                    self.open_setup(way);
+                if question == Question::Setup {
+                    self.settles = None;
+                    if !std::mem::take(&mut self.held).is_empty() {
+                        self.open_setup(way);
+                    }
                 }
             }
         }

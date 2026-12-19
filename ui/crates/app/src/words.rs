@@ -71,6 +71,7 @@ pub const NEW_CHAT: &str = "แชทใหม่";
 pub const NO_PROVIDER: &str = "ยังไม่ได้เลือกผู้ให้บริการ";
 pub const NO_KEY: &str = "ยังไม่ได้ใส่ key ของผู้ให้บริการ";
 pub const NO_MODEL: &str = "ยังไม่ได้เลือกโมเดล";
+pub const NO_FOLDER: &str = "ยังไม่ได้ยืนยันโฟลเดอร์ทำงาน";
 pub const NOT_READY: &str = "ยังตั้งค่าไม่ครบ";
 
 // The island.
@@ -106,12 +107,127 @@ pub const CHATS: &str = "แชทล่าสุด";
 pub const ALL_CHATS: &str = "แชททั้งหมด";
 pub const BACK: &str = "กลับไปที่แชท";
 pub const IN_TERMINAL: &str = "เปิดอยู่ในเทอร์มินัล";
-/// What stands on the pages that are still to be made.
-pub const NEEDS_LATER: &str = "เรื่องที่ทุกแชทรอคำตอบจากคุณจะรวมอยู่ที่นี่ ตอนนี้ตอบได้ในแชทของแต่ละเรื่อง";
-pub const SET_UP_LATER: &str = "ผู้ให้บริการ โมเดล และโฟลเดอร์ทำงานจะตั้งได้ที่นี่ ตอนนี้ตั้งได้ด้วย waja ในเทอร์มินัล";
 pub fn needs(count: usize) -> String {
     format!("{NEEDS_YOU} {count} เรื่อง")
 }
+
+// The page of everything that waits for an answer.
+pub const NOTHING_WAITS: &str = "ไม่มีเรื่องค้าง";
+pub const NOTHING_WAITS_MEANS: &str = "เมื่อ Waja ต้องขออนุญาต เรื่องจะขึ้นที่นี่และบนเกาะ";
+pub fn waits_means(count: usize) -> String {
+    format!("{count} เรื่อง ที่รอนานที่สุดอยู่บนสุด ตอบที่นี่หรือในแชทก็ได้")
+}
+/// What a screen reader says of the name of a chat that leads there.
+pub const OPENS_CHAT: &str = "เปิดแชทนี้";
+
+// The first use and the settings. Nobody has to know a terminal to understand them.
+pub const FIRST_USE: &str = "เริ่มใช้ Waja";
+pub const FIRST_USE_MEANS: &str = "ตั้งค่าครั้งแรกทีละขั้น ครบแล้วเริ่มสั่งงานได้";
+pub const SETUP_IS_READ: &str = "กำลังอ่านการตั้งค่า";
+pub const SAVES: &str = "กำลังบันทึก";
+
+pub const PROVIDER: &str = "ผู้ให้บริการ";
+pub const PROVIDER_MEANS: &str = "ผู้ให้บริการคือที่ที่ AI ทำงานอยู่ อาจเป็นบริษัทหรือเครื่องของคุณเอง Waja จะส่งข้อความของคุณไปที่นั่น";
+pub const CHANGE_PROVIDER: &str = "เปลี่ยนผู้ให้บริการ";
+pub const SEARCH_PROVIDER: &str = "ค้นหาผู้ให้บริการ";
+pub const HAS_KEY: &str = "มี key แล้ว";
+pub const NEEDS_NO_KEY: &str = "ไม่ต้องใช้ key";
+/// What tells a provider from the others. One that is not among them is told in the words of `waja`.
+pub fn about_provider(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "litellm" => "พร็อกซี LiteLLM ของคุณเอง ใช้ได้ทุกโมเดลที่ตั้งไว้ในนั้น",
+        "alibaba" => "โมเดล Qwen จ่ายตามที่ใช้",
+        "anthropic" => "โมเดล Claude จ่ายตามที่ใช้",
+        "cerebras" => "โมเดลเปิด ตอบเร็วมาก",
+        "deepinfra" => "โมเดลเปิด ราคาถูก",
+        "deepseek" => "โมเดล DeepSeek จ่ายตามที่ใช้",
+        "fireworks" | "together" => "โมเดลเปิดบนคลาวด์",
+        "gemini" => "โมเดล Gemini ผ่าน Google AI Studio",
+        "groq" | "sambanova" => "โมเดลเปิด ตอบเร็ว",
+        "huggingface" => "โมเดลเปิดผ่าน Hugging Face",
+        "llamacpp" => "โมเดลในเครื่องของคุณ รันด้วย llama.cpp",
+        "lmstudio" => "โมเดลในเครื่องของคุณ รันด้วย LM Studio",
+        "ollama" => "โมเดลในเครื่องของคุณ รันด้วย Ollama",
+        "vllm" => "โมเดลที่คุณรันเองด้วย vLLM",
+        "minimax" => "โมเดล MiniMax จ่ายตามที่ใช้",
+        "mistral" => "โมเดล Mistral จ่ายตามที่ใช้",
+        "moonshot" => "โมเดล Kimi จ่ายตามที่ใช้",
+        "nvidia" => "โมเดลเปิดของ NVIDIA",
+        "openai" => "โมเดลของ OpenAI จ่ายตามที่ใช้",
+        "opencode" => "โมเดลเขียนโค้ดที่ OpenCode คัดไว้",
+        "opencode-go" => "โมเดลเปิดสำหรับเขียนโค้ด แบบสมัครสมาชิก",
+        "openrouter" => "ที่เดียวใช้ได้หลายร้อยโมเดลจากหลายเจ้า",
+        "vercel" => "ที่เดียวใช้ได้โมเดลจากหลายเจ้า",
+        "venice" => "โมเดลที่เน้นความเป็นส่วนตัว ไม่กรองเนื้อหา",
+        "xai" => "โมเดล Grok จ่ายตามที่ใช้",
+        "zai" => "โมเดล GLM จ่ายตามที่ใช้",
+        "custom" => "ที่อยู่อื่นที่ใช้รูปแบบเดียวกับ OpenAI",
+        _ => return None,
+    })
+}
+pub fn use_provider(title: &str) -> String {
+    format!("ใช้ {title}")
+}
+
+pub fn address_of(title: &str) -> String {
+    format!("ที่อยู่ของ {title}")
+}
+pub const ADDRESS_HINT: &str = "http://localhost:4000";
+pub const ADDRESS_EMPTY: &str = "ใส่ที่อยู่ก่อน";
+pub const ADDRESS_SCHEME: &str = "ที่อยู่ต้องขึ้นต้นด้วย http:// หรือ https:// แล้วตามด้วยชื่อเครื่อง";
+pub const ADDRESS_USER: &str = "ที่อยู่ต้องไม่มีชื่อผู้ใช้หรือรหัสผ่าน ส่วน key ใส่ได้ในขั้นถัดไป";
+pub const ADDRESS_ODD: &str = "ที่อยู่ต้องไม่มีช่องว่าง เครื่องหมาย ? # หรือ \\";
+pub const ADDRESS_HIDDEN: &str = "[hidden] คือส่วนที่ Waja ซ่อนไว้ ถ้าจะเปลี่ยน ให้ใส่ที่อยู่ใหม่ทั้งหมด";
+pub const ADDRESS_OPEN: &str =
+    "ที่อยู่นี้เป็น http:// และอยู่นอกเครือข่ายของคุณ key กับข้อความจะถูกส่งโดยไม่เข้ารหัส คนระหว่างทางอ่านได้ ถ้ามี https:// ให้ใช้แทน";
+
+pub const KEY: &str = "key";
+pub const KEY_MEANS: &str = "key คือรหัสลับที่ผู้ให้บริการออกให้คุณ เพื่อให้รู้ว่าใครเป็นคนใช้";
+pub const KEY_SEEN: &str = "คำสั่งที่ Waja รันมองเห็น key นี้ได้";
+/// For who has a server of their own.
+pub const KEY_ANY: &str = "ถ้าเซิร์ฟเวอร์ของคุณไม่ได้ตั้ง key ไว้ ใส่คำอะไรก็ได้";
+pub const KEY_HINT: &str = "วาง key ที่นี่";
+pub const KEY_ODD: &str = "key ต้องเป็นบรรทัดเดียวและไม่มีช่องว่าง คัดลอกใหม่แล้ววางอีกครั้ง";
+pub const KEY_IS_SET: &str = "ตั้งไว้แล้ว";
+pub const SAVE_KEY: &str = "บันทึก key";
+pub const CHANGE_KEY: &str = "เปลี่ยน key";
+pub fn key_of(title: &str) -> String {
+    format!("key ของ {title}")
+}
+
+pub const MODEL: &str = "โมเดล";
+pub const MODEL_MEANS: &str = "โมเดลคือตัว AI ที่อ่านข้อความแล้วตอบ แต่ละตัวเก่งและคิดราคาไม่เท่ากัน";
+pub const CHANGE_MODEL: &str = "เปลี่ยนโมเดล";
+pub const SEARCH_MODEL: &str = "ค้นหาโมเดล";
+pub const NO_MATCH: &str = "ไม่มีชื่อที่ตรงกัน";
+pub const MODELS_NONE: &str = "ผู้ให้บริการไม่ได้บอกว่ามีโมเดลอะไร พิมพ์ชื่อโมเดลเองได้";
+pub const MODELS_FAILED: &str = "ขอรายชื่อโมเดลไม่ได้ ที่อยู่หรือ key อาจไม่ถูกต้อง แก้ได้ที่ขั้นด้านบน";
+pub fn asks_models(title: &str) -> String {
+    format!("กำลังขอรายชื่อโมเดลจาก {title}")
+}
+pub fn models_told(count: usize) -> String {
+    format!("ติดต่อได้ มี {count} โมเดลให้เลือก")
+}
+pub fn use_model(id: &str) -> String {
+    format!("ใช้ {id}")
+}
+
+pub const WORK_FOLDER: &str = "โฟลเดอร์ทำงาน";
+pub const FOLDER_MEANS: &str = "Waja ทำงานและเก็บไฟล์ไว้ในโฟลเดอร์นี้ ถ้ายังไม่มี จะสร้างให้เมื่อคุณกดยืนยัน";
+pub const CHANGE_FOLDER: &str = "เปลี่ยนโฟลเดอร์";
+pub const USE_FOLDER: &str = "ใช้โฟลเดอร์นี้";
+pub const OTHER_FOLDER: &str = "เลือกโฟลเดอร์อื่น";
+pub const FOLDER_NOT_MADE: &str = "สร้างโฟลเดอร์ไม่ได้";
+
+pub const ASKS: &str = "การขออนุญาต";
+pub const ASKS_CHANGES: &str = "ถามเมื่อจะเปลี่ยนแปลงอะไร";
+pub const ASKS_CHANGES_MEANS: &str = "คำสั่งที่แค่อ่านรันได้เลย นอกนั้นถามคุณก่อน";
+pub const ASKS_EVERY: &str = "ถามทุกคำสั่ง";
+pub const ASKS_EVERY_MEANS: &str = "ถามคุณก่อน แม้แต่คำสั่งที่แค่อ่าน";
+pub const ASKS_FROM_NOW: &str = "มีผลกับแชทที่เปิดหลังจากนี้ แชทที่เปิดอยู่ยังถามแบบเดิม";
+pub const SHORTCUT: &str = "ปุ่มลัด";
+pub const SHORTCUT_WORKS: &str = "กด Option+Space เพื่อเปิดเกาะจากโปรแกรมไหนก็ได้";
+pub const SHORTCUT_FAILED: &str = "ใช้ Option+Space ไม่ได้ โปรแกรมอื่นอาจใช้อยู่ คลิกที่เกาะแทนได้";
 
 // What can be done with a chat.
 pub const CHAT_MENU: &str = "เมนูของแชท";

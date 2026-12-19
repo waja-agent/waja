@@ -3,13 +3,15 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
-use rune::{AppSpec, Cx, El, LiveRegion, TextEdit, Tx, col, row, text};
+use rune::{AppSpec, Cx, El, LiveRegion, TextEdit, Tx, col, row};
 use waja_protocol::FromWaja;
 
 use super::island::{IslandScreen, Shown};
+use super::setup::SetUp;
 use super::sure::{Menu, Naming, Sure};
-use super::{chat, island_scenes, sheet, side, sure, window_scenes as scenes};
+use super::{chat, island_scenes, needs, setup, sheet, side, sure, window_scenes as scenes};
 use crate::card;
 use crate::chat::{From, Slot};
 use crate::island::FRESH;
@@ -33,8 +35,8 @@ pub struct Screen {
     pub picture: Picture,
     /// `None` in a picture.
     pub host: Option<Box<dyn Host>>,
-    /// Why the shortcut that opens the panel does not work, if it does not.
-    pub shortcut: Option<String>,
+    /// Whether the shortcut that opens the panel works, and why not. `None` where there is none.
+    pub shortcut: Option<Result<(), String>>,
     /// The folder that is written as `~`.
     pub home: String,
     pub(super) field: Field,
@@ -47,6 +49,7 @@ pub struct Screen {
     pub(super) menu: Option<Menu>,
     pub(super) naming: Option<Naming>,
     pub(super) sure: Option<Sure>,
+    pub(super) set_up: SetUp,
     /// The buttons that must not be pressed by accident: when each came, and when it last moved.
     careful: BTreeMap<String, (f64, f64)>,
     /// When a button of the mouse last went down.
@@ -74,12 +77,23 @@ pub enum Picture {
     Island(Box<IslandScreen>),
 }
 
+/// For who makes the app. It holds what was said and typed, so it belongs in no log; the key is not in it,
+/// also while it is typed.
+impl fmt::Debug for Screen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let screen = &mut f.debug_struct("Screen");
+        screen.field("shell", &self.shell).field("set_up", &self.set_up);
+        screen.finish_non_exhaustive()
+    }
+}
+
 impl Default for Screen {
     /// Before the program that hosts it has told anything.
     fn default() -> Screen {
         let settings = Settings {
             folder: String::new(),
             every: false,
+            made: false,
         };
         Screen::new(Shell::new(settings, String::new()), String::new(), None)
     }
@@ -110,6 +124,7 @@ pub const SCENES: &[Scene] = &[
     ("island-panel", |s| s.island(island_scenes::panel())),
     ("island-panel-busy", |s| s.island(island_scenes::panel_busy())),
     ("island-panel-title", |s| s.island(island_scenes::panel_title())),
+    ("island-panel-setup", |s| s.island(island_scenes::panel_setup())),
     ("window-new", scenes::new),
     ("window-answer", scenes::answer),
     ("window-steps", scenes::steps),
@@ -129,7 +144,20 @@ pub const SCENES: &[Scene] = &[
     ("window-name", scenes::name),
     ("window-list-title", scenes::list),
     ("window-needs", scenes::needs),
-    ("window-set-up", scenes::set_up),
+    ("window-needs-none", scenes::needs_none),
+    ("window-setup-provider", scenes::provider),
+    ("window-setup-address", scenes::provider_address),
+    ("window-setup-address-failed", scenes::provider_failed),
+    ("window-setup-key", scenes::key),
+    ("window-setup-key-failed", scenes::key_failed),
+    ("window-setup-models", scenes::models),
+    ("window-setup-models-search", scenes::models_search),
+    ("window-setup-models-failed", scenes::models_failed),
+    ("window-setup-folder", scenes::folder),
+    ("window-setup-folder-failed", scenes::folder_failed),
+    ("window-settings", scenes::settings),
+    ("window-settings-failed", scenes::settings_failed),
+    ("window-settings-key", scenes::settings_key),
     ("window-answer-760", scenes::answer),
     ("window-works-760", scenes::works),
     ("window-answer-360", scenes::answer),
@@ -138,6 +166,12 @@ pub const SCENES: &[Scene] = &[
     ("window-delete-360", scenes::delete),
     ("window-list-360", scenes::list_narrow),
     ("window-title-360", scenes::title_narrow),
+    ("window-needs-360", scenes::needs),
+    ("window-setup-address-360", scenes::provider_address),
+    ("window-setup-key-360", scenes::key),
+    ("window-setup-models-360", scenes::models),
+    ("window-setup-folder-360", scenes::folder),
+    ("window-settings-360", scenes::settings),
 ];
 
 /// The size of the picture of a scene. One whose name ends in a number is as wide as that.
@@ -165,6 +199,7 @@ impl Screen {
             menu: None,
             naming: None,
             sure: None,
+            set_up: SetUp::default(),
             careful: BTreeMap::new(),
             down: f64::NEG_INFINITY,
             told: None,
@@ -184,9 +219,11 @@ impl Screen {
             &event,
             Event::User(Action::Show { .. } | Action::Pick { .. } | Action::NewChat { .. } | Action::Page(Page::Chat))
         );
+        let (stage, by_user) = (self.stage(), matches!(event, Event::User(_)));
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
         }
+        self.goes_on(&stage, by_user, tx);
         if let Some((slot, news, failed)) = from
             && let Some(says) = self.news(slot, news, failed)
         {
@@ -290,6 +327,15 @@ impl Screen {
     pub(super) fn back_to_field(tx: &mut Tx) {
         if tx.by_keys() {
             tx.focus_when_shown(chat::FIELD, true);
+        }
+    }
+
+    /// The same on any page, for a button that is seen on several.
+    pub(super) fn leaves_button(&self, tx: &mut Tx) {
+        match self.shell.page() {
+            Page::Chat => Screen::back_to_field(tx),
+            Page::Needs if tx.by_keys() => tx.focus_when_shown(needs::PAGE, false),
+            Page::Needs | Page::Setup => {}
         }
     }
 
@@ -407,11 +453,8 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     let page = match s.shell.page() {
         Page::Chat if narrow && s.lists => side::lists(s, look, cx.system_dark()),
         Page::Chat => chat::page(s, look, cx.system_dark(), cx.window_size(), narrow),
-        Page::Needs => later(look, words::NEEDS_YOU, words::NEEDS_LATER, None),
-        Page::Setup => {
-            let missing = card::missing(&s.shell);
-            later(look, words::SET_UP, words::SET_UP_LATER, missing)
-        }
+        Page::Needs => needs::page(s, look, cx.window_size().0),
+        Page::Setup => setup::page(s, cx.system_dark(), cx.window_size().0, narrow),
     };
     let page = col().key("page").grow(1.0).child(page);
     let all = if narrow {
@@ -425,20 +468,6 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     sure::menu(s, on, &mut over);
     sure::dialog(s, on, &mut over);
     col().w_full().h_full().child(all).children(over)
-}
-
-/// A page that is still to be made says what will stand there.
-fn later(look: &Look, title: &str, says: &str, missing: Option<String>) -> El {
-    let on = &look.window;
-    let line = |says: &str, colour| text(says).font(look::TEXT).color(colour).wrap().w_full().max_w(560.0);
-    col()
-        .w_full()
-        .px(24.0)
-        .py(26.0)
-        .gap(12.0)
-        .child(text(title).role("heading").font(look::TITLE).color(on.ink))
-        .children(missing.map(|missing| line(&missing, on.ink)))
-        .child(line(says, on.mute))
 }
 
 /// The program of the window, for the desktop and the web to run.

@@ -65,6 +65,7 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
         .windowless()
         .accessory()
         .tab_visits_controls(true)
+        .on_close(|s, _| s.closed())
         .global_shortcut(SHORTCUT, |s, tx| {
             if let Some((shell, glass)) = glass(s) {
                 let now = glass.now;
@@ -161,11 +162,12 @@ fn glass(s: &mut Screen) -> Option<(&mut Shell, &mut Glass)> {
     Some((&mut s.shell, host.downcast_mut()?))
 }
 
-/// Keeps why the shortcut does not work, for the page with the settings.
+/// Keeps whether the shortcut works, for the page with the settings. Rune tells an error once.
 fn shortcut(s: &mut Screen) {
     let errors = glass(s).map(|(_, glass)| glass.app.take_shortcut_errors());
-    if let Some(error) = errors.into_iter().flatten().next() {
-        s.shortcut = Some(error.to_string());
+    match errors.into_iter().flatten().next() {
+        Some(error) => s.shortcut = Some(Err(error.to_string())),
+        None => drop(s.shortcut.get_or_insert(Ok(()))),
     }
 }
 
@@ -178,6 +180,7 @@ fn poll(s: &mut Screen, _: f64, tx: &mut Tx) -> bool {
     let all = glass.desk.due(shell, now);
     let due = !all.is_empty();
     glass.does(all, tx); // and waits again, also when this was a moment too early
+    s.leaves_setup();
     due
 }
 

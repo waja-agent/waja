@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use rune::{ElementInfo, Env, Ime, Key, KeyEvent, Mods, Runtime, Tx};
 use waja_app::chat::{Chat, From, Sent, Slot, Trouble, Work};
-use waja_app::port::Incoming;
+use waja_app::port::{Call, Incoming};
 use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell};
 use waja_app::views::chat;
 use waja_app::views::window::{self, Host};
@@ -16,7 +16,7 @@ use waja_protocol::{ChatItem, decode_from};
 
 use crate::drive::{DONE, FOLDER, NO_MODEL, OK, SETUP, TURN, WAJA, brief, call, chats, item, kept, opened, session};
 
-const WIDE: (f32, f32) = (1140.0, 780.0);
+pub const WIDE: (f32, f32) = (1140.0, 780.0);
 const ASK: &str = r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"rm a"}}
     {"ask":{"id":4,"step":1,"tool":"terminal","args":{"command":"rm a"},"cwd":"/home/me/Waja","reason":"change"}}"#;
 
@@ -33,18 +33,29 @@ impl Host for Fake {
     }
 }
 
-struct Window {
-    rt: Runtime<Screen>,
+pub struct Window {
+    pub rt: Runtime<Screen>,
     heard: Rc<RefCell<Vec<Effect>>>,
+    /// The question for the models that was asked last.
+    asks_models: Option<u64>,
 }
 
 impl Window {
     /// The app has begun, and `waja` has told these chats.
-    fn new(size: (f32, f32), items: Vec<ChatItem>) -> Window {
+    pub fn new(size: (f32, f32), items: Vec<ChatItem>) -> Window {
         Window::with(size, SETUP, items)
     }
 
-    fn with(size: (f32, f32), setup: &str, items: Vec<ChatItem>) -> Window {
+    pub fn with(size: (f32, f32), setup: &str, items: Vec<ChatItem>) -> Window {
+        Window::begins(size, true, setup, items)
+    }
+
+    /// The first time the app is there, when nobody has confirmed a folder.
+    pub fn first(size: (f32, f32), setup: &str) -> Window {
+        Window::begins(size, false, setup, vec![])
+    }
+
+    fn begins(size: (f32, f32), made: bool, setup: &str, items: Vec<ChatItem>) -> Window {
         let heard = Rc::default();
         let host = Fake {
             now: Rc::new(Cell::new(1000.0)),
@@ -53,6 +64,7 @@ impl Window {
         let settings = Settings {
             folder: FOLDER.into(),
             every: false,
+            made,
         };
         let shell = Shell::new(settings, WAJA.into());
         let screen = Screen::new(shell, "/home/me".into(), Some(Box::new(host)));
@@ -60,7 +72,11 @@ impl Window {
             .with_state(screen)
             .tab_visits_controls(true)
             .headless_runtime(size, Env::new(false, 2.0));
-        let mut w = Window { rt, heard };
+        let mut w = Window {
+            rt,
+            heard,
+            asks_models: None,
+        };
         w.rt.frame(0.0);
         w.on(Event::Started);
         let effects = w.did();
@@ -72,7 +88,7 @@ impl Window {
     }
 
     /// A wide window with one chat that has a turn running.
-    fn working() -> (Window, Slot) {
+    pub fn working() -> (Window, Slot) {
         let mut w = Window::new(WIDE, vec![]);
         let slot = w.begin("a1");
         (w, slot)
@@ -80,26 +96,46 @@ impl Window {
 
     // ---- what happens ----
 
-    fn on(&mut self, event: Event) {
+    pub fn on(&mut self, event: Event) {
         self.rt.update(|s, tx| s.on(event, tx));
         self.frame();
     }
 
-    fn act(&mut self, action: Action) {
+    pub fn act(&mut self, action: Action) {
         self.on(Event::User(action));
     }
 
     /// What was to be done since this was last asked.
-    fn did(&mut self) -> Vec<Effect> {
-        self.heard.borrow_mut().drain(..).collect()
+    pub fn did(&mut self) -> Vec<Effect> {
+        let effects: Vec<Effect> = self.heard.borrow_mut().drain(..).collect();
+        for effect in &effects {
+            if let Effect::Call {
+                call,
+                what: Call::Query { what },
+                ..
+            } = effect
+                && what == "models"
+            {
+                self.asks_models = Some(*call);
+            }
+        }
+        effects
     }
 
-    fn answer(&mut self, call: u64, result: Result<&str, &str>) {
+    /// The provider tells its models, or why it does not.
+    pub fn models(&mut self, result: Result<&str, &str>) {
+        self.did();
+        let asked = self.asks_models.take().expect("the models are asked for");
+        self.answer(asked, result);
+        self.settle();
+    }
+
+    pub fn answer(&mut self, call: u64, result: Result<&str, &str>) {
         let result = result.map(str::to_string).map_err(str::to_string);
         self.on(Event::Called { call, result });
     }
 
-    fn says(&mut self, slot: Slot, lines: &str) {
+    pub fn says(&mut self, slot: Slot, lines: &str) {
         for line in lines.lines().map(str::trim).filter(|line| !line.is_empty()) {
             let what = Incoming::Message(decode_from(line).unwrap_or_else(|e| panic!("{line}: {e}")));
             self.on(Event::Incoming { slot, what });
@@ -107,7 +143,7 @@ impl Window {
         self.settle();
     }
 
-    fn gone(&mut self, slot: Slot, said: Option<&str>) {
+    pub fn gone(&mut self, slot: Slot, said: Option<&str>) {
         let said = said.map(str::to_string);
         let what = Incoming::Gone { said };
         self.on(Event::Incoming { slot, what });
@@ -115,7 +151,7 @@ impl Window {
     }
 
     /// A new chat of the window that has an id, with a turn that runs. Its first message is `begin`.
-    fn begin(&mut self, id: &str) -> Slot {
+    pub fn begin(&mut self, id: &str) -> Slot {
         self.act(Action::NewChat {
             from: From::Window,
             cwd: None,
@@ -133,7 +169,7 @@ impl Window {
     }
 
     /// A saved chat that holds these pieces, each `user <text>` or `said <text>`.
-    fn saved(&mut self, id: &str, lines: &[&str]) -> Slot {
+    pub fn saved(&mut self, id: &str, lines: &[&str]) -> Slot {
         self.act(Action::Pick { chat: id.into() });
         let effects = self.did();
         self.answer(call(&effects, &format!("query chat {id}")), Ok(&kept(id, lines)));
@@ -141,18 +177,18 @@ impl Window {
         self.shown()
     }
 
-    fn frame(&mut self) {
+    pub fn frame(&mut self) {
         self.rt.frame(1.0 / 60.0);
     }
 
-    fn wait(&mut self, seconds: f64) {
+    pub fn wait(&mut self, seconds: f64) {
         for _ in 0..(seconds * 60.0).round() as usize {
             self.frame();
         }
     }
 
     /// Nothing moves any more, and a question takes a press.
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         self.wait(1.5);
         assert!(!self.rt.animating(), "nothing moves for ever");
     }
@@ -161,7 +197,7 @@ impl Window {
 
     /// A click in the middle of it. Rune's own function for this would bring the conversation to its
     /// end first.
-    fn click(&mut self, role: &str, name: &str) {
+    pub fn click(&mut self, role: &str, name: &str) {
         let found = self.rt.find_by_role(role, name);
         let [x, y, w, h] = found.unwrap_or_else(|e| panic!("{e}")).visible;
         assert!(w > 0.0 && h > 0.0, "{name} is not seen");
@@ -172,13 +208,13 @@ impl Window {
         self.frame();
     }
 
-    fn press(&mut self, role: &str, name: &str) {
+    pub fn press(&mut self, role: &str, name: &str) {
         self.click(role, name);
         self.settle();
     }
 
     /// Presses the row of so many steps.
-    fn unfold(&mut self, steps: usize) {
+    pub fn unfold(&mut self, steps: usize) {
         let name = |e: &ElementInfo| e.accessible_name.clone().unwrap_or_default();
         let all = self.all().into_iter();
         let mut names = all.filter(|e| e.role == "button").map(|e| name(&e));
@@ -186,21 +222,21 @@ impl Window {
         self.button(&name.expect("there are so many steps"));
     }
 
-    fn button(&mut self, name: &str) {
+    pub fn button(&mut self, name: &str) {
         self.press("button", name);
     }
 
-    fn key(&mut self, key: Key) {
+    pub fn key(&mut self, key: Key) {
         self.key_with(key, Mods::default());
     }
 
-    fn key_with(&mut self, key: Key, mods: Mods) {
+    pub fn key_with(&mut self, key: Key, mods: Mods) {
         self.rt.key(KeyEvent { key, mods });
         self.frame();
         self.frame();
     }
 
-    fn types(&mut self, text: &str) {
+    pub fn types(&mut self, text: &str) {
         if !self.focused().contains("message") {
             self.rt.click("message");
         }
@@ -208,7 +244,7 @@ impl Window {
     }
 
     /// A screen reader presses it.
-    fn told_to_press(&mut self, role: &str, name: &str) {
+    pub fn told_to_press(&mut self, role: &str, name: &str) {
         let click = rune::a11y::Action::Click;
         let pressed = self.rt.accessibility_action_by_role(role, name, click, None);
         assert!(pressed.is_ok(), "{role} {name}: {pressed:?}");
@@ -217,62 +253,62 @@ impl Window {
 
     // ---- what is there ----
 
-    fn shown(&self) -> Slot {
+    pub fn shown(&self) -> Slot {
         self.rt.state.shell.shown().expect("a chat is shown")
     }
 
-    fn chat(&self) -> &Chat {
+    pub fn chat(&self) -> &Chat {
         self.rt.state.shell.chat(self.shown()).expect("the chat is there")
     }
 
-    fn all(&self) -> Vec<ElementInfo> {
+    pub fn all(&self) -> Vec<ElementInfo> {
         self.rt.elements()
     }
 
     /// The texts on the screen, from the top to the bottom.
-    fn texts(&self) -> Vec<String> {
+    pub fn texts(&self) -> Vec<String> {
         self.all().into_iter().filter_map(|e| e.text).collect()
     }
 
-    fn says_it(&self, text: &str) -> bool {
+    pub fn says_it(&self, text: &str) -> bool {
         self.texts().iter().any(|all| all.contains(text))
     }
 
     /// Where a text stands, top and bottom.
-    fn place(&self, text: &str) -> [f32; 4] {
+    pub fn place(&self, text: &str) -> [f32; 4] {
         let found = self.all().into_iter().find(|e| e.text.as_deref() == Some(text));
         found.unwrap_or_else(|| panic!("no {text}: {:?}", self.texts())).rect
     }
 
-    fn has(&self, role: &str, name: &str) -> bool {
+    pub fn has(&self, role: &str, name: &str) -> bool {
         !self.rt.find_all_by_role(role, name).is_empty()
     }
 
-    fn has_button(&self, name: &str) -> bool {
+    pub fn has_button(&self, name: &str) -> bool {
         self.has("button", name)
     }
 
     /// The path of what has the keyboard.
-    fn focused(&self) -> String {
+    pub fn focused(&self) -> String {
         let found = self.all().into_iter().find(|e| e.focused);
         found.map(|e| e.path).unwrap_or_default()
     }
 
     /// How far the conversation is scrolled, and how far it can be.
-    fn scrolled(&self) -> (f64, f64) {
+    pub fn scrolled(&self) -> (f64, f64) {
         let log = chat::log(self.shown());
         let offset = self.rt.scroll_offset_f64(&log).expect("it scrolls").1;
         (offset, self.rt.scroll_max_f64(&log).expect("it scrolls").1)
     }
 
-    fn wheel(&mut self, lines: f32) {
+    pub fn wheel(&mut self, lines: f32) {
         let [x, y, w, h] = self.rt.presented(&chat::log(self.shown())).expect("the conversation").0;
         self.rt.pointer_move(x + w / 2.0, y + h / 2.0);
         self.rt.wheel(x + w / 2.0, y + h / 2.0, lines);
         self.settle();
     }
 
-    fn announced(&mut self) -> Vec<String> {
+    pub fn announced(&mut self) -> Vec<String> {
         self.rt.take_announcements().into_iter().map(|(text, _)| text).collect()
     }
 }
@@ -1079,17 +1115,14 @@ fn what_cannot_be_done_yet_has_no_button() {
         assert!(!w.texts().iter().any(|text| text == word), "{word}");
     }
     w.button(words::NEEDS_YOU);
-    assert!(w.says_it(words::NEEDS_LATER));
+    assert!(w.says_it(words::NOTHING_WAITS));
     w.button(words::SET_UP);
     assert_eq!(w.rt.state.shell.page(), Page::Setup);
-    assert!(w.says_it(words::SET_UP_LATER));
+    assert!(w.says_it(words::WORK_FOLDER));
     w.button(words::CHAT);
     assert!(w.rt.find("message").is_some());
     let w = Window::with(WIDE, NO_MODEL, vec![]);
-    assert!(
-        w.says_it(words::NO_MODEL),
-        "it opens by itself, and says what is missing"
-    );
+    assert!(w.says_it(words::MODEL_MEANS), "it opens by itself, at what is missing");
 }
 
 // ---- what can be done with a chat ----

@@ -4,6 +4,7 @@ use waja_protocol::{Allow, ToWaja};
 
 use crate::chat::{From, Slot};
 use crate::port::{Call, Incoming, Open, Secret};
+use crate::shell::Settings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -11,6 +12,17 @@ pub enum Page {
     /// Everything that waits for an answer.
     Needs,
     Setup,
+}
+
+/// What has to be there before a message can be sent, in the order in which the user is asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Who serves the models, and the address.
+    Provider,
+    Key,
+    Model,
+    /// The folder of new chats, confirmed by the user.
+    Folder,
 }
 
 /// Something that happened.
@@ -28,6 +40,11 @@ pub enum Event {
     Called {
         call: u64,
         result: Result<String, String>,
+    },
+    /// The answer to [`Effect::MakeFolder`]: the folder is there now, or why not.
+    FolderMade {
+        path: String,
+        result: Result<(), String>,
     },
     User(Action),
     /// Time went by. Once a second is enough.
@@ -124,8 +141,13 @@ pub enum Action {
     SetModel {
         id: String,
     },
+    /// The user has confirmed the folder of new chats. It is made first, if it is not there.
     SetFolder {
         path: String,
+    },
+    /// Whether programs that start from now on ask before every step.
+    SetEvery {
+        every: bool,
     },
     /// Opens an address that stands in a text, if it is one of those that are opened.
     OpenLink {
@@ -163,6 +185,13 @@ pub enum Effect {
         what: Call,
         cwd: String,
     },
+    /// Makes a folder of the user, with those above it, and gives the answer back as
+    /// [`Event::FolderMade`]. One that is there already is fine.
+    MakeFolder {
+        path: String,
+    },
+    /// The app has other settings now, and these are to be there when it starts again.
+    Keep(Settings),
     /// Puts a text on the clipboard.
     Copy(String),
     /// Opens an address of the web or of mail in the program of the user for it.

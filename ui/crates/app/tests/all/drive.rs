@@ -17,9 +17,19 @@ pub struct Drive {
 
 impl Drive {
     pub fn new() -> Drive {
+        Drive::begins(true)
+    }
+
+    /// The first time the app is there, when nobody has confirmed a folder.
+    pub fn first() -> Drive {
+        Drive::begins(false)
+    }
+
+    fn begins(made: bool) -> Drive {
         let settings = Settings {
             folder: FOLDER.into(),
             every: false,
+            made,
         };
         Drive {
             shell: Shell::new(settings, WAJA.into()),
@@ -110,6 +120,16 @@ impl Drive {
         slot
     }
 
+    /// The user confirms a folder, and it is made. Gives what comes of that.
+    pub fn moves(&mut self, path: &str) -> Vec<Effect> {
+        let effects = self.act(Action::SetFolder { path: path.into() });
+        assert_eq!(brief(&effects), [format!("make {path}")]);
+        self.on(Event::FolderMade {
+            path: path.into(),
+            result: Ok(()),
+        })
+    }
+
     pub fn chat(&self, slot: Slot) -> &Chat {
         self.shell.chat(slot).expect("the chat is there")
     }
@@ -167,6 +187,8 @@ fn word(effect: &Effect) -> String {
         Effect::Call { what, .. } => called(what),
         Effect::Copy(text) => format!("copy {text}"),
         Effect::OpenLink(url) => format!("link {url}"),
+        Effect::MakeFolder { path } => format!("make {path}"),
+        Effect::Keep(_) => "keep".into(),
         Effect::ShowWindow => "show".into(),
         Effect::AskQuit { working } => format!("ask quit {working}"),
         Effect::AskToTerminal { .. } => "ask to terminal".into(),
@@ -228,9 +250,11 @@ pub fn chats(items: Vec<ChatItem>) -> String {
     encode_query(&Query::Chats(items))
 }
 
-pub const SETUP: &str = r#"{"setup":{"provider":"litellm","model":"gpt-5","url":"","key":"set","ready":true}}"#;
-pub const NO_KEY: &str = r#"{"setup":{"provider":"anthropic","model":"","url":"","key":"missing","ready":false}}"#;
-pub const NO_MODEL: &str = r#"{"setup":{"provider":"litellm","model":"","url":"","key":"set","ready":false}}"#;
+pub const SETUP: &str =
+    r#"{"setup":{"provider":"litellm","model":"gpt-5","url":"http://localhost:4000/v1","key":"set","ready":true}}"#;
+pub const NO_KEY: &str = r#"{"setup":{"provider":"anthropic","model":"","url":"https://api.anthropic.com/v1","key":"missing","ready":false}}"#;
+pub const NO_MODEL: &str =
+    r#"{"setup":{"provider":"litellm","model":"","url":"http://localhost:4000/v1","key":"set","ready":false}}"#;
 
 impl Drive {
     /// The app has begun, and `waja` has told these chats.

@@ -7,10 +7,14 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 use serde_json::{Value, json};
 use waja_app::chat::{Chat, From, Item, Sent, Slot, Work};
 use waja_app::port::{Call, Incoming, Link, Open, Port, Secret};
-use waja_app::shell::{Action, Effect, Event, Settings, Shell};
+use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell, Step};
+use waja_app::views::window::{self, Host};
+use waja_app::{Screen, words};
+use waja_desktop::desk::Desk;
 use waja_desktop::process::{Processes, check};
 use waja_protocol::{Allow, FromWaja, KeyState, Query, Reason, StepState, ToWaja, decode_query};
 
@@ -248,6 +252,7 @@ impl App<'_> {
         let settings = Settings {
             folder: machine.work(),
             every: false,
+            made: true,
         };
         App {
             machine,
@@ -403,4 +408,225 @@ fn the_rules_of_the_app_hold_with_the_real_waja() {
     app.act(Action::ToTerminal { slot });
     let line = app.copied.expect("a line for the terminal");
     assert!(line.ends_with(&format!("resume {id}")), "{line}");
+}
+
+// ---- the first use ----
+
+/// What a provider on this machine was asked: the first line, and whether the key was the right one.
+type Requests = Arc<Mutex<Vec<(String, bool)>>>;
+
+/// A provider on this machine that tells two models and says one thing, to who has the key.
+fn provider(key: &'static str) -> (String, Requests) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen on this machine");
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let requests = Requests::default();
+    let heard = requests.clone();
+    std::thread::spawn(move || {
+        while let Ok((mut asks, _)) = listener.accept() {
+            let mut head = Vec::new();
+            let mut byte = [0; 1];
+            while !head.ends_with(b"\r\n\r\n") && asks.read(&mut byte).is_ok_and(|n| n == 1) {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let length = head.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().ok())?
+            });
+            let _ = asks.read_exact(&mut vec![0; length.unwrap_or(0)]);
+            let first = head.lines().next().unwrap_or_default().to_string();
+            let is_right = head.contains(&format!("Bearer {key}\r\n"));
+            let (status, kind, body) = if !is_right {
+                // some repeat what they were given
+                let given = head
+                    .lines()
+                    .find(|line| line.to_lowercase().starts_with("authorization"));
+                let body = json!({"error": {"message": format!("bad key: {given:?}")}});
+                ("401 Unauthorized", "application/json", body.to_string())
+            } else if first.starts_with("GET /v1/models ") {
+                let body = json!({"data": [{"id": "m-one"}, {"id": "m-two"}]});
+                ("200 OK", "application/json", body.to_string())
+            } else {
+                let says = json!({"role": "assistant", "content": "พร้อมแล้ว"});
+                ("200 OK", "text/event-stream", stream(says, "stop"))
+            };
+            heard.lock().unwrap().push((first, is_right));
+            let answer = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = asks.write_all(answer.as_bytes());
+        }
+    });
+    (url, requests)
+}
+
+/// The desk of the app behind its window, without a screen.
+struct Behind(Desk, Instant);
+
+impl Host for Behind {
+    fn on(&mut self, shell: &mut Shell, event: Event, _: &mut Tx) {
+        self.0.on(shell, event, self.1.elapsed().as_secs_f64());
+    }
+}
+
+/// The whole app but for the screen: the window as it is drawn, the desk and the built `waja`.
+struct Whole {
+    rt: Runtime<Screen>,
+    events: mpsc::Receiver<Event>,
+}
+
+impl Whole {
+    fn new(machine: &Machine) -> Whole {
+        let home = machine.folder.0.display().to_string();
+        let settings = Settings {
+            folder: format!("{home}/Waja"),
+            every: false,
+            made: false,
+        };
+        let (sends, events) = mpsc::channel();
+        let sends = Mutex::new(sends);
+        let post = Arc::new(move |event| drop(sends.lock().unwrap().send(event)));
+        let mut shell = Shell::new(settings, waja().display().to_string());
+        let mut desk = Desk::new(post, home.clone());
+        desk.begin(Arc::new(machine.waja.clone()), &mut shell, 0.0);
+        let host = Box::new(Behind(desk, Instant::now()));
+        let rt = window::spec()
+            .with_state(Screen::new(shell, home, Some(host)))
+            .headless_runtime((1140.0, 780.0), Env::new(false, 2.0));
+        Whole { rt, events }
+    }
+
+    /// Takes in what comes until `done`, and lets everything come to rest.
+    fn until(&mut self, what: &str, done: impl Fn(&Screen) -> bool) {
+        let start = Instant::now();
+        while !done(&self.rt.state) {
+            assert!(
+                start.elapsed() < LIMIT,
+                "within {LIMIT:?}: {what}: {:#?}",
+                self.rt.state
+            );
+            if let Ok(event) = self.events.recv_timeout(Duration::from_millis(50)) {
+                self.rt.update(|s, tx| s.on(event, tx));
+            }
+            self.rt.frame(1.0 / 60.0);
+        }
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..90 {
+            self.rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn press(&mut self, role: &str, name: &str) {
+        let found = self.rt.find_by_role(role, name);
+        let [x, y, w, h] = found.unwrap_or_else(|e| panic!("{e}")).visible;
+        assert!(w > 0.0 && h > 0.0, "{name} is not seen");
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        self.rt.pointer_move(x, y);
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
+        self.settle();
+    }
+
+    fn key(&mut self, key: Key) {
+        let mods = Mods::default();
+        self.rt.key(KeyEvent { key, mods });
+        self.settle();
+    }
+
+    fn types(&mut self, field: &str, text: &str) {
+        self.rt.click(field);
+        self.settle();
+        self.key(Key::Text(text.into()));
+    }
+
+    fn says(&self, text: &str) -> bool {
+        self.rt
+            .elements()
+            .iter()
+            .any(|e| e.text.as_ref().is_some_and(|all| all.contains(text)))
+    }
+
+    /// All that can be read of the app from outside.
+    fn seen(&self) -> String {
+        format!(
+            "{:?} {} {:?}",
+            self.rt.elements(),
+            self.rt.accessibility_json(),
+            self.rt.state
+        )
+    }
+}
+
+/// As a new user goes through it, with a key that is wrong at first.
+#[test]
+fn the_first_use_with_the_real_waja() {
+    const WRONG: &str = "sk-wrong-tiger-0123456789";
+    const RIGHT: &str = "sk-right-lily-9876543210";
+    let machine = Machine::new();
+    let (url, requests) = provider(RIGHT);
+    let folder = machine.folder.file("Waja");
+    let kept = machine.folder.file("home/config/.waja/.env");
+    let mut app = Whole::new(&machine);
+
+    app.until("the providers are told", |s| !s.shell.providers().is_empty());
+    assert_eq!(
+        (app.rt.state.shell.page(), app.rt.state.shell.missing()),
+        (Page::Setup, Some(Step::Provider))
+    );
+    app.types("search", "custom");
+    app.press("option", "Custom provider");
+    app.types("address", &url);
+    app.press("button", &words::use_provider("Custom provider"));
+    app.until("the provider is set", |s| s.shell.missing() == Some(Step::Key));
+    assert!(app.says(&url), "the address that waja gives");
+    assert!(requests.lock().unwrap().is_empty(), "nobody is asked without a key");
+
+    app.types("key", WRONG);
+    assert!(!app.seen().contains("tiger"));
+    app.press("button", words::SAVE_KEY);
+    app.until("the key is tried", |s| s.shell.wrong(Step::Model).is_some());
+    let why = app.rt.state.shell.wrong(Step::Model).unwrap().to_string();
+    assert!(why.contains("401") && !why.contains("tiger"), "{why}");
+    assert!(app.says("401"), "it is told");
+    assert!(std::fs::read_to_string(&kept).unwrap().contains(WRONG), "waja has it");
+
+    app.press("button", words::CHANGE_KEY);
+    app.types("key", RIGHT);
+    app.key(Key::Enter);
+    app.until("the models are told", |s| !s.shell.models().is_empty());
+    let env = std::fs::read_to_string(&kept).unwrap();
+    assert!(env.contains(RIGHT) && !env.contains(WRONG), "only the last one is kept");
+    assert!(!app.seen().contains("tiger") && !app.seen().contains("lily"));
+    assert!(app.says(&words::models_told(2)));
+    app.press("option", "m-two");
+    app.until("the model is set", |s| s.shell.missing() == Some(Step::Folder));
+
+    assert!(app.says("~/Waja") && !folder.exists(), "nothing is made before");
+    app.press("button", words::USE_FOLDER);
+    app.until("they can begin", |s| s.shell.page() == Page::Chat);
+    assert!(folder.is_dir());
+    app.key(Key::Text("สวัสดี".into()));
+    app.key(Key::Enter);
+    app.until("the answer", |s| {
+        let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
+        chat.is_some_and(|chat| !chat.works() && chat.items.len() == 2)
+    });
+    assert!(app.says("พร้อมแล้ว"), "{:#?}", app.rt.state.shell.chats());
+    let chat = &app.rt.state.shell.chats()[0];
+    assert_eq!(chat.cwd, folder.display().to_string());
+    assert!(!app.seen().contains("tiger") && !app.seen().contains("lily"));
+
+    let requests = requests.lock().unwrap();
+    let models = "GET /v1/models HTTP/1.1".to_string();
+    assert_eq!(requests[..2], [(models.clone(), false), (models, true)]);
+    assert!(
+        requests[2..]
+            .iter()
+            .all(|(first, is_right)| first.starts_with("POST") && *is_right)
+    );
 }

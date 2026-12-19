@@ -8,6 +8,7 @@ mod link;
 mod look;
 mod parts;
 mod port;
+mod setup;
 mod shell;
 mod shell_random;
 mod shell_renew;

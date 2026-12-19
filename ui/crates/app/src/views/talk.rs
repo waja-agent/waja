@@ -8,9 +8,10 @@ use rune::{Color, El, GrowthSpec, ScrollSpec, SelectionChange, Tx, col, el, memo
 use rune_kit::{Markdown, MissingImage, ScrollBar};
 use waja_protocol::{Allow, StepState};
 
-use super::chat::{log, side_room};
+use super::chat::log;
 use super::parts::{self, Kind, icons, lines as many, small, strong};
 use super::question;
+use super::side_room;
 use super::window::Screen;
 use crate::card::{self, Again};
 use crate::chat::{Chat, Item, Sent, Slot, Trouble};
@@ -350,7 +351,7 @@ fn beginning(output: &str) -> (&str, Option<String>) {
 
 // ---- what is to be decided ----
 
-fn asks(look: &Look, question: &card::Question) -> El {
+pub fn asks(look: &Look, question: &card::Question) -> El {
     let on = &look.asking;
     let (slot, ask, open) = (question.slot, question.ask, question.open);
     let button = |what: &str, kind: Kind, name: &str, allow: Allow| {
@@ -361,7 +362,7 @@ fn asks(look: &Look, question: &card::Question) -> El {
             .on_press(move |s: &mut Screen, tx: &mut Tx| {
                 if s.is_meant(&own, tx) {
                     s.act(Action::Answer { slot, ask, allow }, tx);
-                    Screen::back_to_field(tx);
+                    s.leaves_button(tx);
                 }
             })
             .build();

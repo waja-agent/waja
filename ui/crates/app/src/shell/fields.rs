@@ -65,7 +65,8 @@ impl Shell {
         if self.text(field).trim().is_empty() || self.held.contains(&field) {
             return;
         }
-        if self.setup.as_ref().is_some_and(|setup| !setup.ready) {
+        // as long as nobody has confirmed the folder, a chat could not even start
+        if self.missing().is_some() || (self.setup.is_none() && !self.settings.made) {
             self.held.push(field); // it may have changed since
             self.ask(Question::Setup, way);
         } else {

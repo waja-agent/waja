@@ -1,13 +1,14 @@
 //! The states of the window as their pictures show them. Each is played through the shell, as `waja`
 //! and the user would bring it about. The words in them are content, not words of the screens.
 
-use waja_protocol::{Allow, ChatItem, Query, decode_from, encode_query};
+use waja_protocol::{Allow, ChatItem, KeyState, Query, Setup, decode_from, encode_query};
 
 use super::sure::{Place, Sure};
 use super::window::Screen;
 use crate::chat::{From, Item, Slot};
-use crate::port::{Call, Incoming};
-use crate::shell::{Action, Effect, Event, Settings, Shell};
+use crate::port::{Call, Incoming, Secret};
+use crate::shell::{Action, Effect, Event, Page, Settings, Shell, Step};
+use crate::words;
 
 const HOME: &str = "/Users/me";
 const FOLDER: &str = "/Users/me/Waja";
@@ -44,6 +45,7 @@ fn begin(s: &mut Screen, chats: Vec<ChatItem>) -> Play<'_> {
     let settings = Settings {
         folder: FOLDER.into(),
         every: false,
+        made: true,
     };
     *s = Screen::new(Shell::new(settings, "/waja".into()), HOME.into(), None);
     let mut play = Play { s, slot: 0 };
@@ -63,8 +65,12 @@ impl Play<'_> {
         self.on(Event::User(action))
     }
 
-    /// Answers the question that stands among the effects.
-    fn answer(&mut self, effects: &[Effect], question: &str, answer: &str) {
+    /// Answers the question that stands among the effects. Gives what comes of it.
+    fn answer(&mut self, effects: &[Effect], question: &str, answer: &str) -> Vec<Effect> {
+        self.told(effects, question, Ok(answer))
+    }
+
+    fn told(&mut self, effects: &[Effect], question: &str, told: Result<&str, &str>) -> Vec<Effect> {
         let call = effects.iter().find_map(|effect| match effect {
             Effect::Call {
                 call,
@@ -73,11 +79,17 @@ impl Play<'_> {
             } if what == question => Some(*call),
             _ => None,
         });
-        if let Some(call) = call {
-            self.on(Event::Called {
-                call,
-                result: Ok(answer.into()),
-            });
+        let result = told.map(str::to_string).map_err(str::to_string);
+        call.map_or_else(Vec::new, |call| self.on(Event::Called { call, result }))
+    }
+
+    /// The one command among the effects does not work.
+    fn fails(&mut self, effects: &[Effect], why: &str) {
+        for effect in effects {
+            if let Effect::Call { call, .. } = effect {
+                let (call, result) = (*call, Err(why.to_string()));
+                self.on(Event::Called { call, result });
+            }
         }
     }
 
@@ -360,15 +372,158 @@ pub fn title_narrow(s: &mut Screen) {
     p.pick("c1", SALES);
 }
 
-pub fn needs(s: &mut Screen) {
-    asks(s);
-    let mut p = Play { s, slot: 0 };
-    p.act(Action::Page(crate::shell::Page::Needs));
+// ---- what waits ----
+
+pub fn needs_none(s: &mut Screen) {
+    let mut p = play(s);
+    p.act(Action::Page(Page::Needs));
 }
 
-pub fn set_up(s: &mut Screen) {
+/// Three questions from two chats.
+pub fn needs(s: &mut Screen) {
     let mut p = play(s);
-    let effects = p.act(Action::Page(crate::shell::Page::Setup));
-    let setup = r#"{"setup":{"provider":"","model":"","url":"","key":"missing","ready":false}}"#;
-    p.answer(&effects, "setup", setup);
+    p.turn("ทำกราฟยอดขายเดือนธันวา");
+    let first = p.slot;
+    p.says(&ask("python3 -m pip install matplotlib", "change"));
+    p.pick("c2", r#"{"user":{"text":"มีอีเมลไหนต้องตอบวันนี้"}}"#);
+    p.send("ใช้บัญชีที่ตั้งไว้ในโปรเจกต์");
+    p.says(
+        r#"{"session":{"id":"c2","protocol":2,"features":["approve","queue"]}}
+           {"turn":{"why":"message"}}"#,
+    );
+    p.says(&ask("cat .env", "secret"));
+    p.slot = first;
+    p.says(&ask("open graph.png", "change"));
+    p.act(Action::Page(Page::Needs));
+}
+
+// ---- the first use and the settings ----
+
+/// How far the user has come in a picture.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Done {
+    Nothing,
+    Provider,
+    Key,
+    Model,
+    Folder,
+}
+
+const PROVIDERS: &str = r#"{"providers":[
+{"name":"litellm","title":"LiteLLM","description":"Your own LiteLLM proxy and every model it routes to","url":"http://localhost:4000/v1","key":"missing","ask_url":true},
+{"name":"anthropic","title":"Anthropic API","description":"Claude models, pay-as-you-go API","url":"https://api.anthropic.com/v1","key":"set","ask_url":false},
+{"name":"gemini","title":"Google Gemini","description":"Gemini models, Google AI Studio API","url":"https://generativelanguage.googleapis.com/v1beta","key":"missing","ask_url":false},
+{"name":"huggingface","title":"Hugging Face","description":"Open models through Hugging Face Inference Providers","url":"https://router.huggingface.co/v1","key":"missing","ask_url":false},
+{"name":"ollama","title":"Ollama","description":"Local models, served by Ollama","url":"http://localhost:11434/v1","key":"not_needed","ask_url":true},
+{"name":"openai","title":"OpenAI API","description":"OpenAI pay-as-you-go API","url":"https://api.openai.com/v1","key":"missing","ask_url":false},
+{"name":"custom","title":"Custom provider","description":"Enter own chat-completions endpoint","url":"","key":"missing","ask_url":true}]}"#;
+
+const MODELS: &str = r#"{"models":["anthropic/claude-haiku-5-5","anthropic/claude-opus-5-5","anthropic/claude-sonnet-5-5","gemini/gemini-flash","gemini/gemini-pro","gpt-5","gpt-5-mini","gpt-5-nano","openrouter/a-vendor-with-a-long-name/a-model-with-a-very-long-name-for-long-contexts-preview","text-embedding-3-large"]}"#;
+
+/// The page of the setup, when so much is done. The provider answers with its models, or with an error.
+fn set_up<'a>(s: &'a mut Screen, done: Done, models: Option<Result<&str, &str>>) -> Play<'a> {
+    let settings = Settings {
+        folder: FOLDER.into(),
+        every: false,
+        made: done >= Done::Folder,
+    };
+    *s = Screen::new(Shell::new(settings, "/waja".into()), HOME.into(), None);
+    s.shortcut = Some(Ok(()));
+    let mut p = Play { s, slot: 0 };
+    p.on(Event::Started);
+    let effects = p.act(Action::Page(Page::Setup));
+    let is = |from: Done, what: &str| if done >= from { what.to_string() } else { String::new() };
+    let setup = Query::Setup(Setup {
+        provider: is(Done::Provider, "litellm"),
+        model: is(Done::Model, "gpt-5"),
+        url: is(Done::Provider, "http://localhost:4000/v1"),
+        key: match done {
+            Done::Nothing => KeyState::NotNeeded,
+            Done::Provider => KeyState::Missing,
+            _ => KeyState::Set,
+        },
+        ready: done >= Done::Model,
+    });
+    p.answer(&effects, "providers", PROVIDERS);
+    let asked = p.answer(&effects, "setup", &encode_query(&setup));
+    if let Some(told) = models {
+        p.told(&asked, "models", told);
+    }
+    p
+}
+
+pub fn provider(s: &mut Screen) {
+    set_up(s, Done::Nothing, None);
+}
+
+/// LiteLLM is marked, and its address goes to another network without a lock.
+pub fn provider_address(s: &mut Screen) {
+    let p = set_up(s, Done::Nothing, None);
+    p.s.set_up.marked = Some("litellm".into());
+    p.s.address().replace_text("http://llm.example.com/v1");
+}
+
+pub fn provider_failed(s: &mut Screen) {
+    let p = set_up(s, Done::Nothing, None);
+    p.s.set_up.marked = Some("custom".into());
+    p.s.address().replace_text("llm.example.com/v1");
+    p.s.set_up.wrong = Some(words::ADDRESS_SCHEME);
+}
+
+pub fn key(s: &mut Screen) {
+    set_up(s, Done::Provider, None);
+}
+
+pub fn key_failed(s: &mut Screen) {
+    let mut p = set_up(s, Done::Provider, None);
+    let key = Secret::new(String::new());
+    let provider = "litellm".into();
+    let effects = p.act(Action::SetKey { provider, key });
+    p.fails(&effects, "config/.waja/.env: Permission denied (os error 13)");
+}
+
+pub fn models(s: &mut Screen) {
+    set_up(s, Done::Key, Some(Ok(MODELS)));
+}
+
+pub fn models_search(s: &mut Screen) {
+    let p = set_up(s, Done::Key, Some(Ok(MODELS)));
+    p.s.set_up.search.replace_text("claude 5");
+}
+
+pub fn models_failed(s: &mut Screen) {
+    let why = "litellm answered 401 Unauthorized at http://localhost:4000/v1/models: the key is not valid";
+    set_up(s, Done::Key, Some(Err(why)));
+}
+
+pub fn folder(s: &mut Screen) {
+    set_up(s, Done::Model, Some(Ok(MODELS)));
+}
+
+pub fn folder_failed(s: &mut Screen) {
+    let mut p = set_up(s, Done::Model, Some(Ok(MODELS)));
+    let path = FOLDER.to_string();
+    p.act(Action::SetFolder { path: path.clone() });
+    let result = Err(format!("{}: Permission denied (os error 13)", words::FOLDER_NOT_MADE));
+    p.on(Event::FolderMade { path, result });
+}
+
+pub fn settings(s: &mut Screen) {
+    set_up(s, Done::Folder, Some(Ok(MODELS)));
+}
+
+/// The provider does not answer, and another program has the shortcut.
+pub fn settings_failed(s: &mut Screen) {
+    let p = set_up(
+        s,
+        Done::Folder,
+        Some(Err("litellm cannot be reached at http://localhost:4000/v1/models")),
+    );
+    p.s.shortcut = Some(Err("shortcut is already registered".into()));
+}
+
+/// One thing is changed, and the rest stays.
+pub fn settings_key(s: &mut Screen) {
+    let p = set_up(s, Done::Folder, Some(Ok(MODELS)));
+    p.s.set_up.open = Some(Step::Key);
 }

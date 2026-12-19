@@ -410,7 +410,7 @@ fn quitting_waits_for_what_changes_something() {
     // what is told meanwhile does not matter
     let mut d = Drive::new();
     let slot = d.rested("a1");
-    let asked = d.act(Action::SetFolder { path: FOLDER.into() });
+    let asked = d.moves(FOLDER);
     d.act(Action::Quit);
     assert!(d.answer(call(&asked, "query setup"), Ok(NO_MODEL)).is_empty());
     assert_eq!(brief(&d.gone(slot, None)), ["quit"]);

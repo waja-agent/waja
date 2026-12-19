@@ -1,0 +1,88 @@
+//! Everything that waits for an answer, from every chat. The same questions stand in their chats and on
+//! the island, and each goes from all of these once `waja` has its answer.
+
+use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune_kit::ScrollBar;
+
+use super::parts::{self, icons, lines};
+use super::window::Screen;
+use super::{side_room, talk};
+use crate::card;
+use crate::chat::{Ask, Chat};
+use crate::look::{self, Look};
+use crate::shell::Action;
+use crate::words;
+
+/// The page itself. It takes the keyboard from a button that goes away.
+pub const PAGE: &str = "needs";
+
+pub fn page(s: &Screen, look: &Look, width: f32) -> El {
+    let on = &look.window;
+    let asked = card::asked(&s.shell);
+    let says = match asked.len() {
+        0 => words::NOTHING_WAITS_MEANS.into(),
+        count => words::waits_means(count),
+    };
+    let nothing = asked
+        .is_empty()
+        .then(|| text(words::NOTHING_WAITS).font(look::HEAD).color(on.ink));
+    let asks = asked.into_iter().filter_map(|(chat, ask)| question(s, look, chat, ask));
+    let all = col()
+        .w_full()
+        .px(side_room(width))
+        .pt(26.0)
+        .pb(40.0)
+        .gap(20.0)
+        .child(
+            col()
+                .key("head")
+                .w_full()
+                .gap(4.0)
+                .child(text(words::NEEDS_YOU).role("heading").font(look::TITLE).color(on.ink))
+                .children(nothing)
+                .child(lines(says, on.mute).key("means")),
+        )
+        .children(asks);
+    col()
+        .key(PAGE)
+        .w_full()
+        .h_full()
+        .focusable(true)
+        .tab_index(-1)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(all)
+        .scroll_bar_styled(on.bar())
+}
+
+/// A question below the name of its chat, which leads there.
+fn question(s: &Screen, look: &Look, chat: &Chat, ask: &Ask) -> Option<El> {
+    let on = &look.window;
+    let question = card::question(chat, ask.id, &s.home, false)?;
+    let (slot, title) = (chat.slot, card::title(chat));
+    let name = row()
+        .role("button")
+        .description(words::OPENS_CHAT)
+        .max_w_full()
+        .min_h(36.0)
+        .px(10.0)
+        .gap(8.0)
+        .items_center()
+        .radius(look::radius::ROW)
+        .fill(on.paper)
+        .hover_fill(on.touched(on.paper))
+        .press_fill(on.pressed(on.paper))
+        .focusable(true)
+        .tab_always(true)
+        .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::Show { slot }, tx))
+        .child(parts::icon(&icons::CHAT, on.mute))
+        .child(parts::strong(&title, on.ink).truncate_middle().shrink());
+    Some(
+        col()
+            .key(format!("needs-{}", ask.id))
+            .w_full()
+            .items_start()
+            .gap(4.0)
+            .child(name)
+            .child(talk::asks(look, &question)),
+    )
+}

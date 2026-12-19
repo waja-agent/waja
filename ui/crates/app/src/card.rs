@@ -1,11 +1,11 @@
 //! What the island tells in each of its states, in words. It is made from the shell when something
 //! has happened, and the view only draws it: two that are equal look the same.
 
-use waja_protocol::{self as protocol, KeyState, Reason, StepState};
+use waja_protocol::{self as protocol, Reason, StepState};
 
 use crate::chat::{Ask, Chat, Item, Sent, Slot, Trouble, Work};
 use crate::island::Island;
-use crate::shell::Shell;
+use crate::shell::{Shell, Step};
 use crate::words;
 
 /// How many steps of a turn are shown, and how many questions the panel lists.
@@ -183,13 +183,20 @@ pub(crate) fn title(chat: &Chat) -> String {
     }
 }
 
-/// The questions that wait for the user, those that wait longest first.
-pub(crate) fn waiting(shell: &Shell) -> Vec<(&Chat, &Ask)> {
+/// The questions of all chats, those that wait longest first, also when their answer is on its way.
+pub(crate) fn asked(shell: &Shell) -> Vec<(&Chat, &Ask)> {
     let chats = shell.chats().iter();
     let asks = chats.flat_map(|chat| chat.asks.iter().map(move |ask| (chat, ask)));
-    let mut open: Vec<_> = asks.filter(|(_, ask)| ask.answered.is_none()).collect();
-    open.sort_by_key(|(_, ask)| ask.id);
-    open
+    let mut asks: Vec<_> = asks.collect();
+    asks.sort_by_key(|(_, ask)| ask.id);
+    asks
+}
+
+/// Those that wait for the user.
+pub(crate) fn waiting(shell: &Shell) -> Vec<(&Chat, &Ask)> {
+    let mut asks = asked(shell);
+    asks.retain(|(_, ask)| ask.answered.is_none());
+    asks
 }
 
 fn compact(shell: &Shell, now: f64) -> Card {
@@ -503,13 +510,23 @@ fn panel(shell: &Shell, home: &str, now: f64) -> Panel {
     }
 }
 
-pub(crate) fn missing(shell: &Shell) -> Option<String> {
-    match shell.setup() {
-        Some(setup) if setup.ready => None,
-        Some(setup) if setup.provider.is_empty() => Some(words::NO_PROVIDER.into()),
-        Some(setup) if setup.key == KeyState::Missing => Some(words::NO_KEY.into()),
-        Some(setup) if setup.model.is_empty() => Some(words::NO_MODEL.into()),
-        Some(_) => Some(words::NOT_READY.into()),
-        None => shell.setup_note().map(str::to_string),
+/// Why nothing can be sent yet.
+fn missing(shell: &Shell) -> Option<String> {
+    let Some(setup) = shell.setup() else {
+        return shell.setup_note().map(str::to_string);
+    };
+    let step = shell.missing()?;
+    // a provider is there, and cannot be used as it is
+    let half = step == Step::Provider && !setup.provider.is_empty();
+    Some(if half { words::NOT_READY } else { lacks(step) }.into())
+}
+
+/// That a step of the setup is still to be done.
+pub(crate) fn lacks(step: Step) -> &'static str {
+    match step {
+        Step::Provider => words::NO_PROVIDER,
+        Step::Key => words::NO_KEY,
+        Step::Model => words::NO_MODEL,
+        Step::Folder => words::NO_FOLDER,
     }
 }
