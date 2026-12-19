@@ -53,6 +53,11 @@ pub const ALLOW_ONCE: &str = "อนุญาตครั้งนี้";
 pub const ALLOW_TURN: &str = "อนุญาตจนจบงานนี้";
 pub const REFUSE: &str = "ไม่อนุญาต";
 
+/// An answer that was given, by the name of its button, until `waja` has it.
+pub fn answered(name: &str) -> String {
+    format!("ตอบแล้ว: {name}")
+}
+
 // The end of a turn.
 pub const DONE: &str = "เสร็จแล้ว";
 pub const DONE_WITHOUT_WORDS: &str = "งานจบแล้วโดยไม่มีข้อความตอบ";
@@ -82,6 +87,7 @@ pub const CLICK_TO_TYPE: &str = "คลิกเพื่อพิมพ์";
 /// In front of the number of steps.
 pub const STEP: &str = "ขั้นที่";
 pub const STEP_RUNS: &str = "กำลังทำ";
+pub const STEP_WAITS: &str = "รออนุญาต";
 pub const STEP_DONE: &str = "เสร็จ";
 pub const STEP_FAILED: &str = "ไม่สำเร็จ";
 pub const STEP_OPEN: &str = "ทำต่ออยู่เบื้องหลัง";
@@ -302,6 +308,7 @@ pub const RENEW_ENDS: &str = "กดแล้วโปรแกรมนั้�
 
 // The folder of a chat.
 pub const CHOOSE_FOLDER: &str = "เลือกโฟลเดอร์";
+pub const FOLDER_TOO_LATE: &str = "แชทนี้เริ่มไปแล้ว จึงยังทำงานในโฟลเดอร์เดิม";
 pub const TRUST_ASKS: &str = "จะใช้ไฟล์ของโปรเจกต์นี้ไหม";
 pub const TRUST_MEANS: &str =
     "ถ้าเชื่อ Waja จะทำตาม AGENTS.md และ .waja ในโฟลเดอร์นั้น ซึ่งรันโปรแกรมและเปลี่ยนการตั้งค่าได้ รวมถึงที่อยู่ที่ key ของคุณถูกส่งไป";

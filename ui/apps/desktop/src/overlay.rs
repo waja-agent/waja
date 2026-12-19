@@ -5,6 +5,7 @@
 //! pointer. It grows before something is shown and shrinks when that has folded.
 
 use std::any::Any;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,7 +38,7 @@ struct Glass {
     desk: Desk,
     app: AppHandle<Screen>,
     island: OverlayHandle<IslandScreen>,
-    clock: Clock,
+    clock: Rc<dyn Fn() -> f64>,
     place: Option<Place>,
     /// The width and height of that screen.
     screen: (f32, f32),
@@ -89,7 +90,9 @@ pub fn app(settings: Settings, waja: String, home: String, clock: Clock) -> App<
         .animate_reveal() // it comes back in the middle of a motion when the keyboard has gone
         .on_key(island::on_key)
         .on_focus(|s, has, tx| s.keys(has, tx));
-    let island = app.overlay(overlay, IslandScreen::new(NO_NOTCH, false, tell(&handle)));
+    let clock: Rc<dyn Fn() -> f64> = clock.into();
+    let screen = IslandScreen::new(NO_NOTCH, false, tell(&handle)).clock(clock.clone());
+    let island = app.overlay(overlay, screen);
     let post: Post = {
         let app = handle.clone();
         Arc::new(move |event| app.update(move |s, tx| s.on(event, tx)))
@@ -172,7 +175,8 @@ fn shortcut(s: &mut Screen) {
 }
 
 /// Rune calls it at the time that was asked for, and when the window is drawn.
-fn poll(s: &mut Screen, _: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut Screen, clock: f64, tx: &mut Tx) -> bool {
+    window::poll(s, clock, tx);
     let Some((shell, glass)) = glass(s) else {
         return false;
     };
@@ -240,8 +244,10 @@ impl Glass {
                         s.link_not_opened();
                     }
                 };
-                // Rune too takes addresses of the web and of mail only
-                drop(tx.open_url_then(&url, told));
+                // Rune may refuse it at once, and then it never tells
+                if tx.open_url_then(&url, told).is_err() {
+                    self.app.update(|s, _| s.link_not_opened());
+                }
             }
             Do::AskToTerminal(slot) => self.app.update(move |s, _| s.ask_to_terminal(slot)),
             Do::Window => self.app.open(),

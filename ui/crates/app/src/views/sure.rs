@@ -5,6 +5,7 @@ use rune::{El, Key, KeyEvent, PointerPress, TextEdit, Tx, col, row, text};
 use rune_kit::{Dialog, MenuItem, Placement, TextInput};
 
 use super::parts::{self, Kind, icons};
+use super::still;
 use super::window::Screen;
 use crate::card;
 use crate::chat::{Chat, Slot, Trouble};
@@ -49,7 +50,7 @@ pub enum Sure {
         id: String,
     },
     ToTerminal {
-        slot: Slot,
+        id: String,
         /// Whether the chat works, so that this stops it.
         stops: bool,
     },
@@ -65,6 +66,13 @@ impl Sure {
             Sure::ToTerminal { stops: true, .. } => "stop-and-copy",
         }
     }
+
+    /// What `waja` calls the chat that it is about.
+    fn chat(&self) -> &str {
+        match self {
+            Sure::Delete { id } | Sure::ToTerminal { id, .. } => id,
+        }
+    }
 }
 
 /// The button that hangs the menu of the shown chat below it.
@@ -72,7 +80,7 @@ const MENU: &str = "chat-menu";
 const NAME: &str = "name";
 
 impl Screen {
-    pub(super) fn open_menu(&mut self, id: String, place: Place, at: Option<PointerPress>) {
+    pub(super) fn opens_menu(&mut self, id: String, place: Place, at: Option<PointerPress>) {
         self.menu = Some(Menu { id, place, at });
     }
 
@@ -84,6 +92,21 @@ impl Screen {
     /// Whether there is such a chat, in the list or not.
     fn knows(&self, id: &str) -> bool {
         self.chat_of(id).is_some() || self.shell.list().iter().any(|item| item.id == id)
+    }
+
+    /// The menu that is open, while there is its chat.
+    pub(super) fn open_menu(&self) -> Option<&Menu> {
+        self.menu.as_ref().filter(|menu| self.knows(&menu.id))
+    }
+
+    /// What is asked in a dialog, while there is the chat that it is about.
+    fn asks(&self) -> Option<&Sure> {
+        self.sure.as_ref().filter(|sure| self.knows(sure.chat()))
+    }
+
+    /// The button of the dialog that is open.
+    pub(super) fn sure_button(&self) -> Option<&'static str> {
+        self.asks().map(Sure::button)
     }
 
     fn is_elsewhere(&self, id: &str) -> bool {
@@ -126,45 +149,59 @@ impl Screen {
             .map_or(self.shell.list_note(), |chat| chat.note.as_deref());
         let refused = [words::TITLE_EMPTY, words::ONE_LINE, words::TITLE_TOO_LONG];
         if !note.is_some_and(|note| refused.contains(&note)) {
-            self.naming = None;
+            self.end_naming(tx);
         }
+    }
+
+    /// Its field goes, and with it the keyboard.
+    fn end_naming(&mut self, tx: &mut Tx) {
+        self.naming = None;
+        self.back_to_field(tx);
     }
 
     // ---- what is asked first ----
 
-    pub(super) fn ask(&mut self, sure: Sure) {
-        self.is_new(sure.button());
-        self.sure = Some(sure);
-    }
-
     fn ask_before_deleting(&mut self) {
         if let Some(Menu { id, .. }) = self.menu.take() {
-            self.ask(Sure::Delete { id });
+            self.sure = Some(Sure::Delete { id });
         }
     }
 
-    fn ask_before_the_terminal(&mut self, tx: &mut Tx) {
-        let Some(Menu { id, .. }) = self.menu.take() else {
-            return;
-        };
-        if self.chat_of(&id).is_none() {
-            self.act(Action::Pick { chat: id.clone() }, tx); // the app has to have it
+    fn ask_before_the_terminal(&mut self) {
+        if let Some(Menu { id, .. }) = self.menu.take() {
+            let stops = self.chat_of(&id).is_some_and(Chat::works);
+            self.sure = Some(Sure::ToTerminal { id, stops });
         }
-        if let Some(chat) = self.chat_of(&id) {
-            let (slot, stops) = (chat.slot, chat.works());
-            self.ask(Sure::ToTerminal { slot, stops });
-        }
+    }
+
+    /// The shell wants to know whether a chat is to be stopped for the terminal.
+    pub fn ask_to_terminal(&mut self, slot: Slot) {
+        let id = self.shell.chat(slot).and_then(|chat| chat.id.clone());
+        self.sure = id.map(|id| Sure::ToTerminal { id, stops: true });
     }
 
     fn do_it(&mut self, key: &str, tx: &mut Tx) {
         if !self.is_meant(key, tx) {
             return;
         }
-        let action = match self.sure.take() {
-            Some(Sure::Delete { id }) => Action::Delete { chat: id },
-            Some(Sure::ToTerminal { slot, stops: true }) => Action::ToTerminalNow { slot },
-            Some(Sure::ToTerminal { slot, stops: false }) => Action::ToTerminal { slot },
-            None => return,
+        match self.sure.take() {
+            Some(Sure::Delete { id }) => self.act(Action::Delete { chat: id }, tx),
+            Some(Sure::ToTerminal { id, stops }) => self.hand_over(id, stops, tx),
+            None => {}
+        }
+    }
+
+    fn hand_over(&mut self, id: String, stops: bool, tx: &mut Tx) {
+        if self.chat_of(&id).is_none() {
+            self.act(Action::Pick { chat: id.clone() }, tx); // the app has to have it
+        }
+        let Some(slot) = self.chat_of(&id).map(|chat| chat.slot) else {
+            return;
+        };
+        let action = if stops {
+            Action::ToTerminalNow { slot }
+        } else {
+            Action::ToTerminal { slot }
         };
         self.act(action, tx);
     }
@@ -176,15 +213,13 @@ pub fn menu_button(on: &Ground, id: &str) -> El {
     let button = parts::button(on, Kind::Plain, words::CHAT_MENU)
         .small()
         .round(&icons::MORE)
-        .on_press(move |s: &mut Screen| s.open_menu(id.clone(), Place::Head, None))
+        .on_press(move |s: &mut Screen| s.opens_menu(id.clone(), Place::Head, None))
         .build();
     rune_kit::Menu::new(MENU).trigger(button).build_trigger(&on.kit)
 }
 
 pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
-    let Some(menu) = s.menu.as_ref().filter(|menu| s.knows(&menu.id)) else {
-        return;
-    };
+    let Some(menu) = s.open_menu() else { return };
     let item = |name: &str, icon| MenuItem::new(name).lead(parts::icon(icon, on.ink));
     let mut all = rune_kit::Menu::new(MENU)
         .label(words::CHAT_MENU)
@@ -199,7 +234,7 @@ pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     if !s.is_elsewhere(&menu.id) {
         all = all.item(
             item(words::TO_TERMINAL, &icons::TERMINAL)
-                .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.ask_before_the_terminal(tx)),
+                .on_select_tx(|s: &mut Screen, _: &mut Tx| s.ask_before_the_terminal()),
         );
     }
     all.separator()
@@ -220,11 +255,11 @@ pub fn name_field(on: &Ground, naming: &Naming) -> El {
         .width(None)
         .on_edit_opt(|s: &mut Screen| Some(&mut s.naming.as_mut()?.edit))
         .on_submit(|s: &mut Screen, tx: &mut Tx| s.name_it(tx))
-        .on_key_preview(|s: &mut Screen, event: &KeyEvent, _: &mut Tx| {
+        .on_key_preview(|s: &mut Screen, event: &KeyEvent, tx: &mut Tx| {
             let composes = s.naming.as_ref().is_some_and(|naming| naming.edit.is_composing());
             let ends = event.key == Key::Escape && !composes;
             if ends {
-                s.naming = None;
+                s.end_naming(tx);
             }
             ends
         });
@@ -235,7 +270,7 @@ pub fn name_field(on: &Ground, naming: &Naming) -> El {
     let cancel = parts::button(on, Kind::Plain, words::CANCEL)
         .small()
         .round(&icons::CLOSE)
-        .on_press(|s: &mut Screen| s.naming = None);
+        .on_press(|s: &mut Screen, tx: &mut Tx| s.end_naming(tx));
     // the list is narrow, and Escape does the same
     let cancel = (naming.place == Place::Head).then(|| cancel.build());
     row()
@@ -248,14 +283,14 @@ pub fn name_field(on: &Ground, naming: &Naming) -> El {
 }
 
 pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
-    let Some(sure) = &s.sure else { return };
+    let Some(sure) = s.asks() else { return };
     let (title, says, kind, name) = match sure {
-        Sure::Delete { id } if s.knows(id) => {
+        Sure::Delete { id } => {
             let works = s.chat_of(id).is_some_and(Chat::works);
             let says = [Some(words::DELETE_MEANS), works.then_some(words::DELETE_STOPS)];
             (words::DELETE_ASKS, says, Kind::Danger, words::DELETE)
         }
-        Sure::ToTerminal { slot, stops } if s.shell.chat(*slot).is_some() => {
+        Sure::ToTerminal { stops, .. } => {
             let (more, name) = if *stops {
                 (words::TERMINAL_STOPS, words::STOP_AND_COPY)
             } else {
@@ -264,13 +299,9 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             let says = [Some(words::TERMINAL_MEANS), Some(more)];
             (words::TERMINAL_ASKS, says, Kind::First, name)
         }
-        _ => return, // the chat is gone
     };
     let key = sure.button();
-    let chat = match sure {
-        Sure::ToTerminal { slot, .. } => s.shell.chat(*slot).map(card::title),
-        Sure::Delete { id } => s.title_of(id),
-    };
+    let chat = s.title_of(sure.chat());
     let line = |says: &str| text(says).font(look::TEXT).color(on.ink).wrap().w_full();
     let cancel = parts::button(on, Kind::Plain, words::CANCEL)
         .on_press(|s: &mut Screen| s.sure = None)
@@ -291,8 +322,9 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                 .flex_wrap()
                 .justify_end()
                 .child(cancel) // the first one gets the keyboard
-                .child(Screen::careful(does_it, key.into())),
+                .child(s.careful(does_it, key, None)),
         );
+    let body = still::hears::<Screen>(body);
     Dialog::alert("sure", title)
         .open(true)
         .fit()

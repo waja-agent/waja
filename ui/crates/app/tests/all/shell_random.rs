@@ -14,10 +14,10 @@ use waja_protocol::{
 use crate::drive::{Drive, FOLDER, NO_MODEL, NOTHING, SERVER, SETUP};
 
 /// Numbers that only look like chance.
-struct Dice(u64);
+pub struct Dice(pub u64);
 
 impl Dice {
-    fn roll(&mut self, sides: u64) -> u64 {
+    pub fn roll(&mut self, sides: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -25,11 +25,11 @@ impl Dice {
     }
 
     /// True once in `sides` times.
-    fn once_in(&mut self, sides: u64) -> bool {
+    pub fn once_in(&mut self, sides: u64) -> bool {
         self.roll(sides) == 0
     }
 
-    fn pick<T: Clone>(&mut self, all: &[T]) -> Option<T> {
+    pub fn pick<T: Clone>(&mut self, all: &[T]) -> Option<T> {
         let at = self.roll(all.len().max(1) as u64) as usize;
         all.get(at).cloned()
     }

@@ -21,6 +21,9 @@ use crate::words;
 /// The field for a message.
 pub const FIELD: &str = "message";
 
+/// Below this height the conversation needs the room of everything else.
+const LOW: f32 = 640.0;
+
 /// The conversation of a chat.
 pub fn log(slot: Slot) -> String {
     format!("log-{slot}")
@@ -29,23 +32,24 @@ pub fn log(slot: Slot) -> String {
 pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool) -> El {
     let on = &look.window;
     let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
+    let room = side_room(size.0);
     let empty = chat.is_none_or(|chat| chat.items.is_empty() && !chat.works());
     let talk = match chat {
         Some(chat) if chat.is_being_read() => in_the_middle(small(words::IS_READ, on.mute)),
         Some(chat) if !empty || card::failed(chat).is_some() => talk::talk(s, chat, on, dark, size),
-        _ => nothing_yet(s, on, chat),
+        _ => nothing_yet(s, look, chat, room),
     };
-    let room = side_room(size.0);
-    let foot = chat.map(|chat| foot(chat, look, room));
+    // a long note scrolls, and earlier where there is less room
+    let note = |key, says: &str| parts::why(on, key, says, room).max_h(if size.1 < LOW { 44.0 } else { 84.0 });
+    let foot = chat.map(|chat| foot(chat, look, room, note));
     col()
         .w_full()
         .h_full()
         .child(head(s, on, chat, narrow))
-        .children(chat.and_then(|chat| trust(s, look, chat, room)))
         .child(col().key("talk").w_full().grow(1.0).min_h(0.0).child(talk))
         .children(foot)
-        .children(s.note.as_ref().map(|note| parts::why(on, "note-window", note, room)))
-        .child(field(s, look, chat))
+        .children(s.note.as_ref().map(|says| note("note-window", says)))
+        .child(field(s, look, chat, size.1))
 }
 
 fn in_the_middle(what: El) -> El {
@@ -64,7 +68,9 @@ fn folder_line(s: &Screen, on: &Ground, folder: &str) -> El {
     let colour = on.mute;
     memo("folder", (folder, &s.home, colour), || {
         let folder = parts::honest(&card::tilde(folder, &s.home));
-        small(&folder, colour).truncate_head().help_when_truncated(&folder)
+        small(&folder, colour)
+            .truncate_head()
+            .help_when_truncated(parts::loose(&folder))
     })
 }
 
@@ -85,7 +91,7 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
                         .font(look::strong(look::TEXT))
                         .color(on.ink)
                         .truncate_middle()
-                        .help_when_truncated(&title),
+                        .help_when_truncated(parts::loose(&title)),
                 )
                 .child(folder_line(s, on, folder_of(s, chat)))
         }
@@ -117,34 +123,39 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
         .children(menu.map(|id| sure::menu_button(on, &id)))
 }
 
-/// The project folders that nobody has decided on, each for itself.
-fn trust(s: &Screen, look: &Look, chat: &Chat, room: f32) -> Option<El> {
+// ---- the files of a project ----
+
+fn undecided(chat: &Chat) -> impl Iterator<Item = &str> {
+    let open = chat.folders.iter().filter(|folder| folder.trust.is_none());
+    open.map(|folder| folder.path.as_str())
+}
+
+pub fn asks_for_trust(chat: &Chat) -> bool {
+    undecided(chat).next().is_some()
+}
+
+/// The project folders that nobody has decided on, each for itself. They stand in the conversation, where
+/// a question does, so they take no room from it and move nothing that is read.
+pub fn trust(s: &Screen, look: &Look, chat: &Chat) -> El {
     let on = &look.panel;
-    let open: Vec<&str> = chat
-        .folders
-        .iter()
-        .filter(|folder| folder.trust.is_none())
-        .map(|folder| folder.path.as_str())
-        .collect();
-    if open.is_empty() {
-        return None;
-    }
-    let rows = open.into_iter().map(|path| {
+    let rows = undecided(chat).map(|path| {
         let shown = card::tilde(path, &s.home);
-        let button = |on_: bool, kind, name: &'static str, says: String| {
+        // neither stands out: to say yes lets the files of the folder run programs
+        let button = |on_: bool, name: &'static str, says: String| {
             let key = format!("{name}-{path}");
             let (folder, own) = (path.to_string(), key.clone());
-            let button = parts::button(on, kind, name)
+            let button = parts::button(on, Kind::Plain, name)
                 .small()
                 .on_press(move |s: &mut Screen, tx: &mut Tx| {
                     if s.is_meant(&own, tx) {
                         let folder = folder.clone();
                         s.act(Action::Trust { folder, on: on_ }, tx);
+                        s.back_to_field(tx);
                     }
                 })
                 .build()
                 .label(says);
-            Screen::careful(button, key)
+            s.careful(button, &key, Some(&s.view))
         };
         row()
             .key(format!("trust-{path}"))
@@ -156,32 +167,24 @@ fn trust(s: &Screen, look: &Look, chat: &Chat, room: f32) -> Option<El> {
                     .w(0.0)
                     .child(parts::folder_text(on, &format!("trusts-{path}"), &shown)),
             )
-            .child(button(true, Kind::First, words::TRUST, words::trust(&shown)))
-            .child(button(false, Kind::Plain, words::DISTRUST, words::distrust(&shown)))
+            .child(button(true, words::TRUST, words::trust(&shown)))
+            .child(button(false, words::DISTRUST, words::distrust(&shown)))
     });
-    let card = parts::card(on)
-        .key("trust")
+    parts::card(on)
         .role("group")
         .label(words::TRUST_ASKS)
         .w_full()
+        .max_w(talk::QUESTION)
         .gap(10.0)
         .child(strong(words::TRUST_ASKS, on.ink))
         .child(lines(words::TRUST_MEANS, on.ink))
-        .children(rows);
-    let scroll = col()
-        .key("trust-view")
-        .w_full()
-        .max_h(260.0)
-        .px(room)
-        .pt(12.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(card);
-    Some(scroll.scroll_bar_styled(on.bar()))
+        .children(rows)
 }
 
 // ---- a chat in which nothing was said ----
 
-fn nothing_yet(s: &Screen, on: &Ground, chat: Option<&Chat>) -> El {
+fn nothing_yet(s: &Screen, look: &Look, chat: Option<&Chat>, room: f32) -> El {
+    let on = &look.window;
     let slot = chat.map(|chat| chat.slot);
     let choose = chat.is_none_or(Chat::is_blank).then(|| {
         parts::button(on, Kind::Plain, words::CHOOSE_FOLDER)
@@ -196,7 +199,11 @@ fn nothing_yet(s: &Screen, on: &Ground, chat: Option<&Chat>) -> El {
             .wrap_anywhere()
             .align(Align::Center)
     });
-    in_the_middle(
+    let trust = chat.filter(|chat| asks_for_trust(chat)).map(|chat| {
+        let card = trust(s, look, chat);
+        row().w_full().px(room).pt(22.0).justify_center().child(card)
+    });
+    let nothing = in_the_middle(
         col()
             .w_full()
             .max_w(440.0)
@@ -212,12 +219,27 @@ fn nothing_yet(s: &Screen, on: &Ground, chat: Option<&Chat>) -> El {
             )
             .child(folder)
             .children(choose),
-    )
+    );
+    let all = col().w_full().min_h_frac(1.0).children(trust).child(nothing.grow(1.0));
+    col()
+        .key("nothing")
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec { stick_bottom: false })
+        .drawn_rect_into(&s.view)
+        .child(all)
+        .scroll_bar_styled(on.bar())
 }
 
 /// Lets the user choose the folder of a chat in which nothing was said, or of one that is not there yet.
 fn choose_folder(slot: Option<Slot>, tx: &mut Tx) {
     folder_dialog(tx, move |s: &mut Screen, path, tx| {
+        // the dialog may have been open while the first message went out
+        let begun = |slot| s.shell.chat(slot).is_none_or(|chat| !chat.is_blank());
+        if slot.or(s.shell.shown()).is_some_and(begun) {
+            s.note = Some(words::FOLDER_TOO_LATE.into());
+            return;
+        }
         let action = match slot {
             Some(slot) => Action::SetChatFolder { slot, path },
             None => Action::NewChat {
@@ -249,15 +271,15 @@ pub(super) fn folder_dialog(tx: &mut Tx, then: impl FnOnce(&mut Screen, String, 
 // ---- between the conversation and the field ----
 
 /// What goes on, and what there is to be told of the chat as a whole.
-fn foot(chat: &Chat, look: &Look, room: f32) -> El {
+fn foot(chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static str, &str) -> El) -> El {
     let on = &look.window;
     let slot = chat.slot;
     let mut foot = col().key("foot").w_full().gap(6.0);
     if chat.works() {
         foot = foot.child(working(chat, on, room));
     }
-    if let Some(note) = &chat.note {
-        foot = foot.child(parts::why(on, "note-chat", note, room));
+    if let Some(says) = &chat.note {
+        foot = foot.child(note("note-chat", says));
     }
     if chat.copied {
         foot = foot.child(
@@ -271,7 +293,7 @@ fn foot(chat: &Chat, look: &Look, room: f32) -> El {
             .small()
             .on_press(move |s: &mut Screen, tx: &mut Tx| {
                 s.act(Action::Renew { slot }, tx);
-                Screen::back_to_field(tx);
+                s.back_to_field(tx);
             })
             .build();
         let says = col()
@@ -312,7 +334,7 @@ fn working(chat: &Chat, on: &Ground, room: f32) -> El {
             .icon(&icons::STOP)
             .on_press(move |s: &mut Screen, tx: &mut Tx| {
                 s.act(Action::Stop { slot }, tx);
-                Screen::back_to_field(tx);
+                s.back_to_field(tx);
             })
             .build()
     });
@@ -326,7 +348,12 @@ fn working(chat: &Chat, on: &Ground, room: f32) -> El {
 
 // ---- the field ----
 
-fn field(s: &Screen, look: &Look, chat: Option<&Chat>) -> El {
+/// How many lines of a message are seen at once. In a low window the conversation needs the room.
+fn most_lines(high: f32) -> usize {
+    (((high - 380.0) / 40.0) as usize).clamp(2, 8)
+}
+
+fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32) -> El {
     let on = &look.window;
     let foot = |what: El, below: Option<&'static str>| {
         col()
@@ -359,7 +386,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>) -> El {
             .placeholder(hint)
             .width(None)
             .plain()
-            .auto_grow(1, 8)
+            .auto_grow(1, most_lines(high))
             .scroll_bar_styled(on.bar())
             .on_edit(Screen::edit)
             .on_change(Screen::has_typed)
@@ -370,7 +397,10 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>) -> El {
     let send = parts::button(on, Kind::First, words::SEND)
         .round(&icons::SEND)
         .off(empty)
-        .on_press(Screen::send)
+        .on_press(|s: &mut Screen, tx: &mut Tx| {
+            s.send(tx);
+            s.back_to_field(tx);
+        })
         .build();
     let (line, edge) = if focused { (2.0, on.ink) } else { (1.0, on.edge) };
     let field = row()

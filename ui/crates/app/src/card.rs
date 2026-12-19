@@ -1,7 +1,7 @@
 //! What the island tells in each of its states, in words. It is made from the shell when something
 //! has happened, and the view only draws it: two that are equal look the same.
 
-use waja_protocol::{self as protocol, Reason, StepState};
+use waja_protocol::{self as protocol, Allow, Reason, StepState};
 
 use crate::chat::{Ask, Chat, Item, Sent, Slot, Trouble, Work};
 use crate::island::Island;
@@ -90,6 +90,8 @@ pub struct Question {
     pub whole_turn: bool,
     /// Whether it still takes an answer.
     pub open: bool,
+    /// The answer that was given, until `waja` has it.
+    pub answered: Option<Allow>,
 }
 
 /// The end of a turn.
@@ -223,6 +225,12 @@ pub(crate) fn waits(chat: &Chat) -> bool {
     chat.asks.iter().any(|ask| ask.answered.is_none())
 }
 
+/// Whether a step runs only when the user allows it.
+pub(crate) fn asks_for(chat: &Chat, step: u64) -> bool {
+    let mut open = chat.asks.iter().filter(|ask| ask.answered.is_none());
+    open.any(|ask| ask.what.step == Some(step))
+}
+
 fn work(chat: &Chat, now: f64) -> Working {
     let waits = waits(chat);
     Working {
@@ -339,6 +347,7 @@ pub(crate) fn question(chat: &Chat, id: u64, home: &str, named: bool) -> Option<
         // a reason that this version does not know may be one that is asked about each time
         whole_turn: !matches!(ask.what.reason, Reason::Secret | Reason::Unknown),
         open: ask.answered.is_none() && matches!(chat.work, Work::Busy { .. }),
+        answered: ask.answered,
     })
 }
 

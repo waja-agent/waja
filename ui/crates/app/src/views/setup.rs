@@ -431,7 +431,7 @@ impl Draw<'_> {
                 let says = parts::honest(says);
                 small(&says, on.ink)
                     .truncate_middle()
-                    .help_when_truncated(&says)
+                    .help_when_truncated(parts::loose(&says))
                     .w_full()
             })
         };
@@ -905,7 +905,7 @@ impl Choice {
             .font(look::TEXT)
             .color(on.ink)
             .truncate_middle()
-            .help_when_truncated(&name)
+            .help_when_truncated(parts::loose(&name))
             .w_full();
         let about = (!self.about.is_empty()).then(|| lines(&self.about, on.mute).a11y_hidden());
         let note = (!self.note.is_empty()).then(|| small(self.note, on.ink).a11y_hidden());

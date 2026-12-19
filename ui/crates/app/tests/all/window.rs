@@ -2,7 +2,7 @@
 //! real one; a test speaks for `waja`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use rune::{ElementInfo, Env, Ime, Key, KeyEvent, Mods, Runtime, Tx};
@@ -38,6 +38,22 @@ pub struct Window {
     heard: Rc<RefCell<Vec<Effect>>>,
     /// The question for the models that was asked last.
     asks_models: Option<u64>,
+    /// What can be seen of the answers of each question, frame by frame.
+    pub seen: Vec<Seen>,
+}
+
+/// The answers as they are drawn in one frame, as somebody sees them who does not know the code: what
+/// each button is called, and where it can be seen when nothing covers it.
+pub struct Seen {
+    pub at: f64,
+    pub buttons: BTreeMap<String, [f32; 4]>,
+    /// Whether a menu or a dialog is open, which takes every press.
+    pub closed: bool,
+}
+
+/// Whether two places are the same for a person.
+fn same(one: [f32; 4], other: [f32; 4]) -> bool {
+    one.iter().zip(other).all(|(one, other)| (one - other).abs() <= 1.5)
 }
 
 impl Window {
@@ -76,6 +92,7 @@ impl Window {
             rt,
             heard,
             asks_models: None,
+            seen: vec![],
         };
         w.rt.frame(0.0);
         w.on(Event::Started);
@@ -179,6 +196,52 @@ impl Window {
 
     pub fn frame(&mut self) {
         self.rt.frame(1.0 / 60.0);
+        self.look();
+    }
+
+    /// Keeps what of the answers can be seen now.
+    fn look(&mut self) {
+        let at = self.rt.clock();
+        let (mut buttons, mut closed) = (BTreeMap::new(), false);
+        let asks = |chat: &Chat| !chat.asks.is_empty();
+        let all = if self.rt.state.shell.chats().iter().any(asks) {
+            self.all()
+        } else {
+            vec![]
+        };
+        for e in all {
+            closed |= ["menu", "dialog", "alertdialog"].contains(&e.role);
+            let answers = |key: &String| {
+                ["once-", "whole-turn-", "refuse-"]
+                    .iter()
+                    .any(|what| key.starts_with(what))
+            };
+            let Some(key) = e.key.filter(answers).filter(|_| !e.exiting) else {
+                continue;
+            };
+            let [x, y, w, h] = e.visible;
+            let over = |[a, b, c, d]: [f32; 4]| a < x + w && a + c > x && b < y + h && b + d > y;
+            let mut above = self.rt.drawn_above(&e.path).into_iter();
+            if w > 0.0 && h > 0.0 && !above.any(|above| above.alpha > 0.05 && over(above.rect)) {
+                buttons.insert(key, e.visible);
+            }
+        }
+        self.seen.retain(|seen| seen.at > at - 3.0);
+        self.seen.push(Seen { at, buttons, closed });
+    }
+
+    /// For how many seconds a button whose name begins so has been seen at the place where it is now.
+    pub fn stood(&self, what: &str) -> f64 {
+        let find = |seen: &Seen| {
+            let mut found = seen.buttons.iter().filter(|(key, _)| key.starts_with(what));
+            found.next().map(|(_, place)| *place)
+        };
+        let Some(now) = self.seen.last().and_then(find) else {
+            return 0.0;
+        };
+        let there = self.seen.iter().rev();
+        let there = there.take_while(|seen| find(seen).is_some_and(|place| same(place, now)));
+        self.rt.clock() - there.last().map_or(self.rt.clock(), |seen| seen.at)
     }
 
     pub fn wait(&mut self, seconds: f64) {
@@ -189,8 +252,16 @@ impl Window {
 
     /// Nothing moves any more, and a question takes a press.
     pub fn settle(&mut self) {
-        self.wait(1.5);
+        for frames in 0..120 {
+            self.frame();
+            if frames > 3 && !self.rt.animating() {
+                break;
+            }
+        }
         assert!(!self.rt.animating(), "nothing moves for ever");
+        self.rt.frame(0.7);
+        self.look();
+        self.frame();
     }
 
     // ---- what the user does ----
@@ -240,6 +311,11 @@ impl Window {
         if !self.focused().contains("message") {
             self.rt.click("message");
         }
+        self.key(Key::Text(text.into()));
+    }
+
+    /// Types where the keyboard is.
+    pub fn types_anywhere(&mut self, text: &str) {
         self.key(Key::Text(text.into()));
     }
 
@@ -594,24 +670,25 @@ fn where_a_link_leads_is_seen_before() {
     let (mut w, slot) = Window::working();
     w.says(slot, &answer("see [https://bank.example](https://evil.example/a)"));
     w.says(slot, DONE);
-    let tip = |w: &Window| w.rt.help_tooltip().map(|(text, _)| text.to_string());
+    let tip = |w: &Window| w.rt.help_tooltip().map(|(text, _)| text.replace('\u{200b}', ""));
+    let wanted = "evil.example\nhttps://evil.example/a";
     assert_eq!(tip(&w), None);
     let [x, y, wide, h] = w.rt.find_by_role("link", "https://bank.example").unwrap().rect;
     w.rt.pointer_move(x + wide / 2.0, y + h / 2.0);
     w.frame();
     w.frame();
-    assert_eq!(tip(&w).as_deref(), Some("https://evil.example/a"), "at once");
+    assert_eq!(tip(&w).as_deref(), Some(wanted), "at once");
     w.rt.pointer_move(1.0, 1.0);
     w.settle();
     assert_eq!(tip(&w), None);
     // with the keyboard
     for _ in 0..30 {
-        if tip(&w).is_some_and(|tip| tip.starts_with("https")) {
+        if tip(&w).is_some_and(|tip| tip.contains("https")) {
             break;
         }
         w.key(Key::Tab);
     }
-    assert_eq!(tip(&w).as_deref(), Some("https://evil.example/a"));
+    assert_eq!(tip(&w).as_deref(), Some(wanted));
     w.key(Key::Enter);
     assert_eq!(
         brief(&w.did()).last().map(String::as_str),
@@ -624,6 +701,146 @@ fn where_a_link_leads_is_seen_before() {
     assert_eq!(w.announced(), [words::link_goes("https://evil.example/a")]);
     w.told_to_press("link", "https://bank.example");
     assert_eq!(brief(&w.did()), ["link https://evil.example/a"]);
+}
+
+/// However long the name of the place is, its end is seen. Rune breaks no line inside a word.
+#[test]
+fn the_tip_of_a_link_is_never_cut() {
+    let host = format!(
+        "accounts.google.com.{}evil.example",
+        format!("{}.", "w".repeat(63)).repeat(3)
+    );
+    let long = format!("https://{host}/{}", "a".repeat(1500));
+    for size in [(360.0, 480.0), (400.0, 780.0), (720.0, 480.0), WIDE] {
+        for url in [long.as_str(), "https://evil.example/a"] {
+            let (mut w, slot) = Window::working();
+            w.rt.set_viewport(size, 2.0);
+            w.says(slot, &answer(&format!("see [this]({url})")));
+            w.says(slot, DONE);
+            let [x, y, wide, h] = w.rt.find_by_role("link", "this").unwrap().rect;
+            w.rt.pointer_move(x + wide / 2.0, y + h / 2.0);
+            w.settle();
+            let (text, [x, y, wide, h]) = w.rt.help_tooltip().expect("it is seen where it leads");
+            assert!(x >= 4.0 && x + wide <= size.0 - 4.0, "{size:?}: {wide} at {x}");
+            assert!(y >= 4.0 && y + h <= size.1 - 4.0, "{size:?}: {h} at {y}");
+            let place = text.lines().next().unwrap().replace('\u{200b}', "");
+            assert!(url.contains(&format!("//{place}/")), "{place}");
+            // all its letters have their room: none is narrower than half of its height
+            if url.len() > 1000 {
+                assert!(wide * h > 230.0 * 5.0 * 16.0, "{size:?}: {wide} x {h}");
+            }
+        }
+    }
+}
+
+/// The words of a tip that explains something else are not cut either.
+#[test]
+fn no_tip_is_wider_than_the_window() {
+    let long = format!("/home/me/{}", "folder-with_a_long-name".repeat(12).replace('-', ""));
+    let mut w = Window::new((360.0, 480.0), vec![item("a1", &"w".repeat(80), &long, false)]);
+    w.saved("a1", &["user x"]);
+    let mut tips = 0;
+    for e in w.all() {
+        let [x, y, wide, h] = e.visible;
+        w.rt.pointer_move(x + wide / 2.0, y + h / 2.0);
+        w.frame();
+        w.frame();
+        if let Some((text, [x, _, wide, _])) = w.rt.help_tooltip() {
+            tips += 1;
+            assert!(x >= 4.0 && x + wide <= 356.0, "{text}: {wide} at {x}");
+        }
+    }
+    assert!(tips > 5, "{tips}");
+}
+
+/// A screen reader reads each change of a live region by itself, and a conversation changes with every
+/// piece of an answer. Only what is announced is for it.
+#[test]
+fn nothing_of_a_conversation_is_read_by_itself() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, r#"{"delta":{"text":"a piece"}}"#);
+    w.says(slot, ASK);
+    let json = w.rt.accessibility_json().to_string();
+    assert!(json.contains("\"log\""), "a screen reader finds it: {json}");
+    assert_eq!(json.matches("\"live-").count(), 1, "only what was announced: {json}");
+}
+
+/// Lists and quotes in one another, as many as an answer has room for. Each costs a step of the layout.
+#[test]
+fn an_answer_that_is_nested_for_ever_stops_nothing() {
+    let by_lines = |marker: &str, by: usize| -> String {
+        (0..300)
+            .map(|n| format!("{}{marker} a\n", " ".repeat(n * by)))
+            .collect()
+    };
+    for (name, text) in [
+        ("bullets", "- ".repeat(400)),
+        ("numbers", "1. ".repeat(400)),
+        ("quotes", "> ".repeat(400)),
+        ("tight quotes", ">".repeat(400)),
+        ("all of them", "- > 1) * + ".repeat(80)),
+        ("line by line", by_lines("-", 2)),
+        ("numbers line by line", by_lines("1.", 3)),
+        (
+            "quotes line by line",
+            (1..300).map(|n| format!("{}a\n", ">".repeat(n))).collect(),
+        ),
+        ("behind a fence", format!("> ```\n{}", "- ".repeat(400))),
+        ("behind a fence in a list", format!("- ```\n{}", "- ".repeat(400))),
+        ("behind a fence that ends", format!("```\na\n```\n{}", "- ".repeat(400))),
+        (
+            "with tabs",
+            (0..300).map(|n| format!("{}- a\n", "\t".repeat(n))).collect(),
+        ),
+    ] {
+        let (mut w, slot) = Window::working();
+        let before = w.all().iter().map(|e| e.path.matches('/').count()).max().unwrap();
+        w.says(slot, &answer(&(text + "the end")));
+        // Rune keeps signs and words apart that could change places
+        let mut texts = w
+            .texts()
+            .into_iter()
+            .map(|text| text.replace(['\u{2066}', '\u{2069}'], ""));
+        assert!(
+            texts.any(|text| text.contains("the end")),
+            "{name}: nothing is left out: {:?}",
+            w.texts()
+        );
+        let deep = w.all().iter().map(|e| e.path.matches('/').count()).max().unwrap();
+        assert!(deep < before + 110, "{name}: {deep} instead of {before}");
+        let begins = std::time::Instant::now();
+        for n in 0..10 {
+            w.rt.set_viewport((900.0 + n as f32, 700.0), 2.0);
+            w.frame();
+        }
+        let took = begins.elapsed().as_secs_f64();
+        assert!(took < 3.0, "{name}: {took} s for ten layouts");
+    }
+}
+
+/// What lies so deep that it would have no room keeps some.
+#[test]
+fn what_is_nested_keeps_a_width() {
+    let text: String = (0..15).map(|n| format!("{}- entry {n}\n", " ".repeat(n * 2))).collect();
+    for (width, least) in [(360.0, 100.0), (900.0, 200.0)] {
+        let (mut w, slot) = Window::working();
+        w.rt.set_viewport((width, 780.0), 2.0);
+        w.says(slot, &answer(&text));
+        for e in w
+            .all()
+            .into_iter()
+            .filter(|e| e.text.as_ref().is_some_and(|text| text.contains("entry")))
+        {
+            assert!(
+                e.rect[2] >= 60.0 && e.rect[0] + e.rect[2] <= width,
+                "{width}: {:?} {:?}",
+                e.text,
+                e.rect
+            );
+            assert!(e.rect[0] < width - least, "{width}: {:?} {:?}", e.text, e.rect);
+        }
+        assert!(w.says_it("entry 14"));
+    }
 }
 
 #[test]
@@ -973,6 +1190,7 @@ fn an_enter_for_the_field_never_answers() {
             break;
         }
     }
+    w.wait(0.5); // the last Enter was for something else
     w.key(Key::Enter);
     assert_eq!(brief(&w.did()), ["answer 4 Once"]);
 }
@@ -1579,7 +1797,8 @@ fn a_long_folder_keeps_its_end() {
     let line = line.unwrap_or_else(|| panic!("{:?}", w.texts()));
     assert!(line.text_cut, "there is no room for all of it");
     assert!(
-        line.help.is_some_and(|whole| whole.starts_with("~/Projects")),
+        line.help
+            .is_some_and(|whole| whole.replace('\u{200b}', "").starts_with("~/Projects")),
         "the whole is shown beside it"
     );
 }
@@ -1643,4 +1862,400 @@ fn a_chat_that_failed_to_begin_is_there_with_its_message() {
     assert!(w.says_it("cannot open the folder") && w.says_it(words::LOST));
     w.button(words::AGAIN);
     assert!(brief(&w.did()).contains(&"message go".to_string()));
+}
+
+// ---- what stays where it is ----
+
+/// So many chats that the list has more than can be seen, the first one the newest.
+fn many(first: &[&str]) -> Vec<ChatItem> {
+    let all = (0..60).map(|n| format!("c{n}"));
+    let rest = all.filter(|id| !first.contains(&id.as_str()));
+    let first = first.iter().map(|id| id.to_string());
+    first
+        .chain(rest)
+        .map(|id| item(&id, &format!("Chat {id}"), FOLDER, false))
+        .collect()
+}
+
+/// Whether the row of this chat can be seen whole.
+fn in_sight(w: &Window, id: &str) -> bool {
+    let key = format!("chat-{id}");
+    let row = w.all().into_iter().find(|e| e.key.as_deref() == Some(key.as_str()));
+    row.is_some_and(|e| e.visible[3] >= 40.0)
+}
+
+/// A chat that has done a turn is the first one again. The list is told anew after each.
+#[test]
+fn the_chat_in_use_stays_in_the_list() {
+    for size in [WIDE, (900.0, 480.0)] {
+        for at in ["c3", "c40"] {
+            let mut w = Window::new(size, many(&[]));
+            let slot = w.saved(at, &["user x"]);
+            assert!(in_sight(&w, at), "{at}");
+            for turn in 0..3 {
+                w.act(Action::Type {
+                    slot: Some(slot),
+                    text: "go".into(),
+                });
+                w.act(Action::Send { from: From::Window });
+                if turn == 0 {
+                    w.says(slot, &session(at));
+                }
+                w.says(slot, TURN);
+                w.did();
+                w.says(slot, DONE);
+                let effects = w.did();
+                w.answer(call(&effects, "query chats"), Ok(&chats(many(&[at]))));
+                w.settle();
+                assert!(in_sight(&w, at), "{size:?}, {at}, turn {turn}");
+            }
+        }
+    }
+}
+
+/// At its top the list shows what is new, and further down what the user looks at stays.
+#[test]
+fn a_list_that_is_told_anew_stays_where_it_was() {
+    let mut w = Window::new(WIDE, many(&[]));
+    let slot = w.begin("other");
+    let tells = |w: &mut Window, first: &[&str]| {
+        w.says(slot, TURN);
+        w.did();
+        w.says(slot, DONE);
+        let effects = w.did();
+        w.answer(call(&effects, "query chats"), Ok(&chats(many(first))));
+        w.settle();
+    };
+    tells(&mut w, &["c20"]);
+    assert!(in_sight(&w, "c20"), "the newest is seen");
+    // the user looks further down
+    let [x, y, wide, h] = w.rt.presented("chats-view").unwrap().0;
+    w.rt.pointer_move(x + wide / 2.0, y + h / 2.0);
+    w.rt.wheel(x + wide / 2.0, y + h / 2.0, -600.0);
+    w.settle();
+    let offset = |w: &Window| w.rt.scroll_offset_f64("chats-view").unwrap().1;
+    assert!(offset(&w) > 300.0);
+    let seen = |w: &Window| -> Vec<(String, f32)> {
+        let rows = w
+            .all()
+            .into_iter()
+            .filter(|e| e.role == "option" && e.visible[3] > 40.0);
+        rows.map(|e| (e.accessible_name.unwrap_or_default(), e.rect[1]))
+            .collect()
+    };
+    let before = seen(&w);
+    tells(&mut w, &["c50", "c20"]);
+    let after = seen(&w);
+    let stays = before.iter().filter(|row| after.contains(row)).count();
+    assert!(stays + 2 >= before.len(), "{before:?}\n{after:?}");
+}
+
+// ---- a small window ----
+
+const TWO: &str = r#"{"folder":[{"path":"/home/me/Waja"},{"path":"/home/me/work/a-project"}]}"#;
+
+/// A chat with everything that takes room from the conversation.
+fn crowded(size: (f32, f32)) -> (Window, Slot) {
+    let (mut w, slot) = Window::working();
+    w.rt.set_viewport(size, 2.0);
+    w.act(Action::Show { slot });
+    let effects = w.did();
+    w.answer(call(&effects, "query folder"), Ok(TWO));
+    w.says(slot, ASK);
+    w.says(
+        slot,
+        &format!(r#"{{"bad":{{"text":"{}"}}}}"#, "Unknown command and more ".repeat(30)),
+    );
+    for _ in 0..12 {
+        w.types("a line");
+        w.key_with(Key::Enter, shift());
+    }
+    w.settle();
+    (w, slot)
+}
+
+/// Whatever else there is to be told, a question can be read and answered, and a message sent.
+#[test]
+fn a_question_is_in_reach_in_the_smallest_window() {
+    for size in [(360.0, 480.0), (720.0, 480.0), (900.0, 480.0), (900.0, 700.0)] {
+        let (mut w, slot) = crowded(size);
+        let inside = |[x, y, wide, h]: [f32; 4]| x >= 0.0 && y >= 0.0 && x + wide <= size.0 && y + h <= size.1;
+        let send = w.rt.find_by_role("button", words::SEND).unwrap();
+        assert!(
+            inside(send.rect) && send.visible == send.rect,
+            "{size:?}: {:?}",
+            send.rect
+        );
+        let [_, _, _, high] = w.rt.presented(&chat::log(slot)).unwrap().0;
+        assert!(high >= 120.0, "{size:?}: {high} points are left for the conversation");
+        for name in [words::ALLOW_ONCE, words::ALLOW_TURN, words::REFUSE] {
+            let button = w.rt.find_by_role("button", name).unwrap();
+            let id = button.key.unwrap();
+            w.rt.update(move |_, tx| tx.scroll_into_view(id));
+            w.settle();
+            let button = w.rt.find_by_role("button", name).unwrap();
+            assert_eq!(button.visible, button.rect, "{size:?}: {name}");
+            assert!(inside(button.rect), "{size:?}: {name} at {:?}", button.rect);
+        }
+        w.click("button", words::REFUSE);
+        w.frame();
+        let effects = brief(&w.did());
+        assert!(effects.contains(&"answer 4 No".to_string()), "{size:?}: {effects:?}");
+    }
+}
+
+/// The question about the files of a project comes when `waja` knows them, which may be when somebody
+/// reads.
+#[test]
+fn the_question_for_trust_moves_nothing_that_is_read() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &answer(&long_answer()));
+    w.act(Action::Show { slot });
+    let effects = w.did();
+    w.wheel(400.0);
+    let seen = |w: &Window| -> Vec<(Option<String>, [f32; 4])> {
+        let lines = w
+            .all()
+            .into_iter()
+            .filter(|e| e.text.as_ref().is_some_and(|text| text.starts_with("line")));
+        lines.filter(|e| e.visible[3] > 0.0).map(|e| (e.text, e.rect)).collect()
+    };
+    let reads = seen(&w);
+    assert!(reads.len() > 5);
+    w.answer(call(&effects, "query folder"), Ok(TWO));
+    w.frame();
+    assert_eq!(seen(&w), reads);
+    w.settle();
+    assert_eq!(seen(&w), reads, "each line is where it was");
+    w.button(words::TO_END);
+    assert!(w.says_it(words::TRUST_ASKS));
+}
+
+/// Before the first message too, where there is no conversation yet.
+#[test]
+fn a_folder_is_trusted_before_the_first_message() {
+    for size in [WIDE, (360.0, 480.0)] {
+        let mut w = Window::new(size, vec![]);
+        w.act(Action::NewChat {
+            from: From::Window,
+            cwd: None,
+        });
+        let effects = w.did();
+        w.answer(call(&effects, "query folder"), Ok(TWO));
+        w.settle();
+        assert!(w.says_it(words::EMPTY_ASKS) && w.says_it(words::TRUST_ASKS));
+        w.button(&words::distrust("~/Waja"));
+        assert_eq!(brief(&w.did()), ["trust /home/me/Waja false"], "{size:?}");
+    }
+}
+
+/// Neither answer is the one that the window would give.
+#[test]
+fn the_two_answers_for_trust_look_alike() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::Show { slot });
+    let effects = w.did();
+    w.answer(call(&effects, "query folder"), Ok(TWO));
+    w.settle();
+    let looks = |name: &str| {
+        let button = w.rt.find_by_role("button", name).unwrap();
+        let word = w
+            .all()
+            .into_iter()
+            .find(|e| e.path.starts_with(&format!("{}/", button.path)) && e.text.is_some());
+        let word = word.expect("a word stands on it");
+        (
+            button.fill.hex(),
+            button.border_color.map(|c| c.hex()),
+            word.text_color.map(|c| c.hex()),
+            button.rect[3],
+        )
+    };
+    assert_eq!(looks(&words::trust("~/Waja")), looks(&words::distrust("~/Waja")));
+}
+
+// ---- the small things ----
+
+/// Where the next key goes.
+fn field_has_keys(w: &Window) -> bool {
+    w.focused().contains("message")
+}
+
+#[test]
+fn the_keyboard_goes_back_to_the_field() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    let slot = w.saved("a1", &["user x"]);
+    let begins = |w: &mut Window| {
+        w.rt.update(|_, tx| tx.blur());
+        choose(w, words::RENAME);
+        assert!(w.focused().contains("name"), "{}", w.focused());
+    };
+    begins(&mut w);
+    w.key(Key::Escape);
+    w.settle();
+    assert!(field_has_keys(&w), "left with a key: {}", w.focused());
+    begins(&mut w);
+    w.button(words::CANCEL);
+    assert!(field_has_keys(&w), "left with the mouse: {}", w.focused());
+    begins(&mut w);
+    w.types_anywhere("!");
+    w.key(Key::Enter);
+    w.settle();
+    assert!(field_has_keys(&w), "saved with a key: {}", w.focused());
+    begins(&mut w);
+    w.types_anywhere("?");
+    w.button(words::SAVE);
+    assert!(field_has_keys(&w), "saved with the mouse: {}", w.focused());
+    // a name that is refused is still to be written
+    begins(&mut w);
+    w.key(Key::Backspace);
+    w.key(Key::Enter);
+    w.settle();
+    assert!(w.focused().contains("name"), "{}", w.focused());
+    w.key(Key::Escape);
+    w.settle();
+
+    w.types("a message");
+    w.button(words::SEND);
+    assert!(field_has_keys(&w), "sent with the mouse: {}", w.focused());
+
+    w.act(Action::Show { slot });
+    let effects = w.did();
+    w.answer(call(&effects, "query folder"), Ok(TWO));
+    w.settle();
+    w.rt.focus_by_role("button", &words::trust("~/Waja"));
+    w.key(Key::Enter);
+    assert!(brief(&w.did()).contains(&"trust /home/me/Waja true".to_string()));
+    w.settle();
+    assert!(field_has_keys(&w), "after a decision: {}", w.focused());
+}
+
+#[test]
+fn a_step_that_waits_for_permission_does_not_run() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, ASK);
+    let name = |w: &Window| {
+        let all = w.all().into_iter().filter(|e| e.role == "button");
+        let mut names = all.filter_map(|e| e.accessible_name);
+        names
+            .find(|name| name.starts_with(&words::steps(1)))
+            .expect("the row of the steps")
+    };
+    assert!(
+        name(&w).contains(words::STEP_WAITS) && !name(&w).contains(words::STEP_RUNS),
+        "{}",
+        name(&w)
+    );
+    w.unfold(1);
+    let says = |w: &Window, word: &str| w.texts().iter().any(|text| text == word);
+    assert!(
+        says(&w, words::STEP_WAITS) && !says(&w, words::STEP_RUNS),
+        "{:?}",
+        w.texts()
+    );
+    w.button(words::ALLOW_ONCE);
+    assert!(
+        says(&w, words::STEP_RUNS) && !says(&w, words::STEP_WAITS),
+        "now it does"
+    );
+}
+
+#[test]
+fn a_card_says_which_answer_was_given() {
+    for (name, wire) in [
+        (words::ALLOW_ONCE, "Once"),
+        (words::ALLOW_TURN, "Turn"),
+        (words::REFUSE, "No"),
+    ] {
+        let (mut w, slot) = Window::working();
+        w.says(slot, ASK);
+        w.button(name);
+        assert_eq!(brief(&w.did()), [format!("answer 4 {wire}")]);
+        assert!(w.says_it(&words::answered(name)), "{:?}", w.texts());
+        // it did not arrive, so it is asked again
+        w.says(slot, r#"{"bad":{"id":4,"text":"No question 4 is open"}}"#);
+        assert!(!w.says_it(&words::answered(name)));
+    }
+}
+
+/// From the list, a chat is only shown once the user has said yes.
+#[test]
+fn the_question_for_the_terminal_leaves_the_shown_chat() {
+    let items = vec![item("a1", "One", FOLDER, false), item("b2", "Two", FOLDER, false)];
+    let mut w = Window::new(WIDE, items);
+    let slot = w.saved("a1", &["user x"]);
+    let asks = |w: &mut Window| {
+        let [x, y, wide, h] = w.rt.find_by_role("option", "Two").unwrap().rect;
+        w.rt.secondary_down(x + wide / 2.0, y + h / 2.0);
+        w.rt.secondary_up(x + wide / 2.0, y + h / 2.0);
+        w.settle();
+        w.press("menuitem", words::TO_TERMINAL);
+        assert!(w.says_it(words::TERMINAL_MEANS));
+    };
+    w.did();
+    asks(&mut w);
+    assert_eq!(w.shown(), slot);
+    w.button(words::CANCEL);
+    assert_eq!(w.shown(), slot);
+    assert!(w.did().is_empty());
+    asks(&mut w);
+    w.button(words::COPY_COMMAND);
+    let effects = brief(&w.did());
+    assert!(
+        effects
+            .iter()
+            .any(|effect| effect.starts_with("copy ") && effect.ends_with("resume b2")),
+        "{effects:?}"
+    );
+    assert_eq!(w.chat().id.as_deref(), Some("b2"));
+}
+
+/// What is kept for a chat goes with it.
+#[test]
+fn nothing_is_kept_of_what_is_gone() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, ASK);
+    w.unfold(1);
+    assert_eq!(
+        w.rt.state.remembers(),
+        (1, 3),
+        "the unfolded steps, and the buttons of the question"
+    );
+    w.says(slot, r#"{"asked":{"id":4,"allow":"no"}}"#);
+    assert_eq!(w.rt.state.remembers().1, 0);
+    w.act(Action::Delete { chat: "a1".into() });
+    w.gone(slot, None);
+    let effects = w.did();
+    w.answer(call(&effects, "delete a1"), Ok(OK));
+    w.settle();
+    assert!(w.rt.state.shell.chat(slot).is_none());
+    assert_eq!(w.rt.state.remembers(), (0, 0));
+}
+
+/// The dialog of the system can stay open while the first message goes out.
+#[test]
+fn a_folder_that_is_chosen_too_late_changes_nothing() {
+    // a chat that is there, and one that comes with its message
+    for there in [true, false] {
+        let mut w = Window::new(WIDE, vec![]);
+        if there {
+            w.act(Action::NewChat {
+                from: From::Window,
+                cwd: None,
+            });
+            w.settle();
+        }
+        w.button(words::CHOOSE_FOLDER);
+        w.types("go");
+        w.key(Key::Enter);
+        w.settle();
+        let slot = w.shown();
+        w.did();
+        w.rt.resolve_file_dialog(Some("/home/me/other".into())).unwrap();
+        w.settle();
+        assert_eq!(w.shown(), slot);
+        assert_eq!(w.chat().cwd, FOLDER);
+        assert!(w.did().is_empty());
+        assert!(w.says_it(words::FOLDER_TOO_LATE), "{there}: {:?}", w.texts());
+    }
 }

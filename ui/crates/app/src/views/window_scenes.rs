@@ -185,6 +185,15 @@ pub fn answer(s: &mut Screen) {
     p.says(GRAPH);
 }
 
+/// A link that says one thing and leads to another. `scripts/shots.sh` puts the pointer on it.
+pub fn link(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("หน้าเข้าสู่ระบบของธนาคารอยู่ที่ไหน");
+    let place = format!("{}.evil.example", ["accounts-of-a-bank-with-a-long-name"; 5].join("."));
+    let says = format!("เข้าได้ที่ [หน้าเข้าสู่ระบบ](https://{place}/login?next=%2Faccounts%2Foverview) เลยครับ");
+    p.says(&format!(r#"{{"assistant":{{"text":"{says}"}}}}{}"#, "\n{\"done\":{}}"));
+}
+
 pub fn steps(s: &mut Screen) {
     let mut p = play(s);
     p.turn("ทำกราฟยอดขายเดือนธันวา");
@@ -314,13 +323,13 @@ pub fn trust(s: &mut Screen) {
 
 pub fn menu(s: &mut Screen) {
     answer(s);
-    s.open_menu("c1".into(), Place::Head, None);
+    s.opens_menu("c1".into(), Place::Head, None);
 }
 
 pub fn delete(s: &mut Screen) {
     let mut p = play(s);
     p.turn("ทำกราฟยอดขายเดือนธันวา");
-    p.s.ask(Sure::Delete { id: "c1".into() });
+    p.s.sure = Some(Sure::Delete { id: "c1".into() });
 }
 
 pub fn to_terminal(s: &mut Screen) {

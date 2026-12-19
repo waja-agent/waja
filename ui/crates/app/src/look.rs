@@ -105,16 +105,18 @@ impl Ground {
 
     /// The words that come up beside what the pointer rests on or the keyboard is at. They come at once:
     /// among them is where a link leads, which has to be seen before it is pressed.
-    pub(crate) fn help(&self) -> HelpLook {
+    /// In a window that is `wide`.
+    pub(crate) fn help(&self, wide: f32) -> HelpLook {
+        let (margin, beside) = (8.0, 10.0);
         HelpLook::system(self.kit.dark)
             .fill(self.ink)
             .ink(self.paper)
             .ring(0.0, self.ink)
             .radius(radius::ROW)
-            .padding(10.0, 6.0)
+            .padding(beside, 6.0)
             .font(SMALL)
-            .max_width(Some(420.0))
-            .margin(8.0)
+            .max_width(Some((wide - 2.0 * (margin + beside)).min(420.0)))
+            .margin(margin)
             .delay(0.0)
             .on_focus(true)
     }
@@ -368,6 +370,9 @@ fn kit(on: &Ground) -> Kit {
 /// The width and height of an icon. There is one size, so there is one width of line.
 pub const ICON: f32 = 20.0;
 
+/// How far the entry of a list stands from the edge of the list.
+pub const ENTRY: f32 = 24.0;
+
 /// What a model writes. Colours mean something here, so code has none.
 fn markdown(on: &Ground) -> MarkdownStyle {
     let style = MarkdownStyle::from_kit(&on.kit).heading_font(1, HEAD);
@@ -380,7 +385,7 @@ fn markdown(on: &Ground) -> MarkdownStyle {
         .code_block_font(CODE)
         .code_block_radius(radius::FIELD)
         .syntax_highlight(false)
-        .list(24.0, 4.0)
+        .list(ENTRY, 4.0)
 }
 
 /// All the grounds for a light or a dark system.
