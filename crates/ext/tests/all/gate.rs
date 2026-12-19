@@ -1256,6 +1256,12 @@ fn a_question_names_the_folder_of_its_session() {
         assert_eq!(question(json!({"command": "cd 'ไฟล์ ของ\nฉัน'"})).await, docs);
         let odd = ("docs/ไฟล์ ของ\nฉัน".to_string(), Some(true));
         assert_eq!(question(json!({"command": "cd .", "session": "0"})).await, odd);
+        // a shell inside the shell has its own as well
+        let inner = json!({"command": "bash --noprofile --norc --noediting", "session": 1});
+        assert_eq!(question(inner).await, top);
+        let docs_there = format!("cd '{}'", t.app.cwd().join("docs").display());
+        assert_eq!(question(json!({"command": docs_there, "session": 1})).await, top);
+        assert_eq!(question(json!({"command": "cd .", "session": 1})).await, docs);
         // a session that is reset starts where the chat is, and so does one whose shell has ended
         assert_eq!(question(json!({"command": "touch anew", "reset": true})).await, root);
         assert!(made(&t, "anew"));
@@ -1308,7 +1314,7 @@ fn a_command_does_not_run_in_another_folder_than_the_question_named() {
     assert!(made(&t, "docs/mine"));
     let results = results(&t);
     let moved = format!(
-        "[Nothing was run. The user allowed it in {}, and this session is in {} by now: call again.]",
+        "[Nothing was done. The user allowed it in {}, and this session is in {} by now: call again.]",
         t.app.cwd().display(),
         t.app.cwd().join("docs").display()
     );
@@ -1326,6 +1332,44 @@ fn a_command_does_not_run_in_another_folder_than_the_question_named() {
         assert_eq!(answer(&t.app, "go").await, Outcome::Done);
     });
     assert!(made(&t, "docs/here"));
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
+fn an_input_is_asked_for_in_the_folder_of_what_gets_it() {
+    // a shell inside the shell that shows no prompt of ours, so it is a program that runs
+    let shell = "PS1='inner? ' bash --noprofile --norc --noediting";
+    let input = |id: &'static str, text: &str| (id, "terminal", json!({"input": text}).to_string());
+    let together = [input("c1", "sleep 0.2; cd docs"), input("c2", "rm -f *")];
+    let together: Vec<(&str, &str, &str)> = together
+        .iter()
+        .map(|(id, tool, args)| (*id, *tool, args.as_str()))
+        .collect();
+    let alone = [input("c3", "rm -f *")];
+    let alone: Vec<(&str, &str, &str)> = alone
+        .iter()
+        .map(|(id, tool, args)| (*id, *tool, args.as_str()))
+        .collect();
+    let mut replies = runs(&[shell]);
+    replies.extend([chat_tool_calls(&together), chat_tool_calls(&alone), chat_text("done")]);
+    let t = begin(replies, Some(answering));
+    gate::set(&t.app, Some(Approve::Changes));
+    std::fs::create_dir(t.app.cwd().join("docs")).unwrap();
+    std::fs::write(t.app.cwd().join("docs/mine"), "").unwrap();
+    answers(&t, &[Allow::Once, Allow::Once, Allow::Once, Allow::No]);
+    run(async {
+        assert_eq!(answer(&t.app, "go").await, Outcome::Done);
+    });
+    assert!(made(&t, "docs/mine"), "typed where the user did not allow it");
+    let reasons: Vec<Reason> = asked(&t).into_iter().map(|(_, reason)| reason).collect();
+    assert_eq!(reasons, [Reason::Change, Reason::Input, Reason::Input, Reason::Input]);
+    assert_eq!(asked_in(&t), "docs");
+    let results = results(&t);
+    assert!(
+        results[2].as_str().unwrap().starts_with("[Nothing was done."),
+        "{results:?}"
+    );
+    assert_eq!(results[3], REFUSED);
     chat::end(&t.app).unwrap();
 }
 

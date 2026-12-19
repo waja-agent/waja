@@ -451,6 +451,51 @@ fn ctrl_c_during_a_command_is_recorded_and_the_session_lives_on() {
     chat::end(app).unwrap();
 }
 
+/// Interrupts every turn whose command says with the file `up` that it runs.
+fn interrupt_when_up(setup: &mut Setup) -> Result<()> {
+    setup.after(&tools::START, 0, |app, _| {
+        let app = app.rc();
+        tokio::task::spawn_local(async move {
+            let up = app.cwd().join("here/up");
+            while !up.exists() && kernel::busy(&app) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            kernel::interrupt(&app);
+        });
+        Ok(())
+    });
+    Ok(())
+}
+
+#[test]
+fn a_stop_ends_the_whole_command_and_keeps_the_shell() {
+    let calls = |command: &str| {
+        let args = json!({"command": command}).to_string();
+        chat_tool_calls(&[("c", "terminal", args.as_str())])
+    };
+    let commands = [
+        "cd here; X=kept; touch up; sleep 30; touch later",
+        "touch up; for i in 1 2 3; do sleep 30; touch later; done",
+        "f() {\n  touch up\n  sleep 30 | cat\n  touch later\n}\nf\ntouch later",
+    ];
+    let mut replies: Vec<Reply> = commands.iter().map(|command| calls(command)).collect();
+    replies.extend([calls("echo $X in ${PWD##*/}"), chat_text("done")]);
+    let t = begin(replies, Some(interrupt_when_up));
+    let here = t.app.cwd().join("here");
+    std::fs::create_dir(&here).unwrap();
+    run(async {
+        for command in commands {
+            assert_eq!(answer(&t.app, "go").await, Outcome::Interrupted, "{command}");
+            until("the shell is ready", || terminal::running(&t.app).is_empty()).await;
+            assert!(!here.join("later").exists(), "{command}");
+            std::fs::remove_file(here.join("up")).unwrap();
+        }
+        assert_eq!(answer(&t.app, "go").await, Outcome::Done);
+    });
+    assert_eq!(tool_results(&t).last().unwrap(), "kept in here");
+    chat::end(&t.app).unwrap();
+}
+
 #[test]
 fn two_calls_on_one_session_run_one_after_the_other() {
     let calls = chat_tool_calls(&[

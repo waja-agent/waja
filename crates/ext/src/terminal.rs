@@ -131,8 +131,9 @@ pub fn set_times(app: &App, run: Timers, wait: Timers) {
     app.state::<State>().times.set((run, wait));
 }
 
-/// The folder in which a call with these arguments would run its command now: the one its session is
-/// in, or that a new session starts in. `None` when nobody can tell.
+/// The folder in which a call with these arguments would run its command now, or that its input goes
+/// to: the one that what is in front in its session is in, the shell or a program, or that a new
+/// session starts in. `None` when nobody can tell.
 pub(crate) fn folder(app: &App, args: &Settings) -> Option<PathBuf> {
     let state = app.state::<State>();
     let found = number(args)
@@ -332,10 +333,12 @@ async fn call(
     if !command.is_empty() && shell.busy() {
         return Ok(result(STILL, Some(false)));
     }
+    if (!command.is_empty() || !input.is_empty())
+        && let Some(moved) = gate::moved(shell.folder())
+    {
+        return Ok(result(&moved, Some(false)));
+    }
     if !command.is_empty() {
-        if let Some(moved) = gate::moved(shell.folder()) {
-            return Ok(result(&moved, Some(false)));
-        }
         shell.run(&command)?;
     } else if !input.is_empty() {
         // "\n" is Enter alone, also when a model writes the two characters
@@ -367,7 +370,7 @@ async fn call(
     };
     let ended = match followed {
         Some(result) => Ok(result),
-        None => interrupted(shell),
+        None => interrupted(shell).await,
     };
     // what ended in a call was handed over there, and needs no message
     let promised = session.background.get() && shell.busy() && shell.exited().is_none();
@@ -375,9 +378,9 @@ async fn call(
     ended
 }
 
-/// The user interrupted the turn: Ctrl+C for what runs, and its output so far is kept.
-fn interrupted(shell: &Shell) -> Result<ToolResult> {
-    shell.send("\x03")?;
+/// The user interrupted the turn: Ctrl+C for all that runs, and its output so far is kept.
+async fn interrupted(shell: &Shell) -> Result<ToolResult> {
+    shell.interrupt().await?;
     shell.absorb();
     let text = shell.take();
     let partial = if text.is_empty() {

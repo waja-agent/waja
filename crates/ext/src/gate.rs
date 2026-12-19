@@ -61,7 +61,8 @@ pub struct Question {
     pub tool: String,
     /// As the tool will get them.
     pub args: Settings,
-    /// Where the call would run now: for the terminal the folder of its session, else that of the app.
+    /// Where the call would run now: for the terminal the folder of what is in front in its session,
+    /// the shell or a program that gets the input, else that of the app.
     /// Empty when nobody can tell.
     pub cwd: PathBuf,
     pub reason: Reason,
@@ -221,7 +222,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     Ok(())
 }
 
-/// What the model gets when the session of the call that runs now is not in the folder any more that
+/// What the model gets for a command or an input when its session is not in the folder any more that
 /// the user was asked for: the calls of one answer are asked for together and run one after another,
 /// so one of them may have moved the shell since. `None` when it is there, or no folder was asked for.
 pub(crate) fn moved(now: Option<PathBuf>) -> Option<String> {
@@ -241,7 +242,7 @@ pub(crate) fn moved(now: Option<PathBuf>) -> Option<String> {
         }
     });
     Some(format!(
-        "[Nothing was run. The user allowed it in {asked}, and this session is in {now} by now: call again.]"
+        "[Nothing was done. The user allowed it in {asked}, and this session is in {now} by now: call again.]"
     ))
 }
 

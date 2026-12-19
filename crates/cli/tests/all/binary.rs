@@ -485,6 +485,36 @@ fn a_closed_input_leaves_no_lock_and_no_program() {
 }
 
 #[test]
+fn nothing_more_of_a_script_runs_once_the_input_is_closed() {
+    for _ in 0..8 {
+        let machine = Machine::new();
+        let file = |name: &str| machine.root().join(name);
+        let command = format!(
+            "touch {0}; sleep 30; touch {1}; touch {1}",
+            file("up").display(),
+            file("later").display()
+        );
+        let call = serde_json::json!({"command": command}).to_string();
+        let (url, _) = model(waja_ai_replay::chat_tool_calls(&[("c1", "terminal", &call)]).body);
+        configure(&machine, &url);
+        let mut front = Front::start(&machine, &["--isolated", "pipe", "2"]);
+        session_id(front.next());
+        front.send(MESSAGE);
+        let deadline = Instant::now() + LIMIT;
+        while !file("up").exists() {
+            assert!(Instant::now() < deadline, "the command does not run");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (code, _, err) = front.close();
+        assert_eq!(code, Some(0), "{err}");
+        assert!(
+            !file("later").exists(),
+            "its shell has ended, and ran the next command before"
+        );
+    }
+}
+
+#[test]
 fn stdout_holds_only_the_protocol() {
     let machine = Machine::new();
     let project = machine.root().join("project");

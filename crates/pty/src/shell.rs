@@ -5,7 +5,7 @@ use regex_lite::Regex;
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{Mode, OFlags};
 use rustix::io::{Errno, FdFlags};
-use rustix::process::{Pid, Signal};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use rustix::pty::OpenptFlags;
 use rustix::termios::{LocalModes, OptionalActions, Winsize};
 use std::cell::{Cell, RefCell};
@@ -44,6 +44,20 @@ pub fn marker() -> String {
     format!("[waja:{}:", random_hex(4))
 }
 
+/// `kill_process` or `kill_process_group`.
+type Kill = fn(Pid, Signal) -> rustix::io::Result<()>;
+
+/// A program that came in front less than this ago may still be a copy of the shell that has not
+/// begun it, and takes a Ctrl+C for the shell's.
+const YOUNG: Duration = Duration::from_millis(50);
+/// Once a program is in front for this long the shell waits for it, and starts nothing.
+const STEADY: Duration = Duration::from_millis(10);
+/// How long it takes, as a rule, until what a shell has started is in front.
+const SETTLE: Duration = Duration::from_millis(20);
+const STEP: Duration = Duration::from_millis(2);
+/// How long an interrupted script is watched for a program that had not begun.
+const WATCH: Duration = Duration::from_millis(250);
+
 const SCRIPT: &str = "waja-script.sh";
 
 /// A bash in a pseudo-terminal. It is busy from a command until its prompt comes back.
@@ -59,6 +73,11 @@ pub struct Shell {
     /// Whole lines, cleaned, for the model.
     text: RefCell<String>,
     busy: Cell<bool>,
+    /// The process group that was last seen in front of the terminal, and since when it is there.
+    front: Cell<(Pid, Instant)>,
+    /// The process group that was in front when the last prompt came: the shell, or one that was
+    /// started inside it, such as `bash --norc`, which shows the same prompt.
+    asking: Cell<Pid>,
     status: RefCell<String>,
     code: Cell<Option<i32>>,
 }
@@ -107,6 +126,8 @@ impl Shell {
             pending: RefCell::new(String::new()),
             text: RefCell::new(String::new()),
             busy: Cell::new(true),
+            front: Cell::new((pid, Instant::now())),
+            asking: Cell::new(pid),
             status: RefCell::new("0".into()),
             code: Cell::new(None),
         })
@@ -140,9 +161,107 @@ impl Shell {
         Ok(())
     }
 
+    /// Ctrl+C for what runs, if anything does: for the program in front, and for the shell, which
+    /// would go on to the next command otherwise. A script with a trap of its own may go on.
+    pub async fn interrupt(&self) -> Result<()> {
+        self.absorb();
+        if !self.busy() || self.exited().is_some() {
+            return Ok(());
+        }
+        if self.in_front_for(YOUNG) {
+            return self.ctrl_c();
+        }
+        // The shell is between two commands, or has only just started a program, which puts itself in
+        // front of the terminal. A shell that gives up in the middle of this loses the terminal to the
+        // program, and ends. So the program is waited for; in a row of short ones the shell is held
+        // until what it has started last is there.
+        let began = Instant::now();
+        while !self.in_front_for(STEADY) && began.elapsed() < SETTLE {
+            std::thread::sleep(STEP);
+        }
+        if self.in_front_for(STEADY) {
+            self.ctrl_c()?;
+        } else {
+            // a shell around it is held first and let go last, or it would take it for a stopped job
+            self.signal(kill_process, Signal::STOP);
+            self.signal_inner(kill_process, Signal::STOP);
+            std::thread::sleep(SETTLE);
+            let sent = self.ctrl_c();
+            self.signal_inner(kill_process, Signal::CONT);
+            self.signal(kill_process, Signal::CONT);
+            sent?;
+        }
+        // a program that had not begun yet did not hear of it
+        let began = Instant::now();
+        while self.busy() && self.exited().is_none() && began.elapsed() < WATCH {
+            if self.in_front_for(YOUNG) {
+                return self.ctrl_c();
+            }
+            tokio::time::sleep(LOOK).await;
+            self.absorb();
+        }
+        Ok(())
+    }
+
+    /// Ctrl+C in the terminal, which its front hears, and the same for the process group of the shell
+    /// that runs the script: the shell and the shells of its substitutions.
+    fn ctrl_c(&self) -> Result<()> {
+        self.signal(kill_process_group, Signal::INT);
+        self.signal_inner(kill_process_group, Signal::INT);
+        self.send("\x03")
+    }
+
+    /// The shell that runs the script: the one whose prompt came last, if it is still there. Its
+    /// number is surely that of a shell in this terminal while it belongs to the session of ours.
+    fn asking(&self) -> Pid {
+        let asking = self.asking.get();
+        let ours = self.exited().is_none() && rustix::process::getsid(Some(asking)) == Ok(self.pid);
+        if ours { asking } else { self.pid }
+    }
+
+    /// Signals the shell, or with `kill_process_group` its process group. The number is its own until
+    /// its end was taken note of.
+    fn signal(&self, kill: Kill, signal: Signal) {
+        if self.exited().is_none() {
+            let _ = kill(self.pid, signal);
+        }
+    }
+
+    /// As [`Shell::signal`], for the shell inside this one that runs the script, if there is one.
+    fn signal_inner(&self, kill: Kill, signal: Signal) {
+        let asking = self.asking();
+        if asking != self.pid {
+            let _ = kill(asking, signal);
+        }
+    }
+
+    /// Whether a program is in front of the terminal, the same one for at least this long.
+    fn in_front_for(&self, long: Duration) -> bool {
+        let (group, since) = self.look();
+        group != self.asking() && since.elapsed() >= long
+    }
+
+    /// The process group in front of the terminal, and since when it is known to be there: the shell
+    /// itself when none is.
+    fn look(&self) -> (Pid, Instant) {
+        let group = self
+            .master
+            .borrow()
+            .as_ref()
+            .and_then(|master| rustix::termios::tcgetpgrp(master).ok())
+            .unwrap_or(self.pid);
+        let (known, since) = self.front.get();
+        if group == known {
+            return (known, since);
+        }
+        self.front.set((group, Instant::now()));
+        self.front.get()
+    }
+
     /// Take in what arrived, without waiting: whole lines are kept for the model, the last
     /// unfinished one is checked for the prompt. True when any bytes came.
     pub fn absorb(&self) -> bool {
+        self.look();
         let (came, got) = self.read();
         let mut pending = self.pending.borrow_mut();
         let joined = std::mem::take(&mut *pending) + &came;
@@ -159,6 +278,7 @@ impl Shell {
         *pending = match self.prompt.captures(&tail) {
             Some(found) => {
                 self.busy.set(false);
+                self.asking.set(self.look().0);
                 *self.status.borrow_mut() = found[1].to_string();
                 tail[..found.get(0).map_or(0, |m| m.start())].to_string()
             }
@@ -241,13 +361,15 @@ impl Shell {
         self.code.get()
     }
 
-    /// The folder the shell is in now, with its links resolved. The system tells it, so nothing that
-    /// was printed here or set in the shell can change it. `None` when the shell or the folder is gone.
+    /// The folder that what is in front of the terminal is in now, with its links resolved: the shell,
+    /// or a program or another shell that it runs. The system tells it, so nothing that was printed
+    /// here or set in a shell can change it. `None` when the system does not tell, as for a program of
+    /// another user, and when the shell or the folder is gone.
     pub fn folder(&self) -> Option<PathBuf> {
         if self.exited().is_some() {
             return None;
         }
-        folder(self.pid)
+        folder(self.look().0)
     }
 
     /// End the shell and what runs in front of its terminal, see [`close_all`].
@@ -351,24 +473,17 @@ impl<'a> Closing<'a> {
     /// with its program gone, it would go on to the next command.
     fn hang_up(&mut self) {
         let new = self.look();
-        self.signal_shell(Signal::HUP);
+        self.shell.signal(kill_process, Signal::HUP);
         if let Some(group) = new {
-            let _ = rustix::process::kill_process_group(group, Signal::HUP);
+            let _ = kill_process_group(group, Signal::HUP);
         }
     }
 
     fn kill(&mut self) {
         self.look();
-        self.signal_shell(Signal::KILL);
+        self.shell.signal(kill_process, Signal::KILL);
         for group in &self.front {
-            let _ = rustix::process::kill_process_group(*group, Signal::KILL);
-        }
-    }
-
-    /// The number of the shell is its own until its end was taken note of.
-    fn signal_shell(&self, signal: Signal) {
-        if self.shell.exited().is_none() {
-            let _ = rustix::process::kill_process(self.shell.pid, signal);
+            let _ = kill_process_group(*group, Signal::KILL);
         }
     }
 

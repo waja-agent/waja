@@ -2,6 +2,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use tokio::time::timeout;
 use waja_pty::{Followed, RUN, Shell, Spawn, TIMEOUT_HINT, Timers, clean, close_all, follow, marker};
 use waja_util::{Cancel, TempDir};
 
@@ -214,6 +215,164 @@ fn an_interrupt_stops_the_command_and_the_shell_lives_on() {
         assert_eq!(stopped.ok, Some(false));
         let after = run(&shell, "echo ok", RUN).await;
         assert_eq!((after.text.as_str(), after.ok), ("ok", Some(true)));
+        shell.close();
+    });
+}
+
+/// Scripts of several commands. Each makes the file `up`, then runs for long, and would make `later`
+/// behind that.
+const SCRIPTS: &[(&str, &str)] = &[
+    ("a list", "touch up; sleep 30; touch later"),
+    ("after a command that went well", "touch up && sleep 30 && touch later"),
+    ("after one that failed", "touch up; sleep 30 || touch later"),
+    (
+        "a loop",
+        "for i in 1 2 3; do touch up; sleep 30; touch later; done; touch later",
+    ),
+    (
+        "a loop that waits",
+        "until false; do touch up; sleep 30; touch later; done",
+    ),
+    ("a function", "f() { touch up; sleep 30; touch later; }; f; touch later"),
+    ("a subshell", "(touch up; sleep 30; touch later); touch later"),
+    ("a pipeline", "touch up; sleep 30 | cat; touch later"),
+    (
+        "a loop in a pipeline",
+        "for i in 1 2; do touch up; sleep 30; touch later; done | cat; touch later",
+    ),
+    ("a substitution", "x=$(touch up; sleep 30; touch later); touch later"),
+    (
+        "several lines",
+        "touch up\nif true\nthen\n  sleep 30\nfi\ntouch later\ntouch later",
+    ),
+    ("no program at all", "touch up; while :; do :; done; touch later"),
+    (
+        "a row of short programs",
+        "touch up; for i in {1..10000}; do /bin/echo; done; touch later",
+    ),
+    // it ends well when it is interrupted, so nothing tells the shell of that
+    (
+        "a program with a trap",
+        "sh -c 'trap \"exit 0\" INT; touch up; while :; do sleep 0.01; done'; touch later",
+    ),
+];
+
+/// Interrupts each of [`SCRIPTS`] `tries` times in this shell, which has the variable `X`.
+async fn interrupted(shell: &Shell, folder: &Path, tries: usize) {
+    let file = |name: &str| folder.join(name);
+    for (what, script) in SCRIPTS.iter().copied().cycle().take(tries * SCRIPTS.len()) {
+        shell.run(script).unwrap();
+        shell.set_busy();
+        // at once, so also while the shell is between two commands
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !file("up").exists() {
+            assert!(Instant::now() < deadline, "it does not run: {what}");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        shell.interrupt().await.unwrap();
+        let ended = timeout(Duration::from_secs(10), follow(shell, RUN, &Cancel::new())).await;
+        assert!(ended.is_ok(), "it goes on: {what}");
+        assert!(!file("later").exists(), "the next command ran: {what}");
+        let after = run(shell, "echo $X in ${PWD##*/}", RUN).await;
+        assert_eq!((after.text.as_str(), after.ok), ("kept in here", Some(true)), "{what}");
+        assert_eq!(shell.folder().as_deref(), Some(folder), "{what}");
+        std::fs::remove_file(file("up")).unwrap();
+    }
+}
+
+#[test]
+fn an_interrupt_ends_the_whole_script_and_the_shell_lives_on() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    let here = std::fs::canonicalize(home.path()).unwrap().join("here");
+    std::fs::create_dir(&here).unwrap();
+    block_on(async {
+        let shell = ready(home.path()).await;
+        run(&shell, "cd here; X=kept", RUN).await;
+        interrupted(&shell, &here, 5).await;
+        shell.close();
+    });
+}
+
+#[test]
+fn an_interrupt_reaches_a_shell_inside_the_shell() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    let here = std::fs::canonicalize(home.path()).unwrap().join("here");
+    std::fs::create_dir(&here).unwrap();
+    block_on(async {
+        let shell = ready(home.path()).await;
+        // it shows the prompt it was handed
+        run(&shell, "bash --noprofile --norc --noediting", RUN).await;
+        run(&shell, "cd here; X=kept", RUN).await;
+        interrupted(&shell, &here, 2).await;
+        let left = run(&shell, "exit; touch later", RUN).await;
+        assert!(shell.exited().is_none(), "{}", left.text);
+        let after = run(&shell, "echo $X in ${PWD##*/}", RUN).await;
+        let outer = home.path().file_name().unwrap().to_str().unwrap();
+        assert_eq!(after.text, format!("in {outer}"), "the shell around it");
+        shell.close();
+    });
+}
+
+#[test]
+fn an_interrupt_of_nothing_leaves_the_shell_alone() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    block_on(async {
+        let shell = ready(home.path()).await;
+        shell.run("true").unwrap();
+        shell.set_busy();
+        tokio::time::sleep(Duration::from_millis(200)).await; // it has ended, and nobody looked yet
+        shell.interrupt().await.unwrap();
+        assert!(!shell.busy());
+        assert_eq!(shell.status(), "0", "no Ctrl+C at the prompt");
+        shell.close();
+        shell.interrupt().await.unwrap();
+    });
+}
+
+#[test]
+fn a_script_with_a_trap_of_its_own_may_go_on() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    block_on(async {
+        let shell = ready(home.path()).await;
+        shell
+            .run("trap 'echo cleaned' INT; sh -c 'touch up; exec sleep 30'; touch later; trap - INT")
+            .unwrap();
+        shell.set_busy();
+        until(|| home.path().join("up").exists(), "it runs").await;
+        shell.interrupt().await.unwrap();
+        let ended = follow(&shell, RUN, &Cancel::new()).await.expect("not cancelled");
+        assert!(ended.text.contains("cleaned"), "{}", ended.text);
+        assert!(home.path().join("later").exists());
+        shell.close();
+    });
+}
+
+#[test]
+fn the_folder_is_that_of_the_program_in_front() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    let here = std::fs::canonicalize(home.path()).unwrap();
+    std::fs::create_dir(here.join("docs")).unwrap();
+    block_on(async {
+        let shell = ready(home.path()).await;
+        run(&shell, "bash --noprofile --norc --noediting", RUN).await;
+        assert_eq!(shell.folder().as_ref(), Some(&here));
+        run(&shell, "cd docs", RUN).await;
+        assert_eq!(shell.folder(), Some(here.join("docs")), "a shell inside the shell");
+        run(&shell, "exit", RUN).await;
+        assert_eq!(shell.folder().as_ref(), Some(&here));
+
+        shell.run("(cd docs; touch up; read x)").unwrap();
+        shell.set_busy();
+        until(|| here.join("docs/up").exists(), "it runs").await;
+        assert_eq!(shell.folder(), Some(here.join("docs")), "what an input goes to");
+        shell.send("\n").unwrap();
+        follow(&shell, RUN, &Cancel::new()).await.expect("not cancelled");
+        assert_eq!(shell.folder().as_ref(), Some(&here));
+
+        // the first of a pipeline gives the group its number, and here it is gone
+        shell.run("true | (cd docs; sleep 30)").unwrap();
+        shell.set_busy();
+        until(|| shell.folder().is_none(), "nobody can tell").await;
         shell.close();
     });
 }

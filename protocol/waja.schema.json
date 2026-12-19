@@ -46,7 +46,7 @@
             "tool": { "type": "string" },
             "args": { "type": "object" },
             "cwd": {
-              "description": "The folder in which the call would run now. For the tool terminal it is the folder its session is in, which an earlier cd may have changed, or the one a new session starts in. It is empty when nobody can tell. A cd inside the command itself is not followed.",
+              "description": "The folder in which the call would run now. For the tool terminal it is the folder of what is in front in its session, the shell, which an earlier cd may have moved, or a program that gets the input; or the one a new session starts in. It is empty when the folder is not known. A cd inside the command itself is not followed, and it says nothing about where ssh and the like run something.",
               "type": "string" },
             "reason": { "$ref": "#/$defs/reason" },
             "member": { "type": "integer" } } } } },
