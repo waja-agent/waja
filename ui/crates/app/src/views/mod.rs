@@ -8,6 +8,7 @@ pub mod question;
 pub mod setup;
 mod sheet;
 mod side;
+pub mod still;
 mod sure;
 mod talk;
 pub mod window;

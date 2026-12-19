@@ -16,7 +16,7 @@ use crate::look::{self, Ground, Look, radius};
 use crate::shell::{Action, Page};
 use crate::words;
 
-const WIDE: f32 = 232.0;
+pub(super) const WIDE: f32 = 232.0;
 
 /// At the side of a wide window.
 pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
@@ -232,6 +232,18 @@ fn entries(s: &Screen) -> Vec<Entry> {
     new.chain(kept).collect()
 }
 
+/// Which row is that of the chat that is shown, and how it is called.
+pub fn shown_row(s: &Screen) -> Option<(usize, String)> {
+    let slot = s.shell.shown()?;
+    let new = s.shell.unlisted();
+    if let Some(n) = new.iter().position(|chat| chat.slot == slot) {
+        return Some((n, format!("new-{slot}")));
+    }
+    let id = s.shell.chat(slot)?.id.as_ref()?;
+    let n = s.shell.list().iter().position(|item| item.id == *id)?;
+    Some((new.len() + n, format!("chat-{id}")))
+}
+
 fn list(s: &Screen, on: &Ground, dark: bool) -> El {
     let entries: Rc<[Entry]> = entries(s).into();
     let shown = entries
@@ -247,6 +259,7 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
         .w_full()
         .focus_group()
         .growth(GrowthSpec::default())
+        .scroll_anchor_off_top() // at the top what is new is seen at once
         .virtual_rows(
             entries.len(),
             44.0,
@@ -287,7 +300,7 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry) -> El {
         .font(look::TEXT)
         .color(on.ink)
         .truncate_middle()
-        .help_when_truncated(&entry.title)
+        .help_when_truncated(parts::loose(&entry.title))
         .w_full();
     let (id, slot) = (entry.id.clone(), entry.slot);
     let mut chat = row()
@@ -319,9 +332,20 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry) -> El {
                 .child(title)
                 .children(entry.does.map(|does| sign(on, does))),
         );
+    if entry.is_shown {
+        chat = chat
+            .on_visible(|s: &mut Screen, seen: bool, tx: &mut Tx| {
+                s.row_is_seen = seen;
+                tx.live_only();
+            })
+            .on_unmount(|s: &mut Screen, tx: &mut Tx| {
+                s.row_is_seen = false;
+                tx.live_only();
+            });
+    }
     if let Some(id) = entry.id.clone() {
         chat = chat.on_secondary_press(move |s: &mut Screen, at: PointerPress, _: &mut Tx| {
-            s.open_menu(id.clone(), Place::List, Some(at));
+            s.opens_menu(id.clone(), Place::List, Some(at));
         });
     }
     chat

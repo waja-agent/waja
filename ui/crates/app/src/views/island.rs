@@ -6,14 +6,15 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::{
-    Color, Cx, El, IntoTextStr, Key, KeyEvent, Live, LiveRegion, Mods, PointerButton, PresentedOutcome, ScrollSpec,
-    Spring, TextEdit, Transition, Tx, col, el, row, text,
+    Color, Cx, El, IntoTextStr, Key, KeyEvent, Live, LiveRegion, Mods, PresentedOutcome, ScrollSpec, Spring, TextEdit,
+    Transition, Tx, col, el, row, text,
 };
 use rune_kit::{ScrollBar, TextInput};
 use waja_protocol::Allow;
 
 use super::parts::{self, Kind, icons};
 use super::question;
+use super::still::{self, Knows, Still};
 use crate::card::{Act, Again, Card, Mark, Panel, Question, Said, Waits, Working};
 use crate::chat::{From, Slot};
 use crate::island::{Island, Touch};
@@ -136,9 +137,9 @@ pub struct IslandScreen {
     pub real_notch: bool,
     /// Whether it was told that they type.
     typing: bool,
-    /// Whether the mouse last went down before the question took a press. Then it does not count when it
-    /// is let go.
-    early: bool,
+    /// The buttons that answer, and whether somebody looks where they are drawn.
+    still: Still,
+    watches: bool,
     /// The clock of the host, if it has one of its own.
     clock: Option<Rc<dyn Fn() -> f64>>,
     /// Whether there is no room yet for what is to be shown, and what that is.
@@ -148,7 +149,7 @@ pub struct IslandScreen {
     /// Rune writes here where each frame draws the island.
     drawn: Live<Rect>,
     /// Whether the user wants nothing to move. Only who draws is told.
-    still: Cell<bool>,
+    reduced: Cell<bool>,
     look: Ground,
     tell: Tell,
 }
@@ -165,13 +166,14 @@ impl IslandScreen {
             notch,
             real_notch,
             typing: false,
-            early: false,
+            still: Still::default(),
+            watches: false,
             clock: None,
             holds: false,
             next: None,
             growth: None,
             drawn: Live::new([0.0, 0.0, notch.0, notch.1]),
-            still: Cell::new(false),
+            reduced: Cell::new(false),
             look: look::theme(true).island, // it is the same in both
             tell,
         }
@@ -180,6 +182,12 @@ impl IslandScreen {
     /// With the clock of the host, so that both count the same seconds.
     pub fn clock(mut self, clock: Rc<dyn Fn() -> f64>) -> IslandScreen {
         self.clock = Some(clock);
+        self
+    }
+
+    /// The same for a picture.
+    pub fn of_a_picture(mut self) -> IslandScreen {
+        self.still = Still::of_a_picture();
         self
     }
 
@@ -211,6 +219,7 @@ impl IslandScreen {
         (self.card, self.ready) = (shown.card, shown.ready);
         (self.called, self.covers) = (shown.called, shown.covers);
         tx.animated(); // also when it was not the user who brought it about
+        self.watch(tx);
         if before == self.now {
             return;
         }
@@ -234,6 +243,29 @@ impl IslandScreen {
             PresentedOutcome::Presented(_) => (s.tell)(Told::Drawn(ask)),
             PresentedOutcome::Discarded => Self::tell_drawn(ask, tx),
         });
+    }
+
+    /// Looks after each frame where the buttons of the question are drawn, until they stand. Nothing
+    /// moves them then before something else is shown.
+    fn watch(&mut self, tx: &mut Tx) {
+        if self.watches || !matches!(self.now, Island::Ask { .. }) {
+            return;
+        }
+        self.watches = true;
+        tx.after_presented(|s: &mut IslandScreen, outcome, tx| {
+            s.watches = false;
+            if outcome == PresentedOutcome::Discarded || !s.stands(tx) {
+                s.watch(tx);
+            }
+            tx.live_only();
+        });
+    }
+
+    /// Whether the buttons have stood long enough where they are drawn now.
+    fn stands(&mut self, tx: &Tx) -> bool {
+        let now = self.now(tx);
+        self.still.look(now, now, |_, _| false); // nothing ever lies over the island
+        self.still.rests(now)
     }
 
     /// The app has taken this text out of the field. What was typed behind it meanwhile stays.
@@ -299,7 +331,7 @@ impl IslandScreen {
 
     /// Where the shape is, and how much of it is seen.
     pub fn grown(&self) -> Option<(Rect, f32)> {
-        Some(self.growth.as_ref()?.at(self.still.get()))
+        Some(self.growth.as_ref()?.at(self.reduced.get()))
     }
 
     fn grows(&mut self, stage: Stage, (wide, high): (f32, f32), window: Rect, screen: f32, tx: &mut Tx) {
@@ -393,12 +425,16 @@ impl IslandScreen {
 
     /// The user presses a button of the question: with the pointer, with a screen reader, or with a key
     /// when Tab has brought the ring to that button. Nothing else brings it there.
-    fn answer(&mut self, allow: Allow, tx: &Tx) {
-        let meant = if tx.by_keys() {
-            self.takes_keys()
-        } else {
-            tx.press_point().is_none() || !self.early
+    fn answer(&mut self, allow: Allow, tx: &mut Tx) {
+        let key = match allow {
+            Allow::Once => ONCE,
+            Allow::Turn => WHOLE_TURN,
+            Allow::No => REFUSE,
         };
+        if !self.stands(tx) {
+            self.watch(tx);
+        }
+        let meant = self.still.is_meant(key, self.now(tx), tx) && (self.takes_keys() || !tx.by_keys());
         if let (Card::Ask(question), true) = (&self.card, self.ready && meant)
             && question.open
         {
@@ -414,9 +450,9 @@ impl IslandScreen {
 }
 
 impl Growth {
-    fn lasts(&self, still: bool) -> f64 {
+    fn lasts(&self, reduced: bool) -> f64 {
         match self.stage {
-            Stage::Opens | Stage::Folds if still => FADES,
+            Stage::Opens | Stage::Folds if reduced => FADES,
             Stage::Opens => OPENS,
             Stage::Waits => COMES,
             Stage::Clears => CLEARS,
@@ -426,10 +462,10 @@ impl Growth {
     }
 
     /// Where it is, and how much of it is seen.
-    fn at(&self, still: bool) -> (Rect, f32) {
+    fn at(&self, reduced: bool) -> (Rect, f32) {
         match self.stage {
-            Stage::Opens if still => (self.window, self.over),
-            Stage::Opens | Stage::Folds if !still => (self.way(self.island, self.window), 1.0),
+            Stage::Opens if reduced => (self.window, self.over),
+            Stage::Opens | Stage::Folds if !reduced => (self.way(self.island, self.window), 1.0),
             Stage::Clears | Stage::Folds => (self.window, 1.0 - self.over),
             Stage::Opens | Stage::Waits | Stage::Covers => (self.window, 1.0),
         }
@@ -446,16 +482,16 @@ impl Growth {
 }
 
 /// Rune calls it at the beginning of each frame that the shape asks for. Nothing else needs it.
-pub fn poll(s: &mut IslandScreen, clock: f64, tx: &mut Tx) -> bool {
-    let still = s.still.get();
-    let clock = s.clock.as_ref().map_or(clock, |own| own());
+pub fn poll(s: &mut IslandScreen, _: f64, tx: &mut Tx) -> bool {
+    let (reduced, clock) = (s.reduced.get(), s.now(tx));
     let Some(growth) = &mut s.growth else { return false };
-    let lasts = growth.lasts(still);
+    let lasts = growth.lasts(reduced);
     let left = lasts - (clock - *growth.since.get_or_insert(clock));
     growth.over = (1.0 - left / lasts).clamp(0.0, 1.0) as f32;
     let stage = growth.stage;
     if left <= 0.0 {
         s.stage_is_over(stage);
+        s.watch(tx); // a question that came meanwhile has its buttons now
     }
     let waits = matches!(stage, Stage::Waits | Stage::Covers) && left > 0.0;
     if s.growth.is_some() {
@@ -468,6 +504,7 @@ pub fn poll(s: &mut IslandScreen, clock: f64, tx: &mut Tx) -> bool {
 /// Enter: an Enter that was on its way to the field must not press what comes up there. So Enter
 /// answers a question here, and only with the button that has the keyboard.
 pub fn on_key(s: &mut IslandScreen, event: &KeyEvent, tx: &mut Tx) -> bool {
+    still::stray_key(s, event, tx);
     let asks = matches!(s.now, Island::Ask { .. });
     let panel = s.now == Island::Panel;
     match &event.key {
@@ -517,9 +554,9 @@ pub fn canvas(notch: (f32, f32)) -> (f32, f32) {
 /// It hangs in the middle of the upper edge of the window.
 pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
     let window = el().w_full().h_full();
-    s.still.set(cx.is_reduced_motion());
+    s.reduced.set(cx.is_reduced_motion());
     if let Some(growth) = &s.growth {
-        let ([x, y, wide, high], seen) = growth.at(s.still.get());
+        let ([x, y, wide, high], seen) = growth.at(s.reduced.get());
         let round = growth.way([0.0, 0.0, 14.0, 14.0], [WINDOW_ROUND; 4]);
         let shape = el().key("grows").absolute(x, y).size(wide, high).corners(round);
         let shape = shape.fill(s.look.paper).opacity(seen).a11y_hidden();
@@ -565,13 +602,23 @@ pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
         .drawn_rect_into(&s.drawn)
         // the shadow lies outside of what is cut
         .child(col().w_full().max_h(high).clip_corners(corners).child(body.build()));
-    island = if matches!(s.now, Island::Ask { .. }) {
-        island.on_any_press(|s: &mut IslandScreen, _: PointerButton, _, _: &mut Tx| s.early = !s.ready)
-    } else {
-        island.on_press(|s: &mut IslandScreen| s.touch(Touch::Press))
-    };
+    island = still::hears::<IslandScreen>(island);
+    if !matches!(s.now, Island::Ask { .. }) {
+        island = island.on_press(|s: &mut IslandScreen| s.touch(Touch::Press));
+    }
     // folded it is one button; else it holds some, and they are found only in a group
-    window.child(island.role(if folded { "button" } else { "group" }))
+    let island = island.role(if folded { "button" } else { "group" });
+    still::hears_keys::<IslandScreen>(window.child(island))
+}
+
+impl Knows for IslandScreen {
+    fn still(&mut self) -> &mut Still {
+        &mut self.still
+    }
+
+    fn now(&self, tx: &Tx) -> f64 {
+        self.clock.as_ref().map_or_else(|| tx.clock(), |clock| clock())
+    }
 }
 
 /// The state, in the words of a screen reader.
@@ -847,11 +894,11 @@ impl Body<'_> {
 
     fn answers(&self, question: &Question) -> El {
         let button = |key: &str, kind: Kind, name: &str, allow: Allow| {
-            parts::button(self.on, kind, name)
+            let button = parts::button(self.on, kind, name)
                 .off(!question.open)
                 .on_press(move |s: &mut IslandScreen, tx: &mut Tx| s.answer(allow, tx))
-                .build()
-                .key(key)
+                .build();
+            self.s.still.watch::<IslandScreen>(button, key.into(), None)
         };
         let once = button(ONCE, Kind::Answer, words::ALLOW_ONCE, Allow::Once).grow(1.0);
         let refuse = button(REFUSE, Kind::Plain, words::REFUSE, Allow::No);

@@ -50,6 +50,7 @@ pub fn page(s: &Screen, look: &Look, width: f32) -> El {
         .focusable(true)
         .tab_index(-1)
         .scroll(ScrollSpec { stick_bottom: false })
+        .drawn_rect_into(&s.view)
         .child(all)
         .scroll_bar_styled(on.bar())
 }
@@ -83,6 +84,6 @@ fn question(s: &Screen, look: &Look, chat: &Chat, ask: &Ask) -> Option<El> {
             .items_start()
             .gap(4.0)
             .child(name)
-            .child(talk::asks(look, &question)),
+            .child(talk::asks(s, look, &question)),
     )
 }

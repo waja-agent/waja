@@ -329,7 +329,8 @@ fn shortcut(s: &mut Screen) {
 }
 
 /// Rune calls it at the time that was asked for, and when the window is drawn.
-fn poll(s: &mut Screen, _: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut Screen, clock: f64, tx: &mut Tx) -> bool {
+    window::poll(s, clock, tx);
     let Some((shell, glass)) = glass(s) else {
         return false;
     };
@@ -405,8 +406,10 @@ impl Glass {
                         s.link_not_opened();
                     }
                 };
-                // Rune too takes addresses of the web and of mail only
-                drop(tx.open_url_then(&url, told));
+                // Rune may refuse it at once, and then it never tells
+                if tx.open_url_then(&url, told).is_err() {
+                    self.app.update(|s, _| s.link_not_opened());
+                }
             }
             Do::AskToTerminal(slot) => self.app.update(move |s, _| s.ask_to_terminal(slot)),
             Do::AskToQuit(working) => self.app.update(move |s, _| s.ask_to_quit(working)),

@@ -409,6 +409,22 @@ pub fn honest(text: &str) -> String {
     plain(text).0
 }
 
+/// The words of a tip. Rune breaks its lines only between words and draws a longer word out of the
+/// window, so here each letter may be the last of its line. What belongs to one before it stays there.
+pub fn loose(text: &str) -> String {
+    let part = |c: char| c.is_ascii_graphic() || c.is_alphanumeric();
+    let mut loose = String::with_capacity(text.len() * 2);
+    let mut before = ' ';
+    for c in text.chars() {
+        if part(before) && part(c) && !is_mark(c) && c != '\u{e33}' {
+            loose.push('\u{200b}');
+        }
+        loose.push(c);
+        before = c;
+    }
+    loose
+}
+
 /// How many characters of a command are measured, for the tests.
 #[doc(hidden)]
 pub fn measured(command: &str) -> usize {

@@ -13,6 +13,7 @@ use waja_app::chat::From;
 use waja_app::port::{Incoming, Secret};
 use waja_app::shell::{Action, Event, Page, Settings, Shell};
 use waja_app::views::island::{self, FADES, FOLDS, IslandScreen, OPENS, Rect, grow};
+use waja_app::views::island_scenes;
 use waja_app::{look, words};
 use waja_desktop::desk::{Desk, Do};
 use waja_desktop::keep::{self, Kept};
@@ -89,6 +90,16 @@ impl Shape {
         std::mem::take(&mut self.told.lock().unwrap())
     }
 
+    /// Draws a frame and brings it to the screen.
+    fn presents(&mut self, seconds: f64) {
+        self.island.frame(seconds);
+        let screen = self.island.core_mut();
+        for id in screen.take_after_presented() {
+            screen.answer_after_presented(id, rune::PresentedOutcome::Presented(None));
+        }
+        self.island.frame(0.0);
+    }
+
     /// Where the shape is, if there is one, and how much of it is seen.
     fn at(&self) -> Option<(Rect, f32)> {
         self.island.state.grown()
@@ -149,11 +160,7 @@ fn the_shape_covers_the_window_before_it_folds() {
     s.island.frame(0.0);
     assert_eq!(s.at(), Some((FRAME, 1.0)));
     assert!(s.told().is_empty(), "the window stays until the shape is over it");
-    let screen = s.island.core_mut();
-    for id in screen.take_after_presented() {
-        screen.answer_after_presented(id, rune::PresentedOutcome::Presented(None));
-    }
-    s.island.frame(0.0);
+    s.presents(0.0);
     assert_eq!(s.told(), ["Covered"]);
     s.island.frame(FOLDS / 2.0);
     let Some((half, _)) = s.at() else { panic!("it folds") };
@@ -174,6 +181,30 @@ fn a_shape_that_nobody_sees_still_closes_the_window() {
     }
     assert_eq!(s.told(), ["Covered", "Settled"]);
     assert_eq!(s.at(), None);
+}
+
+/// Its buttons are there only when the shape is gone, and the first press on one counts.
+#[test]
+fn a_question_that_came_meanwhile_is_answered_by_the_first_press() {
+    let mut s = Shape::new(false);
+    s.island.update(|s, tx| s.opens(FRAME, 1470.0, tx));
+    s.presents(0.1);
+    s.island.update(|s, tx| s.show(island_scenes::ask_short(), tx));
+    while s.at().is_some() {
+        s.presents(0.05);
+    }
+    for _ in 0..40 {
+        s.presents(0.05);
+    }
+    s.told();
+    let button = s.island.find_by_role("button", words::ALLOW_ONCE).expect("it is there");
+    let [x, y, w, h] = button.rect;
+    s.island.pointer_move(x + w / 2.0, y + h / 2.0);
+    s.island.pointer_down(x + w / 2.0, y + h / 2.0);
+    s.island.pointer_up(x + w / 2.0, y + h / 2.0);
+    s.presents(0.05);
+    let told = s.told();
+    assert!(told.iter().any(|told| told.contains("Answer")), "{told:?}");
 }
 
 #[test]

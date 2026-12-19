@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rune::{AppSpec, ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
+use rune::{AppSpec, ElementInfo, Env, Key, KeyEvent, Mods, PresentedOutcome, Runtime};
 use waja_app::card::{Again, Card, Mark, Panel};
 use waja_app::island::{Island, Touch};
 use waja_app::look;
@@ -46,9 +46,18 @@ impl Glass {
         self.settle();
     }
 
+    /// Draws a frame and brings it to the screen, as the overlay does.
+    fn frame(&mut self) {
+        self.rt.frame(1.0 / 60.0);
+        let screen = self.rt.core_mut();
+        for id in screen.take_after_presented() {
+            screen.answer_after_presented(id, PresentedOutcome::Presented(None));
+        }
+    }
+
     fn settle(&mut self) {
         for _ in 0..90 {
-            self.rt.frame(1.0 / 60.0);
+            self.frame();
         }
         assert!(!self.rt.animating(), "nothing moves for ever");
     }
@@ -458,6 +467,7 @@ fn each_button_gives_its_answer() {
         (words::ALLOW_TURN, "answer Turn"),
         (words::REFUSE, "answer No"),
     ] {
+        g.settle(); // a press that follows another one at once does not count
         g.rt.click_by_role("button", name);
         let told = g.told();
         assert!(!told.contains(&"Press".to_string()), "it is no click beside it");
@@ -497,6 +507,7 @@ fn a_question_that_is_not_ready_takes_no_press() {
     let told = g.told();
     assert!(!told.iter().any(|told| told.starts_with("answer")), "{told:?}");
     // the next one does
+    g.settle();
     g.rt.pointer_down(x, y);
     g.rt.pointer_up(x, y);
     g.rt.frame(1.0 / 60.0);

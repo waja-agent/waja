@@ -195,6 +195,40 @@ fn a_text_and_an_answer_go_the_whole_way_from_the_window() {
     );
 }
 
+/// Who closes the window over a question and opens it again has not seen it for a while.
+#[test]
+fn a_question_takes_no_press_as_the_window_opens() {
+    let in_window = |t: f64, what: Value| {
+        let mut event = json!({ "t": t, "window": WINDOW });
+        event.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+        event
+    };
+    let script = vec![
+        in_window(1.0, json!({ "type": "tap", "key": "message" })),
+        in_window(1.2, json!({ "type": "type", "text": "ลบ build" })),
+        in_window(1.5, json!({ "type": "key", "name": "Enter" })),
+        json!({ "t": 4.0, "window": WINDOW, "close_request": true }),
+        json!({ "t": 4.5, "shortcut": "alt+space" }),
+        json!({ "t": 5.5, "window": ISLAND, "type": "tap", "key": "open-app" }),
+    ];
+    let opens = || Some(Event::User(Action::Page(Page::Chat)));
+    let end = run(WINDOW, opens(), &json!(script), 6.5);
+    let once = end.keys.iter().find(|key| key.starts_with("once-"));
+    let once = once.unwrap_or_else(|| panic!("the question is still there: {:?}", end.words));
+    // the island becomes the window in the first moment
+    for (after, answers) in [(0.3, 0), (0.5, 0), (1.5, 1)] {
+        let press = in_window(5.5 + after, json!({ "type": "tap", "key": once }));
+        let script = [script.clone(), vec![press]].concat();
+        let end = run(WINDOW, opens(), &json!(script), 7.5);
+        let found = end
+            .sent
+            .iter()
+            .filter(|sent| matches!(sent, ToWaja::Answer { .. }))
+            .count();
+        assert_eq!(found, answers, "{after} seconds after it has opened");
+    }
+}
+
 /// A key that was typed and not sent is gone when the window is, and the app says whether it has its
 /// shortcut.
 #[test]
