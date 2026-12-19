@@ -2,6 +2,8 @@ mod chat;
 mod demo;
 mod drive;
 mod island;
+mod look;
+mod parts;
 mod port;
 mod shell;
 mod shell_random;

@@ -356,6 +356,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=9abba7e5047e649493a4cfd80df465f4b9054398#9abba7e5047e649493a4cfd80df465f4b9054398"
+dependencies = [
+ "rune",
+]
+
+[[package]]
 name = "rune-host"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=9abba7e5047e649493a4cfd80df465f4b9054398#9abba7e5047e649493a4cfd80df465f4b9054398"
@@ -434,8 +442,34 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=9abba7e5047e649493a4cfd80df465f4b9054398#9abba7e5047e649493a4cfd80df465f4b9054398"
 
 [[package]]
+name = "rune-kit"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=9abba7e5047e649493a4cfd80df465f4b9054398#9abba7e5047e649493a4cfd80df465f4b9054398"
+dependencies = [
+ "rune-kit-core",
+]
+
+[[package]]
+name = "rune-kit-core"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=9abba7e5047e649493a4cfd80df465f4b9054398#9abba7e5047e649493a4cfd80df465f4b9054398"
+dependencies = [
+ "procwatch",
+ "rune",
+ "rune-headless",
+ "rune-markdown",
+ "rune-motion",
+ "rune-unicode",
+]
+
+[[package]]
 name = "rune-layout"
 version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=9abba7e5047e649493a4cfd80df465f4b9054398#9abba7e5047e649493a4cfd80df465f4b9054398"
+
+[[package]]
+name = "rune-markdown"
+version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=9abba7e5047e649493a4cfd80df465f4b9054398#9abba7e5047e649493a4cfd80df465f4b9054398"
 
 [[package]]
@@ -967,6 +1001,7 @@ name = "waja-app"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "rune-kit",
  "serde_json",
  "waja-protocol",
 ]

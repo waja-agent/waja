@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 rune.workspace = true
+rune-kit.workspace = true
 waja-protocol.workspace = true
 
 [dev-dependencies]

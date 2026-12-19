@@ -1,0 +1,332 @@
+//! The colours, the type and the pictures of every state.
+
+use std::collections::BTreeSet;
+
+use rune::color::Color;
+use rune::{A11yAuditOptions, ElementInfo, Env, Runtime, TextStyle};
+use waja_app::look::{self, Ground, Look};
+use waja_app::views::parts::{Kind, State};
+use waja_app::views::window;
+use waja_app::{SCENES, Screen};
+
+/// The size of the pictures in `ui/shots/`.
+const PICTURE: (f32, f32) = (1280.0, 800.0);
+
+/// The contrast of WCAG 2 between two colours without transparency.
+fn contrast(a: Color, b: Color) -> f32 {
+    assert!(a.a >= 1.0 && b.a >= 1.0, "a colour one can look through: {a:?} {b:?}");
+    // `Color` holds linear light, which is what the formula wants.
+    let light = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn grounds(look: &Look) -> [(&'static str, &Ground); 4] {
+    [
+        ("window", &look.window),
+        ("panel", &look.panel),
+        ("asking", &look.asking),
+        ("island", &look.island),
+    ]
+}
+
+fn each_ground(mut f: impl FnMut(&str, &Ground)) {
+    for dark in [false, true] {
+        let look = look::theme(dark);
+        for (name, ground) in grounds(&look) {
+            f(&format!("{name}, {}", if dark { "dark" } else { "light" }), ground);
+        }
+    }
+}
+
+#[test]
+fn the_contrast_is_the_one_of_wcag() {
+    assert!((contrast(Color::BLACK, Color::WHITE) - 21.0).abs() < 0.001);
+    // the example everybody knows: the lightest grey that passes on white
+    let grey = contrast(Color::srgb(0x767676), Color::WHITE);
+    assert!((4.5..4.6).contains(&grey), "{grey}");
+}
+
+#[test]
+fn words_can_be_read_on_their_ground() {
+    let mut short = Vec::new();
+    each_ground(|name, on| {
+        let mut pair = |what: String, words: Color, ground: Color| {
+            let found = contrast(words, ground);
+            if found < 4.5 {
+                short.push(format!("{what} on {name}: {found:.2}"));
+            }
+        };
+        for (what, words) in [
+            ("ink", on.ink),
+            ("mute", on.mute),
+            ("voice", on.voice),
+            ("good", on.good),
+            ("bad", on.bad),
+        ] {
+            pair(what.to_string(), words, on.paper);
+            pair(format!("{what} in a field"), words, on.field);
+        }
+        for kind in Kind::ALL {
+            for state in [State::Rest, State::Hover, State::Pressed, State::Focus, State::Disabled] {
+                let (words, ground) = kind.colours(on, state);
+                pair(format!("{kind:?} button, {state:?}"), words, ground);
+            }
+        }
+        pair("the number of what waits".into(), on.on_wait, on.wait);
+    });
+    // "1 รอ" stands on the island in the colour of waiting itself
+    let island = look::theme(false).island;
+    let found = contrast(island.wait, island.paper);
+    if found < 4.5 {
+        short.push(format!("wait on the island: {found:.2}"));
+    }
+    assert!(short.is_empty(), "cannot be read: {short:#?}");
+}
+
+#[test]
+fn rings_and_lines_that_say_something_can_be_seen() {
+    each_ground(|name, on| {
+        for ground in [on.paper, on.field] {
+            let ring = contrast(on.kit.c.border_focus, ground);
+            assert!(ring >= 3.0, "the focus ring on {name}: {ring:.2}");
+        }
+        // a message in the queue has a dashed line around it, a question a line around "no"
+        let dash = contrast(on.mute, on.paper);
+        assert!(dash >= 3.0, "the dashed line on {name}: {dash:.2}");
+        let thumb = contrast(on.mute, on.field);
+        assert!(thumb >= 3.0, "the scroll bar of a command on {name}: {thumb:.2}");
+    });
+}
+
+#[test]
+fn the_island_is_black_and_the_same_in_both() {
+    let (light, dark) = (look::theme(false).island, look::theme(true).island);
+    assert_eq!(light.paper, Color::BLACK);
+    let colours = |g: &Ground| {
+        [
+            g.paper, g.ink, g.mute, g.field, g.line, g.voice, g.wait, g.on_wait, g.good, g.bad, g.button,
+        ]
+    };
+    assert_eq!(colours(&light), colours(&dark));
+    assert_eq!(light.kit.c.text_base, dark.kit.c.text_base);
+    assert!(
+        light.kit.dark && dark.kit.dark,
+        "parts of Rune are drawn for a dark ground too"
+    );
+}
+
+#[test]
+fn what_rune_draws_itself_has_our_colours() {
+    each_ground(|name, on| {
+        let c = &on.kit.c;
+        for (what, found, ours) in [
+            ("the page", c.bg_base, on.paper),
+            ("words", c.text_base, on.ink),
+            ("quiet words", c.text_muted, on.mute),
+            ("a field", c.layer_01, on.field),
+            ("lines", c.border_base, on.line),
+            ("the focus ring", c.border_focus, on.ink),
+            ("success", c.success.fg, on.good),
+            ("failure", c.danger.fg, on.bad),
+        ] {
+            assert_eq!(found, ours, "{what} on {name}");
+        }
+        assert!(
+            on.kit.text_short_of_floor().is_empty(),
+            "{name}: {:?}",
+            on.kit.text_short_of_floor()
+        );
+    });
+}
+
+#[test]
+fn no_size_of_type_is_below_13() {
+    for (name, style) in look::SIZES {
+        assert!(style.size >= 13.0, "{name}: {}", style.size);
+    }
+    assert!(look::SIZES.len() <= 6, "few sizes");
+    let ty = look::theme(false).window.kit.ty;
+    for style in [
+        ty.ui,
+        ty.ui_medium,
+        ty.ui_compact,
+        ty.small,
+        ty.small_medium,
+        ty.body,
+        ty.body_medium,
+        ty.text_small,
+        ty.text_small_medium,
+        ty.text_xsmall,
+        ty.text_xsmall_medium,
+        ty.mono,
+    ] {
+        assert!(style.size >= 13.0, "a size of Rune's parts: {style:?}");
+    }
+}
+
+/// The highest and the lowest ink of `text`, from the top of its line.
+fn ink(text: &str, style: TextStyle) -> (f32, f32) {
+    let [_, y, _, h] = rune::text::ink(text, style).expect("it draws something").bounds;
+    (y, y + h)
+}
+
+/// Two lines one above the other: what hangs below the first (ญู, ผู้, ฏิ) stays clear of what
+/// stands above the second (ปั้น, ที่), and the first line of a box is not cut at its top.
+#[test]
+fn thai_marks_have_room_above_and_below() {
+    let _fonts = rune::text::with_fonts(look::FONTS, look::FAMILIES);
+    for (name, style) in look::SIZES {
+        // code is never strong, but for the codes of what cannot be seen
+        let strong = (*name != "code").then(|| look::strong(*style));
+        for style in [Some(*style), strong].into_iter().flatten() {
+            let mut top = f32::MAX;
+            let mut bottom = f32::MIN;
+            for word in ["ปั้น", "น้ำ", "ผู้ใหญ่", "ที่นี่", "กตัญญู", "ฏิ", "ฝั่ง", "ฟื้น", "ฎุ"]
+            {
+                let (above, below) = ink(word, style);
+                top = top.min(above);
+                bottom = bottom.max(below);
+            }
+            let line = style.line_px();
+            assert!(top >= 0.0, "{name}: {top:.1} above the line");
+            assert!(bottom <= line, "{name}: {bottom:.1} of {line}");
+            let clear = line - (bottom - top);
+            assert!(clear >= 1.0, "{name}: {clear:.1} between two lines");
+        }
+    }
+}
+
+#[test]
+fn code_has_one_width_and_thai_behind_it() {
+    let _fonts = rune::text::with_fonts(look::FONTS, look::FAMILIES);
+    let wide = |text: &str, style: TextStyle| rune::text::measure(text, &[], style, None).0;
+    let (thin, broad) = (wide("iiiiiiii", look::CODE), wide("MMMMMMMM", look::CODE));
+    assert!((thin - broad).abs() < 0.01, "{thin} and {broad}");
+    let thai = "ที่นี่กตัญญู";
+    let ours = TextStyle {
+        family: rune::tok::Family::Sans,
+        ..look::CODE
+    };
+    let (in_code, in_text) = (wide(thai, look::CODE), wide(thai, ours));
+    assert!(
+        (in_code - in_text).abs() < 0.01,
+        "Thai in code comes from another font: {in_code} and {in_text}"
+    );
+}
+
+fn runtime(scene: fn(&mut Screen), dark: bool, size: (f32, f32)) -> Runtime<Screen> {
+    let mut screen = Screen::default();
+    scene(&mut screen);
+    let mut rt = window::spec()
+        .with_state(screen)
+        .headless_runtime(size, Env::new(dark, 2.0));
+    rt.frame(0.0);
+    rt
+}
+
+fn each_picture(mut f: impl FnMut(&str, Runtime<Screen>)) {
+    for (name, scene) in SCENES {
+        for dark in [false, true] {
+            let name = format!("{name}-{}", if dark { "dark" } else { "light" });
+            f(&name, runtime(*scene, dark, PICTURE));
+        }
+    }
+}
+
+#[test]
+fn every_scene_builds_in_both_themes() {
+    let mut grounds = Vec::new();
+    each_picture(|name, rt| {
+        let window = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("window"))
+            .unwrap_or_else(|| panic!("{name} has no window"));
+        assert_eq!(window.rect, [0.0, 0.0, PICTURE.0, PICTURE.1], "{name}");
+        grounds.push((name.to_string(), window.fill));
+        assert!(rt.elements().iter().any(|e| e.text.is_some()), "{name} says nothing");
+    });
+    let of = |dark: &str| -> BTreeSet<String> {
+        grounds
+            .iter()
+            .filter(|(name, _)| name.ends_with(dark))
+            .map(|(_, fill)| fill.hex())
+            .collect()
+    };
+    assert_eq!(of("light"), BTreeSet::from([look::theme(false).window.paper.hex()]));
+    assert_eq!(of("dark"), BTreeSet::from([look::theme(true).window.paper.hex()]));
+}
+
+/// What is really drawn, scene by scene: the sizes and the colours that a list could forget.
+#[test]
+fn every_scene_can_be_read_and_pressed() {
+    // "input" is the line of words in one of Rune's fields; what is pressed is the field around it,
+    // which has a test of its own.
+    let options = A11yAuditOptions::all().min_target_size(32.0).allow_key("input");
+    each_picture(|name, rt| {
+        let issues = rt.a11y_audit_with(&options);
+        assert!(issues.is_empty(), "{name}: {issues:#?}");
+        let all = rt.elements();
+        for e in &all {
+            let path = &e.path;
+            let within = |o: &ElementInfo| path.starts_with(&format!("{}/", o.path));
+            // the audit leaves out the words on a button, as a screen reader gets its name
+            if let (Some(words), Some(_)) = (e.text_color, &e.text) {
+                let ground = all
+                    .iter()
+                    .filter(|o| within(o))
+                    .filter_map(|o| o.effective_fill.filter(|f| f.a > 0.0))
+                    .next_back()
+                    .unwrap_or_else(|| panic!("{name}: {path} stands on nothing"));
+                let found = contrast(words, ground);
+                assert!(found >= 4.5, "{name}: {path} {:?}: {found:.2}", e.text);
+            }
+            if let Some(style) = &e.text_style {
+                assert!(style.size >= 13.0, "{name}: {path} has {} points", style.size);
+            }
+            assert!(!e.text_cut, "{name}: {path} is cut");
+            let [x, y, w, h] = e.rect;
+            let inside = x >= 0.0 && y >= 0.0 && x + w <= PICTURE.0 + 0.5 && y + h <= PICTURE.1 + 0.5;
+            let scrolled = all.iter().any(|o| o.clips && within(o));
+            assert!(inside || scrolled, "{name}: {path} is outside: {:?}", e.rect);
+        }
+        assert!(
+            rt.overflow_warnings().is_empty(),
+            "{name}: {:?}",
+            rt.overflow_warnings()
+        );
+    });
+}
+
+#[test]
+fn a_scene_is_the_same_every_time() {
+    for (name, scene) in SCENES {
+        let once = |size| {
+            let mut rt = runtime(*scene, true, size);
+            // later frames too: nothing moves by itself
+            rt.frame(0.5);
+            rt.frame(2.0);
+            (rt.accessibility_json().to_string(), format!("{:?}", rt.instances))
+        };
+        assert_eq!(once(PICTURE), once(PICTURE), "{name}");
+        let first = runtime(*scene, true, PICTURE);
+        assert_eq!(format!("{:?}", first.instances), once(PICTURE).1, "{name} moves");
+    }
+}
+
+/// `ui/scripts/shots.sh` draws them; whoever adds a scene adds its pictures.
+#[test]
+fn every_scene_has_its_pictures() {
+    let dir = format!("{}/../../shots", env!("CARGO_MANIFEST_DIR"));
+    let found: BTreeSet<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {dir}: {e}"))
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".png"))
+        .collect();
+    let wanted: BTreeSet<String> = SCENES
+        .iter()
+        .flat_map(|(name, _)| [format!("{name}-light.png"), format!("{name}-dark.png")])
+        .collect();
+    assert_eq!(found, wanted, "run ui/scripts/shots.sh");
+}

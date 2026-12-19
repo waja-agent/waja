@@ -1,0 +1,373 @@
+//! The colours, the type and the measures of all screens, and the theme of Rune's own parts made
+//! from them. No view names a colour by its value.
+
+use rune::tok::TextStyle;
+use rune::{Color, Cx, Shadow};
+use rune_kit::{
+    ButtonMetrics, BySize, FieldMetrics, IconButtonMetrics, Kit, MarkdownStyle, PaletteFocus, PaletteSeed, Radius,
+    ScrollBarStyle, StateColors,
+};
+
+/// The font of all words, in the program itself, so that the desktop and the web look alike.
+pub const FONTS: &[&[u8]] = &[include_bytes!("../assets/Anuphan.ttf")];
+/// The families for words and for code. Code is set in the monospaced font of the system, or in the
+/// one that comes with Rune on the web; neither has Thai, so ours stands behind it.
+pub const FAMILIES: (&str, &str) = ("Anuphan", "ui-monospace, IBM Plex Mono, Anuphan");
+
+// The sizes of type. A line is about one and a half times as high as its letters, which leaves room
+// for the vowels and tone marks of Thai above and below.
+
+/// Times, numbers, what explains something else.
+pub const SMALL: TextStyle = TextStyle::new(13.0, 400.0).lh(21.0);
+/// Everything that is read.
+pub const TEXT: TextStyle = TextStyle::new(15.0, 400.0).lh(24.0);
+/// The question or the answer on the island, the name of a card.
+pub const HEAD: TextStyle = TextStyle::new(19.0, 600.0).lh(30.0);
+/// The name of a page.
+pub const TITLE: TextStyle = TextStyle::new(28.0, 700.0).lh(44.0);
+/// Commands, paths and what programs say.
+pub const CODE: TextStyle = TextStyle::new(13.0, 400.0).mono().lh(20.0);
+
+pub const SIZES: &[(&str, TextStyle)] = &[
+    ("title", TITLE),
+    ("head", HEAD),
+    ("text", TEXT),
+    ("small", SMALL),
+    ("code", CODE),
+];
+
+/// The same size, for what matters more than its neighbours.
+pub const fn strong(style: TextStyle) -> TextStyle {
+    TextStyle { weight: 600.0, ..style }
+}
+
+/// How round the corners are.
+pub mod radius {
+    /// A row that can be chosen, a menu.
+    pub const ROW: f32 = 10.0;
+    /// A field, a command.
+    pub const FIELD: f32 = 12.0;
+    pub const CARD: f32 = 16.0;
+}
+
+/// `t` of the way from one colour to another, in even steps for the eye.
+pub(crate) fn toward(from: Color, to: Color, t: f32) -> Color {
+    let (a, b) = (from.to_oklab(), to.to_oklab());
+    Color::from_oklab(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t))
+}
+
+/// A ground and everything that is drawn on it. A part takes the ground it stands on, so the same
+/// button can be read in the window, in a question and on the island.
+#[derive(Clone, Debug)]
+pub struct Ground {
+    pub paper: Color,
+    pub ink: Color,
+    /// Words that matter less.
+    pub mute: Color,
+    /// What lies on the ground and holds something: a field, a command, a message.
+    pub field: Color,
+    /// Between two things. It never says anything by itself.
+    pub line: Color,
+    /// Only for what is heard and spoken.
+    pub voice: Color,
+    /// Only for what waits for the user, with `on_wait` for the words on it. It can be read as a
+    /// word itself on the island only.
+    pub wait: Color,
+    pub on_wait: Color,
+    /// Only for what has been done.
+    pub good: Color,
+    /// Only for what failed or cannot be undone.
+    pub bad: Color,
+    /// A button that is not the first choice, and the line around it where it lies on its own colour.
+    pub button: Color,
+    pub button_line: Option<Color>,
+    /// For the parts of `rune-kit`: `Markdown`, fields, menus, scroll bars.
+    pub kit: Kit,
+    pub markdown: MarkdownStyle,
+}
+
+impl Ground {
+    /// Tells Rune how to draw what it draws by itself. A view calls it before anything else: words
+    /// without a colour are in ink, and what has the keyboard has a ring.
+    pub fn begin<S>(&self, cx: &mut Cx<S>) {
+        cx.foreground(self.ink);
+        cx.focus_ring(2.0, 2.0, self.ink);
+    }
+
+    /// The bar of everything that scrolls.
+    pub fn bar(&self) -> ScrollBarStyle {
+        ScrollBarStyle::from_kit(&self.kit)
+            .thumb(toward(self.paper, self.ink, 0.45))
+            .thumb_hover(self.mute)
+    }
+
+    /// The ground of something under the pointer, and of something pressed.
+    pub(crate) fn touched(&self, ground: Color) -> Color {
+        toward(ground, self.ink, 0.05)
+    }
+
+    pub(crate) fn pressed(&self, ground: Color) -> Color {
+        toward(ground, self.ink, 0.09)
+    }
+}
+
+/// The colours of one ground, before Rune's theme is made from them.
+#[derive(Clone, Copy)]
+struct Colours {
+    paper: u32,
+    ink: u32,
+    mute: u32,
+    field: u32,
+    line: u32,
+    voice: u32,
+    good: u32,
+    bad: u32,
+    button: u32,
+    button_line: Option<u32>,
+}
+
+/// The same in every theme: it has to be known again at once.
+const WAIT: u32 = 0xffc53d;
+const ON_WAIT: u32 = 0x241a00;
+
+const LIGHT: Colours = Colours {
+    paper: 0xffffff,
+    ink: 0x1b1520,
+    mute: 0x665d6b,
+    field: 0xf6f1f5,
+    line: 0xe8e1e8,
+    voice: 0xc2185b,
+    good: 0x2c7a30,
+    bad: 0xb3261e,
+    button: 0xf6f1f5,
+    button_line: None,
+};
+
+const DARK: Colours = Colours {
+    paper: 0x18161a,
+    ink: 0xf4eff3,
+    mute: 0xaaa2af,
+    field: 0x231f27,
+    line: 0x322d36,
+    voice: 0xff6aa3,
+    good: 0x7fd483,
+    bad: 0xff8a80,
+    button: 0x231f27,
+    button_line: None,
+};
+
+/// Black, to be one with the notch.
+const ISLAND: Colours = Colours {
+    paper: 0x000000,
+    ink: 0xffffff,
+    mute: 0xb0a9b4,
+    field: 0x1c1a1f,
+    line: 0x2c2930,
+    button: 0x1c1a1f,
+    ..DARK
+};
+
+impl Colours {
+    /// What lies on the window: the menu at its side, a card.
+    const fn panel(self) -> Colours {
+        Colours {
+            paper: self.field,
+            field: self.paper,
+            button: self.paper,
+            ..self
+        }
+    }
+
+    /// A card that asks the user.
+    const fn asking(self, paper: u32, field: u32, line: u32) -> Colours {
+        Colours {
+            paper,
+            field,
+            line,
+            button: paper,
+            button_line: Some(self.mute),
+            ..self
+        }
+    }
+
+    fn ground(self, dark: bool) -> Ground {
+        let c = Color::srgb;
+        let mut on = Ground {
+            paper: c(self.paper),
+            ink: c(self.ink),
+            mute: c(self.mute),
+            field: c(self.field),
+            line: c(self.line),
+            voice: c(self.voice),
+            wait: c(WAIT),
+            on_wait: c(ON_WAIT),
+            good: c(self.good),
+            bad: c(self.bad),
+            button: c(self.button),
+            button_line: self.button_line.map(c),
+            kit: Kit::neutral(dark),
+            markdown: MarkdownStyle::neutral(dark),
+        };
+        on.kit = kit(&on);
+        on.markdown = markdown(&on);
+        on
+    }
+}
+
+/// The heights of what can be pressed. Our own buttons have two: 44, and 36 in a row.
+fn by_size<T>(of: impl Fn(f32) -> T) -> BySize<T> {
+    BySize {
+        mini: of(32.0),
+        small: of(32.0),
+        regular: of(36.0),
+        large: of(44.0),
+        extra_large: of(44.0),
+    }
+}
+
+/// Rune's parts in our colours, our type and our measures.
+fn kit(on: &Ground) -> Kit {
+    let seed = PaletteSeed {
+        bg: on.paper,
+        fg: on.ink,
+        accent: on.ink,
+    };
+    let mut kit = Kit::from_palette_focus(seed, PaletteFocus::Ink);
+    let c = &mut kit.c;
+    for (theirs, ours) in [
+        (&mut c.layer_01, on.field),
+        (&mut c.bg_button_neutral, on.button),
+        (&mut c.surface_weak, on.field),
+        (&mut c.text_muted, on.mute),
+        (&mut c.text_faint, on.mute),
+        (&mut c.text_weak, on.mute),
+        (&mut c.icon_muted, on.mute),
+        (&mut c.icon_faint, on.mute),
+        (&mut c.border_muted, on.line),
+        (&mut c.border_base, on.line),
+        (&mut c.border_weak, on.line),
+        (&mut c.border_strong, on.mute),
+    ] {
+        *theirs = ours;
+    }
+    let state = |fg: Color| StateColors {
+        bg: on.field,
+        fg,
+        border: on.line,
+        icon: fg,
+    };
+    c.success = state(on.good);
+    c.danger = state(on.bad);
+    c.warning = state(on.ink);
+    c.info = state(on.ink);
+    kit.elevation = kit.elevation.with_input(vec![Shadow {
+        spread: 1.0,
+        color: on.line,
+        inset: true,
+        ..Shadow::default()
+    }]);
+
+    let ty = &mut kit.ty;
+    (ty.ui, ty.ui_medium, ty.ui_compact) = (TEXT, strong(TEXT), TEXT);
+    (ty.body, ty.body_medium) = (TEXT, strong(TEXT));
+    (ty.small, ty.small_medium) = (SMALL, strong(SMALL));
+    (ty.text_small, ty.text_small_medium) = (SMALL, strong(SMALL));
+    (ty.text_xsmall, ty.text_xsmall_medium) = (SMALL, strong(SMALL));
+    ty.mono = CODE;
+
+    kit.radius = Radius {
+        xs: 4.0,
+        sm: 6.0,
+        md: radius::ROW,
+        lg: radius::FIELD,
+        xl: radius::CARD,
+    };
+    // Nothing to press is lower than 32 points, whatever size one of Rune's parts asks for.
+    kit.metrics.button = Some(by_size(|height| ButtonMetrics {
+        height,
+        padding_x: if height > 40.0 { 18.0 } else { 14.0 },
+        radius: height / 2.0,
+        icon: ICON,
+    }));
+    kit.metrics.icon_button = Some(by_size(|size| IconButtonMetrics {
+        size,
+        radius: size / 2.0,
+        icon: ICON,
+    }));
+    kit.metrics.field = Some(FieldMetrics {
+        height: 44.0,
+        large_height: 44.0,
+        padding_x: 14.0,
+        radius: radius::FIELD,
+        focus_width: 2.0,
+        focus_offset: 0.0,
+    });
+    kit
+}
+
+/// The width and height of an icon. There is one size, so there is one width of line.
+pub const ICON: f32 = 20.0;
+
+/// What a model writes. Colours mean something here, so code has none.
+fn markdown(on: &Ground) -> MarkdownStyle {
+    let style = MarkdownStyle::from_kit(&on.kit).heading_font(1, HEAD);
+    (2..=6)
+        .fold(style, |style, level| style.heading_font(level, strong(TEXT)))
+        .body_font(TEXT)
+        .heading_color(on.ink)
+        .strong_weight(600.0)
+        .code_block(on.field, on.line)
+        .code_block_font(CODE)
+        .code_block_radius(radius::FIELD)
+        .syntax_highlight(false)
+        .list(24.0, 4.0)
+}
+
+/// All the grounds for a light or a dark system.
+#[derive(Clone, Debug)]
+pub struct Look {
+    pub window: Ground,
+    /// The menu at the side, a card.
+    pub panel: Ground,
+    /// A card that waits for the user.
+    pub asking: Ground,
+    /// The same in both.
+    pub island: Ground,
+}
+
+pub fn theme(dark: bool) -> Look {
+    let (window, asking) = if dark {
+        (DARK, DARK.asking(0x3a2f12, 0x2a210b, 0x54461f))
+    } else {
+        (LIGHT, LIGHT.asking(0xfff3d1, 0xffffff, 0xeedfb0))
+    };
+    Look {
+        window: window.ground(dark),
+        panel: window.panel().ground(dark),
+        asking: asking.ground(dark),
+        island: ISLAND.ground(true),
+    }
+}
+
+/// Both looks, made once. Only a view knows whether the system is dark, and it can become so at any
+/// time, so the view takes the one of the moment.
+#[derive(Clone, Debug)]
+pub struct Looks {
+    light: Look,
+    dark: Look,
+}
+
+impl Default for Looks {
+    fn default() -> Looks {
+        Looks {
+            light: theme(false),
+            dark: theme(true),
+        }
+    }
+}
+
+impl Looks {
+    pub fn of(&self, dark: bool) -> &Look {
+        if dark { &self.dark } else { &self.light }
+    }
+}

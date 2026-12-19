@@ -1,9 +1,9 @@
 use rune::{Env, Runtime};
 use waja_app::views::window;
-use waja_app::{State, words};
+use waja_app::{Screen, words};
 
-fn runtime() -> Runtime<State> {
-    let mut rt = Runtime::new(State, window::window, window::SIZE, Env::new(false, 1.0));
+fn runtime() -> Runtime<Screen> {
+    let mut rt = Runtime::new(Screen::default(), window::window, window::SIZE, Env::new(false, 1.0));
     rt.frame(0.0);
     rt
 }
