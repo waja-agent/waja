@@ -1,12 +1,12 @@
 # M0 results
 
-Dated 2026-12-18. Three throwaway programs in `spikes/` (not in git) on an Apple M4 with macOS 27.2.1, Rust 1.100.1, Rune `9abba7e5047e649493a4cfd80df465f4b9054398`. What a person has to try is open and says so.
+Dated 2026-12-18. Three throwaway programs in `spikes/` (not in git) on an Apple M4 with macOS 27.2.1, Rust 1.100.1, Rune `9abba7e5047e649493a4cfd80df465f4b9054398`. The checks by hand were made by the user on 2026-12-19; what is still open says so.
 
 | | Question | Answer so far |
 | --- | --- | --- |
-| (a) | An island over the notch with Rune | measured parts pass; six checks by hand are open |
-| (b) | Thai speech to text in a child program | files pass; the microphone by hand is open |
-| (c) | The same page in a browser, in Thai | passes in Chromium 156; a real keyboard and Safari are open |
+| (a) | An island over the notch with Rune | passes, measured and by hand |
+| (b) | Thai speech to text in a child program | the microphone reaches a child program; one fault found and its cause proved; the fix was not tried with a real voice |
+| (c) | The same page in a browser, in Thai | passes, with a real keyboard too |
 
 ## (a) The island
 
@@ -19,7 +19,16 @@ Measured:
 
 Names that work: `App::windowless`, `App::accessory`, `App::overlay`, `OverlaySpec::{options, macos_level, on_key, on_focus, on_created}`, `OverlayHandle::{show, update, resize, set_input}`, `AppHandle::{place, open, update, take_shortcut_errors}`, `El::{hit, on_hover_change, on_press, motion, clip_x, clip_y, absolute}`.
 
-Open, for a person (`spikes/island/run.sh`): typing goes on in the app behind when the island appears (`on_focus(true)` comes at the start, and whether the panel takes the keyboard then is not known); typing Thai in the island while another app stays in front; clicks beside the island; above full screen apps and in every Space; holding and releasing the key; growing into the window.
+By hand, on 2026-12-19, all six pass:
+
+1. With the island on the screen, typing goes on in Notes.
+2. `ที่นี่ น้ำ กตัญญู ๑๒๓` typed into the island arrives whole, and Notes stays the app in front.
+3. Menus and windows beside the black shape take clicks while the island is large.
+4. The island is there and works above a full screen Safari and in every Space.
+5. Alt+Space shows that it is held and that it is released. The log has both, twice.
+6. Growing into the window and closing it runs smoothly, and the island stays.
+
+After nine minutes of use: 0.0% CPU at rest, 57 MB.
 
 ## (b) Speech
 
@@ -38,7 +47,27 @@ Model `icefall-asr-gigaspeech2-th-zipformer-2024-06-20`, int8, 2 threads, crate 
 
 To pin in M2 (SHA-256): `tokens.txt` `dd5fc99e7251a7dff28d459d812607c6dd4a3acfd248bdd8d869a5c251fc44f5`, `silero_vad.int8.onnx` `c36d490aff5ab924ca6c7aeec4d8f6bd3d22db6fa17611b9c5b17eae58ac3a20`. Those of the three model files are in the plan and match.
 
-Open, for a person (`spikes/speech/Waja Speech Test.app`): whether a child program gets the microphone, under which name macOS asks, and how well the model hears commands as they are spoken.
+By hand, on 2026-12-19, read aloud by the user with the built-in microphone, two runs of 60 s:
+
+- **A child program gets the microphone** of the app that started it: 1 channel, 48 kHz, highest level 0.12.
+- Decoding is fast here too: 8.2 s of speech in 178 to 185 ms.
+- Long Thai sentences come out nearly whole. Short words can turn into others, also into ones that change the meaning: ลบ became ครบ, คุณ became คน, เว้นราวสองวินาที became เป็นราว๒นาที.
+- English words inside Thai are weak: "Run" and "mac" were lost.
+- **The first word of nearly every piece was lost** (เปิดชีต became ชีส, หาไฟล์ became ไฟล์, ประโยค became โยค).
+
+Cause and fix of the last point, measured with six sentences of the system's Thai voice at the loudness of this microphone, cut by the voice detector as in the program:
+
+| What the model gets | First word right |
+| --- | --- |
+| the piece as the detector cuts it | 0 of 6 |
+| the 0.1 s before it too | 2 of 6 |
+| the 0.3 s before it too | 4 of 6 |
+| the 0.5 s before it too | 5 of 6 |
+| 0.3 s of silence ahead of the piece | 6 of 6 |
+
+So the sound is not cut off; the model needs a moment of silence before the first word.
+
+Open: the fix with a real voice, and under which name macOS asks for the microphone. Both belong to M2 and do not hold up M1b.
 
 ## (c) The web
 
@@ -50,11 +79,14 @@ One `view` in a program and in the browser, with Anuphan embedded.
 - Size of `app_bg.wasm`: 21.9 MB (8.5 MB with gzip) as it comes; 18.0 MB (7.0 MB) with the `--size` option; 16.2 MB (6.2 MB) with `--size` and only the features `accessibility`, `cpu-boot`, `layer-effects`, `partial-damage`, `retained-paint`, `text-edit`, `text-full`, `virtual-list`, `wgsl-compiler`. From this computer, as M4 plans it, the size does not matter; over a network it would.
 - **Turning features off breaks Thai without an error.** With that short list the lines break only at spaces and code loses its monospace font. The breaking of words in the browser comes with the feature `web-browser`, which is on by default.
 
-Open, for a person: a real Thai keyboard, Safari, pasting, and choosing a word with a double click.
+By hand, on 2026-12-19, in one browser (the page was loaded once; Safari was asked for): typing Thai with a real keyboard, Backspace, Enter, pasting, and choosing a word with a double click all pass.
 
 ## What it means for the plans
 
 - M1b Task 6 resizes the overlay: the notch at rest, the canvas when it is pointed at.
 - M1b needs one place with `unsafe` for the list of screens, or another source for it. The design said none is needed.
 - M1b starts with Rune's default features. Whoever turns one off looks at the pictures of a long Thai paragraph, in the browser too. The size of the web build gets a goal before M4.
-- Nothing measured so far speaks against Rune. The checks by hand decide.
+- Rune stays: the island and the web pass, measured and by hand. M1b can start.
+- M2 puts 0.3 s of silence ahead of every piece it gives to the model.
+- The approved design sends what was said as soon as the key is released. A wrong word can turn one command into another, so showing the text first is the safer way. The user decides this before M2 is planned in detail.
+- M2 needs a way for English words and names of programs, such as a list of the user's own words.
