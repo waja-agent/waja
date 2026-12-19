@@ -55,6 +55,8 @@ pub enum Touch {
     Escape,
     /// Whether they type in the field of the panel.
     Typing(bool),
+    /// What they typed in the panel was sent.
+    Sent,
     /// The big window opens.
     OpenedWindow,
 }
@@ -70,12 +72,20 @@ pub enum Fold {
     Ended(u64),
 }
 
+/// The pointer, while it is on the island.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pointer {
+    pub since: f64,
+    /// The turn whose work or end it found there or unfolded, with its [`Turn::id`].
+    pub found: Option<u64>,
+}
+
 /// What the user's hands did. What the shell knows is not here.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hands {
-    /// Since when the pointer is on the island. When the user folds the island this ends too, until
-    /// the pointer comes again.
-    pub over: Option<f64>,
+    /// When the user folds the island or sends something this ends too, until the pointer comes
+    /// again.
+    pub over: Option<Pointer>,
     pub panel: bool,
     /// Only while the panel is open.
     pub typing: bool,
@@ -96,6 +106,17 @@ pub fn island(shell: &Shell, hands: &Hands, now: f64) -> Island {
     }
     if hands.panel {
         return Island::Panel;
+    }
+    // A ruling that goes before the table of the design: the user reaches for what they see, so what
+    // the pointer found stays under it, whatever else begins, works or ends. Work is followed by its
+    // own end.
+    let found = hands.over.and_then(|over| over.found);
+    if let Some((chat, turn)) = given(shell).find(|(_, turn)| Some(turn.id) == found) {
+        let slot = chat.slot;
+        return match turn.ended {
+            None => Island::Act { slot },
+            Some(_) => Island::Say { slot },
+        };
     }
     let begun = |turn: &Turn| just_began(turn, now) && !hands.folded.contains(&Fold::Began(turn.id));
     let acts = works().filter(|(_, turn)| hands.over.is_some() || begun(turn));
@@ -132,15 +153,19 @@ fn given(shell: &Shell) -> impl Iterator<Item = (&Chat, &Turn)> {
     chats.filter_map(|chat| Some((chat, chat.turn.as_ref()?)))
 }
 
+fn last_turn(shell: &Shell, slot: Slot) -> Option<Turn> {
+    shell.chat(slot)?.turn
+}
+
 fn just_began(turn: &Turn, now: f64) -> bool {
     turn.ended.is_none() && now < turn.began + ACT
 }
 
 /// Whether its end is still told. A pointer that came in time keeps it; one that comes later does
 /// not bring it back.
-fn just_ended(turn: &Turn, over: Option<f64>, now: f64) -> bool {
+fn just_ended(turn: &Turn, over: Option<Pointer>, now: f64) -> bool {
     let told = |time: f64| turn.ended.is_some_and(|ended| time < ended + SAY);
-    told(now) || over.is_some_and(told)
+    told(now) || over.is_some_and(|over| told(over.since))
 }
 
 impl Hands {
@@ -149,7 +174,9 @@ impl Hands {
     pub fn on(&mut self, touch: Touch, current: &Island, shell: &Shell, now: f64) {
         match touch {
             Touch::Enter => {
-                self.over.get_or_insert(now);
+                if self.over.is_none() {
+                    self.enter(current, shell, now);
+                }
             }
             Touch::Leave { really: true } => self.over = None,
             Touch::Leave { really: false } => {} // the host looks again
@@ -173,7 +200,7 @@ impl Hands {
                 }
                 self.typing = typing && self.panel;
             }
-            Touch::OpenedWindow => self.close(),
+            Touch::Sent | Touch::OpenedWindow => self.close(),
         }
         self.forget(shell, now);
     }
@@ -182,6 +209,20 @@ impl Hands {
     fn let_unfold(&self, ask: &Ask) -> bool {
         let later = self.typed.is_none_or(|typed| ask.came > typed);
         !self.typing && later && !self.folded.contains(&Fold::Ask(ask.id))
+    }
+
+    fn enter(&mut self, current: &Island, shell: &Shell, now: f64) {
+        let since = now;
+        self.over = Some(Pointer { since, found: None });
+        let shown = match current {
+            Island::Act { .. } | Island::Say { .. } => *current,
+            _ => island(shell, self, now), // it unfolds under the pointer
+        };
+        let found = match shown {
+            Island::Act { slot } | Island::Say { slot } => last_turn(shell, slot).map(|turn| turn.id),
+            _ => None,
+        };
+        self.over = Some(Pointer { since, found });
     }
 
     fn close(&mut self) {
@@ -193,11 +234,10 @@ impl Hands {
 
     fn fold(&mut self, current: &Island, shell: &Shell) {
         self.over = None;
-        let turn = |slot| shell.chat(slot).and_then(|chat| chat.turn);
         self.folded.extend(match *current {
             Island::Ask { ask, .. } => Some(Fold::Ask(ask)),
-            Island::Act { slot } => turn(slot).map(|turn| Fold::Began(turn.id)),
-            Island::Say { slot } => turn(slot).map(|turn| Fold::Ended(turn.id)),
+            Island::Act { slot } => last_turn(shell, slot).map(|turn| Fold::Began(turn.id)),
+            Island::Say { slot } => last_turn(shell, slot).map(|turn| Fold::Ended(turn.id)),
             Island::Panel | Island::Peek | Island::Compact | Island::Rest => None,
         });
     }

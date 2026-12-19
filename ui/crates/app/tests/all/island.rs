@@ -5,7 +5,7 @@ use waja_app::island::{ACT, Hands, Island, SAY, Touch, island, until};
 use waja_app::shell::Action;
 use waja_protocol::Allow;
 
-use crate::drive::{DONE, Drive, OK, TURN, call, item, opened, session};
+use crate::drive::{DONE, Drive, FOLDER, OK, TURN, call, item, opened, session};
 
 const QUEUE: &str = r#"{"turn":{"why":"queue"}}"#;
 const CONTINUE: &str = r#"{"turn":{"why":"continue"}}"#;
@@ -14,6 +14,7 @@ const ANOTHER: &str = r#"{"turn":{"why":"something new"}}"#;
 const ASK: &str =
     r#"{"ask":{"id":4,"step":1,"tool":"terminal","args":{"command":"rm -rf build"},"cwd":"/work","reason":"change"}}"#;
 const ASKED: &str = r#"{"asked":{"id":4,"allow":"once"}}"#;
+const STOPPED: &str = r#"{"error":{"text":"Interrupted"}}"#;
 const ERROR: &str = r#"{"error":{"text":"custom answered 500"}}"#;
 
 struct Desk {
@@ -118,8 +119,16 @@ const TABLE: [(&[Fact], &str); 11] = [
     (&[], "rest"),
 ];
 
-#[test]
-fn the_state_follows_the_table() {
+/// The first row of the table whose facts are all among these.
+fn row(facts: &[Fact]) -> &'static str {
+    let row = TABLE
+        .iter()
+        .find(|(needs, _)| needs.iter().all(|fact| facts.contains(fact)));
+    row.expect("the last row needs nothing").1
+}
+
+/// Makes a desk for every combination of the facts. `wanted` names the row that counts there.
+fn every_combination(pointer_comes_last: bool, wanted: fn(&[Fact]) -> &'static str) {
     let all = [Question, Panel, Began, Ended, Over, Own, Other];
     for bits in 0..1_u32 << all.len() {
         let picked = all.iter().enumerate().filter(|(at, _)| bits & (1 << at) != 0);
@@ -127,6 +136,9 @@ fn the_state_follows_the_table() {
         let is = |fact| facts.contains(&fact);
 
         let mut k = Desk::new();
+        if is(Over) && !pointer_comes_last {
+            k.touch(Touch::Enter);
+        }
         let own = is(Own).then(|| k.works("own"));
         let ended = is(Ended).then(|| k.works("ended"));
         let asking = is(Question).then(|| k.works("asking"));
@@ -144,12 +156,11 @@ fn the_state_follows_the_table() {
         }
         let began = is(Began).then(|| k.works("began"));
         k.wait(1.0);
-        if is(Over) {
+        if is(Over) && pointer_comes_last {
             k.touch(Touch::Enter);
         }
 
-        let row = TABLE.iter().find(|(needs, _)| needs.iter().all(|fact| is(*fact)));
-        let wanted = match row.expect("the last row needs nothing").1 {
+        let wanted = match wanted(&facts) {
             "ask" => ask.map(|(slot, ask)| Island::Ask { slot, ask }),
             "panel" => Some(Island::Panel),
             "act, began" => began.map(|slot| Island::Act { slot }),
@@ -161,7 +172,25 @@ fn the_state_follows_the_table() {
             row => panic!("{row}"),
         };
         assert_eq!(Some(k.state()), wanted, "{facts:?}");
+        changes(&k);
     }
+}
+
+#[test]
+fn the_state_follows_the_table() {
+    // the pointer was there before everything else, so it has found nothing
+    every_combination(false, row);
+}
+
+#[test]
+fn what_the_pointer_finds_goes_before_the_table() {
+    every_combination(true, |facts| {
+        let without: Vec<Fact> = facts.iter().copied().filter(|fact| *fact != Over).collect();
+        match row(&without) {
+            found @ ("act, began" | "say") => found,
+            _ => row(facts),
+        }
+    });
 }
 
 #[test]
@@ -528,6 +557,19 @@ fn an_answer_folds_after_eight_seconds_unless_pointed_at() {
 }
 
 #[test]
+fn an_answer_that_comes_under_the_pointer_stays_under_it() {
+    let mut k = Desk::new();
+    k.touch(Touch::Enter);
+    assert_eq!(k.state(), Island::Peek);
+    let slot = k.works("a1");
+    k.d.says(slot, DONE);
+    k.wait(60.0);
+    assert_eq!(k.state(), Island::Say { slot });
+    k.touch(Touch::Leave { really: true });
+    assert_eq!(k.state(), Island::Rest);
+}
+
+#[test]
 fn the_answer_to_the_island_stays_when_waja_goes_on_by_itself() {
     let mut k = Desk::new();
     let slot = k.works("a1");
@@ -625,6 +667,117 @@ fn a_folded_answer_stays_folded_and_the_next_one_is_told() {
     assert_eq!(k.state(), Island::Say { slot });
 }
 
+#[test]
+fn work_that_the_user_stopped_is_not_told() {
+    // with and without the pointer on it
+    for (over, after) in [(false, Island::Rest), (true, Island::Peek)] {
+        let mut k = Desk::new();
+        let slot = k.works("a1");
+        if over {
+            k.touch(Touch::Enter);
+        }
+        k.d.act(Action::Stop { slot });
+        assert_eq!(k.state(), Island::Act { slot }, "it has not ended yet");
+        k.d.says(slot, STOPPED);
+        assert_eq!(k.state(), after);
+        assert_eq!(k.until(), None);
+        k.d.says(slot, BACKGROUND);
+        k.d.says(slot, DONE);
+        assert_eq!(k.state(), after, "nor when waja goes on by itself");
+        k.touch(Touch::Leave { really: true });
+        k.d.send(From::Island, "more");
+        k.d.says(slot, TURN);
+        k.d.says(slot, DONE);
+        assert_eq!(k.state(), Island::Say { slot }, "the next one is");
+    }
+}
+
+#[test]
+fn work_that_ended_otherwise_than_by_the_stop_is_told() {
+    type End = fn(&mut Desk, Slot);
+    let done: End = |k, slot| {
+        k.d.says(slot, DONE); // it was faster
+    };
+    let failed: End = |k, slot| {
+        k.d.says(slot, ERROR);
+    };
+    let died: End = |k, slot| {
+        k.d.gone(slot, None);
+    };
+    for end in [done, failed, died] {
+        let mut k = Desk::new();
+        let slot = k.works("a1");
+        k.d.act(Action::Stop { slot });
+        end(&mut k, slot);
+        assert_eq!(k.state(), Island::Say { slot });
+    }
+    // somebody else stopped it
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    k.d.says(slot, STOPPED);
+    assert_eq!(k.state(), Island::Say { slot });
+}
+
+#[test]
+fn work_that_the_app_cut_off_is_told() {
+    // the folder lost its trust, so the program has to end, but a turn of the queue had begun
+    for word in [true, false] {
+        let mut k = Desk::new();
+        let slot = k.works("a1");
+        k.d.send(From::Island, "two");
+        let number = k.d.number(slot, "two");
+        k.d.says(slot, &format!(r#"{{"queued":{{"id":{number}}}}}"#));
+        let folder = FOLDER.into();
+        let effects = k.d.act(Action::Trust { folder, on: false });
+        k.d.answer(call(&effects, &format!("trust {FOLDER} false")), Ok(OK));
+        k.d.says(slot, ERROR);
+        k.d.says(slot, QUEUE);
+        assert_eq!(k.d.chat(slot).work, Work::Stopping);
+        if word {
+            k.d.says(slot, STOPPED);
+        }
+        k.d.gone(slot, None);
+        assert_eq!(k.d.chat(slot).trouble, Some(Trouble::Died));
+        assert_eq!(k.state(), Island::Say { slot }, "the user stopped nothing");
+    }
+}
+
+#[test]
+fn stopping_what_waja_does_by_itself_takes_no_answer_away() {
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    k.d.says(slot, DONE);
+    k.d.says(slot, BACKGROUND);
+    k.d.act(Action::Stop { slot });
+    k.d.says(slot, STOPPED);
+    assert_eq!(k.state(), Island::Say { slot });
+}
+
+#[test]
+fn work_of_a_chat_that_the_user_takes_away_is_not_told() {
+    let away = |slot| [Action::ToTerminalNow { slot }, Action::Delete { chat: "a1".into() }];
+    for which in 0..2 {
+        for word in [true, false] {
+            let mut k = Desk::new();
+            let slot = k.works("a1");
+            k.d.act(away(slot).into_iter().nth(which).expect("there are two"));
+            if word {
+                k.d.says(slot, STOPPED); // it has the time to say so, or not
+                assert_eq!(k.state(), Island::Rest);
+            }
+            k.d.gone(slot, None);
+            assert_eq!(k.state(), Island::Rest);
+        }
+    }
+    // an answer from before is not taken back
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    k.d.says(slot, DONE);
+    k.d.act(Action::ToTerminalNow { slot });
+    k.d.gone(slot, None);
+    assert_eq!(k.state(), Island::Say { slot });
+}
+
 // ---- several at once ----
 
 #[test]
@@ -654,8 +807,12 @@ fn the_work_that_began_last_is_shown() {
     k.wait(60.0);
     k.touch(Touch::Enter);
     assert_eq!(k.state(), Island::Act { slot: two });
+    k.touch(Touch::Leave { really: true });
     k.d.says(one, DONE);
     k.d.says(one, TURN); // the first chat begins again, so it is the last one now
+    assert_eq!(k.state(), Island::Act { slot: one });
+    k.wait(60.0);
+    k.touch(Touch::Enter);
     assert_eq!(k.state(), Island::Act { slot: one });
 }
 
@@ -672,7 +829,131 @@ fn the_answer_that_ended_last_is_shown() {
     assert_eq!(k.state(), Island::Say { slot: two }, "nobody has seen that one");
 }
 
+#[test]
+fn the_answer_that_the_pointer_found_stays_under_it() {
+    let mut k = Desk::new();
+    let long = k.works("a1");
+    let slot = k.works("a2");
+    k.wait(60.0);
+    k.d.says(slot, DONE);
+    k.wait(1.0);
+    k.touch(Touch::Enter);
+    assert_eq!(k.state(), Island::Say { slot }, "other work runs");
+    k.wait(60.0);
+    let new = k.works("a3");
+    assert_eq!(k.state(), Island::Say { slot }, "other work begins");
+    k.d.says(new, DONE);
+    assert_eq!(k.state(), Island::Say { slot }, "other work ends");
+    k.touch(Touch::Leave { really: false });
+    k.touch(Touch::Enter);
+    assert_eq!(k.state(), Island::Say { slot }, "the pointer was only at the edge");
+    // a question goes over it, for as long as it waits
+    let ask = k.asks(long);
+    assert_eq!(k.state(), Island::Ask { slot: long, ask });
+    k.touch(Touch::Leave { really: false });
+    k.touch(Touch::Enter);
+    k.answers(long, ask);
+    k.d.says(long, ASKED);
+    assert_eq!(k.state(), Island::Say { slot });
+    k.touch(Touch::Leave { really: true });
+    assert_eq!(k.state(), Island::Say { slot: new });
+    k.wait(60.0);
+    k.touch(Touch::Enter);
+    assert_eq!(k.state(), Island::Act { slot: long }, "what it found before is over");
+}
+
+#[test]
+fn the_work_that_the_pointer_found_stays_under_it() {
+    // unfolded because it has just begun, or by the pointer itself
+    for before in [1.0, 60.0] {
+        let mut k = Desk::new();
+        let slot = k.works("a1");
+        k.wait(before);
+        k.touch(Touch::Enter);
+        assert_eq!(k.state(), Island::Act { slot });
+        let new = k.works("a2");
+        assert_eq!(k.state(), Island::Act { slot }, "other work begins");
+        k.wait(60.0);
+        assert_eq!(k.state(), Island::Act { slot });
+        // a button to stop other work must not come under the pointer
+        k.d.says(slot, DONE);
+        assert_eq!(k.state(), Island::Say { slot }, "its own answer follows");
+        k.wait(60.0);
+        assert_eq!(k.state(), Island::Say { slot });
+        k.d.send(From::Island, "more");
+        k.touch(Touch::Leave { really: true });
+        k.touch(Touch::Enter);
+        assert_eq!(k.state(), Island::Act { slot: new });
+    }
+}
+
+#[test]
+fn a_click_ends_what_the_pointer_found() {
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    k.touch(Touch::Enter);
+    k.touch(Touch::Press);
+    assert_eq!(k.state(), Island::Panel);
+    let new = k.works("a2");
+    k.touch(Touch::Escape);
+    assert_eq!(k.state(), Island::Act { slot: new });
+    k.wait(60.0);
+    assert_eq!(k.state(), Island::Compact);
+    k.d.says(slot, DONE);
+    assert_eq!(k.state(), Island::Say { slot });
+}
+
+#[test]
+fn the_pointer_finds_what_is_still_on_the_screen() {
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    k.d.says(slot, DONE);
+    let seen = k.state();
+    k.wait(SAY); // the time is over, but the host has not drawn since
+    k.hands.on(Touch::Enter, &seen, &k.d.shell, k.d.now);
+    assert_eq!(k.state(), Island::Say { slot });
+    k.touch(Touch::Leave { really: true });
+    assert_eq!(k.state(), Island::Rest);
+}
+
 // ---- the hands ----
+
+#[test]
+fn sending_closes_the_panel_and_shows_the_work() {
+    let mut k = Desk::new();
+    let old = k.works("a1");
+    k.wait(60.0);
+    k.touch(Touch::Enter); // and the pointer stays where the click was
+    k.touch(Touch::Press);
+    k.touch(Touch::Typing(true));
+    k.wait(5.0);
+    let slot = k.sends("a2");
+    k.touch(Touch::Sent);
+    assert_eq!(k.state(), Island::Compact);
+    k.d.says(slot, &session("a2"));
+    k.d.says(slot, TURN);
+    assert_eq!(k.state(), Island::Act { slot });
+    assert_eq!(changes(&k), Some(k.d.now + ACT));
+    k.wait(ACT);
+    assert_eq!(k.state(), Island::Compact, "long work does not stay unfolded");
+    k.touch(Touch::Leave { really: true });
+    // nobody types any more
+    k.touch(Touch::Press);
+    let ask = k.asks(old);
+    assert_eq!(k.state(), Island::Ask { slot: old, ask });
+}
+
+#[test]
+fn a_question_that_came_while_they_typed_unfolds_when_they_have_sent() {
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    k.touch(Touch::Press);
+    k.touch(Touch::Typing(true));
+    let ask = k.asks(slot);
+    k.d.send(From::Island, "and this");
+    k.touch(Touch::Sent);
+    assert_eq!(k.state(), Island::Ask { slot, ask });
+}
 
 #[test]
 fn escape_folds_and_stops_no_work() {
@@ -827,7 +1108,21 @@ fn the_next_change_is_known_beforehand() {
     k.d.now = began + ACT;
     assert_eq!(k.state(), Island::Say { slot: two });
     assert_eq!(changes(&k), Some(ended + SAY));
-    // the pointer keeps the work unfolded, and later the answer
+    // the pointer keeps the answer that it finds, whatever else works or begins
+    k.touch(Touch::Enter);
+    assert_eq!(k.state(), Island::Say { slot: two });
+    assert_eq!(changes(&k), None);
+    let other = k.works("a4");
+    assert_eq!(k.state(), Island::Say { slot: two });
+    assert_eq!(changes(&k), None);
+    k.touch(Touch::Leave { really: true });
+    assert_eq!(k.state(), Island::Act { slot: other });
+    assert_eq!(changes(&k), Some(k.d.now + ACT));
+    k.d.act(Action::Stop { slot: other });
+    k.d.says(other, STOPPED);
+    assert_eq!(k.state(), Island::Say { slot: two });
+    k.touch(Touch::Escape);
+    // and the work, and later its answer
     k.touch(Touch::Enter);
     assert_eq!(k.state(), Island::Act { slot: one });
     assert_eq!(changes(&k), None);
@@ -840,8 +1135,8 @@ fn the_next_change_is_known_beforehand() {
     k.touch(Touch::Press);
     assert_eq!(changes(&k), None);
     k.touch(Touch::Escape);
-    k.touch(Touch::Escape);
-    assert_eq!(k.state(), Island::Say { slot: two });
+    assert_eq!(k.state(), Island::Say { slot: one });
+    let ended = k.d.now;
     assert_eq!(changes(&k), Some(ended + SAY));
     k.d.now = ended + SAY;
     assert_eq!((k.state(), changes(&k)), (Island::Rest, None));

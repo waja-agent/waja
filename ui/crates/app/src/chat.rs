@@ -47,7 +47,8 @@ pub struct Chat {
     pub items: Items,
     pub work: Work,
     /// The last turn that the user began, with a message, the queue or going on. One that `waja`
-    /// begins by itself takes nothing away from it.
+    /// begins by itself takes nothing away from it. When the user ended it themselves there is
+    /// nothing to tell of it, and it is forgotten.
     pub turn: Option<Turn>,
     /// The questions that are open, in the order they came.
     pub asks: Vec<Ask>,
@@ -417,6 +418,9 @@ impl Chat {
         } else {
             self.past.settles();
         }
+        if ended.then.is_some_and(|then| then != Then::Nothing) {
+            self.forget_the_turn(); // the user took the chat away from it
+        }
         self.rest(way.now);
         if sent && ended.then.is_none() {
             // no turn will begin with what was sent
@@ -525,12 +529,17 @@ impl Chat {
                 return true;
             }
             FromWaja::Error { text } => {
+                let interrupted = text == INTERRUPTED;
+                let late = self.closes_for(Then::Nothing); // it began too late, and nobody stopped it
+                if interrupted && !late && self.work == Work::Stopping {
+                    self.forget_the_turn();
+                }
                 self.end(way.now);
                 self.broken = true;
-                if text != INTERRUPTED {
+                if !interrupted {
                     self.trouble = Some(Trouble::Said(text));
-                } else if self.closes_for(Then::Nothing) {
-                    self.trouble = Some(Trouble::Died); // it began too late, and nobody stopped it
+                } else if late {
+                    self.trouble = Some(Trouble::Died);
                 }
                 return true;
             }
@@ -594,6 +603,11 @@ impl Chat {
         }
         self.asks.clear();
         self.items.rest();
+    }
+
+    /// The user ends the turn that runs. One that has ended before stays.
+    fn forget_the_turn(&mut self) {
+        self.turn.take_if(|turn| turn.ended.is_none());
     }
 
     /// The model was asked: it has what the turn took. And the provider is not waited for.
