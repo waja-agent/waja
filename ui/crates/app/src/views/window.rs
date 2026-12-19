@@ -2,19 +2,19 @@
 //! [`Action`]; the shell decides, and the window shows what it says then.
 
 use std::any::Any;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 
-use rune::{AppSpec, Cx, El, LiveRegion, TextEdit, Tx, col, row};
+use rune::{AppSpec, Cx, El, KeyEvent, Live, LiveRegion, TextEdit, Tx, col, row};
 use waja_protocol::FromWaja;
 
 use super::island::{IslandScreen, Shown};
 use super::setup::SetUp;
+use super::still::{self, Knows, Place, Still};
 use super::sure::{Menu, Naming, Sure};
 use super::{chat, island_scenes, needs, setup, sheet, side, sure, window_scenes as scenes};
 use crate::card;
 use crate::chat::{From, Slot};
-use crate::island::FRESH;
 use crate::link;
 use crate::look::{self, Look, Looks};
 use crate::port::Incoming;
@@ -25,7 +25,7 @@ use crate::words;
 pub const SIZE: (f32, f32) = (900.0, 700.0);
 const SMALLEST: (f32, f32) = (360.0, 480.0);
 /// Below this width the menu stands above the page, and the list of chats has a page of its own.
-const NARROW: f32 = 820.0;
+pub(super) const NARROW: f32 = 820.0;
 
 /// What the window knows.
 pub struct Screen {
@@ -44,16 +44,23 @@ pub struct Screen {
     pub(super) at_end: bool,
     /// The steps that are unfolded: each group by its chat and the number of its first step.
     pub(super) unfolded: BTreeSet<(Slot, u64)>,
+    /// Whether the row of the shown chat can be seen in the list.
+    pub(super) row_is_seen: bool,
     /// Whether a narrow window shows the list of chats in place of the chat.
     pub(super) lists: bool,
     pub(super) menu: Option<Menu>,
     pub(super) naming: Option<Naming>,
     pub(super) sure: Option<Sure>,
     pub(super) set_up: SetUp,
-    /// The buttons that must not be pressed by accident: when each came, and when it last moved.
-    careful: BTreeMap<String, (f64, f64)>,
-    /// When a button of the mouse last went down.
-    down: f64,
+    /// The buttons that must not be pressed by accident.
+    still: Still,
+    /// When the window was last drawn, and what it showed then.
+    drawn: f64,
+    showed: (Page, Option<Slot>, bool),
+    /// Where those that scroll are seen: in the conversation, or on the page of what waits.
+    pub(super) view: Live<Place>,
+    /// Where the button lies that leads to the end of the conversation, while there is one.
+    pub(super) to_end: Live<Place>,
     /// The link whose address a screen reader has told last.
     told: Option<String>,
     /// Why something that the window did itself did not work.
@@ -127,6 +134,7 @@ pub const SCENES: &[Scene] = &[
     ("island-panel-setup", |s| s.island(island_scenes::panel_setup())),
     ("window-new", scenes::new),
     ("window-answer", scenes::answer),
+    ("window-link", scenes::link),
     ("window-steps", scenes::steps),
     ("window-works", scenes::works),
     ("window-asks", scenes::asks),
@@ -162,6 +170,7 @@ pub const SCENES: &[Scene] = &[
     ("window-answer-760", scenes::answer),
     ("window-works-760", scenes::works),
     ("window-answer-360", scenes::answer),
+    ("window-link-360", scenes::link),
     ("window-asks-360", scenes::asks),
     ("window-trust-360", scenes::trust),
     ("window-delete-360", scenes::delete),
@@ -197,13 +206,17 @@ impl Screen {
             field: Field::default(),
             at_end: true,
             unfolded: BTreeSet::new(),
+            row_is_seen: false,
             lists: false,
             menu: None,
             naming: None,
             sure: None,
             set_up: SetUp::default(),
-            careful: BTreeMap::new(),
-            down: f64::NEG_INFINITY,
+            still: Still::default(),
+            drawn: 0.0,
+            showed: (Page::Chat, None, false),
+            view: Live::new([0.0; 4]),
+            to_end: Live::new([0.0; 4]),
             told: None,
             note: None,
         }
@@ -222,10 +235,21 @@ impl Screen {
             Event::User(Action::Show { .. } | Action::Pick { .. } | Action::NewChat { .. } | Action::Page(Page::Chat))
         );
         let (stage, by_user) = (self.stage(), matches!(event, Event::User(_)));
+        let (page, shown, row) = (self.shell.page(), self.shell.shown(), side::shown_row(self));
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
         }
         self.goes_on(&stage, by_user, tx);
+        if self.shell.page() != page || self.shell.shown() != shown {
+            self.menu = None; // what it hangs on may be gone
+        }
+        // the chat in use goes to the top of the list, and the list goes with it
+        let goes = side::shown_row(self).filter(|goes| row.is_some_and(|row| row != *goes));
+        if let Some((_, key)) = goes.filter(|_| self.row_is_seen) {
+            tx.scroll_into_view_in("chats-view", key);
+        }
+        let shell = &self.shell;
+        self.unfolded.retain(|(slot, _)| shell.chat(*slot).is_some());
         if let Some((slot, news, failed)) = from
             && let Some(says) = self.news(slot, news, failed)
         {
@@ -242,11 +266,6 @@ impl Screen {
     pub(super) fn act(&mut self, action: Action, tx: &mut Tx) {
         self.note = None;
         self.on(Event::User(action), tx);
-    }
-
-    /// The shell wants to know whether a chat is to be stopped for the terminal.
-    pub fn ask_to_terminal(&mut self, slot: Slot) {
-        self.ask(Sure::ToTerminal { slot, stops: true });
     }
 
     /// The system did not open an address.
@@ -278,38 +297,37 @@ impl Screen {
 
     // ---- what must not be pressed by accident ----
 
-    /// A button that came a moment ago takes no press yet, nor one of the pointer when it has moved
-    /// under it. So each of these tells where it lies.
-    pub(super) fn careful(button: El, key: String) -> El {
-        let name = key.clone();
-        button
-            .key(key)
-            .on_drawn_layout_tx(move |s: &mut Screen, _, tx: &mut Tx| {
-                let now = tx.clock();
-                s.careful.entry(name.clone()).or_insert((now, now)).1 = now;
-                tx.live_only();
-            })
-            .on_any_press(|s: &mut Screen, _, _, tx: &mut Tx| {
-                s.down = tx.clock();
-                tx.live_only();
-            })
+    /// A button that answers a question. It is where `view` is, unless it belongs to a dialog.
+    pub(super) fn careful(&self, button: El, key: &str, view: Option<&Live<Place>>) -> El {
+        self.still.watch::<Screen>(button, key.into(), view)
     }
 
-    /// Whether a press on such a button is meant for it. One of the pointer counts when it began.
+    /// Whether a press on such a button is meant for it.
     pub(super) fn is_meant(&self, key: &str, tx: &Tx) -> bool {
-        let Some((came, moved)) = self.careful.get(key) else {
-            return false;
-        };
-        if tx.press_point().is_some() {
-            self.down >= moved + FRESH
-        } else {
-            tx.clock() >= came + FRESH
-        }
+        self.still.is_meant(key, tx.clock(), tx)
     }
 
-    /// The button comes again, so it counts as new.
-    pub(super) fn is_new(&mut self, key: &str) {
-        self.careful.remove(key);
+    /// Looks where the buttons are.
+    fn look(&mut self, tx: &Tx) {
+        let now = tx.clock();
+        let shows = (self.shell.page(), self.shell.shown(), self.lists);
+        if std::mem::replace(&mut self.showed, shows) != shows {
+            self.still.turns(now);
+        }
+        let asks = self.sure_button();
+        let lies_over = self.open_menu().is_some() || asks.is_some() || !tx.window_visible();
+        let to_end = self.to_end.get();
+        self.still.look(self.drawn, now, |key, place| {
+            let dialog = asks == Some(key);
+            !dialog && (lies_over || still::overlap(to_end, place))
+        });
+        self.drawn = now;
+    }
+
+    /// How many groups of steps and how many buttons it keeps something about, for the tests.
+    #[doc(hidden)]
+    pub fn remembers(&self) -> (usize, usize) {
+        (self.unfolded.len(), self.still.count())
     }
 
     /// Opens an address. Whoever sees it has been shown where it leads. A screen reader says only the
@@ -325,19 +343,19 @@ impl Screen {
         self.act(Action::OpenLink { url: url.into() }, tx);
     }
 
-    /// The button that had the keyboard goes away, so the next key is for the field.
-    pub(super) fn back_to_field(tx: &mut Tx) {
-        if tx.by_keys() {
-            tx.focus_when_shown(chat::FIELD, true);
-        }
+    /// Something is done, and what comes next is a message. Only a key shows where the keyboard is.
+    pub(super) fn back_to_field(&self, tx: &mut Tx) {
+        tx.focus_when_shown(chat::FIELD, tx.by_keys());
     }
 
-    /// The same on any page, for a button that is seen on several.
+    /// The same on any page, for a button that is seen on several. A click leaves the keyboard where it
+    /// is: the next question may be on its way.
     pub(super) fn leaves_button(&self, tx: &mut Tx) {
         match self.shell.page() {
-            Page::Chat => Screen::back_to_field(tx),
-            Page::Needs if tx.by_keys() => tx.focus_when_shown(needs::PAGE, false),
-            Page::Needs | Page::Setup => {}
+            _ if !tx.by_keys() => {}
+            Page::Chat => self.back_to_field(tx),
+            Page::Needs => tx.focus_when_shown(needs::PAGE, false),
+            Page::Setup => {}
         }
     }
 
@@ -449,7 +467,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     cx.keyboard_focus_only(); // a click leaves no button behind that a key would press
     cx.no_focus_rescue(); // nor does one that goes away hand the keyboard to its neighbour
     cx.press_on_return();
-    cx.help_look(look.window.help());
+    cx.help_look(look.window.help(cx.window_size().0));
     let narrow = cx.window_size().0 < NARROW;
     let on = &look.window;
     let page = match s.shell.page() {
@@ -469,7 +487,26 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     let mut over = vec![];
     sure::menu(s, on, &mut over);
     sure::dialog(s, on, &mut over);
-    col().w_full().h_full().child(all).children(over)
+    let all = still::hears::<Screen>(all);
+    still::hears_keys::<Screen>(col().w_full().h_full().child(all).children(over))
+}
+
+impl Knows for Screen {
+    fn still(&mut self) -> &mut Still {
+        &mut self.still
+    }
+}
+
+/// Rune calls it at the beginning of each frame. Whoever sets another one calls this from there.
+pub fn poll(s: &mut Screen, _: f64, tx: &mut Tx) -> bool {
+    s.look(tx);
+    false // nothing looks different by it
+}
+
+/// The keys that nothing in the window has taken.
+fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
+    still::stray_key(s, event, tx);
+    false
 }
 
 /// The program of the window, for the desktop and the web to run.
@@ -480,6 +517,8 @@ pub fn spec() -> AppSpec<Screen> {
         scenes: SCENES,
         fonts: look::FONTS,
         families: look::FAMILIES,
+        poll: Some(poll),
+        on_key: Some(on_key),
         ..AppSpec::new(words::TITLE, SIZE, Screen::default, window)
     }
 }

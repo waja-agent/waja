@@ -29,7 +29,8 @@ const ADDRESS: &str = "address";
 const KEY: &str = "key";
 const SEARCH: &str = "search";
 const CONFIRM: &str = "use-folder";
-/// What is asked about a key that would go to another place.
+/// The button that lets a key go to another place, and what is asked about that.
+const KEEP: &str = "old-key";
 const MOVES: &str = "key-moves";
 
 /// How wide the page gets, and how high a list in it.
@@ -445,6 +446,7 @@ pub fn page(s: &Screen, dark: bool, width: f32, narrow: bool) -> El {
         .w_full()
         .h_full()
         .scroll(ScrollSpec { stick_bottom: false })
+        .drawn_rect_into(&s.view)
         .child(el().w_full().px(side_room(width)).pt(26.0).pb(40.0).child(all))
         .scroll_bar_styled(on.bar())
 }
@@ -577,7 +579,7 @@ impl Draw<'_> {
                 let says = parts::honest(says);
                 small(&says, on.ink)
                     .truncate_middle()
-                    .help_when_truncated(&says)
+                    .help_when_truncated(parts::loose(&says))
                     .w_full()
             })
         };
@@ -782,13 +784,18 @@ impl Draw<'_> {
         card.child(answers.child(self.old_key()).child(new).child(cancel))
     }
 
-    /// The button that lets the key that is set go to the new place.
+    /// The button that lets the key that is set go to the new place. It is an answer like those of a
+    /// question, so it takes no press that was meant for something else.
     fn old_key(&self) -> El {
-        parts::button(self.on, Kind::Plain, words::OLD_KEY)
+        let button = parts::button(self.on, Kind::Plain, words::OLD_KEY)
             .off(self.s.shell.changing().is_some())
-            .on_press(Screen::keep_key)
-            .build()
-            .key("old-key")
+            .on_press(|s: &mut Screen, tx: &mut Tx| {
+                if s.is_meant(KEEP, tx) {
+                    s.keep_key(tx);
+                }
+            })
+            .build();
+        self.s.careful(button, KEEP, Some(&self.s.view))
     }
 
     // ---- the key ----
@@ -1143,7 +1150,7 @@ impl Choice {
             .font(look::TEXT)
             .color(on.ink)
             .truncate_middle()
-            .help_when_truncated(&name)
+            .help_when_truncated(parts::loose(&name))
             .w_full();
         let about = (!self.about.is_empty()).then(|| lines(&self.about, on.mute).a11y_hidden());
         let note = (!self.note.is_empty()).then(|| small(self.note, on.ink).a11y_hidden());

@@ -129,6 +129,7 @@ fn question(command: &str, folder: &str, reason: &'static str) -> Question {
         title: None,
         whole_turn: true,
         open: true,
+        answered: None,
     }
 }
 
@@ -277,7 +278,7 @@ pub fn panel_busy() -> Shown {
 
 /// The island with this in it, and with the text in its field that the last picture has.
 pub fn screen(shown: Shown) -> IslandScreen {
-    let mut s = IslandScreen::new(NOTCH, true, Box::new(|_| {}));
+    let mut s = IslandScreen::new(NOTCH, true, Box::new(|_| {})).of_a_picture();
     if matches!(&shown.card, Card::Panel(panel) if panel.queues) {
         s.draft.replace_text("เพิ่มเส้นค่าเฉลี่ยในกราฟด้วย");
     }

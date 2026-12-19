@@ -16,12 +16,18 @@ export app work
 run() { env -i HOME="$work" PATH=/usr/bin:/bin "$app" "$@"; }
 draw() {
     local size=1280x800 last="${1##*-}"
+    local when=(--settle)
     [[ "$last" =~ ^[0-9]+$ ]] && size="${last}x780"
+    [[ "$1" == window-link* ]] && when=(--script "$work/link.json" --at 1.5)
     run --snap "$work/$1-$2.png" --scene "$1" --theme "$2" \
-        --size "$size" --scale 2 --settle --scroll-bars when-scrolling 2>"$work/$1-$2.log" ||
+        --size "$size" --scale 2 "${when[@]}" --scroll-bars when-scrolling 2>"$work/$1-$2.log" ||
         { echo "could not draw $1-$2:" >&2; cat "$work/$1-$2.log" >&2; return 1; }
 }
 export -f run draw
+
+# The pointer goes to the link, so that its tip is in the picture. A link is called by its address.
+place="$(printf 'accounts-of-a-bank-with-a-long-name.%.0s' 1 2 3 4 5)evil.example"
+echo "[{\"t\":0.2,\"type\":\"move\",\"key\":\"https://$place/login?next=%2Faccounts%2Foverview\"}]" >"$work/link.json"
 
 run --list-scenes >"$work/scenes" 2>/dev/null
 while read -r scene; do printf '%s light\n%s dark\n' "$scene" "$scene"; done <"$work/scenes" |

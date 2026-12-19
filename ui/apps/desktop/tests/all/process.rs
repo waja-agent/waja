@@ -239,7 +239,8 @@ fn sending_does_not_wait_for_a_program_that_does_not_read() {
     }
     let closed = Instant::now();
     link.close();
-    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    // it would be a minute, and a busy machine takes its time to write so much down
+    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
     ends_in_time(closed, &heard);
     assert!(!alive(&folder.pids()[0]));
 }

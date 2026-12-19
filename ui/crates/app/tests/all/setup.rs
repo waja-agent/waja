@@ -567,7 +567,7 @@ fn a_key_goes_to_no_new_place_without_a_yes() {
     assert!(w.did().is_empty(), "it is asked before anything is changed");
     let asks = words::key_moves("LiteLLM", "http://localhost:4000", "https://llm.other.example");
     assert!(w.says_it(&asks), "both are named: {:?}", w.texts());
-    assert_eq!(w.announced(), [asks.clone()]);
+    assert!(w.announced().contains(&asks), "also to who does not see it");
     w.key(Key::Enter);
     w.key(Key::Text(" ".into()));
     w.key(Key::Enter);
@@ -578,8 +578,13 @@ fn a_key_goes_to_no_new_place_without_a_yes() {
     w.button(words::CANCEL);
     assert!(w.did().is_empty() && !w.says_it(&asks));
 
-    // the old one may go there
+    // the old one may go there, and not by the second press of a double click
     let mut w = moving(NEW);
+    w.button(words::CANCEL);
+    w.click("button", &words::use_provider("LiteLLM"));
+    w.click("button", words::OLD_KEY);
+    assert!(w.did().is_empty(), "it has only just come");
+    w.settle();
     w.button(words::OLD_KEY);
     let (called, what) = w.changed();
     assert_eq!(what, format!("provider litellm {NEW}"));

@@ -184,6 +184,7 @@ impl Bench {
 
     /// Draws a frame and brings it to the screen, as the overlay does.
     fn frame(&mut self, seconds: f64) {
+        self.now += seconds;
         if !self.dark {
             self.island.frame(seconds);
             let screen = self.island.core_mut();
@@ -259,20 +260,26 @@ impl Bench {
         let mut woken = vec![];
         while let Some(at) = self.desk.until().filter(|at| *at <= end) {
             assert!(woken.len() < 10_000, "it wakes up all the time");
-            self.now = at.max(self.now) + 0.002;
+            self.pass(at.max(self.now) + 0.002 - self.now);
             woken.push(self.now - start);
             let done = self.desk.due(&mut self.shell, self.now);
             self.does(done);
         }
-        self.now = end.max(self.now);
+        self.pass((end - self.now).max(0.0));
         self.frame(0.001);
-        for _ in 0..60 {
-            if self.island.animating() {
-                self.frame(0.25);
-            }
-        }
-        assert!(self.dark || !self.island.animating());
         woken
+    }
+
+    /// Draws as long as something moves, and then nothing until the time is over.
+    fn pass(&mut self, seconds: f64) {
+        let end = self.now + seconds;
+        for _ in 0..60 {
+            if self.dark || self.now + 0.05 >= end || !self.island.animating() {
+                break;
+            }
+            self.frame(0.05);
+        }
+        self.frame((end - self.now).max(0.0));
     }
 
     /// `waja` says this in the chat that was opened as the `n`th.
@@ -686,7 +693,7 @@ fn a_fresh_question_takes_no_press() {
     b.wait(0.3);
     b.click(words::ALLOW_ONCE);
     assert!(b.answers().is_empty(), "0.3 seconds");
-    b.wait(0.2);
+    b.wait(1.0);
     b.click(words::ALLOW_ONCE);
     assert_eq!(b.answers(), [r#"0 <- {"answer":{"id":4,"allow":"once"}}"#]);
     // the next one comes up in the same place, under the same finger
@@ -696,9 +703,58 @@ fn a_fresh_question_takes_no_press() {
     b.wait(FRESH - 0.05);
     b.click(words::ALLOW_ONCE);
     assert!(b.answers().is_empty(), "it is another question");
-    b.wait(0.1);
+    b.wait(0.5);
     b.click(words::REFUSE);
     assert_eq!(b.answers(), [r#"0 <- {"answer":{"id":4,"allow":"no"}}"#]);
+}
+
+/// The island grows while a question comes up, and its buttons go down with it. Somebody presses one
+/// where it is seen, at any time.
+#[test]
+fn a_button_that_is_on_its_way_takes_no_press() {
+    let mut answered = vec![];
+    for frames in (0..80).step_by(4).chain([79]) {
+        let mut b = Bench::started();
+        b.works();
+        b.says(0, ASK);
+        let mut stood = (0.0, b.button(words::ALLOW_ONCE));
+        for _ in 0..frames {
+            b.frame(1.0 / 60.0);
+            b.wait(0.0);
+            let there = b.button(words::ALLOW_ONCE);
+            let moved = (there.1 - stood.1.1).abs() > 1.5 || (there.0 - stood.1.0).abs() > 1.5;
+            stood = if moved {
+                (0.0, there)
+            } else {
+                (stood.0 + 1.0 / 60.0, stood.1)
+            };
+        }
+        b.click(words::ALLOW_ONCE);
+        if !b.answers().is_empty() {
+            assert!(
+                stood.0 > FRESH - 0.04,
+                "{frames} frames: it stood there for {}",
+                stood.0
+            );
+            answered.push(frames);
+        }
+    }
+    assert!(answered.last() == Some(&79) && answered.len() > 5, "{answered:?}");
+}
+
+/// The first press was for the words, or for another button.
+#[test]
+fn the_second_press_of_a_double_click_answers_nothing() {
+    for pause in [0.05, 0.3, 0.5] {
+        let mut b = Bench::started();
+        b.works();
+        b.says(0, ASK);
+        b.wait(2.0);
+        b.click_at(b.words());
+        b.wait(pause);
+        b.click(words::ALLOW_TURN);
+        assert_eq!(b.answers().len(), usize::from(pause > FRESH), "{pause}");
+    }
 }
 
 /// While the display sleeps nothing is drawn, and nobody has seen the question.
@@ -718,7 +774,7 @@ fn a_question_is_fresh_until_it_has_been_seen() {
     b.wait(FRESH - 0.05);
     b.click(words::ALLOW_ONCE);
     assert!(b.answers().is_empty());
-    b.wait(0.1);
+    b.wait(1.0);
     b.click(words::ALLOW_ONCE);
     assert_eq!(b.answers().len(), 1);
 }
@@ -855,7 +911,8 @@ impl Row {
     }
 
     /// The only ways to an answer: a button that is pressed when the question has stood there for 400
-    /// ms, or Tab to a button when the island has the keyboard, and then Space or Enter.
+    /// ms, or Tab to a button when the island has the keyboard, and then Space or Enter, and no click
+    /// just before.
     fn answer(&self) -> Option<&'static str> {
         let pressed = match self.begin {
             Begin::Mouse(name) | Begin::Reader(name) if self.at >= FRESH => Some(name),
@@ -864,7 +921,8 @@ impl Row {
         // the shortcut over a question that covers the panel brings the panel back
         let there = self.has_keys() && !(self.over_panel && self.begin == Begin::Shortcut);
         let by_keys = self.keys.0.starts_with("Tab, Space") || self.keys.0 == "Tab, Enter";
-        let keyed = there && by_keys && self.at + self.pause >= FRESH;
+        let clicked = matches!(self.begin, Begin::Words | Begin::Mouse(_)) && self.pause < FRESH;
+        let keyed = there && by_keys && !clicked && self.at + self.pause >= FRESH;
         pressed.or(keyed.then_some(self.button))
     }
 

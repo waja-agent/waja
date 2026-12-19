@@ -4,29 +4,34 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{Color, El, GrowthSpec, ScrollSpec, SelectionChange, Tx, col, el, memo, row, text};
+use rune::{Color, El, GrowthSpec, LiveRegion, ScrollSpec, SelectionChange, Tx, col, el, memo, row, text};
 use rune_kit::{Markdown, MissingImage, ScrollBar};
 use waja_protocol::{Allow, StepState};
 
-use super::chat::log;
+use super::chat::{self, log};
 use super::parts::{self, Kind, icons, lines as many, small, strong};
 use super::question;
-use super::side_room;
-use super::window::Screen;
+use super::window::{NARROW, Screen};
+use super::{side, side_room};
 use crate::card::{self, Again};
 use crate::chat::{Chat, Item, Sent, Slot, Trouble};
 use crate::link;
 use crate::look::{self, Ground, Look};
+use crate::nested::shallow;
 use crate::shell::Action;
 use crate::words;
 
 /// How wide an answer gets.
 const ANSWER: f32 = 680.0;
 /// How wide a question gets.
-const QUESTION: f32 = 520.0;
+pub const QUESTION: f32 = 520.0;
 /// How much is shown of what a step ran, and of what it printed.
 const LINES: usize = 200;
 const CHARACTERS: usize = 10_000;
+/// The most lists and quotes in one another. Each costs a step of the layout.
+const DEEPEST: usize = 20;
+/// The least room for the words of an entry.
+const WORDS: f32 = 120.0;
 
 /// A row, by where its item is in the list now.
 enum Row {
@@ -39,6 +44,8 @@ enum Row {
         open: bool,
     },
     Step(usize),
+    /// Whether to use the files of a project.
+    Trust,
     /// A question, with its number.
     Question(u64),
     /// Why the last turn did not come to its end.
@@ -80,6 +87,9 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
         }
         n += 1;
     }
+    if chat::asks_for_trust(chat) {
+        add("trust".into(), Row::Trust);
+    }
     for ask in &chat.asks {
         add(format!("ask-{}", ask.id), Row::Question(ask.id));
     }
@@ -92,6 +102,8 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
 pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) -> El {
     let slot = chat.slot;
     let room = side_room(size.0);
+    let wide = if size.0 < NARROW { size.0 } else { size.0 - side::WIDE };
+    let deepest = deepest((wide - 2.0 * room).min(ANSWER));
     let lines: Rc<[Line]> = lines(s, chat).into();
     let keys = Rc::clone(&lines);
     let rows = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
@@ -100,7 +112,10 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
         move |_: &Screen, n| Cow::Owned(keys[n].key.clone()),
         move |s: &Screen, n| {
             let look = s.look.of(dark);
-            let what = s.shell.chat(slot).and_then(|chat| draw(s, chat, look, &lines[n]));
+            let what = s
+                .shell
+                .chat(slot)
+                .and_then(|chat| draw(s, chat, look, &lines[n], deepest));
             // the arrow of a fold stands where the words of an answer begin
             let left = if matches!(lines[n].row, Row::Steps { .. }) {
                 room - 8.0
@@ -115,11 +130,14 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
     let scroll = col()
         .key(key)
         .role("log")
+        // a screen reader would read each piece that comes; what it is to hear is announced
+        .live_region(LiveRegion::Off)
         .label(words::TALK)
         .w_full()
         .h_full()
         .pt(22.0)
         .scroll(ScrollSpec { stick_bottom: true })
+        .drawn_rect_into(&s.view)
         .on_at_bottom_if(|s: &mut Screen, at_end| std::mem::replace(&mut s.at_end, at_end) != at_end)
         // what they mark stays under the pointer, whatever comes
         .on_selection_change(move |_: &mut Screen, change: &SelectionChange, tx: &mut Tx| {
@@ -134,7 +152,12 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
             .small()
             .icon(&icons::DOWN)
             .on_press(move |_: &mut Screen, tx: &mut Tx| tx.scroll_to_bottom(log(slot)))
-            .build();
+            .build()
+            .drawn_rect_into(&s.to_end)
+            .on_unmount(|s: &mut Screen, tx: &mut Tx| {
+                s.to_end.set([0.0; 4]);
+                tx.live_only();
+            });
         row()
             .pin(Some(0.0), None, Some(0.0), Some(8.0))
             .justify_center()
@@ -146,7 +169,12 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
         .children(to_end)
 }
 
-fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line) -> Option<El> {
+/// How many lists and quotes may lie in one another, so that there is room for words in the innermost one.
+fn deepest(wide: f32) -> usize {
+    (((wide - WORDS) / look::ENTRY) as usize).clamp(4, DEEPEST)
+}
+
+fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Option<El> {
     let on = &look.window;
     Some(match &line.row {
         Row::User(n) => match chat.items.get(*n)? {
@@ -154,15 +182,16 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line) -> Option<El> {
             _ => return None,
         },
         Row::Answer(n) => match chat.items.get(*n)? {
-            Item::Assistant { text, whole } => answer(on, &line.key, text, !whole && chat.works()),
+            Item::Assistant { text, whole } => answer(on, &line.key, &shallow(text, deepest), !whole && chat.works()),
             _ => return None,
         },
         Row::Steps { steps, first, open } => {
             let steps = chat.items.get(steps.clone())?;
-            fold(on, (chat.slot, *first), steps, *open)
+            fold(on, chat, *first, steps, *open)
         }
-        Row::Step(n) => step(on, &line.key, chat.items.get(*n)?)?,
-        Row::Question(ask) => asks(look, &card::question(chat, *ask, &s.home, false)?),
+        Row::Step(n) => step(on, &line.key, chat, chat.items.get(*n)?)?,
+        Row::Trust => chat::trust(s, look, chat),
+        Row::Question(ask) => asks(s, look, &card::question(chat, *ask, &s.home, false)?),
         Row::End => end(look, chat)?,
     })
 }
@@ -206,7 +235,7 @@ fn user(on: &Ground, slot: Slot, id: u64, says: &str, state: Sent) -> El {
                 .icon(&icons::AGAIN)
                 .on_press(move |s: &mut Screen, tx: &mut Tx| {
                     s.act(Action::SendAgain { slot, id }, tx);
-                    Screen::back_to_field(tx);
+                    s.back_to_field(tx);
                 })
                 .build();
             let lost = row()
@@ -238,7 +267,7 @@ fn answer(on: &Ground, key: &str, says: &str, comes: bool) -> El {
             .missing_image(MissingImage::AltText)
             .tasks_read_only()
             .link_targets(link::opens)
-            .link_help(|url| Some(link::shown(url)))
+            .link_help(|url| Some(link::tip(url)))
             .link_help_key(0)
             .link_menu(false)
             .on_link_tx(|s: &mut Screen, url, tx| s.open_link(url, tx))
@@ -249,14 +278,17 @@ fn answer(on: &Ground, key: &str, says: &str, comes: bool) -> El {
 
 // ---- what was done ----
 
-fn fold(on: &Ground, group: (Slot, u64), steps: &[Item], open: bool) -> El {
+fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: bool) -> El {
+    let group = (chat.slot, first);
     let count = |wanted: StepState| {
         let same = |item: &&Item| matches!(item, Item::Step { state, .. } if *state == wanted);
         steps.iter().filter(same).count()
     };
     let (failed, goes_on) = (count(StepState::Failed), count(StepState::Open));
+    let waits = steps.iter().filter(|step| waits(chat, step)).count();
     let more = [
-        (count(StepState::Running) > 0).then(|| small(words::STEP_RUNS, on.ink)),
+        (waits > 0).then(|| small(words::STEP_WAITS, on.ink)),
+        (count(StepState::Running) > waits).then(|| small(words::STEP_RUNS, on.ink)),
         (failed > 0).then(|| small(words::steps_failed(failed), on.bad)),
         (goes_on > 0).then(|| small(words::steps_open(goes_on), on.ink)),
     ];
@@ -284,7 +316,12 @@ fn fold(on: &Ground, group: (Slot, u64), steps: &[Item], open: bool) -> El {
     el().w_full().items_start().child(row)
 }
 
-fn step(on: &Ground, key: &str, item: &Item) -> Option<El> {
+/// Whether a step has begun only to ask whether it may run.
+fn waits(chat: &Chat, step: &Item) -> bool {
+    matches!(step, Item::Step { id, state: StepState::Running, .. } if card::asks_for(chat, *id))
+}
+
+fn step(on: &Ground, key: &str, chat: &Chat, item: &Item) -> Option<El> {
     let Item::Step {
         tool,
         text,
@@ -300,12 +337,22 @@ fn step(on: &Ground, key: &str, item: &Item) -> Option<El> {
     let (output, less) = beginning(output);
     let less = less_text.or(less);
     let colours = [on.ink, on.mute, on.field, on.bad, on.good];
-    let version = (text, output, &less, tool, *state as u8, took.map(f64::to_bits), colours);
+    let waits = waits(chat, item);
+    let version = (
+        text,
+        output,
+        &less,
+        tool,
+        (*state as u8, waits),
+        took.map(f64::to_bits),
+        colours,
+    );
     let step = memo(key.to_string(), (version, rune::text::font_epoch()), || {
         let dot = |colour: Color| el().size(8.0, 8.0).radius(4.0).fill(colour);
         let (mark, how) = match state {
             StepState::Ok => (parts::icon(&icons::DONE, on.good), words::STEP_DONE),
             StepState::Failed => (parts::icon(&icons::CLOSE, on.bad), words::STEP_FAILED),
+            StepState::Running if waits => (dot(on.wait), words::STEP_WAITS),
             StepState::Running => (dot(on.ink), words::STEP_RUNS),
             StepState::Open => (dot(on.ink), words::STEP_OPEN),
             StepState::Unknown => (dot(on.mute), words::STEP_UNKNOWN),
@@ -351,7 +398,7 @@ fn beginning(output: &str) -> (&str, Option<String>) {
 
 // ---- what is to be decided ----
 
-pub fn asks(look: &Look, question: &card::Question) -> El {
+pub fn asks(s: &Screen, look: &Look, question: &card::Question) -> El {
     let on = &look.asking;
     let (slot, ask, open) = (question.slot, question.ask, question.open);
     let button = |what: &str, kind: Kind, name: &str, allow: Allow| {
@@ -366,7 +413,7 @@ pub fn asks(look: &Look, question: &card::Question) -> El {
                 }
             })
             .build();
-        Screen::careful(button, key)
+        s.careful(button, &key, Some(&s.view))
     };
     let turn = question
         .whole_turn
@@ -378,11 +425,21 @@ pub fn asks(look: &Look, question: &card::Question) -> El {
         .child(button("once", Kind::Answer, words::ALLOW_ONCE, Allow::Once))
         .children(turn)
         .child(button("refuse", Kind::Plain, words::REFUSE, Allow::No));
+    let says = question.answered.map_or_else(
+        || words::NEEDS_YOU.to_string(),
+        |allow| {
+            words::answered(match allow {
+                Allow::Once => words::ALLOW_ONCE,
+                Allow::Turn => words::ALLOW_TURN,
+                Allow::No => words::REFUSE,
+            })
+        },
+    );
     let who = row()
         .gap(10.0)
         .items_center()
         .child(parts::mark(on, 32.0).a11y_hidden())
-        .child(strong(words::NEEDS_YOU, on.ink));
+        .child(strong(says, on.ink));
     parts::card(on)
         .role("group")
         .label(format!("{}: {}", words::NEEDS_YOU, question::head(question)))
@@ -407,7 +464,7 @@ fn end(look: &Look, chat: &Chat) -> Option<El> {
                     Again::Message(id) => Action::SendAgain { slot, id },
                 };
                 s.act(action, tx);
-                Screen::back_to_field(tx);
+                s.back_to_field(tx);
             })
             .build()
     });
