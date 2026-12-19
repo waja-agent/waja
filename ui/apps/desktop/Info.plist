@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Waja</string>
+<key>CFBundleIconFile</key><string>icon</string>
+<key>CFBundleIdentifier</key><string>app.waja.mac</string>
+<key>CFBundleName</key><string>Waja</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+<key>CFBundleVersion</key><string>@VERSION@</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSDocumentsFolderUsageDescription</key><string>Waja ต้องเปิดโฟลเดอร์เอกสารของคุณ เมื่อคุณให้แชททำงานในโฟลเดอร์นั้น</string>
+<key>NSDesktopFolderUsageDescription</key><string>Waja ต้องเปิดโฟลเดอร์เดสก์ท็อปของคุณ เมื่อคุณให้แชททำงานในโฟลเดอร์นั้น</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Waja ต้องเปิดโฟลเดอร์ดาวน์โหลดของคุณ เมื่อคุณให้แชททำงานในโฟลเดอร์นั้น</string>
+</dict></plist>
