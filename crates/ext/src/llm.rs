@@ -354,7 +354,7 @@ async fn send(app: &App, args: Fetch) -> Result<Option<HttpResponse>> {
     let response = match sent {
         Ok(response) => response,
         Err(error) if error.kind == waja_ai::LlmErrorKind::Unavailable => {
-            let (name, url, why) = (&provider.name, secrets.url(&provider.url), secrets.told(&error.message));
+            let (name, url, why) = (&provider.name, secrets.address(), secrets.told(&error.message));
             return Err(Error::Unavailable(format!("{name} cannot be reached at {url}: {why}")));
         }
         Err(error) => return Err(secrets.error(error.into())),

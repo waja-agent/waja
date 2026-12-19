@@ -747,10 +747,7 @@ fn a_provider_that_cannot_be_reached_is_told_without_a_secret() {
     // only its host is shown whatever the key is, and a short value is no secret
     for (url, shown) in [
         ("http://own.test/v1", "http://own.test/v1"),
-        (
-            "http://own.test/v1?key=sk-SECRETKEY12345&x=acme",
-            "http://own.test/v1?key=[hidden]&x=acme",
-        ),
+        ("http://own.test/v1?key=sk-SECRETKEY12345&x=acme", "http://own.test/v1"),
         ("http://own.test/sk-SECRETKEY12345/v1", "http://own.test/[hidden]/v1"),
         ("http://own.test/sk%2DSECRETKEY12345/v1", "http://own.test/[hidden]/v1"),
         ("http://sk-SECRETKEY12345:80/v1", "http://sk-SECRETKEY12345:80/v1"),

@@ -1356,6 +1356,34 @@ fn no_key_of_the_provider_reaches_the_front_end_or_the_chat() {
     assert!(!sent.contains(KEY) && !kept.contains(KEY), "{sent} {kept}");
 }
 
+#[test]
+fn an_error_shows_the_address_of_the_provider_as_query_does() {
+    const CODED: &str = "sk-SECRET%2FKEY%2B12345";
+    for (url, shown) in [
+        (format!("http://gw.test/v1/{CODED}"), "http://gw.test/v1/[hidden]"),
+        (format!("http://gw.test/v1?api_key={CODED}"), "http://gw.test/v1"),
+    ] {
+        let test = json!({"url": url, "key": "sk-SECRET/KEY+12345"});
+        let config = json!({"providers": {"test": test}});
+        let t = start_with(&TABLE, &["--isolated", "wire"], Vec::new(), config, Some(with_wire));
+        let asked = format!("{url}/chat/completions");
+        let refused = vec![status(404, &format!("no route for {asked}"))];
+        let model = Rc::new(CassetteTransport::new(script("POST", &asked, refused)));
+        llm::set_transport(&t.app, model.clone() as Rc<dyn Transport>);
+        front(&t, async |wire| {
+            wire.turn("one").await;
+            let why = format!("test answered 404: no route for {shown}/chat/completions");
+            assert_eq!(wire.sent().last(), Some(&error(&why)));
+            llm::set_transport(&t.app, Rc::new(Unreachable) as Rc<dyn Transport>);
+            wire.message("two");
+            let why = format!("test cannot be reached at {shown}: connection refused");
+            wire.until("the front end is told", |sent| sent.contains(&waiting(&why)))
+                .await;
+        });
+        model.assert_exhausted();
+    }
+}
+
 fn waiting(text: &str) -> FromWaja {
     FromWaja::Waiting { text: text.into() }
 }

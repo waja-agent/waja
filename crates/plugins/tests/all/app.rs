@@ -1334,6 +1334,41 @@ fn the_end_of_an_error_is_cut_only_where_a_long_part_of_a_secret_stands() {
 }
 
 #[test]
+fn an_error_that_repeats_the_address_shows_it_as_setup_does() {
+    const KEY: &str = "sk-SECRET/KEY+12345";
+    const CODED: &str = "sk-SECRET%2FKEY%2B12345";
+    for (url, shown) in [
+        (format!("http://gw.test/v1/{CODED}"), "http://gw.test/v1/[hidden]"),
+        (format!("http://gw.test/v1?api_key={CODED}"), "http://gw.test/v1"),
+        (format!("http://me:{CODED}@gw.test/v1/"), "http://gw.test/v1/"),
+    ] {
+        let world = World::new();
+        configure(
+            &world,
+            json!({"provider": "test", "model": "m", "providers": {"test": {"url": url, "key": "$KEY"}}}),
+        );
+        let env = [("KEY", KEY)];
+        let (app, _) = launch(&world, &["query", "models"], None, &env, None);
+        let asked = format!("{}/models", url.trim_end_matches('/'));
+        let body = format!("no route for {asked}, nor for {url}: {CODED} is unknown");
+        let reply = vec![status(404, &body)];
+        llm::set_transport(
+            &app,
+            Rc::new(CassetteTransport::new(script("GET", &asked, reply))) as Rc<dyn Transport>,
+        );
+        let error = finish(&world, &app).error().to_string();
+        let first = shown.trim_end_matches('/');
+        assert_eq!(
+            error.trim_end(),
+            format!("Error: test answered 404: no route for {first}/models, nor for {shown}: [hidden] is unknown"),
+            "{url}"
+        );
+        let said = ask_in(&world, &["query", "setup"], None, &env);
+        assert!(said.out.contains(&format!(r#""url":"{shown}""#)), "{}", said.out);
+    }
+}
+
+#[test]
 fn a_chat_with_broken_bytes_is_refused_and_left_as_it_is() {
     let world = World::new();
     save_chat(&world, "bad", json!({}), &["x"], Some(&[user("a")]), 1_700_000_000);

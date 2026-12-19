@@ -290,24 +290,6 @@ fn told(said: &str, form: &str, name: impl Fn(&str) -> bool) -> bool {
 
 // ---- providers, models, setup ----
 
-/// The address of a provider as it is shown: scheme, host, port and path. No user and password, query
-/// or fragment. A segment of the path that is the key or a long value of a header is hidden.
-fn address(app: &App, provider: &llm::Provider) -> Result<String> {
-    let secrets = llm::Secrets::of(app, provider)?;
-    let url = provider.url.split(['?', '#']).next().unwrap_or_default();
-    let (scheme, rest) = match url.split_once("://") {
-        Some((scheme, rest)) => (format!("{scheme}://"), rest),
-        None => (String::new(), url),
-    };
-    let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
-    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    let path: Vec<&str> = path
-        .split('/')
-        .map(|segment| if secrets.is(segment) { "[hidden]" } else { segment })
-        .collect();
-    Ok(format!("{scheme}{host}{}", path.join("/")))
-}
-
 /// Whether the provider has the key it needs.
 fn key_state(app: &App, provider: &llm::Provider) -> Result<KeyState> {
     Ok(if provider.key.is_empty() {
@@ -333,7 +315,7 @@ fn providers(app: &App) -> Result<Vec<ProviderItem>> {
                 name: provider.name.clone(),
                 title: provider.title.clone(),
                 description: provider.description.clone(),
-                url: address(app, provider)?,
+                url: llm::Secrets::of(app, provider)?.address(),
                 key: key_state(app, provider)?,
                 ask_url: provider.ask.iter().any(|field| field == "url"),
             })
@@ -344,7 +326,7 @@ fn providers(app: &App) -> Result<Vec<ProviderItem>> {
 fn setup_of(app: &App) -> Result<waja_protocol::Setup> {
     let provider = model::chosen(app)?;
     let (url, key) = match &provider {
-        Some(provider) => (address(app, provider)?, key_state(app, provider)?),
+        Some(provider) => (llm::Secrets::of(app, provider)?.address(), key_state(app, provider)?),
         None => (String::new(), KeyState::NotNeeded),
     };
     let model = model::configured(app, "model")?;
@@ -367,17 +349,7 @@ async fn models(app: &App) -> Result<Vec<String>> {
     match llm::models(app, &provider).await {
         Ok(ids) => Ok(model::sorted(ids)),
         Err(error @ (Error::Exit(_) | Error::Interrupted { .. })) => Err(error),
-        Err(error) => {
-            // with the address as the other questions show it
-            let told = llm::Secrets::of(app, &provider)?.url(&provider.url);
-            let shown = address(app, &provider)?;
-            let said = error.to_string();
-            Err(Error::Runtime(if told.is_empty() {
-                said
-            } else {
-                said.replace(&told, &shown)
-            }))
-        }
+        Err(error) => Err(Error::Runtime(error.to_string())),
     }
 }
 

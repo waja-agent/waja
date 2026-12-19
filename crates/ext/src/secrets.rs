@@ -13,11 +13,16 @@ const SHORTEST: usize = 8;
 /// What stands in a text in place of a secret.
 const HIDDEN: &str = "[hidden]";
 
-/// The secrets of a provider.
+/// What parts an address.
+const PARTS: [char; 7] = ['/', '?', '#', '&', '=', '@', ':'];
+
+/// The secrets of a provider, and its address, which may hold them.
 pub struct Secrets {
     key: String,
-    /// The values of headers, whole and the part behind their first blank.
+    /// The values of headers, whole and the part behind their first blank, and what stands for a
+    /// secret in the address, percent-encoded.
     others: Vec<String>,
+    url: String,
 }
 
 impl Secrets {
@@ -40,15 +45,20 @@ impl Secrets {
             })
             .collect();
         others.retain(|value| value.len() >= SHORTEST);
-        Secrets {
+        let mut secrets = Secrets {
             key: config::resolve(app, &provider.key),
             others,
-        }
+            url: provider.url.clone(),
+        };
+        let coded = provider.url.split(PARTS).filter(|part| secrets.is(part));
+        let coded: Vec<String> = coded.map(str::to_string).collect();
+        secrets.others.extend(coded);
+        secrets
     }
 
     /// Whether a part of an address is the key or a long value of a header, as it stands or
     /// percent-decoded.
-    pub fn is(&self, part: &str) -> bool {
+    fn is(&self, part: &str) -> bool {
         std::iter::once(&self.key)
             .chain(&self.others)
             .filter(|secret| !secret.is_empty())
@@ -96,9 +106,22 @@ impl Secrets {
         }
     }
 
-    /// What a provider said, as it may be told.
+    /// What a provider said, as it may be told. Where it repeats its address, that is told as
+    /// [`Secrets::address`] gives it, with nothing hidden inside.
     pub fn told(&self, said: &str) -> String {
-        self.cut(&self.hide(said))
+        let mut pieces = vec![said];
+        for url in [self.url.as_str(), &shown_url(&self.url)] {
+            let url = url.trim_end_matches('/'); // as it stands in a request
+            if url.len() >= SHORTEST {
+                pieces = pieces.into_iter().flat_map(|piece| piece.split(url)).collect();
+            }
+        }
+        let last = pieces.pop().unwrap_or_default();
+        let address = self.address();
+        let address = address.trim_end_matches('/');
+        let mut told: String = pieces.iter().map(|piece| self.hide(piece) + address).collect();
+        told.push_str(&self.cut(&self.hide(last)));
+        told
     }
 
     /// An error with a text of the provider, as it may be told.
@@ -111,23 +134,22 @@ impl Secrets {
         }
     }
 
-    /// The address of a provider in an error: as [`shown_url`] gives it, with nothing secret behind
-    /// the host. The host is what could not be reached, so it is told whatever the key is.
-    pub fn url(&self, url: &str) -> String {
-        let shown = shown_url(url);
-        let host = shown.find("://").map_or(0, |at| at + 3);
-        let end = shown[host..].find(['/', '?', '#']).map_or(shown.len(), |at| host + at);
-        let (head, tail) = shown.split_at(end);
-        let parts = tail.split_inclusive(['/', '?', '#', '&', '=']).map(|part| {
-            let word = part.trim_end_matches(['/', '?', '#', '&', '=']);
-            let secret = decoded(word);
-            if self.long().contains(&&secret) {
-                format!("{HIDDEN}{}", &part[word.len()..])
-            } else {
-                part.to_string()
-            }
-        });
-        format!("{head}{}", self.hide(&parts.collect::<String>()))
+    /// The address of the provider as it is shown: scheme, host, port and path. No user and password,
+    /// query or fragment. A segment of the path that is the key or a long value of a header is hidden.
+    /// The host is told whatever the key is.
+    pub fn address(&self) -> String {
+        let url = self.url.split(['?', '#']).next().unwrap_or_default();
+        let (scheme, rest) = match url.split_once("://") {
+            Some((scheme, rest)) => (format!("{scheme}://"), rest),
+            None => (String::new(), url),
+        };
+        let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+        let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+        let path: Vec<&str> = path
+            .split('/')
+            .map(|segment| if self.is(segment) { HIDDEN } else { segment })
+            .collect();
+        format!("{scheme}{host}{}", path.join("/"))
     }
 }
 
