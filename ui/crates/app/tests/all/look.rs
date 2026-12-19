@@ -99,6 +99,15 @@ fn rings_and_lines_that_say_something_can_be_seen() {
     });
 }
 
+/// Softer is calmer: the edge of a field is no stronger than it has to be.
+#[test]
+fn the_edge_of_a_field_is_as_soft_as_it_may_be() {
+    each_ground(|name, on| {
+        let found = contrast(on.edge, on.paper).min(contrast(on.edge, on.field));
+        assert!((3.0..3.2).contains(&found), "{name}: {found:.2}");
+    });
+}
+
 #[test]
 fn the_island_is_black_and_the_same_in_both() {
     let (light, dark) = (look::theme(false).island, look::theme(true).island);
@@ -258,6 +267,79 @@ fn every_scene_builds_in_both_themes() {
     assert_eq!(of("dark"), BTreeSet::from([look::theme(true).window.paper.hex()]));
 }
 
+/// A text field as it is painted.
+#[derive(Debug)]
+pub struct Field {
+    path: String,
+    /// The line around it, or `None` if nothing is drawn there.
+    edge: Option<Color>,
+    /// What is inside of the line and what is outside.
+    beside: [Color; 2],
+}
+
+impl Field {
+    /// Of the line against the worse of its two sides.
+    pub fn contrast(&self) -> f32 {
+        let edge = self.edge.unwrap_or_else(|| panic!("{} has no edge", self.path));
+        self.beside
+            .map(|side| contrast(edge, side))
+            .into_iter()
+            .fold(f32::MAX, f32::min)
+    }
+}
+
+/// Every field in the last frame. The line is read from what is drawn, at two pixels a point: the
+/// first one around the words that closes a box.
+pub fn painted_fields<S: 'static>(rt: &Runtime<S>) -> Vec<Field> {
+    let all = rt.elements();
+    let around = |path: &str| -> Vec<&ElementInfo> {
+        let mut found: Vec<_> = all
+            .iter()
+            .filter(|o| path.starts_with(&format!("{}/", o.path)))
+            .collect();
+        found.reverse();
+        found
+    };
+    let line = |e: &ElementInfo| {
+        let box_ = e.rect.map(|p| p * 2.0);
+        rt.instances.iter().find_map(|i| {
+            let near = |a: f32, b: f32, by: f32| (a - b).abs() <= by;
+            let there = near(i.rect[0], box_[0], 5.0)
+                && near(i.rect[1], box_[1], 5.0)
+                && near(i.rect[2], box_[2], 10.0)
+                && near(i.rect[3], box_[3], 10.0);
+            let drawn = if i.params[1] == rune::render::KIND_INSET {
+                i.fill
+            } else {
+                i.border
+            };
+            let [r, g, b, a] = drawn;
+            (there && i.params[0] > 0.0 && a > 0.99).then(|| Color {
+                r: rune::theme::srgb_decode(r),
+                g: rune::theme::srgb_decode(g),
+                b: rune::theme::srgb_decode(b),
+                a: 1.0,
+            })
+        })
+    };
+    // Rune's box around the words has the same role as the words in it: the inner one is taken.
+    let boxes = || all.iter().filter(|e| e.role == "textbox");
+    boxes()
+        .filter(|e| !boxes().any(|o| o.path.starts_with(&format!("{}/", e.path))))
+        .map(|input| {
+            let outer = around(&input.path);
+            let fill = |e: &&ElementInfo| e.effective_fill.filter(|f| f.a >= 1.0);
+            let mut grounds = outer.iter().filter_map(fill);
+            let (inside, outside) = (grounds.next().unwrap(), grounds.next().unwrap());
+            Field {
+                path: input.path.clone(),
+                edge: outer.iter().find_map(|e| line(e)),
+                beside: [inside, outside],
+            }
+        })
+        .collect()
+}
+
 /// What is really drawn, scene by scene: the sizes and the colours that a list could forget.
 #[test]
 fn every_scene_can_be_read_and_pressed() {
@@ -290,6 +372,10 @@ fn every_scene_can_be_read_and_pressed() {
             let inside = x >= 0.0 && y >= 0.0 && x + w <= PICTURE.0 + 0.5 && y + h <= PICTURE.1 + 0.5;
             let scrolled = all.iter().any(|o| o.clips && within(o));
             assert!(inside || scrolled, "{name}: {path} is outside: {:?}", e.rect);
+        }
+        for field in painted_fields(&rt) {
+            let found = field.contrast();
+            assert!(found >= 3.0, "{name}: the edge of {field:?}: {found:.2}");
         }
         assert!(
             rt.overflow_warnings().is_empty(),

@@ -1,7 +1,7 @@
 //! The small parts that all screens are made of.
 
 use rune::{Color, Cx, El, Env, Key, KeyEvent, Mods, Runtime, TextEdit, col, el};
-use waja_app::look::{self, Look};
+use waja_app::look::{self, Ground, Look};
 use waja_app::views::parts::{self, Kind, State, icons};
 
 type Part = fn(&Bench) -> El;
@@ -353,9 +353,163 @@ fn what_cannot_be_seen_is_shown_as_its_code() {
     }
 }
 
+/// What no font can be trusted to draw: for private use, not given to any character, marks of
+/// other programs, and a picture of "something was here".
+#[test]
+fn what_may_draw_nothing_is_shown_as_its_code_too() {
+    let mut given = String::new();
+    let mut shown = String::new();
+    for c in [
+        '\u{e000}',
+        '\u{f8ff}',
+        '\u{f0000}',
+        '\u{ffffd}',
+        '\u{100000}',
+        '\u{10fffd}',
+        '\u{378}',
+        '\u{fffe}',
+        '\u{1fbff}',
+        '\u{600}',
+        '\u{605}',
+        '\u{6dd}',
+        '\u{70f}',
+        '\u{890}',
+        '\u{891}',
+        '\u{8e2}',
+        '\u{110bd}',
+        '\u{110cd}',
+        '\u{fffc}',
+        '\u{fffd}',
+        '\u{2001}',
+        '\u{202f}',
+        '\u{3000}',
+        '\u{2d7f}',
+        '\u{1107f}',
+        '\u{16fe4}',
+        '\u{1d159}',
+        // the colour of a skin, a ring around a letter, a line over two
+        '\u{1f3fd}',
+        '\u{20dd}',
+        '\u{35e}',
+    ] {
+        given.extend(['a', c]);
+        shown.push('a');
+        shown.extend(c.escape_default());
+    }
+    let found = read(&command(&given));
+    assert!(found.contains(&shown), "{shown}\nin {found:?}");
+}
+
+/// Letters that came to Unicode lately, or are used by few: where no font has them they would be a
+/// gap, and `rm?-rf` would read `rm -rf`. Which ones that are depends on the computer.
+#[test]
+fn a_letter_that_no_font_has_is_shown_as_its_code() {
+    let letters = [
+        '\u{1c80}',
+        '\u{10940}',
+        '\u{16d40}',
+        '\u{16ea0}',
+        '\u{1e5d0}',
+        '\u{11db0}',
+    ];
+    for c in letters {
+        assert!(c.is_alphanumeric(), "{c:?}");
+        let found = read(&command(&format!("rm{c}-rf")));
+        let _fonts = rune::text::with_fonts(look::FONTS, look::FAMILIES);
+        let shown = match rune::text::ink(&c.to_string(), look::CODE) {
+            Some(_) => c.to_string(),
+            None => c.escape_default().to_string(),
+        };
+        assert!(found.contains(&format!("rm{shown}-rf")), "{found:?}");
+    }
+}
+
+/// Vowels of India are letters and no marks for Unicode, but they take no room behind a Latin letter
+/// and can vanish there. Sara am takes none either.
+#[test]
+fn letters_that_take_no_room_do_not_pile_up_either() {
+    let am: String = std::iter::once('a').chain(std::iter::repeat_n('\u{e33}', 20)).collect();
+    let found = read(&command(&am));
+    let shown = found.iter().find(|t| t.starts_with('a')).expect("the command");
+    assert!(shown.matches('\u{e33}').count() <= 3, "{shown}");
+    assert!(shown.ends_with("\\u{e33}"), "{shown}");
+    let found = read(&command("a\u{93e}a"));
+    assert!(found.iter().any(|t| t == "a\\u{93e}a"), "{found:?}");
+}
+
+/// Each of those that Unicode lets a program leave out, all in one command.
+#[test]
+fn nothing_that_may_be_left_out_is_left_out() {
+    let ignorable = [
+        0xad..=0xad,
+        0x34f..=0x34f,
+        0x61c..=0x61c,
+        0x115f..=0x1160,
+        0x17b4..=0x17b5,
+        0x180b..=0x180f,
+        0x200b..=0x200f,
+        0x202a..=0x202e,
+        0x2060..=0x206f,
+        0x2800..=0x2800,
+        0x3164..=0x3164,
+        0xfe00..=0xfe0f,
+        0xfeff..=0xfeff,
+        0xffa0..=0xffa0,
+        0xfff0..=0xfffb,
+        0x13430..=0x1345f,
+        0x1bca0..=0x1bca3,
+        0x1d173..=0x1d17a,
+        0xe0000..=0xe0fff,
+    ];
+    let (mut given, mut shown) = (String::new(), String::new());
+    for c in ignorable.into_iter().flatten().filter_map(char::from_u32) {
+        given.extend(['a', c]);
+        shown.push('a');
+        shown.extend(c.escape_default());
+    }
+    assert!(read(&command(&given)).contains(&shown));
+}
+
+/// Marks take no room of their own, so many of them can cover the line above or below.
+#[test]
+fn marks_do_not_pile_up() {
+    for (base, mark) in [('a', '\u{301}'), ('ก', '\u{e49}'), ('ก', '\u{e34}')] {
+        let given: String = std::iter::once(base).chain(std::iter::repeat_n(mark, 60)).collect();
+        let code = mark.escape_default().to_string();
+        let shown = format!("{base}{mark}{mark}{mark}{}", code.repeat(57));
+        let found = read(&command(&given));
+        assert!(found.contains(&shown), "{found:?}");
+    }
+    // the next letter begins anew
+    let text = "a\u{301}\u{302}\u{303}b\u{301}\u{302}\u{303}";
+    assert!(read(&command(text)).iter().any(|t| t == text));
+}
+
+/// A mark with no letter before it stands on nothing, or on what is not its own.
+#[test]
+fn a_mark_without_a_letter_is_shown_as_its_code() {
+    for (given, shown) in [
+        ("\u{301}a", "\\u{301}a"),
+        ("a \u{e49}", "a \\u{e49}"),
+        ("a\n\u{301}", "a\n\\u{301}"),
+        ("a\u{200b}\u{301}", "a\\u{200b}\\u{301}"),
+    ] {
+        let found = read(&command(given));
+        assert!(found.iter().any(|t| t == shown), "{shown} in {found:?}");
+    }
+}
+
 #[test]
 fn what_can_be_seen_stays_as_it_is() {
     for text in [
+        "ที่ น้ำ ปั๊ม ปิ่น ผู้ใหญ่ ฤๅษี ฿ ๏ ฯ ๚ ๛",
+        // sara am as one character and as two, with the tone mark in either place
+        "น\u{e49}\u{e33} น\u{e49}\u{e4d}\u{e32} น\u{e4d}\u{e49}\u{e32}",
+        "résumé re\u{301}sume\u{301} Đà Nẵng ça Łódź ß",
+        "“one” ‘two’ – — … • « » ¿ ¡ § © ° ± × ÷ € ¢ £ ¥ ₿ ™ №",
+        "← → ↑ ⇒ ≤ ≥ ≠ ∞ √ ⌘ ⌥ ⏎ ─ │ ┌ ┘ █ ■ ● ★ ✓ ✗",
+        "漢字、。「仮名」 カタカナ・ー ひらがな 한국어",
+        "😀 🚤 👍 🇹🇭 ⭐",
         "echo 'ปั้น น้ำ ผู้ใหญ่ ที่นี่ กตัญญู ฏิ ๑๒๓ ฯลฯ ๆ'",
         "echo \"one\ntwo\n\nthree\"",
         "echo 'é ñ 日本語 한국어 العربية 🚤'",
@@ -365,6 +519,18 @@ fn what_can_be_seen_stays_as_it_is() {
         let rt = command(text);
         assert!(read(&rt).iter().any(|t| t == text), "{text:?}");
     }
+}
+
+/// Another command in the same place is another text, also when nothing else has changed.
+#[test]
+fn a_new_command_takes_the_place_of_the_old_one() {
+    let mut rt = command("ls");
+    rt.state.command = "rm a\u{200b}".to_string();
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    let found = read(&rt);
+    assert!(found.iter().any(|t| t == "rm a\\u{200b}"), "{found:?}");
+    assert!(!found.iter().any(|t| t == "ls"), "{found:?}");
 }
 
 /// A code that stands for a character must not look like the same letters typed.
@@ -382,11 +548,41 @@ fn a_code_stands_out_from_the_same_letters() {
     assert_eq!(coloured("printf '\u{202e}'"), "\\u{202e}".len());
 }
 
+fn a_field_on(b: &Bench, on: &Ground) -> El {
+    let input = rune_kit::TextInput::new(&b.typed)
+        .label(NAME)
+        .on_edit(|b: &mut Bench| &mut b.typed);
+    parts::card(on).child(parts::field(on, input).key("field"))
+}
+
 fn a_field(b: &Bench) -> El {
     let input = rune_kit::TextInput::new(&b.typed)
         .label(NAME)
         .on_edit(|b: &mut Bench| &mut b.typed);
     parts::field(&b.look.panel, input).key("field")
+}
+
+/// Where a field is has to be seen before anything is in it, on each ground in both themes.
+#[test]
+fn a_field_has_an_edge_on_every_ground() {
+    let parts: [(&str, Part); 4] = [
+        ("window", |b| a_field_on(b, &b.look.window)),
+        ("panel", |b| a_field_on(b, &b.look.panel)),
+        ("asking", |b| a_field_on(b, &b.look.asking)),
+        ("island", |b| a_field_on(b, &b.look.island)),
+    ];
+    for dark in [false, true] {
+        for (name, part) in parts {
+            let rt = show(Bench {
+                look: look::theme(dark),
+                ..bench(part)
+            });
+            let fields = crate::look::painted_fields(&rt);
+            assert_eq!(fields.len(), 1, "{name}");
+            let worst = fields[0].contrast();
+            assert!(worst >= 3.0, "{name}, dark {dark}: {worst:.2}");
+        }
+    }
 }
 
 #[test]

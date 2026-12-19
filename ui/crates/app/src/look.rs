@@ -68,6 +68,8 @@ pub struct Ground {
     pub field: Color,
     /// Between two things. It never says anything by itself.
     pub line: Color,
+    /// Around a text field, which has to be seen before anything is in it.
+    pub edge: Color,
     /// Only for what is heard and spoken.
     pub voice: Color,
     /// Only for what waits for the user, with `on_wait` for the words on it. It can be read as a
@@ -119,6 +121,7 @@ struct Colours {
     mute: u32,
     field: u32,
     line: u32,
+    edge: u32,
     voice: u32,
     good: u32,
     bad: u32,
@@ -136,6 +139,7 @@ const LIGHT: Colours = Colours {
     mute: 0x665d6b,
     field: 0xf6f1f5,
     line: 0xe8e1e8,
+    edge: 0x918994,
     voice: 0xc2185b,
     good: 0x2c7a30,
     bad: 0xb3261e,
@@ -149,6 +153,7 @@ const DARK: Colours = Colours {
     mute: 0xaaa2af,
     field: 0x231f27,
     line: 0x322d36,
+    edge: 0x6f6973,
     voice: 0xff6aa3,
     good: 0x7fd483,
     bad: 0xff8a80,
@@ -163,6 +168,7 @@ const ISLAND: Colours = Colours {
     mute: 0xb0a9b4,
     field: 0x1c1a1f,
     line: 0x2c2930,
+    edge: 0x6a656d,
     button: 0x1c1a1f,
     ..DARK
 };
@@ -179,11 +185,12 @@ impl Colours {
     }
 
     /// A card that asks the user.
-    const fn asking(self, paper: u32, field: u32, line: u32) -> Colours {
+    const fn asking(self, paper: u32, field: u32, line: u32, edge: u32) -> Colours {
         Colours {
             paper,
             field,
             line,
+            edge,
             button: paper,
             button_line: Some(self.mute),
             ..self
@@ -198,6 +205,7 @@ impl Colours {
             mute: c(self.mute),
             field: c(self.field),
             line: c(self.line),
+            edge: c(self.edge),
             voice: c(self.voice),
             wait: c(WAIT),
             on_wait: c(ON_WAIT),
@@ -260,9 +268,18 @@ fn kit(on: &Ground) -> Kit {
     c.danger = state(on.bad);
     c.warning = state(on.ink);
     c.info = state(on.ink);
+    // Rune would give every ring the colour of a line. A field has an edge instead, so the others
+    // get theirs here.
+    kit.ring = None;
+    let e = &mut kit.elevation;
+    for shadows in [&mut e.raised, &mut e.floating, &mut e.overlay, &mut e.button_neutral] {
+        for ring in shadows.iter_mut().filter(|s| s.blur == 0.0) {
+            ring.color = on.line;
+        }
+    }
     kit.elevation = kit.elevation.with_input(vec![Shadow {
         spread: 1.0,
-        color: on.line,
+        color: on.edge,
         inset: true,
         ..Shadow::default()
     }]);
@@ -337,9 +354,9 @@ pub struct Look {
 
 pub fn theme(dark: bool) -> Look {
     let (window, asking) = if dark {
-        (DARK, DARK.asking(0x3a2f12, 0x2a210b, 0x54461f))
+        (DARK, DARK.asking(0x3a2f12, 0x2a210b, 0x54461f, 0x817875))
     } else {
-        (LIGHT, LIGHT.asking(0xfff3d1, 0xffffff, 0xeedfb0))
+        (LIGHT, LIGHT.asking(0xfff3d1, 0xffffff, 0xeedfb0, 0x918994))
     };
     Look {
         window: window.ground(dark),

@@ -40,7 +40,7 @@ pub mod icons {
         CLOSE "close" r#"<path d="M6 6l12 12M18 6L6 18"/>"#;
         /// From the island to the window.
         GROW "grow" r#"<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>"#;
-        /// What is folded; turned by a quarter when it is open.
+        /// Points to the right, for what is folded. Who shows it open turns it.
         FOLD "fold" r#"<path d="M9 5l7 7-7 7"/>"#;
         FOLDER "folder" r#"<path d="M3 18V6h6l2 3h10v9z"/>"#;
         AGAIN "again" r#"<path d="M20 11a8 8 0 1 0-2.300 6.300M20 5v6h-6"/>"#;
@@ -57,8 +57,10 @@ pub fn icon(icon: &'static Icon, colour: Color) -> El {
 pub enum Kind {
     /// What most people will want here. At most one in a place.
     First,
-    /// The answer that something waits for, on the island.
+    /// The yes to something that waits for the user: yellow, the same on every ground.
     Answer,
+    /// Its ground can hardly be told from the one below it. It needs no edge of its own, since its
+    /// words say what it is.
     Plain,
     /// What cannot be undone.
     Danger,
@@ -237,7 +239,21 @@ const COMMAND: f32 = 160.0;
 /// The whole of a command, as it will run: a person says yes or no to it by this text. Lines break
 /// where they do, long ones are wrapped, nothing is left out, and what could deceive the eye is
 /// shown as its code. `key` names it among its neighbours.
+///
+/// What it does not tell: letters that look like others. A Cyrillic `а` in the name of a program
+/// looks like the Latin one and is not marked.
 pub fn command_text(on: &Ground, key: &str, command: &str) -> El {
+    // To look at every character takes time, so it is done once for a command and not for each time
+    // the window is drawn; and again when a font has come.
+    let colours = [on.ink, on.mute, on.field, on.bad];
+    rune::memo(
+        format!("{key}-whole"),
+        (command, colours, rune::text::font_epoch()),
+        || whole_command(on, key, command),
+    )
+}
+
+fn whole_command(on: &Ground, key: &str, command: &str) -> El {
     let (shown, codes) = plain(command);
     let spans = codes
         .into_iter()
@@ -273,34 +289,121 @@ pub fn command_text(on: &Ground, key: &str, command: &str) -> El {
 }
 
 /// The command as it can be shown, and where in it a code stands for a character.
+///
+/// A character is shown as it is if it is one that has a shape, and if that shape is really drawn
+/// here: a font may lack it, and then it would be a gap like a space.
 fn plain(command: &str) -> (String, Vec<(usize, usize)>) {
     let mut shown = String::with_capacity(command.len());
     let mut codes = Vec::new();
+    // What stands right before, a letter with its marks, and how many more it can have.
+    let mut before = String::new();
+    let mut room = 0;
     for c in command.chars() {
-        if unseen(c) {
+        if matches!(c, '\n' | ' '..='~') {
+            shown.push(c);
+            before.clear();
+            before.push(c);
+            room = if matches!(c, '\n' | ' ') { 0 } else { MARKS };
+            continue;
+        }
+        let with = format!("{before}{c}");
+        let mark = before != "\n" && wide(&with) - wide(&before) < 0.5;
+        let drawn = known(c)
+            && if mark {
+                room > 0 && differ(shape(&before), shape(&with))
+            } else {
+                !is_mark(c) && shape(c.encode_utf8(&mut [0; 4])).is_some()
+            };
+        if !drawn {
             let start = shown.len();
             shown.extend(c.escape_default());
             codes.push((start, shown.len()));
+            (before, room) = ("}".to_string(), 0);
+            continue;
+        }
+        shown.push(c);
+        if mark {
+            (before, room) = (with, room - 1);
         } else {
-            shown.push(c);
+            (before, room) = (c.to_string(), MARKS);
         }
     }
     (shown, codes)
 }
 
-/// A character that draws nothing, turns the direction of writing, or looks like a space and is
-/// none: control characters, white space but for the space and the line feed, and those that Unicode
-/// lets a program leave out.
-fn unseen(c: char) -> bool {
-    if matches!(c, ' ' | '\n') {
-        return false;
+/// The most marks on one letter. Thai needs two, and no language in daily use more than three; a
+/// pile of them would cover the lines above and below.
+const MARKS: usize = 3;
+
+fn wide(text: &str) -> f32 {
+    rune::text::measure(text, &[], look::CODE, None).0
+}
+
+/// What is drawn for a text, wherever it lies: the width and height of its ink, and the middle.
+/// `None` if there is none.
+fn shape(text: &str) -> Option<[f32; 4]> {
+    let ink = rune::text::ink(text, look::CODE)?;
+    let [x, y, w, h] = ink.bounds;
+    Some([w, h, ink.mass[0] - x, ink.mass[1] - y])
+}
+
+/// Ink is measured to an eighth of a point, so less than a quarter is none.
+fn differ(a: Option<[f32; 4]>, b: Option<[f32; 4]>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.iter().zip(b).any(|(a, b)| (a - b).abs() >= 0.25),
+        (a, b) => a.is_some() != b.is_some(),
     }
-    c.is_control()
-        || c.is_whitespace()
-        || matches!(c,
-            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
-            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
-            | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{13430}'..='\u{1345f}' | '\u{1bca0}'..='\u{1bca3}'
-            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// The standard library gives the code of three things: of what has no shape, of what Unicode has
+/// not assigned, and of a mark.
+fn has_code(c: char) -> bool {
+    c.escape_debug().ne([c])
+}
+
+/// A mark stands on the letter before it. Vowels that do are letters for Unicode.
+fn is_mark(c: char) -> bool {
+    has_code(c) && (c.is_alphabetic() || tone(c))
+}
+
+/// A letter, a digit, a mark or a sign. What is none of these is told by its code, also when a font
+/// might have it.
+fn known(c: char) -> bool {
+    !blank(c) && (is_mark(c) || !has_code(c) && (c.is_alphanumeric() || sign(c)))
+}
+
+/// The marks that are no letters: accents, the tone marks of Thai and Lao, the voice marks of
+/// Japanese. Those that go over two letters or around one are left out: they cover their neighbours.
+fn tone(c: char) -> bool {
+    matches!(c,
+        '\u{300}'..='\u{35b}' | '\u{363}'..='\u{36f}' | '\u{483}'..='\u{487}' | '\u{e47}'..='\u{e4e}'
+        | '\u{ec8}'..='\u{ecd}' | '\u{3099}' | '\u{309a}')
+}
+
+/// Letters and marks for Unicode, but made to draw nothing: fillers, joiners and what chooses
+/// between two shapes of a letter.
+fn blank(c: char) -> bool {
+    matches!(c,
+        '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{2d7f}'
+        | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{1107f}' | '\u{13430}'..='\u{1345f}'
+        | '\u{16fe4}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// What is neither a letter nor a digit and has a shape in the fonts of a Mac.
+fn sign(c: char) -> bool {
+    matches!(c,
+        // Latin: « » § © ° ± · ¿ × ÷, and Thai: ฿ ๏ ๚ ๛
+        '\u{a1}'..='\u{bf}' | '×' | '÷' | '฿' | '๏' | '๚' | '๛'
+        // dashes, quotes, bullets, dots
+        | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}'
+        // raised and lowered signs, currency, ℃ № ™
+        | '\u{2070}'..='\u{209c}' | '\u{20a0}'..='\u{20c0}' | '\u{2100}'..='\u{214f}'
+        // arrows, mathematics, ⌘ ⌥ ⏎
+        | '\u{2190}'..='\u{23ff}'
+        // boxes, blocks, shapes, ★ ✓
+        | '\u{2500}'..='\u{27bf}' | '\u{27f0}'..='\u{27ff}' | '\u{2900}'..='\u{297f}' | '\u{2b00}'..='\u{2bff}'
+        // Chinese and Japanese: 、 。 「 」 ・ and the wide forms of ASCII
+        | '\u{3001}'..='\u{303e}' | '\u{30a0}' | '\u{30fb}' | '\u{ff01}'..='\u{ff65}' | '\u{ffe0}'..='\u{ffee}'
+        // emoji, but for the five that only give a colour to the one before
+        | '\u{1f000}'..='\u{1f3fa}' | '\u{1f400}'..='\u{1faff}')
 }

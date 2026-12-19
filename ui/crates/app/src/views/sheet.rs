@@ -113,6 +113,7 @@ fn swatches(on: &Ground, name: &str) -> El {
         ("mute", on.mute),
         ("field", on.field),
         ("line", on.line),
+        ("edge", on.edge),
         ("voice", on.voice),
         ("wait", on.wait),
         ("good", on.good),
