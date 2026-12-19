@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::process::Command;
 
 /// The revision every Rune crate is pinned to.
@@ -377,21 +378,24 @@ fn the_check_leaves_out_what_is_not_the_system() {
     }
 }
 
-#[test]
-fn the_app_crate_touches_no_system() {
-    fn walk(dir: &std::path::Path, all: &mut Vec<(String, String)>) {
-        let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
-        entries.sort();
-        for path in entries {
-            if path.is_dir() {
-                walk(&path, all);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                all.push((path.display().to_string(), std::fs::read_to_string(&path).unwrap()));
-            }
+/// The Rust sources below a folder, each with its path.
+fn sources(dir: &Path) -> Vec<(String, String)> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    entries.sort();
+    let mut all = Vec::new();
+    for path in entries {
+        if path.is_dir() {
+            all.extend(sources(&path));
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            all.push((path.display().to_string(), std::fs::read_to_string(&path).unwrap()));
         }
     }
-    let mut all = Vec::new();
-    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
+    all
+}
+
+#[test]
+fn the_app_crate_touches_no_system() {
+    let all = sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
     assert!(
         all.iter().any(|(path, _)| path.ends_with("src/lib.rs")),
         "the sources are found"
@@ -401,4 +405,31 @@ fn the_app_crate_touches_no_system() {
         .flat_map(|(path, text)| touches(text).into_iter().map(move |n| format!("{path}: {n}")))
         .collect();
     assert!(seen.is_empty(), "waja-app touches the system: {seen:#?}");
+}
+
+/// What the app needs of macOS, also the size of the notch, Rune gives without it.
+#[test]
+fn nothing_in_ui_is_unsafe() {
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let unsafe_word = |code: &str| {
+        code.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|w| w == "unsafe")
+    };
+    assert!(unsafe_word("let a = unsafe { b() };") && !unsafe_word("#![forbid(unsafe_code)]"));
+    let mut all = sources(&ui.join("crates"));
+    all.extend(sources(&ui.join("apps")));
+    for found in ["desktop/src/screen.rs", "web/src/lib.rs", "app/src/lib.rs"] {
+        assert!(all.iter().any(|(path, _)| path.ends_with(found)), "{found} is read");
+    }
+    let seen = all.iter().filter(|(_, text)| unsafe_word(&code_only(text)));
+    let seen: Vec<&String> = seen.map(|(path, _)| path).collect();
+    assert!(seen.is_empty(), "{seen:#?}");
+    // and the compiler sees to it in every crate
+    let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+    assert!(read(&ui.join("Cargo.toml")).contains("unsafe_code = \"forbid\""));
+    for p in metadata(false)["packages"].as_array().expect("packages") {
+        let path = p["manifest_path"].as_str().expect("manifest_path");
+        let text = read(Path::new(path));
+        assert!(text.contains("[lints]\nworkspace = true"), "{path} has its own lints");
+    }
 }

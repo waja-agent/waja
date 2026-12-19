@@ -11,6 +11,8 @@ pub const WAJA: &str = "/Applications/Waja.app/Contents/Helpers/waja";
 pub struct Drive {
     pub shell: Shell,
     pub now: f64,
+    /// The number of the last command that was called.
+    pub last_call: u64,
 }
 
 impl Drive {
@@ -22,11 +24,18 @@ impl Drive {
         Drive {
             shell: Shell::new(settings, WAJA.into()),
             now: 1000.0,
+            last_call: 0,
         }
     }
 
     pub fn on(&mut self, event: Event) -> Vec<Effect> {
-        self.shell.on(event, self.now)
+        let effects = self.shell.on(event, self.now);
+        let mut calls = effects.iter().filter_map(|effect| match effect {
+            Effect::Call { call, .. } => Some(*call),
+            _ => None,
+        });
+        self.last_call = calls.next_back().unwrap_or(self.last_call);
+        effects
     }
 
     pub fn act(&mut self, action: Action) -> Vec<Effect> {

@@ -391,14 +391,23 @@ impl Chat {
         }
     }
 
+    /// When it is to be asked whether something runs in its terminals: nobody uses it then.
+    fn due(&self) -> Option<f64> {
+        let idle = !self.works() && self.rests();
+        idle.then(|| self.program.due(self.used)).flatten()
+    }
+
+    /// When [`tick`](Chat::tick) does something next.
+    pub(crate) fn until(&self) -> Option<f64> {
+        let times = [self.due(), self.program.answers_until()];
+        times.into_iter().flatten().min_by(f64::total_cmp)
+    }
+
     /// Time went by: an idle chat is asked whether something runs in its terminals. Nothing is told
     /// of what goes on behind a step that is `open`.
     pub(crate) fn tick(&mut self, way: &mut Way) {
         self.program.tick(way.now);
-        if !self.works()
-            && self.rests()
-            && way.now - self.used >= IN_USE
-            && self.program.is_due(way.now)
+        if self.due().is_some_and(|due| way.now >= due)
             && let Some(number) = self.program.command(self.slot, "terminals".into(), way)
         {
             self.program.asked(number, way.now);

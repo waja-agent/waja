@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use waja_desktop::path::path;
+use waja_desktop::path::{path, waja};
 
 use crate::{Folder, LIMIT, alive, until};
 
@@ -129,4 +129,23 @@ fn a_shell_that_answers_and_stays_is_ended() {
     assert!(path(&shell, limit).is_some());
     assert!(start.elapsed() < limit * 2, "{:?}", start.elapsed());
     assert!(!alive(&folder.pids()[0]));
+}
+
+#[test]
+fn the_waja_of_the_bundle_is_taken_and_else_the_one_that_was_built() {
+    let folder = Folder::new();
+    let file = |path: &str| {
+        let path = folder.file(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        path
+    };
+    let app = file("Waja.app/Contents/MacOS/Waja");
+    let helper = folder.file("Waja.app/Contents/Helpers/waja");
+    assert_eq!(waja(&app), helper, "also when it is missing: then that is told");
+    let app = file("repo/ui/target/debug/Waja");
+    let built = file("repo/target/debug/waja");
+    assert_eq!(waja(&app), built);
+    let helper = file("repo/ui/target/Helpers/waja");
+    assert_eq!(waja(&app), helper, "the bundle goes first");
 }

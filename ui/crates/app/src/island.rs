@@ -12,6 +12,9 @@ pub const ACT: f64 = 4.0;
 pub const SAY: f64 = 8.0;
 /// How many seconds after the pointer left the host looks where it is.
 pub const LEAVE: f64 = 0.22;
+/// For how many seconds a question that has just unfolded takes no press: the finger was on its way
+/// to something else.
+pub const FRESH: f64 = 0.4;
 
 /// The states, the first that applies wins. Work, questions and answers unfold the island by
 /// themselves only when they belong to a turn that the user began from there.
@@ -49,9 +52,11 @@ pub enum Touch {
     Leave {
         really: bool,
     },
-    /// A click on it, but on none of its buttons.
+    /// A click on it, but on none of its buttons. On a question it is any click.
     Press,
     PressOutside,
+    /// The key that opens the panel from everywhere, and closes it.
+    Shortcut,
     Escape,
     /// Whether they type in the field of the panel.
     Typing(bool),
@@ -80,6 +85,17 @@ pub struct Pointer {
     pub found: Option<u64>,
 }
 
+/// The question that is on the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Asked {
+    /// Its [`Ask::id`].
+    pub ask: u64,
+    /// When it unfolded.
+    pub since: f64,
+    /// Whether the user has clicked the island since.
+    pub clicked: bool,
+}
+
 /// What the user's hands did. What the shell knows is not here.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Hands {
@@ -92,6 +108,7 @@ pub struct Hands {
     /// When they last stopped typing in the panel that is open.
     pub typed: Option<f64>,
     pub folded: BTreeSet<Fold>,
+    pub asked: Option<Asked>,
 }
 
 /// What the island shows at `now`, on the clock of [`Shell::on`].
@@ -125,8 +142,8 @@ pub fn island(shell: &Shell, hands: &Hands, now: f64) -> Island {
     }
     let says = given(shell)
         .filter(|(_, turn)| just_ended(turn, hands.over, now) && !hands.folded.contains(&Fold::Ended(turn.id)))
-        .filter_map(|(chat, turn)| Some((chat.slot, turn.ended?)));
-    if let Some((slot, _)) = says.max_by(|(_, one), (_, other)| one.total_cmp(other)) {
+        .filter_map(|(chat, turn)| Some((chat.slot, turn.ended?, turn.id)));
+    if let Some((slot, ..)) = says.max_by(|one, other| one.1.total_cmp(&other.1).then(one.2.cmp(&other.2))) {
         return Island::Say { slot };
     }
     if hands.over.is_some() {
@@ -180,8 +197,20 @@ impl Hands {
             }
             Touch::Leave { really: true } => self.over = None,
             Touch::Leave { really: false } => {} // the host looks again
-            Touch::Press if matches!(current, Island::Ask { .. }) => {} // it only gets the keyboard
-            Touch::Press => self.panel = true,
+            Touch::Press => match (current, &mut self.asked) {
+                // it gets the keyboard, and no panel opens behind it
+                (Island::Ask { ask, .. }, Some(asked)) if asked.ask == *ask => asked.clicked = true,
+                (Island::Ask { .. }, _) => {}
+                _ => self.panel = true,
+            },
+            Touch::Shortcut if *current == Island::Panel => self.close(),
+            Touch::Shortcut => {
+                // they want the field, so the questions wait as rows of the panel
+                let asks = given(shell).flat_map(|(chat, _)| &chat.asks);
+                self.folded.extend(asks.map(|ask| Fold::Ask(ask.id)));
+                self.panel = true;
+            }
+            Touch::PressOutside | Touch::Escape if self.is_fresh(current, now) => {} // it was meant for what stood there
             Touch::PressOutside => {
                 // work and answers go by their time: this may be a click into another program
                 if matches!(current, Island::Ask { .. }) {
@@ -203,6 +232,46 @@ impl Hands {
             Touch::Sent | Touch::OpenedWindow => self.close(),
         }
         self.forget(shell, now);
+    }
+
+    /// Takes in what is on the screen from `now` on. The host calls it each time it has asked
+    /// [`island`]; to call it again with the same state changes nothing.
+    pub fn shows(&mut self, shown: &Island, shell: &Shell, now: f64) {
+        self.asked = match *shown {
+            Island::Ask { ask, .. } => self.asked.filter(|asked| asked.ask == ask).or(Some(Asked {
+                ask,
+                since: now,
+                clicked: false,
+            })),
+            _ => None,
+        };
+        // what has come up under the pointer stays there like what it found
+        if let (Some(over), Island::Act { slot } | Island::Say { slot }) = (&mut self.over, *shown) {
+            over.found = last_turn(shell, slot).map(|turn| turn.id);
+        }
+    }
+
+    /// Whether the buttons of the question take a press.
+    pub fn takes_press(&self, ask: u64, now: f64) -> bool {
+        self.asked
+            .is_some_and(|asked| asked.ask == ask && now >= asked.since + FRESH)
+    }
+
+    /// Whether the user has clicked the island since the question unfolded. Until then no key presses
+    /// one of its buttons.
+    pub fn clicked(&self, ask: u64) -> bool {
+        self.asked.is_some_and(|asked| asked.ask == ask && asked.clicked)
+    }
+
+    /// When the question on the screen begins to take a press.
+    pub fn fresh_until(&self, now: f64) -> Option<f64> {
+        let until = self.asked?.since + FRESH;
+        (until > now).then_some(until)
+    }
+
+    fn is_fresh(&self, current: &Island, now: f64) -> bool {
+        let asked = |ask: &u64| self.asked.is_some_and(|asked| asked.ask == *ask);
+        matches!(current, Island::Ask { ask, .. } if asked(ask) && !self.takes_press(*ask, now))
     }
 
     /// Whether the question may unfold. One that came while they typed in the panel does not cover it.

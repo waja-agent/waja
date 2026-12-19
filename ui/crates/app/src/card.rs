@@ -1,0 +1,474 @@
+//! What the island tells in each of its states, in words. It is made from the shell when something
+//! has happened, and the view only draws it: two that are equal look the same.
+
+use waja_protocol::{self as protocol, KeyState, Reason, StepState};
+
+use crate::chat::{Ask, Chat, Item, Sent, Slot, Trouble, Work};
+use crate::island::Island;
+use crate::shell::Shell;
+use crate::words;
+
+/// How many steps of a turn are shown, and how many questions the panel lists.
+const LAST: usize = 3;
+/// The most characters of an answer that are looked at. Three lines show less.
+const ANSWER: usize = 600;
+
+/// One for each state of [`Island`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Card {
+    #[default]
+    Rest,
+    Compact {
+        says: String,
+        /// Whether that is about what waits for the user.
+        waits: bool,
+    },
+    Peek {
+        works: Vec<Working>,
+    },
+    Act(Act),
+    Ask(Question),
+    Say(Said),
+    Panel(Panel),
+}
+
+/// A chat that works.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Working {
+    pub slot: Slot,
+    pub title: String,
+    pub doing: String,
+    /// Whether a question of it waits for the user.
+    pub waits: bool,
+    /// How long it has taken. Empty before its turn begins.
+    pub time: String,
+    /// Whether it can be stopped.
+    pub stops: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Act {
+    pub work: Working,
+    /// Whether the panel goes to another chat, so that this one has to be named.
+    pub named: bool,
+    /// The last steps and what goes on now, which is the last line.
+    pub lines: Vec<(String, Mark)>,
+    /// How many steps the turn began.
+    pub steps: u32,
+}
+
+/// How a line of the work stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Runs,
+    Done,
+    Failed,
+    /// It goes on behind the turn, or nobody knows.
+    Open,
+    /// The provider is waited for.
+    Waits,
+}
+
+/// All that a person decides by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub slot: Slot,
+    /// Its [`Ask::id`].
+    pub ask: u64,
+    /// What is to run or to be typed, whole. A name stands before it when it is not simply a command.
+    pub texts: Vec<(Option<String>, String)>,
+    /// Where it would run; empty when that is not known.
+    pub folder: String,
+    pub reason: &'static str,
+    /// What else happens with it.
+    pub notes: Vec<&'static str>,
+    /// The chat, when the panel goes to another one.
+    pub title: Option<String>,
+    /// Whether everything else of the turn can be allowed with it.
+    pub whole_turn: bool,
+    /// Whether it still takes an answer.
+    pub open: bool,
+}
+
+/// The end of a turn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Said {
+    pub slot: Slot,
+    pub title: String,
+    /// Whether the panel goes to another chat, so that this one has to be named.
+    pub named: bool,
+    pub good: bool,
+    pub head: &'static str,
+    pub text: String,
+    /// The way on after a failure, and its name.
+    pub again: Option<(&'static str, Again)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    /// Goes on with the turn.
+    GoOn,
+    /// Sends the message with this number again.
+    Message(u64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Panel {
+    /// The chat the text goes to, and its folder.
+    pub title: String,
+    pub folder: String,
+    /// Whether that chat begins with the text.
+    pub new: bool,
+    /// Whether the text has to wait there for a turn.
+    pub queues: bool,
+    /// Why nothing can be sent yet.
+    pub missing: Option<String>,
+    pub works: Vec<Working>,
+    pub waits: Vec<Waits>,
+    /// How many more wait than are listed.
+    pub more: usize,
+}
+
+/// A question, as a row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Waits {
+    /// Its [`Ask::id`].
+    pub ask: u64,
+    pub title: String,
+    pub text: String,
+}
+
+impl Card {
+    /// Whether it tells how long something takes, so that it is another one a second later.
+    pub fn ticks(&self) -> bool {
+        match self {
+            Card::Compact { waits, .. } => !waits,
+            Card::Peek { works } => !works.is_empty(),
+            Card::Panel(panel) => !panel.works.is_empty(),
+            Card::Act(_) => true,
+            Card::Rest | Card::Ask(_) | Card::Say(_) => false,
+        }
+    }
+}
+
+/// What `shown` tells at `now`. Folders below `home` are written with `~`.
+pub fn card(shell: &Shell, shown: &Island, home: &str, now: f64) -> Card {
+    let card = match *shown {
+        Island::Rest => None,
+        Island::Compact => Some(compact(shell, now)),
+        Island::Peek => Some(Card::Peek {
+            works: working(shell, now),
+        }),
+        Island::Act { slot } => shell.chat(slot).map(|chat| Card::Act(act(shell, chat, now))),
+        Island::Ask { slot, ask } => question(shell, slot, ask, home, now).map(Card::Ask),
+        Island::Say { slot } => shell.chat(slot).map(|chat| Card::Say(said(shell, chat, now))),
+        Island::Panel => Some(Card::Panel(panel(shell, home, now))),
+    };
+    card.unwrap_or_default() // what it was about may be gone
+}
+
+// ---- work ----
+
+fn title(chat: &Chat) -> String {
+    if chat.title.trim().is_empty() {
+        words::NEW_CHAT.into()
+    } else {
+        chat.title.clone()
+    }
+}
+
+/// The questions that wait for the user, those that wait longest first.
+fn waiting(shell: &Shell) -> Vec<(&Chat, &Ask)> {
+    let chats = shell.chats().iter();
+    let asks = chats.flat_map(|chat| chat.asks.iter().map(move |ask| (chat, ask)));
+    let mut open: Vec<_> = asks.filter(|(_, ask)| ask.answered.is_none()).collect();
+    open.sort_by_key(|(_, ask)| ask.id);
+    open
+}
+
+fn compact(shell: &Shell, now: f64) -> Card {
+    let waits = waiting(shell).len();
+    if waits > 0 {
+        let says = words::waits(waits);
+        return Card::Compact { says, waits: true };
+    }
+    let works: Vec<&Chat> = shell.chats().iter().filter(|chat| chat.works()).collect();
+    let says = match works[..] {
+        [chat] => time(chat, now, true),
+        _ => words::works(works.len()),
+    };
+    Card::Compact { says, waits: false }
+}
+
+fn working(shell: &Shell, now: f64) -> Vec<Working> {
+    let chats = shell.chats().iter().filter(|chat| chat.works());
+    chats.map(|chat| work(chat, now)).collect()
+}
+
+fn work(chat: &Chat, now: f64) -> Working {
+    let waits = chat.asks.iter().any(|ask| ask.answered.is_none());
+    Working {
+        slot: chat.slot,
+        title: title(chat),
+        doing: match &chat.work {
+            Work::Stopping => words::STOPS.into(),
+            _ if waits => words::NEEDS_YOU.into(),
+            Work::Idle => words::STARTS.into(),
+            Work::Busy { waiting: Some(why), .. } => provider_waits(why),
+            Work::Busy { now, .. } if now.trim().is_empty() => words::THINKS.into(),
+            Work::Busy { now, .. } => line(now),
+        },
+        waits,
+        time: time(chat, now, false),
+        stops: matches!(chat.work, Work::Busy { .. }),
+    }
+}
+
+/// How long the work of a chat has taken. It is a number that goes up with each whole second of the
+/// clock, so that everything that is shown changes at the same time. `short` leaves the minutes of
+/// more than an hour out.
+fn time(chat: &Chat, now: f64, short: bool) -> String {
+    let Work::Busy { since, .. } = chat.work else {
+        return String::new();
+    };
+    let seconds = (now - since).clamp(0.0, 1e9) as u64;
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (0, minutes, seconds) => format!("{minutes}:{seconds:02}"),
+        (hours, _, _) if short => format!("{hours} {}", words::HOURS),
+        (hours, minutes, _) => format!("{hours} {} {minutes} {}", words::HOURS, words::MINUTES),
+    }
+}
+
+fn provider_waits(why: &str) -> String {
+    format!("{} {}", words::PROVIDER_WAITS, line(why))
+}
+
+/// A text as one line.
+fn line(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.join(" ")
+}
+
+fn act(shell: &Shell, chat: &Chat, now: f64) -> Act {
+    let (steps, waiting) = match &chat.work {
+        Work::Busy { steps, waiting, .. } => (*steps, waiting.as_deref()),
+        _ => (0, None),
+    };
+    let last = chat.items.iter().rev().filter_map(|item| match item {
+        Item::Step { text, state, .. } => Some((line(text), mark(*state))),
+        _ => None,
+    });
+    let mut lines: Vec<(String, Mark)> = last.take(LAST.min(steps as usize)).collect();
+    lines.reverse();
+    if let Some(why) = waiting {
+        lines.push((provider_waits(why), Mark::Waits));
+    } else if chat.work == Work::Stopping {
+        lines.push((words::STOPS.into(), Mark::Runs));
+    } else if !lines.iter().any(|(_, mark)| *mark == Mark::Runs) {
+        let says = if steps == 0 && chat.work == Work::Idle {
+            words::STARTS
+        } else {
+            words::THINKS
+        };
+        lines.push((says.into(), Mark::Runs));
+    }
+    lines.drain(..lines.len().saturating_sub(LAST));
+    Act {
+        work: work(chat, now),
+        named: shell.island_chat(now) != Some(chat.slot),
+        lines,
+        steps,
+    }
+}
+
+fn mark(state: StepState) -> Mark {
+    match state {
+        StepState::Running => Mark::Runs,
+        StepState::Ok => Mark::Done,
+        StepState::Failed => Mark::Failed,
+        StepState::Open | StepState::Unknown => Mark::Open,
+    }
+}
+
+// ---- a question ----
+
+fn question(shell: &Shell, slot: Slot, id: u64, home: &str, now: f64) -> Option<Question> {
+    let chat = shell.chat(slot)?;
+    let ask = chat.asks.iter().find(|ask| ask.id == id)?;
+    let flag = |name: &str| ask.what.args.get(name).and_then(|value| value.as_bool()) == Some(true);
+    let notes = [("reset", words::NOTE_RESET), ("background", words::NOTE_BACKGROUND)];
+    let notes = notes.into_iter().filter(|(name, _)| flag(name));
+    Some(Question {
+        slot,
+        ask: id,
+        texts: texts(&ask.what),
+        folder: tilde(&ask.what.cwd, home),
+        reason: match ask.what.reason {
+            Reason::Change => words::WHY_CHANGE,
+            Reason::Secret => words::WHY_SECRET,
+            Reason::Input => words::WHY_INPUT,
+            Reason::Every => words::WHY_EVERY,
+            Reason::Unknown => words::WHY_UNKNOWN,
+        },
+        notes: notes.map(|(_, note)| note).collect(),
+        title: (shell.island_chat(now) != Some(slot)).then(|| title(chat)),
+        // a reason that this version does not know may be one that is asked about each time
+        whole_turn: !matches!(ask.what.reason, Reason::Secret | Reason::Unknown),
+        open: ask.answered.is_none() && matches!(chat.work, Work::Busy { .. }),
+    })
+}
+
+/// What a call does. The terminal types the input when something runs there, and runs the command
+/// when nothing does, so both are told when both are there.
+fn texts(ask: &protocol::Ask) -> Vec<(Option<String>, String)> {
+    let text = |name: &str| {
+        let value = ask.args.get(name).filter(|value| !value.is_null())?;
+        Some(value.as_str().map_or_else(|| value.to_string(), str::to_string))
+    };
+    let given = |name: &str| text(name).filter(|text| !text.is_empty());
+    match (given("command"), given("input")) {
+        (Some(command), None) if ask.tool == "terminal" => vec![(None, command)],
+        (None, Some(input)) if ask.tool == "terminal" => vec![(Some(words::TYPES.into()), input)],
+        (Some(command), Some(input)) if ask.tool == "terminal" => {
+            vec![(Some(words::RUNS.into()), command), (Some(words::TYPES.into()), input)]
+        }
+        _ => {
+            let all = ask.args.keys().map(|name| {
+                let value = text(name).unwrap_or_default();
+                format!("{name}: {value}")
+            });
+            let all: Vec<String> = all.collect();
+            vec![(Some(ask.tool.clone()), all.join("\n"))]
+        }
+    }
+}
+
+/// The first line of it all, for a row.
+fn row(ask: &Ask) -> String {
+    let texts: Vec<String> = texts(&ask.what).into_iter().map(|(_, text)| line(&text)).collect();
+    texts.join(" ")
+}
+
+fn tilde(path: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    match path.strip_prefix(home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
+        _ => path.into(),
+    }
+}
+
+// ---- the end of a turn ----
+
+fn said(shell: &Shell, chat: &Chat, now: f64) -> Said {
+    let go_on = |name| chat.broken.then_some((name, Again::GoOn));
+    // those that were lost with it, at the end of the list
+    let lost = chat.items.iter().rev().map_while(|item| match item {
+        Item::User {
+            id, state: Sent::Lost, ..
+        } => Some(*id),
+        _ => None,
+    });
+    let lost = lost.last().map(|id| (words::AGAIN, Again::Message(id)));
+    let (head, text, again) = match &chat.trouble {
+        Some(Trouble::Died) => (words::BROKE, words::DIED.into(), go_on(words::GO_ON).or(lost)),
+        Some(Trouble::Said(why)) => (words::FAILED, why.trim().into(), go_on(words::AGAIN).or(lost)),
+        Some(Trouble::OpenElsewhere) => (words::FAILED, words::OPEN_ELSEWHERE.into(), None),
+        None if chat.broken => (words::BROKE, words::INTERRUPTED.into(), go_on(words::GO_ON)),
+        None if lost.is_some() => (words::FAILED, words::NOT_SENT.into(), lost),
+        None => (words::DONE, answer(chat), None),
+    };
+    Said {
+        slot: chat.slot,
+        title: title(chat),
+        named: shell.island_chat(now) != Some(chat.slot),
+        good: chat.trouble.is_none() && !chat.broken && lost.is_none(),
+        head,
+        text,
+        again,
+    }
+}
+
+/// The last thing that the model said.
+fn answer(chat: &Chat) -> String {
+    let last = chat.items.iter().rev().find_map(|item| match item {
+        Item::Assistant { text, .. } => Some(plain(text)),
+        _ => None,
+    });
+    let last = last.filter(|text| !text.is_empty());
+    last.unwrap_or_else(|| words::DONE_WITHOUT_WORDS.into())
+}
+
+/// The words of a text in markdown, without its marks. Whoever wants to see it whole opens the chat.
+fn plain(text: &str) -> String {
+    let mut lines = vec![];
+    let start: String = text.chars().take(ANSWER).collect();
+    for line in start.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("```") {
+            continue;
+        }
+        let line = line.trim_start_matches(['#', '>']).trim_start();
+        let item = ["- ", "* ", "+ "].iter().find_map(|mark| line.strip_prefix(mark));
+        let (mark, words) = item.map_or(("", line), |words| ("• ", words));
+        let words = words.replace("**", "").replace('`', "");
+        lines.push(format!("{mark}{}", without_addresses(&words)));
+    }
+    lines.join("\n")
+}
+
+/// `[words](address)` becomes `words`.
+fn without_addresses(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some((before, behind)) = rest.split_once('[') {
+        let link = behind
+            .split_once("](")
+            .and_then(|(words, address)| Some((words, address.split_once(')')?.1)));
+        out.push_str(before);
+        match link {
+            Some((words, after)) => {
+                out.push_str(words);
+                rest = after;
+            }
+            None => {
+                out.push('[');
+                rest = behind;
+            }
+        }
+    }
+    out + rest
+}
+
+// ---- the panel ----
+
+fn panel(shell: &Shell, home: &str, now: f64) -> Panel {
+    let chat = shell.island_chat(now).and_then(|slot| shell.chat(slot));
+    let folder = chat.map_or(&shell.settings().folder, |chat| &chat.cwd);
+    let all = waiting(shell);
+    let waits = all.iter().take(LAST).map(|(chat, ask)| Waits {
+        ask: ask.id,
+        title: title(chat),
+        text: row(ask),
+    });
+    Panel {
+        title: chat.map_or_else(|| words::NEW_CHAT.into(), title),
+        folder: tilde(folder, home),
+        new: chat.is_none_or(|chat| chat.items.is_empty() && chat.id.is_none()),
+        queues: chat.is_some_and(Chat::works),
+        missing: missing(shell),
+        works: working(shell, now),
+        waits: waits.collect(),
+        more: all.len().saturating_sub(LAST),
+    }
+}
+
+fn missing(shell: &Shell) -> Option<String> {
+    match shell.setup() {
+        Some(setup) if setup.ready => None,
+        Some(setup) if setup.provider.is_empty() => Some(words::NO_PROVIDER.into()),
+        Some(setup) if setup.key == KeyState::Missing => Some(words::NO_KEY.into()),
+        Some(setup) if setup.model.is_empty() => Some(words::NO_MODEL.into()),
+        Some(_) => Some(words::NOT_READY.into()),
+        None => shell.setup_note().map(str::to_string),
+    }
+}

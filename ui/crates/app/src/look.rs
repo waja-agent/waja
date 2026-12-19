@@ -362,8 +362,22 @@ pub fn theme(dark: bool) -> Look {
         window: window.ground(dark),
         panel: window.panel().ground(dark),
         asking: asking.ground(dark),
-        island: ISLAND.ground(true),
+        island: island(),
     }
+}
+
+/// The field on the island is as round as its corners, with a round button at its end.
+fn island() -> Ground {
+    let mut on = ISLAND.ground(true);
+    on.kit.metrics.field = Some(FieldMetrics {
+        height: 52.0,
+        large_height: 52.0,
+        padding_x: 18.0,
+        radius: 26.0,
+        focus_width: 2.0,
+        focus_offset: 0.0,
+    });
+    on
 }
 
 /// Both looks, made once. Only a view knows whether the system is dark, and it can become so at any

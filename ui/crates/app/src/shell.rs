@@ -208,6 +208,15 @@ impl Shell {
 
     // ---- what happens ----
 
+    /// When an [`Event::Tick`] does something next, though nothing else happens, so that the host
+    /// wakes up only then.
+    pub fn until(&self) -> Option<f64> {
+        let wanted = self.wanted.as_ref().map(|(_, since)| since + SAYS_ITS_ID);
+        let chats = self.chats.iter().filter_map(Chat::until);
+        let times = chats.chain(wanted).chain(self.failed.until());
+        times.min_by(f64::total_cmp).filter(|_| self.quit == Quit::No)
+    }
+
     /// Takes in what happened at `now`, in seconds of any clock that goes forward, and gives what is
     /// to be done.
     pub fn on(&mut self, event: Event, now: f64) -> Vec<Effect> {
@@ -433,7 +442,7 @@ impl Shell {
         let Some(item) = self.list.iter().find(|item| item.id == id) else {
             return;
         };
-        if item.open && self.chats.iter().any(Chat::is_nameless) && way.now - since < SAYS_ITS_ID {
+        if item.open && self.chats.iter().any(Chat::is_nameless) && way.now < since + SAYS_ITS_ID {
             self.wanted = Some((id, since)); // it may be that one, so nobody makes a second
             return;
         }

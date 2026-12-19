@@ -1,0 +1,300 @@
+//! Where everything that happens meets: what `waja` says, what the user does and what time it is.
+//! It goes into the shell and into the hands, and what is to be done comes out. The desk does itself
+//! what concerns `waja`; what concerns the screen it gives back, so it needs none.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use waja_app::card::{Card, card};
+use waja_app::chat::Slot;
+use waja_app::island::{Hands, Island, LEAVE, Touch, island, until};
+use waja_app::port::{Incoming, Link, Port};
+use waja_app::shell::{Action, Effect, Event, Shell};
+use waja_app::views::island::{FOLD, Shown};
+
+/// Brings an event to the desk, from any thread. It is never handled before this returns.
+pub type Post = Arc<dyn Fn(Event) + Send + Sync>;
+
+/// Something to be done with the screen, in the order given.
+#[derive(Debug, PartialEq)]
+pub enum Do {
+    /// The island looks like this from now on.
+    Show(Box<Shown>),
+    /// Whether there is room around the island for every state, where only the island itself takes the
+    /// pointer. Without it the overlay is as large as the state, and nothing has to follow the pointer.
+    Room(bool),
+    /// The island gets the keyboard, or the program in front has it back.
+    TakeKeys,
+    GiveKeys,
+    /// The field of the island does not hold this text any more: it was sent.
+    Took(String),
+    /// Looks whether the pointer is on the island.
+    Look,
+    /// Whether clicks anywhere on the screen are told.
+    Watch(bool),
+    Copy(String),
+    Window,
+    Quit,
+}
+
+pub struct Desk {
+    /// `None` until it is known where the programs of the user are.
+    port: Option<Arc<dyn Port>>,
+    /// What `waja` is to be told as soon as it can be.
+    early: Vec<Effect>,
+    links: BTreeMap<Slot, Box<dyn Link>>,
+    post: Post,
+    home: String,
+    hands: Hands,
+    /// What is on the screen.
+    shown: Shown,
+    room: bool,
+    /// When an island that folds has come to rest.
+    folds: Option<f64>,
+    /// Whether the pointer is on the island. One that was gone for a moment only did not come again.
+    over: bool,
+    /// When to look whether it is.
+    look: Option<f64>,
+    /// Whether the island has the keyboard.
+    keys: bool,
+    watches: bool,
+    /// When the shell was last told that time went by.
+    ticked: f64,
+    /// When [`due`](Desk::due) has something to do.
+    wakes: Option<f64>,
+}
+
+impl Desk {
+    /// `home` is the folder that is written as `~`.
+    pub fn new(post: Post, home: String) -> Desk {
+        Desk {
+            port: None,
+            early: vec![],
+            links: BTreeMap::new(),
+            post,
+            home,
+            hands: Hands::default(),
+            shown: Shown {
+                now: Island::Rest,
+                card: Card::Rest,
+                ready: false,
+                clicked: false,
+            },
+            room: false,
+            folds: None,
+            over: false,
+            look: None,
+            keys: false,
+            watches: false,
+            ticked: f64::NEG_INFINITY,
+            wakes: None,
+        }
+    }
+
+    // ---- what happens ----
+
+    /// The way to `waja` is there.
+    pub fn begin(&mut self, port: Arc<dyn Port>, shell: &mut Shell, now: f64) -> Vec<Do> {
+        self.port = Some(port);
+        let mut out = vec![];
+        for effect in std::mem::take(&mut self.early) {
+            self.carry_out(effect, &mut out);
+        }
+        out.extend(self.on(shell, Event::Started, now));
+        out
+    }
+
+    pub fn on(&mut self, shell: &mut Shell, event: Event, now: f64) -> Vec<Do> {
+        if let Event::Incoming {
+            slot,
+            what: Incoming::Gone { .. },
+        } = &event
+        {
+            self.links.remove(slot); // the shell may open the next one at once
+        }
+        let user = matches!(event, Event::User(_));
+        let typed = matches!(event, Event::User(Action::TypeIsland { .. }));
+        let draft = shell.island_draft().to_string();
+        let mut out = vec![];
+        for effect in shell.on(event, now) {
+            if matches!(effect, Effect::ShowWindow) {
+                self.hands.on(Touch::OpenedWindow, &self.shown.now, shell, now);
+                self.refresh(shell, user, now, &mut out); // the window is what gets the keyboard
+            }
+            self.carry_out(effect, &mut out);
+        }
+        if !typed && !draft.is_empty() && shell.island_draft().is_empty() {
+            out.push(Do::Took(draft));
+        }
+        self.refresh(shell, user, now, &mut out);
+        out
+    }
+
+    /// The user touched the island when it showed `current`.
+    pub fn touch(&mut self, shell: &mut Shell, touch: Touch, current: &Island, now: f64) -> Vec<Do> {
+        match touch {
+            Touch::Enter => {
+                self.look = None;
+                if std::mem::replace(&mut self.over, true) {
+                    return vec![];
+                }
+            }
+            Touch::Leave { really: false } => self.look = self.over.then_some(now + LEAVE),
+            Touch::Leave { really: true } => (self.over, self.look) = (false, None),
+            _ => {}
+        }
+        self.hands.on(touch, current, shell, now);
+        let mut out = vec![];
+        // a button may still be down while these come
+        let done = !matches!(touch, Touch::Enter | Touch::Leave { really: false } | Touch::Typing(_));
+        self.refresh(shell, done, now, &mut out);
+        out
+    }
+
+    /// The island has the keyboard, or has it no more.
+    pub fn keys(&mut self, shell: &mut Shell, has: bool, now: f64) -> Vec<Do> {
+        self.keys = has;
+        if !has && self.shown.now == Island::Panel {
+            return self.touch(shell, Touch::PressOutside, &Island::Panel, now);
+        }
+        vec![]
+    }
+
+    /// When [`due`](Desk::due) has something to do, though nothing else happens. `None` at rest.
+    pub fn until(&self) -> Option<f64> {
+        self.wakes
+    }
+
+    /// Does what is due by now, if anything is.
+    pub fn due(&mut self, shell: &mut Shell, now: f64) -> Vec<Do> {
+        if self.wakes.is_none_or(|at| now < at) {
+            return vec![];
+        }
+        let mut out = vec![];
+        if self.look.take_if(|at| now >= *at).is_some() {
+            out.push(Do::Look);
+        }
+        if self.folds.take_if(|at| now >= *at).is_some() {
+            self.room = false;
+            out.push(Do::Room(false));
+        }
+        if shell.until().is_some_and(|at| now >= at.max(self.ticked + 1.0)) {
+            self.ticked = now;
+            out.extend(self.on(shell, Event::Tick, now));
+        }
+        self.refresh(shell, false, now, &mut out);
+        out
+    }
+
+    // ---- what comes of it ----
+
+    /// The one place where the effects of the shell are carried out.
+    fn carry_out(&mut self, effect: Effect, out: &mut Vec<Do>) {
+        let post = self.post.clone();
+        match (effect, self.port.clone()) {
+            (
+                effect @ (Effect::Open { .. } | Effect::Send { .. } | Effect::Close { .. } | Effect::Call { .. }),
+                None,
+            ) => self.early.push(effect),
+            (Effect::Open { slot, open }, Some(port)) => {
+                let sink = {
+                    let post = post.clone();
+                    Arc::new(move |what| post(Event::Incoming { slot, what }))
+                };
+                match port.open(open, sink) {
+                    Ok(link) => drop(self.links.insert(slot, link)),
+                    Err(why) => post(Event::Incoming {
+                        slot,
+                        what: Incoming::Gone { said: Some(why) },
+                    }),
+                }
+            }
+            (Effect::Send { slot, message }, _) => {
+                if let Some(link) = self.links.get(&slot) {
+                    link.send(&message);
+                }
+            }
+            (Effect::Close { slot }, _) => {
+                if let Some(link) = self.links.get(&slot) {
+                    link.close();
+                }
+            }
+            (Effect::Call { call, what, cwd }, Some(port)) => {
+                port.call(what, &cwd, Box::new(move |result| post(Event::Called { call, result })));
+            }
+            (Effect::Copy(text), _) => out.push(Do::Copy(text)),
+            (Effect::ShowWindow, _) => out.push(Do::Window),
+            (Effect::AskQuit { .. }, _) => post(Event::User(Action::Quit)), // nobody asks yet
+            // only the window leads there, and it is what has to ask
+            (Effect::AskToTerminal { .. }, _) => {}
+            (Effect::Quit, _) => out.push(Do::Quit),
+        }
+    }
+
+    /// Brings the screen to what there is now. `done` says that the user has done something, and not
+    /// only begun it.
+    fn refresh(&mut self, shell: &Shell, done: bool, now: f64, out: &mut Vec<Do>) {
+        let before = self.shown.now;
+        let state = island(shell, &self.hands, now);
+        self.hands.shows(&state, shell, now);
+        let (ready, clicked) = match state {
+            Island::Ask { ask, .. } => (self.hands.takes_press(ask, now), self.hands.clicked(ask)),
+            _ => (false, false),
+        };
+        let shown = Shown {
+            now: state,
+            card: card(shell, &state, &self.home, now),
+            ready,
+            clicked,
+        };
+        let changes = state != before;
+        if changes {
+            if !std::mem::replace(&mut self.room, true) {
+                out.push(Do::Room(true));
+            }
+            self.folds = matches!(state, Island::Rest | Island::Compact).then_some(now + FOLD);
+        }
+        if shown != self.shown {
+            self.shown = shown.clone();
+            out.push(Do::Show(Box::new(shown)));
+        }
+        let watches = matches!(state, Island::Ask { .. } | Island::Panel);
+        if std::mem::replace(&mut self.watches, watches) != watches {
+            out.push(Do::Watch(watches));
+        }
+        if changes && state == Island::Panel {
+            out.push(Do::TakeKeys);
+        } else if self.keys && (changes || done) && !self.needs_keys(shell, &state) {
+            self.keys = false;
+            out.push(Do::GiveKeys);
+        }
+        self.wakes = self.next(shell, now);
+    }
+
+    /// The next time at which there is something to do.
+    fn next(&self, shell: &Shell, now: f64) -> Option<f64> {
+        let times = [
+            until(shell, &self.hands, now),
+            self.hands.fresh_until(now),
+            self.folds,
+            self.look,
+            shell.until().map(|at| at.max(self.ticked + 1.0)),
+            self.shown.card.ticks().then(|| now.floor() + 1.0),
+        ];
+        times.into_iter().flatten().min_by(f64::total_cmp)
+    }
+
+    /// Whether the island keeps the keyboard that it has. A question over the panel does: the user
+    /// was typing to Waja. One that the user has clicked does, until it is answered.
+    fn needs_keys(&self, shell: &Shell, state: &Island) -> bool {
+        match *state {
+            Island::Panel => true,
+            Island::Ask { slot, ask } => {
+                let mut asks = shell.chat(slot).into_iter().flat_map(|chat| &chat.asks);
+                let open = asks.any(|open| open.id == ask && open.answered.is_none());
+                self.hands.panel || (open && self.hands.clicked(ask))
+            }
+            _ => false,
+        }
+    }
+}

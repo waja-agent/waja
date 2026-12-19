@@ -1,7 +1,7 @@
 //! What the island shows. Each test has a shell that is told what happens, and the hands of a user.
 
 use waja_app::chat::{From, Slot, Trouble, Work};
-use waja_app::island::{ACT, Hands, Island, SAY, Touch, island, until};
+use waja_app::island::{ACT, FRESH, Hands, Island, SAY, Touch, island, until};
 use waja_app::shell::Action;
 use waja_protocol::Allow;
 
@@ -50,6 +50,19 @@ impl Desk {
 
     fn wait(&mut self, seconds: f64) {
         self.d.now += seconds;
+    }
+
+    /// The host has drawn the state, and gives it.
+    fn draws(&mut self) -> Island {
+        let shown = self.state();
+        self.hands.shows(&shown, &self.d.shell, self.d.now);
+        assert_eq!(self.state(), shown, "to draw it changes nothing");
+        shown
+    }
+
+    /// Whether the buttons of a question take a press now, and whether the keyboard may press them.
+    fn takes(&self, ask: u64) -> (bool, bool) {
+        (self.hands.takes_press(ask, self.d.now), self.hands.clicked(ask))
     }
 
     /// A message from the island to a chat of its own. Its program has said nothing yet.
@@ -1068,6 +1081,187 @@ fn folds_go_with_their_chat() {
     k.touch(Touch::Enter);
     assert!(k.hands.folded.is_empty());
     assert_eq!(k.state(), Island::Peek);
+}
+
+#[test]
+fn escape_folds_what_the_pointer_unfolded() {
+    let mut k = Desk::new();
+    k.d.working("a1");
+    k.touch(Touch::Enter);
+    assert_eq!(k.draws(), Island::Peek);
+    k.touch(Touch::Escape);
+    assert_eq!(k.draws(), Island::Compact, "though the pointer is still there");
+    assert!(
+        k.hands.folded.is_empty(),
+        "nothing is kept from unfolding: {:?}",
+        k.hands
+    );
+    k.touch(Touch::Leave { really: true });
+    k.touch(Touch::Enter);
+    assert_eq!(k.draws(), Island::Peek);
+}
+
+#[test]
+fn two_answers_that_end_at_the_same_time_are_parted_by_their_turn() {
+    for first_ends_first in [true, false] {
+        let mut k = Desk::new();
+        // the chat that was there first has the later turn
+        let (one, two) = (k.works("a1"), k.works("a2"));
+        k.d.says(one, DONE);
+        k.d.act(Action::GoOn { slot: one });
+        k.d.says(one, CONTINUE);
+        k.wait(1.0);
+        let ends = if first_ends_first { [one, two] } else { [two, one] };
+        for slot in ends {
+            k.d.says(slot, DONE);
+        }
+        assert_eq!(k.state(), Island::Say { slot: one }, "the turn that began last");
+    }
+}
+
+#[test]
+fn work_that_shows_under_the_pointer_stays_there() {
+    let mut k = Desk::new();
+    k.touch(Touch::Enter);
+    assert_eq!(k.draws(), Island::Peek);
+    let one = k.works("a1");
+    assert_eq!(k.draws(), Island::Act { slot: one });
+    k.works("a2");
+    assert_eq!(
+        k.draws(),
+        Island::Act { slot: one },
+        "the stop button stays the same one"
+    );
+    k.wait(60.0);
+    k.d.says(one, DONE);
+    assert_eq!(k.draws(), Island::Say { slot: one }, "and so does its end");
+    k.wait(60.0);
+    assert_eq!(k.draws(), Island::Say { slot: one });
+    k.touch(Touch::Leave { really: true });
+    assert_eq!(k.draws(), Island::Compact);
+}
+
+// ---- a question that has just unfolded ----
+
+#[test]
+fn the_buttons_of_a_question_take_no_press_for_a_moment() {
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    let ask = k.asks(slot);
+    assert_eq!(k.takes(ask), (false, false), "nobody has seen it");
+    k.draws();
+    let drawn = k.d.now;
+    assert_eq!(k.hands.fresh_until(drawn), Some(drawn + FRESH));
+    k.wait(0.3);
+    k.draws(); // it is drawn again for its time, and is the same question
+    assert_eq!(k.takes(ask), (false, false));
+    k.d.now = drawn + FRESH;
+    assert_eq!(k.takes(ask), (true, false));
+    assert_eq!(k.hands.fresh_until(k.d.now), None);
+    // the next one unfolds in the same place, under the finger that has answered the first
+    k.d.says(slot, ASKED);
+    let next = k.asks(slot);
+    assert_eq!(k.draws(), Island::Ask { slot, ask: next });
+    assert_eq!(k.takes(next), (false, false));
+    assert_eq!(k.takes(ask), (false, false), "it is gone");
+    k.wait(FRESH);
+    assert_eq!(k.takes(next), (true, false));
+}
+
+#[test]
+fn a_question_is_fresh_again_each_time_it_unfolds() {
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    let ask = k.asks(slot);
+    k.draws();
+    k.wait(60.0);
+    assert_eq!(k.takes(ask), (true, false));
+    // something covers it, and goes again
+    k.hands.shows(&Island::Panel, &k.d.shell, k.d.now);
+    assert_eq!(k.takes(ask), (false, false));
+    k.draws();
+    assert_eq!(k.takes(ask), (false, false));
+}
+
+#[test]
+fn a_click_on_a_question_counts_for_that_question_only() {
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    let ask = k.asks(slot);
+    k.touch(Touch::Press);
+    assert!(!k.hands.clicked(ask), "it was not on the screen yet");
+    k.draws();
+    k.touch(Touch::Press);
+    assert_eq!(
+        k.draws(),
+        Island::Ask { slot, ask },
+        "the panel does not open behind it"
+    );
+    assert!(k.hands.clicked(ask));
+    k.wait(1.0);
+    k.d.says(slot, ASKED);
+    let next = k.asks(slot);
+    k.draws();
+    k.wait(1.0);
+    assert_eq!(k.takes(next), (true, false), "it unfolded after the click");
+}
+
+/// Two keys or two clicks that close the panel: the second one must not fold the question that came
+/// up behind it.
+#[test]
+fn nobody_folds_a_question_that_has_just_unfolded() {
+    for touch in [Touch::Escape, Touch::PressOutside] {
+        let mut k = Desk::new();
+        let slot = k.works("a1");
+        k.touch(Touch::Press);
+        k.touch(Touch::Typing(true));
+        let ask = k.asks(slot);
+        assert_eq!(k.draws(), Island::Panel);
+        k.touch(touch);
+        assert_eq!(k.draws(), Island::Ask { slot, ask });
+        k.wait(0.1);
+        k.touch(touch);
+        assert_eq!(k.draws(), Island::Ask { slot, ask }, "{touch:?}");
+        k.wait(FRESH);
+        k.touch(touch);
+        assert_eq!(k.draws(), Island::Act { slot }, "{touch:?}");
+    }
+}
+
+// ---- the key that opens the panel ----
+
+#[test]
+fn the_shortcut_opens_the_panel_and_closes_it() {
+    let mut k = Desk::new();
+    k.works("a1");
+    k.touch(Touch::Shortcut);
+    assert_eq!(k.draws(), Island::Panel);
+    k.wait(10.0);
+    k.touch(Touch::Shortcut);
+    assert_eq!(k.draws(), Island::Compact);
+    k.touch(Touch::Shortcut);
+    k.touch(Touch::Typing(true));
+    k.touch(Touch::Shortcut);
+    assert_eq!(k.draws(), Island::Compact, "also while they type");
+    assert!(!k.hands.typing);
+}
+
+#[test]
+fn the_shortcut_opens_the_panel_over_questions_and_they_wait() {
+    let mut k = Desk::new();
+    let (one, two) = (k.works("a1"), k.works("a2"));
+    let first = k.asks(one);
+    k.asks(two);
+    assert_eq!(k.draws(), Island::Ask { slot: one, ask: first });
+    k.touch(Touch::Shortcut);
+    assert_eq!(k.draws(), Island::Panel);
+    k.touch(Touch::Shortcut);
+    assert!(
+        !matches!(k.draws(), Island::Ask { .. }),
+        "they were seen, and wait as rows"
+    );
+    let last = k.asks(two);
+    assert_eq!(k.draws(), Island::Ask { slot: two, ask: last }, "a new one unfolds");
 }
 
 // ---- time ----

@@ -1,7 +1,9 @@
+mod card;
 mod chat;
 mod demo;
 mod drive;
 mod island;
+mod island_view;
 mod look;
 mod parts;
 mod port;

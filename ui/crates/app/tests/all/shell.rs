@@ -710,6 +710,7 @@ fn quotes_in_the_place_of_waja_are_written_too() {
         every: false,
     };
     let mut d = Drive {
+        last_call: 0,
         shell: Shell::new(settings, "/My 'Apps'/waja".into()),
         now: 0.0,
     };
@@ -890,4 +891,68 @@ fn the_demo_goes_through_the_shell() {
     let what = Incoming::Gone { said: None };
     h.on(Event::Incoming { slot, what });
     assert!(!h.d.chat(slot).works());
+}
+
+// ---- when to wake up ----
+
+/// Checks that a tick does nothing before the time that is told, and something at that time.
+fn ticks(d: &mut Drive) -> Option<(f64, Vec<String>)> {
+    let state = |d: &Drive| format!("{:?}", d.shell);
+    let (now, before) = (d.now, state(d));
+    let until = d.shell.until();
+    let last = until.unwrap_or(now + 100_000.0);
+    for time in [now, now + (last - now) / 2.0, last.next_down()] {
+        d.now = time;
+        assert!(d.on(Event::Tick).is_empty(), "at {time} of {until:?}");
+        assert_eq!(state(d), before, "at {time} of {until:?}");
+    }
+    d.now = until.unwrap_or(now);
+    let effects = d.on(Event::Tick);
+    assert_eq!(state(d) != before, until.is_some(), "at {until:?}");
+    until.map(|until| (until - now, brief(&effects)))
+}
+
+#[test]
+fn a_tick_is_needed_only_when_it_does_something() {
+    for tenths in 0..50 {
+        let mut d = Drive::new();
+        d.now = 1000.0 + f64::from(tenths) / 10.0; // sums of such numbers are rounded
+        let near = |found: Option<(f64, Vec<String>)>, seconds: f64, wanted: &[&str]| {
+            let (after, effects) = found.expect("there is something to do");
+            assert!((after - seconds).abs() < 0.001, "{after}");
+            assert_eq!(effects, wanted);
+        };
+        assert_eq!(ticks(&mut d), None, "nothing has begun");
+        let effects = d.on(Event::Started);
+        d.answer(call(&effects, "query setup"), Ok(SETUP));
+        d.answer(call(&effects, "query chats"), Err("no such luck"));
+        near(ticks(&mut d), 5.0, &["query chats"]);
+        assert_eq!(ticks(&mut d), None, "its answer is waited for");
+        d.answer(d.last_call, Ok(&chats(vec![])));
+        assert_eq!(ticks(&mut d), None);
+
+        let slot = d.working("a1");
+        assert_eq!(ticks(&mut d), None, "work goes on without a tick");
+        d.says(slot, DONE);
+        near(ticks(&mut d), 600.0, &["command terminals"]);
+        near(ticks(&mut d), 60.0, &["command terminals"]);
+        // it is asked whether it can go, for another model, and does not answer
+        d.act(Action::SetModel { id: "other".into() });
+        d.answer(d.last_call, Ok("Model changed to other"));
+        near(ticks(&mut d), 10.0, &[]);
+        d.act(Action::AskQuit);
+        d.gone(slot, None);
+        assert_eq!(ticks(&mut d), None);
+    }
+}
+
+#[test]
+fn a_pick_that_waits_for_another_chat_is_a_reason_to_wake_up() {
+    let mut d = Drive::new();
+    d.started(vec![item("b1", "Saved", "/work", true)]);
+    d.send(From::Window, "hello");
+    d.act(Action::Pick { chat: "b1".into() });
+    let found = ticks(&mut d).expect("somebody waits");
+    assert!((found.0 - 3.0).abs() < 0.001, "{found:?}");
+    assert_eq!(d.shell.until(), None);
 }

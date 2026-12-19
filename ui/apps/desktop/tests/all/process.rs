@@ -753,6 +753,34 @@ fn a_listener_that_fails_holds_no_change_up() {
     assert_eq!(next(), "one more");
 }
 
+/// Before the first use is done, the folder for new chats is not there.
+#[test]
+fn a_call_in_a_folder_that_is_not_there_runs_in_the_home() {
+    let folder = Folder::new();
+    let home = folder.file("home");
+    std::fs::create_dir(&home).unwrap();
+    let script = folder.script("waja", "pwd");
+    let env = [("PATH", "/usr/bin:/bin"), ("HOME", home.to_str().unwrap())];
+    let processes = Processes::new(script.clone(), pairs(&env));
+    let missing = folder.file("missing");
+    let query = || Call::Query { what: "setup".into() };
+    assert_eq!(called(&processes, query(), &missing), Ok(home.display().to_string()));
+    assert_eq!(
+        called(&processes, query(), &folder.0),
+        Ok(folder.0.display().to_string()),
+        "a folder that is there is taken"
+    );
+    // a chat works in its folder, so it is told
+    let (sink, _heard) = ear();
+    let refused = processes.open(new_chat(&missing), sink).err();
+    assert_eq!(refused.as_deref(), Some(words::FOLDER_NOT_THERE));
+    assert!(!missing.exists(), "and nobody makes it");
+    // and without a home there is no other place
+    let processes = Processes::new(script, pairs(&env[..1]));
+    let refused = called(&processes, query(), &missing);
+    assert_eq!(refused, Err(words::FOLDER_NOT_THERE.to_string()));
+}
+
 #[test]
 fn a_call_has_a_limit() {
     let limit = Duration::from_secs(1);

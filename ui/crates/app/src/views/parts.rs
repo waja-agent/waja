@@ -249,26 +249,53 @@ pub fn command_text(on: &Ground, key: &str, command: &str) -> El {
     // the window is drawn; and again when a font has come.
     let colours = [on.ink, on.mute, on.field, on.bad];
     rune::memo(
-        format!("{key}-whole"),
+        // the name that Rune gives the box with its bar
+        format!("{key}-scroll-area"),
         (command, colours, rune::text::font_epoch()),
         || whole_command(on, key, command),
     )
 }
 
-fn whole_command(on: &Ground, key: &str, command: &str) -> El {
-    let (shown, codes) = plain(command);
+/// The folder a command runs in, shown as whole and as honestly as the command, but without a box.
+/// A very long one scrolls.
+pub fn folder_text(on: &Ground, key: &str, folder: &str) -> El {
+    let colours = [on.ink, on.mute, on.bad];
+    let long = folder.chars().count() > 200;
+    rune::memo(key.to_string(), (folder, colours, rune::text::font_epoch()), || {
+        let mut text = col().w_full().child(coded(on, folder));
+        if long {
+            text = text
+                .key("long")
+                .role("scrollview")
+                .label(words::FOLDER)
+                .focusable(true)
+                .tab_always(true)
+                .max_h(COMMAND / 2.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .scroll_bar_styled(on.bar().always_visible());
+        }
+        col().key(key).w_full().child(text)
+    })
+}
+
+/// The characters of a text as they are, or as their codes.
+fn coded(on: &Ground, text: &str) -> El {
+    let (shown, codes) = plain(text);
     let spans = codes
         .into_iter()
         .map(|(start, end)| Span::new(start, end).color(on.bad).bold())
         .collect();
-    let text = rich(shown, spans)
+    rich(shown, spans)
         .font(look::CODE)
         .color(on.ink)
         .dir(Direction::Ltr)
         .wrap_anywhere()
         .w_full()
         .selectable(true)
-        .selection_color(on.kit.selection());
+        .selection_color(on.kit.selection())
+}
+
+fn whole_command(on: &Ground, key: &str, command: &str) -> El {
     let scroll = col()
         .key(key)
         .role("scrollview")
@@ -284,7 +311,7 @@ fn whole_command(on: &Ground, key: &str, command: &str) -> El {
         .fill(on.field)
         .scroll(ScrollSpec { stick_bottom: false })
         .scroll_edge_fade(12.0)
-        .child(text);
+        .child(coded(on, command));
     // The bar stays, also on a system that hides them: it says that the command goes on.
     let bar = on.bar().thumb(on.mute).thumb_hover(on.ink).track_inset(radius::FIELD);
     scroll.scroll_bar_styled(bar.always_visible())

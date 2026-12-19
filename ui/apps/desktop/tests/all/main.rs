@@ -1,9 +1,12 @@
 //! Every program these tests start is a script of a few lines, or the built `waja`, in a folder of
 //! its own and with no environment but the one the test names.
 
+mod desk;
+mod overlay;
 mod path;
 mod process;
 mod real;
+mod screen;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

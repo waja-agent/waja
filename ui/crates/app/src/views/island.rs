@@ -1,0 +1,757 @@
+//! The island over the notch: how each of its states looks, and what it sends when it is touched.
+//! It decides nothing. What it shows comes as a [`Shown`], and each touch goes back with the state
+//! that was on the screen then.
+
+use rune::{
+    Color, Cx, El, IntoTextStr, Key, KeyEvent, LiveRegion, Mods, PointerButton, ScrollSpec, Spring, TextEdit, Tx, col,
+    el, row, text,
+};
+use rune_kit::TextInput;
+use waja_protocol::Allow;
+
+use super::parts::{self, Kind, icons};
+use crate::card::{Act, Again, Card, Mark, Panel, Question, Said, Waits, Working};
+use crate::chat::{From, Slot};
+use crate::island::{Island, Touch};
+use crate::look::{self, Ground};
+use crate::shell::{Action, Page};
+use crate::words;
+
+/// The room around the island for its shadow.
+const SHADOW: f32 = 80.0;
+/// The highest the island gets. What lists things scrolls before that.
+const HIGHEST: f32 = 640.0;
+/// The room left beside it on a narrow screen, on both sides together.
+const BESIDE: f32 = 16.0;
+/// The highest a list in it gets.
+const LIST: f32 = 200.0;
+
+/// How it goes from one size to another. It is over within [`FOLD`] seconds.
+const MOTION: Spring = Spring::new(0.4, 0.15);
+/// How long the host leaves the room around an island that folds.
+pub const FOLD: f64 = 0.7;
+
+const ISLAND: &str = "island";
+const FIELD: &str = "field";
+
+/// What is on the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub now: Island,
+    pub card: Card,
+    /// Whether the buttons of the question take a press.
+    pub ready: bool,
+    /// Whether the keyboard may press them: the user has clicked the question.
+    pub clicked: bool,
+}
+
+/// What it sends.
+#[derive(Debug)]
+pub enum Told {
+    /// With what was on the screen.
+    Touch(Touch, Island),
+    Action(Action),
+    /// Whether it has the keyboard now.
+    Keys(bool),
+}
+
+pub type Tell = Box<dyn Fn(Told)>;
+
+/// What the island knows.
+pub struct IslandScreen {
+    pub now: Island,
+    pub card: Card,
+    pub ready: bool,
+    pub clicked: bool,
+    /// What is typed in the panel. Nothing that arrives changes it, but for [`took`](Self::took).
+    pub draft: TextEdit,
+    /// The width and height of the notch, or of what stands for it.
+    pub notch: (f32, f32),
+    /// Whether the screen has one. Without it nothing is drawn at rest.
+    pub real_notch: bool,
+    /// Whether it was told that they type.
+    typing: bool,
+    /// Whether the mouse went down on the question before it took a press. Then it does not count when
+    /// it is let go.
+    early: bool,
+    /// Whether there is no room yet for what is to be shown, and what that is.
+    holds: bool,
+    next: Option<Shown>,
+    look: Ground,
+    tell: Tell,
+}
+
+impl IslandScreen {
+    pub fn new(notch: (f32, f32), real_notch: bool, tell: Tell) -> IslandScreen {
+        IslandScreen {
+            now: Island::Rest,
+            card: Card::Rest,
+            ready: false,
+            clicked: false,
+            draft: TextEdit::new(""),
+            notch,
+            real_notch,
+            typing: false,
+            early: false,
+            holds: false,
+            next: None,
+            look: look::theme(true).island, // it is the same in both
+            tell,
+        }
+    }
+
+    // ---- what the host does with it ----
+
+    /// Keeps what is to be shown until [`release`](Self::release): the window becomes larger first.
+    pub fn hold(&mut self) {
+        self.holds = true;
+    }
+
+    /// There is room now.
+    pub fn release(&mut self, tx: &mut Tx) {
+        self.holds = false;
+        if let Some(next) = self.next.take() {
+            self.show(next, tx);
+        }
+    }
+
+    /// Shows this from now on.
+    pub fn show(&mut self, shown: Shown, tx: &mut Tx) {
+        if self.holds {
+            self.next = Some(shown);
+            return;
+        }
+        let before = std::mem::replace(&mut self.now, shown.now);
+        (self.card, self.ready, self.clicked) = (shown.card, shown.ready, shown.clicked);
+        tx.animated(); // also when it was not the user who brought it about
+        if before == self.now {
+            return;
+        }
+        if matches!(self.now, Island::Ask { .. } | Island::Say { .. }) {
+            tx.announce(name(&self.card), LiveRegion::Polite);
+        }
+        (self.typing, self.early) = (false, false);
+        if self.now == Island::Panel {
+            tx.focus_when_shown(FIELD, false);
+            self.tell_typing();
+        }
+    }
+
+    /// The app has taken this text out of the field. What was typed behind it meanwhile stays.
+    pub fn took(&mut self, text: &str) {
+        if let Some(rest) = self.draft.text.strip_prefix(text).map(str::to_string) {
+            self.draft.replace_text(rest.clone());
+            if !rest.is_empty() {
+                self.act(Action::TypeIsland { text: rest });
+            }
+            self.tell_typing();
+        }
+    }
+
+    /// Tells whether the pointer is on it now.
+    pub fn look(&mut self, tx: &mut Tx) {
+        self.touch(if tx.is_hovered(ISLAND) {
+            Touch::Enter
+        } else {
+            Touch::Leave { really: true }
+        });
+    }
+
+    /// A button of the mouse went down somewhere on the screen.
+    pub fn pressed_somewhere(&mut self, tx: &mut Tx) {
+        if !tx.is_hovered(ISLAND) {
+            self.touch(Touch::PressOutside);
+        }
+    }
+
+    // ---- what it sends ----
+
+    /// The window of the island has got the keyboard, or lost it.
+    pub fn keys(&self, has: bool) {
+        (self.tell)(Told::Keys(has));
+    }
+
+    pub fn touch(&self, touch: Touch) {
+        (self.tell)(Told::Touch(touch, self.now));
+    }
+
+    fn act(&self, action: Action) {
+        (self.tell)(Told::Action(action));
+    }
+
+    fn tell_typing(&mut self) {
+        let typing = !self.draft.text.trim().is_empty();
+        if typing != self.typing {
+            self.typing = typing;
+            self.touch(Touch::Typing(typing));
+        }
+    }
+
+    fn typed(&mut self) {
+        self.act(Action::TypeIsland {
+            text: self.draft.text.clone(),
+        });
+        self.tell_typing();
+    }
+
+    fn send(&mut self) {
+        if !self.draft.text.trim().is_empty() {
+            self.act(Action::Send { from: From::Island });
+            self.touch(Touch::Sent);
+        }
+    }
+
+    /// The user presses a button of the question.
+    fn answer(&mut self, allow: Allow, by_keys: bool) {
+        let early = std::mem::take(&mut self.early);
+        let meant = if by_keys { self.clicked } else { !early };
+        if let (Card::Ask(question), true) = (&self.card, self.ready && meant)
+            && question.open
+        {
+            let (slot, ask) = (question.slot, question.ask);
+            self.act(Action::Answer { slot, ask, allow });
+        }
+    }
+
+    fn open_chat(&mut self, slot: Slot) {
+        self.touch(Touch::Escape); // they have seen it
+        self.act(Action::Show { slot });
+    }
+}
+
+/// The keys that nothing in the island has taken. Rune presses a button with the space bar, not with
+/// Enter: an Enter that was on its way to the field must not press what comes up there.
+pub fn on_key(s: &mut IslandScreen, event: &KeyEvent, tx: &mut Tx) -> bool {
+    match event.key {
+        Key::Escape => {
+            s.touch(Touch::Escape);
+            true
+        }
+        Key::Enter if s.now != Island::Panel && event.mods == Mods::default() => {
+            let allow = match tx.focused() {
+                Some(WHOLE_TURN) => Allow::Turn,
+                Some(REFUSE) => Allow::No,
+                _ => Allow::Once,
+            };
+            s.answer(allow, true);
+            true
+        }
+        _ => false,
+    }
+}
+
+// ---- its size ----
+
+/// How much wider than the notch a state is.
+fn wider(now: &Island) -> f32 {
+    match now {
+        Island::Rest => 0.0,
+        Island::Compact => 104.0,
+        Island::Peek => 230.0,
+        Island::Act { .. } => 310.0,
+        Island::Ask { .. } | Island::Say { .. } => 330.0,
+        Island::Panel => 370.0,
+    }
+}
+
+/// The size of a state that is folded. The others are as high as what they say.
+pub fn size(now: &Island, notch: (f32, f32)) -> Option<(f32, f32)> {
+    matches!(now, Island::Rest | Island::Compact).then(|| (notch.0 + wider(now), notch.1))
+}
+
+/// The room in which every state can be drawn.
+pub fn canvas(notch: (f32, f32)) -> (f32, f32) {
+    (notch.0 + wider(&Island::Panel) + 2.0 * SHADOW, HIGHEST + SHADOW)
+}
+
+// ---- the island ----
+
+/// It hangs in the middle of the upper edge of the window.
+pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
+    let window = el().w_full().h_full();
+    if s.now == Island::Rest && !s.real_notch {
+        return window;
+    }
+    let on = &s.look;
+    on.begin(cx);
+    let room = cx.window_size().0;
+    let folded = size(&s.now, s.notch).is_some();
+    let beside = if folded { 0.0 } else { BESIDE };
+    let wide = (s.notch.0 + wider(&s.now)).min(room - beside);
+    let (round, shadow) = match s.now {
+        Island::Rest => (10.0, 0.0),
+        Island::Compact => (14.0, 0.0),
+        _ => (30.0, 0.35),
+    };
+    let corners = [0.0, 0.0, round, round];
+    let body = Body { s, on, wide };
+    let mut island = col()
+        .key(ISLAND)
+        .label(name(&s.card))
+        .absolute((room - wide) / 2.0, 0.0)
+        .w(wide)
+        .max_h(HIGHEST)
+        .corners(corners)
+        .fill(on.paper)
+        .shadow(20.0, 60.0, Color::BLACK.alpha(shadow))
+        .motion(MOTION)
+        .hit()
+        .on_hover_change(|s: &mut IslandScreen, over: bool, _: &mut Tx| {
+            s.touch(if over {
+                Touch::Enter
+            } else {
+                Touch::Leave { really: false }
+            });
+        })
+        // the shadow lies outside of what is cut
+        .child(col().w_full().max_h(HIGHEST).clip_corners(corners).child(body.build()));
+    // a click on a question goes also to its buttons and its command
+    island = if matches!(s.now, Island::Ask { .. }) {
+        island.on_any_press(|s: &mut IslandScreen, _: PointerButton, _, tx: &mut Tx| {
+            if tx.is_hovered(ISLAND) {
+                s.early = !s.ready;
+                s.touch(Touch::Press);
+            }
+        })
+    } else {
+        island.on_press(|s: &mut IslandScreen| s.touch(Touch::Press))
+    };
+    // folded it is one button; else it holds some, and they are found only in a group
+    window.child(island.role(if folded { "button" } else { "group" }))
+}
+
+/// The state, in the words of a screen reader.
+fn name(card: &Card) -> String {
+    let says = match card {
+        Card::Rest => words::NOTHING_WORKS.to_string(),
+        // a button is called what stands on it
+        Card::Compact { says, waits: true } => return format!("{says} {}: {}", words::TITLE, words::NEEDS_YOU),
+        Card::Compact { says, .. } => return format!("{says} {}: {}", words::TITLE, words::WORKS),
+        Card::Peek { works } if works.is_empty() => format!("{} {}", words::NOTHING_WORKS, words::CLICK_TO_TYPE),
+        Card::Peek { works } => format!("{} {}", words::WORKS, words::works(works.len())),
+        Card::Act(act) => format!("{} {}", words::WORKS, act.lines.last().map_or("", |line| &line.0)),
+        // the command and the folder are read where they stand, with what they hide
+        Card::Ask(question) => {
+            let title = question.title.as_deref().unwrap_or_default();
+            format!("{} {} {title}", words::NEEDS_YOU, question.reason)
+        }
+        Card::Say(said) => format!("{} {}", said.head, said.text),
+        Card::Panel(panel) => format!("{} {} {}", words::TELL, panel.title, words::works(panel.works.len())),
+    };
+    format!("{}: {says}", words::TITLE)
+}
+
+// ---- what it says ----
+
+fn small(words: impl IntoTextStr, colour: Color) -> El {
+    text(words).font(look::SMALL).color(colour)
+}
+
+fn strong(words: impl IntoTextStr, colour: Color) -> El {
+    text(words).font(look::strong(look::SMALL)).color(colour)
+}
+
+struct Body<'a> {
+    s: &'a IslandScreen,
+    on: &'a Ground,
+    wide: f32,
+}
+
+impl Body<'_> {
+    /// It is as wide as the island will be, so that nothing in it moves while the island grows.
+    fn build(&self) -> El {
+        let on = self.on;
+        // each state has a name of its own, so that it fades in over the one before
+        let (key, ears, body) = match &self.s.card {
+            Card::Rest => ("rest", el().h(self.s.notch.1), None),
+            Card::Compact { says, waits } => {
+                let says = if *waits {
+                    strong(says, on.wait)
+                } else {
+                    small(says, on.mute)
+                };
+                (
+                    "compact",
+                    self.ears(vec![parts::mark(on, 20.0)], vec![says.truncate()]),
+                    None,
+                )
+            }
+            Card::Peek { works } => {
+                let says = if works.is_empty() {
+                    words::NOTHING_WORKS.into()
+                } else {
+                    words::works(works.len())
+                };
+                ("peek", self.named(says), Some(self.peek(works)))
+            }
+            Card::Act(act) => {
+                let says = if act.steps == 0 {
+                    act.work.time.clone()
+                } else {
+                    format!("{} {} · {}", words::STEP, act.steps, act.work.time)
+                };
+                ("act", self.named(says), Some(self.act(act)))
+            }
+            Card::Ask(question) => {
+                let ears = self.ears(vec![strong(words::NEEDS_YOU, on.wait)], vec![]);
+                ("ask", ears, Some(self.ask(question)))
+            }
+            Card::Say(said) => {
+                let colour = if said.good { on.good } else { on.bad };
+                let ears = self.ears(vec![strong(said.head, colour)], vec![]);
+                ("say", ears, Some(self.say(said)))
+            }
+            Card::Panel(panel) => {
+                let says = match (&panel.missing, panel.works.len()) {
+                    (None, 0) => words::READY.into(),
+                    (Some(_), 0) => String::new(),
+                    (_, works) => words::works(works),
+                };
+                ("panel", self.named(says), Some(self.panel(panel)))
+            }
+        };
+        let body = body.map(|body| body.w_full().px(20.0).pt(10.0).pb(18.0));
+        col().key(key).w(self.wide).child(ears).children(body)
+    }
+
+    /// The uppermost row: what stands left and right of the notch, and nothing behind it.
+    fn ears(&self, left: Vec<El>, right: Vec<El>) -> El {
+        let side = ((self.wide - self.s.notch.0) / 2.0).max(0.0);
+        let ear = || row().w(side).h_full().gap(6.0).items_center();
+        row()
+            .w_full()
+            .h(self.s.notch.1)
+            .child(ear().pl(12.0).pr(4.0).children(left))
+            .child(el().w(self.s.notch.0))
+            .child(ear().pl(4.0).pr(12.0).justify_end().children(right))
+    }
+
+    fn named(&self, says: String) -> El {
+        let name = text(words::TITLE).font(look::strong(look::SMALL)).color(self.on.ink);
+        self.ears(
+            vec![parts::mark(self.on, 20.0), name],
+            vec![small(says, self.on.mute).truncate()],
+        )
+    }
+
+    /// Two buttons that share the width.
+    fn pair(&self, buttons: Vec<El>) -> El {
+        let buttons = buttons.into_iter().map(|button| button.grow(1.0));
+        row().w_full().gap(10.0).children(buttons)
+    }
+
+    fn list(&self, key: &str, rows: Vec<El>) -> El {
+        col()
+            .key(key)
+            .w_full()
+            .max_h(LIST)
+            .gap(10.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .children(rows)
+    }
+
+    /// A chat that works, with what it does now. The words give way to `end`.
+    fn working(&self, work: &Working, end: Vec<El>) -> El {
+        let on = self.on;
+        let doing = small(&work.doing, if work.waits { on.wait } else { on.mute });
+        let says = col()
+            .grow(1.0)
+            .w(0.0)
+            .child(strong(&work.title, on.ink).truncate())
+            .child(doing.truncate());
+        row()
+            .w_full()
+            .gap(10.0)
+            .items_center()
+            .child(parts::mark(on, 32.0))
+            .child(says)
+            .child(small(&work.time, on.mute))
+            .children(end)
+    }
+
+    // ---- what there is ----
+
+    fn peek(&self, works: &[Working]) -> El {
+        let rows = works.iter().map(|work| self.working(work, vec![]));
+        col()
+            .gap(12.0)
+            .children((!works.is_empty()).then(|| self.list("works", rows.collect())))
+            .child(small(words::CLICK_TO_TYPE, self.on.mute))
+    }
+
+    // ---- work ----
+
+    fn act(&self, act: &Act) -> El {
+        let on = self.on;
+        let mut lines = col().w_full().gap(8.0);
+        for (says, mark) in &act.lines {
+            lines = lines.child(self.line(says, *mark));
+        }
+        let slot = act.work.slot;
+        let stop = self.stop(&act.work).icon(&icons::STOP).build();
+        // the panel would send it to another chat
+        let more = (!act.named).then(|| {
+            parts::button(on, Kind::Plain, words::TELL_MORE)
+                .on_press(|s: &mut IslandScreen| s.touch(Touch::Press))
+                .build()
+        });
+        col()
+            .gap(12.0)
+            .children(act.named.then(|| small(&act.work.title, on.mute).truncate()))
+            .child(lines)
+            .child(self.pair([Some(stop), more].into_iter().flatten().collect()))
+            .key(format!("act-{slot}"))
+    }
+
+    fn line(&self, says: &str, mark: Mark) -> El {
+        let on = self.on;
+        let dot = |colour| el().size(8.0, 8.0).radius(4.0).fill(colour);
+        let (sign, name, colour) = match mark {
+            Mark::Runs => (dot(on.ink), words::STEP_RUNS, on.ink),
+            Mark::Done => (parts::icon(&icons::DONE, on.good), words::STEP_DONE, on.mute),
+            Mark::Failed => (parts::icon(&icons::CLOSE, on.bad), words::STEP_FAILED, on.mute),
+            Mark::Open => (dot(on.mute), words::STEP_OPEN, on.mute),
+            Mark::Waits => (parts::icon(&icons::AGAIN, on.ink), words::STEP_RUNS, on.ink),
+        };
+        let font = if mark == Mark::Runs {
+            look::strong(look::TEXT)
+        } else {
+            look::TEXT
+        };
+        let says_it = text(says).font(font).color(colour).grow(1.0).w(0.0);
+        row()
+            .w_full()
+            .gap(10.0)
+            .role("listitem")
+            .label(format!("{name}: {says}"))
+            .child(el().size(look::ICON, look::ICON).mt(2.0).center().child(sign))
+            .child(if mark == Mark::Waits {
+                says_it.max_lines(3) // the reason matters more than the steps
+            } else {
+                says_it.truncate()
+            })
+    }
+
+    fn stop(&self, work: &Working) -> parts::Button<'_> {
+        let slot = work.slot;
+        parts::button(self.on, Kind::Plain, words::STOP)
+            .off(!work.stops)
+            .on_press(move |s: &mut IslandScreen| s.act(Action::Stop { slot }))
+    }
+
+    // ---- a question ----
+
+    fn ask(&self, question: &Question) -> El {
+        let on = self.on;
+        let ask = question.ask;
+        let mut body = col().gap(12.0);
+        let head = if matches!(&question.texts[..], [(None, _)]) {
+            words::MAY_IT_RUN
+        } else {
+            words::MAY_IT
+        };
+        body = body.child(text(head).font(look::HEAD).color(on.ink));
+        for (n, (name, says)) in question.texts.iter().enumerate() {
+            let text = parts::command_text(on, &format!("command-{ask}-{n}"), says);
+            let name = name.as_ref().map(|name| small(name, on.mute));
+            body = body.child(col().w_full().gap(4.0).children(name).child(text));
+        }
+        let fact = |name: &str, says: El| {
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(small(name, on.mute).w(60.0))
+                .child(says.grow(1.0).w(0.0))
+        };
+        let folder = if question.folder.is_empty() {
+            small(words::FOLDER_UNKNOWN, on.ink)
+        } else {
+            parts::folder_text(on, &format!("folder-{ask}"), &question.folder)
+        };
+        let mut facts = col()
+            .w_full()
+            .gap(2.0)
+            .child(fact(words::FOLDER, folder))
+            .child(fact(words::WHY, small(question.reason, on.ink)));
+        for note in &question.notes {
+            facts = facts.child(fact(words::ALSO, small(*note, on.ink)));
+        }
+        if let Some(title) = &question.title {
+            facts = facts.child(fact(words::CHAT, small(title, on.ink)));
+        }
+        body.child(facts).child(self.answers(question))
+    }
+
+    fn answers(&self, question: &Question) -> El {
+        let button = |key: &str, kind: Kind, name: &str, allow: Allow| {
+            parts::button(self.on, kind, name)
+                .off(!question.open)
+                .on_press(move |s: &mut IslandScreen, tx: &mut Tx| s.answer(allow, tx.by_keys()))
+                .build()
+                .key(key)
+        };
+        row()
+            .key(format!("answers-{}", question.ask))
+            .w_full()
+            .gap(10.0)
+            .flex_wrap()
+            .child(button(ONCE, Kind::Answer, words::ALLOW_ONCE, Allow::Once).grow(1.0))
+            .children(
+                question
+                    .whole_turn
+                    .then(|| button(WHOLE_TURN, Kind::Plain, words::ALLOW_TURN, Allow::Turn)),
+            )
+            .child(button(REFUSE, Kind::Plain, words::REFUSE, Allow::No))
+    }
+
+    // ---- an end ----
+
+    fn say(&self, said: &Said) -> El {
+        let on = self.on;
+        let slot = said.slot;
+        let says = if said.good {
+            text(&said.text).font(look::HEAD).max_lines(3)
+        } else {
+            text(&said.text).font(look::TEXT).max_lines(5)
+        };
+        let see = |kind| {
+            parts::button(on, kind, words::SEE_CHAT)
+                .on_press(move |s: &mut IslandScreen| s.open_chat(slot))
+                .build()
+        };
+        let buttons = match said.again {
+            Some((name, again)) => {
+                let on_press = move |s: &mut IslandScreen| {
+                    s.act(match again {
+                        Again::GoOn => Action::GoOn { slot },
+                        Again::Message(id) => Action::SendAgain { slot, id },
+                    });
+                };
+                let again = parts::button(on, Kind::First, name).on_press(on_press).build();
+                vec![again, see(Kind::Plain)]
+            }
+            None if said.good && !said.named => {
+                let more = parts::button(on, Kind::Plain, words::TYPE_MORE)
+                    .on_press(|s: &mut IslandScreen| s.touch(Touch::Press));
+                vec![more.build(), see(Kind::First)]
+            }
+            None => vec![see(Kind::First)],
+        };
+        col()
+            .key(format!("say-{slot}"))
+            .gap(12.0)
+            .children(said.named.then(|| small(&said.title, on.mute).truncate()))
+            .child(says.color(on.ink).w_full())
+            .child(self.pair(buttons))
+    }
+
+    // ---- the panel ----
+
+    fn panel(&self, panel: &Panel) -> El {
+        let on = self.on;
+        let to = col()
+            .grow(1.0)
+            .w(0.0)
+            .child(strong(&panel.title, on.ink).truncate())
+            .child(small(format!("{} {}", words::IN, panel.folder), on.mute).truncate());
+        let new = (!panel.new).then(|| {
+            parts::button(on, Kind::Plain, words::NEW_CHAT)
+                .small()
+                .icon(&icons::NEW)
+                .on_press(|s: &mut IslandScreen| {
+                    s.act(Action::NewChat {
+                        from: From::Island,
+                        cwd: None,
+                    });
+                })
+                .build()
+        });
+        let target = row().w_full().gap(10.0).items_center().child(to).children(new);
+        let mut body = col().gap(12.0).child(target).child(self.field());
+        if panel.queues {
+            body = body.child(small(words::QUEUES, on.mute));
+        }
+        if let Some(missing) = &panel.missing {
+            let open = parts::button(on, Kind::First, words::SET_UP)
+                .small()
+                .on_press(|s: &mut IslandScreen| s.act(Action::Page(Page::Setup)));
+            let says = text(missing)
+                .font(look::TEXT)
+                .color(on.ink)
+                .grow(1.0)
+                .w(0.0)
+                .max_lines(3);
+            body = body.child(row().w_full().gap(10.0).items_center().child(says).child(open.build()));
+        }
+        let works = panel.works.iter().map(|work| {
+            let stop = self.stop(work).round(&icons::STOP).small().build();
+            self.working(work, vec![stop]).key(format!("work-{}", work.slot))
+        });
+        let waits = panel.waits.iter().enumerate().map(|(n, waits)| self.waits(n, waits));
+        let more = (panel.more > 0).then(|| small(words::more(panel.more), on.mute));
+        let rows: Vec<El> = works.chain(waits).chain(more).collect();
+        if !rows.is_empty() {
+            body = body.child(self.list("goes-on", rows));
+        }
+        let open = parts::button(on, Kind::Plain, words::OPEN_APP)
+            .icon(&icons::GROW)
+            .on_press(|s: &mut IslandScreen| s.act(Action::Page(Page::Chat)));
+        body.child(row().w_full().justify_end().child(open.build()))
+    }
+
+    fn field(&self) -> El {
+        let send = parts::button(self.on, Kind::First, words::SEND)
+            .round(&icons::SEND)
+            .off(self.s.draft.text.trim().is_empty())
+            .on_press(IslandScreen::send);
+        let input = TextInput::new(&self.s.draft)
+            .label(words::TELL)
+            .placeholder(words::TELL_HINT)
+            .width(None)
+            .trailing(send.build())
+            .on_edit(|s: &mut IslandScreen| &mut s.draft)
+            .on_change(|s: &mut IslandScreen, _: &mut Tx| s.typed())
+            .on_submit(|s: &mut IslandScreen, _: &mut Tx| s.send())
+            // the field would take it for itself
+            .on_key_preview(|s: &mut IslandScreen, event: &KeyEvent, _: &mut Tx| {
+                let folds = event.key == Key::Escape && !s.draft.is_composing();
+                if folds {
+                    s.touch(Touch::Escape);
+                }
+                folds
+            });
+        parts::field(self.on, input).pr(4.0).key(FIELD)
+    }
+
+    /// A question that waits. It is answered in the window.
+    fn waits(&self, n: usize, waits: &Waits) -> El {
+        let on = self.on;
+        let says = col()
+            .grow(1.0)
+            .w(0.0)
+            .child(strong(format!("{} · {}", words::NEEDS_YOU, waits.title), on.wait).truncate())
+            .child(small(&waits.text, on.mute).truncate());
+        row()
+            .key(format!("waits-{n}"))
+            .role("button")
+            .w_full()
+            .min_h(44.0)
+            .gap(10.0)
+            .items_center()
+            .radius(look::radius::ROW)
+            .focusable(true)
+            .tab_always(true)
+            .child(
+                el().size(32.0, 32.0)
+                    .center()
+                    .child(parts::icon(&icons::NEEDS, on.wait)),
+            )
+            .child(says)
+            .on_press(|s: &mut IslandScreen| s.act(Action::Page(Page::Needs)))
+    }
+}
+
+/// The buttons of a question, by which a key finds the one that has the keyboard.
+const ONCE: &str = "once";
+const WHOLE_TURN: &str = "whole-turn";
+const REFUSE: &str = "refuse";

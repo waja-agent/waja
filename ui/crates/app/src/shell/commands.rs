@@ -118,6 +118,13 @@ impl Failed {
         self.0.get(&question).map(|(why, _)| why.as_str())
     }
 
+    /// When the next one is due.
+    pub fn until(&self) -> Option<f64> {
+        let asked = [Question::Setup, Question::Chats].into_iter();
+        let times = asked.filter_map(|question| self.0.get(&question).map(|(_, at)| *at));
+        times.filter(|at| at.is_finite()).min_by(f64::total_cmp)
+    }
+
     /// Those that nothing works without, when it is time to ask again. Each is given once: the next
     /// answer sets the next time.
     pub fn due(&mut self, now: f64) -> Vec<Question> {

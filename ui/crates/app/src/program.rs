@@ -3,7 +3,7 @@
 
 use waja_protocol::{ToWaja, Why};
 
-use crate::chat::Slot;
+use crate::chat::{IN_USE, Slot};
 use crate::event::{Effect, Way};
 use crate::port::Open;
 
@@ -330,9 +330,13 @@ impl Program {
 
     // ---- its terminals ----
 
-    /// Whether it is time to ask what runs in its terminals, when nobody uses the chat.
-    pub fn is_due(&self, now: f64) -> bool {
-        matches!(self, Program::Open(run) if run.asked.is_none_or(|(_, at)| now - at >= ASK_AGAIN))
+    /// When to ask what runs in its terminals, if nobody uses the chat since `used`. `None` when it
+    /// cannot be asked.
+    pub fn due(&self, used: f64) -> Option<f64> {
+        match self {
+            Program::Open(run) => Some(run.asked.map_or(used + IN_USE, |(_, at)| at + ASK_AGAIN)),
+            Program::None | Program::Closing(..) => None,
+        }
     }
 
     /// Its terminals were asked for under this number.
@@ -398,9 +402,20 @@ impl Program {
         }
     }
 
+    /// How long the answer whether it can go is waited for.
+    pub fn answers_until(&self) -> Option<f64> {
+        match self {
+            Program::Open(run) => match run.settings {
+                Settings::Asked(_, at) => Some(at + ANSWERS),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Time went by: an answer that does not come is none.
     pub fn tick(&mut self, now: f64) {
-        if matches!(self, Program::Open(run) if matches!(run.settings, Settings::Asked(_, at) if now - at >= ANSWERS)) {
+        if self.answers_until().is_some_and(|until| now >= until) {
             self.keep();
         }
     }

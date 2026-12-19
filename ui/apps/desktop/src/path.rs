@@ -1,10 +1,10 @@
-//! Where the programs of the user are. An app that was not started in a terminal does not know: the
-//! login shell of the user is asked for its `PATH`.
+//! Where `waja` is, and where the programs of the user are. An app that was not started in a terminal
+//! does not know the second: the login shell of the user is asked for its `PATH`.
 
 use std::io::{ErrorKind, Read};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,6 +13,19 @@ use crate::process::stream;
 
 /// The `PATH` when the shell of the user gives none.
 pub const USUAL: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// The `waja` that belongs to the app whose program is `app`: it lies in the same bundle. While the
+/// app is made there is no bundle, and it is the one that was built last in the same repository.
+pub fn waja(app: &Path) -> PathBuf {
+    let up = |count: usize| app.ancestors().nth(count).unwrap_or(Path::new(""));
+    let bundled = up(2).join("Helpers/waja");
+    let built = up(4).join("target/debug/waja");
+    if cfg!(debug_assertions) && !bundled.is_file() && built.is_file() {
+        built
+    } else {
+        bundled
+    }
+}
 
 /// What the shell runs. Its files may print anything around it, but not this mark.
 const ASK: &str = r#"printf "\036%s\036" "$PATH""#;
