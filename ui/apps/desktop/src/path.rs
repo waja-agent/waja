@@ -21,6 +21,10 @@ const MARK: u8 = 0x1e;
 /// The `PATH` that `shell` has when the user opens a terminal; `None` when it gives none within
 /// `limit`. What else it prints is kept nowhere. A shell that does not end in time is ended with all
 /// it runs. What one that answered left in the background belongs to the user and stays.
+///
+/// Under a controlling terminal, as with `cargo run`, zsh stops, as it is not the program in front
+/// there: the limit passes, the answer is `None`, and [`USUAL`] is used. An app that was started
+/// from Finder has no such terminal.
 pub fn path(shell: &Path, limit: Duration) -> Option<String> {
     let until = Instant::now() + limit;
     let (output, stdout) = stream().ok()?;

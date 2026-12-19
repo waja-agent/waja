@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use waja_app::demo::Demo;
@@ -161,6 +163,53 @@ fn the_end_of_the_demo_is_told_once() {
     said(&heard);
     drop(link);
     assert_eq!(*heard.lock().unwrap(), [Incoming::Gone { said: None }]);
+}
+
+thread_local! {
+    /// The link of the sink below, which may hold nothing that stays on one thread.
+    static LINK: RefCell<Option<Rc<dyn Link>>> = const { RefCell::new(None) };
+}
+
+#[test]
+fn nothing_follows_the_end_when_the_sink_closes() {
+    // the sink closes as soon as it hears the line; each time a message still waits to be read
+    let ends: [fn(&FromWaja) -> bool; 3] = [
+        |line| matches!(line, FromWaja::Step(step) if step.id == 2 && step.state != StepState::Running),
+        |line| matches!(line, FromWaja::Asked { .. }),
+        |line| matches!(line, FromWaja::Read { id: 2 }),
+    ];
+    for (allow, end) in [Allow::Once, Allow::No]
+        .into_iter()
+        .flat_map(|allow| ends.map(|end| (allow, end)))
+    {
+        let heard = Heard::default();
+        let into = heard.clone();
+        let sink = Arc::new(move |incoming| {
+            let closes = matches!(&incoming, Incoming::Message(message) if end(message));
+            into.lock().unwrap().push(incoming);
+            if closes {
+                let link = LINK.with(|link| link.borrow().clone());
+                link.expect("the link is there").close();
+            }
+        });
+        let open = Open {
+            chat: None,
+            cwd: "/work/app".into(),
+            every: false,
+        };
+        let link: Rc<dyn Link> = Rc::from(Demo.open(open, sink).unwrap());
+        LINK.with(|kept| *kept.borrow_mut() = Some(link.clone()));
+        link.send(&message(1));
+        let id = question(&said(&heard));
+        link.send(&message(2));
+        link.send(&message(3));
+        link.send(&ToWaja::Answer { id, allow });
+        let heard = heard.lock().unwrap();
+        let gone = heard
+            .iter()
+            .position(|incoming| matches!(incoming, Incoming::Gone { .. }));
+        assert_eq!(gone, Some(heard.len() - 1), "{heard:?}");
+    }
 }
 
 /// What the demo answers to a call, which is there when the call returns.

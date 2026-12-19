@@ -98,7 +98,7 @@ impl Chat {
         (self.sink)(Incoming::Message(message));
         let read = if over { self.queued.take() } else { vec![] };
         for id in read {
-            (self.sink)(Incoming::Message(FromWaja::Read { id }));
+            self.tell(FromWaja::Read { id }); // which looks again whether the chat is closed
         }
     }
 

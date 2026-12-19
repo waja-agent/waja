@@ -2,18 +2,18 @@
 //!
 //! What a child reads and writes goes over sockets, not pipes. A wait on a socket can have a limit,
 //! and ends when the socket is shut, also while something that the child started holds the other end
-//! and goes on. So no thread here waits for anything but the child itself.
+//! and goes on. So no thread here waits for anything but the child itself, and none stays behind it.
 
-use std::cell::RefCell;
 use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use waja_app::port::{Call, Done, Incoming, Link, Open, Port, Sink};
@@ -32,8 +32,10 @@ const CHECK: Duration = Duration::from_secs(5);
 
 /// How often a program that says nothing is looked at: whether it has ended, or is to be ended.
 const GLANCE: Duration = Duration::from_millis(500);
-/// How long an ended program may still have something in its output that was not read: none of it is
-/// on its way any more, it only has to be taken.
+/// What is still read of an ended program: it is in the socket already, ahead of what something else
+/// may write there. So many bytes are more than a socket holds, and so long is more than it takes to
+/// read them. The time that a sink takes does not count.
+const HELD: usize = 4 * 1024 * 1024;
 const LEFT: Duration = Duration::from_secs(1);
 
 /// The most bytes of one line of a chat, and of the output of a short command.
@@ -59,24 +61,40 @@ impl Port for Processes {
         let (lines, queue) = mpsc::channel();
         let closing = Closing::default();
         let (input, closes) = (program.input.clone(), closing.clone());
-        thread::spawn(move || write(&input, queue, &closes));
-        let closes = closing.clone();
-        thread::spawn(move || read(program, &closes, &sink));
-        Ok(Box::new(Chat {
-            lines: RefCell::new(Some(lines)),
-            closing,
-        }))
+        let writer = spawn(move || write(&input, queue, &closes)).map_err(not_started)?;
+        let (wakes, closes) = (lines.clone(), closing.clone());
+        spawn(move || {
+            let said = read(program, &closes, &sink);
+            let _ = wakes.send(None);
+            let _ = writer.join();
+            sink(Incoming::Gone { said }); // nothing is left of the program but this
+        })
+        .map_err(not_started)?;
+        Ok(Box::new(Chat { lines, closing }))
     }
 
     fn call(&self, call: Call, cwd: &str, done: Done) {
         let (processes, cwd) = (self.clone(), cwd.to_string());
-        thread::spawn(move || done(processes.run(&call, &cwd, CALL)));
+        // A thread that does not start drops what it was given, so it is given `done` once it runs.
+        let (work, given) = mpsc::channel::<(Call, Done)>();
+        let started = spawn(move || {
+            if let Ok((call, done)) = given.recv() {
+                done(processes.run(&call, &cwd, CALL));
+            }
+        });
+        match started {
+            Ok(_) => {
+                let _ = work.send((call, done));
+            }
+            Err(error) => done(Err(not_started(error))),
+        }
     }
 }
 
 impl Processes {
-    /// Runs a short command in the folder `cwd` and gives what it printed, or why it failed. After
-    /// `limit` it is ended.
+    /// Runs a short command in the folder `cwd` and gives what it printed, or why it failed. It
+    /// blocks until the command has ended, for up to `limit`: then the command is ended.
+    /// [`Port::call`] does the same on a thread of its own.
     pub fn run(&self, call: &Call, cwd: &str, limit: Duration) -> Result<String, String> {
         let until = Instant::now() + limit;
         let (args, input): (Vec<&str>, Option<&str>) = match call {
@@ -90,7 +108,20 @@ impl Processes {
             Call::Rename { chat, title } => (vec!["chat", "rename", chat], Some(title)),
             Call::Delete { chat } => (vec!["chat", "delete", chat], None),
         };
+        let input = input.map(one_line).transpose()?;
         Program::start(&self.program, &args, &self.env, Path::new(cwd))?.answer(input, until)
+    }
+}
+
+/// The text without the line end behind it. `waja` reads one line of input, and would take only the
+/// first of several without a word.
+fn one_line(text: &str) -> Result<&str, String> {
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    if line.contains('\n') {
+        Err(words::ONE_LINE.into()) // it may be a key, so it is not repeated
+    } else {
+        Ok(line)
     }
 }
 
@@ -116,27 +147,53 @@ fn not_started(error: std::io::Error) -> String {
     format!("{}: {error}", words::WAJA_NOT_STARTED)
 }
 
+// ---- threads ----
+
+static THREADS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many threads of this module run now, for the tests.
+#[doc(hidden)]
+pub fn threads() -> usize {
+    THREADS.load(Ordering::SeqCst)
+}
+
+/// Starts a thread. The system may have none to give: then `work` is dropped with all it holds.
+fn spawn(work: impl FnOnce() + Send + 'static) -> std::io::Result<JoinHandle<()>> {
+    struct Running;
+    impl Drop for Running {
+        fn drop(&mut self) {
+            THREADS.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    THREADS.fetch_add(1, Ordering::SeqCst);
+    let running = Running;
+    thread::Builder::new().spawn(move || {
+        let _running = running;
+        work();
+    })
+}
+
 // ---- an open chat ----
 
 /// When the chat was told to end, by the app or by itself. Its program has [`GRACE`] from then on.
 type Closing = Arc<OnceLock<Instant>>;
 
 struct Chat {
-    /// The way to the thread that writes; its end is the end of the input.
-    lines: RefCell<Option<Sender<String>>>,
+    /// The way to the thread that writes; `None` is the end of the input.
+    lines: Sender<Option<String>>,
     closing: Closing,
 }
 
 impl Link for Chat {
     fn send(&self, message: &ToWaja) {
-        if let Some(lines) = &*self.lines.borrow() {
-            let _ = lines.send(encode_to(message) + "\n"); // nobody takes it once the program is gone
+        if self.closing.get().is_none() {
+            let _ = self.lines.send(Some(encode_to(message) + "\n"));
         }
     }
 
     fn close(&self) {
         self.closing.get_or_init(Instant::now);
-        self.lines.take();
+        let _ = self.lines.send(None); // nobody takes it once the program is gone
     }
 }
 
@@ -148,8 +205,8 @@ impl Drop for Chat {
 
 /// Writes the lines of a chat and then closes its input. A program that does not take them any more
 /// cannot be talked to, so it is to end.
-fn write(mut input: &UnixStream, lines: Receiver<String>, closing: &Closing) {
-    for line in lines {
+fn write(mut input: &UnixStream, lines: Receiver<Option<String>>, closing: &Closing) {
+    while let Ok(Some(line)) = lines.recv() {
         if input.write_all(line.as_bytes()).is_err() {
             closing.get_or_init(Instant::now);
             break;
@@ -158,8 +215,8 @@ fn write(mut input: &UnixStream, lines: Receiver<String>, closing: &Closing) {
     let _ = input.shutdown(Shutdown::Write);
 }
 
-/// Hands on what a chat says until its program is gone, and then why.
-fn read(mut program: Program, closing: &Closing, sink: &Sink) {
+/// Hands on what a chat says until its program is gone, and gives the reason it told.
+fn read(mut program: Program, closing: &Closing, sink: &Sink) -> Option<String> {
     let message = |line: &[u8]| {
         let line = str::from_utf8(line).ok();
         if let Some(message) = line.and_then(|line| decode_from(line).ok()) {
@@ -176,8 +233,7 @@ fn read(mut program: Program, closing: &Closing, sink: &Sink) {
     let since = *closing.get_or_init(Instant::now);
     let _ = program.input.shutdown(Shutdown::Both); // and nobody waits to write to it
     program.end(since + GRACE);
-    let said = program.said();
-    sink(Incoming::Gone { said });
+    program.said()
 }
 
 // ---- a program ----
@@ -221,42 +277,50 @@ impl Program {
         let errors = Arc::new(errors);
         let (sent, reason) = mpsc::channel();
         let from = errors.clone();
-        thread::spawn(move || sent.send(last_error(&from)));
-        Ok(Program {
+        let program = Program {
             child,
             input: Arc::new(input),
             output,
             errors,
             reason,
             late: false,
-        })
+        };
+        let reads = spawn(move || {
+            let _ = sent.send(last_error(&from));
+        });
+        reads.map_err(not_started)?; // the program is dropped then, which ends it
+        Ok(program)
     }
 
     /// Hands on the output until it ends, or the program has ended and all that it wrote is read.
     /// When the time that `until` gives is over, the program is ended.
     fn listen(&mut self, until: impl Fn() -> Option<Instant>, mut heard: impl FnMut(&[u8])) {
         let mut buffer = vec![0; 64 * 1024];
-        let mut ended = None;
-        loop {
-            if ended.is_none() && !matches!(self.child.try_wait(), Ok(None)) {
-                ended = Some(Instant::now());
-            }
-            let wait = match (ended, until().map(left)) {
-                (Some(ended), _) if ended.elapsed() > LEFT => return,
-                (Some(_), _) => Duration::ZERO,
-                (None, Some(left)) if left.is_zero() => {
+        let mut ended = false;
+        let (mut bytes, mut time) = (HELD, LEFT);
+        while bytes > 0 && !time.is_zero() {
+            ended = ended || !matches!(self.child.try_wait(), Ok(None));
+            let wait = match until().map(left) {
+                _ if ended => Duration::ZERO,
+                Some(left) if left.is_zero() => {
                     self.kill();
                     left
                 }
-                (None, left) => left.map_or(GLANCE, |left| left.min(GLANCE)),
+                left => left.map_or(GLANCE, |left| left.min(GLANCE)),
             };
             // This fails only when the other end is closed, and then no read waits.
             let _ = self.output.set_read_timeout(Some(wait.max(Duration::from_millis(1))));
-            match self.output.read(&mut buffer) {
+            let asked = Instant::now();
+            let read = self.output.read(&mut buffer);
+            if ended {
+                time = time.saturating_sub(asked.elapsed());
+                bytes = bytes.saturating_sub(*read.as_ref().unwrap_or(&0));
+            }
+            match read {
                 Ok(0) => return,
                 Ok(count) => heard(&buffer[..count]),
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(error) if waited(&error) && ended.is_none() => {}
+                Err(error) if waited(&error) && !ended => {}
                 Err(_) => return,
             }
         }

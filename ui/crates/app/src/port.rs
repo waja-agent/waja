@@ -21,7 +21,8 @@ pub struct Open {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Incoming {
     Message(FromWaja),
-    /// The program of the chat has ended. It comes once, behind every message.
+    /// The program of the chat has ended. It comes once, behind every message. The link may be kept:
+    /// it does nothing any more.
     Gone {
         /// The last error it told on stderr, without the `Error: ` in front.
         said: Option<String>,
@@ -76,6 +77,7 @@ pub enum Call {
     Model {
         id: String,
     },
+    /// Keeps a key, which is one line; a line end behind it does not count.
     Key {
         provider: String,
         key: Secret,
@@ -86,7 +88,7 @@ pub enum Call {
         folder: String,
         on: bool,
     },
-    /// Names a chat that is not open.
+    /// Names a chat that is not open. A title is one line, as a key is.
     Rename {
         chat: String,
         title: String,
@@ -105,6 +107,6 @@ pub trait Port: Send + Sync {
     /// says why the program cannot be started; nothing goes to `sink` then.
     fn open(&self, open: Open, sink: Sink) -> Result<Box<dyn Link>, String>;
     /// Runs a command in the folder `cwd` and returns at once. `done` is called once, whatever
-    /// happens.
+    /// happens, and may be called before this returns.
     fn call(&self, call: Call, cwd: &str, done: Done);
 }

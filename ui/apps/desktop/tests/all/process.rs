@@ -1,11 +1,11 @@
 use std::path::Path;
 use std::process::Command;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use waja_app::port::{Call, Link, Open, Port, Secret};
+use waja_app::port::{Call, Incoming, Link, Open, Port, Secret};
 use waja_app::words;
-use waja_desktop::process::{Processes, check};
+use waja_desktop::process::{Processes, check, threads};
 use waja_protocol::{Allow, FromWaja, ToWaja, encode_to};
 
 use crate::{Folder, Heard, LIMIT, alive, ear, pairs, until};
@@ -301,40 +301,37 @@ fn what_a_program_leaves_behind_holds_nothing_up() {
     assert!(alive(&folder.pids()[1]), "only its own program is ended by the app");
 }
 
-/// How many threads this process has.
-fn threads() -> usize {
-    if let Ok(tasks) = std::fs::read_dir("/proc/self/task") {
-        return tasks.count();
+/// Whether this is the process in which the test `name` runs alone: there the threads and the open
+/// files of the module can be counted. Else it starts that process and waits for the test in it.
+fn alone(name: &str, env: &[(&str, &str)]) -> bool {
+    const ALONE: &str = "WAJA_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
     }
-    let ps = Command::new("/bin/ps")
-        .args(["-M", "-p", &std::process::id().to_string()])
+    let alone = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("process::{name}"), "--nocapture"])
         .env_clear()
-        .output();
-    let threads = String::from_utf8(ps.expect("run ps").stdout).unwrap();
-    threads.lines().count() - 1 // the heading
+        .env(ALONE, "1")
+        .env("TMPDIR", std::env::temp_dir())
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&alone.stdout) + String::from_utf8_lossy(&alone.stderr);
+    assert!(alone.status.success() && said.contains("1 passed"), "{said}");
+    false
 }
 
-/// It starts itself again as a process in which nothing else runs, and counts the threads there.
+/// How many files and sockets this process has open.
+fn descriptors() -> usize {
+    std::fs::read_dir("/dev/fd").expect("look at the open files").count()
+}
+
 #[test]
 fn nothing_stays_when_the_app_has_let_go() {
-    const ALONE: &str = "WAJA_TEST_ALONE";
-    if std::env::var_os(ALONE).is_none() {
-        let alone = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "process::nothing_stays_when_the_app_has_let_go",
-                "--nocapture",
-            ])
-            .env_clear()
-            .env(ALONE, "1")
-            .env("TMPDIR", std::env::temp_dir())
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&alone.stdout) + String::from_utf8_lossy(&alone.stderr);
-        assert!(alone.status.success() && said.contains("1 passed"), "{said}");
+    if !alone("nothing_stays_when_the_app_has_let_go", &[]) {
         return;
     }
-    let before = threads();
+    let before = descriptors();
     let holds = "sleep 60 <&0 & echo $! >> \"$here/pids\"";
     let bodies = [
         "cat > /dev/null".to_string(),
@@ -354,13 +351,140 @@ fn nothing_stays_when_the_app_has_let_go() {
         let query = Call::Query { what: "chats".into() };
         let _ = processes.run(&query, "/", Duration::from_millis(300));
     }
-    assert!(threads() > before, "they are counted");
+    assert!(threads() > 0, "they are counted");
     drop(links);
     for (folder, heard) in folders.iter().zip(ears) {
         heard.end();
         assert!(!alive(&folder.pids()[0]));
     }
-    until("every thread has ended", || threads() == before);
+    until("every thread has ended", || threads() == 0);
+    assert_eq!(descriptors(), before);
+}
+
+#[test]
+fn an_ended_chat_whose_link_is_kept_holds_nothing() {
+    if !alone("an_ended_chat_whose_link_is_kept_holds_nothing", &[]) {
+        return;
+    }
+    let folder = Folder::new();
+    let before = descriptors();
+    let chats: Vec<_> = (0..5)
+        .map(|_| open(&folder, "read -r line; echo '{\"done\":{}}'"))
+        .collect();
+    assert!(threads() >= 5, "they are counted");
+    for (link, heard) in &chats {
+        link.send(&message(1, "the only one it reads"));
+        assert_eq!(heard.end(), (vec![FromWaja::Done {}], None));
+    }
+    until("every thread has ended", || threads() == 0);
+    assert_eq!(descriptors(), before);
+    for (link, _) in &chats {
+        link.send(&message(2, "nobody is there")); // and nothing happens
+        link.close();
+    }
+    assert_eq!(threads(), 0);
+}
+
+#[test]
+fn a_system_without_a_thread_to_give_is_told() {
+    // no system has a stack of this size, so it refuses every thread
+    let huge = (1_u64 << 46).to_string();
+    if !alone(
+        "a_system_without_a_thread_to_give_is_told",
+        &[("RUST_MIN_STACK", &huge)],
+    ) {
+        return;
+    }
+    let folder = Folder::new();
+    let refused = std::thread::Builder::new().spawn(|| {});
+    assert!(refused.is_err(), "the system gives no thread");
+    let processes = processes(&folder, "exec sleep 60");
+    let (sink, heard) = ear();
+    let error = processes.open(new_chat(&folder.0), sink).err().expect("an error");
+    assert!(error.starts_with(words::WAJA_NOT_STARTED), "{error}");
+    let ended = heard.0.try_recv();
+    assert_eq!(ended, Err(mpsc::TryRecvError::Disconnected), "nothing is said");
+    let answer = called(&processes, Call::Query { what: "chats".into() }, &folder.0);
+    assert!(answer.is_err_and(|error| error.starts_with(words::WAJA_NOT_STARTED)));
+    let children = Command::new("/usr/bin/pgrep")
+        .args(["-P", &std::process::id().to_string()])
+        .env_clear()
+        .output()
+        .expect("run pgrep");
+    assert_eq!(String::from_utf8_lossy(&children.stdout), "", "the program is ended");
+    assert_eq!(threads(), 0);
+}
+
+#[test]
+fn a_sink_may_use_its_link() {
+    let folder = Folder::new();
+    let kept: Arc<Mutex<Option<Box<dyn Link>>>> = Arc::default();
+    let (sent, heard) = mpsc::channel();
+    let link = kept.clone();
+    let sink = Arc::new(move |incoming| {
+        let mut link = link.lock().unwrap();
+        match &incoming {
+            Incoming::Message(FromWaja::Queued { .. }) => link.as_ref().unwrap().send(&message(2, "from inside")),
+            Incoming::Message(FromWaja::Read { .. }) => link.as_ref().unwrap().close(),
+            Incoming::Message(FromWaja::Done {}) => drop(link.take()),
+            _ => {}
+        }
+        sent.send(incoming).unwrap();
+    });
+    let body = r#"
+        read -r line
+        echo '{"queued":{"id":1}}'
+        read -r line
+        echo '{"read":{"id":1}}'
+        cat > /dev/null
+        echo '{"done":{}}'"#;
+    let mut held = kept.lock().unwrap(); // the sink waits for its link
+    let link = processes(&folder, body).open(new_chat(&folder.0), sink).unwrap();
+    link.send(&message(1, "go"));
+    *held = Some(link);
+    drop(held);
+    let said = [FromWaja::Queued { id: 1 }, FromWaja::Read { id: 1 }, FromWaja::Done {}];
+    assert_eq!(Heard(heard).end(), (said.to_vec(), None));
+    assert!(kept.lock().unwrap().is_none());
+}
+
+#[test]
+fn what_a_program_leaves_behind_may_go_on_talking() {
+    let folder = Folder::new();
+    let body = r#"
+        echo '{"done":{}}'
+        yes '{"delta":{"text":"again"}}' &
+        echo $! >> "$here/pids"
+        exit 1"#;
+    let start = Instant::now();
+    let (_link, heard) = open(&folder, body);
+    assert_eq!(heard.message(), FromWaja::Done {});
+    heard.end();
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_slow_sink_gets_the_last_line() {
+    let folder = Folder::new();
+    let body = r#"
+        yes '{"delta":{"text":"again"}}' | head -n 20000
+        echo '{"done":{}}'"#;
+    let count = Arc::new(Mutex::new(0));
+    let (sent, heard) = mpsc::channel();
+    let counted = count.clone();
+    let sink = Arc::new(move |incoming| {
+        let mut count = counted.lock().unwrap();
+        *count += 1;
+        if [1, 19_700, 19_900].contains(&*count) {
+            std::thread::sleep(Duration::from_millis(1200)); // longer than anything waits for the rest
+        }
+        if incoming != Incoming::Message(delta("again")) {
+            sent.send(incoming).unwrap();
+        }
+    });
+    let _link = processes(&folder, body).open(new_chat(&folder.0), sink).unwrap();
+    assert_eq!(Heard(heard).end(), (vec![FromWaja::Done {}], None));
+    assert_eq!(*count.lock().unwrap(), 20_002, "every line, and the end");
 }
 
 #[test]
@@ -512,6 +636,35 @@ fn a_key_is_on_no_command_line() {
     assert_eq!(folder.read("args"), "key\nset\ncustom\n");
     assert!(!folder.read("values").contains(KEY));
     assert_eq!(folder.read("input"), format!("{KEY}\n"));
+}
+
+#[test]
+fn a_key_and_a_name_are_one_line() {
+    let folder = Folder::new();
+    let processes = processes(&folder, r#"cat > "$here/input""#);
+    let key = |text: &str| Call::Key {
+        provider: "custom".into(),
+        key: Secret::new(text.into()),
+    };
+    let name = |text: &str| Call::Rename {
+        chat: "k3j9".into(),
+        title: text.into(),
+    };
+    let calls: [&dyn Fn(&str) -> Call; 2] = [&key, &name];
+    for call in calls {
+        for text in ["first\nsecond", "\nfirst", "first\n\n", "first\r\nsecond\n"] {
+            let answer = called(&processes, call(text), &folder.0);
+            assert_eq!(answer, Err(words::ONE_LINE.into()), "{text:?}");
+        }
+        assert!(folder.pids().is_empty(), "no program is started for it");
+    }
+    assert!(!words::ONE_LINE.contains("first"));
+    for call in calls {
+        for text in ["first", "first\n", "first\r\n"] {
+            assert_eq!(called(&processes, call(text), &folder.0), Ok(String::new()), "{text:?}");
+            assert_eq!(folder.read("input"), "first\n", "{text:?}");
+        }
+    }
 }
 
 #[test]
