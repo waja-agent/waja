@@ -78,38 +78,115 @@ pub const PLUGIN: Plugin = Plugin { id: "gate", setup };
 /// The folder that was in the question of a step which was allowed, among its extras.
 const FOLDER: &str = "gate.folder";
 
-/// Characters that no known read holds, quoted or not.
-const SPECIAL: &str = ";|&<>$`(){}*?[]\\#";
+/// A command that only reads, on macOS and on Linux.
+struct Read {
+    /// One word or two, as they have to be written.
+    name: &'static str,
+    /// Its options of one letter. Behind one that takes a value stands a `:`.
+    letters: &'static str,
+    /// Its other options: `x:` takes the next word as its value, `x*` is all that begins with `x`.
+    long: &'static [&'static str],
+    /// How many operands it may have: one more would be written to, or set something.
+    most: usize,
+    operands: Operands,
+}
 
-/// The known reads: the command, its options of one letter, whether `-<number>` is one too, and
-/// its long options. Left out is also what prints files that nobody named, though it only reads:
-/// `rg -t sh` comes to `.env`, `git log -p` to every file there was. See [`patch`] for the rest.
-const READS: &[(&str, &str, bool, &[&str])] = &[
-    ("pwd", "", false, &[]),
-    ("ls", "aAlhtrSRFGdp1", false, &[]),
-    ("cat", "nb", false, &[]),
-    ("head", "nc", true, &[]),
-    ("tail", "nc", true, &[]),
-    ("wc", "lwcm", false, &[]),
-    ("file", "b", false, &[]),
-    ("stat", "x", false, &[]),
-    ("du", "shd", false, &[]),
-    ("grep", "nilvEFwochHABC", false, &[]),
-    ("rg", "nilvFwocSgABC", false, &["--files"]),
-    ("git status", "sb", false, &["--short", "--branch", "--porcelain"]),
-    (
-        "git log",
-        "n",
-        true,
-        &["--oneline", "--stat", "--graph", "--all", "--decorate", "--name-only"],
-    ),
-    ("git show", "", false, &[]),
-    (
-        "git diff",
-        "",
-        false,
-        &["--stat", "--cached", "--staged", "--name-only"],
-    ),
+/// What the operands of a command are. That tells which patterns of the shell it may have, and whether
+/// a hidden name counts.
+#[derive(Clone, Copy, PartialEq)]
+enum Operands {
+    /// Words, and no files that it opens.
+    Words,
+    /// Files, of which it shows the name, the size and the like.
+    Names,
+    /// Files that it prints: a pattern has to tell their extension.
+    Contents,
+    /// Those that stand there. No pattern, as a file may be named `-delete`, or be one too many.
+    Exact,
+}
+use Operands::{Contents, Exact, Names, Words};
+
+/// Any number of operands.
+const ANY: usize = usize::MAX;
+
+const fn read(
+    name: &'static str,
+    letters: &'static str,
+    long: &'static [&'static str],
+    most: usize,
+    operands: Operands,
+) -> Read {
+    Read {
+        name,
+        letters,
+        long,
+        most,
+        operands,
+    }
+}
+
+/// The known reads. Left out is also what prints files that nobody named, though it only reads:
+/// `rg -t sh` comes to `.env`, `git log -p` to every file there was. See [`fits`] for the rest.
+const READS: &[Read] = &[
+    read("pwd", "", &[], ANY, Words),
+    read("cd", "", &[], 1, Exact),
+    read("echo", "", &["-*"], ANY, Words),
+    read("true", "", &[], ANY, Words),
+    read("sleep", "", &[], 1, Exact),
+    read("date", "u", &[], 1, Exact),
+    read("whoami", "", &[], 0, Exact),
+    read("id", "uGgnr", &[], 0, Exact),
+    read("uname", "amnoprsv", &[], 0, Exact),
+    read("hostname", "", &[], 0, Exact),
+    read("sw_vers", "", SYSTEM, 0, Exact),
+    read("which", "a", &[], ANY, Words),
+    read("type", "a", &[], ANY, Words),
+    read("command -v", "", &[], ANY, Words),
+    read("basename", "", &[], ANY, Words),
+    read("dirname", "", &[], ANY, Words),
+    read("realpath", "", &[], ANY, Names),
+    read("readlink", "fn", &[], ANY, Names),
+    read("ls", "aAlhtrSRFGdp1", &[], ANY, Names),
+    read("stat", "x", &[], ANY, Names),
+    read("file", "b", &[], ANY, Names),
+    read("du", "shd:", &[], ANY, Names),
+    read("df", "h", &[], ANY, Names),
+    read("wc", "lwcm", &[], ANY, Names),
+    read("find", "", FIND, ANY, Exact),
+    read("cat", "nb", &[], ANY, Contents),
+    read("head", "n:c:0123456789", &[], ANY, Contents),
+    read("tail", "n:c:0123456789", &[], ANY, Contents),
+    read("sed -n", "", &[], ANY, Contents),
+    read("nl", "b:n:s:v:w:", &[], ANY, Contents),
+    read("rev", "", &[], ANY, Contents),
+    read("cut", "sb:c:d:f:", &[], ANY, Contents),
+    read("tr", "cCds", &[], ANY, Words),
+    read("column", "ts:", &[], ANY, Contents),
+    read("sort", "bcdfghinrsuVk:t:", &[], ANY, Contents),
+    read("uniq", "cdiuf:s:", &[], 1, Exact),
+    read("comm", "123", &[], ANY, Contents),
+    read("cmp", "ls", &[], ANY, Contents),
+    read("diff", "bBiquwyU:", &[], ANY, Contents),
+    read("grep", "nilvEFwochHrsqIA:B:C:e:m:", GREP, ANY, Contents),
+    read("rg", "nilvFwocSg:A:B:C:", &["--files"], ANY, Contents),
+    read("git status", "sb", STATUS, ANY, Exact),
+    read("git log", "n:0123456789", LOG, ANY, Exact),
+    read("git show", "", &[], ANY, Exact),
+    read("git diff", "", DIFF, ANY, Exact),
+    read("git ls-files", "", &[], ANY, Exact),
+    read("git rev-parse", "", PARSE, ANY, Exact),
+];
+const SYSTEM: &[&str] = &["-productName", "-productVersion", "-buildVersion"];
+const GREP: &[&str] = &["--include=*", "--exclude-dir=*"];
+const STATUS: &[&str] = &["--short", "--branch", "--porcelain"];
+const LOG: &[&str] = &["--oneline", "--stat", "--graph", "--all", "--decorate", "--name-only"];
+const DIFF: &[&str] = &["--stat", "--cached", "--staged", "--name-only"];
+const PARSE: &[&str] = &["--show-toplevel", "--abbrev-ref", "--short"];
+/// Nothing that runs, deletes or writes: `-exec`, `-ok`, `-delete`, `-fprint`, `-fls` and their like.
+#[rustfmt::skip]
+const FIND: &[&str] = &[
+    "-name:", "-iname:", "-path:", "-ipath:", "-type:", "-maxdepth:", "-mindepth:", "-size:", "-mtime:",
+    "-mmin:", "-newer:", "-empty", "-not", "-a", "-and", "-o", "-or", "-prune", "-print",
 ];
 
 /// The names of files that hold keys, in lower case. Those that begin with a dot are whole endings:
@@ -262,7 +339,7 @@ pub fn reason(approve: Approve, tool: &str, args: &Settings) -> Option<Reason> {
         Some(Reason::Secret)
     } else if !input.is_empty() {
         Some(Reason::Input)
-    } else if command.is_empty() || approve == Approve::Changes && !flag(args, "background") && known_read(&command) {
+    } else if command.is_empty() || approve == Approve::Changes && !flag(args, "background") && known_reads(&command) {
         None // without a command it waits, or resets the session
     } else {
         Some(other)
@@ -284,31 +361,55 @@ fn secret(text: &str) -> bool {
 fn sweeps(text: &str) -> bool {
     let text = text.replace("\\\n", ""); // a command that goes on on the next line
     let bare = text.replace(QUOTES, "");
-    let splits = |c: char| ";|&()`\n".contains(c);
     VARIABLE.is_match(&text)
         || bare.split(splits).any(environment)
-        || patterns(&text)
-            .replace(QUOTES, "")
-            .split(|c: char| splits(c) || c.is_whitespace())
-            .any(|word| word.contains(['*', '?', '[']) && dotted(word))
+        || leads(&patterns(&text).replace(QUOTES, ""))
         || searches(&text, &bare)
+}
+
+fn splits(c: char) -> bool {
+    ";|&()`\n".contains(c)
+}
+
+/// Whether a pattern may match a hidden file, as it stands or in the folder that a `cd` ahead of it
+/// goes to, or whether the `environ` of [`SECRET`] is behind a `cd`.
+fn leads(text: &str) -> bool {
+    let words = text.split(|c: char| splits(c) || c.is_whitespace());
+    let (mut cd, mut moved, mut inside) = (false, false, false);
+    words.filter(|word| !word.is_empty()).any(|word| {
+        let pattern = word.contains(['*', '?', '[']) && (inside || dotted(word));
+        let environ = moved && word.to_lowercase().starts_with("environ");
+        moved |= cd;
+        inside |= cd && dotted(word);
+        cd = word == "cd" || cd && word.starts_with('-');
+        pattern || environ
+    })
 }
 
 /// Whether a search goes through files that nobody named. The options of a command count for that
 /// command alone; where the commands are not sure, those in the whole text do. A quoted text may be
 /// a command itself, so they are looked for without quotes; what grep takes for its pattern and its
-/// paths is told by the words as they are.
+/// paths is told by the words as they are. Behind a `cd` that may lead out of this folder no path is
+/// known to be below it.
 fn searches(text: &str, bare: &str) -> bool {
     let uncovered = |text: &str| tokens(text).any(|word| word == "rg") && tokens(text).any(uncovers);
     let roaming = |text: &str| tokens(text).any(grep) && tokens(text).any(roams);
     let Some(commands) = commands(text) else {
         return uncovered(bare) || roaming(bare);
     };
-    commands.iter().any(|words| {
-        let bare: Vec<String> = words.iter().map(|word| word.replace(QUOTES, "")).collect();
+    let mut away = false;
+    commands.iter().any(|Command { words, .. }| {
+        let bare: Vec<String> = words.iter().map(|word| word.text.replace(QUOTES, "")).collect();
         let at = bare.iter().position(|word| tokens(word).any(grep)).unwrap_or_default();
-        let sure = || grep(&words[at]) && stays(&words[at + 1..]);
-        uncovered(&bare.join(" ")) || roaming(&bare[at..].join(" ")) && !sure()
+        let sure = || !away && grep(&words[at].text) && stays(&words[at + 1..]);
+        let found = uncovered(&bare.join(" ")) || roaming(&bare[at..].join(" ")) && !sure();
+        if let Some(at) = bare.iter().position(|word| word == "cd") {
+            let folder = bare[at + 1..]
+                .iter()
+                .find(|word| *word == "-" || !word.starts_with('-'));
+            away |= folder.is_none_or(|folder| folder == "-" || outside(folder));
+        }
+        found
     })
 }
 
@@ -336,10 +437,10 @@ fn roams(word: &str) -> bool {
 }
 
 /// Whether the words behind `grep` name paths, all of them below this folder.
-fn stays(words: &[String]) -> bool {
+fn stays(words: &[Word]) -> bool {
     let mut pattern = false;
     let mut named = Vec::new();
-    let mut words = words.iter();
+    let mut words = words.iter().map(|word| word.text.as_str());
     while let Some(word) = words.next() {
         if let Some((_, value)) = bundle(word, VALUED) {
             pattern |= value.starts_with(['e', 'f']);
@@ -354,13 +455,13 @@ fn stays(words: &[String]) -> bool {
     }
     let paths = named.get(usize::from(!pattern)..).unwrap_or_default();
     // this folder, all that is in it, or what may be outside of it
-    let wide = |path: &&String| {
-        path.starts_with(['/', '~'])
-            || path.contains("..")
-            || path.contains(['$', '{'])
-            || path.split('/').all(|part| matches!(part, "" | "." | "*"))
-    };
+    let wide = |path: &&str| outside(path) || path.split('/').all(|part| matches!(part, "" | "." | "*"));
     !paths.is_empty() && !paths.iter().any(wide)
+}
+
+/// Whether a path may lead out of this folder.
+fn outside(path: &str) -> bool {
+    path.starts_with(['/', '~']) || path.contains("..") || path.contains(['$', '{'])
 }
 
 /// The flags of a bundle such as `-rn`, and behind them the one of `valued` with its value, if any.
@@ -399,31 +500,236 @@ fn environment(command: &str) -> bool {
     matches!(program, Some("env" | "printenv"))
 }
 
-/// Whether a command is one of [`READS`] alone, with no other options than the ones listed there.
-fn known_read(command: &str) -> bool {
-    let special = |c: char| SPECIAL.contains(c) || c.is_control() || (c.is_whitespace() && c != ' ');
-    if command.contains(special) {
+/// Whether a text is made of [`READS`] alone, joined by `|`, `&&`, `||`, `;` or line breaks.
+fn known_reads(text: &str) -> bool {
+    let odd = |c: char| "$`".contains(c) || c != '\n' && (c.is_control() || c.is_whitespace() && c != ' ');
+    if text.contains(odd) || text.trim_end().ends_with(['|', '&']) {
         return false;
     }
-    // the name is compared as it is written: a quoted one is none of the table
-    let mut bare = command.split(' ').filter(|word| !word.is_empty());
-    let mut name = bare.next().unwrap_or_default().to_string();
-    let mut taken = 1;
-    if name == "git" {
-        name = format!("git {}", bare.next().unwrap_or_default());
-        taken = 2;
+    let commands = commands(text).unwrap_or_default();
+    commands.iter().any(|command| !command.words.is_empty())
+        && commands.iter().all(|Command { words, end }| match *end {
+            "" | "\n" => words.is_empty() || known_read(words),
+            "|" | "&&" | "||" | ";" => known_read(words),
+            _ => false,
+        })
+}
+
+/// Whether a command is one of [`READS`], with no other options and operands than it may have.
+fn known_read(words: &[Word]) -> bool {
+    // a quoted name is none of the table
+    let named = |read: &&Read| {
+        let mut names = read.name.split(' ').enumerate();
+        names.all(|(at, name)| {
+            words
+                .get(at)
+                .is_some_and(|word| word.bare() == name && word.text == name)
+        })
+    };
+    let Some(read) = READS.iter().find(named) else {
+        return false;
+    };
+    if !words.iter().all(|word| plain(read, word)) {
+        return false;
     }
-    let Some((_, letters, number, long)) = READS.iter().find(|read| read.0 == name) else {
+    let (mut operands, mut values) = (Vec::new(), Vec::new());
+    let mut words = words
+        .iter()
+        .map(|word| word.text.as_str())
+        .skip(read.name.split(' ').count());
+    while let Some(word) = words.next() {
+        if !word.starts_with('-') {
+            operands.push(word);
+            continue;
+        }
+        let Some(option) = option(read, word) else {
+            return false;
+        };
+        // macOS takes an option behind an operand for an operand
+        if read.most != ANY && !operands.is_empty() {
+            return false;
+        }
+        match option {
+            Takes::Nothing if word.starts_with("--exclude-dir=") => {}
+            Takes::Nothing => values.push(word),
+            Takes::This(value) => values.push(value),
+            Takes::Next { pattern } => {
+                let value = words.next().unwrap_or_default();
+                // `-n -5`, but nothing that may be an option
+                if value
+                    .strip_prefix('-')
+                    .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+                {
+                    return false;
+                }
+                if !pattern {
+                    values.push(value);
+                }
+            }
+        }
+    }
+    let hides = read.operands != Words && operands.iter().chain(&values).any(|word| hidden(word));
+    !hides && operands.len() <= read.most && fits(read.name, &operands, &values)
+}
+
+/// What an option takes as its value.
+enum Takes<'a> {
+    Nothing,
+    This(&'a str),
+    /// The next word, which may be a pattern that the command compares names with.
+    Next {
+        pattern: bool,
+    },
+}
+
+/// What an option of a command takes; `None` when it is not listed. A word may hold several options
+/// of one letter, the last one with its value.
+fn option<'a>(read: &Read, word: &'a str) -> Option<Takes<'a>> {
+    for long in read.long {
+        if long
+            .strip_suffix('*')
+            .map_or(*long == word, |long| word.starts_with(long))
+        {
+            return Some(Takes::Nothing);
+        }
+        if long.strip_suffix(':') == Some(word) {
+            return Some(Takes::Next { pattern: true });
+        }
+    }
+    let letters = word.strip_prefix('-').filter(|letters| !letters.is_empty())?;
+    for (at, letter) in letters.char_indices() {
+        let (_, behind) = read.letters.split_once(letter).filter(|_| letter != ':')?;
+        if behind.starts_with(':') {
+            let value = &letters[at + 1..];
+            return Some(if value.is_empty() {
+                Takes::Next { pattern: false }
+            } else {
+                Takes::This(value)
+            });
+        }
+    }
+    Some(Takes::Nothing)
+}
+
+/// Whether the shell takes a word of a known read as it stands, or makes no more of it than names of
+/// files that the command may be given.
+fn plain(read: &Read, word: &Word) -> bool {
+    let bare = word.bare();
+    let home = bare
+        .strip_prefix('~')
+        .is_none_or(|rest| rest.is_empty() || rest.starts_with('/'));
+    if !home || bare.contains(['{', '}', '[', ']', '#']) || word.text.contains('\n') {
+        return false;
+    }
+    if !bare.contains(['*', '?']) {
+        return true;
+    }
+    // a file may be named like an option that writes or runs something
+    let armed = matches!(read.name, "file" | "rg" | "sed -n" | "sort");
+    match read.operands {
+        _ if armed && bare.starts_with(['*', '?']) => false,
+        Words | Names => true,
+        Contents => told(bare),
+        Exact => false,
+    }
+}
+
+/// Whether a pattern tells the extension of the files it stands for, and is none of those that
+/// look for [`KEPT`]. The extensions of [`SECRET`] are asked for before.
+fn told(pattern: &str) -> bool {
+    let name = pattern.rsplit('/').next().unwrap_or_default();
+    let Some((stem, extension)) = name.rsplit_once('.') else {
         return false;
     };
-    let commands = commands(command);
-    let Some([words]) = commands.as_deref() else {
-        return false;
+    let folders = pattern.split('/').rev().skip(1);
+    // the usual name of a file with credentials is `credentials.json`
+    let every = extension.eq_ignore_ascii_case("json") && stem.chars().all(|c| c == '*');
+    !every
+        && !extension.is_empty()
+        && extension.chars().all(|c| c.is_ascii_alphanumeric())
+        && !folders
+            .chain([stem])
+            .any(|part| part.contains(['*', '?']) && keeps(part))
+}
+
+/// The names of [`SECRET`] that hold keys with any extension.
+const KEPT: &[&str] = &["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "keychains", "credentials"];
+
+/// Whether a pattern may stand for one of [`KEPT`], but for `*`, which stands for everything.
+fn keeps(pattern: &str) -> bool {
+    let pattern = pattern.to_lowercase();
+    let may = |name: &&str| {
+        let mut parts = pattern.split(['*', '?']);
+        let rest = name.strip_prefix(parts.next().unwrap_or_default());
+        let rest = rest.and_then(|rest| parts.try_fold(rest, |rest, part| Some(rest.split_once(part)?.1)));
+        rest.is_some()
     };
-    let args: Vec<&str> = words.iter().skip(taken).map(String::as_str).collect();
-    args.iter()
-        .all(|word| option(word, letters, *number, long) && !hidden(word))
-        && !patch(&name, &args)
+    pattern.contains(|c| c != '*') && KEPT.iter().any(may)
+}
+
+/// Whether the operands of a known read, and the values of its options, are such that it only reads
+/// what it names.
+fn fits(name: &str, operands: &[&str], values: &[&str]) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+    let seconds = |text: &str| {
+        let plain = text.chars().all(|c| c.is_ascii_digit() || c == '.');
+        plain && text.parse::<f64>().is_ok_and(|seconds| seconds <= 60.0)
+    };
+    // `12p` or `3,20p`
+    let lines = |script: &&str| {
+        let range = script.strip_suffix('p').unwrap_or_default();
+        range.split(',').count() <= 2 && range.split(',').all(digits)
+    };
+    // of two folders `diff` shows all the files in them: one has to look like a file
+    let file = |path: &&str| {
+        let end = path.rsplit('/').next().and_then(|name| name.rsplit_once('.'));
+        end.is_some_and(|(_, end)| end.starts_with(|c: char| c.is_ascii_alphabetic()))
+    };
+    // a patch shows files that nobody named, a tracked `.env` too, and starts the programs that the
+    // git configuration names for it (`diff.external`, `textconv`)
+    let in_git = |path: &&str| {
+        let parts = path.split_once(':');
+        parts.is_some_and(|(revision, path)| !revision.is_empty() && !path.is_empty())
+    };
+    match name {
+        "sleep" => operands.iter().all(|time| seconds(time)),
+        "date" => operands.iter().all(|format| format.starts_with('+')),
+        // the old way to say `-n +5 -f`
+        "tail" => !operands
+            .iter()
+            .any(|word| word.strip_prefix('+').is_some_and(|rest| !digits(rest))),
+        "sed -n" => operands.first().is_some_and(lines),
+        "diff" => operands.iter().any(file),
+        // its own patterns find hidden files as well, but for those that leave files out
+        "rg" => values
+            .iter()
+            .all(|value| value.starts_with('!') || !value.contains(['*', '?', '[', '{'])),
+        "git diff" => values.iter().any(|word| matches!(*word, "--stat" | "--name-only")),
+        // it prints a patch unless it is given files alone, each as `<revision>:<path>`
+        "git show" => !operands.is_empty() && operands.iter().all(in_git),
+        _ => true,
+    }
+}
+
+/// A command of a text and what ends it: `|`, `&&`, a line break and so on, or nothing.
+#[derive(Default)]
+struct Command<'a> {
+    words: Vec<Word>,
+    end: &'a str,
+}
+
+/// A word without its quotes.
+struct Word {
+    text: String,
+    /// Where the part in quotes begins, which goes on to the end.
+    quoted: usize,
+}
+
+impl Word {
+    /// What stands in no quotes.
+    fn bare(&self) -> &str {
+        &self.text[..self.quoted]
+    }
 }
 
 /// The commands of a text and their words, without the quotes and the words of [`QUIET`]; `None` when
@@ -431,12 +737,12 @@ fn known_read(command: &str) -> bool {
 /// comment, another redirection, a backslash or a command in a command, but for what is plain in
 /// its quotes. A round bracket ends a command, as `;` does. A carriage return makes all unsure: it
 /// ends the line when it is typed, and is a part of the word in a script.
-fn commands(text: &str) -> Option<Vec<Vec<String>>> {
+fn commands(text: &str) -> Option<Vec<Command<'_>>> {
     if text.contains('\r') {
         return None;
     }
     let ends = |c: char| " \t\n;|&()".contains(c);
-    let mut commands = vec![Vec::new()];
+    let mut commands = vec![Command::default()];
     let mut rest = text;
     while let Some(first) = rest.chars().next() {
         let quiet = QUIET.iter().find_map(|word| rest.strip_prefix(word));
@@ -445,10 +751,13 @@ fn commands(text: &str) -> Option<Vec<Vec<String>>> {
             continue;
         }
         if ends(first) {
+            let double = ["&&", "||"].iter().any(|joint| rest.starts_with(joint));
+            let (end, behind) = rest.split_at(if double { 2 } else { 1 });
             if !" \t".contains(first) {
-                commands.push(Vec::new());
+                commands.last_mut()?.end = end;
+                commands.push(Command::default());
             }
-            rest = &rest[1..];
+            rest = behind;
             continue;
         }
         let end = rest.find(|c| ends(c) || "'\"".contains(c)).unwrap_or(rest.len());
@@ -464,24 +773,13 @@ fn commands(text: &str) -> Option<Vec<Vec<String>>> {
         if !sure {
             return None;
         }
-        commands.last_mut()?.push(format!("{plain}{held}"));
+        commands.last_mut()?.words.push(Word {
+            text: format!("{plain}{held}"),
+            quoted: plain.len(),
+        });
         rest = behind;
     }
     Some(commands)
-}
-
-/// Whether a word is no option, or one of these. A value is a word of its own: `-n 5`, not `-n5`.
-/// Where `-<number>` is an option, `+<number>` is an old one, and `tail +5f` follows its file.
-fn option(word: &str, letters: &str, number: bool, long: &[&str]) -> bool {
-    let digits = |text: &str| text.chars().all(|c| c.is_ascii_digit());
-    if let Some(count) = word.strip_prefix('+') {
-        return !number || digits(count);
-    }
-    let Some(short) = word.strip_prefix('-') else {
-        return true;
-    };
-    let known = number && digits(short) || short.chars().all(|c| letters.contains(c));
-    long.contains(&word) || known && !short.is_empty()
 }
 
 /// Whether a word leads to a hidden file or folder, or into `/proc`. Keys are often kept there
@@ -498,22 +796,6 @@ fn dotted(word: &str) -> bool {
 
 fn dot(part: &str) -> bool {
     part.starts_with('.') && part != "." && part != ".."
-}
-
-/// Whether git would print a patch, or a file by its id. A patch shows files that nobody named, a
-/// tracked `.env` too, and starts the programs that the git configuration names for it
-/// (`diff.external`, `textconv`). `git show` prints one unless it is given files alone, each as
-/// `<revision>:<path>`.
-fn patch(name: &str, args: &[&str]) -> bool {
-    let file = |word: &&str| {
-        let parts = word.split_once(':');
-        parts.is_some_and(|(revision, path)| !revision.is_empty() && !path.is_empty())
-    };
-    match name {
-        "git diff" => !args.iter().any(|word| matches!(*word, "--stat" | "--name-only")),
-        "git show" => args.is_empty() || !args.iter().all(file),
-        _ => false,
-    }
 }
 
 fn regex(pattern: &str) -> Regex {

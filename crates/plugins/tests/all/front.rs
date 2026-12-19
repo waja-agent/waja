@@ -1808,7 +1808,7 @@ fn a_question_waits_for_its_answer() {
 #[test]
 fn a_question_names_the_folder_the_command_runs_in() {
     let t = gated(
-        Approve::Changes,
+        Approve::All, // a `cd` too
         vec![
             chat_tool_calls(&[("c1", "terminal", &shell(0, "cd 'my files'"))]),
             chat_tool_calls(&[("c2", "terminal", &shell(0, "rm -f *"))]),

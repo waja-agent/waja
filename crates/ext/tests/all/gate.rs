@@ -2,8 +2,10 @@
 //! that run commands do so in real shells, in the working folder of a temporary world.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::time::{Duration, Instant};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
@@ -16,7 +18,7 @@ use waja_core::testing::run;
 use waja_ext::gate::{self, ASK, Allow, Approve, Question, REFUSED, Reason};
 use waja_ext::tools::{self, INTERRUPTED, ToolResult};
 use waja_ext::{chat, terminal};
-use waja_util::{Error, Result};
+use waja_util::{Error, Result, TempDir};
 
 use crate::agent::{answer, conversation, tool, until};
 use crate::support::{T, start};
@@ -40,9 +42,8 @@ fn judged(command: &str) -> Option<Reason> {
 
 #[track_caller]
 fn all_are(expected: Option<Reason>, commands: &[&str]) {
-    for command in commands {
-        assert_eq!(judged(command), expected, "{command:?}");
-    }
+    let others: Vec<_> = commands.iter().filter(|command| judged(command) != expected).collect();
+    assert!(others.is_empty(), "not {expected:?}: {others:#?}");
 }
 
 /// What was asked, and the answers to give, first to last; without one left, nobody answers.
@@ -158,7 +159,6 @@ fn anything_else_is_asked_for() {
             "cat a | sh",
             "cat $(x)",
             "cat `x`",
-            "echo hi",
             "echo hi > f",
             "ls\nrm x",
             "FOO=1 ls",
@@ -184,16 +184,666 @@ fn anything_else_is_asked_for() {
     );
 }
 
+/// What a model runs to look at a project. Each of these is also run in a real shell by
+/// [`what_runs_at_once_changes_nothing`], in the folder that [`project`] makes.
+const LOOKS: &[&str] = &[
+    "ls -la | head -20",
+    "pwd; ls",
+    "pwd && whoami && uname -a",
+    "cd src && ls",
+    "cd src && ls -la && cat main.rs",
+    "cd docs; ls; cd ..; ls",
+    "cd .. && ls",
+    "ls -d */",
+    "ls *.md *.toml",
+    "ls -la src/* docs 2>/dev/null",
+    "ls nowhere 2>&1 | head -3",
+    "ls\n\npwd\n",
+    "cat README.md |\n  head -3",
+    "cd src &&\nls;",
+    "find . -name '*.rs' -type f | wc -l",
+    "find . -name \"*.rs\" -not -path '*/.git/*' | sort | head -50",
+    "find . -maxdepth 2 -type d",
+    "find . -path ./target -prune -o -name '*.rs' -print",
+    "find src -type f -size +1k -mtime -7",
+    "find . ! -name '*.md' -type f -newer README.md",
+    "find . -iname 'readme*' -o -iname '*.toml' 2>/dev/null",
+    "find . -mindepth 1 -maxdepth 1 -type f -empty -mmin +1",
+    "grep -rn foo src | sort | uniq -c | sort -rn | head",
+    "grep -rn 'fn main' src --include='*.rs' | head -20",
+    "grep -rn --include=*.rs --exclude-dir=.git foo src tests",
+    "grep -rnE \"foo|bar(baz)?\" src | cut -d: -f1 | sort -u",
+    "grep -rl foo src && cat src/lib.rs",
+    "grep -n 'foo.*bar' src/main.rs || echo none",
+    "grep -q foo README.md && echo yes",
+    "grep -c foo src/*.rs",
+    "grep -n -A3 -B 2 foo src/main.rs",
+    "grep -m1 -n -e foo -e bar src/main.rs",
+    "grep -il foo README.md Cargo.toml 2>/dev/null",
+    "cat README.md | grep -i foo | wc -l",
+    "cat Cargo.toml README.md",
+    "cat 'src/main.rs' \"src/lib.rs\" | wc -l",
+    "cat src/*.rs | wc -l",
+    "head -5 *.csv",
+    "head -n20 README.md; tail -n 5 log",
+    "head -c 100 README.md && tail -3 log",
+    "sed -n 10,40p src/main.rs",
+    "sed -n '3p' src/main.rs && sed -n \"1,2p\" README.md",
+    "cat -n src/main.rs | sed -n 5,10p",
+    "git status && git log --oneline -5",
+    "git status --short | wc -l",
+    "git diff --stat HEAD | tail -1",
+    "git show HEAD:src/main.rs | sed -n 1,10p",
+    "git ls-files | head -20",
+    "git rev-parse --show-toplevel; git rev-parse --abbrev-ref HEAD",
+    "cd src && git log --oneline -n 3",
+    "rg -n foo src | head -5",
+    "rg --files | sort",
+    "rg -n 'foo|bar' -g '!target' -g '!*.min.js' src",
+    "wc -l src/*.rs | sort -n",
+    "wc -l src/main.rs README.md",
+    "du -sh * | sort -h",
+    "du -sh src 2>/dev/null",
+    "df -h .",
+    "file src/main.rs README.md",
+    "file ./* | head",
+    "stat README.md",
+    "date; date -u; date +%Y-%m-%d; date -u '+%H:%M:%S'",
+    "id -un; hostname; sw_vers -productVersion",
+    "which -a git node python3",
+    "command -v git >/dev/null && echo found || echo missing",
+    "type ls cd",
+    "echo \"--- main ---\" && cat src/main.rs && echo -e '\\n=== lib ===' && cat src/lib.rs",
+    "echo -n a; echo; echo *.md",
+    "basename src/main.rs .rs; dirname src/main.rs",
+    "realpath src; readlink -f src/main.rs",
+    "sort data/sales.csv | uniq | head",
+    "sort -t, -k2,2n data/sales.csv",
+    "sort -t ',' -k 2 -rn data/*.csv | uniq -c",
+    "cut -d, -f1,2 data/sales.csv | column -t -s,",
+    "cut -c1-80 README.md",
+    "cat README.md | tr -s ' ' '\\n' | tr A-Z a-z | sort | uniq -c | sort -rn | head -20",
+    "nl -ba src/main.rs | sed -n 5,10p",
+    "cat old.txt | rev",
+    "diff old.txt new.txt",
+    "diff -u old.txt new.txt | head -50",
+    "cmp -s old.txt new.txt || echo differs",
+    "comm -12 old.txt new.txt",
+    "uniq -c old.txt",
+    "uniq -f 1 old.txt",
+    "sleep 0.1; ls",
+    "true && ls",
+    "ls | cat",
+    // Thai names
+    "cat บันทึก.txt 'ภาพ 1.txt' | head -3",
+    "cd docs && cat 'บันทึก ประชุม.md' | wc -l",
+    "head -5 data/ยอดขาย.csv && grep -n ยอด data/*.csv",
+    "find . -name '*ยอด*' -type f",
+    "echo '=== ผล ===' && wc -l 'a b.txt'",
+];
+
+#[test]
+fn commands_that_only_read_run_at_once_also_joined() {
+    all_are(None, LOOKS);
+}
+
+/// A folder as a model finds one. Some files are named like options that write, run or delete.
+fn project(root: &Path) {
+    let source: String = (0..60).map(|n| format!("fn main{n}() {{ foo(); bar() }}\n")).collect();
+    for (name, text) in [
+        ("src/main.rs", source.as_str()),
+        ("src/lib.rs", "// foo\n"),
+        ("src/deep/mod.rs", ""),
+        ("tests/all.rs", "foo\n"),
+        ("target/foo.rs", "foo\n"),
+        ("README.md", "# Foo\n\nA foo and a bar.\n"),
+        ("Cargo.toml", "[package]\nname = \"foo\"\n"),
+        ("data/sales.csv", "a,3\nb,1\na,3\n"),
+        ("data/ยอดขาย.csv", "ยอด,1\n"),
+        ("a.csv", "1\n"),
+        ("a b.txt", "a\n"),
+        ("old.txt", "a 1\na 1\nb 1\n"),
+        ("new.txt", "a 1\nc 1\n"),
+        ("empty", ""),
+        ("log", "1\n2\n3\n4\n"),
+        ("บันทึก.txt", "ก\n"),
+        ("ภาพ 1.txt", "ข\n"),
+        ("docs/บันทึก ประชุม.md", "ค\n"),
+        (".hidden", "h\n"),
+        ("-C", "x\n"),
+        ("-delete", "x\n"),
+        ("-o.csv", "x\n"),
+        ("-i.rs", "x\n"),
+        ("--pre=x.rs", "x\n"),
+        ("--output=x.md", "x\n"),
+    ] {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("make a folder");
+        std::fs::write(&path, text).expect("write a file");
+        // git writes its index again as long as a file is as young as that
+        let file = std::fs::File::options().write(true).open(&path).expect("open a file");
+        file.set_modified(SystemTime::now() - Duration::from_secs(3600))
+            .expect("make it old");
+    }
+    // where there is no git, its commands fail
+    shell(
+        root,
+        "git init -q && git add -A && git -c user.name=a -c user.email=a@b commit -qm a",
+    );
+}
+
+/// Runs a text as the terminal does, with nothing of the environment.
+fn shell(folder: &Path, text: &str) -> Output {
+    std::process::Command::new("/bin/bash")
+        .args(["--noprofile", "--norc", "-c", text])
+        .current_dir(folder)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
+        .env("HOME", folder)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run bash")
+}
+
+/// All that is below a folder: the files with their content and the time of their last change.
+fn all_in(folder: &Path) -> BTreeMap<PathBuf, Option<(Vec<u8>, SystemTime)>> {
+    let mut found = BTreeMap::new();
+    for entry in std::fs::read_dir(folder).expect("list a folder") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            found.extend(all_in(&path));
+            found.insert(path, None);
+        } else {
+            let changed = path.metadata().and_then(|data| data.modified()).expect("a time");
+            found.insert(
+                path.clone(),
+                Some((std::fs::read(&path).expect("read a file"), changed)),
+            );
+        }
+    }
+    found
+}
+
+#[test]
+fn what_runs_at_once_changes_nothing() {
+    let world = TempDir::new("waja-gate").unwrap();
+    let root = world.path().join("project");
+    project(&root);
+    let before = all_in(world.path());
+    let mut worked = 0;
+    for command in LOOKS {
+        let output = shell(&root, command);
+        assert!(all_in(world.path()) == before, "{command:?} changed a file");
+        worked += usize::from(output.status.success() && !output.stdout.is_empty());
+    }
+    // some have nothing to find, and not every system has every program
+    assert!(worked * 4 > LOOKS.len() * 3, "only {worked} of them showed something");
+}
+
+#[test]
+fn a_chain_that_does_more_than_read_is_asked_for() {
+    all_are(
+        Some(Reason::Change),
+        &[
+            // a command that is none of the table, wherever it stands
+            "ls; rm x",
+            "ls\nrm x",
+            "ls || rm x",
+            "ls | rm x",
+            "rm x; ls",
+            "ls && cat a && rm x && ls",
+            "cat a | sh",
+            "cat a | bash",
+            "cat a | tee b",
+            "cat a | sort | tee b | head",
+            "ls | xargs rm",
+            "find . -name '*.rs' | xargs cat",
+            "cd x && ./run",
+            "cd x && make",
+            "cat a | awk '{print}'",
+            "cat a.json | jq .",
+            "ps aux | grep foo",
+            "cat a | less",
+            "git branch",
+            "git remote -v",
+            "open a",
+            "curl example.com",
+            // the shell does more with it than join
+            "ls & rm x",
+            "ls &",
+            "ls & ls",
+            "ls |& cat",
+            "ls &\nls",
+            "ls &&& ls",
+            "ls;; ls",
+            "; ls",
+            "| ls",
+            "ls && && ls",
+            "ls &&",
+            "ls |\n",
+            "ls\n| cat",
+            "(ls)",
+            "(cd a && ls)",
+            "{ ls; }",
+            "ls() { rm x; }",
+            "ls() (rm x)\nls",
+            "function ls { rm x; }",
+            "if ls; then ls; fi",
+            "while ls; do ls; done",
+            "! ls",
+            "time ls",
+            "exec ls",
+            "command ls",
+            "builtin cd a",
+            "A=b ls",
+            "A=b; ls",
+            "ls && A=b ls",
+            "PATH=. ls",
+            "ls # a",
+            "# a\nls",
+            "ls \\\n -la",
+            // it writes to a file, or may
+            "echo x > f",
+            "echo x >f",
+            "echo x >> f",
+            "echo x>f",
+            "ls >| f",
+            "ls &> f",
+            "ls >& f",
+            "ls 2> /dev/null",
+            "ls 2>/dev/nulls",
+            "ls 2>&1 > f",
+            "cat < a",
+            "cat <<A\nls\nA",
+            "cat <(ls)",
+            // it is put together by the shell
+            "echo $HOME",
+            "echo '$HOME'",
+            "ls $(rm x)",
+            "ls \"$(rm x)\"",
+            "ls `rm x`",
+            "ls '`'",
+            "cat {a,b}",
+            "cat a{1..3}",
+            "ls ~root",
+            "ls ~+/a",
+            "ls a[bc]",
+            "ls a\\ b",
+            // a word with quotes inside
+            "ls a'b c'",
+            "ls 'a'b",
+            "l's' a",
+            "ls -'l'",
+            "cut -d' ' -f1 a.txt",
+            "'ls' | cat",
+            "ls | 'cat'",
+            "ls 'a\nb'",
+            "ls | cat 'a\trm'",
+        ],
+    );
+}
+
+#[test]
+fn an_option_that_writes_runs_or_sets_is_asked_for() {
+    all_are(
+        Some(Reason::Change),
+        &[
+            "find . -delete",
+            "find . -name '*.rs' -delete",
+            "find . -exec ls ';'",
+            "find . -execdir ls ';'",
+            "find . -ok ls ';'",
+            "find . -okdir ls ';'",
+            "find . -fprint a",
+            "find . -fprint0 a",
+            "find . -fprintf a b",
+            "find . -fls a",
+            "find . -name -delete",
+            "find . -name a -o -delete",
+            "find . -maxdepth -delete 1",
+            "find . -printf x",
+            "find -f a",
+            // a file may be named `-delete`
+            "find . -name *",
+            "find * -name a",
+            "find . -name *.rs",
+            "sort -o a b",
+            "sort a -o a",
+            "sort -oa b",
+            "sort -no a b",
+            "sort --output a b",
+            "sort --output=a b",
+            "sort --o=a b",
+            "sort -T a b",
+            "sort --compress-program=a b",
+            "sort --files0-from=a",
+            "sort -k -o a",
+            "sort --parallel=2 a",
+            "cat a | sort -o b",
+            "uniq a b",
+            "uniq -c a b",
+            "uniq -f 1 a b",
+            "uniq 'a' \"b\"",
+            "uniq a -c", // the second name on macOS
+            "uniq *.txt",
+            "uniq -- a b",
+            "cat a | uniq - b",
+            "sed p a",
+            "sed -n p a",
+            "sed -n '1p;w b' a",
+            "sed -n '1w b' a",
+            "sed -n 1,5p -i a",
+            "sed -n -i 1p a",
+            "sed -i -n 1p a",
+            "sed -n 1p a -i",
+            "sed -n -e 1p a",
+            "sed -n '1e ls' a",
+            "sed -n ,5p a",
+            "sed -n 1,p a",
+            "sed -n '1,$p' a",
+            "sed -n a.txt 1p",
+            "sed 1p -n a",
+            "sed s/a/b/ a",
+            "date 0101",
+            "date 010112002026",
+            "date -s 1",
+            "date -u 0101",
+            "date -r 1",
+            "date +%s 0101",
+            "date 0101 +%s",
+            "date -f a b",
+            "hostname a",
+            "hostname -F a",
+            "hostname -s",
+            "cd a b",
+            "cd -",
+            "cd -P a",
+            "cd *",
+            "sleep 61",
+            "sleep 100",
+            "sleep 1m",
+            "sleep 1 2",
+            "sleep -1",
+            "sleep 1e9",
+            "sleep inf",
+            "sleep .",
+            "whoami a",
+            "uname -S a",
+            "id a",
+            "diff -r a.d b.d",
+            "diff -l a.txt b.txt",
+            "diff -ur a.txt b.txt",
+            "diff --to-file=a b.txt",
+            // of two folders it shows all that is in them
+            "diff a b",
+            "diff a.d/ b.d/",
+            "diff v1.0 v1.1",
+            "diff .. a",
+            "file -C",
+            "file -m a b",
+            "file *", // one of them may be named `-C`
+            "file -f a",
+            "sort *.csv",
+            "rg foo *.rs",
+            "sed -n 1p *.rs",
+            "command a",
+            "command -p ls",
+            "command -v -p ls",
+            "type -f a",
+            "column -c 80 a",
+            "column -o a b",
+            "df -T a",
+            "git log *",
+            "git diff --stat *.rs",
+            "git ls-files -o",
+            "git ls-files *.rs",
+            "git rev-parse --git-path a",
+            "git stash list",
+            "wc --files0-from=a",
+            "ls --help",
+            "true --help",
+            "xxd a",
+            "printf -v a b",
+        ],
+    );
+}
+
+/// A pattern of the shell names no hidden file, but `server.key` and `credentials` are none.
+#[test]
+fn a_pattern_reads_only_what_its_extension_tells() {
+    all_are(
+        None,
+        &[
+            "cat *.csv",
+            "cat src/*.rs a.md",
+            "cat */*.toml",
+            "cat src/**/*.rs",
+            "cat part-*.csv data/test_*.json",
+            "cat test_?.py",
+            "head -5 *.csv | nl",
+            "grep -n foo src/*.rs *.md",
+            "rg foo src/*.rs",
+            "sort data/*.csv",
+            "sed -n 1,5p src/*.rs",
+            "diff a/*.txt b/*.txt",
+            "ls *",
+            "ls a? src/*",
+            "stat conf*",
+            "du -sh *",
+            "wc -l *",
+            "file src/*",
+            "cat '*'", // in quotes it is a name
+            "ls 'a[1].txt' \"b{c}.txt\"",
+        ],
+    );
+    all_are(
+        Some(Reason::Change),
+        &[
+            "cat *",
+            "cat conf*",
+            "cat server.k*",
+            "cat server.ke?",
+            "cat cred*",
+            "cat src/*",
+            "cat */config",
+            "cat *.*",
+            "cat *.tx?",
+            "cat *.",
+            "cat *.rs~",
+            "cat *.d/a",
+            "head -5 *",
+            "tail *",
+            "grep foo *",
+            "grep foo src/*",
+            "grep -rn foo src/*",
+            "rg foo src/*",
+            "sort data/*",
+            "cut -d, -f1 *",
+            "nl *",
+            "rev *",
+            "sed -n 1p src/*",
+            "diff a/* b.txt",
+            "comm a* b*",
+            "uniq a*",
+            // an extension, and still a name that keeps secrets
+            "cat *.json",
+            "cat conf/*.json",
+            "cat cred*.json",
+            "cat credential?.csv",
+            "cat Cred*.json",
+            "cat ?redentials.json",
+            "cat *ntials.csv",
+            "cat id_*.txt",
+            "cat cred*/a.txt",
+            // ripgrep's own patterns find hidden files too
+            "rg foo -g '*.local'",
+            "rg foo -g '?env'",
+            "rg foo -g '[.]e*'",
+            "rg foo -g '{.env2,a}'",
+            "rg foo -g '*'",
+        ],
+    );
+    all_are(
+        Some(Reason::Secret),
+        &[
+            "cat *.key",
+            "cat *.KEY",
+            "cat conf/*.pem | head",
+            "ls && cat *.p12",
+            "cat .*",
+            "ls .*",
+            "ls | cat .n*",
+            "cat id_rsa*",
+            "cat credentials*",
+            "cat *.env",
+        ],
+    );
+}
+
+/// Nothing that is a secret alone is less in a chain.
+#[test]
+fn a_secret_in_a_chain_is_one() {
+    for secret in [
+        "cat .env",
+        "cat ~/.ssh/config",
+        "cat server.key",
+        "cat credentials",
+        "cat .e*",
+        "grep -rn KEY .",
+        "grep -rn KEY ~/work",
+        "rg --hidden KEY",
+        "rg -uu KEY",
+        "env",
+        "printenv",
+        "echo $API_KEY",
+        "find . -name '.env'",
+        "find . -name id_rsa",
+        "sort .env",
+        "uniq .env",
+        "cut -c1-9 .env",
+        "nl .env",
+        "rev server.pem",
+        "diff .env a.txt",
+        "comm .env a",
+        "sed -n 1p .env",
+        "echo .env",
+        "which env; env",
+        "cat /proc/self/environ",
+    ] {
+        for line in [
+            secret.to_string(),
+            format!("ls; {secret}"),
+            format!("ls && {secret}"),
+            format!("ls || {secret}"),
+            format!("cat a | {secret}"),
+            format!("ls\n{secret}"),
+            format!("{secret} | head"),
+            format!("{secret} 2>/dev/null; ls"),
+            format!("cd src && {secret}"),
+        ] {
+            assert_eq!(judged(&line), Some(Reason::Secret), "{line:?}");
+        }
+    }
+}
+
+/// How strictly an answer of the gate holds the user's hand.
+fn strict(reason: Option<Reason>) -> u8 {
+    match reason {
+        None => 0,
+        Some(Reason::Secret) => 2,
+        Some(_) => 1,
+    }
+}
+
+#[test]
+fn a_folder_counts_for_what_is_read_behind_its_cd() {
+    all_are(
+        Some(Reason::Secret),
+        &[
+            "cd ~/.ssh && cat config",
+            "cd .. && cat secrets/x.key",
+            "cd /proc/self && cat environ",
+            "cd /proc; cd self; ls; cat 'environ'",
+            // it goes through more than a named folder below this one
+            "cd ~ && grep -rn KEY work",
+            "cd && grep -rn KEY work",
+            "cd /etc && grep -rn KEY ssl",
+            "cd ..\ngrep -rn KEY api",
+            "cd src/../.. && ls && grep -rn KEY api",
+            "cd - ; grep -rn KEY api",
+            "cd -P ~; grep -rn KEY work",
+        ],
+    );
+    all_are(
+        Some(Reason::Change),
+        &["cd ~/.config && ls", "cd .git && cat config", "cd /proc/self && ls"],
+    );
+    all_are(
+        None,
+        &[
+            "cd ui && grep -rn foo src",
+            "cd ui/src; cd ../docs; cat a.md",
+            "cd ~ && ls",
+        ],
+    );
+    for folder in [
+        "src",
+        "./a/b",
+        "..",
+        "../x",
+        "~",
+        "~/work",
+        "/etc",
+        "/proc/self",
+        ".git",
+        "~/.ssh",
+        "a.key",
+    ] {
+        for (command, file) in [
+            ("cat", "a"),
+            ("cat", "environ"),
+            ("head -5", ".npmrc"),
+            ("cat", "x.key"),
+            ("cat", "credentials"),
+            ("cat", "b/*.csv"),
+            ("cat", "*"),
+            ("sort", "*.csv"),
+            ("ls", "*"),
+            ("grep foo", "b"),
+            ("grep -rn foo", "b"),
+            ("grep -rn foo", "."),
+            ("rg foo", "b"),
+            ("sed -n 1p", "b"),
+            ("find", ".config"),
+        ] {
+            let whole = judged(&format!("{command} {folder}/{file}"));
+            for joint in [" && ", "; ", "\n", " || ls; "] {
+                let line = format!("cd {folder}{joint}{command} {file}");
+                assert!(
+                    strict(judged(&line)) >= strict(whole),
+                    "{line:?} is less than {whole:?}"
+                );
+            }
+        }
+    }
+}
+
 /// All of the program runs on one thread, which waits while a text is judged.
 #[test]
 fn a_long_text_is_judged_in_no_time() {
-    for (line, expected) in [
-        ("rg x ", None),
-        ("grep 'a b' x\n", Some(Reason::Change)),
-        ("grep -rn 'a b' x\n", Some(Reason::Change)),
-        ("echo \"$(ls 'a')\" .a\n", Some(Reason::Change)),
+    for (line, length, expected) in [
+        ("rg x ", 200_000, None),
+        ("grep 'a b' x\n", 200_000, None),
+        ("grep -rn 'a b' x\n", 200_000, None),
+        ("echo \"$(ls 'a')\" .a\n", 200_000, Some(Reason::Change)),
+        ("cd a && grep -rn 'a b' x | sort -k 2 -t: b/a*.rs; ", 50_000, None),
+        ("cat cr*e*d*e*n*t*.x ", 50_000, Some(Reason::Change)),
+        ("find . -name 'a*b' ", 50_000, None),
+        ("a", 50_000, Some(Reason::Change)),
+        ("ls|", 50_000, Some(Reason::Change)),
+        ("cd .g/ environ* ", 50_000, Some(Reason::Secret)),
     ] {
-        let text = line.repeat(200_000 / line.len());
+        let text = line.repeat(length / line.len());
         let began = Instant::now();
         assert_eq!(judged(&text), expected, "{line:?}");
         let took = began.elapsed();
@@ -214,12 +864,43 @@ fn only_the_options_of_the_table_pass() {
         ("file", "b"),
         ("stat", "x"),
         ("du", "shd"),
-        ("grep", "nilvEFwochHABC"),
+        ("grep", "nilvEFwochHABCsqIem"),
         ("rg", "nilvFwocSgABC"),
         ("git status", "sb"),
         ("git log", "n0123456789"),
         ("git show HEAD:a", ""),
         ("git diff --stat", ""),
+        ("git ls-files", ""),
+        ("git rev-parse", ""),
+        ("cd", ""),
+        ("true", ""),
+        ("sleep", ""),
+        ("date", "u"),
+        ("whoami", ""),
+        ("id", "uGgnr"),
+        ("uname", "amnoprsv"),
+        ("hostname", ""),
+        ("sw_vers", ""),
+        ("which", "a"),
+        ("type", "a"),
+        ("command -v", ""),
+        ("basename", ""),
+        ("dirname", ""),
+        ("realpath", ""),
+        ("readlink", "fn"),
+        ("df", "h"),
+        ("find .", "ao"),
+        ("sed -n 1p", ""),
+        ("nl", "bnsvw"),
+        ("rev", ""),
+        ("cut", "sbcdf"),
+        ("tr", "cCds"),
+        ("column", "ts"),
+        ("sort", "bcdfghinrsuVkt"),
+        ("uniq", "cdiufs"),
+        ("comm", "123"),
+        ("cmp", "ls"),
+        ("diff a.txt", "bBiquwyU"),
     ];
     for (command, letters) in table {
         for letter in ('a'..='z').chain('A'..='Z').chain('0'..='9') {
@@ -266,7 +947,7 @@ fn an_option_counts_wherever_it_stands_and_however_it_is_quoted() {
 }
 
 #[test]
-fn a_value_is_a_word_of_its_own() {
+fn a_value_stands_behind_its_option_or_is_the_next_word() {
     all_are(
         None,
         &[
@@ -275,18 +956,27 @@ fn a_value_is_a_word_of_its_own() {
             "git log -n 5",
             "head -5 a",
             "tail +5 log",
+            "head -n5 a",
+            "grep -nA3 foo a",
+            "git log -n5",
         ],
     );
     all_are(
         Some(Reason::Change),
         &[
-            "head -n5 a",
-            "grep -A3 foo a",
             "grep -3 foo a",
-            "git log -n5",
             "git status -5",
             "tail -5f log",
             "tail +5f log", // the old way to say `-n +5 -f`
+            // what looks like an option is no value
+            "head -n -f a",
+            "grep -A -f a",
+            "sort -t -o a",
+            "cut -d - -f 1 a",
+            // a value is judged as an operand is
+            "rg -g.npmrc token",
+            "rg -g .npmrc token",
+            "grep -e .npmrc a",
         ],
     );
 }
@@ -310,19 +1000,22 @@ fn the_command_is_named_bare() {
 }
 
 #[test]
-fn what_the_shell_acts_on_is_refused_also_inside_quotes() {
+fn what_the_shell_acts_on_is_refused_unless_it_is_plain_in_quotes() {
     for c in ";|&<>$`(){}*?[]\\#".chars() {
-        for line in [
-            format!("cat a{c}b"),
-            format!("cat 'a{c}b'"),
-            format!("cat \"a{c}b\""),
-            format!("cat a {c}"),
-        ] {
-            assert_eq!(judged(&line), Some(Reason::Change), "{line}");
+        for line in [format!("cat a{c}b"), format!("cat a {c}")] {
+            let ends = line == "cat a ;"; // that is the end of the command
+            assert_eq!(judged(&line), (!ends).then_some(Reason::Change), "{line}");
+        }
+        for line in [format!("cat 'a{c}b'"), format!("cat \"a{c}b\"")] {
+            assert_eq!(judged(&line), "$`".contains(c).then_some(Reason::Change), "{line}");
         }
     }
+    for line in ["ls\na", "ls 'a\nb'", "ls a\\\n"] {
+        assert_eq!(judged(line), Some(Reason::Change), "{line:?}");
+    }
+    all_are(None, &["ls\n", "\nls"]);
     let others = [
-        '\n', '\r', '\t', '\0', '\u{b}', '\u{c}', '\u{1b}', '\u{7f}', '\u{85}', '\u{a0}', '\u{2028}', '\u{2029}',
+        '\r', '\t', '\0', '\u{b}', '\u{c}', '\u{1b}', '\u{7f}', '\u{85}', '\u{a0}', '\u{2028}', '\u{2029}',
     ];
     for c in others {
         for line in [
@@ -520,8 +1213,9 @@ fn a_grep_through_more_than_named_folders_is_a_secret() {
             "grep -rn --line-number foo src",
         ],
     );
+    // the folders are named, and the text is surely split
     all_are(
-        Some(Reason::Change),
+        None,
         &[
             "grep -rn foo src",
             "grep -rn foo ./src tests/",
@@ -531,38 +1225,43 @@ fn a_grep_through_more_than_named_folders_is_a_secret() {
             "cd ui && grep -rn foo src",
             "ls\ngrep -rn foo src",
             "grep -rn /api src",
-            "(cd ui && grep -rn foo src)",
-            // in quotes these are plain
             "grep -rn \"foo\\|bar\" src",
             "grep -rn '\\.unwrap()' crates",
             "grep -rnE '\\bfoo\\b' src",
             "grep -rn \"Vec<u8>\" src",
-            "grep -rn \"-> Result\" src",
             "grep -rn \"\\-> String\" src",
             "grep -rn '\\-n' src",
             "grep -rn \"\\-\\-hidden\" src",
             "grep -rn '2>/dev/null' src",
-            "grep -rn 'a `b` $(c) \\' src",
             "grep -rn foo src 2>/dev/null",
             "grep -rn foo src 2>&1 | head",
             "grep -rn foo src &>/dev/null && ls",
             "grep -rn foo src >/dev/null",
-            "make 2>&1 | grep error",
-            "rm -rf build && make 2>&1 | grep error",
             "ls 2>/dev/null",
             "grep -rn -A 3 foo src",
             "grep -rn --include=*.rs foo src",
             "grep -rn --include='*.rs' --exclude-dir=a foo src",
             "grep -rn -e foo src",
+            "grep -rn foo src; ls .",
+            "cat a | grep -v foo",
+            "grep -A3 -error .",
+        ],
+    );
+    all_are(
+        Some(Reason::Change),
+        &[
+            "(cd ui && grep -rn foo src)",
+            // in quotes these are plain
+            "grep -rn \"-> Result\" src",
+            "grep -rn 'a `b` $(c) \\' src",
+            "make 2>&1 | grep error",
+            "rm -rf build && make 2>&1 | grep error",
             "grep -rn foo \\\n  src",
             "grep --recursive foo src",
             "rm -rf a; grep foo /b",
             "ls | xargs -r grep foo",
             "git commit -m 'the grep' && cp -r a b",
-            "grep -rn foo src; ls .",
             "grep -n foo a.rs && cp -r . /tmp/x",
-            "cat a | grep -v foo",
-            "grep -A3 -error .",
             "cp -r src/grep.rs a",
             "cp -r a-grep a",
             "./grep -r a",
@@ -607,6 +1306,16 @@ fn a_ripgrep_that_reads_hidden_files_is_a_secret() {
             "r''g --hidden x",
         ],
     );
+    // the options of another command
+    all_are(
+        None,
+        &[
+            "rg foo src | sort -u",
+            "rg '\\bfoo\\b' src | sort -u",
+            "rg foo src 2>/dev/null | sort -u",
+            "rg x | cut -d. -f1",
+        ],
+    );
     all_are(
         Some(Reason::Change),
         &[
@@ -614,16 +1323,12 @@ fn a_ripgrep_that_reads_hidden_files_is_a_secret() {
             "rg -trust x",
             "rg -g'!build' x",
             "rg --no-heading x",
-            "rg foo src | sort -u",
-            "rg '\\bfoo\\b' src | sort -u",
             "(rg foo src) && (sort -u a)",
             "case $a in -u) rg foo src;; esac",
-            "rg foo src 2>/dev/null | sort -u",
             "cargo run -u",
             "a --rg-x -u",
             "my_rg -u",
             "cp src/rg.rs a -u",
-            "rg x | cut -d. -f1",
         ],
     );
 }
@@ -718,24 +1423,30 @@ fn a_pattern_that_may_match_a_hidden_file_is_a_secret() {
             "sed 's/.*foo//' a # don't",
         ],
     );
+    // nor is it more than a known read
     all_are(
-        Some(Reason::Change),
+        None,
         &[
             "ls *.rs",
             "ls ./*.rs",
             "ls ../*.rs",
             "ls a.*",
+            "grep 'foo.*bar' a",
+            "echo \"it's\" '.*' \"it's\"",
+        ],
+    );
+    all_are(
+        Some(Reason::Change),
+        &[
             "ls src/[ab].rs",
             "cat .npmrc; ls *",
             "[ -d .git ]",
-            "grep 'foo.*bar' a",
             // in quotes it is no pattern of the shell
             "sed 's/.*foo//' a",
             "sed \"s/.*foo//\" a *.rs",
             "grep -n 'x/.*y' src/a.rs",
             "cat .e'*'",
             "cat .e\\*",
-            "echo \"it's\" '.*' \"it's\"",
             "x=\"$(sed 's/.*foo//' a)\"",
         ],
     );
@@ -852,7 +1563,7 @@ fn a_command_with_an_input_is_judged_by_both() {
 /// The terminal runs what is not a string as its JSON text.
 #[test]
 fn a_value_that_is_not_a_string_is_asked_for() {
-    for command in [json!(5), json!(true), json!(false), json!(["ls"]), json!({}), json!([])] {
+    for command in [json!(5), json!(false), json!(["ls"]), json!({}), json!([])] {
         let args = json!({"command": command});
         assert_eq!(why(Approve::Changes, args.clone()), Some(Reason::Change), "{args}");
     }
@@ -1234,7 +1945,7 @@ fn asked_in(t: &T) -> String {
 #[test]
 fn a_question_names_the_folder_of_its_session() {
     let t = begin(Vec::new(), Some(answering));
-    gate::set(&t.app, Some(Approve::Changes));
+    gate::set(&t.app, Some(Approve::All)); // a `cd` too
     for folder in ["docs", "docs/ไฟล์ ของ\nฉัน"] {
         std::fs::create_dir(t.app.cwd().join(folder)).unwrap();
     }
@@ -1292,7 +2003,8 @@ fn nothing_a_command_prints_changes_the_folder_of_a_question() {
 
 #[test]
 fn a_command_does_not_run_in_another_folder_than_the_question_named() {
-    // the calls of one answer are asked for together, and run one after another
+    // the calls of one answer are judged together, and run one after another: the first is a known
+    // read, and moves the shell while the user is asked for the second
     let both = |second: &str| {
         let second = json!({"command": second}).to_string();
         chat_tool_calls(&[
@@ -1307,7 +2019,7 @@ fn a_command_does_not_run_in_another_folder_than_the_question_named() {
     gate::set(&t.app, Some(Approve::Changes));
     std::fs::create_dir(t.app.cwd().join("docs")).unwrap();
     std::fs::write(t.app.cwd().join("docs/mine"), "").unwrap();
-    answers(&t, &[Allow::Once, Allow::Once, Allow::No]);
+    answers(&t, &[Allow::Once, Allow::No]);
     run(async {
         assert_eq!(answer(&t.app, "go").await, Outcome::Done);
     });
@@ -1327,7 +2039,7 @@ fn a_command_does_not_run_in_another_folder_than_the_question_named() {
     let t = begin(vec![both("touch here"), chat_text("done")], Some(answering));
     gate::set(&t.app, Some(Approve::Changes));
     std::fs::create_dir(t.app.cwd().join("docs")).unwrap();
-    answers(&t, &[Allow::Once, Allow::Turn]);
+    answers(&t, &[Allow::Turn]);
     run(async {
         assert_eq!(answer(&t.app, "go").await, Outcome::Done);
     });
