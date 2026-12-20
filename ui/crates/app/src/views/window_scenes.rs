@@ -213,6 +213,18 @@ pub fn steps(s: &mut Screen) {
     p.s.unfolded.extend(last.map(|number| (slot, number)));
 }
 
+pub fn team(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ช่วยตอบในบทบาท หัวหน้าทีม • นักพัฒนา • นักวิจัย • ผู้ตรวจสอบ\nตรวจยอดขายก่อนทำกราฟ");
+    p.says(
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"ls ~/Waja/ยอดขาย"}}
+        {"step":{"id":1,"state":"ok","took":0.1,"output":"ธันวา.csv"}}
+        {"assistant":{"text":"พบไฟล์ยอดขายเดือนธันวาคมแล้วครับ ต้องการเทียบกับเดือนก่อนด้วยไหมครับ"}}
+        {"done":{}}"#,
+    );
+    p.s.voice.available = true;
+}
+
 pub fn works(s: &mut Screen) {
     let mut p = play(s);
     p.turn("ทำกราฟยอดขายเดือนธันวา แล้วเทียบกับเดือนก่อน");

@@ -1,13 +1,16 @@
+mod art;
 pub mod chat;
 pub mod island;
 pub mod island_scenes;
 mod needs;
+mod panel;
 pub mod parts;
 pub mod question;
 pub mod setup;
 mod sheet;
 mod side;
 pub mod still;
+mod studio;
 mod sure;
 mod talk;
 pub mod unfit;

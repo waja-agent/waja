@@ -211,7 +211,7 @@ impl Screen {
     }
 
     /// Unfolds a step, or folds it again without it.
-    fn unfold(&mut self, step: Option<Step>, tx: &mut Tx) {
+    pub(super) fn unfold(&mut self, step: Option<Step>, tx: &mut Tx) {
         self.set_up.by_keys = tx.by_keys();
         self.set_up.done();
         self.set_up.open = step;

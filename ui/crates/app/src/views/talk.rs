@@ -11,8 +11,8 @@ use waja_protocol::{Allow, StepState};
 use super::chat::{self, log};
 use super::parts::{self, Kind, icons, lines as many, small, strong};
 use super::question;
-use super::window::{NARROW, Screen};
-use super::{side, side_room};
+use super::side_room;
+use super::window::Screen;
 use crate::card::{self, Again};
 use crate::chat::{Chat, Item, Sent, Slot, Trouble};
 use crate::link;
@@ -22,7 +22,7 @@ use crate::shell::Action;
 use crate::words;
 
 /// How wide an answer gets.
-const ANSWER: f32 = 680.0;
+const ANSWER: f32 = 736.0;
 /// How wide a question gets.
 pub const QUESTION: f32 = 520.0;
 /// How much is shown of what a step ran, and of what it printed.
@@ -101,8 +101,8 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
 
 pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) -> El {
     let slot = chat.slot;
-    let room = side_room(size.0);
-    let wide = if size.0 < NARROW { size.0 } else { size.0 - side::WIDE };
+    let wide = size.0;
+    let room = side_room(wide).max((wide - ANSWER) / 2.);
     let deepest = deepest((wide - 2.0 * room).min(ANSWER));
     let lines: Rc<[Line]> = lines(s, chat).into();
     let keys = Rc::clone(&lines);
@@ -202,7 +202,7 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
 fn user(on: &Ground, slot: Slot, id: u64, says: &str, state: Sent) -> El {
     let ink = match state {
         Sent::Queued => on.mute,
-        Sent::Read => on.paper,
+        Sent::Read => on.ink,
         Sent::Lost => on.ink,
     };
     let words = text(says)
@@ -224,7 +224,7 @@ fn user(on: &Ground, slot: Slot, id: u64, says: &str, state: Sent) -> El {
         .child(words);
     let bubble = match state {
         Sent::Queued => bubble.border(1.0, on.mute).border_dash(4.0, 4.0),
-        Sent::Read => bubble.fill(on.ink),
+        Sent::Read => bubble.fill(on.field),
         Sent::Lost => bubble.border(1.0, on.bad),
     };
     let below = match state {
@@ -254,7 +254,7 @@ fn user(on: &Ground, slot: Slot, id: u64, says: &str, state: Sent) -> El {
 /// An answer in markdown. A model wrote it, so nothing of it does anything by itself: pictures are
 /// words, HTML is text, and a link is opened only by a press, after it was seen where it leads.
 fn answer(on: &Ground, key: &str, says: &str, comes: bool) -> El {
-    memo(key.to_string(), (says, comes, rune::text::font_epoch()), || {
+    memo(key.to_string(), (says, comes, on.ink, rune::text::font_epoch()), || {
         let says = Markdown::new(says)
             .key("said")
             .streaming(comes)
@@ -273,7 +273,18 @@ fn answer(on: &Ground, key: &str, says: &str, comes: bool) -> El {
             .link_menu(false)
             .on_link_tx(|s: &mut Screen, url, tx| s.open_link(url, tx))
             .render(&on.markdown);
-        el().w_full().max_w(ANSWER).child(says)
+        col()
+            .w_full()
+            .max_w(ANSWER - 24.)
+            .gap(8.)
+            .child(
+                row()
+                    .items_center()
+                    .gap(8.)
+                    .child(super::art::bot(21.))
+                    .child(strong("Waja", on.ink)),
+            )
+            .child(says)
     })
 }
 
@@ -312,6 +323,9 @@ fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: bool) -> El 
             }
         })
         .child(parts::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, on.mute))
+        .children(
+            (failed == 0 && goes_on == 0 && count(StepState::Running) == 0).then(|| parts::icon(&icons::DONE, on.good)),
+        )
         .child(small(words::steps(steps.len()), on.mute))
         .children(more.into_iter().flatten().map(|more| more.ml(4.0)));
     el().w_full().items_start().child(row)

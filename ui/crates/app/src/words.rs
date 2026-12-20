@@ -290,7 +290,7 @@ pub const COPIED: &str = "คัดลอกคำสั่งแล้ว ว�
 
 // The conversation.
 pub const TALK: &str = "บทสนทนา";
-pub const EMPTY_ASKS: &str = "อยากให้ทำอะไร";
+pub const EMPTY_ASKS: &str = "วันนี้ให้ช่วยอะไรดี";
 pub const IS_READ: &str = "กำลังอ่านแชท";
 pub const QUEUED: &str = "เข้าคิว จะอ่านในขั้นถัดไป";
 pub const LOST: &str = "ไม่ได้ส่ง";

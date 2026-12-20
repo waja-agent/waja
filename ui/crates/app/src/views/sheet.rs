@@ -63,7 +63,7 @@ pub fn view(look: &Look) -> El {
         .padding(24.0)
         .gap(32.0)
         .child(left)
-        .child(col().grow(1.0).w(0.0).gap(20.0).child(window).child(island).child(chat))
+        .child(col().grow(1.0).w(0.0).gap(14.0).child(window).child(island).child(chat))
 }
 
 fn small(words: &str, colour: Color) -> El {

@@ -232,6 +232,7 @@ impl Screen {
 
 pub fn settings_button(on: &Ground) -> El {
     parts::button(on, Kind::Plain, "เสียงภาษาไทย")
+        .small()
         .on_press(|s: &mut Screen| s.voice.open = true)
         .build()
 }
@@ -245,6 +246,8 @@ pub fn start(s: &Screen, on: &Ground) -> El {
             "พูดไทย"
         },
     )
+    .small()
+    .icon(&super::parts::icons::MIC)
     .on_press(|s: &mut Screen| s.control(Control::Listen))
     .build()
     .key("voice")

@@ -14,8 +14,8 @@ use crate::drive::{FOLDER, brief, item};
 use crate::shell_random::Dice;
 use crate::window::{WIDE, Window};
 
-/// How many people try it.
-const SEEDS: u64 = 8;
+/// More navigation targets now compete with the answer buttons in each random walk.
+const SEEDS: u64 = 16;
 /// How long the page that was there before may still be seen a little, so that a press does not count yet.
 const FADES: f64 = 0.25;
 
@@ -434,11 +434,14 @@ fn a_click_that_closes_a_menu_answers_nothing() {
 #[test]
 fn a_button_that_comes_into_sight_takes_no_press_at_once() {
     for by in [0.2, 0.5] {
-        let (mut w, _) = asked((900.0, 700.0));
-        // scrolled up, so that nothing follows the end
+        let (mut w, slot) = asked((900.0, 700.0));
+        // The composer changes height too. Scroll slightly further than the log will grow.
+        let log = waja_app::views::chat::log(slot);
+        let tall = w.rt.presented(&log).unwrap().0[3];
         w.rt.set_viewport((900.0, 480.0), 2.0);
         w.settle();
-        w.wheel(230.0); // more than the window grows, so that nothing moves
+        let short = w.rt.presented(&log).unwrap().0[3];
+        w.wheel(tall - short + 10.0);
         let hidden = middle(&w, "button", words::ALLOW_ONCE);
         assert!(hidden.is_none(), "it lies below what is seen: {hidden:?}");
         w.rt.set_viewport((900.0, 700.0), 2.0);

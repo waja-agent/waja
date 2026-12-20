@@ -49,6 +49,12 @@ The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signi
 3. Open the full window for chat history, settings and pending questions. Closing the window leaves the island running. Quit from the menu bar to end the app.
 4. To continue in a terminal, open the chat menu and choose **เปิดในเทอร์มินัล** and **คัดลอกคำสั่ง**. Review the copied command and paste it in a terminal. It changes to the chat folder and resumes the same chat. **The terminal runs commands without asking for approval.**
 
+### Chat workspace
+
+In a wide window, choose [เอเจนต์](ui/shots/window-agents-dark.png) to add one role or a [team of roles](ui/shots/window-team-dark.png) to the current draft. One model receives the combined prompt when you send it. [เครื่องมือ](ui/shots/window-abilities-dark.png) offers searchable prompt templates. The plus sign beside a template adds it to your favorites. Under **รูปลักษณ์** you can change the theme and hide the chat wallpaper. Favorites and appearance choices last until the app quits.
+
+The [split button](ui/shots/window-browser-dark.png) opens the right pane. Select files and click a name to add its path to the draft. This action does not upload the file. The browser tab opens HTTP and HTTPS addresses in your system browser on request.
+
 ### Thai dictation
 
 Open **เสียงภาษาไทย**, choose Zipformer Thai (157 MB) or Lomasub-open (299 MB), and allow the microphone when you first press **เริ่มพูดภาษาไทย**. Tap Option+Space for automatic silence detection, or hold it while speaking. Review the text, then click **ส่ง** to send it. Speech cannot approve commands. The optional Thai reply voice starts off.

@@ -32,6 +32,12 @@ pub mod icons {
     }
 
     icons! {
+        BOT "bot" r#"<rect x="4" y="7" width="16" height="13" rx="4"/><path d="M2 12v4M22 12v4M12 4v3M9 12v1M15 12v1M10 16h4"/><circle cx="12" cy="3" r="1.5"/>"#;
+        GRID "grid" r#"<rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="6" rx="2"/><rect x="14" y="13" width="7" height="8" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/>"#;
+        PALETTE "palette" r#"<path d="M20 13c4-4-1-11-8-11a10 10 0 0 0 0 20c4 0-2-5 1-7 2-1 5 1 7-2Z"/><circle cx="7" cy="11" r="1"/><circle cx="11" cy="7" r="1"/><circle cx="16" cy="8" r="1"/>"#;
+        SPLIT "split" r#"<rect x="2.5" y="4" width="19" height="16" rx="4"/><path d="M15 4v16"/>"#;
+        MIC "mic" r#"<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>"#;
+        WORLD "world" r#"<circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M3 8h18M3 16h18"/>"#;
         CHAT "chat" r#"<path d="M4 5h16v11H9l-5 4z"/>"#;
         /// What waits for the user.
         NEEDS "needs" r#"<path d="M12 3a6 6 0 0 1 6 6c0 5 2 7 2 7H4s2-2 2-7a6 6 0 0 1 6-6zM10 20h4"/>"#;

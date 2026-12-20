@@ -34,7 +34,14 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool)
     let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
     let room = side_room(size.0);
     let empty = chat.is_none_or(|chat| chat.items.is_empty() && !chat.works());
+    let centered = !narrow
+        && empty
+        && size.1 >= 560.
+        && chat.is_none_or(|c| {
+            !c.is_being_read() && card::failed(c).is_none() && !asks_for_trust(c) && s.shell.closed(c.slot).is_none()
+        });
     let talk = match chat {
+        _ if centered => el(),
         Some(chat) if chat.is_being_read() => in_the_middle(small(words::IS_READ, on.mute)),
         Some(chat) if !empty || card::failed(chat).is_some() => talk::talk(s, chat, on, dark, size),
         _ => nothing_yet(s, look, chat, room),
@@ -42,14 +49,89 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool)
     // a long note scrolls, and earlier where there is less room
     let note = |key, says: &str| parts::why(on, key, says, room).max_h(if size.1 < LOW { 44.0 } else { 84.0 });
     let foot = chat.map(|chat| foot(s, chat, look, room, note));
-    col()
+    let page = col()
         .w_full()
         .h_full()
+        .children((!s.studio.plain && !narrow).then(|| super::art::wallpaper(on, size, empty)))
         .child(head(s, on, chat, narrow))
-        .child(col().key("talk").w_full().grow(1.0).min_h(0.0).child(talk))
+        .children(super::studio::roles(s, on, chat, size.0));
+    let write = field(s, look, chat, size.1, narrow);
+    let note = s.note.as_ref().map(|says| note("note-window", says));
+    if centered {
+        let intro = col()
+            .w_full()
+            .max_w(704.)
+            .px(16.)
+            .gap(6.)
+            .child(text(words::EMPTY_ASKS).role("heading").font(look::TITLE).color(on.ink))
+            .child(
+                small(
+                    if s.voice.available {
+                        "พิมพ์งานที่อยากทำ หรือพูดภาษาไทยแล้วตรวจข้อความก่อนส่ง"
+                    } else {
+                        "เริ่มด้วยคำถาม เลือกโปรเจกต์ หรือเลือกบทบาทให้ Waja"
+                    },
+                    on.mute,
+                )
+                .w_full()
+                .wrap(),
+            )
+            .child(options(on, chat, size.0));
+        let welcome = col()
+            .w_full()
+            .min_h_frac(1.)
+            .items_center()
+            .justify_center()
+            .gap(6.)
+            .py(16.)
+            .child(intro)
+            .children(foot)
+            .children(note)
+            .child(write.max_w(704.));
+        return page.child(
+            col()
+                .key("nothing")
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .scroll(ScrollSpec::default())
+                .drawn_rect_into(&s.view)
+                .child(welcome)
+                .scroll_bar_styled(on.bar()),
+        );
+    }
+    page.child(col().key("talk").w_full().grow(1.).min_h(0.).child(talk))
         .children(foot)
-        .children(s.note.as_ref().map(|says| note("note-window", says)))
-        .child(field(s, look, chat, size.1))
+        .children(note)
+        .child(row().w_full().justify_center().child(write.max_w(800.)))
+}
+
+fn options(on: &Ground, chat: Option<&Chat>, width: f32) -> El {
+    let slot = chat.map(|c| c.slot);
+    let mut bar = row().w_full().items_center().gap(8.).pt(6.);
+    if width >= 510. {
+        bar = bar.child(
+            parts::button(on, Kind::Plain, "เขียนโค้ด")
+                .small()
+                .icon(&icons::TERMINAL)
+                .on_press(|s: &mut Screen, tx: &mut Tx| s.insert("ช่วยเขียนโค้ดสำหรับ ", tx))
+                .build(),
+        );
+    }
+    bar.children(chat.is_none_or(Chat::is_blank).then(|| {
+        parts::button(on, Kind::Plain, words::CHOOSE_FOLDER)
+            .small()
+            .icon(&icons::FOLDER)
+            .on_press(move |_: &mut Screen, tx: &mut Tx| choose_folder(slot, tx))
+            .build()
+    }))
+    .child(
+        parts::button(on, Kind::Plain, "เลือกเอเจนต์")
+            .small()
+            .icon(&icons::BOT)
+            .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(super::studio::View::Agents, tx))
+            .build(),
+    )
 }
 
 fn in_the_middle(what: El) -> El {
@@ -103,11 +185,17 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
             .on_press(|s: &mut Screen| s.lists = true)
             .build()
     });
-    let mark = (!narrow).then(|| parts::mark(on, 40.0).a11y_hidden());
+    let mark = (!narrow && s.studio.hide_side).then(|| {
+        parts::button(on, Kind::Plain, "แสดงแถบซ้าย")
+            .small()
+            .round(&icons::SPLIT)
+            .on_press(|s: &mut Screen| s.studio.hide_side = false)
+            .build()
+    });
     let goes = chat.is_some_and(|chat| s.shell.is_being_deleted(chat.slot));
     let menu = id.filter(|_| !goes && naming.is_none());
     // one in which nothing was said is new already
-    let new = chat.is_some_and(|chat| !chat.is_blank()) && naming.is_none();
+    let new = narrow && chat.is_some_and(|chat| !chat.is_blank()) && naming.is_none();
     row()
         .key("head")
         .w_full()
@@ -115,12 +203,25 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
         .py(12.0)
         .gap(if narrow { 8.0 } else { 12.0 })
         .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], on.line)
+        .window_drag_only()
         .children(lists)
         .children(mark)
         .child(title)
         .children(new.then(|| side::new(on, narrow)))
         .children(menu.map(|id| sure::menu_button(on, &id)))
+        .children((!narrow).then(|| {
+            parts::button(on, Kind::Plain, "ไฟล์และเบราว์เซอร์")
+                .small()
+                .round(&icons::SPLIT)
+                .on_press(|s: &mut Screen| {
+                    s.studio.panel = if s.studio.panel.is_none() {
+                        Some(super::panel::Tab::Files)
+                    } else {
+                        None
+                    }
+                })
+                .build()
+        }))
 }
 
 // ---- the files of a project ----
@@ -358,7 +459,7 @@ fn most_lines(high: f32) -> usize {
     (((high - 380.0) / 40.0) as usize).clamp(2, 8)
 }
 
-fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32) -> El {
+fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, narrow: bool) -> El {
     let on = &look.window;
     let foot = |what: El, below: Option<&'static str>| {
         col()
@@ -400,6 +501,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32) -> El {
         (area, edit.focused, edit.text.trim().is_empty())
     });
     let send = parts::button(on, Kind::First, words::SEND)
+        .small()
         .round(&icons::SEND)
         .off(empty)
         .on_press(|s: &mut Screen, tx: &mut Tx| {
@@ -407,21 +509,76 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32) -> El {
             s.back_to_field(tx);
         })
         .build();
-    let (line, edge) = if focused { (2.0, on.ink) } else { (1.0, on.edge) };
-    let field = row()
+    if high < LOW {
+        let field = row()
+            .w_full()
+            .min_h(52.)
+            .pl(10.)
+            .pr(4.)
+            .py(4.)
+            .gap(8.)
+            .items_end()
+            .radius(22.)
+            .fill(on.field)
+            .border(1., if focused { on.mute } else { on.edge })
+            .child(area.key(FIELD).grow(1.).w(0.))
+            .children(s.voice.available.then(|| super::voice::start(s, on)))
+            .child(send);
+        return foot(field, Some(if works { words::QUEUES } else { words::SEND_KEYS }));
+    }
+    let model = s
+        .shell
+        .setup()
+        .map(|v| v.model.as_str())
+        .filter(|m| !m.is_empty())
+        .unwrap_or(words::MODEL);
+    let models = row()
+        .role("button")
+        .label(format!("{model} · {}", words::CHANGE_MODEL))
+        .focusable(true)
+        .h(34.)
+        .min_w(45.)
+        .max_w(168.)
+        .px(6.)
+        .gap(4.)
+        .radius(8.)
+        .items_center()
+        .hover_fill(on.touched(on.field))
+        .on_press(|s: &mut Screen, tx: &mut Tx| {
+            s.act(Action::Page(crate::shell::Page::Setup), tx);
+            s.unfold(Some(crate::shell::Step::Model), tx);
+        })
+        .child(
+            small(model, on.ink)
+                .truncate_middle()
+                .help_when_truncated(parts::loose(model)),
+        )
+        .child(rune::icon(&icons::UNFOLDED, 14.).color(on.mute));
+    let bar = row()
         .w_full()
-        .min_h(52.0)
-        .pl(10.0)
-        .pr(4.0)
-        .py(4.0)
-        .gap(8.0)
-        .items_end()
-        .radius(26.0)
-        .fill(on.field)
-        .border(line, edge)
-        .child(area.key(FIELD).grow(1.0).w(0.0))
+        .gap(6.)
+        .items_center()
+        .child(
+            parts::button(on, Kind::Plain, "เพิ่มเครื่องมือ")
+                .small()
+                .round(&icons::GRID)
+                .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(super::studio::View::Abilities, tx))
+                .build(),
+        )
+        .child(el().grow(1.))
         .children(s.voice.available.then(|| super::voice::start(s, on)))
+        .children((!narrow).then_some(models))
         .child(send);
+    let field = col()
+        .w_full()
+        .px(10.)
+        .py(7.)
+        .gap(2.)
+        .radius(20.)
+        .fill(on.field)
+        .border(1., if focused { on.mute } else { on.edge })
+        .child(area.key(FIELD).w_full())
+        .child(bar);
     foot(field, Some(if works { words::QUEUES } else { words::SEND_KEYS }))
 }
 

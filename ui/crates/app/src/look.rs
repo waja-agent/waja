@@ -166,16 +166,16 @@ const LIGHT: Colours = Colours {
 };
 
 const DARK: Colours = Colours {
-    paper: 0x18161a,
-    ink: 0xf4eff3,
-    mute: 0xaaa2af,
-    field: 0x231f27,
-    line: 0x322d36,
-    edge: 0x6f6973,
+    paper: 0x101010,
+    ink: 0xe4e4e4,
+    mute: 0xababab,
+    field: 0x1e1e1e,
+    line: 0x343434,
+    edge: 0x696969,
     voice: 0xff6aa3,
-    good: 0x7fd483,
+    good: 0x45dcb0,
     bad: 0xff8a80,
-    button: 0x231f27,
+    button: 0x252525,
     button_line: None,
 };
 
@@ -408,7 +408,16 @@ pub fn theme(dark: bool) -> Look {
     };
     Look {
         window: window.ground(dark),
-        panel: window.panel().ground(dark),
+        panel: if dark {
+            Colours {
+                paper: 0x292929,
+                edge: 0x737373,
+                ..window.panel()
+            }
+        } else {
+            window.panel()
+        }
+        .ground(dark),
         asking: asking.ground(dark),
         island: island(),
     }

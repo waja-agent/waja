@@ -148,7 +148,10 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         poll: Some(poll),
         ..window::spec()
     };
-    let mut app = App::new(spec)
+    let app = App::new(spec);
+    #[cfg(target_os = "macos")]
+    let app = app.titlebar(rune::Titlebar::new(48.0).traffic_lights(16.0, 18.0));
+    let mut app = app
         .windowless()
         .accessory()
         .tab_visits_controls(true)
@@ -259,7 +262,7 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
     let shell = Shell::new(kept.settings, waja).with_places(kept.places);
     let moves = handle.clone();
     let app = app
-        .with_state(Screen::new(shell, home, Some(Box::new(glass))))
+        .with_state(Screen::new(shell, home, Some(Box::new(glass))).desktop(cfg!(target_os = "macos")))
         .on_displays(move |_, _| with(&moves, |_, glass, _| glass.stand()));
     handle.update(|s, _| shortcut(s));
     app

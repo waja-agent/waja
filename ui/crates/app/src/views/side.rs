@@ -16,36 +16,150 @@ use crate::look::{self, Ground, Look, radius};
 use crate::shell::{Action, Page};
 use crate::words;
 
-pub(super) const WIDE: f32 = 232.0;
+pub(super) const WIDE: f32 = 220.0;
 
-/// At the side of a wide window.
+use super::studio::View;
+
 pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
     let on = &look.panel;
+    let go = |name, icon, view| {
+        entry(on, name, icon, 0, s.studio.page == Some(view), false)
+            .on_press(move |s: &mut Screen, tx: &mut Tx| s.visit(view, tx))
+    };
+    let home = s.shell.page() == Page::Chat && s.studio.page.is_none();
+    let fresh = home
+        && s.shell
+            .shown()
+            .and_then(|slot| s.shell.chat(slot))
+            .is_none_or(Chat::is_blank);
+    let start = entry(
+        on,
+        if fresh {
+            "เริ่มแชท"
+        } else if !home {
+            "สร้างแชทใหม่"
+        } else {
+            words::NEW_CHAT
+        },
+        &icons::RENAME,
+        0,
+        false,
+        false,
+    )
+    .key("new-chat")
+    .on_press(move |s: &mut Screen, tx: &mut Tx| {
+        if !fresh {
+            s.act(
+                Action::NewChat {
+                    from: From::Window,
+                    cwd: None,
+                },
+                tx,
+            );
+        }
+        tx.focus_when_shown(FIELD, false);
+    });
+    let collapse = home.then(|| {
+        parts::button(on, Kind::Plain, "ซ่อนแถบซ้าย")
+            .small()
+            .round(&icons::SPLIT)
+            .on_press(|s: &mut Screen| s.studio.hide_side = true)
+            .build()
+    });
+    let projects = row()
+        .w_full()
+        .items_center()
+        .pt(6.)
+        .pl(10.)
+        .child(strong("โปรเจกต์", on.ink).grow(1.))
+        .child(
+            parts::button(on, Kind::Plain, "แชทในโฟลเดอร์ใหม่")
+                .small()
+                .round(&icons::NEW)
+                .on_press(|_: &mut Screen, tx: &mut Tx| {
+                    super::chat::folder_dialog(tx, |s, path, tx| {
+                        s.act(
+                            Action::NewChat {
+                                from: From::Window,
+                                cwd: Some(path),
+                            },
+                            tx,
+                        )
+                    });
+                })
+                .build(),
+        );
+    let waits = card::waiting(&s.shell).len();
+    let settings = parts::button(on, Kind::Plain, words::SET_UP)
+        .small()
+        .round(&icons::SET_UP)
+        .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Setup), tx))
+        .build()
+        .key(words::SET_UP);
     col()
         .key("side")
         .role("navigation")
         .label(words::MENU)
         .w(WIDE)
         .h_full()
-        .pt(14.0)
-        .px(10.0)
-        .gap(2.0)
+        .px(6.)
+        .gap(2.)
         .fill(on.paper)
         .child(
             row()
-                .px(10.0)
-                .pb(10.0)
-                .child(text(words::TITLE).font(look::HEAD).color(on.ink)),
+                .w_full()
+                .h(48.)
+                .items_center()
+                .child(el().grow(1.).h_full().window_drag())
+                .children(collapse),
         )
-        .children(pages(s, on, false))
-        .children(s.voice.available.then(|| super::voice::settings_button(on)))
+        .child(start)
+        .child(go("เอเจนต์", &icons::BOT, View::Agents))
+        .child(go("เครื่องมือ", &icons::GRID, View::Abilities))
+        .child(go("รูปลักษณ์", &icons::PALETTE, View::Design))
         .child(
-            el().px(10.0)
-                .pt(16.0)
-                .pb(4.0)
-                .child(small(words::CHATS, on.mute).role("heading")),
+            entry(
+                on,
+                words::NEEDS_YOU,
+                &icons::NEEDS,
+                waits,
+                s.shell.page() == Page::Needs,
+                false,
+            )
+            .key(words::NEEDS_YOU)
+            .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Needs), tx)),
+        )
+        .child(projects)
+        .child(
+            row()
+                .role("button")
+                .key(words::CHAT)
+                .label(words::CHAT)
+                .focusable(true)
+                .w_full()
+                .h(34.)
+                .px(10.)
+                .items_center()
+                .gap(6.)
+                .radius(6.)
+                .hover_fill(on.touched(on.paper))
+                .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Chat), tx))
+                .child(strong(words::CHAT, on.ink))
+                .child(rune::icon(&icons::FOLD, 14.).color(on.mute)),
         )
         .child(list(s, on, dark))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(6.)
+                .pb(8.)
+                .px(4.)
+                .child(parts::mark(on, 28.).a11y_hidden())
+                .children(s.voice.available.then(|| super::voice::settings_button(on)))
+                .child(el().grow(1.))
+                .child(settings),
+        )
 }
 
 /// Above the page of a narrow window.
@@ -131,7 +245,7 @@ fn pages(s: &Screen, on: &Ground, narrow: bool) -> Vec<El> {
 
 fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_here: bool, narrow: bool) -> El {
     let (ground, ink) = if is_here {
-        (on.ink, on.paper)
+        (on.pressed(on.paper), on.ink)
     } else {
         (on.paper, on.ink)
     };
@@ -148,11 +262,11 @@ fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_
     let mut entry = row()
         .role("button")
         .label(says)
-        .h(44.0)
+        .h(if narrow { 44. } else { 32. })
         .px(if narrow { 12.0 } else { 10.0 })
         .gap(10.0)
         .items_center()
-        .radius(radius::ROW)
+        .radius(6.)
         .fill(ground)
         .focusable(true);
     if !is_here {
@@ -160,7 +274,9 @@ fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_
     } else {
         entry = entry.current(Current::Page);
     }
-    let name = text(name).font(look::TEXT).color(ink);
+    let name = text(name)
+        .font(if is_here { look::strong(look::TEXT) } else { look::TEXT })
+        .color(ink);
     if narrow {
         entry.gap(6.0).child(name).children(number)
     } else {
@@ -205,7 +321,10 @@ fn does(chat: &Chat) -> Option<Does> {
 
 /// The chats, the newest first. Those that `waja` does not know yet are newer than all others.
 fn entries(s: &Screen) -> Vec<Entry> {
-    let shown = s.shell.shown();
+    let shown = s
+        .shell
+        .shown()
+        .filter(|_| s.studio.page.is_none() && s.shell.page() == Page::Chat);
     let new = s.shell.unlisted().into_iter().map(|chat| Entry {
         key: format!("new-{}", chat.slot),
         id: chat.id.clone(),
@@ -296,7 +415,11 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry) -> El {
     if let Some(naming) = s.naming.as_ref().filter(|naming| naming.is(&entry.id, Place::List)) {
         return el().w_full().padding(2.0).child(sure::name_field(on, naming));
     }
-    let ground = if entry.is_shown { on.pressed(on.paper) } else { on.paper };
+    let ground = if entry.is_shown {
+        crate::look::toward(on.paper, on.ink, 0.17)
+    } else {
+        on.paper
+    };
     let title = text(&entry.title)
         .font(look::TEXT)
         .color(on.ink)
@@ -308,9 +431,9 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry) -> El {
         .role("option")
         .focus_selected(entry.is_shown)
         .w_full()
-        .min_h(44.0)
+        .min_h(44.)
         .px(10.0)
-        .py(7.0)
+        .py(4.0)
         .items_center()
         .radius(radius::ROW)
         .fill(ground)
@@ -360,7 +483,11 @@ fn sign(on: &Ground, does: Does) -> El {
         Does::Works => (dot(on.ink), words::WORKS),
         Does::InTerminal => (dot(on.mute), words::IN_TERMINAL),
     };
-    let colour = if does == Does::InTerminal { on.mute } else { on.ink };
+    let colour = if does == Does::InTerminal {
+        look::toward(on.mute, on.ink, 0.4)
+    } else {
+        on.ink
+    };
     row()
         .w_full()
         .gap(6.0)

@@ -30,6 +30,8 @@ pub(super) const NARROW: f32 = 820.0;
 
 /// What the window knows.
 pub struct Screen {
+    pub(super) studio: super::studio::Studio,
+    native_title: bool,
     pub voice: super::voice::Voice,
     pub shell: Shell,
     /// `look.of(cx.system_dark())` is the one to draw with.
@@ -142,7 +144,23 @@ pub const SCENES: &[Scene] = &[
     ("island-panel-busy", |s| s.island(island_scenes::panel_busy())),
     ("island-panel-title", |s| s.island(island_scenes::panel_title())),
     ("island-panel-setup", |s| s.island(island_scenes::panel_setup())),
-    ("window-new", scenes::new),
+    ("window-new", |s| {
+        scenes::new(s);
+        s.voice.available = true;
+    }),
+    ("window-team", scenes::team),
+    ("window-agents", |s| {
+        scenes::new(s);
+        s.studio.page = Some(super::studio::View::Agents);
+    }),
+    ("window-abilities", |s| {
+        scenes::new(s);
+        s.studio.page = Some(super::studio::View::Abilities);
+    }),
+    ("window-browser", |s| {
+        scenes::new(s);
+        s.studio.panel = Some(super::panel::Tab::Browser);
+    }),
     ("window-answer", scenes::answer),
     ("window-link", scenes::link),
     ("window-steps", scenes::steps),
@@ -211,6 +229,8 @@ impl Screen {
     /// `home` is the folder that is written as `~`.
     pub fn new(shell: Shell, home: String, host: Option<Box<dyn Host>>) -> Screen {
         Screen {
+            studio: Default::default(),
+            native_title: false,
             voice: super::voice::Voice::default(),
             shell,
             look: Looks::default(),
@@ -238,6 +258,12 @@ impl Screen {
         }
     }
 
+    pub fn desktop(mut self, title: bool) -> Self {
+        self.studio.dark = Some(true);
+        self.native_title = title;
+        self
+    }
+
     // ---- what happens ----
 
     /// Takes in what happened, also what the user does in the window.
@@ -258,6 +284,10 @@ impl Screen {
             &event,
             Event::User(Action::Show { .. } | Action::Pick { .. } | Action::NewChat { .. } | Action::Page(Page::Chat))
         );
+        if shows || matches!(&event, Event::User(Action::Page(_))) {
+            self.studio.page = None;
+            self.lists = false;
+        }
         let (stage, by_user) = (self.stage(), matches!(event, Event::User(_)));
         let (page, shown, row) = (self.shell.page(), self.shell.shown(), side::shown_row(self));
         if let Some(host) = &mut self.host {
@@ -475,7 +505,7 @@ impl Screen {
 // ---- what is drawn ----
 
 pub fn window(s: &Screen, cx: &mut Cx<Screen>) -> El {
-    let look = s.look.of(cx.system_dark());
+    let look = s.look.of(s.studio.dark.unwrap_or(cx.system_dark()));
     look.window.begin(cx);
     let page = match &s.picture {
         Picture::None => match &s.unfit {
@@ -495,7 +525,12 @@ pub fn window(s: &Screen, cx: &mut Cx<Screen>) -> El {
         .w_full()
         .h_full()
         .fill(look.window.paper)
-        .child(page)
+        .children(
+            (s.native_title
+                && (s.voice.open || s.unfit.is_some() || cx.window_size().0 < NARROW || s.studio.collapsed(s)))
+            .then(|| row().w_full().h(48.0).window_drag()),
+        )
+        .child(page.grow(1.0).h(0.0))
 }
 
 fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
@@ -508,18 +543,22 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     let all = if s.voice.open {
         super::voice::page(s, on)
     } else {
+        let dark = look.window.kit.dark;
+        let size = cx.window_size();
         let page = match s.shell.page() {
-            Page::Chat if narrow && s.lists => side::lists(s, look, cx.system_dark()),
-            Page::Chat => chat::page(s, look, cx.system_dark(), cx.window_size(), narrow),
-            Page::Needs => needs::page(s, look, cx.window_size().0),
-            Page::Setup => setup::page(s, cx.system_dark(), cx.window_size().0, narrow),
+            Page::Chat if narrow && s.lists => side::lists(s, look, dark),
+            Page::Chat if let Some(view) = s.studio.page => super::studio::page(s, on, view, size.0),
+            Page::Chat => super::panel::layout(s, look, size, narrow),
+            Page::Needs => needs::page(s, look, size.0),
+            Page::Setup => setup::page(s, dark, size.0, narrow),
         };
         let page = col().key("page").grow(1.0).child(page);
         let all = if narrow {
             col().child(side::top(s, look)).child(page.w_full().min_h(0.0))
         } else {
-            let side = side::side(s, look, cx.system_dark());
-            row().child(side).child(page.w(0.0).h_full())
+            row()
+                .children((!s.studio.collapsed(s)).then(|| side::side(s, look, dark)))
+                .child(page.w(0.0).h_full())
         };
         all.w_full().h_full()
     };

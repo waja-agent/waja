@@ -1389,7 +1389,8 @@ fn a_list_that_cannot_be_had_is_told_above_the_old_one() {
 #[test]
 fn what_cannot_be_done_yet_has_no_button() {
     let mut w = Window::new(WIDE, vec![]);
-    for word in ["เสียง", "เอเจนต์", "ทีม"] {
+    assert!(w.has_button("เอเจนต์"));
+    for word in ["เสียง", "ทีม"] {
         assert!(!w.texts().iter().any(|text| text == word), "{word}");
     }
     w.button(words::NEEDS_YOU);
@@ -2735,4 +2736,61 @@ fn voice_controls_fit_the_window_even_with_the_longest_shortcut() {
             );
         }
     }
+}
+
+#[test]
+fn studio_team_is_an_editable_draft_and_never_submits_itself() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("ทำเว็บ");
+    w.button("เอเจนต์");
+    w.button("ทีมพัฒนา");
+    w.button("นักวิจัย");
+    w.button("ใช้ทีมนี้");
+    let draft = w.rt.state.shell.draft(None);
+    assert!(
+        draft.starts_with("ทำเว็บ") && draft.contains("นักพัฒนา") && !draft.contains("นักวิจัย"),
+        "{draft}"
+    );
+    assert!(w.focused().contains("message"));
+    assert!(w.did().is_empty());
+    w.types("วันนี้");
+    assert!(w.rt.state.shell.draft(None).contains("วันนี้"));
+}
+
+#[test]
+fn studio_filters_tools_and_keeps_the_chat_when_toggling_panes() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.button("เครื่องมือ");
+    w.button("เก็บ ตรวจโค้ด");
+    w.button("รายการโปรด");
+    assert!(!w.has_button("แปลภาษา"));
+    w.rt.click("search-tools");
+    w.types_anywhere("ทดสอบ");
+    w.settle();
+    assert!(w.says_it("ไม่พบเครื่องมือ"));
+    w.button("ทั้งหมด");
+    w.button("วางแผนทดสอบ");
+    w.button("ซ่อนแถบซ้าย");
+    w.button("แสดงแถบซ้าย");
+    w.button("ไฟล์และเบราว์เซอร์");
+    w.button("เบราว์เซอร์");
+    w.rt.click("address");
+    w.types_anywhere("file:///private");
+    w.key(Key::Enter);
+    assert!(w.did().is_empty());
+    w.button("ปิดแผง");
+    assert!(w.rt.state.shell.draft(None).contains("กรณีทดสอบ"));
+}
+
+#[test]
+fn studio_browser_opens_a_web_link_only_on_request() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.button("ไฟล์และเบราว์เซอร์");
+    w.button("เบราว์เซอร์");
+    w.rt.click("address");
+    w.types_anywhere("https://example.com/");
+    w.settle();
+    assert!(w.did().is_empty());
+    w.button("เปิดในเบราว์เซอร์");
+    assert!(matches!(w.did().as_slice(),[Effect::OpenLink(url)] if url=="https://example.com/"));
 }
