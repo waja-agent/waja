@@ -1,11 +1,43 @@
 // Open an off-screen AppKit host using the browser module shipped with Waja.
 // The shell script supplies two loopback pages and an isolated cache.
-#import <AppKit/AppKit.h>
+// Build the loader in this test translation unit so we can exercise the
+// event translation without delivering keystrokes to the user's clipboard.
+#import "../Loader.m"
 #import <Security/Security.h>
 @interface RuneNativeViewContainer : NSView
 @end
 @implementation RuneNativeViewContainer
 @end
+
+static BOOL checkShortcuts(NSWindow *window) {
+    __block BOOL passed = YES;
+    NSEventModifierFlags cmd = NSEventModifierFlagCommand;
+    void (^check)(unsigned short, NSEventModifierFlags, NSString *, NSString *) =
+        ^(unsigned short code, NSEventModifierFlags flags, NSString *raw, NSString *expected) {
+        for (NSNumber *type in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)]) {
+            NSEvent *event = [NSEvent keyEventWithType:type.unsignedIntegerValue location:NSZeroPoint
+                modifierFlags:flags timestamp:0 windowNumber:window.windowNumber
+                context:nil characters:raw charactersIgnoringModifiers:raw isARepeat:NO keyCode:code];
+            NSEvent *received = editingKey(event);
+            if (![received.charactersIgnoringModifiers isEqual:expected] ||
+                received.modifierFlags != flags || received.keyCode != code || received.type != event.type) {
+                NSLog(@"FAIL %@ expected %@, got %@", type, expected, received);
+                passed = NO;
+            }
+        }
+    };
+    check(kVK_ANSI_C, cmd, @"แ", @"c");
+    check(kVK_ANSI_V, cmd, @"อ", @"v");
+    check(kVK_ANSI_A, cmd, @"ฟ", @"a");
+    check(kVK_ANSI_X, cmd, @"ป", @"x");
+    check(kVK_ANSI_Z, cmd, @"ผ", @"z");
+    check(kVK_ANSI_Z, cmd | NSEventModifierFlagShift, @"ผ", @"Z");
+    check(kVK_ANSI_C, 0, @"แ", @"แ");
+    check(kVK_ANSI_V, cmd | NSEventModifierFlagOption, @"อ", @"อ");
+    check(kVK_ANSI_V, cmd, @"v", @"v");
+    if (passed) NSLog(@"PASS Thai and Latin keyboard shortcuts");
+    return passed;
+}
 
 static void until(BOOL (^condition)(void), NSString *step) {
     NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:45];
@@ -40,6 +72,7 @@ int main(int argc, char **argv) {
         NSView *box = [[RuneNativeViewContainer alloc] initWithFrame:window.contentView.bounds];
         [window.contentView addSubview:box];
         [window orderFront:nil];
+        if (!checkShortcuts(window)) return 1;
         until(^BOOL { return box.subviews.count == 1; }, @"mount");
         NSView *pane = box.subviews.firstObject;
         NSView *page = [pane valueForKey:@"page"];

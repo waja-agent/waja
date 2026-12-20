@@ -1057,3 +1057,13 @@ fn at_rest_nothing_is_drawn_and_nothing_is_waited_for() {
         assert_eq!(g.rt.next_wake(), None, "{name}");
     }
 }
+
+#[test]
+fn clipboard_on_island_edits_only_the_draft() {
+    let mut g = Glass::new(NOTCH, true);
+    g.shows(scenes::panel());
+    g.key(Key::Text("เดิม".into()));
+    crate::clipboard::round_trip(&mut g.rt, "ทดสอบ Waja");
+    assert_eq!(g.rt.state.draft.text, "ทดสอบ Waja");
+    assert!(!g.told().iter().any(|e| e == "send"));
+}

@@ -7,7 +7,7 @@ trap 'rm -rf "$work"' EXIT
 cp -R "$app" "$work/Waja.app"
 cd "$(dirname "$0")/.."
 exe="$work/Waja.app/Contents/MacOS/Waja"
-xcrun clang -fobjc-arc -Wall -Werror -framework AppKit -framework Security apps/desktop/{Loader,tests/browser}.m -o "$exe"
+xcrun clang -fobjc-arc -Wall -Werror -framework AppKit -framework Security apps/desktop/tests/browser.m -o "$exe"
 codesign --force --sign - "$work/Waja.app"
 mkdir "$work/home"
 HOME="$work/home" CFFIXED_USER_HOME="$work/home" python3 - "$exe" <<'PY'

@@ -2797,3 +2797,98 @@ fn studio_browser_opens_a_web_link_only_on_request() {
     w.button("เปิดในเบราว์เซอร์");
     assert!(matches!(w.did().as_slice(),[Effect::OpenLink(url)] if url=="https://example.com/"));
 }
+
+#[test]
+fn clipboard_on_new_and_existing_chats_and_rename() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    let lines = "ทดสอบ Waja\nบรรทัดที่สอง";
+    w.types("เดิม");
+    crate::clipboard::round_trip(&mut w.rt, lines);
+    assert_eq!(w.rt.state.shell.draft(None), lines);
+    assert!(w.did().is_empty());
+    w.saved("a1", &["user x"]);
+    w.types("แก้ไข");
+    crate::clipboard::round_trip(&mut w.rt, lines);
+    assert_eq!(w.chat().draft, lines);
+    choose(&mut w, words::RENAME);
+    crate::clipboard::round_trip(&mut w.rt, "ชื่อใหม่");
+    w.key(Key::Escape);
+    w.settle();
+    assert_eq!(w.chat().draft, lines);
+    assert!(w.did().is_empty());
+}
+
+#[test]
+fn clipboard_copies_selected_messages_from_both_sides() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.saved("a1", &["user question ถาม", "said answer ตอบ"]);
+    for line in ["question ถาม", "answer ตอบ"] {
+        let [x, y, width, h] = w.place(line);
+        let y = y + h / 2.;
+        w.rt.pointer_move(x + 1., y);
+        w.rt.pointer_down(x + 1., y);
+        w.rt.pointer_move(x + width.min(46.), y);
+        w.frame();
+        w.rt.pointer_up(x + width.min(46.), y);
+        w.settle();
+        let selected = w.rt.selection().unwrap().text.clone();
+        assert!(!selected.is_empty() && line.contains(&selected));
+        crate::clipboard::chord(&mut w.rt, 'c');
+        assert_eq!(w.rt.take_copy_request().as_deref(), Some(selected.as_str()));
+    }
+}
+
+#[test]
+fn clipboard_in_tools_and_browser_keeps_the_chat_draft() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("เก็บไว้");
+    w.button("เครื่องมือ");
+    w.rt.click("search-tools");
+    w.frame();
+    crate::clipboard::round_trip(&mut w.rt, "ทดสอบ");
+    assert!(w.did().is_empty());
+    w.act(Action::Page(Page::Chat));
+    w.settle();
+    w.did(); // Drain ShowWindow from returning to Chat before testing paste.
+    w.button("ไฟล์และเบราว์เซอร์");
+    w.button("เบราว์เซอร์");
+    w.rt.click("address");
+    w.frame();
+    crate::clipboard::round_trip(&mut w.rt, "https://example.com/");
+    assert_eq!(w.rt.state.shell.draft(None), "เก็บไว้");
+    assert!(w.did().is_empty());
+}
+
+#[test]
+fn clipboard_reviewing_a_transcript_never_sends_it() {
+    use waja_app::views::voice::Control;
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("เดิม");
+    w.rt.update(|s, _| {
+        s.voice.available = true;
+        s.voice.ready = true;
+        s.control(Control::Listen);
+        s.control(Control::Release);
+        assert!(s.voice.receive(s.voice.generation, "ถอดเสียง".into()));
+    });
+    w.settle();
+    w.rt.click("transcript");
+    w.frame();
+    crate::clipboard::round_trip(&mut w.rt, "แก้ไขเสียง");
+    assert_eq!(w.rt.state.shell.draft(None), "เดิม");
+    assert!(w.did().is_empty());
+}
+
+#[test]
+fn clipboard_in_voice_dictionary() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.rt.update(|s, _| {
+        s.voice.available = true;
+        s.voice.open = true;
+        s.voice.ready = true;
+    });
+    w.settle();
+    w.press("textbox", "คำใบ้");
+    crate::clipboard::round_trip(&mut w.rt, "วาจา = Waja");
+    assert!(w.did().is_empty());
+}

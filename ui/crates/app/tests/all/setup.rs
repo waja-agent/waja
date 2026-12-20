@@ -1552,3 +1552,28 @@ fn a_question_on_the_page_of_what_waits_takes_no_accident() {
     assert!(w.focused().contains("needs"), "but it is near: {}", w.focused());
     w.says(slot, DONE);
 }
+
+#[test]
+fn clipboard_setup_accepts_paste_but_never_copies_the_secret() {
+    let mut w = Window::first_use(WIDE, NOTHING);
+    w.press("option", "LiteLLM");
+    w.rt.click("address");
+    w.frame();
+    crate::clipboard::round_trip(&mut w.rt, "https://example.com/v1");
+
+    let mut w = Window::first_use(WIDE, LITELLM);
+    w.rt.click("key");
+    w.frame();
+    crate::clipboard::replace(&mut w.rt, SECRET);
+    assert!(!w.key_is_empty());
+    crate::clipboard::chord(&mut w.rt, 'a');
+    crate::clipboard::chord(&mut w.rt, 'c');
+    assert!(w.rt.take_copy_request().is_none());
+    assert!(!w.seen().contains("tiger"));
+
+    let mut w = Window::first_use(WIDE, NO_MODEL);
+    w.models(Ok(MODELS));
+    w.rt.click("search");
+    w.frame();
+    crate::clipboard::round_trip(&mut w.rt, "gpt-5");
+}

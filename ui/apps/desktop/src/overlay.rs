@@ -150,7 +150,9 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
     };
     let app = App::new(spec);
     #[cfg(target_os = "macos")]
-    let app = app.titlebar(rune::Titlebar::new(48.0).traffic_lights(16.0, 18.0));
+    let app = app
+        .standard_menus()
+        .titlebar(rune::Titlebar::new(48.0).traffic_lights(16.0, 18.0));
     let mut app = app
         .windowless()
         .accessory()
