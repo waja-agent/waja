@@ -32,10 +32,15 @@ struct State {
     queued: Notify,
     /// How many turns were told of so far.
     began: Cell<u64>,
+    /// Shared with the client by counting Turn and Read events since Session.
+    generation: Cell<u64>,
 }
 
 /// A turn the front end was told of.
 struct Told {
+    interactive: bool,
+    entering: bool,
+    access: bool,
     manual_compaction: bool,
     started: tokio::time::Instant,
     used_tools: bool,
@@ -184,6 +189,18 @@ pub(crate) fn progress(message: &waja_core::config::Settings) -> Option<String> 
 }
 
 pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
+    // A fast client may confirm after Turn but before the spawned task
+    // enters MESSAGE. Restore only this turn's confirmation after the gate
+    // clears the previous message's grants at priority -2.
+    setup.before(&kernel::MESSAGE, -1, |app, _| {
+        if let Some(told) = app.state::<State>().told.borrow_mut().as_mut()
+            && std::mem::take(&mut told.entering)
+            && told.access
+        {
+            told.access = gate::set_turn_access(app, true);
+        }
+        Ok(())
+    });
     // A visible update is ordinary assistant content alongside a real tool call.
     // It streams and replays through the same path as the final answer.
     setup.after(&agent::SECTIONS, LAST, |app, call| {
@@ -432,6 +449,41 @@ pub(crate) fn queue(app: &App, id: u64, mut message: Message) {
     tell(app, || FromWaja::Queued { id });
 }
 
+pub(crate) fn begin_session(app: &App) {
+    app.state::<State>().generation.set(0);
+}
+
+fn next_request(app: &App) {
+    let generation = &app.state::<State>().generation;
+    generation.set(generation.get() + 1);
+}
+
+/// An out-of-band request from the front end, never a model command or
+/// an answer to a permission question. A stale confirmation must fail closed.
+pub(crate) fn turn_access(app: &App, generation: u64, enabled: bool) -> bool {
+    let state = app.state::<State>();
+    if generation == 0
+        || generation != state.generation.get()
+        || !kernel::busy(app)
+        || kernel::cancel(app).is_cancelled()
+        || (enabled && (waiting(app) || crate::questions::pending(app)))
+    {
+        return false;
+    }
+    let mut current = state.told.borrow_mut();
+    let Some(told) = current.as_mut() else { return false };
+    if !told.interactive
+        || told.options.mode == Mode::Plan
+        || (enabled && told.message.as_ref().is_some_and(|m| !m.ids.is_empty()))
+        || told.turn.is_done()
+        || !gate::set_turn_access(app, enabled)
+    {
+        return false;
+    }
+    told.access = enabled;
+    true
+}
+
 /// Whether messages wait that no turn has read.
 pub(crate) fn waiting(app: &App) -> bool {
     !app.state::<State>().queue.borrow().is_empty()
@@ -470,6 +522,7 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
             match started {
                 // no turn was told of, so the front end would wait for these messages for ever
                 Err(error) if state.began.get() == before && !matches!(error, Error::Exit(_)) => {
+                    next_request(app);
                     tell(app, || FromWaja::Turn { why: Why::Queue });
                     tell(app, || FromWaja::Error {
                         text: error.to_string(),
@@ -492,6 +545,9 @@ fn began(app: &App) {
         message: None,
     });
     *app.state::<State>().told.borrow_mut() = Some(Told {
+        interactive: matches!(start.why, Why::Message | Why::Queue | Why::Continue),
+        entering: true,
+        access: false,
         manual_compaction: start.why == Why::Compact,
         started: tokio::time::Instant::now(),
         used_tools: false,
@@ -502,6 +558,7 @@ fn began(app: &App) {
         message: start.message,
         joining: 0,
     });
+    next_request(app);
     tell(app, || FromWaja::Turn { why: start.why });
     let app = app.rc();
     tokio::task::spawn_local(async move {
@@ -518,6 +575,9 @@ fn joining(app: &App) -> Vec<String> {
     let Some(told) = told.as_mut() else {
         return Vec::new(); // a turn from before the front end was served
     };
+    if told.access {
+        return Vec::new(); // queued requests need their own permissions
+    }
     let queue = state.queue.borrow();
     told.joining = queue.iter().take_while(|m| m.options == told.options).count();
     queue
@@ -546,9 +606,13 @@ fn entering(app: &App, text: &str) -> Option<Message> {
 /// of the turn is not any more.
 fn read(app: &App, ids: &[u64]) {
     for id in ids {
+        next_request(app);
         tell(app, || FromWaja::Read { id: *id });
     }
     if !ids.is_empty() {
+        if let Some(told) = app.state::<State>().told.borrow_mut().as_mut() {
+            told.access = false;
+        }
         gate::forget(app);
     }
 }
@@ -638,6 +702,7 @@ pub(crate) fn ended(app: &App) {
 /// nothing more is told of one that runs.
 pub(crate) fn leave(app: &App) {
     ended(app);
+    gate::forget(app);
     let told = app.state::<State>().told.take();
     drop(told);
 }

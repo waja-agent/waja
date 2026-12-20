@@ -116,7 +116,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::Compact { .. } => "compact context",
         Action::SetCompactAt(_) => "set auto compaction",
         Action::SetLanguage(_) => "set language",
-        Action::SetPermission(_) => "set permissions",
+        Action::SetPermission(_) | Action::ConfirmFullAccess { .. } => "set permissions",
         Action::SetEvery { .. } => "set every",
         Action::OpenLink { .. } => "open link",
         Action::Page(_) => "page",

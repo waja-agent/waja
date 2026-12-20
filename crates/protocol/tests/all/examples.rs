@@ -3,6 +3,20 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use waja_protocol::*;
 
+#[test]
+fn turn_access_needs_an_explicit_boolean_and_positive_generation() {
+    for body in [
+        r#"{"id":4,"generation":0,"enabled":true}"#,
+        r#"{"id":4,"enabled":true}"#,
+        r#"{"id":4,"generation":1,"enabled":"false"}"#,
+        r#"{"id":4,"generation":1}"#,
+    ] {
+        let line = format!(r#"{{"turn_access":{body}}}"#);
+        assert_eq!(number_of(&line), Some(4));
+        assert!(decode_to(&line).is_err());
+    }
+}
+
 fn lines(file: &str) -> Vec<(String, Value)> {
     let text = std::fs::read_to_string(protocol_dir().join("examples").join(file)).expect("read examples");
     let out: Vec<_> = text

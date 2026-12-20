@@ -241,6 +241,9 @@ struct State {
     allowed: Cell<bool>,
     /// An ordinary tool grant alone never opts the user into inline scripts.
     project_scripts: Cell<bool>,
+    /// An explicit host grant for this Auto task. Never part of the worker policy.
+    turn_access: Cell<bool>,
+    access_granted: tokio::sync::Notify,
 }
 
 fn setup(setup: &mut Setup) -> Result<()> {
@@ -312,11 +315,32 @@ pub fn policy(app: &App) -> Option<Approve> {
     app.state::<State>().approve.get()
 }
 
+/// Grant or revoke Full access for the current Auto task. The trusted host
+/// verifies which task is active. This never answers a pending user prompt.
+pub fn set_turn_access(app: &App, enabled: bool) -> bool {
+    let state = app.state::<State>();
+    if enabled
+        && state
+            .permissions
+            .borrow()
+            .as_ref()
+            .is_none_or(|p| p.mode != PermissionMode::Auto || p.disable_bypass || p.always_ask || p.deny_prompts)
+    {
+        return false;
+    }
+    state.turn_access.set(enabled);
+    if enabled {
+        state.access_granted.notify_waiters();
+    }
+    true
+}
+
 /// Takes back what was allowed until the end of the turn.
 pub fn forget(app: &App) {
     let state = app.state::<State>();
     state.allowed.set(false);
     state.project_scripts.set(false);
+    state.turn_access.set(false);
 }
 
 /// Whether the current session permits asking the user for input.

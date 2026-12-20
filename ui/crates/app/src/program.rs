@@ -27,6 +27,11 @@ pub(crate) enum Program {
 pub(crate) struct Run {
     /// The immutable mode and effective ask-before-every-call flag of this process.
     permission: (PermissionMode, bool),
+    /// A live grant needs both host permission and support from this particular process.
+    bypass_allowed: bool,
+    turn_access: bool,
+    generation: u64,
+    plan: bool,
     /// Only this reason for renewal can be withdrawn by reselecting the running mode.
     permission_only: bool,
     /// What was sent and no turn has taken yet, in that order.
@@ -60,6 +65,7 @@ enum Settings {
 struct Mail {
     /// The number of a message; `None` for `continue`.
     message: Option<u64>,
+    plan: bool,
     stage: Stage,
 }
 
@@ -130,13 +136,16 @@ pub(crate) enum Refused {
 
 impl Run {
     fn note(&mut self, message: &ToWaja) {
+        let plan = matches!(message, ToWaja::Message { compose, .. } if compose.mode == waja_protocol::Mode::Plan);
         let message = match message {
             ToWaja::Message { id, .. } => Some(*id),
             ToWaja::Continue {} | ToWaja::Compact { .. } => None,
-            ToWaja::Choose { .. } | ToWaja::Command { .. } | ToWaja::Answer { .. } => return,
+            ToWaja::Choose { .. } | ToWaja::Command { .. } | ToWaja::Answer { .. } | ToWaja::TurnAccess { .. } => {
+                return;
+            }
         };
         let stage = Stage::Sent;
-        self.mail.push(Mail { message, stage });
+        self.mail.push(Mail { message, plan, stage });
     }
 
     /// Takes the first out of the mail for which `is` holds.
@@ -174,6 +183,19 @@ impl Program {
         }
     }
 
+    pub fn session(&mut self, features: &[String]) {
+        if let Self::Open(run) = self {
+            run.turn_access = run.bypass_allowed && features.iter().any(|f| f == "turn_access");
+            run.generation = 0;
+        }
+    }
+
+    pub fn turn_access_target(&self) -> Option<u64> {
+        let Self::Open(run) = self else { return None };
+        (run.turn_access && run.generation != 0 && !run.plan && run.mail.is_empty() && !self.is_distrusted())
+            .then_some(run.generation)
+    }
+
     pub fn is_closing(&self) -> bool {
         matches!(self, Program::Closing(..))
     }
@@ -200,9 +222,14 @@ impl Program {
         if !self.is_there() {
             let open = open();
             let permission = (open.permissions.mode, open.every || open.permissions.always_ask);
+            let bypass_allowed = permission == (PermissionMode::Auto, false)
+                && !open.permissions.deny_prompts
+                && open.permissions.enabled(PermissionMode::Auto)
+                && open.permissions.enabled(PermissionMode::Bypass);
             way.effects.push(Effect::Open { slot, open });
             *self = Program::Open(Run {
                 permission,
+                bypass_allowed,
                 ..Run::default()
             });
         }
@@ -278,22 +305,30 @@ impl Program {
     }
 
     pub fn read(&mut self, number: u64) -> bool {
-        let mail = self.run().and_then(|run| run.take(|mail| mail.message == Some(number)));
-        mail.is_some()
+        let Some(run) = self.run() else { return false };
+        let Some(mail) = run.take(|mail| mail.message == Some(number)) else {
+            return false;
+        };
+        run.generation += 1;
+        run.plan |= mail.plan;
+        true
     }
 
     /// A turn begins. Gives the message it begins with when nothing else tells of it: one that was
     /// sent to an idle program is not told as queued, nor as read.
     pub fn begins(&mut self, why: Why) -> Option<u64> {
         let run = self.run()?;
+        run.generation += 1;
+        run.plan = false;
         run.asked = None;
         if matches!(run.settings, Settings::Asked(..) | Settings::Kept) {
             run.settings = Settings::Old; // the turn may end what runs, so it is asked behind it
         }
         match why {
             Why::Message => {
-                run.take(|mail| mail.stage == Stage::Sent && mail.message.is_some())?
-                    .message
+                let mail = run.take(|mail| mail.stage == Stage::Sent && mail.message.is_some())?;
+                run.plan = mail.plan;
+                mail.message
             }
             Why::Continue | Why::Compact => run.take(|mail| mail.message.is_none())?.message,
             Why::Queue => {

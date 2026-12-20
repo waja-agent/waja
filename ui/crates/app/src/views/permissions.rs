@@ -1,5 +1,5 @@
 //! The same permission picker in chat and settings. The host restarts idle
-//! sessions with the new policy. An ongoing task never gains more access.
+//! sessions with the new policy. A running Auto task needs its own confirmation.
 use super::{
     composer::{Menu, toggle},
     parts::{self, Kind, icons, lines, small, strong},
@@ -9,7 +9,7 @@ use super::{
 use crate::{
     chat::Slot,
     look::{self, Ground},
-    shell::Action,
+    shell::{Action, Page},
     words,
 };
 use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, row, text};
@@ -86,15 +86,56 @@ pub(super) fn active_label(s: &Screen, on: &Ground, slot: Slot) -> &'static str 
     }
 }
 
+/// Pin the confirmation to both the UI turn and the request inside its
+/// process. A restarted process can reuse a generation, never a UI turn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Target {
+    pub slot: Slot,
+    turn: u64,
+    pub generation: u64,
+}
+
+pub(super) fn target(s: &Screen) -> Option<Target> {
+    if s.shell.page() != Page::Chat || s.shell.settings().permissions.always_ask {
+        return None;
+    }
+    let slot = s.shell.shown()?;
+    let chat = s.shell.chat(slot)?;
+    Some(Target {
+        slot,
+        turn: chat.turn?.id,
+        generation: chat.turn_access_target()?,
+    })
+}
+
+fn live_grant(s: &Screen) -> bool {
+    s.shell.page() == Page::Chat
+        && s.shell
+            .shown()
+            .and_then(|slot| s.shell.chat(slot))
+            .is_some_and(|c| c.has_turn_access())
+}
+
 pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
-    let kind = if s.shell.settings().permissions.mode == Mode::Bypass {
+    let live = live_grant(s);
+    let kind = if live || s.shell.settings().permissions.mode == Mode::Bypass {
         Kind::Danger
     } else {
         Kind::Plain
     };
-    let b = parts::button(on, kind, mode_label(s, on))
+    let pending = s.shell.page() == Page::Chat
+        && s.shell
+            .shown()
+            .and_then(|slot| s.shell.chat(slot))
+            .is_some_and(|c| c.turn_access_pending());
+    let label = if live {
+        description(Mode::Bypass, on.lang.english()).0
+    } else {
+        mode_label(s, on)
+    };
+    let b = parts::button(on, kind, label)
         .small()
-        .off(s.shell.permissions_locked());
+        .off(s.shell.permissions_locked() || pending);
     let b = if compact {
         b.round(&icons::SHIELD)
     } else {
@@ -110,6 +151,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
     let en = on.lang.english();
     let settings = s.shell.settings();
 
+    let current = target(s);
     let warning = Color::srgb(0xe36c21);
     let title = if en {
         "How should Waja approve actions?"
@@ -124,7 +166,20 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
         .max_h((high - 300.).clamp(128., 424.))
         .scroll(ScrollSpec::default())
         .child(strong(title, on.ink).wrap().w_full().px(8.).pt(5.))
-        .child(lines(on.lang.text(words::ASKS_FROM_NOW), on.mute).px(8.).pb(5.));
+        .child(
+            lines(
+                on.lang.text(if current.is_some() {
+                    words::ASKS_LIVE
+                } else if live_grant(s) {
+                    words::ASKS_REVOKE
+                } else {
+                    words::ASKS_FROM_NOW
+                }),
+                on.mute,
+            )
+            .px(8.)
+            .pb(5.),
+        );
     if settings.permissions.always_ask {
         list = list.child(lines(on.lang.text(crate::words::ASKS_REQUIRED), on.ink).px(8.).py(5.));
     }
@@ -159,8 +214,8 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
             .children(selected.then(|| parts::icon(&icons::DONE, warning)));
         list = list.child(item.on_press(move |s: &mut Screen, tx: &mut Tx| {
             s.studio.composer = None;
-            if mode == Mode::Bypass && !selected {
-                s.sure = Some(Sure::FullAccess);
+            if mode == Mode::Bypass && (!selected || current.is_some()) {
+                s.sure = Some(Sure::FullAccess(current));
             } else {
                 s.act(Action::SetPermission(mode), tx);
             }
@@ -174,7 +229,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
 
 /// The warning describes the existing policy. The modal host handles focus,
 /// cancellation and guarded confirmation in the same way as other decisions.
-pub(super) fn warning(on: &Ground, title: &str, actions: El) -> El {
+pub(super) fn warning(on: &Ground, title: &str, actions: El, live: bool) -> El {
     let en = on.lang.english();
     let section = |icon: &'static Icon, tint, name: &str, detail: &str| {
         row()
@@ -274,6 +329,9 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El) -> El {
         .child(text(intro).font(look::TEXT).color(on.mute).wrap().w_full())
         .child(sections)
         .child(lines(risk, on.mute))
-        .child(lines(on.lang.text(words::ASKS_FROM_NOW), on.mute))
+        .child(lines(
+            on.lang.text(if live { words::ASKS_LIVE } else { words::ASKS_FROM_NOW }),
+            on.mute,
+        ))
         .child(actions)
 }

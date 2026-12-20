@@ -3,6 +3,7 @@
 {"answer":{"id":7,"allow":"once"}}
 {"answer":{"id":8,"allow":"turn"}}
 {"answer":{"id":9,"allow":"no"}}
+{"turn_access":{"id":10,"generation":1,"enabled":true}}
 {"continue":{}}
 {"command":{"id":3,"line":"stop"}}
 {"message":{"id":3,"text":"Help me choose","questions":true}}

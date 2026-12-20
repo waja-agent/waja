@@ -3509,6 +3509,65 @@ fn permission_picker_is_available_while_running_and_full_access_is_deliberate() 
 }
 
 #[test]
+fn live_access_dialog_follows_only_the_task_that_opened_it() {
+    use waja_protocol::PermissionMode;
+    for finished in [false, true] {
+        let mut w = Window::new(WIDE, vec![]);
+        w.types("verify");
+        w.button(words::SEND);
+        let slot = w.shown();
+        w.says(
+            slot,
+            r#"{"session":{"id":"a1","protocol":2,"features":["approve","queue","turn_access"]}}"#,
+        );
+        w.says(slot, TURN);
+        w.button("Auto");
+        w.button("Full access");
+        w.wait(0.5);
+        assert!(w.says_it(words::ASKS_LIVE));
+        w.did();
+        if finished {
+            w.says(slot, DONE);
+            assert!(!w.has_button("ยืนยัน"));
+            assert!(!w.did().iter().any(|e| matches!(
+                e,
+                Effect::Send {
+                    message: ToWaja::TurnAccess { .. },
+                    ..
+                }
+            )));
+            assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Auto);
+            continue;
+        }
+        w.button("ยืนยัน");
+        assert!(w.says_it(words::ASKS_UPDATING));
+        assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Auto);
+        let sent = w.did();
+        let [
+            Effect::Send {
+                message:
+                    ToWaja::TurnAccess {
+                        id,
+                        generation: 1,
+                        enabled: true,
+                    },
+                ..
+            },
+        ] = sent.as_slice()
+        else {
+            panic!("expected a single live permission request");
+        };
+        w.says(slot, &format!(r#"{{"reply":{{"id":{id},"code":0,"output":""}}}}"#));
+        assert_eq!(w.chat().active_permission(), Some((PermissionMode::Bypass, false)));
+        assert!(w.has_button("Full access"));
+        assert!(!w.says_it(words::QUEUES_NEW_MODE));
+        assert!(!w.has_button("ยืนยัน"));
+        w.button("Full access");
+        assert!(w.says_it(words::ASKS_REVOKE));
+    }
+}
+
+#[test]
 fn permission_picker_keeps_the_pending_card_in_its_original_mode() {
     use waja_protocol::PermissionMode;
     let mut w = Window::new(WIDE, vec![]);
@@ -3853,3 +3912,6 @@ fn failed_or_stopped_compaction_does_not_claim_success() {
         assert!(!w.says_it("ย่อบริบทอัตโนมัติแล้ว"));
     }
 }
+
+#[path = "window_live.rs"]
+mod live;

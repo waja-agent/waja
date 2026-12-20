@@ -144,7 +144,7 @@ impl Play<'_> {
         self.pick("c1", SALES);
         self.send(text);
         self.says(
-            r#"{"session":{"id":"c1","protocol":2,"features":["approve","queue"]}}
+            r#"{"session":{"id":"c1","protocol":2,"features":["approve","queue","turn_access"]}}
                {"turn":{"why":"message"}}"#,
         );
     }
@@ -343,7 +343,7 @@ pub fn full_access(s: &mut Screen) {
     p.turn("ทำกราฟยอดขายเดือนธันวา");
     p.says(r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"python3 graph.py"}}"#);
     s.voice.available = true;
-    s.sure = Some(Sure::FullAccess);
+    s.sure = Some(Sure::FullAccess(super::permissions::target(s)));
 }
 
 pub fn asks(s: &mut Screen) {

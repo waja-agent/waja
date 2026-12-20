@@ -31,7 +31,7 @@ pub(super) async fn decide(app: &App, q: Question, policy: Option<&Permissions>,
         return Ok(Allow::No);
     }
     // In interactive modes only a script-specific grant covers later scripts.
-    // Auto checks each recognized edit independently, never a whole interpreter.
+    // An Auto task grant can cover recognized edits, never a whole interpreter.
     if q.reason == Reason::ProjectScript && !automatic {
         if p.deny_prompts || p.mode == Mode::DontAsk {
             return Ok(Allow::No);
@@ -63,8 +63,23 @@ pub(super) async fn decide(app: &App, q: Question, policy: Option<&Permissions>,
             && matches!(q.reason, Reason::Change | Reason::ProjectScript)
             && (!terminal || !q.cwd.as_os_str().is_empty())
         {
-            let task = state.task.borrow().clone();
-            if classify(app, &task, &q).await? {
+            // Only calls eligible for Auto classification can use a task grant.
+            // Wake all in-flight checks, but recheck the flag after every wake
+            // in case the user already switched back to Auto.
+            let granted = async {
+                while !state.turn_access.get() {
+                    state.access_granted.notified().await;
+                }
+            };
+            let checked = async {
+                let task = state.task.borrow().clone();
+                classify(app, &task, &q).await
+            };
+            if tokio::select! {
+                biased;
+                () = granted => true,
+                result = checked => result?,
+            } {
                 return Ok(Allow::Once);
             }
         }

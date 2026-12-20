@@ -733,6 +733,7 @@ impl World {
                 }
                 ToWaja::Compact { .. } => panic!("no manual compaction in this model"),
                 ToWaja::Choose { .. } => panic!("no choices in this model"),
+                ToWaja::TurnAccess { .. } => panic!("turn access was not advertised"),
                 ToWaja::Answer { id, allow } => {
                     let turn = program.turn.as_mut().filter(|turn| turn.ask == Some(id));
                     if let Some(turn) = turn {

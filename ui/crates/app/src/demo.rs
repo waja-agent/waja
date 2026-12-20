@@ -185,7 +185,7 @@ impl Link for Chat {
                     self.play(Some(*allow));
                 }
             }
-            (ToWaja::Choose { id, .. } | ToWaja::Answer { id, .. }, _) => {
+            (ToWaja::TurnAccess { id, .. } | ToWaja::Choose { id, .. } | ToWaja::Answer { id, .. }, _) => {
                 bad(Some(*id), &format!("No question {id} is open"))
             }
             (ToWaja::Command { id, line }, asking) => {

@@ -1,4 +1,4 @@
-{"session":{"id":"pquc5rwjx8","protocol":2,"features":["approve","queue"]}}
+{"session":{"id":"pquc5rwjx8","protocol":2,"features":["approve","queue","turn_access"]}}
 {"turn":{"why":"message"}}
 {"delta":{"text":"ขอดูโฟลเดอร์"}}
 {"delta":{"text":"ก่อนครับ"}}
@@ -55,7 +55,7 @@
 {"done":{}}
 {"reply":{"id":6,"output":"No running terminals\n","code":0}}
 {"reply":{"id":7,"output":"Error: This needs a new program, which a front end starts itself\n","code":1}}
-{"session":{"id":"cbikc7qezr","protocol":2,"features":["approve","queue"]}}
+{"session":{"id":"cbikc7qezr","protocol":2,"features":["approve","queue","turn_access"]}}
 {"turn":{"why":"message"}}
 {"usage":{"prompt_tokens":815,"completion_tokens":19,"total_tokens":834}}
 {"step":{"id":1,"state":"running","tool":"terminal","text":"ls"}}

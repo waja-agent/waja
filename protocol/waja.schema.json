@@ -187,6 +187,10 @@
           "description":"One-based option numbers and/or a custom answer. Skip dismisses without a selection.",
           "properties":{"id":{"type":"integer"},"selected":{"type":"array","items":{"type":"integer"}},"text":{"type":"string"},"skip":{"type":"boolean"}}
         }} },
+        { "required": ["turn_access"], "properties": { "turn_access": {
+          "description": "With the turn_access feature, grant or revoke Full access for the current Auto task after explicit user confirmation. Generation counts turn and read events since session, starting at zero. Reply with the same id and code 0 acknowledges the change. Never changes other tasks or answers a pending prompt.",
+          "type": "object", "required": ["id", "generation", "enabled"],
+          "properties": { "id": { "type": "integer" }, "generation": { "type": "integer" }, "enabled": { "type": "boolean" } } } } },
         { "required": ["answer"], "properties": { "answer": {
           "type": "object", "required": ["id", "allow"],
           "properties": { "id": { "type": "integer" }, "allow": { "$ref": "#/$defs/allow" } } } } },

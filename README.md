@@ -151,7 +151,9 @@ Existing **พร้อมกัน** and **ทีละคน** drafts with no 
 
 Click the shield beside **Build** in chat, even while a command is running, or open **Settings → Permissions**. Narrow windows show just the shield. Choosing **Full access** opens a warning about files, terminal commands and network access. Only **Confirm** applies it. **Cancel** or Escape keeps the existing mode.
 
-Waja remembers the selection on this Mac for new messages in all chats. Each queued message keeps the mode selected when you sent it. Running jobs, their workers and pending approvals keep their original permissions. A one-time or turn approval stays with the process where you gave it. If a background terminal or a timeout prevents a safe switch, Waja keeps the unsent message for retry. Wait for the terminal to finish or restart the chat process before retrying.
+During an **Auto** task, choose **Full access** in that chat and confirm once. When the dialog says it applies to this task, ordinary calls and recognized project edits can continue immediately, including calls waiting for the Auto classifier. The running task still skips protected operations and respects mandatory rules. Choose Auto again in the same chat to revoke the grant for subsequent calls. A command already running is unaffected.
+
+Waja saves the selection on this Mac for new messages in all chats after the running task acknowledges the change. Other running jobs, workers and pending approvals keep their original permissions. Each queued message keeps the mode selected when you sent it. For Plan, a pending question, a queued request, an older CLI or a change made in Settings, enabling Full access only affects new messages. A one-time or turn approval stays with the process where you gave it. If a background terminal or a timeout prevents a safe switch, Waja keeps the unsent message for retry. Wait for the terminal to finish or restart the chat process before retrying.
 
 | Mode | Setting | What happens |
 | --- | --- | --- |
@@ -291,13 +293,15 @@ waja --isolated pipe 2 approve=changes          # a new chat
 waja --isolated resume <id> pipe 2 approve=changes   # go on with a saved chat
 ```
 
-`--isolated` is required. The desktop sends `approve=auto` by default, or one of the [chat permission modes](#chat-permissions). A trusted host can supply a final `permissions=<JSON>` argument with the settings instead. For legacy clients, `approve=changes` asks before everything that is not a known read, `approve=all` asks before every call, except one that only waits for a running command or resets a shell, and without it nothing is asked. The first line Waja writes is always `session`, with the id of the chat, `protocol: 2` and the `features` it has (today `approve` and `queue`). Then the front end can send:
+`--isolated` is required. The desktop sends `approve=auto` by default, or one of the [chat permission modes](#chat-permissions). A trusted host can supply a final `permissions=<JSON>` argument with the settings instead. For legacy clients, `approve=changes` asks before everything that is not a known read, `approve=all` asks before every call, except one that only waits for a running command or resets a shell, and without it nothing is asked. The first line Waja writes is always `session`, with the id of the chat, `protocol: 2` and the `features` it has (today `approve`, `queue` and `turn_access`). Then the front end can send:
 
 ```json
 {"message":{"id":1,"text":"list the files here"}}
 ```
 
-and Waja answers with lines such as these while it works (`turn`, `delta`, `step`, `ask`, `usage`, `assistant`, `waiting`, and at the end `done` or `error`):
+With the `turn_access` feature a trusted client can send `{"turn_access":{"id":10,"generation":1,"enabled":true}}` after explicit user confirmation during an Auto task. Count every `turn` and `read` since `session` starting from zero. Use the count captured when showing the dialog and wait for the matching `reply` with code 0 before applying the selection. Send `enabled:false` with a fresh id and the same generation to revoke. Stale requests are rejected. A grant ends with the task and cannot answer a question.
+
+Waja answers with lines such as these while it works (`turn`, `delta`, `step`, `ask`, `usage`, `assistant`, `waiting`, and at the end `done` or `error`):
 
 ```json
 {"turn":{"why":"message"}}

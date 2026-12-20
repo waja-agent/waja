@@ -229,6 +229,12 @@ pub enum ToWaja {
         id: u64,
         allow: Allow,
     },
+    /// Changes access for one running Auto request. Requires the turn_access feature.
+    TurnAccess {
+        id: u64,
+        generation: u64,
+        enabled: bool,
+    },
     Continue {},
     Compact {
         inference: Inference,
@@ -345,7 +351,15 @@ const FROM_KINDS: &[&str] = &[
     "reply",
     "bad",
 ];
-const TO_KINDS: &[&str] = &["message", "choose", "answer", "continue", "compact", "command"];
+const TO_KINDS: &[&str] = &[
+    "message",
+    "choose",
+    "answer",
+    "turn_access",
+    "continue",
+    "compact",
+    "command",
+];
 
 // ---- reading ----
 
@@ -623,6 +637,19 @@ pub fn decode_to(line: &str) -> Result<ToWaja, String> {
             id: number(kind, o, "id")?,
             allow: allow(word(kind, o, "allow")?),
         },
+        "turn_access" => {
+            let generation = number(kind, o, "generation")?;
+            if generation == 0 {
+                return Err("turn_access: expected a positive generation".into());
+            }
+            ToWaja::TurnAccess {
+                id: number(kind, o, "id")?,
+                generation,
+                enabled: field(kind, o, "enabled")?
+                    .as_bool()
+                    .ok_or("turn_access: expected a boolean")?,
+            }
+        }
         "continue" => ToWaja::Continue {},
         "compact" => {
             let compose = Compose::decode(o)?;
@@ -640,7 +667,7 @@ pub fn decode_to(line: &str) -> Result<ToWaja, String> {
 }
 
 /// The number of a line to waja, also of one that [`decode_to`] refuses: the `id` of a `message`, an
-/// `answer` or a `command`.
+/// `answer`, a `choose`, a `turn_access` or a `command`.
 pub fn number_of(line: &str) -> Option<u64> {
     let message = parse(line).ok()?;
     let (kind, body) = kind_of(&message, TO_KINDS)?;
@@ -879,6 +906,16 @@ pub fn encode_to(message: &ToWaja) -> String {
             put(&mut o, "id", *id);
             put(&mut o, "allow", allow_word(*allow));
             "answer"
+        }
+        ToWaja::TurnAccess {
+            id,
+            generation,
+            enabled,
+        } => {
+            put(&mut o, "id", *id);
+            put(&mut o, "generation", *generation);
+            put(&mut o, "enabled", *enabled);
+            "turn_access"
         }
         ToWaja::Continue {} => "continue",
         ToWaja::Compact {

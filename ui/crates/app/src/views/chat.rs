@@ -501,6 +501,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
     }
     let works = chat.is_some_and(Chat::works);
     let footer = match chat.filter(|c| c.works()) {
+        Some(c) if c.turn_access_pending() => lang.text(words::ASKS_UPDATING),
         Some(c) if super::permissions::active_label(s, on, c.slot) != super::permissions::mode_label(s, on) => {
             lang.text(words::QUEUES_NEW_MODE)
         }

@@ -46,7 +46,7 @@ impl Naming {
 
 /// What the user is asked before it is done.
 pub enum Sure {
-    FullAccess,
+    FullAccess(Option<super::permissions::Target>),
     Delete {
         id: String,
     },
@@ -67,7 +67,7 @@ impl Sure {
     /// one does not do the other.
     fn button(&self) -> &'static str {
         match self {
-            Sure::FullAccess => "enable-full-access",
+            Sure::FullAccess(_) => "enable-full-access",
             Sure::Delete { .. } => "delete-now",
             Sure::ToTerminal { stops: false, .. } => "copy-command",
             Sure::ToTerminal { stops: true, .. } => "stop-and-copy",
@@ -79,7 +79,7 @@ impl Sure {
     fn chat(&self) -> Option<&str> {
         match self {
             Sure::Delete { id } | Sure::ToTerminal { id, .. } => Some(id),
-            Sure::Quit { .. } | Sure::FullAccess => None,
+            Sure::Quit { .. } | Sure::FullAccess(_) => None,
         }
     }
 }
@@ -189,6 +189,11 @@ impl Screen {
 
     /// Something has happened: it may be known now.
     pub(super) fn comes_to_ask(&mut self) {
+        if let Some(Sure::FullAccess(Some(job))) = self.sure
+            && super::permissions::target(self) != Some(job)
+        {
+            self.sure = None;
+        }
         let Some(mut sure) = self.soon.take() else { return };
         let chat = sure.chat().and_then(|id| self.chat_of(id));
         if chat.is_some_and(Chat::is_looked_at) {
@@ -205,7 +210,7 @@ impl Screen {
     /// Do not carry a quit or permission confirmation across window closes.
     pub(super) fn asks_quit_no_more(&mut self) {
         self.sure
-            .take_if(|sure| matches!(sure, Sure::Quit { .. } | Sure::FullAccess));
+            .take_if(|sure| matches!(sure, Sure::Quit { .. } | Sure::FullAccess(_)));
     }
 
     fn ask_before_deleting(&mut self, tx: &mut Tx) {
@@ -231,7 +236,18 @@ impl Screen {
             return;
         }
         match self.sure.take() {
-            Some(Sure::FullAccess) => self.act(Action::SetPermission(waja_protocol::PermissionMode::Bypass), tx),
+            Some(Sure::FullAccess(Some(job))) => {
+                if super::permissions::target(self) == Some(job) {
+                    self.act(
+                        Action::ConfirmFullAccess {
+                            slot: job.slot,
+                            generation: job.generation,
+                        },
+                        tx,
+                    );
+                }
+            }
+            Some(Sure::FullAccess(None)) => self.act(Action::SetPermission(waja_protocol::PermissionMode::Bypass), tx),
             Some(Sure::Delete { id }) => self.act(Action::Delete { chat: id }, tx),
             Some(Sure::ToTerminal { id, stops }) => self.hand_over(id, stops, tx),
             Some(Sure::Quit { .. }) => self.act(Action::Quit, tx),
@@ -345,7 +361,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     // a chat that works says so, and that tells enough
     let open = (!works && of.is_some_and(Chat::leaves_open)).then_some(lang.text(words::OPEN_STOPS));
     let (title, says, kind, name) = match sure {
-        Sure::FullAccess => {
+        Sure::FullAccess(_) => {
             let (title, label) = if lang.english() {
                 ("Turn on Full Access?", "Confirm")
             } else {
@@ -402,14 +418,14 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         .on_press(|s: &mut Screen| s.sure = None)
         .build();
     let does_it = parts::button(on, kind, name);
-    let does_it = if matches!(sure, Sure::FullAccess) {
+    let does_it = if matches!(sure, Sure::FullAccess(_)) {
         does_it.icon(&icons::WARNING)
     } else {
         does_it
     }
     .on_press(move |s: &mut Screen, tx: &mut Tx| s.do_it(key, tx))
     .build();
-    let full = matches!(sure, Sure::FullAccess);
+    let full = matches!(sure, Sure::FullAccess(_));
     let (cancel, does_it) = if full {
         let red = look::toward(on.paper, on.bad, 0.14);
         (
@@ -428,7 +444,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         .child(cancel.key("sure-not")) // the first one gets the keyboard
         .child(s.careful(does_it, key, None));
     let body = if full {
-        super::permissions::warning(on, &title, actions)
+        super::permissions::warning(on, &title, actions, matches!(sure, Sure::FullAccess(Some(_))))
     } else {
         col()
             .w_full()

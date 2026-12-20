@@ -55,6 +55,11 @@ pub enum Event {
 #[derive(Debug)]
 pub enum Action {
     SetPermission(waja_protocol::PermissionMode),
+    /// The user explicitly confirmed Full access for this running task.
+    ConfirmFullAccess {
+        slot: Slot,
+        generation: u64,
+    },
     SetLanguage(crate::language::Language),
     SetCompactAt(u8),
     Compact {

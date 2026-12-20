@@ -172,6 +172,19 @@ impl Language {
             words::ASKS_EVERY => "Always ask",
             words::ASKS_REQUIRED => "The permissions.alwaysAsk setting requires approval even in Auto.",
             words::ASKS_EVERY_MEANS => "Ask before every command, including read-only commands.",
+            words::ASKS_LIVE => {
+                "Full access applies to this task and new messages in all chats. Other running tasks keep their permissions."
+            }
+            words::ASKS_REVOKE => {
+                "This task has Full access. Choosing another mode restores Auto for this task and sets the new mode for future messages."
+            }
+            words::ASKS_UPDATING => "Updating permissions for this task…",
+            "เปิดสิทธิ์เต็มสำหรับงานนี้ไม่ได้ สิทธิ์เดิมยังคงอยู่" => {
+                "Couldn’t turn on Full access for this task. Its permissions haven’t changed."
+            }
+            "ยังยกเลิกสิทธิ์เต็มสำหรับงานนี้ไม่ได้ โปรดหยุดงานหากต้องการระงับสิทธิ์ทันที" => {
+                "Couldn’t turn off Full access for this task. Stop it to revoke access immediately."
+            }
             words::ASKS_FROM_NOW => {
                 "Applies to new messages in all chats. Running tasks keep their current permissions."
             }

@@ -255,6 +255,9 @@ pub const ASKS_CHANGES_MEANS: &str = "ตรวจตามโหมดที่
 pub const ASKS_EVERY: &str = "ถามทุกคำสั่ง";
 pub const ASKS_REQUIRED: &str = "การตั้งค่า permissions.alwaysAsk กำหนดให้ถามก่อนรันคำสั่ง แม้เลือก Auto";
 pub const ASKS_EVERY_MEANS: &str = "ถามคุณก่อน แม้แต่คำสั่งที่แค่อ่าน";
+pub const ASKS_LIVE: &str = "Full access จะใช้กับงานนี้และข้อความใหม่ในทุกแชท งานอื่นที่กำลังทำอยู่จะใช้สิทธิ์เดิม";
+pub const ASKS_REVOKE: &str = "งานนี้ใช้ Full access หากเลือกโหมดอื่น งานนี้จะกลับไปใช้ Auto และข้อความใหม่จะใช้โหมดที่เลือก";
+pub const ASKS_UPDATING: &str = "กำลังเปลี่ยนสิทธิ์ของงานนี้…";
 pub const ASKS_FROM_NOW: &str = "ใช้กับข้อความใหม่ในทุกแชท งานที่กำลังทำอยู่จะใช้สิทธิ์เดิมจนจบ";
 
 // The app itself: whether it can be used, and its end.

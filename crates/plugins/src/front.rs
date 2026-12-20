@@ -28,7 +28,7 @@ pub const PLUGIN: Plugin = Plugin {
 };
 
 /// What this version can do beyond the messages every front end gets.
-pub const FEATURES: &[&str] = &["approve", "queue"];
+pub const FEATURES: &[&str] = &["approve", "queue", "turn_access"];
 
 /// The commands that start a new program, which would not go on with the messages.
 const STARTS: &[&str] = &["clear", "cwd", "reload", "resume"];
@@ -179,6 +179,7 @@ pub async fn serve(app: &App, channel: Rc<dyn Channel>, open: Open) -> Result<()
     app.set_stdout(Rc::new(chat::Recorder::new(app, Rc::new(Nowhere), "out")));
     kernel::start(app).await?;
     let id = chat::meta(app).get("id").and_then(Value::as_str).map(str::to_string);
+    turns::begin_session(app);
     tell(app, || FromWaja::Session {
         id: id.unwrap_or_default(),
         protocol: VERSION,
@@ -280,6 +281,19 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
         }
         ToWaja::Choose { id, reply } => questions::choose(app, id, reply),
         ToWaja::Answer { id, allow } => questions::answer(app, id, allow),
+        ToWaja::TurnAccess {
+            id,
+            generation,
+            enabled,
+        } => {
+            let accepted = turns::turn_access(app, generation, enabled);
+            tell(app, || FromWaja::Reply {
+                id,
+                code: i32::from(!accepted),
+                output: String::new(),
+            });
+            Ok(())
+        }
         // at once, also while another command is answered
         ToWaja::Command { id, line } if name(app, &line) == "stop" => reply(app, id, line).await,
         ToWaja::Command { id, line } => {

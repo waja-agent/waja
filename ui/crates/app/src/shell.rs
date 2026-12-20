@@ -7,7 +7,7 @@ mod fields;
 
 use std::collections::BTreeMap;
 
-use waja_protocol::{ChatItem, KeyState, ProviderItem, Setup};
+use waja_protocol::{ChatItem, KeyState, PermissionMode, ProviderItem, Setup};
 
 use crate::address;
 use crate::chat::{Chat, Slot, Trouble, Work};
@@ -70,6 +70,8 @@ enum Quit {
 #[derive(Debug)]
 pub struct Shell {
     settings: Settings,
+    /// Only the latest selection may change the saved mode when its reply arrives.
+    pending_access: Option<u64>,
     /// The full path of the program, for the user to run it in a terminal.
     waja: String,
     /// The next number of a chat, a message or a command.
@@ -126,6 +128,7 @@ impl Shell {
     pub fn new(settings: Settings, waja: String) -> Shell {
         Shell {
             settings,
+            pending_access: None,
             waja,
             next: FIRST,
             chats: vec![],
@@ -495,7 +498,12 @@ impl Shell {
         let Some(chat) = self.chat_mut(slot) else { return };
         match what {
             Incoming::Message(message) => {
-                if chat.hear(message, way) {
+                if let Some((id, granted)) = chat.access_reply(&message) {
+                    if self.pending_access.take_if(|pending| *pending == id).is_some() && granted {
+                        self.settings.every = false;
+                        self.settings.permissions.mode = PermissionMode::Bypass;
+                    }
+                } else if chat.hear(message, way) {
                     self.unite(slot, way);
                     let Some(chat) = self.chat_mut(slot) else { return };
                     let unknown = shown == Some(slot) && chat.asks_for_its_past();
@@ -665,17 +673,38 @@ impl Shell {
             Action::SetLanguage(language) => self.settings.language = language,
             Action::SetEvery { every } => {
                 if self.settings.every != every && !self.every_locked() {
+                    self.pending_access = None;
                     self.settings.every = every;
                     if every && self.settings.permissions.mode == waja_protocol::PermissionMode::Bypass {
                         self.settings.permissions.mode = waja_protocol::PermissionMode::Manual;
                     }
                 }
             }
+            Action::ConfirmFullAccess { slot, generation } => {
+                if self.page == Page::Chat
+                    && self.shown == Some(slot)
+                    && !self.permissions_locked()
+                    && self.settings.permissions.enabled(PermissionMode::Bypass)
+                    && !self.settings.permissions.always_ask
+                    && let Some(chat) = self.chat_mut(slot)
+                    && let Some(id) = chat.confirm_access(generation, way)
+                {
+                    self.pending_access = Some(id);
+                }
+            }
             Action::SetPermission(mode) => {
                 if self.settings.permissions.enabled(mode)
-                    && (self.settings.every || self.settings.permissions.mode != mode)
                     && !self.permissions_locked()
+                    && (mode != PermissionMode::Bypass || !self.chats.iter().any(Chat::turn_access_pending))
                 {
+                    self.pending_access = None;
+                    if mode != PermissionMode::Bypass
+                        && self.page == Page::Chat
+                        && let Some(slot) = self.shown
+                        && let Some(chat) = self.chat_mut(slot)
+                    {
+                        chat.revoke_access(way);
+                    }
                     self.settings.every = false;
                     self.settings.permissions.mode = mode;
                 }

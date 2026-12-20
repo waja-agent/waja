@@ -36,6 +36,11 @@ struct State {
     over: Cell<bool>,
 }
 
+pub(crate) fn pending(app: &App) -> bool {
+    let state = app.state::<State>();
+    state.over.get() || state.decision.borrow().is_some() || !state.open.borrow().is_empty()
+}
+
 /// Closes its question when the call waits no longer, if nothing else did.
 struct Waiting(Rc<App>, u64);
 

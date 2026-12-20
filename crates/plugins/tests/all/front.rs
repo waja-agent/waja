@@ -44,6 +44,7 @@ struct Wire {
     input: Lines,
     schema: OnceCell<Value>,
     approve: Cell<Option<Approve>>,
+    permissions: RefCell<Option<waja_protocol::Permissions>>,
     /// Whether the command `slow` or `work` runs, and what they and the tool `hold` wait for.
     slow: Cell<bool>,
     go: Cancel,
@@ -191,6 +192,16 @@ impl Wire {
         told(&self.sent())[before].clone()
     }
 
+    async fn change_access(&self, id: u64, generation: u64, enabled: bool) -> i32 {
+        self.say(&ToWaja::TurnAccess {
+            id,
+            generation,
+            enabled,
+        });
+        self.until("access reply", |sent| reply(sent, id).is_some()).await;
+        reply(&self.sent(), id).unwrap().1
+    }
+
     /// Runs a command and gives its output and code.
     async fn reply(&self, id: u64, line: &str) -> (String, i32) {
         self.command(id, line);
@@ -324,15 +335,8 @@ fn wire_command(app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
     Box::pin(async move {
         let wire = app.state::<Wire>();
         let approve = wire.approve.get();
-        front::serve(
-            app,
-            wire,
-            Open {
-                approve,
-                ..Default::default()
-            },
-        )
-        .await
+        let permissions = wire.permissions.take();
+        front::serve(app, wire, Open { approve, permissions }).await
     })
 }
 
@@ -535,6 +539,11 @@ fn with_wire(setup: &mut Setup) -> Result<()> {
         Box::pin(async move {
             let wire = app.state::<Wire>();
             match call.args.as_str() {
+                "prepare access test" => {
+                    wire.slow.set(true);
+                    wire.go.cancelled().await;
+                    return Ok(());
+                }
                 "hasty" => {
                     tokio::task::yield_now().await; // until everybody who waits for the turn does
                     wire.message("two"); // read before any of them hears that it ended
@@ -2326,7 +2335,84 @@ fn what_it_can_do_is_told_first() {
     let FromWaja::Session { features, .. } = &t.app.state::<Wire>().sent()[0] else {
         panic!("the session comes first");
     };
-    assert_eq!(features, &["approve", "queue"]);
+    assert_eq!(features, &["approve", "queue", "turn_access"]);
+}
+
+#[test]
+fn turn_access_is_bound_to_the_live_request_and_keeps_queued_work_separate() {
+    let t = wired(vec![
+        chat_tool_calls(&[("c1", "hold", "{}")]),
+        chat_text("first"),
+        chat_text("second"),
+    ]);
+    t.app.state::<Wire>().permissions.replace(Some(Default::default()));
+    front(&t, async |wire| {
+        assert_ne!(wire.change_access(10, 1, true).await, 0);
+        wire.message("prepare access test");
+        wire.until("waiting for permissions", |_| wire.slow.get()).await;
+        assert_ne!(wire.change_access(11, 2, true).await, 0);
+        assert_eq!(wire.change_access(12, 1, true).await, 0);
+        assert_eq!(wire.change_access(13, 1, false).await, 0);
+        assert_eq!(wire.change_access(14, 1, true).await, 0);
+        wire.queue(2, "next", &[]).await;
+        wire.go.cancel();
+        wire.ends(2).await;
+        let sent = wire.sent();
+        assert!(at(&sent, &turn(Why::Queue)) < at(&sent, &read(2)));
+        assert_ne!(wire.change_access(15, 1, true).await, 0);
+        assert!(questions(&sent).is_empty());
+    });
+}
+
+#[test]
+fn turn_access_confirmed_as_soon_as_a_turn_starts_reaches_the_first_tool() {
+    let t = wired(vec![chat_tool_calls(&[("c1", "hold", "{}")]), chat_text("done")]);
+    t.app.state::<Wire>().permissions.replace(Some(Default::default()));
+    front(&t, async |wire| {
+        wire.message("start");
+        assert_eq!(wire.change_access(10, 1, true).await, 0);
+        wire.go.cancel();
+        wire.ends(1).await;
+        assert_eq!(steps(&wire.sent()).last().unwrap().state, StepState::Ok);
+    });
+}
+
+#[test]
+fn turn_access_waits_for_the_queued_turn_to_read_its_messages() {
+    let t = wired(vec![chat_text("first"), chat_text("second")]);
+    t.app.state::<Wire>().permissions.replace(Some(Default::default()));
+    front(&t, async |wire| {
+        wire.late.replace(vec![message(2, "prepare access test", &[])]);
+        wire.message("start");
+        wire.until("queued task has begun", |_| wire.slow.get()).await;
+        assert!(reads(&wire.sent()).is_empty());
+        assert_ne!(wire.change_access(11, 2, true).await, 0);
+        wire.go.cancel();
+        wire.ends(2).await;
+        assert_eq!(reads(&wire.sent()), [2]);
+    });
+}
+
+#[test]
+fn turn_access_rejects_plan_mode_and_unread_messages() {
+    for plan in [false, true] {
+        let t = wired(vec![chat_text("answer")]);
+        t.app.state::<Wire>().permissions.replace(Some(Default::default()));
+        front(&t, async |wire| {
+            let mut start = message(1, "prepare access test", &[]);
+            if plan && let ToWaja::Message { compose, .. } = &mut start {
+                compose.mode = waja_protocol::Mode::Plan;
+            }
+            wire.say(&start);
+            wire.until("waiting for permissions", |_| wire.slow.get()).await;
+            if !plan {
+                wire.queue(2, "follow-up", &[]).await;
+            }
+            assert_ne!(wire.change_access(10, 1, true).await, 0);
+            wire.go.cancel();
+            wire.ends(1).await;
+        });
+    }
 }
 
 #[test]

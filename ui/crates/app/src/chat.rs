@@ -58,6 +58,15 @@ fn permission(way: &Way) -> (protocol::PermissionMode, bool) {
     (way.permissions.mode, way.every || way.permissions.always_ask)
 }
 
+/// A cancellation can be sent before the original grant has been acknowledged.
+#[derive(Debug)]
+struct TurnAccess {
+    generation: u64,
+    grant: Option<u64>,
+    revoke: Option<u64>,
+    full: bool,
+}
+
 #[derive(Debug)]
 pub struct Chat {
     pub slot: Slot,
@@ -97,6 +106,7 @@ pub struct Chat {
     reading: bool,
     pub(crate) read_back: Option<String>,
     program: Program,
+    access: Option<TurnAccess>,
     /// Whether something was left running in the terminals of its program, as far as that is known.
     left: bool,
     /// The number of the command that asks what runs there, and since when, while a question to the user
@@ -198,6 +208,7 @@ impl Chat {
             reading: false,
             read_back: None,
             program: Program::None,
+            access: None,
             left: false,
             look: None,
             waiting: vec![],
@@ -237,7 +248,113 @@ impl Chat {
 
     /// The mode and effective ask-before-every-call flag for work already in this program.
     pub fn active_permission(&self) -> Option<(protocol::PermissionMode, bool)> {
-        self.program.active_permission()
+        if self.has_turn_access() {
+            Some((protocol::PermissionMode::Bypass, false))
+        } else {
+            self.program.active_permission()
+        }
+    }
+
+    pub fn has_turn_access(&self) -> bool {
+        self.access.as_ref().is_some_and(|a| a.full)
+    }
+
+    pub fn turn_access_pending(&self) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|a| a.grant.is_some() || a.revoke.is_some())
+    }
+
+    /// The generation is local to the current program. Neither a later turn nor a
+    /// new message read into this one may inherit confirmation for the old request.
+    pub fn turn_access_target(&self) -> Option<u64> {
+        if !matches!(
+            self.work,
+            Work::Busy {
+                why: Why::Message | Why::Queue | Why::Continue,
+                ..
+            }
+        ) || self.access.is_some()
+            || self.compacting
+            || self.choice.is_some()
+            || !self.asks.is_empty()
+            || !self.waiting.is_empty()
+        {
+            return None;
+        }
+        self.program.turn_access_target()
+    }
+
+    pub(crate) fn confirm_access(&mut self, generation: u64, way: &mut Way) -> Option<u64> {
+        if self.turn_access_target() != Some(generation) {
+            return None;
+        }
+        let id = way.number();
+        self.access = Some(TurnAccess {
+            generation,
+            grant: Some(id),
+            revoke: None,
+            full: false,
+        });
+        self.send(
+            ToWaja::TurnAccess {
+                id,
+                generation,
+                enabled: true,
+            },
+            permission(way),
+            way,
+        );
+        Some(id)
+    }
+
+    pub(crate) fn revoke_access(&mut self, way: &mut Way) {
+        let Some(access) = &mut self.access else { return };
+        if access.revoke.is_some() {
+            return;
+        }
+        let generation = access.generation;
+        let id = way.number();
+        access.revoke = Some(id);
+        self.send(
+            ToWaja::TurnAccess {
+                id,
+                generation,
+                enabled: false,
+            },
+            permission(way),
+            way,
+        );
+    }
+
+    /// Consume only a matching access reply. True asks the shell to persist a
+    /// confirmed grant if no later selection has superseded it.
+    pub(crate) fn access_reply(&mut self, message: &FromWaja) -> Option<(u64, bool)> {
+        let access = self.access.as_mut()?;
+        let (id, ok) = match message {
+            FromWaja::Reply { id, code, .. } => (*id, *code == 0),
+            FromWaja::Bad { id: Some(id), .. } => (*id, false),
+            _ => return None,
+        };
+        if access.grant == Some(id) {
+            access.grant = None;
+            access.full = ok;
+            if !ok && access.revoke.is_none() {
+                self.access = None;
+                self.note = Some("เปิดสิทธิ์เต็มสำหรับงานนี้ไม่ได้ สิทธิ์เดิมยังคงอยู่".into());
+            }
+            return Some((id, ok && matches!(self.work, Work::Busy { .. })));
+        }
+        if access.revoke == Some(id) {
+            access.revoke = None;
+            if ok || (!access.full && access.grant.is_none()) {
+                self.access = None;
+            } else {
+                self.note = Some("ยังยกเลิกสิทธิ์เต็มสำหรับงานนี้ไม่ได้ โปรดหยุดงานหากต้องการระงับสิทธิ์ทันที".into());
+            }
+            return Some((id, false));
+        }
+        None
     }
 
     /// Whether something runs in its terminals that ends with its program, as far as that is known. The
@@ -509,7 +626,9 @@ impl Chat {
             Renewal::Go if self.work == Work::Idle => self.let_go(way),
             _ => {}
         }
-        if self.waiting.is_empty() || held || self.holds() {
+        // A message sent to the running process can join its turn. Keep it
+        // local even while a change of access is awaiting acknowledgement.
+        if self.waiting.is_empty() || held || self.holds() || self.access.is_some() {
             return false;
         }
         if switch {
@@ -540,6 +659,7 @@ impl Chat {
 
     /// Ends the program because nobody needs it. What waits goes to the next one.
     fn let_go(&mut self, way: &mut Way) {
+        self.access = None;
         self.program.close(self.slot, Then::Nothing, way);
     }
 
@@ -555,6 +675,7 @@ impl Chat {
     /// Ends the program, whatever it does, for `then`. What waits is not wanted any more. False when
     /// there is none.
     pub(crate) fn close(&mut self, then: Then, way: &mut Way) -> bool {
+        self.access = None;
         self.lose_waiting();
         self.program.close(self.slot, then, way);
         if self.work != Work::Idle {
@@ -677,7 +798,9 @@ impl Chat {
             return false;
         }
         match message {
-            FromWaja::Session { id, .. } => {
+            FromWaja::Session { id, features, .. } => {
+                self.access = None;
+                self.program.session(&features);
                 let new = self.id.as_ref() != Some(&id);
                 self.id = Some(id);
                 return new;
@@ -773,6 +896,7 @@ impl Chat {
             }
             FromWaja::Read { id } => {
                 if self.program.read(id) {
+                    self.access = None;
                     self.takes(id);
                 }
             }
@@ -869,6 +993,7 @@ impl Chat {
 
     /// No turn runs, so nothing of one does.
     fn rest(&mut self, now: f64) {
+        self.access = None;
         self.swarm.stop(now);
         self.work = Work::Idle;
         if let Some(turn) = &mut self.turn {

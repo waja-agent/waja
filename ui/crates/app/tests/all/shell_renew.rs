@@ -4,7 +4,7 @@
 use waja_app::chat::{From, Sent, Slot, Trouble, Work};
 use waja_app::port::Secret;
 use waja_app::shell::{Action, Effect};
-use waja_protocol::{Allow, PermissionMode};
+use waja_protocol::{Allow, Compose, Mode, PermissionMode, ToWaja};
 
 use crate::drive::{
     DONE, Drive, FOLDER, NO_MODEL, NOTHING, OK, SERVER, TURN, brief, call, command, item, kept, opened, reply, session,
@@ -275,6 +275,229 @@ fn a_terminal_blocks_new_permissions_without_losing_the_message_or_ending_the_te
             [format!("open a1 in {FOLDER}"), "message safe".into()]
         );
         assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Plan, false)));
+    }
+}
+
+fn with_access(d: &mut Drive, name: &str, mode: Mode) -> Slot {
+    d.act(Action::NewChat {
+        from: From::Window,
+        cwd: None,
+    });
+    d.act(Action::Compose {
+        slot: d.shell.shown(),
+        options: Compose {
+            mode,
+            ..Default::default()
+        },
+    });
+    let slot = opened(&d.send(From::Window, "start"));
+    d.says(
+        slot,
+        &format!(r#"{{"session":{{"id":"{name}","protocol":2,"features":["turn_access"]}}}}"#),
+    );
+    d.says(slot, TURN);
+    slot
+}
+
+fn change_id(effects: &[Effect], slot: Slot, generation: u64, enabled: bool) -> u64 {
+    let Effect::Send {
+        slot: sent,
+        message:
+            ToWaja::TurnAccess {
+                id,
+                generation: seen,
+                enabled: grant,
+            },
+    } = &effects[0]
+    else {
+        panic!("expected a live permission request")
+    };
+    assert_eq!((*sent, *seen, *grant), (slot, generation, enabled));
+    *id
+}
+
+fn acknowledged(id: u64) -> String {
+    format!(r#"{{"reply":{{"id":{id},"code":0,"output":""}}}}"#)
+}
+
+#[test]
+fn turn_access_only_changes_the_confirmed_chat_after_the_matching_reply() {
+    let mut d = Drive::new();
+    let other = with_access(&mut d, "a1", Mode::Build);
+    let slot = with_access(&mut d, "b2", Mode::Goal);
+    assert_eq!(d.chat(slot).turn_access_target(), Some(1));
+    assert!(
+        d.act(Action::ConfirmFullAccess {
+            slot: other,
+            generation: 1
+        })
+        .is_empty()
+    );
+    let effects = d.act(Action::ConfirmFullAccess { slot, generation: 1 });
+    assert_eq!(effects.len(), 1);
+    let id = change_id(&effects, slot, 1, true);
+    assert!(d.chat(slot).turn_access_pending());
+    assert!(d.act(Action::ConfirmFullAccess { slot, generation: 1 }).is_empty());
+    assert!(d.act(Action::SetPermission(PermissionMode::Bypass)).is_empty());
+    assert!(d.says(other, &acknowledged(id)).is_empty());
+    assert!(d.says(slot, &acknowledged(id + 1)).is_empty());
+    assert_eq!(d.shell.settings().permissions.mode, PermissionMode::Auto);
+    assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Auto, false)));
+    // An unknown read is not a new task. Actual queued messages are
+    // tested below with the id that the client sent.
+    d.says(slot, r#"{"read":{"id":999999}}"#);
+    assert!(d.chat(slot).turn_access_pending());
+    assert_eq!(brief(&d.says(slot, &acknowledged(id))), ["keep"]);
+    assert_eq!(d.shell.settings().permissions.mode, PermissionMode::Bypass);
+    d.says(slot, r#"{"read":{"id":999999}}"#);
+    assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Bypass, false)));
+    assert_eq!(d.chat(other).active_permission(), Some((PermissionMode::Auto, false)));
+    assert!(!d.chat(slot).turn_access_pending());
+    d.act(Action::Show { slot: other });
+    assert_eq!(d.chat(other).turn_access_target(), Some(1));
+    let grant = d.act(Action::ConfirmFullAccess {
+        slot: other,
+        generation: 1,
+    });
+    let second = change_id(&grant, other, 1, true);
+    d.says(other, &acknowledged(second));
+    assert_eq!(d.chat(other).active_permission(), Some((PermissionMode::Bypass, false)));
+    d.act(Action::Show { slot });
+    let effects = d.act(Action::SetPermission(PermissionMode::Plan));
+    let revoke = change_id(&effects, slot, 1, false);
+    assert!(d.chat(slot).turn_access_pending());
+    assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Bypass, false)));
+    d.says(slot, &acknowledged(revoke));
+    assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Auto, false)));
+    assert_eq!(d.chat(other).active_permission(), Some((PermissionMode::Bypass, false)));
+    assert_eq!(d.shell.settings().permissions.mode, PermissionMode::Plan);
+
+    d.act(Action::Show { slot: other });
+    d.act(Action::Page(waja_app::shell::Page::Setup));
+    let settings = d.act(Action::SetPermission(PermissionMode::Auto));
+    assert!(!settings.iter().any(|e| matches!(
+        e,
+        Effect::Send {
+            message: ToWaja::TurnAccess { .. },
+            ..
+        }
+    )));
+    assert!(d.chat(other).has_turn_access());
+}
+
+#[test]
+fn turn_access_respects_host_and_process_policy() {
+    for restriction in ["manual", "always", "legacy", "disable", "deny"] {
+        let mut d = Drive::new();
+        let mut settings = d.shell.settings().clone();
+        match restriction {
+            "manual" => settings.permissions.mode = PermissionMode::Manual,
+            "always" => settings.permissions.always_ask = true,
+            "legacy" => settings.every = true,
+            "disable" => settings.permissions.disable_bypass = true,
+            _ => settings.permissions.deny_prompts = true,
+        }
+        d.shell = waja_app::shell::Shell::new(settings, crate::drive::WAJA.into());
+        let slot = with_access(&mut d, "a1", Mode::Build);
+        assert_eq!(d.chat(slot).turn_access_target(), None, "{restriction}");
+        assert!(d.act(Action::ConfirmFullAccess { slot, generation: 1 }).is_empty());
+    }
+}
+
+#[test]
+fn turn_access_holds_follow_ups_at_the_policy_selected_when_sent() {
+    let mut d = Drive::new();
+    let slot = with_access(&mut d, "a1", Mode::Build);
+    let id = change_id(&d.act(Action::ConfirmFullAccess { slot, generation: 1 }), slot, 1, true);
+    assert!(d.send(From::Window, "auto").is_empty());
+    assert_eq!(brief(&d.says(slot, &acknowledged(id))), ["keep"]);
+    assert!(d.send(From::Window, "full").is_empty());
+    assert_eq!(brief(&d.says(slot, DONE)), ["query chats", "message auto"]);
+    assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Auto, false)));
+    d.says(slot, TURN);
+    let effects = d.says(slot, DONE);
+    assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
+    let effects = d.gone(slot, None);
+    assert_eq!(brief(&effects), [format!("open a1 in {FOLDER}"), "message full".into()]);
+    assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Bypass, false)));
+}
+
+#[test]
+fn turn_access_requires_support_and_a_user_task_without_an_open_question() {
+    let mut d = Drive::new();
+    let old = d.working("a1");
+    assert_eq!(d.chat(old).turn_access_target(), None);
+    let plan = with_access(&mut d, "b2", Mode::Plan);
+    d.act(Action::Compose {
+        slot: Some(plan),
+        options: Compose::default(),
+    });
+    assert_eq!(d.chat(plan).turn_access_target(), None, "the submitted mode counts");
+    let slot = with_access(&mut d, "c3", Mode::Build);
+    d.says(
+        slot,
+        r#"{"ask":{"id":4,"step":1,"tool":"terminal","args":{},"cwd":"/work","reason":"change"}}"#,
+    );
+    assert!(d.act(Action::ConfirmFullAccess { slot, generation: 1 }).is_empty());
+    assert_eq!(d.chat(slot).asks[0].answered, None);
+    d.says(slot, r#"{"asked":{"id":4,"allow":"no"}}"#);
+    d.says(
+        slot,
+        r#"{"choice":{"id":8,"question":"Pick","options":[{"label":"A"},{"label":"B"}]}}"#,
+    );
+    assert_eq!(d.chat(slot).turn_access_target(), None);
+    d.says(slot, r#"{"chosen":{"id":8}}"#);
+    d.send(From::Window, "follow up");
+    assert_eq!(d.chat(slot).turn_access_target(), None);
+    let next = d.number(slot, "follow up");
+    d.says(slot, &format!(r#"{{"read":{{"id":{next}}}}}"#));
+    assert_eq!(d.chat(slot).turn_access_target(), Some(2));
+    assert!(d.act(Action::ConfirmFullAccess { slot, generation: 1 }).is_empty());
+    d.says(slot, DONE);
+    d.says(slot, r#"{"turn":{"why":"background"}}"#);
+    assert_eq!(d.chat(slot).turn_access_target(), None);
+}
+
+#[test]
+fn turn_access_ignores_refusals_cancellations_and_late_grants() {
+    for how in ["bad", "refused", "cancel", "done", "restart", "gone", "error"] {
+        let mut d = Drive::new();
+        let slot = with_access(&mut d, "a1", Mode::Build);
+        let id = change_id(&d.act(Action::ConfirmFullAccess { slot, generation: 1 }), slot, 1, true);
+        match how {
+            "bad" => {
+                d.says(slot, &format!(r#"{{"bad":{{"id":{id},"text":"no"}}}}"#));
+            }
+            "refused" => {
+                d.says(slot, &format!(r#"{{"reply":{{"id":{id},"code":1,"output":"no"}}}}"#));
+            }
+            "cancel" => {
+                let revoke = change_id(&d.act(Action::SetPermission(PermissionMode::Auto)), slot, 1, false);
+                assert!(d.says(slot, &acknowledged(id)).is_empty());
+                d.says(slot, &acknowledged(revoke));
+            }
+            "done" => {
+                d.says(slot, DONE);
+                d.says(slot, TURN);
+            }
+            "restart" => {
+                d.says(slot, &session("a1"));
+            }
+            "gone" => {
+                d.gone(slot, None);
+            }
+            _ => {
+                d.says(slot, r#"{"error":{"text":"Interrupted"}}"#);
+            }
+        }
+        assert!(d.says(slot, &acknowledged(id)).is_empty());
+        assert!(!d.chat(slot).turn_access_pending(), "{how}");
+        assert_eq!(d.shell.settings().permissions.mode, PermissionMode::Auto, "{how}");
+        assert_ne!(
+            d.chat(slot).active_permission(),
+            Some((PermissionMode::Bypass, false)),
+            "{how}"
+        );
     }
 }
 

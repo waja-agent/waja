@@ -2384,6 +2384,175 @@ fn permission_modes_gate_real_shells_and_inherit_without_grants() {
 }
 
 #[test]
+fn turn_access_requires_auto_and_respects_managed_restrictions() {
+    use waja_protocol::{PermissionMode, Permissions};
+    let t = begin(vec![], Some(answering));
+    let app = &t.app;
+    for policy in [None, Some(Approve::Changes), Some(Approve::All)] {
+        gate::set(app, policy);
+        assert!(!gate::set_turn_access(app, true));
+        assert!(gate::set_turn_access(app, false));
+    }
+    for mode in PermissionMode::ALL {
+        let p = Permissions {
+            mode,
+            ..Default::default()
+        };
+        gate::configure(app, p.clone());
+        assert_eq!(gate::set_turn_access(app, true), mode == PermissionMode::Auto);
+        assert_eq!(gate::argument(app), p.argument());
+        assert!(gate::set_turn_access(app, false));
+    }
+    for restriction in [
+        json!({"disableAutoMode":"disable"}),
+        json!({"disableBypassPermissionsMode":"disable"}),
+        json!({"alwaysAsk":true}),
+        json!({"denyInsteadOfPrompting":true}),
+    ] {
+        let p = Permissions::read(&json!({"defaultMode":"auto","permissions":restriction}));
+        gate::configure(app, p.clone());
+        assert!(!gate::set_turn_access(app, true), "{restriction}");
+        assert!(gate::set_turn_access(app, false));
+        assert_eq!(gate::argument(app), p.argument());
+    }
+    chat::end(app).unwrap();
+}
+
+#[test]
+fn turn_access_covers_local_edits_until_revoked_forgotten_or_reconfigured() {
+    let t = begin(vec![], Some(answering));
+    let app = &t.app;
+    gate::configure(app, Default::default());
+    let inherited = gate::argument(app);
+    run(async {
+        assert!(gate::set_turn_access(app, true));
+        for command in [
+            "touch ordinary",
+            "python3 - <<'PY'\nopen('first','w').write('one')\nPY",
+            r#"python3 -c "open('second','w').write('two')""#,
+        ] {
+            assert_eq!(
+                call(app, json!({"command":command})).await.unwrap().ok,
+                Some(true),
+                "{command}"
+            );
+        }
+        assert_eq!(gate::argument(app), inherited);
+        assert!(made(&t, "ordinary") && made(&t, "first") && made(&t, "second"));
+        for reset in ["revoke", "forget", "configure"] {
+            assert!(gate::set_turn_access(app, true));
+            match reset {
+                "revoke" => assert!(gate::set_turn_access(app, false)),
+                "forget" => gate::forget(app),
+                _ => gate::configure(app, Default::default()),
+            }
+            let result = call(app, json!({"command":"touch skipped"})).await.unwrap();
+            assert_eq!(result.ok, Some(false), "{reset}");
+            assert!(result.text.contains("Auto skipped"), "{reset}");
+            assert!(!made(&t, "skipped"));
+        }
+    });
+    assert!(asked(&t).is_empty());
+    chat::end(app).unwrap();
+}
+
+#[test]
+fn turn_access_never_overrides_required_reviews_or_protected_operations() {
+    use waja_protocol::Permissions;
+    let t = begin(vec![], Some(answering));
+    let app = &t.app;
+    std::fs::write(app.cwd().join("keep"), "original").unwrap();
+    gate::configure(app, Default::default());
+    assert!(gate::set_turn_access(app, true));
+    run(async {
+        for args in [
+            json!({"command":"rm keep"}),
+            json!({"command":"touch blocked && chmod 600 keep"}),
+            json!({"command":"env | grep -i google; touch blocked"}),
+            json!({"command":"cat .env"}),
+            json!({"command":"cat ../missing"}),
+            json!({"command":"sh -c 'touch blocked'"}),
+            json!({"command":"python3 - <<'PY'\nimport os\nos.remove('keep')\nPY"}),
+            json!({"input":"touch blocked"}),
+        ] {
+            let result = call(app, args.clone()).await.unwrap();
+            assert_eq!(result.ok, Some(false), "{args}");
+            assert!(result.text.contains("Auto skipped"), "{args}");
+        }
+        assert!(asked(&t).is_empty());
+        let policy = Permissions::read(&json!({"permissions":{"rules":[
+            {"action":"shell","resource":"mkdir *","effect":"ask"},
+            {"action":"shell","resource":"touch blocked","effect":"deny"}
+        ]}}));
+        gate::configure(app, policy.clone());
+        assert!(gate::set_turn_access(app, true));
+        assert_eq!(gate::argument(app), policy.argument());
+        for command in ["mkdir blocked", "pwd && touch blocked"] {
+            assert_eq!(call(app, json!({"command":command})).await.unwrap().text, REFUSED);
+        }
+        assert_eq!(asked(&t), [("mkdir blocked".into(), Reason::Review)]);
+        assert_eq!(
+            call(app, json!({"command":"touch ordinary"})).await.unwrap().ok,
+            Some(true)
+        );
+    });
+    assert!(made(&t, "keep") && made(&t, "ordinary") && !made(&t, "blocked"));
+    chat::end(app).unwrap();
+}
+
+#[test]
+fn turn_access_wakes_concurrent_classifiers_and_expires_on_new_message() {
+    #[derive(Default)]
+    struct Checks(std::cell::Cell<usize>);
+
+    fn setup(setup: &mut Setup) -> Result<()> {
+        answering(setup)?;
+        setup.before_async(&waja_ext::llm::COMPLETE, 0, |app, call| {
+            Box::pin(async move {
+                if call.args.tools.is_empty() {
+                    let checks = app.state::<Checks>();
+                    checks.0.set(checks.0.get() + 1);
+                    if checks.0.get() <= 2 {
+                        std::future::pending::<()>().await;
+                    }
+                }
+                Ok(())
+            })
+        });
+        Ok(())
+    }
+
+    let both = chat_tool_calls(&[
+        ("c1", "terminal", r#"{"command":"touch one","session":1}"#),
+        ("c2", "terminal", r#"{"command":"touch two","session":2}"#),
+    ]);
+    let mut replies = vec![both];
+    replies.extend(runs(&["touch three"]));
+    replies.push(chat_text("done"));
+    replies.extend(runs(&["touch four"]));
+    replies.extend([chat_text("ASK"), chat_text("done")]);
+    let t = begin(replies, Some(setup));
+    let app = &t.app;
+    gate::configure(app, Default::default());
+    run(async {
+        let grant = async {
+            until(|| app.state::<Checks>().0.get() == 2).await;
+            assert!(gate::set_turn_access(app, true));
+        };
+        let turn = tokio::time::timeout(Duration::from_secs(5), answer(app, "create one, two and three"));
+        let (result, ()) = tokio::join!(turn, grant);
+        assert_eq!(result.expect("grant wakes both checks"), Outcome::Done);
+        assert!(made(&t, "one") && made(&t, "two") && made(&t, "three"));
+        assert_eq!(app.state::<Checks>().0.get(), 2);
+        assert_eq!(answer(app, "create four").await, Outcome::Done);
+        assert_eq!(app.state::<Checks>().0.get(), 3);
+        assert!(!made(&t, "four"));
+    });
+    assert!(asked(&t).is_empty());
+    chat::end(app).unwrap();
+}
+
+#[test]
 fn permission_classifier_checks_actual_requests_and_requires_exact_allow() {
     for command in [
         "touch made",
