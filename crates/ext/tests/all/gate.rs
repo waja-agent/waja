@@ -24,6 +24,8 @@ use waja_util::{Error, Result, TempDir};
 use crate::agent::{answer, conversation, tool, until};
 use crate::support::{T, start};
 
+mod denials;
+
 fn object(value: Value) -> Settings {
     match value {
         Value::Object(map) => map,
@@ -3055,45 +3057,54 @@ fn local_python_edits_respect_restrictive_modes_and_shell_rules() {
 }
 
 #[test]
-fn auto_storage_checks_have_a_read_only_alternative_without_granting_shell_access() {
-    use waja_protocol::Permissions;
+fn auto_runs_storage_checks_in_the_terminal_and_refuses_unrelated_operations() {
     let t = begin(vec![], Some(answering));
     let app = &t.app;
-    let offered = || {
-        tools::list_tools(app)
-            .unwrap()
-            .iter()
-            .any(|tool| tool.name == "disk_usage")
-    };
-    assert!(!offered());
-    gate::configure(app, Permissions::default());
-    assert!(offered());
+    let home = TempDir::new("waja-home").unwrap();
+    app.set_env("HOME", home.path().to_str());
+    std::fs::write(app.cwd().join("file in project"), "only-a-size").unwrap();
+    std::fs::write(home.path().join("test-file"), "only-a-size").unwrap();
+    std::fs::write(home.path().join(".hidden-test-file"), "only-a-size").unwrap();
+    gate::configure(app, waja_protocol::Permissions::default());
     run(async {
         for command in [
-            "df -h / /System/Volumes/Data 2>/dev/null; echo '---'; du -sh ~ 2>/dev/null",
+            "df -h / 2>/dev/null; echo '---'; du -sh ~ 2>/dev/null",
             "du -sh ~/* ~/.* 2>/dev/null | sort -hr | head -30",
             "df -h . ; echo '---'; du -sh . ; echo '---'; du -sh .[!.]* * 2>/dev/null | sort -hr | head -30",
-            "touch side-effect && du -sh ../outside",
         ] {
             let result = call(app, json!({"command":command})).await.unwrap();
-            assert!(
-                matches!(result.prevented, Some(tools::Prevention::Blocked)),
-                "{command}: {}",
-                result.text
-            );
-            assert!(result.text.contains("disk_usage"), "{}", result.text);
+            assert_eq!(result.ok, Some(true), "{command}: {}", result.text);
+            assert!(result.prevented.is_none());
+            assert!(!result.text.contains("only-a-size"));
+            if command.starts_with("du") {
+                assert!(result.text.contains(".hidden-test-file"), "{}", result.text);
+                assert!(!result.text.lines().any(|s| s.ends_with("/..")));
+            }
         }
-        let invalid = tools::invoke(app, "disk_usage", object(json!({"path":"~/.ssh"})))
+        for command in [
+            "du -sh ~/absent 2>/dev/null | sort -hr | head -25",
+            "du -sh ~/absent/* 2>/dev/null | head -20",
+            "du -sh ~/absent 2>/dev/null | sort -hr; df -h /",
+        ] {
+            let r = call(app, json!({"command": command})).await.unwrap();
+            assert_eq!(r.ok, Some(false), "{command}: {}", r.text);
+            assert!(r.prevented.is_none() && r.text.contains("Disk check incomplete"));
+            assert!(!r.text.contains("file in project"));
+        }
+        let result = call(app, json!({"command":"touch side-effect && du -sh ../outside"}))
             .await
             .unwrap();
-        assert!(matches!(invalid.prevented, Some(tools::Prevention::Blocked)));
-        assert!(!invalid.text.contains(".ssh"));
+        assert!(
+            matches!(result.prevented, Some(tools::Prevention::Blocked)),
+            "{}",
+            result.text
+        );
         if cfg!(target_os = "macos") {
-            let du = call(app, json!({"command":"du -ah -d 1 . | sort -hr | head -40"}))
-                .await
-                .unwrap();
-            assert!(matches!(du.prevented, Some(tools::Prevention::Skipped)), "{}", du.text);
-            assert!(du.text.contains("du -h -d 1 ."));
+            for command in ["du -ah -d 1 . | sort -hr | head -40", "du -sh -d 1 ~"] {
+                let du = call(app, json!({"command":command})).await.unwrap();
+                assert!(matches!(du.prevented, Some(tools::Prevention::Skipped)), "{}", du.text);
+                assert!(du.text.contains("du -h -d 1 ."));
+            }
         }
         let local = call(app, json!({"command":"du -sh ."})).await.unwrap();
         assert_eq!(local.ok, Some(true));
@@ -3103,14 +3114,213 @@ fn auto_storage_checks_have_a_read_only_alternative_without_granting_shell_acces
         assert!(failure.prevented.is_none());
         assert!(asked(&t).is_empty() && !made(&t, "side-effect"));
     });
-    for policy in [
-        json!({"defaultMode":"manual"}),
-        json!({"defaultMode":"plan"}),
-        json!({"defaultMode":"auto","permissions":{"alwaysAsk":true}}),
-        json!({"defaultMode":"auto","permissions":{"rules":[{"action":"shell","resource":"*","effect":"deny"}]}}),
-    ] {
-        gate::configure(app, Permissions::read(&policy));
-        assert!(!offered(), "{policy}");
+    chat::end(app).unwrap();
+}
+
+const HOME_STORAGE: &str =
+    "cd ~ && pwd && echo '---TOP LEVEL HOME---' && du -sh -- * .[!.]* 2>/dev/null | sort -hr | head -25";
+
+#[test]
+fn home_storage_follows_each_mode_and_does_not_move_the_shell() {
+    use waja_protocol::{PermissionMode as M, Permissions};
+
+    assert_eq!(judged(HOME_STORAGE), Some(Reason::Secret));
+    for mode in M::ALL {
+        let t = begin(vec![], Some(answering));
+        let app = &t.app;
+        let home = TempDir::new("waja-test-home").unwrap();
+        app.set_env("HOME", home.path().to_str());
+        gate::configure(
+            app,
+            Permissions {
+                mode,
+                ..Default::default()
+            },
+        );
+        let helpers = matches!(mode, M::Auto | M::Bypass);
+        let tools = tools::list_tools(app).unwrap();
+        assert!(tools.iter().all(|t| t.name != "disk_usage"));
+        assert_eq!(tools.iter().any(|t| t.name == "env_status"), helpers, "{mode:?}");
+        std::fs::write(home.path().join(".hidden-file"), "private-payload").unwrap();
+        std::fs::write(home.path().join("visible-file"), "private-payload").unwrap();
+        let sections = waja_ext::agent::sections(app).unwrap();
+        assert_eq!(sections.iter().any(|(k, _)| k == "storage"), helpers);
+        assert!(sections.iter().any(|(k, _)| k == "permission_mode"));
+        run(async {
+            let before = call(app, json!({"command":"pwd"})).await.unwrap();
+            let result = call(app, json!({"command":HOME_STORAGE})).await.unwrap();
+            if helpers {
+                assert_eq!(result.ok, Some(true), "{mode:?}: {}", result.text);
+                assert!(
+                    result.text.contains("TOP LEVEL HOME")
+                        && result.text.contains(".hidden-file")
+                        && result.text.contains("visible-file"),
+                    "{}",
+                    result.text
+                );
+                assert!(!result.text.contains("private-payload"));
+            } else {
+                assert!(
+                    matches!(result.prevented, Some(tools::Prevention::Blocked)),
+                    "{mode:?}: {}",
+                    result.text
+                );
+            }
+            assert_eq!(
+                asked(&t).len(),
+                usize::from(matches!(mode, M::Manual | M::AcceptEdits)),
+                "{mode:?}"
+            );
+            let after = call(app, json!({"command":"pwd"})).await.unwrap();
+            assert_eq!(before.text, after.text);
+            assert_eq!(after.ok, Some(true));
+        });
+        chat::end(app).unwrap();
     }
+}
+
+#[test]
+fn startup_and_live_full_access_use_narrow_probes_and_keep_sensitive_actions_protected() {
+    use waja_protocol::{PermissionMode as M, Permissions};
+
+    for mode in [M::Auto, M::Bypass] {
+        let t = begin(vec![], Some(answering));
+        let app = &t.app;
+        let home = TempDir::new("waja-home").unwrap();
+        app.set_env("HOME", home.path().to_str());
+        std::fs::write(home.path().join("sample"), "unprinted").unwrap();
+        app.set_env("SERVICE_TOKEN", Some("dummy-marker-never-print"));
+        gate::configure(
+            app,
+            Permissions {
+                mode,
+                ..Default::default()
+            },
+        );
+        if mode == M::Auto {
+            assert!(gate::set_turn_access(app, true));
+        }
+        run(async {
+            for command in [
+                HOME_STORAGE,
+                "df -h /",
+                "(du -sh -- ~/* ~/.[!.]* 2>/dev/null | sort -hr | head -25)",
+                "du -sh ~/* ~/.* 2>/dev/null | sort -hr | head -30",
+            ] {
+                let r = call(app, json!({"command":command})).await.unwrap();
+                assert_eq!(r.ok, Some(true), "{command}: {}", r.text);
+                assert!(!r.text.contains("unprinted"));
+            }
+            for command in ["env | grep -i SERVICE_TOKEN", "printenv SERVICE_TOKEN"] {
+                let r = call(app, json!({"command":command})).await.unwrap();
+                assert!(
+                    matches!(r.prevented, Some(tools::Prevention::Blocked)),
+                    "{command}: {}",
+                    r.text
+                );
+                assert!(
+                    r.text.contains("Full access") && r.text.contains("env_status") && !r.text.contains("dummy-marker"),
+                    "{command}: {}",
+                    r.text
+                );
+            }
+            let presence = tools::invoke(app, "env_status", object(json!({"name":"SERVICE_TOKEN"})))
+                .await
+                .unwrap();
+            assert_eq!(presence.text, "Set in this Waja session.");
+            assert!(asked(&t).is_empty());
+            assert_eq!(call(app, json!({"command":"touch keep"})).await.unwrap().ok, Some(true));
+            for suffix in [
+                "rm keep",
+                "cat .env",
+                "touch unwanted",
+                "git push",
+                "sh -c 'touch unwanted'",
+            ] {
+                let command = format!("{HOME_STORAGE} && {suffix}");
+                let result = call(app, json!({"command":command})).await.unwrap();
+                assert_eq!(result.ok, Some(false));
+            }
+        });
+        assert_eq!(asked(&t).len(), if mode == M::Bypass { 5 } else { 0 });
+        assert!(made(&t, "keep") && !made(&t, "unwanted"));
+        chat::end(app).unwrap();
+    }
+}
+
+#[test]
+fn storage_read_never_supersedes_an_explicit_rule_or_always_ask() {
+    for (settings, prompts) in [
+        (json!({"alwaysAsk":true}), 1),
+        (
+            json!({"rules":[{"action":"shell","resource":"du *","effect":"ask"}]}),
+            1,
+        ),
+        (
+            json!({"rules":[{"action":"shell","resource":"du *","effect":"deny"}]}),
+            0,
+        ),
+    ] {
+        let t = begin(vec![], Some(answering));
+        let app = &t.app;
+        gate::configure(
+            app,
+            waja_protocol::Permissions::read(&json!({"defaultMode":"bypassPermissions","permissions":settings})),
+        );
+        assert!(!tools::list_tools(app).unwrap().iter().any(|t| t.name == "env_status"));
+        let result = run(async {
+            call(
+                app,
+                json!({"command":"du -sh ~/* ~/.* 2>/dev/null | sort -hr | head -30"}),
+            )
+            .await
+            .unwrap()
+        });
+        assert_eq!(result.text, REFUSED);
+        assert_eq!(asked(&t).len(), prompts);
+        chat::end(app).unwrap();
+    }
+}
+
+#[test]
+fn storage_pipeline_rejects_filter_files_redirection_scripts_and_nonstandard_executables() {
+    let t = begin(vec![], Some(answering));
+    let app = &t.app;
+    let home = TempDir::new("waja-readonly").unwrap();
+    app.set_env("HOME", home.path().to_str());
+    gate::configure(app, waja_protocol::Permissions::default());
+    std::fs::write(home.path().join("--files0-from=payload"), "do not read").unwrap();
+    std::fs::write(home.path().join("a file"), "literal content").unwrap();
+    std::fs::write(app.cwd().join("private"), "unrelated-data").unwrap();
+    run(async {
+        let scan = call(
+            app,
+            json!({"command": "cd ~ && du -sh * .[!.]* 2>/dev/null | sort -hr | head -n 25"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scan.ok, Some(true), "{}", scan.text);
+        assert!(scan.text.contains("--files0-from=payload") && scan.text.contains("a file"));
+        assert!(!scan.text.contains("literal content"));
+        for cmd in [
+            "(du -sh ~/.[!.]*); (touch changed)",
+            "(du -sh ~/.[!.]* && touch changed)",
+            "du -sh ~/.[!.]* | sort -o changed",
+            "du -sh ~/.[!.]* | head -n 2 private",
+            "du -sh ~/.[!.]* | tail private",
+            "du -sh ~/.[!.]* > changed",
+            "du -sh ~/.[!.]* | head -$(touch changed)",
+            "du --files0-from=private ~/.[!.]*",
+            "du -sh ~/.[!.]* ; cat private",
+            "/tmp/du -sh ~/.[!.]*",
+            "du -sh ~/.[!.]* && du -sh ~/.npmrc",
+        ] {
+            let r = call(app, json!({"command":cmd})).await.unwrap();
+            assert!(r.prevented.is_some(), "{cmd}: {}", r.text);
+            assert!(!r.text.contains("unrelated-data"));
+        }
+    });
+    assert!(!made(&t, "changed"));
+    assert!(asked(&t).is_empty());
     chat::end(app).unwrap();
 }

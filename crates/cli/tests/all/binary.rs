@@ -1274,6 +1274,89 @@ fn desktop_permission_options_reach_the_real_tool_and_keep_rule_spaces() {
 }
 
 #[test]
+fn full_access_runs_native_du_and_only_asks_once_for_a_refused_deletion() {
+    use serde_json::json;
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    use waja_protocol::StepState;
+
+    let machine = Machine::new();
+    let keep = machine.root().join("keep.txt");
+    std::fs::write(&keep, "original").unwrap();
+    let step = |id, command| {
+        let args = json!({"command":command}).to_string();
+        chat_tool_calls(&[(id, "terminal", &args)]).body
+    };
+    let (url, requests) = scripted(vec![
+        step(
+            "size",
+            "cd ~ && pwd && echo '---TOP LEVEL HOME---' && du -sh -- * .[!.]* 2>/dev/null | sort -hr | head -25",
+        ),
+        step("delete", "rm keep.txt"),
+        step("retry", "rm keep.txt"),
+        step("report", "echo continued"),
+        chat_text("done").body,
+    ]);
+    configure(&machine, &url);
+    let mut cmd = machine.waja(&os(&["--isolated", "pipe", "2", "approve=bypassPermissions"]));
+    cmd.current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(cmd);
+    session_id(front.next());
+    front.send(r#"{"message":{"id":1,"text":"Check storage, then report."}}"#);
+    let mut outcomes = Vec::new();
+    let mut prompts = 0;
+    loop {
+        match front.next().expect("turn finishes") {
+            FromWaja::Ask(q) => {
+                prompts += 1;
+                assert_eq!(outcomes, [StepState::Ok]);
+                assert_eq!(q.tool, "terminal");
+                assert_eq!(q.args["command"], "rm keep.txt");
+                assert_eq!(prompts, 1);
+                front.send(&json!({"answer":{"id":q.id,"allow":"no"}}).to_string());
+            }
+            FromWaja::Step(step) if step.state != StepState::Running => outcomes.push(step.state),
+            FromWaja::Done {} => break,
+            FromWaja::Error { text } => panic!("{text}"),
+            _ => {}
+        }
+    }
+    assert_eq!(front.close().0, Some(0));
+    assert_eq!(
+        outcomes,
+        [StepState::Ok, StepState::Blocked, StepState::Blocked, StepState::Ok]
+    );
+    assert_eq!(prompts, 1);
+    assert_eq!(std::fs::read_to_string(keep).unwrap(), "original");
+    let calls: Vec<_> = requests.try_iter().collect();
+    assert_eq!(calls.len(), 5);
+    for request in &calls {
+        let tools = request["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool["function"]["name"] == "terminal"));
+        assert!(tools.iter().all(|tool| tool["function"]["name"] != "disk_usage"));
+    }
+    let result = |index: usize| {
+        let message = calls[index]["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(message["role"], "tool");
+        message["content"].as_str().unwrap()
+    };
+    let sizes = result(1);
+    assert!(sizes.contains("---TOP LEVEL HOME---"), "{sizes}");
+    assert!(
+        sizes.lines().any(|line| {
+            let mut fields = line.split_whitespace();
+            fields
+                .next()
+                .is_some_and(|size| size.starts_with(|c: char| c.is_ascii_digit()))
+                && fields.next() == Some("keep.txt")
+        }),
+        "{sizes}"
+    );
+    assert!(result(4).contains("continued"));
+}
+
+#[test]
 fn auto_continues_after_a_sensitive_probe_without_blocking_or_leaking_values() {
     use serde_json::json;
     use waja_ai_replay::{chat_text, chat_tool_calls};

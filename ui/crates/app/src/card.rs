@@ -308,9 +308,6 @@ fn act(shell: &Shell, chat: &Chat, now: f64) -> Act {
         _ => (0, None),
     };
     let last = chat.items.iter().rev().filter_map(|item| match item {
-        Item::Step { tool, state, .. } if tool == "disk_usage" => {
-            Some((lang.text(words::DISK_USAGE).into(), mark(*state)))
-        }
         Item::Step { text, state, .. } => Some((line(text), mark(*state))),
         _ => None,
     });

@@ -143,7 +143,7 @@ pub(crate) fn options(app: &App) -> Compose {
 }
 
 fn reports(name: &str) -> bool {
-    matches!(name, "terminal" | "disk_usage" | "delegate" | "delegate_many")
+    matches!(name, "terminal" | "delegate" | "delegate_many")
 }
 
 // A hint for the provider, based only on the user's words. Never interpolate

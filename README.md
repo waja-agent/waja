@@ -162,7 +162,7 @@ Waja saves the selection on this Mac for new messages in all chats after the run
 | Accept edits | `acceptEdits` | Also allow simple local `mkdir`, `touch`, file `cp` and `mv`, and literal single-quoted `echo` writes. Paths with links, hidden names or shell expansions need review. |
 | Plan | `plan` | Only the recognized read-only commands run. Other tool calls are refused. This is separate from the Plan writing mode. |
 | Don’t ask | `dontAsk` | Run known reads and pre-approved actions. Refuse calls that would prompt. |
-| Full access | `bypassPermissions` | Skip most checks after explicit confirmation. Use only in an isolated environment. Waja still asks about recognized secrets and critical operations such as deletions. |
+| Full access | `bypassPermissions` | Confirm once for routine work. Use only in an isolated environment. Protected operations such as deletion or reading credentials can still require individual review. |
 
 The desktop file `~/Library/Application Support/Waja/settings.json` contains `defaultMode` and a `permissions` object. Close Waja before editing the file. Set `permissions.disableAutoMode` or `permissions.disableBypassPermissionsMode` to `"disable"` to hide the corresponding option and fall back to Manual if selected. Set `permissions.denyInsteadOfPrompting` to `true` to refuse calls needing approval. The optional `additionalDirectories` list takes absolute directory paths. The `allow` list accepts exact shell rules such as `"Bash(make test)"` in the working directory. Review these rules carefully. The **Always ask** setting requests approval even for ordinary reads.
 
@@ -170,13 +170,17 @@ These checks apply to chat tool invocations. They cannot constrain a program onc
 
 #### Working without interruptions
 
+In all modes, the agent handles routine, reversible choices within your request. It asks for a preference when you request a choice or a missing decision materially affects the result or safety. A reply to a question never grants tool permissions.
+
 In **Auto**, Waja checks the whole shell call before running any part of it. When a call cannot proceed, the agent receives the reason and guidance to try a narrower, permitted method or finish independent work. **Always ask** and explicit ask rules can still require a decision. Questions about what you want and macOS system permissions remain separate.
 
 The chat distinguishes three outcomes. **Skipped** covers an unconfirmed or unsupported operation that never started. **Blocked** means the user or a permission rule prevented execution. **Failed** indicates an error such as a nonzero command exit. Expand a group to see each outcome and the tool response. Waja records outcomes separately from the conversation sent to the provider.
 
-For a machine storage or cleanup assessment, Auto offers `disk_usage` with Always ask off and no custom shell rules. The tool takes no paths. It checks the startup data volume outside the project using filesystem metadata and reports available capacity and estimated allocated sizes in fixed categories. It sends no filenames or file contents. Scans exclude symlinks and separate mounts, count hard-linked files once and flag partial results for inaccessible entries or scan limits (four minutes, 12 million entries or 96 directory levels). Sizes are estimates. Shared blocks, snapshots and permissions can affect them. Review candidates before deleting anything. This tool cannot delete files or grant shell access.
+Auto and Full access run read-only disk checks through the terminal, including outside the project. With **Always ask** off and no custom shell rules, commands such as `df -h / ~` and `du -sh -- ~/* ~/.[!.]* 2>/dev/null | sort -hr | head -25` run without an approval card. Waja checks the complete sequence and runs supported commands in a clean subshell, so `cd ~` leaves the next command in its original folder. Terminal output can include filenames and paths sent to the model. Inaccessible folders, snapshots and shared blocks can affect reported sizes. Review candidates before deleting anything.
 
-For example, combining an environment dump with a folder listing can block both. The agent can check one exact uppercase variable name with `env_status` and list the directory separately. The tool reports only whether the value is nonempty in the Waja session. It does not list variables, read credential files or return values. It is available in Auto with Always ask off and no custom shell rules.
+For example, combining an environment dump with a folder listing can block both. The agent can check one exact uppercase variable name with `env_status` and list the directory separately. The tool reports only whether the value is nonempty in the Waja session. It does not list variables, read credential files or return values. It is available in Auto and Full access with Always ask off and no custom shell rules.
+
+A presence check such as `printenv SERVICE_TOKEN` is redirected to `env_status` without exposing the value. Adding a deletion, file read, write redirect or script to a storage check makes the combined command ineligible for automatic disk inspection.
 
 For a local site preview, Waja directs the agent to use a separate terminal session with `background=true`, bind the server to `127.0.0.1`, serve only the requested public subdirectory and verify the URL from another session. In Auto and Full access, an uninspectable detached launch with `nohup` or `&` is skipped as a whole and the agent gets instructions for the supported workflow. Always ask and shell rules still take precedence. A site outside the allowed folders requires separate access.
 
@@ -184,11 +188,13 @@ For a local site preview, Waja directs the agent to use a separate terminal sess
 
 The [approval card](ui/shots/window-asks-dark.png) shows the active permission mode. **Allow once** covers just the displayed step. **Allow for this task** covers routine steps in the same agent until the turn ends, you stop it or a new request enters the conversation. The grant does not change the saved mode or extend to other agents.
 
+Denying a prompt also refuses identical retries in that task, including simultaneous duplicates. A change of tool, arguments, working directory or review reason requires a fresh decision. The next task starts with a clean slate. **Allow once** never carries over to another call. **Always ask** and matching explicit ask rules still apply to each call.
+
 For inline Python edits, Waja recognizes a standalone, quoted here-document run from the project root, optionally preceded by `cd` to that root. It checks literal filenames in `open()` calls and a small set of text operations. Auto submits each recognized edit to the classifier and can also check a single quoted `python3 -c` text edit. Run verification in a separate call. Full access covers both forms of recognized local text edits, whether selected before sending or confirmed during an Auto task. In Manual and Accept edits, the first matching here-document requires a decision. Select **Allow for this task** on that card to include subsequent matching here-documents in the same task. Ordinary task approvals alone do not grant this access. Always ask, custom shell rules, ambiguous scripts and protected operations keep their separate checks. Only approve scripts you trust. Python runs with your account’s permissions.
 
 #### Commands that need a separate decision
 
-The desktop checks every visible shell subcommand, including pipelines and `&&` lists, before the read shortcut, Auto classifier, saved permissions or a grant for the rest of the turn. The permission card shows why a command needs review. Interactive approvals for protected calls cover one call only. Auto skips protected calls unless you configured a prompt. Plan and Don’t ask refuse them, as does `denyInsteadOfPrompting`. Full access set at the start still asks about these protected calls, with the exception for skipped detached launches described above.
+The desktop checks every visible shell subcommand, including pipelines and `&&` lists, before the read shortcut, Auto classifier, saved permissions or a grant for the rest of the turn. The permission card shows why a command needs review. Interactive approvals for protected calls cover one call only. Auto skips protected calls unless you configured a prompt. Plan and Don’t ask refuse them, as does `denyInsteadOfPrompting`. Full access set at the start still asks about these protected calls, except for the non-executing alternatives described above.
 
 | Reason | Examples |
 |---|---|

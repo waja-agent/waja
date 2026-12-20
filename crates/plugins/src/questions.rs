@@ -187,8 +187,8 @@ pub(crate) fn tool() -> Tool {
     Tool {
         name: "ask_user".into(),
         description: concat!(
-            "Use this interactive question whenever the user asks to choose, or you need a material ",
-            "preference to continue. Offer 2–9 distinct options with short descriptions in the user's ",
+            "Ask only for a choice the user requested or a material decision you cannot infer. ",
+            "Choose reasonable defaults for reversible details. Do not repeat a question. Offer 2–9 distinct options with short descriptions in the user's ",
             "language. The UI adds labels for recommended and multiple automatically. ",
             "Set multiple for independent choices. Ask one question alone, then wait for the reply. ",
             "Never request secrets or tool permissions. Answer straightforward requests directly."

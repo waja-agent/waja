@@ -38,6 +38,42 @@ pub(super) fn setup(setup: &mut Setup) {
     });
 }
 
+/// A search for a setting can expose all the matching values. Offer a
+/// presence check instead, without executing any of the original pipeline.
+pub(super) fn probe(command: &str) -> bool {
+    if command.len() > 65536 {
+        return false;
+    }
+    let Some(parts) = super::commands(command.trim()) else {
+        return false;
+    };
+    let [first, rest @ ..] = parts.as_slice() else {
+        return false;
+    };
+    let [name, args @ ..] = first.words.as_slice() else {
+        return false;
+    };
+    let executable = name.text.strip_prefix("/usr/bin/").unwrap_or(&name.text);
+    let query = match executable {
+        "env" => args.is_empty() && !rest.is_empty(),
+        "printenv" => matches!(args, [key] if valid(&key.text)) || (args.is_empty() && !rest.is_empty()),
+        _ => false,
+    };
+    query
+        && if rest.is_empty() {
+            first.end.is_empty()
+        } else {
+            first.end == "|"
+                && rest.iter().all(|part| {
+                    matches!(part.end, "|" | "")
+                        && matches!(
+                            part.words.first().map(|w| w.text.as_str()),
+                            Some("grep" | "rg" | "head" | "cut" | "sort")
+                        )
+                })
+        }
+}
+
 fn valid(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && !name.as_bytes()[0].is_ascii_digit()

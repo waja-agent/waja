@@ -45,9 +45,9 @@ fn description(mode: Mode, en: bool) -> (&'static str, &'static str) {
         Mode::Auto => (
             "Auto",
             if en {
-                "Check actions against your request. Skip unapproved steps and keep working."
+                "Check actions and skip unapproved steps. Allow read-only disk checks with df and du."
             } else {
-                "ตรวจแต่ละขั้นตามคำขอของคุณ ข้ามขั้นที่ไม่ผ่านแล้วทำงานต่อโดยไม่รอยืนยัน"
+                "ตรวจตามคำขอ ข้ามขั้นที่ไม่ผ่านแล้วทำงานต่อ ใช้ df และ du ตรวจพื้นที่ดิสก์แบบอ่านอย่างเดียวได้"
             },
         ),
         Mode::DontAsk => (
@@ -61,9 +61,9 @@ fn description(mode: Mode, en: bool) -> (&'static str, &'static str) {
         Mode::Bypass => (
             "Full access",
             if en {
-                "Skip most checks. Use only in an isolated environment."
+                "Run routine tasks without asking again. Use only in an isolated environment."
             } else {
-                "ข้ามการตรวจส่วนใหญ่ ใช้เฉพาะในระบบแยกเท่านั้น"
+                "ทำงานทั่วไปโดยไม่ถามซ้ำ ใช้เฉพาะในระบบแยกเท่านั้น"
             },
         ),
     }
@@ -273,14 +273,14 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El, live: bool) -> El {
     let rule = || el().w_full().h(1.).fill(on.line);
     let blue = Color::srgb(if on.kit.dark { 0x63bcff } else { 0x0065aa });
     let intro = if en {
-        "Waja can run commands, access the internet and change files across this computer without asking each time."
+        "Once you confirm, Waja can run routine commands, use the internet and edit files without asking again."
     } else {
-        "Waja จะรันคำสั่ง ใช้อินเทอร์เน็ต และแก้ไฟล์ในเครื่องได้โดยไม่ต้องถามทุกครั้ง"
+        "เมื่อยืนยันแล้ว Waja จะรันคำสั่งทั่วไป ใช้อินเทอร์เน็ต และแก้ไฟล์ได้โดยไม่ถามซ้ำ"
     };
     let risk = if en {
-        "Untrusted instructions could cause data loss or expose private information. Protected actions still require review."
+        "Use only in an isolated environment. Untrusted instructions can cause data loss or expose private information."
     } else {
-        "คำสั่งแฝงอาจทำให้ข้อมูลสูญหายหรือรั่วไหลได้ คำสั่งที่ระบบป้องกันไว้ยังต้องตรวจสอบก่อน"
+        "ใช้เฉพาะในระบบแยกเท่านั้น คำสั่งแฝงอาจทำให้ข้อมูลสูญหายหรือรั่วไหลได้"
     };
     let sections = col()
         .w_full()
@@ -297,9 +297,9 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El, live: bool) -> El {
                 "ไฟล์และโฟลเดอร์"
             },
             if en {
-                "Read, create, edit or upload files outside the project."
+                "Use df and du for read-only disk checks. Access to secrets or writes outside the project may need approval or be blocked."
             } else {
-                "อ่าน สร้าง แก้ไข หรืออัปโหลดไฟล์นอกโฟลเดอร์โปรเจกต์"
+                "ใช้ df และ du ตรวจพื้นที่ดิสก์แบบอ่านอย่างเดียว การเข้าถึงข้อมูลลับหรือเขียนไฟล์นอกโปรเจกต์อาจต้องขออนุญาตหรือถูกบล็อก"
             },
         ))
         .child(rule())
@@ -312,9 +312,9 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El, live: bool) -> El {
                 "คำสั่งเทอร์มินัล"
             },
             if en {
-                "Run programs, install software and change settings."
+                "Destructive commands or commands Waja can’t inspect may need approval or be blocked."
             } else {
-                "รันโปรแกรม ติดตั้งซอฟต์แวร์ และเปลี่ยนการตั้งค่า"
+                "คำสั่งที่อาจทำลายข้อมูลหรือที่ Waja ตรวจสอบไม่ได้อาจต้องขออนุญาตหรือถูกบล็อก"
             },
         ))
         .child(rule())

@@ -345,7 +345,6 @@ fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>) -> El {
                 } => Some(
                     match tool.as_str() {
                         "terminal" => lang.text("รอผลจาก Shell"),
-                        "disk_usage" => lang.text(words::CHECKING_DISK_USAGE),
                         "delegate" | "delegate_many" => lang.text("กำลังมอบงานให้ทีม"),
                         _ => lang.text("กำลังใช้เครื่องมือ"),
                     }
@@ -546,7 +545,6 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
         };
         let name = match tool.as_str() {
             "terminal" => "Shell".into(),
-            "disk_usage" => lang.text(words::DISK_USAGE).into(),
             "" => lang.text("เครื่องมือ").into(),
             _ => parts::honest(&tool.chars().take(60).collect::<String>()),
         };
@@ -567,12 +565,7 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
             })
             .child(small(name, on.mute).truncate().shrink())
             .children((!open).then(|| {
-                let preview = if tool == "disk_usage" && text == tool {
-                    lang.text("อ่านอย่างเดียว")
-                } else {
-                    text
-                };
-                let first = preview
+                let first = text
                     .lines()
                     .next()
                     .unwrap_or_default()

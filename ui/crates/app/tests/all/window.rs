@@ -672,20 +672,20 @@ fn saved_permission_outcomes_preserve_recorded_states_and_recognize_legacy_denia
 }
 
 #[test]
-fn disk_usage_has_a_localized_activity_name() {
+fn disk_checks_show_the_shell_commands_that_ran() {
     let (mut w, slot) = Window::working();
     w.says(
         slot,
-        r#"{"step":{"id":1,"state":"running","tool":"disk_usage","text":"disk_usage"}}"#,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"df -h /"}}
+        {"step":{"id":1,"state":"ok","output":"Free space 12 GiB"}}
+        {"step":{"id":2,"state":"running","tool":"terminal","text":"du -sh ."}}
+        {"step":{"id":2,"state":"ok","output":"4 MiB"}}"#,
     );
-    assert!(w.says_it(words::CHECKING_DISK_USAGE));
+    assert!(w.has_button("รัน 2 คำสั่ง"));
     w.act(Action::SetLanguage(waja_app::language::Language::English));
     w.settle();
-    assert!(w.says_it("Checking disk usage"));
-    w.says(slot, r#"{"step":{"id":1,"state":"ok","output":"Free space 12 GiB"}}"#);
-    assert!(w.has_button("Disk usage"), "{:?}", w.texts());
-    w.button("Disk usage");
-    assert!(w.says_it("Disk usage") && w.says_it("Read-only") && w.says_it("Done"));
+    w.button("Ran 2 commands");
+    assert!(w.says_it("Shell") && w.says_it("df -h /") && w.says_it("du -sh ."));
 }
 
 #[test]

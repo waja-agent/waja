@@ -3,22 +3,91 @@ use super::{ASK, Allow, PermissionMode as Mode, Permissions, Question, Reason, S
 use crate::{agent, llm};
 use serde_json::{Value, json};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Component, Path},
     rc::Rc,
     time::Duration,
 };
+use tokio::sync::Mutex;
 use waja_core::App;
 use waja_util::{Error, Result};
 
-async fn ask(app: &App, q: Question) -> Result<Allow> {
-    ASK.call(app, q, |_, _| Box::pin(async { Ok(Allow::No) })).await
+struct Prompt {
+    question: Question,
+    denied: Mutex<bool>,
 }
 
-pub(super) async fn decide(app: &App, q: Question, policy: Option<&Permissions>, automatic: bool) -> Result<Allow> {
+#[derive(Default)]
+struct Denials(RefCell<Vec<Rc<Prompt>>>);
+
+pub(super) fn forget(app: &App) {
+    app.state::<Denials>().0.borrow_mut().clear();
+}
+
+async fn ask(app: &App, q: Question, refused: &Cell<bool>) -> Result<Allow> {
+    let unanswered = Cell::new(false);
+    let answer = ASK
+        .call(app, q, |_, _| {
+            unanswered.set(true);
+            Box::pin(async { Ok(Allow::No) })
+        })
+        .await;
+    refused.set(matches!(answer, Ok(Allow::No)) && !unanswered.get());
+    answer
+}
+
+pub(super) async fn decide(
+    app: &App,
+    q: Question,
+    policy: Option<&Permissions>,
+    automatic: bool,
+    required: bool,
+) -> Result<Allow> {
+    let refused = Cell::new(false);
     let Some(p) = policy else {
-        return ask(app, q).await;
+        return ask(app, q, &refused).await;
     };
+    let evaluate = |q| evaluate(app, q, p, automatic, &refused);
+    if automatic || p.always_ask || required || p.deny_prompts || p.mode == Mode::DontAsk {
+        return evaluate(q).await;
+    }
+    // Share a pending decision only for identical calls. Step IDs change on a
+    // retry and the front end already removed the display-only progress text.
+    let denials = app.state::<Denials>();
+    let decision = {
+        let mut entries = denials.0.borrow_mut();
+        if let Some(slot) = entries.iter().find(|slot| {
+            let prev = &slot.question;
+            prev.tool == q.tool && prev.reason == q.reason && prev.cwd == q.cwd && prev.args == q.args
+        }) {
+            slot.clone()
+        } else {
+            let slot = Rc::new(Prompt {
+                question: q.clone(),
+                denied: Mutex::new(false),
+            });
+            entries.push(slot.clone());
+            slot
+        }
+    };
+    let mut denied = decision.denied.lock().await;
+    if *denied {
+        return Ok(Allow::No);
+    }
+    // Re-evaluate task grants after waiting. An explicit refusal of this
+    // exact call still wins over a later, broader grant for another command.
+    let answer = evaluate(q).await;
+    // Never reuse a grant, hook error or lack of an interactive answer. Keep
+    // the slot while identical calls are waiting for their own prompt.
+    if refused.get() {
+        *denied = true;
+    } else if Rc::strong_count(&decision) == 2 {
+        denials.0.borrow_mut().retain(|slot| !Rc::ptr_eq(slot, &decision));
+    }
+    answer
+}
+
+async fn evaluate(app: &App, q: Question, p: &Permissions, automatic: bool, refused: &Cell<bool>) -> Result<Allow> {
     let command = string(&q.args, "command");
     let terminal = q.tool == "terminal";
     let background = flag(&q.args, "background");
@@ -39,7 +108,7 @@ pub(super) async fn decide(app: &App, q: Question, policy: Option<&Permissions>,
         return if p.mode == Mode::Bypass || state.project_scripts.get() {
             Ok(Allow::Once)
         } else {
-            ask(app, q).await
+            ask(app, q, refused).await
         };
     }
     if !critical && (!p.always_ask || state.allowed.get()) {
@@ -89,7 +158,7 @@ pub(super) async fn decide(app: &App, q: Question, policy: Option<&Permissions>,
     if automatic || p.deny_prompts || p.mode == Mode::DontAsk {
         return Ok(Allow::No);
     }
-    let answer = ask(app, q).await?;
+    let answer = ask(app, q, refused).await?;
     // Critical operations always require a separate confirmation.
     Ok(if critical && answer == Allow::Turn {
         Allow::Once

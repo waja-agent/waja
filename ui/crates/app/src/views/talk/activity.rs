@@ -137,9 +137,6 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
     let team = steps
         .iter()
         .all(|item| matches!(item, Item::Step {tool, ..} if matches!(tool.as_str(), "delegate" | "delegate_many")));
-    let disk = steps
-        .iter()
-        .all(|item| matches!(item, Item::Step {tool, ..} if tool == "disk_usage"));
     let unconfirmed = steps.iter().any(|step| {
         matches!(
             step,
@@ -151,13 +148,6 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
     });
     let label = if waiting {
         lang.text(words::STEP_WAITS).into()
-    } else if disk {
-        lang.text(if running {
-            words::CHECKING_DISK_USAGE
-        } else {
-            words::DISK_USAGE
-        })
-        .into()
     } else if team {
         match (lang.english(), running) {
             (true, true) => "Delegating to agents",
@@ -198,8 +188,6 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
         &icons::BOT
     } else if shell {
         &icons::RUN
-    } else if disk {
-        &icons::METER
     } else {
         &icons::GRID
     };

@@ -82,7 +82,11 @@ fn path_check(roots: &[PathBuf], cwd: &Path, arg: &str) -> Option<Reason> {
     if relative.components().any(|c| c == Component::ParentDir) {
         return Some(Reason::External);
     }
-    let relative = relative.to_string_lossy().to_lowercase();
+    protected(&relative.to_string_lossy())
+}
+
+pub(super) fn protected(path: &str) -> Option<Reason> {
+    let relative = path.to_lowercase();
     if secret(&relative)
         || relative.split('/').any(|name| {
             matches!(
