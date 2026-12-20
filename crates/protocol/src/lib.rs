@@ -32,6 +32,7 @@ pub enum FromWaja {
         text: String,
     },
     Step(Step),
+    Agent(Agent),
     Ask(Ask),
     Asked {
         id: u64,
@@ -96,6 +97,19 @@ pub struct Step {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Agent {
+    pub id: u64,
+    pub parent: Option<u64>,
+    pub depth: u64,
+    pub limit: u64,
+    pub phase: String,
+    pub role: Option<String>,
+    pub task: Option<String>,
+    pub tool: Option<String>,
+    pub worktree: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
     pub id: u64,
     pub step: Option<u64>,
@@ -156,6 +170,7 @@ const FROM_KINDS: &[&str] = &[
     "delta",
     "assistant",
     "step",
+    "agent",
     "ask",
     "asked",
     "queued",
@@ -327,6 +342,17 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
             text: some_text(kind, o, "text")?,
             took: some(o, "took", Value::as_f64, "a number", kind)?,
             output: some_text(kind, o, "output")?,
+        }),
+        "agent" => FromWaja::Agent(Agent {
+            id: number(kind, o, "id")?,
+            parent: some_number(kind, o, "parent")?,
+            depth: number(kind, o, "depth")?,
+            limit: number(kind, o, "limit")?,
+            phase: text(kind, o, "phase")?,
+            role: some_text(kind, o, "role")?,
+            task: some_text(kind, o, "task")?,
+            tool: some_text(kind, o, "tool")?,
+            worktree: some_text(kind, o, "worktree")?,
         }),
         "ask" => FromWaja::Ask(Ask {
             id: number(kind, o, "id")?,
@@ -513,6 +539,18 @@ pub fn encode_from(message: &FromWaja) -> String {
             put_some(&mut o, "took", &s.took);
             put_some(&mut o, "output", &s.output);
             "step"
+        }
+        FromWaja::Agent(a) => {
+            put(&mut o, "id", a.id);
+            put_some(&mut o, "parent", &a.parent);
+            put(&mut o, "depth", a.depth);
+            put(&mut o, "limit", a.limit);
+            put(&mut o, "phase", a.phase.as_str());
+            put_some(&mut o, "role", &a.role);
+            put_some(&mut o, "task", &a.task);
+            put_some(&mut o, "tool", &a.tool);
+            put_some(&mut o, "worktree", &a.worktree);
+            "agent"
         }
         FromWaja::Ask(a) => {
             put(&mut o, "id", a.id);

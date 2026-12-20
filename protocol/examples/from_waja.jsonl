@@ -67,3 +67,6 @@
 {"usage":{"prompt_tokens":860,"completion_tokens":12,"total_tokens":872}}
 {"assistant":{"text":"มีไฟล์เดียวครับ"}}
 {"done":{}}
+{"agent":{"id":15,"parent":7,"depth":2,"limit":32,"phase":"start","role":"นักวิจัย","task":"ตรวจแหล่งข้อมูล"}}
+{"agent":{"id":15,"parent":7,"depth":2,"limit":32,"phase":"checkout","worktree":"/worktrees/abc"}}
+{"agent":{"id":15,"parent":7,"depth":2,"limit":32,"phase":"tool","tool":"terminal"}}

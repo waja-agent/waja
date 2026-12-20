@@ -38,6 +38,19 @@
             "text": { "type": "string" },
             "took": { "type": "number" },
             "output": { "type": "string" } } } } },
+        { "required": ["agent"], "properties": { "agent": {
+          "description": "Supervisor progress for an admitted worker. id and parent refer to leader step IDs in this turn. A missing parent means the leader. The start phase includes the assignment. The matching terminal step carries duration, final status and report.",
+          "type": "object", "required": ["id", "depth", "limit", "phase"],
+          "properties": {
+            "id": { "type": "integer" },
+            "parent": { "type": "integer" },
+            "depth": { "type": "integer", "description": "Worker level from 1 to 5" },
+            "limit": { "type": "integer", "description": "Current concurrency limit from 1 to 32" },
+            "phase": { "type": "string", "description": "start, checkout, model, writing, tool, approval, children, resume, retry or cleanup" },
+            "role": { "type": "string" },
+            "task": { "type": "string" },
+            "tool": { "type": "string" },
+            "worktree": { "type": "string" } } } } },
         { "required": ["ask"], "properties": { "ask": {
           "type": "object", "required": ["id", "tool", "args", "cwd", "reason"],
           "properties": {

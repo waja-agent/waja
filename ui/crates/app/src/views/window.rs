@@ -149,6 +149,11 @@ pub const SCENES: &[Scene] = &[
         s.voice.available = true;
     }),
     ("window-team", scenes::team),
+    ("window-dashboard", |s| {
+        scenes::new(s);
+        s.studio.page = Some(super::studio::View::Dashboard);
+        s.studio.dashboard.preview();
+    }),
     ("window-swarm", |s| {
         scenes::new(s);
         s.studio.page = Some(super::studio::View::Team);
@@ -285,6 +290,14 @@ impl Screen {
             } => Some(*slot),
             _ => None,
         };
+        if let Event::Incoming {
+            slot,
+            what: Incoming::Message(FromWaja::Turn { .. }),
+        } = &event
+            && self.shell.shown() == Some(*slot)
+        {
+            self.studio.dashboard = Default::default();
+        }
         let onboarding = self.shell.leads() && self.shell.missing().is_some();
         let from = match &event {
             Event::Incoming { slot, what } => Some((*slot, News::of(what), self.failed(*slot))),

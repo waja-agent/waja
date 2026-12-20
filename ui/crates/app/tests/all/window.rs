@@ -2916,3 +2916,86 @@ fn clipboard_in_voice_dictionary() {
     crate::clipboard::round_trip(&mut w.rt, "วาจา = Waja");
     assert!(w.did().is_empty());
 }
+
+#[test]
+fn dashboard_updates_the_selected_worker_by_step_across_nested_calls() {
+    let (mut w, slot) = Window::working();
+    w.button("Swarm Dashboard");
+    assert!(w.says_it("รอหัวหน้าทีม"));
+    w.says(
+        slot,
+        r#"{"step":{"id":3,"state":"running","tool":"delegate","text":"one"}}
+    {"agent":{"id":3,"depth":1,"limit":32,"phase":"start","role":"นักวิจัย","task":"ต้นทาง"}}
+    {"step":{"id":8,"state":"running","tool":"delegate","text":"two"}}
+    {"agent":{"id":8,"depth":1,"limit":32,"phase":"start","role":"นักวิจัย","task":"อีกสาขา"}}
+    {"agent":{"id":3,"depth":1,"limit":32,"phase":"children"}}
+    {"step":{"id":12,"state":"running","tool":"delegate","text":"three"}}
+    {"agent":{"id":12,"parent":3,"depth":2,"limit":32,"phase":"start","role":"นักวิจัย","task":"งานลูก"}}
+    {"agent":{"id":12,"parent":3,"depth":2,"limit":32,"phase":"checkout","worktree":"/tmp/worktrees/example"}}
+    {"agent":{"id":12,"parent":3,"depth":2,"limit":32,"phase":"approval","tool":"terminal"}}"#,
+    );
+    w.button("12 ดูงาน");
+    assert!(w.says_it("รออนุมัติ") && w.says_it("terminal"));
+    assert!(w.has_button("L1   #3  นักวิจัย") && !w.has_button("L1   #8  นักวิจัย"));
+    w.says(
+        slot,
+        r#"{"step":{"id":8,"state":"ok","output":"other-output"}}
+    {"agent":{"id":12,"parent":3,"depth":2,"limit":32,"phase":"writing"}}"#,
+    );
+    assert!(w.says_it("กำลังตอบ") && !w.says_it("other-output"));
+    w.says(
+        slot,
+        r#"{"step":{"id":12,"state":"failed","output":"child-error","took":1.2}}
+    {"agent":{"id":3,"depth":1,"limit":31,"phase":"model"}}"#,
+    );
+    assert!(w.says_it("child-error") && w.says_it("สูงสุด 31 ตัว"));
+    w.button("L1   #3  นักวิจัย");
+    assert!(w.has_button("L2   #12  นักวิจัย") && !w.says_it("child-error"));
+    w.says(slot, DONE);
+    assert!(w.says_it("หยุดแล้ว") && w.says_it("จบรอบ"));
+    w.button("มีปัญหา 2");
+    assert!(!w.says_it("อีกสาขา"));
+    w.says(slot, TURN);
+    assert!(!w.says_it("ต้นทาง") && w.says_it("รอหัวหน้าทีม"));
+    w.button("กลับแชท");
+    assert!(w.has_button("Swarm Dashboard"));
+}
+
+#[test]
+fn dashboard_supports_32_workers_and_five_levels_without_sending_anything() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("เก็บข้อความนี้ไว้");
+    w.button("Swarm Dashboard");
+    w.button("ดูตัวอย่าง 32 ตัว");
+    assert!(w.says_it("ไม่มีการเรียก API"));
+    for id in 1..=32 {
+        assert!(w.has_button(&format!("{id:02} ดูงาน")));
+    }
+    for (index, role) in ["หัวหน้าทีม", "นักวิจัย", "นักพัฒนา", "ผู้ตรวจสอบ", "นักวิเคราะห์"]
+        .iter()
+        .enumerate()
+    {
+        let id = index + 1;
+        assert!(w.has_button(&format!("L{id}   #{id}  {role}")));
+    }
+    w.button("32 ดูงาน");
+    assert!(w.says_it("#32  ผู้ตรวจสอบ  ·  L1"));
+    w.button("มีปัญหา 1");
+    assert!(w.says_it("ไม่พบข้อมูลสาขา"));
+    w.button("กลับแชท");
+    assert_eq!(w.rt.state.shell.draft(None), "เก็บข้อความนี้ไว้");
+    assert!(w.did().is_empty());
+}
+
+#[test]
+fn dashboard_narrow_opens_details_then_returns_to_the_list() {
+    let mut w = Window::new((360., 600.), vec![]);
+    w.button("ดูการทำงานของทีม");
+    w.button("ดูตัวอย่าง 32 ตัว");
+    assert!(w.says_it("สายการมอบงาน"));
+    w.button("กลับไปดูทุกงาน");
+    w.button("01 ดูงาน");
+    assert!(w.says_it("งานที่ได้รับ"));
+    w.button("กลับแชท");
+    assert!(w.did().is_empty());
+}

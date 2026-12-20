@@ -208,6 +208,32 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
         .children(mark)
         .child(title)
         .children(new.then(|| side::new(on, narrow)))
+        .children(
+            (narrow
+                || chat.is_some_and(|c| !c.swarm.workers.is_empty())
+                || s.shell.draft(s.shell.shown()).starts_with("@ทีม "))
+            .then(|| {
+                let active = chat.map_or(0, |c| c.swarm.workers.iter().filter(|w| w.active()).count());
+                let button = parts::button(
+                    on,
+                    Kind::Plain,
+                    if active == 0 {
+                        "ดูการทำงานของทีม".to_owned()
+                    } else {
+                        format!("Swarm · {active}")
+                    },
+                )
+                .small();
+                let button = if narrow || active == 0 {
+                    button.round(&super::dashboard::ICON)
+                } else {
+                    button.icon(&super::dashboard::ICON)
+                };
+                button
+                    .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(super::studio::View::Dashboard, tx))
+                    .build()
+            }),
+        )
         .children(menu.map(|id| sure::menu_button(on, &id)))
         .children((!narrow).then(|| {
             parts::button(on, Kind::Plain, "ไฟล์และเบราว์เซอร์")

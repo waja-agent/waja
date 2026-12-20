@@ -14,7 +14,7 @@ use waja_ext::{
     agent, chat, gate,
     tools::{self, Tool, ToolResult},
 };
-use waja_protocol::{FromWaja, ToWaja, decode_from, encode_to};
+use waja_protocol::{Agent, FromWaja, StepState, ToWaja, decode_from, encode_to};
 use waja_util::worktree::Repository;
 use waja_util::{Error, Result, child::Pipe, text::shorten};
 
@@ -151,7 +151,7 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
                 required: 1,
             })
             .collect();
-        team.batch(app, &root, 1, jobs).await?.text
+        team.batch(app, &root, None, 1, jobs).await?.text
     };
     let strategy = if plan.dynamic {
         "Use delegate or delegate_many to assign scoped work before answering. Choose the smallest useful number of workers based on complexity. Split large tasks into independent shards, repeating roles as needed."
@@ -293,7 +293,7 @@ fn delegate(app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>>
                 ));
             }
             let parent = chat::open_id(app).ok_or_else(|| Error::Runtime("No parent chat".into()))?;
-            let batch = team.batch(app, &parent, 1, jobs).await?;
+            let batch = team.batch(app, &parent, None, 1, jobs).await?;
             let mut result = ToolResult::text(batch.text);
             result.ok = Some(batch.ok);
             result
@@ -306,6 +306,7 @@ fn delegate(app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>>
 
 struct Work<'a> {
     parent: &'a str,
+    parent_step: Option<u64>,
     depth: usize,
     role: &'a str,
     task: &'a str,
@@ -336,10 +337,29 @@ fn summary(remaining: usize, concurrency: usize, mut reports: Vec<Value>) -> Str
 }
 
 impl Team {
+    // The supervisor owns these IDs. Child step numbers are process-local, and raw
+    // deltas, tool arguments and child outputs must never enter the leader's stream.
+    fn progress(&self, app: &App, work: &Work<'_>, phase: &str, tool: Option<&str>, tree: Option<&Path>) {
+        front::tell(app, || {
+            FromWaja::Agent(Agent {
+                id: work.step,
+                parent: work.parent_step,
+                depth: work.depth as u64,
+                limit: self.pool.limit() as u64,
+                phase: phase.into(),
+                role: (phase == "start").then(|| work.role.to_owned()),
+                task: (phase == "start").then(|| work.task.to_owned()),
+                tool: tool.map(|t| shorten(t, 80)),
+                worktree: tree.map(|p| p.display().to_string()),
+            })
+        });
+    }
+
     fn batch<'a>(
         &'a self,
         app: &'a App,
         parent: &'a str,
+        parent_step: Option<u64>,
         depth: usize,
         jobs: Vec<Job>,
     ) -> LocalBoxFuture<'a, Result<Batch>> {
@@ -357,6 +377,7 @@ impl Team {
                 let step = tools::start(app, &title, "delegate")?;
                 let mut work = Work {
                     parent,
+                    parent_step,
                     depth,
                     role,
                     task,
@@ -365,6 +386,7 @@ impl Team {
                     reached: depth,
                     completed: depth,
                 };
+                self.progress(app, &work, "start", None, None);
                 let result = self.run(app, &mut work, slot).await;
                 let ok = result.is_ok();
                 let report = result.unwrap_or_else(|error| error.to_string());
@@ -418,10 +440,12 @@ impl Team {
     async fn run(&self, app: &App, work: &mut Work<'_>, mut slot: Slot<'_>) -> Result<String> {
         let mut result = if let Some(repo) = &self.repo {
             let path = repo.checkout(app.home(), self.pool.stop()).await?;
+            self.progress(app, work, "checkout", None, Some(&path));
             let result = match repo.cwd(&path) {
                 Ok(cwd) => self.worker(app, work, &mut slot, &cwd).await,
                 Err(e) => Err(e),
             };
+            self.progress(app, work, "cleanup", None, None);
             match repo.remove_if_clean(&path).await {
                 Ok(true) => result,
                 cleanup => {
@@ -505,6 +529,7 @@ impl Team {
         let mut attempted = false;
         let mut reminded = false;
         let mut session = None;
+        let mut writing = false;
         let stop = self.pool.stop();
         loop {
             let line = tokio::select! {
@@ -524,8 +549,11 @@ impl Team {
                 }
                 attempted = true;
                 slot.park();
-                let result = self.batch(app, parent, work.depth + 1, jobs).await?;
+                self.progress(app, work, "children", None, None);
+                let result = self.batch(app, parent, Some(work.step), work.depth + 1, jobs).await?;
+                self.progress(app, work, "resume", None, None);
                 slot.resume().await?;
+                self.progress(app, work, "model", None, None);
                 work.reached = work.reached.max(result.reached);
                 work.completed = work.completed.max(result.completed);
                 pipe.write(relay::reply(id, &result.text)).await?;
@@ -534,6 +562,7 @@ impl Team {
             match decode_from(&line).map_err(Error::Runtime)? {
                 FromWaja::Session { id, protocol: 2, .. } if session.is_none() => {
                     session = Some(id);
+                    self.progress(app, work, "model", None, None);
                     let scope = if self.repo.is_some() {
                         "Work only inside your detached checkout. Other workers start from the same HEAD. Do not merge."
                     } else {
@@ -567,8 +596,26 @@ impl Team {
                     .await?;
                 }
                 FromWaja::Session { .. } => return Err(Error::Runtime("Unexpected worker session".into())),
+                FromWaja::Step(step) => {
+                    writing = false;
+                    if step.state == StepState::Running {
+                        self.progress(app, work, "tool", step.tool.as_deref(), None);
+                    } else {
+                        self.progress(app, work, "model", None, None);
+                    }
+                }
+                FromWaja::Waiting { .. } => {
+                    writing = false;
+                    self.progress(app, work, "retry", None, None);
+                }
+                FromWaja::Delta { .. } if !writing => {
+                    writing = true;
+                    self.progress(app, work, "writing", None, None);
+                }
                 FromWaja::Ask(mut ask) => {
+                    self.progress(app, work, "approval", Some(&ask.tool), None);
                     let id = ask.id;
+                    let tool = ask.tool.clone();
                     ask.step = Some(work.step);
                     ask.member = Some(work.step);
                     let allow = tokio::select! {
@@ -578,6 +625,17 @@ impl Team {
                     if allow == waja_protocol::Allow::No {
                         attempted = true; // Never reprompt after a denial.
                     }
+                    self.progress(
+                        app,
+                        work,
+                        if allow == waja_protocol::Allow::No {
+                            "model"
+                        } else {
+                            "tool"
+                        },
+                        Some(&tool),
+                        None,
+                    );
                     pipe.write(encode_to(&ToWaja::Answer { id, allow })).await?;
                 }
                 FromWaja::Assistant { text } => last = text,
@@ -589,6 +647,8 @@ impl Team {
                         )));
                     }
                     reminded = true;
+                    writing = false;
+                    self.progress(app, work, "model", None, None);
                     last.clear();
                     let text = format!(
                         "No child assignment was observed. You are at level {}. You must call delegate with agent {} and the original task to reach level {}. Do not simulate a result.",

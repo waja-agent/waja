@@ -623,9 +623,18 @@ fn subagent_approval_is_scoped_and_denial_reaches_only_the_child() {
     let Some(FromWaja::Step(step)) = front.next() else {
         panic!("no worker")
     };
-    let Some(FromWaja::Ask(ask)) = front.next() else {
-        panic!("no question")
+    let mut activity = Vec::new();
+    let ask = loop {
+        match front.next().unwrap() {
+            FromWaja::Agent(event) => {
+                assert_eq!(event.id, step.id);
+                activity.push(event.phase);
+            }
+            FromWaja::Ask(ask) => break ask,
+            other => panic!("{other:?}"),
+        }
     };
+    assert_eq!(activity.last().unwrap(), "approval");
     assert_eq!(ask.member, Some(step.id));
     assert_eq!(ask.tool, "terminal");
     front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":"no"}}).to_string());
@@ -707,14 +716,18 @@ fn swarm_stop_interrupts_active_members_and_the_queue() {
                 assert_eq!(text, "Interrupted");
                 stopped = true;
             }
-            FromWaja::Reply { .. } => {}
+            FromWaja::Reply { .. } | FromWaja::Agent(_) => {}
             other => panic!("{other:?}"),
         }
     }
     assert_eq!(front.close().0, Some(0));
 }
 
-fn approve_swarm(mut front: Front) -> Vec<waja_protocol::Step> {
+fn approve_swarm(front: Front) -> Vec<waja_protocol::Step> {
+    observe_swarm(front, &mut vec![])
+}
+
+fn observe_swarm(mut front: Front, events: &mut Vec<waja_protocol::Agent>) -> Vec<waja_protocol::Step> {
     let mut steps = vec![];
     loop {
         match front.next().expect("leader response") {
@@ -722,6 +735,7 @@ fn approve_swarm(mut front: Front) -> Vec<waja_protocol::Step> {
                 assert!(matches!(ask.tool.as_str(), "delegate" | "delegate_many" | "terminal"));
                 front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":"once"}}).to_string());
             }
+            FromWaja::Agent(event) => events.push(event),
             FromWaja::Step(step) => steps.push(step),
             FromWaja::Error { text } => panic!("{text}"),
             FromWaja::Done {} => break,
@@ -752,11 +766,38 @@ fn dynamic_swarm_chains_five_levels_with_one_slot_and_returns_each_report() {
         replies.push(waja_ai_replay::chat_text(&format!("report-{i}")).body);
     }
     let (url, requests) = scripted(replies);
-    let steps = approve_swarm(team_front(
-        &machine,
-        &url,
-        "อัตโนมัติ นักพัฒนา agents=1 depth=5 budget=6 worktree=shared",
-    ));
+    let mut events = vec![];
+    let steps = observe_swarm(
+        team_front(
+            &machine,
+            &url,
+            "อัตโนมัติ นักพัฒนา agents=1 depth=5 budget=6 worktree=shared",
+        ),
+        &mut events,
+    );
+    let starts = events.iter().filter(|e| e.phase == "start").collect::<Vec<_>>();
+    assert_eq!(starts.len(), 5);
+    let mut parent = None;
+    for (i, start) in starts.iter().enumerate() {
+        assert_eq!(start.parent, parent);
+        assert_eq!(start.depth, i as u64 + 1);
+        assert_eq!(start.limit, 1);
+        assert_eq!(start.task.as_deref(), Some("nested task"));
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.id == start.id && s.state == waja_protocol::StepState::Ok)
+        );
+        let phases = events
+            .iter()
+            .filter(|e| e.id == start.id)
+            .map(|e| e.phase.as_str())
+            .collect::<Vec<_>>();
+        assert!(phases.contains(&"model"));
+        assert_eq!(phases.contains(&"children"), i < 4);
+        assert_eq!(phases.contains(&"resume"), i < 4);
+        parent = Some(start.id);
+    }
     let mut requests = requests.try_iter().collect::<Vec<_>>();
     assert_eq!(requests.len(), 12, "{steps:?}");
     assert!(

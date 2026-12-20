@@ -115,6 +115,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
         )
         .child(start)
         .child(go("เอเจนต์", &icons::BOT, View::Agents))
+        .child(go("Swarm Dashboard", &super::dashboard::ICON, View::Dashboard))
         .child(go("เครื่องมือ", &icons::GRID, View::Abilities))
         .child(go("รูปลักษณ์", &icons::PALETTE, View::Design))
         .child(

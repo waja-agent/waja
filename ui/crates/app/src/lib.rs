@@ -16,6 +16,7 @@ mod past;
 pub mod port;
 mod program;
 pub mod shell;
+mod swarm;
 pub mod views;
 pub mod words;
 

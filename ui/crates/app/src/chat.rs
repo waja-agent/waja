@@ -49,6 +49,7 @@ pub struct Chat {
     pub cwd: String,
     pub from: From,
     pub items: Items,
+    pub(crate) swarm: crate::swarm::Run,
     pub work: Work,
     /// The last turn that the user began, with a message, the queue or going on. One that `waja`
     /// begins by itself takes nothing away from it. When the user ended it themselves there is
@@ -155,6 +156,7 @@ impl Chat {
             cwd,
             from,
             items: Items::default(),
+            swarm: Default::default(),
             work: Work::Idle,
             turn: None,
             asks: vec![],
@@ -556,7 +558,13 @@ impl Chat {
                 self.answers();
                 self.items.count();
             }
+            FromWaja::Agent(event) => {
+                if self.work != Work::Idle {
+                    self.swarm.update(event, way.now);
+                }
+            }
             FromWaja::Step(step) => {
+                self.swarm.finish(&step, way.now, self.work == Work::Stopping);
                 self.answers();
                 self.left |= step.state == StepState::Open;
                 let begins = self.items.step(step);
@@ -624,6 +632,7 @@ impl Chat {
         if self.work != Work::Idle {
             self.end(now); // no turn begins within another
         }
+        self.swarm = Default::default();
         self.reading = false;
         self.read_back = None;
         self.past.goes_on();
@@ -671,6 +680,7 @@ impl Chat {
 
     /// No turn runs, so nothing of one does.
     fn rest(&mut self, now: f64) {
+        self.swarm.stop(now);
         self.work = Work::Idle;
         if let Some(turn) = &mut self.turn {
             turn.ended.get_or_insert(now);

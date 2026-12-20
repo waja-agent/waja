@@ -1,5 +1,6 @@
 mod art;
 pub mod chat;
+mod dashboard;
 pub mod island;
 pub mod island_scenes;
 mod needs;

@@ -19,6 +19,7 @@ pub enum View {
     Abilities,
     Design,
     Team,
+    Dashboard,
 }
 const MODES: [&str; 3] = ["อัตโนมัติ", "พร้อมกัน", "ทีละคน"];
 const TREES: [&str; 3] = ["auto", "required", "shared"];
@@ -48,6 +49,7 @@ impl SwarmOptions {
 }
 #[derive(Default)]
 pub struct Studio {
+    pub dashboard: super::dashboard::Options,
     pub page: Option<View>,
     pub panel: Option<panel::Tab>,
     pub hide_side: bool,
@@ -78,6 +80,7 @@ impl Screen {
         if self.shell.page() != Page::Chat {
             self.act(Action::Page(Page::Chat), tx);
         }
+        self.studio.dashboard = Default::default();
         self.studio.page = Some(view);
         self.studio.panel = None;
         self.menu = None;
@@ -132,7 +135,7 @@ impl Screen {
     }
 }
 
-const PEOPLE: [(&str, &str); 6] = [
+pub(super) const PEOPLE: [(&str, &str); 6] = [
     ("นักวิเคราะห์", "แยกเป้าหมาย ขอบเขต และข้อกำหนดทางธุรกิจ"),
     ("หัวหน้าทีม", "วางลำดับงาน แบ่งหน้าที่ และสรุปผล"),
     ("ผู้ตรวจสอบ", "ตรวจความถูกต้อง ความเสี่ยง และกรณีพิเศษ"),
@@ -714,6 +717,7 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32) -> El {
     let pad = if width < super::window::NARROW { 16. } else { 32. };
     let wide = width - if width < super::window::NARROW { 0. } else { side::WIDE } - 2. * pad;
     let body = match view {
+        View::Dashboard => return super::dashboard::page(s, on, wide + 2. * pad),
         View::Design => design(s, on),
         View::Agents => agents(on, wide),
         View::Abilities => abilities(s, on, wide),

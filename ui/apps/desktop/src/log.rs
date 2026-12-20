@@ -77,6 +77,7 @@ fn incoming(what: &Incoming) -> Option<&'static str> {
         FromWaja::Waiting { .. } => "incoming waiting",
         FromWaja::Reply { .. } => "incoming reply",
         FromWaja::Bad { .. } => "incoming bad",
+        FromWaja::Agent(_) => "incoming agent",
         FromWaja::Unknown(_) => "incoming unknown",
     })
 }
