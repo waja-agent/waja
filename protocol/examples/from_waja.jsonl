@@ -36,6 +36,8 @@
 {"step":{"id":7,"state":"open","took":1.06552725,"output":"[Running in the background. A message comes when it ends.]"}}
 {"step":{"id":8,"state":"running","tool":"terminal","text":"touch example"}}
 {"step":{"id":8,"state":"skipped","took":0.2,"output":"Auto could not confirm the action."}}
+{"step":{"id":9,"state":"running","tool":"terminal","text":"du -sh -- . missing-dir 2>/dev/null"}}
+{"step":{"id":9,"state":"partial","took":0.1,"output":"4.0K\t.\n[Disk scan omissions: access denied 0, missing 1, other errors 0.]\n[Disk check incomplete. Partial results returned. Skip unavailable paths and continue with these measurements.]"}}
 {"queued":{"id":3}}
 {"error":{"text":"custom answered 401: Incorrect API key provided: [hidden]"}}
 {"turn":{"why":"queue"}}

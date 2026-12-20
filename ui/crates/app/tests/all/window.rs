@@ -615,32 +615,38 @@ fn permission_outcomes_stay_distinct_and_the_totals_are_not_repeated() {
         {"step":{"id":2,"state":"running","tool":"terminal","text":"make"}}
         {"step":{"id":2,"state":"skipped","took":0.0,"output":"Unable to verify"}}
         {"step":{"id":3,"state":"running","tool":"terminal","text":"ls missing"}}
-        {"step":{"id":3,"state":"failed","took":0.23,"output":"Not found"}}"#,
+        {"step":{"id":3,"state":"failed","took":0.23,"output":"Not found"}}
+        {"step":{"id":4,"state":"running","tool":"terminal","text":"du -sh ."}}
+        {"step":{"id":4,"state":"partial","took":2.5,"output":"4 MiB accessible"}}"#,
     );
-    for label in ["ถูกบล็อก 1", "ข้าม 1", "ไม่สำเร็จ 1"] {
+    for label in ["สำเร็จบางส่วน 1", "ถูกบล็อก 1", "ข้าม 1", "ไม่สำเร็จ 1"]
+    {
         assert!(w.says_it(label), "{:?}", w.texts());
     }
-    assert!(!w.says_it("รัน 3 คำสั่ง"));
+    assert!(!w.says_it("รัน 4 คำสั่ง"));
     w.act(Action::SetLanguage(waja_app::language::Language::English));
     w.says(slot, &answer("Finished"));
     w.says(slot, DONE);
-    let totals = ["Blocked 1", "Skipped 1", "Failed 1"];
+    let totals = ["Partial 1", "Blocked 1", "Skipped 1", "Failed 1"];
     let summary = w.activity_button("work-");
     for label in totals {
         assert!(summary.contains(label), "{summary}");
     }
     w.button(&summary);
     let group = w.activity_button("tools-");
-    assert!(group.contains("3 commands") && !group.contains("Ran"), "{group}");
+    assert!(group.contains("4 commands") && !group.contains("Ran"), "{group}");
     for label in totals {
         assert!(group.contains(label));
         assert_eq!(w.texts().iter().filter(|v| *v == label).count(), 1);
     }
     w.button(&group);
-    for label in ["Blocked", "Skipped", "Failed"] {
+    for label in ["Partial", "Blocked", "Skipped", "Failed"] {
         assert_eq!(w.texts().iter().filter(|v| *v == label).count(), 1, "{:?}", w.texts());
     }
     assert!(!w.activity_button("tools-").contains("Failed"));
+    w.reveal_command("du -sh .");
+    assert!(w.says_it("Partial") && w.says_it("4 MiB accessible"));
+    assert!(w.says_it(&waja_app::language::Language::English.took(2.5)));
     w.reveal_command("du -sh ~");
     assert!(w.says_it("Outside allowed folders"));
 }
@@ -662,12 +668,14 @@ fn saved_permission_outcomes_preserve_recorded_states_and_recognize_legacy_denia
         {"step":{"tool":"terminal","text":"ls","output":"Denied","state":"blocked"}},
         {"step":{"tool":"terminal","text":"make","output":"Uncertain","state":"skipped"}},
         {"step":{"tool":"terminal","text":"ls missing","output":"Missing","state":"failed"}},
+        {"step":{"tool":"terminal","text":"du -sh .","output":"4 MiB accessible","state":"partial"}},
+        {"step":{"tool":"terminal","text":"cat log","output":"Partial: 4 MiB accessible"}},
         {"assistant":{"text":"Ready"}}
     ]}});
     w.answer(call(&effects, "query chat a1"), Ok(&history.to_string()));
     w.settle();
     let summary = w.activity_button("work-");
-    for label in ["Blocked 2", "Skipped 2", "Failed 1"] {
+    for label in ["Partial 1", "Blocked 2", "Skipped 2", "Failed 1"] {
         assert!(summary.contains(label), "{summary}");
     }
 }
@@ -3220,6 +3228,31 @@ fn dashboard_live_filter_keeps_only_the_matching_branch_and_its_delegators() {
         r#"{"agent":{"id":4,"parent":3,"depth":2,"limit":32,"phase":"children"}}"#,
     );
     assert!(w.says_it("ไม่มีงานในสถานะนี้"));
+}
+
+#[test]
+fn dashboard_filters_only_workers_reporting_partial_results() {
+    let (mut w, slot) = Window::working();
+    w.button("Swarm Dashboard");
+    w.says(
+        slot,
+        r#"{"step":{"id":3,"state":"running","tool":"delegate","text":"inspect"}}
+        {"agent":{"id":3,"depth":1,"limit":32,"phase":"start","role":"นักวิจัย","task":"รายงานพื้นที่"}}
+        {"step":{"id":4,"state":"running","tool":"terminal","text":"du -sh ."}}
+        {"step":{"id":4,"state":"partial","output":"readable subset"}}"#,
+    );
+    assert!(w.has_button("ทำงาน 1") && !w.has_button("สำเร็จบางส่วน 1"));
+    w.says(slot, r#"{"step":{"id":3,"state":"partial","output":"worker report"}}"#);
+    w.button("สำเร็จบางส่วน 1");
+    assert!(w.says_it("worker report") && w.says_it("สำเร็จบางส่วน"));
+    assert!(w.has_button("เสร็จ 0") && w.has_button("มีปัญหา 0"));
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.settle();
+    assert!(w.has_button("Partial 1") && w.says_it("Partial"));
+    w.rt.set_viewport((360., 780.), 2.);
+    w.settle();
+    let last = w.rt.find_by_role("button", "Partial 1").unwrap();
+    assert!(last.rect[0] + last.rect[2] <= 360., "{:?}", last.rect);
 }
 
 #[test]

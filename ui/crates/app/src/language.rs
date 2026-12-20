@@ -90,6 +90,7 @@ impl Language {
             words::STEP_RUNS => "Running",
             words::STEP_WAITS => "Awaiting approval",
             words::STEP_DONE => "Done",
+            words::STEP_PARTIAL => "Partial",
             words::STEP_SKIPPED => "Skipped",
             words::STEP_BLOCKED => "Blocked",
             words::STEP_OPEN => "Running in background",

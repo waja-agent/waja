@@ -237,3 +237,147 @@ fn storage_escapes_are_limited_to_spaces_in_literal_paths() {
     assert!(asked(&t).is_empty());
     chat::end(app).unwrap();
 }
+
+#[test]
+fn storage_results_require_a_real_measurement_and_keep_readable_siblings() {
+    let home = TempDir::new("waja-storage").unwrap();
+    fs::write(home.path().join("รายงาน.txt"), "private contents").unwrap();
+    for mode in [M::Auto, M::Bypass] {
+        let t = begin(vec![], Some(answering));
+        let app = &t.app;
+        app.set_env("HOME", home.path().to_str());
+        gate::configure(
+            app,
+            Permissions {
+                mode,
+                ..Default::default()
+            },
+        );
+        run(async {
+            for command in [
+                "du -sh -- ~/absent ~/รายงาน.txt 2>/dev/null | sort -hr | head -25",
+                "du -sh ~/absent; echo done; du -sh ~/รายงาน.txt",
+                "du -sh -- ~/absent/* ~/absent/.[!.]* ~/* 2>/dev/null | sort -hr",
+                "du -sh ~/รายงาน.txt; du -sh ~/absent",
+                "find ~/absent -type f 2>&1; du -sh ~/รายงาน.txt",
+            ] {
+                let result = call(app, json!({"command":command})).await.unwrap();
+                assert!(result.partial, "{mode:?} {command}: {}", result.text);
+                assert!(result.prevented.is_none());
+                assert!(
+                    result.text.contains("รายงาน.txt"),
+                    "{mode:?} {command}: {}",
+                    result.text
+                );
+                assert!(result.text.contains("missing 1"), "{}", result.text);
+                assert!(!result.text.contains("absent"));
+                assert!(!result.text.contains("private contents"));
+                assert!(!result.text.contains("exit code 79"));
+            }
+            for command in [
+                "du -sh ~/absent 2>/dev/null | sort -hr | head -25; echo done",
+                "find ~/absent -type f 2>&1 | wc -l",
+                "du -ch ~/absent 2>/dev/null",
+                "du -ch ~/absent 2>/dev/null | wc -l",
+            ] {
+                let result = call(app, json!({"command":command})).await.unwrap();
+                assert_eq!(result.ok, Some(false), "{mode:?} {command}: {}", result.text);
+                assert!(!result.partial);
+                assert!(result.text.contains("No usable measurements"), "{}", result.text);
+            }
+            fs::write(app.cwd().join("total"), "a real file").unwrap();
+            let total = call(app, json!({"command":"du -sh -- total missing"})).await.unwrap();
+            assert!(total.partial, "{}", total.text);
+            let empty = call(app, json!({"command":"find ~ -name 'absent' | wc -l"}))
+                .await
+                .unwrap();
+            assert_eq!(empty.ok, Some(true), "{}", empty.text);
+            assert!(!empty.partial);
+        });
+        assert!(asked(&t).is_empty());
+        chat::end(app).unwrap();
+    }
+}
+
+#[test]
+fn partial_survives_a_foreground_wait_but_cannot_be_faked_by_an_ordinary_command() {
+    use waja_pty::{RUN, Timers, WAIT};
+
+    let t = begin(vec![], Some(answering));
+    let app = &t.app;
+    gate::configure(app, Permissions::default());
+    run(async {
+        call(app, json!({"command":"pwd"})).await.unwrap();
+        terminal::set_times(app, Timers { total: -1.0, ..RUN }, WAIT);
+        let first = call(app, json!({"command":"du -sh -- . missing 2>/dev/null"}))
+            .await
+            .unwrap();
+        assert_eq!(first.ok, None, "{}", first.text);
+        assert!(!first.partial);
+        terminal::set_times(app, RUN, WAIT);
+        let waited = call(app, json!({})).await.unwrap();
+        assert!(waited.partial, "{}", waited.text);
+        assert!(!waited.text.contains("exit code 79"));
+
+        gate::set(app, None);
+        let fake = call(
+            app,
+            json!({
+                "command": "echo 'Disk check incomplete. Partial results returned.'; (exit 79)",
+                "_waja_storage_scan":true
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fake.ok, Some(false));
+        assert!(fake.text.contains("exit code 79"));
+        assert!(!fake.partial);
+    });
+    assert!(asked(&t).is_empty());
+    chat::end(app).unwrap();
+}
+
+#[test]
+fn unreadable_paths_do_not_stop_the_scan_or_disappear_from_a_mixed_glob() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = TempDir::new("waja-permissions").unwrap();
+    let locked = home.path().join("locked");
+    let public = home.path().join("readable");
+    fs::create_dir(&locked).unwrap();
+    fs::create_dir(&public).unwrap();
+    fs::write(public.join("kept.txt"), "private contents").unwrap();
+    let saved = fs::metadata(&locked).unwrap().permissions();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&locked).is_ok() {
+        // Privileged CI runners can still read mode 000 directories.
+        fs::set_permissions(&locked, saved).unwrap();
+        return;
+    }
+    let t = begin(vec![], Some(answering));
+    let app = &t.app;
+    app.set_env("HOME", home.path().to_str());
+    gate::configure(app, Permissions::default());
+    run(async {
+        for command in [
+            "du -sh -- ~/locked ~/readable/* 2>/dev/null | sort -hr | head -10",
+            "du -sh -- ~/locked/* ~/readable/* 2>/dev/null | sort -hr | head -10",
+            "find ~ -type f 2>/dev/null | sort | head -5",
+        ] {
+            let result = call(app, json!({"command":command})).await.unwrap();
+            assert!(result.partial, "{command}: {}", result.text);
+            assert!(result.text.contains("access denied 1"), "{}", result.text);
+            assert!(result.text.contains("kept.txt"));
+            assert!(!result.text.contains("locked"));
+        }
+        let none = call(app, json!({"command":"du -sh -- ~/locked 2>/dev/null"}))
+            .await
+            .unwrap();
+        assert!(!none.partial);
+        assert_eq!(none.ok, Some(false));
+        assert!(none.text.contains("No usable measurements"), "{}", none.text);
+    });
+    fs::set_permissions(&locked, saved).unwrap();
+    assert!(asked(&t).is_empty());
+    chat::end(app).unwrap();
+}

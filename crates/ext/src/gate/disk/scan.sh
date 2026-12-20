@@ -1,0 +1,76 @@
+# Prelude for the validated, reconstructed disk pipeline only. Bash 3.2+.
+shopt -s nullglob
+set -o pipefail
+incomplete=0
+measured=0
+
+# nullglob would silently drop an unreadable parent in a mixed scan.
+# Check each literal parent once, before expanding its filename patterns.
+check_roots() {
+    local root status=0
+    for root in "$@"; do
+        if [[ ! -d $root ]]; then
+            echo 'glob: No such file or directory' >&2
+            status=1
+        elif [[ ! -r $root || ! -x $root ]]; then
+            echo 'glob: Permission denied' >&2
+            status=1
+        fi
+    done
+    return "$status"
+}
+
+# The producer keeps walking accessible siblings. Route stderr separately
+# so a diagnostic never becomes a measurement, even with sort, wc or head.
+diagnostics() {
+    local line denied=0 missing=0 other=0
+    while IFS= read -r line; do
+        case "$line" in
+            *": Permission denied"|*": Operation not permitted") ((denied+=1)) ;;
+            *": No such file or directory"|*": Not a directory") ((missing+=1)) ;;
+            *) ((other+=1)) ;;
+        esac
+    done
+    if ((denied + missing + other)); then
+        printf '[Disk scan omissions: access denied %d, missing %d, other errors %d.]\n' "$denied" "$missing" "$other"
+    fi
+    return 0
+}
+
+# Forward the first real row and stream the rest without storing the scan.
+# 80 is an internal "empty" signal. Clean empty searches still succeed.
+rows() {
+    local line summary=0
+    while IFS= read -r line; do
+        printf '%s\n' "$line"
+        case "$1" in
+            du_total) if [[ $line == *$'\t'total && $summary == 0 ]]; then summary=1; continue; fi ;;
+            df) [[ $line == Filesystem* ]] && continue ;;
+            count_with_summary) [[ $line =~ ^[[:space:]]*[01]$ ]] && continue ;;
+            count) [[ $line =~ ^[[:space:]]*0$ ]] && continue ;;
+        esac
+        cat
+        return
+    done
+    return 80
+}
+
+# Only the last stage can report an empty result. Keep failures from every
+# earlier pipeline stage, including those hidden by a successful filter.
+record() {
+    local code
+    while (( $# > 1 )); do
+        if (( $1 != 0 )); then code=1; fi
+        shift
+    done
+    case "$1" in
+        0) measured=1 ;;
+        80) ;;
+        *) code=1 ;;
+    esac
+    if [[ $code == 1 ]]; then
+        incomplete=1
+        return 1
+    fi
+    return 0
+}

@@ -51,6 +51,7 @@ pub mod icons {
         SEND "send" r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#;
         STOP "stop" r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#;
         DONE "done" r#"<path d="M4 12.5l5 5L20 6.5"/>"#;
+        PARTIAL "partial" r#"<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/>"#;
         SKIPPED "skipped" r#"<path d="M5 5l10 7-10 7zM19 5v14"/>"#;
         BLOCKED "blocked" r#"<path d="M12 2l8 3v6q0 7-8 11Q4 18 4 11V5zM9 11h6"/>"#;
         CLOSE "close" r#"<path d="M6 6l12 12M18 6L6 18"/>"#;

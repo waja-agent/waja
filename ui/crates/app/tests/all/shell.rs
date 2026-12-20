@@ -1047,14 +1047,11 @@ fn the_demo_goes_through_the_shell() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        states.len(),
-        10,
-        "one of the past, eight, and one of the second session"
-    );
+    assert_eq!(states.len(), 11, "one of the past, nine, and one of the second session");
     for state in [
         protocol::StepState::Blocked,
         protocol::StepState::Skipped,
+        protocol::StepState::Partial,
         protocol::StepState::Failed,
     ] {
         assert!(states.contains(&state));

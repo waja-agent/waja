@@ -37,6 +37,8 @@ pub struct ToolResult {
     /// what `Default` gives, so a result built by hand says how it went.
     pub ok: Option<bool>,
     pub prevented: Option<Prevention>,
+    /// The tool ran and returned useful but incomplete data despite an unsuccessful exit.
+    pub partial: bool,
     /// Free space for extensions.
     pub extras: Extras,
 }
@@ -80,6 +82,7 @@ pub struct StepState {
     pub tool: String,
     pub ok: Cell<Option<bool>>,
     prevented: Cell<Option<Prevention>>,
+    partial: Cell<bool>,
     pub began: Instant,
     /// Once it ended.
     pub took: Cell<Option<Duration>>,
@@ -97,6 +100,7 @@ impl StepState {
             Some(false) => match self.prevented.get() {
                 Some(Prevention::Skipped) => Outcome::Skipped,
                 Some(Prevention::Blocked) => Outcome::Blocked,
+                None if self.partial.get() => Outcome::Partial,
                 None => Outcome::Failed,
             },
             None => Outcome::Open,
@@ -236,6 +240,7 @@ pub fn start(app: &App, text: &str, tool: &str) -> Result<Step> {
             tool,
             ok: Cell::new(None),
             prevented: Cell::new(None),
+            partial: Cell::new(false),
             began: Instant::now(),
             took: Cell::new(None),
             output: RefCell::new(String::new()),
@@ -327,6 +332,7 @@ async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<Str
         Ok(result) => {
             if let Some(step) = &step {
                 step.prevented.set(result.prevented);
+                step.partial.set(result.partial);
             }
             (result.text, result.ok)
         }

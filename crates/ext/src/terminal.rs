@@ -31,6 +31,8 @@ pub const SHOWN: usize = 100;
 pub const HEAD: &str = "#   BG  Time      Command";
 
 const STILL: &str = "[A command is still running in this session: answer it with `input` alone, wait for it by calling without arguments, or reset.]";
+/// Set only by the permission gate for a reconstructed storage command.
+pub(crate) const STORAGE_SCAN: &str = "_waja_storage_scan";
 const MOVED: &str = "[Running in the background. A message comes when it ends.]";
 const RESET: &str = "[The session was reset.]";
 const NOTHING: &str = "[Nothing is running in this session.]";
@@ -47,6 +49,8 @@ pub(crate) struct Session {
     pub(crate) started: Cell<bool>,
     /// A foreground command yielded control and its final status is still due.
     waiting: Cell<bool>,
+    /// Survives waits, including an exact repeat delivered as a wait.
+    storage_scan: Cell<bool>,
     /// Whether the agent was promised a message when what runs here ends.
     pub(crate) background: Cell<bool>,
     /// What was last run here, and when it started.
@@ -282,6 +286,7 @@ fn create(app: &App) -> Result<Session> {
         turn: Mutex::new(()),
         started: Cell::new(false),
         waiting: Cell::new(false),
+        storage_scan: Cell::new(false),
         background: Cell::new(false),
         command: RefCell::new(String::new()),
         since: Cell::new(Instant::now()),
@@ -333,7 +338,7 @@ async fn terminal(app: &App, args: Settings) -> Result<ToolResult> {
         return Err(Error::Interrupted { partial: None }); // nothing is run or typed after Ctrl+C
     }
     let command = if repeated { String::new() } else { command };
-    let mut result = call(app, &session, command, &input, reset, background, &cancel).await?;
+    let mut result = call(app, &session, command, &input, &args, &cancel).await?;
     if repeated {
         result
             .text
@@ -353,10 +358,11 @@ async fn call(
     session: &Session,
     mut command: String,
     input: &str,
-    reset: bool,
-    background: bool,
+    args: &Settings,
     cancel: &Cancel,
 ) -> Result<ToolResult> {
+    let reset = flag(args, "reset");
+    let background = flag(args, "background");
     let (run, wait) = app.state::<State>().times.get();
     let shell = &session.shell;
     if !session.started.get() {
@@ -379,6 +385,7 @@ async fn call(
     }
     if !command.is_empty() {
         shell.run(&command)?;
+        session.storage_scan.set(flag(args, STORAGE_SCAN));
     } else if !input.is_empty() {
         // "\n" is Enter alone, also when a model writes the two characters
         let typed = input.strip_suffix("\\n").unwrap_or(input);
@@ -401,15 +408,20 @@ async fn call(
     let followed = if background {
         // its output stays in the shell, for the message that comes when it ends
         match tokio::time::timeout(GRACE, follow(shell, run, cancel)).await {
-            Ok(followed) => followed.map(told),
+            Ok(followed) => followed.map(|f| told(session, f)),
             Err(_) => Some(result(MOVED, None)),
         }
     } else {
-        follow(shell, if given { run } else { wait }, cancel).await.map(told)
+        follow(shell, if given { run } else { wait }, cancel)
+            .await
+            .map(|f| told(session, f))
     };
     let ended = match followed {
         Some(result) => Ok(result),
-        None => interrupted(shell).await,
+        None => {
+            session.storage_scan.set(false);
+            interrupted(shell).await
+        }
     };
     // what ended in a call was handed over there, and needs no message
     let open = ended.as_ref().is_ok_and(|result| result.ok.is_none());
@@ -431,8 +443,26 @@ async fn interrupted(shell: &Shell) -> Result<ToolResult> {
     Err(Error::Interrupted { partial })
 }
 
-fn told(followed: Followed) -> ToolResult {
-    result(&followed.text, followed.ok)
+/// Both foreground waits and background notifications consume the same status.
+/// Trust the prompt exit code only for the gate's validated storage wrapper.
+pub(crate) fn told(session: &Session, followed: Followed) -> ToolResult {
+    let partial = followed.ok.is_some()
+        && session.storage_scan.replace(false)
+        && followed.ok == Some(false)
+        && session.shell.status() == "79";
+    let mut text = followed.text;
+    if partial && let Some(body) = text.strip_suffix("[exit code 79]") {
+        text.truncate(body.trim_end().len());
+        if text.is_empty() {
+            text.push_str("[Disk check incomplete. Use the measurements returned earlier.]");
+        }
+    }
+    ToolResult {
+        text,
+        ok: followed.ok,
+        partial,
+        ..ToolResult::default()
+    }
 }
 
 fn result(text: &str, ok: Option<bool>) -> ToolResult {

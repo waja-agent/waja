@@ -152,6 +152,7 @@ fn accent(on: &Ground, status: Status) -> Color {
             }
         }
         Status::Done => on.good,
+        Status::Partial => on.partial(),
         Status::Failed | Status::Stopped => on.bad,
     }
 }
@@ -164,6 +165,7 @@ fn category(w: &Worker) -> usize {
         Status::Waiting | Status::Approval => 2,
         Status::Done => 3,
         Status::Failed | Status::Stopped => 4,
+        Status::Partial => 5,
     }
 }
 fn face(w: &Worker, size: f32) -> El {
@@ -300,7 +302,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                 })),
         );
     };
-    let mut counts = [run.workers.len(), 0, 0, 0, 0];
+    let mut counts = [run.workers.len(), 0, 0, 0, 0, 0];
     for worker in &run.workers {
         counts[category(worker)] += 1;
     }
@@ -418,6 +420,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
         lang.text("รอ"),
         lang.text("เสร็จ"),
         lang.text("มีปัญหา"),
+        lang.text(crate::words::STEP_PARTIAL),
     ];
     let groups = [
         Status::Active,
@@ -425,8 +428,11 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
         Status::Waiting,
         Status::Done,
         Status::Failed,
+        Status::Partial,
     ];
-    let filters = filters.iter().enumerate().map(|(i, label)| {
+    let shown = if counts[5] > 0 || opts.filter == 5 { 6 } else { 5 };
+    let per_filter = room / shown as f32;
+    let filters = filters[..shown].iter().enumerate().map(|(i, label)| {
         let name = format!("{label} {}", counts[i]);
         let color = if i == 0 { on.ink } else { accent(on, groups[i]) };
         let selected = i == opts.filter;
@@ -436,7 +442,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
             .focusable(true)
             .label(name.clone())
             .key(format!("swarm-filter-{i}"))
-            .px(if room < 490. { 3. } else { 10. })
+            .px(if per_filter < 98. { 3. } else { 10. })
             .h(33.)
             .gap(6.)
             .items_center()
@@ -446,9 +452,12 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
             .fill(fill)
             .border(1., if selected { on.edge } else { on.line })
             .hover_fill(on.touched(fill))
-            .children((i > 0 && room >= 510.).then(|| dot(color)))
+            .children((i > 0 && per_filter >= 102.).then(|| dot(color)))
+            .children((groups[i] == Status::Partial && per_filter < 84.).then(|| parts::icon(&icons::PARTIAL, color)))
             .child(strong(
-                if room < 420. {
+                if per_filter < 84. && groups[i] == Status::Partial {
+                    counts[i].to_string()
+                } else if per_filter < 84. {
                     format!(
                         "{} {}",
                         [

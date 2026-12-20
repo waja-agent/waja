@@ -583,9 +583,10 @@ fn echo_tool(_app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult
                 ToolResult::blocked(text)
             }
             Some("skipped") => ToolResult::skipped(text),
-            Some("error") => ToolResult {
+            Some(kind @ ("error" | "partial")) => ToolResult {
                 text: text.into(),
                 ok: Some(false),
+                partial: kind == "partial",
                 ..ToolResult::default()
             },
             Some("success") => ToolResult::text(text),
@@ -606,6 +607,20 @@ fn with_echo(setup: &mut Setup) -> Result<()> {
     Ok(())
 }
 
+fn run_front_turn(world: &World, turn: &Rc<App>, text: &str) -> Vec<FromWaja> {
+    let sent = run(async {
+        let app = turn.clone();
+        let program = tokio::task::spawn_local(async move { kernel::run(&app, app.argv()).await });
+        let front = Front { world };
+        front.turn(1, text).await;
+        world.input.close();
+        assert_eq!(program.await.unwrap().unwrap(), 0);
+        front.sent()
+    });
+    world.out.take();
+    sent
+}
+
 #[test]
 fn outcomes_survive_repeated_ids_and_identical_outputs_without_changing_provider_messages() {
     let world = World::new();
@@ -622,22 +637,14 @@ fn outcomes_survive_repeated_ids_and_identical_outputs_without_changing_provider
                 ("c", "echo", r#"{"say":"blocked"}"#),
                 ("c", "echo", r#"{"say":"skipped"}"#),
                 ("c", "echo", r#"{"say":"error"}"#),
+                ("c", "echo", r#"{"say":"partial"}"#),
             ]),
             chat_tool_calls(&[("c", "echo", r#"{"say":"success"}"#)]),
             chat_text("done"),
         ],
     )));
     llm::set_transport(&turn, model.clone() as Rc<dyn Transport>);
-    let sent = run(async {
-        let app = turn.clone();
-        let program = tokio::task::spawn_local(async move { kernel::run(&app, app.argv()).await });
-        let front = Front { world: &world };
-        front.turn(1, "go").await;
-        world.input.close();
-        assert_eq!(program.await.unwrap().unwrap(), 0);
-        front.sent()
-    });
-    world.out.take();
+    let sent = run_front_turn(&world, &turn, "go");
     let mut live: Vec<_> = sent
         .into_iter()
         .filter_map(|event| match event {
@@ -646,7 +653,13 @@ fn outcomes_survive_repeated_ids_and_identical_outputs_without_changing_provider
         })
         .collect();
     live.sort_by_key(|(id, _)| *id);
-    let expected = [StepState::Blocked, StepState::Skipped, StepState::Failed, StepState::Ok];
+    let expected = [
+        StepState::Blocked,
+        StepState::Skipped,
+        StepState::Failed,
+        StepState::Partial,
+        StepState::Ok,
+    ];
     assert_eq!(live.iter().map(|(_, state)| *state).collect::<Vec<_>>(), expected);
     let last = model.requests().pop().unwrap().body.unwrap();
     let replies: Vec<_> = last["messages"]
@@ -656,7 +669,10 @@ fn outcomes_survive_repeated_ids_and_identical_outputs_without_changing_provider
         .filter(|m| m["role"] == "tool")
         .cloned()
         .collect();
-    assert_eq!(replies, vec![result("c", "Auto skipped this call. Nothing ran."); 4]);
+    assert_eq!(
+        replies,
+        vec![result("c", "Auto skipped this call. Nothing ran."); expected.len()]
+    );
 
     let id = chat::meta(&turn)["id"].as_str().unwrap().to_string();
     let outcomes = || {
@@ -680,8 +696,67 @@ fn outcomes_survive_repeated_ids_and_identical_outputs_without_changing_provider
             StepState::Unknown,
             StepState::Unknown,
             StepState::Unknown,
+            StepState::Unknown,
             StepState::Ok
         ]
+    );
+}
+
+#[test]
+fn a_partial_disk_check_keeps_usable_sizes_live_and_when_reopened() {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"provider": "test", "model": "m", "providers": {"test": {"url": "http://model.test/v1", "key": "k"}}}),
+    );
+    let (turn, _) = launch(
+        &world,
+        &["--isolated", "pipe", "2", "approve=auto"],
+        None,
+        &[
+            ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+            ("BASH_SILENCE_DEPRECATION_WARNING", "1"),
+        ],
+        None,
+    );
+    fs::write(turn.cwd().join("present"), b"some content").unwrap();
+    let command = "du -sh -- . missing-dir 2>/dev/null";
+    let model = Rc::new(CassetteTransport::new(script(
+        "POST",
+        "http://model.test/v1/chat/completions",
+        vec![
+            chat_tool_calls(&[("scan", "terminal", &json!({"command": command}).to_string())]),
+            chat_text("done"),
+        ],
+    )));
+    llm::set_transport(&turn, model.clone() as Rc<dyn Transport>);
+    let sent = run_front_turn(&world, &turn, "Check disk space");
+    assert!(!sent.iter().any(|event| matches!(event, FromWaja::Ask(_))));
+    let steps: Vec<_> = sent
+        .iter()
+        .filter_map(|event| match event {
+            FromWaja::Step(step) => Some(step),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps.len(), 2, "{sent:?}");
+    assert_eq!(steps[0].state, StepState::Running);
+    assert_eq!(steps[1].state, StepState::Partial, "{steps:?}");
+    let output = steps[1].output.as_deref().unwrap();
+    assert!(
+        output.lines().any(|line| line.split_whitespace().nth(1) == Some(".")),
+        "{output}"
+    );
+    assert!(output.contains("[Disk check incomplete"), "{output}");
+    assert!(output.contains("missing 1"), "{output}");
+    assert!(!output.contains("[exit code 79]"), "{output}");
+    let last = model.requests().pop().unwrap().body.unwrap();
+    assert!(last["messages"].as_array().unwrap().contains(&result("scan", output)));
+    let id = chat::meta(&turn)["id"].as_str().unwrap().to_string();
+    let reopened = items(&ask(&world, &["query", "chat", &id]));
+    assert!(
+        reopened.contains(&ended_step("terminal", command, output, StepState::Partial)),
+        "{reopened:?}"
     );
 }
 

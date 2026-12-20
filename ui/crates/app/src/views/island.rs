@@ -899,6 +899,11 @@ impl Body<'_> {
         let (sign, name, colour) = match mark {
             Mark::Runs => (dot(on.ink), lang.text(words::STEP_RUNS), on.ink),
             Mark::Done => (parts::icon(&icons::DONE, on.good), lang.text(words::STEP_DONE), on.mute),
+            Mark::Partial => (
+                parts::icon(&icons::PARTIAL, on.partial()),
+                lang.text(words::STEP_PARTIAL),
+                on.mute,
+            ),
             Mark::Skipped => (
                 parts::icon(&icons::SKIPPED, on.mute),
                 lang.text(words::STEP_SKIPPED),
@@ -934,6 +939,7 @@ impl Body<'_> {
             } else {
                 says_it.truncate()
             })
+            .children((mark == Mark::Partial).then(|| small(name, on.partial()).a11y_hidden()))
     }
 
     fn stop(&self, work: &Working) -> parts::Button<'_> {

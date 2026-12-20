@@ -33,6 +33,7 @@ pub(crate) enum Status {
     Waiting,
     Approval,
     Done,
+    Partial,
     Failed,
     Stopped,
 }
@@ -183,6 +184,7 @@ impl Run {
             w.report = step.output.clone().unwrap_or_default();
             let (status, label) = match step.state {
                 StepState::Ok => (Status::Done, "เสร็จแล้ว"),
+                StepState::Partial => (Status::Partial, crate::words::STEP_PARTIAL),
                 StepState::Failed if !stopping => (Status::Failed, "ไม่สำเร็จ"),
                 _ => (Status::Stopped, "หยุดแล้ว"),
             };

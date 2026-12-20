@@ -65,6 +65,7 @@ pub struct Act {
 pub enum Mark {
     Runs,
     Done,
+    Partial,
     Skipped,
     Blocked,
     Failed,
@@ -338,6 +339,7 @@ fn mark(state: StepState) -> Mark {
     match state {
         StepState::Running => Mark::Runs,
         StepState::Ok => Mark::Done,
+        StepState::Partial => Mark::Partial,
         StepState::Skipped => Mark::Skipped,
         StepState::Blocked => Mark::Blocked,
         StepState::Failed => Mark::Failed,

@@ -90,6 +90,11 @@ pub struct Ground {
 }
 
 impl Ground {
+    /// A command returned usable results with gaps.
+    pub(crate) fn partial(&self) -> Color {
+        Color::srgb(if self.kit.dark { 0x91caff } else { 0x155a91 })
+    }
+
     /// Completed permission decisions need contrast on both light and dark chat backgrounds.
     pub(crate) fn blocked(&self) -> Color {
         Color::srgb(if self.kit.dark { 0xf3bf6b } else { 0x885408 })

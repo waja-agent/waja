@@ -100,7 +100,7 @@ pub async fn ended(app: &App) -> Result<Vec<String>> {
                 let timers = terminal::run_times(app);
                 let text = follow(shell, timers, &Cancel::new())
                     .await
-                    .map(|followed| followed.text)
+                    .map(|followed| terminal::told(&session, followed).text)
                     .unwrap_or_default();
                 texts.push(finished(number, &text));
             }

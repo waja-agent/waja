@@ -517,7 +517,7 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
     let (text, less_text) = beginning(on.lang, text);
     let (output, less) = beginning(on.lang, output);
     let less = less_text.or(less);
-    let colours = [on.ink, on.mute, on.field, on.bad, on.good, on.blocked()];
+    let colours = [on.ink, on.mute, on.field, on.bad, on.good, on.partial(), on.blocked()];
     let waits = waits(chat, item);
     let version = (
         text,
@@ -532,6 +532,10 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
         let dot = |colour: Color| el().size(8.0, 8.0).radius(4.0).fill(colour);
         let (mark, how) = match state {
             StepState::Ok => (parts::icon(&icons::DONE, on.good), lang.text(words::STEP_DONE)),
+            StepState::Partial => (
+                parts::icon(&icons::PARTIAL, on.partial()),
+                lang.text(words::STEP_PARTIAL),
+            ),
             StepState::Skipped => (parts::icon(&icons::SKIPPED, on.mute), lang.text(words::STEP_SKIPPED)),
             StepState::Blocked => (
                 parts::icon(&icons::BLOCKED, on.blocked()),
@@ -584,6 +588,7 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
             .child(small(
                 how,
                 match state {
+                    StepState::Partial => on.partial(),
                     StepState::Failed => on.bad,
                     StepState::Blocked => on.blocked(),
                     _ => on.mute,

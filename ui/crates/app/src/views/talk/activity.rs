@@ -55,6 +55,7 @@ fn outcomes(mut button: El, on: &Ground, items: &[Item], open: bool) -> El {
     };
     button = button.flex_wrap();
     for (state, word, colour) in [
+        (StepState::Partial, words::STEP_PARTIAL, on.partial()),
         (StepState::Skipped, words::STEP_SKIPPED, on.mute),
         (StepState::Blocked, words::STEP_BLOCKED, on.blocked()),
     ] {

@@ -194,6 +194,12 @@ fn the_island_shows_policy_decisions_separately_from_errors() {
         act.lines.iter().map(|(_, mark)| *mark).collect::<Vec<_>>(),
         [Mark::Skipped, Mark::Blocked, Mark::Runs]
     );
+    k.d.says(slot, &step(3, "du -sh ."));
+    k.d.says(slot, &ended(3, "partial"));
+    let Card::Act(act) = k.card(Island::Act { slot }) else {
+        panic!()
+    };
+    assert_eq!(act.lines[1], ("du -sh .".into(), Mark::Partial));
 }
 
 #[test]

@@ -94,6 +94,7 @@ pub const STEP: &str = "ขั้นที่";
 pub const STEP_RUNS: &str = "กำลังทำ";
 pub const STEP_WAITS: &str = "รออนุญาต";
 pub const STEP_DONE: &str = "เสร็จ";
+pub const STEP_PARTIAL: &str = "สำเร็จบางส่วน";
 pub const STEP_SKIPPED: &str = "ข้าม";
 pub const STEP_BLOCKED: &str = "ถูกบล็อก";
 pub const STEP_FAILED: &str = "ไม่สำเร็จ";

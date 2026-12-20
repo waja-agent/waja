@@ -408,6 +408,11 @@ fn detached(command: &str) -> bool {
 
 /// Asks for a call that has to be asked for, and answers in place of the tool when it is refused.
 async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -> Result<()> {
+    // Only this gate can label a validated storage scan. Never accept the
+    // internal flag from model arguments, even when approvals are disabled.
+    if call.args.0 == "terminal" {
+        call.args.1.remove(terminal::STORAGE_SCAN);
+    }
     let state = app.state::<State>();
     let Some(approve) = state.approve.get() else {
         return Ok(());
@@ -471,6 +476,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             matches!(check, shell::Check::Ask(_)),
         ) {
             pin(&cwd);
+            call.args.1.insert(terminal::STORAGE_SCAN.into(), true.into());
             call.args.1.insert("command".into(), script.into());
             return Ok(());
         }

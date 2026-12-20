@@ -860,6 +860,21 @@ fn long_lists_scroll_inside_the_panel() {
 // ---- work and its end ----
 
 #[test]
+fn the_island_labels_partial_results_for_screen_readers() {
+    use waja_app::language::Language;
+    let mut g = Glass::new(NOTCH, true);
+    for (lang, name) in [(Language::Thai, "สำเร็จบางส่วน"), (Language::English, "Partial")] {
+        g.rt.update(|s, _| s.set_language(lang));
+        let mut shown = scenes::act();
+        let Card::Act(act) = &mut shown.card else { panic!() };
+        act.lines[0] = ("du -sh .".into(), Mark::Partial);
+        g.shows(shown);
+        assert!(g.rt.find_by_role("listitem", &format!("{name}: du -sh .")).is_ok());
+        assert!(g.drawn().iter().any(|e| e.text.as_deref() == Some(name) && !e.text_cut));
+    }
+}
+
+#[test]
 fn work_can_be_stopped_and_told_more() {
     let mut g = Glass::new(NOTCH, true);
     for shown in [scenes::act(), scenes::act_waits()] {
