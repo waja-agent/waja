@@ -333,13 +333,17 @@ fn pipe_two_talks_over_real_pipes() {
 
 /// A model on localhost that answers the first request with `reply` (a chat-completions stream) and
 /// every other with a short text. Gives its address and the requests it got, as they come.
-fn model(reply: String) -> (String, mpsc::Receiver<()>) {
+fn model(reply: String) -> (String, mpsc::Receiver<serde_json::Value>) {
+    scripted(vec![reply])
+}
+
+fn scripted(replies: Vec<String>) -> (String, mpsc::Receiver<serde_json::Value>) {
     use std::io::Read;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen on localhost");
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let (asked, requests) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut first = true;
+        let mut replies = replies.into_iter();
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { break };
             let mut head = Vec::new();
@@ -355,12 +359,8 @@ fn model(reply: String) -> (String, mpsc::Receiver<()>) {
                 .unwrap_or(0);
             let mut body = vec![0u8; length];
             let _ = stream.read_exact(&mut body);
-            let _ = asked.send(());
-            let text = if std::mem::take(&mut first) {
-                reply.clone()
-            } else {
-                waja_ai_replay::chat_text("ok").body
-            };
+            let _ = asked.send(serde_json::from_slice(&body).unwrap());
+            let text = replies.next().unwrap_or_else(|| waja_ai_replay::chat_text("ok").body);
             let answer = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
                 text.len()
@@ -550,4 +550,159 @@ fn query_works_on_an_empty_home() {
     };
     assert!(!setup.ready);
     assert_eq!(text(&output.stderr), "");
+}
+
+fn team_front(machine: &Machine, url: &str, header: &str) -> Front {
+    configure(machine, url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=all"]));
+    command.env("CUSTOM_API_KEY", "test").stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(&serde_json::json!({"message":{"id":1,"text":format!("@ทีม {header}\nตรวจโปรเจกต์")}}).to_string());
+    assert_eq!(front.next(), Some(FromWaja::Turn { why: Why::Message }));
+    front
+}
+
+#[test]
+fn swarm_isolates_chat_histories_and_synthesizes_reports() {
+    let machine = Machine::new();
+    let (url, requests) = model(waja_ai_replay::chat_text("first-worker-output").body);
+    let mut front = team_front(&machine, &url, "พร้อมกัน นักวิจัย ผู้ตรวจสอบ");
+    let mut opened = vec![];
+    let mut closed = vec![];
+    loop {
+        match front.next().expect("leader reply") {
+            FromWaja::Step(step) if step.state == waja_protocol::StepState::Running => opened.push(step.id),
+            FromWaja::Step(step) => {
+                assert_eq!(opened.len(), 2);
+                assert_eq!(step.state, waja_protocol::StepState::Ok, "{step:?}");
+                closed.push(step.id);
+            }
+            FromWaja::Error { text } => panic!("{text}"),
+            FromWaja::Done {} => break,
+            _ => {}
+        }
+    }
+    assert_eq!(requests.try_iter().count(), 3);
+    closed.sort();
+    assert_eq!(closed, opened);
+    assert_eq!(front.close().0, Some(0));
+    let mut children = Vec::new();
+    let mut parent = None;
+    for entry in std::fs::read_dir(machine.home().join("chats")).unwrap() {
+        let dir = entry.unwrap().path();
+        let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap()).unwrap();
+        let messages = std::fs::read_to_string(dir.join("messages.jsonl")).unwrap();
+        if let Some(id) = meta["parent_chat"].as_str() {
+            children.push(id.to_owned());
+            assert!(!messages.contains("independent worker reports"));
+        } else {
+            assert!(messages.contains("first-worker-output"), "{dir:?}");
+            parent = Some(meta["id"].as_str().unwrap().to_owned());
+        }
+    }
+    assert_eq!(children, vec![parent.unwrap(); 2]);
+    let output = machine.waja(&os(&["query", "chats"])).output().unwrap();
+    let list = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(list.matches("\"id\"").count(), 1, "{list}");
+}
+
+#[test]
+fn subagent_approval_is_scoped_and_denial_reaches_only_the_child() {
+    let machine = Machine::new();
+    let (url, _) =
+        model(waja_ai_replay::chat_tool_calls(&[("c", "terminal", r#"{"command":"touch forbidden"}"#)]).body);
+    let mut front = team_front(&machine, &url, "ทีละคน นักพัฒนา");
+    let Some(FromWaja::Step(step)) = front.next() else {
+        panic!("no worker")
+    };
+    let Some(FromWaja::Ask(ask)) = front.next() else {
+        panic!("no question")
+    };
+    assert_eq!(ask.member, Some(step.id));
+    assert_eq!(ask.tool, "terminal");
+    front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":"no"}}).to_string());
+    loop {
+        match front.next().unwrap() {
+            FromWaja::Done {} => break,
+            FromWaja::Error { text } => panic!("{text}"),
+            _ => {}
+        }
+    }
+    assert!(!machine.root().join("forbidden").exists());
+    assert_eq!(front.close().0, Some(0));
+}
+
+#[test]
+fn swarm_leader_can_delegate_a_fresh_follow_up_but_workers_cannot_recurse() {
+    let machine = Machine::new();
+    let call =
+        waja_ai_replay::chat_tool_calls(&[("d1", "delegate", r#"{"agent":"นักพัฒนา","task":"check the second file"}"#)])
+            .body;
+    let (url, requests) = scripted(vec![
+        waja_ai_replay::chat_text("first report").body,
+        call,
+        waja_ai_replay::chat_text("second report").body,
+    ]);
+    let mut front = team_front(&machine, &url, "พร้อมกัน นักพัฒนา");
+    let mut delegated = false;
+    loop {
+        match front.next().expect("leader response") {
+            FromWaja::Ask(ask) => {
+                assert_eq!(ask.tool, "delegate");
+                assert!(ask.member.is_none());
+                front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":"once"}}).to_string());
+                delegated = true;
+            }
+            FromWaja::Error { text } => panic!("{text}"),
+            FromWaja::Done {} => break,
+            _ => {}
+        }
+    }
+    assert!(delegated);
+    front.send(MESSAGE);
+    loop {
+        match front.next().unwrap() {
+            FromWaja::Done {} => break,
+            FromWaja::Error { text } => panic!("{text}"),
+            _ => {}
+        }
+    }
+    assert_eq!(front.close().0, Some(0));
+    let requests: Vec<_> = requests.try_iter().collect();
+    assert_eq!(requests.len(), 5);
+    let has_tool = |i: usize| {
+        requests[i]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "delegate")
+    };
+    assert!(!has_tool(0) && has_tool(1) && !has_tool(2) && has_tool(3) && !has_tool(4));
+    assert!(requests[2]["messages"].to_string().contains("check the second file"));
+    assert!(!requests[2]["messages"].to_string().contains("first report"));
+    let result = requests[3]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(result["role"], "tool");
+    assert_eq!(result["content"], "second report");
+}
+
+#[test]
+fn swarm_stop_interrupts_active_members_and_the_queue() {
+    let machine = Machine::new();
+    let mut front = team_front(&machine, "http://127.0.0.1:1/v1", "ทีละคน นักพัฒนา นักวิจัย");
+    assert!(matches!(front.next(), Some(FromWaja::Step(_))));
+    front.send(r#"{"command":{"id":2,"line":"stop"}}"#);
+    let mut stopped = false;
+    while !stopped {
+        match front.next().unwrap() {
+            FromWaja::Step(s) => assert_eq!(s.state, waja_protocol::StepState::Failed),
+            FromWaja::Error { text } => {
+                assert_eq!(text, "Interrupted");
+                stopped = true;
+            }
+            FromWaja::Reply { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(front.close().0, Some(0));
 }

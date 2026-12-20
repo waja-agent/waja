@@ -47,36 +47,41 @@ pub(crate) fn setup(setup: &mut Setup) {
 
 /// Asks the front end and waits for its answer.
 async fn ask(app: &App, question: &gate::Question) -> gate::Allow {
+    let question = Ask {
+        id: 0,
+        step: question.step,
+        tool: question.tool.clone(),
+        args: question.args.clone(),
+        cwd: question.cwd.display().to_string(),
+        reason: match question.reason {
+            gate::Reason::Change => Reason::Change,
+            gate::Reason::Secret => Reason::Secret,
+            gate::Reason::Input => Reason::Input,
+            gate::Reason::Every => Reason::Every,
+        },
+        member: None,
+    };
+    match forward(app, question).await {
+        Allow::Once => gate::Allow::Once,
+        Allow::Turn => gate::Allow::Turn,
+        Allow::No => gate::Allow::No,
+    }
+}
+
+/// Allocate a new parent ID even when two workers both ask question 1.
+pub(crate) async fn forward(app: &App, mut question: Ask) -> Allow {
     let state = app.state::<State>();
-    if state.over.get() {
-        return gate::Allow::No;
+    if state.over.get() || !serving(app) {
+        return Allow::No;
     }
     let id = state.last.get() + 1;
+    question.id = id;
     state.last.set(id);
     let (answer, answered) = oneshot::channel();
     state.open.borrow_mut().insert(id, answer);
     let _waiting = Waiting(app.rc(), id);
-    tell(app, || {
-        FromWaja::Ask(Ask {
-            id,
-            step: question.step,
-            tool: question.tool.clone(),
-            args: question.args.clone(),
-            cwd: question.cwd.display().to_string(),
-            reason: match question.reason {
-                gate::Reason::Change => Reason::Change,
-                gate::Reason::Secret => Reason::Secret,
-                gate::Reason::Input => Reason::Input,
-                gate::Reason::Every => Reason::Every,
-            },
-            member: None,
-        })
-    });
-    match answered.await {
-        Ok(Allow::Once) => gate::Allow::Once,
-        Ok(Allow::Turn) => gate::Allow::Turn,
-        Ok(Allow::No) | Err(_) => gate::Allow::No,
-    }
+    tell(app, || FromWaja::Ask(question));
+    answered.await.unwrap_or(Allow::No)
 }
 
 /// Closes a question: the front end is told first, then the call goes on. Says whether it was open.

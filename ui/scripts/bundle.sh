@@ -13,7 +13,9 @@ version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
 (cd "$root" && cargo build --release -p waja-cli)
 SHERPA_ONNX_LIB_DIR="$(scripts/speech-native.sh)"
 export SHERPA_ONNX_LIB_DIR
-cargo build --release -p waja-desktop -p waja-speech --target-dir target
+cef="$(scripts/cef-native.sh)"
+cargo build --release -p waja-desktop --target-dir target
+cargo build --release -p waja-speech --target-dir target
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -39,6 +41,7 @@ cp "$work/icon.icns" "$app/Contents/Resources/icon.icns"
 # a certificate gets the hardened runtime; an ad-hoc signature does not need it
 options=()
 [ "$sign" = "-" ] || options=(--options runtime)
+scripts/cef-bundle.sh "$app" "$cef" "$sign"
 codesign --force --sign "$sign" ${options[@]+"${options[@]}"} "$app/Contents/Helpers/waja"
 codesign --force --sign "$sign" ${options[@]+"${options[@]}"} --entitlements apps/desktop/audio.entitlements "$app/Contents/Helpers/waja-speech"
 codesign --force --sign "$sign" ${options[@]+"${options[@]}"} --entitlements apps/desktop/audio.entitlements "$app"

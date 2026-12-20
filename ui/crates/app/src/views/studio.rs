@@ -1,4 +1,4 @@
-//! Local prompt templates. A choice edits the visible draft, never submits it.
+//! Team assignments and local templates. A choice edits the visible draft, never submits it.
 use super::{
     art, chat, panel,
     parts::{self, Kind, icons, lines, small, strong},
@@ -34,6 +34,9 @@ pub struct Studio {
     saved: Vec<usize>,
     favorites: bool,
     members: Vec<usize>,
+    sequential: bool,
+    pub embedded: bool,
+    pub web: Option<rune::NativeView>,
     featured: usize,
 }
 impl Studio {
@@ -50,6 +53,30 @@ impl Screen {
         self.studio.panel = None;
         self.menu = None;
         self.naming = None;
+    }
+
+    fn assign(&mut self, ids: &[usize], tx: &mut Tx) {
+        let slot = self.shell.shown();
+        if slot.is_some_and(|id| !self.shell.writable(id)) {
+            self.note = Some("เลือกแชทที่ส่งข้อความได้ก่อน".into());
+            return;
+        }
+        let mode = if self.studio.sequential {
+            "ทีละคน"
+        } else {
+            "พร้อมกัน"
+        };
+        let names = ids.iter().map(|&i| PEOPLE[i].0).collect::<Vec<_>>().join(" ");
+        let draft = self.shell.draft(slot);
+        let task = if draft.starts_with("@ทีม ") {
+            draft.split_once('\n').map_or("", |(_, task)| task)
+        } else {
+            draft
+        };
+        let text = format!("@ทีม {mode} {names}\n{task}");
+        self.studio.page = None;
+        self.act(Action::Type { slot, text }, tx);
+        tx.focus_when_shown(chat::FIELD, false);
     }
 
     pub(super) fn insert(&mut self, prompt: &str, tx: &mut Tx) {
@@ -86,11 +113,6 @@ const TEAMS: [(&str, &str, [usize; 4]); 2] = [
     ("ทีมวางแผน", "ค้นข้อมูล วิเคราะห์ และทบทวนข้อเสนอ", [1, 4, 2, 0]),
 ];
 
-fn instruction(ids: &[usize]) -> String {
-    let names = ids.iter().map(|&i| PEOPLE[i].0).collect::<Vec<_>>().join(" • ");
-    format!("ช่วยตอบในบทบาท {names}\n")
-}
-
 pub fn roles(s: &Screen, on: &Ground, chat: Option<&Chat>, width: f32) -> Option<El> {
     let draft = s.shell.draft(s.shell.shown());
     let prompt = if draft.is_empty() {
@@ -104,9 +126,10 @@ pub fn roles(s: &Screen, on: &Ground, chat: Option<&Chat>, width: f32) -> Option
     } else {
         draft
     };
-    let line = prompt.lines().rev().find_map(|l| l.strip_prefix("ช่วยตอบในบทบาท "))?;
+    let line = prompt.lines().next()?.strip_prefix("@ทีม ")?;
     let members = line
-        .split(" • ")
+        .split_whitespace()
+        .skip(1)
         .filter_map(|name| PEOPLE.iter().position(|p| p.0 == name))
         .take(6)
         .collect::<Vec<_>>();
@@ -184,7 +207,7 @@ fn agents(on: &Ground, width: f32) -> El {
                 .child(heading(on, "เอเจนต์").grow(1.))
                 .child(create),
         )
-        .child(lines("เลือกบทบาทให้ Waja หรือนำหลายบทบาทมาใช้ร่วมกันในคำสั่งเดียว", on.mute))
+        .child(lines("เลือกผู้ช่วยหนึ่งคนหรือจัดทีม แต่ละคนทำงานแยกกัน แล้ว Waja สรุปผลให้", on.mute))
         .child(faces(&[0, 1, 2, 3, 4, 5], 36.))
         .child(group(on, "ทีม").mt(16.));
     for teams in TEAMS.chunks(cols) {
@@ -220,7 +243,7 @@ fn agents(on: &Ground, width: f32) -> El {
             let (name, desc) = PEOPLE[i];
             card(on, name, desc)
                 .min_h(102.)
-                .on_press(move |s: &mut Screen, tx: &mut Tx| s.insert(&instruction(&[i]), tx))
+                .on_press(move |s: &mut Screen, tx: &mut Tx| s.assign(&[i], tx))
                 .child(
                     row().w_full().gap(12.).items_center().child(art::face(i, 54.)).child(
                         col()
@@ -261,8 +284,34 @@ fn team(s: &Screen, on: &Ground) -> El {
         .max_w(600.)
         .gap(8.)
         .child(heading(on, "จัดทีม"))
-        .child(lines("เลือกบทบาทที่ต้องการให้ Waja ใช้ตอบในแชทนี้", on.mute))
+        .child(lines("เลือกผู้ช่วยสำหรับข้อความถัดไป หัวหน้าทีมจะรวบรวมผลให้", on.mute))
         .children(cards)
+        .child(
+            row()
+                .gap(8.)
+                .children([(false, "พร้อมกัน"), (true, "ทีละคน")].into_iter().map(|(seq, label)| {
+                    parts::button(
+                        on,
+                        if seq == s.studio.sequential {
+                            Kind::First
+                        } else {
+                            Kind::Plain
+                        },
+                        label,
+                    )
+                    .small()
+                    .on_press(move |s: &mut Screen| s.studio.sequential = seq)
+                    .build()
+                })),
+        )
+        .child(lines(
+            if s.studio.sequential {
+                "ทำตามลำดับที่เลือก ทีละหนึ่งคน"
+            } else {
+                "พร้อมกันสูงสุด 4 คน ใช้โฟลเดอร์เดียวกันและอาจแก้ไฟล์ทับกันได้"
+            },
+            on.mute,
+        ))
         .child(
             row()
                 .w_full()
@@ -277,7 +326,7 @@ fn team(s: &Screen, on: &Ground) -> El {
                     parts::button(on, Kind::First, "ใช้ทีมนี้")
                         .small()
                         .off(members.is_empty())
-                        .on_press(|s: &mut Screen, tx: &mut Tx| s.insert(&instruction(&s.studio.members), tx))
+                        .on_press(|s: &mut Screen, tx: &mut Tx| s.assign(&s.studio.members.clone(), tx))
                         .build(),
                 ),
         )

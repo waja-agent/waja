@@ -215,10 +215,14 @@ pub fn steps(s: &mut Screen) {
 
 pub fn team(s: &mut Screen) {
     let mut p = play(s);
-    p.turn("ช่วยตอบในบทบาท หัวหน้าทีม • นักพัฒนา • นักวิจัย • ผู้ตรวจสอบ\nตรวจยอดขายก่อนทำกราฟ");
+    p.turn("@ทีม พร้อมกัน หัวหน้าทีม นักพัฒนา นักวิจัย ผู้ตรวจสอบ\nตรวจยอดขายก่อนทำกราฟ");
     p.says(
-        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"ls ~/Waja/ยอดขาย"}}
-        {"step":{"id":1,"state":"ok","took":0.1,"output":"ธันวา.csv"}}
+        r#"{"step":{"id":1,"state":"running","tool":"delegate","text":"นักพัฒนา"}}
+        {"step":{"id":2,"state":"running","tool":"delegate","text":"นักวิจัย"}}
+        {"step":{"id":3,"state":"running","tool":"delegate","text":"ผู้ตรวจสอบ"}}
+        {"step":{"id":1,"state":"ok","took":1.3,"output":"อ่านรูปแบบ CSV ได้"}}
+        {"step":{"id":2,"state":"ok","took":1.8,"output":"พบไฟล์ ธันวา.csv"}}
+        {"step":{"id":3,"state":"ok","took":2.4,"output":"ตรวจรายการที่ซ้ำแล้ว"}}
         {"assistant":{"text":"พบไฟล์ยอดขายเดือนธันวาคมแล้วครับ ต้องการเทียบกับเดือนก่อนด้วยไหมครับ"}}
         {"done":{}}"#,
     );

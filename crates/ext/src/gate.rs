@@ -242,6 +242,11 @@ pub fn set(app: &App, approve: Option<Approve>) {
     forget(app);
 }
 
+/// Child sessions inherit the policy, never a grant for this turn.
+pub fn policy(app: &App) -> Option<Approve> {
+    app.state::<State>().approve.get()
+}
+
 /// Takes back what was allowed until the end of the turn.
 pub fn forget(app: &App) {
     app.state::<State>().allowed.set(false);

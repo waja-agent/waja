@@ -1,0 +1,361 @@
+// macOS browser module. The Rune slot owns the native pane; Chromium owns
+// rendering in sandboxed helper processes. No JS or network bridge to the agent.
+#import <AppKit/AppKit.h>
+#import <Carbon/Carbon.h>
+#import "CefRuntime.h"
+#import "include/cef_application_mac.h"
+#import "include/capi/cef_client_capi.h"
+#include <crt_externs.h>
+
+static BOOL addressShortcut(NSEvent *event);
+
+@interface WajaApplication : NSApplication <CefAppProtocol>
+@property(nonatomic,getter=isHandlingSendEvent) BOOL handlingSendEvent;
+@end
+@implementation WajaApplication
+- (void)sendEvent:(NSEvent *)event {
+    BOOL previous = self.isHandlingSendEvent;
+    self.handlingSendEvent = YES;
+    @try {
+        if (event.type == NSEventTypeKeyDown && addressShortcut(event)) return;
+        [super sendEvent:event];
+    }
+    @finally { self.handlingSendEvent = previous; }
+}
+@end
+
+__attribute__((constructor)) static void install(void) {
+    [WajaApplication sharedApplication];
+}
+
+static __typeof__(&cef_do_message_loop_work) pump;
+static __typeof__(&cef_shutdown) shutdownCEF;
+static __typeof__(&cef_browser_host_create_browser_sync) create;
+static __typeof__(&cef_string_userfree_utf16_free) freeString;
+static NSTimer *timer;
+static BOOL started;
+static int browsers;
+
+static BOOL webURL(NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    return ([scheme isEqual:@"https"] || [scheme isEqual:@"http"])
+        && url.host.length && !url.user && !url.password;
+}
+
+static NSString *readString(const cef_string_t *value) {
+    return value && value->length ? [NSString stringWithCharacters:value->str length:value->length] : @"";
+}
+
+static cef_string_t borrowed(NSMutableData *storage, NSString *text) {
+    storage.length = sizeof(unichar) * text.length;
+    [text getCharacters:storage.mutableBytes range:NSMakeRange(0, text.length)];
+    return (cef_string_t){.str=storage.mutableBytes, .length=text.length};
+}
+
+// The client and handlers are stateless singletons, pinned for process lifetime.
+// The CEF callback arguments transfer a reference. Release each exactly once.
+static void retainStatic(cef_base_ref_counted_t *base) {}
+static int never(cef_base_ref_counted_t *base) { return 0; }
+static int always(cef_base_ref_counted_t *base) { return 1; }
+#define STATIC_BASE(type) { sizeof(type), retainStatic, never, never, always }
+#define DROP(obj) do { if (obj) (obj)->base.release(&(obj)->base); } while (0)
+
+static int beforeBrowse(cef_request_handler_t *self, cef_browser_t *browser,
+                        cef_frame_t *frame, cef_request_t *request, int gesture, int redirect) {
+    cef_string_userfree_t url = request->get_url(request);
+    NSString *value = readString(url);
+    BOOL allow = webURL([NSURL URLWithString:value]) ||
+                 (!frame->is_main(frame) && [value isEqual:@"about:blank"]);
+    if (url) freeString(url);
+    DROP(frame);
+    DROP(request);
+    DROP(browser);
+    return !allow;
+}
+
+static int beforePopup(cef_life_span_handler_t *self, cef_browser_t *browser, cef_frame_t *frame,
+                       int popup, const cef_string_t *target, const cef_string_t *name,
+                       cef_window_open_disposition_t disposition, int gesture,
+                       const cef_popup_features_t *features, cef_window_info_t *info,
+                       cef_client_t **client, cef_browser_settings_t *settings,
+                       cef_dictionary_value_t **extra, int *noJS) {
+    if (gesture && webURL([NSURL URLWithString:readString(target)])) {
+        cef_frame_t *main = browser->get_main_frame(browser);
+        if (main) main->load_url(main,target);
+        DROP(main);
+    }
+    DROP(frame);
+    DROP(browser);
+    return 1;
+}
+static void closed(cef_life_span_handler_t *self, cef_browser_t *browser) {
+    browsers--;
+    DROP(browser);
+}
+static cef_life_span_handler_t *lifecycle(cef_client_t *client) {
+    static cef_life_span_handler_t handler = {
+        .base=STATIC_BASE(cef_life_span_handler_t), .on_before_popup=beforePopup, .on_before_close=closed
+    };
+    return &handler;
+}
+static cef_request_handler_t *policy(cef_client_t *client) {
+    static cef_request_handler_t handler = {
+        .base=STATIC_BASE(cef_request_handler_t), .on_before_browse=beforeBrowse
+    };
+    return &handler;
+}
+static cef_client_t client = {
+    .base=STATIC_BASE(cef_client_t), .get_life_span_handler=lifecycle, .get_request_handler=policy
+};
+
+static BOOL start(void) {
+    if (started) {
+        timer.fireDate = NSDate.date;
+        return YES;
+    }
+    if (![NSApp conformsToProtocol:@protocol(CefAppProtocol)]) return NO;
+    NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@CEF_LIBRARY];
+    void *lib = loadCEF(path.fileSystemRepresentation);
+    if (!lib) return NO;
+    __typeof__(&cef_initialize) initialize = dlsym(lib,"cef_initialize");
+    shutdownCEF = dlsym(lib,"cef_shutdown");
+    pump = dlsym(lib,"cef_do_message_loop_work");
+    create = dlsym(lib,"cef_browser_host_create_browser_sync");
+    freeString = dlsym(lib,"cef_string_userfree_utf16_free");
+    if (!initialize || !shutdownCEF || !pump || !create || !freeString) return NO;
+    cef_main_args_t args = { *_NSGetArgc(), *_NSGetArgv() };
+    cef_settings_t settings = { .size=sizeof(settings), .command_line_args_disabled=1,
+                                .log_severity=LOGSEVERITY_ERROR };
+    NSString *root = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/app.waja.mac/Chromium"];
+    __attribute__((objc_precise_lifetime)) NSMutableData *storage = [NSMutableData data];
+    settings.root_cache_path = borrowed(storage, root);
+    // Never request the default Chrome/Chromium Safe Storage item.
+    __attribute__((objc_precise_lifetime)) NSMutableData *service = [NSMutableData data];
+    __attribute__((objc_precise_lifetime)) NSMutableData *account = [NSMutableData data];
+    settings.keychain_service_name = borrowed(service, @"Waja Browser Safe Storage");
+    settings.keychain_account_name = borrowed(account, @"Waja Browser");
+    if (!initialize(&args,&settings,NULL,NULL)) return NO;
+    started = YES;
+    timer=[NSTimer timerWithTimeInterval:1.0/60 repeats:YES block:^(NSTimer *t){
+        pump();
+        if (!browsers) t.fireDate = [NSDate dateWithTimeIntervalSinceNow:0.5];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+    return YES;
+}
+
+@interface WajaBrowser : NSView
+@property(nonatomic, readonly) NSTextField *address;
+@end
+static NSHashTable<WajaBrowser *> *panes;
+// Rune has no AppKit Edit menu. Match the active field editor, which
+// can be hosted outside the native slot. Leave all other shortcuts alone.
+static BOOL addressShortcut(NSEvent *event) {
+    if (!(event.modifierFlags & NSEventModifierFlagCommand) ||
+        (event.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption))) return NO;
+    NSWindow *window = event.window ?: NSApp.keyWindow;
+    for (WajaBrowser *pane in panes) {
+        NSText *editor = pane.address.currentEditor;
+        if (!editor || pane.window != window || pane.isHiddenOrHasHiddenAncestor) continue;
+        // Match the physical editing keys even on Thai keyboard layouts.
+        switch (event.keyCode) {
+            case kVK_ANSI_A: [editor selectAll:pane]; return YES;
+            case kVK_ANSI_C: [editor copy:pane]; return YES;
+            case kVK_ANSI_X: [editor cut:pane]; return YES;
+            case kVK_ANSI_V: [editor paste:pane]; return YES;
+        }
+    }
+    return NO;
+}
+
+@implementation WajaBrowser {
+    NSView *_page;
+    NSTextField *_notice;
+    NSButton *_back, *_forward, *_reload, *_external;
+    cef_browser_t *_browser;
+    NSURL *_url;
+    NSTimer *_refresh;
+}
+
+- (NSButton *)button:(NSString *)symbol label:(NSString *)label action:(SEL)action {
+    NSImage *image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label];
+    NSButton *button = [NSButton buttonWithImage:image target:self action:action];
+    button.bordered = NO;
+    button.toolTip = label;
+    button.accessibilityLabel = label;
+    [button.widthAnchor constraintEqualToConstant:23].active = YES;
+    return button;
+}
+
+- (instancetype)initWithFrame:(NSRect)rect {
+    if (!(self = [super initWithFrame:rect])) return nil;
+    self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    self.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    _page = [NSView new];
+    _page.hidden = YES;
+    _address = [NSTextField textFieldWithString:@""];
+    _address.placeholderString = @"https:// หรือ http://localhost";
+    _address.accessibilityLabel = @"ที่อยู่เว็บ";
+    _address.bezelStyle = NSTextFieldRoundedBezel;
+    _address.usesSingleLineMode = YES;
+    _address.lineBreakMode = NSLineBreakByTruncatingTail;
+    _address.target = self;
+    _address.action = @selector(visit:);
+    _address.cell.sendsActionOnEndEditing = NO;
+    [_address setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+    _back = [self button:@"chevron.left" label:@"ย้อนกลับ" action:@selector(back:)];
+    _forward = [self button:@"chevron.right" label:@"ไปข้างหน้า" action:@selector(forward:)];
+    _reload = [self button:@"arrow.clockwise" label:@"โหลดใหม่" action:@selector(reload:)];
+    _external = [self button:@"arrow.up.right.square" label:@"เปิดในเบราว์เซอร์ของเครื่อง" action:@selector(external:)];
+    NSButton *paste = [self button:@"doc.on.clipboard" label:@"วางที่อยู่เว็บ" action:@selector(pasteAddress:)];
+    NSStackView *bar = [NSStackView stackViewWithViews:@[_back,_forward,_reload,_address,paste,_external]];
+    bar.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    bar.spacing = 6;
+    _notice = [NSTextField wrappingLabelWithString:@"ใส่ที่อยู่เว็บแล้วกด Enter เพื่อเปิดที่นี่"];
+    _notice.textColor = NSColor.secondaryLabelColor;
+    _notice.alignment = NSTextAlignmentCenter;
+    for (NSView *v in @[bar,_page,_notice]) {
+        v.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:v];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [bar.topAnchor constraintEqualToAnchor:self.topAnchor],
+        [bar.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [bar.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [bar.heightAnchor constraintEqualToConstant:32],
+        [_page.topAnchor constraintEqualToAnchor:bar.bottomAnchor constant:10],
+        [_page.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        [_page.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [_page.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [_notice.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+        [_notice.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:10],
+        [_notice.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-10],
+    ]];
+    _back.enabled = _forward.enabled = _reload.enabled = _external.enabled = NO;
+    if (!panes) panes = [NSHashTable weakObjectsHashTable];
+    [panes addObject:self];
+    return self;
+}
+
+- (void)updateBar {
+    if (!_browser || !_browser->is_valid(_browser)) return;
+    if (!_page.hidden && !_browser->is_loading(_browser)) _notice.hidden = YES;
+    _back.enabled = _browser->can_go_back(_browser);
+    _forward.enabled = _browser->can_go_forward(_browser);
+    cef_frame_t *frame = _browser->get_main_frame(_browser);
+    if (!frame) return;
+    cef_string_userfree_t value = frame->get_url(frame);
+    NSURL *url = [NSURL URLWithString:readString(value)];
+    if (value) freeString(value);
+    DROP(frame);
+    if (webURL(url) && ![url isEqual:_url]) {
+        if (!_page.hidden) _notice.hidden = YES;
+        _url = url;
+        if (!_address.currentEditor) _address.stringValue = url.absoluteString;
+        _external.enabled = _reload.enabled = YES;
+    }
+}
+- (void)back:(id)sender { if (_browser) _browser->go_back(_browser); }
+- (void)forward:(id)sender { if (_browser) _browser->go_forward(_browser); }
+- (void)reload:(id)sender { if (_browser) _browser->reload(_browser); }
+- (void)external:(id)sender {
+    if (webURL(_url)) [NSWorkspace.sharedWorkspace openURL:_url];
+}
+- (void)pasteAddress:(id)sender {
+    [_address selectText:self];
+    [_address.currentEditor paste:self];
+}
+- (void)visit:(id)sender {
+    NSString *value = [_address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSURL *url = [NSURL URLWithString:value];
+    if (!webURL(url) || value.length > 2000 || [value containsString:@"\\"]) {
+        _notice.stringValue = @"กรอกที่อยู่แบบ https:// หรือ http:// ให้ครบ";
+        _notice.hidden = NO;
+        _page.hidden = YES;
+        return;
+    }
+    [self.window makeFirstResponder:nil];
+    _page.hidden = NO;
+    _notice.hidden = _browser != NULL;
+    _notice.stringValue = @"กำลังเปิด Chromium…";
+    __attribute__((objc_precise_lifetime)) NSMutableData *storage = [NSMutableData data];
+    cef_string_t address = borrowed(storage,url.absoluteString);
+    if (_browser) {
+        if (!_browser->is_valid(_browser)) return;
+        cef_frame_t *frame = _browser->get_main_frame(_browser);
+        if (frame) frame->load_url(frame,&address);
+        DROP(frame);
+        return;
+    }
+    if (start()) {
+        [self layoutSubtreeIfNeeded];
+        cef_window_info_t window = { .size=sizeof(window), .parent_view=(__bridge void *)_page,
+            .bounds={0,0,(int)_page.bounds.size.width,(int)_page.bounds.size.height},
+            .runtime_style=CEF_RUNTIME_STYLE_ALLOY };
+        cef_browser_settings_t settings = { .size=sizeof(settings) };
+        _browser = create(&window,&client,&address,&settings,NULL,NULL);
+    }
+    if (!_browser) {
+        _notice.stringValue = @"เปิด Chromium ไม่สำเร็จ";
+        _notice.hidden = NO;
+        _page.hidden = YES;
+        return;
+    }
+    browsers++;
+    for (NSView *child in _page.subviews) {
+        child.frame = _page.bounds;
+        child.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    }
+    __weak WajaBrowser *weak = self;
+    _refresh=[NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *t) {
+        [weak updateBar];
+    }];
+}
+- (void)stop {
+    [_refresh invalidate];
+    if (!_browser) return;
+    cef_browser_host_t *host = _browser->get_host(_browser);
+    if (host) host->close_browser(host,1);
+    DROP(host);
+    DROP(_browser);
+    _browser=NULL;
+}
+- (void)dealloc { [self stop]; }
++ (void)quit:(NSNotification *)note {
+    if (!started) return;
+    for (WajaBrowser *pane in panes.allObjects) [pane stop];
+    [timer invalidate];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (browsers && deadline.timeIntervalSinceNow > 0) {
+        pump();
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    if (!browsers) shutdownCEF();
+    started=NO;
+}
+// The pinned Rune shell mounts a flipped RuneNativeViewContainer in a clipping
+// view. Observe AppKit layout, avoiding a raw pointer across the Rust ABI.
++ (void)mount:(NSView *)view {
+    if ([view isKindOfClass:WajaBrowser.class]) return;
+    if ([view.className isEqual:@"RuneNativeViewContainer"]) {
+        if (!view.subviews.count) [view addSubview:[[self alloc] initWithFrame:view.bounds]];
+        return;
+    }
+    for (NSView *child in view.subviews) [self mount:child];
+}
++ (void)load {
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(quit:) name:NSApplicationWillTerminateNotification object:nil];
+    // Rune may create its native container after NSWindowDidUpdate, with
+    // no subsequent update until the next click. Inspect the finished layout
+    // as the main loop goes idle, without a polling timer.
+    CFRunLoopObserverRef observer = CFRunLoopObserverCreateWithHandler(NULL,
+        kCFRunLoopBeforeWaiting, true, 0, ^(CFRunLoopObserverRef o, CFRunLoopActivity a) {
+            if (!NSClassFromString(@"RuneNativeViewContainer")) return;
+            for (NSWindow *window in NSApp.windows) {
+                if (window.isVisible) [self mount:window.contentView];
+            }
+        });
+    CFRunLoopAddObserver(CFRunLoopGetMain(), observer, kCFRunLoopCommonModes);
+    CFRelease(observer);
+}
+@end

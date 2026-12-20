@@ -2747,12 +2747,15 @@ fn studio_team_is_an_editable_draft_and_never_submits_itself() {
     w.button("นักวิจัย");
     w.button("ใช้ทีมนี้");
     let draft = w.rt.state.shell.draft(None);
-    assert!(
-        draft.starts_with("ทำเว็บ") && draft.contains("นักพัฒนา") && !draft.contains("นักวิจัย"),
-        "{draft}"
-    );
+    assert!(draft == "@ทีม พร้อมกัน หัวหน้าทีม นักพัฒนา ผู้ตรวจสอบ\nทำเว็บ", "{draft}");
     assert!(w.focused().contains("message"));
     assert!(w.did().is_empty());
+    w.button("เอเจนต์");
+    w.button("ทีมวางแผน");
+    w.button("ทีละคน");
+    w.button("ใช้ทีมนี้");
+    assert!(w.rt.state.shell.draft(None).starts_with("@ทีม ทีละคน หัวหน้าทีม นักวิจัย"));
+    assert_eq!(w.rt.state.shell.draft(None).matches("@ทีม").count(), 1);
     w.types("วันนี้");
     assert!(w.rt.state.shell.draft(None).contains("วันนี้"));
 }

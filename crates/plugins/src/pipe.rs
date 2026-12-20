@@ -192,6 +192,10 @@ fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
     }
     let mut open = front::Open::default();
     for option in options {
+        if let Some(parent) = option.strip_prefix("member=") {
+            crate::swarm::mark_worker(app, parent)?;
+            continue;
+        }
         let approve = match *option {
             "approve=changes" => gate::Approve::Changes,
             "approve=all" => gate::Approve::All,

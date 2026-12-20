@@ -61,6 +61,7 @@ struct State {
 }
 
 fn setup(setup: &mut Setup) -> Result<()> {
+    crate::swarm::setup(setup);
     turns::setup(setup)?;
     questions::setup(setup);
     // the input is the channel's, and there is no screen
@@ -217,6 +218,9 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
         ToWaja::Message { id, text, hints } => {
             if text.trim().is_empty() {
                 return Err(Error::Runtime("The message is empty".into()));
+            }
+            if text.starts_with("@ทีม ") && (kernel::busy(app) || turns::waiting(app)) {
+                return Err(Error::Runtime("รอให้งานปัจจุบันจบก่อนส่งงานให้ทีม".into()));
             }
             if !kernel::busy(app) {
                 idle(app)?; // only a turn reads messages that wait

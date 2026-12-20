@@ -1,4 +1,4 @@
-//! Explicit file references and external links. Nothing is read just by opening this pane.
+//! Explicit file references and the browser. Nothing is read just by opening this pane.
 use super::{
     chat,
     parts::{self, Kind, icons, lines, small, strong},
@@ -49,7 +49,14 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
         parts::button(on, if t == tab { Kind::First } else { Kind::Plain }, name)
             .small()
             .icon(icon)
-            .on_press(move |s: &mut Screen| s.studio.panel = Some(t))
+            .on_press(move |s: &mut Screen| {
+                if t == Tab::Browser && s.studio.embedded && s.studio.web.is_none() {
+                    let view = rune::NativeView::new();
+                    view.set_occupied(true);
+                    s.studio.web = Some(view);
+                }
+                s.studio.panel = Some(t);
+            })
             .build()
     };
     let tabs = row()
@@ -63,7 +70,10 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
             parts::button(on, Kind::Plain, "ปิดแผง")
                 .small()
                 .round(&icons::CLOSE)
-                .on_press(|s: &mut Screen| s.studio.panel = None)
+                .on_press(|s: &mut Screen| {
+                    s.studio.panel = None;
+                    s.studio.web = None;
+                })
                 .build(),
         );
     let body = match tab {
@@ -180,6 +190,9 @@ fn launch(s: &mut Screen, tx: &mut Tx) {
 }
 
 fn browser(s: &Screen, on: &Ground) -> El {
+    if let Some(view) = &s.studio.web {
+        return el().key("web-content").w_full().h_full().native_view(view);
+    }
     let url = s.studio.address.text.trim();
     let field = TextInput::new(&s.studio.address)
         .label("ที่อยู่เว็บ")

@@ -1,6 +1,7 @@
 //! Shared foundations: errors, files, locks, ids, time, cancellation, POSIX glue, text.
 
 pub mod cancel;
+pub mod child;
 pub mod error;
 pub mod fs;
 pub mod hash;

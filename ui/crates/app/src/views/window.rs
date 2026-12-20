@@ -264,6 +264,11 @@ impl Screen {
         self
     }
 
+    pub fn with_browser(mut self, available: bool) -> Self {
+        self.studio.embedded = available;
+        self
+    }
+
     // ---- what happens ----
 
     /// Takes in what happened, also what the user does in the window.

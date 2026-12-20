@@ -1,0 +1,80 @@
+// Open an off-screen AppKit host using the browser module shipped with Waja.
+// The shell script supplies two loopback pages and an isolated cache.
+#import <AppKit/AppKit.h>
+#import <Security/Security.h>
+@interface RuneNativeViewContainer : NSView
+@end
+@implementation RuneNativeViewContainer
+@end
+
+static void until(BOOL (^condition)(void), NSString *step) {
+    NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:45];
+    while (!condition() && limit.timeIntervalSinceNow > 0) {
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        NSEvent *event;
+        while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:nil
+                                               inMode:NSDefaultRunLoopMode dequeue:YES])) {
+            [NSApp sendEvent:event];
+        }
+        [NSApp updateWindows];
+    }
+    NSCAssert(condition(), @"Failed at %@", step);
+    NSLog(@"PASS %@", step);
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        NSCAssert(argc == 2, @"Expected a loopback URL");
+        NSString *home = [NSString stringWithUTF8String:argv[1]];
+        // This test has a temporary home and no login keychain. Fail any
+        // prompt in this process instead of asking the desktop user.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        NSCAssert(SecKeychainSetUserInteractionAllowed(false) == errSecSuccess, @"Noninteractive test");
+#pragma clang diagnostic pop
+        [NSApplication sharedApplication];
+        [NSApp finishLaunching];
+        NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,500,400)
+            styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+        window.alphaValue = 0;
+        NSView *box = [[RuneNativeViewContainer alloc] initWithFrame:window.contentView.bounds];
+        [window.contentView addSubview:box];
+        [window orderFront:nil];
+        until(^BOOL { return box.subviews.count == 1; }, @"mount");
+        NSView *pane = box.subviews.firstObject;
+        NSView *page = [pane valueForKey:@"page"];
+        NSTextField *address = [pane valueForKey:@"address"];
+        address.stringValue = home;
+        [window makeFirstResponder:address];
+        NSText *editor = address.currentEditor;
+        NSCAssert(editor, @"Missing URL field editor");
+        editor.selectedRange = NSMakeRange(0,0);
+        NSEvent *selectAll = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+            modifierFlags:NSEventModifierFlagCommand timestamp:0 windowNumber:window.windowNumber
+            context:nil characters:@"a" charactersIgnoringModifiers:@"a" isARepeat:NO keyCode:0];
+        [NSApp sendEvent:selectAll];
+        NSCAssert(editor.selectedRange.length == home.length, @"Select URL");
+        [window makeFirstResponder:nil];
+        NSLog(@"PASS address shortcut");
+        void (^visit)(NSString *) = ^(NSString *url) {
+            address.stringValue = url;
+            [NSApp sendAction:address.action to:address.target from:address];
+        };
+        for (NSString *bad in @[@"file:///tmp/test", @"javascript:alert(1)", @"https://example.com@localhost/"]) {
+            visit(bad);
+            NSCAssert(page.hidden && !page.subviews.count, @"Unsafe URL");
+        }
+        visit(home);
+        until(^BOOL { return !page.hidden && [[pane valueForKey:@"external"] isEnabled]; }, @"load");
+        visit([home stringByAppendingString:@"two.html"]);
+        until(^BOOL { return [[pane valueForKey:@"back"] isEnabled]; }, @"second page");
+        [[pane valueForKey:@"back"] performClick:nil];
+        until(^BOOL { return [[pane valueForKey:@"forward"] isEnabled] && [address.stringValue isEqual:home]; }, @"back");
+        [[pane valueForKey:@"forward"] performClick:nil];
+        until(^BOOL { return [address.stringValue hasSuffix:@"two.html"]; }, @"forward");
+        [[pane valueForKey:@"reload"] performClick:nil];
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.0]];
+        [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationWillTerminateNotification object:NSApp];
+        return 0;
+    }
+}

@@ -153,6 +153,9 @@ fn chats(app: &App) -> Vec<ChatItem> {
         .into_iter()
         .filter_map(|listed| {
             let meta = chat::stored(app, &listed.id).ok()?;
+            if meta.contains_key("parent_chat") {
+                return None;
+            }
             Some(ChatItem {
                 title: title(&meta, &listed.last),
                 cwd: text(&meta, "cwd"),

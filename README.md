@@ -51,9 +51,24 @@ The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signi
 
 ### Chat workspace
 
-In a wide window, choose [เอเจนต์](ui/shots/window-agents-dark.png) to add one role or a [team of roles](ui/shots/window-team-dark.png) to the current draft. One model receives the combined prompt when you send it. [เครื่องมือ](ui/shots/window-abilities-dark.png) offers searchable prompt templates. The plus sign beside a template adds it to your favorites. Under **รูปลักษณ์** you can change the theme and hide the chat wallpaper. Favorites and appearance choices last until the app quits.
+In a wide window, choose [เอเจนต์](ui/shots/window-agents-dark.png) for one assistant or [จัดทีม](ui/shots/window-team-dark.png) for a team. Add the task below the editable team line and press **ส่ง**. The choice applies to this message. Removing the team line leaves an ordinary chat message. [เครื่องมือ](ui/shots/window-abilities-dark.png) offers searchable prompt templates. The plus sign beside a template adds it to your favorites. Under **รูปลักษณ์** you can change the theme and hide the chat wallpaper. Favorites and appearance choices last until the app quits.
 
-The [split button](ui/shots/window-browser-dark.png) opens the right pane. Select files and click a name to add its path to the draft. This action does not upload the file. The browser tab opens HTTP and HTTPS addresses in your system browser on request.
+The [split button](ui/shots/window-browser-dark.png) opens the right pane. Select files and click a name to add its path to the draft. This action does not upload the file. In the macOS bundle, choose **เบราว์เซอร์**, enter an HTTP or HTTPS address and press Return. Chromium runs inside the pane. Use the arrows, reload, or the external-browser button. A website has no bridge to the agent or its approvals. The web demo and unbundled builds use the system browser.
+
+The macOS arm64 bundle downloads a pinned [CEF distribution](https://cef-builds.spotifycdn.com/index.html), verifies the archive, and signs the framework, browser module and sandbox helpers. The runtime checks the C API hash. Run `ui/scripts/cef-smoke.sh ui/target/Waja.app` to test the packaged engine against two loopback pages using a temporary copy. The shared UI has a single Rune native slot. If Rune changes its macOS container class, check the adapter in `ui/apps/desktop/Browser.m` before updating the pin.
+
+### Team turns
+
+The terminal and the desktop accept the same two-line message, for example
+
+```text
+@ทีม พร้อมกัน นักพัฒนา นักวิจัย ผู้ตรวจสอบ
+ตรวจโปรเจกต์นี้และสรุปจุดที่ควรปรับ โดยยังไม่แก้ไฟล์
+```
+
+Each selected worker runs a fresh isolated Waja process with its own history, in the same folder and starting environment. Only the current task goes to the workers. Include the context they need. The leader receives their reports and can use `delegate(agent, task)` for follow-ups. There is one level of delegation and a limit of 16 assignments per turn. Each member uses the configured provider and can incur model charges.
+
+**พร้อมกัน** allows four workers at once. They share files and can overwrite each other’s changes. Choose **ทีละคน** for serial execution in selection order. The desktop asks for each worker's permissions through the parent chat. A turn grant for one worker stays with that process. Stop interrupts the active members and drops the queue. Worker transcripts are stored under their own chat IDs with `parent_chat` and omitted from `query chats`.
 
 ### Thai dictation
 
@@ -172,7 +187,7 @@ waja trust only <folder>                              # and: waja trust off only
 
 `query setup` says whether a message can be sent (`ready`) without showing a key. `chat rename`, `chat delete`, `key set` and `trust only` answer `{"ok":{}}`. A failure is one line on stderr that begins with `Error: ` and the exit code 1. A trusted folder's `AGENTS.md` and prompts count from the next message of a chat that is open; its skills, settings and plugins count from the next program.
 
-The messages are defined in `protocol/waja.schema.json` (JSON Schema 2020-12), with examples, one per line, in `protocol/examples/` (`from_waja.jsonl`, `to_waja.jsonl`, `query.jsonl`). The lines of `from_waja.jsonl` show two sessions in the form and the order in which this program sends them, the first with `approve=changes` and the second with `approve=all`; only `member` is of a version to come. The Rust types are in `crates/protocol`, which also builds for `wasm32-unknown-unknown`.
+The messages are defined in `protocol/waja.schema.json` (JSON Schema 2020-12), with examples, one per line, in `protocol/examples/` (`from_waja.jsonl`, `to_waja.jsonl`, `query.jsonl`). The lines of `from_waja.jsonl` show two sessions in the form and the order in which this program sends them, the first with `approve=changes` and the second with `approve=all`. A worker question uses `member` to identify the parent delegation step. The Rust types are in `crates/protocol`, which also builds for `wasm32-unknown-unknown`.
 
 ## What the model can reach
 

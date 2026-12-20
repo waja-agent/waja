@@ -262,7 +262,17 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
     let shell = Shell::new(kept.settings, waja).with_places(kept.places);
     let moves = handle.clone();
     let app = app
-        .with_state(Screen::new(shell, home, Some(Box::new(glass))).desktop(cfg!(target_os = "macos")))
+        .with_state(
+            Screen::new(shell, home, Some(Box::new(glass)))
+                .desktop(cfg!(target_os = "macos"))
+                .with_browser(
+                    cfg!(target_os = "macos")
+                        && std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.parent()?.parent().map(|d| d.join("Frameworks/WajaBrowser.dylib")))
+                            .is_some_and(|p| p.is_file()),
+                ),
+        )
         .on_displays(move |_, _| with(&moves, |_, glass, _| glass.stand()));
     handle.update(|s, _| shortcut(s));
     app

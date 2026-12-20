@@ -343,7 +343,16 @@ pub(crate) fn question(chat: &Chat, id: u64, home: &str, named: bool) -> Option<
             Reason::Unknown => words::WHY_UNKNOWN,
         },
         notes: notes.map(|(_, note)| note).collect(),
-        title: named.then(|| title(chat)),
+        title: ask
+            .what
+            .member
+            .and_then(|member| {
+                chat.items.iter().rev().find_map(|item| match item {
+                    Item::Step { id, text, .. } if *id == member => Some(format!("{text} · {}", title(chat))),
+                    _ => None,
+                })
+            })
+            .or_else(|| named.then(|| title(chat))),
         // a reason that this version does not know may be one that is asked about each time
         whole_turn: !matches!(ask.what.reason, Reason::Secret | Reason::Unknown),
         open: ask.answered.is_none() && matches!(chat.work, Work::Busy { .. }),

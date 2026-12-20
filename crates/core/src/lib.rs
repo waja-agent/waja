@@ -10,6 +10,7 @@ pub mod hooks;
 pub mod kernel;
 pub mod paths;
 pub mod plugins;
+pub mod swarm;
 pub mod testing;
 pub mod ui;
 
