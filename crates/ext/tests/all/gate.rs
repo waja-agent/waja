@@ -2483,3 +2483,103 @@ fn permission_rules_and_critical_actions_take_precedence() {
     });
     chat::end(&t.app).unwrap();
 }
+
+#[test]
+fn shell_rules_check_compounds_before_fast_reads_workers_and_grants() {
+    use waja_protocol::Permissions;
+    let t = begin(vec![], Some(answering));
+    let p = Permissions::read(&json!({"defaultMode":"bypassPermissions","permissions":{"rules":[
+        {"action":"shell","resource":"*","effect":"allow"},
+        {"action":"shell","resource":"touch *","effect":"deny"},
+        {"action":"shell","resource":"touch fine","effect":"allow"},
+        {"action":"shell","resource":"pwd","effect":"ask"},
+        {"action":"shell","resource":"cat *","effect":"deny"}
+    ]}}));
+    assert_eq!(Permissions::read(&p.json()), p);
+    gate::configure(&t.app, p.clone());
+    assert_eq!(gate::argument(&t.app), p.argument());
+    run(async {
+        for cmd in [
+            "pwd && touch nope",
+            "echo ok; /usr/bin/touch nope",
+            "cat fine",
+            "echo $(pwd)",
+            "eval 'touch nope'",
+        ] {
+            assert_eq!(
+                call(&t.app, json!({"command":cmd})).await.unwrap().text,
+                gate::REFUSED,
+                "{cmd}"
+            );
+        }
+        assert!(asked(&t).is_empty());
+        assert_eq!(
+            call(&t.app, json!({"command":"touch fine"})).await.unwrap().ok,
+            Some(true)
+        );
+        assert!(made(&t, "fine") && !made(&t, "nope"));
+        call(&t.app, json!({"command":"pwd"})).await.unwrap();
+        assert_eq!(asked(&t), [("pwd".into(), Reason::Review)]);
+    });
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
+fn critical_and_external_operations_always_need_their_own_decision() {
+    use waja_protocol::Permissions;
+    let t = begin(vec![], Some(answering));
+    let other = TempDir::new("outside").unwrap();
+    std::os::unix::fs::symlink(other.path(), t.app.cwd().join("outside")).unwrap();
+    let p = Permissions::read(&json!({"defaultMode":"manual"}));
+    gate::configure(&t.app, p);
+    answers(&t, &[Allow::Turn]);
+    run(async {
+        call(&t.app, json!({"command":"touch local"})).await.unwrap();
+        for (cmd, reason) in [
+            ("cat outside/missing", Reason::External),
+            ("cd outside && pwd", Reason::External),
+            ("touch ../not-here", Reason::External),
+            ("echo ok && git push", Reason::Critical),
+            ("git reset --hard", Reason::Critical),
+            ("npm publish", Reason::Critical),
+            ("chmod 600 local", Reason::Critical),
+            ("cat .npmrc", Reason::Secret),
+            ("sh -c 'echo hello'", Reason::Review),
+            ("rm local", Reason::Critical),
+        ] {
+            assert_eq!(
+                call(&t.app, json!({"command":cmd})).await.unwrap().text,
+                gate::REFUSED,
+                "{cmd}"
+            );
+            assert_eq!(asked(&t).last(), Some(&(cmd.into(), reason)));
+        }
+        assert!(made(&t, "local"));
+    });
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
+fn restrictive_modes_and_opaque_commands_cannot_be_preapproved() {
+    use waja_protocol::Permissions;
+    for (mode, every, expected) in [
+        ("dontAsk", false, true),
+        ("plan", false, false),
+        ("plan", true, false),
+        ("auto", true, false),
+    ] {
+        let t = begin(vec![], Some(answering));
+        let p = Permissions::read(&json!({"defaultMode":mode,"permissions":{"alwaysAsk":every,
+            "rules":[{"action":"shell","resource":"touch *","effect":"allow"}]}}));
+        gate::configure(&t.app, p);
+        run(async {
+            call(&t.app, json!({"command":"touch made"})).await.unwrap();
+            assert_eq!(made(&t, "made"), expected, "{mode} {every}");
+            call(&t.app, json!({"command":"touch second && mkdir third"}))
+                .await
+                .unwrap();
+            assert!(!made(&t, "second"));
+        });
+        chat::end(&t.app).unwrap();
+    }
+}

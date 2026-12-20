@@ -56,6 +56,9 @@ async fn ask(app: &App, question: &gate::Question) -> gate::Allow {
         reason: match question.reason {
             gate::Reason::Change => Reason::Change,
             gate::Reason::Secret => Reason::Secret,
+            gate::Reason::Critical => Reason::Critical,
+            gate::Reason::External => Reason::External,
+            gate::Reason::Review => Reason::Review,
             gate::Reason::Input => Reason::Input,
             gate::Reason::Every => Reason::Every,
         },

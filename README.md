@@ -133,9 +133,40 @@ Click the shield next to **Build** in chat, or open **Settings → Permissions**
 | Don’t ask | `dontAsk` | Run known reads and pre-approved actions. Refuse calls that would prompt. |
 | Full access | `bypassPermissions` | Skip most checks after explicit confirmation. Use only in an isolated environment. Waja still asks about recognized secrets and critical operations such as deletions. |
 
-The desktop file `~/Library/Application Support/Waja/settings.json` contains `defaultMode` and a `permissions` object. Close Waja before editing the file. Set `permissions.disableAutoMode` or `permissions.disableBypassPermissionsMode` to `"disable"` to hide the corresponding option and fall back to Manual if selected. Set `permissions.denyInsteadOfPrompting` to `true` to refuse calls needing approval. The optional `additionalDirectories` list takes absolute directory paths. The `allow` list accepts exact shell rules such as `"Bash(make test)"` in the working directory. Review these rules carefully. The legacy **Always ask** setting separately selects strict approval of every call.
+The desktop file `~/Library/Application Support/Waja/settings.json` contains `defaultMode` and a `permissions` object. Close Waja before editing the file. Set `permissions.disableAutoMode` or `permissions.disableBypassPermissionsMode` to `"disable"` to hide the corresponding option and fall back to Manual if selected. Set `permissions.denyInsteadOfPrompting` to `true` to refuse calls needing approval. The optional `additionalDirectories` list takes absolute directory paths. The `allow` list accepts exact shell rules such as `"Bash(make test)"` in the working directory. Review these rules carefully. The **Always ask** setting requests approval even for ordinary reads.
 
 These checks apply to chat tool invocations. They cannot constrain a program once it starts, protect against every unexpected shell behavior, or replace macOS permissions. Waja Control retains its own screen-sharing and action confirmations.
+
+#### Commands that need a separate decision
+
+The desktop checks every visible shell subcommand, including pipelines and `&&` lists, before the read shortcut, Auto classifier, saved permissions or a grant for the rest of the turn. The permission card shows why a command needs review. These requests allow one call only. Plan and Don’t ask refuse them, as does `denyInsteadOfPrompting`. Even Full access asks first.
+
+| Reason | Examples |
+|---|---|
+| Secrets | Environment keys, `.env`, SSH keys, `.npmrc`, `.pypirc`, cloud and container credentials |
+| Data loss and system changes | `rm`, `find -delete`, `dd`, `diskutil`, `sudo`, `chmod`, `chown`, stopping processes and changing system services |
+| Repository and distribution | Access to `.git` or `.waja`, Git push, reset, clean, checkout, rebase, branch deletion, package publishing and container pruning |
+| Working folder boundary | External paths, including a new file under a symlink to another folder. Use `additionalDirectories` for other trusted roots. |
+| Shell review | Dynamic execution such as `eval`, shell scripts via `sh -c`, command substitutions, ambiguous redirects or an explicit ask rule |
+
+The policy adapts [OpenCode's shell checks](https://github.com/anomalyco/opencode/blob/525d80a1876e5167387251177579432dd1ccbae3/packages/core/src/shell/permissions.ts) and [rule precedence](https://github.com/anomalyco/opencode/blob/525d80a1876e5167387251177579432dd1ccbae3/packages/core/src/permission/policy.ts). Waja chooses its own protected operations. The [scanner](crates/ext/src/gate/shell.rs) checks visible command names and path arguments. It cannot predict what an executable, alias, glob or script will do.
+
+Optional `permissions.rules` entries apply to the `shell` action. Resources are normalized commands, a prefix ending in ` *` (also matches the prefix itself), or `*`. Use narrow patterns. For example:
+
+```json
+{
+  "defaultMode": "auto",
+  "permissions": {
+    "rules": [
+      { "action": "shell", "resource": "git *", "effect": "ask" },
+      { "action": "shell", "resource": "git status *", "effect": "allow" },
+      { "action": "shell", "resource": "git push *", "effect": "deny" }
+    ]
+  }
+}
+```
+
+The last matching rule wins per subcommand. A deny blocks the entire call, an ask requires a one-time decision and an allow must cover every subcommand to pre-approve the call. Ordinary unmatched commands follow the selected mode. An allow cannot override protected operations or Plan. If shell syntax cannot be checked and a deny rule exists, Waja blocks the command. Invalid rule lists fail closed. Workers inherit these restrictions, including when Always ask is selected.
 
 ### English and Thai dictation
 
@@ -267,7 +298,7 @@ The messages are defined in `protocol/waja.schema.json` (JSON Schema 2020-12), w
 
 ### Known limits of `approve`
 
-The gate is a help for a person who reads each question. It is not a wall.
+This section describes the legacy CLI options. For desktop behavior see [Chat permissions](#chat-permissions).
 
 With `approve=changes` a command runs at once when it is made only of known reads, alone or joined by `|`, `&&`, `||`, `;` or line breaks: commands such as `ls`, `cat`, `grep`, `find`, `sort`, `sed -n 3,20p`, `git status` and `cd`, each only with the options that are listed for it in `crates/ext/src/gate.rs`. Everything else is asked for, and so is every command that is seen to touch a secret.
 

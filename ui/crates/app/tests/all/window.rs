@@ -3331,6 +3331,7 @@ fn permission_picker_changes_policy_and_requires_bypass_confirmation() {
     let mut w = Window::new(WIDE, vec![]);
     assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Auto);
     w.button("Auto");
+    assert!(!w.has_button("Learn more") && !w.has_button("อ่านเพิ่มเติม"));
     w.button("Accept edits");
     assert_eq!(
         w.rt.state.shell.settings().permissions.mode,

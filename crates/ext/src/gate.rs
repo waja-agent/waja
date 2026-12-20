@@ -9,6 +9,7 @@
 //! to the shell that the next command runs in.
 
 mod modes;
+mod shell;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -20,6 +21,7 @@ use waja_core::hooks::{AsyncPoint, Call, Plugin, Setup};
 use waja_core::{App, kernel};
 use waja_util::{Error, Result};
 
+use crate::agent;
 use crate::ground::Place;
 use crate::terminal::{self, flag, string};
 use crate::tools::{self, ToolResult};
@@ -40,6 +42,12 @@ pub enum Reason {
     Change,
     /// It names a file that holds keys, or is seen to sweep up or print secrets.
     Secret,
+    /// A destructive, administrative or publishing operation.
+    Critical,
+    /// A path outside the configured working folders.
+    External,
+    /// A command that requires explicit review, including opaque shell syntax.
+    Review,
     /// It types into a program that runs.
     Input,
     /// Every call is, see [`Approve::All`].
@@ -51,7 +59,7 @@ pub enum Reason {
 pub enum Allow {
     /// This call.
     Once,
-    /// This call and the rest of the turn, but for a [`Reason::Secret`].
+    /// This call and the rest of the turn, except protected operations.
     Turn,
     #[default]
     No,
@@ -243,6 +251,14 @@ fn setup(setup: &mut Setup) -> Result<()> {
         forget(app);
         Ok(())
     });
+    setup.after(&agent::SECTIONS, 0, |app, call| {
+        if app.state::<State>().permissions.borrow().is_some()
+            && let Some(sections) = call.result.as_mut() {
+            agent::put(sections, "tool_scope",
+                "Permission to run a tool does not expand the user request. Respect explicit limits on commands and call counts. When only one command is requested, use its exit status and output, then answer immediately. Do not run extra checks or cleanup. Do not remove user-requested results, including test files. If refused, do not retry through a different command.");
+        }
+        Ok(())
+    });
     // behind all others, so the arguments are judged as the tool will get them
     setup.before_async(&tools::INVOKE, 1000, |app, call| Box::pin(check(app, call)));
     Ok(())
@@ -303,14 +319,45 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         _ => Some(app.cwd()),
     };
     let place = Place::new(&app.cwd(), folder.clone(), app.env("HOME").map(PathBuf::from));
-    let Some(reason) = judge(approve, tool, args, &place) else {
-        return Ok(());
-    };
     let permissions = state.permissions.borrow().clone();
+    let cwd = folder.unwrap_or_default();
+    let check = match &permissions {
+        Some(p) if tool == "terminal" => shell::inspect(p, &app.cwd(), &cwd, &string(args, "command")),
+        _ => shell::Check::Normal,
+    };
+    let reason = match (check, judge(approve, tool, args, &place)) {
+        (shell::Check::Deny, _) => {
+            refuse(call);
+            return Ok(());
+        }
+        (_, Some(Reason::Secret)) => Reason::Secret,
+        (shell::Check::Ask(reason), _) => reason,
+        // A saved rule cannot grant an interactive input or an entire background session.
+        (shell::Check::Allow, Some(Reason::Change))
+            if !flag(args, "background")
+                && !flag(args, "reset")
+                && permissions
+                    .as_ref()
+                    .is_some_and(|p| p.mode != PermissionMode::Plan && !p.always_ask) =>
+        {
+            pin(&cwd);
+            return Ok(());
+        }
+        (_, Some(reason)) => reason,
+        (_, None) if permissions.as_ref().is_some_and(|p| p.always_ask) && !string(args, "command").is_empty() => {
+            Reason::Every
+        }
+        (_, None) => {
+            // A previous call in the same batch can move the shell outside the approved directory.
+            if permissions.is_some() && tool == "terminal" {
+                pin(&cwd);
+            }
+            return Ok(());
+        }
+    };
     if permissions.is_none() && state.allowed.get() && reason != Reason::Secret {
         return Ok(());
     }
-    let cwd = folder.unwrap_or_default();
     let question = Question {
         step: tools::step().map(|step| step.id),
         tool: tool.clone(),
@@ -325,22 +372,27 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         allow = modes::decide(app, question, permissions.as_ref()) => allow?,
     };
     match allow {
-        Allow::Once => {
-            if let Some(step) = tools::step() {
-                let cwd = cwd.to_string_lossy().into_owned();
-                step.extras.borrow_mut().insert(FOLDER.into(), cwd.into());
-            }
-        }
+        Allow::Once => pin(&cwd),
         Allow::Turn => state.allowed.set(true),
-        Allow::No => {
-            call.result = Some(ToolResult {
-                text: REFUSED.into(),
-                ok: Some(false),
-                ..ToolResult::default()
-            });
-        }
+        Allow::No => refuse(call),
     }
     Ok(())
+}
+
+fn pin(cwd: &std::path::Path) {
+    if let Some(step) = tools::step() {
+        step.extras
+            .borrow_mut()
+            .insert(FOLDER.into(), cwd.to_string_lossy().into_owned().into());
+    }
+}
+
+fn refuse(call: &mut Call<'_, (String, Settings), ToolResult>) {
+    call.result = Some(ToolResult {
+        text: REFUSED.into(),
+        ok: Some(false),
+        ..ToolResult::default()
+    });
 }
 
 /// What the model gets for a command or an input when its session is not in the folder any more that

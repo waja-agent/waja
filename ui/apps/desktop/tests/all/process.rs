@@ -122,7 +122,16 @@ fn a_chat_is_opened_with_its_options_in_its_folder() {
     let processes = processes(&folder, body);
     let forms: [(Option<&str>, bool, &[&str]); 3] = [
         (None, false, &["--isolated", "pipe", "2", "approve=auto"]),
-        (None, true, &["--isolated", "pipe", "2", "approve=all"]),
+        (
+            None,
+            true,
+            &[
+                "--isolated",
+                "pipe",
+                "2",
+                r#"permissions={"defaultMode":"auto","permissions":{"alwaysAsk":true}}"#,
+            ],
+        ),
         (
             Some("k3j9x0a1bc"),
             false,

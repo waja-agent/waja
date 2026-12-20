@@ -100,28 +100,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32, confirm: bool) -> El {
         .padding(8.)
         .max_h((high - 300.).clamp(128., 424.))
         .scroll(ScrollSpec::default())
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .child(lines(title, on.mute).grow(1.).w(0.))
-                .child(
-                    parts::button(
-                        on,
-                        Kind::Plain,
-                        if en {
-                            "Learn more"
-                        } else {
-                            "อ่านเพิ่มเติม"
-                        },
-                    )
-                    .small()
-                    .on_press(|s: &mut Screen, tx: &mut Tx| {
-                        s.open_link("https://code.claude.com/docs/en/permission-modes", tx)
-                    })
-                    .build(),
-                ),
-        );
+        .child(lines(title, on.mute).px(8.).py(5.));
     for mode in Mode::ALL {
         if !settings.permissions.enabled(mode) || (confirm && mode != Mode::Bypass) {
             continue;

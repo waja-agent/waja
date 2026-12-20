@@ -1,0 +1,321 @@
+//! Inspect each shell operation before the read fast path or a model decision.
+//! This is a conservative check of visible commands, not process isolation.
+use super::{Permissions, Reason, Word, commands, modes::local_edit, secret};
+use std::path::{Component, Path, PathBuf};
+use waja_protocol::PermissionEffect as Effect;
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) enum Check {
+    #[default]
+    Normal,
+    Allow,
+    Ask(Reason),
+    Deny,
+}
+
+fn matches(resource: &str, command: &str) -> bool {
+    resource == "*"
+        || resource == command
+        || resource
+            .strip_suffix(" *")
+            .is_some_and(|prefix| command == prefix || command.strip_prefix(prefix).is_some_and(|r| r.starts_with(' ')))
+}
+
+fn rule(p: &Permissions, command: &str) -> Option<Effect> {
+    p.rules
+        .iter()
+        .rev()
+        .find(|r| matches(&r.resource, command))
+        .map(|r| r.effect)
+}
+
+// With deny rules we must not run an operation whose subcommands cannot be checked.
+fn opaque(p: &Permissions) -> Check {
+    if p.rules.iter().any(|r| r.effect == Effect::Deny) {
+        Check::Deny
+    } else {
+        Check::Ask(Reason::Review)
+    }
+}
+
+// Resolve the existing ancestor even when the last part is about to be created.
+// Reject dangling links and cycles rather than treating them as new local files.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    let mut parent = path;
+    loop {
+        match parent.canonicalize() {
+            Ok(real) => return Some(real.join(path.strip_prefix(parent).ok()?)),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && !parent.symlink_metadata().is_ok_and(|m| m.is_symlink()) =>
+            {
+                parent = parent.parent()?
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn path_check(roots: &[PathBuf], cwd: &Path, arg: &str) -> Option<Reason> {
+    let arg = if arg.starts_with('-') {
+        arg.split_once('=').map_or(arg, |(_, value)| value)
+    } else {
+        arg
+    };
+    if arg.is_empty() || arg == "/dev/null" || arg.starts_with("https://") || arg.starts_with("http://") {
+        return None;
+    }
+    if arg.starts_with('~') || arg.starts_with("$HOME") || arg.starts_with("${HOME}") {
+        return Some(Reason::External);
+    }
+    let path = cwd.join(arg);
+    let Some(real) = resolve(&path) else {
+        return Some(Reason::Review);
+    };
+    let Some(relative) = roots.iter().find_map(|root| real.strip_prefix(root).ok()) else {
+        return Some(Reason::External);
+    };
+    if relative.components().any(|c| c == Component::ParentDir) {
+        return Some(Reason::External);
+    }
+    let relative = relative.to_string_lossy().to_lowercase();
+    if secret(&relative)
+        || relative.split('/').any(|name| {
+            matches!(
+                name,
+                ".npmrc" | ".pypirc" | ".kube" | ".docker" | ".git-credentials" | ".password-store"
+            )
+        })
+    {
+        return Some(Reason::Secret);
+    }
+    if relative.split('/').any(|name| {
+        matches!(
+            name,
+            ".git" | ".waja" | ".claude" | ".opencode" | ".zshrc" | ".bashrc" | ".profile"
+        )
+    }) {
+        return Some(Reason::Critical);
+    }
+    None
+}
+
+fn critical(name: &str, args: &[Word]) -> bool {
+    let has = |options: &[&str]| args.iter().any(|word| options.contains(&word.text.as_str()));
+    match name {
+        "rm" | "rmdir" | "unlink" | "shred" | "trash" | "mkfs" | "diskutil" | "dd" | "sudo" | "su" | "doas"
+        | "chown" | "chgrp" | "chmod" | "shutdown" | "reboot" | "launchctl" | "systemctl" | "security" | "tccutil"
+        | "defaults" | "osascript" | "kill" | "killall" | "pkill" => true,
+        "git" => {
+            has(&[
+                "push",
+                "clean",
+                "reset",
+                "restore",
+                "checkout",
+                "rebase",
+                "config",
+                "rm",
+                "filter-branch",
+                "update-ref",
+            ]) || has(&["branch", "tag", "stash", "worktree", "remote"])
+                && has(&[
+                    "-d", "-D", "-f", "--force", "--delete", "drop", "clear", "remove", "set-url",
+                ])
+        }
+        "gh" => has(&["delete", "merge", "release", "publish", "secret", "auth"]),
+        "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "gem" | "twine" => has(&["publish", "unpublish", "upload", "yank"]),
+        "docker" | "podman" | "kubectl" | "terraform" | "helm" => has(&[
+            "prune",
+            "push",
+            "rm",
+            "rmi",
+            "down",
+            "apply",
+            "destroy",
+            "delete",
+            "uninstall",
+        ]),
+        "find" => has(&["-delete"]),
+        "rsync" => args.iter().any(|w| w.text.starts_with("--delete")),
+        _ => false,
+    }
+}
+
+// Wrappers can invoke programs whose names do not occur at a command boundary.
+// A deny list is only meaningful if we can check every command.
+fn dynamic(name: &str, args: &[Word]) -> bool {
+    const WRAPPERS: &[&str] = &[
+        "eval", "exec", "source", ".", "sh", "zsh", "bash", "dash", "fish", "env", "time", "xargs", "nohup", "builtin",
+        "if", "then", "do", "else", "while", "for", "!", "{", "pushd", "popd", "nice", "timeout", "watch", "parallel",
+    ];
+    let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.text.as_str()));
+    WRAPPERS.contains(&name)
+        || match name {
+            "command" => !args.first().is_some_and(|arg| arg.text == "-v"),
+            "find" => has(&["-exec", "-execdir", "-ok", "-okdir"]),
+            "python" | "python3" | "ruby" | "perl" | "node" | "php" | "deno" | "bun" => {
+                has(&["-c", "-e", "-r", "--eval", "eval"])
+            }
+            "git" => has(&["-c", "--config-env"]),
+            _ => false,
+        }
+}
+
+pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str) -> Check {
+    if command.is_empty() {
+        return Check::Normal;
+    }
+    if command.len() > 65536 || cwd.as_os_str().is_empty() {
+        return opaque(p);
+    }
+    let roots: Vec<_> = std::iter::once(root)
+        .chain(p.directories.iter().map(Path::new))
+        .filter(|r| r.is_absolute())
+        .filter_map(|r| r.canonicalize().ok())
+        .collect();
+    let Ok(mut cwd) = cwd.canonicalize() else {
+        return opaque(p);
+    };
+    let mut review = path_check(&roots, &cwd, ".");
+    let Some(parts) = commands(command) else {
+        // The edit parser handles a single literal redirect, including its destination.
+        if p.rules.is_empty() && review.is_none() && local_edit(command, &cwd, root, p) {
+            return Check::Normal;
+        }
+        return opaque(p);
+    };
+    if parts.len() > 128 || parts.iter().map(|part| part.words.len()).sum::<usize>() > 1024 {
+        return opaque(p);
+    }
+    let mut granted = true;
+    let mut seen = false;
+    for part in &parts {
+        let Some((program, args)) = part.words.split_first() else {
+            continue;
+        };
+        seen = true;
+        let name = program.text.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+        if program.text.contains('=')
+            || name.is_empty()
+            || program.bare().contains(['*', '?', '[', '~'])
+            || matches!(part.end, "&" | "(" | ")")
+            || dynamic(&name, args)
+            || part
+                .words
+                .iter()
+                .any(|w| w.text.contains(['$', '`']) || w.bare().contains(['{', '}']))
+        {
+            return opaque(p);
+        }
+        let resource = part.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        let effect = rule(p, &resource);
+        // A full executable path must not sidestep a restriction on the program.
+        let base = format!("{name}{}", &resource[program.text.len()..]);
+        let restriction = (base != resource).then(|| rule(p, &base)).flatten();
+        if effect == Some(Effect::Deny) || restriction == Some(Effect::Deny) {
+            return Check::Deny;
+        }
+        if effect == Some(Effect::Ask) || restriction == Some(Effect::Ask) {
+            review.get_or_insert(Reason::Review);
+        }
+        granted &= effect == Some(Effect::Allow)
+            && !part.words.iter().any(|w| {
+                w.text.contains(char::is_whitespace) || w.text.is_empty() || w.bare().contains(['*', '?', '['])
+            });
+        if critical(&name, args) || (name == "git" && args.iter().any(|a| a.text.starts_with("--config-env="))) {
+            review = Some(Reason::Critical);
+        }
+        if program.text.contains('/')
+            && !matches!(
+                Path::new(&program.text).parent().and_then(Path::to_str),
+                Some("/usr/bin" | "/bin")
+            )
+        {
+            review = review.or_else(|| path_check(&roots, &cwd, &program.text));
+        }
+        for word in args {
+            if review.is_none() {
+                review = path_check(&roots, &cwd, &word.text);
+                if review.is_none() && word.bare().contains(['*', '?', '[']) && word.bare().contains('/') {
+                    review = Some(Reason::Review);
+                }
+            }
+        }
+        if name == "cd" {
+            let [to] = args else { return opaque(p) };
+            let Ok(next) = cwd.join(&to.text).canonicalize() else {
+                return opaque(p);
+            };
+            if !matches!(part.end, "" | "&&") || to.text == "-" {
+                return opaque(p);
+            }
+            cwd = next;
+        }
+    }
+    if let Some(reason) = review {
+        Check::Ask(reason)
+    } else if seen && granted {
+        Check::Allow
+    } else {
+        Check::Normal
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn high_impact_commands_are_checked_by_operation_not_by_filename() {
+        for command in [
+            "git push origin main",
+            "git -C . clean -f",
+            "git branch -D gone",
+            "git stash clear",
+            "npm publish",
+            "terraform destroy",
+            "docker system prune",
+            "find . -delete",
+            "rsync --delete a b",
+            "/bin/rm a",
+            "chmod +x a",
+            "echo ok | sudo cat",
+            "echo ok && 'rm' test",
+            "echo ok; \"rm\" test",
+        ] {
+            let parts = commands(command).unwrap();
+            assert!(
+                parts.iter().any(|part| {
+                    let (name, args) = part.words.split_first().unwrap();
+                    critical(name.text.rsplit('/').next().unwrap(), args)
+                }),
+                "{command}"
+            );
+        }
+        for command in [
+            "cat delete.txt",
+            "echo rm",
+            "git status",
+            "git log --oneline",
+            "cargo test",
+            "docker ps",
+        ] {
+            let parts = commands(command).unwrap();
+            let (name, args) = parts[0].words.split_first().unwrap();
+            assert!(!critical(&name.text, args), "{command}");
+        }
+    }
+
+    #[test]
+    fn shell_rules_end_on_word_boundaries() {
+        assert!(matches("git status *", "git status"));
+        assert!(matches("git status *", "git status --short"));
+        assert!(!matches("git status *", "git statusother"));
+        assert!(!matches("pwd", "pwd -P"));
+        assert!(dynamic(
+            "python3",
+            &commands("python3 -c 'print(1)'").unwrap()[0].words[1..]
+        ));
+    }
+}

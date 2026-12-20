@@ -286,6 +286,7 @@ pub fn update(v: &mut Voice, generation: u64, event: Value) -> bool {
         v.microphone_error = matches!(reason, "mic" | "silence");
         v.error = Some(
             match reason {
+                "audio" => "เสียงขาดหาย เลยไม่ได้ส่งข้อความ ลองพูดอีกครั้ง",
                 "mic" => "เปิดไมค์ไม่ได้ ตรวจไมค์และสิทธิ์ของ Waja ในการตั้งค่าระบบ",
                 "silence" => "ไม่ได้ยินเสียงพูด ลองอีกครั้งหรือตรวจสิทธิ์ไมค์",
                 _ => "ถอดเสียงไม่ได้ ลองอีกครั้งหรือตรวจไฟล์โมเดล",
@@ -364,6 +365,16 @@ mod tests {
         assert!(!v.active() && v.review());
         assert!(!update(&mut v, 5, json!({"error":"mic"})));
         assert!(v.error.is_none());
+    }
+
+    #[test]
+    fn lost_audio_never_sends_a_partial_or_suggests_changing_permissions() {
+        let mut v = Voice::default();
+        v.meter = Some(Meter::default());
+        update(&mut v, 0, json!({"partial":"test"}));
+        assert!(update(&mut v, 0, json!({"error":"audio"})));
+        assert!(!update(&mut v, 0, json!({"draft":"test"})));
+        assert!(!v.active() && !v.review() && !v.microphone_error && v.error.is_some());
     }
 
     #[test]

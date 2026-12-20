@@ -152,6 +152,34 @@ impl Detector {
     }
 }
 
+// CoreAudio can skip a cycle while the device starts. CPAL reports this
+// through its error callback even though the stream keeps delivering samples.
+// Repeated losses or a full queue invalidate the recording, never send it.
+#[derive(Default)]
+struct StreamHealth {
+    losses: VecDeque<Instant>,
+}
+
+impl StreamHealth {
+    fn check(&mut self, now: Instant, kind: cpal::ErrorKind) -> Result<(), Failure> {
+        match kind {
+            cpal::ErrorKind::Xrun => {
+                while self
+                    .losses
+                    .front()
+                    .is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(1))
+                {
+                    self.losses.pop_front();
+                }
+                self.losses.push_back(now);
+                if self.losses.len() < 3 { Ok(()) } else { Err("audio") }
+            }
+            cpal::ErrorKind::PermissionDenied | cpal::ErrorKind::DeviceNotAvailable => Err("mic"),
+            _ => Err("audio"),
+        }
+    }
+}
+
 fn microphone(dir: &str, pause: u64, pieces: SyncSender<Vec<f32>>, controls: Receiver<String>) -> Result<(), Failure> {
     let mut tapped = false;
     for cmd in controls.try_iter() {
@@ -165,8 +193,9 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Vec<f32>>, controls: Rec
     let channels = usize::from(supported.channels());
     let mut detector = Detector::new(dir, supported.sample_rate() as i32, pieces)?;
     let (audio, input) = mpsc::sync_channel(128);
-    let (error, failed) = mpsc::channel();
+    let (error, failed) = mpsc::sync_channel(1);
     let overflow = error.clone();
+    let mut health = StreamHealth::default();
     let stream = device
         .build_input_stream(
             supported.config(),
@@ -176,11 +205,13 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Vec<f32>>, controls: Rec
                     .map(|f| f.iter().sum::<f32>() / channels as f32)
                     .collect();
                 if audio.try_send(mono).is_err() {
-                    let _ = overflow.send(());
+                    let _ = overflow.try_send("audio");
                 }
             },
-            move |_| {
-                let _ = error.send(());
+            move |err| {
+                if let Err(reason) = health.check(Instant::now(), err.kind()) {
+                    let _ = error.try_send(reason);
+                }
             },
             None,
         )
@@ -200,8 +231,8 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Vec<f32>>, controls: Rec
         if ms > 300_000 {
             break;
         }
-        if failed.try_recv().is_ok() {
-            return Err("mic");
+        if let Ok(reason) = failed.try_recv() {
+            return Err(reason);
         }
         match controls.try_recv() {
             Ok(cmd) if cmd == "stop" => break,
@@ -239,6 +270,9 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Vec<f32>>, controls: Rec
         }
     }
     drop(stream);
+    if let Ok(reason) = failed.try_recv() {
+        return Err(reason);
+    }
     report(json!({"finishing":true}));
     for samples in input.try_iter() {
         detector.push(&samples, false)?;
@@ -292,6 +326,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_isolated_audio_overload_recovers_but_repeated_loss_stops_the_recording() {
+        use cpal::ErrorKind::{PermissionDenied, StreamInvalidated, Xrun};
+        let mut health = StreamHealth::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(health.check(at(0), Xrun), Ok(()));
+        assert_eq!(health.check(at(50), Xrun), Ok(()));
+        assert_eq!(health.check(at(1200), Xrun), Ok(()));
+        assert_eq!(health.check(at(1300), Xrun), Ok(()));
+        assert_eq!(health.check(at(1400), Xrun), Err("audio"));
+        assert_eq!(health.check(at(1600), PermissionDenied), Err("mic"));
+        assert_eq!(health.check(at(1700), StreamInvalidated), Err("audio"));
+    }
 
     #[test]
     fn look_back_is_bounded_and_never_repeats_the_previous_piece() {

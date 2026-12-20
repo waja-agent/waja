@@ -22,12 +22,15 @@ pub(super) async fn decide(app: &App, q: Question, policy: Option<&Permissions>)
     let command = string(&q.args, "command");
     let terminal = q.tool == "terminal";
     let background = flag(&q.args, "background");
-    let critical = q.reason == Reason::Secret || terminal && critical_command(&command);
+    let critical = matches!(
+        q.reason,
+        Reason::Secret | Reason::Critical | Reason::Review | Reason::External
+    );
     let state = app.state::<State>();
-    if p.mode == Mode::Plan {
+    if p.mode == Mode::Plan && q.reason != Reason::Every {
         return Ok(Allow::No);
     }
-    if !critical {
+    if !critical && (!p.always_ask || state.allowed.get()) {
         if p.mode == Mode::Bypass || state.allowed.get() {
             return Ok(Allow::Once);
         }
@@ -61,29 +64,6 @@ pub(super) async fn decide(app: &App, q: Question, policy: Option<&Permissions>)
     } else {
         answer
     })
-}
-
-fn critical_command(command: &str) -> bool {
-    // Conservatively require separate permission for deletions, including
-    // absolute utilities, quoted names and commands inside shell scripts.
-    let normalized = command.replace(['\'', '"', '\\'], "").to_ascii_lowercase();
-    normalized
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .any(|word| {
-            matches!(
-                word,
-                "rm" | "rmdir"
-                    | "unlink"
-                    | "delete"
-                    | "shred"
-                    | "mkfs"
-                    | "diskutil"
-                    | "dd"
-                    | "sudo"
-                    | "shutdown"
-                    | "reboot"
-            )
-        })
 }
 
 fn protected(name: &str) -> bool {
@@ -126,7 +106,7 @@ fn allowed_path(word: &str, cwd: &Path, root: &Path, p: &Permissions) -> bool {
 
 // Only a single simple command. No expansions, chaining, hidden files,
 // unvalidated redirects, recursive copies, directory targets or symlinks.
-fn local_edit(command: &str, cwd: &Path, root: &Path, p: &Permissions) -> bool {
+pub(super) fn local_edit(command: &str, cwd: &Path, root: &Path, p: &Permissions) -> bool {
     if command.contains(['\n', '\r', '\0', '`', '$', '\\']) {
         return false;
     }

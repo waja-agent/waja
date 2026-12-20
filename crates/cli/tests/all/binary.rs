@@ -1224,6 +1224,12 @@ fn desktop_permission_options_reach_the_real_tool_and_keep_rule_spaces() {
         assert_eq!(machine.root().join("local").exists(), created, "{option}");
         let calls: Vec<_> = requests.try_iter().collect();
         assert_eq!(calls.len(), if checks { 3 } else { 2 });
+        assert!(
+            calls[0]["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("<tool_scope>")
+        );
         if checks {
             let review = &calls[1];
             assert!(

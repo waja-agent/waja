@@ -7,7 +7,7 @@
 use serde_json::{Map, Value};
 
 mod permissions;
-pub use permissions::{PermissionMode, Permissions};
+pub use permissions::{Effect as PermissionEffect, PermissionMode, Permissions, ShellRule};
 mod query;
 
 pub use query::*;
@@ -242,6 +242,9 @@ pub enum StepState {
 pub enum Reason {
     Change,
     Secret,
+    Critical,
+    External,
+    Review,
     Input,
     Every,
     Unknown,
@@ -373,6 +376,9 @@ fn reason(s: &str) -> Reason {
     match s {
         "change" => Reason::Change,
         "secret" => Reason::Secret,
+        "critical" => Reason::Critical,
+        "external" => Reason::External,
+        "review" => Reason::Review,
         "input" => Reason::Input,
         "every" => Reason::Every,
         _ => Reason::Unknown,
@@ -587,6 +593,9 @@ fn reason_word(r: Reason) -> &'static str {
     match r {
         Reason::Change => "change",
         Reason::Secret => "secret",
+        Reason::Critical => "critical",
+        Reason::External => "external",
+        Reason::Review => "review",
         Reason::Input => "input",
         Reason::Every => "every",
         Reason::Unknown => "unknown",

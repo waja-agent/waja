@@ -42,6 +42,53 @@ impl PermissionMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Allow,
+    Ask,
+    Deny,
+}
+
+impl Effect {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Ask => "ask",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellRule {
+    pub resource: String,
+    pub effect: Effect,
+}
+
+impl ShellRule {
+    fn read(value: &Value) -> Option<Self> {
+        let resource = value["resource"].as_str()?;
+        let effect = match value["effect"].as_str()? {
+            "allow" => Effect::Allow,
+            "ask" => Effect::Ask,
+            "deny" => Effect::Deny,
+            _ => return None,
+        };
+        let prefix = resource.strip_suffix(" *").unwrap_or(resource);
+        if value["action"] != "shell"
+            || prefix.trim().is_empty()
+            || prefix.trim() != prefix
+            || (resource != "*" && prefix.contains(['*', '?']))
+        {
+            return None;
+        }
+        Some(Self {
+            resource: resource.to_owned(),
+            effect,
+        })
+    }
+}
+
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Permissions {
     pub mode: PermissionMode,
@@ -51,6 +98,8 @@ pub struct Permissions {
     pub directories: Vec<String>,
     /// Exact Bash(command) rules, without shell wildcards.
     pub allow: Vec<String>,
+    pub rules: Vec<ShellRule>,
+    pub always_ask: bool,
 }
 
 impl Permissions {
@@ -83,6 +132,20 @@ impl Permissions {
             deny_prompts: p["denyInsteadOfPrompting"] == true,
             directories: list("additionalDirectories"),
             allow: list("allow"),
+            always_ask: p["alwaysAsk"] == true,
+            rules: match p.get("rules") {
+                None => Vec::new(),
+                // Never drop a malformed restriction while keeping a broad allow.
+                Some(value) => value
+                    .as_array()
+                    .and_then(|rules| rules.iter().map(ShellRule::read).collect())
+                    .unwrap_or_else(|| {
+                        vec![ShellRule {
+                            resource: "*".to_owned(),
+                            effect: Effect::Deny,
+                        }]
+                    }),
+            },
         };
         if !policy.enabled(policy.mode) {
             policy.mode = PermissionMode::Manual;
@@ -103,6 +166,21 @@ impl Permissions {
         }
         if !self.directories.is_empty() {
             p["additionalDirectories"] = json!(self.directories);
+        }
+        if self.always_ask {
+            p["alwaysAsk"] = json!(true);
+        }
+        if !self.rules.is_empty() {
+            p["rules"] = Value::Array(
+                self.rules
+                    .iter()
+                    .map(|r| {
+                        json!({
+                            "action":"shell","resource":r.resource,"effect":r.effect.name()
+                        })
+                    })
+                    .collect(),
+            );
         }
         if !self.allow.is_empty() {
             p["allow"] = json!(self.allow);

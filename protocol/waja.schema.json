@@ -11,7 +11,13 @@
           "disableBypassPermissionsMode":{"type":"string","enum":["disable"]},
           "denyInsteadOfPrompting":{"type":"boolean"},
           "additionalDirectories":{"type":"array","items":{"type":"string"}},
-          "allow":{"type":"array","items":{"type":"string"}}
+          "allow":{"type":"array","items":{"type":"string"}},
+          "rules":{"type":"array","items":{"type":"object","required":["action","resource","effect"],"properties":{
+            "action":{"const":"shell"},
+            "resource":{"type":"string","description":"Nonempty command, * or a command prefix ending in space and *."},
+            "effect":{"enum":["allow","ask","deny"]}
+          }}},
+          "alwaysAsk":{"type":"boolean"}
         }}
       }
     },
@@ -34,7 +40,7 @@
     },
     "why": { "type": "string", "enum": ["message", "queue", "background", "continue"] },
     "step_state": { "type": "string", "enum": ["running", "ok", "failed", "open"] },
-    "reason": { "type": "string", "enum": ["change", "secret", "input", "every"] },
+    "reason": { "type": "string", "enum": ["change", "secret", "input", "every", "critical", "external", "review"] },
     "allow": { "type": "string", "enum": ["once", "turn", "no"] },
     "key_state": { "type": "string", "enum": ["set", "missing", "not_needed"] },
     "hint": {

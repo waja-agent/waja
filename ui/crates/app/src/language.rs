@@ -41,6 +41,9 @@ impl Language {
             words::HOURS => "h",
             words::MINUTES => "min",
             words::WHY_CHANGE => "May make changes",
+            words::WHY_CRITICAL => "May delete data, change access or publish work",
+            words::WHY_EXTERNAL => "Access outside the working folders",
+            words::WHY_REVIEW => "Review this command and approve it only once",
             words::WHY_SECRET => "Accesses a sensitive file",
             words::WHY_INPUT => "Sends input to a running program",
             words::WHY_EVERY => "Always ask is on",
@@ -584,6 +587,9 @@ impl Language {
             }
             "เพิ่มเสียงกันยาใน System Settings › Accessibility › Read & Speak แล้วเปิดเสียงอ่านอีกครั้ง" => {
                 "Install Kanya in System Settings › Accessibility › Read & Speak, then enable voice replies again."
+            }
+            "เสียงขาดหาย เลยไม่ได้ส่งข้อความ ลองพูดอีกครั้ง" => {
+                "Audio dropped out. Nothing was sent. Please try speaking again."
             }
             "เปิดไมค์ไม่ได้ ตรวจไมค์และสิทธิ์ของ Waja ในการตั้งค่าระบบ" => {
                 "Check your microphone and Waja’s access in System Settings."

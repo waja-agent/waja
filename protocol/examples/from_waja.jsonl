@@ -70,3 +70,17 @@
 {"agent":{"id":15,"parent":7,"depth":2,"limit":32,"phase":"start","role":"นักวิจัย","task":"ตรวจแหล่งข้อมูล"}}
 {"agent":{"id":15,"parent":7,"depth":2,"limit":32,"phase":"checkout","worktree":"/worktrees/abc"}}
 {"agent":{"id":15,"parent":7,"depth":2,"limit":32,"phase":"tool","tool":"terminal"}}
+{"turn":{"why":"message"}}
+{"step":{"id":2,"state":"running","tool":"terminal","text":"git push origin main"}}
+{"ask":{"id":2,"step":2,"tool":"terminal","args":{"command":"git push origin main"},"cwd":"/work/app","reason":"critical"}}
+{"asked":{"id":2,"allow":"no"}}
+{"step":{"id":2,"state":"failed","took":1.2,"output":"The user did not allow this"}}
+{"step":{"id":3,"state":"running","tool":"terminal","text":"cat ../notes"}}
+{"ask":{"id":3,"step":3,"tool":"terminal","args":{"command":"cat ../notes"},"cwd":"/work/app","reason":"external"}}
+{"asked":{"id":3,"allow":"no"}}
+{"step":{"id":3,"state":"failed","took":0.8,"output":"The user did not allow this"}}
+{"step":{"id":4,"state":"running","tool":"terminal","text":"sh -c 'pwd'"}}
+{"ask":{"id":4,"step":4,"tool":"terminal","args":{"command":"sh -c 'pwd'"},"cwd":"/work/app","reason":"review"}}
+{"asked":{"id":4,"allow":"once"}}
+{"step":{"id":4,"state":"ok","took":1.1,"output":"/work/app"}}
+{"done":{}}

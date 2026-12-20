@@ -347,6 +347,9 @@ pub(crate) fn question(lang: Language, chat: &Chat, id: u64, home: &str, named: 
         reason: match ask.what.reason {
             Reason::Change => words::WHY_CHANGE,
             Reason::Secret => words::WHY_SECRET,
+            Reason::Critical => words::WHY_CRITICAL,
+            Reason::External => words::WHY_EXTERNAL,
+            Reason::Review => words::WHY_REVIEW,
             Reason::Input => words::WHY_INPUT,
             Reason::Every => words::WHY_EVERY,
             Reason::Unknown => words::WHY_UNKNOWN,
@@ -363,7 +366,10 @@ pub(crate) fn question(lang: Language, chat: &Chat, id: u64, home: &str, named: 
             })
             .or_else(|| named.then(|| title(lang, chat))),
         // a reason that this version does not know may be one that is asked about each time
-        whole_turn: !matches!(ask.what.reason, Reason::Secret | Reason::Unknown),
+        whole_turn: !matches!(
+            ask.what.reason,
+            Reason::Secret | Reason::Unknown | Reason::Critical | Reason::External | Reason::Review
+        ),
         open: ask.answered.is_none() && matches!(chat.work, Work::Busy { .. }),
         answered: ask.answered,
     })

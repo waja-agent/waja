@@ -32,6 +32,9 @@ pub fn waits(count: usize) -> String {
 
 // A question of `waja`.
 pub const WHY_CHANGE: &str = "จะเปลี่ยนแปลงอะไรบางอย่าง";
+pub const WHY_CRITICAL: &str = "คำสั่งสำคัญ อาจลบข้อมูล เปลี่ยนสิทธิ์ หรือเผยแพร่งาน";
+pub const WHY_EXTERNAL: &str = "เข้าถึงนอกโฟลเดอร์งาน";
+pub const WHY_REVIEW: &str = "ต้องตรวจคำสั่งนี้ก่อนอนุญาตเป็นรายครั้ง";
 pub const WHY_SECRET: &str = "แตะไฟล์ความลับ";
 pub const WHY_INPUT: &str = "พิมพ์เข้าโปรแกรมที่รันอยู่";
 pub const WHY_EVERY: &str = "ตั้งไว้ให้ถามทุกคำสั่ง";
