@@ -44,12 +44,13 @@ impl Relay {
         Ok(true)
     }
 
-    pub async fn request(&self, app: &App, tasks: &[Job]) -> Result<String> {
+    pub(super) async fn request(&self, app: &App, tasks: &[Job]) -> Result<String> {
         let id = tools::step()
             .ok_or_else(|| Error::Runtime("Missing delegation step".into()))?
             .id;
         let (send, receive) = oneshot::channel();
         self.pending.borrow_mut().insert(id, send);
+        let tasks = tasks.iter().map(|j| (j.role, &j.task)).collect::<Vec<_>>();
         app.terminal().write(&format!("{TAG}{}\n", json!([id, tasks])));
         let stop = kernel::cancel(app);
         let result = tokio::select! {
