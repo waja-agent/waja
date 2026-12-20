@@ -35,19 +35,31 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && ca
 
 ## Mac app
 
-Build on Apple silicon with macOS 15 or later. The app includes `waja` and the `waja-speech` helper. Run the script from the repository root with the app closed.
+Build on Apple silicon with macOS 15 or later. The app includes `waja`, `waja-speech` and Waja Control. Run the script from the repository root with the app closed.
 
 ```bash
 ui/scripts/bundle.sh
 open ui/target/Waja.app
 ```
 
-The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signing identity to sign the app and both helpers with the hardened runtime. The app and CLI share the same Waja home. The [Rune](https://github.com/anomalyco/rune) interface runs a separate `waja --isolated pipe 2` process per active chat. The app leaves `SSH_AUTH_SOCK` out of its environment, so the shell cannot use keys from your SSH agent.
+The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signing identity to sign the app and its helpers with the hardened runtime. The app and CLI share the same Waja home. The [Rune](https://github.com/anomalyco/rune) interface runs a separate `waja --isolated pipe 2` process per active chat. The app leaves `SSH_AUTH_SOCK` out of its environment, so the shell cannot use keys from your SSH agent.
 
 1. Click the island at the top of the screen. Select a provider, model and working folder on first use. Enter a key in the app if needed.
 2. Type a task and press Enter. Read the command and working folder before approving it. Choose **อนุญาตครั้งนี้** to allow a single request. You can also use Tab and Enter to choose a button. Enter in a text field never approves a command. The app can ask about every command. See [what the model can reach](#what-the-model-can-reach).
 3. Open the full window for chat history, settings and pending questions. Closing the window leaves the island running. Quit from the menu bar to end the app.
 4. To continue in a terminal, open the chat menu and choose **เปิดในเทอร์มินัล** and **คัดลอกคำสั่ง**. Review the copied command and paste it in a terminal. It changes to the chat folder and resumes the same chat. **The terminal runs commands without asking for approval.**
+
+### Desktop control on macOS
+
+Click **ควบคุมหน้าจอ** on the island or press **Control + Option + D**. On displays without a camera notch the launcher sits below the menu bar. Drag the six dots to move the control bar. Type a command or dictate in Thai with the waveform button. Check the draft before pressing ↑ or Return.
+
+- Open the menu at the top of the bar and choose **สนามฝึก** for an offline [seat picker](docs/desktop-control/practice.png). Try `คลิก A4 แล้วคลิก A5` or `Three seats in row C`. On [Poster](docs/desktop-control/poster.png), try `เปลี่ยนโปสเตอร์เป็นสีเหลือง วันที่ 24 สิงหาคม แล้วลากสติกเกอร์ไปบนแผ่นเสียง`. These examples use local rules. Rave plays a short loop. Export PDF opens a save dialog.
+- **Local OCR** reads visible labels on the Mac. Choose a display or drag a region and use exact names such as `คลิก Settings แล้วคลิก Appearance`, `ชี้ Save`, `ลาก A ไป B` or `find then type "Sunset Ridge"`. Recognition depends on the text and languages supported by Vision. Ambiguous matches stop the task.
+- **Single** asks Waja's configured vision model for the next step. **Dual** sends two requests to the same model with separate prompts. After you agree to share the task, each request includes the current screenshot of the selected region, the command and recent actions. Each task runs for up to 12 steps. Check for private information before starting. A local text match can resolve a location disagreement after [manual review](docs/desktop-control/review.png). Other disagreements stop execution.
+- Screen Recording is needed to read other apps, Accessibility to control them and Microphone for dictation. Practice with text needs none of these. The selected region limits screenshots and pointer coordinates. **Keys and text go to the focused app**. Check the application, field, blue target and text before approving. Screen changes can invalidate a proposal. Leave confirmation on for sensitive work.
+- Choose **ชี้เท่านั้น** to see the first target without clicking or typing. **Smart** permits automatic practice clicks and a small set of explicitly requested, uniquely matched navigation labels. It cannot verify what an app will do when clicked. Move your mouse away from the panel during work to take over, or press Stop. Press Esc to interrupt and twice in one second to exit. Global Esc requires Accessibility.
+
+Run `ui/scripts/control-test.sh` on Apple silicon for the offline controller tests. Pass an existing absolute directory as the first argument to save panel snapshots there. After building the app, `WAJA_LIVE=1 ui/scripts/control-test.sh` also makes two pairs of vision requests with synthetic seat maps using the provider configured in the Waja home. This can incur API charges.
 
 ### Chat workspace
 

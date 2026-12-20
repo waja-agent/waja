@@ -1,6 +1,23 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "steer_input": {
+      "description": "One stateless query steer request on stdin. The image is base64 JPEG, restricted to the selected workspace.",
+      "type": "object", "required": ["task", "jpeg"],
+      "properties": {
+        "task": {"type":"string"}, "jpeg":{"type":"string"}, "verify":{"type":"boolean"},
+        "history":{"type":"array","items":{"type":"string"}}
+      }
+    },
+    "steer_output": {
+      "description": "An untrusted proposal only. Coordinates are normalized to 0..1000 within the image.",
+      "type":"object","required":["action","label"],
+      "properties":{
+        "action":{"type":"string","enum":["click","double","point","drag","type","key","scroll","done","stop"]},
+        "label":{"type":"string"}, "text":{"type":"string"}, "x":{"type":"integer"}, "y":{"type":"integer"},
+        "endX":{"type":"integer"}, "endY":{"type":"integer"}
+      }
+    },
     "why": { "type": "string", "enum": ["message", "queue", "background", "continue"] },
     "step_state": { "type": "string", "enum": ["running", "ok", "failed", "open"] },
     "reason": { "type": "string", "enum": ["change", "secret", "input", "every"] },

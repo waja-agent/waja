@@ -291,6 +291,7 @@ pub fn screen(shown: Shown) -> IslandScreen {
         s.draft.replace_text("เพิ่มเส้นค่าเฉลี่ยในกราฟด้วย");
     }
     (s.now, s.card, s.ready) = (shown.now, shown.card, shown.ready);
+    s.steer = Some(Box::new(|_| {}));
     s.called = shown.called;
     s
 }

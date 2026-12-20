@@ -139,7 +139,7 @@ fn answers(g: &Glass) -> Vec<String> {
 fn every_state_has_its_width() {
     let mut g = Glass::new(NOTCH, true);
     for (shown, more) in [
-        (scenes::rest(), 0.0),
+        (scenes::rest(), 80.0),
         (scenes::compact(), 104.0),
         (scenes::peek(), 230.0),
         (scenes::act(), 310.0),
@@ -236,10 +236,10 @@ fn nothing_lies_behind_the_notch() {
 }
 
 #[test]
-fn a_screen_without_a_notch_has_nothing_at_rest() {
+fn a_screen_without_a_notch_has_a_launcher_at_rest() {
     let mut g = Glass::new((180.0, 32.0), false);
     g.shows(scenes::rest());
-    assert!(g.rt.presented("island").is_none(), "it would cover the menus");
+    assert_eq!(g.rect("island")[2], 260.0);
     g.shows(scenes::compact());
     assert_eq!(g.rect("island")[2], 284.0);
 }
@@ -1021,7 +1021,7 @@ fn what_comes_before_there_is_room_is_shown_once_there_is() {
     g.shows(scenes::act());
     g.shows(scenes::panel());
     assert_eq!(g.rt.state.now, Island::Rest);
-    assert_eq!(g.rect("island")[2], NOTCH.0);
+    assert_eq!(g.rect("island")[2], NOTCH.0 + 80.0);
     g.rt.update(|s, tx| s.release(tx));
     g.rt.frame(1.0 / 60.0);
     assert_eq!(g.rt.state.now, Island::Panel, "the last one counts");

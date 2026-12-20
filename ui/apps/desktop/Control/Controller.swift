@@ -1,0 +1,413 @@
+import AppKit
+
+@MainActor
+final class Controller: NSObject, NSTextFieldDelegate {
+    let bar = Bar()
+    var display: NSScreen
+    var crop: CGRect?
+    var mode: Mode = .local
+    var practice: Practice?
+    var overlay: FloatPanel?
+    var work: Task<Void, Never>?
+    var speech: Worker?
+    var revision = 0
+    var pending: (() -> Void)?
+    var approvalAt: TimeInterval = 0
+    var lastEscape: TimeInterval = -10
+    var task = ""
+    var history: [String] = []
+    var steps: [String] = []
+    var initialPointer = CGPoint.zero
+    var paused = false
+    var smart = false
+    var guide = false
+    var monitors: [Any] = []
+    var selected: CGRect { crop ?? display.bounds }
+    var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    override init() {
+        display = NSScreen.main ?? NSScreen.screens[0]
+        super.init()
+        bar.configure(self)
+        bar.place(on: display)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(displaysChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    @objc func displaysChanged() {
+        guard let screen = NSScreen.main else {
+            exitPanel()
+            return
+        }
+        change(.local, on: screen)
+        bar.place(on: screen)
+    }
+
+    func show(_ draft: String) {
+        if overlay?.contentView is Crop { cancel() }
+        if !bar.isVisible {
+            bar.title = "Waja Control"
+            monitors.forEach { NSEvent.removeMonitor($0) }
+            monitors = []
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) {
+                display = screen
+            }
+            crop = nil
+            bar.place(on: display)
+            updateTitle()
+            watch()
+        }
+        if !draft.isEmpty && bar.command.stringValue.isEmpty && work == nil && pending == nil {
+            bar.command.stringValue = draft
+        }
+        bar.orderFrontRegardless()
+        bar.makeKeyAndOrderFront(nil)
+        bar.makeFirstResponder(bar.command)
+    }
+
+    func updateTitle() {
+        let rect = practice?.area ?? selected
+        let area = crop != nil ? "พื้นที่" : "หน้าจอ"
+        bar.title(
+            "\(mode.rawValue)   ·   \(area) \(Int(rect.width)) × \(Int(rect.height))"
+                + (guide ? "   ·   ชี้เท่านั้น" : (smart ? "   ·   Smart" : "")))
+    }
+
+    func cancel() {
+        revision += 1
+        work?.cancel()
+        work = nil
+        speech?.stop()
+        speech = nil
+        bar.mic.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "พูดไทย")
+        bar.mic.setAccessibilityLabel("พูดไทย")
+        bar.mic.layer?.backgroundColor = blue.withAlphaComponent(0.1).cgColor
+        pending = nil
+        overlay?.orderOut(nil)
+        overlay = nil
+        paused = false
+        bar.running(false)
+    }
+
+    @objc func exitPanel() {
+        cancel()
+        monitors.forEach { NSEvent.removeMonitor($0) }
+        monitors = []
+        bar.message()
+        bar.orderOut(nil)
+        practice?.silence()
+        practice?.orderOut(nil)
+        practice = nil
+        mode = .local
+        smart = false
+        guide = false
+        history = []
+        task = ""
+        steps = []
+        bar.command.stringValue = ""
+    }
+
+    @objc func clear() {
+        cancel()
+        bar.command.stringValue = ""
+        bar.message()
+        bar.makeFirstResponder(bar.command)
+    }
+
+    func escape() {
+        practice?.silence()
+        let selecting = overlay?.contentView is Crop
+        if clock - lastEscape < 1 {
+            exitPanel()
+        } else {
+            cancel()
+            if selecting { bar.makeKeyAndOrderFront(nil) }
+            bar.orderFrontRegardless()
+            bar.message("หยุดแล้ว   ·   กด Esc อีกครั้งเพื่อออก", color: .systemOrange)
+        }
+        lastEscape = clock
+    }
+
+    func watch() {
+        let mask: NSEvent.EventTypeMask = [
+            .mouseMoved, .leftMouseDragged, .keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel,
+        ]
+        if let monitor = NSEvent.addGlobalMonitorForEvents(
+            matching: mask, handler: { [weak self] e in self?.event(e) })
+        {
+            monitors.append(monitor)
+        }
+        if let monitor = NSEvent.addLocalMonitorForEvents(
+            matching: mask,
+            handler: { [weak self] e in
+                if let panel = e.window as? FloatPanel, panel.editShortcut(e) { return nil }
+                if self?.event(e) == true { return nil }
+                return e
+            })
+        {
+            monitors.append(monitor)
+        }
+    }
+
+    @discardableResult func event(_ event: NSEvent) -> Bool {
+        if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == Input.tag { return false }
+        if event.type == .keyDown && event.keyCode == 53 {
+            if !event.isARepeat { escape() }
+            return true
+        }
+        guard work != nil || pending != nil else { return false }
+        if event.window === bar && (event.type == .leftMouseDown || event.type == .keyDown) { return false }
+        if [.mouseMoved, .leftMouseDragged].contains(event.type) {
+            if pending != nil || bar.frame.contains(NSEvent.mouseLocation) { return false }
+            let p = NSEvent.mouseLocation
+            if hypot(p.x - initialPointer.x, p.y - initialPointer.y) < 10 { return false }
+        }
+        guard !paused else { return false }
+        let wasWorking = work != nil
+        cancel()
+        paused = true
+        if wasWorking {
+            ask("คุณรับช่วงควบคุมแล้ว", detail: "หยุดก่อนทำขั้นตอนถัดไป ตรวจหน้าจออีกครั้งเมื่อทำต่อ", button: "ทำต่อ  ▶") {
+                [weak self] in
+                self?.advance()
+            }
+        } else {
+            bar.message("ยกเลิกการยืนยันแล้ว   ·   กดเริ่มเพื่อดูหน้าจอใหม่", color: .systemOrange)
+        }
+        return false
+    }
+
+    func controlTextDidChange(_ obj: Notification) {
+        if work != nil || pending != nil || speech != nil { cancel() }
+        bar.message()
+    }
+
+    @objc func press() {
+        if work != nil || speech != nil || pending != nil {
+            cancel()
+            bar.message("หยุดแล้ว", color: .systemOrange)
+        } else {
+            start()
+        }
+    }
+
+    @objc func start() {
+        guard speech == nil else { return }
+        cancel()
+        task = bar.command.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        history = []
+        guard !task.isEmpty else {
+            bar.message(mode == .practice ? "ลองพิมพ์ “คลิก A4 แล้วคลิก A5”" : "พิมพ์คำสั่ง หรือกดไมค์เพื่อพูดภาษาไทย")
+            return
+        }
+        steps = practice?.commands(task) ?? Local.commands(task)
+        if mode.cloud {
+            let detail =
+                "ส่งภาพ\(crop == nil ? "เต็มจอ" : "เฉพาะพื้นที่")และคำสั่งให้โมเดลหลักของ Waja ก่อนแต่ละขั้น สูงสุด 12 ขั้น"
+                + (mode == .dual ? " · ตรวจซ้ำด้วยคำขออิสระอีกครั้งต่อขั้น" : "") + " · ตรวจข้อมูลส่วนตัวก่อนส่ง"
+            ask("แชร์ภาพกับโมเดล   ·   \(display.localizedName)", detail: detail, button: "แชร์สำหรับงานนี้") {
+                [weak self] in self?.advance()
+            }
+        } else {
+            advance()
+        }
+    }
+
+    func ask(_ title: String, detail: String, button: String, action: @escaping () -> Void) {
+        pending = action
+        bar.running(true)
+        bar.message(title, color: .systemOrange, detail: detail, owner: self, button: button)
+        approvalAt = clock + 0.4
+        bar.primary?.isEnabled = false
+        let current = revision
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.41) { [weak self] in
+            guard self?.revision == current else { return }
+            self?.bar.primary?.isEnabled = true
+        }
+    }
+
+    @objc func confirm() {
+        guard let run = pending, clock >= approvalAt else { return }
+        pending = nil
+        bar.primary?.isEnabled = false
+        run()
+    }
+
+    @objc func microphone() {
+        practice?.silence()
+        if let speech {
+            try? speech.write(Data("stop\n".utf8))
+            bar.message("กำลังถอดเสียงภาษาไทย…")
+            return
+        }
+        cancel()
+        let current = revision
+        bar.message("กำลังเปิดไมค์บนเครื่อง…")
+        bar.running(true)
+        bar.mic.image = NSImage(systemSymbolName: "pause.fill", accessibilityDescription: "หยุดพูด")
+        bar.mic.setAccessibilityLabel("หยุดพูด")
+        do {
+            speech = try Worker.listen { [weak self] item in
+                guard let self, self.revision == current else { return }
+                if let draft = item["draft"] as? String {
+                    self.cancel()
+                    self.bar.command.stringValue = draft
+                    self.bar.message("ตรวจข้อความแล้วกด ↑ เพื่อเริ่ม", color: .systemGreen)
+                } else if item["error"] != nil {
+                    self.fail(Blocked("ถอดเสียงไม่ได้ ตรวจไมค์และโมเดลเสียงใน Waja"))
+                } else if item["finishing"] != nil {
+                    self.bar.message("กำลังถอดเสียงภาษาไทย…")
+                } else if item["listening"] != nil {
+                    self.bar.message("กำลังฟัง   ·   กดปุ่มพักเพื่อสิ้นสุด")
+                } else if let level = item["level"] as? Double {
+                    self.bar.mic.layer?.backgroundColor =
+                        blue.withAlphaComponent(min(0.8, 0.14 + level * 3)).cgColor
+                }
+            }
+        } catch { fail(error) }
+    }
+
+    func change(_ mode: Mode, on screen: NSScreen) {
+        cancel()
+        practice?.silence()
+        practice?.orderOut(nil)
+        practice = nil
+        if display.displayID != screen.displayID { crop = nil }
+        display = screen
+        self.mode = mode
+        if mode == .practice {
+            crop = nil
+            practice = Practice(on: screen)
+            practice?.orderFrontRegardless()
+            bar.place(on: display)
+        }
+        updateTitle()
+        bar.orderFrontRegardless()
+        bar.message(
+            mode == .practice
+                ? "ลองพิมพ์ “คลิก A4 แล้วคลิก A5”"
+                : (mode == .local
+                    ? "อ่านชื่อปุ่มบนเครื่อง เช่น คลิก Settings แล้วคลิก Appearance"
+                    : "ตรวจพื้นที่ก่อนแชร์ภาพ   ·   ใช้โมเดลหลักของ Waja"))
+    }
+
+    @objc func menu() {
+        cancel()
+        bar.message()
+        let menu = NSMenu()
+        func option(_ title: String, _ id: Int, _ selected: Bool = false) {
+            let item = menu.addItem(withTitle: title, action: #selector(select(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = id
+            if selected { item.state = .on }
+        }
+        for (index, choice) in Mode.allCases.enumerated() {
+            option(
+                [
+                    "สนามฝึก  ·  ไม่ใช้สิทธิ์", "Local OCR  ·  อ่านบนเครื่อง", "Single  ·  วิเคราะห์ภาพ",
+                    "Dual  ·  ตรวจเป้าหมายคู่",
+                ][index], index, mode == choice)
+        }
+        menu.addItem(.separator())
+        for (index, screen) in NSScreen.screens.enumerated() {
+            option(
+                screen.localizedName, 100 + index,
+                screen.displayID == display.displayID && crop == nil && practice == nil)
+        }
+        option("ลากเลือกพื้นที่…", 10, crop != nil)
+        menu.addItem(.separator())
+        option("ชี้เท่านั้น  ·  ไม่คลิกหรือพิมพ์", 15, guide)
+        option("ยืนยันทุกขั้น", 11, !smart && !guide)
+        option("Smart  ·  เฉพาะสนามฝึกและแท็บนำทาง", 12, smart)
+        option("ย้ายกลับกลางจอ", 13)
+        option("วิธีใช้", 14)
+        menu.popUp(positioning: nil, at: CGPoint(x: 15, y: 31), in: bar.top)
+    }
+
+    @objc func select(_ item: NSMenuItem) {
+        let i = item.tag
+        if Mode.allCases.indices.contains(i) {
+            change(Mode.allCases[i], on: display)
+        } else if i >= 100, NSScreen.screens.indices.contains(i - 100) {
+            crop = nil
+            change(mode == .practice ? .local : mode, on: NSScreen.screens[i - 100])
+            bar.place(on: display)
+        } else if i == 10 {
+            if mode == .practice { change(.local, on: display) }
+            selectArea()
+        } else if i == 11 || i == 12 || i == 15 {
+            guide = i == 15
+            smart = i == 12
+            updateTitle()
+            if guide {
+                bar.message("ชี้เป้าหมายขั้นแรกให้ดูเท่านั้น")
+            } else {
+                bar.message(smart ? "แตะอัตโนมัติเมื่อชื่อแท็บตรงและพบเพียงจุดเดียว" : "ยืนยันทุกขั้น")
+            }
+        } else if i == 13 {
+            bar.place(on: display)
+        } else if i == 14 {
+            bar.message(
+                "คำสั่งบนเครื่อง   ·   ลากที่จุดหกจุดเพื่อย้ายแถบ",
+                detail:
+                    "คลิก Settings แล้วคลิก Appearance\nดับเบิลคลิก Title · พิมพ์ สวัสดี · กด enter\nลาก A ไป B · ชี้ Save · เลื่อนลง\nEsc หยุด · Esc สองครั้งออก · ขยับเมาส์เพื่อรับช่วง"
+            )
+        }
+    }
+
+    func selectArea() {
+        let window = FloatPanel(display.frame)
+        let view = Crop(frame: CGRect(origin: .zero, size: display.frame.size))
+        view.finish = { [weak self] box in
+            guard let self else { return }
+            self.cancel()
+            if box.width >= 50 && box.height >= 50 {
+                self.crop = CGRect(
+                    x: self.display.bounds.minX + box.minX,
+                    y: self.display.bounds.minY + self.display.frame.height - box.maxY,
+                    width: box.width, height: box.height)
+                self.updateTitle()
+                self.bar.message("เลือกพื้นที่แล้ว   ·   \(Int(box.width)) × \(Int(box.height))", color: .systemGreen)
+            } else {
+                self.bar.message("พื้นที่เล็กเกินไป", color: .systemOrange)
+            }
+            self.bar.makeKeyAndOrderFront(nil)
+        }
+        bar.orderOut(nil)
+        window.contentView = view
+        window.level = .screenSaver
+        window.makeKeyAndOrderFront(nil)
+        overlay = window
+    }
+
+    func aim(_ step: Step, area: CGRect) {
+        overlay?.orderOut(nil)
+        guard let p = step.position(in: area) else { return }
+        let pointer = FloatPanel(display.frame)
+        pointer.level = .statusBar
+        pointer.ignoresMouseEvents = true
+        pointer.hasShadow = false
+        let mark = Ink(frame: CGRect(origin: .zero, size: display.frame.size))
+        func convert(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: p.x - display.bounds.minX, y: display.bounds.maxY - p.y)
+        }
+        mark.start = convert(p)
+        mark.end = step.action == .drag ? step.position(in: area, end: true).map(convert) : nil
+        pointer.contentView = mark
+        if bar.isVisible { pointer.orderFrontRegardless() }
+        overlay = pointer
+        let safe = display.visibleFrame
+        let global = CGPoint(
+            x: p.x + display.frame.minX - display.bounds.minX, y: display.frame.maxY - (p.y - display.bounds.minY))
+        if bar.frame.insetBy(dx: -20, dy: -100).contains(global) {
+            bar.setFrameTopLeftPoint(
+                CGPoint(x: safe.midX - bar.width / 2, y: global.y > safe.midY ? safe.minY + 300 : safe.maxY - 16))
+        }
+    }
+
+    func fail(_ error: Error) {
+        cancel()
+        bar.message("หยุดเพื่อตรวจสอบ", color: .systemOrange, detail: error.localizedDescription)
+    }
+}

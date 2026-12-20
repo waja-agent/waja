@@ -1,0 +1,149 @@
+import AppKit
+
+@main enum Tests {
+    @MainActor static func main() async throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let target = Target(label: "Appearance", x: 250, y: 600)
+        let step = try Local.plan("คลิก Appearance", targets: [target])
+        precondition(Local.navigation("คลิก Appearance", step: step, targets: [target]))
+        precondition(!Local.navigation("คลิก Appearance", step: step, targets: [target, target]))
+        precondition(!Local.navigation("คลิก Pay", step: step, targets: [Target(label: "Pay", x: 250, y: 600)]))
+        let area = CGRect(x: -2000, y: 100, width: 1600, height: 1000)
+        precondition(step.position(in: area) == CGPoint(x: -1600, y: 700))
+        precondition((try? Local.plan("คลิก Appearance", targets: [target, target])) == nil)
+        precondition((try? Local.plan("คลิก Appear", targets: [target])) == nil)
+        precondition((try? Step(action: .drag, label: "bad", x: 500, y: 20).validated()) == nil)
+        precondition((try? Step(action: .type, label: "x", text: "one\ntwo").validated()) == nil)
+        precondition((try? Step(action: .key, label: "x", text: "arbitrary").validated()) == nil)
+        precondition((try? Step(action: .click, label: "x", x: 1000, y: 0).validated()) == nil)
+        precondition(!step.matches(Step(action: .click, label: "different", x: 260, y: 700)))
+        precondition(step.matches(Step(action: .click, label: "same", x: 255, y: 602)))
+        precondition(Local.commands("คลิก A4 แล้วคลิก A5") == ["คลิก A4", "คลิก A5"])
+        precondition(Local.commands("พิมพ์ เสร็จแล้ว") == ["พิมพ์ เสร็จแล้ว"])
+        precondition(Bundle.main.bundleIdentifier == "app.waja.mac.control")
+        let controller = Controller()
+        let practice = Practice(on: controller.display)
+        controller.practice = practice
+        controller.mode = .practice
+        controller.updateTitle()
+        let bar = controller.bar
+        bar.command.stringValue = "คลิก A4 แล้วคลิก A5"
+        controller.start()
+        try await waitUntil { controller.pending != nil }
+        precondition(controller.pending != nil && practice.selected.isEmpty)
+        let ready = controller.approvalAt
+        controller.approvalAt = controller.clock + 1
+        controller.confirm()
+        precondition(controller.pending != nil && practice.selected.isEmpty)
+        controller.approvalAt = ready
+        try await waitUntil { bar.primary?.isEnabled == true }
+        let path = CommandLine.arguments.dropFirst().first ?? NSTemporaryDirectory()
+        try snapshot(bar, to: path + "/review.png")
+        try snapshot(practice, to: path + "/practice.png")
+        let image = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: path + "/practice.png")))!
+            .cgImage!
+        let observed = Frame(image: image, region: practice.area, pid: 99)
+        precondition(observed.unchanged(observed, step))
+        precondition(!observed.unchanged(Frame(image: image, region: practice.area, pid: 100), step))
+        let labels = try await observed.ocr()
+        let miss = Step(action: .click, label: "ปุ่ม A5", x: 436, y: 307)
+        let hit = Step(action: .click, label: "A5", x: 558, y: 335)
+        let (fixed, review) = try Local.reconcile(miss, hit, command: "คลิก A5", targets: labels)
+        precondition(fixed.matches(hit) && review)
+        precondition((try? Local.reconcile(miss, hit, command: "คลิก A5", targets: [])) == nil)
+        precondition((try? Local.reconcile(miss, miss, command: "คลิก A5", targets: labels)) == nil)
+        precondition(Beat.loop() != nil)
+        precondition(labels.contains { $0.label == "A4" })
+        controller.confirm()
+        try await waitUntil { controller.pending != nil }
+        precondition(practice.selected == ["A4"] && controller.pending != nil)
+        try snapshot(practice, to: path + "/next.png")
+        controller.escape()
+        controller.confirm()
+        precondition(controller.pending == nil && practice.selected == ["A4"])
+        controller.smart = true
+        bar.command.stringValue = "คลิก A5"
+        controller.start()
+        try await waitUntil { controller.work == nil }
+        precondition(practice.selected == ["A4", "A5"] && controller.history.count == 1)
+        try practice.perform(Local.plan("ลาก A5 ไป B2", targets: practice.targets))
+        precondition(practice.selected == ["A4", "B2"])
+        try practice.perform(Local.plan("พิมพ์ สวัสดี", targets: practice.targets))
+        precondition(practice.titleBox.stringValue == "สวัสดี")
+        controller.clear()
+        bar.command.stringValue = "คลิก B4"
+        controller.start()
+        let down = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: practice.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        controller.event(down)
+        precondition(controller.paused && controller.pending != nil && controller.work == nil)
+        controller.approvalAt = 0
+        controller.confirm()
+        precondition(!controller.paused && controller.work != nil)
+        controller.clear()
+        controller.guide = true
+        bar.command.stringValue = "คลิก C8"
+        controller.start()
+        try await waitUntil { controller.overlay != nil }
+        precondition(controller.overlay != nil && !practice.selected.contains("C8") && controller.pending == nil)
+        controller.clear()
+        controller.guide = false
+        precondition(practice.commands("Three seats in row C") == ["คลิก ล้าง", "คลิก C4", "คลิก C5", "คลิก C6"])
+        practice.openPoster()
+        let instructions = practice.commands("เปลี่ยนโปสเตอร์เป็นสีเหลือง วันที่ 24 สิงหาคม แล้วลากสติกเกอร์ไปบนแผ่นเสียง")
+        precondition(instructions.count == 3)
+        for instruction in instructions {
+            try practice.perform(Local.plan(instruction, targets: practice.targets))
+        }
+        precondition(
+            practice.poster.yellow && practice.poster.sticker == practice.poster.record
+                && practice.poster.date == "08.24")
+        try snapshot(practice, to: path + "/poster.png")
+        controller.mode = .dual
+        controller.practice = nil
+        bar.command.stringValue = "test"
+        controller.start()
+        precondition(controller.pending != nil && controller.work == nil)
+        controller.exitPanel()
+
+        // No user desktop or real input events. Both test screenshots were rendered above.
+        if ProcessInfo.processInfo.environment["WAJA_LIVE"] == "1" {
+            try await checkModel(frame: observed, history: [], expected: "A4")
+            let png = try Data(contentsOf: URL(fileURLWithPath: path + "/next.png"))
+            let second = Frame(image: NSBitmapImageRep(data: png)!.cgImage!, region: practice.area, pid: 99)
+            try await checkModel(frame: second, history: ["คลิก  A4"], expected: "A5")
+        }
+    }
+
+    @MainActor static func waitUntil(_ ready: () -> Bool) async throws {
+        for _ in 0..<300 {
+            if ready() { return }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        throw Blocked("Controller did not enter the expected state")
+    }
+
+    static func checkModel(frame: Frame, history: [String], expected: String) async throws {
+        let jpeg = try frame.jpeg()
+        let command = "คลิก A4 แล้วคลิก A5"
+        async let a = Worker.plan(task: command, history: history, jpeg: jpeg, verify: false)
+        async let b = Worker.plan(task: command, history: history, jpeg: jpeg, verify: true)
+        let labels = try await frame.ocr()
+        let target = try Local.plan("คลิก " + expected, targets: labels)
+        let (primary, other) = try await (a, b)
+        let (chosen, review) = try Local.reconcile(primary, other, command: "คลิก " + expected, targets: labels)
+        guard chosen.matches(target) else { throw Blocked("Expected " + expected) }
+        let outcome = review ? "OCR review" : "matched"
+        try FileHandle.standardOutput.write(contentsOf: Data("\(expected) \(outcome)\n".utf8))
+    }
+
+    @MainActor static func snapshot(_ panel: NSPanel, to path: String) throws {
+        let view = panel.contentView!
+        view.layoutSubtreeIfNeeded()
+        let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
+    }
+}

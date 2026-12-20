@@ -117,7 +117,7 @@ fn the_shape_grows_to_the_window_and_goes_when_that_has_come() {
     let Some((start, seen)) = s.at() else {
         panic!("it grows")
     };
-    assert_eq!((start, seen), (NOTCH_IN_THE_MIDDLE, 1.0));
+    assert_eq!((start, seen), (LAUNCHER_IN_THE_MIDDLE, 1.0));
     s.island.frame(OPENS / 2.0);
     let Some((half, _)) = s.at() else { panic!("it grows") };
     assert!(
@@ -141,7 +141,7 @@ fn the_shape_grows_to_the_window_and_goes_when_that_has_come() {
     assert_eq!(s.told(), ["Settled"]);
 }
 
-const NOTCH_IN_THE_MIDDLE: Rect = [645.5, 0.0, 179.0, 32.0];
+const LAUNCHER_IN_THE_MIDDLE: Rect = [605.5, 0.0, 259.0, 32.0];
 
 /// A window that does not come must not leave a black shape over the whole screen.
 #[test]

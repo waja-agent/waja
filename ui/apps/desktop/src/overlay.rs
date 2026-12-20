@@ -236,6 +236,30 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         let handle = handle.clone();
         screen.microphone = Some(Box::new(move || handle.update(|s, tx| listen(s, tx, false))));
     }
+    if let Some(path) = std::env::current_exe()
+        .ok()
+        .and_then(|p| {
+            p.parent()?
+                .parent()
+                .map(|d| d.join("Helpers/Waja Control.app/Contents/MacOS/waja-control"))
+        })
+        .filter(|p| p.is_file())
+    {
+        let controller = Rc::new(std::cell::RefCell::new(Controller { path, child: None }));
+
+        screen.steer = Some(Box::new(move |draft| controller.borrow_mut().show(&draft)));
+        app = app.global_shortcut("ctrl+alt+d", |s, _| {
+            if let Some((_, g)) = glass(s)
+                && g.good
+            {
+                g.island.update(|s, _| {
+                    if let Some(show) = &s.steer {
+                        show(String::new());
+                    }
+                });
+            }
+        });
+    }
     let island = app.overlay(overlay, screen);
     let post: Post = {
         let app = handle.clone();
@@ -302,6 +326,7 @@ pub fn stand(app: &AppHandle<Screen>) {
     });
     with(app, |shell, glass, _| {
         glass.good = !shell.ends();
+        glass.island.update(|s, _| s.unavailable = false);
         glass.stand();
     });
 }
@@ -310,6 +335,7 @@ pub fn stand(app: &AppHandle<Screen>) {
 pub fn unfit(app: &AppHandle<Screen>, why: Unfit) {
     app.update(|s, _| {
         if let Some((_, glass)) = glass(s) {
+            glass.island.update(|s, _| s.unavailable = true);
             glass.desk.note("unfit");
             glass.window();
         }
@@ -591,6 +617,17 @@ impl Glass {
         let here = screens.iter().find(|screen| screen.display == found.display);
         self.screen = here.map_or(NO_SCREEN, |screen| screen.bounds);
         self.place = Some(found);
+        let margin = if found.notch.is_some() {
+            0.0
+        } else {
+            here.map_or(32., |s| (s.work[1] - s.bounds[1]).max(0.) as f32 + 6.)
+        };
+        self.island.set_placement(Some(OverlayPlacement::Edge {
+            edge: ScreenEdge::Top,
+            margin,
+            align: Align::Center,
+            inset: 0.0,
+        }));
         self.island.set_display(match found.display {
             0 => DisplayTarget::Primary,
             number => DisplayTarget::Native(NativeDisplayId::MacOS(number)),
@@ -640,21 +677,17 @@ impl Glass {
         self.island.after_presented(|s, _, tx| s.release(tx));
     }
 
-    /// Takes the size of the island, which has folded. Without a notch there is nothing to cover.
+    /// Takes the size of the island, which has folded. The launcher is also usable on external displays.
     fn fit(&mut self) {
         if self.way != Way::Apart {
             return;
         }
-        let notch = self.place.and_then(|place| place.notch);
-        let there = notch.is_some() || self.now != Island::Rest;
         if let Some(size) = island::size(&self.now, self.notch()) {
             self.island.resize(size);
         }
         self.island.set_input(OverlayInput::All);
-        match (std::mem::replace(&mut self.there, there), there) {
-            (false, true) => self.island.show(),
-            (true, false) => self.island.hide(),
-            _ => {}
+        if !std::mem::replace(&mut self.there, true) {
+            self.island.show();
         }
     }
 
@@ -830,5 +863,36 @@ impl Glass {
             });
         });
         watch.ok() // without it Escape folds, and the next key gives the keyboard back
+    }
+}
+
+// The child owns an accessory panel. The pipe carries drafts only, never approval or execution.
+// Closing the pipe also closes the panel, including on an unexpected parent exit.
+struct Controller {
+    path: PathBuf,
+    child: Option<std::process::Child>,
+}
+
+impl Controller {
+    fn show(&mut self, draft: &str) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        if self.child.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) {
+            self.child = None;
+        }
+        if self.child.is_none() {
+            self.child = Command::new(&self.path)
+                .env_clear()
+                .envs(crate::path::children(|name| std::env::var(name).ok()))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok();
+        }
+        if let Some(input) = self.child.as_mut().and_then(|c| c.stdin.as_mut()) {
+            let draft = draft.chars().take(2048).collect::<String>();
+            let _ = writeln!(input, "{}", serde_json::json!({"draft":draft}));
+        }
     }
 }

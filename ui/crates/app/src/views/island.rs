@@ -129,13 +129,15 @@ pub struct IslandScreen {
     pub ready: bool,
     pub called: bool,
     pub covers: bool,
+    pub unavailable: bool,
+    pub steer: Option<Box<dyn Fn(String)>>,
     pub microphone: Option<Box<dyn Fn()>>,
     pub meter: Option<super::voice::Meter>,
     /// What is typed in the panel. Nothing that arrives changes it, but for [`took`](Self::took).
     pub draft: TextEdit,
     /// The width and height of the notch, or of what stands for it.
     pub notch: (f32, f32),
-    /// Whether the screen has one. Without it nothing is drawn at rest.
+    /// Whether the screen has one. Without it the launcher floats below the menus.
     pub real_notch: bool,
     /// Whether it was told that they type.
     typing: bool,
@@ -164,6 +166,8 @@ impl IslandScreen {
             ready: false,
             called: false,
             covers: false,
+            unavailable: false,
+            steer: None,
             microphone: None,
             meter: None,
             draft: TextEdit::new(""),
@@ -537,7 +541,7 @@ pub fn on_key(s: &mut IslandScreen, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// How much wider than the notch a state is.
 fn wider(now: &Island) -> f32 {
     match now {
-        Island::Rest => 0.0,
+        Island::Rest => 80.0,
         Island::Compact => 104.0,
         Island::Peek => 230.0,
         Island::Act { .. } => 310.0,
@@ -561,6 +565,9 @@ pub fn canvas(notch: (f32, f32)) -> (f32, f32) {
 /// It hangs in the middle of the upper edge of the window.
 pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
     let window = el().w_full().h_full();
+    if s.unavailable {
+        return window;
+    }
     s.reduced.set(cx.is_reduced_motion());
     if let Some(growth) = &s.growth {
         let ([x, y, wide, high], seen) = growth.at(s.reduced.get());
@@ -568,9 +575,6 @@ pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
         let shape = el().key("grows").absolute(x, y).size(wide, high).corners(round);
         let shape = shape.fill(s.look.paper).opacity(seen).a11y_hidden();
         return window.child(shape.transition(Transition::none())); // it has its own time
-    }
-    if s.now == Island::Rest && !s.real_notch {
-        return window;
     }
     let on = &s.look;
     on.begin(cx);
@@ -585,7 +589,11 @@ pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
         Island::Compact => (14.0, 0.0),
         _ => (30.0, 0.35),
     };
-    let corners = [0.0, 0.0, round, round];
+    let corners = if s.real_notch {
+        [0.0, 0.0, round, round]
+    } else {
+        [round; 4]
+    };
     let high = HIGHEST.min(cx.window_size().1); // a screen may be lower
     let body = Body { s, on, wide, high };
     let mut island = col()
@@ -686,7 +694,29 @@ impl Body<'_> {
         let on = self.on;
         // each state has a name of its own, so that it fades in over the one before
         let (key, ears, body) = match &self.s.card {
-            Card::Rest => ("rest", el().h(self.s.notch.1), None),
+            Card::Rest => {
+                let blue = Color::srgb(0x568fff);
+                let wave = row()
+                    .items_center()
+                    .gap(2.)
+                    .children([6., 12., 17., 10., 6.].map(|h| el().size(2., h).radius(1.).fill(blue)));
+                let logo = rune::icon(&icons::GOAL, 18.).color(blue);
+                let row = if self.s.real_notch {
+                    self.ears(vec![logo], vec![wave])
+                } else {
+                    row()
+                        .w_full()
+                        .h(self.s.notch.1)
+                        .px(14.)
+                        .gap(8.)
+                        .items_center()
+                        .child(logo)
+                        .child(strong("Waja", on.ink))
+                        .child(el().grow(1.))
+                        .child(wave)
+                };
+                ("rest", row, None)
+            }
             Card::Compact { says, waits } => {
                 let says = if *waits {
                     strong(says, on.wait)
@@ -807,7 +837,14 @@ impl Body<'_> {
         col()
             .gap(12.0)
             .children((!works.is_empty()).then(|| self.list("works", rows.collect())))
-            .child(small(words::CLICK_TO_TYPE, self.on.mute))
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .child(small(words::CLICK_TO_TYPE, self.on.mute).truncate())
+                    .child(el().grow(1.))
+                    .children(self.control()),
+            )
     }
 
     // ---- work ----
@@ -961,6 +998,23 @@ impl Body<'_> {
 
     // ---- the panel ----
 
+    fn control(&self) -> Option<El> {
+        self.s.steer.as_ref()?;
+        Some(
+            parts::button(self.on, Kind::First, "ควบคุมหน้าจอ")
+                .small()
+                .icon(&icons::GOAL)
+                .on_press(|s: &mut IslandScreen| {
+                    if let Some(open) = &s.steer {
+                        open(s.draft.text.clone());
+                        s.touch(Touch::Sent);
+                    }
+                })
+                .build()
+                .key("desktop-control"),
+        )
+    }
+
     fn panel(&self, panel: &Panel) -> El {
         let on = self.on;
         if let Some(meter) = &self.s.meter {
@@ -1048,6 +1102,8 @@ impl Body<'_> {
             row()
                 .w_full()
                 .justify_end()
+                .children(self.control())
+                .child(el().grow(1.))
                 .children(mic)
                 .child(open.build().key("open-app")),
         )
