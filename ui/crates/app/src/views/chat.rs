@@ -8,7 +8,6 @@ use rune_kit::{ScrollBar, TextArea};
 
 use super::parts::{self, Kind, icons, lines, small, strong};
 use super::side;
-use super::side_room;
 use super::sure::{self, Place};
 use super::talk;
 use super::window::Screen;
@@ -32,7 +31,7 @@ pub fn log(slot: Slot) -> String {
 pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool) -> El {
     let on = &look.window;
     let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
-    let room = side_room(size.0);
+    let room = talk::margin(size.0);
     let empty = chat.is_none_or(|chat| chat.items.is_empty() && !chat.works());
     let centered = !narrow
         && empty
@@ -52,10 +51,10 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool)
     let page = col()
         .w_full()
         .h_full()
-        .children((!s.studio.plain && !narrow).then(|| super::art::wallpaper(on, size, empty)))
+        .children((empty && !s.studio.plain && !narrow).then(|| super::art::wallpaper(on, size, empty)))
         .child(head(s, on, chat, narrow))
         .children(super::studio::roles(s, on, chat, size.0));
-    let write = field(s, look, chat, size.1, narrow);
+    let write = field(s, look, chat, size.1, size.0);
     let note = s.note.as_ref().map(|says| note("note-window", says));
     if centered {
         let intro = col()
@@ -402,9 +401,6 @@ fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static 
     let on = &look.window;
     let slot = chat.slot;
     let mut foot = col().key("foot").w_full().gap(6.0);
-    if chat.works() {
-        foot = foot.child(working(chat, on, room));
-    }
     if let Some(says) = &chat.note {
         foot = foot.child(note("note-chat", says));
     }
@@ -446,38 +442,6 @@ fn wide(words: &'static str, on: &Ground) -> El {
     small(words, on.ink).wrap().grow(1.0).w(0.0)
 }
 
-fn working(chat: &Chat, on: &Ground, room: f32) -> El {
-    let slot = chat.slot;
-    let waits = matches!(&chat.work, Work::Busy { waiting: Some(_), .. });
-    let mark = if waits {
-        parts::icon(&icons::AGAIN, on.ink)
-    } else {
-        el().size(8.0, 8.0).radius(4.0).fill(on.ink)
-    };
-    // a command can be long, and there is room for its beginning only
-    let says: String = card::doing(chat).chars().take(400).collect();
-    let doing = memo("doing", (&says, waits, on.ink), || {
-        let doing = small(parts::honest(&says), on.ink).grow(1.0).w(0.0);
-        if waits { doing.max_lines(3) } else { doing.truncate() }
-    });
-    let stop = matches!(chat.work, Work::Busy { .. }).then(|| {
-        parts::button(on, Kind::Plain, words::STOP)
-            .small()
-            .icon(&icons::STOP)
-            .on_press(move |s: &mut Screen, tx: &mut Tx| {
-                s.act(Action::Stop { slot }, tx);
-                s.back_to_field(tx);
-            })
-            .build()
-    });
-    line(room)
-        .key("working")
-        .min_h(36.0)
-        .child(el().size(look::ICON, look::ICON).center().child(mark))
-        .child(doing)
-        .children(stop)
-}
-
 // ---- the field ----
 
 /// How many lines of a message are seen at once. In a low window the conversation needs the room.
@@ -485,7 +449,7 @@ fn most_lines(high: f32) -> usize {
     (((high - 380.0) / 40.0) as usize).clamp(2, 8)
 }
 
-fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, narrow: bool) -> El {
+fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) -> El {
     let on = &look.window;
     let foot = |what: El, below: Option<&'static str>| {
         col()
@@ -526,15 +490,37 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, narrow: bool) 
             .build(&on.kit);
         (area, edit.focused, edit.text.trim().is_empty())
     });
-    let send = parts::button(on, Kind::First, words::SEND)
-        .small()
-        .round(&icons::SEND)
-        .off(empty)
-        .on_press(|s: &mut Screen, tx: &mut Tx| {
-            s.send(tx);
-            s.back_to_field(tx);
-        })
-        .build();
+    let stop = chat.filter(|chat| matches!(chat.work, Work::Busy { .. })).map(|chat| {
+        let slot = chat.slot;
+        el().key("stop-work")
+            .role("button")
+            .label(words::STOP)
+            .focusable(true)
+            .tab_always(true)
+            .size(32., 32.)
+            .center()
+            .radius(7.)
+            .fill(on.ink)
+            .hover_fill(look::toward(on.ink, on.paper, 0.14))
+            .press_fill(look::toward(on.ink, on.paper, 0.22))
+            .child(el().size(11., 11.).radius(1.).fill(on.paper))
+            .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                s.act(Action::Stop { slot }, tx);
+                s.back_to_field(tx);
+            })
+    });
+    let send = (!empty || stop.is_none()).then(|| {
+        parts::button(on, Kind::First, words::SEND)
+            .small()
+            .round(&icons::SEND)
+            .off(empty)
+            .on_press(|s: &mut Screen, tx: &mut Tx| {
+                s.send(tx);
+                s.back_to_field(tx);
+            })
+            .build()
+            .radius(7.)
+    });
     if high < LOW {
         let field = row()
             .w_full()
@@ -544,12 +530,13 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, narrow: bool) 
             .py(4.)
             .gap(8.)
             .items_end()
-            .radius(22.)
-            .fill(on.field)
+            .radius(11.)
+            .fill(on.paper)
             .border(1., if focused { on.mute } else { on.edge })
             .child(area.key(FIELD).grow(1.).w(0.))
             .children(s.voice.available.then(|| super::voice::start(s, on)))
-            .child(send);
+            .children(send)
+            .children(stop);
         return foot(field, Some(if works { words::QUEUES } else { words::SEND_KEYS }));
     }
     let model = s
@@ -564,7 +551,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, narrow: bool) 
         .focusable(true)
         .h(34.)
         .min_w(45.)
-        .max_w(168.)
+        .max_w((width - 320.).clamp(64., 192.))
         .px(6.)
         .gap(4.)
         .radius(8.)
@@ -587,21 +574,44 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, narrow: bool) 
         .child(
             parts::button(on, Kind::Plain, "เพิ่มเครื่องมือ")
                 .small()
-                .round(&icons::GRID)
+                .round(&icons::NEW)
                 .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(super::studio::View::Abilities, tx))
-                .build(),
+                .build()
+                .fill(on.paper),
         )
+        .children((width >= 410.).then(|| {
+            let team = s.shell.draft(s.shell.shown()).starts_with("@ทีม ");
+            row()
+                .role("button")
+                .label(if team {
+                    "ทีมสำหรับข้อความนี้"
+                } else {
+                    "เอเจนต์สำหรับข้อความนี้"
+                })
+                .focusable(true)
+                .tab_always(true)
+                .h(34.)
+                .px(6.)
+                .gap(5.)
+                .items_center()
+                .radius(7.)
+                .hover_fill(on.touched(on.paper))
+                .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(super::studio::View::Agents, tx))
+                .child(small(if team { "ทีม" } else { "เอเจนต์" }, on.mute))
+                .child(rune::icon(&icons::UNFOLDED, 14.).color(on.mute))
+        }))
+        .child(models)
         .child(el().grow(1.))
         .children(s.voice.available.then(|| super::voice::start(s, on)))
-        .children((!narrow).then_some(models))
-        .child(send);
+        .children(send)
+        .children(stop);
     let field = col()
         .w_full()
         .px(10.)
         .py(7.)
-        .gap(2.)
-        .radius(20.)
-        .fill(on.field)
+        .gap(5.)
+        .radius(11.)
+        .fill(on.paper)
         .border(1., if focused { on.mute } else { on.edge })
         .child(area.key(FIELD).w_full())
         .child(bar);

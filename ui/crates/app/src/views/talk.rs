@@ -14,7 +14,7 @@ use super::question;
 use super::side_room;
 use super::window::Screen;
 use crate::card::{self, Again};
-use crate::chat::{Chat, Item, Sent, Slot, Trouble};
+use crate::chat::{Chat, From, Item, Sent, Slot, Trouble, Work};
 use crate::link;
 use crate::look::{self, Ground, Look};
 use crate::nested::shallow;
@@ -44,6 +44,7 @@ enum Row {
         open: bool,
     },
     Step(usize),
+    Working,
     /// Whether to use the files of a project.
     Trust,
     /// A question, with its number.
@@ -87,6 +88,9 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
         }
         n += 1;
     }
+    if chat.works() {
+        add("working".into(), Row::Working);
+    }
     if chat::asks_for_trust(chat) {
         add("trust".into(), Row::Trust);
     }
@@ -99,10 +103,14 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
     lines
 }
 
+pub(super) fn margin(width: f32) -> f32 {
+    side_room(width).max((width - ANSWER) / 2.)
+}
+
 pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) -> El {
     let slot = chat.slot;
     let wide = size.0;
-    let room = side_room(wide).max((wide - ANSWER) / 2.);
+    let room = margin(wide);
     let deepest = deepest((wide - 2.0 * room).min(ANSWER));
     let lines: Rc<[Line]> = lines(s, chat).into();
     let keys = Rc::clone(&lines);
@@ -116,13 +124,12 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
                 .shell
                 .chat(slot)
                 .and_then(|chat| draw(s, chat, look, &lines[n], deepest));
-            // the arrow of a fold stands where the words of an answer begin
-            let left = if matches!(lines[n].row, Row::Steps { .. }) {
-                room - 8.0
-            } else {
-                room
+            let gap = match lines[n].row {
+                Row::Step(_) | Row::Steps { open: true, .. } => 0.,
+                Row::Steps { open: false, .. } => 8.,
+                _ => 12.,
             };
-            el().w_full().pl(left).pr(room).pb(16.0).children(what)
+            el().w_full().px(room).pb(gap).children(what)
         },
     );
     let key = log(slot);
@@ -190,11 +197,96 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
             let steps = chat.items.get(steps.clone())?;
             fold(on, chat, *first, steps, *open)
         }
-        Row::Step(n) => step(on, &line.key, chat, chat.items.get(*n)?)?,
+        Row::Step(n) => step(s, on, &line.key, chat, *n)?,
+        Row::Working => working(chat, on),
         Row::Trust => chat::trust(s, look, chat),
         Row::Question(ask) => asks(s, look, &card::question(chat, *ask, &s.home, false)?),
         Row::End => end(look, chat)?,
     })
+}
+
+fn working(chat: &Chat, on: &Ground) -> El {
+    let slot = chat.slot;
+    let waits = matches!(&chat.work, Work::Busy { waiting: Some(_), .. });
+    let workers = &chat.swarm.workers;
+    let running = workers
+        .iter()
+        .filter(|w| w.status == crate::swarm::Status::Active)
+        .count();
+    let pending = workers.iter().filter(|w| w.active()).count() - running;
+    let busy = matches!(&chat.work, Work::Busy { .. });
+    let team = pending + running > 0;
+    let status = if !busy || waits || card::waits(chat) {
+        card::doing(chat)
+    } else if team {
+        format!("กำลังทำงาน {running} ตัว  ·  รอ {pending} ตัว")
+    } else {
+        chat.items
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                Item::Step {
+                    state: StepState::Running,
+                    tool,
+                    ..
+                } => Some(
+                    match tool.as_str() {
+                        "terminal" => "รอผลจาก Shell",
+                        "delegate" | "delegate_many" => "กำลังมอบงานให้ทีม",
+                        _ => "กำลังใช้เครื่องมือ",
+                    }
+                    .to_string(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_else(|| card::doing(chat))
+    };
+    let label = if team {
+        "ดู workflow"
+    } else {
+        "ทำงานเบื้องหลัง"
+    };
+    let action = busy.then(|| {
+        row()
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .tab_always(true)
+            .h(32.)
+            .px(8.)
+            .gap(6.)
+            .items_center()
+            .radius(6.)
+            .hover_fill(on.touched(on.paper))
+            .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                if s.shell.shown() != Some(slot) {
+                    return;
+                }
+                if team {
+                    s.visit(super::studio::View::Dashboard, tx);
+                } else {
+                    // Only change the foreground chat. The original task and draft stay in their slot.
+                    s.act(
+                        Action::NewChat {
+                            from: From::Window,
+                            cwd: None,
+                        },
+                        tx,
+                    );
+                    s.back_to_field(tx);
+                }
+            })
+            .child(small(label, on.mute))
+            .child(rune::icon(if team { &super::dashboard::ICON } else { &icons::GROW }, 14.).color(on.mute))
+    });
+    let doing = small(parts::honest(&status.chars().take(400).collect::<String>()), on.ink).shrink();
+    row()
+        .w_full()
+        .gap(10.)
+        .items_center()
+        .min_h(36.)
+        .child(if waits { doing.max_lines(3) } else { doing.truncate() })
+        .children(action)
 }
 
 // ---- what was said ----
@@ -273,18 +365,7 @@ fn answer(on: &Ground, key: &str, says: &str, comes: bool) -> El {
             .link_menu(false)
             .on_link_tx(|s: &mut Screen, url, tx| s.open_link(url, tx))
             .render(&on.markdown);
-        col()
-            .w_full()
-            .max_w(ANSWER - 24.)
-            .gap(8.)
-            .child(
-                row()
-                    .items_center()
-                    .gap(8.)
-                    .child(super::art::bot(21.))
-                    .child(strong("Waja", on.ink)),
-            )
-            .child(says)
+        col().w_full().max_w(ANSWER - 24.).child(says)
     })
 }
 
@@ -304,6 +385,14 @@ fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: bool) -> El 
         (failed > 0).then(|| small(words::steps_failed(failed), on.bad)),
         (goes_on > 0).then(|| small(words::steps_open(goes_on), on.ink)),
     ];
+    let shell = steps
+        .iter()
+        .all(|item| matches!(item, Item::Step { tool, .. } if tool == "terminal"));
+    let label = if shell {
+        words::commands(steps.len())
+    } else {
+        words::steps(steps.len())
+    };
     let row = row()
         .role("button")
         .expanded(open)
@@ -322,11 +411,8 @@ fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: bool) -> El 
                 s.unfolded.insert(group);
             }
         })
-        .child(parts::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, on.mute))
-        .children(
-            (failed == 0 && goes_on == 0 && count(StepState::Running) == 0).then(|| parts::icon(&icons::DONE, on.good)),
-        )
-        .child(small(words::steps(steps.len()), on.mute))
+        .child(small(label, on.ink))
+        .child(rune::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, 13.).color(on.mute))
         .children(more.into_iter().flatten().map(|more| more.ml(4.0)));
     el().w_full().items_start().child(row)
 }
@@ -336,7 +422,10 @@ fn waits(chat: &Chat, step: &Item) -> bool {
     matches!(step, Item::Step { id, state: StepState::Running, .. } if card::asks_for(chat, *id))
 }
 
-fn step(on: &Ground, key: &str, chat: &Chat, item: &Item) -> Option<El> {
+fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option<El> {
+    let item = chat.items.get(index)?;
+    let id = (chat.slot, chat.items.number(index));
+    let open = !s.folded_steps.contains(&id);
     let Item::Step {
         tool,
         text,
@@ -358,7 +447,7 @@ fn step(on: &Ground, key: &str, chat: &Chat, item: &Item) -> Option<El> {
         output,
         &less,
         tool,
-        (*state as u8, waits),
+        (*state as u8, waits, id, open),
         took.map(f64::to_bits),
         colours,
     );
@@ -372,26 +461,62 @@ fn step(on: &Ground, key: &str, chat: &Chat, item: &Item) -> Option<El> {
             StepState::Open => (dot(on.ink), words::STEP_OPEN),
             StepState::Unknown => (dot(on.mute), words::STEP_UNKNOWN),
         };
+        let name = match tool.as_str() {
+            "terminal" => "Shell".into(),
+            "" => "เครื่องมือ".into(),
+            _ => parts::honest(&tool.chars().take(60).collect::<String>()),
+        };
         let mut says = row()
             .w_full()
-            .gap(8.0)
+            .min_h(32.)
+            .role("button")
+            .expanded(open)
+            .focusable(true)
+            .radius(6.)
+            .hover_fill(on.touched(on.paper))
+            .gap(6.)
             .items_center()
+            .on_press(move |s: &mut Screen| {
+                if !s.folded_steps.remove(&id) {
+                    s.folded_steps.insert(id);
+                }
+            })
+            .child(small(name, on.mute).truncate().shrink())
+            .children((!open).then(|| {
+                let first = text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(120)
+                    .collect::<String>();
+                rune::text(parts::honest(&first))
+                    .font(look::CODE)
+                    .color(on.ink)
+                    .grow(1.)
+                    .w(0.)
+                    .truncate()
+            }))
+            .children(open.then(|| el().grow(1.)))
             .child(el().size(look::ICON, look::ICON).center().child(mark))
-            .child(small(how, if *state == StepState::Unknown { on.mute } else { on.ink }));
+            .child(small(how, if *state == StepState::Failed { on.bad } else { on.mute }));
         if let Some(took) = took {
             says = says.child(small(words::took(*took), on.mute));
         }
-        if !tool.is_empty() && tool != "terminal" {
-            let tool: String = tool.chars().take(60).collect();
-            says = says.child(small(parts::honest(&tool), on.mute).truncate().shrink());
+        says = says.child(rune::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, 13.).color(on.mute));
+        let mut body = col().grow(1.).w(0.).gap(6.).pb(9.).child(says);
+        if open {
+            body = body
+                .child(parts::step_text(on, "text", text, output))
+                .children(less.as_ref().map(|less| many(less, on.mute)));
         }
-        col()
+        row()
             .w_full()
             .max_w(ANSWER)
-            .gap(6.0)
-            .child(says)
-            .child(parts::step_text(on, "text", text, output))
-            .children(less.as_ref().map(|less| many(less, on.mute)))
+            .pl(3.)
+            .gap(11.)
+            .child(el().w(1.).fill(on.line))
+            .child(body)
     });
     Some(step)
 }
@@ -416,6 +541,9 @@ fn beginning(output: &str) -> (&str, Option<String>) {
 pub fn asks(s: &Screen, look: &Look, question: &card::Question) -> El {
     let on = &look.asking;
     let (slot, ask, open) = (question.slot, question.ask, question.open);
+    // Once Stop is requested, pending permissions can no longer be answered.
+    // Keep the request readable until the worker acknowledges cancellation.
+    let stopping = !open && question.answered.is_none();
     let button = |what: &str, kind: Kind, name: &str, allow: Allow| {
         let key = format!("{what}-{ask}");
         let own = key.clone();
@@ -441,7 +569,7 @@ pub fn asks(s: &Screen, look: &Look, question: &card::Question) -> El {
         .children(turn)
         .child(button("refuse", Kind::Plain, words::REFUSE, Allow::No));
     let says = question.answered.map_or_else(
-        || words::NEEDS_YOU.to_string(),
+        || if stopping { words::STOPS } else { words::NEEDS_YOU }.to_string(),
         |allow| {
             words::answered(match allow {
                 Allow::Once => words::ALLOW_ONCE,
@@ -457,13 +585,17 @@ pub fn asks(s: &Screen, look: &Look, question: &card::Question) -> El {
         .child(strong(says, on.ink));
     parts::card(on)
         .role("group")
-        .label(format!("{}: {}", words::NEEDS_YOU, question::head(question)))
+        .label(format!(
+            "{}: {}",
+            if stopping { words::STOPS } else { words::NEEDS_YOU },
+            question::head(question)
+        ))
         .w_full()
         .max_w(QUESTION)
         .child(who)
         .child(text(question::head(question)).font(look::HEAD).color(on.ink))
         .child(question::says(on, question))
-        .child(answers)
+        .children((!stopping).then_some(answers))
 }
 
 fn end(look: &Look, chat: &Chat) -> Option<El> {

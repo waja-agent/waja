@@ -237,8 +237,22 @@ pub fn works(s: &mut Screen) {
            {"step":{"id":1,"state":"ok","took":0.1,"output":"ธันวา.csv"}}
            {"usage":{}}
            {"assistant":{"text":"เจอไฟล์ของเดือนธันวาแล้ว กำลังรวมยอดของแต่ละสาขา"}}
-           {"step":{"id":2,"state":"running","tool":"terminal","text":"python3 graph.py --month 12"}}"#,
+           {"step":{"id":2,"state":"running","tool":"terminal","text":"python3 sales.py --month 12 --group-by branch"}}
+           {"step":{"id":2,"state":"ok","took":0.7,"output":"สาขา             ยอดขาย (บาท)\nบางนา              412,000\nลาดพร้าว           356,000\nเชียงใหม่            280,000"}}
+           {"step":{"id":3,"state":"running","tool":"terminal","text":"python3 graph.py --month 12"}}"#,
     );
+    let chat = p.s.shell.chat(p.slot).unwrap();
+    for (index, item) in chat.items.iter().enumerate() {
+        match item {
+            Item::Step { id: 2, .. } => {
+                p.s.unfolded.insert((p.slot, chat.items.number(index)));
+            }
+            Item::Step { id: 3, .. } => {
+                p.s.folded_steps.insert((p.slot, chat.items.number(index)));
+            }
+            _ => {}
+        }
+    }
     p.send("ใส่เส้นค่าเฉลี่ยด้วย");
     let slot = Some(p.slot);
     let text = "แล้วส่งให้พี่นุช".into();

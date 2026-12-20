@@ -371,19 +371,18 @@ pub fn step_text(on: &Ground, key: &str, command: &str, output: &str) -> El {
     let printed = (!output.trim().is_empty()).then(|| {
         col()
             .w_full()
-            .gap(8.0)
+            .fill(look::toward(on.paper, on.ink, 0.022))
+            .corners([0., 0., 7., 7.])
             .child(el().w_full().h(1.0).fill(on.line))
-            .child(coded(on, output, on.mute))
+            .child(col().w_full().px(12.).py(9.).child(coded(on, output, on.mute)))
     });
     let mut text = col()
         .key(key)
         .w_full()
-        .gap(8.0)
-        .px(14.0)
-        .py(10.0)
-        .radius(radius::FIELD)
-        .fill(on.field)
-        .child(coded(on, command, on.ink))
+        .radius(8.)
+        .fill(on.paper)
+        .border(1., on.line)
+        .child(col().w_full().px(12.).py(9.).child(coded(on, command, on.ink)))
         .children(printed);
     if !long {
         return text;

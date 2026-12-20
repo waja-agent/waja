@@ -50,6 +50,8 @@ pub struct Screen {
     pub(super) at_end: bool,
     /// The steps that are unfolded: each group by its chat and the number of its first step.
     pub(super) unfolded: BTreeSet<(Slot, u64)>,
+    /// Individual disclosures inside an expanded group, keyed by stable item number.
+    pub(super) folded_steps: BTreeSet<(Slot, u64)>,
     /// Whether the row of the shown chat can be seen in the list.
     pub(super) row_is_seen: bool,
     /// Whether a narrow window shows the list of chats in place of the chat.
@@ -252,6 +254,7 @@ impl Screen {
             field: Field::default(),
             at_end: true,
             unfolded: BTreeSet::new(),
+            folded_steps: BTreeSet::new(),
             row_is_seen: false,
             lists: false,
             menu: None,
@@ -338,6 +341,7 @@ impl Screen {
             tx.scroll_into_view_in("chats-view", key);
         }
         let shell = &self.shell;
+        self.folded_steps.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.unfolded.retain(|(slot, _)| shell.chat(*slot).is_some());
         if let Some((slot, news, failed)) = from
             && let Some(says) = self.news(slot, news, failed)
@@ -412,7 +416,7 @@ impl Screen {
     /// How many groups of steps and how many buttons it keeps something about, for the tests.
     #[doc(hidden)]
     pub fn remembers(&self) -> (usize, usize) {
-        (self.unfolded.len(), self.still.count())
+        (self.unfolded.len() + self.folded_steps.len(), self.still.count())
     }
 
     /// Opens an address. Whoever sees it has been shown where it leads. A screen reader says only the

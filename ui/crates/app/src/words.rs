@@ -299,6 +299,9 @@ pub const TO_END: &str = "ไปท้ายสุด";
 /// How a step ended that nobody kept.
 pub const STEP_UNKNOWN: &str = "ไม่มีบันทึกว่าจบอย่างไร";
 pub const ONLY_THE_BEGINNING: &str = "แสดงแค่ส่วนต้น เพราะยาวเกินไป";
+pub fn commands(count: usize) -> String {
+    format!("รัน {count} คำสั่ง")
+}
 pub fn steps(count: usize) -> String {
     format!("ทำไป {count} ขั้น")
 }

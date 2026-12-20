@@ -167,7 +167,9 @@ fn open(on: &Ground, w: &Worker, selected: bool, key: &str, label: String) -> El
     let id = w.id;
     let ink = accent(on, w.status);
     let fill = if selected {
-        look::toward(on.field, ink, 0.13)
+        look::toward(on.field, ink, 0.15)
+    } else if w.status == Status::Active {
+        look::toward(on.field, ink, 0.065)
     } else {
         on.field
     };
@@ -179,11 +181,57 @@ fn open(on: &Ground, w: &Worker, selected: bool, key: &str, label: String) -> El
         .description(parts::honest(&format!("{} · {} · {}", w.role, w.activity(), w.task)))
         .fill(fill)
         .radius(9.)
-        .border(1., if selected { ink } else { on.line })
+        .border(
+            if selected { 2. } else { 1. },
+            if selected {
+                ink
+            } else if w.status == Status::Active {
+                look::toward(on.line, ink, 0.55)
+            } else {
+                on.line
+            },
+        )
         .hover_fill(on.touched(fill))
         .press_fill(on.pressed(fill))
         .items_center()
         .on_press(move |s: &mut Screen| select(s, id))
+}
+
+fn signal(on: &Ground, status: Status) -> El {
+    let color = accent(on, status);
+    if status == Status::Active {
+        row()
+            .gap(1.)
+            .items_center()
+            .a11y_hidden()
+            .children([6., 12., 8.].map(|h| el().size(2., h).radius(1.).fill(color)))
+    } else {
+        dot(color)
+    }
+}
+
+fn branch_row(node: El, rails: &[bool], spacing: f32, children: bool, full: bool, state: Color, line: Color) -> El {
+    let height = if full { 86. } else { 64. };
+    let mid = height / 2.;
+    let indent = 11. + spacing * rails.len() as f32 - 6.;
+    let mut branch = row().w_full().h(height).items_center().pl(indent);
+    let wire = |x, y, w, h, color| el().absolute(x, y).size(w, h).fill(color).a11y_hidden();
+    for (i, &continues) in rails.iter().enumerate() {
+        let x = 11. + i as f32 * spacing;
+        if continues {
+            branch = branch.child(wire(x, 0., 1.5, height, line));
+        }
+        if i + 1 == rails.len() {
+            branch = branch
+                .child(wire(x, 0., 1.5, mid, if continues { line } else { state }))
+                .child(wire(x, mid - 1., spacing - 6., 2., state))
+                .child(wire(x - 2., mid - 3., 6., 6., state).radius(3.));
+        }
+    }
+    if children {
+        branch = branch.child(wire(indent + 6., height - 8., 1.5, 8., line));
+    }
+    branch.child(node)
 }
 
 pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
@@ -287,10 +335,22 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
                     .build()
             })),
     );
-    let visible = run
-        .branch()
+    // Keep the delegators in a filtered workflow, without counting them as matches.
+    let branch = run.branch();
+    let matches = |w: &Worker| opts.filter == 0 || category(w) == opts.filter;
+    let mut included = std::collections::BTreeSet::new();
+    for &w in branch.iter().filter(|w| matches(w)) {
+        let mut next = Some(w);
+        while let Some(node) = next {
+            if !included.insert(node.id) {
+                break;
+            }
+            next = node.parent.and_then(|id| run.find(id));
+        }
+    }
+    let visible = branch
         .into_iter()
-        .filter(|w| opts.filter == 0 || category(w) == opts.filter)
+        .filter(|w| included.contains(&w.id))
         .collect::<Vec<_>>();
     let chosen = opts.selected.and_then(|id| run.find(id));
     if !split && let Some(w) = chosen {
@@ -303,7 +363,14 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
             )
             .child(detail(on, run, w, sample).grow(1.).h(0.));
     }
-    let chosen = chosen.or_else(|| visible.first().copied());
+    let chosen = chosen
+        .or_else(|| {
+            visible
+                .iter()
+                .copied()
+                .find(|w| w.status == Status::Active && matches(w))
+        })
+        .or_else(|| visible.iter().copied().find(|w| matches(w)));
     let selected = chosen.map(|w| w.id);
     let filters = ["ทั้งหมด", "ทำงาน", "รอ", "เสร็จ", "มีปัญหา"];
     let groups = [
@@ -357,14 +424,14 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
     let mut list = col()
         .key(format!("tree-{}", opts.filter))
         .w_full()
-        .gap(6.)
+        .gap(0.)
         .pr(4.)
         .grow(1.)
         .min_h(0.)
         .scroll(ScrollSpec::default());
     if opts.filter == 0 && run.workers.len() > 1 {
-        let columns = if tree_width > 650. {
-            12
+        let columns = if tree_width >= 708. {
+            16
         } else if tree_width >= 350. && run.workers.iter().all(|w| w.id < 100) || tree_width >= 440. {
             8
         } else {
@@ -372,14 +439,21 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
         };
         for chunk in run.workers.chunks(columns) {
             let size = (tree_width - 4. - (columns - 1) as f32 * 5.) / columns as f32;
-            list = list.child(row().w_full().gap(5.).children(chunk.iter().map(|w| {
+            list = list.child(row().w_full().pb(5.).gap(5.).children(chunk.iter().map(|w| {
                 open(on, w, Some(w.id) == selected, "cell", format!("{:02} ดูงาน", w.id))
                     .w(size)
                     .h(33.)
                     .gap(4.)
                     .justify_center()
-                    .child(dot(accent(on, w.status)))
-                    .child(strong(format!("{:02}", w.id), on.ink))
+                    .child(signal(on, w.status))
+                    .child(strong(
+                        format!("{:02}", w.id),
+                        if w.status == Status::Active {
+                            accent(on, w.status)
+                        } else {
+                            on.ink
+                        },
+                    ))
             })));
         }
     }
@@ -392,14 +466,26 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
             .items_center()
             .child(art::bot(23.))
             .child(strong("Waja", on.ink))
-            .child(small("หัวหน้าทีม  ·  L0", on.mute)),
+            .child(small("หัวหน้าทีม  ·  L0", on.mute))
+            .child(el().grow(1.))
+            .child(strong(
+                format!("กำลังทำงาน {} ตัว", counts[1]),
+                accent(on, Status::Active),
+            )),
     );
     if visible.is_empty() {
         list = list.child(lines("ไม่มีงานในสถานะนี้", on.mute));
     }
-    for w in visible {
+    let spacing = if tree_width < 440. { 14. } else { 23. };
+    // A rail continues past the entire subtree only when a sibling follows.
+    let mut rails = [false; 5];
+    for (i, &w) in visible.iter().enumerate() {
         let level = w.depth;
-        let indent = (level - 1) as f32 * if tree_width < 440. { 10. } else { 18. };
+        let lane = level as usize - 1;
+        let after = &visible[i + 1..];
+        rails[lane] = after.iter().take_while(|n| n.depth >= level).any(|n| n.depth == level);
+        let children = after.first().is_some_and(|n| n.parent == Some(w.id));
+        let indent = 5. + spacing * level as f32;
         let parent = w
             .parent
             .map(|id| format!("จาก #{id}"))
@@ -419,32 +505,33 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
                     .child(strong(&role, on.ink).grow(1.).w(0.).truncate())
                     .child(small(format!("{parent}   L{level}"), on.mute)),
             )
-            .child(small(parts::honest(&w.task), on.mute).w_full().truncate())
+            .children(matches(w).then(|| small(parts::honest(&w.task), on.mute).w_full().truncate()))
             .child(
                 row()
                     .w_full()
                     .items_center()
                     .gap(6.)
-                    .child(dot(state))
+                    .child(signal(on, w.status))
                     .child(strong(parts::honest(w.activity()), state).grow(1.).w(0.).truncate())
                     .children(w.took.map(|t| small(words::took(t), on.mute))),
             );
         let node = open(on, w, Some(w.id) == selected, "node", label)
             .grow(1.)
             .w(0.)
-            .gap(10.)
-            .px(11.)
-            .py(8.)
-            .child(face(w, 32.))
+            .gap(8.)
+            .px(8.)
+            .h(if matches(w) { 74. } else { 52. })
+            .child(face(w, if tree_width - indent < 265. { 23. } else { 30. }))
             .child(body.a11y_hidden());
-        list = list.child(
-            row()
-                .w_full()
-                .pl(indent)
-                .items_center()
-                .children((level > 1).then(|| parts::icon(&icons::FOLD, on.mute)))
-                .child(node),
-        );
+        list = list.child(branch_row(
+            node,
+            &rails[..=lane],
+            spacing,
+            children,
+            matches(w),
+            state,
+            on.edge,
+        ));
     }
     let tree = col().h_full().w(tree_width).child(list.scroll_bar_styled(on.bar()));
     let inspector = chosen
@@ -505,7 +592,7 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool) -> El {
             .gap(7.)
             .child(face(node, 21.))
             .child(strong(name, on.ink).grow(1.).w(0.).truncate())
-            .child(dot(accent(on, node.status)))
+            .child(signal(on, node.status))
     };
     detail = detail
         .child(strong("สายการมอบงาน", on.mute).pt(8.))
@@ -516,11 +603,23 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool) -> El {
                 .child(art::bot(21.))
                 .child(small("L0   Waja", on.ink)),
         )
-        .children(
-            path.iter()
-                .rev()
-                .map(|node| row().w_full().pl(node.depth as f32 * 8.).child(link(node))),
-        );
+        .child(col().w_full().children(path.iter().rev().map(|node| {
+            let color = accent(on, node.status);
+            row()
+                .w_full()
+                .items_center()
+                .child(
+                    el().size(22., 42.)
+                        .child(
+                            el().absolute(10., 0.)
+                                .size(1.5, if node.id == w.id { 21. } else { 42. })
+                                .fill(on.edge),
+                        )
+                        .child(el().absolute(10., 20.).size(12., 1.5).fill(color))
+                        .child(el().absolute(7., 17.).size(7., 7.).radius(4.).fill(color)),
+                )
+                .child(link(node).grow(1.).w(0.))
+        })));
     let children = run
         .workers
         .iter()

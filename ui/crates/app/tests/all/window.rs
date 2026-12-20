@@ -339,7 +339,7 @@ impl Window {
         let name = |e: &ElementInfo| e.accessible_name.clone().unwrap_or_default();
         let all = self.all().into_iter();
         let mut names = all.filter(|e| e.role == "button").map(|e| name(&e));
-        let name = names.find(|name| name.starts_with(&words::steps(steps)));
+        let name = names.find(|name| name.starts_with(&words::commands(steps)));
         self.button(&name.expect("there are so many steps"));
     }
 
@@ -485,7 +485,7 @@ fn steps_fold_and_open() {
     );
     w.says(slot, &answer("it runs"));
     w.says(slot, DONE);
-    assert!(w.says_it(&words::steps(3)));
+    assert!(w.says_it(&words::commands(3)));
     assert!(!w.says_it("main.rs"), "they are folded");
     assert!(w.says_it(&words::steps_failed(1)), "that is not hidden");
     assert!(w.says_it(&words::steps_open(1)));
@@ -500,6 +500,47 @@ fn steps_fold_and_open() {
     assert!(w.place("ls src")[1] < w.place("it runs")[1], "above the answer");
     w.unfold(3);
     assert!(!w.says_it("main.rs"));
+}
+
+#[test]
+fn one_shell_output_folds_without_affecting_another_command() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        r#"{"step":{"id":2,"state":"running","tool":"terminal","text":"first"}}
+        {"step":{"id":2,"state":"ok","output":"result one"}}
+        {"step":{"id":3,"state":"running","tool":"terminal","text":"second"}}
+        {"step":{"id":3,"state":"failed","output":"result two"}}"#,
+    );
+    w.unfold(2);
+    let toggle = |w: &mut Window| {
+        let name = w
+            .all()
+            .into_iter()
+            .filter(|e| e.role == "button")
+            .filter_map(|e| e.accessible_name)
+            .find(|name| name.starts_with("Shell") && name.contains(words::STEP_DONE))
+            .unwrap();
+        w.button(&name);
+    };
+    toggle(&mut w);
+    assert!(w.says_it("first") && !w.says_it("result one") && w.says_it("result two"));
+    w.unfold(2);
+    w.unfold(2);
+    assert!(!w.says_it("result one"));
+    toggle(&mut w);
+    assert!(w.says_it("result one") && w.says_it("result two"));
+}
+
+#[test]
+fn working_in_the_background_keeps_the_draft_and_task() {
+    let (mut w, slot) = Window::working();
+    w.types("ตรวจอีกครั้ง");
+    w.button("ทำงานเบื้องหลัง");
+    assert_ne!(w.shown(), slot);
+    assert_eq!(w.rt.state.shell.draft(Some(slot)), "ตรวจอีกครั้ง");
+    assert!(w.rt.state.shell.chat(slot).unwrap().works());
+    assert!(!brief(&w.did()).contains(&"command stop".to_owned()));
 }
 
 #[test]
@@ -1071,6 +1112,19 @@ fn a_closed_field_says_why() {
 // ---- how a turn goes ----
 
 #[test]
+fn stopping_hides_pending_approval_controls_but_keeps_the_command_visible() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, ASK);
+    assert!(w.has_button(words::ALLOW_ONCE));
+    w.button(words::STOP);
+    assert_eq!(brief(&w.did()), ["command stop"]);
+    assert!(w.says_it("rm a") && w.says_it(words::STOPS));
+    for label in [words::ALLOW_ONCE, words::ALLOW_TURN, words::REFUSE] {
+        assert!(!w.has_button(label));
+    }
+}
+
+#[test]
 fn what_works_can_be_stopped() {
     let (mut w, slot) = Window::working();
     assert!(w.says_it(words::THINKS));
@@ -1078,6 +1132,8 @@ fn what_works_can_be_stopped() {
         slot,
         r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"make all"}}"#,
     );
+    assert!(w.says_it("รอผลจาก Shell") && !w.says_it("make all"));
+    w.unfold(1);
     assert!(w.says_it("make all"));
     w.says(slot, r#"{"waiting":{"text":"ollama cannot be reached"}}"#);
     assert!(w.says_it("ollama cannot be reached"));
@@ -2462,7 +2518,7 @@ fn a_step_that_waits_for_permission_does_not_run() {
         let all = w.all().into_iter().filter(|e| e.role == "button");
         let mut names = all.filter_map(|e| e.accessible_name);
         names
-            .find(|name| name.starts_with(&words::steps(1)))
+            .find(|name| name.starts_with(&words::commands(1)))
             .expect("the row of the steps")
     };
     assert!(
@@ -2915,6 +2971,31 @@ fn clipboard_in_voice_dictionary() {
     w.press("textbox", "คำใบ้");
     crate::clipboard::round_trip(&mut w.rt, "วาจา = Waja");
     assert!(w.did().is_empty());
+}
+
+#[test]
+fn dashboard_live_filter_keeps_only_the_matching_branch_and_its_delegators() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        r#"{"step":{"id":3,"state":"running","tool":"delegate","text":"long prompt [...]"}}
+        {"agent":{"id":3,"depth":1,"limit":32,"phase":"start","role":"นักวิจัย","task":"ต้นทาง"}}
+        {"agent":{"id":3,"depth":1,"limit":32,"phase":"children"}}
+        {"agent":{"id":4,"parent":3,"depth":2,"limit":32,"phase":"start","role":"นักวิจัย","task":"ลูก"}}
+        {"agent":{"id":5,"depth":1,"limit":32,"phase":"start","role":"นักวิจัย","task":"แยก"}}
+        {"agent":{"id":5,"depth":1,"limit":32,"phase":"approval"}}"#,
+    );
+    assert!(w.says_it("กำลังทำงาน 1 ตัว") && !w.says_it("long prompt"));
+    w.button("ดู workflow");
+    w.button("ทำงาน 1");
+    assert!(w.has_button("#3  นักวิจัย · จาก Waja · L1"));
+    assert!(w.has_button("#4  นักวิจัย · จาก #3 · L2"));
+    assert!(!w.has_button("#5  นักวิจัย · จาก Waja · L1"));
+    w.says(
+        slot,
+        r#"{"agent":{"id":4,"parent":3,"depth":2,"limit":32,"phase":"children"}}"#,
+    );
+    assert!(w.says_it("ไม่มีงานในสถานะนี้"));
 }
 
 #[test]
