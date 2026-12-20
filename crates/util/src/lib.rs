@@ -2,6 +2,7 @@
 
 pub mod cancel;
 pub mod child;
+pub mod disk;
 pub mod error;
 pub mod fs;
 pub mod hash;

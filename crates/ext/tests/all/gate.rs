@@ -2542,7 +2542,14 @@ fn turn_access_never_overrides_required_reviews_or_protected_operations() {
         ] {
             let result = call(app, args.clone()).await.unwrap();
             assert_eq!(result.ok, Some(false), "{args}");
-            assert!(result.text.contains("Auto skipped"), "{args}");
+            assert!(
+                matches!(
+                    result.prevented,
+                    Some(tools::Prevention::Blocked | tools::Prevention::Skipped)
+                ),
+                "{args}"
+            );
+            assert!(result.text.contains("Nothing ran"), "{args}");
         }
         assert!(asked(&t).is_empty());
         let policy = Permissions::read(&json!({"permissions":{"rules":[
@@ -3045,4 +3052,65 @@ fn local_python_edits_respect_restrictive_modes_and_shell_rules() {
         assert!(!made(&t, "local"));
         chat::end(&t.app).unwrap();
     }
+}
+
+#[test]
+fn auto_storage_checks_have_a_read_only_alternative_without_granting_shell_access() {
+    use waja_protocol::Permissions;
+    let t = begin(vec![], Some(answering));
+    let app = &t.app;
+    let offered = || {
+        tools::list_tools(app)
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == "disk_usage")
+    };
+    assert!(!offered());
+    gate::configure(app, Permissions::default());
+    assert!(offered());
+    run(async {
+        for command in [
+            "df -h / /System/Volumes/Data 2>/dev/null; echo '---'; du -sh ~ 2>/dev/null",
+            "du -sh ~/* ~/.* 2>/dev/null | sort -hr | head -30",
+            "df -h . ; echo '---'; du -sh . ; echo '---'; du -sh .[!.]* * 2>/dev/null | sort -hr | head -30",
+            "touch side-effect && du -sh ../outside",
+        ] {
+            let result = call(app, json!({"command":command})).await.unwrap();
+            assert!(
+                matches!(result.prevented, Some(tools::Prevention::Blocked)),
+                "{command}: {}",
+                result.text
+            );
+            assert!(result.text.contains("disk_usage"), "{}", result.text);
+        }
+        let invalid = tools::invoke(app, "disk_usage", object(json!({"path":"~/.ssh"})))
+            .await
+            .unwrap();
+        assert!(matches!(invalid.prevented, Some(tools::Prevention::Blocked)));
+        assert!(!invalid.text.contains(".ssh"));
+        if cfg!(target_os = "macos") {
+            let du = call(app, json!({"command":"du -ah -d 1 . | sort -hr | head -40"}))
+                .await
+                .unwrap();
+            assert!(matches!(du.prevented, Some(tools::Prevention::Skipped)), "{}", du.text);
+            assert!(du.text.contains("du -h -d 1 ."));
+        }
+        let local = call(app, json!({"command":"du -sh ."})).await.unwrap();
+        assert_eq!(local.ok, Some(true));
+        assert!(local.prevented.is_none());
+        let failure = call(app, json!({"command":"ls nonexistent-local-item"})).await.unwrap();
+        assert_eq!(failure.ok, Some(false));
+        assert!(failure.prevented.is_none());
+        assert!(asked(&t).is_empty() && !made(&t, "side-effect"));
+    });
+    for policy in [
+        json!({"defaultMode":"manual"}),
+        json!({"defaultMode":"plan"}),
+        json!({"defaultMode":"auto","permissions":{"alwaysAsk":true}}),
+        json!({"defaultMode":"auto","permissions":{"rules":[{"action":"shell","resource":"*","effect":"deny"}]}}),
+    ] {
+        gate::configure(app, Permissions::read(&policy));
+        assert!(!offered(), "{policy}");
+    }
+    chat::end(app).unwrap();
 }

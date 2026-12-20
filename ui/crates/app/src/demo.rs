@@ -149,7 +149,7 @@ impl Chat {
         if let Some(id) = step {
             self.tell(FromWaja::Step(Step {
                 id,
-                state: StepState::Failed,
+                state: StepState::Blocked,
                 tool: None,
                 text: None,
                 took: None,

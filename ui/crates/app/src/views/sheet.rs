@@ -194,7 +194,7 @@ fn states(on: &Ground) -> El {
 fn others(on: &Ground) -> El {
     let line = |all: Vec<El>| row().gap(12.0).items_center().children(all);
     let round = |kind, name: &str, icon| parts::button(on, kind, name).round(icon);
-    let mut drawn = row().w_full().gap(8.0).flex_wrap();
+    let mut drawn = row().w_full().gap(6.0).flex_wrap();
     for icon in icons::ALL {
         drawn = drawn.child(parts::icon(icon, on.ink));
     }

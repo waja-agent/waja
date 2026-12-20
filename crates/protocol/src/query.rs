@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::{Object, Sample, field, parse, text};
+use crate::{Object, Sample, StepState, field, parse, text};
 
 /// One answer of `waja query` or of a command that changes something.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +63,8 @@ pub enum Item {
         tool: String,
         text: String,
         output: String,
+        /// Older transcripts omit the outcome.
+        state: StepState,
     },
 }
 
@@ -178,6 +180,10 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
             tool: text(kind, o, "tool")?,
             text: text(kind, o, "text")?,
             output: text(kind, o, "output")?,
+            state: o
+                .get("state")
+                .and_then(Value::as_str)
+                .map_or(StepState::Unknown, StepState::parse),
         },
     }))
 }
@@ -307,14 +313,22 @@ fn item_value(item: &Item) -> Value {
             }
             ("assistant", body)
         }
-        Item::Step { tool, text, output } => (
-            "step",
-            row(&[
+        Item::Step {
+            tool,
+            text,
+            output,
+            state,
+        } => {
+            let mut body = row(&[
                 ("tool", tool.as_str().into()),
                 ("text", text.as_str().into()),
                 ("output", output.as_str().into()),
-            ]),
-        ),
+            ]);
+            if *state != StepState::Unknown {
+                body["state"] = state.code().into();
+            }
+            ("step", body)
+        }
     };
     row(&[(kind, body)])
 }

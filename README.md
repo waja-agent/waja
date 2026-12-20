@@ -170,7 +170,11 @@ These checks apply to chat tool invocations. They cannot constrain a program onc
 
 #### Working without interruptions
 
-In **Auto**, Waja checks the whole shell call before running any part of it. If a pipeline might expose credentials or a command requires protected access, the agent receives a failed step with the reason and instructions to continue other work. It should report any unfinished steps. Auto never treats silence as consent. **Always ask** and explicit ask rules can still require a decision. Questions about what you want and macOS system permissions remain separate.
+In **Auto**, Waja checks the whole shell call before running any part of it. When a call cannot proceed, the agent receives the reason and guidance to try a narrower, permitted method or finish independent work. **Always ask** and explicit ask rules can still require a decision. Questions about what you want and macOS system permissions remain separate.
+
+The chat distinguishes three outcomes. **Skipped** covers an unconfirmed or unsupported operation that never started. **Blocked** means the user or a permission rule prevented execution. **Failed** indicates an error such as a nonzero command exit. Expand a group to see each outcome and the tool response. Waja records outcomes separately from the conversation sent to the provider.
+
+For a machine storage or cleanup assessment, Auto offers `disk_usage` with Always ask off and no custom shell rules. The tool takes no paths. It checks the startup data volume outside the project using filesystem metadata and reports available capacity and estimated allocated sizes in fixed categories. It sends no filenames or file contents. Scans exclude symlinks and separate mounts, count hard-linked files once and flag partial results for inaccessible entries or scan limits (four minutes, 12 million entries or 96 directory levels). Sizes are estimates. Shared blocks, snapshots and permissions can affect them. Review candidates before deleting anything. This tool cannot delete files or grant shell access.
 
 For example, combining an environment dump with a folder listing can block both. The agent can check one exact uppercase variable name with `env_status` and list the directory separately. The tool reports only whether the value is nonempty in the Waja session. It does not list variables, read credential files or return values. It is available in Auto with Always ask off and no custom shell rules.
 

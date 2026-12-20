@@ -331,12 +331,12 @@ async fn call(
         command.clear(); // what runs is answered, whatever else the call names
     }
     if !command.is_empty() && shell.busy() {
-        return Ok(result(STILL, Some(false)));
+        return Ok(ToolResult::skipped(STILL));
     }
     if (!command.is_empty() || !input.is_empty())
         && let Some(moved) = gate::moved(shell.folder())
     {
-        return Ok(result(&moved, Some(false)));
+        return Ok(ToolResult::blocked(moved));
     }
     if !command.is_empty() {
         shell.run(&command)?;

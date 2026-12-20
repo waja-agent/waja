@@ -1818,7 +1818,7 @@ fn the_gate_is_on_from_the_first_turn() {
             .map(|step| (step.id, step.state))
             .collect();
         assert!(ended.contains(&(1, StepState::Ok)), "{ended:?}");
-        assert!(ended.contains(&(2, StepState::Failed)), "{ended:?}");
+        assert!(ended.contains(&(2, StepState::Blocked)), "{ended:?}");
         assert!(outputs(&wire.sent()).contains(&gate::REFUSED.to_string()));
     });
     assert!(!t.app.cwd().join("made").exists());
@@ -1946,7 +1946,7 @@ fn no_means_the_command_does_not_run() {
     let sent = t.app.state::<Wire>().sent();
     assert_eq!(closed(&sent), [(1, Allow::No)]);
     assert!(at(&sent, &told(1, Allow::No)) < step_end(&sent, 1));
-    assert_eq!(steps(&sent)[1].state, StepState::Failed);
+    assert_eq!(steps(&sent)[1].state, StepState::Blocked);
     assert_eq!(outputs(&sent), [gate::REFUSED]);
     assert!(!made(&t, "made"));
     assert_eq!(asked(&t, 1), gate::REFUSED, "the model is told, and goes on");

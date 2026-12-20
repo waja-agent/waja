@@ -62,7 +62,7 @@
       }
     },
     "why": { "type": "string", "enum": ["message", "queue", "background", "continue", "compact"] },
-    "step_state": { "type": "string", "enum": ["running", "ok", "failed", "open"] },
+    "step_state": { "type": "string", "enum": ["running", "ok", "failed", "open", "skipped", "blocked"], "description": "Skipped means the call could not be confirmed or was unsupported. Blocked means a permission rule or the user prevented it. Neither ran. Failed indicates an actual error." },
     "reason": { "type": "string", "enum": ["change", "secret", "input", "every", "critical", "external", "review", "project_script"] },
     "allow": { "type": "string", "enum": ["once", "turn", "no"] },
     "key_state": { "type": "string", "enum": ["set", "missing", "not_needed"] },
@@ -221,6 +221,7 @@
         { "required": ["step"], "properties": { "step": {
           "type": "object", "required": ["tool", "text", "output"],
           "properties": {
+            "state": { "$ref": "#/$defs/step_state", "description": "Recorded outcome, if known." },
             "tool": { "type": "string" },
             "text": { "type": "string" },
             "output": { "type": "string" } } } } }

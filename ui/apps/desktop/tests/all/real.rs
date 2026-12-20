@@ -287,7 +287,7 @@ fn a_thai_name_of_a_file_is_not_lost() {
 }
 
 #[test]
-fn auto_skips_a_secret_and_finishes_the_turn_without_an_approval_card() {
+fn auto_blocks_a_secret_and_finishes_the_turn_without_an_approval_card() {
     let machine = Machine::new();
     std::fs::write(machine.folder.file("work/.env"), "TEST=private_marker").unwrap();
     std::fs::write(machine.folder.file("work/report.txt"), "public_marker").unwrap();
@@ -319,7 +319,7 @@ fn auto_skips_a_secret_and_finishes_the_turn_without_an_approval_card() {
         })
         .collect();
     assert_eq!(steps.len(), 2);
-    assert_eq!(steps[0].0, &StepState::Failed);
+    assert_eq!(steps[0].0, &StepState::Blocked);
     assert!(steps[0].1.contains("Auto") && !steps[0].1.contains("private_marker"));
     assert_eq!(steps[1].0, &StepState::Ok);
     assert!(steps[1].1.contains("public_marker"));

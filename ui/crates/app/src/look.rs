@@ -90,6 +90,11 @@ pub struct Ground {
 }
 
 impl Ground {
+    /// Completed permission decisions need contrast on both light and dark chat backgrounds.
+    pub(crate) fn blocked(&self) -> Color {
+        Color::srgb(if self.kit.dark { 0xf3bf6b } else { 0x885408 })
+    }
+
     /// Tells Rune how to draw what it draws by itself. A view calls it before anything else: words
     /// without a colour are in ink, and what has the keyboard has a ring.
     pub fn begin<S>(&self, cx: &mut Cx<S>) {

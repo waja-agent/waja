@@ -899,6 +899,16 @@ impl Body<'_> {
         let (sign, name, colour) = match mark {
             Mark::Runs => (dot(on.ink), lang.text(words::STEP_RUNS), on.ink),
             Mark::Done => (parts::icon(&icons::DONE, on.good), lang.text(words::STEP_DONE), on.mute),
+            Mark::Skipped => (
+                parts::icon(&icons::SKIPPED, on.mute),
+                lang.text(words::STEP_SKIPPED),
+                on.mute,
+            ),
+            Mark::Blocked => (
+                parts::icon(&icons::BLOCKED, on.blocked()),
+                lang.text(words::STEP_BLOCKED),
+                on.mute,
+            ),
             Mark::Failed => (
                 parts::icon(&icons::CLOSE, on.bad),
                 lang.text(words::STEP_FAILED),

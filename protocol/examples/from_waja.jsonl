@@ -20,7 +20,7 @@
 {"step":{"id":4,"state":"running","tool":"terminal","text":"cat .env"}}
 {"ask":{"id":2,"step":4,"tool":"terminal","args":{"command":"cat .env"},"cwd":"/work/app","reason":"secret"}}
 {"asked":{"id":2,"allow":"no"}}
-{"step":{"id":4,"state":"failed","took":2.700027875,"output":"The user did not allow this"}}
+{"step":{"id":4,"state":"blocked","took":2.700027875,"output":"The user did not allow this"}}
 {"usage":{"prompt_tokens":1032,"completion_tokens":29,"total_tokens":1061}}
 {"step":{"id":5,"state":"running","tool":"terminal","text":"npm create vite"}}
 {"ask":{"id":3,"step":5,"tool":"terminal","args":{"command":"npm create vite","session":1},"cwd":"/work/app","reason":"change"}}
@@ -34,6 +34,8 @@
 {"usage":{"prompt_tokens":1180,"completion_tokens":31,"total_tokens":1211}}
 {"step":{"id":7,"state":"running","tool":"terminal","text":"sleep 600"}}
 {"step":{"id":7,"state":"open","took":1.06552725,"output":"[Running in the background. A message comes when it ends.]"}}
+{"step":{"id":8,"state":"running","tool":"terminal","text":"touch example"}}
+{"step":{"id":8,"state":"skipped","took":0.2,"output":"Auto could not confirm the action."}}
 {"queued":{"id":3}}
 {"error":{"text":"custom answered 401: Incorrect API key provided: [hidden]"}}
 {"turn":{"why":"queue"}}
@@ -74,11 +76,11 @@
 {"step":{"id":2,"state":"running","tool":"terminal","text":"git push origin main"}}
 {"ask":{"id":2,"step":2,"tool":"terminal","args":{"command":"git push origin main"},"cwd":"/work/app","reason":"critical"}}
 {"asked":{"id":2,"allow":"no"}}
-{"step":{"id":2,"state":"failed","took":1.2,"output":"The user did not allow this"}}
+{"step":{"id":2,"state":"blocked","took":1.2,"output":"The user did not allow this"}}
 {"step":{"id":3,"state":"running","tool":"terminal","text":"cat ../notes"}}
 {"ask":{"id":3,"step":3,"tool":"terminal","args":{"command":"cat ../notes"},"cwd":"/work/app","reason":"external"}}
 {"asked":{"id":3,"allow":"no"}}
-{"step":{"id":3,"state":"failed","took":0.8,"output":"The user did not allow this"}}
+{"step":{"id":3,"state":"blocked","took":0.8,"output":"The user did not allow this"}}
 {"step":{"id":4,"state":"running","tool":"terminal","text":"sh -c 'pwd'"}}
 {"ask":{"id":4,"step":4,"tool":"terminal","args":{"command":"sh -c 'pwd'"},"cwd":"/work/app","reason":"review"}}
 {"asked":{"id":4,"allow":"once"}}

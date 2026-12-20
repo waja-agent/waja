@@ -345,6 +345,7 @@ fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>) -> El {
                 } => Some(
                     match tool.as_str() {
                         "terminal" => lang.text("รอผลจาก Shell"),
+                        "disk_usage" => lang.text(words::CHECKING_DISK_USAGE),
                         "delegate" | "delegate_many" => lang.text("กำลังมอบงานให้ทีม"),
                         _ => lang.text("กำลังใช้เครื่องมือ"),
                     }
@@ -517,7 +518,7 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
     let (text, less_text) = beginning(on.lang, text);
     let (output, less) = beginning(on.lang, output);
     let less = less_text.or(less);
-    let colours = [on.ink, on.mute, on.field, on.bad, on.good];
+    let colours = [on.ink, on.mute, on.field, on.bad, on.good, on.blocked()];
     let waits = waits(chat, item);
     let version = (
         text,
@@ -532,6 +533,11 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
         let dot = |colour: Color| el().size(8.0, 8.0).radius(4.0).fill(colour);
         let (mark, how) = match state {
             StepState::Ok => (parts::icon(&icons::DONE, on.good), lang.text(words::STEP_DONE)),
+            StepState::Skipped => (parts::icon(&icons::SKIPPED, on.mute), lang.text(words::STEP_SKIPPED)),
+            StepState::Blocked => (
+                parts::icon(&icons::BLOCKED, on.blocked()),
+                lang.text(words::STEP_BLOCKED),
+            ),
             StepState::Failed => (parts::icon(&icons::CLOSE, on.bad), lang.text(words::STEP_FAILED)),
             StepState::Running if waits => (dot(on.wait), lang.text(words::STEP_WAITS)),
             StepState::Running => (dot(on.ink), lang.text(words::STEP_RUNS)),
@@ -540,6 +546,7 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
         };
         let name = match tool.as_str() {
             "terminal" => "Shell".into(),
+            "disk_usage" => lang.text(words::DISK_USAGE).into(),
             "" => lang.text("เครื่องมือ").into(),
             _ => parts::honest(&tool.chars().take(60).collect::<String>()),
         };
@@ -560,7 +567,12 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
             })
             .child(small(name, on.mute).truncate().shrink())
             .children((!open).then(|| {
-                let first = text
+                let preview = if tool == "disk_usage" && text == tool {
+                    lang.text("อ่านอย่างเดียว")
+                } else {
+                    text
+                };
+                let first = preview
                     .lines()
                     .next()
                     .unwrap_or_default()
@@ -576,8 +588,17 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
             }))
             .children(open.then(|| el().grow(1.)))
             .child(el().size(look::ICON, look::ICON).center().child(mark))
-            .child(small(how, if *state == StepState::Failed { on.bad } else { on.mute }));
-        if let Some(took) = took {
+            .child(small(
+                how,
+                match state {
+                    StepState::Failed => on.bad,
+                    StepState::Blocked => on.blocked(),
+                    _ => on.mute,
+                },
+            ));
+        if let Some(took) = took
+            && !matches!(state, StepState::Blocked | StepState::Skipped)
+        {
             says = says.child(small(lang.took(*took), on.mute));
         }
         says = says.child(rune::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, 13.).color(on.mute));

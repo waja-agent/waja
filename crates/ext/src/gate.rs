@@ -1,13 +1,14 @@
 //! The gate: apply the session policy before a tool call runs.
 //!
 //! It is off until [`set`] turns it on, so a session in a terminal never asks. It knows of no
-//! front end: whoever can ask hooks [`ASK`]. Auto returns a failed tool result
+//! front end: whoever can ask hooks [`ASK`]. Auto reports a blocked or skipped call
 //! instead of waiting for approval unless the user explicitly requires a prompt.
 //!
 //! It sees what the text of a call shows, and of the disk where the command runs and the names there,
 //! see [`Place`]: a script, a link or a name put together by the shell may still lead to a secret. It is no sandbox: what the user allowed may do all the user may, also
 //! to the shell that the next command runs in.
 
+mod disk;
 mod modes;
 mod project_script;
 mod shell;
@@ -246,7 +247,16 @@ struct State {
     access_granted: tokio::sync::Notify,
 }
 
+fn automatic_tools(app: &App) -> bool {
+    app.state::<State>()
+        .permissions
+        .borrow()
+        .as_ref()
+        .is_some_and(|p| p.mode == PermissionMode::Auto && !p.always_ask && p.rules.is_empty())
+}
+
 fn setup(setup: &mut Setup) -> Result<()> {
+    disk::setup(setup);
     status::setup(setup);
     setup.before(&kernel::MESSAGE, -2, |app, call| {
         let state = app.state::<State>();
@@ -267,11 +277,14 @@ fn setup(setup: &mut Setup) -> Result<()> {
         if let Some(p) = policy.as_ref()
             && let Some(sections) = call.result.as_mut() {
             agent::put(sections, "tool_scope",
-                "Permission to run a tool does not expand the user request. Respect explicit limits on commands and call counts. When only one command is requested, use its exit status and output, then answer immediately. Do not run extra checks or cleanup. Do not remove user-requested results, including test files. If refused, do not retry through a different command.");
+                "Permission to run a tool does not expand the user request. Respect explicit limits on commands and call counts. When only one command is requested, use its exit status and output, then answer immediately. Do not run extra checks or cleanup. Do not remove user-requested results, including test files. When blocked, do not retry the refused operation or work around permissions. Choose a permitted alternative that answers the question with less access, or finish the independent parts and explain what remains unknown.");
             if matches!(p.mode, PermissionMode::Auto | PermissionMode::Bypass) && !p.always_ask {
                 agent::put(sections, "terminal_sessions", TERMINAL_SESSIONS);
             }
             if p.mode == PermissionMode::Auto && !p.always_ask {
+                if automatic_tools(app) {
+                    agent::put(sections, "storage", disk::GUIDE);
+                }
                 agent::put(sections, "auto_permissions",
                     "Auto checks each call without waiting for routine approval. Use a separate tool call for each independent operation. Never dump the environment or read credentials. If available, use env_status to check one required variable by name. Check installed packages via the package manager. For inline Python text edits use literal project paths and a standalone quoted here-document or one quoted python3 -c argument. End the call at the delimiter. Verify the result in a separate call. Never append cat or a pipeline to an edit. A skipped call did not execute any commands. Do not retry a blocked operation, bypass restrictions or wait for approval. Continue all independent permitted work and report any remaining gap.");
             }
@@ -386,10 +399,10 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         return Ok(()); // the tool does not run
     }
     let (tool, args) = &call.args;
-    if tool == status::NAME {
-        // This built-in only returns a boolean for an exact name. Its handler
-        // validates every argument and the tool list controls availability.
-        if !status::enabled(app) {
+    if tool == status::NAME || tool == disk::NAME {
+        // Only fixed aggregate metrics and exact variable presence can be
+        // returned by these built-ins. Neither accepts shell instructions.
+        if !automatic_tools(app) {
             refuse(call);
         }
         return Ok(());
@@ -422,6 +435,14 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             return Ok(());
         }
         (_, Some(Reason::Secret)) => Reason::Secret,
+        (shell::Check::Normal | shell::Check::Allow, _)
+            if automatic && tool == "terminal" && disk::incompatible(&string(args, "command")) =>
+        {
+            call.result = Some(ToolResult::skipped(
+                "Nothing ran. macOS du cannot combine -a and -d. For the project use du -h -d 1 . alone. For machine totals use disk_usage if available.",
+            ));
+            return Ok(());
+        }
         (shell::Check::Ask(Reason::Review), Some(Reason::Change))
             if permissions.as_ref().is_some_and(|p| {
                 !p.always_ask
@@ -467,13 +488,9 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         && detached(&string(args, "command"))
     {
         let mode = if automatic { "Auto" } else { "Full access" };
-        call.result = Some(ToolResult {
-            text: format!(
-                "{mode} skipped an unsupported detached command. Nothing ran. {TERMINAL_SESSIONS} Continue only within the requested scope. If the site is outside the allowed folders, report the missing access."
-            ),
-            ok: Some(false),
-            ..ToolResult::default()
-        });
+        call.result = Some(ToolResult::skipped(format!(
+            "{mode} skipped an unsupported detached command. Nothing ran. {TERMINAL_SESSIONS} Continue only within the requested scope. If the site is outside the allowed folders, report the missing access."
+        )));
         return Ok(());
     }
     let question = Question {
@@ -502,7 +519,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         }
         Allow::No if automatic => {
             let why = match reason {
-                Reason::Secret if status::enabled(app) => {
+                Reason::Secret if automatic_tools(app) => {
                     "This could expose credentials or environment values. Use env_status with one exact variable name if only presence matters."
                 }
                 Reason::Secret => "This could expose credentials or environment values.",
@@ -514,12 +531,23 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
                 Reason::Input => "Interactive input requires explicit review.",
                 _ => "The action could not be confirmed as low risk and in scope for this request.",
             };
-            call.result = Some(ToolResult {
-                text: format!(
-                    "Auto skipped this call. Nothing ran. {why} Continue the allowed parts of the task. Do not retry the blocked operation or wait for approval."
-                ),
-                ok: Some(false),
-                ..ToolResult::default()
+            let blocked = matches!(
+                reason,
+                Reason::Critical | Reason::External | Reason::Secret | Reason::Input
+            );
+            let verdict = if blocked { "blocked" } else { "skipped" };
+            let next = if automatic_tools(app) && tool == "terminal" && disk::requested(&string(args, "command")) {
+                "For a storage assessment use disk_usage alone instead. It returns safe aggregate sizes without reading file contents."
+            } else {
+                "Use a permitted, narrower source or complete the independent parts of the task."
+            };
+            let text = format!(
+                "Auto {verdict} this call. Nothing ran. {why} {next} Do not retry the blocked operation or wait for approval."
+            );
+            call.result = Some(if blocked {
+                ToolResult::blocked(text)
+            } else {
+                ToolResult::skipped(text)
             });
         }
         Allow::No => refuse(call),
@@ -536,11 +564,7 @@ fn pin(cwd: &std::path::Path) {
 }
 
 fn refuse(call: &mut Call<'_, (String, Settings), ToolResult>) {
-    call.result = Some(ToolResult {
-        text: REFUSED.into(),
-        ok: Some(false),
-        ..ToolResult::default()
-    });
+    call.result = Some(ToolResult::blocked(REFUSED));
 }
 
 /// What the model gets for a command or an input when its session is not in the folder any more that

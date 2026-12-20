@@ -863,6 +863,7 @@ fn work_that_was_broken_off_can_be_gone_on_with_after_a_start() {
     let step = || protocol::Item::Step {
         tool: "terminal".into(),
         text: "sleep 60".into(),
+        state: protocol::StepState::Unknown,
         output: String::new(),
     };
     for (items, broken) in [
@@ -1036,12 +1037,26 @@ fn the_demo_goes_through_the_shell() {
     let chat = h.d.chat(slot);
     assert_eq!(chat.id.as_deref(), Some("cbikc7qezr"), "the second session is taken in");
     assert_eq!(chat.work, Work::Idle);
-    let steps = chat.items.iter().filter(|item| matches!(item, Item::Step { .. }));
+    let states = chat
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Step { state, .. } => Some(*state),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
-        steps.count(),
-        9,
-        "one of the past, seven, and one of the second session"
+        states.len(),
+        10,
+        "one of the past, eight, and one of the second session"
     );
+    for state in [
+        protocol::StepState::Blocked,
+        protocol::StepState::Skipped,
+        protocol::StepState::Failed,
+    ] {
+        assert!(states.contains(&state));
+    }
     assert_eq!(chat.trouble, None);
     let what = Incoming::Gone { said: None };
     h.on(Event::Incoming { slot, what });

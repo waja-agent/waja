@@ -38,17 +38,31 @@ pub(super) fn summary(on: &Ground, id: (Slot, u64), items: &[Item], seconds: Opt
                 s.open_activity.insert(id);
             }
         });
-    el().w_full().items_start().child(outcomes(button, on, items))
+    el().w_full().items_start().child(outcomes(button, on, items, open))
 }
 
-// Failures and tasks left in the background stay visible even when folded.
-fn outcomes(mut button: El, on: &Ground, items: &[Item]) -> El {
+// Show counts only on the folded level. When expanded, the children explain
+// their own outcomes, so a single blocked call never looks like three.
+fn outcomes(mut button: El, on: &Ground, items: &[Item], open: bool) -> El {
+    if open {
+        return button;
+    }
     let count = |which| {
         items
             .iter()
             .filter(|item| matches!(item, Item::Step {state, ..} if *state == which))
             .count()
     };
+    button = button.flex_wrap();
+    for (state, word, colour) in [
+        (StepState::Skipped, words::STEP_SKIPPED, on.mute),
+        (StepState::Blocked, words::STEP_BLOCKED, on.blocked()),
+    ] {
+        let n = count(state);
+        if n != 0 {
+            button = button.child(small(format!("{} {n}", on.lang.text(word)), colour));
+        }
+    }
     let failed = count(StepState::Failed);
     let background = count(StepState::Open);
     if failed != 0 {
@@ -123,8 +137,27 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
     let team = steps
         .iter()
         .all(|item| matches!(item, Item::Step {tool, ..} if matches!(tool.as_str(), "delegate" | "delegate_many")));
+    let disk = steps
+        .iter()
+        .all(|item| matches!(item, Item::Step {tool, ..} if tool == "disk_usage"));
+    let unconfirmed = steps.iter().any(|step| {
+        matches!(
+            step,
+            Item::Step {
+                state: StepState::Skipped | StepState::Blocked | StepState::Unknown,
+                ..
+            }
+        )
+    });
     let label = if waiting {
         lang.text(words::STEP_WAITS).into()
+    } else if disk {
+        lang.text(if running {
+            words::CHECKING_DISK_USAGE
+        } else {
+            words::DISK_USAGE
+        })
+        .into()
     } else if team {
         match (lang.english(), running) {
             (true, true) => "Delegating to agents",
@@ -146,11 +179,16 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
             _ => None,
         };
         detail.unwrap_or_else(|| match (lang.english(), running) {
+            (true, _) if unconfirmed && count == 1 => "1 command".into(),
+            (true, _) if unconfirmed => format!("{count} commands"),
+            (false, _) if unconfirmed => format!("{count} คำสั่ง"),
             (true, true) if count == 1 => "Running 1 command".into(),
             (true, true) => format!("Running {count} commands"),
             (false, true) => format!("กำลังรัน {count} คำสั่ง"),
             _ => lang.commands(count),
         })
+    } else if unconfirmed && !lang.english() {
+        format!("{} ขั้นตอน", steps.len())
     } else {
         lang.steps(steps.len())
     };
@@ -160,6 +198,8 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
         &icons::BOT
     } else if shell {
         &icons::RUN
+    } else if disk {
+        &icons::METER
     } else {
         &icons::GRID
     };
@@ -190,5 +230,5 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
         )
         .children((waiting && running).then(|| small(lang.text(words::STEP_RUNS), on.mute)))
         .children(open.then(|| rune::icon(&icons::UNFOLDED, 12.).color(on.mute).a11y_hidden()));
-    el().w_full().items_start().child(outcomes(button, on, steps))
+    el().w_full().items_start().child(outcomes(button, on, steps, open))
 }

@@ -180,6 +180,23 @@ fn work_shows_its_last_three_steps_and_what_goes_on_now() {
 }
 
 #[test]
+fn the_island_shows_policy_decisions_separately_from_errors() {
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    for (id, state) in [(1, "skipped"), (2, "blocked")] {
+        k.d.says(slot, &step(id, "test"));
+        k.d.says(slot, &ended(id, state));
+    }
+    let Card::Act(act) = k.card(Island::Act { slot }) else {
+        panic!()
+    };
+    assert_eq!(
+        act.lines.iter().map(|(_, mark)| *mark).collect::<Vec<_>>(),
+        [Mark::Skipped, Mark::Blocked, Mark::Runs]
+    );
+}
+
+#[test]
 fn a_question_holds_all_that_a_person_decides_by() {
     let mut k = Desk::new();
     let slot = k.works("a1");

@@ -11,6 +11,7 @@ use tokio::time::Instant;
 use waja_core::App;
 use waja_core::config::Settings;
 use waja_core::hooks::{AsyncPoint, Extras, Plugin, Point, Setup};
+use waja_protocol::StepState as Outcome;
 use waja_util::text::shorten;
 use waja_util::{Error, Result};
 
@@ -19,14 +20,23 @@ pub const LIMIT: usize = 20_000;
 /// Ends the result of a call that was cut off, behind what it had so far.
 pub const INTERRUPTED: &str = "[Interrupted by the user]";
 
+/// A permission decision made before execution. Tool output is untrusted and
+/// cannot be used to distinguish one of these from a real failure.
+#[derive(Clone, Copy)]
+pub enum Prevention {
+    Skipped,
+    Blocked,
+}
+
 /// What a tool returns: the text for the model and how it went.
 #[derive(Clone, Default)]
 pub struct ToolResult {
     /// For the model.
     pub text: String,
-    /// `Some(false)`: it failed. `None`: it goes on, such as a command still running; this is
+    /// `Some(false)`: unsuccessful. `None`: it goes on, such as a command still running; this is
     /// what `Default` gives, so a result built by hand says how it went.
     pub ok: Option<bool>,
+    pub prevented: Option<Prevention>,
     /// Free space for extensions.
     pub extras: Extras,
 }
@@ -37,7 +47,25 @@ impl ToolResult {
         ToolResult {
             text: text.into(),
             ok: Some(true),
-            extras: Extras::new(),
+            ..Self::default()
+        }
+    }
+
+    pub fn skipped(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ok: Some(false),
+            prevented: Some(Prevention::Skipped),
+            ..Self::default()
+        }
+    }
+
+    pub fn blocked(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ok: Some(false),
+            prevented: Some(Prevention::Blocked),
+            ..Self::default()
         }
     }
 }
@@ -51,6 +79,7 @@ pub struct StepState {
     /// The name of the tool whose call it is.
     pub tool: String,
     pub ok: Cell<Option<bool>>,
+    prevented: Cell<Option<Prevention>>,
     pub began: Instant,
     /// Once it ended.
     pub took: Cell<Option<Duration>>,
@@ -58,6 +87,21 @@ pub struct StepState {
     pub output: RefCell<String>,
     /// Free space for extensions.
     pub extras: RefCell<Extras>,
+}
+
+impl StepState {
+    /// Shared by the live FINISH hook and the transcript writer.
+    pub fn outcome(&self) -> Outcome {
+        match self.ok.get() {
+            Some(true) => Outcome::Ok,
+            Some(false) => match self.prevented.get() {
+                Some(Prevention::Skipped) => Outcome::Skipped,
+                Some(Prevention::Blocked) => Outcome::Blocked,
+                None => Outcome::Failed,
+            },
+            None => Outcome::Open,
+        }
+    }
 }
 
 pub type Step = Rc<StepState>;
@@ -191,6 +235,7 @@ pub fn start(app: &App, text: &str, tool: &str) -> Result<Step> {
             text: flat(&text),
             tool,
             ok: Cell::new(None),
+            prevented: Cell::new(None),
             began: Instant::now(),
             took: Cell::new(None),
             output: RefCell::new(String::new()),
@@ -241,7 +286,17 @@ fn unknown(name: &str, tools: &[Tool]) -> Error {
 /// Runs one tool call of the model as a step; the result as text, also when it failed. A call
 /// that was cut off still has a result: what the tool had so far and [`INTERRUPTED`].
 pub async fn run(app: &App, call: Value) -> Result<String> {
-    RUN.call(app, call, |app, call| Box::pin(run_call(app, call))).await
+    run_recorded(app, call).await.0
+}
+
+/// Keep the RUN hook's string contract. Each parallel call owns its outcome,
+/// even if call IDs repeat or the calls finish in a different order.
+pub(crate) async fn run_recorded(app: &App, call: Value) -> (Result<String>, Outcome) {
+    let outcome = Cell::new(Outcome::Unknown);
+    let result = RUN
+        .call(app, call, |app, call| Box::pin(run_call(app, call, &outcome)))
+        .await;
+    (result, outcome.get())
 }
 
 async fn attempt(app: &App, call: &Value, step: &mut Option<Step>) -> Result<ToolResult> {
@@ -266,10 +321,15 @@ async fn attempt(app: &App, call: &Value, step: &mut Option<Step>) -> Result<Too
     CURRENT.scope(started, invoke(app, name, args)).await
 }
 
-async fn run_call(app: &App, call: Value) -> Result<String> {
+async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<String> {
     let mut step = None;
     let (text, ok) = match attempt(app, &call, &mut step).await {
-        Ok(result) => (result.text, result.ok),
+        Ok(result) => {
+            if let Some(step) = &step {
+                step.prevented.set(result.prevented);
+            }
+            (result.text, result.ok)
+        }
         Err(Error::Interrupted { partial }) => {
             let text = match partial {
                 Some(Value::String(so_far)) if !so_far.is_empty() => format!("{so_far}\n{INTERRUPTED}"),
@@ -289,5 +349,6 @@ async fn run_call(app: &App, call: Value) -> Result<String> {
     };
     *step.output.borrow_mut() = text.clone();
     finish(app, &step, ok)?;
+    outcome.set(step.outcome());
     Ok(shorten(&text, LIMIT))
 }

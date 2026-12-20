@@ -21,6 +21,7 @@ use waja_core::commands::{self as core_commands, Command};
 use waja_core::config::{self, Settings};
 use waja_core::hooks::{AsyncPoint, Plugin, Point, Setup};
 use waja_core::{App, kernel, ui};
+use waja_protocol::StepState;
 use waja_util::fs::{append_line, write_atomic};
 use waja_util::hash::sha256_hex;
 use waja_util::{Error, Result};
@@ -520,10 +521,12 @@ async fn respond(app: &App) -> Result<()> {
             return Err(error);
         }
         // all at the same time in this task, each to its end: every call keeps a result, in the order asked
-        let results = join_all(calls.iter().map(|call| tools::run(app, call.clone()))).await;
+        let results = join_all(calls.iter().map(|call| tools::run_recorded(app, call.clone()))).await;
         let mut exit = None;
         let mut unkept = None;
-        for (call, ran) in calls.iter().zip(results) {
+        let mut states = Vec::with_capacity(calls.len());
+        for (call, (ran, outcome)) in calls.iter().zip(results) {
+            states.push(outcome.code());
             let kept = match ran {
                 Ok(text) => text,
                 Err(Error::Interrupted { .. }) => tools::INTERRUPTED.to_string(),
@@ -545,6 +548,10 @@ async fn respond(app: &App) -> Result<()> {
         if let Some(error) = unkept {
             return Err(error);
         }
+        if !states.is_empty() && chat::saved(app) {
+            // Display metadata must never interrupt an otherwise successful turn.
+            let _ = record_steps(app, &states);
+        }
         if kernel::cancel(app).is_cancelled() {
             return Err(Error::Interrupted { partial: None });
         }
@@ -560,6 +567,52 @@ async fn respond(app: &App) -> Result<()> {
             return Ok(());
         }
     }
+}
+
+const STEPS: &str = "step-states.jsonl";
+
+/// Keep outcomes out of provider messages. IDs can repeat even in one response,
+/// so bind a batch to the saved assistant call list and its ordered tool replies.
+fn record_steps(app: &App, states: &[&str]) -> Result<()> {
+    let all = messages(app);
+    let all = all.borrow();
+    let Some(at) = all.len().checked_sub(states.len() + 1) else {
+        return Ok(());
+    };
+    let hash = sha256_hex(&serde_json::to_vec(&all[at..])?);
+    let line = json!({"at":at, "hash":hash, "states":states});
+    append_line(&chat::folder(app, "")?.join(STEPS), &line.to_string())
+}
+
+/// One state per message, with Unknown for legacy, replaced or incomplete batches.
+pub fn step_states(file: &Path, all: &[Message]) -> Vec<StepState> {
+    #[derive(serde::Deserialize)]
+    struct Batch {
+        at: usize,
+        hash: String,
+        states: Vec<String>,
+    }
+
+    let mut states = vec![StepState::Unknown; all.len()];
+    let Ok(log) = fs::read_to_string(file.with_file_name(STEPS)) else {
+        return states;
+    };
+    for batch in log.lines().filter_map(|s| serde_json::from_str::<Batch>(s).ok()) {
+        let Some(end) = batch.at.checked_add(batch.states.len()) else {
+            continue;
+        };
+        let Some(rows) = all.get(batch.at..=end) else { continue };
+        if role(&rows[0]) != "assistant"
+            || rows[1..].iter().any(|m| role(m) != "tool")
+            || !serde_json::to_vec(rows).is_ok_and(|bytes| sha256_hex(&bytes) == batch.hash)
+        {
+            continue;
+        }
+        for (offset, code) in batch.states.iter().enumerate() {
+            states[batch.at + 1 + offset] = StepState::parse(code);
+        }
+    }
+    states
 }
 
 /// Keeps the result of a call; when that fails it is still in the conversation in memory, and the

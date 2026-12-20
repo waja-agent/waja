@@ -258,6 +258,7 @@ fn an_answer_is_read_into_its_types() {
             items: vec![
                 Item::User { text: "hi".into() },
                 Item::Step {
+                    state: StepState::Unknown,
                     tool: "terminal".into(),
                     text: "ls".into(),
                     output: String::new()

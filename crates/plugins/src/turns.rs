@@ -143,7 +143,7 @@ pub(crate) fn options(app: &App) -> Compose {
 }
 
 fn reports(name: &str) -> bool {
-    matches!(name, "terminal" | "delegate" | "delegate_many")
+    matches!(name, "terminal" | "disk_usage" | "delegate" | "delegate_many")
 }
 
 // A hint for the provider, based only on the user's words. Never interpolate
@@ -425,8 +425,7 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
     });
     setup.after(&tools::FINISH, 0, |app, call| {
         if call.error.is_none() {
-            let (step, ok) = &call.args;
-            tell(app, || finished(step, *ok));
+            tell(app, || finished(&call.args.0));
         }
         Ok(())
     });
@@ -718,14 +717,10 @@ fn begun(step: &tools::StepState) -> FromWaja {
     })
 }
 
-fn finished(step: &tools::StepState, ok: Option<bool>) -> FromWaja {
+fn finished(step: &tools::StepState) -> FromWaja {
     FromWaja::Step(Step {
         id: step.id,
-        state: match ok {
-            Some(true) => StepState::Ok,
-            Some(false) => StepState::Failed,
-            None => StepState::Open,
-        },
+        state: step.outcome(),
         tool: None,
         text: None,
         took: step.took.get().map(|took| took.as_secs_f64()),

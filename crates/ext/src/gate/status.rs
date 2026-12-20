@@ -1,21 +1,13 @@
 //! A presence check for one named setting. Never enumerate the environment,
 //! read a file, invoke a shell, or include a value in the model's context.
-use super::{App, PermissionMode, Setup, State, ToolResult, tools};
+use super::{Setup, ToolResult, tools};
 use serde_json::{Value, json};
 
 pub(super) const NAME: &str = "env_status";
 
-pub(super) fn enabled(app: &App) -> bool {
-    app.state::<State>()
-        .permissions
-        .borrow()
-        .as_ref()
-        .is_some_and(|p| p.mode == PermissionMode::Auto && !p.always_ask && p.rules.is_empty())
-}
-
 pub(super) fn setup(setup: &mut Setup) {
     setup.after(&tools::LIST_TOOLS, 0, |app, call| {
-        if call.error.is_none() && enabled(app) {
+        if call.error.is_none() && super::automatic_tools(app) {
             call.result.get_or_insert_with(Vec::new).push(tools::Tool {
                 name: NAME.into(),
                 description: "Check whether a specific environment variable required for the task is configured in this Waja session. Use instead of env or printenv. Returns presence only. Never supply a value or pattern.".into(),

@@ -605,6 +605,90 @@ fn steps_fold_and_open() {
 }
 
 #[test]
+fn permission_outcomes_stay_distinct_and_the_totals_are_not_repeated() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"du -sh ~"}}
+        {"step":{"id":1,"state":"blocked","took":0.0,"output":"Outside allowed folders"}}
+        {"step":{"id":2,"state":"running","tool":"terminal","text":"make"}}
+        {"step":{"id":2,"state":"skipped","took":0.0,"output":"Unable to verify"}}
+        {"step":{"id":3,"state":"running","tool":"terminal","text":"ls missing"}}
+        {"step":{"id":3,"state":"failed","took":0.23,"output":"Not found"}}"#,
+    );
+    for label in ["ถูกบล็อก 1", "ข้าม 1", "ไม่สำเร็จ 1"] {
+        assert!(w.says_it(label), "{:?}", w.texts());
+    }
+    assert!(!w.says_it("รัน 3 คำสั่ง"));
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.says(slot, &answer("Finished"));
+    w.says(slot, DONE);
+    let totals = ["Blocked 1", "Skipped 1", "Failed 1"];
+    let summary = w.activity_button("work-");
+    for label in totals {
+        assert!(summary.contains(label), "{summary}");
+    }
+    w.button(&summary);
+    let group = w.activity_button("tools-");
+    assert!(group.contains("3 commands") && !group.contains("Ran"), "{group}");
+    for label in totals {
+        assert!(group.contains(label));
+        assert_eq!(w.texts().iter().filter(|v| *v == label).count(), 1);
+    }
+    w.button(&group);
+    for label in ["Blocked", "Skipped", "Failed"] {
+        assert_eq!(w.texts().iter().filter(|v| *v == label).count(), 1, "{:?}", w.texts());
+    }
+    assert!(!w.activity_button("tools-").contains("Failed"));
+    w.reveal_command("du -sh ~");
+    assert!(w.says_it("Outside allowed folders"));
+}
+
+#[test]
+fn saved_permission_outcomes_preserve_recorded_states_and_recognize_legacy_denials() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.act(Action::Pick { chat: "a1".into() });
+    let effects = w.did();
+    let old = "Auto skipped this call. Nothing ran. The operation is outside the allowed working directories. Continue the allowed parts of the task. Do not retry the blocked operation or wait for approval.";
+    let opaque = "Auto skipped this call. Nothing ran. The command could not be safely inspected. Keep independent checks in separate calls. Submit one change at a time and verify it in another call. Continue the allowed parts of the task. Do not retry the blocked operation or wait for approval.";
+    let history = serde_json::json!({"chat":{"id":"a1","title":"One","cwd":FOLDER,"items":[
+        {"user":{"text":"Disk space"}},
+        {"step":{"tool":"terminal","text":"du -sh ~","output":old}},
+        {"step":{"tool":"terminal","text":"make && ls","output":opaque}},
+        {"step":{"tool":"terminal","text":"cat output.txt","state":"ok","output":old}},
+        {"step":{"tool":"terminal","text":"echo","output":"Auto skipped this call. Nothing ran."}},
+        {"step":{"tool":"terminal","text":"ls","output":"Denied","state":"blocked"}},
+        {"step":{"tool":"terminal","text":"make","output":"Uncertain","state":"skipped"}},
+        {"step":{"tool":"terminal","text":"ls missing","output":"Missing","state":"failed"}},
+        {"assistant":{"text":"Ready"}}
+    ]}});
+    w.answer(call(&effects, "query chat a1"), Ok(&history.to_string()));
+    w.settle();
+    let summary = w.activity_button("work-");
+    for label in ["Blocked 2", "Skipped 2", "Failed 1"] {
+        assert!(summary.contains(label), "{summary}");
+    }
+}
+
+#[test]
+fn disk_usage_has_a_localized_activity_name() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"disk_usage","text":"disk_usage"}}"#,
+    );
+    assert!(w.says_it(words::CHECKING_DISK_USAGE));
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.settle();
+    assert!(w.says_it("Checking disk usage"));
+    w.says(slot, r#"{"step":{"id":1,"state":"ok","output":"Free space 12 GiB"}}"#);
+    assert!(w.has_button("Disk usage"), "{:?}", w.texts());
+    w.button("Disk usage");
+    assert!(w.says_it("Disk usage") && w.says_it("Read-only") && w.says_it("Done"));
+}
+
+#[test]
 fn one_shell_output_folds_without_affecting_another_command() {
     let (mut w, slot) = Window::working();
     w.says(

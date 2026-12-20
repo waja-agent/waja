@@ -112,8 +112,10 @@ fn auto_to_full_access_live() {
                 assert!(!accepted || sample["kind"] != "approval");
             }
             FromWaja::Step(s) => {
-                assert_ne!(s.state, StepState::Failed);
-                assert!(!s.output.as_deref().unwrap_or("").contains("Auto skipped"));
+                assert!(!matches!(
+                    s.state,
+                    StepState::Failed | StepState::Blocked | StepState::Skipped
+                ));
                 if s.state == StepState::Ok {
                     completed += 1;
                     if accepted {

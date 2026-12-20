@@ -11,7 +11,7 @@ use waja_core::config::{self, Settings};
 use waja_core::hooks::{Plugin, Setup};
 use waja_core::{App, paths, ui};
 use waja_ext::{agent, background, chat, llm, model, session, tools};
-use waja_protocol::{ChatItem, FolderItem, Item, KeyState, ProviderItem, Query, Transcript, encode_query};
+use waja_protocol::{ChatItem, FolderItem, Item, KeyState, ProviderItem, Query, StepState, Transcript, encode_query};
 use waja_util::{Error, Result};
 
 use crate::front;
@@ -194,6 +194,7 @@ fn role(message: &Settings) -> &str {
 fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
     let file = chat::folder(app, id)?.join("messages.jsonl");
     let (all, _) = agent::stored(&file, id)?;
+    let states = agent::step_states(&file, &all);
     let mut marks = agent::compaction::markers(&file, &all).into_iter().peekable();
     let mut found = Vec::new();
     let mut at = 0;
@@ -230,21 +231,21 @@ fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
                     });
                 }
                 // the results behind it, each given to one call
-                let mut results: Vec<(&str, &str)> = Vec::new();
+                let mut results = Vec::new();
                 while let Some(result) = all.get(at).filter(|next| role(next) == "tool") {
                     let call = result.get("tool_call_id").and_then(Value::as_str).unwrap_or_default();
                     let output = result.get("content").and_then(Value::as_str).unwrap_or_default();
-                    results.push((call, output));
+                    results.push((call, (output, states[at])));
                     at += 1;
                 }
                 let calls = message.get("tool_calls").and_then(Value::as_array);
                 for call in calls.into_iter().flatten() {
                     let wanted = call["id"].as_str().unwrap_or_default();
-                    let output = match results.iter().position(|(have, _)| *have == wanted) {
+                    let (output, state) = match results.iter().position(|(have, _)| *have == wanted) {
                         Some(found) => results.remove(found).1,
-                        None => "",
+                        None => ("", StepState::Unknown),
                     };
-                    found.push(step(app, call, output));
+                    found.push(step(app, call, output, state));
                 }
             }
             _ => {} // the system prompt is not shown
@@ -265,7 +266,7 @@ fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
 }
 
 /// A call as a step, as it was shown when it ran.
-fn step(app: &App, call: &Value, output: &str) -> Item {
+fn step(app: &App, call: &Value, output: &str, state: StepState) -> Item {
     let name = call["function"]["name"].as_str().unwrap_or_default();
     // a call whose arguments are no object ran as a step called by the name of the tool
     let shown = match call["function"]["arguments"]
@@ -280,6 +281,7 @@ fn step(app: &App, call: &Value, output: &str) -> Item {
         text = if name.is_empty() { "?" } else { name }.to_string();
     }
     Item::Step {
+        state,
         tool: name.to_string(),
         text,
         output: output.to_string(),

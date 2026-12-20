@@ -51,6 +51,8 @@ pub mod icons {
         SEND "send" r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#;
         STOP "stop" r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#;
         DONE "done" r#"<path d="M4 12.5l5 5L20 6.5"/>"#;
+        SKIPPED "skipped" r#"<path d="M5 5l10 7-10 7zM19 5v14"/>"#;
+        BLOCKED "blocked" r#"<path d="M12 2l8 3v6q0 7-8 11Q4 18 4 11V5zM9 11h6"/>"#;
         CLOSE "close" r#"<path d="M6 6l12 12M18 6L6 18"/>"#;
         /// From the island to the window.
         GROW "grow" r#"<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>"#;

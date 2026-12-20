@@ -65,6 +65,8 @@ pub struct Act {
 pub enum Mark {
     Runs,
     Done,
+    Skipped,
+    Blocked,
     Failed,
     /// It goes on behind the turn, or nobody knows.
     Open,
@@ -306,6 +308,9 @@ fn act(shell: &Shell, chat: &Chat, now: f64) -> Act {
         _ => (0, None),
     };
     let last = chat.items.iter().rev().filter_map(|item| match item {
+        Item::Step { tool, state, .. } if tool == "disk_usage" => {
+            Some((lang.text(words::DISK_USAGE).into(), mark(*state)))
+        }
         Item::Step { text, state, .. } => Some((line(text), mark(*state))),
         _ => None,
     });
@@ -336,6 +341,8 @@ fn mark(state: StepState) -> Mark {
     match state {
         StepState::Running => Mark::Runs,
         StepState::Ok => Mark::Done,
+        StepState::Skipped => Mark::Skipped,
+        StepState::Blocked => Mark::Blocked,
         StepState::Failed => Mark::Failed,
         StepState::Open | StepState::Unknown => Mark::Open,
     }

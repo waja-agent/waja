@@ -25,8 +25,8 @@ pub enum Item {
         text: String,
         whole: bool,
     },
-    /// A step with the number its program gave it; 0 for one from before the app had the chat. How
-    /// that one ended is [`StepState::Unknown`], as for one whose program ended first.
+    /// A step with the number its program gave it; 0 for one from before the app had the chat.
+    /// Older chats may lack a recorded outcome.
     Step {
         id: u64,
         tool: String,
@@ -471,6 +471,35 @@ fn ends_with(all: &str, last: &str) -> bool {
     rest.is_some_and(|rest| rest.is_empty() || rest.ends_with(BETWEEN))
 }
 
+// Old transcripts only contain tool output. Limit this display hint to exact
+// legacy terminal decisions. Never override a recorded state or a live event.
+fn historical_state(state: StepState, tool: &str, output: &str) -> StepState {
+    if state != StepState::Unknown || tool != "terminal" {
+        return state;
+    }
+    let reason = output
+        .strip_prefix("Auto skipped this call. Nothing ran. ")
+        .and_then(|rest| {
+            rest.strip_suffix(
+                " Continue the allowed parts of the task. Do not retry the blocked operation or wait for approval.",
+            )
+        });
+    match reason {
+        Some(
+            "The operation is outside the allowed working directories."
+            | "This could expose credentials or environment values."
+            | "This could expose credentials or environment values. Use env_status with one exact variable name if only presence matters."
+            | "Destructive, privileged and publishing actions require explicit review."
+            | "Interactive input requires explicit review.",
+        ) => StepState::Blocked,
+        Some(
+            "The action could not be confirmed as low risk and in scope for this request."
+            | "The command could not be safely inspected. Keep independent checks in separate calls. Submit one change at a time and verify it in another call.",
+        ) => StepState::Skipped,
+        _ => StepState::Unknown,
+    }
+}
+
 fn kept(item: protocol::Item, way: &mut Way) -> Item {
     match item {
         protocol::Item::Compacted => Item::Compacted,
@@ -482,11 +511,16 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             state: Sent::Read,
         },
         protocol::Item::Assistant { text, .. } => Item::Assistant { text, whole: true },
-        protocol::Item::Step { tool, text, output } => Item::Step {
-            id: 0,
+        protocol::Item::Step {
             tool,
             text,
-            state: StepState::Unknown,
+            output,
+            state,
+        } => Item::Step {
+            id: 0,
+            state: historical_state(state, &tool, &output),
+            tool,
+            text,
             took: None,
             output,
         },

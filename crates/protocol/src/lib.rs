@@ -305,8 +305,36 @@ pub enum StepState {
     Running,
     Ok,
     Failed,
+    Skipped,
+    Blocked,
     Open,
     Unknown,
+}
+
+impl StepState {
+    pub fn parse(word: &str) -> Self {
+        match word {
+            "running" => Self::Running,
+            "ok" => Self::Ok,
+            "failed" => Self::Failed,
+            "skipped" => Self::Skipped,
+            "blocked" => Self::Blocked,
+            "open" => Self::Open,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+            Self::Blocked => "blocked",
+            Self::Open => "open",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -446,16 +474,6 @@ fn why(s: &str) -> Why {
     }
 }
 
-fn state(s: &str) -> StepState {
-    match s {
-        "running" => StepState::Running,
-        "ok" => StepState::Ok,
-        "failed" => StepState::Failed,
-        "open" => StepState::Open,
-        _ => StepState::Unknown,
-    }
-}
-
 fn reason(s: &str) -> Reason {
     match s {
         "change" => Reason::Change,
@@ -519,7 +537,7 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
         },
         "step" => FromWaja::Step(Step {
             id: number(kind, o, "id")?,
-            state: state(word(kind, o, "state")?),
+            state: StepState::parse(word(kind, o, "state")?),
             tool: some_text(kind, o, "tool")?,
             text: some_text(kind, o, "text")?,
             took: some(o, "took", Value::as_f64, "a number", kind)?,
@@ -703,16 +721,6 @@ fn why_word(w: Why) -> &'static str {
     }
 }
 
-fn state_word(s: StepState) -> &'static str {
-    match s {
-        StepState::Running => "running",
-        StepState::Ok => "ok",
-        StepState::Failed => "failed",
-        StepState::Open => "open",
-        StepState::Unknown => "unknown",
-    }
-}
-
 fn reason_word(r: Reason) -> &'static str {
     match r {
         Reason::Change => "change",
@@ -759,7 +767,7 @@ pub fn encode_from(message: &FromWaja) -> String {
         }
         FromWaja::Step(s) => {
             put(&mut o, "id", s.id);
-            put(&mut o, "state", state_word(s.state));
+            put(&mut o, "state", s.state.code());
             put_some(&mut o, "tool", &s.tool);
             put_some(&mut o, "text", &s.text);
             put_some(&mut o, "took", &s.took);

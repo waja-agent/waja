@@ -22,7 +22,7 @@ use waja_core::{App, commands, config, kernel, paths};
 use waja_ext::tools::{self, Tool, ToolResult};
 use waja_ext::{chat, llm, session};
 use waja_protocol::{
-    FolderItem, FromWaja, Item, KeyState, Query, ToWaja, decode_from, decode_query, encode_query, encode_to,
+    FolderItem, FromWaja, Item, KeyState, Query, StepState, ToWaja, decode_from, decode_query, encode_query, encode_to,
 };
 use waja_util::{FileLock, Result};
 
@@ -197,7 +197,12 @@ fn said_assistant(text: &str) -> Item {
 }
 
 fn step(tool: &str, text: &str, output: &str) -> Item {
+    ended_step(tool, text, output, StepState::Unknown)
+}
+
+fn ended_step(tool: &str, text: &str, output: &str, state: StepState) -> Item {
     Item::Step {
+        state,
         tool: tool.into(),
         text: text.into(),
         output: output.into(),
@@ -569,8 +574,24 @@ fn a_query_reads_a_chat_that_is_written_meanwhile() {
 }
 
 /// A tool that answers `one`.
-fn echo_tool(_app: &App, _args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
-    Box::pin(async { Ok(ToolResult::text("one")) })
+fn echo_tool(_app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
+    Box::pin(async move {
+        let text = "Auto skipped this call. Nothing ran.";
+        Ok(match args.get("say").and_then(Value::as_str) {
+            Some("blocked") => {
+                tokio::task::yield_now().await;
+                ToolResult::blocked(text)
+            }
+            Some("skipped") => ToolResult::skipped(text),
+            Some("error") => ToolResult {
+                text: text.into(),
+                ok: Some(false),
+                ..ToolResult::default()
+            },
+            Some("success") => ToolResult::text(text),
+            _ => ToolResult::text("one"),
+        })
+    })
 }
 
 fn with_echo(setup: &mut Setup) -> Result<()> {
@@ -583,6 +604,85 @@ fn with_echo(setup: &mut Setup) -> Result<()> {
         })
     });
     Ok(())
+}
+
+#[test]
+fn outcomes_survive_repeated_ids_and_identical_outputs_without_changing_provider_messages() {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"provider": "test", "model": "m", "providers": {"test": {"url": "http://model.test/v1", "key": "k"}}}),
+    );
+    let (turn, _) = launch(&world, &["--isolated", "pipe", "2"], None, &[], Some(with_echo));
+    let model = Rc::new(CassetteTransport::new(script(
+        "POST",
+        "http://model.test/v1/chat/completions",
+        vec![
+            chat_tool_calls(&[
+                ("c", "echo", r#"{"say":"blocked"}"#),
+                ("c", "echo", r#"{"say":"skipped"}"#),
+                ("c", "echo", r#"{"say":"error"}"#),
+            ]),
+            chat_tool_calls(&[("c", "echo", r#"{"say":"success"}"#)]),
+            chat_text("done"),
+        ],
+    )));
+    llm::set_transport(&turn, model.clone() as Rc<dyn Transport>);
+    let sent = run(async {
+        let app = turn.clone();
+        let program = tokio::task::spawn_local(async move { kernel::run(&app, app.argv()).await });
+        let front = Front { world: &world };
+        front.turn(1, "go").await;
+        world.input.close();
+        assert_eq!(program.await.unwrap().unwrap(), 0);
+        front.sent()
+    });
+    world.out.take();
+    let mut live: Vec<_> = sent
+        .into_iter()
+        .filter_map(|event| match event {
+            FromWaja::Step(step) if step.state != StepState::Running => Some((step.id, step.state)),
+            _ => None,
+        })
+        .collect();
+    live.sort_by_key(|(id, _)| *id);
+    let expected = [StepState::Blocked, StepState::Skipped, StepState::Failed, StepState::Ok];
+    assert_eq!(live.iter().map(|(_, state)| *state).collect::<Vec<_>>(), expected);
+    let last = model.requests().pop().unwrap().body.unwrap();
+    let replies: Vec<_> = last["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .cloned()
+        .collect();
+    assert_eq!(replies, vec![result("c", "Auto skipped this call. Nothing ran."); 4]);
+
+    let id = chat::meta(&turn)["id"].as_str().unwrap().to_string();
+    let outcomes = || {
+        items(&ask(&world, &["query", "chat", &id]))
+            .into_iter()
+            .filter_map(|item| match item {
+                Item::Step { state, .. } => Some(state),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(outcomes(), expected);
+    let file = messages_file(&world, &id);
+    let changed = fs::read_to_string(&file)
+        .unwrap()
+        .replacen("Auto skipped this call.", "Changed.", 1);
+    fs::write(&file, changed).unwrap();
+    assert_eq!(
+        outcomes(),
+        [
+            StepState::Unknown,
+            StepState::Unknown,
+            StepState::Unknown,
+            StepState::Ok
+        ]
+    );
 }
 
 #[test]
@@ -617,7 +717,11 @@ fn a_turn_that_ran_is_told_as_it_went() {
     let said = ask(&world, &["query", "chat", &id]);
     assert_eq!(
         items(&said),
-        [said_user("go"), step("echo", "echo one", "one"), said_assistant("done")]
+        [
+            said_user("go"),
+            ended_step("echo", "echo one", "one", StepState::Ok),
+            said_assistant("done")
+        ]
     );
     assert!(!said.out.contains(&prompt[..40.min(prompt.len())]), "{}", said.out);
 }
