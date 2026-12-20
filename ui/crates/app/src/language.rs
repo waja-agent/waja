@@ -47,7 +47,7 @@ impl Language {
                 "Python can edit project files. Allow for this task covers routine steps until the task ends or you send a new request."
             }
             words::WHY_REVIEW => "Review this command and approve it only once",
-            words::WHY_SECRET => "Accesses a sensitive file",
+            words::WHY_SECRET => "May expose secrets from files or environment variables",
             words::WHY_INPUT => "Sends input to a running program",
             words::WHY_EVERY => "Always ask is on",
             words::WHY_UNKNOWN => "Unknown reason in this version",
@@ -169,6 +169,7 @@ impl Language {
             words::ASKS_CHANGES => "Use selected mode",
             words::ASKS_CHANGES_MEANS => "Apply the permission mode selected above.",
             words::ASKS_EVERY => "Always ask",
+            words::ASKS_REQUIRED => "The permissions.alwaysAsk setting requires approval even in Auto.",
             words::ASKS_EVERY_MEANS => "Ask before every command, including read-only commands.",
             words::ASKS_FROM_NOW => "Change modes when all chats are idle. The change applies to the next task.",
             words::WAJA_BROKEN => "Waja files are missing or incompatible. Reinstall Waja.",

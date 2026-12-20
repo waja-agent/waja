@@ -1136,7 +1136,11 @@ impl Draw<'_> {
                     None
                 },
             )
-            .children((!self.s.shell.permissions_locked()).then_some(choices))
+            .children(if self.s.shell.settings().permissions.always_ask {
+                Some(lines(lang.text(words::ASKS_REQUIRED), on.mute))
+            } else {
+                (!self.s.shell.permissions_locked()).then_some(choices)
+            })
             .child(lines(lang.text(words::ASKS_FROM_NOW), on.mute))
     }
 

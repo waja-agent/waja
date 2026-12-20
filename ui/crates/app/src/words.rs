@@ -36,7 +36,7 @@ pub const WHY_CRITICAL: &str = "คำสั่งสำคัญ อาจล�
 pub const WHY_EXTERNAL: &str = "เข้าถึงนอกโฟลเดอร์งาน";
 pub const WHY_SCRIPT: &str = "Python แก้ไขไฟล์ในโปรเจกต์ เลือกอนุญาตจนจบงานนี้เพื่อลดการถามซ้ำ สิทธิ์สิ้นสุดเมื่อจบงานหรือมีคำสั่งใหม่";
 pub const WHY_REVIEW: &str = "ต้องตรวจคำสั่งนี้ก่อนอนุญาตเป็นรายครั้ง";
-pub const WHY_SECRET: &str = "แตะไฟล์ความลับ";
+pub const WHY_SECRET: &str = "อาจเผยข้อมูลลับจากไฟล์หรือตัวแปรระบบ";
 pub const WHY_INPUT: &str = "พิมพ์เข้าโปรแกรมที่รันอยู่";
 pub const WHY_EVERY: &str = "ตั้งไว้ให้ถามทุกคำสั่ง";
 pub const WHY_UNKNOWN: &str = "แอพรุ่นนี้ไม่รู้จักเหตุผล";
@@ -252,6 +252,7 @@ pub const ASKS: &str = "การขออนุญาต";
 pub const ASKS_CHANGES: &str = "ใช้โหมดสิทธิ์ที่เลือก";
 pub const ASKS_CHANGES_MEANS: &str = "ตรวจตามโหมดที่เลือกไว้ด้านบน";
 pub const ASKS_EVERY: &str = "ถามทุกคำสั่ง";
+pub const ASKS_REQUIRED: &str = "การตั้งค่า permissions.alwaysAsk กำหนดให้ถามก่อนรันคำสั่ง แม้เลือก Auto";
 pub const ASKS_EVERY_MEANS: &str = "ถามคุณก่อน แม้แต่คำสั่งที่แค่อ่าน";
 pub const ASKS_FROM_NOW: &str = "เปลี่ยนโหมดได้เมื่อทุกแชททำงานเสร็จ การตั้งค่าจะใช้กับงานถัดไป";
 

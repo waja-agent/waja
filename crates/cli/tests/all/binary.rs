@@ -1274,6 +1274,53 @@ fn desktop_permission_options_reach_the_real_tool_and_keep_rule_spaces() {
 }
 
 #[test]
+fn auto_continues_after_a_sensitive_probe_without_blocking_or_leaking_values() {
+    use serde_json::json;
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    let machine = Machine::new();
+    let probe = format!(
+        r#"cd {} && env | grep -iE "google|maps|api_key|places" | sed 's/=.*/=<set>/'; ls -a; echo "---"; python3 -c "import openpyxl,pandas;print('openpyxl',openpyxl.__version__)" 2>&1 | tail -1"#,
+        machine.root().display()
+    );
+    let args = json!({"command":probe}).to_string();
+    let (url, requests) = scripted(vec![
+        chat_tool_calls(&[("c1", "terminal", &args)]).body,
+        chat_tool_calls(&[("c2", "terminal", r#"{"command":"echo continued"}"#)]).body,
+        chat_text("done").body,
+    ]);
+    configure(&machine, &url);
+    let mut cmd = machine.waja(&os(&["--isolated", "pipe", "2", "approve=auto"]));
+    cmd.env("CUSTOM_API_KEY", "test")
+        .env("GOOGLE_MAPS_API_KEY", "sentinel-for-auto-test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(cmd);
+    session_id(front.next());
+    front.send(r#"{"message":{"id":1,"text":"Check for Maps support, then echo continued."}}"#);
+    loop {
+        match front.next().expect("turn finishes") {
+            FromWaja::Ask(_) => panic!("Auto unexpectedly waited for approval"),
+            FromWaja::Done {} => break,
+            FromWaja::Error { text } => panic!("{text}"),
+            _ => {}
+        }
+    }
+    assert_eq!(front.close().0, Some(0));
+    let calls: Vec<_> = requests.try_iter().collect();
+    assert_eq!(calls.len(), 3, "a sensitive probe must skip the classifier");
+    assert!(
+        calls
+            .iter()
+            .all(|request| !request.to_string().contains("sentinel-for-auto-test"))
+    );
+    let blocked = calls[1]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(blocked["role"], "tool");
+    assert!(blocked["content"].as_str().unwrap().contains("Auto"));
+    let next = calls[2]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(next["role"], "tool");
+    assert!(next["content"].as_str().unwrap().contains("continued"));
+}
+
+#[test]
 fn interactive_question_waits_for_a_valid_answer_without_granting_permission() {
     use serde_json::json;
     let machine = Machine::new();

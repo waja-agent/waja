@@ -39,9 +39,9 @@ fn description(mode: Mode, en: bool) -> (&'static str, &'static str) {
         Mode::Auto => (
             "Auto",
             if en {
-                "Check actions against your request. Ask when unsure."
+                "Check actions against your request. Skip unapproved steps and keep working."
             } else {
-                "ตรวจว่างานตรงกับคำสั่งของคุณ ถามเมื่อไม่แน่ใจ"
+                "ตรวจแต่ละขั้นตามคำขอของคุณ ข้ามขั้นที่ไม่ผ่านแล้วทำงานต่อโดยไม่รอยืนยัน"
             },
         ),
         Mode::DontAsk => (
@@ -65,7 +65,7 @@ fn description(mode: Mode, en: bool) -> (&'static str, &'static str) {
 
 pub(super) fn mode_label(s: &Screen, on: &Ground) -> &'static str {
     let p = s.shell.settings();
-    if p.every {
+    if p.every || p.permissions.always_ask {
         on.lang.text(crate::words::ASKS_EVERY)
     } else {
         description(p.permissions.mode, on.lang.english()).0
@@ -104,6 +104,9 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32, confirm: bool) -> El {
         .max_h((high - 300.).clamp(128., 424.))
         .scroll(ScrollSpec::default())
         .child(lines(title, on.mute).px(8.).py(5.));
+    if settings.permissions.always_ask {
+        list = list.child(lines(on.lang.text(crate::words::ASKS_REQUIRED), on.ink).px(8.).py(5.));
+    }
     for mode in Mode::ALL {
         if !settings.permissions.enabled(mode) || (confirm && mode != Mode::Bypass) {
             continue;

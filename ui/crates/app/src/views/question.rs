@@ -42,7 +42,10 @@ pub fn says(on: &Ground, question: &Question) -> El {
         .w_full()
         .gap(2.0)
         .child(fact(lang.text(words::FOLDER), folder))
-        .child(fact(lang.text(words::WHY), small(lang.text(question.reason), on.ink)));
+        .child(fact(
+            lang.text(words::WHY),
+            small(lang.text(question.reason), on.ink).wrap(),
+        ));
     for (n, note) in question.notes.iter().enumerate() {
         let note = fact(lang.text(words::ALSO), small(lang.text(note), on.ink));
         facts = facts.child(note.key(format!("note-{n}")));

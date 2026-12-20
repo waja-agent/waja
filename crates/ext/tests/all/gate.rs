@@ -2364,7 +2364,7 @@ fn permission_modes_gate_real_shells_and_inherit_without_grants() {
         (M::Plan, false, 0),
         (M::DontAsk, false, 0),
         (M::Bypass, true, 0),
-        (M::Auto, false, 1),
+        (M::Auto, false, 0),
     ] {
         let t = begin(vec![], Some(answering));
         let p = Permissions {
@@ -2385,17 +2385,159 @@ fn permission_modes_gate_real_shells_and_inherit_without_grants() {
 
 #[test]
 fn permission_classifier_checks_actual_requests_and_requires_exact_allow() {
-    for (verdict, ok) in [("ALLOW", true), ("ASK", false), ("ALLOW because", false)] {
-        let mut replies = runs(&["touch made"]);
-        replies.extend([chat_text(verdict), chat_text("done")]);
-        let t = begin(replies, Some(answering));
-        gate::configure(&t.app, Default::default());
+    for command in [
+        "touch made",
+        "python3 - <<'PY'\nopen('made','w').write('ok')\nPY",
+        r#"python3 -c "open('made','w').write('ok')""#,
+    ] {
+        for (verdict, ok) in [("ALLOW", true), ("ASK", false), ("ALLOW because", false)] {
+            let mut replies = runs(&[command]);
+            replies.extend([chat_text(verdict), chat_text("done")]);
+            let t = begin(replies, Some(answering));
+            gate::configure(&t.app, Default::default());
+            run(async {
+                assert_eq!(answer(&t.app, "create made").await, Outcome::Done);
+            });
+            assert_eq!(made(&t, "made"), ok, "{command} {verdict}");
+            assert!(asked(&t).is_empty());
+            if !ok {
+                assert!(results(&t)[0].as_str().unwrap().contains("Auto"));
+            }
+            assert!(!conversation(&t.app).iter().any(|msg| msg["content"] == verdict));
+            chat::end(&t.app).unwrap();
+        }
+    }
+}
+
+#[test]
+fn auto_skips_protected_commands_without_waiting_or_running_part_of_a_pipeline() {
+    let t = begin(vec![], Some(answering));
+    gate::configure(&t.app, Default::default());
+    std::fs::write(t.app.cwd().join("keep"), "original").unwrap();
+    t.app.set_env("GOOGLE_MAPS_API_KEY", Some("test-only-sentinel"));
+    run(async {
+        for command in [
+            "env | grep -iE 'google|maps|api_key|places' | sed 's/=.*/=<set>/'; touch skipped",
+            "cat .env",
+            "rm keep",
+            "cat ../outside",
+            "sh -c 'touch skipped'",
+            r#"python3 -c "open('skipped','w').write('ok')" && echo "extra""#,
+            r#"python3 -c "open('skipped','w').write('$(pwd)')""#,
+            r#"python3 -c "open('../outside','w').write('ok')""#,
+            r#"python3 -c "open('skipped','w').write('ok')" "$HOME""#,
+        ] {
+            let result = call(&t.app, json!({"command":command})).await.unwrap();
+            assert_eq!(result.ok, Some(false), "{command}");
+            assert!(result.text.contains("Auto"), "{command}: {}", result.text);
+            assert!(!result.text.contains("test-only-sentinel"));
+        }
+        assert_eq!(call(&t.app, json!({"command":"pwd"})).await.unwrap().ok, Some(true));
+    });
+    assert!(asked(&t).is_empty());
+    assert!(made(&t, "keep") && !made(&t, "skipped"));
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
+fn auto_env_status_reports_presence_only_for_one_exact_name() {
+    use waja_protocol::Permissions;
+    let t = begin(vec![], Some(answering));
+    let app = &t.app;
+    app.set_env("GOOGLE_MAPS_API_KEY", Some("never-include-this-value"));
+    let offered = || {
+        tools::list_tools(app)
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == "env_status")
+    };
+    gate::configure(app, Permissions::default());
+    assert!(offered());
+    run(async {
+        let check = |args| tools::invoke(app, "env_status", object(args));
+        for (name, expected) in [
+            ("GOOGLE_MAPS_API_KEY", "Set in this Waja session."),
+            ("GOOGLE_PLACES_API_KEY", "Not set in this Waja session."),
+        ] {
+            let reply = check(json!({"name":name})).await.unwrap();
+            assert_eq!(reply.text, expected);
+        }
+        for args in [
+            json!({}),
+            json!({"name":"google_maps_api_key"}),
+            json!({"name":"GOOGLE*"}),
+            json!({"name":["GOOGLE_MAPS_API_KEY"]}),
+            json!({"name":"GOOGLE_MAPS_API_KEY","value":true}),
+        ] {
+            let reply = check(args).await.unwrap();
+            assert_eq!(reply.ok, Some(false));
+            assert!(!reply.text.contains("never-include-this-value"));
+        }
+    });
+    assert!(asked(&t).is_empty());
+    for policy in [
+        json!({"defaultMode":"manual"}),
+        json!({"defaultMode":"auto","permissions":{"alwaysAsk":true}}),
+        json!({"defaultMode":"auto","permissions":{"rules":[{"action":"shell","resource":"env","effect":"deny"}]}}),
+    ] {
+        gate::configure(app, Permissions::read(&policy));
+        assert!(!offered(), "{policy}");
+    }
+    chat::end(app).unwrap();
+}
+
+#[test]
+fn auto_only_interrupts_opaque_commands_for_relevant_ask_rules() {
+    use waja_protocol::Permissions;
+    let t = begin(vec![], Some(answering));
+    gate::configure(
+        &t.app,
+        Permissions::read(&json!({
+            "defaultMode":"auto", "permissions":{"rules":[
+                {"action":"shell","resource":"git *","effect":"ask"}
+            ]}
+        })),
+    );
+    run(async {
+        let result = call(&t.app, json!({"command":"sh -c 'touch skipped'"})).await.unwrap();
+        assert_eq!(result.ok, Some(false));
+        assert!(result.text.contains("Auto skipped"));
+        assert!(asked(&t).is_empty());
+        let result = call(&t.app, json!({"command":"git status && sh -c 'touch skipped'"}))
+            .await
+            .unwrap();
+        assert_eq!(result.text, REFUSED);
+        assert_eq!(asked(&t).len(), 1);
+    });
+    assert!(!made(&t, "skipped"));
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
+fn auto_respects_explicit_ask_and_deny_policies() {
+    use waja_protocol::Permissions;
+    for (policy, prompts) in [
+        (json!({"alwaysAsk":true}), 1),
+        (
+            json!({"rules":[{"action":"shell","resource":"touch *","effect":"ask"}]}),
+            1,
+        ),
+        (
+            json!({"rules":[{"action":"shell","resource":"touch *","effect":"deny"}]}),
+            0,
+        ),
+    ] {
+        let t = begin(vec![], Some(answering));
+        gate::configure(
+            &t.app,
+            Permissions::read(&json!({"defaultMode":"auto","permissions":policy})),
+        );
         run(async {
-            assert_eq!(answer(&t.app, "create made").await, Outcome::Done);
+            let result = call(&t.app, json!({"command":"touch blocked"})).await.unwrap();
+            assert_eq!(result.text, REFUSED);
         });
-        assert_eq!(made(&t, "made"), ok);
-        assert_eq!(asked(&t).len(), usize::from(!ok));
-        assert!(!conversation(&t.app).iter().any(|msg| msg["content"] == verdict));
+        assert_eq!(asked(&t).len(), prompts, "{policy}");
+        assert!(!made(&t, "blocked"));
         chat::end(&t.app).unwrap();
     }
 }
@@ -2589,7 +2731,7 @@ fn local_python_edits_share_only_an_explicit_task_grant() {
     use waja_protocol::Permissions;
     let t = begin(vec![], Some(answering));
     let app = &t.app;
-    gate::configure(app, Permissions::read(&json!({"defaultMode":"auto"})));
+    gate::configure(app, Permissions::read(&json!({"defaultMode":"manual"})));
     let first = format!(
         "cd {} && python3 - <<'EOF'\nimport re\ns = open('collect.py').read()\nold_start = s.index('DETAIL_JS = ')\nnew_js = '''DETAIL_JS = (function () {{\n  return 'ok';\n}})'''\nopen('collect.py', 'w').write(s[:old_start] + new_js)\nEOF",
         app.cwd().display()

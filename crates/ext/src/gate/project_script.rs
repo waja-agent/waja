@@ -1,7 +1,6 @@
-//! Identify the common inline Python text edit for task-scoped approval.
-//! This is an opt-in grant, never proof that Python is safe to run. Unrecognized
-//! syntax falls back to the ordinary one-call shell review (or a rule denial).
-use super::{Permissions, modes::allowed_path};
+//! Recognize small local edits eligible for classification or interactive review.
+//! A match is never, by itself, permission to execute Python.
+use super::{PermissionMode, Permissions, modes::allowed_path};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -9,8 +8,45 @@ pub(super) fn edit(command: &str, root: &Path, cwd: &Path, p: &Permissions) -> b
     if !p.rules.is_empty() || command.contains(['\r', '\0']) || command.len() > 65536 {
         return false;
     }
-    let Some((head, script)) = command.split_once('\n') else {
+    let Some(root) = root.canonicalize().ok() else {
         return false;
+    };
+    if cwd.canonicalize().ok().as_ref() != Some(&root) {
+        return false;
+    }
+    let mut command = command.trim_start_matches([' ', '\t']);
+    if let Some(change) = command.strip_prefix("cd ") {
+        let Some((dir, run)) = change.split_once("&&") else {
+            return false;
+        };
+        let dir = dir.trim_matches([' ', '\t']);
+        if !dir.starts_with('/')
+            || !dir.chars().all(|c| c.is_alphanumeric() || "/-._".contains(c))
+            || Path::new(dir).canonicalize().ok().as_ref() != Some(&root)
+        {
+            return false;
+        }
+        command = run.trim_start_matches([' ', '\t']);
+    }
+    let Some((head, script)) = command.split_once('\n') else {
+        // No shell interpolation, escapes, second argument or command suffix.
+        // Only Auto can submit this form to the classifier. It never inherits
+        // an interactive task grant intended for here-documents.
+        let Some(arg) = command
+            .strip_prefix("python3 -c ")
+            .or_else(|| command.strip_prefix("python -c "))
+        else {
+            return false;
+        };
+        let Some(quote @ ('\'' | '"')) = arg.chars().next() else {
+            return false;
+        };
+        let Some(body) = arg[1..].strip_suffix(quote) else {
+            return false;
+        };
+        return p.mode == PermissionMode::Auto
+            && !body.contains([quote, '\\', '$', '`', '!'])
+            && local_text(body, &root, p);
     };
     let Some((run, tag)) = head.trim().split_once("<<") else {
         return false;
@@ -27,27 +63,6 @@ pub(super) fn edit(command: &str, root: &Path, cwd: &Path, p: &Permissions) -> b
     if end != tag || body.lines().any(|line| line == tag) {
         return false;
     }
-    let Some(root) = root.canonicalize().ok() else {
-        return false;
-    };
-    if cwd.canonicalize().ok().as_ref() != Some(&root) {
-        return false;
-    }
-    let run = match run.split_once("&&") {
-        Some((cd, run)) => {
-            let Some(dir) = cd.trim().strip_prefix("cd ").map(str::trim) else {
-                return false;
-            };
-            if !dir.starts_with('/')
-                || !dir.chars().all(|c| c.is_alphanumeric() || "/-._".contains(c))
-                || Path::new(dir).canonicalize().ok().as_ref() != Some(&root)
-            {
-                return false;
-            }
-            run
-        }
-        None => run,
-    };
     matches!(run.trim(), "python3 -" | "python -" | "python3" | "python") && local_text(body, &root, p)
 }
 

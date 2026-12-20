@@ -286,17 +286,56 @@ fn a_thai_name_of_a_file_is_not_lost() {
     heard.end();
 }
 
+#[test]
+fn auto_skips_a_secret_and_finishes_the_turn_without_an_approval_card() {
+    let machine = Machine::new();
+    std::fs::write(machine.folder.file("work/.env"), "TEST=private_marker").unwrap();
+    std::fs::write(machine.folder.file("work/report.txt"), "public_marker").unwrap();
+    machine.choose(&model(vec![
+        runs("cat .env"),
+        runs("cat report.txt"),
+        stream(json!({"role":"assistant","content":"finished"}), "stop"),
+    ]));
+    let mut app = App::new(&machine);
+    app.on(Event::Started);
+    app.until("the setup is told", |app| app.shell.setup().is_some());
+    assert_eq!(
+        app.shell.settings().permissions.mode,
+        waja_protocol::PermissionMode::Auto
+    );
+    app.send("Check the report.");
+    app.until("a final answer without approval", |app| {
+        let chat = app.chat();
+        assert!(chat.asks.is_empty());
+        !chat.works() && matches!(chat.items.last(), Some(Item::Assistant { text, whole: true }) if text == "finished")
+    });
+    let steps: Vec<_> = app
+        .chat()
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Step { state, output, .. } => Some((state, output)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].0, &StepState::Failed);
+    assert!(steps[0].1.contains("Auto") && !steps[0].1.contains("private_marker"));
+    assert_eq!(steps[1].0, &StepState::Ok);
+    assert!(steps[1].1.contains("public_marker"));
+}
+
 /// The user quits while a command runs, starts the app again and goes on.
 #[test]
 fn work_that_was_broken_off_goes_on_after_a_start() {
     let machine = Machine::new();
     let says = stream(json!({"role": "assistant", "content": "finished"}), "stop");
-    let verdict = stream(json!({"role":"assistant", "content":"ASK"}), "stop");
-    machine.choose(&model(vec![runs("touch began; sleep 60"), verdict, says]));
+    machine.choose(&model(vec![runs("touch began; sleep 60"), says]));
     let began = Path::new(&machine.work()).join("began");
     let mut app = App::new(&machine);
     app.on(Event::Started);
     app.until("the setup is told", |app| app.shell.setup().is_some());
+    app.act(Action::SetPermission(waja_protocol::PermissionMode::Manual));
     app.send("take your time");
     app.until("the question", |app| !app.chat().asks.is_empty());
     let (slot, ask) = (app.chat().slot, app.chat().asks[0].id);
@@ -443,7 +482,6 @@ fn the_rules_of_the_app_hold_with_the_real_waja() {
         says("one"),
         says("two"),
         leaves_running("sleep 60"),
-        says("ASK"), // The Auto classifier requests an explicit approval.
         says("three"),
         says("four"),
     ]));
@@ -452,6 +490,7 @@ fn the_rules_of_the_app_hold_with_the_real_waja() {
     app.until("the setup is told", |app| {
         app.shell.setup().is_some_and(|setup| setup.ready)
     });
+    app.act(Action::SetPermission(waja_protocol::PermissionMode::Manual));
     let rests = |app: &App| !app.chat().works() && app.chat().work == Work::Idle;
     let said = |app: &App, wanted: &str| {
         let is = |item: &Item| matches!(item, Item::Assistant { text, whole: true } if text == wanted);

@@ -1,8 +1,8 @@
-//! The gate: the user is asked before a tool call runs, unless it is a known read.
+//! The gate: apply the session policy before a tool call runs.
 //!
 //! It is off until [`set`] turns it on, so a session in a terminal never asks. It knows of no
-//! front end: whoever can ask hooks [`ASK`]. What is not surely a read is asked for, and without
-//! an answer nothing runs.
+//! front end: whoever can ask hooks [`ASK`]. Auto returns a failed tool result
+//! instead of waiting for approval unless the user explicitly requires a prompt.
 //!
 //! It sees what the text of a call shows, and of the disk where the command runs and the names there,
 //! see [`Place`]: a script, a link or a name put together by the shell may still lead to a secret. It is no sandbox: what the user allowed may do all the user may, also
@@ -11,6 +11,7 @@
 mod modes;
 mod project_script;
 mod shell;
+mod status;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -243,6 +244,7 @@ struct State {
 }
 
 fn setup(setup: &mut Setup) -> Result<()> {
+    status::setup(setup);
     setup.before(&kernel::MESSAGE, -2, |app, call| {
         let state = app.state::<State>();
         if state
@@ -257,10 +259,16 @@ fn setup(setup: &mut Setup) -> Result<()> {
         Ok(())
     });
     setup.after(&agent::SECTIONS, 0, |app, call| {
-        if app.state::<State>().permissions.borrow().is_some()
+        let state = app.state::<State>();
+        let policy = state.permissions.borrow();
+        if let Some(p) = policy.as_ref()
             && let Some(sections) = call.result.as_mut() {
             agent::put(sections, "tool_scope",
                 "Permission to run a tool does not expand the user request. Respect explicit limits on commands and call counts. When only one command is requested, use its exit status and output, then answer immediately. Do not run extra checks or cleanup. Do not remove user-requested results, including test files. If refused, do not retry through a different command.");
+            if p.mode == PermissionMode::Auto && !p.always_ask {
+                agent::put(sections, "auto_permissions",
+                    "Auto checks each call without waiting for routine approval. Use a separate tool call for each independent operation. Never dump the environment or read credentials. If available, use env_status to check one required variable by name. Check installed packages via the package manager. For inline Python text edits use literal project paths and a standalone quoted here-document or one quoted python3 -c argument. End the call at the delimiter. Verify the result in a separate call. Never append cat or a pipeline to an edit. A skipped call did not execute any commands. Do not retry a blocked operation, bypass restrictions or wait for approval. Continue all independent permitted work and report any remaining gap.");
+            }
         }
         Ok(())
     });
@@ -330,6 +338,14 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         return Ok(()); // the tool does not run
     }
     let (tool, args) = &call.args;
+    if tool == status::NAME {
+        // This built-in only returns a boolean for an exact name. Its handler
+        // validates every argument and the tool list controls availability.
+        if !status::enabled(app) {
+            refuse(call);
+        }
+        return Ok(());
+    }
     // This tool only collects a reply. Any later tool call still goes through the gate.
     if tool == "ask_user" {
         if !can_prompt(app) {
@@ -348,6 +364,10 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         Some(p) if tool == "terminal" => shell::inspect(p, &app.cwd(), &cwd, &string(args, "command")),
         _ => shell::Check::Normal,
     };
+    let automatic = permissions
+        .as_ref()
+        .is_some_and(|p| p.mode == PermissionMode::Auto && !p.always_ask)
+        && !matches!(check, shell::Check::Require(_));
     let reason = match (check, judge(approve, tool, args, &place)) {
         (shell::Check::Deny, _) => {
             refuse(call);
@@ -365,7 +385,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         {
             Reason::ProjectScript
         }
-        (shell::Check::Ask(reason), _) => reason,
+        (shell::Check::Ask(reason) | shell::Check::Require(reason), _) => reason,
         // A saved rule cannot grant an interactive input or an entire background session.
         (shell::Check::Allow, Some(Reason::Change))
             if !flag(args, "background")
@@ -403,7 +423,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     let allow = tokio::select! {
         biased;
         () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
-        allow = modes::decide(app, question, permissions.as_ref()) => allow?,
+        allow = modes::decide(app, question, permissions.as_ref(), automatic) => allow?,
     };
     match allow {
         Allow::Once => pin(&cwd),
@@ -415,6 +435,28 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             if permissions.is_some() {
                 pin(&cwd);
             }
+        }
+        Allow::No if automatic => {
+            let why = match reason {
+                Reason::Secret if status::enabled(app) => {
+                    "This could expose credentials or environment values. Use env_status with one exact variable name if only presence matters."
+                }
+                Reason::Secret => "This could expose credentials or environment values.",
+                Reason::Critical => "Destructive, privileged and publishing actions require explicit review.",
+                Reason::External => "The operation is outside the allowed working directories.",
+                Reason::Review => {
+                    "The command could not be safely inspected. Keep independent checks in separate calls. Submit one change at a time and verify it in another call."
+                }
+                Reason::Input => "Interactive input requires explicit review.",
+                _ => "The action could not be confirmed as low risk and in scope for this request.",
+            };
+            call.result = Some(ToolResult {
+                text: format!(
+                    "Auto skipped this call. Nothing ran. {why} Continue the allowed parts of the task. Do not retry the blocked operation or wait for approval."
+                ),
+                ok: Some(false),
+                ..ToolResult::default()
+            });
         }
         Allow::No => refuse(call),
     }

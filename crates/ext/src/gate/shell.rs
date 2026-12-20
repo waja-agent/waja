@@ -10,6 +10,8 @@ pub(super) enum Check {
     Normal,
     Allow,
     Ask(Reason),
+    /// A user-defined shell rule requires a one-time decision, even in Auto.
+    Require(Reason),
     Deny,
 }
 
@@ -30,9 +32,11 @@ fn rule(p: &Permissions, command: &str) -> Option<Effect> {
 }
 
 // With deny rules we must not run an operation whose subcommands cannot be checked.
-fn opaque(p: &Permissions) -> Check {
+fn opaque(p: &Permissions, command: &str, required: bool) -> Check {
     if p.rules.iter().any(|r| r.effect == Effect::Deny) {
         Check::Deny
+    } else if required || rule(p, command.trim()) == Some(Effect::Ask) {
+        Check::Require(Reason::Review)
     } else {
         Check::Ask(Reason::Review)
     }
@@ -166,8 +170,9 @@ pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str) -
     if command.is_empty() {
         return Check::Normal;
     }
+    let mut required = false;
     if command.len() > 65536 || cwd.as_os_str().is_empty() {
-        return opaque(p);
+        return opaque(p, command, required);
     }
     let roots: Vec<_> = std::iter::once(root)
         .chain(p.directories.iter().map(Path::new))
@@ -175,7 +180,7 @@ pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str) -
         .filter_map(|r| r.canonicalize().ok())
         .collect();
     let Ok(mut cwd) = cwd.canonicalize() else {
-        return opaque(p);
+        return opaque(p, command, required);
     };
     let mut review = path_check(&roots, &cwd, ".");
     let Some(parts) = commands(command) else {
@@ -183,10 +188,10 @@ pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str) -
         if p.rules.is_empty() && review.is_none() && local_edit(command, &cwd, root, p) {
             return Check::Normal;
         }
-        return opaque(p);
+        return opaque(p, command, required);
     };
     if parts.len() > 128 || parts.iter().map(|part| part.words.len()).sum::<usize>() > 1024 {
-        return opaque(p);
+        return opaque(p, command, required);
     }
     let mut granted = true;
     let mut seen = false;
@@ -196,6 +201,18 @@ pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str) -
         };
         seen = true;
         let name = program.text.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+        let resource = part.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        let effect = rule(p, &resource);
+        // A full executable path must not sidestep a restriction on the program.
+        let base = format!("{name}{}", &resource[program.text.len()..]);
+        let restriction = (base != resource).then(|| rule(p, &base)).flatten();
+        if effect == Some(Effect::Deny) || restriction == Some(Effect::Deny) {
+            return Check::Deny;
+        }
+        if effect == Some(Effect::Ask) || restriction == Some(Effect::Ask) {
+            required = true;
+            review.get_or_insert(Reason::Review);
+        }
         if program.text.contains('=')
             || name.is_empty()
             || program.bare().contains(['*', '?', '[', '~'])
@@ -206,18 +223,7 @@ pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str) -
                 .iter()
                 .any(|w| w.text.contains(['$', '`']) || w.bare().contains(['{', '}']))
         {
-            return opaque(p);
-        }
-        let resource = part.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-        let effect = rule(p, &resource);
-        // A full executable path must not sidestep a restriction on the program.
-        let base = format!("{name}{}", &resource[program.text.len()..]);
-        let restriction = (base != resource).then(|| rule(p, &base)).flatten();
-        if effect == Some(Effect::Deny) || restriction == Some(Effect::Deny) {
-            return Check::Deny;
-        }
-        if effect == Some(Effect::Ask) || restriction == Some(Effect::Ask) {
-            review.get_or_insert(Reason::Review);
+            return opaque(p, command, required);
         }
         granted &= effect == Some(Effect::Allow)
             && !part.words.iter().any(|w| {
@@ -243,17 +249,21 @@ pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str) -
             }
         }
         if name == "cd" {
-            let [to] = args else { return opaque(p) };
+            let [to] = args else {
+                return opaque(p, command, required);
+            };
             let Ok(next) = cwd.join(&to.text).canonicalize() else {
-                return opaque(p);
+                return opaque(p, command, required);
             };
             if !matches!(part.end, "" | "&&") || to.text == "-" {
-                return opaque(p);
+                return opaque(p, command, required);
             }
             cwd = next;
         }
     }
-    if let Some(reason) = review {
+    if required {
+        Check::Require(review.unwrap_or(Reason::Review))
+    } else if let Some(reason) = review {
         Check::Ask(reason)
     } else if seen && granted {
         Check::Allow

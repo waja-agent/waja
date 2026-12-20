@@ -153,7 +153,7 @@ Click the shield next to **Build** in chat, or open **Settings → Permissions**
 
 | Mode | Setting | What happens |
 | --- | --- | --- |
-| Auto (initial setting) | `auto` | Known reads run immediately. For other routine actions Waja asks the configured model to check the proposed tool and arguments against your request in a separate, tool-free call. This consumes provider tokens. Ambiguous results and timeouts require approval. |
+| Auto (initial setting) | `auto` | Known reads run immediately. For other routine actions Waja asks the configured model to check the proposed tool and arguments against your request in a separate, tool-free call. This consumes provider tokens. Only an explicit `ALLOW` runs the proposed action. If the check fails or times out, Waja skips the call and lets the agent continue with permitted work. |
 | Manual | `default` or `manual` | Ask before most edits, shell commands and network access. |
 | Accept edits | `acceptEdits` | Also allow simple local `mkdir`, `touch`, file `cp` and `mv`, and literal single-quoted `echo` writes. Paths with links, hidden names or shell expansions need review. |
 | Plan | `plan` | Only the recognized read-only commands run. Other tool calls are refused. This is separate from the Plan writing mode. |
@@ -164,15 +164,21 @@ The desktop file `~/Library/Application Support/Waja/settings.json` contains `de
 
 These checks apply to chat tool invocations. They cannot constrain a program once it starts, protect against every unexpected shell behavior, or replace macOS permissions. Waja Control retains its own screen-sharing and action confirmations.
 
+#### Working without interruptions
+
+In **Auto**, Waja checks the whole shell call before running any part of it. If a pipeline might expose credentials or a command requires protected access, the agent receives a failed step with the reason and instructions to continue other work. It should report any unfinished steps. Auto never treats silence as consent. **Always ask** and explicit ask rules can still require a decision. Questions about what you want and macOS system permissions remain separate.
+
+For example, combining an environment dump with a folder listing can block both. The agent can check one exact uppercase variable name with `env_status` and list the directory separately. The tool reports only whether the value is nonempty in the Waja session. It does not list variables, read credential files or return values. It is available in Auto with Always ask off and no custom shell rules.
+
 #### Approvals for one task
 
 The [approval card](ui/shots/window-asks-dark.png) shows the active permission mode. **Allow once** covers just the displayed step. **Allow for this task** covers routine steps in the same agent until the turn ends, you stop it or a new request enters the conversation. The grant does not change the saved mode or extend to other agents.
 
-For inline Python edits, Waja recognizes a standalone, quoted here-document run from the project root, optionally preceded by `cd` to that root. It checks literal filenames in `open()` calls and a small set of text operations. The first such script requires an explicit decision even in Auto or Full access. Select **Allow for this task** on that card to include subsequent matching edits in the same task. Ordinary task approvals alone do not grant this access. Always ask, custom shell rules, ambiguous scripts and protected operations keep their separate checks. Only approve scripts you trust. Python runs with your account’s permissions.
+For inline Python edits, Waja recognizes a standalone, quoted here-document run from the project root, optionally preceded by `cd` to that root. It checks literal filenames in `open()` calls and a small set of text operations. Auto submits each recognized edit to the classifier and can also check a single quoted `python3 -c` text edit. Run verification in a separate call. In interactive modes, including Full access, the first matching here-document requires a decision. Select **Allow for this task** on that card to include subsequent matching here-documents in the same task. Ordinary task approvals alone do not grant this access. Always ask, custom shell rules, ambiguous scripts and protected operations keep their separate checks. Only approve scripts you trust. Python runs with your account’s permissions.
 
 #### Commands that need a separate decision
 
-The desktop checks every visible shell subcommand, including pipelines and `&&` lists, before the read shortcut, Auto classifier, saved permissions or a grant for the rest of the turn. The permission card shows why a command needs review. These requests allow one call only. Plan and Don’t ask refuse them, as does `denyInsteadOfPrompting`. Even Full access asks first.
+The desktop checks every visible shell subcommand, including pipelines and `&&` lists, before the read shortcut, Auto classifier, saved permissions or a grant for the rest of the turn. The permission card shows why a command needs review. Interactive approvals for protected calls cover one call only. Auto skips protected calls unless you configured a prompt. Plan and Don’t ask refuse them, as does `denyInsteadOfPrompting`. Even Full access asks first.
 
 | Reason | Examples |
 |---|---|

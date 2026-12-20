@@ -340,6 +340,7 @@ pub fn works(s: &mut Screen) {
 
 pub fn asks(s: &mut Screen) {
     let mut p = play(s);
+    p.act(Action::SetPermission(waja_protocol::PermissionMode::Manual));
     p.turn("ทำกราฟยอดขายเดือนธันวา");
     p.says(&ask("python3 -m pip install matplotlib", "change"));
 }
@@ -347,6 +348,7 @@ pub fn asks(s: &mut Screen) {
 /// A question whose answer is on its way.
 pub fn asks_secret(s: &mut Screen) {
     let mut p = play(s);
+    p.act(Action::SetPermission(waja_protocol::PermissionMode::Manual));
     p.turn("ใช้ key ในโฟลเดอร์นี้ได้ไหม");
     p.says(&ask("cat .env", "secret"));
     let slot = p.slot;
@@ -495,6 +497,7 @@ pub fn list(s: &mut Screen) {
 
 pub fn list_narrow(s: &mut Screen) {
     let mut p = play(s);
+    p.act(Action::SetPermission(waja_protocol::PermissionMode::Manual));
     p.turn("ทำกราฟยอดขายเดือนธันวา");
     p.says(&ask("python3 -m pip install matplotlib", "change"));
     p.s.lists = true;
@@ -517,6 +520,7 @@ pub fn needs_none(s: &mut Screen) {
 /// Three questions from two chats.
 pub fn needs(s: &mut Screen) {
     let mut p = play(s);
+    p.act(Action::SetPermission(waja_protocol::PermissionMode::Manual));
     p.turn("ทำกราฟยอดขายเดือนธันวา");
     let first = p.slot;
     p.says(&ask("python3 -m pip install matplotlib", "change"));

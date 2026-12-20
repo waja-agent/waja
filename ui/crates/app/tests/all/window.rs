@@ -3425,6 +3425,28 @@ fn changing_language_updates_existing_views_and_keeps_the_draft() {
 }
 
 #[test]
+fn required_approvals_remain_visible_when_the_underlying_mode_changes() {
+    let mut w = Window::new(WIDE, vec![]);
+    let mut settings = w.rt.state.shell.settings().clone();
+    settings.permissions.always_ask = true;
+    w.rt.update(|s, _| s.shell = Shell::new(settings, WAJA.into()));
+    w.on(Event::Started);
+    let effects = w.did();
+    w.answer(call(&effects, "query setup"), Ok(SETUP));
+    w.answer(call(&effects, "query chats"), Ok(&chats(vec![])));
+    w.settle();
+    w.button(words::ASKS_EVERY);
+    assert!(w.says_it(words::ASKS_REQUIRED));
+    w.button("Manual");
+    assert!(w.rt.state.shell.settings().permissions.always_ask);
+    assert!(w.has_button(words::ASKS_EVERY));
+    w.act(Action::Page(Page::Setup));
+    w.settle();
+    assert!(w.says_it(words::ASKS_REQUIRED));
+    assert!(!w.has("radio", words::ASKS_CHANGES));
+}
+
+#[test]
 fn permission_picker_changes_policy_and_requires_bypass_confirmation() {
     use waja_protocol::PermissionMode;
     let mut w = Window::new(WIDE, vec![]);
