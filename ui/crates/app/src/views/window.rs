@@ -149,6 +149,11 @@ pub const SCENES: &[Scene] = &[
         s.voice.available = true;
     }),
     ("window-team", scenes::team),
+    ("window-swarm", |s| {
+        scenes::new(s);
+        s.studio.page = Some(super::studio::View::Team);
+        s.studio.preset(&super::studio::TEAMS[0].2);
+    }),
     ("window-agents", |s| {
         scenes::new(s);
         s.studio.page = Some(super::studio::View::Agents);

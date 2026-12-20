@@ -11,6 +11,7 @@ pub mod posix;
 pub mod temp;
 pub mod text;
 pub mod time;
+pub mod worktree;
 
 pub use cancel::Cancel;
 pub use error::{Error, Result};

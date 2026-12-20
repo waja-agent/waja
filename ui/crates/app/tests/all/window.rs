@@ -2747,14 +2747,38 @@ fn studio_team_is_an_editable_draft_and_never_submits_itself() {
     w.button("นักวิจัย");
     w.button("ใช้ทีมนี้");
     let draft = w.rt.state.shell.draft(None);
-    assert!(draft == "@ทีม พร้อมกัน หัวหน้าทีม นักพัฒนา ผู้ตรวจสอบ\nทำเว็บ", "{draft}");
+    assert!(
+        draft == "@ทีม อัตโนมัติ หัวหน้าทีม นักพัฒนา ผู้ตรวจสอบ agents=4 depth=3 budget=32 worktree=auto\nทำเว็บ",
+        "{draft}"
+    );
     assert!(w.focused().contains("message"));
+    assert!(w.did().is_empty());
+    w.button("เอเจนต์");
+    w.button("ทีมวางแผน");
+    w.button("32 ตัว");
+    w.button("ลดจำนวนเอเจนต์");
+    w.button("5 ชั้น");
+    w.button("128 งาน");
+    w.button("บังคับแยก");
+    w.button("ใช้ทีมนี้");
+    assert!(
+        w.rt.state
+            .shell
+            .draft(None)
+            .ends_with("agents=31 depth=5 budget=128 worktree=required\nทำเว็บ")
+    );
     assert!(w.did().is_empty());
     w.button("เอเจนต์");
     w.button("ทีมวางแผน");
     w.button("ทีละคน");
     w.button("ใช้ทีมนี้");
     assert!(w.rt.state.shell.draft(None).starts_with("@ทีม ทีละคน หัวหน้าทีม นักวิจัย"));
+    assert!(
+        w.rt.state
+            .shell
+            .draft(None)
+            .contains("agents=1 depth=5 budget=128 worktree=required")
+    );
     assert_eq!(w.rt.state.shell.draft(None).matches("@ทีม").count(), 1);
     w.types("วันนี้");
     assert!(w.rt.state.shell.draft(None).contains("วันนี้"));

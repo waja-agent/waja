@@ -553,9 +553,16 @@ fn query_works_on_an_empty_home() {
 }
 
 fn team_front(machine: &Machine, url: &str, header: &str) -> Front {
+    team_in(machine, url, header, &machine.root())
+}
+
+fn team_in(machine: &Machine, url: &str, header: &str, cwd: &Path) -> Front {
     configure(machine, url);
     let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=all"]));
-    command.env("CUSTOM_API_KEY", "test").stdin(Stdio::piped());
+    command
+        .current_dir(cwd)
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
     let mut front = Front::spawn(command);
     session_id(front.next());
     front.send(&serde_json::json!({"message":{"id":1,"text":format!("@ทีม {header}\nตรวจโปรเจกต์")}}).to_string());
@@ -704,5 +711,199 @@ fn swarm_stop_interrupts_active_members_and_the_queue() {
             other => panic!("{other:?}"),
         }
     }
+    assert_eq!(front.close().0, Some(0));
+}
+
+fn approve_swarm(mut front: Front) -> Vec<waja_protocol::Step> {
+    let mut steps = vec![];
+    loop {
+        match front.next().expect("leader response") {
+            FromWaja::Ask(ask) => {
+                assert!(matches!(ask.tool.as_str(), "delegate" | "delegate_many" | "terminal"));
+                front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":"once"}}).to_string());
+            }
+            FromWaja::Step(step) => steps.push(step),
+            FromWaja::Error { text } => panic!("{text}"),
+            FromWaja::Done {} => break,
+            _ => {}
+        }
+    }
+    assert_eq!(front.close().0, Some(0));
+    steps
+}
+
+#[test]
+fn dynamic_swarm_chains_five_levels_with_one_slot_and_returns_each_report() {
+    let machine = Machine::new();
+    let mut replies = vec![];
+    for _ in 0..5 {
+        replies.push(
+            waja_ai_replay::chat_tool_calls(&[("d", "delegate", r#"{"agent":"นักพัฒนา","task":"nested task"}"#)]).body,
+        );
+    }
+    for i in (0..=5).rev() {
+        replies.push(waja_ai_replay::chat_text(&format!("report-{i}")).body);
+    }
+    let (url, requests) = scripted(replies);
+    let steps = approve_swarm(team_front(
+        &machine,
+        &url,
+        "อัตโนมัติ นักพัฒนา agents=1 depth=5 budget=6 worktree=shared",
+    ));
+    let requests = requests.try_iter().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 11, "{steps:?}");
+    for (i, req) in requests.iter().enumerate().take(6) {
+        assert_eq!(
+            req["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["function"]["name"] == "delegate"),
+            i < 5
+        );
+        if i > 0 {
+            assert!(
+                steps
+                    .iter()
+                    .any(|s| s.text.as_deref().is_some_and(|t| t.starts_with(&format!("L{i} "))))
+            );
+            assert!(
+                requests[11 - i]["messages"]
+                    .to_string()
+                    .contains(&format!("report-{i}"))
+            );
+        }
+    }
+}
+
+#[test]
+fn dynamic_swarm_repeats_roles_but_enforces_turn_budget() {
+    let machine = Machine::new();
+    let tasks = serde_json::json!({"tasks":(0..32).map(|i|serde_json::json!({"agent":"นักวิจัย","task":format!("slice {i}")})).collect::<Vec<_>>()});
+    let (url, requests) = scripted(vec![
+        waja_ai_replay::chat_tool_calls(&[("b", "delegate_many", &tasks.to_string())]).body,
+    ]);
+    let steps = approve_swarm(team_front(
+        &machine,
+        &url,
+        "อัตโนมัติ นักวิจัย agents=32 depth=3 budget=7 worktree=shared",
+    ));
+    let requests = requests.try_iter().collect::<Vec<_>>();
+    assert_eq!(requests.len(), 9, "{steps:?}");
+    assert!(requests[8]["messages"].to_string().contains("budget exhausted"));
+    assert_eq!(
+        steps
+            .iter()
+            .filter(|s| s.text.as_deref().is_some_and(|t| t.starts_with("L1 ")))
+            .count(),
+        7
+    );
+}
+
+#[test]
+fn swarm_git_worktrees_keep_dirty_and_committed_results_and_remove_only_clean() {
+    let machine = Machine::new();
+    let repo = machine.root().join("source repo");
+    let nested = repo.join("sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&repo)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", machine.root())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    std::fs::write(nested.join("source"), "committed").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "baseline"]);
+    std::fs::write(nested.join("source"), "user changes").unwrap();
+    let mut replies = vec![];
+    for command in [
+        "cp source result",
+        "cp source result && git add result && git commit -qm worker",
+        "cat source",
+    ] {
+        let args = serde_json::json!({"command":command}).to_string();
+        replies.push(waja_ai_replay::chat_tool_calls(&[("c", "terminal", &args)]).body);
+        replies.push(waja_ai_replay::chat_text("done").body);
+    }
+    let (url, requests) = scripted(replies);
+    let steps = approve_swarm(team_in(
+        &machine,
+        &url,
+        "ทีละคน นักพัฒนา นักวิเคราะห์ นักออกแบบ agents=1 depth=3 budget=3 worktree=required",
+        &nested,
+    ));
+    assert_eq!(requests.try_iter().count(), 7, "{steps:?}");
+    assert_eq!(std::fs::read_to_string(nested.join("source")).unwrap(), "user changes");
+    assert!(!nested.join("result").exists());
+    let kept = std::fs::read_dir(machine.home().join("worktrees"))
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(kept.len(), 2, "{steps:?}");
+    for dir in kept {
+        let path = dir.unwrap().path();
+        assert_eq!(std::fs::read_to_string(path.join("sub/result")).unwrap(), "committed");
+        assert!(
+            steps
+                .iter()
+                .filter_map(|s| s.output.as_deref())
+                .any(|text| text.contains(path.to_str().unwrap()))
+        );
+    }
+    assert_eq!(
+        git(&["worktree", "list", "--porcelain"]).matches("worktree ").count(),
+        3
+    );
+}
+
+#[test]
+fn swarm_stop_reaps_parked_parent_and_closes_nested_question() {
+    let machine = Machine::new();
+    let (url, _) = scripted(vec![
+        waja_ai_replay::chat_tool_calls(&[("d", "delegate", r#"{"agent":"นักพัฒนา","task":"inspect"}"#)]).body,
+        waja_ai_replay::chat_tool_calls(&[("c", "terminal", r#"{"command":"touch should-not-run"}"#)]).body,
+    ]);
+    let mut front = team_front(&machine, &url, "พร้อมกัน นักพัฒนา agents=1 depth=3 worktree=shared");
+    let mut interrupted = false;
+    let mut levels = vec![];
+    let mut waiting = None;
+    let mut closed = None;
+    while !interrupted {
+        match front.next().expect("interruption") {
+            FromWaja::Step(step) if step.state == waja_protocol::StepState::Running => levels.push(step.id),
+            FromWaja::Ask(ask) if ask.tool == "delegate" => {
+                assert_eq!(ask.member, Some(levels[0]));
+                front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":"once"}}).to_string());
+            }
+            FromWaja::Ask(ask) => {
+                assert_eq!(ask.member, Some(levels[1]));
+                assert_eq!(ask.tool, "terminal");
+                waiting = Some(ask.id);
+                front.send(r#"{"command":{"id":2,"line":"stop"}}"#);
+            }
+            FromWaja::Asked {
+                id,
+                allow: waja_protocol::Allow::No,
+            } => closed = Some(id),
+            FromWaja::Error { text } => {
+                assert_eq!(text, "Interrupted");
+                interrupted = true;
+            }
+            FromWaja::Done {} => panic!("unexpected completion"),
+            _ => {}
+        }
+    }
+    assert!(waiting.is_some());
+    assert_eq!(waiting, closed);
+    assert!(!machine.root().join("should-not-run").exists());
     assert_eq!(front.close().0, Some(0));
 }

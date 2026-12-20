@@ -168,6 +168,7 @@ async fn pipe_two(app: &App, options: Vec<&str>) -> Result<()> {
     let served = match front_options(app, &options) {
         Ok(open) => {
             let channel = Stdio {
+                relay: app.state::<crate::swarm::relay::Relay>(),
                 input: app.stdin(),
                 output: app.terminal(),
             };
@@ -216,6 +217,7 @@ fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
 
 /// The process's own input and output, past whatever stands in front of `stdout`.
 struct Stdio {
+    relay: Rc<crate::swarm::relay::Relay>,
     input: Rc<dyn Source>,
     output: Rc<dyn Sink>,
 }
@@ -226,7 +228,14 @@ impl front::Channel for Stdio {
     }
 
     fn recv(&self) -> LocalBoxFuture<'_, Result<Option<String>>> {
-        self.input.read_line()
+        Box::pin(async move {
+            while let Some(line) = self.input.read_line().await? {
+                if !self.relay.receive(&line)? {
+                    return Ok(Some(line));
+                }
+            }
+            Ok(None)
+        })
     }
 }
 

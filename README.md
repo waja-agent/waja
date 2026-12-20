@@ -59,16 +59,21 @@ The macOS arm64 bundle downloads a pinned [CEF distribution](https://cef-builds.
 
 ### Team turns
 
-The terminal and the desktop accept the same two-line message, for example
+In **เอเจนต์ → จัดทีม**, [Dynamic Swarm](ui/shots/window-swarm-dark.png) prepares an editable message. The options stay selected while the window is open. Review the task and press **ส่ง**. The terminal accepts the same format.
 
 ```text
-@ทีม พร้อมกัน นักพัฒนา นักวิจัย ผู้ตรวจสอบ
+@ทีม อัตโนมัติ นักพัฒนา นักวิจัย ผู้ตรวจสอบ agents=8 depth=4 budget=32 worktree=auto
 ตรวจโปรเจกต์นี้และสรุปจุดที่ควรปรับ โดยยังไม่แก้ไฟล์
 ```
 
-Each selected worker runs a fresh isolated Waja process with its own history, in the same folder and starting environment. Only the current task goes to the workers. Include the context they need. The leader receives their reports and can use `delegate(agent, task)` for follow-ups. There is one level of delegation and a limit of 16 assignments per turn. Each member uses the configured provider and can incur model charges.
+- **อัตโนมัติ** lets the leader choose scoped assignments with `delegate` and `delegate_many`. A role can run several independent tasks. **พร้อมกัน** starts one task per worker role. **ทีละคน** runs one at a time. The leader coordinates the selected workers.
+- `agents=1–32` caps active workers across all levels. The default is 4. A parent waiting for children releases its slot and resumes with their reports. A reported rate or resource limit can reduce concurrency for the rest of the turn.
+- `depth=3–5` counts the first workers as level 1. The default is 3. `budget=1–128` caps total worker assignments in the turn, including follow-ups. The UI offers 16, 32 (default), 64 and 128. Each assignment may make several billable model calls.
+- `worktree=auto` creates a separate detached checkout per assignment at the same committed HEAD and keeps the relative project directory. Uncommitted source changes are excluded. Outside Git, auto mode runs one worker at a time in the shared folder. `required` requires Git with an existing commit. Keep `WAJA_HOME` outside the source repository. `shared` allows concurrent edits to the original folder and risks overwrites.
+- Clean checkouts are removed. For changed files, new commits or uncertain cleanup, expand the worker step for the path under `WAJA_HOME/worktrees`. Review and integrate changes yourself. No automatic merge runs. Worktrees share Git metadata and do not sandbox commands.
+- Each assignment has its own Waja process, chat history and permissions. The parent forwards approval questions. Stop cancels queued and active work. Worker transcripts link to their immediate parent through `parent_chat` and stay out of `query chats`.
 
-**พร้อมกัน** allows four workers at once. They share files and can overwrite each other’s changes. Choose **ทีละคน** for serial execution in selection order. The desktop asks for each worker's permissions through the parent chat. A turn grant for one worker stays with that process. Stop interrupts the active members and drops the queue. Worker transcripts are stored under their own chat IDs with `parent_chat` and omitted from `query chats`.
+Existing **พร้อมกัน** and **ทีละคน** drafts with no options retain their previous limits and shared folder.
 
 ### Thai dictation
 

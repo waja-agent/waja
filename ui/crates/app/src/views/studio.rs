@@ -9,7 +9,6 @@ use crate::{
     chat::{Chat, Item},
     look::{self, Ground},
     shell::{Action, Page},
-    words,
 };
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{ScrollBar, TextInput};
@@ -20,6 +19,32 @@ pub enum View {
     Abilities,
     Design,
     Team,
+}
+const MODES: [&str; 3] = ["อัตโนมัติ", "พร้อมกัน", "ทีละคน"];
+const TREES: [&str; 3] = ["auto", "required", "shared"];
+
+struct SwarmOptions {
+    mode: usize,
+    agents: usize,
+    depth: usize,
+    budget: usize,
+    tree: usize,
+}
+impl Default for SwarmOptions {
+    fn default() -> Self {
+        Self {
+            mode: 0,
+            agents: 4,
+            depth: 3,
+            budget: 32,
+            tree: 0,
+        }
+    }
+}
+impl SwarmOptions {
+    fn agents(&self) -> usize {
+        if self.mode == 2 { 1 } else { self.agents }
+    }
 }
 #[derive(Default)]
 pub struct Studio {
@@ -34,12 +59,16 @@ pub struct Studio {
     saved: Vec<usize>,
     favorites: bool,
     members: Vec<usize>,
-    sequential: bool,
+    swarm: SwarmOptions,
     pub embedded: bool,
     pub web: Option<rune::NativeView>,
     featured: usize,
 }
 impl Studio {
+    pub(super) fn preset(&mut self, ids: &[usize]) {
+        self.members = ids.to_vec();
+    }
+
     pub fn collapsed(&self, s: &Screen) -> bool {
         self.hide_side && self.page.is_none() && s.shell.page() == Page::Chat
     }
@@ -61,11 +90,8 @@ impl Screen {
             self.note = Some("เลือกแชทที่ส่งข้อความได้ก่อน".into());
             return;
         }
-        let mode = if self.studio.sequential {
-            "ทีละคน"
-        } else {
-            "พร้อมกัน"
-        };
+        let opts = &self.studio.swarm;
+        let mode = MODES[opts.mode];
         let names = ids.iter().map(|&i| PEOPLE[i].0).collect::<Vec<_>>().join(" ");
         let draft = self.shell.draft(slot);
         let task = if draft.starts_with("@ทีม ") {
@@ -73,7 +99,13 @@ impl Screen {
         } else {
             draft
         };
-        let text = format!("@ทีม {mode} {names}\n{task}");
+        let text = format!(
+            "@ทีม {mode} {names} agents={} depth={} budget={} worktree={}\n{task}",
+            opts.agents(),
+            opts.depth,
+            opts.budget,
+            TREES[opts.tree]
+        );
         self.studio.page = None;
         self.act(Action::Type { slot, text }, tx);
         tx.focus_when_shown(chat::FIELD, false);
@@ -108,7 +140,7 @@ const PEOPLE: [(&str, &str); 6] = [
     ("นักวิจัย", "รวบรวมข้อมูล เปรียบเทียบหลักฐาน และระบุที่มา"),
     ("นักออกแบบ", "ออกแบบหน้าจอและลำดับการใช้งาน"),
 ];
-const TEAMS: [(&str, &str, [usize; 4]); 2] = [
+pub(super) const TEAMS: [(&str, &str, [usize; 4]); 2] = [
     ("ทีมพัฒนา", "วางแผน ลงมือเขียนโค้ด และตรวจผลงาน", [1, 3, 4, 2]),
     ("ทีมวางแผน", "ค้นข้อมูล วิเคราะห์ และทบทวนข้อเสนอ", [1, 4, 2, 0]),
 ];
@@ -215,8 +247,8 @@ fn agents(on: &Ground, width: f32) -> El {
             card(on, name, desc)
                 .min_h(152.)
                 .on_press(move |s: &mut Screen, tx: &mut Tx| {
-                    s.studio.members = ids.to_vec();
                     s.visit(View::Team, tx);
+                    s.studio.preset(&ids);
                 })
                 .child(faces(&ids, 30.))
                 .child(strong(name, on.ink))
@@ -259,69 +291,166 @@ fn agents(on: &Ground, width: f32) -> El {
     content
 }
 
-fn team(s: &Screen, on: &Ground) -> El {
-    let members = &s.studio.members;
-    let cards = PEOPLE.iter().enumerate().map(|(i, &(name, _))| {
-        let active = members.contains(&i);
+fn choice(on: &Ground, label: &str, active: bool, change: impl Fn(&mut SwarmOptions) + 'static) -> El {
+    parts::button(on, if active { Kind::First } else { Kind::Plain }, label)
+        .small()
+        .on_press(move |s: &mut Screen| change(&mut s.studio.swarm))
+        .build()
+}
+
+fn setting(on: &Ground, wide: bool, name: &str, controls: El) -> El {
+    if wide {
         row()
-            .items_center()
-            .gap(12.)
-            .role("button")
-            .label(name)
-            .focusable(true)
             .w_full()
-            .padding(10.)
-            .radius(12.)
-            .fill(if active { on.field } else { on.paper })
-            .hover_fill(on.touched(on.field))
-            .on_press(move |s: &mut Screen| toggle(&mut s.studio.members, i))
-            .child(art::face(i, 36.))
+            .items_center()
+            .gap(8.)
             .child(strong(name, on.ink).grow(1.))
-            .child(parts::icon(if active { &icons::DONE } else { &icons::NEW }, on.ink))
-    });
-    col()
-        .w_full()
-        .max_w(600.)
-        .gap(8.)
-        .child(heading(on, "จัดทีม"))
-        .child(lines("เลือกผู้ช่วยสำหรับข้อความถัดไป หัวหน้าทีมจะรวบรวมผลให้", on.mute))
-        .children(cards)
+            .child(controls)
+    } else {
+        col().w_full().gap(6.).child(strong(name, on.ink)).child(controls)
+    }
+}
+
+fn team(s: &Screen, on: &Ground, width: f32) -> El {
+    let members = &s.studio.members;
+    let opts = &s.studio.swarm;
+    let wide = width >= 590.;
+    let cols = if wide {
+        3
+    } else if width >= 376. {
+        2
+    } else {
+        1
+    };
+    let mut grid = col().w_full().gap(8.);
+    for start in (0..PEOPLE.len()).step_by(cols) {
+        grid = grid.child(row().w_full().gap(8.).children((start..start + cols).map(|i| {
+            let name = PEOPLE[i].0;
+            let active = members.contains(&i);
+            row()
+                .items_center()
+                .gap(8.)
+                .role("button")
+                .label(name)
+                .focusable(true)
+                .grow(1.)
+                .w(0.)
+                .padding(10.)
+                .radius(12.)
+                .border(1., if active { on.mute } else { on.line })
+                .fill(if active { on.field } else { on.paper })
+                .hover_fill(on.touched(on.field))
+                .on_press(move |s: &mut Screen| toggle(&mut s.studio.members, i))
+                .child(art::face(i, 32.))
+                .child(strong(name, on.ink).grow(1.))
+                .child(parts::icon(if active { &icons::DONE } else { &icons::NEW }, on.ink))
+        })));
+    }
+    let modes = row().gap(6.).children(
+        MODES
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| choice(on, label, opts.mode == i, move |o| o.mode = i)),
+    );
+    let agents = row()
+        .items_center()
+        .gap(6.)
+        .children(
+            [1, 8, 16, 32]
+                .into_iter()
+                .filter(|&n| wide || n == 1 || n == 32)
+                .map(|n| choice(on, &format!("{n} ตัว"), opts.agents == n, move |o| o.agents = n)),
+        )
+        .child(
+            parts::button(on, Kind::Plain, "−")
+                .small()
+                .off(opts.agents <= 1)
+                .on_press(|s: &mut Screen| s.studio.swarm.agents -= 1)
+                .build()
+                .label("ลดจำนวนเอเจนต์"),
+        )
         .child(
             row()
-                .gap(8.)
-                .children([(false, "พร้อมกัน"), (true, "ทีละคน")].into_iter().map(|(seq, label)| {
-                    parts::button(
-                        on,
-                        if seq == s.studio.sequential {
-                            Kind::First
-                        } else {
-                            Kind::Plain
-                        },
-                        label,
-                    )
-                    .small()
-                    .on_press(move |s: &mut Screen| s.studio.sequential = seq)
-                    .build()
-                })),
+                .w(24.)
+                .justify_center()
+                .child(strong(opts.agents.to_string(), on.ink)),
         )
-        .child(lines(
-            if s.studio.sequential {
-                "ทำตามลำดับที่เลือก ทีละหนึ่งคน"
-            } else {
-                "พร้อมกันสูงสุด 4 คน ใช้โฟลเดอร์เดียวกันและอาจแก้ไฟล์ทับกันได้"
-            },
-            on.mute,
-        ))
+        .child(
+            parts::button(on, Kind::Plain, "+")
+                .small()
+                .off(opts.agents >= 32)
+                .on_press(|s: &mut Screen| s.studio.swarm.agents += 1)
+                .build()
+                .label("เพิ่มจำนวนเอเจนต์"),
+        );
+    let depth = row()
+        .gap(6.)
+        .children((3..=5).map(|n| choice(on, &format!("{n} ชั้น"), opts.depth == n, move |o| o.depth = n)));
+    let budget = row().gap(6.).children([16, 32, 64, 128].into_iter().map(|n| {
+        let label = if width < 400. {
+            n.to_string()
+        } else {
+            format!("{n} งาน")
+        };
+        choice(on, &label, opts.budget == n, move |o| o.budget = n)
+    }));
+    let trees = row().gap(6.).children(
+        ["แยกเมื่อมี Git", "บังคับแยก", "ใช้ร่วมกัน"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| choice(on, label, opts.tree == i, move |o| o.tree = i)),
+    );
+    let details = match opts.mode {
+        0 => "หัวหน้าทีมแบ่งงานตามความซับซ้อน ใช้บทบาทเดิมได้หลายตัว",
+        1 => "เริ่มหนึ่งงานต่อบทบาทที่เลือก แล้วมอบหมายงานเพิ่มได้",
+        _ => "เริ่มตามลำดับที่เลือก ทำงานครั้งละหนึ่งตัวทุกชั้น",
+    };
+    let note = match opts.tree {
+        0 => "แยกจาก HEAD เฉพาะไฟล์ที่ commit แล้ว ถ้าไม่มี Git จะใช้โฟลเดอร์เดียวกันทีละตัว",
+        1 => "ต้องมี Git และ commit แล้ว แยกจาก HEAD เก็บงานที่แก้ไขไว้ให้ตรวจเอง",
+        _ => "ทุกตัวใช้โฟลเดอร์เดียวกัน งานที่ทำพร้อมกันอาจแก้ไฟล์ทับกัน",
+    };
+    let panel = col()
+        .w_full()
+        .padding(if wide { 16. } else { 8. })
+        .gap(10.)
+        .radius(14.)
+        .fill(look::toward(on.paper, on.field, 0.36))
+        .border(1., on.line)
+        .child(setting(on, wide, "การแบ่งงาน", modes))
+        .child(lines(details, on.mute))
+        .children((opts.mode != 2).then(|| setting(on, wide, "ทำงานพร้อมกันสูงสุด", agents)))
+        .child(setting(on, wide, "ความลึกของ Sub-Agent", depth))
+        .child(setting(on, wide, "งบงานรวมทุกชั้นต่อข้อความ", budget))
+        .child(setting(on, wide, "Git Worktree", trees))
+        .child(lines(note, if opts.tree == 2 { on.bad } else { on.mute }));
+    col()
+        .w_full()
+        .max_w(700.)
+        .gap(12.)
         .child(
             row()
                 .w_full()
+                .items_center()
+                .child(heading(on, "จัดทีม").grow(1.))
+                .child(strong("Dynamic Swarm", on.mute)),
+        )
+        .child(lines("เลือกบทบาทสำหรับข้อความถัดไป หัวหน้าทีมจะรวบรวมผลให้", on.mute))
+        .child(grid)
+        .child(panel)
+        .child(
+            row()
+                .w_full()
+                .items_center()
                 .gap(10.)
                 .child(
-                    parts::button(on, Kind::Plain, words::BACK)
+                    parts::button(on, Kind::Plain, "กลับไปเลือกทีม")
                         .small()
                         .on_press(|s: &mut Screen| s.studio.page = Some(View::Agents))
                         .build(),
                 )
+                .child(el().grow(1.))
+                .children(wide.then(|| small("ตรวจข้อความก่อนกดส่ง", on.mute)))
                 .child(
                     parts::button(on, Kind::First, "ใช้ทีมนี้")
                         .small()
@@ -588,7 +717,7 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32) -> El {
         View::Design => design(s, on),
         View::Agents => agents(on, wide),
         View::Abilities => abilities(s, on, wide),
-        View::Team => team(s, on),
+        View::Team => team(s, on, wide),
     };
     col()
         .w_full()
@@ -605,7 +734,11 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32) -> El {
                 .pb(32.)
                 .items_center()
                 .scroll(ScrollSpec::default())
-                .child(body.max_w(if view == View::Abilities { 896. } else { 1080. }))
+                .child(body.max_w(match view {
+                    View::Abilities => 896.,
+                    View::Team => 700.,
+                    _ => 1080.,
+                }))
                 .scroll_bar_styled(on.bar()),
         )
 }
