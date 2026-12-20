@@ -12,7 +12,9 @@ helpers="$work/Helpers"
 app="$helpers/Waja Control.app"
 bin="$app/Contents/MacOS/waja-control"
 mkdir -p "$app/Contents/MacOS" "$work/home/config/.waja"
-sed 's/@VERSION@/0.1.0/g' Control/Info.plist >"$app/Contents/Info.plist"
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' ../../Cargo.toml | head -n 1)"
+test -n "$version"
+sed "s/@VERSION@/$version/g" Control/Info.plist >"$app/Contents/Info.plist"
 if [[ "${WAJA_LIVE:-}" == "1" ]]; then
     from="${WAJA_HOME:-$HOME/.waja}/config/.waja"
     for file in config.json .env; do

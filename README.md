@@ -35,12 +35,16 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && ca
 
 ## Mac app
 
+Download the macOS arm64 DMG and its SHA256SUMS file from [GitHub Releases](https://github.com/waja-agent/waja/releases/latest). Verify the download with `shasum -a 256 -c SHA256SUMS` in the download folder. Open the image and drag Waja into Applications. The v0.2.0 build is ad hoc signed and has no Apple notarization. macOS may prevent it from opening.
+
 Build on Apple silicon with macOS 15 or later. The app includes `waja`, `waja-speech` and Waja Control. Run the script from the repository root with the app closed.
 
 ```bash
 ui/scripts/bundle.sh
 open ui/target/Waja.app
 ```
+
+To package the app in a compressed disk image, run `ui/scripts/dmg.sh` from the repository root. It builds a separate copy, verifies the image and writes the DMG and its SHA-256 checksum to `ui/target/release/`. Packaging uses Python 3 to collect dependency notices.
 
 The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signing identity to sign the app and its helpers with the hardened runtime. The app and CLI share the same Waja home. The [Rune](https://github.com/anomalyco/rune) interface runs a separate `waja --isolated pipe 2` process per active chat. The app leaves `SSH_AUTH_SOCK` out of its environment, so the shell cannot use keys from your SSH agent.
 

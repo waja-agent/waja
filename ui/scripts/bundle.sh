@@ -6,16 +6,25 @@ cd "$(dirname "$0")/.."
 ui="$PWD"
 root="$(cd .. && pwd)"
 app="$ui/target/Waja.app"
+# A distribution build must leave the running development app alone.
+if [ "$#" -gt 0 ]; then
+    out="$(cd "$1" && pwd)"
+    app="$out/Waja.app"
+    if [ -e "$app" ] || [ -L "$app" ]; then
+        echo "Bundle destination already exists: $app" >&2
+        exit 1
+    fi
+fi
 sign="${WAJA_SIGN:--}"
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
 [ -n "$version" ] || { echo "no version in ui/Cargo.toml" >&2; exit 1; }
 
-(cd "$root" && cargo build --release -p waja-cli)
+(cd "$root" && cargo build --locked --release -p waja-cli)
 SHERPA_ONNX_LIB_DIR="$(scripts/speech-native.sh)"
 export SHERPA_ONNX_LIB_DIR
 cef="$(scripts/cef-native.sh)"
-cargo build --release -p waja-desktop --target-dir target
-cargo build --release -p waja-speech --target-dir target
+cargo build --locked --release -p waja-desktop --target-dir target
+cargo build --locked --release -p waja-speech --target-dir target
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -32,7 +41,7 @@ iconutil -c icns "$icons" -o "$work/icon.icns"
 xcrun swiftc -whole-module-optimization -parse-as-library -target arm64-apple-macos15.0 -swift-version 5 -warnings-as-errors -O \
     apps/desktop/Control/*.swift -o "$work/waja-control"
 
-rm -rf "$app"
+if [ "$#" -eq 0 ]; then rm -rf "$app"; fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 sed "s/@VERSION@/$version/g" apps/desktop/Info.plist >"$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
@@ -49,6 +58,12 @@ cp target/release/waja-speech "$app/Contents/Helpers/waja-speech"
 cp target/release/Waja "$app/Contents/MacOS/Waja"
 cp "$root/target/release/waja" "$app/Contents/Helpers/waja"
 cp "$work/icon.icns" "$app/Contents/Resources/icon.icns"
+licenses="$app/Contents/Resources/Licenses"
+mkdir -p "$licenses"
+cp "$root/LICENSE" "$licenses/Waja.txt"
+cp crates/app/assets/OFL.txt "$licenses/Anuphan.txt"
+cp crates/speech/THIRD-PARTY-NOTICES.txt "$licenses/Speech.txt"
+python3 scripts/notices.py "$licenses/Rust.txt"
 
 # a certificate gets the hardened runtime; an ad-hoc signature does not need it
 options=()
