@@ -4,7 +4,15 @@
 
 Each line is checked independently against Waja's permission logic. A match means the check may proceed. The tool must still be installed, the files must exist and the platform must support the flags. The list describes Waja's own policy.
 
-ถ้า `command -v` ไม่พบเครื่องมือ ให้เลือกตัวที่มีอยู่ในเครื่องและตรวจผลอีกครั้ง บน macOS ใช้ `shasum -a 256` หรือ `shasum -a 512` เมื่อไม่มี `sha256sum` หรือ `sha512sum` หลีกเลี่ยงการติดตั้งเครื่องมือเพิ่มเองเพื่อทำงานอ่านอย่างเดียว
+## เมื่อไม่พบเครื่องมือ | Missing tools
+
+ใน Auto และ Full access เมื่อไม่ได้เปิด Always ask หรือกำหนดกฎ shell เอง ให้ตรวจด้วย `command -v NAME` ทีละชื่อในเทอร์มินัลเดิม ถ้าไม่พบ Waja จะแสดงตัวเลือกที่ตรวจพบสำหรับเครื่องมือที่รู้จัก เช่น `node` เมื่อไม่มี `deno` โดยคง exit code 1 ของการค้นหาไว้ Agent จะเลือกตัวที่ใช้กับงานได้และตรวจผลจริง ถ้าทดแทนกันไม่ได้จะรายงานข้อจำกัดและทำส่วนอื่นต่อ
+
+สำหรับไฟล์ในโปรเจกต์ ถ้าไม่พบ `sha256sum` หรือ `sha512sum` Waja จะใช้ `/usr/bin/shasum -a 256` หรือ `-a 512` เมื่อมีในระบบ ใช้เฉพาะคำสั่งเดี่ยวที่ระบุชื่อไฟล์ตรง ๆ หากคำสั่งเดิมรันแล้วอ่านไฟล์ไม่ได้ จะคงข้อผิดพลาดไว้
+
+In Auto and Full access with no custom shell rules or Always ask, a standalone `command -v NAME` checks the current terminal. A missing command keeps exit code 1 and can list installed candidates. The agent checks the requirements and runs a compatible choice through the permission gate. A runtime, package manager or compiler may only cover part of the original task. Waja does not install a missing program or use a substitute to bypass a refusal.
+
+For simple local file checksums, Waja can use the system `shasum` with the same algorithm if the original executable is absent. The output identifies the substitute and preserves its exit status. Native errors, pipelines, redirects, background jobs and shell conditions keep their original behavior.
 
 ## สำรวจระบบ | Local environment
 

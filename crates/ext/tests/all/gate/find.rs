@@ -190,15 +190,18 @@ fn quoted_directories_can_have_a_separate_glob_without_changing_general_shell_ru
         );
         run(async {
             let command = r#"du -sh -- ~/"Library/Caches"/* 2>/dev/null | sort -hr | head -10
-echo "---"
+echo "---Library/Caches---"
 du -sh -- ~/.test-cache/* 2>/dev/null | sort -hr | head -10
 echo "---"
 du -sh -- ~/Downloads/* 2>/dev/null | sort -hr | head -10"#;
             let result = call(app, json!({"command":command})).await.unwrap();
             assert_eq!(result.ok, Some(true), "{mode:?}: {}", result.text);
             assert_eq!(result.text.matches("measured.dat").count(), 3);
+            assert!(result.text.contains("---Library/Caches---"));
             for command in [
                 r#"find ~/Library/"Application Support" -type f | head -5"#.to_owned(),
+                r#"find ~/Library/Application\ Support -type f | head -5"#.to_owned(),
+                r#"du -sh -- ~/Library/Application\ Support/* 2>/dev/null | sort -hr | head -10"#.to_owned(),
                 r#"du -sh -- "$HOME/Library/Application Support"/*"#.to_owned(),
                 format!(r#"du -sh -- "{}/Library/Application Support"/*"#, root.display()),
             ] {
@@ -210,4 +213,27 @@ du -sh -- ~/Downloads/* 2>/dev/null | sort -hr | head -10"#;
         assert!(asked(&t).is_empty());
         chat::end(app).unwrap();
     }
+}
+
+#[test]
+fn storage_escapes_are_limited_to_spaces_in_literal_paths() {
+    let t = begin(vec![], Some(answering));
+    let app = &t.app;
+    gate::configure(app, Permissions::default());
+    run(async {
+        for command in [
+            r"find ~/Application\ Support -delete",
+            r"du -sh ~/Application\ Support/*; touch changed",
+            r"du -sh ~/Application\ Support/\;touch",
+            r"du -sh ~/Application\ Support/.env",
+            r"du -sh ~/bad\\ path/*",
+            r"du -sh ~/Application\ Support/$(touch changed)",
+        ] {
+            let r = call(app, json!({"command":command})).await.unwrap();
+            assert!(r.prevented.is_some(), "{command}: {}", r.text);
+        }
+    });
+    assert!(!app.cwd().join("changed").exists());
+    assert!(asked(&t).is_empty());
+    chat::end(app).unwrap();
 }

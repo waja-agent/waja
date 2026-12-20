@@ -10,13 +10,17 @@ pub(super) const GUIDE: &str = concat!(
     "Start with df -h / ~ for volume totals. Then run du -sh -- ~/* ~/.[!.]* 2>/dev/null | sort -hr | head -25. ",
     "Treat ~ as the current home, regardless of size. Never enumerate accounts or infer a different home from /Users or /home. ",
     "For general checks, use df for the whole machine and scan within ~. Inspect other locations only when requested. ",
-    "Use only measured directories for follow-up scans. ",
+    "For follow-ups, inspect only relevant measured directories, one per call. Prefer short, focused checks. ",
+    "Do not target credential stores or protected settings such as .ssh, .aws, .docker, .claude, .waja or Keychains. ",
+    "If a directory is denied, leave it out of subsequent calls. Continue with unrelated folders and report the gap. ",
     "To list entries use find ~ -mindepth 1 -maxdepth 2 -type d 2>/dev/null | head -20. ",
     "For large files use find ~ -type f -size +100M 2>/dev/null | head -20. ",
     "Use literal search roots and quoted name patterns. For a folder breakdown use du -sh -- ~/Downloads/* 2>/dev/null | sort -hr | head -10. ",
     "Do not use ls, loops, scripts, substitutions, -exec, file reads or writes for these checks. ",
     "Run one scan at a time in the foreground and wait on the same session until it finishes. ",
-    "Scans run in a subshell and may omit protected or inaccessible paths. Report only measured sizes. ",
+    "Scans may omit protected or inaccessible paths. If a disk check is incomplete, keep its measured rows, ",
+    "report the limitation, and use a separate narrower scan only if needed. Do not restart the full scan. ",
+    "Report only measured sizes and distinguish volume totals from inspected folders. ",
     "Suggest candidates for review and never delete anything on an inspection request.",
 );
 
@@ -138,7 +142,7 @@ fn measure(program: &str, args: &[Word]) -> Option<String> {
 pub(super) fn read_only(command: &str, home: Option<&str>, cwd: &Path, review: bool) -> Option<String> {
     if command.len() > 8192
         || !(requested(command) || review && command.contains("find"))
-        || command.contains(['\r', '\0', '`', '\\'])
+        || command.contains(['\r', '\0', '`'])
     {
         return None;
     }
@@ -161,6 +165,9 @@ pub(super) fn read_only(command: &str, home: Option<&str>, cwd: &Path, review: b
     let mut script = String::from("shopt -s nullglob; set -o pipefail; ");
     let mut start = 0;
     for (index, part) in parts.iter().enumerate() {
+        if part.words.iter().any(|word| word.text.contains('\\')) {
+            return None;
+        }
         let (program, args) = part.words.split_first()?;
         let name = program
             .text
@@ -198,7 +205,7 @@ pub(super) fn read_only(command: &str, home: Option<&str>, cwd: &Path, review: b
             "pwd" if !piped && args.is_empty() && part.end != "|" => "pwd".into(),
             "echo" if !piped && part.end != "|" => {
                 let [label] = args else { return None };
-                if !label.text.chars().all(|c| c.is_alphanumeric() || " -_=.:".contains(c)) {
+                if !label.text.chars().all(|c| c.is_alphanumeric() || " -_=.:/".contains(c)) {
                     return None;
                 }
                 format!("echo {}", quote(&label.text))

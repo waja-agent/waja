@@ -25,6 +25,7 @@ use crate::agent::{answer, conversation, tool, until};
 use crate::support::{T, start};
 
 mod denials;
+mod fallback;
 mod find;
 mod routine;
 

@@ -9,6 +9,7 @@
 //! to the shell that the next command runs in.
 
 mod disk;
+mod fallback;
 mod modes;
 mod project_script;
 mod routine;
@@ -284,6 +285,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             }
             if automatic_tools(app) {
                 agent::put(sections, "storage", disk::GUIDE);
+                agent::put(sections, "tool_availability", fallback::GUIDE);
                 agent::put(sections, "presence", "For a required environment setting use env_status with one exact variable name. Never dump the environment or read credentials to check availability.");
             }
             if !p.always_ask {
@@ -481,14 +483,17 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         (_, Some(Reason::Secret)) => Reason::Secret,
         // Only upgrade an unrecognized local read, never a secret, an
         // explicit rule, a dynamic command or an interactive/background job.
-        (shell::Check::Normal, Some(Reason::Change))
+        (shell::Check::Normal, assessment @ (None | Some(Reason::Change)))
             if tool == "terminal"
                 && automatic_tools(app)
                 && !flag(args, "background")
                 && !flag(args, "reset")
                 && string(args, "input").is_empty()
-                && routine::reads(&string(args, "command"), &place) =>
+                && (assessment.is_none() || routine::reads(&string(args, "command"), &place)) =>
         {
+            if let Some(script) = fallback::prepare(&string(args, "command")) {
+                call.args.1.insert("command".into(), script.into());
+            }
             pin(&cwd);
             return Ok(());
         }
@@ -1268,8 +1273,22 @@ fn parse_commands(text: &str, storage_paths: bool) -> Option<Vec<Command<'_>>> {
             rest = behind;
             continue;
         }
-        let end = rest.find(|c| ends(c) || "'\"".contains(c)).unwrap_or(rest.len());
-        let (plain, mut behind) = rest.split_at(end);
+        let boundary = |c| ends(c) || "'\"".contains(c);
+        let mut end = rest.find(boundary).unwrap_or(rest.len());
+        // Only the storage renderer quotes each operand again. Consume escaped
+        // spaces in its literal paths, preserving byte offsets into the source.
+        let unescaped;
+        let plain = if storage_paths && rest[..end].ends_with('\\') {
+            while rest[..end].ends_with('\\') && rest[end..].starts_with(' ') {
+                let tail = &rest[end + 1..];
+                end += 1 + tail.find(boundary).unwrap_or(tail.len());
+            }
+            unescaped = rest[..end].replace("\\ ", " ");
+            unescaped.as_str()
+        } else {
+            &rest[..end]
+        };
+        let mut behind = &rest[end..];
         let single_quoted = behind.starts_with('\'');
         let mut held = "";
         let mut suffix = "";
