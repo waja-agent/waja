@@ -1,5 +1,7 @@
 //! Live supervisor view. The sample is local, explicitly selected, and never
 //! participates in chat, permissions or execution.
+mod graph;
+
 use super::{
     art,
     parts::{self, Kind, icons, lines, small, strong},
@@ -25,6 +27,7 @@ pub(super) struct Options {
     sample: Option<Run>,
     selected: Option<u64>,
     filter: usize,
+    view: graph::View,
 }
 
 impl Options {
@@ -32,7 +35,7 @@ impl Options {
         *self = Self {
             sample: Some(example()),
             selected: Some(5),
-            filter: 0,
+            ..Default::default()
         };
     }
 }
@@ -210,31 +213,7 @@ fn signal(on: &Ground, status: Status) -> El {
     }
 }
 
-fn branch_row(node: El, rails: &[bool], spacing: f32, children: bool, full: bool, state: Color, line: Color) -> El {
-    let height = if full { 86. } else { 64. };
-    let mid = height / 2.;
-    let indent = 11. + spacing * rails.len() as f32 - 6.;
-    let mut branch = row().w_full().h(height).items_center().pl(indent);
-    let wire = |x, y, w, h, color| el().absolute(x, y).size(w, h).fill(color).a11y_hidden();
-    for (i, &continues) in rails.iter().enumerate() {
-        let x = 11. + i as f32 * spacing;
-        if continues {
-            branch = branch.child(wire(x, 0., 1.5, height, line));
-        }
-        if i + 1 == rails.len() {
-            branch = branch
-                .child(wire(x, 0., 1.5, mid, if continues { line } else { state }))
-                .child(wire(x, mid - 1., spacing - 6., 2., state))
-                .child(wire(x - 2., mid - 3., 6., 6., state).radius(3.));
-        }
-    }
-    if children {
-        branch = branch.child(wire(indent + 6., height - 8., 1.5, 8., line));
-    }
-    branch.child(node)
-}
-
-pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
+pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     let opts = &s.studio.dashboard;
     let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
     let working = chat.is_some_and(|c| c.works());
@@ -244,7 +223,10 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
     let pad = if width >= 800. { 24. } else { 12. };
     let room = width - 2. * pad;
     let split = room >= 610.;
+    let title_height = if room < 550. { 36. } else { 44. };
+    let drag_height = if width >= 600. { 36. } else { 4. };
     let header = row()
+        .h(title_height)
         .w_full()
         .items_center()
         .gap(8.)
@@ -270,7 +252,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
         .px(pad)
         .pb(12.)
         .gap(10.)
-        .child(row().h(if width >= 600. { 36. } else { 4. }).w_full().window_drag())
+        .child(row().h(drag_height).w_full().window_drag())
         .child(header);
     let Some(run) = run else {
         let waiting = chat.is_some_and(|c| !c.asks.is_empty());
@@ -315,9 +297,17 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
         counts[0], run.limit
     );
     let needs = !sample && chat.is_some_and(|c| c.asks.iter().any(|a| a.answered.is_none()));
+    let status_height = if room < 460. {
+        42.
+    } else if needs {
+        36.
+    } else {
+        21.
+    };
     page = page.child(
         row()
             .w_full()
+            .h(status_height)
             .gap(7.)
             .items_center()
             .child(dot(if sample {
@@ -352,7 +342,10 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
         .into_iter()
         .filter(|w| included.contains(&w.id))
         .collect::<Vec<_>>();
-    let chosen = opts.selected.and_then(|id| run.find(id));
+    let chosen = opts
+        .selected
+        .filter(|id| included.contains(id))
+        .and_then(|id| run.find(id));
     if !split && let Some(w) = chosen {
         return page
             .child(
@@ -363,14 +356,18 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
             )
             .child(detail(on, run, w, sample).grow(1.).h(0.));
     }
-    let chosen = chosen
-        .or_else(|| {
-            visible
-                .iter()
-                .copied()
-                .find(|w| w.status == Status::Active && matches(w))
+    // Follow the deepest active task until the user pins a node. Keep the
+    // deepest path visible on completion, even when a sibling finished last.
+    let chosen = chosen.or_else(|| {
+        visible.iter().copied().filter(|w| matches(w)).max_by_key(|w| {
+            (
+                w.status == Status::Active,
+                w.status == Status::Approval,
+                w.depth,
+                std::cmp::Reverse(w.id),
+            )
         })
-        .or_else(|| visible.iter().copied().find(|w| matches(w)));
+    });
     let selected = chosen.map(|w| w.id);
     let filters = ["ทั้งหมด", "ทำงาน", "รอ", "เสร็จ", "มีปัญหา"];
     let groups = [
@@ -412,131 +409,31 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32) -> El {
             .on_press(move |s: &mut Screen| {
                 let dash = &mut s.studio.dashboard;
                 dash.filter = i;
+                dash.view.fit();
                 dash.selected = None;
             })
     });
     page = page.child(row().w_full().gap(5.).children(filters));
-    let tree_width = if split {
-        room - (room * 0.415).clamp(280., 440.) - 14.
+    // Reserve the header, status, filters, four gaps and bottom inset before
+    // first paint. Graph buttons must already be hit-testable on that frame.
+    let inspector_width = (room * 0.32).clamp(268., 366.).round();
+    let panel_width = if split { room - inspector_width - 14. } else { room };
+    let panel_height = height - drag_height - title_height - status_height - 33. - 4. * 10. - 12.;
+    let tree = if visible.is_empty() {
+        col().grow(1.).h_full().center().child(small("ไม่มีงานในสถานะนี้", on.mute))
     } else {
-        room
+        graph::surface(
+            on,
+            &opts.view,
+            &visible,
+            selected,
+            counts[1],
+            [panel_width, panel_height],
+        )
     };
-    let mut list = col()
-        .key(format!("tree-{}", opts.filter))
-        .w_full()
-        .gap(0.)
-        .pr(4.)
-        .grow(1.)
-        .min_h(0.)
-        .scroll(ScrollSpec::default());
-    if opts.filter == 0 && run.workers.len() > 1 {
-        let columns = if tree_width >= 708. {
-            16
-        } else if tree_width >= 350. && run.workers.iter().all(|w| w.id < 100) || tree_width >= 440. {
-            8
-        } else {
-            6
-        };
-        for chunk in run.workers.chunks(columns) {
-            let size = (tree_width - 4. - (columns - 1) as f32 * 5.) / columns as f32;
-            list = list.child(row().w_full().pb(5.).gap(5.).children(chunk.iter().map(|w| {
-                open(on, w, Some(w.id) == selected, "cell", format!("{:02} ดูงาน", w.id))
-                    .w(size)
-                    .h(33.)
-                    .gap(4.)
-                    .justify_center()
-                    .child(signal(on, w.status))
-                    .child(strong(
-                        format!("{:02}", w.id),
-                        if w.status == Status::Active {
-                            accent(on, w.status)
-                        } else {
-                            on.ink
-                        },
-                    ))
-            })));
-        }
-    }
-    list = list.child(
-        row()
-            .w_full()
-            .pt(7.)
-            .pb(3.)
-            .gap(7.)
-            .items_center()
-            .child(art::bot(23.))
-            .child(strong("Waja", on.ink))
-            .child(small("หัวหน้าทีม  ·  L0", on.mute))
-            .child(el().grow(1.))
-            .child(strong(
-                format!("กำลังทำงาน {} ตัว", counts[1]),
-                accent(on, Status::Active),
-            )),
-    );
-    if visible.is_empty() {
-        list = list.child(lines("ไม่มีงานในสถานะนี้", on.mute));
-    }
-    let spacing = if tree_width < 440. { 14. } else { 23. };
-    // A rail continues past the entire subtree only when a sibling follows.
-    let mut rails = [false; 5];
-    for (i, &w) in visible.iter().enumerate() {
-        let level = w.depth;
-        let lane = level as usize - 1;
-        let after = &visible[i + 1..];
-        rails[lane] = after.iter().take_while(|n| n.depth >= level).any(|n| n.depth == level);
-        let children = after.first().is_some_and(|n| n.parent == Some(w.id));
-        let indent = 5. + spacing * level as f32;
-        let parent = w
-            .parent
-            .map(|id| format!("จาก #{id}"))
-            .unwrap_or_else(|| "จาก Waja".into());
-        let role = format!("#{}  {}", w.id, w.role);
-        let label = format!("{role} · {parent} · L{level}");
-        let state = accent(on, w.status);
-        let body = col()
-            .grow(1.)
-            .w(0.)
-            .gap(2.)
-            .child(
-                row()
-                    .w_full()
-                    .gap(6.)
-                    .items_center()
-                    .child(strong(&role, on.ink).grow(1.).w(0.).truncate())
-                    .child(small(format!("{parent}   L{level}"), on.mute)),
-            )
-            .children(matches(w).then(|| small(parts::honest(&w.task), on.mute).w_full().truncate()))
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(6.)
-                    .child(signal(on, w.status))
-                    .child(strong(parts::honest(w.activity()), state).grow(1.).w(0.).truncate())
-                    .children(w.took.map(|t| small(words::took(t), on.mute))),
-            );
-        let node = open(on, w, Some(w.id) == selected, "node", label)
-            .grow(1.)
-            .w(0.)
-            .gap(8.)
-            .px(8.)
-            .h(if matches(w) { 74. } else { 52. })
-            .child(face(w, if tree_width - indent < 265. { 23. } else { 30. }))
-            .child(body.a11y_hidden());
-        list = list.child(branch_row(
-            node,
-            &rails[..=lane],
-            spacing,
-            children,
-            matches(w),
-            state,
-            on.edge,
-        ));
-    }
-    let tree = col().h_full().w(tree_width).child(list.scroll_bar_styled(on.bar()));
     let inspector = chosen
         .filter(|_| split)
-        .map(|w| detail(on, run, w, sample).grow(1.).w(0.).h_full());
+        .map(|w| detail(on, run, w, sample).w(inspector_width).h_full());
     page.child(
         row()
             .w_full()

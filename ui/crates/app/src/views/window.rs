@@ -574,7 +574,16 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
         let size = cx.window_size();
         let page = match s.shell.page() {
             Page::Chat if narrow && s.lists => side::lists(s, look, dark),
-            Page::Chat if let Some(view) = s.studio.page => super::studio::page(s, on, view, size.0),
+            Page::Chat if let Some(view) = s.studio.page => {
+                let top = if !narrow {
+                    0.
+                } else if s.native_title {
+                    108.
+                } else {
+                    60.
+                };
+                super::studio::page(s, on, view, size.0, size.1 - top)
+            }
             Page::Chat => super::panel::layout(s, look, size, narrow),
             Page::Needs => needs::page(s, look, size.0),
             Page::Setup => setup::page(s, dark, size.0, narrow),

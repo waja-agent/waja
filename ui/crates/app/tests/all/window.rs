@@ -3015,7 +3015,7 @@ fn dashboard_updates_the_selected_worker_by_step_across_nested_calls() {
     {"agent":{"id":12,"parent":3,"depth":2,"limit":32,"phase":"checkout","worktree":"/tmp/worktrees/example"}}
     {"agent":{"id":12,"parent":3,"depth":2,"limit":32,"phase":"approval","tool":"terminal"}}"#,
     );
-    w.button("12 ดูงาน");
+    w.button("#12  นักวิจัย · จาก #3 · L2");
     assert!(w.says_it("รออนุมัติ") && w.says_it("terminal"));
     assert!(w.has_button("L1   #3  นักวิจัย") && !w.has_button("L1   #8  นักวิจัย"));
     w.says(
@@ -3049,9 +3049,18 @@ fn dashboard_supports_32_workers_and_five_levels_without_sending_anything() {
     w.button("Swarm Dashboard");
     w.button("ดูตัวอย่าง 32 ตัว");
     assert!(w.says_it("ไม่มีการเรียก API"));
-    for id in 1..=32 {
-        assert!(w.has_button(&format!("{id:02} ดูงาน")));
-    }
+    let nodes = w
+        .all()
+        .into_iter()
+        .filter(|e| {
+            e.role == "button"
+                && e.accessible_name
+                    .as_deref()
+                    .is_some_and(|n| n.starts_with('#') && n.contains(" · จาก "))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(nodes.len(), 32);
+    assert!(nodes.iter().all(|node| node.visible[2] > 0. && node.visible[3] > 0.));
     for (index, role) in ["หัวหน้าทีม", "นักวิจัย", "นักพัฒนา", "ผู้ตรวจสอบ", "นักวิเคราะห์"]
         .iter()
         .enumerate()
@@ -3059,7 +3068,7 @@ fn dashboard_supports_32_workers_and_five_levels_without_sending_anything() {
         let id = index + 1;
         assert!(w.has_button(&format!("L{id}   #{id}  {role}")));
     }
-    w.button("32 ดูงาน");
+    w.button("#32  ผู้ตรวจสอบ · จาก Waja · L1");
     assert!(w.says_it("#32  ผู้ตรวจสอบ  ·  L1"));
     w.button("มีปัญหา 1");
     assert!(w.says_it("ไม่พบข้อมูลสาขา"));
@@ -3069,14 +3078,63 @@ fn dashboard_supports_32_workers_and_five_levels_without_sending_anything() {
 }
 
 #[test]
-fn dashboard_narrow_opens_details_then_returns_to_the_list() {
+fn dashboard_narrow_opens_details_then_returns_to_the_graph() {
     let mut w = Window::new((360., 600.), vec![]);
     w.button("ดูการทำงานของทีม");
     w.button("ดูตัวอย่าง 32 ตัว");
     assert!(w.says_it("สายการมอบงาน"));
     w.button("กลับไปดูทุกงาน");
-    w.button("01 ดูงาน");
+    w.button("#1  หัวหน้าทีม · จาก Waja · L1");
     assert!(w.says_it("งานที่ได้รับ"));
     w.button("กลับแชท");
+    assert!(w.did().is_empty());
+}
+
+#[test]
+fn dashboard_zoom_pan_and_fit_keep_nodes_clickable() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.button("Swarm Dashboard");
+    w.button("ดูตัวอย่าง 32 ตัว");
+    let name = "#1  หัวหน้าทีม · จาก Waja · L1";
+    let bounds = |w: &Window| w.rt.find_by_role("button", name).unwrap().rect;
+    let initial = bounds(&w);
+    let (ax, ay) = (initial[0] + initial[2] / 2., initial[1] + initial[3] / 2.);
+    w.rt.pointer_move(ax, ay);
+    w.rt.magnify_event(rune::MagnifyEvent::new(0.25).at(ax, ay));
+    w.settle();
+    let zoomed = bounds(&w);
+    assert!((zoomed[2] - initial[2] * 1.25).abs() < 1.5);
+    assert!((zoomed[0] + zoomed[2] / 2. - ax).abs() < 1.5);
+    assert!((zoomed[1] + zoomed[3] / 2. - ay).abs() < 1.5);
+    w.button("แสดงทั้งกราฟ");
+    w.rt.wheel_event(rune::WheelEvent::new(0., 40.).at(ax, ay));
+    w.settle();
+    assert!(bounds(&w)[2] > initial[2]);
+    w.button("แสดงทั้งกราฟ");
+    w.button("ซูมเข้า");
+    assert!(bounds(&w)[2] > initial[2]);
+    w.button("ซูมออก");
+    assert!(same(initial, bounds(&w)));
+    w.button("โฟกัสงานที่เลือก");
+    let focus =
+        w.rt.find_by_role("button", "#5  นักวิเคราะห์ · จาก #4 · L5")
+            .unwrap()
+            .visible;
+    assert!(focus[2] >= 140.);
+    w.button("แสดงทั้งกราฟ");
+    assert!(same(initial, bounds(&w)));
+    let (x, y) = (initial[0] + initial[2] + 6., initial[1] + initial[3] / 2.);
+    w.rt.pointer_move(x, y);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(x + 44., y + 23.);
+    w.frame();
+    w.rt.pointer_up(x + 44., y + 23.);
+    w.settle();
+    assert!(same(
+        [initial[0] + 44., initial[1] + 23., initial[2], initial[3]],
+        bounds(&w)
+    ));
+    w.button(name);
+    assert!(w.says_it("#1  หัวหน้าทีม  ·  L1"));
     assert!(w.did().is_empty());
 }

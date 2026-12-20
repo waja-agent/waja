@@ -713,11 +713,11 @@ fn design(s: &Screen, on: &Ground) -> El {
         )
 }
 
-pub fn page(s: &Screen, on: &Ground, view: View, width: f32) -> El {
+pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El {
     let pad = if width < super::window::NARROW { 16. } else { 32. };
     let wide = width - if width < super::window::NARROW { 0. } else { side::WIDE } - 2. * pad;
     let body = match view {
-        View::Dashboard => return super::dashboard::page(s, on, wide + 2. * pad),
+        View::Dashboard => return super::dashboard::page(s, on, wide + 2. * pad, height),
         View::Design => design(s, on),
         View::Agents => agents(on, wide),
         View::Abilities => abilities(s, on, wide),
