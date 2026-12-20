@@ -8,3 +8,8 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+cpal.workspace = true
+sherpa-onnx.workspace = true
+serde_json.workspace = true

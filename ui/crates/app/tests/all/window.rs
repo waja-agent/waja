@@ -25,6 +25,7 @@ const ASK: &str = r#"{"step":{"id":1,"state":"running","tool":"terminal","text":
 
 /// The program around the window, without a screen or a `waja`.
 struct Fake {
+    replies: Rc<RefCell<Vec<String>>>,
     now: Rc<Cell<f64>>,
     heard: Rc<RefCell<Vec<Effect>>>,
     /// What each program answers at once when it is asked what runs in its terminals. Nothing when it
@@ -35,6 +36,9 @@ struct Fake {
 }
 
 impl Host for Fake {
+    fn read_back(&mut self, text: &str, _: f32) {
+        self.replies.borrow_mut().push(text.to_owned());
+    }
     fn on(&mut self, shell: &mut Shell, event: Event, _: &mut Tx) {
         let mut effects = shell.on(event, self.now.get());
         while let Some(at) = effects
@@ -66,6 +70,7 @@ fn asks_terminals(effect: &Effect) -> bool {
 }
 
 pub struct Window {
+    replies: Rc<RefCell<Vec<String>>>,
     pub rt: Runtime<Screen>,
     heard: Rc<RefCell<Vec<Effect>>>,
     runs: Rc<Cell<&'static str>>,
@@ -110,7 +115,9 @@ impl Window {
         let (heard, tried) = (Rc::default(), Rc::default());
         let runs = Rc::new(Cell::new(NOTHING));
         let now = Rc::new(Cell::new(1000.0));
+        let replies = Rc::default();
         let host = Fake {
+            replies: Rc::clone(&replies),
             now: Rc::clone(&now),
             heard: Rc::clone(&heard),
             runs: Rc::clone(&runs),
@@ -128,6 +135,7 @@ impl Window {
             .tab_visits_controls(true)
             .headless_runtime(size, Env::new(false, 2.0));
         let mut w = Window {
+            replies,
             rt,
             heard,
             runs,
@@ -2602,4 +2610,129 @@ fn nothing_is_drawn_while_nothing_happens() {
     }
     choose(&mut w, words::DELETE);
     rests(&mut w, "a dialog");
+}
+
+#[test]
+fn voice_waits_for_the_review_button_and_preserves_typed_text() {
+    use waja_app::views::voice::Control;
+    for size in [WIDE, (720.0, 480.0)] {
+        let mut w = Window::new(size, vec![]);
+        w.types("พิมพ์ค้าง");
+        w.rt.update(|s, _| {
+            s.voice.available = true;
+            s.voice.ready = true;
+            s.voice.settings.words = "ชีต = Google Sheets\nอื่น = Other".into();
+        });
+        w.settle();
+        w.button("พูดไทย");
+        assert!(w.rt.state.voice.active());
+        w.rt.update(|s, _| {
+            s.control(Control::Release);
+            assert!(s.voice.receive(s.voice.generation, "เปิดชีต".into()));
+        });
+        w.settle();
+        w.rt.click("transcript");
+        w.key(Key::Enter);
+        w.types_anywhere("วันนี้");
+        w.settle();
+        assert!(w.did().is_empty());
+        assert!(w.rt.state.shell.chats().is_empty());
+        w.button("ส่ง");
+        let effects = w.did();
+        let messages: Vec<_> = effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Send {
+                    message: ToWaja::Message { text, hints, .. },
+                    ..
+                } => Some((text, hints)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages.len(), 1);
+        let (text, hints) = messages[0];
+        assert!(text.contains("วันนี้") && text.contains("ชีต"), "{text}");
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].means, "Google Sheets");
+        assert_eq!(w.rt.state.shell.draft(Some(w.shown())), "พิมพ์ค้าง");
+        assert_eq!(w.rt.state.voice.settings.corrected, 1);
+        assert!(!w.rt.state.voice.review());
+    }
+}
+
+#[test]
+fn a_cancelled_or_late_voice_result_cannot_send_or_answer_a_permission_request() {
+    use waja_app::views::voice::Control;
+    let (mut w, slot) = Window::working();
+    w.says(slot, ASK);
+    w.did();
+    w.rt.update(|s, _| {
+        s.voice.available = true;
+        s.voice.ready = true;
+        s.control(Control::Listen);
+        let old = s.voice.generation;
+        s.control(Control::Cancel);
+        s.control(Control::Listen);
+        assert!(!s.voice.receive(old, "ส่งเลย".into()));
+        assert!(s.voice.receive(s.voice.generation, "อนุญาต".into()));
+        assert!(!s.shell.can_send_voice(Some(slot)));
+    });
+    w.settle();
+    w.button("ส่ง");
+    assert!(w.rt.state.voice.review());
+    w.button("ทิ้งข้อความ");
+    assert!(!w.rt.state.voice.review());
+    assert!(w.chat().asks[0].answered.is_none());
+    assert!(w.did().is_empty());
+}
+
+#[test]
+fn voice_reads_a_finished_reply_once_and_skips_the_next_typed_turn() {
+    let mut w = Window::new(WIDE, vec![]);
+    assert!(!w.rt.state.voice.settings.reply);
+    w.rt.state.voice.settings.reply = true;
+    w.act(Action::SendVoice {
+        slot: None,
+        text: "พูด".into(),
+        hints: vec![],
+    });
+    let slot = opened(&w.did());
+    w.says(slot, &session("a1"));
+    w.says(slot, TURN);
+    w.says(slot, r#"{"assistant":{"text":"คำตอบแรก"}}"#);
+    assert!(w.replies.borrow().is_empty());
+    w.says(slot, DONE);
+    assert_eq!(*w.replies.borrow(), ["คำตอบแรก"]);
+    w.act(Action::Type {
+        slot: Some(slot),
+        text: "พิมพ์".into(),
+    });
+    w.act(Action::Send { from: From::Window });
+    w.says(slot, TURN);
+    w.says(slot, r#"{"assistant":{"text":"พิมพ์ตอบ"}}"#);
+    w.says(slot, DONE);
+    assert_eq!(*w.replies.borrow(), ["คำตอบแรก"]);
+}
+
+#[test]
+fn voice_controls_fit_the_window_even_with_the_longest_shortcut() {
+    for size in [WIDE, (720.0, 480.0)] {
+        let mut w = Window::new(size, vec![]);
+        w.rt.update(|s, _| {
+            s.voice.available = true;
+            s.voice.open = true;
+            s.voice.ready = true;
+            s.voice.settings.key = 2;
+            s.voice.settings.rate = 1.25;
+        });
+        w.settle();
+        for name in ["เพิ่ม", "⌃ ⌥ Space", "เร็วขึ้น", "บันทึกคำใบ้", "เลือก Lomasub-open · 299 MB"]
+        {
+            let [x, _, width, _] = w.rt.find_by_role("button", name).unwrap().rect;
+            assert!(
+                width > 0.0 && x >= 0.0 && x + width <= size.0,
+                "{name} at {x} + {width} in {size:?}"
+            );
+        }
+    }
 }

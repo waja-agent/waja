@@ -11,6 +11,7 @@ pub mod still;
 mod sure;
 mod talk;
 pub mod unfit;
+pub mod voice;
 pub mod window;
 mod window_scenes;
 

@@ -11,6 +11,7 @@
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Waja ใช้ไมค์เมื่อคุณกดพูด เพื่อถอดเสียงภาษาไทยบนเครื่องและให้คุณตรวจก่อนส่ง</string>
 <key>NSDocumentsFolderUsageDescription</key><string>Waja ต้องเปิดโฟลเดอร์เอกสารของคุณ เมื่อคุณให้แชททำงานในโฟลเดอร์นั้น</string>
 <key>NSDesktopFolderUsageDescription</key><string>Waja ต้องเปิดโฟลเดอร์เดสก์ท็อปของคุณ เมื่อคุณให้แชททำงานในโฟลเดอร์นั้น</string>
 <key>NSDownloadsFolderUsageDescription</key><string>Waja ต้องเปิดโฟลเดอร์ดาวน์โหลดของคุณ เมื่อคุณให้แชททำงานในโฟลเดอร์นั้น</string>

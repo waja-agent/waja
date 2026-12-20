@@ -16,6 +16,37 @@ pub(super) enum Field {
 }
 
 impl Shell {
+    pub fn can_send_voice(&self, slot: Option<Slot>) -> bool {
+        !self.ends()
+            && self.setup.is_some()
+            && self.missing().is_none()
+            && slot.is_none_or(|id| self.writable(id) && self.chat(id).is_some_and(|chat| chat.asks.is_empty()))
+    }
+
+    pub(super) fn reviewed(
+        &mut self,
+        slot: Option<Slot>,
+        text: String,
+        hints: Vec<waja_protocol::Hint>,
+        way: &mut Way,
+    ) {
+        let slot = match slot {
+            Some(id) => {
+                self.show(id, way);
+                id
+            }
+            None => {
+                self.new_chat(From::Window, None, way);
+                let Some(id) = self.shown else { return };
+                id
+            }
+        };
+        if let Some(chat) = self.chat_mut(slot) {
+            chat.from = From::Window;
+            chat.say_with(text, Some(hints), way);
+        }
+    }
+
     fn text(&self, field: Field) -> &str {
         match field {
             Field::Island => &self.island_draft,

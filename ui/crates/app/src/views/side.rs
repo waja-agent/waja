@@ -38,6 +38,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
                 .child(text(words::TITLE).font(look::HEAD).color(on.ink)),
         )
         .children(pages(s, on, false))
+        .children(s.voice.available.then(|| super::voice::settings_button(on)))
         .child(
             el().px(10.0)
                 .pt(16.0)

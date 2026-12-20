@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::voice::{self, Audio};
 use rune::{
     Align, App, AppHandle, AppSpec, CloseResponse, DesktopPointerKind, DesktopPointerSubscription, DisplayTarget,
     KeyPolicy, NativeDisplayId, OpenUrlError, OverlayHandle, OverlayInput, OverlayOptions, OverlayPlacement,
@@ -22,6 +23,7 @@ use waja_app::port::Port;
 use waja_app::shell::{Action, Event, Shell};
 use waja_app::views::island::{self, IslandScreen, Rect, Told};
 use waja_app::views::unfit::Unfit;
+use waja_app::views::voice::{Control, Voice};
 use waja_app::views::window::{self, Host};
 
 use crate::desk::{Desk, Do, Post};
@@ -40,6 +42,7 @@ const WAKE: WakeKey = WakeKey::new(1);
 
 /// The desk, and the way to the screen.
 struct Glass {
+    audio: Option<Audio>,
     desk: Desk,
     app: AppHandle<Screen>,
     island: OverlayHandle<IslandScreen>,
@@ -124,6 +127,21 @@ pub type Clock = Box<dyn Fn() -> f64>;
 /// The app, ready to run. `waja` is the full path of the program, and `home` the folder that is
 /// written as `~`. The island is there after [`stand`], and [`begin`] gives it the way to `waja`.
 pub fn app(kept: Kept, waja: String, home: String, clock: Clock) -> App<Screen> {
+    build(kept, waja, home, clock, None)
+}
+
+pub fn with_speech(
+    kept: Kept,
+    waja: String,
+    home: String,
+    clock: Clock,
+    root: PathBuf,
+    helper: PathBuf,
+) -> App<Screen> {
+    build(kept, waja, home, clock, Some(Audio::new(root, helper)))
+}
+
+fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Audio>) -> App<Screen> {
     let spec = AppSpec {
         size: WINDOW,
         min_size: Some(SMALLEST),
@@ -135,6 +153,9 @@ pub fn app(kept: Kept, waja: String, home: String, clock: Clock) -> App<Screen> 
         .accessory()
         .tab_visits_controls(true)
         .on_close_request(|s, _| {
+            if s.voice.active() {
+                s.control(Control::Cancel);
+            }
             if glass(s).is_some_and(|(_, glass)| glass.folds()) {
                 CloseResponse::Defer // it closes below the shape
             } else {
@@ -175,8 +196,9 @@ pub fn app(kept: Kept, waja: String, home: String, clock: Clock) -> App<Screen> 
             if let Some((_, glass)) = glass(s) {
                 glass.keep();
             }
-        })
-        .global_shortcut(SHORTCUT, |s, tx| {
+        });
+    if audio.is_none() {
+        app = app.global_shortcut(SHORTCUT, |s, tx| {
             if let Some((shell, glass)) = glass(s)
                 && glass.good
             {
@@ -184,6 +206,7 @@ pub fn app(kept: Kept, waja: String, home: String, clock: Clock) -> App<Screen> 
                 glass.touch(shell, Touch::Shortcut, &now, tx);
             }
         });
+    }
     let handle = app.handle();
     let overlay = OverlaySpec::new("waja-island", NO_NOTCH, island::view)
         .options(OverlayOptions {
@@ -203,13 +226,18 @@ pub fn app(kept: Kept, waja: String, home: String, clock: Clock) -> App<Screen> 
         .poll(island::poll)
         .on_focus(|s, has, tx| s.keys(has, tx));
     let clock: Rc<dyn Fn() -> f64> = clock.into();
-    let screen = IslandScreen::new(NO_NOTCH, false, tell(&handle)).clock(clock.clone());
+    let mut screen = IslandScreen::new(NO_NOTCH, false, tell(&handle)).clock(clock.clone());
+    if audio.is_some() {
+        let handle = handle.clone();
+        screen.microphone = Some(Box::new(move || handle.update(|s, tx| listen(s, tx, false))));
+    }
     let island = app.overlay(overlay, screen);
     let post: Post = {
         let app = handle.clone();
         Arc::new(move |event| app.update(move |s, tx| s.on(event, tx)))
     };
     let glass = Glass {
+        audio,
         desk: Desk::new(post, home.clone()),
         app: handle.clone(),
         island,
@@ -247,7 +275,16 @@ pub fn files(app: &AppHandle<Screen>, files: Files) {
 
 /// The files of the app belong together, so the island comes.
 pub fn stand(app: &AppHandle<Screen>) {
-    app.update_if(|s, _| s.unfit.take().is_some());
+    app.update_if(|s, _| {
+        if !s.voice.available
+            && let Some(host) = s.host.as_deref_mut()
+            && let Some(g) = (host as &mut dyn Any).downcast_mut::<Glass>()
+            && let Some(audio) = &mut g.audio
+        {
+            audio.setup(&g.app, &mut s.voice);
+        }
+        s.unfit.take().is_some()
+    });
     with(app, |shell, glass, _| {
         glass.good = !shell.ends();
         glass.stand();
@@ -303,7 +340,16 @@ fn tell(app: &AppHandle<Screen>) -> island::Tell {
     Box::new(move |told| match told {
         Told::Action(action) => app.update(move |s, tx| s.on(Event::User(action), tx)),
         Told::Touch(touch, current) => {
-            with(&app, move |shell, glass, tx| glass.touch(shell, touch, &current, tx));
+            app.update(move |s, tx| {
+                if matches!(touch, Touch::Escape | Touch::PressOutside) && current == Island::Panel && s.voice.active()
+                {
+                    s.control(Control::Cancel);
+                    s.voice.open = false;
+                }
+                if let Some((shell, g)) = glass(s) {
+                    g.touch(shell, touch, &current, tx);
+                }
+            });
         }
         Told::Keys(has) => with(&app, move |shell, glass, tx| {
             let now = glass.time();
@@ -358,7 +404,67 @@ fn poll(s: &mut Screen, clock: f64, tx: &mut Tx) -> bool {
     s.catches_up() || due
 }
 
+pub(crate) fn listen(s: &mut Screen, tx: &mut Tx, hold: bool) {
+    if s.shell.ends() || s.unfit.is_some() {
+        return;
+    }
+    if s.voice.active() {
+        s.control(Control::Finish);
+        return;
+    }
+    s.control(if hold { Control::Hold } else { Control::Listen });
+    if s.voice.active()
+        && let Some((_, g)) = glass(s)
+    {
+        g.island.update(|island, _| island.meter = Some(Default::default()));
+    }
+    if s.voice.active()
+        && let Some((shell, g)) = glass(s)
+        && !g.app.is_visible()
+        && !matches!(g.now, Island::Ask { .. })
+    {
+        if g.now != Island::Panel {
+            let now = g.now;
+            g.touch(shell, Touch::Shortcut, &now, tx);
+        }
+    } else {
+        wanted(s, tx);
+    }
+}
+
+pub(crate) fn heard(app: &AppHandle<Screen>, generation: u64, event: serde_json::Value) {
+    app.update(move |s, tx| {
+        if generation != s.voice.generation || !s.voice.active() {
+            return;
+        }
+        let finished = voice::update(&mut s.voice, generation, event);
+        let meter = s.voice.meter.clone();
+        if let Some((_, g)) = glass(s) {
+            g.island.update(move |island, _| island.meter = meter);
+        }
+        if finished {
+            s.voice.open = true;
+            wanted(s, tx);
+        }
+    });
+}
+
 impl Host for Glass {
+    fn voice(&mut self, v: &mut Voice, action: Control) {
+        if let Some(audio) = &mut self.audio {
+            audio.control(&self.app, v, action);
+        }
+        if matches!(action, Control::Cancel) {
+            self.island.update(|island, _| island.meter = None);
+        }
+    }
+
+    fn read_back(&mut self, text: &str, rate: f32) {
+        if let Some(audio) = &mut self.audio {
+            audio.read(text, rate);
+        }
+    }
+
     fn on(&mut self, shell: &mut Shell, event: Event, tx: &mut Tx) {
         let now = self.time();
         let all = self.desk.on(shell, event, now);

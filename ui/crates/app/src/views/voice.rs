@@ -1,0 +1,466 @@
+//! Voice has its own editor. A partial, a timeout and a key release can only
+//! change this view. Sending requires the separate review button.
+use super::parts::{self, Kind, lines, small, strong};
+use super::window::Screen;
+use crate::chat::Slot;
+use crate::look::{self, Ground};
+use crate::shell::Action;
+use rune::{El, TextEdit, Tx, col, el, row, text};
+use rune_kit::{ScrollBar, TextArea};
+use waja_protocol::Hint;
+
+pub const KEYS: [&str; 3] = ["alt+space", "alt+shift+space", "ctrl+alt+space"];
+const LABELS: [&str; 3] = ["⌥ Space", "⌥ ⇧ Space", "⌃ ⌥ Space"];
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Model {
+    #[default]
+    Zipformer,
+    Lomasub,
+}
+
+impl Model {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Zipformer => "zipformer",
+            Self::Lomasub => "lomasub",
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Zipformer => "Zipformer Thai · 157 MB",
+            Self::Lomasub => "Lomasub-open · 299 MB",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Options {
+    pub model: Model,
+    pub pause: u64,
+    pub reply: bool,
+    pub rate: f32,
+    pub key: usize,
+    pub words: String,
+    pub trials: u32,
+    pub corrected: u32,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            model: Model::Zipformer,
+            pause: 1500,
+            reply: false,
+            rate: 1.0,
+            key: 0,
+            words: String::new(),
+            trials: 0,
+            corrected: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Control {
+    Listen,
+    Hold,
+    Release,
+    Finish,
+    Cancel,
+    Save,
+    Key(usize),
+    Install(Model),
+    Privacy,
+}
+
+#[derive(Default, Clone)]
+pub struct Meter {
+    pub bars: [f32; 32],
+    pub quiet: f32,
+    pub partial: String,
+    pub finishing: bool,
+    pub live: bool,
+}
+impl Meter {
+    pub fn push(&mut self, level: f32, quiet: f32) {
+        self.bars.rotate_left(1);
+        self.bars[31] = level.clamp(0.0, 1.0).sqrt();
+        self.quiet = quiet.clamp(0.0, 1.0);
+    }
+    pub fn view(&self, on: &Ground) -> El {
+        let status = if self.finishing {
+            "กำลังถอดเสียง…"
+        } else if self.live {
+            "กำลังฟัง"
+        } else {
+            "กำลังเปิดไมค์…"
+        };
+        let wave = row().gap(3.0).h(38.0).items_center().children(
+            self.bars
+                .iter()
+                .map(|v| el().w(4.0).h(2.0 + 34.0 * v).radius(2.0).fill(on.ink)),
+        );
+        col()
+            .gap(5.0)
+            .w_full()
+            .items_center()
+            .child(strong(status, on.ink))
+            .child(wave)
+            .child(
+                row()
+                    .w(220.0)
+                    .h(3.0)
+                    .fill(on.edge)
+                    .child(el().h(3.0).w(220.0 * self.quiet).fill(on.ink)),
+            )
+            .child(lines(&self.partial, on.ink).max_lines(3).wrap_anywhere())
+    }
+}
+
+#[derive(Default)]
+pub struct Voice {
+    pub available: bool,
+    pub open: bool,
+    pub ready: bool,
+    pub busy: bool,
+    pub settings: Options,
+    pub error: Option<String>,
+    pub shortcut_error: bool,
+    pub microphone_error: bool,
+    pub meter: Option<Meter>,
+    pub generation: u64,
+    pub target: Option<Slot>,
+    pub dictionary: TextEdit,
+    original: Option<String>,
+    edit: TextEdit,
+}
+
+impl Voice {
+    pub fn active(&self) -> bool {
+        self.meter.is_some()
+    }
+    pub fn review(&self) -> bool {
+        self.original.is_some()
+    }
+    pub fn receive(&mut self, generation: u64, draft: String) -> bool {
+        if generation != self.generation || !self.active() || draft.trim().is_empty() {
+            return false;
+        }
+        self.meter = None;
+        self.edit = TextEdit::new(&draft);
+        self.original = Some(draft);
+        self.open = true;
+        true
+    }
+    fn discard(&mut self) {
+        self.original = None;
+        self.edit = TextEdit::new("");
+    }
+    fn hints(&self) -> Vec<Hint> {
+        self.settings
+            .words
+            .lines()
+            .filter_map(|line| {
+                let (said, means) = line.split_once('=')?;
+                let (said, means) = (said.trim(), means.trim());
+                (!said.is_empty() && !means.is_empty() && self.edit.text.contains(said)).then(|| Hint {
+                    said: said.into(),
+                    means: means.into(),
+                })
+            })
+            .collect()
+    }
+    fn confirm(&mut self) -> Option<Action> {
+        if self.edit.text.trim().is_empty() || self.edit.is_composing() {
+            return None;
+        }
+        let original = self.original.take()?;
+        let hints = self.hints();
+        let text = std::mem::take(&mut self.edit.text);
+        self.discard();
+        self.settings.trials = self.settings.trials.saturating_add(1);
+        if original != text {
+            self.settings.corrected = self.settings.corrected.saturating_add(1);
+        }
+        self.open = false;
+        Some(Action::SendVoice {
+            slot: self.target,
+            text,
+            hints,
+        })
+    }
+}
+
+impl Screen {
+    pub fn control(&mut self, action: Control) {
+        let v = &mut self.voice;
+        if !v.available {
+            return;
+        }
+        if matches!(action, Control::Listen | Control::Hold) {
+            v.open = true;
+            if v.review() || v.active() || !v.ready || v.busy {
+                return;
+            }
+            v.target = self.shell.shown();
+            v.error = None;
+            v.microphone_error = false;
+            v.generation += 1;
+            v.meter = Some(Meter::default());
+        }
+        if matches!(action, Control::Cancel) {
+            v.generation += 1;
+            v.meter = None;
+        }
+        if let Some(host) = &mut self.host {
+            host.voice(v, action);
+        }
+    }
+    fn send_voice(&mut self, tx: &mut Tx) {
+        if self.shell.can_send_voice(self.voice.target)
+            && let Some(action) = self.voice.confirm()
+        {
+            self.lists = false;
+            self.control(Control::Save);
+            self.act(action, tx);
+            if let Some(slot) = self.shell.shown() {
+                tx.scroll_to_bottom(super::chat::log(slot));
+            }
+        }
+    }
+}
+
+pub fn settings_button(on: &Ground) -> El {
+    parts::button(on, Kind::Plain, "เสียงภาษาไทย")
+        .on_press(|s: &mut Screen| s.voice.open = true)
+        .build()
+}
+pub fn start(s: &Screen, on: &Ground) -> El {
+    parts::button(
+        on,
+        Kind::Plain,
+        if s.voice.review() {
+            "ตรวจข้อความ"
+        } else {
+            "พูดไทย"
+        },
+    )
+    .on_press(|s: &mut Screen| s.control(Control::Listen))
+    .build()
+    .key("voice")
+}
+fn button(on: &Ground, name: impl Into<String>, action: Control) -> El {
+    parts::button(on, Kind::Plain, name)
+        .small()
+        .on_press(move |s: &mut Screen| s.control(action))
+        .build()
+}
+fn group() -> El {
+    row().w_full().items_center().gap(10.0)
+}
+
+fn review(s: &Screen, on: &Ground) -> El {
+    let v = &s.voice;
+    let title = v
+        .target
+        .and_then(|slot| s.shell.chat(slot))
+        .map_or_else(|| "แชทใหม่".into(), crate::card::title);
+    let editor = TextArea::new(&v.edit)
+        .label("ข้อความที่ถอดเสียง")
+        .width(None)
+        .auto_grow(3, 8)
+        .on_edit(|s: &mut Screen| &mut s.voice.edit)
+        .build(&on.kit)
+        .key("transcript")
+        .w_full();
+    let allowed = s.shell.can_send_voice(v.target);
+    let send = parts::button(on, Kind::First, "ส่ง")
+        .off(!allowed || v.edit.text.trim().is_empty())
+        .on_press(Screen::send_voice)
+        .build()
+        .key("send-voice");
+    let discard = parts::button(on, Kind::Plain, "ทิ้งข้อความ")
+        .on_press(|s: &mut Screen| s.voice.discard())
+        .build();
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(strong("ตรวจและแก้ไขก่อนส่ง", on.ink))
+        .child(lines(format!("ส่งไปที่ {title}"), on.mute).truncate())
+        .child(editor)
+        .children(
+            v.hints()
+                .into_iter()
+                .map(|hint| small(format!("เข้าใจว่า {} คือ {}", hint.said, hint.means), on.mute)),
+        )
+        .children((!allowed).then(|| lines("กลับไปตรวจการตั้งค่าหรือคำขออนุญาตก่อน ข้อความนี้จะยังอยู่", on.bad)))
+        .child(group().justify_end().child(discard).child(send))
+}
+
+fn preferences(s: &Screen, on: &Ground) -> El {
+    let v = &s.voice;
+    let opts = &v.settings;
+    let listen = parts::button(on, Kind::First, "เริ่มพูดภาษาไทย")
+        .off(!v.ready || v.busy)
+        .on_press(|s: &mut Screen| s.control(Control::Listen))
+        .build()
+        .key("listen");
+    let models = [Model::Zipformer, Model::Lomasub].map(|model| {
+        let selected = v.ready && opts.model == model;
+        let prefix = if selected { "✓ " } else { "เลือก " };
+        parts::button(on, Kind::Plain, format!("{prefix}{}", model.name()))
+            .small()
+            .off(v.busy || selected)
+            .on_press(move |s: &mut Screen| s.control(Control::Install(model)))
+            .build()
+    });
+    let option = |label: &str, f: fn(&mut Options)| {
+        parts::button(on, Kind::Plain, label)
+            .small()
+            .on_press(move |s: &mut Screen| {
+                f(&mut s.voice.settings);
+                s.control(Control::Save);
+            })
+            .build()
+    };
+    let key = button(on, LABELS[opts.key], Control::Key((opts.key + 1) % KEYS.len()));
+    let words = TextArea::new(&v.dictionary)
+        .label("คำใบ้")
+        .placeholder("ชีต = Google Sheets")
+        .width(None)
+        .auto_grow(2, 5)
+        .on_edit(|s: &mut Screen| &mut s.voice.dictionary)
+        .build(&on.kit);
+    let save = parts::button(on, Kind::Plain, "บันทึกคำใบ้")
+        .small()
+        .off(opts.words == v.dictionary.text)
+        .on_press(|s: &mut Screen| {
+            s.voice.settings.words.clone_from(&s.voice.dictionary.text);
+            s.control(Control::Save);
+        })
+        .build();
+    col()
+        .w_full()
+        .gap(14.0)
+        .child(
+            group()
+                .child(listen)
+                .child(small(format!("หรือกด {} ค้างแล้วปล่อย", LABELS[opts.key]), on.ink)),
+        )
+        .child(lines("แตะครั้งเดียวแล้วพูดจนจบ ระบบจะแสดงข้อความให้แก้ก่อนกดส่งทุกครั้ง", on.mute))
+        .child(el().w_full().h(1.0).fill(on.edge))
+        .child(strong("โมเดลถอดเสียง", on.ink))
+        .child(small(
+            if v.busy {
+                "กำลังตรวจสอบหรือดาวน์โหลดโมเดล…"
+            } else {
+                "รองรับภาษาไทยเท่านั้น เมื่อเลือกโมเดลที่ยังไม่มี แอปจะดาวน์โหลดมาเก็บบนเครื่อง"
+            },
+            on.mute,
+        ))
+        .child(group().children(models))
+        .child(el().w_full().h(1.0).fill(on.edge))
+        .child(
+            group()
+                .child(strong("หยุดเมื่อเงียบ", on.ink))
+                .child(option("ลด", |o| o.pause = (o.pause - 500).max(500)))
+                .child(small(format!("{:.1} วินาที", opts.pause as f32 / 1000.0), on.ink))
+                .child(option("เพิ่ม", |o| o.pause = (o.pause + 500).min(5000)))
+                .child(el().w(16.0))
+                .child(strong("เปลี่ยนปุ่มพูด", on.ink))
+                .child(key),
+        )
+        .children(
+            v.shortcut_error
+                .then(|| lines("ปุ่มลัดนี้ใช้ไม่ได้ ลองเปลี่ยนปุ่มหรือกดเริ่มพูด", on.bad)),
+        )
+        .child(
+            group()
+                .child(strong("อ่านคำตอบ", on.ink))
+                .child(option(
+                    if opts.reply {
+                        "เปิดอยู่"
+                    } else {
+                        "ปิดอยู่"
+                    },
+                    |o| o.reply = !o.reply,
+                ))
+                .child(option("ช้าลง", |o| o.rate = (o.rate - 0.25).max(0.75)))
+                .child(small(format!("{}×", opts.rate), on.ink))
+                .child(option("เร็วขึ้น", |o| {
+                    o.rate = (o.rate + 0.25).min(1.5)
+                })),
+        )
+        .child(el().w_full().h(1.0).fill(on.edge))
+        .child(
+            group()
+                .child(strong("คำใบ้", on.ink))
+                .child(small("หนึ่งคู่ต่อบรรทัด เช่น ชีต = Google Sheets", on.mute).grow(1.0))
+                .child(save),
+        )
+        .child(words.key("voice-words").w_full())
+        .child(small(
+            format!(
+                "ส่งด้วยเสียง {} ครั้ง  ·  แก้ก่อนส่ง {} ครั้ง  ·  เก็บเฉพาะจำนวน",
+                opts.trials, opts.corrected
+            ),
+            on.mute,
+        ))
+}
+
+pub fn page(s: &Screen, on: &Ground) -> El {
+    let v = &s.voice;
+    let back = parts::button(
+        on,
+        Kind::Plain,
+        if v.active() {
+            "ยกเลิก"
+        } else {
+            "กลับ"
+        },
+    )
+    .on_press(|s: &mut Screen| {
+        if s.voice.active() {
+            s.control(Control::Cancel);
+        }
+        s.voice.open = false;
+    })
+    .build();
+    let body = if let Some(meter) = &v.meter {
+        col()
+            .w_full()
+            .gap(18.0)
+            .items_center()
+            .child(meter.view(on))
+            .child(button(on, "หยุดและตรวจข้อความ", Control::Finish))
+    } else if v.review() {
+        review(s, on)
+    } else {
+        preferences(s, on)
+    };
+    let content = col()
+        .w_full()
+        .max_w(680.0)
+        .gap(18.0)
+        .padding(24.0)
+        .child(
+            group()
+                .child(text("เสียงภาษาไทย").font(look::HEAD).color(on.ink).grow(1.0))
+                .child(back),
+        )
+        .child(lines("ถอดเสียงบนเครื่อง ไม่บันทึกเสียง ไมค์ทำงานเฉพาะตอนฟัง", on.mute))
+        .children(v.error.as_ref().map(|why| lines(why, on.bad)))
+        .children(
+            v.microphone_error
+                .then(|| button(on, "เปิดการตั้งค่าไมโครโฟน", Control::Privacy)),
+        )
+        .child(body);
+    col()
+        .key("voice-page")
+        .w_full()
+        .h_full()
+        .items_center()
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .child(content)
+        .scroll_bar_styled(on.bar())
+}

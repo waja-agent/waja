@@ -129,6 +129,8 @@ pub struct IslandScreen {
     pub ready: bool,
     pub called: bool,
     pub covers: bool,
+    pub microphone: Option<Box<dyn Fn()>>,
+    pub meter: Option<super::voice::Meter>,
     /// What is typed in the panel. Nothing that arrives changes it, but for [`took`](Self::took).
     pub draft: TextEdit,
     /// The width and height of the notch, or of what stands for it.
@@ -162,6 +164,8 @@ impl IslandScreen {
             ready: false,
             called: false,
             covers: false,
+            microphone: None,
+            meter: None,
             draft: TextEdit::new(""),
             notch,
             real_notch,
@@ -507,6 +511,9 @@ pub fn on_key(s: &mut IslandScreen, event: &KeyEvent, tx: &mut Tx) -> bool {
     still::stray_key(s, event, tx);
     let asks = matches!(s.now, Island::Ask { .. });
     let panel = s.now == Island::Panel;
+    if panel && s.meter.is_some() && matches!(event.key, Key::Text(_)) {
+        return true;
+    }
     match &event.key {
         Key::Escape => s.touch(Touch::Escape),
         Key::Tab if asks && !s.takes_keys() => s.touch(Touch::Stray), // no button gets the ring by accident
@@ -956,6 +963,25 @@ impl Body<'_> {
 
     fn panel(&self, panel: &Panel) -> El {
         let on = self.on;
+        if let Some(meter) = &self.s.meter {
+            let cancel =
+                parts::button(on, Kind::Plain, "ยกเลิก").on_press(|s: &mut IslandScreen| s.touch(Touch::Escape));
+            let stop = parts::button(on, Kind::First, "หยุดและตรวจข้อความ")
+                .off(meter.finishing)
+                .on_press(|s: &mut IslandScreen| {
+                    if let Some(f) = &s.microphone {
+                        f();
+                    }
+                });
+            return col().w_full().gap(12.0).child(meter.view(on)).child(
+                row()
+                    .w_full()
+                    .justify_end()
+                    .gap(8.0)
+                    .child(cancel.build())
+                    .child(stop.build()),
+            );
+        }
         let to = col()
             .grow(1.0)
             .w(0.0)
@@ -1009,7 +1035,22 @@ impl Body<'_> {
         let open = parts::button(on, Kind::Plain, words::OPEN_APP)
             .icon(&icons::GROW)
             .on_press(|s: &mut IslandScreen| s.act(Action::Page(Page::Chat)));
-        body.child(row().w_full().justify_end().child(open.build().key("open-app")))
+        let mic = self.s.microphone.as_ref().map(|_| {
+            parts::button(on, Kind::Plain, "พูดไทย")
+                .on_press(|s: &mut IslandScreen| {
+                    if let Some(f) = &s.microphone {
+                        f();
+                    }
+                })
+                .build()
+        });
+        body.child(
+            row()
+                .w_full()
+                .justify_end()
+                .children(mic)
+                .child(open.build().key("open-app")),
+        )
     }
 
     fn field(&self) -> El {

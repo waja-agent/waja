@@ -69,6 +69,9 @@ pub struct Chat {
     pub broken: bool,
     /// The project folders at and above `cwd`, as far as they were asked for.
     pub folders: Vec<FolderItem>,
+    spoken: Vec<u64>,
+    reading: bool,
+    pub(crate) read_back: Option<String>,
     program: Program,
     /// Whether something was left running in the terminals of its program, as far as that is known.
     left: bool,
@@ -162,6 +165,9 @@ impl Chat {
             copied: false,
             broken: false,
             folders: vec![],
+            spoken: vec![],
+            reading: false,
+            read_back: None,
             program: Program::None,
             left: false,
             look: None,
@@ -272,11 +278,18 @@ impl Chat {
     }
 
     pub(crate) fn say(&mut self, text: String, way: &mut Way) {
+        self.say_with(text, None, way);
+    }
+
+    pub(crate) fn say_with(&mut self, text: String, voice: Option<Vec<waja_protocol::Hint>>, way: &mut Way) {
         self.turns_to(way.now);
         self.trouble = None;
         let id = way.number();
         self.items.say(id, text.clone());
-        let hints = vec![];
+        if voice.is_some() {
+            self.spoken.push(id);
+        }
+        let hints = voice.unwrap_or_default();
         self.waiting.push(ToWaja::Message { id, text, hints });
     }
 
@@ -534,6 +547,9 @@ impl Chat {
             }
             FromWaja::Assistant { text } => {
                 self.answers();
+                if self.reading {
+                    self.read_back = Some(text.clone());
+                }
                 self.items.whole(text);
             }
             FromWaja::Usage(_) => {
@@ -608,6 +624,8 @@ impl Chat {
         if self.work != Work::Idle {
             self.end(now); // no turn begins within another
         }
+        self.reading = false;
+        self.read_back = None;
         self.past.goes_on();
         if let Some(first) = self.program.begins(why) {
             self.takes(first);
@@ -636,6 +654,7 @@ impl Chat {
 
     fn end(&mut self, now: f64) {
         let unread = self.program.ends();
+        self.spoken.retain(|id| !unread.contains(id));
         self.items.mark(unread, Sent::Lost);
         self.used = now;
         self.past.settles();
@@ -644,6 +663,8 @@ impl Chat {
 
     /// A turn takes a message.
     fn takes(&mut self, number: u64) {
+        self.reading |= self.spoken.contains(&number);
+        self.spoken.retain(|id| *id != number);
         self.items.mark([number], Sent::Read);
         self.past.takes(number);
     }

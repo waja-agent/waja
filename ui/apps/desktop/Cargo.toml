@@ -25,3 +25,4 @@ rune.workspace = true
 serde_json.workspace = true
 waja-app = { path = "../../crates/app" }
 waja-protocol.workspace = true
+rune-speech.workspace = true

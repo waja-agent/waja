@@ -485,6 +485,11 @@ impl Shell {
             Action::Type { slot, text } => self.types(slot.map_or(Field::New, Field::Chat), text, way),
             Action::TypeIsland { text } => self.types(Field::Island, text, way),
             Action::Send { from } => self.send(from, way),
+            Action::SendVoice { slot, text, hints } => {
+                if self.can_send_voice(slot) && !text.trim().is_empty() {
+                    self.reviewed(slot, text, hints, way);
+                }
+            }
             Action::SendAgain { slot, id } => {
                 if let Some(chat) = self.writable_mut(slot) {
                     chat.say_again(id, way);

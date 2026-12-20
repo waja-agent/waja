@@ -84,7 +84,7 @@ fn incoming(what: &Incoming) -> Option<&'static str> {
 fn user(action: &Action) -> Option<&'static str> {
     Some(match action {
         Action::Type { .. } | Action::TypeIsland { .. } => return None,
-        Action::Send { .. } => "send",
+        Action::Send { .. } | Action::SendVoice { .. } => "send",
         Action::SendAgain { .. } => "send again",
         Action::NewChat { .. } => "new chat",
         Action::Pick { .. } => "pick",

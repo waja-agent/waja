@@ -78,6 +78,10 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     if let Some([x, y, width, height]) = kept.window {
         all["window"] = json!({ "x": x, "y": y, "width": width, "height": height });
     }
+    store(path, &all)
+}
+
+pub(crate) fn store(path: &Path, all: &Value) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
     }

@@ -4,7 +4,7 @@ Waja is a Rust coding agent for the terminal and Mac desktop. A model can run co
 
 ## Status
 
-The [kernel](docs/p1-results.md) and [Mac app](docs/m1-results.md) have run real tasks with LiteLLM. The browser build uses sample data. Voice input is planned for M2.
+The [kernel](docs/p1-results.md) and [Mac app](docs/m1-results.md) have run real tasks with LiteLLM. The browser build uses sample data. The Mac app supports [on-device Thai dictation](docs/m2-speech.md) with an editable draft and a separate Send button.
 
 Verified:
 
@@ -12,7 +12,7 @@ Verified:
 - A turn with several tool calls runs end to end and resumes, in an offline test (`a_turn_with_several_tool_calls_runs_end_to_end_and_resumes`).
 - The `anthropic` and `gemini` providers pass their offline tests.
 - Release build, macOS arm64: 5.9 MB binary, about 8.5 MB peak memory and about 6 ms per start for `waja help` (the first start after a build took 0.52 s).
-- The P1 suite passed on Linux aarch64 in a container with Rust 1.100.1. The latest M1 changes were tested on macOS arm64.
+- The P1 suite passed on Linux aarch64 in a container with Rust 1.100.1. The desktop voice feature was tested on macOS arm64.
 
 Open:
 
@@ -35,19 +35,27 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && ca
 
 ## Mac app
 
-Build on Apple silicon with macOS 15 or later. The app includes its own copy of `waja`. Run the script from the repository root with the app closed.
+Build on Apple silicon with macOS 15 or later. The app includes `waja` and the `waja-speech` helper. Run the script from the repository root with the app closed.
 
 ```bash
 ui/scripts/bundle.sh
 open ui/target/Waja.app
 ```
 
-The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signing identity to sign both executables with the hardened runtime. The app and CLI share the same Waja home. The [Rune](https://github.com/anomalyco/rune) interface runs a separate `waja --isolated pipe 2` process per active chat. The app leaves `SSH_AUTH_SOCK` out of its environment, so the shell cannot use keys from your SSH agent.
+The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signing identity to sign the app and both helpers with the hardened runtime. The app and CLI share the same Waja home. The [Rune](https://github.com/anomalyco/rune) interface runs a separate `waja --isolated pipe 2` process per active chat. The app leaves `SSH_AUTH_SOCK` out of its environment, so the shell cannot use keys from your SSH agent.
 
-1. Click the island at the top of the screen or press Option+Space. Select a provider, model and working folder on first use. Enter a key in the app if needed.
+1. Click the island at the top of the screen. Select a provider, model and working folder on first use. Enter a key in the app if needed.
 2. Type a task and press Enter. Read the command and working folder before approving it. Choose **อนุญาตครั้งนี้** to allow a single request. You can also use Tab and Enter to choose a button. Enter in a text field never approves a command. The app can ask about every command. See [what the model can reach](#what-the-model-can-reach).
 3. Open the full window for chat history, settings and pending questions. Closing the window leaves the island running. Quit from the menu bar to end the app.
 4. To continue in a terminal, open the chat menu and choose **เปิดในเทอร์มินัล** and **คัดลอกคำสั่ง**. Review the copied command and paste it in a terminal. It changes to the chat folder and resumes the same chat. **The terminal runs commands without asking for approval.**
+
+### Thai dictation
+
+Open **เสียงภาษาไทย**, choose Zipformer Thai (157 MB) or Lomasub-open (299 MB), and allow the microphone when you first press **เริ่มพูดภาษาไทย**. Tap Option+Space for automatic silence detection, or hold it while speaking. Review the text, then click **ส่ง** to send it. Speech cannot approve commands. The optional Thai reply voice starts off.
+
+Recordings stay in memory in the helper. The chat receives the reviewed text and any matching word hints. The app keeps models under `~/Library/Application Support/Waja/Models` and voice preferences, the dictionary and aggregate correction counts in `voice.json` beside that directory.
+
+The bundle script verifies the native sherpa-onnx archive. For direct Cargo builds and offline UI tests on Apple silicon, prepare that archive first and set `export SHERPA_ONNX_LIB_DIR="$(ui/scripts/speech-native.sh)"` from the repository root. Cache dependencies with `(cd ui && cargo fetch --locked)` before going offline.
 
 ## Browser demo
 

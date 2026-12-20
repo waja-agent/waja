@@ -420,6 +420,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32) -> El {
         .fill(on.field)
         .border(line, edge)
         .child(area.key(FIELD).grow(1.0).w(0.0))
+        .children(s.voice.available.then(|| super::voice::start(s, on)))
         .child(send);
     foot(field, Some(if works { words::QUEUES } else { words::SEND_KEYS }))
 }

@@ -1054,6 +1054,9 @@ impl Draw<'_> {
     /// Whether the key that opens the island could be had. A web page has none.
     fn shortcut(&self) -> Option<El> {
         let on = self.on;
+        if self.s.voice.available {
+            return Some(super::voice::settings_button(on));
+        }
         let works = self.s.shortcut.as_ref()?;
         let says = match works {
             Ok(()) => vec![lines(words::SHORTCUT_WORKS, on.ink)],

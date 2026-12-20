@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes ui/target/Waja.app: the app, with `waja` in Contents/Helpers/. Both are built in release and
+# Makes ui/target/Waja.app: the app, with `waja` and `waja-speech` in Contents/Helpers/. All are built in release and
 # signed, ad-hoc unless WAJA_SIGN names a certificate. Nothing of the certificate is kept in a file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,7 +11,9 @@ version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
 [ -n "$version" ] || { echo "no version in ui/Cargo.toml" >&2; exit 1; }
 
 (cd "$root" && cargo build --release -p waja-cli)
-cargo build --release -p waja-desktop --target-dir target
+SHERPA_ONNX_LIB_DIR="$(scripts/speech-native.sh)"
+export SHERPA_ONNX_LIB_DIR
+cargo build --release -p waja-desktop -p waja-speech --target-dir target
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -29,6 +31,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 sed "s/@VERSION@/$version/g" apps/desktop/Info.plist >"$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
+cp target/release/waja-speech "$app/Contents/Helpers/waja-speech"
 cp target/release/Waja "$app/Contents/MacOS/Waja"
 cp "$root/target/release/waja" "$app/Contents/Helpers/waja"
 cp "$work/icon.icns" "$app/Contents/Resources/icon.icns"
@@ -37,7 +40,8 @@ cp "$work/icon.icns" "$app/Contents/Resources/icon.icns"
 options=()
 [ "$sign" = "-" ] || options=(--options runtime)
 codesign --force --sign "$sign" ${options[@]+"${options[@]}"} "$app/Contents/Helpers/waja"
-codesign --force --sign "$sign" ${options[@]+"${options[@]}"} "$app"
+codesign --force --sign "$sign" ${options[@]+"${options[@]}"} --entitlements apps/desktop/audio.entitlements "$app/Contents/Helpers/waja-speech"
+codesign --force --sign "$sign" ${options[@]+"${options[@]}"} --entitlements apps/desktop/audio.entitlements "$app"
 codesign --verify --deep --strict "$app"
 
 echo "Waja.app is at $app"

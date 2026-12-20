@@ -70,6 +70,12 @@ pub enum Action {
     Send {
         from: From,
     },
+    /// The review button alone constructs this. Never enters the approval path.
+    SendVoice {
+        slot: Option<Slot>,
+        text: String,
+        hints: Vec<waja_protocol::Hint>,
+    },
     /// Sends a lost message again.
     SendAgain {
         slot: Slot,

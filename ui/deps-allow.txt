@@ -6,3 +6,6 @@ serde
 serde_json
 waja-protocol
 wasm-bindgen
+cpal
+sherpa-onnx
+rune-speech

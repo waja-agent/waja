@@ -30,6 +30,7 @@ pub(super) const NARROW: f32 = 820.0;
 
 /// What the window knows.
 pub struct Screen {
+    pub voice: super::voice::Voice,
     pub shell: Shell,
     /// `look.of(cx.system_dark())` is the one to draw with.
     pub look: Looks,
@@ -77,6 +78,8 @@ pub trait Host: Any {
 
     /// The user wants an app that could not be used to be tried again.
     fn tries_again(&mut self) {}
+    fn voice(&mut self, _: &mut super::voice::Voice, _: super::voice::Control) {}
+    fn read_back(&mut self, _: &str, _: f32) {}
 }
 
 /// What stands in place of the window. Only a picture has something there.
@@ -208,6 +211,7 @@ impl Screen {
     /// `home` is the folder that is written as `~`.
     pub fn new(shell: Shell, home: String, host: Option<Box<dyn Host>>) -> Screen {
         Screen {
+            voice: super::voice::Voice::default(),
             shell,
             look: Looks::default(),
             picture: Picture::None,
@@ -238,6 +242,14 @@ impl Screen {
 
     /// Takes in what happened, also what the user does in the window.
     pub fn on(&mut self, event: Event, tx: &mut Tx) {
+        let done = match &event {
+            Event::Incoming {
+                slot,
+                what: Incoming::Message(FromWaja::Done {}),
+            } => Some(*slot),
+            _ => None,
+        };
+        let onboarding = self.shell.leads() && self.shell.missing().is_some();
         let from = match &event {
             Event::Incoming { slot, what } => Some((*slot, News::of(what), self.failed(*slot))),
             _ => None,
@@ -250,6 +262,17 @@ impl Screen {
         let (page, shown, row) = (self.shell.page(), self.shell.shown(), side::shown_row(self));
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
+        }
+        if let Some(slot) = done
+            && self.voice.settings.reply
+            && !self.voice.active()
+            && let Some(answer) = self.shell.chat(slot).and_then(|c| c.read_back.as_deref())
+            && let Some(host) = self.host.as_mut()
+        {
+            host.read_back(answer, self.voice.settings.rate);
+        }
+        if onboarding && self.voice.available && self.shell.knows_setup() && self.shell.missing().is_none() {
+            self.voice.open = true;
         }
         self.goes_on(&stage, by_user, tx);
         self.comes_to_ask();
@@ -482,20 +505,24 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     cx.help_look(look.window.help(cx.window_size().0));
     let narrow = cx.window_size().0 < NARROW;
     let on = &look.window;
-    let page = match s.shell.page() {
-        Page::Chat if narrow && s.lists => side::lists(s, look, cx.system_dark()),
-        Page::Chat => chat::page(s, look, cx.system_dark(), cx.window_size(), narrow),
-        Page::Needs => needs::page(s, look, cx.window_size().0),
-        Page::Setup => setup::page(s, cx.system_dark(), cx.window_size().0, narrow),
-    };
-    let page = col().key("page").grow(1.0).child(page);
-    let all = if narrow {
-        col().child(side::top(s, look)).child(page.w_full().min_h(0.0))
+    let all = if s.voice.open {
+        super::voice::page(s, on)
     } else {
-        let side = side::side(s, look, cx.system_dark());
-        row().child(side).child(page.w(0.0).h_full())
+        let page = match s.shell.page() {
+            Page::Chat if narrow && s.lists => side::lists(s, look, cx.system_dark()),
+            Page::Chat => chat::page(s, look, cx.system_dark(), cx.window_size(), narrow),
+            Page::Needs => needs::page(s, look, cx.window_size().0),
+            Page::Setup => setup::page(s, cx.system_dark(), cx.window_size().0, narrow),
+        };
+        let page = col().key("page").grow(1.0).child(page);
+        let all = if narrow {
+            col().child(side::top(s, look)).child(page.w_full().min_h(0.0))
+        } else {
+            let side = side::side(s, look, cx.system_dark());
+            row().child(side).child(page.w(0.0).h_full())
+        };
+        all.w_full().h_full()
     };
-    let all = all.w_full().h_full();
     let mut over = vec![];
     sure::menu(s, on, &mut over);
     sure::dialog(s, on, &mut over);
@@ -517,6 +544,10 @@ pub fn poll(s: &mut Screen, _: f64, tx: &mut Tx) -> bool {
 
 /// The keys that nothing in the window has taken.
 fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.voice.active() && event.key == rune::Key::Escape {
+        s.control(super::voice::Control::Cancel);
+        return true;
+    }
     still::stray_key(s, event, tx);
     false
 }

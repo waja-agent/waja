@@ -32,11 +32,29 @@ fn main() {
     let settings = library.join("Application Support/Waja/settings.json");
     let kept = keep::read(&settings, &format!("{home}/Waja"));
     let named = std::env::var_os("WAJA_PROGRAM").map(PathBuf::from);
-    let program = program(&std::env::current_exe().unwrap_or_default(), named);
+    let executable = std::env::current_exe().unwrap_or_default();
+    let program = program(&executable, named);
     let began = Instant::now();
     let clock = Box::new(move || began.elapsed().as_secs_f64());
     let has_home = !home.is_empty();
-    let app = overlay::app(kept, program.display().to_string(), home, clock).args([]);
+    let helper = if cfg!(debug_assertions) && executable.with_file_name("waja-speech").is_file() {
+        executable.with_file_name("waja-speech")
+    } else {
+        executable
+            .ancestors()
+            .nth(2)
+            .unwrap_or(Path::new(""))
+            .join("Helpers/waja-speech")
+    };
+    let app = overlay::with_speech(
+        kept,
+        program.display().to_string(),
+        home,
+        clock,
+        library.join("Application Support/Waja"),
+        helper,
+    )
+    .args([]);
 
     let handle = app.handle();
     let log = Log::new(library.join("Logs/Waja.log"));
