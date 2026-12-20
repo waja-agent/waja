@@ -101,6 +101,7 @@ pub struct Shell {
     providers: Vec<ProviderItem>,
     /// `None` until they were told for the provider as it is now.
     models: Option<Vec<String>>,
+    windows: BTreeMap<String, u64>,
     /// Why a step of the setup was not done.
     setup_note: Option<(Step, String)>,
     /// The folder that is being made, for the settings.
@@ -142,6 +143,7 @@ impl Shell {
             strange: Places::new(),
             providers: vec![],
             models: None,
+            windows: BTreeMap::new(),
             setup_note: None,
             makes: None,
             settles: None,
@@ -264,6 +266,10 @@ impl Shell {
         &self.providers
     }
 
+    pub(crate) fn window(&self, sample: &waja_protocol::Sample) -> Option<u64> {
+        self.setup().filter(|setup| setup.provider == sample.provider)?;
+        self.windows.get(&sample.model).copied()
+    }
     /// The models of the provider. Empty until they were told.
     pub fn models(&self) -> &[String] {
         self.models.as_deref().unwrap_or_default()
@@ -494,6 +500,7 @@ impl Shell {
 
     fn act(&mut self, action: Action, way: &mut Way) {
         match action {
+            Action::CopyText(text) => way.effects.push(Effect::Copy(text)),
             Action::LoadModels => {
                 if self.models.is_none()
                     && !self.calls.asks(Question::Models)

@@ -57,6 +57,7 @@ pub enum Action {
     SetPermission(waja_protocol::PermissionMode),
     SetLanguage(crate::language::Language),
     LoadModels,
+    CopyText(String),
     /// An explicit edit to the mode or local attachments of one window draft.
     Compose {
         slot: Option<Slot>,

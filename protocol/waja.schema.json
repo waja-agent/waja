@@ -1,6 +1,20 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "sample": {
+      "type":"object", "required":["provider","model","kind","ms","decode_ms"],
+      "description":"One completed model stream. Input includes cache, output includes reasoning. Missing counters mean unreported. Tools are names only. Parts are relative byte weights for the prompt estimate. Worker numbers are supervisor step IDs local to this turn.",
+      "properties":{
+        "provider":{"type":"string"}, "model":{"type":"string"}, "effort":{"type":"string"},
+        "kind":{"enum":["chat","review","approval"]},
+        "ms":{"type":"integer"}, "decode_ms":{"type":"integer"},
+        "input":{"type":"integer"}, "output":{"type":"integer"},
+        "cached":{"type":"integer"}, "reasoning":{"type":"integer"},
+        "parts":{"type":"object","description":"Relative nonnegative sizes by prompt category."},
+        "tools":{"type":"array","items":{"type":"string"}},
+        "worker":{"type":"integer"}, "parent":{"type":"integer"}, "depth":{"type":"integer"}, "role":{"type":"string"}
+      }
+    },
     "permission_settings": {
       "description":"Session startup settings supplied by the trusted host via pipe 2, never model input.",
       "type":"object",
@@ -117,7 +131,7 @@
         { "required": ["read"], "properties": { "read": {
           "description": "The model got the message that was queued with this id.",
           "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } } },
-        { "required": ["usage"], "properties": { "usage": { "type": "object" } } },
+        { "required": ["usage"], "properties": { "usage": { "type": "object", "properties":{"waja":{"$ref":"#/$defs/sample"}} } } },
         { "required": ["done"], "properties": { "done": { "type": "object" } } },
         { "required": ["error"], "properties": { "error": {
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
@@ -169,7 +183,8 @@
         { "required": ["assistant"], "properties": { "assistant": {
           "type": "object", "required": ["text"], "properties": {
             "text": { "type": "string" },
-            "worked_ms": { "type": "integer", "description": "Elapsed time in nonnegative milliseconds of the completed tool-using turn ending in this answer, when recorded." }
+            "worked_ms": { "type": "integer", "description": "Elapsed time in nonnegative milliseconds of the completed turn ending in this answer, when recorded." },
+            "samples":{"type":"array","items":{"$ref":"#/$defs/sample"}}
           } } } },
         { "required": ["step"], "properties": { "step": {
           "type": "object", "required": ["tool", "text", "output"],
@@ -199,7 +214,7 @@
             "title": { "type": "string" },
             "cwd": { "type": "string" },
             "items": { "type": "array", "items": { "$ref": "#/$defs/item" } } } } } },
-        { "required": ["models"], "properties": { "models": {
+        { "required": ["models"], "properties": { "windows":{"type":"object","description":"Advertised positive context capacities by model ID."}, "models": {
           "type": "array", "items": { "type": "string" } } } },
         { "required": ["providers"], "properties": { "providers": {
           "type": "array", "items": {

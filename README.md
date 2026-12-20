@@ -73,6 +73,13 @@ During multistep tasks the lead agent can send short updates alongside [live com
 
 When the agent finishes, [**Worked for …**](ui/shots/window-recap-dark.png) folds the activity above the final answer. Click it to [review the steps](ui/shots/window-log-dark.png). If you scrolled up to read, the activity stays open. Older conversations without timing data show **Work details**.
 
+Click the model, elapsed time and **tok/s** under an answer to inspect that turn. Click the counter at the top right for the [Context panel](ui/shots/window-context-dark.png) across the chat. Switch between Added, Total and Cache for the latest 40 lead requests. **Raw** shows the call history and lets you copy its metrics as JSON.
+
+- **Context** shows the latest lead input against the capacity advertised by the provider. The category split estimates how the prompt was divided. It uses relative text and tool sizes and a fixed weight for each image. Cache hit is the fraction of input tokens served from cache across lead requests reporting both counts.
+- **Session total** sums input and output for recorded requests, including workers, corrections, reviews and permission checks. Repeated context counts again on each call. Cached input and reasoning output are already included. A dash indicates missing data and ≥ marks a partial total.
+- **Speed** divides generated tokens by time spent streaming, using full request time for buffered replies and hidden reasoning. The footer measures the lead. Team rows combine generation times across calls, including each worker’s reviews. The elapsed time under the answer also includes tool execution and waits.
+- Expand an agent to see model calls and requested tool names. A request may have been denied. Check the activity log for execution status. Only completed turns with a saved answer retain these metrics after reopening.
+
 In a wide window, choose [Agents](ui/shots/window-agents-dark.png) for one assistant or [Create team](ui/shots/window-team-dark.png) for a team. Add the task below the editable team line and press **Send**. The choice applies to this message. Removing the team line leaves an ordinary chat message. [Tools](ui/shots/window-abilities-dark.png) offers searchable prompt templates. The plus sign beside a template adds it to your favorites. Under **Appearance** you can change the theme and hide the chat wallpaper. Favorites and appearance choices last until the app quits.
 
 Open the [+ menu](ui/shots/window-add-dark.png) for quick prompts, pictures and files, or drop files onto the chat. Review the list and remove unwanted items before pressing Send. Waja reads up to 8 regular files on submission (8 MiB total, including up to 256 KiB of UTF-8 text). It sends text and PNG, JPEG, GIF or WebP images to the provider as part of the chat and keeps them in the conversation history. Images require a compatible model. Other binary files are referenced by local path, which the provider will see. Only attach material you intend to share.
@@ -242,6 +249,8 @@ For a program that drives Waja, `waja --isolated pipe` reads from piped input an
 ## For a front end
 
 A program that shows Waja to a person (an app, a web page) starts it as a child process and talks to it in JSON lines, one message per line, over stdin and stdout. This is protocol version 2.
+
+The optional `usage.waja` object describes one model stream. Worker IDs and parent IDs refer to supervisor steps within the turn. A saved answer carries these records in `assistant.samples` alongside `worked_ms`. The measurements contain no prompt text, tool arguments or results. Clients can use the optional `windows` map next to `models` in the models query to resolve a context limit.
 
 ```bash
 waja --isolated pipe 2 approve=changes          # a new chat

@@ -677,3 +677,60 @@ pub fn settings_key(s: &mut Screen) {
     let p = set_up(s, Done::Folder, Some(Ok(MODELS)));
     p.s.set_up.open = Some(Step::Key);
 }
+
+pub fn context(s: &mut Screen) {
+    let mut p = begin(s, vec![kept("c1", "สรุปยอดเดือนเมษายน", FOLDER, false)]);
+    p.pick("c1", "");
+    let asks = p.act(Action::LoadModels);
+    p.answer(
+        &asks,
+        "models",
+        r#"{"models":["agilis-1"],"windows":{"agilis-1":524288}}"#,
+    );
+    p.send("ตรวจยอดเดือนเมษายน แล้วเทียบกับเป้าหมาย");
+    p.says(
+        r#"{"session":{"id":"c1","protocol":2,"features":["approve","queue"]}}
+        {"turn":{"why":"message"}}
+        {"step":{"id":1,"state":"running","tool":"terminal","text":"cat april.txt"}}
+        {"step":{"id":1,"state":"ok","took":0.3,"output":"35, 8, 12"}}"#,
+    );
+    for (i, n) in [24612, 25551, 25681, 25766, 26043, 27141, 27407, 28010]
+        .into_iter()
+        .enumerate()
+    {
+        let sample = waja_protocol::Sample {
+            model: "agilis-1".into(),
+            provider: "litellm".into(),
+            effort: "high".into(),
+            kind: "chat".into(),
+            ms: 3150,
+            decode_ms: 2000,
+            input: Some(n),
+            output: Some(213),
+            cached: Some(if i == 0 { 0 } else { 24000 }),
+            parts: [
+                ("skills", 18000),
+                ("catalog", 5800),
+                ("shell", 2000),
+                ("messages", 1500),
+                ("system", 650),
+                ("context", 60),
+            ]
+            .map(|(k, v)| (k.into(), v))
+            .into(),
+            tools: if i == 7 { vec![] } else { vec!["terminal".into()] },
+            ..Default::default()
+        };
+        p.says(&format!(r#"{{"usage":{{"waja":{}}}}}"#, sample.value()));
+    }
+    p.says(r#"{"assistant":{"text":"เดือนเมษายนทำได้ **55 หน่วย** เกินเป้าหมาย 5 หน่วย หรือ 10% ครับ\n\n| ยอดรวม | เป้าหมาย | ส่วนต่าง |\n| --- | --- | --- |\n| 55 | 50 | +5 |\n\nผมตรวจยอดจากไฟล์ april.txt แล้วเทียบกับ targets.txt ครับ"}}"#);
+    p.s.shell.on(
+        Event::Incoming {
+            slot: p.slot,
+            what: Incoming::Message(waja_protocol::FromWaja::Done {}),
+        },
+        30.,
+    );
+    p.s.studio.panel = Some(super::panel::Tab::Context);
+    p.s.inspect.slot = Some(p.slot);
+}

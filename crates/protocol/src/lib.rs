@@ -9,6 +9,8 @@ use serde_json::{Map, Value};
 mod permissions;
 pub use permissions::{Effect as PermissionEffect, PermissionMode, Permissions, ShellRule};
 mod query;
+mod sample;
+pub use sample::Sample;
 
 pub use query::*;
 

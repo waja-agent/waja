@@ -6,14 +6,14 @@
 
 use serde_json::{Map, Value};
 
-use crate::{Object, field, parse, text};
+use crate::{Object, Sample, field, parse, text};
 
 /// One answer of `waja query` or of a command that changes something.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Query {
     Chats(Vec<ChatItem>),
     Chat(Transcript),
-    Models(Vec<String>),
+    Models(Vec<String>, std::collections::BTreeMap<String, u64>),
     Providers(Vec<ProviderItem>),
     Setup(Setup),
     Folder(Vec<FolderItem>),
@@ -47,9 +47,19 @@ pub struct Transcript {
 /// One piece of a transcript; on the wire an object with one key.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
-    User { text: String },
-    Assistant { text: String, worked_ms: Option<u64> },
-    Step { tool: String, text: String, output: String },
+    User {
+        text: String,
+    },
+    Assistant {
+        text: String,
+        worked_ms: Option<u64>,
+        samples: Vec<Sample>,
+    },
+    Step {
+        tool: String,
+        text: String,
+        output: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -153,6 +163,7 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
         },
         "assistant" => Item::Assistant {
             text: text(kind, o, "text")?,
+            samples: o.get("samples").map(Sample::history).unwrap_or_default(),
             worked_ms: o.get("worked_ms").and_then(Value::as_u64),
         },
         _ => Item::Step {
@@ -233,6 +244,7 @@ pub fn decode_query(line: &str) -> Result<Query, String> {
                         .ok_or_else(|| "models: a model must be a string".to_string())
                 })
                 .collect::<Result<_, _>>()?,
+            message.get("windows").map(crate::sample::counts).unwrap_or_default(),
         ),
         "providers" => Query::Providers(list(kind, value, provider_item)?),
         "setup" => Query::Setup(setup(object(kind, value)?)?),
@@ -265,8 +277,15 @@ fn key_word(key: KeyState) -> &'static str {
 fn item_value(item: &Item) -> Value {
     let (kind, body) = match item {
         Item::User { text } => ("user", row(&[("text", text.as_str().into())])),
-        Item::Assistant { text, worked_ms } => {
+        Item::Assistant {
+            text,
+            worked_ms,
+            samples,
+        } => {
             let mut body = row(&[("text", text.as_str().into())]);
+            if !samples.is_empty() {
+                body["samples"] = samples.iter().map(Sample::value).collect::<Vec<_>>().into();
+            }
             if let Some(ms) = worked_ms {
                 body["worked_ms"] = (*ms).into();
             }
@@ -312,7 +331,12 @@ pub fn encode_query(answer: &Query) -> String {
                 ("items", t.items.iter().map(item_value).collect::<Vec<_>>().into()),
             ]),
         ),
-        Query::Models(ids) => ("models", ids.clone().into()),
+        Query::Models(ids, windows) => {
+            if !windows.is_empty() {
+                return serde_json::json!({"models":ids,"windows":windows}).to_string();
+            }
+            ("models", ids.clone().into())
+        }
         Query::Providers(providers) => (
             "providers",
             providers

@@ -1,0 +1,572 @@
+//! Latest prompt size and cumulative token use are different quantities.
+//! Only completed model streams contribute. Tool runtime belongs to wall time.
+mod chart;
+
+use super::{
+    panel::Tab,
+    parts::{self, Kind, icons, lines, small, strong},
+    picker,
+    window::Screen,
+};
+use crate::{
+    chat::{Chat, Slot},
+    items::Measurements,
+    look::{self, Ground},
+    shell::Action,
+};
+use rune::{El, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::ScrollBar;
+use std::collections::BTreeMap;
+use waja_protocol::Sample;
+
+#[derive(Default)]
+pub(super) struct Inspect {
+    pub slot: Option<Slot>,
+    answer: Option<u64>,
+    trend: usize,
+    raw: bool,
+    expanded: Option<Option<u64>>,
+}
+pub(super) fn visible(s: &Screen) -> bool {
+    s.studio.panel == Some(Tab::Context) && s.inspect.slot.is_some() && s.inspect.slot == s.shell.shown()
+}
+
+fn open(s: &mut Screen, slot: Slot, answer: Option<u64>, tx: &mut Tx) {
+    s.inspect = Inspect {
+        slot: Some(slot),
+        answer,
+        ..Default::default()
+    };
+    s.studio.panel = Some(Tab::Context);
+    s.act(Action::LoadModels, tx);
+}
+
+fn tr(on: &Ground, en: &'static str, th: &'static str) -> &'static str {
+    if on.lang.english() { en } else { th }
+}
+fn compact(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..10000 => format!("{:.1}k", n as f64 / 1000.),
+        10000..1000000 => format!("{:.0}k", n as f64 / 1000.),
+        _ => format!("{:.2}M", n as f64 / 1e6),
+    }
+}
+fn model(s: &Sample) -> String {
+    let effort = match s.effort.as_str() {
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra",
+        other => other,
+    };
+    format!("{} {effort}", picker::name(&s.model)).trim().to_string()
+}
+fn main(s: &Sample) -> bool {
+    s.kind == "chat" && s.worker.is_none()
+}
+fn current(chat: &Chat) -> Option<&Sample> {
+    chat.items
+        .live
+        .iter()
+        .rev()
+        .chain(chat.items.usage.values().rev().flat_map(|t| t.samples.iter().rev()))
+        .find(|s| main(s))
+}
+
+#[derive(Default)]
+struct Totals {
+    input: u64,
+    output: u64,
+    cached: u64,
+    eligible: u64,
+    decode: u64,
+    generated: u64,
+    ms: u64,
+    calls: usize,
+    missing: usize,
+}
+impl Totals {
+    fn of<'a>(samples: impl Iterator<Item = &'a Sample>) -> Self {
+        let mut t = Self::default();
+        for s in samples {
+            t.calls += 1;
+            t.ms = t.ms.saturating_add(s.ms);
+            t.input = t.input.saturating_add(s.input.unwrap_or_default());
+            t.output = t.output.saturating_add(s.output.unwrap_or_default());
+            if s.input.is_none() || s.output.is_none() {
+                t.missing += 1;
+            }
+            if let (Some(n), Some(read)) = (s.input, s.cached) {
+                t.cached = t.cached.saturating_add(read.min(n));
+                t.eligible = t.eligible.saturating_add(n);
+            }
+            if let Some(output) = s.output
+                && s.decode_ms > 0
+            {
+                t.decode = t.decode.saturating_add(s.decode_ms);
+                t.generated = t.generated.saturating_add(output);
+            }
+        }
+        t
+    }
+    fn speed(&self) -> String {
+        if self.decode == 0 || self.generated == 0 {
+            "— tok/s".into()
+        } else {
+            format!("{:.1} tok/s", self.generated as f64 * 1000. / self.decode as f64)
+        }
+    }
+    fn tokens(&self) -> String {
+        let n = self.input.saturating_add(self.output);
+        if self.missing == 0 {
+            n.to_string()
+        } else if n > 0 {
+            format!("≥{n}")
+        } else {
+            "—".into()
+        }
+    }
+    fn cache(&self) -> String {
+        if self.eligible == 0 {
+            "—".into()
+        } else {
+            format!("{:.2}%", 100. * self.cached as f64 / self.eligible as f64)
+        }
+    }
+}
+
+fn meter(on: &Ground, latest: &Sample, limit: Option<u64>) -> El {
+    let arc = |fraction: f32| {
+        (0..=48)
+            .map(|i| {
+                let a = fraction * std::f32::consts::TAU * i as f32 / 48.;
+                [9. + 7. * a.sin(), 9. - 7. * a.cos()]
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut shape = rune::Shape::new().stroke(arc(1.), 2.2, on.edge);
+    if let Some((used, limit)) = latest.input.zip(limit)
+        && used > 0
+    {
+        shape = shape.stroke(arc((used as f32 / limit as f32).min(1.)), 2.2, on.ink);
+    }
+    rune::canvas(shape).size(18., 18.).a11y_hidden()
+}
+
+pub(super) fn indicator(s: &Screen, on: &Ground, chat: &Chat, narrow: bool) -> Option<El> {
+    let latest = current(chat);
+    if latest.is_none() && chat.items.live.is_empty() {
+        return None;
+    }
+    let slot = chat.slot;
+    let used = latest.and_then(|s| s.input).map(compact).unwrap_or_else(|| "—".into());
+    let help = tr(on, "Context and token usage", "บริบทและการใช้โทเคน");
+    let active = visible(s);
+    let b = parts::button(on, Kind::Plain, if narrow { help.to_owned() } else { used }).small();
+    Some(
+        if narrow {
+            b.round(&icons::METER)
+        } else {
+            b.icon(&icons::METER)
+        }
+        .on_press(move |s: &mut Screen, tx: &mut Tx| {
+            if active && s.inspect.answer.is_none() {
+                s.studio.panel = None
+            } else {
+                open(s, slot, None, tx)
+            }
+        })
+        .build()
+        .key("usage-context")
+        .help(help),
+    )
+}
+
+pub(super) fn footer(on: &Ground, slot: Slot, number: u64, answer: &str, stats: &Measurements) -> El {
+    let lead = stats.samples.iter().filter(|s| main(s));
+    let Some(last) = lead.clone().next_back() else {
+        return el();
+    };
+    let t = Totals::of(lead);
+    let duration = stats
+        .seconds
+        .map(|s| format!(" · {}", on.lang.took(s)))
+        .unwrap_or_default();
+    let title = format!("{}{duration} · {}", model(last), t.speed());
+    let copy = answer.to_owned();
+    row()
+        .w_full()
+        .items_center()
+        .gap(2.)
+        .child(
+            parts::button(on, Kind::Plain, tr(on, "Copy answer", "คัดลอกคำตอบ"))
+                .small()
+                .round(&icons::COPY)
+                .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::CopyText(copy.clone()), tx))
+                .build()
+                .key(format!("copy-answer-{number}")),
+        )
+        .child(
+            row()
+                .key(format!("usage-{number}"))
+                .role("button")
+                .focusable(true)
+                .min_h(32.)
+                .shrink()
+                .items_center()
+                .radius(7.)
+                .px(4.)
+                .hover_fill(on.touched(on.paper))
+                .help(tr(on, "Show usage for this turn", "ดูการใช้งานรอบนี้"))
+                .on_press(move |s: &mut Screen, tx: &mut Tx| open(s, slot, Some(number), tx))
+                .child(small(title, on.mute).wrap().wrap_anywhere().shrink()),
+        )
+}
+
+fn raw_line(on: &Ground, s: &Sample, index: usize) -> El {
+    let label = match s.kind.as_str() {
+        "approval" => tr(on, "Permission check", "ตรวจสิทธิ์"),
+        "review" => tr(on, "Review", "ตรวจคำตอบ"),
+        _ if s.tools.is_empty() => tr(on, "Reply", "ตอบกลับ"),
+        _ => tr(on, "Tool request", "ขอใช้เครื่องมือ"),
+    };
+    let tools = s.tools.join(", ");
+    let show = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
+    let who = s.worker.map(|id| format!(" · #{id}")).unwrap_or_default();
+    let t = Totals::of(std::iter::once(s));
+    col()
+        .w_full()
+        .gap(3.)
+        .py(6.)
+        .child(lines(format!("{}  {label}{who}  {tools}", index + 1), on.ink).wrap_anywhere())
+        .child(
+            lines(
+                format!(
+                    "{} / {}  ·  {}  ·  {}",
+                    s.provider,
+                    model(s),
+                    on.lang.took(s.ms as f64 / 1000.),
+                    t.speed()
+                ),
+                on.mute,
+            )
+            .wrap_anywhere(),
+        )
+        .child(lines(
+            format!(
+                "↑ {}   ↓ {}   ·   Cache {}   ·   {} {}",
+                show(s.input),
+                show(s.output),
+                show(s.cached),
+                tr(on, "Thinking", "คิด"),
+                show(s.reasoning)
+            ),
+            on.mute,
+        ))
+}
+
+fn tool_names(samples: &[&Sample]) -> String {
+    let mut names = BTreeMap::new();
+    for name in samples.iter().flat_map(|s| &s.tools) {
+        *names.entry(name).or_insert(0usize) += 1;
+    }
+    names
+        .into_iter()
+        .map(|(name, n)| format!("{name} ×{n}"))
+        .collect::<Vec<_>>()
+        .join("  ·  ")
+}
+
+pub(super) fn worker(on: &Ground, chat: &Chat, id: u64) -> Option<El> {
+    let samples = if chat.works() || !chat.items.live.is_empty() {
+        &chat.items.live
+    } else {
+        &chat.items.usage.last_key_value()?.1.samples
+    };
+    let group = samples.iter().filter(|s| s.worker == Some(id)).collect::<Vec<_>>();
+    let first = group.first()?;
+    let t = Totals::of(group.iter().copied());
+    Some(
+        col()
+            .w_full()
+            .gap(4.)
+            .child(lines(format!("{} · {} tok · {}", model(first), t.tokens(), t.speed()), on.ink).wrap_anywhere())
+            .children((!tool_names(&group).is_empty()).then(|| lines(tool_names(&group), on.mute).wrap_anywhere())),
+    )
+}
+
+fn team(s: &Screen, on: &Ground, samples: &[Sample]) -> El {
+    let mut groups = BTreeMap::<Option<u64>, Vec<&Sample>>::new();
+    for sample in samples {
+        groups.entry(sample.worker).or_default().push(sample);
+    }
+    let total = Totals::of(samples.iter());
+    let header = if groups.keys().all(Option::is_none) {
+        tr(on, "Agent", "เอเจนต์")
+    } else if s.inspect.answer.is_some() {
+        tr(on, "Team · this turn", "ทีม · รอบนี้")
+    } else {
+        tr(on, "Team · latest turn", "ทีม · รอบล่าสุด")
+    };
+    let mut list = col().w_full().gap(6.).child(
+        row()
+            .w_full()
+            .items_center()
+            .child(strong(header, on.ink))
+            .child(el().grow(1.))
+            .child(
+                small(format!("{} tok  ·  {}", total.tokens(), total.speed()), on.ink).help(tr(
+                    on,
+                    "Output tokens per second of model generation, weighted by time",
+                    "โทเคนขาออกต่อวินาทีที่โมเดลสร้างคำตอบ ถ่วงน้ำหนักตามเวลา",
+                )),
+            ),
+    );
+    for (id, streams) in groups {
+        let first = streams[0];
+        let name = if let Some(id) = id {
+            let parent = first.parent.map(|p| format!("#{p} → ")).unwrap_or_default();
+            format!("L{}  {parent}#{id}  {}", first.depth, on.lang.text(&first.role))
+        } else {
+            tr(on, "Lead", "หัวหน้าทีม").into()
+        };
+        let t = Totals::of(streams.iter().copied());
+        let tools = tool_names(&streams);
+        let open = s.inspect.expanded == Some(id);
+        let label = format!(
+            "{} · {} · {} {}",
+            model(first),
+            on.lang.took(t.ms as f64 / 1000.),
+            t.calls,
+            tr(on, if t.calls == 1 { "call" } else { "calls" }, "ครั้ง")
+        );
+        let mut b = col()
+            .w_full()
+            .gap(4.)
+            .radius(8.)
+            .padding(9.)
+            .fill(on.field)
+            .role("button")
+            .expanded(open)
+            .focusable(true)
+            .hover_fill(on.touched(on.field))
+            .key(format!("usage-agent-{id:?}"))
+            .on_press(move |s: &mut Screen| s.inspect.expanded = (!open).then_some(id))
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(5.)
+                    .child(parts::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, on.mute))
+                    .child(strong(name, on.ink).grow(1.).w(0.).wrap())
+                    .child(small(format!("{} tok  ·  {}", t.tokens(), t.speed()), on.ink)),
+            )
+            .child(lines(label, on.mute).wrap_anywhere());
+        if !tools.is_empty() {
+            b = b.child(lines(tools, on.mute).wrap_anywhere())
+        }
+        if open {
+            b = b.children(streams.iter().enumerate().map(|(i, s)| raw_line(on, s, i)))
+        }
+        list = list.child(b);
+    }
+    list
+}
+
+pub(super) fn pane(s: &Screen, on: &Ground, width: f32) -> El {
+    let Some(chat) = s.shell.shown().and_then(|slot| s.shell.chat(slot)) else {
+        return el();
+    };
+    let slot = chat.slot;
+    let selected = s.inspect.answer.and_then(|id| chat.items.usage.get(&id));
+    let recent = selected.or_else(|| chat.items.usage.last_key_value().map(|(_, v)| v));
+    let batch = if selected.is_none() && !chat.items.live.is_empty() {
+        &chat.items.live[..]
+    } else {
+        recent.map_or(&[][..], |t| t.samples.as_slice())
+    };
+    let all = || {
+        chat.items
+            .usage
+            .values()
+            .flat_map(|turn| &turn.samples)
+            .chain(&chat.items.live)
+    };
+    let session = Totals::of(all());
+    let history: Vec<_> = if selected.is_some() {
+        batch.iter().filter(|s| main(s)).collect()
+    } else {
+        all().filter(|s| main(s)).collect()
+    };
+    let t = Totals::of(history.iter().copied());
+    let name = if selected.is_some() {
+        tr(on, "This turn", "รอบนี้")
+    } else {
+        tr(on, "Context", "บริบท")
+    };
+    let raw = s.inspect.raw;
+    let top = row()
+        .w_full()
+        .items_center()
+        .h(52.)
+        .gap(6.)
+        .window_drag_only()
+        .child(
+            row()
+                .items_center()
+                .gap(7.)
+                .fill(on.button)
+                .radius(7.)
+                .px(10.)
+                .h(32.)
+                .child(parts::icon(&icons::METER, on.mute))
+                .child(strong(name, on.ink)),
+        )
+        .children(selected.map(|_| {
+            parts::button(on, Kind::Plain, tr(on, "Session", "ทั้งแชท"))
+                .small()
+                .on_press(move |s: &mut Screen, tx: &mut Tx| open(s, slot, None, tx))
+                .build()
+        }))
+        .child(el().grow(1.))
+        .child(
+            parts::button(on, Kind::Plain, if raw { tr(on, "Chart", "กราฟ") } else { "Raw" })
+                .small()
+                .on_press(|s: &mut Screen| s.inspect.raw = !s.inspect.raw)
+                .build()
+                .key("usage-raw"),
+        )
+        .child(
+            parts::button(on, Kind::Plain, on.lang.text("ปิดแผง"))
+                .small()
+                .round(&icons::CLOSE)
+                .on_press(|s: &mut Screen| s.studio.panel = None)
+                .build()
+                .key("close-context"),
+        );
+    let mut body = col()
+        .key(format!("usage-list-{slot}-{:?}-{raw}", s.inspect.answer))
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .gap(14.)
+        .pt(12.)
+        .pr(4.)
+        .pb(24.)
+        .scroll(ScrollSpec::default());
+    let has_team = batch.iter().any(|m| m.worker.is_some());
+    if !raw && has_team {
+        body = body.child(team(s, on, batch));
+    }
+    if let Some(latest) = history.last() {
+        let limit = s.shell.window(latest);
+        let heading = match (latest.input, limit) {
+            (Some(n), Some(max)) if n > 0 && (n as f64 * 200.) < max as f64 => {
+                format!("<1%  ·  {} / {}", compact(n), compact(max))
+            }
+            (Some(n), Some(max)) => format!(
+                "{:.0}%  ·  {} / {}",
+                n as f64 * 100. / max as f64,
+                compact(n),
+                compact(max)
+            ),
+            (Some(n), None) => format!("{} tok", compact(n)),
+            _ => "— tok".into(),
+        };
+        body = body.child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.)
+                .child(meter(on, latest, limit))
+                .child(text(heading).font(look::strong(look::TEXT)).color(on.ink))
+                .child(
+                    small(format!("{} {}", tr(on, "Cache hit", "อ่านจากแคช"), t.cache()), on.mute)
+                        .wrap()
+                        .shrink(),
+                ),
+        );
+        if !raw {
+            body = body.child(chart::charts(s, on, &history, latest, limit, width - 46.))
+        }
+    }
+    let scope = if selected.is_some() {
+        tr(on, "Turn total", "รวมรอบนี้")
+    } else {
+        tr(on, "Session total", "รวมทั้งแชท")
+    };
+    let sum = if selected.is_some() {
+        Totals::of(batch.iter())
+    } else {
+        session
+    };
+    body = body
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .child(strong(scope, on.ink))
+                .child(el().grow(1.))
+                .child(small(format!("{} tok", sum.tokens()), on.ink)),
+        )
+        .child(lines(
+            format!(
+                "{} {}    ·    {} {}    ·    {} {}",
+                tr(on, "Input", "ขาเข้า"),
+                sum.input,
+                tr(on, "Output", "ขาออก"),
+                sum.output,
+                tr(on, "Calls", "จำนวนครั้ง"),
+                sum.calls
+            ),
+            on.mute,
+        ));
+    if sum.missing > 0 {
+        body = body.child(lines(
+            tr(on, "Some calls have no token counts.", "บางคำขอไม่มีข้อมูลจำนวนโทเคน"),
+            on.mute,
+        ))
+    }
+    if raw {
+        let data = if selected.is_some() {
+            batch.iter().collect::<Vec<_>>()
+        } else {
+            all().collect()
+        };
+        let json = format!(
+            "[{}]",
+            data.iter().map(|v| v.value().to_string()).collect::<Vec<_>>().join(",")
+        );
+        body = body
+            .child(
+                parts::button(on, Kind::Plain, tr(on, "Copy JSON", "คัดลอก JSON"))
+                    .small()
+                    .icon(&icons::COPY)
+                    .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::CopyText(json.clone()), tx))
+                    .build(),
+            )
+            .children(data.into_iter().enumerate().rev().map(|(i, m)| raw_line(on, m, i)));
+    } else if !has_team && !batch.is_empty() {
+        body = body
+            .child(small(
+                if selected.is_some() {
+                    tr(on, "This turn", "รอบนี้")
+                } else {
+                    tr(on, "Latest turn", "รอบล่าสุด")
+                },
+                on.mute,
+            ))
+            .child(team(s, on, batch));
+    }
+    col()
+        .w(width)
+        .h_full()
+        .border(1., on.line)
+        .radius(13.)
+        .px(16.)
+        .fill(on.paper)
+        .child(top)
+        .child(el().w_full().h(1.).fill(on.line))
+        .child(body.scroll_bar_styled(on.bar()))
+}

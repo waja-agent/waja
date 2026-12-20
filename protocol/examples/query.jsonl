@@ -5,3 +5,4 @@
 {"setup":{"provider":"anthropic","model":"claude-sonnet-5-5","url":"https://api.anthropic.com/v1","key":"set","ready":true}}
 {"folder":[{"path":"/work/app","trust":true},{"path":"/work","trust":false},{"path":"/"}]}
 {"ok":{}}
+{"models":["example"],"windows":{"example":524288}}

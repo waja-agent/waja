@@ -1058,7 +1058,7 @@ fn a_failure_to_list_models_is_told_and_can_be_tried_again() {
 fn a_long_list_of_models_is_searched_by_typing() {
     let all: Vec<String> = (0..400).map(|n| format!("vendor-{}/model-{n}", n % 7)).collect();
     let mut w = Window::first_use(WIDE, NO_MODEL);
-    w.models(Ok(&encode_query(&Query::Models(all))));
+    w.models(Ok(&encode_query(&Query::Models(all, Default::default()))));
     let options = |w: &Window| w.all().iter().filter(|e| e.role == "option").count();
     assert!(options(&w) < 40, "only what is seen is drawn");
     w.rt.click("search");

@@ -1,6 +1,7 @@
 mod art;
 pub mod chat;
 mod composer;
+mod context;
 mod dashboard;
 pub mod island;
 pub mod island_scenes;

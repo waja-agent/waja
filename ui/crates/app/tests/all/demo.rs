@@ -235,7 +235,7 @@ fn the_six_questions_are_answered() {
     };
     assert!(matches!(ask("chats"), Query::Chats(chats) if chats.len() == 2));
     assert!(matches!(ask("chat k3j9x0a1bc"), Query::Chat(chat) if chat.id == "k3j9x0a1bc"));
-    assert!(matches!(ask("models"), Query::Models(_)));
+    assert!(matches!(ask("models"), Query::Models(_, _)));
     assert!(matches!(ask("providers"), Query::Providers(_)));
     assert!(matches!(ask("setup"), Query::Setup(setup) if setup.ready));
     assert!(matches!(ask("folder"), Query::Folder(_)));

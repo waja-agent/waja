@@ -3427,3 +3427,58 @@ fn permission_picker_changes_policy_and_requires_bypass_confirmation() {
     w.button("Manual");
     assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Manual);
 }
+
+#[test]
+fn usage_context_counts_children_checks_and_lead_once_and_copies_only_the_answer() {
+    let (mut w, slot) = Window::working();
+    w.says(slot,r#"{"usage":{"waja":{"provider":"litellm","model":"agilis-1","kind":"chat","worker":2,"depth":2,"role":"นักพัฒนา","parent":1,"input":100,"output":15,"ms":410,"decode_ms":300,"tools":["terminal"]}}}
+        {"usage":{"waja":{"provider":"litellm","model":"agilis-1","kind":"review","worker":2,"depth":2,"role":"นักพัฒนา","parent":1,"input":50,"output":5,"ms":220,"decode_ms":100}}}"#);
+    assert!(w.has_button("—"));
+    w.says(slot,r#"{"usage":{"waja":{"provider":"litellm","model":"agilis-1","kind":"chat","input":1000,"output":200,"ms":3200,"decode_ms":2000,"effort":"high","cached":700,"parts":{"catalog":200,"messages":800}}}}
+        {"assistant":{"text":"Ready"}}
+        {"done":{}}"#);
+    assert!(w.says_it("100.0 tok/s"), "{:?}", w.texts());
+    w.button("คัดลอกคำตอบ");
+    assert!(w.did().iter().any(|e| matches!(e,Effect::Copy(v) if v=="Ready")));
+    w.button("1.0k");
+    w.models(Ok(r#"{"models":["agilis-1"],"windows":{"agilis-1":10000}}"#));
+    for text in [
+        "ทีม · รอบล่าสุด",
+        "#1 → #2",
+        "1370 tok",
+        "170 tok",
+        "terminal ×1",
+        "50.0 tok/s",
+        "10%",
+        "70.00%",
+    ] {
+        assert!(w.says_it(text), "missing {text} {:?}", w.texts());
+    }
+    w.button("Raw");
+    assert!(w.says_it("ตรวจคำตอบ"));
+    assert!(w.says_it("ขอใช้เครื่องมือ"));
+    w.button("ปิดแผง");
+    assert!(!w.has_button("Raw"));
+    let name = w.activity_button("usage-1");
+    w.button(&name);
+    assert!(w.says_it("ทีม · รอบนี้"));
+}
+
+#[test]
+fn usage_context_replays_separate_answers_without_extrapolating_missing_counters() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.act(Action::Pick { chat: "a1".into() });
+    let effects = w.did();
+    w.answer(call(&effects,"query chat a1"),Ok(r#"{"chat":{"id":"a1","title":"One","cwd":"/home/me","items":[
+      {"user":{"text":"one"}},{"assistant":{"text":"first","worked_ms":2100,"samples":[{"provider":"p","model":"model1","ms":1000,"decode_ms":500,"kind":"chat","input":120,"output":20}]}},
+      {"user":{"text":"two"}},{"assistant":{"text":"second","worked_ms":1800,"samples":[{"provider":"p","model":"model2","ms":1100,"decode_ms":700,"kind":"chat"}]}}]}}"#));
+    w.settle();
+    for txt in ["model1", "40.0 tok/s", "model2", "— tok/s"] {
+        assert!(w.says_it(txt), "{:?}", w.texts());
+    }
+    let first = w.activity_button("usage-1");
+    w.button(&first);
+    assert!(w.says_it("140 tok"));
+    w.button("ทั้งแชท");
+    assert!(w.says_it("≥140 tok"));
+}

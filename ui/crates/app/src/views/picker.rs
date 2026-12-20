@@ -29,7 +29,7 @@ pub(super) enum Sub {
     More,
 }
 
-fn name(id: &str) -> &str {
+pub(super) fn name(id: &str) -> &str {
     match id {
         "claude-opus-5-5" => "Opus 5.5",
         "claude-sonnet-5-5" => "Sonnet 5.5",

@@ -16,13 +16,31 @@ use rune_kit::{ScrollBar, TextInput};
 pub enum Tab {
     Files,
     Browser,
+    Context,
 }
 
 pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool) -> El {
-    let width = size.0 - if narrow || s.studio.hide_side { 0. } else { side::WIDE };
-    let tab = s.studio.panel.filter(|_| !narrow);
+    let width = size.0
+        - if narrow || s.studio.collapsed(s) {
+            0.
+        } else {
+            side::WIDE
+        };
+    let tab = s.studio.panel.filter(|tab| {
+        if *tab == Tab::Context {
+            super::context::visible(s)
+        } else {
+            !narrow
+        }
+    });
     let split = if tab.is_none() {
         0.
+    } else if tab == Some(Tab::Context) {
+        if width < 800. {
+            width
+        } else {
+            (width * 0.465).clamp(360., 640.)
+        }
     } else if width < 740. {
         width
     } else {
@@ -45,6 +63,9 @@ pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool) -> El {
 }
 
 fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
+    if tab == Tab::Context {
+        return super::context::pane(s, on, width);
+    }
     let lang = on.lang;
     let select = |t, name, icon| {
         parts::button(on, if t == tab { Kind::First } else { Kind::Plain }, name)
@@ -78,6 +99,7 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
                 .build(),
         );
     let body = match tab {
+        Tab::Context => unreachable!(),
         Tab::Files => files(s, on),
         Tab::Browser => browser(s, on),
     };

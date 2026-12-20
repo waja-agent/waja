@@ -581,8 +581,10 @@ fn swarm_isolates_chat_histories_and_synthesizes_reports() {
     let mut front = team_front(&machine, &url, "พร้อมกัน นักวิจัย ผู้ตรวจสอบ");
     let mut opened = vec![];
     let mut closed = vec![];
+    let mut samples = vec![];
     loop {
         match front.next().expect("leader reply") {
+            FromWaja::Usage(usage) => samples.push(usage["waja"].clone()),
             FromWaja::Step(step) if step.state == waja_protocol::StepState::Running => opened.push(step.id),
             FromWaja::Step(step) => {
                 assert_eq!(opened.len(), 2);
@@ -595,6 +597,18 @@ fn swarm_isolates_chat_histories_and_synthesizes_reports() {
         }
     }
     assert_eq!(requests.try_iter().count(), 5);
+    assert_eq!(samples.len(), 5);
+    for id in &opened {
+        for kind in ["chat", "review"] {
+            assert_eq!(
+                samples
+                    .iter()
+                    .filter(|s| s["worker"] == *id && s["kind"] == kind)
+                    .count(),
+                1
+            );
+        }
+    }
     closed.sort();
     assert_eq!(closed, opened);
     assert_eq!(front.close().0, Some(0));
@@ -609,6 +623,13 @@ fn swarm_isolates_chat_histories_and_synthesizes_reports() {
             assert!(!messages.contains("independent worker reports"));
         } else {
             assert!(messages.contains("first-worker-output"), "{dir:?}");
+            assert!(!messages.contains("decode_ms"));
+            assert_eq!(
+                meta["work_times"].as_object().unwrap().values().next().unwrap()["samples"]
+                    .as_array()
+                    .unwrap(),
+                &samples
+            );
             parent = Some(meta["id"].as_str().unwrap().to_owned());
         }
     }
@@ -628,16 +649,25 @@ fn subagent_approval_is_scoped_and_denial_reaches_only_the_child() {
         panic!("no worker")
     };
     let mut activity = Vec::new();
+    let mut measured = false;
     let ask = loop {
         match front.next().unwrap() {
             FromWaja::Agent(event) => {
                 assert_eq!(event.id, step.id);
                 activity.push(event.phase);
             }
+            FromWaja::Usage(usage) => {
+                let sample = waja_protocol::Sample::read(&usage["waja"]).unwrap();
+                assert_eq!(sample.worker, Some(step.id));
+                assert_eq!(sample.tools, ["terminal"]);
+                assert!(!format!("{usage:?}").contains("forbidden"));
+                measured = true;
+            }
             FromWaja::Ask(ask) => break ask,
             other => panic!("{other:?}"),
         }
     };
+    assert!(measured);
     assert_eq!(activity.last().unwrap(), "approval");
     assert_eq!(ask.member, Some(step.id));
     assert_eq!(ask.tool, "terminal");

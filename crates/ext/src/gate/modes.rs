@@ -172,7 +172,7 @@ async fn classify(app: &App, task: &str, q: &Question) -> Result<bool> {
         Ok(Err(e @ Error::Interrupted { .. })) => return Err(e),
         _ => return Ok(false),
     };
-    agent::count(app, llm::usage(app))?;
+    llm::APPROVAL.sync_scope((), || agent::count(app, llm::usage(app)))?;
     Ok(
         reply.get("content").and_then(Value::as_str).map(str::trim) == Some("ALLOW")
             && reply

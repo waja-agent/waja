@@ -56,6 +56,14 @@ pub struct Items {
     start: u64,
     /// First stable item number to number of rows before the final answer and elapsed time.
     activities: BTreeMap<u64, (usize, Option<f64>)>,
+    /// Keyed by the final answer, never by the most recent progress message.
+    pub(crate) usage: BTreeMap<u64, Measurements>,
+    pub(crate) live: Vec<protocol::Sample>,
+}
+#[derive(Debug, Default)]
+pub(crate) struct Measurements {
+    pub samples: Vec<protocol::Sample>,
+    pub seconds: Option<f64>,
 }
 
 /// How far the last [`Item::Assistant`] has come, while that still matters.
@@ -197,6 +205,7 @@ impl Items {
     }
 
     pub(crate) fn begin_turn(&mut self) {
+        self.live.clear();
         self.start = self.next;
     }
 
@@ -218,6 +227,15 @@ impl Items {
         };
         if !matches!(&self.all[last], Item::Assistant { whole: true, text } if !text.trim().is_empty()) {
             return;
+        }
+        if !self.live.is_empty() && self.number(last) >= start {
+            self.usage.insert(
+                self.number(last),
+                Measurements {
+                    samples: std::mem::take(&mut self.live),
+                    seconds,
+                },
+            );
         }
         let mut first = last;
         let mut tools = false;
@@ -374,23 +392,27 @@ impl Items {
         let (end, rest): (Vec<Item>, Vec<Item>) = here.into_iter().partition(stays);
         let rest: Vec<Item> = rest.into_iter().filter(gone).collect();
         self.activities.clear();
+        self.usage.clear();
         self.begin_turn();
         for item in rest {
             self.push(item);
         }
-        for item in told {
+        for mut item in told {
             // Older transcripts have no timings. Use message boundaries and
             // display an untimed disclosure rather than guessing the duration.
             if matches!(item, protocol::Item::User { .. }) {
                 self.finish_turn(None);
             }
-            let elapsed = match &item {
-                protocol::Item::Assistant { worked_ms, .. } => *worked_ms,
+            let elapsed = match &mut item {
+                protocol::Item::Assistant { worked_ms, samples, .. } => {
+                    self.live = std::mem::take(samples);
+                    *worked_ms
+                }
                 _ => None,
             };
             self.push(kept(item, way));
-            if let Some(ms) = elapsed {
-                self.finish_turn(Some(ms as f64 / 1000.));
+            if elapsed.is_some() || !self.live.is_empty() {
+                self.finish_turn(elapsed.map(|ms| ms as f64 / 1000.));
             }
         }
         self.finish_turn(None);

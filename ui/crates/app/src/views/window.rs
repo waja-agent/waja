@@ -31,6 +31,7 @@ pub(super) const NARROW: f32 = 820.0;
 /// What the window knows.
 pub struct Screen {
     pub(super) studio: super::studio::Studio,
+    pub(super) inspect: super::context::Inspect,
     native_title: bool,
     pub voice: super::voice::Voice,
     pub shell: Shell,
@@ -199,6 +200,7 @@ pub const SCENES: &[Scene] = &[
     ("window-works", scenes::works),
     ("window-progress", |s| scenes::timeline(s, false, true)),
     ("window-recap", |s| scenes::timeline(s, true, false)),
+    ("window-context", scenes::context),
     ("window-log", |s| scenes::timeline(s, true, true)),
     ("window-asks", scenes::asks),
     ("window-asks-secret", scenes::asks_secret),
@@ -279,6 +281,7 @@ impl Screen {
             field: Field::default(),
             at_end: true,
             open_activity: BTreeSet::new(),
+            inspect: Default::default(),
             elapsed: None,
             unfolded: BTreeSet::new(),
             open_steps: BTreeSet::new(),
@@ -699,6 +702,11 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if event.key == rune::Key::Escape && s.studio.composer.take().is_some() {
+        s.back_to_field(tx);
+        return true;
+    }
+    if event.key == rune::Key::Escape && super::context::visible(s) {
+        s.studio.panel = None;
         s.back_to_field(tx);
         return true;
     }

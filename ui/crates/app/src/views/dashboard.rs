@@ -396,7 +396,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                     .on_press(|s: &mut Screen| s.studio.dashboard.selected = None)
                     .build(),
             )
-            .child(detail(on, run, w, sample).grow(1.).h(0.));
+            .child(detail(on, run, w, sample, chat).grow(1.).h(0.));
     }
     // Prioritize corrections and inspections unless the user pins a node.
     let chosen = chosen.or_else(|| {
@@ -496,7 +496,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     };
     let inspector = chosen
         .filter(|_| split)
-        .map(|w| detail(on, run, w, sample).w(inspector_width).h_full());
+        .map(|w| detail(on, run, w, sample, chat).w(inspector_width).h_full());
     page.child(
         row()
             .w_full()
@@ -508,7 +508,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     )
 }
 
-fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool) -> El {
+fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool, chat: Option<&crate::chat::Chat>) -> El {
     let lang = on.lang;
     let ink = accent(on, w.status);
     let mut path = vec![w];
@@ -540,6 +540,10 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool) -> El {
                             .wrap_anywhere(),
                     ),
             ),
+        )
+        .children(
+            chat.filter(|_| !sample)
+                .and_then(|chat| super::context::worker(on, chat, w.id)),
         )
         .children(w.verification().map(|verdict| {
             let verdict = lang.text(verdict);

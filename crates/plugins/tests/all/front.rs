@@ -90,7 +90,19 @@ impl Channel for Wire {
 
 impl Wire {
     fn sent(&self) -> Vec<FromWaja> {
-        self.sent.borrow().clone()
+        // Compare legacy events independently of wall-clock timing. Validate the
+        // optional per-exchange extension before removing it from the comparison.
+        let mut events = self.sent.borrow().clone();
+        for event in &mut events {
+            if let FromWaja::Usage(map) = event
+                && let Some(value) = map.remove("waja")
+            {
+                let sample = waja_protocol::Sample::read(&value).unwrap();
+                assert_eq!(value, sample.value());
+                assert!(sample.decode_ms <= sample.ms);
+            }
+        }
+        events
     }
 
     fn say(&self, message: &ToWaja) {

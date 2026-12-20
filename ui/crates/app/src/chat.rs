@@ -590,7 +590,14 @@ impl Chat {
                 }
                 self.items.whole(text);
             }
-            FromWaja::Usage(_) => {
+            FromWaja::Usage(usage) => {
+                if let Some(sample) = usage.get("waja").and_then(waja_protocol::Sample::read) {
+                    let auxiliary = sample.worker.is_some() || sample.kind != "chat";
+                    self.items.live.push(sample);
+                    if auxiliary {
+                        return false;
+                    }
+                }
                 self.answers();
                 self.items.count();
             }
@@ -640,7 +647,7 @@ impl Chat {
                 }
             }
             FromWaja::Done {} => {
-                if let Work::Busy { since, steps: 1.., .. } = self.work {
+                if let Work::Busy { since, .. } = self.work {
                     self.items.finish_turn(Some((way.now - since).max(0.)));
                 }
                 self.end(way.now);

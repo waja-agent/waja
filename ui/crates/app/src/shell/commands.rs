@@ -343,6 +343,7 @@ impl Shell {
             chat.compose.inference = Default::default();
         }
         self.models = None;
+        self.windows.clear();
         self.calls.forget(Question::Models);
         self.failed.remove(Question::Models);
     }
@@ -399,7 +400,10 @@ impl Shell {
                 }
             }
             (Question::Providers, Query::Providers(providers)) => self.providers = providers,
-            (Question::Models, Query::Models(models)) => self.models = Some(models),
+            (Question::Models, Query::Models(models, windows)) => {
+                self.models = Some(models);
+                self.windows = windows;
+            }
             (Question::Chats, Query::Chats(list)) => self.listed(list, call, way),
             (Question::Past(slot), Query::Chat(told)) => {
                 if let Some(chat) = self.chat_mut(slot) {

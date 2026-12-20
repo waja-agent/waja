@@ -855,6 +855,7 @@ fn work_that_was_broken_off_can_be_gone_on_with_after_a_start() {
     let user = |text: &str| protocol::Item::User { text: text.into() };
     let said = |text: &str| protocol::Item::Assistant {
         text: text.into(),
+        samples: vec![],
         worked_ms: None,
     };
     let step = || protocol::Item::Step {

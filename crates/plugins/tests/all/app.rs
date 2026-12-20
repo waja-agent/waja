@@ -191,6 +191,7 @@ fn said_user(text: &str) -> Item {
 fn said_assistant(text: &str) -> Item {
     Item::Assistant {
         text: text.into(),
+        samples: vec![],
         worked_ms: None,
     }
 }
@@ -362,6 +363,7 @@ fn progress_and_elapsed_time_replay_once_without_relabeling_tool_calls() {
             step("terminal", "ls", "one"),
             Item::Assistant {
                 text: "done".into(),
+                samples: vec![],
                 worked_ms: Some(1574)
             }
         ]
@@ -1689,6 +1691,8 @@ fn a_chat_is_renamed_also_while_it_is_open() {
     meta["title"] = json!("Named  in the open");
     let mut kept = read_json(&chat_file(&world, "one", "meta.json"));
     kept.as_object_mut().unwrap().shift_remove("sections"); // the turn put it behind the rest
+    let times = kept.as_object_mut().unwrap().shift_remove("work_times").unwrap();
+    assert_eq!(times.as_object().unwrap().len(), 1);
     assert_eq!(kept.to_string(), meta.to_string());
     assert_eq!(listed(&world)[0].1, "Named  in the open", "also after a turn");
 }

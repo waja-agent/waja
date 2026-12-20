@@ -229,7 +229,19 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
             _ => return None,
         },
         Row::Answer(n) => match chat.items.get(*n)? {
-            Item::Assistant { text, whole } => answer(on, &line.key, &shallow(text, deepest), !whole && chat.works()),
+            Item::Assistant { text, whole } => {
+                let answer = answer(on, &line.key, &shallow(text, deepest), !whole && chat.works());
+                let number = chat.items.number(*n);
+                if let Some(stats) = chat.items.usage.get(&number) {
+                    col()
+                        .w_full()
+                        .gap(6.)
+                        .child(answer)
+                        .child(super::context::footer(on, chat.slot, number, text, stats))
+                } else {
+                    answer
+                }
+            }
             _ => return None,
         },
         Row::Activity {

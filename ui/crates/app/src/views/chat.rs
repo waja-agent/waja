@@ -246,13 +246,17 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
                     .build()
             }),
         )
+        .children(
+            chat.filter(|_| naming.is_none())
+                .and_then(|chat| super::context::indicator(s, on, chat, narrow)),
+        )
         .children(menu.map(|id| sure::menu_button(on, &id)))
         .children((!narrow).then(|| {
             parts::button(on, Kind::Plain, lang.text("ไฟล์และเบราว์เซอร์"))
                 .small()
                 .round(&icons::SPLIT)
                 .on_press(|s: &mut Screen| {
-                    s.studio.panel = if s.studio.panel.is_none() {
+                    s.studio.panel = if s.studio.panel.is_none() || super::context::visible(s) {
                         Some(super::panel::Tab::Files)
                     } else {
                         None

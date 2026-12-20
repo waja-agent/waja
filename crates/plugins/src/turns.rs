@@ -4,6 +4,7 @@
 //! A message sent while a turn runs waits in a queue. It joins that turn behind a step
 //! ([`agent::MORE`]), and what no turn has read makes a turn of its own ([`follow`]).
 
+pub(crate) mod accounting;
 mod files;
 
 use std::cell::{Cell, RefCell};
@@ -37,6 +38,7 @@ struct State {
 struct Told {
     started: tokio::time::Instant,
     used_tools: bool,
+    samples: Vec<waja_protocol::Sample>,
     progress_language: &'static str,
     options: Compose,
     turn: Turn,
@@ -344,8 +346,8 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
         Ok(())
     });
     setup.after(&agent::COUNT, 0, |app, call| {
-        if call.error.is_none() {
-            tell(app, || FromWaja::Usage(call.args.clone()));
+        if call.error.is_none() && serving(app) {
+            accounting::counted(app, &call.args);
         }
         Ok(())
     });
@@ -456,6 +458,7 @@ fn began(app: &App) {
     *app.state::<State>().told.borrow_mut() = Some(Told {
         started: tokio::time::Instant::now(),
         used_tools: false,
+        samples: vec![],
         progress_language: progress_language(start.message.as_ref().map_or("", |m| m.text.as_str())),
         options: start.message.as_ref().map(|m| m.options.clone()).unwrap_or_default(),
         turn: turn.clone(),
@@ -515,7 +518,7 @@ fn read(app: &App, ids: &[u64]) {
 
 // Keep display metadata out of model messages. The message position distinguishes
 // repeated answers and the text fingerprint guards against replaced history.
-fn remember_time(app: &App, ms: u64) {
+fn remember_time(app: &App, ms: u64, samples: &[waja_protocol::Sample]) {
     let mut meta = chat::meta(app);
     if meta.contains_key("parent_chat") {
         return;
@@ -538,7 +541,14 @@ fn remember_time(app: &App, ms: u64) {
         .remove("work_times")
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
-    times[position] = json!({"ms":ms,"answer":fingerprint});
+    times[&position] = json!({"ms":ms,"answer":fingerprint});
+    if !samples.is_empty() {
+        times[&position]["samples"] = samples
+            .iter()
+            .map(waja_protocol::Sample::value)
+            .collect::<Vec<_>>()
+            .into();
+    }
     // A failed metadata write should not turn a completed answer into an error.
     let _ = chat::update(app, "work_times", Some(times));
 }
@@ -552,10 +562,10 @@ pub(crate) fn ended(app: &App) {
     };
     let told = state.told.take();
     if matches!(outcome, Outcome::Done)
-        && let Some(told) = told.filter(|turn| turn.used_tools)
+        && let Some(told) = told.filter(|turn| turn.used_tools || !turn.samples.is_empty())
         && chat::saved(app)
     {
-        remember_time(app, told.started.elapsed().as_millis() as u64);
+        remember_time(app, told.started.elapsed().as_millis() as u64, &told.samples);
     }
     if let Outcome::Failed(text) = &outcome {
         // the line a terminal session writes for it; the front end is told, also when this fails

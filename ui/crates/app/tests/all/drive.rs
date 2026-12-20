@@ -290,6 +290,7 @@ pub fn kept(id: &str, lines: &[&str]) -> String {
         Some(("user", text)) => Item::User { text: text.into() },
         Some(("said", text)) => Item::Assistant {
             text: text.into(),
+            samples: vec![],
             worked_ms: None,
         },
         _ => panic!("user or said, not {line}"),

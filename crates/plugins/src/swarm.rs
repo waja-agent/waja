@@ -313,6 +313,16 @@ fn delegate(app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>>
     })
 }
 
+impl Work<'_> {
+    fn member(&self) -> crate::turns::accounting::Member {
+        crate::turns::accounting::Member {
+            id: self.step,
+            parent: self.parent_step,
+            depth: self.depth as u64,
+            role: self.role.into(),
+        }
+    }
+}
 struct Work<'a> {
     parent: &'a str,
     parent_step: Option<u64>,
@@ -614,6 +624,7 @@ impl Team {
                     .await?;
                 }
                 FromWaja::Session { .. } => return Err(Error::Runtime("Unexpected worker session".into())),
+                FromWaja::Usage(usage) => crate::turns::accounting::relay(app, &usage, work.member()),
                 FromWaja::Step(step) => {
                     writing = false;
                     if step.state == StepState::Running {

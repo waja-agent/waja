@@ -321,7 +321,7 @@ impl World {
                         let ready = !self.dice.once_in(4);
                         return Ok(if ready { SETUP } else { NO_MODEL }.into());
                     }
-                    None if what == "models" => Query::Models(vec!["m".into()]),
+                    None if what == "models" => Query::Models(vec!["m".into()], Default::default()),
                     None if what == "providers" => Query::Providers(vec![]),
                     None => Query::Folder(vec![]),
                 };

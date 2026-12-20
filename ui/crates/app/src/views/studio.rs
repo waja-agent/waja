@@ -77,7 +77,7 @@ impl Studio {
     }
 
     pub fn collapsed(&self, s: &Screen) -> bool {
-        self.hide_side && self.page.is_none() && s.shell.page() == Page::Chat
+        (self.hide_side || super::context::visible(s)) && self.page.is_none() && s.shell.page() == Page::Chat
     }
 }
 impl Screen {

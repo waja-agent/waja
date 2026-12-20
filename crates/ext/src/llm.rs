@@ -148,6 +148,8 @@ struct State {
     without_tools: RefCell<BTreeSet<(String, String)>>,
     /// Token counts the provider reported with the last reply.
     usage: RefCell<Settings>,
+    observation: RefCell<Option<Observation>>,
+    windows: RefCell<BTreeMap<String, u64>>,
     /// Of the last request, when it failed with an HTTP status.
     status: Cell<Option<u16>>,
     retry_after: Cell<Option<Duration>>,
@@ -162,6 +164,8 @@ impl Default for State {
             presets: RefCell::default(),
             without_tools: RefCell::default(),
             usage: RefCell::default(),
+            observation: RefCell::default(),
+            windows: RefCell::default(),
             status: Cell::default(),
             retry_after: Cell::default(),
         }
@@ -424,6 +428,7 @@ pub async fn json(app: &App, provider: &Provider, response: HttpResponse) -> Res
 
 /// The model ids a provider offers, from its `GET /models`, sorted.
 pub async fn models(app: &App, provider: &Provider) -> Result<Vec<String>> {
+    app.state::<State>().windows.borrow_mut().clear();
     MODELS
         .call(app, provider.clone(), |app, provider| {
             Box::pin(async move {
@@ -432,6 +437,20 @@ pub async fn models(app: &App, provider: &Provider) -> Result<Vec<String>> {
                 let Some(data) = list.get("data").and_then(Value::as_array) else {
                     return Err(Error::Runtime(format!("{} listed no models", provider.name)));
                 };
+                *app.state::<State>().windows.borrow_mut() = data
+                    .iter()
+                    .filter_map(|m| {
+                        let limit = ["context_window", "context_length", "max_input_tokens"]
+                            .iter()
+                            .find_map(|k| {
+                                m[*k]
+                                    .as_u64()
+                                    .or_else(|| m["model_info"][*k].as_u64())
+                                    .filter(|n| *n > 0)
+                            })?;
+                        Some((m["id"].as_str()?.to_owned(), limit))
+                    })
+                    .collect();
                 let mut ids: Vec<String> = data
                     .iter()
                     .filter_map(|model| model.get("id")?.as_str().map(str::to_string))
@@ -441,6 +460,33 @@ pub async fn models(app: &App, provider: &Provider) -> Result<Vec<String>> {
             })
         })
         .await
+}
+
+/// Only capacities advertised by the most recent models query. A maximum
+/// output length is not a context window.
+pub fn model_windows(app: &App) -> BTreeMap<String, u64> {
+    app.state::<State>().windows.borrow().clone()
+}
+
+tokio::task_local! {
+    /// Scoped to the permission classifier's count, never another concurrent call.
+    pub static APPROVAL: ();
+}
+
+/// Timing of the successful stream that supplied usage. As with usage itself,
+/// consume synchronously after complete, before yielding to another request.
+pub struct Observation {
+    pub ms: u64,
+    pub decode_ms: u64,
+    pub provider: String,
+    pub model: String,
+    pub effort: String,
+    pub tools: Vec<String>,
+    pub catalog: u64,
+    pub messages: Messages,
+}
+pub fn take_observation(app: &App) -> Option<Observation> {
+    app.state::<State>().observation.take()
 }
 
 /// The first error of callbacks that cannot return one, to be raised when the work is done.
@@ -471,6 +517,7 @@ pub async fn stream(
     max_tokens: Option<u64>,
 ) -> Result<Message> {
     app.state::<State>().usage.borrow_mut().clear();
+    app.state::<State>().observation.take();
     let messages = exchange.messages.borrow().clone();
     let provider = &exchange.provider;
     let request = Request {
@@ -485,18 +532,57 @@ pub async fn stream(
     };
     let wire = protocol.encode(&request)?;
     let mut decoder = protocol.decoder(&request);
+    let began = Instant::now();
     let response = fetch(app, provider, &protocol.path(&request), Some(wire)).await?;
+    let mut first = None;
+    let mut thought = false;
     let failure = Failure::default();
-    let mut on_event = |event: &StreamEvent| match event {
-        StreamEvent::TextDelta(text) => (exchange.on_text)(text),
-        StreamEvent::ToolCallDelta => failure.keep(calling(app)),
-        StreamEvent::ReasoningDelta(_) => {}
+    let mut on_event = |event: &StreamEvent| {
+        first.get_or_insert_with(Instant::now);
+        match event {
+            StreamEvent::TextDelta(text) => (exchange.on_text)(text),
+            StreamEvent::ToolCallDelta => failure.keep(calling(app)),
+            StreamEvent::ReasoningDelta(_) => thought = true,
+        }
     };
     let cancel = kernel::cancel(app);
     let finished = decode(&provider.name, response.body, decoder.as_mut(), &cancel, &mut on_event)
         .await
         .map_err(|error| broken(app, provider, error))?;
     failure.check()?;
+    let ms = began.elapsed().as_millis() as u64;
+    let mut decode_ms = first.map_or(ms, |t| t.elapsed().as_millis() as u64);
+    let counts = &finished.usage;
+    let output = counts
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let hidden = counts
+        .get("completion_tokens_details")
+        .is_some_and(|d| d["reasoning_tokens"].as_u64().unwrap_or_default() > 0)
+        && !thought;
+    // A buffered reply has no reliable first-to-last-token interval.
+    if hidden || decode_ms == 0 || output > decode_ms.saturating_mul(3) {
+        decode_ms = ms;
+    }
+    let tools = finished
+        .message
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+        .collect();
+    *app.state::<State>().observation.borrow_mut() = Some(Observation {
+        ms,
+        decode_ms,
+        provider: provider.name.clone(),
+        model: exchange.model.clone(),
+        effort: text(&provider.body, "reasoning_effort").unwrap_or_default(),
+        tools,
+        catalog: exchange.tools.iter().map(|t| t.to_string().len() as u64).sum(),
+        messages: exchange.messages.clone(),
+    });
     *app.state::<State>().usage.borrow_mut() = finished.usage;
     Ok(finished.message)
 }

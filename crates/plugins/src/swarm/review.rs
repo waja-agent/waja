@@ -93,7 +93,7 @@ impl Team {
             tokio::select! {
                 biased;
                 ()=stop.cancelled()=>return Err(Error::Interrupted{partial:None}),
-                result=tokio::time::timeout(Duration::from_secs(120),judge(app,work.task,answer))=> match result {
+                result=tokio::time::timeout(Duration::from_secs(120),crate::turns::accounting::REVIEW.scope(work.member(),judge(app,work.task,answer)))=> match result {
                     Ok(Ok(v))=>v,
                     Ok(Err(e @ Error::Interrupted{..}))=>return Err(e),
                     _=>Verdict::Unknown,

@@ -85,7 +85,7 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["steer"] if !input_taken(app) && !app.stdin().is_tty() => return steer::propose(app).await,
             ["chats"] => Query::Chats(chats(app)),
             ["chat", id] => Query::Chat(transcript(app, id)?),
-            ["models"] => Query::Models(models(app).await?),
+            ["models"] => Query::Models(models(app).await?, llm::model_windows(app)),
             ["providers"] => Query::Providers(providers(app)?),
             ["setup"] => Query::Setup(setup_of(app)?),
             ["folder"] => Query::Folder(folder(app)),
@@ -208,17 +208,25 @@ fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
             "assistant" => {
                 let said = message.get("content").and_then(Value::as_str).unwrap_or_default();
                 if !said.is_empty() {
-                    let worked_ms = times
+                    let stats = times
                         .and_then(|t| t.get(at.to_string()))
-                        .filter(|t| t["answer"] == waja_util::hash::sha256_hex(said.as_bytes()))
-                        .and_then(|t| t["ms"].as_u64());
+                        .filter(|t| t["answer"] == waja_util::hash::sha256_hex(said.as_bytes()));
+                    let worked_ms = stats.and_then(|t| t["ms"].as_u64());
+                    let samples = stats
+                        .map(|t| waja_protocol::Sample::history(&t["samples"]))
+                        .unwrap_or_default();
                     found.push(Item::Assistant {
                         text: said.to_string(),
                         worked_ms,
+                        samples,
                     });
                 }
                 if let Some(text) = crate::turns::progress(message) {
-                    found.push(Item::Assistant { text, worked_ms: None });
+                    found.push(Item::Assistant {
+                        text,
+                        worked_ms: None,
+                        samples: vec![],
+                    });
                 }
                 // the results behind it, each given to one call
                 let mut results: Vec<(&str, &str)> = Vec::new();

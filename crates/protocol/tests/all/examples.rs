@@ -250,6 +250,7 @@ fn an_answer_is_read_into_its_types() {
                 },
                 Item::Assistant {
                     text: "ok".into(),
+                    samples: vec![],
                     worked_ms: None
                 },
             ],
@@ -284,7 +285,7 @@ fn an_answer_is_read_into_its_types() {
     );
     assert_eq!(
         decode_query(r#"{"hologram":[],"models":["a"]}"#),
-        Ok(Query::Models(vec!["a".into()]))
+        Ok(Query::Models(vec!["a".into()], Default::default()))
     );
     assert_eq!(decode_query(r#"{"ok":{"new":1}}"#), Ok(Query::Ok {}));
 }
@@ -337,7 +338,10 @@ fn an_answer_has_one_key_and_leaves_out_what_is_not_there() {
         encode_query(&folder),
         r#"{"folder":[{"path":"/a","trust":false},{"path":"/"}]}"#
     );
-    assert_eq!(encode_query(&Query::Models(vec![])), r#"{"models":[]}"#);
+    assert_eq!(
+        encode_query(&Query::Models(vec![], Default::default())),
+        r#"{"models":[]}"#
+    );
     assert_eq!(encode_query(&Query::Ok {}), r#"{"ok":{}}"#);
     let setup = Query::Setup(Setup {
         provider: String::new(),
