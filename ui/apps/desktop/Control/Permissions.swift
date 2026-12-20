@@ -32,9 +32,9 @@ enum AccessKind: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .screen: "การบันทึกหน้าจอ"
-        case .accessibility: "การช่วยการเข้าถึง"
-        case .microphone: "ไมโครโฟน"
+        case .screen: localized("Screen Recording", "การบันทึกหน้าจอ")
+        case .accessibility: localized("Accessibility", "การช่วยการเข้าถึง")
+        case .microphone: localized("Microphone", "ไมโครโฟน")
         }
     }
 
@@ -48,9 +48,14 @@ enum AccessKind: Int, CaseIterable {
 
     var detail: String {
         switch self {
-        case .screen: "อ่านหน้าจอหรือพื้นที่ที่เลือก เพื่อหาปุ่มและข้อความ"
-        case .accessibility: "คลิก ลาก พิมพ์ และรับช่วงด้วยเมาส์ในแอปอื่น"
-        case .microphone: "พูดจบแล้วเริ่มงานอัตโนมัติ ถ้าพิมพ์อย่างเดียวไม่ต้องเปิด"
+        case .screen:
+            localized(
+                "Find buttons and text on screen or in a selected area.", "อ่านหน้าจอหรือพื้นที่ที่เลือก เพื่อหาปุ่มและข้อความ")
+        case .accessibility:
+            localized("Click, drag, type and take over with the mouse.", "คลิก ลาก พิมพ์ และรับช่วงด้วยเมาส์ในแอปอื่น")
+        case .microphone:
+            localized(
+                "Start after speaking. Skip this if you only type.", "พูดจบแล้วเริ่มงานอัตโนมัติ ถ้าพิมพ์อย่างเดียวไม่ต้องเปิด")
         }
     }
 
@@ -94,13 +99,19 @@ final class PermissionPanel: NSPanel {
         isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         contentView = card
-        let heading = card.label("ตั้งค่าสิทธิ์ควบคุมหน้าจอ", CGRect(x: 26, y: 20, width: 420, height: 34), 22)
+        let heading = card.label(
+            localized("Screen control permissions", "ตั้งค่าสิทธิ์ควบคุมหน้าจอ"),
+            CGRect(x: 26, y: 20, width: 420, height: 34), 22)
         heading.font = .systemFont(ofSize: 22, weight: .semibold)
         card.label(
-            "เปิดสองสิทธิ์แรกเพื่อควบคุมแอปอื่น หรือทดลองในสนามฝึกได้ทันที", CGRect(x: 26, y: 58, width: 530, height: 24), 13,
+            localized(
+                "Allow the first two permissions to control other apps or try Practice now.",
+                "เปิดสองสิทธิ์แรกเพื่อควบคุมแอปอื่น หรือทดลองในสนามฝึกได้ทันที"), CGRect(x: 26, y: 58, width: 530, height: 24),
+            13,
             muted)
         let refresh = card.button(
-            "ตรวจอีกครั้ง", CGRect(x: 435, y: 22, width: 112, height: 30), self, #selector(refreshNow), color: blue,
+            localized("Check again", "ตรวจอีกครั้ง"), CGRect(x: 435, y: 22, width: 112, height: 30), self,
+            #selector(refreshNow), color: blue,
             fill: blue.withAlphaComponent(0.07))
         refresh.keyEquivalent = "r"
         refresh.keyEquivalentModifierMask = .command
@@ -116,9 +127,9 @@ final class PermissionPanel: NSPanel {
             box.addSubview(icon)
             let title = box.label(kind.title, CGRect(x: 55, y: 11, width: 162, height: 25), 15)
             title.font = .systemFont(ofSize: 15, weight: .semibold)
-            let badge = kind == .microphone ? "ไม่บังคับ" : "จำเป็น"
+            let badge = kind == .microphone ? localized("Optional", "ไม่บังคับ") : localized("Required", "จำเป็น")
             box.label(
-                kind.systemLabel + "  ·  " + badge,
+                localized(badge, kind.systemLabel + "  ·  " + badge),
                 CGRect(x: ceil(title.intrinsicContentSize.width) + 64, y: 14, width: 225, height: 21), 12,
                 muted)
             box.label(kind.detail, CGRect(x: 55, y: 38, width: 348, height: 25), 12, muted)
@@ -129,10 +140,14 @@ final class PermissionPanel: NSPanel {
         }
         hint = card.label("", CGRect(x: 26, y: 341, width: 525, height: 24), 13)
         card.label(
-            "หากเปิดสิทธิ์แล้วสถานะยังไม่เปลี่ยน ให้ปิด Waja แล้วเปิดอีกครั้ง", CGRect(x: 26, y: 365, width: 527, height: 23), 12,
+            localized(
+                "If the status does not change, quit Waja and open it again.",
+                "หากเปิดสิทธิ์แล้วสถานะยังไม่เปลี่ยน ให้ปิด Waja แล้วเปิดอีกครั้ง"), CGRect(x: 26, y: 365, width: 527, height: 23),
+            12,
             muted)
         card.button(
-            "ลองสนามฝึก", CGRect(x: 24, y: 408, width: 130, height: 38), self, #selector(practice), color: ink,
+            localized("Try Practice", "ลองสนามฝึก"), CGRect(x: 24, y: 408, width: 130, height: 38), self,
+            #selector(practice), color: ink,
             fill: ink.withAlphaComponent(0.055))
         proceed = card.button(
             "", CGRect(x: 372, y: 408, width: 178, height: 38), self, #selector(next), color: .white, fill: blue)
@@ -189,7 +204,12 @@ final class PermissionPanel: NSPanel {
             let allowed = kind.granted(state)
             let restricted = kind == .microphone && state.microphone == .restricted
             let settings = requested.contains(kind) || (kind == .microphone && state.microphone == .denied)
-            let title = allowed ? "✓ เปิดแล้ว" : restricted ? "ถูกจำกัด" : settings ? "เปิดการตั้งค่า" : "ขอสิทธิ์"
+            let title =
+                allowed
+                ? localized("✓ Allowed", "✓ เปิดแล้ว")
+                : restricted
+                    ? localized("Restricted", "ถูกจำกัด")
+                    : settings ? localized("Open Settings", "เปิดการตั้งค่า") : localized("Allow", "ขอสิทธิ์")
             let color = allowed ? green : restricted ? muted : blue
             update(
                 button, title, color: color, fill: color.withAlphaComponent(0.09),
@@ -197,11 +217,18 @@ final class PermissionPanel: NSPanel {
         }
         hint.stringValue =
             state.ready
-            ? "พร้อมควบคุมแอปแล้ว เลือกพื้นที่ก่อนเริ่มงานได้ที่แถบควบคุม"
-            : "ในการตั้งค่าระบบ › ความเป็นส่วนตัวและความปลอดภัย ให้เปิด Waja หรือ Waja Control"
+            ? localized(
+                "Ready to control apps. Choose a region in the control bar.",
+                "พร้อมควบคุมแอปแล้ว เลือกพื้นที่ก่อนเริ่มงานได้ที่แถบควบคุม")
+            : localized(
+                "Enable Waja or Waja Control in System Settings › Privacy & Security.",
+                "ในการตั้งค่าระบบ › ความเป็นส่วนตัวและความปลอดภัย ให้เปิด Waja หรือ Waja Control")
         hint.textColor = state.ready ? green : ink
         update(
-            proceed, state.screen && !state.accessibility ? "ใช้โหมดชี้เท่านั้น" : "เปิดแถบควบคุม", color: .white,
+            proceed,
+            state.screen && !state.accessibility
+                ? localized("Point only", "ใช้โหมดชี้เท่านั้น") : localized("Open controls", "เปิดแถบควบคุม"),
+            color: .white,
             fill: state.screen ? blue : muted.withAlphaComponent(0.45), enabled: state.screen)
     }
 
@@ -214,7 +241,10 @@ final class PermissionPanel: NSPanel {
         if requested.contains(kind) || (kind == .microphone && state.microphone != .notDetermined) {
             let path = "x-apple.systempreferences:com.apple.preference.security?" + kind.settings
             guard let url = URL(string: path), NSWorkspace.shared.open(url) else {
-                hint.stringValue = "เปิดการตั้งค่าระบบ › ความเป็นส่วนตัวและความปลอดภัย › " + kind.title
+                hint.stringValue =
+                    localized(
+                        "Open System Settings › Privacy & Security › ",
+                        "เปิดการตั้งค่าระบบ › ความเป็นส่วนตัวและความปลอดภัย › ") + kind.title
                 return
             }
             return

@@ -20,11 +20,11 @@ pub const FAMILIES: (&str, &str) = ("Anuphan", "ui-monospace, IBM Plex Mono, Anu
 /// Times, numbers, what explains something else.
 pub const SMALL: TextStyle = TextStyle::new(13.0, 400.0).lh(21.0);
 /// Everything that is read.
-pub const TEXT: TextStyle = TextStyle::new(15.0, 400.0).lh(24.0);
+pub const TEXT: TextStyle = TextStyle::new(14.0, 400.0).lh(22.0);
 /// The question or the answer on the island, the name of a card.
-pub const HEAD: TextStyle = TextStyle::new(19.0, 600.0).lh(30.0);
+pub const HEAD: TextStyle = TextStyle::new(17.0, 600.0).lh(26.0);
 /// The name of a page.
-pub const TITLE: TextStyle = TextStyle::new(28.0, 700.0).lh(44.0);
+pub const TITLE: TextStyle = TextStyle::new(23.0, 600.0).lh(36.0);
 /// Commands, paths and what programs say.
 pub const CODE: TextStyle = TextStyle::new(13.0, 400.0).mono().lh(20.0);
 
@@ -60,6 +60,7 @@ pub(crate) fn toward(from: Color, to: Color, t: f32) -> Color {
 /// button can be read in the window, in a question and on the island.
 #[derive(Clone, Debug)]
 pub struct Ground {
+    pub lang: crate::language::Language,
     pub paper: Color,
     pub ink: Color,
     /// Words that matter less.
@@ -218,6 +219,7 @@ impl Colours {
     fn ground(self, dark: bool) -> Ground {
         let c = Color::srgb;
         let mut on = Ground {
+            lang: crate::language::Language::Thai,
             paper: c(self.paper),
             ink: c(self.ink),
             mute: c(self.mute),
@@ -303,7 +305,7 @@ fn kit(on: &Ground) -> Kit {
     }]);
 
     let ty = &mut kit.ty;
-    (ty.ui, ty.ui_medium, ty.ui_compact) = (TEXT, strong(TEXT), TEXT);
+    (ty.ui, ty.ui_medium, ty.ui_compact) = (SMALL, strong(SMALL), SMALL);
     (ty.body, ty.body_medium) = (TEXT, strong(TEXT));
     (ty.small, ty.small_medium) = (SMALL, strong(SMALL));
     (ty.text_small, ty.text_small_medium) = (SMALL, strong(SMALL));
@@ -455,6 +457,14 @@ impl Default for Looks {
 }
 
 impl Looks {
+    pub fn set_language(&mut self, language: crate::language::Language) {
+        for look in [&mut self.light, &mut self.dark] {
+            look.window.lang = language;
+            look.panel.lang = language;
+            look.asking.lang = language;
+            look.island.lang = language;
+        }
+    }
     pub fn of(&self, dark: bool) -> &Look {
         if dark { &self.dark } else { &self.light }
     }

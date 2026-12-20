@@ -152,10 +152,10 @@ final class Controller: NSObject, NSTextFieldDelegate {
 
     func updateTitle() {
         let rect = practice?.area ?? selected
-        let area = crop != nil ? "พื้นที่" : "หน้าจอ"
+        let area = crop != nil ? localized("Region", "พื้นที่") : localized("Screen", "หน้าจอ")
         bar.title(
-            "\(mode.rawValue)   ·   \(area) \(Int(rect.width)) × \(Int(rect.height))"
-                + (guide ? "   ·   ชี้เท่านั้น" : (smart ? "   ·   Smart" : "")))
+            "\(mode.title)   ·   \(area) \(Int(rect.width)) × \(Int(rect.height))"
+                + (guide ? localized("   ·   Point only", "   ·   ชี้เท่านั้น") : (smart ? "   ·   Smart" : "")))
     }
 
     func cancel() {
@@ -164,8 +164,9 @@ final class Controller: NSObject, NSTextFieldDelegate {
         work = nil
         speech?.stop()
         speech = nil
-        bar.mic.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "พูดไทย")
-        bar.mic.setAccessibilityLabel("พูดไทย")
+        bar.mic.image = NSImage(
+            systemSymbolName: "waveform", accessibilityDescription: localized("Speak Thai", "พูดไทย"))
+        bar.mic.setAccessibilityLabel(localized("Speak Thai", "พูดไทย"))
         bar.mic.layer?.backgroundColor = blue.withAlphaComponent(0.1).cgColor
         pending = nil
         sharedSource = nil
@@ -212,7 +213,9 @@ final class Controller: NSObject, NSTextFieldDelegate {
             cancel()
             if selecting { bar.makeKeyAndOrderFront(nil) }
             bar.orderFrontRegardless()
-            bar.message("หยุดแล้ว   ·   กด Esc อีกครั้งเพื่อออก", color: .systemOrange)
+            bar.message(
+                localized("Stopped   ·   Press Esc again to close", "หยุดแล้ว   ·   กด Esc อีกครั้งเพื่อออก"),
+                color: .systemOrange)
         }
         lastEscape = clock
     }
@@ -256,12 +259,20 @@ final class Controller: NSObject, NSTextFieldDelegate {
         cancel()
         paused = true
         if wasWorking {
-            ask("คุณรับช่วงควบคุมแล้ว", detail: "หยุดก่อนทำขั้นตอนถัดไป ตรวจหน้าจออีกครั้งเมื่อทำต่อ", button: "ทำต่อ  ▶") {
+            ask(
+                localized("You took control", "คุณรับช่วงควบคุมแล้ว"),
+                detail: localized(
+                    "Paused before the next step. Check the screen before resuming.",
+                    "หยุดก่อนทำขั้นตอนถัดไป ตรวจหน้าจออีกครั้งเมื่อทำต่อ"), button: localized("Resume  ▶", "ทำต่อ  ▶")
+            ) {
                 [weak self] in
                 self?.advance()
             }
         } else {
-            bar.message("ยกเลิกการยืนยันแล้ว   ·   กดเริ่มเพื่อดูหน้าจอใหม่", color: .systemOrange)
+            bar.message(
+                localized(
+                    "Confirmation cancelled   ·   Press Start to scan again",
+                    "ยกเลิกการยืนยันแล้ว   ·   กดเริ่มเพื่อดูหน้าจอใหม่"), color: .systemOrange)
         }
         return false
     }
@@ -274,7 +285,7 @@ final class Controller: NSObject, NSTextFieldDelegate {
     @objc func press() {
         if work != nil || speech != nil || pending != nil {
             cancel()
-            bar.message("หยุดแล้ว", color: .systemOrange)
+            bar.message(localized("Stopped", "หยุดแล้ว"), color: .systemOrange)
         } else {
             start()
         }
@@ -290,7 +301,10 @@ final class Controller: NSObject, NSTextFieldDelegate {
         task = bar.command.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         history = []
         guard !task.isEmpty else {
-            bar.message(mode == .practice ? "ลองพิมพ์ “คลิก A4 แล้วคลิก A5”" : "พิมพ์คำสั่ง หรือกดไมค์เพื่อพูดภาษาไทย")
+            bar.message(
+                mode == .practice
+                    ? localized("Try “Click A4 then click A5”", "ลองพิมพ์ “คลิก A4 แล้วคลิก A5”")
+                    : localized("Type a command or use the mic to speak Thai", "พิมพ์คำสั่ง หรือกดไมค์เพื่อพูดภาษาไทย"))
             return
         }
         steps = practice?.commands(task) ?? Local.commands(task)
@@ -302,9 +316,15 @@ final class Controller: NSObject, NSTextFieldDelegate {
     func reviewSharing(_ frame: Frame) {
         let app = NSRunningApplication(processIdentifier: frame.pid)?.localizedName ?? display.localizedName
         let detail =
-            "ส่งภาพ\(crop == nil ? "เต็มจอ" : "เฉพาะพื้นที่")และคำสั่งให้โมเดลหลักของ Waja ทุกขั้น สูงสุด 12 ขั้น"
-            + (mode == .dual ? " · สองคำขอต่อขั้น" : "") + " · ตรวจภาพก่อนแชร์"
-        ask("ตรวจภาพก่อนแชร์   ·   \(app)", detail: detail, button: "แชร์สำหรับงานนี้", preview: frame.image) {
+            localized(
+                "Share the \(crop == nil ? "full screen" : "selected area") and command with Waja’s main model at each step, up to 12 steps.",
+                "ส่งภาพ\(crop == nil ? "เต็มจอ" : "เฉพาะพื้นที่")และคำสั่งให้โมเดลหลักของ Waja ทุกขั้น สูงสุด 12 ขั้น")
+            + (mode == .dual ? localized(" · Two requests per step", " · สองคำขอต่อขั้น") : "")
+            + localized(" · Review before sharing", " · ตรวจภาพก่อนแชร์")
+        ask(
+            localized("Review before sharing   ·   \(app)", "ตรวจภาพก่อนแชร์   ·   \(app)"), detail: detail,
+            button: localized("Share for this task", "แชร์สำหรับงานนี้"), preview: frame.image
+        ) {
             [weak self] in
             self?.sharedSource = frame
             self?.advance(reviewed: frame)
@@ -338,7 +358,7 @@ final class Controller: NSObject, NSTextFieldDelegate {
         practice?.silence()
         if let speech {
             try? speech.write(Data("stop\n".utf8))
-            bar.message("กำลังถอดเสียงภาษาไทย…")
+            bar.message(localized("Transcribing Thai…", "กำลังถอดเสียงภาษาไทย…"))
             return
         }
         guard readAccess().microphone == .authorized else {
@@ -347,10 +367,11 @@ final class Controller: NSObject, NSTextFieldDelegate {
         }
         cancel()
         let current = revision
-        bar.message("กำลังเปิดไมค์บนเครื่อง…")
+        bar.message(localized("Starting microphone…", "กำลังเปิดไมค์บนเครื่อง…"))
         bar.running(true)
-        bar.mic.image = NSImage(systemSymbolName: "pause.fill", accessibilityDescription: "หยุดพูด")
-        bar.mic.setAccessibilityLabel("หยุดพูด")
+        bar.mic.image = NSImage(
+            systemSymbolName: "pause.fill", accessibilityDescription: localized("Stop recording", "หยุดพูด"))
+        bar.mic.setAccessibilityLabel(localized("Stop recording", "หยุดพูด"))
         do {
             speech = try Worker.listen { [weak self] item in
                 self?.speechEvent(item, revision: current)
@@ -361,11 +382,15 @@ final class Controller: NSObject, NSTextFieldDelegate {
     func speechEvent(_ item: [String: Any], revision current: Int) {
         guard revision == current else { return }
         if item["error"] != nil {
-            fail(Blocked("ถอดเสียงไม่ได้ ตรวจไมค์และโมเดลเสียงใน Waja"))
+            fail(
+                Blocked(
+                    localized(
+                        "Check the microphone and voice model in Waja.", "ถอดเสียงไม่ได้ ตรวจไมค์และโมเดลเสียงใน Waja"))
+            )
         } else if let draft = item["draft"] as? String {
             let command = draft.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !command.isEmpty else {
-                fail(Blocked("ไม่ได้ยินเสียงพูด ลองอีกครั้ง"))
+                fail(Blocked(localized("No speech detected. Try again.", "ไม่ได้ยินเสียงพูด ลองอีกครั้ง")))
                 return
             }
             // Retire the recording before starting. Its exit callback can arrive during the task.
@@ -373,9 +398,12 @@ final class Controller: NSObject, NSTextFieldDelegate {
             bar.command.stringValue = command
             start()
         } else if item["finishing"] != nil {
-            bar.message("กำลังถอดเสียงภาษาไทย…")
+            bar.message(localized("Transcribing Thai…", "กำลังถอดเสียงภาษาไทย…"))
         } else if item["listening"] != nil {
-            bar.message("กำลังฟัง   ·   พูดจบแล้วเริ่มงานอัตโนมัติ")
+            bar.message(
+                localized(
+                    "Listening   ·   Starts automatically when you finish speaking",
+                    "กำลังฟัง   ·   พูดจบแล้วเริ่มงานอัตโนมัติ"))
         } else if let level = item["level"] as? Double {
             bar.mic.layer?.backgroundColor =
                 blue.withAlphaComponent(min(0.8, 0.14 + level * 3)).cgColor
@@ -401,17 +429,23 @@ final class Controller: NSObject, NSTextFieldDelegate {
         bar.orderFrontRegardless()
         bar.message(
             mode == .practice
-                ? "ลองพิมพ์ “คลิก A4 แล้วคลิก A5”"
+                ? localized("Try “Click A4 then click A5”", "ลองพิมพ์ “คลิก A4 แล้วคลิก A5”")
                 : (mode == .local
-                    ? "อ่านชื่อปุ่มบนเครื่อง เช่น คลิก Settings แล้วคลิก Appearance"
-                    : "ตรวจพื้นที่ก่อนแชร์ภาพ   ·   ใช้โมเดลหลักของ Waja"))
+                    ? localized(
+                        "Read buttons locally. Try “Click Settings then click Appearance”",
+                        "อ่านชื่อปุ่มบนเครื่อง เช่น คลิก Settings แล้วคลิก Appearance")
+                    : localized(
+                        "Review the area before sharing with Waja’s main model",
+                        "ตรวจพื้นที่ก่อนแชร์ภาพ   ·   ใช้โมเดลหลักของ Waja")))
     }
 
     @objc func applications() {
         cancel()
         bar.message()
         let menu = NSMenu()
-        let front = menu.addItem(withTitle: "ใช้แอปด้านหน้า", action: #selector(chooseApp(_:)), keyEquivalent: "")
+        let front = menu.addItem(
+            withTitle: localized("Use frontmost app", "ใช้แอปด้านหน้า"), action: #selector(chooseApp(_:)),
+            keyEquivalent: "")
         front.target = self
         front.state = destination == nil ? .on : .off
         menu.addItem(.separator())
@@ -432,12 +466,12 @@ final class Controller: NSObject, NSTextFieldDelegate {
         if mode == .practice { change(.local, on: display) }
         destination = item.representedObject as? NSRunningApplication
         guard let app = destination else {
-            bar.message("ใช้แอปที่อยู่ด้านหน้าเมื่อกดเริ่ม")
+            bar.message(localized("Use the frontmost app when you press Start", "ใช้แอปที่อยู่ด้านหน้าเมื่อกดเริ่ม"))
             return
         }
         let id = revision
         guard !app.isTerminated, let url = app.bundleURL else {
-            fail(Blocked("แอปปิดแล้ว กรุณาเลือกใหม่"))
+            fail(Blocked(localized("That app closed. Choose another app.", "แอปปิดแล้ว กรุณาเลือกใหม่")))
             return
         }
         bar.resignKey()
@@ -447,10 +481,16 @@ final class Controller: NSObject, NSTextFieldDelegate {
             DispatchQueue.main.async {
                 guard let self, id == self.revision else { return }
                 guard activated == app else {
-                    self.fail(Blocked("เปิดแอปเป้าหมายไม่ได้ กรุณาเลือกใหม่"))
+                    self.fail(
+                        Blocked(
+                            localized(
+                                "Could not open the target app. Choose another app.",
+                                "เปิดแอปเป้าหมายไม่ได้ กรุณาเลือกใหม่")))
                     return
                 }
-                self.bar.message("เลือกแล้ว   ·   " + (app.localizedName ?? ""), detail: "ตรวจพื้นที่และกดเริ่มเพื่อควบคุม")
+                self.bar.message(
+                    localized("Selected   ·   ", "เลือกแล้ว   ·   ") + (app.localizedName ?? ""),
+                    detail: localized("Check the area and press Start to take control", "ตรวจพื้นที่และกดเริ่มเพื่อควบคุม"))
                 self.bar.orderFrontRegardless()
             }
         }
@@ -469,8 +509,10 @@ final class Controller: NSObject, NSTextFieldDelegate {
         for (index, choice) in Mode.allCases.enumerated() {
             option(
                 [
-                    "สนามฝึก  ·  ไม่ใช้สิทธิ์", "Local OCR  ·  อ่านบนเครื่อง", "Single  ·  วิเคราะห์ภาพ",
-                    "Dual  ·  ตรวจเป้าหมายคู่",
+                    localized("Practice  ·  No permissions needed", "สนามฝึก  ·  ไม่ใช้สิทธิ์"),
+                    localized("Local OCR  ·  On device", "Local OCR  ·  อ่านบนเครื่อง"),
+                    localized("Single  ·  Image analysis", "Single  ·  วิเคราะห์ภาพ"),
+                    localized("Dual  ·  Cross-check targets", "Dual  ·  ตรวจเป้าหมายคู่"),
                 ][index], index, mode == choice)
         }
         menu.addItem(.separator())
@@ -479,15 +521,16 @@ final class Controller: NSObject, NSTextFieldDelegate {
                 screen.localizedName, 100 + index,
                 screen.displayID == display.displayID && crop == nil && practice == nil)
         }
-        option("ลากเลือกพื้นที่…", 10, crop != nil)
+        option(localized("Select region…", "ลากเลือกพื้นที่…"), 10, crop != nil)
         menu.addItem(.separator())
-        option("ชี้เท่านั้น  ·  ไม่คลิกหรือพิมพ์", 15, guide)
-        option("ยืนยันทุกขั้น", 11, !smart && !guide)
-        option("Smart  ·  เฉพาะสนามฝึกและแท็บนำทาง", 12, smart)
-        option("ย้ายกลับกลางจอ", 13)
+        option(localized("Point only  ·  No clicks or typing", "ชี้เท่านั้น  ·  ไม่คลิกหรือพิมพ์"), 15, guide)
+        option(localized("Confirm each step", "ยืนยันทุกขั้น"), 11, !smart && !guide)
+        option(
+            localized("Smart  ·  Practice and navigation tabs only", "Smart  ·  เฉพาะสนามฝึกและแท็บนำทาง"), 12, smart)
+        option(localized("Center on screen", "ย้ายกลับกลางจอ"), 13)
         menu.addItem(.separator())
-        option("สิทธิ์การใช้งาน…", 16)
-        option("วิธีใช้", 14)
+        option(localized("Permissions…", "สิทธิ์การใช้งาน…"), 16)
+        option(localized("Help", "วิธีใช้"), 14)
         menu.popUp(positioning: nil, at: CGPoint(x: 15, y: 31), in: bar.top)
     }
 
@@ -507,9 +550,13 @@ final class Controller: NSObject, NSTextFieldDelegate {
             smart = i == 12
             updateTitle()
             if guide {
-                bar.message("ชี้เป้าหมายขั้นแรกให้ดูเท่านั้น")
+                bar.message(localized("Preview the first target without taking action", "ชี้เป้าหมายขั้นแรกให้ดูเท่านั้น"))
             } else {
-                bar.message(smart ? "แตะอัตโนมัติเมื่อชื่อแท็บตรงและพบเพียงจุดเดียว" : "ยืนยันทุกขั้น")
+                bar.message(
+                    smart
+                        ? localized(
+                            "Click only when there is one matching tab", "แตะอัตโนมัติเมื่อชื่อแท็บตรงและพบเพียงจุดเดียว")
+                        : localized("Confirm each step", "ยืนยันทุกขั้น"))
             }
         } else if i == 13 {
             bar.place(on: display)
@@ -517,9 +564,14 @@ final class Controller: NSObject, NSTextFieldDelegate {
             showPermissions()
         } else if i == 14 {
             bar.message(
-                "คำสั่งบนเครื่อง   ·   ลากที่จุดหกจุดเพื่อย้ายแถบ",
+                localized(
+                    "Local commands   ·   Drag the six dots to move the bar",
+                    "คำสั่งบนเครื่อง   ·   ลากที่จุดหกจุดเพื่อย้ายแถบ"),
                 detail:
-                    "คลิก Settings แล้วคลิก Appearance\nดับเบิลคลิก Title · พิมพ์ สวัสดี · กด enter\nลาก A ไป B · ชี้ Save · เลื่อนลง\nEsc หยุด · Esc สองครั้งออก · ขยับเมาส์เพื่อรับช่วง"
+                    localized(
+                        "Click Settings then click Appearance\nDouble click Title · Type Hello · Press enter\nDrag A to B · Point at Save · Scroll down\nEsc to stop · Esc twice to close · Move the mouse to take over",
+                        "คลิก Settings แล้วคลิก Appearance\nดับเบิลคลิก Title · พิมพ์ สวัสดี · กด enter\nลาก A ไป B · ชี้ Save · เลื่อนลง\nEsc หยุด · Esc สองครั้งออก · ขยับเมาส์เพื่อรับช่วง"
+                    )
             )
         }
     }
@@ -536,9 +588,12 @@ final class Controller: NSObject, NSTextFieldDelegate {
                     y: self.display.bounds.minY + self.display.frame.height - box.maxY,
                     width: box.width, height: box.height)
                 self.updateTitle()
-                self.bar.message("เลือกพื้นที่แล้ว   ·   \(Int(box.width)) × \(Int(box.height))", color: .systemGreen)
+                self.bar.message(
+                    localized(
+                        "Region selected   ·   \(Int(box.width)) × \(Int(box.height))",
+                        "เลือกพื้นที่แล้ว   ·   \(Int(box.width)) × \(Int(box.height))"), color: .systemGreen)
             } else {
-                self.bar.message("พื้นที่เล็กเกินไป", color: .systemOrange)
+                self.bar.message(localized("Region too small", "พื้นที่เล็กเกินไป"), color: .systemOrange)
             }
             self.bar.makeKeyAndOrderFront(nil)
         }
@@ -576,6 +631,8 @@ final class Controller: NSObject, NSTextFieldDelegate {
 
     func fail(_ error: Error) {
         cancel()
-        bar.message("หยุดเพื่อตรวจสอบ", color: .systemOrange, detail: error.localizedDescription)
+        bar.message(
+            localized("Paused for review", "หยุดเพื่อตรวจสอบ"), color: .systemOrange,
+            detail: error.localizedDescription)
     }
 }

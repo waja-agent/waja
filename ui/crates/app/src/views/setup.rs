@@ -259,6 +259,7 @@ impl Screen {
     }
 
     fn use_provider(&mut self, tx: &mut Tx) {
+        let lang = self.shell.settings().language;
         let typed = self.address().text.trim().to_string();
         let Some(item) = self.provider() else { return };
         // What `waja` shows may be less than it has. So it gets an address back only when the user has
@@ -278,7 +279,7 @@ impl Screen {
             None => self.change(Action::SetProvider { name, url }, tx),
             Some((from, to)) => {
                 let title = self.provider().map_or("", |item| &item.title);
-                tx.announce(words::key_moves(title, &from, &to), LiveRegion::Assertive);
+                tx.announce(lang.key_moves(title, &from, &to), LiveRegion::Assertive);
                 self.stays(); // a key that was typed was for the last one
                 self.set_up.moves = Some(Moves {
                     name,
@@ -326,11 +327,12 @@ impl Screen {
     /// A field of one line drops line feeds without a word, and what is left of two lines is another key.
     /// Gives whether that is so, and then takes nothing.
     fn is_odd_key(&mut self, text: &str, tx: &mut Tx) -> bool {
+        let lang = self.shell.settings().language;
         let breaks = ['\n', '\r', '\u{2028}', '\u{2029}'];
         let odd = bare(text).contains(breaks);
         if odd {
             self.set_up.key.clear();
-            self.refuse(words::KEY_ODD, tx);
+            self.refuse(lang.text(words::KEY_ODD), tx);
         }
         odd
     }
@@ -422,17 +424,22 @@ struct Draw<'a> {
 }
 
 pub fn page(s: &Screen, dark: bool, width: f32, narrow: bool) -> El {
+    let lang = s.shell.settings().language;
     let on = &s.look.of(dark).window;
     let d = Draw { s, on, dark, narrow };
     let leads = s.shell.leads();
-    let title = if leads { words::FIRST_USE } else { words::SET_UP };
+    let title = if leads {
+        lang.text(words::FIRST_USE)
+    } else {
+        lang.text(words::SET_UP)
+    };
     let head = col()
         .w_full()
         .pb(18.0)
         .gap(4.0)
         .child(text(title).role("heading").font(look::TITLE).color(on.ink).wrap())
-        .children(leads.then(|| lines(words::FIRST_USE_MEANS, on.mute)));
-    let mut all = col().w_full().max_w(WIDE).child(head);
+        .children(leads.then(|| lines(lang.text(words::FIRST_USE_MEANS), on.mute)));
+    let mut all = col().w_full().max_w(WIDE).child(head).child(language_picker(on));
     if let Some(why) = s.shell.unknown() {
         all = all.child(el().w_full().pb(16.0).child(d.failed("note-setup", why, None)));
     }
@@ -445,7 +452,7 @@ pub fn page(s: &Screen, dark: bool, width: f32, narrow: bool) -> El {
         }
         None => {
             if s.shell.unknown().is_none() {
-                all = all.child(lines(words::SETUP_IS_READ, on.mute));
+                all = all.child(lines(lang.text(words::SETUP_IS_READ), on.mute));
             }
             // what cannot be told may be because of the folder
             all = all.child(d.step(1, Step::Folder, &NOTHING));
@@ -461,6 +468,32 @@ pub fn page(s: &Screen, dark: bool, width: f32, narrow: bool) -> El {
         .scroll_bar_styled(on.bar())
 }
 
+fn language_picker(on: &Ground) -> El {
+    use crate::language::Language;
+    let choice = |language, name: &'static str| {
+        let selected = language == on.lang;
+        parts::button(on, if selected { Kind::First } else { Kind::Plain }, name)
+            .small()
+            .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                if s.shell.settings().language != language {
+                    s.act(Action::SetLanguage(language), tx);
+                }
+            })
+            .build()
+            .key(format!("language-{}", language.code()))
+            .role("radio")
+            .checked(selected)
+    };
+    row()
+        .w_full()
+        .items_center()
+        .gap(6.)
+        .pb(14.)
+        .child(strong(if on.lang.english() { "Language" } else { "ภาษา" }, on.ink).grow(1.))
+        .child(choice(Language::English, "English"))
+        .child(choice(Language::Thai, "ไทย"))
+}
+
 /// What is set when nobody can tell.
 static NOTHING: Setup = Setup {
     provider: String::new(),
@@ -470,12 +503,20 @@ static NOTHING: Setup = Setup {
     ready: false,
 };
 
-fn name(step: Step) -> (&'static str, &'static str, &'static str) {
+fn name(lang: crate::language::Language, step: Step) -> (&'static str, &'static str, &'static str) {
     match step {
-        Step::Provider => ("step-provider", words::PROVIDER, words::CHANGE_PROVIDER),
-        Step::Key => ("step-key", words::KEY, words::CHANGE_KEY),
-        Step::Model => ("step-model", words::MODEL, words::CHANGE_MODEL),
-        Step::Folder => ("step-folder", words::WORK_FOLDER, words::CHANGE_FOLDER),
+        Step::Provider => (
+            "step-provider",
+            lang.text(words::PROVIDER),
+            lang.text(words::CHANGE_PROVIDER),
+        ),
+        Step::Key => ("step-key", lang.text(words::KEY), lang.text(words::CHANGE_KEY)),
+        Step::Model => ("step-model", lang.text(words::MODEL), lang.text(words::CHANGE_MODEL)),
+        Step::Folder => (
+            "step-folder",
+            lang.text(words::WORK_FOLDER),
+            lang.text(words::CHANGE_FOLDER),
+        ),
     }
 }
 
@@ -498,7 +539,7 @@ impl Draw<'_> {
             Step::Model => !setup.model.is_empty(),
             Step::Folder => s.shell.settings().made,
         };
-        let (key, name, change) = name(step);
+        let (key, name, change) = name(self.on.lang, step);
         let mut says = col()
             .grow(1.0)
             .w(0.0)
@@ -507,7 +548,7 @@ impl Draw<'_> {
             says = if is_done {
                 says.children(self.value(step, setup))
             } else {
-                says.child(lines(card::lacks(step), on.mute))
+                says.child(lines(on.lang.text(card::lacks(step)), on.mute))
             };
         }
         let change = (is_done && !is_open).then(|| {
@@ -583,6 +624,7 @@ impl Draw<'_> {
 
     /// What a step that is done is set to.
     fn value(&self, step: Step, setup: &Setup) -> Vec<El> {
+        let lang = self.on.lang;
         let (s, on) = (self.s, self.on);
         let honest = |key: &'static str, says: &str| {
             memo(key, (says, on.ink), || {
@@ -598,8 +640,8 @@ impl Draw<'_> {
                 lines(self.title(&setup.provider), on.ink),
                 honest("value-address", &setup.url),
             ],
-            Step::Key if self.is_refused(step) => vec![lines(words::KEY_REFUSED, on.bad)],
-            Step::Key if setup.key == KeyState::Set => vec![lines(words::KEY_IS_SET, on.ink)],
+            Step::Key if self.is_refused(step) => vec![lines(lang.text(words::KEY_REFUSED), on.bad)],
+            Step::Key if setup.key == KeyState::Set => vec![lines(lang.text(words::KEY_IS_SET), on.ink)],
             Step::Key => vec![],
             Step::Model => vec![honest("value-model", &setup.model)],
             Step::Folder => vec![honest(
@@ -624,7 +666,8 @@ impl Draw<'_> {
 
     /// Why something failed, in the words of `waja`, what to look at, and a button to try it again.
     fn failed(&self, key: &'static str, why: &str, hint: Option<&'static str>) -> El {
-        let again = parts::button(self.on, Kind::Plain, words::AGAIN)
+        let lang = self.on.lang;
+        let again = parts::button(self.on, Kind::Plain, lang.text(words::AGAIN))
             .small()
             .icon(&icons::AGAIN)
             .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Setup), tx)) // asks for it all
@@ -634,7 +677,7 @@ impl Draw<'_> {
             .w_full()
             .items_start()
             .gap(8.0)
-            .child(parts::why(self.on, key, why, 0.0))
+            .child(parts::why(self.on, key, lang.text(why), 0.0))
             .children(hint.map(|hint| lines(hint, self.on.ink)))
             .child(again)
     }
@@ -645,20 +688,21 @@ impl Draw<'_> {
         Some(
             el().key("wrong")
                 .w_full()
-                .child(parts::why(self.on, "note-step", why, 0.0)),
+                .child(parts::why(self.on, "note-step", self.on.lang.text(why), 0.0)),
         )
     }
 
     /// What does the step, and a button to leave it as it was when it is done already.
     fn buttons(&self, step: Step, is_done: bool, does: Option<El>) -> Option<El> {
+        let lang = self.on.lang;
         let changing = self.s.shell.changing().is_some();
         let cancel = (is_done && self.s.set_up.open == Some(step) && !changing).then(|| {
-            parts::button(self.on, Kind::Plain, words::CANCEL)
+            parts::button(self.on, Kind::Plain, lang.text(words::CANCEL))
                 .on_press(|s: &mut Screen, tx: &mut Tx| s.unfold(None, tx))
                 .build()
                 .key("cancel")
         });
-        let saves = changing.then(|| small(words::SAVES, self.on.mute).key("saves"));
+        let saves = changing.then(|| small(lang.text(words::SAVES), self.on.mute).key("saves"));
         let all: Vec<El> = [does, cancel, saves].into_iter().flatten().collect();
         (!all.is_empty()).then(|| {
             row()
@@ -673,35 +717,37 @@ impl Draw<'_> {
 
     /// The word that the key travels unprotected, when it does.
     fn open_way(&self, url: &str) -> Option<El> {
+        let lang = self.on.lang;
         address::is_open(url).then(|| {
             row()
                 .key("open-way")
                 .w_full()
                 .gap(8.0)
                 .child(parts::icon(&icons::OPEN, self.on.bad))
-                .child(lines(words::ADDRESS_OPEN, self.on.ink).grow(1.0).w(0.0))
+                .child(lines(lang.text(words::ADDRESS_OPEN), self.on.ink).grow(1.0).w(0.0))
         })
     }
 
     // ---- the provider ----
 
     fn provider(&self, is_done: bool) -> El {
+        let lang = self.on.lang;
         let (s, on) = (self.s, self.on);
         // what is asked about the key stands alone, so that nobody has to look for it
         if let (Some(item), Some(moves)) = (s.provider(), &s.set_up.moves) {
             return col().child(self.address(item)).child(self.moves(item, moves));
         }
-        let body = col().child(lines(words::PROVIDER_MEANS, on.mute)).child(
+        let body = col().child(lines(lang.text(words::PROVIDER_MEANS), on.mute)).child(
             col()
                 .w_full()
-                .child(lines(words::PROVIDER_HELP, on.ink))
-                .child(lines(words::PROVIDER_KEY, on.ink)),
+                .child(lines(lang.text(words::PROVIDER_HELP), on.ink))
+                .child(lines(lang.text(words::PROVIDER_KEY), on.ink)),
         );
         let all = s.shell.providers();
         if all.is_empty() {
             return body.child(match s.shell.wrong(Step::Provider) {
                 Some(why) => self.failed("note-step", why, None),
-                None => lines(words::SETUP_IS_READ, on.mute),
+                None => lines(lang.text(words::SETUP_IS_READ), on.mute),
             });
         }
         let mut all: Vec<Choice> = all
@@ -709,10 +755,14 @@ impl Draw<'_> {
             .map(|item| Choice {
                 id: item.name.clone(),
                 name: item.title.clone(),
-                about: words::about_provider(&item.name).map_or_else(|| item.description.clone(), str::to_string),
+                about: if lang.english() {
+                    item.description.clone()
+                } else {
+                    words::about_provider(&item.name).map_or_else(|| item.description.clone(), str::to_string)
+                },
                 note: match item.key {
-                    KeyState::Set => words::HAS_KEY,
-                    KeyState::NotNeeded => words::NEEDS_NO_KEY,
+                    KeyState::Set => lang.text(words::HAS_KEY),
+                    KeyState::NotNeeded => lang.text(words::NEEDS_NO_KEY),
                     _ => "",
                 },
             })
@@ -724,10 +774,16 @@ impl Draw<'_> {
             s.set_up.marked = Some(name.into());
         };
         let name = marked.map(|item| item.name.as_str());
-        let list = self.picker(words::PROVIDER, words::SEARCH_PROVIDER, all, name, press);
+        let list = self.picker(
+            lang.text(words::PROVIDER),
+            lang.text(words::SEARCH_PROVIDER),
+            all,
+            name,
+            press,
+        );
         let body = body.child(list);
         let Some(item) = marked else { return body };
-        let does = parts::button(on, Kind::First, words::use_provider(&item.title))
+        let does = parts::button(on, Kind::First, lang.use_provider(&item.title))
             .off(s.shell.changing().is_some())
             .on_press(Screen::use_provider)
             .build()
@@ -738,13 +794,14 @@ impl Draw<'_> {
     }
 
     fn address(&self, item: &ProviderItem) -> El {
+        let lang = self.on.lang;
         let (s, on) = (self.s, self.on);
         let other = s.other_address();
         let edit = &other.as_ref().unwrap_or(&s.set_up.address).edit;
-        let label = words::address_of(&item.title);
+        let label = lang.address_of(&item.title);
         let input = TextInput::new(edit)
             .label(&label)
-            .placeholder(words::ADDRESS_HINT)
+            .placeholder(lang.text(words::ADDRESS_HINT))
             .width(None)
             .on_edit(Screen::address)
             .on_change(|s: &mut Screen, _: &mut Tx| s.stays())
@@ -760,9 +817,10 @@ impl Draw<'_> {
 
     /// Asks where the key goes. No answer stands out, so that the look does not lead the hand.
     fn moves(&self, item: &ProviderItem, moves: &Moves) -> El {
+        let lang = self.on.lang;
         let on = self.on;
-        let asks = words::key_moves(&item.title, &moves.from, &moves.to);
-        let cancel = parts::button(on, Kind::Plain, words::CANCEL)
+        let asks = lang.key_moves(&item.title, &moves.from, &moves.to);
+        let cancel = parts::button(on, Kind::Plain, lang.text(words::CANCEL))
             .on_press(|s: &mut Screen, _: &mut Tx| s.stays())
             .build()
             .key("cancel");
@@ -778,11 +836,11 @@ impl Draw<'_> {
         if moves.new {
             let save = self.save_key();
             return card
-                .child(self.key_input(&words::key_of(&moves.to)))
+                .child(self.key_input(&lang.key_of(&moves.to)))
                 .children(self.wrong(Step::Provider))
                 .child(answers.child(save).child(cancel));
         }
-        let new = parts::button(on, Kind::Plain, words::NEW_KEY)
+        let new = parts::button(on, Kind::Plain, lang.text(words::NEW_KEY))
             .on_press(|s: &mut Screen, tx: &mut Tx| {
                 if let Some(moves) = &mut s.set_up.moves {
                     moves.new = true;
@@ -797,7 +855,8 @@ impl Draw<'_> {
     /// The button that lets the key that is set go to the new place. It is an answer like those of a
     /// question, so it takes no press that was meant for something else.
     fn old_key(&self) -> El {
-        let button = parts::button(self.on, Kind::Plain, words::OLD_KEY)
+        let lang = self.on.lang;
+        let button = parts::button(self.on, Kind::Plain, lang.text(words::OLD_KEY))
             .off(self.s.shell.changing().is_some())
             .on_press(|s: &mut Screen, tx: &mut Tx| {
                 if s.is_meant(KEEP, tx) {
@@ -811,8 +870,9 @@ impl Draw<'_> {
     // ---- the key ----
 
     fn save_key(&self) -> El {
+        let lang = self.on.lang;
         let s = self.s;
-        parts::button(self.on, Kind::First, words::SAVE_KEY)
+        parts::button(self.on, Kind::First, lang.text(words::SAVE_KEY))
             .off(s.set_up.key.is_empty() || s.shell.changing().is_some() || s.key_goes().is_none())
             .on_press(Screen::save_key)
             .build()
@@ -821,6 +881,7 @@ impl Draw<'_> {
 
     /// The field with its name, and who else sees what is put into it.
     fn key_input(&self, label: &str) -> El {
+        let lang = self.on.lang;
         let (s, on) = (self.s, self.on);
         let key = &s.set_up.key;
         let (line, edge) = if key.is_focused() {
@@ -830,7 +891,7 @@ impl Draw<'_> {
         };
         let field = rune::secret_input(key, look::TEXT)
             .label(label)
-            .placeholder(words::KEY_HINT, on.mute)
+            .placeholder(lang.text(words::KEY_HINT), on.mute)
             .color(on.ink)
             .on_secret_edit(Screen::key_field)
             .on_input_paste(|s: &mut Screen, pasted: &ClipboardContent, tx: &mut Tx| s.is_odd_key(pasted.text(), tx))
@@ -847,7 +908,7 @@ impl Draw<'_> {
             .w_full()
             .gap(8.0)
             .child(parts::icon(&icons::TERMINAL, on.mute))
-            .child(lines(words::KEY_SEEN, on.ink).grow(1.0).w(0.0));
+            .child(lines(lang.text(words::KEY_SEEN), on.ink).grow(1.0).w(0.0));
         col()
             .w_full()
             .gap(12.0)
@@ -862,12 +923,13 @@ impl Draw<'_> {
     }
 
     fn key(&self, is_done: bool, setup: &Setup) -> El {
+        let lang = self.on.lang;
         let (s, on) = (self.s, self.on);
         let is_own = s.provider().is_some_and(|item| item.ask_url);
         // `waja` has the new address already, and nobody has said yet whether its key may go there
         let waits = s.shell.key_waits();
         let asks = waits.as_ref().map(|(from, to)| {
-            let asks = words::key_moves(self.set_title(), from, to);
+            let asks = lang.key_moves(self.set_title(), from, to);
             lines(asks, on.ink).wrap_anywhere().key("asks")
         });
         let does = match waits {
@@ -875,10 +937,10 @@ impl Draw<'_> {
             None => self.save_key(),
         };
         col()
-            .child(lines(words::KEY_MEANS, on.mute))
+            .child(lines(lang.text(words::KEY_MEANS), on.mute))
             .children(asks)
-            .child(self.key_input(&words::key_of(self.set_title())))
-            .children(is_own.then(|| lines(words::KEY_ANY, on.mute).key("any")))
+            .child(self.key_input(&lang.key_of(self.set_title())))
+            .children(is_own.then(|| lines(lang.text(words::KEY_ANY), on.mute).key("any")))
             .children(self.open_way(&setup.url))
             .children(self.wrong(Step::Key))
             .children(self.buttons(Step::Key, is_done, Some(does)))
@@ -888,17 +950,18 @@ impl Draw<'_> {
 
     /// Whether the provider answers: that is how it shows whether its address and the key are good.
     fn reached(&self) -> Option<El> {
+        let lang = self.on.lang;
         let (shell, on) = (&self.s.shell, self.on);
         if shell.asks_models() {
-            return Some(lines(words::asks_models(self.set_title()), on.mute).key("reached"));
+            return Some(lines(lang.asks_models(self.set_title()), on.mute).key("reached"));
         }
         if let Some(why) = shell.no_models() {
             // the words of `waja` for a computer or a program that does not answer
             let silent = why.contains(" cannot be reached at ");
             let hint = if silent {
-                words::NOT_REACHED
+                lang.text(words::NOT_REACHED)
             } else {
-                words::MODELS_FAILED
+                lang.text(words::MODELS_FAILED)
             };
             return Some(self.failed("note-models", why, Some(hint)));
         }
@@ -910,14 +973,15 @@ impl Draw<'_> {
                 .gap(8.0)
                 .items_center()
                 .child(parts::icon(&icons::DONE, on.good))
-                .child(lines(words::models_told(count), on.ink).grow(1.0).w(0.0))
+                .child(lines(lang.models_told(count), on.ink).grow(1.0).w(0.0))
         })
     }
 
     fn model(&self, is_done: bool) -> El {
+        let lang = self.on.lang;
         let (s, on) = (self.s, self.on);
         let reached = self.reached();
-        let body = col().child(lines(words::MODEL_MEANS, on.mute));
+        let body = col().child(lines(lang.text(words::MODEL_MEANS), on.mute));
         let told = !s.shell.asks_models();
         let set = s.shell.setup().map(|setup| setup.model.as_str());
         let list = told.then(|| {
@@ -928,17 +992,17 @@ impl Draw<'_> {
             };
             let all = s.shell.models().iter().map(choice).collect();
             let press = |s: &mut Screen, id: &str, tx: &mut Tx| s.change(Action::SetModel { id: id.into() }, tx);
-            self.picker(words::MODEL, words::SEARCH_MODEL, all, set, press)
+            self.picker(lang.text(words::MODEL), lang.text(words::SEARCH_MODEL), all, set, press)
         });
         let none = (told && s.shell.models().is_empty()).then(|| match s.shell.no_models() {
-            Some(_) => words::TYPE_MODEL,
-            None => words::MODELS_NONE,
+            Some(_) => lang.text(words::TYPE_MODEL),
+            None => lang.text(words::MODELS_NONE),
         });
         // one that is not in the list, as the user has typed it
         let typed = s.set_up.search.text.trim().to_string();
         let own = (told && !typed.is_empty() && !s.shell.models().iter().any(|id| self.finds(id))).then(|| {
             let id = typed.clone();
-            parts::button(on, Kind::First, words::use_model(&parts::honest(&typed)))
+            parts::button(on, Kind::First, lang.use_model(&parts::honest(&typed)))
                 .off(s.shell.changing().is_some())
                 .on_press(move |s: &mut Screen, tx: &mut Tx| s.change(Action::SetModel { id: id.clone() }, tx))
                 .build()
@@ -954,16 +1018,17 @@ impl Draw<'_> {
     // ---- the folder ----
 
     fn folder(&self, is_done: bool) -> El {
+        let lang = self.on.lang;
         let (s, on) = (self.s, self.on);
-        let does = parts::button(on, Kind::First, words::USE_FOLDER)
+        let does = parts::button(on, Kind::First, lang.text(words::USE_FOLDER))
             .off(s.shell.makes() == Some(s.work_folder()))
             .on_press(Screen::use_folder)
             .build()
             .key(CONFIRM);
-        let other = parts::button(on, Kind::Plain, words::OTHER_FOLDER)
+        let other = parts::button(on, Kind::Plain, lang.text(words::OTHER_FOLDER))
             .icon(&icons::FOLDER)
-            .on_press(|_: &mut Screen, tx: &mut Tx| {
-                folder_dialog(tx, |s: &mut Screen, path, _| s.choose_work_folder(path));
+            .on_press(move |_: &mut Screen, tx: &mut Tx| {
+                folder_dialog(lang, tx, |s: &mut Screen, path, _| s.choose_work_folder(path));
             })
             .build();
         let path = el()
@@ -978,7 +1043,7 @@ impl Draw<'_> {
                 &card::tilde(s.work_folder(), &s.home),
             ));
         col()
-            .child(lines(words::FOLDER_MEANS, on.mute))
+            .child(lines(lang.text(words::FOLDER_MEANS), on.mute))
             .child(path)
             .children(self.wrong(Step::Folder))
             .children(s.note.as_ref().map(|note| {
@@ -997,6 +1062,7 @@ impl Draw<'_> {
 
     /// When Waja asks before it does something.
     fn asks(&self) -> El {
+        let lang = self.on.lang;
         let on = self.on;
         let every = self.s.shell.settings().every;
         let choice = |name: &'static str, means: &'static str, is: bool| {
@@ -1040,36 +1106,53 @@ impl Draw<'_> {
         };
         let choices = col()
             .role("radiogroup")
-            .label(words::ASKS)
+            .label(lang.text(words::ASKS))
             .w_full()
             .focus_group()
-            .child(choice(words::ASKS_CHANGES, words::ASKS_CHANGES_MEANS, false))
-            .child(choice(words::ASKS_EVERY, words::ASKS_EVERY_MEANS, true));
-        self.part("asks", words::ASKS)
-            .child(text(words::ASKS).font(look::strong(look::TEXT)).color(on.ink))
+            .child(choice(
+                lang.text(words::ASKS_CHANGES),
+                lang.text(words::ASKS_CHANGES_MEANS),
+                false,
+            ))
+            .child(choice(
+                lang.text(words::ASKS_EVERY),
+                lang.text(words::ASKS_EVERY_MEANS),
+                true,
+            ));
+        self.part("asks", lang.text(words::ASKS))
+            .child(
+                text(lang.text(words::ASKS))
+                    .font(look::strong(look::TEXT))
+                    .color(on.ink),
+            )
             .child(choices)
-            .child(lines(words::ASKS_FROM_NOW, on.mute))
+            .child(lines(lang.text(words::ASKS_FROM_NOW), on.mute))
     }
 
     /// Whether the key that opens the island could be had. A web page has none.
     fn shortcut(&self) -> Option<El> {
+        let lang = self.on.lang;
         let on = self.on;
         if self.s.voice.available {
             return Some(super::voice::settings_button(on));
         }
         let works = self.s.shortcut.as_ref()?;
         let says = match works {
-            Ok(()) => vec![lines(words::SHORTCUT_WORKS, on.ink)],
+            Ok(()) => vec![lines(lang.text(words::SHORTCUT_WORKS), on.ink)],
             Err(why) => vec![
-                lines(words::SHORTCUT_FAILED, on.ink),
+                lines(lang.text(words::SHORTCUT_FAILED), on.ink),
                 lines(why, on.mute).wrap_anywhere(),
             ],
         };
-        let part = self.part("shortcut", words::SHORTCUT);
+        let part = self.part("shortcut", lang.text(words::SHORTCUT));
         Some(
-            part.child(text(words::SHORTCUT).font(look::strong(look::TEXT)).color(on.ink))
-                .child(col().w_full().gap(2.0).children(says))
-                .gap(4.0),
+            part.child(
+                text(lang.text(words::SHORTCUT))
+                    .font(look::strong(look::TEXT))
+                    .color(on.ink),
+            )
+            .child(col().w_full().gap(2.0).children(says))
+            .gap(4.0),
         )
     }
 
@@ -1091,6 +1174,7 @@ impl Draw<'_> {
         marked: Option<&str>,
         press: fn(&mut Screen, &str, &mut Tx),
     ) -> El {
+        let lang = self.on.lang;
         let (s, on, dark) = (self.s, self.on, self.dark);
         let none = all.is_empty();
         let found = |choice: &Choice| self.finds(&format!("{} {}", choice.name, choice.about));
@@ -1102,7 +1186,7 @@ impl Draw<'_> {
             .on_edit(|s: &mut Screen| &mut s.set_up.search);
         let field = parts::field(on, field).key(SEARCH);
         if shown.is_empty() {
-            let nothing = (!none).then(|| lines(words::NO_MATCH, on.mute));
+            let nothing = (!none).then(|| lines(lang.text(words::NO_MATCH), on.mute));
             return col().key("picker").w_full().gap(10.0).child(field).children(nothing);
         }
         let marked = marked.map(str::to_string);

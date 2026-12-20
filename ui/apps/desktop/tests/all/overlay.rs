@@ -54,6 +54,20 @@ struct End {
     sent: Vec<ToWaja>,
 }
 
+/// The accelerated clock can trigger an idle terminal check after the answer.
+/// Require exactly one message and one answer, even if that check already ran.
+fn approval(sent: &[ToWaja]) -> Allow {
+    let mut events = sent
+        .iter()
+        .filter(|m| !matches!(m, ToWaja::Command { line, .. } if line == "terminals"));
+    let (Some(ToWaja::Message { .. }), Some(ToWaja::Answer { allow, .. }), None) =
+        (events.next(), events.next(), events.next())
+    else {
+        panic!("{sent:?}");
+    };
+    *allow
+}
+
 /// The first three of those.
 pub struct Seen {
     pub tree: String,
@@ -64,6 +78,7 @@ pub struct Seen {
 /// Lets the app run through a script. `begins` is what happens as soon as it is there.
 fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End {
     let settings = Settings {
+        language: waja_app::language::Language::Thai,
         folder: "/home/me/Waja".into(),
         every: false,
         made: true,
@@ -146,10 +161,7 @@ fn the_shortcut_a_text_and_a_click_go_the_whole_way() {
     keys.extend([key(5.1, "Tab"), key(5.2, "Tab"), key(5.3, "Tab"), key(5.4, "Enter")]);
     for (way, wanted) in [(tap, Allow::Once), (keys, Allow::Turn)] {
         let End { words, sent, .. } = run(ISLAND, None, &json!([script.clone(), way].concat()), 6.5);
-        let Some(ToWaja::Answer { allow, .. }) = sent.last() else {
-            panic!("{sent:?}")
-        };
-        assert_eq!(*allow, wanted);
+        assert_eq!(approval(&sent), wanted);
         assert!(!words.contains(&"rm -rf build".to_string()), "it is over: {words:?}");
     }
 }
@@ -185,10 +197,7 @@ fn a_text_and_an_answer_go_the_whole_way_from_the_window() {
         .expect("it can be allowed");
     script.push(in_window(4.0, json!({ "type": "tap", "key": once })));
     let End { words, sent, .. } = run(WINDOW, opens(), &json!(script), 6.0);
-    let Some(ToWaja::Answer { allow, .. }) = sent.last() else {
-        panic!("{sent:?}")
-    };
-    assert_eq!(*allow, Allow::Once);
+    assert_eq!(approval(&sent), Allow::Once);
     assert!(
         words.iter().any(|word| word.contains("ลบโฟลเดอร์ build แล้วครับ")),
         "{words:?}"

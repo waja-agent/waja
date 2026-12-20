@@ -28,6 +28,7 @@ impl Screen {
 }
 
 pub(super) fn page(unfit: &Unfit, on: &Ground, cx: &mut Cx<Screen>) -> El {
+    let lang = on.lang;
     cx.press_on_return();
     let says = |words: &'static str| {
         let words = text(words).font(look::HEAD).color(on.ink).wrap();
@@ -36,15 +37,17 @@ pub(super) fn page(unfit: &Unfit, on: &Ground, cx: &mut Cx<Screen>) -> El {
     let all = col().w_full().h_full().center().gap(16.0).padding(24.0);
     let all = all.child(parts::mark(on, 48.0));
     match unfit {
-        Unfit::Files => all.child(says(words::WAJA_BROKEN)),
-        Unfit::Again => all.child(says(words::STARTS)),
+        Unfit::Files => all.child(says(lang.text(words::WAJA_BROKEN))),
+        Unfit::Again => all.child(says(lang.text(words::STARTS))),
         Unfit::Start(why) => {
-            let again = parts::button(on, Kind::First, words::AGAIN)
+            let again = parts::button(on, Kind::First, lang.text(words::AGAIN))
                 .on_press(|s: &mut Screen, _: &mut Tx| s.tries_again())
                 .build()
                 .key("try-again");
             let why = parts::lines(why, on.mute).align(Align::Center).max_lines(6);
-            all.child(says(words::WAJA_DOES_NOT_START)).child(why).child(again)
+            all.child(says(lang.text(words::WAJA_DOES_NOT_START)))
+                .child(why)
+                .child(again)
         }
     }
 }

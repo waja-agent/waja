@@ -253,8 +253,9 @@ impl Screen {
 
 /// The button of the menu, above the conversation of the chat `id`.
 pub fn menu_button(on: &Ground, id: &str) -> El {
+    let lang = on.lang;
     let id = id.to_string();
-    let button = parts::button(on, Kind::Plain, words::CHAT_MENU)
+    let button = parts::button(on, Kind::Plain, lang.text(words::CHAT_MENU))
         .small()
         .round(&icons::MORE)
         .on_press(move |s: &mut Screen| s.opens_menu(id.clone(), Place::Head, None))
@@ -263,27 +264,31 @@ pub fn menu_button(on: &Ground, id: &str) -> El {
 }
 
 pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
+    let lang = on.lang;
     let Some(menu) = s.open_menu() else { return };
     let item = |name: &str, icon| MenuItem::new(name).lead(parts::icon(icon, on.ink));
     let mut all = rune_kit::Menu::new(MENU)
-        .label(words::CHAT_MENU)
+        .label(lang.text(words::CHAT_MENU))
         .open(true)
         .placement(Placement::BottomEnd)
         .min_width(220.0)
         .on_close(|s: &mut Screen| s.menu = None)
-        .item(item(words::RENAME, &icons::RENAME).on_select_tx(|s: &mut Screen, tx: &mut Tx| s.begin_naming(tx)));
+        .item(
+            item(lang.text(words::RENAME), &icons::RENAME)
+                .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.begin_naming(tx)),
+        );
     if let Some(at) = &menu.at {
         all = all.at(at.x, at.y);
     }
     if !s.is_elsewhere(&menu.id) {
         all = all.item(
-            item(words::TO_TERMINAL, &icons::TERMINAL)
+            item(lang.text(words::TO_TERMINAL), &icons::TERMINAL)
                 .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.ask_before_the_terminal(tx)),
         );
     }
     all.separator()
         .item(
-            MenuItem::new(words::DELETE)
+            MenuItem::new(lang.text(words::DELETE))
                 .lead(parts::icon(&icons::DELETE, on.bad))
                 .danger(true)
                 .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.ask_before_deleting(tx)),
@@ -293,9 +298,10 @@ pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
 
 /// The field for the name, in the place of the title.
 pub fn name_field(on: &Ground, naming: &Naming) -> El {
+    let lang = on.lang;
     let input = TextInput::new(&naming.edit)
-        .label(words::NAME)
-        .placeholder(words::NAME)
+        .label(lang.text(words::NAME))
+        .placeholder(lang.text(words::NAME))
         .width(None)
         .on_edit_opt(|s: &mut Screen| Some(&mut s.naming.as_mut()?.edit))
         .on_submit(|s: &mut Screen, tx: &mut Tx| s.name_it(tx))
@@ -307,11 +313,11 @@ pub fn name_field(on: &Ground, naming: &Naming) -> El {
             }
             ends
         });
-    let save = parts::button(on, Kind::First, words::SAVE)
+    let save = parts::button(on, Kind::First, lang.text(words::SAVE))
         .small()
         .round(&icons::DONE)
         .on_press(|s: &mut Screen, tx: &mut Tx| s.name_it(tx));
-    let cancel = parts::button(on, Kind::Plain, words::CANCEL)
+    let cancel = parts::button(on, Kind::Plain, lang.text(words::CANCEL))
         .small()
         .round(&icons::CLOSE)
         .on_press(|s: &mut Screen, tx: &mut Tx| s.end_naming(tx));
@@ -327,37 +333,56 @@ pub fn name_field(on: &Ground, naming: &Naming) -> El {
 }
 
 pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
+    let lang = on.lang;
     let Some(sure) = s.asks() else { return };
     let of = sure.chat().and_then(|id| s.chat_of(id));
     let works = of.is_some_and(Chat::works);
     // a chat that works says so, and that tells enough
-    let open = (!works && of.is_some_and(Chat::leaves_open)).then_some(words::OPEN_STOPS);
+    let open = (!works && of.is_some_and(Chat::leaves_open)).then_some(lang.text(words::OPEN_STOPS));
     let (title, says, kind, name) = match sure {
         Sure::Delete { .. } => {
-            let stops = works.then_some(words::DELETE_STOPS).or(open);
-            let says = [Some(words::DELETE_MEANS), stops];
-            (words::DELETE_ASKS.to_string(), says, Kind::Danger, words::DELETE)
+            let stops = works.then_some(lang.text(words::DELETE_STOPS)).or(open);
+            let says = [Some(lang.text(words::DELETE_MEANS)), stops];
+            (
+                lang.text(words::DELETE_ASKS).to_string(),
+                says,
+                Kind::Danger,
+                lang.text(words::DELETE),
+            )
         }
         Sure::ToTerminal { stops, .. } => {
             let (more, name) = if *stops {
-                (open.unwrap_or(words::TERMINAL_STOPS), words::STOP_AND_COPY)
+                (
+                    open.unwrap_or(lang.text(words::TERMINAL_STOPS)),
+                    lang.text(words::STOP_AND_COPY),
+                )
             } else {
-                (words::TERMINAL_COPIES, words::COPY_COMMAND)
+                (lang.text(words::TERMINAL_COPIES), lang.text(words::COPY_COMMAND))
             };
-            let says = [Some(words::TERMINAL_MEANS), Some(more)];
-            (words::TERMINAL_ASKS.to_string(), says, Kind::First, name)
+            let says = [Some(lang.text(words::TERMINAL_MEANS)), Some(more)];
+            (lang.text(words::TERMINAL_ASKS).to_string(), says, Kind::First, name)
         }
-        Sure::Quit { working: 0, .. } => (words::OPEN_STOPS.into(), [None, None], Kind::Danger, words::QUIT_NOW),
+        Sure::Quit { working: 0, .. } => (
+            lang.text(words::OPEN_STOPS).into(),
+            [None, None],
+            Kind::Danger,
+            lang.text(words::QUIT_NOW),
+        ),
         Sure::Quit { working, open } => {
-            let says = [open.then_some(words::OPEN_STOPS), None];
-            (words::quit_stops(*working), says, Kind::Danger, words::QUIT_NOW)
+            let says = [open.then_some(lang.text(words::OPEN_STOPS)), None];
+            (
+                lang.quit_stops(*working),
+                says,
+                Kind::Danger,
+                lang.text(words::QUIT_NOW),
+            )
         }
     };
     let key = sure.button();
     let chat = sure.chat().and_then(|id| s.title_of(id));
     let not = match sure {
-        Sure::Quit { .. } => words::QUIT_NOT,
-        _ => words::CANCEL,
+        Sure::Quit { .. } => lang.text(words::QUIT_NOT),
+        _ => lang.text(words::CANCEL),
     };
     let line = |says: &str| text(says).font(look::TEXT).color(on.ink).wrap().w_full();
     let cancel = parts::button(on, Kind::Plain, not)
@@ -397,7 +422,9 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
 impl Screen {
     fn title_of(&self, id: &str) -> Option<String> {
         let listed = self.shell.list().iter().find(|item| item.id == id);
-        let title = self.chat_of(id).map(card::title);
+        let title = self
+            .chat_of(id)
+            .map(|chat| card::title(self.shell.settings().language, chat));
         title.or_else(|| Some(listed?.title.clone()).filter(|title| !title.is_empty()))
     }
 }

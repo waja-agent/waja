@@ -108,6 +108,7 @@ impl Bench {
         let posted = Arc::new(Mutex::new(Vec::new()));
         let post = posted.clone();
         let settings = Settings {
+            language: waja_app::language::Language::Thai,
             folder: "/home/me/Waja".into(),
             every: false,
             made: true,

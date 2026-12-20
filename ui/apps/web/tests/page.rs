@@ -65,7 +65,7 @@ fn a_chat_plays_the_sample_and_nothing_waits_for_ever() {
     assert!(says(&rt, "ขอดูก่อนนะครับ"), "the answer is played: {:?}", texts(&rt));
     assert!(says(&rt, "rm -rf build"), "the question is shown: {:?}", texts(&rt));
     // the guard of the answers has seen the button stand
-    let once = rt.find_by_role("button", words::ALLOW_ONCE).expect("it can be allowed");
+    let once = rt.find_by_role("button", "Allow once").expect("it can be allowed");
     let [x, y, w, h] = once.rect;
     rt.pointer_move(x + w / 2.0, y + h / 2.0);
     rt.pointer_down(x + w / 2.0, y + h / 2.0);

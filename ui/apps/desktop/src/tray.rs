@@ -9,15 +9,18 @@ use crate::overlay;
 pub const OPEN: &str = "open";
 pub const QUIT: &str = "quit";
 
-/// Puts it there, until what comes back is dropped. Only the first thread can.
-pub fn show(app: &AppHandle<Screen>) -> Option<Tray> {
+pub fn apply_language(lang: waja_app::language::Language) {
+    rune::labels::set_locale(lang.code());
+    rune::set_labels(move |label| if lang.english() { None } else { words::of_rune(label) });
+}
+pub fn show(app: &AppHandle<Screen>, lang: waja_app::language::Language) -> Option<Tray> {
     let (side, pixels) = sign();
     let icon = TrayIcon::rgba(side as u32, side as u32, pixels)
         .point_size(side as f32 / 2.0, side as f32 / 2.0)
         .template(true); // the system gives it the colour of the menu bar
     let spec = TraySpec::new("waja", words::TITLE, icon)
         .tooltip(words::TITLE)
-        .menu(menu())
+        .menu(local_menu(lang))
         .menu_on_primary_click(true);
     let app = app.clone();
     let does = move |event| match event {
@@ -29,10 +32,13 @@ pub fn show(app: &AppHandle<Screen>) -> Option<Tray> {
 }
 
 pub fn menu() -> Vec<TrayItem> {
+    local_menu(waja_app::language::Language::Thai)
+}
+pub(crate) fn local_menu(lang: waja_app::language::Language) -> Vec<TrayItem> {
     vec![
-        TrayItem::action(OPEN, words::OPEN_APP),
+        TrayItem::action(OPEN, lang.text(words::OPEN_APP)),
         TrayItem::Separator,
-        TrayItem::action(QUIT, words::QUIT),
+        TrayItem::action(QUIT, lang.text(words::QUIT)),
     ]
 }
 

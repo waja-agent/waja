@@ -150,6 +150,7 @@ fn control(on: &Ground, symbol: &str, label: &str, action: impl Fn(&mut Screen) 
 }
 
 fn toolbar(on: &Ground, size: Point, camera: Camera, focus: Option<Point>, active: usize) -> El {
+    let lang = on.lang;
     let mid = [size[0] / 2., size[1] / 2.];
     row()
         .w_full()
@@ -166,9 +167,17 @@ fn toolbar(on: &Ground, size: Point, camera: Camera, focus: Option<Point>, activ
                 .child(
                     small(
                         if size[0] > 505. {
-                            format!("ทำงาน {active} ตัว  ·  ลากเพื่อเลื่อนกราฟ")
+                            if lang.english() {
+                                format!("{active} running  ·  Drag to pan")
+                            } else {
+                                format!("ทำงาน {active} ตัว  ·  ลากเพื่อเลื่อนกราฟ")
+                            }
                         } else if size[0] > 365. {
-                            format!("ทำงาน {active} ตัว")
+                            if lang.english() {
+                                format!("{active} running")
+                            } else {
+                                format!("ทำงาน {active} ตัว")
+                            }
                         } else {
                             String::new()
                         },
@@ -179,18 +188,18 @@ fn toolbar(on: &Ground, size: Point, camera: Camera, focus: Option<Point>, activ
                     .truncate(),
                 ),
         )
-        .child(control(on, "−", "ซูมออก", move |s| {
+        .child(control(on, "−", lang.text("ซูมออก"), move |s| {
             panel(s).zoom(camera, 0.8, mid)
         }))
         .child(strong(format!("{:.0}%", camera.scale * 100.), on.ink).w(43.))
-        .child(control(on, "+", "ซูมเข้า", move |s| {
+        .child(control(on, "+", lang.text("ซูมเข้า"), move |s| {
             panel(s).zoom(camera, 1.25, mid)
         }))
         .children(focus.map(|p| {
             control(
                 on,
-                "โฟกัส",
-                "โฟกัสงานที่เลือก",
+                lang.text("โฟกัส"),
+                lang.text("โฟกัสงานที่เลือก"),
                 move |s| {
                     let scale = camera.scale.max(1.);
                     panel(s).camera = Some(Camera {
@@ -200,7 +209,12 @@ fn toolbar(on: &Ground, size: Point, camera: Camera, focus: Option<Point>, activ
                 },
             )
         }))
-        .child(control(on, "พอดีจอ", "แสดงทั้งกราฟ", |s| panel(s).fit()))
+        .child(control(
+            on,
+            lang.text("พอดีจอ"),
+            lang.text("แสดงทั้งกราฟ"),
+            |s| panel(s).fit(),
+        ))
 }
 
 fn gestures(layer: El, camera: Camera) -> El {
@@ -308,11 +322,16 @@ fn wires(on: &Ground, graph: &Graph<'_>, camera: Camera, selected: Option<u64>, 
 }
 
 fn card(on: &Ground, n: &Node<'_>, camera: Camera, selected: bool) -> El {
+    let lang = on.lang;
     let w = n.worker;
     let [x, y] = camera.project(n.center);
     let z = camera.scale;
     let parent = w.parent.map_or_else(|| "Waja".into(), |id| format!("#{id}"));
-    let label = format!("#{}  {} · จาก {parent} · L{}", w.id, w.role, w.depth);
+    let label = if lang.english() {
+        format!("#{}  {} · from {parent} · L{}", w.id, lang.text(&w.role), w.depth)
+    } else {
+        format!("#{}  {} · จาก {parent} · L{}", w.id, lang.text(&w.role), w.depth)
+    };
     let color = accent(on, w.status);
     let node = open(on, w, selected, "node", label)
         .absolute(x - W * z / 2., y - H * z / 2.)
@@ -334,19 +353,27 @@ fn card(on: &Ground, n: &Node<'_>, camera: Camera, selected: bool) -> El {
         let title = if z < 1. {
             format!("#{}   L{}", w.id, w.depth)
         } else {
-            format!("#{}  {}", w.id, w.role)
+            format!("#{}  {}", w.id, lang.text(&w.role))
         };
         let status = match w.status {
-            Status::Checking => "ตรวจอยู่",
-            Status::Correcting => "กำลังแก้",
-            Status::Active if w.activity().starts_with("ใช้เครื่องมือ") => "ใช้คำสั่ง",
-            Status::Active if w.activity() == "กำลังตอบ" => "กำลังตอบ",
-            Status::Active => "ทำงาน",
-            Status::Approval => "รออนุมัติ",
-            Status::Waiting => "รอผล",
-            Status::Done => w.verification().unwrap_or("เสร็จ"),
-            Status::Stopped => "หยุด",
-            Status::Failed => w.verification().unwrap_or("มีปัญหา"),
+            Status::Checking => lang.text("ตรวจอยู่"),
+            Status::Correcting => lang.text("กำลังแก้"),
+            Status::Active if w.activity().starts_with("ใช้เครื่องมือ") => {
+                lang.text("ใช้คำสั่ง")
+            }
+            Status::Active if w.activity() == "กำลังตอบ" => lang.text("กำลังตอบ"),
+            Status::Active => lang.text("ทำงาน"),
+            Status::Approval => lang.text("รออนุมัติ"),
+            Status::Waiting => lang.text("รอผล"),
+            Status::Done => w
+                .verification()
+                .map(|name| lang.text(name))
+                .unwrap_or(lang.text("เสร็จ")),
+            Status::Stopped => lang.text("หยุด"),
+            Status::Failed => w
+                .verification()
+                .map(|name| lang.text(name))
+                .unwrap_or(lang.text("มีปัญหา")),
         };
         let subtitle = if z < 1. {
             status.to_string()

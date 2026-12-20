@@ -159,6 +159,9 @@ pub struct IslandScreen {
 }
 
 impl IslandScreen {
+    pub fn set_language(&mut self, lang: crate::language::Language) {
+        self.look.lang = lang;
+    }
     pub fn new(notch: (f32, f32), real_notch: bool, tell: Tell) -> IslandScreen {
         IslandScreen {
             now: Island::Rest,
@@ -216,13 +219,14 @@ impl IslandScreen {
 
     /// Shows this from now on.
     pub fn show(&mut self, shown: Shown, tx: &mut Tx) {
+        let lang = self.look.lang;
         if self.holds {
             self.next = Some(shown);
             return;
         }
         let before = std::mem::replace(&mut self.now, shown.now);
         if shown.called && !self.called {
-            tx.announce(words::TAB_CHOOSES, LiveRegion::Polite);
+            tx.announce(lang.text(words::TAB_CHOOSES), LiveRegion::Polite);
         }
         (self.card, self.ready) = (shown.card, shown.ready);
         (self.called, self.covers) = (shown.called, shown.covers);
@@ -232,7 +236,7 @@ impl IslandScreen {
             return;
         }
         if matches!(self.now, Island::Ask { .. } | Island::Say { .. }) {
-            tx.announce(name(&self.card), LiveRegion::Polite);
+            tx.announce(name(self.look.lang, &self.card), LiveRegion::Polite);
         }
         self.typing = false;
         match self.now {
@@ -598,7 +602,7 @@ pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
     let body = Body { s, on, wide, high };
     let mut island = col()
         .key(ISLAND)
-        .label(name(&s.card))
+        .label(name(s.look.lang, &s.card))
         .absolute((room - wide) / 2.0, 0.0)
         .w(wide)
         .max_h(high)
@@ -637,25 +641,35 @@ impl Knows for IslandScreen {
 }
 
 /// The state, in the words of a screen reader.
-fn name(card: &Card) -> String {
+fn name(lang: crate::language::Language, card: &Card) -> String {
     let says = match card {
-        Card::Rest => words::NOTHING_WORKS.to_string(),
+        Card::Rest => lang.text(words::NOTHING_WORKS).to_string(),
         // a button is called what stands on it
-        Card::Compact { says, waits: true } => return format!("{says} {}: {}", words::TITLE, words::NEEDS_YOU),
-        Card::Compact { says, .. } => return format!("{says} {}: {}", words::TITLE, words::WORKS),
-        Card::Peek { works } if works.is_empty() => format!("{} {}", words::NOTHING_WORKS, words::CLICK_TO_TYPE),
-        Card::Peek { works } => format!("{} {}", words::WORKS, words::works(works.len())),
-        Card::Act(act) => format!("{} {}", words::WORKS, act.lines.last().map_or("", |line| &line.0)),
+        Card::Compact { says, waits: true } => {
+            return format!("{says} {}: {}", words::TITLE, lang.text(words::NEEDS_YOU));
+        }
+        Card::Compact { says, .. } => return format!("{says} {}: {}", words::TITLE, lang.text(words::WORKS)),
+        Card::Peek { works } if works.is_empty() => format!(
+            "{} {}",
+            lang.text(words::NOTHING_WORKS),
+            lang.text(words::CLICK_TO_TYPE)
+        ),
+        Card::Peek { works } => format!("{} {}", lang.text(words::WORKS), lang.works(works.len())),
+        Card::Act(act) => format!(
+            "{} {}",
+            lang.text(words::WORKS),
+            act.lines.last().map_or("", |line| &line.0)
+        ),
         // the command and the folder are read where they stand, with what they hide
         Card::Ask(question) => {
             let title = question.title.as_deref().unwrap_or_default();
-            format!("{} {} {title}", words::NEEDS_YOU, question.reason)
+            format!("{} {} {title}", lang.text(words::NEEDS_YOU), lang.text(question.reason))
         }
         Card::Say(said) => format!("{} {}", said.head, said.text),
         Card::Panel(panel) => {
-            let works = words::works(panel.works.len());
+            let works = lang.works(panel.works.len());
             let says = panel.missing.as_deref().unwrap_or(&works); // what is in the way matters more
-            format!("{} {} {says}", words::TELL, panel.title)
+            format!("{} {} {says}", lang.text(words::TELL), panel.title)
         }
     };
     format!("{}: {says}", words::TITLE)
@@ -691,6 +705,7 @@ const RING: f32 = 4.0;
 impl Body<'_> {
     /// It is as wide as the island will be, so that nothing in it moves while the island grows.
     fn build(&self) -> El {
+        let lang = self.on.lang;
         let on = self.on;
         // each state has a name of its own, so that it fades in over the one before
         let (key, ears, body) = match &self.s.card {
@@ -731,9 +746,9 @@ impl Body<'_> {
             }
             Card::Peek { works } => {
                 let says = if works.is_empty() {
-                    words::NOTHING_WORKS.into()
+                    lang.text(words::NOTHING_WORKS).into()
                 } else {
-                    words::works(works.len())
+                    lang.works(works.len())
                 };
                 ("peek", self.named(says), Some(self.peek(works)))
             }
@@ -741,14 +756,18 @@ impl Body<'_> {
                 let says = if act.steps == 0 {
                     act.work.time.clone()
                 } else {
-                    format!("{} {} · {}", words::STEP, act.steps, act.work.time)
+                    format!("{} {} · {}", lang.text(words::STEP), act.steps, act.work.time)
                 };
                 ("act", self.named(says), Some(self.act(act)))
             }
             Card::Ask(question) => {
                 // up here nothing moves by it, least of all a button
-                let says = (self.s.called && question.open).then(|| small(words::TAB_CHOOSES, on.mute).truncate());
-                let ears = self.ears(vec![strong(words::NEEDS_YOU, on.wait)], says.into_iter().collect());
+                let says =
+                    (self.s.called && question.open).then(|| small(lang.text(words::TAB_CHOOSES), on.mute).truncate());
+                let ears = self.ears(
+                    vec![strong(lang.text(words::NEEDS_YOU), on.wait)],
+                    says.into_iter().collect(),
+                );
                 ("ask", ears, Some(self.ask(question)))
             }
             Card::Say(said) => {
@@ -759,10 +778,10 @@ impl Body<'_> {
             Card::Panel(panel) => {
                 let waits = panel.waits.len() + panel.more;
                 let says = match (&panel.missing, panel.works.len()) {
-                    (_, 0) if waits > 0 => words::waits(waits),
-                    (None, 0) => words::READY.into(),
+                    (_, 0) if waits > 0 => lang.waits(waits),
+                    (None, 0) => lang.text(words::READY).into(),
                     (Some(_), 0) => String::new(),
-                    (_, works) => words::works(works),
+                    (_, works) => lang.works(works),
                 };
                 ("panel", self.named(says), Some(self.panel(panel)))
             }
@@ -833,6 +852,7 @@ impl Body<'_> {
     // ---- what there is ----
 
     fn peek(&self, works: &[Working]) -> El {
+        let lang = self.on.lang;
         let rows = works.iter().map(|work| self.working(work, vec![]));
         col()
             .gap(12.0)
@@ -841,7 +861,7 @@ impl Body<'_> {
                 row()
                     .w_full()
                     .items_center()
-                    .child(small(words::CLICK_TO_TYPE, self.on.mute).truncate())
+                    .child(small(lang.text(words::CLICK_TO_TYPE), self.on.mute).truncate())
                     .child(el().grow(1.))
                     .children(self.control()),
             )
@@ -850,6 +870,7 @@ impl Body<'_> {
     // ---- work ----
 
     fn act(&self, act: &Act) -> El {
+        let lang = self.on.lang;
         let on = self.on;
         let mut lines = col().w_full().gap(8.0);
         for (says, mark) in &act.lines {
@@ -859,7 +880,7 @@ impl Body<'_> {
         let stop = self.stop(&act.work).icon(&icons::STOP).build();
         // the panel would send it to another chat
         let more = (!act.named).then(|| {
-            parts::button(on, Kind::Plain, words::TELL_MORE)
+            parts::button(on, Kind::Plain, lang.text(words::TELL_MORE))
                 .on_press(|s: &mut IslandScreen| s.touch(Touch::Press))
                 .build()
         });
@@ -872,14 +893,19 @@ impl Body<'_> {
     }
 
     fn line(&self, says: &str, mark: Mark) -> El {
+        let lang = self.on.lang;
         let on = self.on;
         let dot = |colour| el().size(8.0, 8.0).radius(4.0).fill(colour);
         let (sign, name, colour) = match mark {
-            Mark::Runs => (dot(on.ink), words::STEP_RUNS, on.ink),
-            Mark::Done => (parts::icon(&icons::DONE, on.good), words::STEP_DONE, on.mute),
-            Mark::Failed => (parts::icon(&icons::CLOSE, on.bad), words::STEP_FAILED, on.mute),
-            Mark::Open => (dot(on.mute), words::STEP_OPEN, on.mute),
-            Mark::Waits => (parts::icon(&icons::AGAIN, on.ink), words::STEP_RUNS, on.ink),
+            Mark::Runs => (dot(on.ink), lang.text(words::STEP_RUNS), on.ink),
+            Mark::Done => (parts::icon(&icons::DONE, on.good), lang.text(words::STEP_DONE), on.mute),
+            Mark::Failed => (
+                parts::icon(&icons::CLOSE, on.bad),
+                lang.text(words::STEP_FAILED),
+                on.mute,
+            ),
+            Mark::Open => (dot(on.mute), lang.text(words::STEP_OPEN), on.mute),
+            Mark::Waits => (parts::icon(&icons::AGAIN, on.ink), lang.text(words::STEP_RUNS), on.ink),
         };
         let font = if mark == Mark::Runs {
             look::strong(look::TEXT)
@@ -901,8 +927,9 @@ impl Body<'_> {
     }
 
     fn stop(&self, work: &Working) -> parts::Button<'_> {
+        let lang = self.on.lang;
         let slot = work.slot;
-        parts::button(self.on, Kind::Plain, words::STOP)
+        parts::button(self.on, Kind::Plain, lang.text(words::STOP))
             .off(!work.stops)
             .on_press(move |s: &mut IslandScreen| s.act(Action::Stop { slot }))
     }
@@ -931,12 +958,17 @@ impl Body<'_> {
         col()
             .max_h(self.high - self.s.notch.1)
             .gap(12.0)
-            .child(text(question::head(question)).font(look::HEAD).color(on.ink))
+            .child(
+                text(on.lang.text(question::head(question)))
+                    .font(look::HEAD)
+                    .color(on.ink),
+            )
             .child(read.scroll_bar_styled(bar.always_visible()))
             .child(self.answers(question))
     }
 
     fn answers(&self, question: &Question) -> El {
+        let lang = self.on.lang;
         let button = |key: &str, kind: Kind, name: &str, allow: Allow| {
             let button = parts::button(self.on, kind, name)
                 .off(!question.open)
@@ -944,11 +976,11 @@ impl Body<'_> {
                 .build();
             self.s.still.watch::<IslandScreen>(button, key.into(), None)
         };
-        let once = button(ONCE, Kind::Answer, words::ALLOW_ONCE, Allow::Once).grow(1.0);
-        let refuse = button(REFUSE, Kind::Plain, words::REFUSE, Allow::No);
+        let once = button(ONCE, Kind::Answer, lang.text(words::ALLOW_ONCE), Allow::Once).grow(1.0);
+        let refuse = button(REFUSE, Kind::Plain, lang.text(words::REFUSE), Allow::No);
         let answers = row().key(format!("answers-{}", question.ask)).w_full().gap(10.0);
         if question.whole_turn {
-            let turn = button(WHOLE_TURN, Kind::Plain, words::ALLOW_TURN, Allow::Turn);
+            let turn = button(WHOLE_TURN, Kind::Plain, lang.text(words::ALLOW_TURN), Allow::Turn);
             answers.flex_wrap().child(once).child(turn).child(refuse)
         } else {
             answers.child(once.w(0.0)).child(refuse.grow(1.0).w(0.0))
@@ -958,6 +990,7 @@ impl Body<'_> {
     // ---- an end ----
 
     fn say(&self, said: &Said) -> El {
+        let lang = self.on.lang;
         let on = self.on;
         let slot = said.slot;
         let says = if said.good {
@@ -966,7 +999,7 @@ impl Body<'_> {
             text(&said.text).font(look::TEXT).max_lines(5)
         };
         let see = |kind| {
-            parts::button(on, kind, words::SEE_CHAT)
+            parts::button(on, kind, lang.text(words::SEE_CHAT))
                 .on_press(move |s: &mut IslandScreen| s.open_chat(slot))
                 .build()
         };
@@ -982,7 +1015,7 @@ impl Body<'_> {
                 vec![again, see(Kind::Plain)]
             }
             None if said.good && !said.named => {
-                let more = parts::button(on, Kind::Plain, words::TYPE_MORE)
+                let more = parts::button(on, Kind::Plain, lang.text(words::TYPE_MORE))
                     .on_press(|s: &mut IslandScreen| s.touch(Touch::Press));
                 vec![more.build(), see(Kind::First)]
             }
@@ -999,9 +1032,10 @@ impl Body<'_> {
     // ---- the panel ----
 
     fn control(&self) -> Option<El> {
+        let lang = self.on.lang;
         self.s.steer.as_ref()?;
         Some(
-            parts::button(self.on, Kind::First, "ควบคุมหน้าจอ")
+            parts::button(self.on, Kind::First, lang.text("ควบคุมหน้าจอ"))
                 .small()
                 .icon(&icons::GOAL)
                 .on_press(|s: &mut IslandScreen| {
@@ -1016,11 +1050,12 @@ impl Body<'_> {
     }
 
     fn panel(&self, panel: &Panel) -> El {
+        let lang = self.on.lang;
         let on = self.on;
         if let Some(meter) = &self.s.meter {
-            let cancel =
-                parts::button(on, Kind::Plain, "ยกเลิก").on_press(|s: &mut IslandScreen| s.touch(Touch::Escape));
-            let stop = parts::button(on, Kind::First, "หยุดและส่ง")
+            let cancel = parts::button(on, Kind::Plain, lang.text("ยกเลิก"))
+                .on_press(|s: &mut IslandScreen| s.touch(Touch::Escape));
+            let stop = parts::button(on, Kind::First, lang.text("หยุดและส่ง"))
                 .off(meter.finishing)
                 .on_press(|s: &mut IslandScreen| {
                     if let Some(f) = &s.microphone {
@@ -1044,11 +1079,11 @@ impl Body<'_> {
                 row()
                     .w_full()
                     .gap(4.0)
-                    .child(small(words::IN, on.mute))
+                    .child(small(lang.text(words::IN), on.mute))
                     .child(small(&panel.folder, on.mute).truncate_head().grow(1.0).w(0.0)),
             );
         let new = (!panel.new).then(|| {
-            parts::button(on, Kind::Plain, words::NEW_CHAT)
+            parts::button(on, Kind::Plain, lang.text(words::NEW_CHAT))
                 .small()
                 .icon(&icons::NEW)
                 .on_press(|s: &mut IslandScreen| {
@@ -1062,10 +1097,10 @@ impl Body<'_> {
         let target = row().w_full().gap(10.0).items_center().child(to).children(new);
         let mut body = col().gap(12.0).child(target).child(self.field());
         if panel.queues {
-            body = body.child(small(words::QUEUES, on.mute));
+            body = body.child(small(lang.text(words::QUEUES), on.mute));
         }
         if let Some(missing) = &panel.missing {
-            let open = parts::button(on, Kind::First, words::SET_UP)
+            let open = parts::button(on, Kind::First, lang.text(words::SET_UP))
                 .small()
                 .on_press(|s: &mut IslandScreen| s.act(Action::Page(Page::Setup)));
             let says = text(missing)
@@ -1081,16 +1116,16 @@ impl Body<'_> {
             self.working(work, vec![stop]).key(format!("work-{}", work.slot))
         });
         let waits = panel.waits.iter().enumerate().map(|(n, waits)| self.waits(n, waits));
-        let more = (panel.more > 0).then(|| small(words::more(panel.more), on.mute));
+        let more = (panel.more > 0).then(|| small(lang.more(panel.more), on.mute));
         let rows: Vec<El> = works.chain(waits).chain(more).collect();
         if !rows.is_empty() {
             body = body.child(self.list("goes-on", rows));
         }
-        let open = parts::button(on, Kind::Plain, words::OPEN_APP)
+        let open = parts::button(on, Kind::Plain, lang.text(words::OPEN_APP))
             .icon(&icons::GROW)
             .on_press(|s: &mut IslandScreen| s.act(Action::Page(Page::Chat)));
         let mic = self.s.microphone.as_ref().map(|_| {
-            parts::button(on, Kind::Plain, "พูดไทย")
+            parts::button(on, Kind::Plain, lang.text("พูดไทย"))
                 .on_press(|s: &mut IslandScreen| {
                     if let Some(f) = &s.microphone {
                         f();
@@ -1110,13 +1145,14 @@ impl Body<'_> {
     }
 
     fn field(&self) -> El {
-        let send = parts::button(self.on, Kind::First, words::SEND)
+        let lang = self.on.lang;
+        let send = parts::button(self.on, Kind::First, lang.text(words::SEND))
             .round(&icons::SEND)
             .off(self.s.draft.text.trim().is_empty())
             .on_press(IslandScreen::send);
         let input = TextInput::new(&self.s.draft)
-            .label(words::TELL)
-            .placeholder(words::TELL_HINT)
+            .label(lang.text(words::TELL))
+            .placeholder(lang.text(words::TELL_HINT))
             .width(None)
             .trailing(send.build())
             .on_edit(|s: &mut IslandScreen| &mut s.draft)
@@ -1135,11 +1171,12 @@ impl Body<'_> {
 
     /// A question that waits. It is answered in the window.
     fn waits(&self, n: usize, waits: &Waits) -> El {
+        let lang = self.on.lang;
         let on = self.on;
         let says = col()
             .grow(1.0)
             .w(0.0)
-            .child(strong(format!("{} · {}", words::NEEDS_YOU, waits.title), on.wait).truncate())
+            .child(strong(format!("{} · {}", lang.text(words::NEEDS_YOU), waits.title), on.wait).truncate())
             .child(small(&waits.text, on.mute).truncate());
         row()
             .key(format!("waits-{n}"))

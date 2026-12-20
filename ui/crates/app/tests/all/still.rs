@@ -258,7 +258,8 @@ fn what_a_dialog_has_covered_takes_no_press_at_once() {
 fn a_double_click_on_a_waiting_chat_answers_nothing() {
     let mut tried = 0;
     for height in (480..=780).step_by(150) {
-        for n in [1, 3, 5, 7] {
+        // Sample adjacent rows too. Smaller type changes where a row overlaps an answer.
+        for n in 1..=7 {
             let (mut w, _) = asked_below((360.0, height as f32), n);
             let below = places(&w);
             // from the chat itself, and from another one

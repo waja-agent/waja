@@ -88,12 +88,13 @@ impl Meter {
         self.quiet = quiet.clamp(0.0, 1.0);
     }
     pub fn view(&self, on: &Ground) -> El {
+        let lang = on.lang;
         let status = if self.finishing {
-            "กำลังถอดเสียง…"
+            lang.text("กำลังถอดเสียง…")
         } else if self.live {
-            "กำลังฟัง · พูดจบแล้วส่งอัตโนมัติ"
+            lang.text("กำลังฟัง · พูดจบแล้วส่งอัตโนมัติ")
         } else {
-            "กำลังเปิดไมค์…"
+            lang.text("กำลังเปิดไมค์…")
         };
         let wave = row().gap(3.0).h(38.0).items_center().children(
             self.bars
@@ -236,19 +237,21 @@ impl Screen {
 }
 
 pub fn settings_button(on: &Ground) -> El {
-    parts::button(on, Kind::Plain, "เสียงภาษาไทย")
+    let lang = on.lang;
+    parts::button(on, Kind::Plain, lang.text("เสียงภาษาไทย"))
         .small()
         .on_press(|s: &mut Screen| s.voice.open = true)
         .build()
 }
 pub fn start(s: &Screen, on: &Ground, compact: bool) -> El {
+    let lang = on.lang;
     let button = parts::button(
         on,
         Kind::Plain,
         if s.voice.review() {
-            "ตรวจข้อความ"
+            lang.text("ตรวจข้อความ")
         } else {
-            "พูดไทย"
+            lang.text("พูดไทย")
         },
     )
     .small();
@@ -272,13 +275,14 @@ fn group() -> El {
 }
 
 fn review(s: &Screen, on: &Ground) -> El {
+    let lang = on.lang;
     let v = &s.voice;
     let title = v
         .target
         .and_then(|slot| s.shell.chat(slot))
-        .map_or_else(|| "แชทใหม่".into(), crate::card::title);
+        .map_or_else(|| lang.text("แชทใหม่").into(), |chat| crate::card::title(lang, chat));
     let editor = TextArea::new(&v.edit)
-        .label("ข้อความที่ถอดเสียง")
+        .label(lang.text("ข้อความที่ถอดเสียง"))
         .width(None)
         .auto_grow(3, 8)
         .on_edit(|s: &mut Screen| &mut s.voice.edit)
@@ -286,40 +290,60 @@ fn review(s: &Screen, on: &Ground) -> El {
         .key("transcript")
         .w_full();
     let allowed = s.shell.can_send_voice(v.target);
-    let send = parts::button(on, Kind::First, "ส่ง")
+    let send = parts::button(on, Kind::First, lang.text("ส่ง"))
         .off(!allowed || v.edit.text.trim().is_empty())
         .on_press(Screen::send_voice)
         .build()
         .key("send-voice");
-    let discard = parts::button(on, Kind::Plain, "ทิ้งข้อความ")
+    let discard = parts::button(on, Kind::Plain, lang.text("ทิ้งข้อความ"))
         .on_press(|s: &mut Screen| s.voice.discard())
         .build();
     col()
         .w_full()
         .gap(12.0)
-        .child(strong("ยังไม่ได้ส่ง · ตรวจข้อความและแชทปลายทาง", on.ink))
-        .child(lines(format!("ส่งไปที่ {title}"), on.mute).truncate())
-        .child(editor)
-        .children(
-            v.hints()
-                .into_iter()
-                .map(|hint| small(format!("เข้าใจว่า {} คือ {}", hint.said, hint.means), on.mute)),
+        .child(strong(lang.text("ยังไม่ได้ส่ง · ตรวจข้อความและแชทปลายทาง"), on.ink))
+        .child(
+            lines(
+                if lang.english() {
+                    format!("Send to {title}")
+                } else {
+                    format!("ส่งไปที่ {title}")
+                },
+                on.mute,
+            )
+            .truncate(),
         )
-        .children((!allowed).then(|| lines("กลับไปตรวจการตั้งค่าหรือคำขออนุญาตก่อน ข้อความนี้จะยังอยู่", on.bad)))
+        .child(editor)
+        .children(v.hints().into_iter().map(|hint| {
+            small(
+                if lang.english() {
+                    format!("Interpret {} as {}", hint.said, hint.means)
+                } else {
+                    format!("เข้าใจว่า {} คือ {}", hint.said, hint.means)
+                },
+                on.mute,
+            )
+        }))
+        .children((!allowed).then(|| lines(lang.text("กลับไปตรวจการตั้งค่าหรือคำขออนุญาตก่อน ข้อความนี้จะยังอยู่"), on.bad)))
         .child(group().justify_end().child(discard).child(send))
 }
 
 fn preferences(s: &Screen, on: &Ground) -> El {
+    let lang = on.lang;
     let v = &s.voice;
     let opts = &v.settings;
-    let listen = parts::button(on, Kind::First, "เริ่มพูดภาษาไทย")
+    let listen = parts::button(on, Kind::First, lang.text("เริ่มพูดภาษาไทย"))
         .off(!v.ready || v.busy)
         .on_press(|s: &mut Screen| s.control(Control::Listen))
         .build()
         .key("listen");
     let models = [Model::Zipformer, Model::Lomasub].map(|model| {
         let selected = v.ready && opts.model == model;
-        let prefix = if selected { "✓ " } else { "เลือก " };
+        let prefix = if selected {
+            "✓ "
+        } else {
+            lang.text("เลือก ")
+        };
         parts::button(on, Kind::Plain, format!("{prefix}{}", model.name()))
             .small()
             .off(v.busy || selected)
@@ -337,13 +361,13 @@ fn preferences(s: &Screen, on: &Ground) -> El {
     };
     let key = button(on, LABELS[opts.key], Control::Key((opts.key + 1) % KEYS.len()));
     let words = TextArea::new(&v.dictionary)
-        .label("คำใบ้")
+        .label(lang.text("คำใบ้"))
         .placeholder("ชีต = Google Sheets")
         .width(None)
         .auto_grow(2, 5)
         .on_edit(|s: &mut Screen| &mut s.voice.dictionary)
         .build(&on.kit);
-    let save = parts::button(on, Kind::Plain, "บันทึกคำใบ้")
+    let save = parts::button(on, Kind::Plain, lang.text("บันทึกคำใบ้"))
         .small()
         .off(opts.words == v.dictionary.text)
         .on_press(|s: &mut Screen| {
@@ -354,19 +378,25 @@ fn preferences(s: &Screen, on: &Ground) -> El {
     col()
         .w_full()
         .gap(14.0)
-        .child(
-            group()
-                .child(listen)
-                .child(small(format!("หรือกด {} ค้างแล้วปล่อย", LABELS[opts.key]), on.ink)),
-        )
-        .child(lines("แตะครั้งเดียวแล้วพูด จบแล้วส่งอัตโนมัติ กด Esc ระหว่างฟังเพื่อยกเลิก", on.mute))
+        .child(group().child(listen).child(small(
+            if lang.english() {
+                format!("or hold {} and release", LABELS[opts.key])
+            } else {
+                format!("หรือกด {} ค้างแล้วปล่อย", LABELS[opts.key])
+            },
+            on.ink,
+        )))
+        .child(lines(
+            lang.text("แตะครั้งเดียวแล้วพูด จบแล้วส่งอัตโนมัติ กด Esc ระหว่างฟังเพื่อยกเลิก"),
+            on.mute,
+        ))
         .child(el().w_full().h(1.0).fill(on.edge))
-        .child(strong("โมเดลถอดเสียง", on.ink))
+        .child(strong(lang.text("โมเดลถอดเสียง"), on.ink))
         .child(small(
             if v.busy {
-                "กำลังตรวจสอบหรือดาวน์โหลดโมเดล…"
+                lang.text("กำลังตรวจสอบหรือดาวน์โหลดโมเดล…")
             } else {
-                "รองรับภาษาไทยเท่านั้น เมื่อเลือกโมเดลที่ยังไม่มี แอปจะดาวน์โหลดมาเก็บบนเครื่อง"
+                lang.text("รองรับภาษาไทยเท่านั้น เมื่อเลือกโมเดลที่ยังไม่มี แอปจะดาวน์โหลดมาเก็บบนเครื่อง")
             },
             on.mute,
         ))
@@ -374,61 +404,80 @@ fn preferences(s: &Screen, on: &Ground) -> El {
         .child(el().w_full().h(1.0).fill(on.edge))
         .child(
             group()
-                .child(strong("หยุดเมื่อเงียบ", on.ink))
-                .child(option("ลด", |o| o.pause = (o.pause - 500).max(500)))
-                .child(small(format!("{:.1} วินาที", opts.pause as f32 / 1000.0), on.ink))
-                .child(option("เพิ่ม", |o| o.pause = (o.pause + 500).min(5000)))
+                .child(strong(lang.text("หยุดเมื่อเงียบ"), on.ink))
+                .child(option(lang.text("ลด"), |o| o.pause = (o.pause - 500).max(500)))
+                .child(small(
+                    if lang.english() {
+                        format!("{:.1} s", opts.pause as f32 / 1000.0)
+                    } else {
+                        format!("{:.1} วินาที", opts.pause as f32 / 1000.0)
+                    },
+                    on.ink,
+                ))
+                .child(option(lang.text("เพิ่ม"), |o| {
+                    o.pause = (o.pause + 500).min(5000)
+                }))
                 .child(el().w(16.0))
-                .child(strong("เปลี่ยนปุ่มพูด", on.ink))
+                .child(strong(lang.text("เปลี่ยนปุ่มพูด"), on.ink))
                 .child(key),
         )
         .children(
             v.shortcut_error
-                .then(|| lines("ปุ่มลัดนี้ใช้ไม่ได้ ลองเปลี่ยนปุ่มหรือกดเริ่มพูด", on.bad)),
+                .then(|| lines(lang.text("ปุ่มลัดนี้ใช้ไม่ได้ ลองเปลี่ยนปุ่มหรือกดเริ่มพูด"), on.bad)),
         )
         .child(
             group()
-                .child(strong("อ่านคำตอบ", on.ink))
+                .child(strong(lang.text("อ่านคำตอบ"), on.ink))
                 .child(option(
                     if opts.reply {
-                        "เปิดอยู่"
+                        lang.text("เปิดอยู่")
                     } else {
-                        "ปิดอยู่"
+                        lang.text("ปิดอยู่")
                     },
                     |o| o.reply = !o.reply,
                 ))
-                .child(option("ช้าลง", |o| o.rate = (o.rate - 0.25).max(0.75)))
+                .child(option(lang.text("ช้าลง"), |o| {
+                    o.rate = (o.rate - 0.25).max(0.75)
+                }))
                 .child(small(format!("{}×", opts.rate), on.ink))
-                .child(option("เร็วขึ้น", |o| {
+                .child(option(lang.text("เร็วขึ้น"), |o| {
                     o.rate = (o.rate + 0.25).min(1.5)
                 })),
         )
         .child(el().w_full().h(1.0).fill(on.edge))
         .child(
             group()
-                .child(strong("คำใบ้", on.ink))
-                .child(small("หนึ่งคู่ต่อบรรทัด เช่น ชีต = Google Sheets", on.mute).grow(1.0))
+                .child(strong(lang.text("คำใบ้"), on.ink))
+                .child(small(lang.text("หนึ่งคู่ต่อบรรทัด เช่น ชีต = Google Sheets"), on.mute).grow(1.0))
                 .child(save),
         )
         .child(words.key("voice-words").w_full())
         .child(small(
-            format!(
-                "ส่งด้วยเสียง {} ครั้ง  ·  แก้ก่อนส่ง {} ครั้ง  ·  เก็บเฉพาะจำนวน",
-                opts.trials, opts.corrected
-            ),
+            if lang.english() {
+                format!(
+                    "{} sent  ·  {} edited before sending  ·  Counts only",
+                    opts.trials, opts.corrected
+                )
+            } else {
+                format!(
+                    "ส่งด้วยเสียง {} ครั้ง  ·  แก้ก่อนส่ง {} ครั้ง  ·  เก็บเฉพาะจำนวน",
+                    opts.trials, opts.corrected
+                )
+            },
             on.mute,
         ))
 }
 
 pub fn page(s: &Screen, on: &Ground) -> El {
+    let lang = on.lang;
     let v = &s.voice;
     let back = parts::button(
         on,
         Kind::Plain,
         if v.active() {
-            "ยกเลิก"
+            lang.text("ยกเลิก")
         } else {
-            "กลับ"
+            lang.text("กลับ")
         },
     )
     .on_press(|s: &mut Screen| {
@@ -444,7 +493,7 @@ pub fn page(s: &Screen, on: &Ground) -> El {
             .gap(18.0)
             .items_center()
             .child(meter.view(on))
-            .child(button(on, "หยุดและส่ง", Control::Finish))
+            .child(button(on, lang.text("หยุดและส่ง"), Control::Finish))
     } else if v.review() {
         review(s, on)
     } else {
@@ -457,14 +506,17 @@ pub fn page(s: &Screen, on: &Ground) -> El {
         .padding(24.0)
         .child(
             group()
-                .child(text("เสียงภาษาไทย").font(look::HEAD).color(on.ink).grow(1.0))
+                .child(text(lang.text("เสียงภาษาไทย")).font(look::HEAD).color(on.ink).grow(1.0))
                 .child(back),
         )
-        .child(lines("ถอดเสียงบนเครื่อง ไม่บันทึกเสียง ไมค์ทำงานเฉพาะตอนฟัง", on.mute))
-        .children(v.error.as_ref().map(|why| lines(why, on.bad)))
+        .child(lines(
+            lang.text("ถอดเสียงบนเครื่อง ไม่บันทึกเสียง ไมค์ทำงานเฉพาะตอนฟัง"),
+            on.mute,
+        ))
+        .children(v.error.as_ref().map(|why| lines(on.lang.text(why), on.bad)))
         .children(
             v.microphone_error
-                .then(|| button(on, "เปิดการตั้งค่าไมโครโฟน", Control::Privacy)),
+                .then(|| button(on, lang.text("เปิดการตั้งค่าไมโครโฟน"), Control::Privacy)),
         )
         .child(body);
     col()

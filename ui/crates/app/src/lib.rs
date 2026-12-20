@@ -9,6 +9,7 @@ pub mod demo;
 mod event;
 pub mod island;
 mod items;
+pub mod language;
 pub mod link;
 pub mod look;
 pub mod nested;

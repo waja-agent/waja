@@ -1,5 +1,22 @@
 import AppKit
 
+enum ControlLanguage {
+    static var thai = false
+
+    static func preference() -> Bool {
+        let path = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Waja/settings.json")
+        guard let data = try? Data(contentsOf: path),
+            let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return false }
+        return settings["language"] as? String == "th"
+    }
+}
+
+func localized(_ english: String, _ thai: String) -> String {
+    ControlLanguage.thai ? thai : english
+}
+
 let blue = NSColor(srgbRed: 0.10, green: 0.35, blue: 0.94, alpha: 1)
 let ink = NSColor(srgbRed: 0.07, green: 0.12, blue: 0.20, alpha: 1)
 let muted = NSColor(srgbRed: 0.32, green: 0.38, blue: 0.47, alpha: 1)
@@ -129,29 +146,34 @@ final class Bar: FloatPanel {
         top.addSubview(Grip(frame: CGRect(x: 7, y: 5, width: 22, height: 22)))
         top.label("●", CGRect(x: 29, y: 10, width: 12, height: 16), 8, .systemOrange)
         source = top.button(
-            "เลือกพื้นที่และโหมด", CGRect(x: 45, y: 4, width: 232, height: 24), owner, #selector(Controller.menu))
+            localized("Select region and mode", "เลือกพื้นที่และโหมด"), CGRect(x: 45, y: 4, width: 232, height: 24),
+            owner, #selector(Controller.menu))
         source.alignment = .left
         top.button(
-            "เลือกแอปเป้าหมาย", CGRect(x: 282, y: 4, width: 28, height: 24), owner,
+            localized("Choose target app", "เลือกแอปเป้าหมาย"), CGRect(x: 282, y: 4, width: 28, height: 24), owner,
             #selector(Controller.applications), symbol: "macwindow.on.rectangle")
         top.button(
-            "ล้างคำสั่ง", CGRect(x: 315, y: 4, width: 26, height: 24), owner, #selector(Controller.clear),
+            localized("Clear command", "ล้างคำสั่ง"), CGRect(x: 315, y: 4, width: 26, height: 24), owner,
+            #selector(Controller.clear),
             symbol: "eraser")
-        top.button("ออก", CGRect(x: 345, y: 4, width: 47, height: 24), owner, #selector(Controller.exitPanel))
+        top.button(
+            localized("Close", "ออก"), CGRect(x: 345, y: 4, width: 47, height: 24), owner,
+            #selector(Controller.exitPanel))
         top.button(
             "Esc ×2", CGRect(x: 395, y: 6, width: 62, height: 20), owner, #selector(Controller.exitPanel),
             fill: ink.withAlphaComponent(0.055), radius: 5)
         top.button(
-            "ตั้งค่าการควบคุม", CGRect(x: 14, y: 41, width: 28, height: 28), owner, #selector(Controller.menu),
+            localized("Control settings", "ตั้งค่าการควบคุม"), CGRect(x: 14, y: 41, width: 28, height: 28), owner,
+            #selector(Controller.menu),
             symbol: "scope", color: .white, fill: blue, radius: 14)
         command.frame = CGRect(x: 53, y: 43, width: 313, height: 28)
         command.isBordered = false
         command.focusRingType = .none
         command.drawsBackground = false
-        command.font = .systemFont(ofSize: 15)
+        command.font = .systemFont(ofSize: 14)
         command.textColor = ink
-        command.placeholderString = "พิมพ์หรือพูดเพื่อควบคุม…"
-        command.setAccessibilityLabel("คำสั่งควบคุมหน้าจอ")
+        command.placeholderString = localized("Type or speak a command…", "พิมพ์หรือพูดเพื่อควบคุม…")
+        command.setAccessibilityLabel(localized("Screen control command", "คำสั่งควบคุมหน้าจอ"))
         command.cell?.usesSingleLineMode = true
         command.cell?.isScrollable = true
         command.target = owner
@@ -159,15 +181,17 @@ final class Bar: FloatPanel {
         command.delegate = owner
         top.addSubview(command)
         mic = top.button(
-            "พูดไทย", CGRect(x: 375, y: 35, width: 38, height: 38), owner, #selector(Controller.microphone),
+            localized("Speak Thai", "พูดไทย"), CGRect(x: 375, y: 35, width: 38, height: 38), owner,
+            #selector(Controller.microphone),
             symbol: "waveform", color: blue, fill: blue.withAlphaComponent(0.1), radius: 19)
         send = top.button(
-            "เริ่ม", CGRect(x: 420, y: 35, width: 38, height: 38), owner, #selector(Controller.press),
+            localized("Start", "เริ่ม"), CGRect(x: 420, y: 35, width: 38, height: 38), owner,
+            #selector(Controller.press),
             symbol: "arrow.up", color: .white, fill: ink, radius: 19)
     }
 
     func running(_ busy: Bool) {
-        let label = busy ? "หยุด" : "เริ่ม"
+        let label = busy ? localized("Stop", "หยุด") : localized("Start", "เริ่ม")
         send.image = NSImage(systemSymbolName: busy ? "stop.fill" : "arrow.up", accessibilityDescription: label)
         send.setAccessibilityLabel(label)
         send.toolTip = label
@@ -242,7 +266,7 @@ final class Bar: FloatPanel {
                 frame: CGRect(x: 20, y: 40 + bodyHeight, width: width - 40, height: extra - 10))
             thumbnail.image = NSImage(cgImage: preview, size: .zero)
             thumbnail.imageScaling = .scaleProportionallyUpOrDown
-            thumbnail.setAccessibilityLabel("ภาพที่จะส่งให้โมเดล")
+            thumbnail.setAccessibilityLabel(localized("Image to share with the model", "ภาพที่จะส่งให้โมเดล"))
             card.addSubview(thumbnail)
         }
         if let owner, let button {
@@ -250,7 +274,8 @@ final class Bar: FloatPanel {
                 button, CGRect(x: 18, y: height - 42, width: 160, height: 31), owner,
                 #selector(Controller.confirm), color: .white, fill: blue)
             card.button(
-                "ยกเลิก", CGRect(x: 186, y: height - 42, width: 80, height: 31), owner, #selector(Controller.clear),
+                localized("Cancel", "ยกเลิก"), CGRect(x: 186, y: height - 42, width: 80, height: 31), owner,
+                #selector(Controller.clear),
                 fill: ink.withAlphaComponent(0.05))
         }
         invalidateShadow()

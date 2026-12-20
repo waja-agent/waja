@@ -42,6 +42,7 @@ const WAKE: WakeKey = WakeKey::new(1);
 
 /// The desk, and the way to the screen.
 struct Glass {
+    tray: Option<rune::Tray>,
     audio: Option<Audio>,
     desk: Desk,
     app: AppHandle<Screen>,
@@ -232,6 +233,7 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         .on_focus(|s, has, tx| s.keys(has, tx));
     let clock: Rc<dyn Fn() -> f64> = clock.into();
     let mut screen = IslandScreen::new(NO_NOTCH, false, tell(&handle)).clock(clock.clone());
+    screen.set_language(kept.settings.language);
     if audio.is_some() {
         let handle = handle.clone();
         screen.microphone = Some(Box::new(move || handle.update(|s, tx| listen(s, tx, false))));
@@ -266,6 +268,7 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         Arc::new(move |event| app.update(move |s, tx| s.on(event, tx)))
     };
     let glass = Glass {
+        tray: None,
         audio,
         desk: Desk::new(post, home.clone()),
         app: handle.clone(),
@@ -406,6 +409,13 @@ fn tell(app: &AppHandle<Screen>) -> island::Tell {
         Told::Covered => with(&app, |_, glass, _| glass.app.close()),
         Told::Settled => with(&app, |_, glass, _| glass.settled()),
     })
+}
+
+/// Install the menu bar icon on the UI thread so the menu can follow the selected language.
+pub fn enable_tray(app: &AppHandle<Screen>) {
+    with(app, |_, g, _| {
+        g.tray = crate::tray::show(&g.app, g.kept.settings.language);
+    });
 }
 
 /// Does something on the thread that draws, that the window need not be drawn again for.
@@ -587,6 +597,15 @@ impl Glass {
             Do::AskToQuit { working, open } => self.app.update(move |s, _| s.ask_to_quit(working, open)),
             Do::Window => {} // done before the others
             Do::Keep(settings) => {
+                let language = settings.language;
+                if language != self.kept.settings.language {
+                    self.island.update(move |s, _| s.set_language(language));
+                    crate::tray::apply_language(language);
+                    if let Some(tray) = &self.tray {
+                        tray.set_menu(crate::tray::local_menu(language));
+                    }
+                    let _ = self.app.set_menu([]);
+                }
                 self.kept.settings = settings;
                 self.keep();
             }

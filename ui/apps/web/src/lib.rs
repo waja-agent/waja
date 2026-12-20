@@ -14,7 +14,7 @@ use waja_app::views::parts;
 use waja_app::views::window::{self, Host, Screen};
 
 /// What the bar at the top says. It is the page's own, and the desktop app has no use for it.
-pub const BAR: &str = "ตัวอย่าง ยังไม่ต่อกับ Waja";
+pub const BAR: &str = "Demo · Not connected to Waja";
 /// The folder the page pretends the user has.
 const HOME: &str = "/home/demo";
 /// The one time the page waits for. A new one takes its place.
@@ -38,6 +38,7 @@ pub fn spec() -> AppSpec<Screen> {
 /// A window that has not begun: the first frame sends [`Event::Started`].
 pub fn screen() -> Screen {
     let settings = Settings {
+        language: waja_app::language::Language::English,
         folder: format!("{HOME}/Waja"),
         every: false,
         made: true, // there is no folder to make
@@ -57,7 +58,14 @@ fn view(s: &Screen, cx: &mut Cx<Screen>) -> El {
         .px(16.0)
         .py(8.0)
         .fill(on.wait)
-        .child(parts::strong(BAR, on.on_wait));
+        .child(parts::strong(
+            if on.lang.english() {
+                BAR
+            } else {
+                "ตัวอย่าง ยังไม่ต่อกับ Waja"
+            },
+            on.on_wait,
+        ));
     col().w_full().h_full().child(bar).child(page.grow(1.0).min_h(0.0))
 }
 
@@ -165,7 +173,18 @@ impl Sample {
             }
             Effect::AskToTerminal { slot } => self.terminal.push(slot),
             // nobody keeps settings, there is no other window, and a page does not quit
-            Effect::Keep(_) | Effect::KeepPlaces(_) | Effect::ShowWindow | Effect::AskQuit { .. } | Effect::Quit => {}
+            Effect::Keep(settings) => {
+                let lang = settings.language;
+                rune::labels::set_locale(lang.code());
+                rune::set_labels(move |label| {
+                    if lang.english() {
+                        None
+                    } else {
+                        waja_app::words::of_rune(label)
+                    }
+                });
+            }
+            Effect::KeepPlaces(_) | Effect::ShowWindow | Effect::AskQuit { .. } | Effect::Quit => {}
         }
     }
 }

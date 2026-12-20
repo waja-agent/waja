@@ -17,11 +17,12 @@ pub fn head(question: &Question) -> &'static str {
 
 /// All that a person decides by: what would run or be typed, whole, where, and why it is asked.
 pub fn says(on: &Ground, question: &Question) -> El {
+    let lang = on.lang;
     let ask = question.ask;
     let mut all = col().w_full().gap(12.0);
     for (n, (name, says)) in question.texts.iter().enumerate() {
         let text = parts::command_text(on, &format!("command-{ask}-{n}"), says);
-        let name = name.as_ref().map(|name| small(name, on.mute));
+        let name = name.as_ref().map(|name| small(lang.text(name), on.mute));
         all = all.child(col().w_full().gap(4.0).children(name).child(text));
     }
     let fact = |name: &str, says: El| {
@@ -33,21 +34,21 @@ pub fn says(on: &Ground, question: &Question) -> El {
             .child(says.grow(1.0).w(0.0))
     };
     let folder = if question.folder.is_empty() {
-        small(words::FOLDER_UNKNOWN, on.ink)
+        small(lang.text(words::FOLDER_UNKNOWN), on.ink)
     } else {
         parts::folder_text(on, &format!("folder-{ask}"), &question.folder)
     };
     let mut facts = col()
         .w_full()
         .gap(2.0)
-        .child(fact(words::FOLDER, folder))
-        .child(fact(words::WHY, small(question.reason, on.ink)));
+        .child(fact(lang.text(words::FOLDER), folder))
+        .child(fact(lang.text(words::WHY), small(lang.text(question.reason), on.ink)));
     for (n, note) in question.notes.iter().enumerate() {
-        let note = fact(words::ALSO, small(*note, on.ink));
+        let note = fact(lang.text(words::ALSO), small(lang.text(note), on.ink));
         facts = facts.child(note.key(format!("note-{n}")));
     }
     if let Some(title) = &question.title {
-        facts = facts.child(fact(words::CHAT, small(title, on.ink).truncate()));
+        facts = facts.child(fact(lang.text(words::CHAT), small(title, on.ink).truncate()));
     }
     all.child(facts)
 }

@@ -2,6 +2,10 @@ import AppKit
 
 @main enum Tests {
     @MainActor static func main() async throws {
+        precondition(AccessKind.screen.title == "Screen Recording" && Action.click.title == "Click")
+        precondition(Mode.practice.title == "Practice")
+        ControlLanguage.thai = true
+        precondition(AccessKind.screen.title == "การบันทึกหน้าจอ" && Action.click.title == "คลิก")
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let target = Target(label: "Appearance", x: 250, y: 600)
@@ -59,6 +63,9 @@ import AppKit
         controller.approvalAt = ready
         try await waitUntil { bar.primary?.isEnabled == true }
         let path = CommandLine.arguments.dropFirst().first ?? NSTemporaryDirectory()
+        ControlLanguage.thai = false
+        try checkAccess(path)
+        ControlLanguage.thai = true
         try checkAccess(path)
         try snapshot(bar, to: path + "/review.png")
         try snapshot(practice, to: path + "/practice.png")
@@ -196,18 +203,24 @@ import AppKit
         func has(_ title: String, enabled: Bool, count: Int = 1) -> Bool {
             controls.filter { $0.attributedTitle.string == title && $0.isEnabled == enabled }.count == count
         }
-        precondition(has("ขอสิทธิ์", enabled: true, count: 3) && has("เปิดแถบควบคุม", enabled: false))
+        precondition(
+            has(ControlLanguage.thai ? "ขอสิทธิ์" : "Allow", enabled: true, count: 3)
+                && has(ControlLanguage.thai ? "เปิดแถบควบคุม" : "Open controls", enabled: false))
         owner.finishPermissions(practice: false)
         owner.start()
         precondition(owner.permissions === panel && owner.work == nil && owner.speech == nil)
-        try snapshot(panel, to: path + "/setup.png")
+        try snapshot(panel, to: path + (ControlLanguage.thai ? "/setup.png" : "/setup-en.png"))
         panel.render(partial)
-        precondition(has("ใช้โหมดชี้เท่านั้น", enabled: true) && has("เปิดการตั้งค่า", enabled: true))
+        precondition(
+            has(ControlLanguage.thai ? "ใช้โหมดชี้เท่านั้น" : "Point only", enabled: true)
+                && has(ControlLanguage.thai ? "เปิดการตั้งค่า" : "Open Settings", enabled: true))
         panel.render(keyboard)
-        precondition(has("เปิดแถบควบคุม", enabled: true) && has("ถูกจำกัด", enabled: false))
+        precondition(
+            has(ControlLanguage.thai ? "เปิดแถบควบคุม" : "Open controls", enabled: true)
+                && has(ControlLanguage.thai ? "ถูกจำกัด" : "Restricted", enabled: false))
         panel.render(full)
-        precondition(has("✓ เปิดแล้ว", enabled: false, count: 3))
-        try snapshot(panel, to: path + "/granted.png")
+        precondition(has(ControlLanguage.thai ? "✓ เปิดแล้ว" : "✓ Allowed", enabled: false, count: 3))
+        try snapshot(panel, to: path + (ControlLanguage.thai ? "/granted.png" : "/granted-en.png"))
         panel.close()
         precondition(
             owner.permissions == nil && !owner.bar.isVisible && owner.bar.command.stringValue == "คลิก START")

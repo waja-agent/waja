@@ -279,6 +279,7 @@ fn the_window_comes_where_it_was_or_in_the_middle_of_the_screen_of_the_island() 
 fn kept(folder: &str) -> Kept {
     Kept {
         settings: Settings {
+            language: waja_app::language::Language::Thai,
             folder: folder.into(),
             every: true,
             made: true,
@@ -290,6 +291,7 @@ fn kept(folder: &str) -> Kept {
 
 fn defaults() -> Kept {
     let settings = Settings {
+        language: waja_app::language::Language::English,
         folder: "/home/me/Waja".into(),
         every: false,
         made: false,
@@ -395,15 +397,24 @@ fn another_version_of_waja_is_not_used() {
         overlay::unfit(&app.handle(), Unfit::Files);
         play(window, app, &script, 3.0)
     };
+    let lang = defaults().settings.language;
     let seen = broken(WINDOW);
-    assert!(seen.words.contains(&words::WAJA_BROKEN.to_string()), "{:?}", seen.words);
+    assert!(
+        seen.words.contains(&lang.text(words::WAJA_BROKEN).to_string()),
+        "{:?}",
+        seen.words
+    );
     assert!(
         !seen.keys.contains(&"message".to_string()),
         "nothing can be sent: {:?}",
         seen.keys
     );
     let seen = broken(ISLAND);
-    assert!(!seen.words.contains(&words::TELL_HINT.to_string()), "{:?}", seen.words);
+    assert!(
+        !seen.words.contains(&lang.text(words::TELL_HINT).to_string()),
+        "{:?}",
+        seen.words
+    );
     assert!(!seen.keys.contains(&"island".to_string()), "{:?}", seen.keys);
 }
 
@@ -453,6 +464,7 @@ impl Real {
     fn new(program: PathBuf, folder: &Folder) -> Real {
         let (sent, events) = mpsc::channel();
         let settings = Settings {
+            language: waja_app::language::Language::Thai,
             folder: folder.0.display().to_string(),
             every: false,
             made: true,
@@ -565,6 +577,7 @@ fn the_log_holds_kinds_and_times_only() {
     let folder = Folder::new();
     let path = folder.file("Logs/Waja.log");
     let settings = Settings {
+        language: waja_app::language::Language::Thai,
         folder: "/home/ความลับ".into(),
         every: false,
         made: true,
@@ -686,6 +699,7 @@ fn clock() -> overlay::Clock {
 /// The app with the demo, as it keeps its files in `folder`.
 fn app(folder: &Folder, window: Option<[f64; 4]>) -> rune::App<waja_app::Screen> {
     let settings = Settings {
+        language: waja_app::language::Language::Thai,
         folder: "/home/me/Waja".into(),
         every: false,
         made: true,
@@ -759,7 +773,8 @@ fn the_app_keeps_what_is_new_and_nothing_else() {
     play(ISLAND, app(&folder, None), &script, 6.5);
     let kept: Value = serde_json::from_str(&folder.read("settings.json")).unwrap();
     let names: Vec<&String> = kept.as_object().unwrap().keys().collect();
-    assert_eq!(names, ["folder", "every", "made", "window"]);
+    assert_eq!(names, ["language", "folder", "every", "made", "window"]);
+    assert_eq!(kept["language"], "th");
     assert!(kept["window"]["width"].as_f64().unwrap() >= 720.0, "{kept}");
     assert!(folder.read("Waja.log").lines().any(|line| line.ends_with(" page")));
 }
@@ -852,4 +867,40 @@ fn the_tray_opens_the_window_and_quits() {
         solid(side / 7, side * 6 / 7) && !solid(side * 6 / 7, side * 6 / 7),
         "it hangs to the left"
     );
+}
+
+#[test]
+fn language_defaults_to_english_and_round_trips_without_losing_settings() {
+    use waja_app::language::Language;
+    let folder = Folder::new();
+    let path = folder.file("language.json");
+    for json in [r#"{"every":true}"#, r#"{"every":true,"language":"unknown"}"#] {
+        std::fs::write(&path, json).unwrap();
+        let mut prefs = keep::read(&path, "/test");
+        assert_eq!(prefs.settings.language, Language::English);
+        for lang in [Language::Thai, Language::English] {
+            prefs.settings.language = lang;
+            keep::write(&path, &prefs).unwrap();
+            let read = keep::read(&path, "/test");
+            assert!(read.settings.every);
+            assert_eq!(read, prefs);
+        }
+    }
+}
+
+#[test]
+fn changing_desktop_language_updates_the_edit_menu() {
+    use waja_app::language::Language;
+    for language in [Language::English, Language::Thai, Language::English] {
+        tray::apply_language(language);
+        for label in [
+            rune::Label::Cut,
+            rune::Label::Copy,
+            rune::Label::Paste,
+            rune::Label::SelectAll,
+        ] {
+            let actual = rune::labels::label(label);
+            assert_eq!(actual.is_ascii(), language.english(), "{actual}");
+        }
+    }
 }

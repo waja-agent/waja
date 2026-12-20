@@ -520,6 +520,7 @@ fn a_new_folder_is_for_new_chats() {
 #[test]
 fn asking_before_every_step_is_told_to_the_program() {
     let settings = Settings {
+        language: waja_app::language::Language::Thai,
         folder: FOLDER.into(),
         every: true,
         made: true,
@@ -707,6 +708,7 @@ fn a_chat_goes_to_the_terminal_once_its_program_is_gone() {
 #[test]
 fn quotes_in_the_place_of_waja_are_written_too() {
     let settings = Settings {
+        language: waja_app::language::Language::Thai,
         folder: "/w".into(),
         every: false,
         made: true,

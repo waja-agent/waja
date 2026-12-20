@@ -1,18 +1,18 @@
 <!doctype html>
-<html lang="th">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <title>Waja · ตัวอย่าง</title>
+  <title>Waja · Demo</title>
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
-    #status { padding: 24px; font: 16px system-ui; }
+    #status { padding: 24px; font: 14px system-ui; }
     :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
   </style>
 </head>
 <body>
-  <main id="status" role="status">กำลังเปิดแชทตัวอย่าง…</main>
+  <main id="status" role="status">Opening demo chat…</main>
   <script type="module">
     const status = document.getElementById("status");
     try {
@@ -20,7 +20,7 @@
       await init();
       status.remove();
     } catch (error) {
-      status.textContent = "เปิดตัวอย่างไม่ได้ โปรดตรวจไฟล์ app.js และ app_bg.wasm แล้วโหลดหน้าอีกครั้ง";
+      status.textContent = "Could not open the demo. Check app.js and app_bg.wasm and reload.";
       console.error(error);
     }
   </script>

@@ -12,14 +12,24 @@ pub struct Plan<'a> {
 }
 
 pub fn parse(text: &str) -> Result<Option<Plan<'_>>> {
-    let Some(header) = text.strip_prefix("@ทีม ") else {
+    let english = text.starts_with("@team ");
+    let Some(header) = text.strip_prefix("@ทีม ").or_else(|| text.strip_prefix("@team ")) else {
         return Ok(None);
     };
     let (line, task) = header.split_once('\n').unwrap_or((header, ""));
     let mut words = line.split_whitespace();
-    let mode = words.next().unwrap_or_default();
+    let mode = match words.next().unwrap_or_default() {
+        "Auto" | "auto" => "อัตโนมัติ",
+        "Parallel" | "parallel" => "พร้อมกัน",
+        "Sequential" | "sequential" => "ทีละคน",
+        mode => mode,
+    };
     if !matches!(mode, "พร้อมกัน" | "ทีละคน" | "อัตโนมัติ") {
-        return Err(Error::Runtime("เลือก อัตโนมัติ พร้อมกัน หรือ ทีละคน".into()));
+        return Err(Error::Runtime(if english {
+            "Choose Auto, Parallel or Sequential.".into()
+        } else {
+            "เลือก อัตโนมัติ พร้อมกัน หรือ ทีละคน".into()
+        }));
     }
     let dynamic = mode == "อัตโนมัติ";
     let mut roles = vec![];
@@ -27,11 +37,25 @@ pub fn parse(text: &str) -> Result<Option<Plan<'_>>> {
     for word in words {
         if let Some((key, value)) = word.split_once('=') {
             if !matches!(key, "agents" | "depth" | "budget" | "worktree") || options.insert(key, value).is_some() {
-                return Err(Error::Runtime(format!("ตรวจการตั้งค่า {key}")));
+                return Err(Error::Runtime(if english {
+                    format!("Check the {key} setting.")
+                } else {
+                    format!("ตรวจการตั้งค่า {key}")
+                }));
             }
         } else {
-            let Some(&(role, _)) = ROLES.iter().find(|(name, _)| *name == word) else {
-                return Err(Error::Runtime(format!("ไม่พบสมาชิก {word}")));
+            // Preserve the worker role IDs used by existing sessions and the relay.
+            let aliases = ["Analyst", "Lead", "Reviewer", "Developer", "Researcher", "Designer"];
+            let Some((role, _)) = ROLES
+                .into_iter()
+                .zip(aliases)
+                .find_map(|(role, alias)| (role.0 == word || alias.eq_ignore_ascii_case(word)).then_some(role))
+            else {
+                return Err(Error::Runtime(if english {
+                    format!("Unknown team member {word}")
+                } else {
+                    format!("ไม่พบสมาชิก {word}")
+                }));
             };
             if !roles.contains(&role) {
                 roles.push(role);
@@ -39,7 +63,11 @@ pub fn parse(text: &str) -> Result<Option<Plan<'_>>> {
         }
     }
     if roles.is_empty() || task.trim().is_empty() {
-        return Err(Error::Runtime("เลือกสมาชิกและระบุงานในบรรทัดถัดไป".into()));
+        return Err(Error::Runtime(if english {
+            "Choose members and enter the task on the next line.".into()
+        } else {
+            "เลือกสมาชิกและระบุงานในบรรทัดถัดไป".into()
+        }));
     }
     if roles.len() > 1 {
         roles.retain(|name| *name != "หัวหน้าทีม");
@@ -49,11 +77,13 @@ pub fn parse(text: &str) -> Result<Option<Plan<'_>>> {
     let number = |key: &str, default: usize, min: usize, max: usize| -> Result<usize> {
         match options.get(key) {
             None => Ok(default),
-            Some(value) => value
-                .parse()
-                .ok()
-                .filter(|n| (min..=max).contains(n))
-                .ok_or_else(|| Error::Runtime(format!("{key} ต้องอยู่ระหว่าง {min}–{max}"))),
+            Some(value) => value.parse().ok().filter(|n| (min..=max).contains(n)).ok_or_else(|| {
+                Error::Runtime(if english {
+                    format!("{key} must be between {min} and {max}")
+                } else {
+                    format!("{key} ต้องอยู่ระหว่าง {min}–{max}")
+                })
+            }),
         }
     };
     let agents = number("agents", 4, 1, 32)?;
@@ -64,10 +94,18 @@ pub fn parse(text: &str) -> Result<Option<Plan<'_>>> {
         .copied()
         .unwrap_or(if legacy { "shared" } else { "auto" });
     if !matches!(tree, "auto" | "required" | "shared") {
-        return Err(Error::Runtime("worktree ต้องเป็น auto, required หรือ shared".into()));
+        return Err(Error::Runtime(if english {
+            "Use auto, required or shared for worktree.".into()
+        } else {
+            "worktree ต้องเป็น auto, required หรือ shared".into()
+        }));
     }
     if !dynamic && budget < roles.len() {
-        return Err(Error::Runtime("งบงานน้อยกว่าจำนวนสมาชิก".into()));
+        return Err(Error::Runtime(if english {
+            "The task budget is smaller than the team.".into()
+        } else {
+            "งบงานน้อยกว่าจำนวนสมาชิก".into()
+        }));
     }
     Ok(Some(Plan {
         roles,
@@ -83,6 +121,22 @@ pub fn parse(text: &str) -> Result<Option<Plan<'_>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn english_headers_keep_the_same_worker_roles_and_limits() {
+        let p=parse("@team Auto Lead Analyst Reviewer Developer Researcher Designer agents=32 depth=5 budget=64 worktree=required\nCheck changes").unwrap().unwrap();
+        assert_eq!(p.roles, ["นักวิเคราะห์", "ผู้ตรวจสอบ", "นักพัฒนา", "นักวิจัย", "นักออกแบบ"]);
+        assert!(p.dynamic);
+        assert_eq!((p.agents, p.depth, p.task), (32, 5, "Check changes"));
+        assert_eq!(
+            parse("@team Sequential Developer Reviewer agents=8\nPlan")
+                .unwrap()
+                .unwrap()
+                .agents,
+            1
+        );
+        assert!(parse("@team Parallel Analyst depth=6\nCheck").is_err());
+    }
+
     #[test]
     fn strict_limits_and_legacy_defaults() {
         for bad in [

@@ -27,6 +27,7 @@ impl Drive {
 
     fn begins(made: bool) -> Drive {
         let settings = Settings {
+            language: waja_app::language::Language::Thai,
             folder: FOLDER.into(),
             every: false,
             made,

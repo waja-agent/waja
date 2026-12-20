@@ -21,6 +21,9 @@ pub enum View {
     Team,
     Dashboard,
 }
+pub(super) fn team_header(text: &str) -> Option<&str> {
+    text.strip_prefix("@team ").or_else(|| text.strip_prefix("@ทีม "))
+}
 const MODES: [&str; 3] = ["อัตโนมัติ", "พร้อมกัน", "ทีละคน"];
 const TREES: [&str; 3] = ["auto", "required", "shared"];
 
@@ -91,22 +94,28 @@ impl Screen {
     }
 
     fn assign(&mut self, ids: &[usize], tx: &mut Tx) {
+        let lang = self.shell.settings().language;
         let slot = self.shell.shown();
         if slot.is_some_and(|id| !self.shell.writable(id)) {
-            self.note = Some("เลือกแชทที่ส่งข้อความได้ก่อน".into());
+            self.note = Some(lang.text("เลือกแชทที่ส่งข้อความได้ก่อน").into());
             return;
         }
         let opts = &self.studio.swarm;
-        let mode = MODES[opts.mode];
-        let names = ids.iter().map(|&i| PEOPLE[i].0).collect::<Vec<_>>().join(" ");
+        let prefix = if lang.english() { "@team" } else { "@ทีม" };
+        let mode = lang.text(MODES[opts.mode]);
+        let names = ids
+            .iter()
+            .map(|&i| lang.text(PEOPLE[i].0))
+            .collect::<Vec<_>>()
+            .join(" ");
         let draft = self.shell.draft(slot);
-        let task = if draft.starts_with("@ทีม ") {
+        let task = if team_header(draft).is_some() {
             draft.split_once('\n').map_or("", |(_, task)| task)
         } else {
             draft
         };
         let text = format!(
-            "@ทีม {mode} {names} agents={} depth={} budget={} worktree={}\n{task}",
+            "{prefix} {mode} {names} agents={} depth={} budget={} worktree={}\n{task}",
             opts.agents(),
             opts.depth,
             opts.budget,
@@ -118,10 +127,11 @@ impl Screen {
     }
 
     pub(super) fn insert(&mut self, prompt: &str, tx: &mut Tx) {
+        let lang = self.shell.settings().language;
         self.studio.page = None;
         let slot = self.shell.shown();
         if slot.is_some_and(|id| !self.shell.writable(id)) {
-            self.note = Some("เลือกแชทที่ส่งข้อความได้ก่อน".into());
+            self.note = Some(lang.text("เลือกแชทที่ส่งข้อความได้ก่อน").into());
             return;
         }
         let old = self.shell.draft(slot);
@@ -164,11 +174,15 @@ pub fn roles(s: &Screen, on: &Ground, chat: Option<&Chat>, width: f32) -> Option
     } else {
         draft
     };
-    let line = prompt.lines().next()?.strip_prefix("@ทีม ")?;
+    let line = team_header(prompt.lines().next()?)?;
     let members = line
         .split_whitespace()
         .skip(1)
-        .filter_map(|name| PEOPLE.iter().position(|p| p.0 == name))
+        .filter_map(|name| {
+            PEOPLE
+                .iter()
+                .position(|p| p.0 == name || crate::language::Language::English.text(p.0) == name)
+        })
         .take(6)
         .collect::<Vec<_>>();
     if members.is_empty() {
@@ -184,7 +198,7 @@ pub fn roles(s: &Screen, on: &Ground, chat: Option<&Chat>, width: f32) -> Option
             .radius(16.)
             .fill(on.field)
             .child(art::face(i, 22.))
-            .children(show.then(|| small(PEOPLE[i].0, on.ink)))
+            .children(show.then(|| small(on.lang.text(PEOPLE[i].0), on.ink)))
     })))
 }
 
@@ -220,6 +234,7 @@ fn faces(ids: &[usize], size: f32) -> El {
 }
 
 fn agents(on: &Ground, width: f32) -> El {
+    let lang = on.lang;
     let cols = if width >= 905. {
         3
     } else if width >= 566. {
@@ -227,7 +242,7 @@ fn agents(on: &Ground, width: f32) -> El {
     } else {
         1
     };
-    let create = parts::button(on, Kind::First, "จัดทีม")
+    let create = parts::button(on, Kind::First, lang.text("จัดทีม"))
         .small()
         .icon(&icons::NEW)
         .on_press(|s: &mut Screen, tx: &mut Tx| {
@@ -242,14 +257,18 @@ fn agents(on: &Ground, width: f32) -> El {
             row()
                 .w_full()
                 .items_center()
-                .child(heading(on, "เอเจนต์").grow(1.))
+                .child(heading(on, lang.text("เอเจนต์")).grow(1.))
                 .child(create),
         )
-        .child(lines("เลือกผู้ช่วยหนึ่งคนหรือจัดทีม แต่ละคนทำงานแยกกัน แล้ว Waja สรุปผลให้", on.mute))
+        .child(lines(
+            lang.text("เลือกผู้ช่วยหนึ่งคนหรือจัดทีม แต่ละคนทำงานแยกกัน แล้ว Waja สรุปผลให้"),
+            on.mute,
+        ))
         .child(faces(&[0, 1, 2, 3, 4, 5], 36.))
-        .child(group(on, "ทีม").mt(16.));
+        .child(group(on, lang.text("ทีม")).mt(16.));
     for teams in TEAMS.chunks(cols) {
         let cards = teams.iter().map(|&(name, desc, ids)| {
+            let (name, desc) = (lang.text(name), lang.text(desc));
             card(on, name, desc)
                 .min_h(152.)
                 .on_press(move |s: &mut Screen, tx: &mut Tx| {
@@ -263,7 +282,7 @@ fn agents(on: &Ground, width: f32) -> El {
                     row()
                         .w_full()
                         .items_center()
-                        .child(small("เลือกสมาชิก", on.mute).grow(1.).a11y_hidden())
+                        .child(small(lang.text("เลือกสมาชิก"), on.mute).grow(1.).a11y_hidden())
                         .child(parts::icon(&icons::GROW, on.mute)),
                 )
         });
@@ -275,10 +294,11 @@ fn agents(on: &Ground, width: f32) -> El {
                 .children((teams.len()..cols).map(|_| el().w(0.).grow(1.))),
         );
     }
-    content = content.child(group(on, "เอเจนต์ทั้งหมด").mt(20.));
+    content = content.child(group(on, lang.text("เอเจนต์ทั้งหมด")).mt(20.));
     for start in (0..6).step_by(cols) {
         content = content.child(row().w_full().gap(12.).children((start..start + cols).map(|i| {
             let (name, desc) = PEOPLE[i];
+            let (name, desc) = (lang.text(name), lang.text(desc));
             card(on, name, desc)
                 .min_h(102.)
                 .on_press(move |s: &mut Screen, tx: &mut Tx| s.assign(&[i], tx))
@@ -318,6 +338,7 @@ fn setting(on: &Ground, wide: bool, name: &str, controls: El) -> El {
 }
 
 fn team(s: &Screen, on: &Ground, width: f32) -> El {
+    let lang = on.lang;
     let members = &s.studio.members;
     let opts = &s.studio.swarm;
     let wide = width >= 590.;
@@ -331,7 +352,7 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
     let mut grid = col().w_full().gap(8.);
     for start in (0..PEOPLE.len()).step_by(cols) {
         grid = grid.child(row().w_full().gap(8.).children((start..start + cols).map(|i| {
-            let name = PEOPLE[i].0;
+            let name = lang.text(PEOPLE[i].0);
             let active = members.contains(&i);
             row()
                 .items_center()
@@ -356,7 +377,7 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
         MODES
             .into_iter()
             .enumerate()
-            .map(|(i, label)| choice(on, label, opts.mode == i, move |o| o.mode = i)),
+            .map(|(i, label)| choice(on, lang.text(label), opts.mode == i, move |o| o.mode = i)),
     );
     let agents = row()
         .items_center()
@@ -365,7 +386,18 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
             [1, 8, 16, 32]
                 .into_iter()
                 .filter(|&n| wide || n == 1 || n == 32)
-                .map(|n| choice(on, &format!("{n} ตัว"), opts.agents == n, move |o| o.agents = n)),
+                .map(|n| {
+                    choice(
+                        on,
+                        &if lang.english() {
+                            format!("{n} agents")
+                        } else {
+                            format!("{n} ตัว")
+                        },
+                        opts.agents == n,
+                        move |o| o.agents = n,
+                    )
+                }),
         )
         .child(
             parts::button(on, Kind::Plain, "−")
@@ -373,7 +405,7 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
                 .off(opts.agents <= 1)
                 .on_press(|s: &mut Screen| s.studio.swarm.agents -= 1)
                 .build()
-                .label("ลดจำนวนเอเจนต์"),
+                .label(lang.text("ลดจำนวนเอเจนต์")),
         )
         .child(
             row()
@@ -387,34 +419,47 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
                 .off(opts.agents >= 32)
                 .on_press(|s: &mut Screen| s.studio.swarm.agents += 1)
                 .build()
-                .label("เพิ่มจำนวนเอเจนต์"),
+                .label(lang.text("เพิ่มจำนวนเอเจนต์")),
         );
-    let depth = row()
-        .gap(6.)
-        .children((3..=5).map(|n| choice(on, &format!("{n} ชั้น"), opts.depth == n, move |o| o.depth = n)));
+    let depth = row().gap(6.).children((3..=5).map(|n| {
+        choice(
+            on,
+            &if lang.english() {
+                format!("{n} levels")
+            } else {
+                format!("{n} ชั้น")
+            },
+            opts.depth == n,
+            move |o| o.depth = n,
+        )
+    }));
     let budget = row().gap(6.).children([16, 32, 64, 128].into_iter().map(|n| {
         let label = if width < 400. {
             n.to_string()
         } else {
-            format!("{n} งาน")
+            if lang.english() {
+                format!("{n} tasks")
+            } else {
+                format!("{n} งาน")
+            }
         };
         choice(on, &label, opts.budget == n, move |o| o.budget = n)
     }));
     let trees = row().gap(6.).children(
-        ["แยกเมื่อมี Git", "บังคับแยก", "ใช้ร่วมกัน"]
+        [lang.text("แยกเมื่อมี Git"), lang.text("บังคับแยก"), lang.text("ใช้ร่วมกัน")]
             .into_iter()
             .enumerate()
             .map(|(i, label)| choice(on, label, opts.tree == i, move |o| o.tree = i)),
     );
     let details = match opts.mode {
-        0 => "หัวหน้าทีมแบ่งงานตามความซับซ้อน ใช้บทบาทเดิมได้หลายตัว",
-        1 => "เริ่มหนึ่งงานต่อบทบาทที่เลือก แล้วมอบหมายงานเพิ่มได้",
-        _ => "เริ่มตามลำดับที่เลือก ทำงานครั้งละหนึ่งตัวทุกชั้น",
+        0 => lang.text("หัวหน้าทีมแบ่งงานตามความซับซ้อน ใช้บทบาทเดิมได้หลายตัว"),
+        1 => lang.text("เริ่มหนึ่งงานต่อบทบาทที่เลือก แล้วมอบหมายงานเพิ่มได้"),
+        _ => lang.text("เริ่มตามลำดับที่เลือก ทำงานครั้งละหนึ่งตัวทุกชั้น"),
     };
     let note = match opts.tree {
-        0 => "แยกจาก HEAD เฉพาะไฟล์ที่ commit แล้ว ถ้าไม่มี Git จะใช้โฟลเดอร์เดียวกันทีละตัว",
-        1 => "ต้องมี Git และ commit แล้ว แยกจาก HEAD เก็บงานที่แก้ไขไว้ให้ตรวจเอง",
-        _ => "ทุกตัวใช้โฟลเดอร์เดียวกัน งานที่ทำพร้อมกันอาจแก้ไฟล์ทับกัน",
+        0 => lang.text("แยกจาก HEAD เฉพาะไฟล์ที่ commit แล้ว ถ้าไม่มี Git จะใช้โฟลเดอร์เดียวกันทีละตัว"),
+        1 => lang.text("ต้องมี Git และ commit แล้ว แยกจาก HEAD เก็บงานที่แก้ไขไว้ให้ตรวจเอง"),
+        _ => lang.text("ทุกตัวใช้โฟลเดอร์เดียวกัน งานที่ทำพร้อมกันอาจแก้ไฟล์ทับกัน"),
     };
     let panel = col()
         .w_full()
@@ -423,11 +468,11 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
         .radius(14.)
         .fill(look::toward(on.paper, on.field, 0.36))
         .border(1., on.line)
-        .child(setting(on, wide, "การแบ่งงาน", modes))
+        .child(setting(on, wide, lang.text("การแบ่งงาน"), modes))
         .child(lines(details, on.mute))
-        .children((opts.mode != 2).then(|| setting(on, wide, "ทำงานพร้อมกันสูงสุด", agents)))
-        .child(setting(on, wide, "ความลึกของ Sub-Agent", depth))
-        .child(setting(on, wide, "งบงานรวมทุกชั้นต่อข้อความ", budget))
+        .children((opts.mode != 2).then(|| setting(on, wide, lang.text("ทำงานพร้อมกันสูงสุด"), agents)))
+        .child(setting(on, wide, lang.text("ความลึกของ Sub-Agent"), depth))
+        .child(setting(on, wide, lang.text("งบงานรวมทุกชั้นต่อข้อความ"), budget))
         .child(setting(on, wide, "Git Worktree", trees))
         .child(lines(note, if opts.tree == 2 { on.bad } else { on.mute }));
     col()
@@ -438,10 +483,13 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
             row()
                 .w_full()
                 .items_center()
-                .child(heading(on, "จัดทีม").grow(1.))
+                .child(heading(on, lang.text("จัดทีม")).grow(1.))
                 .child(strong("Dynamic Swarm", on.mute)),
         )
-        .child(lines("เลือกบทบาทสำหรับข้อความถัดไป หัวหน้าทีมจะรวบรวมผลให้", on.mute))
+        .child(lines(
+            lang.text("เลือกบทบาทสำหรับข้อความถัดไป หัวหน้าทีมจะรวบรวมผลให้"),
+            on.mute,
+        ))
         .child(grid)
         .child(panel)
         .child(
@@ -450,15 +498,15 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
                 .items_center()
                 .gap(10.)
                 .child(
-                    parts::button(on, Kind::Plain, "กลับไปเลือกทีม")
+                    parts::button(on, Kind::Plain, lang.text("กลับไปเลือกทีม"))
                         .small()
                         .on_press(|s: &mut Screen| s.studio.page = Some(View::Agents))
                         .build(),
                 )
                 .child(el().grow(1.))
-                .children(wide.then(|| small("ตรวจข้อความก่อนกดส่ง", on.mute)))
+                .children(wide.then(|| small(lang.text("ตรวจข้อความก่อนกดส่ง"), on.mute)))
                 .child(
-                    parts::button(on, Kind::First, "ใช้ทีมนี้")
+                    parts::button(on, Kind::First, lang.text("ใช้ทีมนี้"))
                         .small()
                         .off(members.is_empty())
                         .on_press(|s: &mut Screen, tx: &mut Tx| s.assign(&s.studio.members.clone(), tx))
@@ -486,6 +534,7 @@ pub(super) const TASKS: [(&str, &str, &rune::Icon); 8] = [
 ];
 
 fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
+    let lang = on.lang;
     let state = &s.studio;
     let filter = |favorites, name| {
         parts::button(
@@ -503,7 +552,17 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
     };
     let i = state.featured;
     let (name, desc, icon) = TASKS[i];
-    let use_task = move |s: &mut Screen, tx: &mut Tx| s.insert(&format!("ช่วย{desc}\n"), tx);
+    let (name, desc) = (lang.text(name), lang.text(desc));
+    let use_task = move |s: &mut Screen, tx: &mut Tx| {
+        s.insert(
+            &if lang.english() {
+                format!("{desc}\n")
+            } else {
+                format!("ช่วย{desc}\n")
+            },
+            tx,
+        )
+    };
     let banner = row()
         .w_full()
         .radius(16.)
@@ -550,7 +609,7 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
                 .gap(6.)
                 .items_start()
                 .justify_center()
-                .child(small("แนะนำ", on.mute))
+                .child(small(lang.text("แนะนำ"), on.mute))
                 .child(text(name).font(look::HEAD).color(on.ink))
                 .child(lines(desc, on.mute))
                 .child(
@@ -558,13 +617,13 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
                         .items_center()
                         .gap(8.)
                         .child(
-                            parts::button(on, Kind::First, "ใช้คำสั่ง")
+                            parts::button(on, Kind::First, lang.text("ใช้คำสั่ง"))
                                 .small()
                                 .on_press(use_task)
                                 .build(),
                         )
                         .child(
-                            parts::button(on, Kind::Plain, "ถัดไป")
+                            parts::button(on, Kind::Plain, lang.text("ถัดไป"))
                                 .small()
                                 .round(&icons::FOLD)
                                 .on_press(|s: &mut Screen| s.studio.featured = (s.studio.featured + 1) % TASKS.len())
@@ -573,8 +632,8 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
                 ),
         );
     let search = TextInput::new(&state.search)
-        .label("ค้นหาเครื่องมือ")
-        .placeholder("ค้นหาเครื่องมือ")
+        .label(lang.text("ค้นหาเครื่องมือ"))
+        .placeholder(lang.text("ค้นหาเครื่องมือ"))
         .width(None)
         .on_edit(|s: &mut Screen| &mut s.studio.search);
     let mut content = col()
@@ -585,9 +644,9 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
                 .w_full()
                 .gap(6.)
                 .items_center()
-                .child(heading(on, "เครื่องมือ").grow(1.))
-                .child(filter(false, "ทั้งหมด"))
-                .child(filter(true, "รายการโปรด")),
+                .child(heading(on, lang.text("เครื่องมือ")).grow(1.))
+                .child(filter(false, lang.text("ทั้งหมด")))
+                .child(filter(true, lang.text("รายการโปรด"))),
         )
         .child(banner)
         .child(
@@ -597,11 +656,15 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
         );
     let query = state.search.text.trim();
     let mut found = false;
-    for (start, group_name) in [(0, "พัฒนาโปรแกรม"), (4, "งานทั่วไป")] {
+    for (start, group_name) in [(0, lang.text("พัฒนาโปรแกรม")), (4, lang.text("งานทั่วไป"))]
+    {
         let matches = (start..start + 4)
             .filter(|&i| {
                 let (name, desc, _) = TASKS[i];
-                (!state.favorites || state.saved.contains(&i)) && (name.contains(query) || desc.contains(query))
+                let (name, desc) = (lang.text(name), lang.text(desc));
+                (!state.favorites || state.saved.contains(&i))
+                    && (name.to_lowercase().contains(&query.to_lowercase())
+                        || desc.to_lowercase().contains(&query.to_lowercase()))
             })
             .collect::<Vec<_>>();
         if matches.is_empty() {
@@ -613,6 +676,7 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
         for pair in matches.chunks(cols) {
             let buttons = pair.iter().map(|&i| {
                 let (name, desc, icon) = TASKS[i];
+                let (name, desc) = (lang.text(name), lang.text(desc));
                 let save = state.saved.contains(&i);
                 let use_it = row()
                     .grow(1.)
@@ -626,7 +690,16 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
                     .radius(10.)
                     .padding(4.)
                     .hover_fill(on.field)
-                    .on_press(move |s: &mut Screen, tx: &mut Tx| s.insert(&format!("ช่วย{desc}\n"), tx))
+                    .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                        s.insert(
+                            &if lang.english() {
+                                format!("{desc}\n")
+                            } else {
+                                format!("ช่วย{desc}\n")
+                            },
+                            tx,
+                        )
+                    })
                     .child(art::badge(i, icon, 36.))
                     .child(
                         col()
@@ -642,9 +715,9 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
                         format!(
                             "{} {name}",
                             if save {
-                                "เลิกเก็บ"
+                                lang.text("เลิกเก็บ")
                             } else {
-                                "เก็บ"
+                                lang.text("เก็บ")
                             }
                         ),
                     )
@@ -663,10 +736,11 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
             );
         }
     }
-    content.children((!found).then(|| lines("ไม่พบเครื่องมือ", on.mute)))
+    content.children((!found).then(|| lines(lang.text("ไม่พบเครื่องมือ"), on.mute)))
 }
 
 fn design(s: &Screen, on: &Ground) -> El {
+    let lang = on.lang;
     let choose = |dark, name| {
         parts::button(
             on,
@@ -685,23 +759,23 @@ fn design(s: &Screen, on: &Ground) -> El {
         .w_full()
         .gap(18.)
         .items_start()
-        .child(heading(on, "รูปลักษณ์"))
-        .child(lines("เลือกธีมและพื้นหลังสำหรับหน้าต่างนี้", on.mute))
+        .child(heading(on, lang.text("รูปลักษณ์")))
+        .child(lines(lang.text("เลือกธีมและพื้นหลังสำหรับหน้าต่างนี้"), on.mute))
         .child(
             row()
                 .gap(6.)
-                .child(choose(Some(true), "มืด"))
-                .child(choose(Some(false), "สว่าง"))
-                .child(choose(None, "ตามระบบ")),
+                .child(choose(Some(true), lang.text("มืด")))
+                .child(choose(Some(false), lang.text("สว่าง")))
+                .child(choose(None, lang.text("ตามระบบ"))),
         )
         .child(
             parts::button(
                 on,
                 Kind::Plain,
                 if s.studio.plain {
-                    "แสดงลายพื้นหลัง"
+                    lang.text("แสดงลายพื้นหลัง")
                 } else {
-                    "ซ่อนลายพื้นหลัง"
+                    lang.text("ซ่อนลายพื้นหลัง")
                 },
             )
             .small()
@@ -709,7 +783,7 @@ fn design(s: &Screen, on: &Ground) -> El {
             .build(),
         )
         .child(
-            parts::button(on, Kind::First, "กลับไปแชท")
+            parts::button(on, Kind::First, lang.text("กลับไปแชท"))
                 .small()
                 .on_press(|s: &mut Screen| s.studio.page = None)
                 .build(),

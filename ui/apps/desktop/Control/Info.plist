@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleExecutable</key><string>waja-control</string>
 <key>CFBundleIdentifier</key><string>app.waja.mac.control</string>
 <key>CFBundleIconFile</key><string>icon</string>
@@ -10,5 +11,5 @@
 <key>CFBundleVersion</key><string>@VERSION@</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Waja ใช้ไมค์เมื่อคุณกดพูด เพื่อถอดเสียงบนเครื่องและเริ่มงานอัตโนมัติเมื่อพูดจบ</string>
+<key>NSMicrophoneUsageDescription</key><string>Waja transcribes Thai speech on this Mac when you press the microphone and starts the task when you finish speaking.</string>
 </dict></plist>

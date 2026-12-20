@@ -51,7 +51,10 @@ final class Worker: @unchecked Sendable {
                             let response = output.fileHandleForReading.readDataToEndOfFile()
                             task.waitUntilExit()
                             guard task.terminationStatus == 0 else {
-                                throw Blocked("วิเคราะห์ภาพไม่ได้ ตรวจโมเดลที่รองรับภาพและการเชื่อมต่อใน Waja")
+                                throw Blocked(
+                                    localized(
+                                        "Check your connection and choose a vision model in Waja.",
+                                        "วิเคราะห์ภาพไม่ได้ ตรวจโมเดลที่รองรับภาพและการเชื่อมต่อใน Waja"))
                             }
                             let step = try JSONDecoder().decode(Step.self, from: response).validated()
                             continuation.resume(returning: step)
@@ -80,7 +83,9 @@ final class Worker: @unchecked Sendable {
             as? [String: Any]
         let model = settings?["model"] as? String == "lomasub" ? "lomasub" : "zipformer"
         let dir = root.appendingPathComponent("Models/\(model)").path
-        guard FileManager.default.fileExists(atPath: dir) else { throw Blocked("ติดตั้งโมเดลเสียงใน Waja ก่อน") }
+        guard FileManager.default.fileExists(atPath: dir) else {
+            throw Blocked(localized("Install a voice model in Waja first.", "ติดตั้งโมเดลเสียงใน Waja ก่อน"))
+        }
         let data =
             try JSONSerialization.data(withJSONObject: [
                 "listen": true, "dir": dir, "model": model,

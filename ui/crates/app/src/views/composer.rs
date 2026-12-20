@@ -21,11 +21,12 @@ pub(super) enum Menu {
 const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 
 fn append(s: &mut Screen, paths: &[PathBuf], tx: &mut Tx) {
+    let lang = s.shell.settings().language;
     s.studio.composer = None;
     s.studio.dropping = false;
     let slot = s.shell.shown();
     if slot.is_some_and(|slot| !s.shell.writable(slot)) {
-        s.note = Some("แชทนี้ไม่พร้อมรับไฟล์".into());
+        s.note = Some(lang.text("แชทนี้ไม่พร้อมรับไฟล์").into());
         return;
     }
     let mut options = s.shell.composer().clone();
@@ -34,12 +35,16 @@ fn append(s: &mut Screen, paths: &[PathBuf], tx: &mut Tx) {
             .to_str()
             .filter(|p| path.is_absolute() && !p.contains(char::is_control))
         else {
-            s.note = Some("ไม่สามารถอ่านชื่อไฟล์นี้ได้".into());
+            s.note = Some(lang.text("ไม่สามารถอ่านชื่อไฟล์นี้ได้").into());
             return;
         };
         if !options.files.iter().any(|old| old == name) {
             if options.files.len() >= Compose::MAX_FILES {
-                s.note = Some(format!("แนบได้สูงสุด {} ไฟล์ต่อข้อความ", Compose::MAX_FILES));
+                s.note = Some(if lang.english() {
+                    format!("Attach up to {} files per message", Compose::MAX_FILES)
+                } else {
+                    format!("แนบได้สูงสุด {} ไฟล์ต่อข้อความ", Compose::MAX_FILES)
+                });
                 return;
             }
             options.files.push(name.into());
@@ -55,23 +60,26 @@ pub(super) fn drop_zone(page: El) -> El {
 }
 
 fn pick(s: &mut Screen, images: bool, tx: &mut Tx) {
+    let lang = s.shell.settings().language;
     s.studio.composer = None;
     let slot = s.shell.shown();
     let mut dialog = FileDialogOptions {
         title: if images {
-            "แนบรูปภาพ"
+            lang.text("แนบรูปภาพ")
         } else {
-            "แนบไฟล์"
+            lang.text("แนบไฟล์")
         }
         .into(),
         ..Default::default()
     };
     if images {
-        dialog.filters.push(("รูปภาพ".into(), PICTURES.map(String::from).into()));
+        dialog
+            .filters
+            .push((lang.text("รูปภาพ").into(), PICTURES.map(String::from).into()));
     }
     tx.open_files(dialog, move |s: &mut Screen, result, tx| match result {
         Ok(Some(paths)) if s.shell.shown() == slot => append(s, &paths, tx),
-        Ok(Some(_)) => s.note = Some("เปลี่ยนแชทแล้ว กรุณาเลือกไฟล์อีกครั้ง".into()),
+        Ok(Some(_)) => s.note = Some(lang.text("เปลี่ยนแชทแล้ว กรุณาเลือกไฟล์อีกครั้ง").into()),
         Ok(None) => s.back_to_field(tx),
         Err(e) => s.note = Some(e.to_string()),
     });
@@ -82,8 +90,9 @@ fn toggle(s: &mut Screen, menu: Menu) {
 }
 
 pub(super) fn add(s: &Screen, on: &Ground) -> El {
+    let lang = on.lang;
     let open = s.studio.composer == Some(Menu::Add);
-    parts::button(on, Kind::Plain, "เพิ่มเครื่องมือ")
+    parts::button(on, Kind::Plain, lang.text("เพิ่มเครื่องมือ"))
         .small()
         .round(if open { &icons::CLOSE } else { &icons::NEW })
         .on_press(|s: &mut Screen| toggle(s, Menu::Add))
@@ -101,16 +110,25 @@ fn short(mode: Mode) -> &'static str {
 }
 
 pub(super) fn mode(s: &Screen, on: &Ground, compact: bool) -> El {
-    let team = s.shell.draft(s.shell.shown()).starts_with("@ทีม ");
+    let lang = on.lang;
+    let team = super::studio::team_header(s.shell.draft(s.shell.shown())).is_some();
     let name = short(s.shell.composer().mode);
     let label = if team {
-        format!("ทีม · {name}")
+        if lang.english() {
+            format!("Team · {name}")
+        } else {
+            format!("ทีม · {name}")
+        }
     } else {
         name.into()
     };
     row()
         .role("button")
-        .label(format!("{name} mode · ทีมเอเจนต์"))
+        .label(if lang.english() {
+            format!("{name} mode · Agents")
+        } else {
+            format!("{name} mode · ทีมเอเจนต์")
+        })
         .expanded(s.studio.composer == Some(Menu::Mode))
         .focusable(true)
         .tab_always(true)
@@ -156,6 +174,7 @@ fn entry(on: &Ground, title: &str, detail: &str, glyph: &'static Icon, i: usize,
 }
 
 pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
+    let lang = on.lang;
     let menu = s.studio.composer?;
     let mut list = col()
         .key("composer-menu")
@@ -169,14 +188,21 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
         Menu::Add => {
             list = list
                 .child(
-                    entry(on, "แนบรูปภาพ", "PNG, JPEG, WebP, GIF", &icons::PHOTO, 1, false)
-                        .on_press(|s: &mut Screen, tx: &mut Tx| pick(s, true, tx)),
+                    entry(
+                        on,
+                        lang.text("แนบรูปภาพ"),
+                        "PNG, JPEG, WebP, GIF",
+                        &icons::PHOTO,
+                        1,
+                        false,
+                    )
+                    .on_press(|s: &mut Screen, tx: &mut Tx| pick(s, true, tx)),
                 )
                 .child(
                     entry(
                         on,
-                        "แนบไฟล์",
-                        "ส่งข้อความในไฟล์ หรืออ้างอิงไฟล์ไบนารีด้วยพาธ",
+                        lang.text("แนบไฟล์"),
+                        lang.text("ส่งข้อความในไฟล์ หรืออ้างอิงไฟล์ไบนารีด้วยพาธ"),
                         &icons::ATTACH,
                         0,
                         false,
@@ -184,24 +210,43 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
                     .on_press(|s: &mut Screen, tx: &mut Tx| pick(s, false, tx)),
                 )
                 .child(
-                    entry(on, "เครื่องมือทั้งหมด", "เลือกเครื่องมือและรายการโปรด", &icons::GRID, 3, false)
-                        .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Abilities, tx)),
+                    entry(
+                        on,
+                        lang.text("เครื่องมือทั้งหมด"),
+                        lang.text("เลือกเครื่องมือและรายการโปรด"),
+                        &icons::GRID,
+                        3,
+                        false,
+                    )
+                    .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Abilities, tx)),
                 )
                 .child(el().h(1.).w_full().fill(on.line));
             for (i, (name, desc, icon)) in TASKS.into_iter().enumerate() {
+                let (name, desc) = (lang.text(name), lang.text(desc));
                 list = list.child(entry(on, name, desc, icon, i, false).on_press(
                     move |s: &mut Screen, tx: &mut Tx| {
                         s.studio.composer = None;
-                        s.insert(&format!("ช่วย{desc}"), tx);
+                        s.insert(
+                            &if lang.english() {
+                                desc.to_string()
+                            } else {
+                                format!("ช่วย{desc}")
+                            },
+                            tx,
+                        );
                     },
                 ));
             }
         }
         Menu::Mode => {
             for (i, (mode, desc, icon)) in [
-                (Mode::Build, "ลงมือทำตามคำขอและสิทธิ์ที่อนุมัติ", &icons::TERMINAL),
-                (Mode::Plan, "วางแผนอย่างเดียว ไม่รันคำสั่งหรือแก้ไฟล์", &icons::LIST),
-                (Mode::Goal, "กำหนดเกณฑ์ความสำเร็จ ลงมือทำและตรวจผล", &icons::GOAL),
+                (Mode::Build, lang.text("ลงมือทำตามคำขอและสิทธิ์ที่อนุมัติ"), &icons::TERMINAL),
+                (Mode::Plan, lang.text("วางแผนอย่างเดียว ไม่รันคำสั่งหรือแก้ไฟล์"), &icons::LIST),
+                (
+                    Mode::Goal,
+                    lang.text("กำหนดเกณฑ์ความสำเร็จ ลงมือทำและตรวจผล"),
+                    &icons::GOAL,
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -228,31 +273,44 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
             list = list
                 .child(el().h(1.).w_full().fill(on.line))
                 .child(
-                    entry(on, "ทีมเอเจนต์", "เลือกเอเจนต์หรือทีมที่บันทึกไว้", &icons::BOT, 4, false)
-                        .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Agents, tx)),
+                    entry(
+                        on,
+                        lang.text("ทีมเอเจนต์"),
+                        lang.text("เลือกเอเจนต์หรือทีมที่บันทึกไว้"),
+                        &icons::BOT,
+                        4,
+                        false,
+                    )
+                    .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Agents, tx)),
                 )
                 .child(
                     entry(
                         on,
-                        "ตั้งค่า Swarm",
-                        "เลือกสมาชิก จำนวนและความลึก",
+                        lang.text("ตั้งค่า Swarm"),
+                        lang.text("เลือกสมาชิก จำนวนและความลึก"),
                         &super::dashboard::ICON,
                         5,
                         false,
                     )
                     .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Team, tx)),
                 );
-            if s.shell.draft(s.shell.shown()).starts_with("@ทีม ") {
+            if super::studio::team_header(s.shell.draft(s.shell.shown())).is_some() {
                 list = list.child(
-                    entry(on, "ใช้ Waja คนเดียว", "ยกเลิกทีมและเก็บข้อความไว้", &icons::CHAT, 6, false).on_press(
-                        |s: &mut Screen, tx: &mut Tx| {
-                            let slot = s.shell.shown();
-                            let text = s.shell.draft(slot).split_once('\n').map_or("", |(_, t)| t).to_owned();
-                            s.studio.composer = None;
-                            s.act(Action::Type { slot, text }, tx);
-                            s.back_to_field(tx);
-                        },
-                    ),
+                    entry(
+                        on,
+                        lang.text("ใช้ Waja คนเดียว"),
+                        lang.text("ยกเลิกทีมและเก็บข้อความไว้"),
+                        &icons::CHAT,
+                        6,
+                        false,
+                    )
+                    .on_press(|s: &mut Screen, tx: &mut Tx| {
+                        let slot = s.shell.shown();
+                        let text = s.shell.draft(slot).split_once('\n').map_or("", |(_, t)| t).to_owned();
+                        s.studio.composer = None;
+                        s.act(Action::Type { slot, text }, tx);
+                        s.back_to_field(tx);
+                    }),
                 );
             }
         }
@@ -267,6 +325,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
 }
 
 pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
+    let lang = on.lang;
     if s.studio.dropping {
         return Some(
             row()
@@ -275,7 +334,7 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
                 .center()
                 .radius(8.)
                 .fill(on.field)
-                .child(strong("วางเพื่อแนบไฟล์หรือรูปภาพ", on.good)),
+                .child(strong(lang.text("วางเพื่อแนบไฟล์หรือรูปภาพ"), on.good)),
         );
     }
     let files = &s.shell.composer().files;
@@ -305,22 +364,30 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
                     .help(parts::honest(path)),
             )
             .child(
-                parts::button(on, Kind::Plain, format!("เอา {} ออก", parts::honest(name)))
-                    .small()
-                    .round(&icons::CLOSE)
-                    .on_press(move |s: &mut Screen, tx: &mut Tx| {
-                        let mut options = s.shell.composer().clone();
-                        options.files.retain(|p| p != &remove);
-                        s.act(
-                            Action::Compose {
-                                slot: s.shell.shown(),
-                                options,
-                            },
-                            tx,
-                        );
-                        s.back_to_field(tx);
-                    })
-                    .build(),
+                parts::button(
+                    on,
+                    Kind::Plain,
+                    if lang.english() {
+                        format!("Remove {}", parts::honest(name))
+                    } else {
+                        format!("เอา {} ออก", parts::honest(name))
+                    },
+                )
+                .small()
+                .round(&icons::CLOSE)
+                .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                    let mut options = s.shell.composer().clone();
+                    options.files.retain(|p| p != &remove);
+                    s.act(
+                        Action::Compose {
+                            slot: s.shell.shown(),
+                            options,
+                        },
+                        tx,
+                    );
+                    s.back_to_field(tx);
+                })
+                .build(),
             )
     });
     Some(

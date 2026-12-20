@@ -304,6 +304,7 @@ pub fn command_text(on: &Ground, key: &str, command: &str) -> El {
 /// The folder a command runs in, shown as whole and as honestly as the command, but without a box.
 /// A very long one scrolls.
 pub fn folder_text(on: &Ground, key: &str, folder: &str) -> El {
+    let lang = on.lang;
     let colours = [on.ink, on.mute, on.bad];
     let long = folder.chars().count() > 200;
     rune::memo(key.to_string(), (folder, colours, rune::text::font_epoch()), || {
@@ -312,7 +313,7 @@ pub fn folder_text(on: &Ground, key: &str, folder: &str) -> El {
             text = text
                 .key("long")
                 .role("scrollview")
-                .label(words::FOLDER)
+                .label(lang.text(words::FOLDER))
                 .focusable(true)
                 .tab_always(true)
                 .max_h(COMMAND / 2.0)
@@ -341,10 +342,11 @@ fn coded(on: &Ground, text: &str, ink: Color) -> El {
 }
 
 fn whole_command(on: &Ground, key: &str, command: &str) -> El {
+    let lang = on.lang;
     let scroll = col()
         .key(key)
         .role("scrollview")
-        .label(words::COMMAND)
+        .label(lang.text(words::COMMAND))
         .focusable(true)
         .tab_always(true)
         .focus_ring(2.0, 2.0, on.ink)
@@ -369,6 +371,7 @@ const STEP_LINES: usize = 13;
 /// What a step ran and below it what that printed, as honestly as a command. Whoever draws it keeps it,
 /// as it takes time.
 pub fn step_text(on: &Ground, key: &str, command: &str, output: &str) -> El {
+    let lang = on.lang;
     let lines = |text: &str| text.lines().map(|line| 1 + line.len() / 80).sum::<usize>();
     let long = lines(command) + lines(output) > STEP_LINES;
     let printed = (!output.trim().is_empty()).then(|| {
@@ -392,7 +395,7 @@ pub fn step_text(on: &Ground, key: &str, command: &str, output: &str) -> El {
     }
     text = text
         .role("scrollview")
-        .label(words::COMMAND)
+        .label(lang.text(words::COMMAND))
         .focusable(true)
         .tab_always(true)
         .max_h(STEP)

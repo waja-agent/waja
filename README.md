@@ -44,22 +44,24 @@ open ui/target/Waja.app
 
 The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signing identity to sign the app and its helpers with the hardened runtime. The app and CLI share the same Waja home. The [Rune](https://github.com/anomalyco/rune) interface runs a separate `waja --isolated pipe 2` process per active chat. The app leaves `SSH_AUTH_SOCK` out of its environment, so the shell cannot use keys from your SSH agent.
 
+Waja starts in English. Choose **English** or **ไทย** under **Settings → Language** or during setup. Waja saves this choice on your Mac. Switching languages leaves your drafts, existing conversations and Thai voice model unchanged. If the desktop control panel or embedded browser is already open, close and reopen that panel to refresh its labels.
+
 1. Click the island at the top of the screen. Select a provider, model and working folder on first use. Enter a key in the app if needed.
-2. Type a task and press Enter. Read the command and working folder before approving it. Choose **อนุญาตครั้งนี้** to allow a single request. You can also use Tab and Enter to choose a button. Enter in a text field never approves a command. The app can ask about every command. See [what the model can reach](#what-the-model-can-reach).
+2. Type a task and press Enter. Read the command and working folder before approving it. Choose **Allow once** to allow a single request. You can also use Tab and Enter to choose a button. Enter in a text field never approves a command. The app can ask about every command. See [what the model can reach](#what-the-model-can-reach).
 3. Open the full window for chat history, settings and pending questions. Closing the window leaves the island running. Quit from the menu bar to end the app.
-4. To continue in a terminal, open the chat menu and choose **เปิดในเทอร์มินัล** and **คัดลอกคำสั่ง**. Review the copied command and paste it in a terminal. It changes to the chat folder and resumes the same chat. **The terminal runs commands without asking for approval.**
+4. To continue in a terminal, open the chat menu and choose **Open in Terminal** and **Copy command**. Review the copied command and paste it in a terminal. It changes to the chat folder and resumes the same chat. **The terminal runs commands without asking for approval.**
 
 ### Desktop control on macOS
 
-Click **ควบคุมหน้าจอ** on the island or press **Control + Option + D**. On displays without a camera notch the launcher sits below the menu bar. Drag the six dots to move the control bar. For typed commands, press ↑ or Return. For Thai speech, click the waveform once and speak. The task starts automatically when you finish speaking. Press Esc to cancel. Screen sharing and action approvals still apply.
+Click **Desktop control** on the island or press **Control + Option + D**. On displays without a camera notch the launcher sits below the menu bar. Drag the six dots to move the control bar. For typed commands, press ↑ or Return. For Thai speech, click the waveform once and speak. The task starts automatically when you finish speaking. Press Esc to cancel. Screen sharing and action approvals still apply.
 
-- On first use, [ตั้งค่าสิทธิ์ควบคุมหน้าจอ](docs/desktop-control/setup.png) lists the macOS permissions. Click **ขอสิทธิ์** for each one you want to grant. Screen Recording alone enables pointing. Add Accessibility for clicks, dragging and typing. Microphone is optional. The panel checks for changes and returns if required access is lost. Reopen it from **สิทธิ์การใช้งาน…** in the control bar menu.
-- Click **ลองสนามฝึก** in setup or open the menu at the top of the bar and choose **สนามฝึก** for an offline [seat picker](docs/desktop-control/practice.png). Try `คลิก A4 แล้วคลิก A5` or `Three seats in row C`. On [Poster](docs/desktop-control/poster.png), try `เปลี่ยนโปสเตอร์เป็นสีเหลือง วันที่ 24 สิงหาคม แล้วลากสติกเกอร์ไปบนแผ่นเสียง`. These examples use local rules. Rave plays a short loop. Export PDF opens a save dialog.
-- Use **เลือกแอปเป้าหมาย** (overlapping windows) to bring a running app forward and require it to stay in front. Choose **ใช้แอปด้านหน้า** to remove that restriction. Select a small region containing only the target. Other windows overlapping that region can appear in the image.
+- On first use, [Screen control permissions](docs/desktop-control/setup.png) lists the macOS permissions. Click **Allow** for each one you want to grant. Screen Recording alone enables pointing. Add Accessibility for clicks, dragging and typing. Microphone is optional. The panel checks for changes and returns if required access is lost. Reopen it from **Permissions…** in the control bar menu.
+- Click **Try Practice** in setup or open the menu at the top of the bar and choose **Practice** for an offline [seat picker](docs/desktop-control/practice.png). Try `คลิก A4 แล้วคลิก A5` or `Three seats in row C`. On [Poster](docs/desktop-control/poster.png), try `เปลี่ยนโปสเตอร์เป็นสีเหลือง วันที่ 24 สิงหาคม แล้วลากสติกเกอร์ไปบนแผ่นเสียง`. These examples use local rules. Rave plays a short loop. Export PDF opens a save dialog.
+- Use **Choose target app** (overlapping windows) to bring a running app forward and require it to stay in front. Choose **Use frontmost app** to remove that restriction. Select a small region containing only the target. Other windows overlapping that region can appear in the image.
 - **Local OCR** reads visible labels on the Mac. Choose a display or drag a region and use exact names such as `คลิก Settings แล้วคลิก Appearance`, `ชี้ Save`, `ลาก A ไป B` or `find then type "Sunset Ridge"`. Recognition depends on the text and languages supported by Vision. Ambiguous matches stop the task.
 - **Single** asks Waja's configured vision model for the next step. **Dual** sends two requests to the same model with separate prompts. Review the first image and app name before sharing. Switching apps or changing the detected window stops sharing. Resuming after takeover requires a new preview. Each request includes the current screenshot of the selected region, the command and recent actions. Each task runs for up to 12 steps. Check for private information before starting. A local text match can resolve a location disagreement after [manual review](docs/desktop-control/review.png). Other disagreements stop execution.
 - Screen Recording is needed to read other apps, Accessibility to control them and Microphone for dictation. Practice with text needs none of these. The selected region limits screenshots and pointer coordinates. **Keys and text go to the focused app**. Check the application, field, blue target and text before approving. Screen changes can invalidate a proposal. Leave confirmation on for sensitive work.
-- Choose **ชี้เท่านั้น** to see the first target without clicking or typing. **Smart** permits automatic practice clicks and a small set of explicitly requested, uniquely matched navigation labels. It cannot verify what an app will do when clicked. Move your mouse away from the panel during work to take over, or press Stop. Press Esc to interrupt and twice in one second to exit. Global Esc requires Accessibility.
+- Choose **Point only** to see the first target without clicking or typing. **Smart** permits automatic practice clicks and a small set of explicitly requested, uniquely matched navigation labels. It cannot verify what an app will do when clicked. Move your mouse away from the panel during work to take over, or press Stop. Press Esc to interrupt and twice in one second to exit. Global Esc requires Accessibility.
 
 Open the [browser test board](docs/desktop-control/check.html) locally in Chrome and crop to the board. Try `คลิก START แล้วคลิกช่องข้อความภาษาไทย แล้วพิมพ์ สวัสดีครับ` and `ลาก GOLD ไป DROP`. Check the click count, exact text and drop result on the page. RESET clears the board.
 
@@ -67,7 +69,7 @@ Run `ui/scripts/control-test.sh` on Apple silicon for the offline controller tes
 
 ### Chat workspace
 
-In a wide window, choose [เอเจนต์](ui/shots/window-agents-dark.png) for one assistant or [จัดทีม](ui/shots/window-team-dark.png) for a team. Add the task below the editable team line and press **ส่ง**. The choice applies to this message. Removing the team line leaves an ordinary chat message. [เครื่องมือ](ui/shots/window-abilities-dark.png) offers searchable prompt templates. The plus sign beside a template adds it to your favorites. Under **รูปลักษณ์** you can change the theme and hide the chat wallpaper. Favorites and appearance choices last until the app quits.
+In a wide window, choose [Agents](ui/shots/window-agents-dark.png) for one assistant or [Create team](ui/shots/window-team-dark.png) for a team. Add the task below the editable team line and press **Send**. The choice applies to this message. Removing the team line leaves an ordinary chat message. [Tools](ui/shots/window-abilities-dark.png) offers searchable prompt templates. The plus sign beside a template adds it to your favorites. Under **Appearance** you can change the theme and hide the chat wallpaper. Favorites and appearance choices last until the app quits.
 
 Open the [+ menu](ui/shots/window-add-dark.png) for quick prompts, pictures and files, or drop files onto the chat. Review the list and remove unwanted items before pressing Send. Waja reads up to 8 regular files on submission (8 MiB total, including up to 256 KiB of UTF-8 text). It sends text and PNG, JPEG, GIF or WebP images to the provider as part of the chat and keeps them in the conversation history. Images require a compatible model. Other binary files are referenced by local path, which the provider will see. Only attach material you intend to share.
 
@@ -89,14 +91,21 @@ The macOS arm64 bundle downloads a pinned [CEF distribution](https://cef-builds.
 
 ### Team turns
 
-In **เอเจนต์ → จัดทีม**, [Dynamic Swarm](ui/shots/window-swarm-dark.png) prepares an editable message. The options stay selected while the window is open. Review the task and press **ส่ง**. The terminal accepts the same format.
+In **Agents → Create team**, [Dynamic Swarm](ui/shots/window-swarm-dark.png) prepares an editable message. The options stay selected while the window is open. Review the task and press **Send**. The terminal accepts the same format.
+
+```text
+@team Auto Developer Researcher Reviewer agents=8 depth=4 budget=32 worktree=auto
+Review this project and suggest improvements without editing files.
+```
+
+Thai commands also work in either interface language.
 
 ```text
 @ทีม อัตโนมัติ นักพัฒนา นักวิจัย ผู้ตรวจสอบ agents=8 depth=4 budget=32 worktree=auto
 ตรวจโปรเจกต์นี้และสรุปจุดที่ควรปรับ โดยยังไม่แก้ไฟล์
 ```
 
-- **อัตโนมัติ** lets the leader choose scoped assignments with `delegate` and `delegate_many`. A role can run several independent tasks. **พร้อมกัน** starts one task per worker role. **ทีละคน** runs one at a time. The leader coordinates the selected workers.
+- **Auto** (อัตโนมัติ) lets the leader choose scoped assignments with `delegate` and `delegate_many`. A role can run several independent tasks. **Parallel** (พร้อมกัน) starts one task per worker role. **Sequential** (ทีละคน) runs one at a time. The leader coordinates the selected workers.
 - `agents=1–32` caps active workers across all levels. The default is 4. A parent waiting for children releases its slot and resumes with their reports. A reported rate or resource limit can reduce concurrency for the rest of the turn.
 - `depth=3–5` counts the first workers as level 1. The default is 3. `budget=1–128` caps total worker assignments in the turn, including follow-ups. The UI offers 16, 32 (default), 64 and 128. Each assignment may make several billable model calls.
 - To require a specific depth on one branch, ask the leader to set `required_depth` on that assignment. For example, “Set `required_depth=5` on the last task only.” This needs at least 36 assignments for 32 initial workers with one branch continuing to level 5. Choose a budget of 64 in the UI. The supervisor checks actual child calls, gives one reminder for a missing handoff, and fails an incomplete chain. Expand the batch result to compare `required_depth`, `reached_depth` and `ok` for each task.
@@ -113,7 +122,7 @@ Existing **พร้อมกัน** and **ทีละคน** drafts with no 
 
 ### Thai dictation
 
-Open **เสียงภาษาไทย**, choose Zipformer Thai (157 MB) or Lomasub-open (299 MB), and allow the microphone when you first press **เริ่มพูดภาษาไทย**. Tap Option+Space for automatic silence detection, or hold it while speaking. The final transcript sends automatically. If the chat changes or cannot receive the message, Waja keeps the transcript for review. Speech cannot approve commands. The optional Thai reply voice starts off.
+Open **Thai voice**, choose Zipformer Thai (157 MB) or Lomasub-open (299 MB), and allow the microphone when you first press **Speak Thai**. Tap Option+Space for automatic silence detection, or hold it while speaking. The final transcript sends automatically. If the chat changes or cannot receive the message, Waja keeps the transcript for review. Speech cannot approve commands. The optional Thai reply voice starts off.
 
 Recordings stay in memory in the helper. The chat receives the transcript and matching word hints. Any text or attachments in the composer stay in your draft. The app keeps models under `~/Library/Application Support/Waja/Models` and voice preferences, the dictionary and aggregate correction counts in `voice.json` beside that directory.
 
@@ -121,7 +130,7 @@ The bundle script verifies the native sherpa-onnx archive. For direct Cargo buil
 
 ## Browser demo
 
-The Thai demo plays a sample conversation locally. It cannot run commands or connect to a provider. Use `wasm-bindgen-cli` 0.2.129 to match the UI lockfile. Run Cargo from `ui/` so it picks up the WebAssembly stack setting.
+The demo plays a sample conversation locally. It cannot run commands or connect to a provider. Use `wasm-bindgen-cli` 0.2.129 to match the UI lockfile. Run Cargo from `ui/` so it picks up the WebAssembly stack setting.
 
 ```bash
 cd ui

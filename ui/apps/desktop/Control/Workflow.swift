@@ -23,10 +23,17 @@ extension Controller {
             return
         }
         guard stepNumber < 12 else {
-            fail(Blocked("ครบ 12 ขั้นแล้ว ตรวจผลก่อนเริ่มคำสั่งใหม่"))
+            fail(
+                Blocked(
+                    localized(
+                        "Reached 12 steps. Check the result before starting a new command.",
+                        "ครบ 12 ขั้นแล้ว ตรวจผลก่อนเริ่มคำสั่งใหม่")))
             return
         }
-        bar.message("กำลังดูหน้าจอ   ·   ขั้นที่ \(stepNumber+1)   ·   \(mode.rawValue)")
+        bar.message(
+            localized(
+                "Reading screen   ·   Step \(stepNumber+1)   ·   \(mode.title)",
+                "กำลังดูหน้าจอ   ·   ขั้นที่ \(stepNumber+1)   ·   \(mode.title)"))
         run { [self] in
             try await Task.sleep(nanoseconds: 250_000_000)
             var labels: [Target] = []
@@ -49,7 +56,10 @@ extension Controller {
                     destination.isTerminated || destination.processIdentifier != observed.pid
                         || observed.windowID == nil
                 {
-                    throw Blocked("เลือกแอปเป้าหมายอีกครั้ง และตรวจว่าหน้าต่างอยู่ในพื้นที่ที่เลือก")
+                    throw Blocked(
+                        localized(
+                            "Choose the target again and check that its window is inside the region.",
+                            "เลือกแอปเป้าหมายอีกครั้ง และตรวจว่าหน้าต่างอยู่ในพื้นที่ที่เลือก"))
                 }
                 frame = observed
                 if mode.cloud {
@@ -60,11 +70,19 @@ extension Controller {
                     }
                     guard sharedSource.sameSource(as: observed),
                         NSWorkspace.shared.frontmostApplication?.processIdentifier == observed.pid
-                    else { throw Blocked("หน้าต่างเปลี่ยนแล้ว หยุดแชร์ภาพ กรุณาเลือกเป้าหมายใหม่") }
+                    else {
+                        throw Blocked(
+                            localized(
+                                "Window changed. Sharing stopped. Select the target again.",
+                                "หน้าต่างเปลี่ยนแล้ว หยุดแชร์ภาพ กรุณาเลือกเป้าหมายใหม่"))
+                    }
                     let jpeg = try observed.jpeg()
                     let pair: (Step, Step?)
                     if mode == .dual {
-                        bar.message("กำลังวางแผนและตรวจซ้ำ   ·   ขั้นที่ \(stepNumber+1)")
+                        bar.message(
+                            localized(
+                                "Planning and verifying   ·   Step \(stepNumber+1)",
+                                "กำลังวางแผนและตรวจซ้ำ   ·   ขั้นที่ \(stepNumber+1)"))
                         let instruction = task
                         let prior = history
                         async let primary = Worker.plan(
@@ -88,7 +106,10 @@ extension Controller {
                     labels = try await observed.ocr()
                     try Task.checkCancellation()
                     if (try? Local.plan(command, targets: labels)) == nil {
-                        bar.message("กำลังอ่านตัวอักษรละเอียด   ·   ขั้นที่ \(stepNumber+1)")
+                        bar.message(
+                            localized(
+                                "Reading small text   ·   Step \(stepNumber+1)",
+                                "กำลังอ่านตัวอักษรละเอียด   ·   ขั้นที่ \(stepNumber+1)"))
                         labels = try await observed.ocr(accurate: true)
                     }
                     step = try Local.plan(command, targets: labels)
@@ -112,7 +133,9 @@ extension Controller {
             let area = practice?.area ?? selected
             aim(step, area: area)
             if guide {
-                bar.message("ชี้เท่านั้น   ·   ยังไม่ได้ลงมือ", detail: step.description)
+                bar.message(
+                    localized("Point only   ·   No action taken", "ชี้เท่านั้น   ·   ยังไม่ได้ลงมือ"),
+                    detail: step.description)
                 run { [self] in
                     try await Task.sleep(nanoseconds: 4_000_000_000)
                     cancel()
@@ -124,11 +147,15 @@ extension Controller {
                 return
             }
             let app =
-                frame.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.localizedName } ?? mode.rawValue
-            let owner = corrected ? "พิกัดต่างกัน ใช้ OCR   ·   " : (mode == .dual ? "ตรวจตรงกัน   ·   " : "")
+                frame.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.localizedName } ?? mode.title
+            let owner =
+                corrected
+                ? localized("Positions differ. Using OCR   ·   ", "พิกัดต่างกัน ใช้ OCR   ·   ")
+                : (mode == .dual ? localized("Verified   ·   ", "ตรวจตรงกัน   ·   ") : "")
             ask(
-                "\(owner)ขั้นที่ \(stepNumber+1)   ·   \(app)", detail: step.description,
-                button: "ยืนยัน  ·  \(step.action.title)"
+                localized("\(owner)Step \(stepNumber+1)   ·   \(app)", "\(owner)ขั้นที่ \(stepNumber+1)   ·   \(app)"),
+                detail: step.description,
+                button: localized("Confirm  ·  \(step.action.title)", "ยืนยัน  ·  \(step.action.title)")
             ) { [weak self] in
                 self?.execute(step, frame: frame)
             }
@@ -136,11 +163,11 @@ extension Controller {
     }
 
     func execute(_ step: Step, frame: Frame?) {
-        bar.message("กำลังทำ   ·   \(step.description)")
+        bar.message(localized("Running   ·   \(step.description)", "กำลังทำ   ·   \(step.description)"))
         bar.resignKey()
         run { [self] in
             try await Task.sleep(nanoseconds: step.action == .point ? 1_900_000_000 : 520_000_000)
-            if guide { throw Blocked("กำลังใช้โหมดชี้เท่านั้น") }
+            if guide { throw Blocked(localized("Point only mode is active.", "กำลังใช้โหมดชี้เท่านั้น")) }
             if step.action != .point {
                 if let practice {
                     try practice.perform(step)
@@ -154,7 +181,10 @@ extension Controller {
                             x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x) + 1,
                             height: abs(a.y - b.y) + 1)
                         if bar.frame.intersects(display.cocoa(box)) {
-                            throw Blocked("แถบควบคุมบังเป้าหมาย ลากแถบออกแล้วลองใหม่")
+                            throw Blocked(
+                                localized(
+                                    "The control bar covers the target. Move it and try again.",
+                                    "แถบควบคุมบังเป้าหมาย ลากแถบออกแล้วลองใหม่"))
                         }
                     }
                     guard readAccess().accessibility else {
@@ -164,11 +194,14 @@ extension Controller {
                     let current = try await capture(display, selected)
                     try Task.checkCancellation()
                     guard frame.unchanged(current, step) else {
-                        throw Blocked("หน้าจอหรือแอปเปลี่ยนแล้ว ตรวจใหม่ก่อนทำต่อ")
+                        throw Blocked(
+                            localized(
+                                "Screen or app changed. Review before continuing.",
+                                "หน้าจอหรือแอปเปลี่ยนแล้ว ตรวจใหม่ก่อนทำต่อ"))
                     }
                     try await Input.perform(step, region: selected, pid: frame.pid)
                 } else {
-                    throw Blocked("ไม่มีภาพอ้างอิง")
+                    throw Blocked(localized("No reference image", "ไม่มีภาพอ้างอิง"))
                 }
             }
             try Task.checkCancellation()
@@ -182,6 +215,8 @@ extension Controller {
 
     func finish(_ summary: String) {
         cancel()
-        bar.message("เสร็จแล้ว   ·   \(history.count) ขั้น", color: .systemGreen, detail: summary)
+        bar.message(
+            localized("Done   ·   \(history.count) steps", "เสร็จแล้ว   ·   \(history.count) ขั้น"),
+            color: .systemGreen, detail: summary)
     }
 }

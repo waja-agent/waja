@@ -27,16 +27,19 @@ struct Frame {
     @MainActor
     static func observe(_ screen: NSScreen, region: CGRect) async throws -> Frame {
         guard CGPreflightScreenCaptureAccess() else {
-            throw Blocked("อนุญาตการบันทึกหน้าจอให้ Waja ในการตั้งค่าระบบ แล้วเปิดแอปใหม่")
+            throw Blocked(
+                localized(
+                    "Allow Screen Recording for Waja in System Settings and reopen the app.",
+                    "อนุญาตการบันทึกหน้าจอให้ Waja ในการตั้งค่าระบบ แล้วเปิดแอปใหม่"))
         }
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
             pid != ProcessInfo.processInfo.processIdentifier
-        else { throw Blocked("เลือกแอปปลายทาง แล้วลองอีกครั้ง") }
+        else { throw Blocked(localized("Choose a target app and try again.", "เลือกแอปปลายทาง แล้วลองอีกครั้ง")) }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == screen.displayID }),
             screen.bounds.contains(region), region.width >= 50, region.height >= 50
         else {
-            throw Blocked("เลือกจอหรือพื้นที่ใหม่")
+            throw Blocked(localized("Select another display or region.", "เลือกจอหรือพื้นที่ใหม่"))
         }
         let windows = Set(NSApp.windows.map { $0.windowNumber })
         let skip = content.windows.filter {
@@ -56,7 +59,7 @@ struct Frame {
         }
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
-            throw Blocked("แอปเปลี่ยนแล้ว กรุณาลองใหม่")
+            throw Blocked(localized("The active app changed. Try again.", "แอปเปลี่ยนแล้ว กรุณาลองใหม่"))
         }
         return Frame(image: image, region: region, pid: pid, windowID: front?.windowID)
     }
@@ -65,7 +68,7 @@ struct Frame {
         guard
             let data = NSBitmapImageRep(cgImage: image).representation(
                 using: .jpeg, properties: [.compressionFactor: 0.84])
-        else { throw Blocked("แปลงภาพไม่ได้") }
+        else { throw Blocked(localized("Could not convert the image.", "แปลงภาพไม่ได้")) }
         return data.base64EncodedString()
     }
 
@@ -125,7 +128,7 @@ enum Input {
             [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
     }
     static func post(_ event: CGEvent?) throws {
-        guard let event else { throw Blocked("สร้างเหตุการณ์ไม่ได้") }
+        guard let event else { throw Blocked(localized("Could not create an input event.", "สร้างเหตุการณ์ไม่ได้")) }
         event.setIntegerValueField(.eventSourceUserData, value: tag)
         event.post(tap: .cghidEventTap)
     }
@@ -146,7 +149,7 @@ enum Input {
         if AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole) == .success,
             subrole as? String == kAXSecureTextFieldSubrole
         {
-            throw Blocked("กรุณากรอกข้อมูลในช่องรหัสผ่านด้วยตนเอง")
+            throw Blocked(localized("Please fill in password fields yourself.", "กรุณากรอกข้อมูลในช่องรหัสผ่านด้วยตนเอง"))
         }
         return field
     }
@@ -170,7 +173,7 @@ enum Input {
             range.length <= old.utf16.count - range.location,
             boundary(range.location), boundary(range.location + range.length),
             let selection = Range(NSRange(location: range.location, length: range.length), in: old)
-        else { throw Blocked("ตรวจตำแหน่งเคอร์เซอร์อีกครั้ง") }
+        else { throw Blocked(localized("Check the cursor position.", "ตรวจตำแหน่งเคอร์เซอร์อีกครั้ง")) }
         return old.replacingCharacters(in: selection, with: text)
     }
 
@@ -182,7 +185,7 @@ enum Input {
             return false
         }
         if ["AXWebArea", "AXButton", "AXLink", "AXWindow"].contains(role as? String ?? "") {
-            throw Blocked("กรุณาคลิกช่องข้อความก่อนพิมพ์")
+            throw Blocked(localized("Click a text field before typing.", "กรุณาคลิกช่องข้อความก่อนพิมพ์"))
         }
         let attr = kAXValueAttribute as CFString
         var writable = DarwinBoolean(false)
@@ -198,15 +201,29 @@ enum Input {
                     == .success,
                 let selected, CFGetTypeID(selected) == AXValueGetTypeID(),
                 AXValueGetValue(selected as! AXValue, .cfRange, &range)
-            else { throw Blocked("ตรวจตำแหน่งเคอร์เซอร์ไม่ได้ กรุณาพิมพ์เอง") }
+            else {
+                throw Blocked(
+                    localized(
+                        "Could not verify cursor position. Please type manually.",
+                        "ตรวจตำแหน่งเคอร์เซอร์ไม่ได้ กรุณาพิมพ์เอง"))
+            }
         }
         let new = try replacing(old, range: range, with: text)
         try checkFocus(pid)
         guard let current = try focusedField(pid: pid), CFEqual(current, field), fieldValue(field) == old,
             AXUIElementSetAttributeValue(field, attr, new as CFString) == .success
-        else { throw Blocked("แก้ไขช่องข้อความไม่ได้ ตรวจช่องที่เลือกอีกครั้ง") }
+        else {
+            throw Blocked(
+                localized("Could not edit the field. Check your selection.", "แก้ไขช่องข้อความไม่ได้ ตรวจช่องที่เลือกอีกครั้ง")
+            )
+        }
         try await Task.sleep(nanoseconds: 180_000_000)
-        guard fieldValue(field) == new else { throw Blocked("ข้อความในช่องไม่ตรงกับคำสั่ง โปรดตรวจสอบก่อนทำต่อ") }
+        guard fieldValue(field) == new else {
+            throw Blocked(
+                localized(
+                    "The field does not match the command. Check before continuing.",
+                    "ข้อความในช่องไม่ตรงกับคำสั่ง โปรดตรวจสอบก่อนทำต่อ"))
+        }
         if !old.isEmpty {
             var caret = CFRange(location: range.location + text.utf16.count, length: 0)
             if let next = AXValueCreate(.cfRange, &caret) {
@@ -221,7 +238,7 @@ enum Input {
             "enter": 36, "tab": 48, "left": 123, "right": 124, "up": 126, "down": 125,
             "selectAll": 0, "backspace": 51, "save": 1, "undo": 6, "find": 3,
         ]
-        guard let text = step.text else { throw Blocked("ไม่มีข้อความ") }
+        guard let text = step.text else { throw Blocked(localized("No text", "ไม่มีข้อความ")) }
         if step.action == .type {
             let field = try focusedField(pid: pid)
             if let field, try await editField(field, pid: pid, text: text) { return }
@@ -239,7 +256,10 @@ enum Input {
             if empty, let field {
                 try await Task.sleep(nanoseconds: 160_000_000)
                 if let actual = fieldValue(field), actual != text {
-                    throw Blocked("ข้อความในช่องไม่ตรงกับคำสั่ง โปรดตรวจสอบก่อนทำต่อ")
+                    throw Blocked(
+                        localized(
+                            "The field does not match the command. Check before continuing.",
+                            "ข้อความในช่องไม่ตรงกับคำสั่ง โปรดตรวจสอบก่อนทำต่อ"))
                 }
             }
         } else if let code = codes[text] {
@@ -249,7 +269,7 @@ enum Input {
                 try post(event)
             }
         } else {
-            throw Blocked("ปุ่มนี้ไม่รองรับ")
+            throw Blocked(localized("Unsupported key", "ปุ่มนี้ไม่รองรับ"))
         }
     }
 
@@ -259,7 +279,10 @@ enum Input {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, AXIsProcessTrusted(),
             NSEvent.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
         else {
-            throw Blocked("ตรวจแอปปลายทาง สิทธิ์ และปล่อยปุ่มคีย์ลัดก่อน")
+            throw Blocked(
+                localized(
+                    "Check the target app and permissions. Release shortcut keys first.",
+                    "ตรวจแอปปลายทาง สิทธิ์ และปล่อยปุ่มคีย์ลัดก่อน"))
         }
     }
 
@@ -280,7 +303,7 @@ enum Input {
         }
         guard let start = step.position(in: region), region.contains(start),
             [.click, .double, .drag].contains(step.action)
-        else { throw Blocked("เป้าหมายไม่ถูกต้อง") }
+        else { throw Blocked(localized("Invalid target", "เป้าหมายไม่ถูกต้อง")) }
         let original = CGEvent(source: nil)?.location
         func pointer(_ kind: CGEventType, _ point: CGPoint, _ count: Int64) throws {
             let e = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: point, mouseButton: .left)

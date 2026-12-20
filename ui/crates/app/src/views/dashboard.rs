@@ -11,7 +11,6 @@ use super::{
 use crate::{
     look::{self, Ground},
     swarm::{Review, Run, Status, Worker},
-    words,
 };
 use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::ScrollBar;
@@ -171,7 +170,8 @@ fn face(w: &Worker, size: f32) -> El {
     art::face(PEOPLE.iter().position(|p| p.0 == w.role).unwrap_or_default(), size)
 }
 fn back(on: &Ground) -> El {
-    parts::button(on, Kind::Plain, "กลับแชท")
+    let lang = on.lang;
+    parts::button(on, Kind::Plain, lang.text("กลับแชท"))
         .small()
         .icon(&icons::CHAT)
         .on_press(|s: &mut Screen| s.studio.page = None)
@@ -195,7 +195,12 @@ fn open(on: &Ground, w: &Worker, selected: bool, key: &str, label: String) -> El
         .role("button")
         .focusable(true)
         .label(label)
-        .description(parts::honest(&format!("{} · {} · {}", w.role, w.activity(), w.task)))
+        .description(parts::honest(&format!(
+            "{} · {} · {}",
+            on.lang.text(&w.role),
+            on.lang.activity(w.activity()),
+            w.task
+        )))
         .fill(fill)
         .radius(9.)
         .border(
@@ -228,6 +233,7 @@ fn signal(on: &Ground, status: Status) -> El {
 }
 
 pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
+    let lang = on.lang;
     let opts = &s.studio.dashboard;
     let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
     let working = chat.is_some_and(|c| c.works());
@@ -254,7 +260,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                 .truncate(),
         )
         .children((sample && room >= 560.).then(|| {
-            parts::button(on, Kind::Plain, "ปิดตัวอย่าง")
+            parts::button(on, Kind::Plain, lang.text("ปิดตัวอย่าง"))
                 .small()
                 .on_press(|s: &mut Screen| s.studio.dashboard = Options::default())
                 .build()
@@ -271,11 +277,11 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     let Some(run) = run else {
         let waiting = chat.is_some_and(|c| !c.asks.is_empty());
         let hint = if waiting {
-            "มีคำขอรออนุมัติในแชท"
+            lang.text("มีคำขอรออนุมัติในแชท")
         } else if working {
-            "รอหัวหน้าทีมมอบงานให้เอเจนต์"
+            lang.text("รอหัวหน้าทีมมอบงานให้เอเจนต์")
         } else {
-            "เลือกทีมในแชทแล้วส่งงาน สถานะและสายการมอบงานจะแสดงที่นี่"
+            lang.text("เลือกทีมในแชทแล้วส่งงาน สถานะและสายการมอบงานจะแสดงที่นี่")
         };
         return page.child(
             col()
@@ -287,7 +293,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                 .child(text("Dynamic Swarm").font(look::HEAD).color(on.ink))
                 .child(small(hint, on.mute).max_w(room - 24.).wrap())
                 .children((!working).then(|| {
-                    parts::button(on, Kind::First, "ดูตัวอย่าง 32 ตัว")
+                    parts::button(on, Kind::First, lang.text("ดูตัวอย่าง 32 ตัว"))
                         .small()
                         .on_press(|s: &mut Screen| s.studio.dashboard.preview())
                         .build()
@@ -300,16 +306,23 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     }
     let depth = run.workers.iter().map(|w| w.depth).max().unwrap_or_default();
     let label = if sample {
-        "ตัวอย่าง · ไม่มีการเรียก API"
+        lang.text("ตัวอย่าง · ไม่มีการเรียก API")
     } else if working {
-        "สด"
+        lang.text("สด")
     } else {
-        "จบรอบ"
+        lang.text("จบรอบ")
     };
-    let mut sub = format!(
-        "{label}   ·   {} งาน   ·   ลึกสุด L{depth}   ·   สูงสุด {} ตัว",
-        counts[0], run.limit
-    );
+    let mut sub = if lang.english() {
+        format!(
+            "{label}   ·   {} tasks   ·   Depth L{depth}   ·   Up to {} agents",
+            counts[0], run.limit
+        )
+    } else {
+        format!(
+            "{label}   ·   {} งาน   ·   ลึกสุด L{depth}   ·   สูงสุด {} ตัว",
+            counts[0], run.limit
+        )
+    };
     if room >= 800. {
         let passed = run.workers.iter().filter(|w| w.review == Some(Review::Passed)).count();
         let checking = run.workers.iter().filter(|w| w.status == Status::Checking).count();
@@ -319,9 +332,11 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
             .iter()
             .filter(|w| w.review == Some(Review::Passed) && w.corrections > 0)
             .count();
-        sub.push_str(&format!(
-            "   ·   กำลังตรวจ {checking}   ·   กำลังแก้ {fixing}   ·   ผ่าน {passed}   ·   แก้แล้ว {fixed}"
-        ));
+        sub.push_str(&if lang.english() {
+            format!("   ·   Reviewing {checking}   ·   Revising {fixing}   ·   Passed {passed}   ·   Fixed {fixed}")
+        } else {
+            format!("   ·   กำลังตรวจ {checking}   ·   กำลังแก้ {fixing}   ·   ผ่าน {passed}   ·   แก้แล้ว {fixed}")
+        });
     }
     let needs = !sample && chat.is_some_and(|c| c.asks.iter().any(|a| a.answered.is_none()));
     let status_height = if room < 460. {
@@ -346,7 +361,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
             }))
             .child(small(sub, on.mute).grow(1.).w(0.).wrap())
             .children(needs.then(|| {
-                parts::button(on, Kind::First, "ไปตอบในแชท")
+                parts::button(on, Kind::First, lang.text("ไปตอบในแชท"))
                     .small()
                     .on_press(|s: &mut Screen| s.studio.page = None)
                     .build()
@@ -376,7 +391,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     if !split && let Some(w) = chosen {
         return page
             .child(
-                parts::button(on, Kind::Plain, "กลับไปดูทุกงาน")
+                parts::button(on, Kind::Plain, lang.text("กลับไปดูทุกงาน"))
                     .small()
                     .on_press(|s: &mut Screen| s.studio.dashboard.selected = None)
                     .build(),
@@ -397,7 +412,13 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
         })
     });
     let selected = chosen.map(|w| w.id);
-    let filters = ["ทั้งหมด", "ทำงาน", "รอ", "เสร็จ", "มีปัญหา"];
+    let filters = [
+        lang.text("ทั้งหมด"),
+        lang.text("ทำงาน"),
+        lang.text("รอ"),
+        lang.text("เสร็จ"),
+        lang.text("มีปัญหา"),
+    ];
     let groups = [
         Status::Active,
         Status::Active,
@@ -428,7 +449,17 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
             .children((i > 0 && room >= 510.).then(|| dot(color)))
             .child(strong(
                 if room < 420. {
-                    format!("{} {}", ["รวม", "ทำ", "รอ", "จบ", "ปัญหา"][i], counts[i])
+                    format!(
+                        "{} {}",
+                        [
+                            lang.text("รวม"),
+                            lang.text("ทำ"),
+                            lang.text("รอ"),
+                            lang.text("จบ"),
+                            lang.text("ปัญหา")
+                        ][i],
+                        counts[i]
+                    )
                 } else {
                     name
                 },
@@ -448,7 +479,11 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     let panel_width = if split { room - inspector_width - 14. } else { room };
     let panel_height = height - drag_height - title_height - status_height - 33. - 4. * 10. - 12.;
     let tree = if visible.is_empty() {
-        col().grow(1.).h_full().center().child(small("ไม่มีงานในสถานะนี้", on.mute))
+        col()
+            .grow(1.)
+            .h_full()
+            .center()
+            .child(small(lang.text("ไม่มีงานในสถานะนี้"), on.mute))
     } else {
         graph::surface(
             on,
@@ -474,6 +509,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
 }
 
 fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool) -> El {
+    let lang = on.lang;
     let ink = accent(on, w.status);
     let mut path = vec![w];
     while let Some(parent) = path.last().and_then(|node| node.parent).and_then(|id| run.find(id)) {
@@ -493,33 +529,54 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool) -> El {
                     .grow(1.)
                     .w(0.)
                     .child(
-                        text(format!("#{}  {}  ·  L{}", w.id, w.role, w.depth))
+                        text(format!("#{}  {}  ·  L{}", w.id, lang.text(&w.role), w.depth))
                             .font(look::HEAD)
                             .color(on.ink)
                             .wrap(),
                     )
-                    .child(strong(parts::honest(w.activity()), ink).w_full().wrap_anywhere()),
+                    .child(
+                        strong(parts::honest(&lang.activity(w.activity())), ink)
+                            .w_full()
+                            .wrap_anywhere(),
+                    ),
             ),
         )
         .children(w.verification().map(|verdict| {
+            let verdict = lang.text(verdict);
             let color = if w.review == Some(Review::Passed) {
                 on.good
             } else {
                 on.bad
             };
-            strong(format!("ผลตรวจ  {verdict}  ·  แก้ไข {} ครั้ง", w.corrections), color)
-                .w_full()
-                .wrap()
+            strong(
+                if lang.english() {
+                    format!("Review  {verdict}  ·  Revisions {}", w.corrections)
+                } else {
+                    format!("ผลตรวจ  {verdict}  ·  แก้ไข {} ครั้ง", w.corrections)
+                },
+                color,
+            )
+            .w_full()
+            .wrap()
         }))
-        .child(strong("งานที่ได้รับ", on.mute).pt(8.))
-        .child(lines(parts::honest(&w.task), on.ink).selectable(true).wrap_anywhere());
+        .child(strong(lang.text("งานที่ได้รับ"), on.mute).pt(8.))
+        .child(
+            lines(parts::honest(if sample { lang.text(&w.task) } else { &w.task }), on.ink)
+                .selectable(true)
+                .wrap_anywhere(),
+        );
     if !w.report.is_empty() {
-        detail = detail
-            .child(strong("ผลลัพธ์", on.mute).pt(8.))
-            .child(lines(parts::honest(&w.report), on.ink).selectable(true).wrap_anywhere());
+        detail = detail.child(strong(lang.text("ผลลัพธ์"), on.mute).pt(8.)).child(
+            lines(
+                parts::honest(if sample { lang.text(&w.report) } else { &w.report }),
+                on.ink,
+            )
+            .selectable(true)
+            .wrap_anywhere(),
+        );
     }
     let link = |node: &Worker| {
-        let name = format!("L{}   #{}  {}", node.depth, node.id, node.role);
+        let name = format!("L{}   #{}  {}", node.depth, node.id, lang.text(&node.role));
         open(on, node, node.id == w.id, "link", name.clone())
             .w_full()
             .h(34.)
@@ -530,7 +587,7 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool) -> El {
             .child(signal(on, node.status))
     };
     detail = detail
-        .child(strong("สายการมอบงาน", on.mute).pt(8.))
+        .child(strong(lang.text("สายการมอบงาน"), on.mute).pt(8.))
         .child(
             row()
                 .gap(8.)
@@ -562,18 +619,33 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool) -> El {
         .collect::<Vec<_>>();
     if !children.is_empty() {
         detail = detail
-            .child(strong(format!("ส่งต่อให้ {} ตัว", children.len()), on.mute).pt(8.))
+            .child(
+                strong(
+                    if lang.english() {
+                        format!("Delegated to {} agents", children.len())
+                    } else {
+                        format!("ส่งต่อให้ {} ตัว", children.len())
+                    },
+                    on.mute,
+                )
+                .pt(8.),
+            )
             .children(children.into_iter().map(link));
     }
     detail = detail
-        .child(strong("กิจกรรมล่าสุด", on.mute).pt(8.))
+        .child(strong(lang.text("กิจกรรมล่าสุด"), on.mute).pt(8.))
         .children(w.history.iter().rev().map(|(secs, desc)| {
             row()
                 .w_full()
                 .gap(10.)
                 .items_center()
-                .child(small(words::took(*secs), on.mute).w(68.).wrap())
-                .child(small(parts::honest(desc), on.ink).grow(1.).w(0.).wrap_anywhere())
+                .child(small(lang.took(*secs), on.mute).w(68.).wrap())
+                .child(
+                    small(parts::honest(&lang.activity(desc)), on.ink)
+                        .grow(1.)
+                        .w(0.)
+                        .wrap_anywhere(),
+                )
         }));
     if let Some(tree) = &w.tree {
         detail = detail
@@ -582,7 +654,7 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool) -> El {
                     if w.active() {
                         "Git Worktree"
                     } else {
-                        "Git Worktree ที่ใช้"
+                        lang.text("Git Worktree ที่ใช้")
                     },
                     on.mute,
                 )
@@ -591,7 +663,7 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool) -> El {
             .child(lines(parts::honest(tree), on.ink).wrap_anywhere().selectable(true));
     }
     if sample {
-        detail = detail.child(lines("ข้อมูลตัวอย่างสำหรับทดลองหน้าจอ", on.mute).pt(6.));
+        detail = detail.child(lines(lang.text("ข้อมูลตัวอย่างสำหรับทดลองหน้าจอ"), on.mute).pt(6.));
     }
     col()
         .padding(14.)

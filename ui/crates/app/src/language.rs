@@ -1,0 +1,795 @@
+//! Language is part of each shell, shared by its window and island.
+//! Only pass UI labels here, never chat content, paths or command output.
+use crate::words;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum Language {
+    #[default]
+    English,
+    Thai,
+}
+
+impl Language {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Thai => "th",
+        }
+    }
+    pub fn english(self) -> bool {
+        self == Self::English
+    }
+    pub fn text(self, label: &str) -> &str {
+        if !self.english() {
+            return label;
+        }
+        match label {
+            words::COMMAND => "Command",
+            words::WAJA_NOT_STARTED => "Couldn’t start waja",
+            words::WAJA_SAID_NOTHING => "waja quit without an explanation",
+            words::WAJA_TOO_SLOW => "waja took too long to respond",
+            words::WAJA_NOT_UNDERSTOOD => "Couldn’t read the reply from waja",
+            words::ONE_LINE => "Use a single line",
+            words::FOLDER_NOT_THERE => "Couldn’t open the working folder",
+            words::TITLE_TOO_LONG => "Chat titles can have up to 80 characters",
+            words::TITLE_EMPTY => "Enter a chat title",
+            words::STARTS => "Starting",
+            words::THINKS => "Waiting for the model",
+            words::STOPS => "Stopping",
+            words::PROVIDER_WAITS => "Reconnecting to provider",
+            words::NEEDS_YOU => "Needs attention",
+            words::HOURS => "h",
+            words::MINUTES => "min",
+            words::WHY_CHANGE => "May make changes",
+            words::WHY_SECRET => "Accesses a sensitive file",
+            words::WHY_INPUT => "Sends input to a running program",
+            words::WHY_EVERY => "Always ask is on",
+            words::WHY_UNKNOWN => "Unknown reason in this version",
+            words::RUNS => "Command to run",
+            words::TYPES => "Input to send",
+            words::NOTE_RESET => "Closes the current terminal and stops all its processes first",
+            words::NOTE_BACKGROUND => "Runs in the background",
+            words::MAY_IT_RUN => "Run this command?",
+            words::MAY_IT => "Allow this action?",
+            words::FOLDER => "Folder",
+            words::FOLDER_UNKNOWN => "The working folder is unknown",
+            words::WHY => "Reason",
+            words::ALSO => "Note",
+            words::CHAT => "Chat",
+            words::ALLOW_ONCE => "Allow once",
+            words::ALLOW_TURN => "Allow for this task",
+            words::REFUSE => "Deny",
+            words::TAB_CHOOSES => "Press Tab to select a response",
+            words::DONE => "Completed",
+            words::DONE_WITHOUT_WORDS => "Finished without a reply",
+            words::FAILED => "Failed",
+            words::BROKE => "Stopped",
+            words::DIED => "Waja stopped unexpectedly. Changes already made remain in place.",
+            words::INTERRUPTED => "Stopped before completion",
+            words::NOT_SENT => "Message not sent",
+            words::OPEN_ELSEWHERE => "This chat is open in Terminal",
+            words::GO_ON => "Continue",
+            words::AGAIN => "Retry",
+            words::NEW_CHAT => "New chat",
+            words::NO_PROVIDER => "Choose a provider",
+            words::NO_KEY => "Enter your provider key",
+            words::NO_MODEL => "Choose a model",
+            words::NO_FOLDER => "Confirm your working folder",
+            words::NOT_READY => "Finish setup first",
+            words::WORKS => "Working",
+            words::NOTHING_WORKS => "Idle",
+            words::READY => "Ready",
+            words::CLICK_TO_TYPE => "Click to type",
+            words::STEP => "Step",
+            words::STEP_RUNS => "Running",
+            words::STEP_WAITS => "Awaiting approval",
+            words::STEP_DONE => "Done",
+            words::STEP_OPEN => "Running in background",
+            words::STOP => "Stop",
+            words::TELL_MORE => "Add instructions",
+            words::TYPE_MORE => "Follow up",
+            words::SEE_CHAT => "View chat",
+            words::TELL => "New task",
+            words::TELL_HINT => "Describe a task",
+            words::SEND => "Send",
+            words::IN => "in",
+            words::QUEUES => "The next message will be queued",
+            words::SET_UP => "Settings",
+            words::OPEN_APP => "Open Waja",
+            words::MENU => "Menu",
+            words::CHATS => "Recent chats",
+            words::ALL_CHATS => "All chats",
+            words::BACK => "Back to chat",
+            words::IN_TERMINAL => "Open in Terminal",
+            words::NOTHING_WAITS => "All caught up",
+            words::NOTHING_WAITS_MEANS => "Requests for approval appear here and on the island.",
+            words::OPENS_CHAT => "Open this chat",
+            words::FIRST_USE => "Welcome to Waja",
+            words::FIRST_USE_MEANS => "Choose a provider, a model and a folder to get started.",
+            words::SETUP_IS_READ => "Loading settings",
+            words::SAVES => "Saving",
+            words::PROVIDER => "Provider",
+            words::PROVIDER_MEANS => {
+                "Your provider runs the AI model and receives your messages. It can be a service or a local server."
+            }
+            words::PROVIDER_HELP => {
+                "Choose LiteLLM for a company gateway, Ollama for a local model, or a service you have an account with."
+            }
+            words::PROVIDER_KEY => "Get an API key from your provider.",
+            words::CHANGE_PROVIDER => "Change provider",
+            words::SEARCH_PROVIDER => "Search providers",
+            words::HAS_KEY => "Key saved",
+            words::NEEDS_NO_KEY => "No key needed",
+            words::ADDRESS_EMPTY => "Enter a server URL",
+            words::ADDRESS_SCHEME => "Start with http:// or https:// followed by the server name.",
+            words::ADDRESS_USER => "Remove the username and password from the URL. Enter the key in the next step.",
+            words::ADDRESS_ODD => "Remove spaces and the characters ? # or \\ from the URL.",
+            words::ADDRESS_HIDDEN => "Waja masks part of this URL with [hidden]. Enter the entire URL to change it.",
+            words::ADDRESS_OPEN => {
+                "This HTTP server is outside your network. Anyone on the connection could read your key and messages. Use HTTPS if available."
+            }
+            words::KEY => "API key",
+            words::KEY_MEANS => "Your provider uses this secret key to identify your account.",
+            words::KEY_SEEN => "Commands run by Waja can access this key.",
+            words::KEY_ANY => "If your server does not require a key, enter any word.",
+            words::KEY_HINT => "Paste your API key",
+            words::KEY_ODD => "Use a single line without spaces. Copy and paste the key again.",
+            words::KEY_LETTERS => "Use only ASCII characters in the key. Check your keyboard layout.",
+            words::KEY_REFUSED => "The provider rejected this key.",
+            words::KEY_IS_SET => "Key saved",
+            words::SAVE_KEY => "Save key",
+            words::CHANGE_KEY => "Change key",
+            words::OLD_KEY => "Use existing key at new URL",
+            words::NEW_KEY => "Enter a new key",
+            words::MODEL => "Model",
+            words::MODEL_MEANS => {
+                "Models vary in capabilities and cost. Choose one to read and respond to your messages."
+            }
+            words::CHANGE_MODEL => "Change model",
+            words::SEARCH_MODEL => "Search models",
+            words::NO_MATCH => "No matches",
+            words::MODELS_NONE => "No models listed. Enter a model name below.",
+            words::MODELS_FAILED => "Couldn’t load models. Check the server URL and key above.",
+            words::NOT_REACHED => "The server may be offline.",
+            words::TYPE_MODEL => "You can also type a model name.",
+            words::WORK_FOLDER => "Working folder",
+            words::FOLDER_MEANS => "Waja works and saves files here. Confirm to create the folder if needed.",
+            words::CHANGE_FOLDER => "Change folder",
+            words::USE_FOLDER => "Use this folder",
+            words::OTHER_FOLDER => "Choose another folder",
+            words::FOLDER_NOT_MADE => "Couldn’t create the folder",
+            words::FOLDER_NOT_WRITTEN => "Couldn’t write to this folder",
+            words::ASKS => "Permissions",
+            words::ASKS_CHANGES => "Ask before changes",
+            words::ASKS_CHANGES_MEANS => "Run read-only commands automatically and ask before other commands.",
+            words::ASKS_EVERY => "Always ask",
+            words::ASKS_EVERY_MEANS => "Ask before every command, including read-only commands.",
+            words::ASKS_FROM_NOW => "Applies to new chats. Open chats keep their current permissions.",
+            words::WAJA_BROKEN => "Waja files are missing or incompatible. Reinstall Waja.",
+            words::WAJA_DOES_NOT_START => "Couldn’t start Waja",
+            words::QUIT => "Quit Waja",
+            words::QUIT_NOW => "Quit",
+            words::QUIT_NOT => "Go back",
+            words::SHORTCUT => "Keyboard shortcut",
+            words::SHORTCUT_WORKS => "Tap Option+Space to speak. Hold it and release to send.",
+            words::SHORTCUT_FAILED => "Option+Space is unavailable. Click the island instead.",
+            words::CHAT_MENU => "Chat options",
+            words::RENAME => "Rename",
+            words::NAME => "Chat title",
+            words::SAVE => "Save",
+            words::CANCEL => "Cancel",
+            words::DELETE => "Delete chat",
+            words::DELETE_ASKS => "Delete this chat?",
+            words::DELETE_MEANS => "All messages in this chat will be permanently deleted.",
+            words::OPEN_STOPS => "Running programs will stop.",
+            words::DELETE_STOPS => "The current task will also stop.",
+            words::IS_DELETED => "Deleting chat",
+            words::TO_TERMINAL => "Open in Terminal",
+            words::TERMINAL_ASKS => "Continue in Terminal?",
+            words::TERMINAL_MEANS => "In Terminal, Waja runs commands without asking.",
+            words::TERMINAL_COPIES => "Waja will copy a command. Paste it into Terminal to open this chat.",
+            words::TERMINAL_STOPS => "The current task will stop first.",
+            words::COPY_COMMAND => "Copy command",
+            words::STOP_AND_COPY => "Stop and copy",
+            words::CLOSES_FOR_TERMINAL => "Closing chat for Terminal",
+            words::COPIED => "Command copied. Paste it into Terminal to continue.",
+            words::TALK => "Conversation",
+            words::EMPTY_ASKS => "What can I help with?",
+            words::IS_READ => "Loading chat",
+            words::QUEUED => "Queued for the next step",
+            words::LOST => "Not sent",
+            words::SEND_AGAIN => "Resend",
+            words::TO_END => "Jump to end",
+            words::STEP_UNKNOWN => "No result recorded",
+            words::ONLY_THE_BEGINNING => "Showing the beginning of a long result",
+            words::LINK_NOT_OPENED => "Couldn’t open this link",
+            words::MESSAGE => "Message",
+            words::MESSAGE_HINT => "Message Waja",
+            words::MESSAGE_HINT_BUSY => "Add a follow-up",
+            words::SEND_KEYS => "Enter to send, Shift+Enter for a new line",
+            words::LOOK_AGAIN => "Refresh",
+            words::OLD_SETTINGS => "A running program is keeping this chat on its previous settings.",
+            words::RENEW => "Apply settings",
+            words::RENEW_ENDS => "This stops the running program.",
+            words::CHOOSE_FOLDER => "Choose folder",
+            words::FOLDER_TOO_LATE => "This chat has started and will keep its current folder.",
+            words::TRUST_ASKS => "Trust this project?",
+            words::TRUST_MEANS => {
+                "Waja will follow AGENTS.md and .waja in this folder. They can run programs and change settings, including the server that receives your key."
+            }
+            words::TRUST => "Trust",
+            words::DISTRUST => "Don’t trust",
+            "พิมพ์งานที่อยากทำ หรือกดไมค์แล้วพูด จบแล้วส่งอัตโนมัติ" => {
+                "Type a task or tap the mic to send automatically when you finish speaking"
+            }
+            "เริ่มด้วยคำถาม เลือกโปรเจกต์ หรือเลือกบทบาทให้ Waja" => {
+                "Ask a question, pick a project or choose an agent."
+            }
+            "เขียนโค้ด" => "Code",
+            "ช่วยเขียนโค้ดสำหรับ " => "Help me write code for ",
+            "เลือกเอเจนต์" => "Choose agent",
+            "แสดงแถบซ้าย" => "Show sidebar",
+            "ดูการทำงานของทีม" => "View team activity",
+            "ไฟล์และเบราว์เซอร์" => "Files and browser",
+            "แชทนี้ไม่พร้อมรับไฟล์" => "This chat can’t accept files",
+            "ไม่สามารถอ่านชื่อไฟล์นี้ได้" => {
+                "Couldn’t read the file name"
+            }
+            "แนบรูปภาพ" => "Attach image",
+            "แนบไฟล์" => "Attach file",
+            "รูปภาพ" => "Images",
+            "เปลี่ยนแชทแล้ว กรุณาเลือกไฟล์อีกครั้ง" => {
+                "Chat changed. Select the files again."
+            }
+            "เพิ่มเครื่องมือ" => "Add tools",
+            "ส่งข้อความในไฟล์ หรืออ้างอิงไฟล์ไบนารีด้วยพาธ" => {
+                "Include text files or reference binary files by path"
+            }
+            "เครื่องมือทั้งหมด" => "All tools",
+            "เลือกเครื่องมือและรายการโปรด" => {
+                "Choose tools and favorites"
+            }
+            "ลงมือทำตามคำขอและสิทธิ์ที่อนุมัติ" => {
+                "Work on the request within approved permissions"
+            }
+            "วางแผนอย่างเดียว ไม่รันคำสั่งหรือแก้ไฟล์" => {
+                "Plan only, without running commands or editing files"
+            }
+            "กำหนดเกณฑ์ความสำเร็จ ลงมือทำและตรวจผล" => {
+                "Set success criteria, act and verify the result"
+            }
+            "ทีมเอเจนต์" => "Agent team",
+            "เลือกเอเจนต์หรือทีมที่บันทึกไว้" => {
+                "Choose an agent or a saved team"
+            }
+            "ตั้งค่า Swarm" => "Configure swarm",
+            "เลือกสมาชิก จำนวนและความลึก" => {
+                "Choose members, concurrency and depth"
+            }
+            "ใช้ Waja คนเดียว" => "Use Waja alone",
+            "ยกเลิกทีมและเก็บข้อความไว้" => {
+                "Remove the team and keep your message"
+            }
+            "วางเพื่อแนบไฟล์หรือรูปภาพ" => {
+                "Drop files or images to attach"
+            }
+            "ซูมออก" => "Zoom out",
+            "ซูมเข้า" => "Zoom in",
+            "โฟกัส" => "Focus",
+            "โฟกัสงานที่เลือก" => "Focus selected task",
+            "พอดีจอ" => "Fit",
+            "แสดงทั้งกราฟ" => "Fit graph to window",
+            "ตรวจอยู่" => "Reviewing",
+            "กำลังแก้" => "Revising",
+            "ใช้เครื่องมือ" => "Using tool",
+            "ใช้คำสั่ง" => "Running command",
+            "กำลังตอบ" => "Writing",
+            "ทำงาน" => "Running",
+            "รออนุมัติ" => "Approval",
+            "รอผล" => "Waiting",
+            "มีปัญหา" => "Issues",
+            "วางแผนเปิดตัวหน้ารายงานยอดขาย" => {
+                "Plan the sales dashboard rollout"
+            }
+            "ตรวจโครงสร้างข้อมูลรายสาขา" => {
+                "Check the data structure for each branch"
+            }
+            "เตรียมตัวกรองเดือนและสาขา" => {
+                "Prepare month and branch filters"
+            }
+            "ทดสอบการคำนวณยอดรวม" => "Test the total sales calculation",
+            "เทียบยอดสุทธิกับรายการคืนสินค้าของสาขาบางนา" => {
+                "Reconcile net sales with returns at Bang Na"
+            }
+            "ออกแบบมุมมองรายเดือน" => "Design a monthly view",
+            "ตรวจการแสดงผลบนจอเล็ก" => "Check the layout on small screens",
+            "รวบรวมข้อเสนอแนะจากผู้ใช้" => "Collect user feedback",
+            "ไม่พบข้อมูลสาขาที่ระบุ" => "Branch information not found",
+            "ตรวจสอบรายการตามขอบเขตที่ได้รับแล้ว" => {
+                "Reviewed the assigned items"
+            }
+            "กลับแชท" => "Back to chat",
+            "ปิดตัวอย่าง" => "Close preview",
+            "มีคำขอรออนุมัติในแชท" => {
+                "A request is waiting for approval in chat"
+            }
+            "รอหัวหน้าทีมมอบงานให้เอเจนต์" => {
+                "Waiting for the team lead to assign tasks"
+            }
+            "เลือกทีมในแชทแล้วส่งงาน สถานะและสายการมอบงานจะแสดงที่นี่" => {
+                "Select a team and send a task in chat to see progress and delegation here."
+            }
+            "ดูตัวอย่าง 32 ตัว" => "Preview 32 agents",
+            "ตัวอย่าง · ไม่มีการเรียก API" => "Preview · No API calls",
+            "สด" => "Live",
+            "จบรอบ" => "Finished",
+            "ไปตอบในแชท" => "Review in chat",
+            "กลับไปดูทุกงาน" => "Back to all tasks",
+            "ทั้งหมด" => "All",
+            "รอ" => "Waiting",
+            "รวม" => "All",
+            "ทำ" => "Run",
+            "จบ" => "Done",
+            "ปัญหา" => "Issues",
+            "ไม่มีงานในสถานะนี้" => "No tasks with this status",
+            "งานที่ได้รับ" => "Assignment",
+            "ผลลัพธ์" => "Result",
+            "สายการมอบงาน" => "Delegation path",
+            "กิจกรรมล่าสุด" => "Recent activity",
+            "Git Worktree ที่ใช้" => "Git worktree",
+            "ข้อมูลตัวอย่างสำหรับทดลองหน้าจอ" => {
+                "Sample data"
+            }
+            "ควบคุมหน้าจอ" => "Desktop control",
+            "หยุดและส่ง" => "Stop and send",
+            "พูดไทย" => "Speak Thai",
+            "ไฟล์" => "Files",
+            "เบราว์เซอร์" => "Browser",
+            "ปิดแผง" => "Close panel",
+            "เลือกไฟล์" => "Choose files",
+            "เอาออกจากรายการ" => "Remove from list",
+            "เลือกชื่อไฟล์เพื่อใส่พาธในข้อความก่อนส่ง" => {
+                "Choose a file to add its path to the message."
+            }
+            "ที่อยู่เว็บ" => "Web address",
+            "เปิดในเบราว์เซอร์" => "Open in browser",
+            "ใส่ URL แล้วกด Enter เพื่อเปิดในเบราว์เซอร์ของเครื่อง" => {
+                "Enter a URL and press Return to open your browser."
+            }
+            "เปิดด้วยเบราว์เซอร์ของเครื่อง" => {
+                "Open in default browser"
+            }
+            "กรอกที่อยู่แบบ https:// หรือ http:// ให้ครบ" => {
+                "Enter a complete https:// or http:// URL."
+            }
+            "ขอ Priority จากผู้ให้บริการที่รองรับ อาจมีค่าใช้จ่ายเพิ่ม" => {
+                "Request priority processing where available. Extra charges may apply."
+            }
+            "กำลังโหลดโมเดล…" => "Loading models…",
+            "โหลดรายชื่อไม่ได้ · ลองใหม่เมื่อเปิด" => {
+                "Couldn’t load models · Reopen to retry"
+            }
+            "ตั้งค่าโมเดล" => "Model settings",
+            "เริ่มแชท" => "Start chat",
+            "สร้างแชทใหม่" => "New chat",
+            "ซ่อนแถบซ้าย" => "Hide sidebar",
+            "โปรเจกต์" => "Projects",
+            "แชทในโฟลเดอร์ใหม่" => "New chat in folder",
+            "เอเจนต์" => "Agents",
+            "เครื่องมือ" => "Tools",
+            "รูปลักษณ์" => "Appearance",
+            "อัตโนมัติ" => "Auto",
+            "พร้อมกัน" => "Parallel",
+            "ทีละคน" => "Sequential",
+            "เลือกแชทที่ส่งข้อความได้ก่อน" => {
+                "Select a writable chat first"
+            }
+            "นักวิเคราะห์" => "Analyst",
+            "แยกเป้าหมาย ขอบเขต และข้อกำหนดทางธุรกิจ" => {
+                "Define goals, scope and business requirements"
+            }
+            "หัวหน้าทีม" => "Lead",
+            "วางลำดับงาน แบ่งหน้าที่ และสรุปผล" => {
+                "Plan, delegate and summarize the results"
+            }
+            "ผู้ตรวจสอบ" => "Reviewer",
+            "ตรวจความถูกต้อง ความเสี่ยง และกรณีพิเศษ" => {
+                "Check correctness, risks and edge cases"
+            }
+            "นักพัฒนา" => "Developer",
+            "เขียนโค้ด แก้บั๊ก และทดสอบการทำงาน" => {
+                "Write code, fix bugs and run tests"
+            }
+            "นักวิจัย" => "Researcher",
+            "รวบรวมข้อมูล เปรียบเทียบหลักฐาน และระบุที่มา" => {
+                "Gather evidence, compare sources and cite findings"
+            }
+            "นักออกแบบ" => "Designer",
+            "ออกแบบหน้าจอและลำดับการใช้งาน" => {
+                "Design interfaces and user flows"
+            }
+            "ทีมพัฒนา" => "Development team",
+            "วางแผน ลงมือเขียนโค้ด และตรวจผลงาน" => {
+                "Plan, implement and review code"
+            }
+            "ทีมวางแผน" => "Planning team",
+            "ค้นข้อมูล วิเคราะห์ และทบทวนข้อเสนอ" => {
+                "Research, analyze and review proposals"
+            }
+            "จัดทีม" => "Create team",
+            "เลือกผู้ช่วยหนึ่งคนหรือจัดทีม แต่ละคนทำงานแยกกัน แล้ว Waja สรุปผลให้" => {
+                "Pick an agent or build a team. Agents work independently and Waja summarizes the results."
+            }
+            "ทีม" => "Teams",
+            "เลือกสมาชิก" => "Choose members",
+            "เอเจนต์ทั้งหมด" => "All agents",
+            "ลดจำนวนเอเจนต์" => "Decrease agent count",
+            "เพิ่มจำนวนเอเจนต์" => "Increase agent count",
+            "แยกเมื่อมี Git" => "Auto",
+            "บังคับแยก" => "Required",
+            "ใช้ร่วมกัน" => "Shared",
+            "หัวหน้าทีมแบ่งงานตามความซับซ้อน ใช้บทบาทเดิมได้หลายตัว" => {
+                "The lead assigns work by complexity and can reuse roles."
+            }
+            "เริ่มหนึ่งงานต่อบทบาทที่เลือก แล้วมอบหมายงานเพิ่มได้" => {
+                "Start one task per role and allow further delegation."
+            }
+            "เริ่มตามลำดับที่เลือก ทำงานครั้งละหนึ่งตัวทุกชั้น" => {
+                "Run one agent at a time across all levels in the selected order."
+            }
+            "แยกจาก HEAD เฉพาะไฟล์ที่ commit แล้ว ถ้าไม่มี Git จะใช้โฟลเดอร์เดียวกันทีละตัว" => {
+                "Start from committed files at HEAD. Outside Git, agents take turns in one folder."
+            }
+            "ต้องมี Git และ commit แล้ว แยกจาก HEAD เก็บงานที่แก้ไขไว้ให้ตรวจเอง" => {
+                "Requires a Git commit. Each agent starts at HEAD and leaves changes for review."
+            }
+            "ทุกตัวใช้โฟลเดอร์เดียวกัน งานที่ทำพร้อมกันอาจแก้ไฟล์ทับกัน" => {
+                "Agents share one folder. Concurrent edits may overwrite files."
+            }
+            "การแบ่งงาน" => "Strategy",
+            "ทำงานพร้อมกันสูงสุด" => "Max concurrent agents",
+            "ความลึกของ Sub-Agent" => "Sub-agent depth",
+            "งบงานรวมทุกชั้นต่อข้อความ" => {
+                "Task budget across all levels per message"
+            }
+            "เลือกบทบาทสำหรับข้อความถัดไป หัวหน้าทีมจะรวบรวมผลให้" => {
+                "Choose roles for the next message. The lead combines their results."
+            }
+            "กลับไปเลือกทีม" => "Back to teams",
+            "ตรวจข้อความก่อนกดส่ง" => "Review your message before sending",
+            "ใช้ทีมนี้" => "Use team",
+            "ตรวจโค้ด" => "Code review",
+            "ตรวจโค้ด ระบุจุดผิดพลาด พร้อมวิธีแก้" => {
+                "Review the code and suggest fixes for any issues"
+            }
+            "วางแผนทดสอบ" => "Test plan",
+            "เขียนกรณีทดสอบและผลลัพธ์ที่คาดหวัง" => {
+                "Write test cases and expected results"
+            }
+            "สำรวจโปรเจกต์" => "Explore project",
+            "สรุปโครงสร้างโฟลเดอร์และหน้าที่ของแต่ละส่วน" => {
+                "Summarize the folders and what each one does"
+            }
+            "ออกแบบหน้าจอ" => "Interface design",
+            "ออกแบบลำดับหน้าจอและอธิบายการใช้งาน" => {
+                "Design a screen flow and explain how it works"
+            }
+            "สรุปเอกสาร" => "Summarize documents",
+            "สรุปประเด็นสำคัญและรายการที่ต้องทำต่อ" => {
+                "Summarize the key points and next steps"
+            }
+            "วิเคราะห์ข้อมูล" => "Analyze data",
+            "เปรียบเทียบข้อมูลในตารางและสรุปแนวโน้ม" => {
+                "Compare the table data and summarize trends"
+            }
+            "แปลภาษา" => "Translate",
+            "แปลเป็นภาษาไทยโดยรักษาความหมายเดิม" => {
+                "Translate into Thai while preserving the meaning"
+            }
+            "ร่างอีเมล" => "Draft email",
+            "ร่างอีเมลภาษาไทยให้สุภาพและกระชับ" => {
+                "Draft a concise and polite email in Thai"
+            }
+            "แนะนำ" => "Recommended",
+            "ถัดไป" => "Next",
+            "ค้นหาเครื่องมือ" => "Search tools",
+            "รายการโปรด" => "Favorites",
+            "พัฒนาโปรแกรม" => "Development",
+            "งานทั่วไป" => "General",
+            "เลิกเก็บ" => "Unfavorite",
+            "เก็บ" => "Favorite",
+            "ไม่พบเครื่องมือ" => "No tools found",
+            "เลือกธีมและพื้นหลังสำหรับหน้าต่างนี้" => {
+                "Choose a theme and background for this window."
+            }
+            "มืด" => "Dark",
+            "สว่าง" => "Light",
+            "ตามระบบ" => "System",
+            "แสดงลายพื้นหลัง" => "Show pattern",
+            "ซ่อนลายพื้นหลัง" => "Hide pattern",
+            "กลับไปแชท" => "Back to chat",
+            "รอผลจาก Shell" => "Waiting for shell",
+            "กำลังมอบงานให้ทีม" => "Delegating to team",
+            "กำลังใช้เครื่องมือ" => "Using tools",
+            "ดู workflow" => "View workflow",
+            "ทำงานเบื้องหลัง" => "Run in background",
+            "กำลังถอดเสียง…" => "Transcribing…",
+            "กำลังฟัง · พูดจบแล้วส่งอัตโนมัติ" => {
+                "Listening · Sends when you finish"
+            }
+            "กำลังเปิดไมค์…" => "Starting microphone…",
+            "เสียงภาษาไทย" => "Thai voice",
+            "ตรวจข้อความ" => "Review transcript",
+            "ข้อความที่ถอดเสียง" => "Transcript",
+            "ทิ้งข้อความ" => "Discard",
+            "ยังไม่ได้ส่ง · ตรวจข้อความและแชทปลายทาง" => {
+                "Not sent · Check the transcript and destination"
+            }
+            "กลับไปตรวจการตั้งค่าหรือคำขออนุญาตก่อน ข้อความนี้จะยังอยู่" => {
+                "Check setup or pending approvals. Your transcript will stay here."
+            }
+            "เริ่มพูดภาษาไทย" => "Speak Thai",
+            "เลือก " => "Use ",
+            "คำใบ้" => "Word hints",
+            "บันทึกคำใบ้" => "Save hints",
+            "แตะครั้งเดียวแล้วพูด จบแล้วส่งอัตโนมัติ กด Esc ระหว่างฟังเพื่อยกเลิก" => {
+                "Tap once and speak. Waja sends when you finish. Press Esc to cancel."
+            }
+            "โมเดลถอดเสียง" => "Speech model",
+            "กำลังตรวจสอบหรือดาวน์โหลดโมเดล…" => {
+                "Checking or downloading the model…"
+            }
+            "รองรับภาษาไทยเท่านั้น เมื่อเลือกโมเดลที่ยังไม่มี แอปจะดาวน์โหลดมาเก็บบนเครื่อง" => {
+                "Thai speech only. Selecting a new model downloads it to this device."
+            }
+            "หยุดเมื่อเงียบ" => "Silence delay",
+            "ลด" => "Less",
+            "เพิ่ม" => "More",
+            "เปลี่ยนปุ่มพูด" => "Shortcut",
+            "ปุ่มลัดนี้ใช้ไม่ได้ ลองเปลี่ยนปุ่มหรือกดเริ่มพูด" => {
+                "Shortcut unavailable. Change it or use the mic button."
+            }
+            "อ่านคำตอบ" => "Read replies",
+            "เปิดอยู่" => "On",
+            "ปิดอยู่" => "Off",
+            "ช้าลง" => "Slower",
+            "เร็วขึ้น" => "Faster",
+            "หนึ่งคู่ต่อบรรทัด เช่น ชีต = Google Sheets" => {
+                "One per line, e.g. ชีต = Google Sheets"
+            }
+            "กลับ" => "Back",
+            "ถอดเสียงบนเครื่อง ไม่บันทึกเสียง ไมค์ทำงานเฉพาะตอนฟัง" => {
+                "Transcribed locally. Audio is never saved. The mic is active only while listening."
+            }
+            "เปิดการตั้งค่าไมโครโฟน" => "Open microphone settings",
+            "แก้แล้ว" => "Fixed",
+            "ผ่าน" => "Passed",
+            "ไม่ผ่าน" => "Rejected",
+            "ตรวจไม่ได้" => "Unverified",
+            "กำลังเตรียมงาน" => "Preparing",
+            "แยก Git Worktree แล้ว" => "Git worktree ready",
+            "กำลังประมวลผล" => "Processing",
+            "รอผลจากลูกทีม" => "Waiting for sub-agents",
+            "รอคิวทำงานต่อ" => "Waiting to resume",
+            "รอเชื่อมต่อ API อีกครั้ง" => "Retrying API connection",
+            "กำลังตรวจผลคำนวณ" => "Checking calculation",
+            "กำลังตรวจคำตอบด้วยโมเดล" => "Reviewing answer",
+            "ผ่านการตรวจคำตอบ" => "Answer verified",
+            "คำตอบยังไม่ผ่านหลังแก้ไข" => "Revised answer rejected",
+            "ตรวจยืนยันคำตอบไม่ได้" => "Couldn’t verify answer",
+            "ตรวจ Git Worktree" => "Checking Git worktree",
+            "หยุดแล้ว" => "Stopped",
+            "บันทึกการตั้งค่าเสียงไม่ได้" => {
+                "Couldn’t save voice settings"
+            }
+            "เพิ่มเสียงกันยาใน System Settings › Accessibility › Read & Speak แล้วเปิดเสียงอ่านอีกครั้ง" => {
+                "Install Kanya in System Settings › Accessibility › Read & Speak, then enable voice replies again."
+            }
+            "เปิดไมค์ไม่ได้ ตรวจไมค์และสิทธิ์ของ Waja ในการตั้งค่าระบบ" => {
+                "Check your microphone and Waja’s access in System Settings."
+            }
+            "ไม่ได้ยินเสียงพูด ลองอีกครั้งหรือตรวจสิทธิ์ไมค์" => {
+                "No speech detected. Try again or check microphone access."
+            }
+            "ถอดเสียงไม่ได้ ลองอีกครั้งหรือตรวจไฟล์โมเดล" => {
+                "Transcription failed. Try again or check the model files."
+            }
+            "เปิดโฟลเดอร์โมเดลไม่ได้ ตรวจพื้นที่ว่างและสิทธิ์เข้าถึง" => {
+                "Check available space and access to the model folder."
+            }
+            "ไฟล์โมเดลไม่ตรงกับค่า SHA-256 ที่กำหนด ลบไฟล์แล้ว กรุณาเลือกโมเดลอีกครั้ง" => {
+                "The model failed SHA-256 verification and was removed. Select it again."
+            }
+            "ดาวน์โหลดไม่สำเร็จ เลือกโมเดลเดิมเพื่อดาวน์โหลดต่อ" => {
+                "Download failed. Select the same model to resume."
+            }
+            _ => label,
+        }
+    }
+    pub fn works(self, count: usize) -> String {
+        if !self.english() {
+            words::works(count)
+        } else {
+            format!("{count} active")
+        }
+    }
+    pub fn waits(self, count: usize) -> String {
+        if !self.english() {
+            words::waits(count)
+        } else {
+            format!("{count} waiting")
+        }
+    }
+    pub fn answered(self, name: &str) -> String {
+        if !self.english() {
+            words::answered(name)
+        } else {
+            format!("Selected {name}")
+        }
+    }
+    pub fn more(self, count: usize) -> String {
+        if !self.english() {
+            words::more(count)
+        } else {
+            format!("{count} more")
+        }
+    }
+    pub fn needs(self, count: usize) -> String {
+        if !self.english() {
+            words::needs(count)
+        } else {
+            format!("Needs attention ({count})")
+        }
+    }
+    pub fn waits_means(self, count: usize) -> String {
+        if !self.english() {
+            words::waits_means(count)
+        } else {
+            format!("{count} pending, oldest first. Respond here or in chat.")
+        }
+    }
+    pub fn use_provider(self, title: &str) -> String {
+        if !self.english() {
+            words::use_provider(title)
+        } else {
+            format!("Use {title}")
+        }
+    }
+    pub fn address_of(self, title: &str) -> String {
+        if !self.english() {
+            words::address_of(title)
+        } else {
+            format!("{title} URL")
+        }
+    }
+    pub fn key_of(self, title: &str) -> String {
+        if !self.english() {
+            words::key_of(title)
+        } else {
+            format!("API key for {title}")
+        }
+    }
+    pub fn asks_models(self, title: &str) -> String {
+        if !self.english() {
+            words::asks_models(title)
+        } else {
+            format!("Loading models from {title}")
+        }
+    }
+    pub fn models_told(self, count: usize) -> String {
+        if !self.english() {
+            words::models_told(count)
+        } else {
+            format!("Connected · {count} models")
+        }
+    }
+    pub fn use_model(self, id: &str) -> String {
+        if !self.english() {
+            words::use_model(id)
+        } else {
+            format!("Use {id}")
+        }
+    }
+    pub fn quit_stops(self, working: usize) -> String {
+        if !self.english() {
+            words::quit_stops(working)
+        } else if working == 1 {
+            "Quitting will stop 1 active task.".into()
+        } else {
+            format!("Quitting will stop {working} active tasks.")
+        }
+    }
+    pub fn commands(self, count: usize) -> String {
+        if !self.english() {
+            words::commands(count)
+        } else if count == 1 {
+            "Ran 1 command".into()
+        } else {
+            format!("Ran {count} commands")
+        }
+    }
+    pub fn steps(self, count: usize) -> String {
+        if !self.english() {
+            words::steps(count)
+        } else if count == 1 {
+            "1 step".into()
+        } else {
+            format!("{count} steps")
+        }
+    }
+    pub fn steps_failed(self, count: usize) -> String {
+        if !self.english() {
+            words::steps_failed(count)
+        } else {
+            format!("Failed {count}")
+        }
+    }
+    pub fn steps_open(self, count: usize) -> String {
+        if !self.english() {
+            words::steps_open(count)
+        } else {
+            format!("In background {count}")
+        }
+    }
+    pub fn first_lines(self, shown: usize, all: usize) -> String {
+        if !self.english() {
+            words::first_lines(shown, all)
+        } else {
+            format!("Showing the first {shown} of {all} lines")
+        }
+    }
+    pub fn link_goes(self, address: &str) -> String {
+        if !self.english() {
+            words::link_goes(address)
+        } else {
+            format!("This link opens {address}. Press again to open.")
+        }
+    }
+    pub fn trust(self, folder: &str) -> String {
+        if !self.english() {
+            words::trust(folder)
+        } else {
+            format!("Trust {folder}")
+        }
+    }
+    pub fn distrust(self, folder: &str) -> String {
+        if !self.english() {
+            words::distrust(folder)
+        } else {
+            format!("Don’t trust {folder}")
+        }
+    }
+    pub fn key_moves(self, title: &str, from: &str, to: &str) -> String {
+        if !self.english() {
+            return words::key_moves(title, from, to);
+        }
+        if from.is_empty() {
+            format!("{title} already has a key. Which key should go to {to}?")
+        } else {
+            format!("The key for {title} was saved for {from}. Which key should go to {to}?")
+        }
+    }
+    pub fn activity(self, label: &str) -> String {
+        if self.english()
+            && let Some(n) = label.strip_prefix("กำลังแก้คำตอบครั้งที่ ")
+        {
+            return format!("Revision {n}");
+        }
+        if let Some((phase, tool)) = label.split_once(" · ") {
+            return format!("{} · {tool}", self.text(phase));
+        }
+        self.text(label).into()
+    }
+    pub fn took(self, seconds: f64) -> String {
+        if !self.english() {
+            return words::took(seconds);
+        }
+        let n = seconds.clamp(0., 1e9) as u64;
+        match n {
+            0..10 => format!("{:.1}s", seconds.max(0.)),
+            10..60 => format!("{n}s"),
+            60..3600 => format!("{}m {}s", n / 60, n % 60),
+            _ => format!("{}h {}m", n / 3600, n / 60 % 60),
+        }
+    }
+}

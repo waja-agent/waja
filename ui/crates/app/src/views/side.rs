@@ -21,6 +21,7 @@ pub(super) const WIDE: f32 = 220.0;
 use super::studio::View;
 
 pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
+    let lang = look.window.lang;
     let on = &look.panel;
     let go = |name, icon, view| {
         entry(on, name, icon, 0, s.studio.page == Some(view), false)
@@ -35,11 +36,11 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
     let start = entry(
         on,
         if fresh {
-            "เริ่มแชท"
+            lang.text("เริ่มแชท")
         } else if !home {
-            "สร้างแชทใหม่"
+            lang.text("สร้างแชทใหม่")
         } else {
-            words::NEW_CHAT
+            lang.text(words::NEW_CHAT)
         },
         &icons::RENAME,
         0,
@@ -60,7 +61,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
         tx.focus_when_shown(FIELD, false);
     });
     let collapse = home.then(|| {
-        parts::button(on, Kind::Plain, "ซ่อนแถบซ้าย")
+        parts::button(on, Kind::Plain, lang.text("ซ่อนแถบซ้าย"))
             .small()
             .round(&icons::SPLIT)
             .on_press(|s: &mut Screen| s.studio.hide_side = true)
@@ -71,13 +72,13 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
         .items_center()
         .pt(6.)
         .pl(10.)
-        .child(strong("โปรเจกต์", on.ink).grow(1.))
+        .child(strong(lang.text("โปรเจกต์"), on.ink).grow(1.))
         .child(
-            parts::button(on, Kind::Plain, "แชทในโฟลเดอร์ใหม่")
+            parts::button(on, Kind::Plain, lang.text("แชทในโฟลเดอร์ใหม่"))
                 .small()
                 .round(&icons::NEW)
-                .on_press(|_: &mut Screen, tx: &mut Tx| {
-                    super::chat::folder_dialog(tx, |s, path, tx| {
+                .on_press(move |_: &mut Screen, tx: &mut Tx| {
+                    super::chat::folder_dialog(lang, tx, |s, path, tx| {
                         s.act(
                             Action::NewChat {
                                 from: From::Window,
@@ -90,7 +91,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
                 .build(),
         );
     let waits = card::waiting(&s.shell).len();
-    let settings = parts::button(on, Kind::Plain, words::SET_UP)
+    let settings = parts::button(on, Kind::Plain, lang.text(words::SET_UP))
         .small()
         .round(&icons::SET_UP)
         .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Setup), tx))
@@ -99,7 +100,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
     col()
         .key("side")
         .role("navigation")
-        .label(words::MENU)
+        .label(lang.text(words::MENU))
         .w(WIDE)
         .h_full()
         .px(6.)
@@ -114,14 +115,14 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
                 .children(collapse),
         )
         .child(start)
-        .child(go("เอเจนต์", &icons::BOT, View::Agents))
+        .child(go(lang.text("เอเจนต์"), &icons::BOT, View::Agents))
         .child(go("Swarm Dashboard", &super::dashboard::ICON, View::Dashboard))
-        .child(go("เครื่องมือ", &icons::GRID, View::Abilities))
-        .child(go("รูปลักษณ์", &icons::PALETTE, View::Design))
+        .child(go(lang.text("เครื่องมือ"), &icons::GRID, View::Abilities))
+        .child(go(lang.text("รูปลักษณ์"), &icons::PALETTE, View::Design))
         .child(
             entry(
                 on,
-                words::NEEDS_YOU,
+                lang.text(words::NEEDS_YOU),
                 &icons::NEEDS,
                 waits,
                 s.shell.page() == Page::Needs,
@@ -135,7 +136,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
             row()
                 .role("button")
                 .key(words::CHAT)
-                .label(words::CHAT)
+                .label(lang.text(words::CHAT))
                 .focusable(true)
                 .w_full()
                 .h(34.)
@@ -145,7 +146,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
                 .radius(6.)
                 .hover_fill(on.touched(on.paper))
                 .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Chat), tx))
-                .child(strong(words::CHAT, on.ink))
+                .child(strong(lang.text(words::CHAT), on.ink))
                 .child(rune::icon(&icons::FOLD, 14.).color(on.mute)),
         )
         .child(list(s, on, dark))
@@ -165,11 +166,12 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
 
 /// Above the page of a narrow window.
 pub fn top(s: &Screen, look: &Look) -> El {
+    let lang = look.window.lang;
     let on = &look.panel;
     row()
         .key("side")
         .role("navigation")
-        .label(words::MENU)
+        .label(lang.text(words::MENU))
         .w_full()
         .padding(8.0)
         .gap(4.0)
@@ -179,8 +181,9 @@ pub fn top(s: &Screen, look: &Look) -> El {
 
 /// The list of the chats as a page of a narrow window.
 pub fn lists(s: &Screen, look: &Look, dark: bool) -> El {
+    let lang = look.window.lang;
     let on = &look.window;
-    let back = parts::button(on, Kind::Plain, words::BACK)
+    let back = parts::button(on, Kind::Plain, lang.text(words::BACK))
         .small()
         .round(&icons::CLOSE)
         .on_press(|s: &mut Screen| s.lists = false)
@@ -191,7 +194,7 @@ pub fn lists(s: &Screen, look: &Look, dark: bool) -> El {
         .gap(8.0)
         .items_center()
         .child(
-            text(words::ALL_CHATS)
+            text(lang.text(words::ALL_CHATS))
                 .role("heading")
                 .font(look::HEAD)
                 .color(on.ink)
@@ -206,7 +209,8 @@ pub fn lists(s: &Screen, look: &Look, dark: bool) -> El {
 
 /// Begins a chat for the user to type in.
 pub fn new(on: &Ground, round: bool) -> El {
-    let button = parts::button(on, Kind::Plain, words::NEW_CHAT).small();
+    let lang = on.lang;
+    let button = parts::button(on, Kind::Plain, lang.text(words::NEW_CHAT)).small();
     let button = if round {
         button.round(&icons::NEW)
     } else {
@@ -224,11 +228,12 @@ pub fn new(on: &Ground, round: bool) -> El {
 // ---- the pages ----
 
 fn pages(s: &Screen, on: &Ground, narrow: bool) -> Vec<El> {
+    let lang = on.lang;
     let waits = card::waiting(&s.shell).len();
     [
-        (Page::Chat, words::CHAT, &icons::CHAT),
-        (Page::Needs, words::NEEDS_YOU, &icons::NEEDS),
-        (Page::Setup, words::SET_UP, &icons::SET_UP),
+        (Page::Chat, lang.text(words::CHAT), &icons::CHAT),
+        (Page::Needs, lang.text(words::NEEDS_YOU), &icons::NEEDS),
+        (Page::Setup, lang.text(words::SET_UP), &icons::SET_UP),
     ]
     .into_iter()
     .map(|(page, name, icon)| {
@@ -245,6 +250,7 @@ fn pages(s: &Screen, on: &Ground, narrow: bool) -> Vec<El> {
 }
 
 fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_here: bool, narrow: bool) -> El {
+    let lang = on.lang;
     let (ground, ink) = if is_here {
         (on.pressed(on.paper), on.ink)
     } else {
@@ -259,7 +265,7 @@ fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_
             .fill(on.wait)
             .child(strong(count.to_string(), on.on_wait))
     });
-    let says = if count > 0 { words::needs(count) } else { name.into() };
+    let says = if count > 0 { lang.needs(count) } else { name.into() };
     let mut entry = row()
         .role("button")
         .label(says)
@@ -276,7 +282,11 @@ fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_
         entry = entry.current(Current::Page);
     }
     let name = text(name)
-        .font(if is_here { look::strong(look::TEXT) } else { look::TEXT })
+        .font(if is_here {
+            look::strong(look::SMALL)
+        } else {
+            look::SMALL
+        })
         .color(ink);
     if narrow {
         entry.gap(6.0).child(name).children(number)
@@ -322,6 +332,7 @@ fn does(chat: &Chat) -> Option<Does> {
 
 /// The chats, the newest first. Those that `waja` does not know yet are newer than all others.
 fn entries(s: &Screen) -> Vec<Entry> {
+    let lang = s.shell.settings().language;
     let shown = s
         .shell
         .shown()
@@ -331,9 +342,13 @@ fn entries(s: &Screen) -> Vec<Entry> {
         id: chat.id.clone(),
         slot: Some(chat.slot),
         title: if chat.is_blank() && !chat.compose.files.is_empty() {
-            format!("ฉบับร่าง · {} ไฟล์", chat.compose.files.len())
+            if lang.english() {
+                format!("Draft · {} files", chat.compose.files.len())
+            } else {
+                format!("ฉบับร่าง · {} ไฟล์", chat.compose.files.len())
+            }
         } else {
-            card::title(chat)
+            card::title(lang, chat)
         },
         does: does(chat),
         is_shown: shown == Some(chat.slot),
@@ -346,7 +361,7 @@ fn entries(s: &Screen) -> Vec<Entry> {
             id: Some(item.id.clone()),
             slot: None,
             title: if item.title.trim().is_empty() {
-                words::NEW_CHAT.into()
+                lang.text(words::NEW_CHAT).into()
             } else {
                 item.title.clone()
             },
@@ -370,6 +385,7 @@ pub fn shown_row(s: &Screen) -> Option<(usize, String)> {
 }
 
 fn list(s: &Screen, on: &Ground, dark: bool) -> El {
+    let lang = on.lang;
     let entries: Rc<[Entry]> = entries(s).into();
     let shown = entries
         .iter()
@@ -380,7 +396,7 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
     let rows = col()
         .key("chats")
         .role("listbox")
-        .label(words::CHATS)
+        .label(lang.text(words::CHATS))
         .w_full()
         .focus_group()
         .growth(GrowthSpec::default())
@@ -426,7 +442,7 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry) -> El {
         on.paper
     };
     let title = text(&entry.title)
-        .font(look::TEXT)
+        .font(look::SMALL)
         .color(on.ink)
         .truncate_middle()
         .help_when_truncated(parts::loose(&entry.title))
@@ -482,11 +498,12 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry) -> El {
 
 /// What a chat does, in a word with its mark. The colour never says it alone.
 fn sign(on: &Ground, does: Does) -> El {
+    let lang = on.lang;
     let dot = |colour: Color| el().size(8.0, 8.0).radius(4.0).fill(colour);
     let (mark, says) = match does {
-        Does::Waits => (dot(on.wait), words::NEEDS_YOU),
-        Does::Works => (dot(on.ink), words::WORKS),
-        Does::InTerminal => (dot(on.mute), words::IN_TERMINAL),
+        Does::Waits => (dot(on.wait), lang.text(words::NEEDS_YOU)),
+        Does::Works => (dot(on.ink), lang.text(words::WORKS)),
+        Does::InTerminal => (dot(on.mute), lang.text(words::IN_TERMINAL)),
     };
     let colour = if does == Does::InTerminal {
         look::toward(on.mute, on.ink, 0.4)

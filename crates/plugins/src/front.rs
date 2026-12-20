@@ -227,7 +227,13 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             if text.trim().is_empty() {
                 return Err(Error::Runtime("The message is empty".into()));
             }
-            if text.starts_with("@ทีม ") && (kernel::busy(app) || turns::waiting(app)) {
+            if (text.starts_with("@ทีม ") || text.starts_with("@team ")) && (kernel::busy(app) || turns::waiting(app))
+            {
+                if text.starts_with("@team ") {
+                    return Err(Error::Runtime(
+                        "Wait for the current task to finish before starting a team.".into(),
+                    ));
+                }
                 return Err(Error::Runtime("รอให้งานปัจจุบันจบก่อนส่งงานให้ทีม".into()));
             }
             if !kernel::busy(app) {

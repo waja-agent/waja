@@ -5,6 +5,7 @@ use waja_protocol::{self as protocol, Allow, Reason, StepState};
 
 use crate::chat::{Ask, Chat, Item, Sent, Slot, Trouble, Work};
 use crate::island::Island;
+use crate::language::Language;
 use crate::shell::{Shell, Step};
 use crate::words;
 
@@ -158,6 +159,7 @@ impl Card {
 
 /// What `shown` tells at `now`. Folders below `home` are written with `~`.
 pub fn card(shell: &Shell, shown: &Island, home: &str, now: f64) -> Card {
+    let lang = shell.settings().language;
     let card = match *shown {
         Island::Rest => None,
         Island::Compact => Some(compact(shell, now)),
@@ -167,7 +169,7 @@ pub fn card(shell: &Shell, shown: &Island, home: &str, now: f64) -> Card {
         Island::Act { slot } => shell.chat(slot).map(|chat| Card::Act(act(shell, chat, now))),
         Island::Ask { slot, ask } => shell.chat(slot).and_then(|chat| {
             let named = shell.island_chat(now) != Some(slot);
-            question(chat, ask, home, named).map(Card::Ask)
+            question(lang, chat, ask, home, named).map(Card::Ask)
         }),
         Island::Say { slot } => shell.chat(slot).map(|chat| Card::Say(said(shell, chat, now))),
         Island::Panel => Some(Card::Panel(panel(shell, home, now))),
@@ -177,9 +179,9 @@ pub fn card(shell: &Shell, shown: &Island, home: &str, now: f64) -> Card {
 
 // ---- work ----
 
-pub(crate) fn title(chat: &Chat) -> String {
+pub(crate) fn title(lang: Language, chat: &Chat) -> String {
     if chat.title.trim().is_empty() {
-        words::NEW_CHAT.into()
+        lang.text(words::NEW_CHAT).into()
     } else {
         chat.title.clone()
     }
@@ -202,22 +204,24 @@ pub(crate) fn waiting(shell: &Shell) -> Vec<(&Chat, &Ask)> {
 }
 
 fn compact(shell: &Shell, now: f64) -> Card {
+    let lang = shell.settings().language;
     let waits = waiting(shell).len();
     if waits > 0 {
-        let says = words::waits(waits);
+        let says = lang.waits(waits);
         return Card::Compact { says, waits: true };
     }
     let works: Vec<&Chat> = shell.chats().iter().filter(|chat| chat.works()).collect();
     let says = match works[..] {
-        [chat] => time(chat, now, true),
-        _ => words::works(works.len()),
+        [chat] => time(lang, chat, now, true),
+        _ => lang.works(works.len()),
     };
     Card::Compact { says, waits: false }
 }
 
 fn working(shell: &Shell, now: f64) -> Vec<Working> {
+    let lang = shell.settings().language;
     let chats = shell.chats().iter().filter(|chat| chat.works());
-    chats.map(|chat| work(chat, now)).collect()
+    chats.map(|chat| work(lang, chat, now)).collect()
 }
 
 /// Whether a question of it waits for the user.
@@ -231,27 +235,27 @@ pub(crate) fn asks_for(chat: &Chat, step: u64) -> bool {
     open.any(|ask| ask.what.step == Some(step))
 }
 
-fn work(chat: &Chat, now: f64) -> Working {
+fn work(lang: Language, chat: &Chat, now: f64) -> Working {
     let waits = waits(chat);
     Working {
         slot: chat.slot,
-        title: title(chat),
-        doing: doing(chat),
+        title: title(lang, chat),
+        doing: doing(lang, chat),
         waits,
         stuck: !waits && matches!(chat.work, Work::Busy { waiting: Some(_), .. }),
-        time: time(chat, now, false),
+        time: time(lang, chat, now, false),
         stops: matches!(chat.work, Work::Busy { .. }),
     }
 }
 
 /// What a chat that works does now.
-pub(crate) fn doing(chat: &Chat) -> String {
+pub(crate) fn doing(lang: Language, chat: &Chat) -> String {
     match &chat.work {
-        Work::Stopping => words::STOPS.into(),
-        _ if waits(chat) => words::NEEDS_YOU.into(),
-        Work::Idle => words::STARTS.into(),
-        Work::Busy { waiting: Some(why), .. } => provider_waits(why),
-        Work::Busy { now, .. } if now.trim().is_empty() => words::THINKS.into(),
+        Work::Stopping => lang.text(words::STOPS).into(),
+        _ if waits(chat) => lang.text(words::NEEDS_YOU).into(),
+        Work::Idle => lang.text(words::STARTS).into(),
+        Work::Busy { waiting: Some(why), .. } => provider_waits(lang, why),
+        Work::Busy { now, .. } if now.trim().is_empty() => lang.text(words::THINKS).into(),
         Work::Busy { now, .. } => line(now),
     }
 }
@@ -259,20 +263,24 @@ pub(crate) fn doing(chat: &Chat) -> String {
 /// How long the work of a chat has taken. It is a number that goes up with each whole second of the
 /// clock, so that everything that is shown changes at the same time. `short` leaves the minutes of
 /// more than an hour out.
-fn time(chat: &Chat, now: f64, short: bool) -> String {
+fn time(lang: Language, chat: &Chat, now: f64, short: bool) -> String {
     let Work::Busy { since, .. } = chat.work else {
         return String::new();
     };
     let seconds = (now - since).clamp(0.0, 1e9) as u64;
     match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
         (0, minutes, seconds) => format!("{minutes}:{seconds:02}"),
-        (hours, _, _) if short => format!("{hours} {}", words::HOURS),
-        (hours, minutes, _) => format!("{hours} {} {minutes} {}", words::HOURS, words::MINUTES),
+        (hours, _, _) if short => format!("{hours} {}", lang.text(words::HOURS)),
+        (hours, minutes, _) => format!(
+            "{hours} {} {minutes} {}",
+            lang.text(words::HOURS),
+            lang.text(words::MINUTES)
+        ),
     }
 }
 
-fn provider_waits(why: &str) -> String {
-    format!("{} {}", words::PROVIDER_WAITS, line(why))
+fn provider_waits(lang: Language, why: &str) -> String {
+    format!("{} {}", lang.text(words::PROVIDER_WAITS), line(why))
 }
 
 /// A text as one line.
@@ -282,6 +290,7 @@ fn line(text: &str) -> String {
 }
 
 fn act(shell: &Shell, chat: &Chat, now: f64) -> Act {
+    let lang = shell.settings().language;
     let (steps, waiting) = match &chat.work {
         Work::Busy { steps, waiting, .. } => (*steps, waiting.as_deref()),
         _ => (0, None),
@@ -293,20 +302,20 @@ fn act(shell: &Shell, chat: &Chat, now: f64) -> Act {
     let mut lines: Vec<(String, Mark)> = last.take(LAST.min(steps as usize)).collect();
     lines.reverse();
     if let Some(why) = waiting {
-        lines.push((provider_waits(why), Mark::Waits));
+        lines.push((provider_waits(lang, why), Mark::Waits));
     } else if chat.work == Work::Stopping {
-        lines.push((words::STOPS.into(), Mark::Runs));
+        lines.push((lang.text(words::STOPS).into(), Mark::Runs));
     } else if !lines.iter().any(|(_, mark)| *mark == Mark::Runs) {
         let says = if steps == 0 && chat.work == Work::Idle {
-            words::STARTS
+            lang.text(words::STARTS)
         } else {
-            words::THINKS
+            lang.text(words::THINKS)
         };
         lines.push((says.into(), Mark::Runs));
     }
     lines.drain(..lines.len().saturating_sub(LAST));
     Act {
-        work: work(chat, now),
+        work: work(lang, chat, now),
         named: shell.island_chat(now) != Some(chat.slot),
         lines,
         steps,
@@ -325,7 +334,7 @@ fn mark(state: StepState) -> Mark {
 // ---- a question ----
 
 /// The question with the number `id`. It is `named` where it is seen without its chat.
-pub(crate) fn question(chat: &Chat, id: u64, home: &str, named: bool) -> Option<Question> {
+pub(crate) fn question(lang: Language, chat: &Chat, id: u64, home: &str, named: bool) -> Option<Question> {
     let ask = chat.asks.iter().find(|ask| ask.id == id)?;
     let flag = |name: &str| ask.what.args.get(name).and_then(|value| value.as_bool()) == Some(true);
     let notes = [("reset", words::NOTE_RESET), ("background", words::NOTE_BACKGROUND)];
@@ -348,11 +357,11 @@ pub(crate) fn question(chat: &Chat, id: u64, home: &str, named: bool) -> Option<
             .member
             .and_then(|member| {
                 chat.items.iter().rev().find_map(|item| match item {
-                    Item::Step { id, text, .. } if *id == member => Some(format!("{text} · {}", title(chat))),
+                    Item::Step { id, text, .. } if *id == member => Some(format!("{text} · {}", title(lang, chat))),
                     _ => None,
                 })
             })
-            .or_else(|| named.then(|| title(chat))),
+            .or_else(|| named.then(|| title(lang, chat))),
         // a reason that this version does not know may be one that is asked about each time
         whole_turn: !matches!(ask.what.reason, Reason::Secret | Reason::Unknown),
         open: ask.answered.is_none() && matches!(chat.work, Work::Busy { .. }),
@@ -410,41 +419,54 @@ pub(crate) struct Failed {
 }
 
 /// Why the last turn of a chat did not come to its end, if it did not.
-pub(crate) fn failed(chat: &Chat) -> Option<Failed> {
+pub(crate) fn failed(lang: Language, chat: &Chat) -> Option<Failed> {
     let go_on = |name| chat.broken.then_some((name, Again::GoOn));
     let (head, text, again) = match &chat.trouble {
-        Some(Trouble::Died) => (words::BROKE, words::DIED.into(), go_on(words::GO_ON).or(lost(chat))),
-        Some(Trouble::Said(why)) => (words::FAILED, why.trim().into(), go_on(words::AGAIN).or(lost(chat))),
-        Some(Trouble::OpenElsewhere) => (words::FAILED, words::OPEN_ELSEWHERE.into(), None),
-        None if chat.broken => (words::BROKE, words::INTERRUPTED.into(), go_on(words::GO_ON)),
+        Some(Trouble::Died) => (
+            lang.text(words::BROKE),
+            lang.text(words::DIED).into(),
+            go_on(lang.text(words::GO_ON)).or(lost(lang, chat)),
+        ),
+        Some(Trouble::Said(why)) => (
+            lang.text(words::FAILED),
+            why.trim().into(),
+            go_on(lang.text(words::AGAIN)).or(lost(lang, chat)),
+        ),
+        Some(Trouble::OpenElsewhere) => (lang.text(words::FAILED), lang.text(words::OPEN_ELSEWHERE).into(), None),
+        None if chat.broken => (
+            lang.text(words::BROKE),
+            lang.text(words::INTERRUPTED).into(),
+            go_on(lang.text(words::GO_ON)),
+        ),
         None => return None,
     };
     Some(Failed { head, text, again })
 }
 
 /// The first of the messages that were lost with the last turn, at the end of the list.
-fn lost(chat: &Chat) -> Option<(&'static str, Again)> {
+fn lost(lang: Language, chat: &Chat) -> Option<(&'static str, Again)> {
     let lost = chat.items.iter().rev().map_while(|item| match item {
         Item::User {
             id, state: Sent::Lost, ..
         } => Some(*id),
         _ => None,
     });
-    lost.last().map(|id| (words::AGAIN, Again::Message(id)))
+    lost.last().map(|id| (lang.text(words::AGAIN), Again::Message(id)))
 }
 
 fn said(shell: &Shell, chat: &Chat, now: f64) -> Said {
-    let failed = failed(chat);
-    let lost = lost(chat);
+    let lang = shell.settings().language;
+    let failed = failed(lang, chat);
+    let lost = lost(lang, chat);
     let good = failed.is_none() && lost.is_none();
     let (head, text, again) = match failed {
         Some(failed) => (failed.head, failed.text, failed.again),
-        None if lost.is_some() => (words::FAILED, words::NOT_SENT.into(), lost),
-        None => (words::DONE, answer(chat), None),
+        None if lost.is_some() => (lang.text(words::FAILED), lang.text(words::NOT_SENT).into(), lost),
+        None => (lang.text(words::DONE), answer(lang, chat), None),
     };
     Said {
         slot: chat.slot,
-        title: title(chat),
+        title: title(lang, chat),
         named: shell.island_chat(now) != Some(chat.slot),
         good,
         head,
@@ -454,13 +476,13 @@ fn said(shell: &Shell, chat: &Chat, now: f64) -> Said {
 }
 
 /// The last thing that the model said.
-fn answer(chat: &Chat) -> String {
+fn answer(lang: Language, chat: &Chat) -> String {
     let last = chat.items.iter().rev().find_map(|item| match item {
         Item::Assistant { text, .. } => Some(plain(text)),
         _ => None,
     });
     let last = last.filter(|text| !text.is_empty());
-    last.unwrap_or_else(|| words::DONE_WITHOUT_WORDS.into())
+    last.unwrap_or_else(|| lang.text(words::DONE_WITHOUT_WORDS).into())
 }
 
 /// The words of a text in markdown, without its marks. Whoever wants to see it whole opens the chat.
@@ -507,22 +529,23 @@ fn without_addresses(line: &str) -> String {
 // ---- the panel ----
 
 fn panel(shell: &Shell, home: &str, now: f64) -> Panel {
+    let lang = shell.settings().language;
     let chat = shell.island_chat(now).and_then(|slot| shell.chat(slot));
     let folder = chat.map_or(&shell.settings().folder, |chat| &chat.cwd);
     let all = waiting(shell);
     let waits = all.iter().take(LAST).map(|(chat, ask)| Waits {
         ask: ask.id,
-        title: title(chat),
+        title: title(lang, chat),
         text: row(ask),
     });
     let works = shell.chats().iter().filter(|chat| chat.works() && !self::waits(chat));
     Panel {
-        title: chat.map_or_else(|| words::NEW_CHAT.into(), title),
+        title: chat.map_or_else(|| lang.text(words::NEW_CHAT).into(), |chat| title(lang, chat)),
         folder: tilde(folder, home),
         new: chat.is_none_or(|chat| chat.items.is_empty() && chat.id.is_none()),
         queues: chat.is_some_and(Chat::works),
         missing: missing(shell),
-        works: works.map(|chat| work(chat, now)).collect(),
+        works: works.map(|chat| work(lang, chat, now)).collect(),
         waits: waits.collect(),
         more: all.len().saturating_sub(LAST),
     }
@@ -530,13 +553,21 @@ fn panel(shell: &Shell, home: &str, now: f64) -> Panel {
 
 /// Why nothing can be sent yet.
 fn missing(shell: &Shell) -> Option<String> {
+    let lang = shell.settings().language;
     let Some(setup) = shell.setup() else {
         return shell.setup_note().map(str::to_string);
     };
     let step = shell.missing()?;
     // a provider is there, and cannot be used as it is
     let half = step == Step::Provider && !setup.provider.is_empty();
-    Some(if half { words::NOT_READY } else { lacks(step) }.into())
+    Some(
+        if half {
+            lang.text(words::NOT_READY)
+        } else {
+            lang.text(lacks(step))
+        }
+        .into(),
+    )
 }
 
 /// That a step of the setup is still to be done.

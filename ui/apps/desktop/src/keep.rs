@@ -10,6 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use waja_app::language::Language;
 use waja_app::shell::{Places, Settings};
 
 use crate::screen::Frame;
@@ -48,6 +49,11 @@ pub fn read(path: &Path, folder: &str) -> Kept {
     let sides = ["x", "y", "width", "height"].map(|side| all["window"][side].as_f64());
     Kept {
         settings: Settings {
+            language: if all["language"] == "th" {
+                Language::Thai
+            } else {
+                Language::English
+            },
             folder: own.unwrap_or(folder).into(),
             every: all["every"] == true,
             made,
@@ -70,8 +76,13 @@ fn is_there(folder: &str) -> bool {
 
 /// Puts it into the file, whole or not at all. Only the user can read it.
 pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
-    let Settings { folder, every, made } = &kept.settings;
-    let mut all = json!({ "folder": folder, "every": every, "made": made });
+    let Settings {
+        folder,
+        every,
+        made,
+        language,
+    } = &kept.settings;
+    let mut all = json!({ "language":language.code(), "folder": folder, "every": every, "made": made });
     if !kept.places.is_empty() {
         all["places"] = json!(kept.places);
     }

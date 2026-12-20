@@ -45,6 +45,7 @@ fn kept(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
 
 fn begin(s: &mut Screen, chats: Vec<ChatItem>) -> Play<'_> {
     let settings = Settings {
+        language: crate::language::Language::Thai,
         folder: FOLDER.into(),
         every: false,
         made: true,
@@ -515,6 +516,7 @@ const MODELS: &str = r#"{"models":["anthropic/claude-haiku-5-5","anthropic/claud
 /// The page of the setup, when so much is done. The provider answers with its models, or with an error.
 fn set_up<'a>(s: &'a mut Screen, done: Done, models: Option<Result<&str, &str>>) -> Play<'a> {
     let settings = Settings {
+        language: crate::language::Language::Thai,
         folder: FOLDER.into(),
         every: false,
         made: done >= Done::Folder,

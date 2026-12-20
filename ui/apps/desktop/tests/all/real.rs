@@ -342,6 +342,7 @@ impl App<'_> {
     fn new(machine: &Machine) -> App<'_> {
         let (sends, events) = mpsc::channel();
         let settings = Settings {
+            language: waja_app::language::Language::Thai,
             folder: machine.work(),
             every: false,
             made: true,
@@ -580,6 +581,7 @@ impl Whole {
     fn new(machine: &Machine) -> Whole {
         let home = machine.folder.0.display().to_string();
         let settings = Settings {
+            language: waja_app::language::Language::Thai,
             folder: format!("{home}/Waja"),
             every: false,
             made: false,

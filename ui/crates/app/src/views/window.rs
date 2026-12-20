@@ -111,6 +111,7 @@ impl Default for Screen {
     /// Before the program that hosts it has told anything.
     fn default() -> Screen {
         let settings = Settings {
+            language: crate::language::Language::English,
             folder: String::new(),
             every: false,
             made: false,
@@ -251,12 +252,14 @@ pub fn picture_size(scene: &str) -> (f32, f32) {
 impl Screen {
     /// `home` is the folder that is written as `~`.
     pub fn new(shell: Shell, home: String, host: Option<Box<dyn Host>>) -> Screen {
+        let mut look = Looks::default();
+        look.set_language(shell.settings().language);
         Screen {
             studio: Default::default(),
             native_title: false,
             voice: super::voice::Voice::default(),
             shell,
-            look: Looks::default(),
+            look,
             picture: Picture::None,
             host,
             shortcut: None,
@@ -331,6 +334,7 @@ impl Screen {
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
         }
+        self.look.set_language(self.shell.settings().language);
         if let Some(slot) = done
             && self.voice.settings.reply
             && !self.voice.active()
@@ -377,25 +381,31 @@ impl Screen {
 
     /// The system did not open an address.
     pub fn link_not_opened(&mut self) {
-        self.note = Some(words::LINK_NOT_OPENED.into());
+        let lang = self.shell.settings().language;
+        self.note = Some(lang.text(words::LINK_NOT_OPENED).into());
     }
 
     fn failed(&self, slot: Slot) -> Option<String> {
-        let failed = card::failed(self.shell.chat(slot)?)?;
+        let failed = card::failed(self.shell.settings().language, self.shell.chat(slot)?)?;
         Some(format!("{} {}", failed.head, failed.text))
     }
 
     /// What a screen reader is told when something new has come: whole answers, questions and ends that
     /// were not good, each once. The island tells what belongs to it.
     fn news(&self, slot: Slot, news: News, failed: Option<String>) -> Option<String> {
+        let lang = self.shell.settings().language;
         let chat = self.shell.chat(slot).filter(|chat| chat.from == From::Window)?;
         let seen = self.shell.page() == Page::Chat && self.shell.shown() == Some(slot);
         match news {
             News::Answer(text) if seen => Some(card::plain(&text)).filter(|text| !text.is_empty()),
             News::Question => {
-                let question = card::question(chat, chat.asks.last()?.id, &self.home, true)?;
+                let question = card::question(lang, chat, chat.asks.last()?.id, &self.home, true)?;
                 let title = question.title.unwrap_or_default();
-                Some(format!("{}: {title} {}", words::NEEDS_YOU, question.reason))
+                Some(format!(
+                    "{}: {title} {}",
+                    lang.text(words::NEEDS_YOU),
+                    lang.text(question.reason)
+                ))
             }
             News::Other if seen => self.failed(slot).filter(|now| failed.as_ref() != Some(now)),
             _ => None,
@@ -439,10 +449,11 @@ impl Screen {
     /// Opens an address. Whoever sees it has been shown where it leads. A screen reader says only the
     /// words of a link, so its first press tells the address, and the second one opens it.
     pub(super) fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        let lang = self.shell.settings().language;
         let heard = tx.press_point().is_none() && !tx.by_keys();
         if heard && self.told.as_deref() != Some(url) {
             self.told = Some(url.into());
-            tx.announce(words::link_goes(&link::shown(url)), LiveRegion::Assertive);
+            tx.announce(lang.link_goes(&link::shown(url)), LiveRegion::Assertive);
             return;
         }
         self.told = None;
@@ -653,7 +664,6 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The program of the window, for the desktop and the web to run.
 pub fn spec() -> AppSpec<Screen> {
-    rune::set_labels(words::of_rune);
     AppSpec {
         min_size: Some(SMALLEST),
         scenes: SCENES,

@@ -7,7 +7,8 @@ struct Blocked: LocalizedError {
 }
 
 enum Mode: String, CaseIterable {
-    case practice = "ฝึกใช้งาน"
+    case practice = "Practice"
+    var title: String { self == .practice ? localized("Practice", "ฝึกใช้งาน") : rawValue }
     case local = "Local OCR"
     case single = "Single"
     case dual = "Dual"
@@ -18,15 +19,15 @@ enum Action: String, Codable {
     case click, double, drag, point, type, key, scroll, done, stop
     var title: String {
         switch self {
-        case .click: return "คลิก"
-        case .double: return "ดับเบิลคลิก"
-        case .drag: return "ลาก"
-        case .point: return "ชี้"
-        case .type: return "พิมพ์"
-        case .key: return "กด"
-        case .scroll: return "เลื่อน"
-        case .done: return "เสร็จ"
-        case .stop: return "หยุด"
+        case .click: return localized("Click", "คลิก")
+        case .double: return localized("Double click", "ดับเบิลคลิก")
+        case .drag: return localized("Drag", "ลาก")
+        case .point: return localized("Point", "ชี้")
+        case .type: return localized("Type", "พิมพ์")
+        case .key: return localized("Press", "กด")
+        case .scroll: return localized("Scroll", "เลื่อน")
+        case .done: return localized("Done", "เสร็จ")
+        case .stop: return localized("Stop", "หยุด")
         }
     }
 }
@@ -39,7 +40,8 @@ struct Step: Decodable {
     var x: Int?, y: Int?, endX: Int?, endY: Int?
 
     func validated() throws -> Self {
-        let problem = Blocked("ตรวจเป้าหมายไม่ได้ ลองระบุให้ชัดเจนขึ้น")
+        let problem = Blocked(
+            localized("Could not verify the target. Try a more specific name.", "ตรวจเป้าหมายไม่ได้ ลองระบุให้ชัดเจนขึ้น"))
         guard !label.isEmpty, label.count <= 240,
             !label.unicodeScalars.contains(where: {
                 CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
@@ -55,7 +57,11 @@ struct Step: Decodable {
                 !text.unicodeScalars.contains(where: {
                     CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)
                 })
-            else { throw Blocked("รองรับข้อความบรรทัดเดียว ไม่เกิน 240 ตัวอักษร") }
+            else {
+                throw Blocked(
+                    localized(
+                        "Use a single line of up to 240 characters.", "รองรับข้อความบรรทัดเดียว ไม่เกิน 240 ตัวอักษร"))
+            }
         case .key:
             guard Self.keys.contains(text ?? "") else { throw problem }
         case .scroll:
@@ -123,16 +129,23 @@ enum Local {
             if disagrees {
                 // An exact, unique literal may resolve one wrong location, but must always be reviewed.
                 guard second == nil || direct.matches(proposed) || second.map(direct.matches) == true else {
-                    throw Blocked("ตำแหน่งไม่ตรงกับข้อความที่พบ เลือกพื้นที่ใหม่")
+                    throw Blocked(
+                        localized(
+                            "Position does not match the text. Select another region.",
+                            "ตำแหน่งไม่ตรงกับข้อความที่พบ เลือกพื้นที่ใหม่"))
                 }
                 guard second == nil || second?.action == direct.action else {
-                    throw Blocked("สองคำตอบเสนอคนละการกระทำ")
+                    throw Blocked(
+                        localized("The two models suggested different actions.", "สองคำตอบเสนอคนละการกระทำ"))
                 }
                 return (direct, true)
             }
         }
         if let second, !proposed.matches(second) {
-            throw Blocked("สองคำตอบไม่ตรงกัน ลองระบุเป้าหมายหรือเลือกพื้นที่ให้แคบลง")
+            throw Blocked(
+                localized(
+                    "The models disagree. Specify the target or narrow the region.",
+                    "สองคำตอบไม่ตรงกัน ลองระบุเป้าหมายหรือเลือกพื้นที่ให้แคบลง"))
         }
         return (proposed, false)
     }
@@ -153,7 +166,7 @@ enum Local {
             (.type, ["type ", "พิมพ์"]), (.key, ["press ", "กดปุ่ม", "กด "]), (.scroll, ["scroll ", "เลื่อน"]),
         ]
         if ["find", "ค้นหา"].contains(command.lowercased()) {
-            return Step(action: .key, label: "ค้นหา", text: "find")
+            return Step(action: .key, label: localized("Find", "ค้นหา"), text: "find")
         }
         var verb = Action.click
         var value = command
@@ -164,7 +177,7 @@ enum Local {
                 break
             }
         }
-        guard !value.isEmpty else { throw Blocked("ระบุชื่อปุ่มหรือข้อความ") }
+        guard !value.isEmpty else { throw Blocked(localized("Specify a button or text.", "ระบุชื่อปุ่มหรือข้อความ")) }
         if [.key, .type, .scroll].contains(verb) {
             if verb == .type && value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2 {
                 value = String(value.dropFirst().dropLast())
@@ -183,7 +196,12 @@ enum Local {
             let found = targets.filter { $0.label.localizedCaseInsensitiveCompare(term) == .orderedSame }
             guard found.count == 1 else {
                 throw Blocked(
-                    found.isEmpty ? "ไม่พบ “\(term)” ลองเลือกพื้นที่ใหม่" : "พบ “\(term)” หลายจุด เลือกพื้นที่ให้แคบลง")
+                    found.isEmpty
+                        ? localized(
+                            "Could not find “\(term)”. Try another region.", "ไม่พบ “\(term)” ลองเลือกพื้นที่ใหม่")
+                        : localized(
+                            "Several matches for “\(term)”. Narrow the region.",
+                            "พบ “\(term)” หลายจุด เลือกพื้นที่ให้แคบลง"))
             }
             return found[0]
         }
@@ -196,7 +214,7 @@ enum Local {
         let first = try find(names[0])
         var step = Step(action: verb, label: value, x: first.x, y: first.y)
         if verb == .drag {
-            guard names.count == 2 else { throw Blocked("ลองใช้ ลาก A ไป B") }
+            guard names.count == 2 else { throw Blocked(localized("Try “Drag A to B”", "ลองใช้ ลาก A ไป B")) }
             let last = try find(names[1])
             step.endX = last.x
             step.endY = last.y

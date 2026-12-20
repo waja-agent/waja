@@ -169,6 +169,7 @@ static BOOL addressShortcut(NSEvent *event) {
 }
 
 @implementation WajaBrowser {
+    BOOL _thai;
     NSView *_page;
     NSTextField *_notice;
     NSButton *_back, *_forward, *_reload, *_external;
@@ -189,13 +190,17 @@ static BOOL addressShortcut(NSEvent *event) {
 
 - (instancetype)initWithFrame:(NSRect)rect {
     if (!(self = [super initWithFrame:rect])) return nil;
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Waja/settings.json"];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    id settings = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    _thai = [settings isKindOfClass:NSDictionary.class] && [@"th" isEqual:settings[@"language"]];
     self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     _page = [NSView new];
     _page.hidden = YES;
     _address = [NSTextField textFieldWithString:@""];
-    _address.placeholderString = @"https:// หรือ http://localhost";
-    _address.accessibilityLabel = @"ที่อยู่เว็บ";
+    _address.placeholderString = (_thai ? @"https:// หรือ http://localhost" : @"https:// or http://localhost");
+    _address.accessibilityLabel = (_thai ? @"ที่อยู่เว็บ" : @"Web address");
     _address.bezelStyle = NSTextFieldRoundedBezel;
     _address.usesSingleLineMode = YES;
     _address.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -203,15 +208,15 @@ static BOOL addressShortcut(NSEvent *event) {
     _address.action = @selector(visit:);
     _address.cell.sendsActionOnEndEditing = NO;
     [_address setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
-    _back = [self button:@"chevron.left" label:@"ย้อนกลับ" action:@selector(back:)];
-    _forward = [self button:@"chevron.right" label:@"ไปข้างหน้า" action:@selector(forward:)];
-    _reload = [self button:@"arrow.clockwise" label:@"โหลดใหม่" action:@selector(reload:)];
-    _external = [self button:@"arrow.up.right.square" label:@"เปิดในเบราว์เซอร์ของเครื่อง" action:@selector(external:)];
-    NSButton *paste = [self button:@"doc.on.clipboard" label:@"วางที่อยู่เว็บ" action:@selector(pasteAddress:)];
+    _back = [self button:@"chevron.left" label:(_thai ? @"ย้อนกลับ" : @"Back") action:@selector(back:)];
+    _forward = [self button:@"chevron.right" label:(_thai ? @"ไปข้างหน้า" : @"Forward") action:@selector(forward:)];
+    _reload = [self button:@"arrow.clockwise" label:(_thai ? @"โหลดใหม่" : @"Reload") action:@selector(reload:)];
+    _external = [self button:@"arrow.up.right.square" label:(_thai ? @"เปิดในเบราว์เซอร์ของเครื่อง" : @"Open in default browser") action:@selector(external:)];
+    NSButton *paste = [self button:@"doc.on.clipboard" label:(_thai ? @"วางที่อยู่เว็บ" : @"Paste web address") action:@selector(pasteAddress:)];
     NSStackView *bar = [NSStackView stackViewWithViews:@[_back,_forward,_reload,_address,paste,_external]];
     bar.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     bar.spacing = 6;
-    _notice = [NSTextField wrappingLabelWithString:@"ใส่ที่อยู่เว็บแล้วกด Enter เพื่อเปิดที่นี่"];
+    _notice = [NSTextField wrappingLabelWithString:(_thai ? @"ใส่ที่อยู่เว็บแล้วกด Enter เพื่อเปิดที่นี่" : @"Enter a web address and press Return")];
     _notice.textColor = NSColor.secondaryLabelColor;
     _notice.alignment = NSTextAlignmentCenter;
     for (NSView *v in @[bar,_page,_notice]) {
@@ -269,7 +274,7 @@ static BOOL addressShortcut(NSEvent *event) {
     NSString *value = [_address.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSURL *url = [NSURL URLWithString:value];
     if (!webURL(url) || value.length > 2000 || [value containsString:@"\\"]) {
-        _notice.stringValue = @"กรอกที่อยู่แบบ https:// หรือ http:// ให้ครบ";
+        _notice.stringValue = (_thai ? @"กรอกที่อยู่แบบ https:// หรือ http:// ให้ครบ" : @"Enter a full https:// or http:// address");
         _notice.hidden = NO;
         _page.hidden = YES;
         return;
@@ -277,7 +282,7 @@ static BOOL addressShortcut(NSEvent *event) {
     [self.window makeFirstResponder:nil];
     _page.hidden = NO;
     _notice.hidden = _browser != NULL;
-    _notice.stringValue = @"กำลังเปิด Chromium…";
+    _notice.stringValue = (_thai ? @"กำลังเปิด Chromium…" : @"Opening Chromium…");
     __attribute__((objc_precise_lifetime)) NSMutableData *storage = [NSMutableData data];
     cef_string_t address = borrowed(storage,url.absoluteString);
     if (_browser) {
@@ -296,7 +301,7 @@ static BOOL addressShortcut(NSEvent *event) {
         _browser = create(&window,&client,&address,&settings,NULL,NULL);
     }
     if (!_browser) {
-        _notice.stringValue = @"เปิด Chromium ไม่สำเร็จ";
+        _notice.stringValue = (_thai ? @"เปิด Chromium ไม่สำเร็จ" : @"Could not open Chromium");
         _notice.hidden = NO;
         _page.hidden = YES;
         return;

@@ -33,6 +33,7 @@ const TITLE: usize = 80;
 /// among it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    pub language: crate::language::Language,
     /// The folder of a new chat, and of every command that belongs to no chat.
     pub folder: String,
     /// Whether `waja` asks before every step, not only before one that may change something.
@@ -602,6 +603,7 @@ impl Shell {
                 self.makes = Some(path.clone());
                 way.effects.push(Effect::MakeFolder { path });
             }
+            Action::SetLanguage(language) => self.settings.language = language,
             Action::SetEvery { every } => self.settings.every = every,
             Action::OpenLink { url } => {
                 if link::opens(&url) {

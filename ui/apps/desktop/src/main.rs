@@ -46,6 +46,8 @@ fn main() {
             .unwrap_or(Path::new(""))
             .join("Helpers/waja-speech")
     };
+    let language = kept.settings.language;
+    tray::apply_language(language);
     let app = overlay::with_speech(
         kept,
         program.display().to_string(),
@@ -61,7 +63,7 @@ fn main() {
     if has_home {
         overlay::files(&handle, Files { settings, log });
     }
-    let _tray = tray::show(&handle); // it goes with this
+    overlay::enable_tray(&handle);
     let shell = PathBuf::from(of("SHELL").unwrap_or_else(|| "/bin/zsh".into()));
     let started = handle.clone();
     let begins = move || {

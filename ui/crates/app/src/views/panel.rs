@@ -45,6 +45,7 @@ pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool) -> El {
 }
 
 fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
+    let lang = on.lang;
     let select = |t, name, icon| {
         parts::button(on, if t == tab { Kind::First } else { Kind::Plain }, name)
             .small()
@@ -63,11 +64,11 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
         .w_full()
         .gap(6.)
         .items_center()
-        .child(select(Tab::Files, "ไฟล์", &icons::FOLDER))
-        .child(select(Tab::Browser, "เบราว์เซอร์", &icons::WORLD))
+        .child(select(Tab::Files, lang.text("ไฟล์"), &icons::FOLDER))
+        .child(select(Tab::Browser, lang.text("เบราว์เซอร์"), &icons::WORLD))
         .child(el().grow(1.))
         .child(
-            parts::button(on, Kind::Plain, "ปิดแผง")
+            parts::button(on, Kind::Plain, lang.text("ปิดแผง"))
                 .small()
                 .round(&icons::CLOSE)
                 .on_press(|s: &mut Screen| {
@@ -102,12 +103,13 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
 }
 
 fn files(s: &Screen, on: &Ground) -> El {
+    let lang = on.lang;
     let folder = s
         .shell
         .shown()
         .and_then(|slot| s.shell.chat(slot))
         .map_or(&s.shell.settings().folder, |c| &c.cwd);
-    let add = parts::button(on, Kind::Plain, "เลือกไฟล์")
+    let add = parts::button(on, Kind::Plain, lang.text("เลือกไฟล์"))
         .icon(&icons::NEW)
         .small()
         .on_press(|_: &mut Screen, tx: &mut Tx| {
@@ -153,7 +155,7 @@ fn files(s: &Screen, on: &Ground) -> El {
                     ),
             )
             .child(
-                parts::button(on, Kind::Plain, "เอาออกจากรายการ")
+                parts::button(on, Kind::Plain, lang.text("เอาออกจากรายการ"))
                     .small()
                     .round(&icons::CLOSE)
                     .on_press(move |s: &mut Screen| {
@@ -167,14 +169,14 @@ fn files(s: &Screen, on: &Ground) -> El {
         .h_full()
         .gap(12.)
         .scroll(ScrollSpec::default())
-        .child(strong("โฟลเดอร์ทำงาน", on.ink))
+        .child(strong(lang.text("โฟลเดอร์ทำงาน"), on.ink))
         .child(
             lines(parts::honest(&card::tilde(folder, &s.home)), on.ink)
                 .wrap_anywhere()
                 .selectable(true),
         )
         .child(add)
-        .child(lines("เลือกชื่อไฟล์เพื่อใส่พาธในข้อความก่อนส่ง", on.mute))
+        .child(lines(lang.text("เลือกชื่อไฟล์เพื่อใส่พาธในข้อความก่อนส่ง"), on.mute))
         .children(entries)
         .scroll_bar_styled(on.bar())
 }
@@ -190,28 +192,29 @@ fn launch(s: &mut Screen, tx: &mut Tx) {
 }
 
 fn browser(s: &Screen, on: &Ground) -> El {
+    let lang = on.lang;
     if let Some(view) = &s.studio.web {
         return el().key("web-content").w_full().h_full().native_view(view);
     }
     let url = s.studio.address.text.trim();
     let field = TextInput::new(&s.studio.address)
-        .label("ที่อยู่เว็บ")
+        .label(lang.text("ที่อยู่เว็บ"))
         .placeholder("https://")
         .width(None)
         .on_edit(|s: &mut Screen| -> &mut TextEdit { &mut s.studio.address })
         .on_submit(launch);
-    let open = parts::button(on, Kind::Plain, "เปิดในเบราว์เซอร์")
+    let open = parts::button(on, Kind::Plain, lang.text("เปิดในเบราว์เซอร์"))
         .small()
         .round(&icons::GROW)
         .off(!valid(url))
         .on_press(launch)
         .build();
     let note = if url.is_empty() {
-        "ใส่ URL แล้วกด Enter เพื่อเปิดในเบราว์เซอร์ของเครื่อง"
+        lang.text("ใส่ URL แล้วกด Enter เพื่อเปิดในเบราว์เซอร์ของเครื่อง")
     } else if valid(url) {
-        "เปิดด้วยเบราว์เซอร์ของเครื่อง"
+        lang.text("เปิดด้วยเบราว์เซอร์ของเครื่อง")
     } else {
-        "กรอกที่อยู่แบบ https:// หรือ http:// ให้ครบ"
+        lang.text("กรอกที่อยู่แบบ https:// หรือ http:// ให้ครบ")
     };
     col()
         .w_full()

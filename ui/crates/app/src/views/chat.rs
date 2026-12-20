@@ -30,6 +30,7 @@ pub fn log(slot: Slot) -> String {
 }
 
 pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool) -> El {
+    let lang = look.window.lang;
     let on = &look.window;
     let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
     let room = talk::margin(size.0);
@@ -38,12 +39,15 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool)
         && empty
         && size.1 >= 560.
         && chat.is_none_or(|c| {
-            !c.is_being_read() && card::failed(c).is_none() && !asks_for_trust(c) && s.shell.closed(c.slot).is_none()
+            !c.is_being_read()
+                && card::failed(lang, c).is_none()
+                && !asks_for_trust(c)
+                && s.shell.closed(c.slot).is_none()
         });
     let talk = match chat {
         _ if centered => el(),
-        Some(chat) if chat.is_being_read() => in_the_middle(small(words::IS_READ, on.mute)),
-        Some(chat) if !empty || card::failed(chat).is_some() => talk::talk(s, chat, on, dark, size),
+        Some(chat) if chat.is_being_read() => in_the_middle(small(lang.text(words::IS_READ), on.mute)),
+        Some(chat) if !empty || card::failed(lang, chat).is_some() => talk::talk(s, chat, on, dark, size),
         _ => nothing_yet(s, look, chat, room),
     };
     // a long note scrolls, and earlier where there is less room
@@ -64,13 +68,18 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool)
             .max_w(704.)
             .px(16.)
             .gap(6.)
-            .child(text(words::EMPTY_ASKS).role("heading").font(look::TITLE).color(on.ink))
+            .child(
+                text(lang.text(words::EMPTY_ASKS))
+                    .role("heading")
+                    .font(look::TITLE)
+                    .color(on.ink),
+            )
             .child(
                 small(
                     if s.voice.available {
-                        "พิมพ์งานที่อยากทำ หรือกดไมค์แล้วพูด จบแล้วส่งอัตโนมัติ"
+                        lang.text("พิมพ์งานที่อยากทำ หรือกดไมค์แล้วพูด จบแล้วส่งอัตโนมัติ")
                     } else {
-                        "เริ่มด้วยคำถาม เลือกโปรเจกต์ หรือเลือกบทบาทให้ Waja"
+                        lang.text("เริ่มด้วยคำถาม เลือกโปรเจกต์ หรือเลือกบทบาทให้ Waja")
                     },
                     on.mute,
                 )
@@ -108,26 +117,27 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool)
 }
 
 fn options(on: &Ground, chat: Option<&Chat>, width: f32) -> El {
+    let lang = on.lang;
     let slot = chat.map(|c| c.slot);
     let mut bar = row().w_full().items_center().gap(8.).pt(6.);
     if width >= 510. {
         bar = bar.child(
-            parts::button(on, Kind::Plain, "เขียนโค้ด")
+            parts::button(on, Kind::Plain, lang.text("เขียนโค้ด"))
                 .small()
                 .icon(&icons::TERMINAL)
-                .on_press(|s: &mut Screen, tx: &mut Tx| s.insert("ช่วยเขียนโค้ดสำหรับ ", tx))
+                .on_press(move |s: &mut Screen, tx: &mut Tx| s.insert(lang.text("ช่วยเขียนโค้ดสำหรับ "), tx))
                 .build(),
         );
     }
     bar.children(chat.is_none_or(Chat::is_blank).then(|| {
-        parts::button(on, Kind::Plain, words::CHOOSE_FOLDER)
+        parts::button(on, Kind::Plain, lang.text(words::CHOOSE_FOLDER))
             .small()
             .icon(&icons::FOLDER)
-            .on_press(move |_: &mut Screen, tx: &mut Tx| choose_folder(slot, tx))
+            .on_press(move |_: &mut Screen, tx: &mut Tx| choose_folder(lang, slot, tx))
             .build()
     }))
     .child(
-        parts::button(on, Kind::Plain, "เลือกเอเจนต์")
+        parts::button(on, Kind::Plain, lang.text("เลือกเอเจนต์"))
             .small()
             .icon(&icons::BOT)
             .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(super::studio::View::Agents, tx))
@@ -158,12 +168,13 @@ fn folder_line(s: &Screen, on: &Ground, folder: &str) -> El {
 }
 
 fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
+    let lang = on.lang;
     let id = chat.and_then(|chat| chat.id.clone());
     let naming = s.naming.as_ref().filter(|naming| naming.is(&id, Place::Head));
     let title = match naming {
         Some(naming) => sure::name_field(on, naming).grow(1.0).w(0.0),
         None => {
-            let title = chat.map_or_else(|| words::NEW_CHAT.into(), card::title);
+            let title = chat.map_or_else(|| lang.text(words::NEW_CHAT).into(), |chat| card::title(lang, chat));
             col()
                 .grow(1.0)
                 .w(0.0)
@@ -180,14 +191,14 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
         }
     };
     let lists = narrow.then(|| {
-        parts::button(on, Kind::Plain, words::ALL_CHATS)
+        parts::button(on, Kind::Plain, lang.text(words::ALL_CHATS))
             .small()
             .round(&icons::LIST)
             .on_press(|s: &mut Screen| s.lists = true)
             .build()
     });
     let mark = (!narrow && s.studio.hide_side).then(|| {
-        parts::button(on, Kind::Plain, "แสดงแถบซ้าย")
+        parts::button(on, Kind::Plain, lang.text("แสดงแถบซ้าย"))
             .small()
             .round(&icons::SPLIT)
             .on_press(|s: &mut Screen| s.studio.hide_side = false)
@@ -212,14 +223,14 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
         .children(
             (narrow
                 || chat.is_some_and(|c| !c.swarm.workers.is_empty())
-                || s.shell.draft(s.shell.shown()).starts_with("@ทีม "))
+                || super::studio::team_header(s.shell.draft(s.shell.shown())).is_some())
             .then(|| {
                 let active = chat.map_or(0, |c| c.swarm.workers.iter().filter(|w| w.active()).count());
                 let button = parts::button(
                     on,
                     Kind::Plain,
                     if active == 0 {
-                        "ดูการทำงานของทีม".to_owned()
+                        lang.text("ดูการทำงานของทีม").to_owned()
                     } else {
                         format!("Swarm · {active}")
                     },
@@ -237,7 +248,7 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
         )
         .children(menu.map(|id| sure::menu_button(on, &id)))
         .children((!narrow).then(|| {
-            parts::button(on, Kind::Plain, "ไฟล์และเบราว์เซอร์")
+            parts::button(on, Kind::Plain, lang.text("ไฟล์และเบราว์เซอร์"))
                 .small()
                 .round(&icons::SPLIT)
                 .on_press(|s: &mut Screen| {
@@ -265,6 +276,7 @@ pub fn asks_for_trust(chat: &Chat) -> bool {
 /// The project folders that nobody has decided on, each for itself. They stand in the conversation, where
 /// a question does, so they take no room from it and move nothing that is read.
 pub fn trust(s: &Screen, look: &Look, chat: &Chat) -> El {
+    let lang = look.window.lang;
     let on = &look.panel;
     let rows = undecided(chat).map(|path| {
         let shown = card::tilde(path, &s.home);
@@ -295,35 +307,36 @@ pub fn trust(s: &Screen, look: &Look, chat: &Chat) -> El {
                     .w(0.0)
                     .child(parts::folder_text(on, &format!("trusts-{path}"), &shown)),
             )
-            .child(button(true, words::TRUST, words::trust(&shown)))
-            .child(button(false, words::DISTRUST, words::distrust(&shown)))
+            .child(button(true, lang.text(words::TRUST), lang.trust(&shown)))
+            .child(button(false, lang.text(words::DISTRUST), lang.distrust(&shown)))
     });
     parts::card(on)
         .role("group")
-        .label(words::TRUST_ASKS)
+        .label(lang.text(words::TRUST_ASKS))
         .w_full()
         .max_w(talk::QUESTION)
         .gap(10.0)
-        .child(strong(words::TRUST_ASKS, on.ink))
-        .child(lines(words::TRUST_MEANS, on.ink))
+        .child(strong(lang.text(words::TRUST_ASKS), on.ink))
+        .child(lines(lang.text(words::TRUST_MEANS), on.ink))
         .children(rows)
 }
 
 // ---- a chat in which nothing was said ----
 
 fn nothing_yet(s: &Screen, look: &Look, chat: Option<&Chat>, room: f32) -> El {
+    let lang = look.window.lang;
     let on = &look.window;
     let slot = chat.map(|chat| chat.slot);
     let choose = chat.is_none_or(Chat::is_blank).then(|| {
-        parts::button(on, Kind::Plain, words::CHOOSE_FOLDER)
+        parts::button(on, Kind::Plain, lang.text(words::CHOOSE_FOLDER))
             .small()
             .icon(&icons::FOLDER)
-            .on_press(move |_: &mut Screen, tx: &mut Tx| choose_folder(slot, tx))
+            .on_press(move |_: &mut Screen, tx: &mut Tx| choose_folder(lang, slot, tx))
             .build()
     });
     let folder = card::tilde(folder_of(s, chat), &s.home);
-    let folder = memo("works-in", (&folder, on.mute), || {
-        lines(format!("{} {}", words::IN, parts::honest(&folder)), on.mute)
+    let folder = memo("works-in", (&folder, on.mute, lang), || {
+        lines(format!("{} {}", lang.text(words::IN), parts::honest(&folder)), on.mute)
             .wrap_anywhere()
             .align(Align::Center)
     });
@@ -339,7 +352,7 @@ fn nothing_yet(s: &Screen, look: &Look, chat: Option<&Chat>, room: f32) -> El {
             .items_center()
             .child(parts::mark(on, 44.0).a11y_hidden())
             .child(
-                text(words::EMPTY_ASKS)
+                text(lang.text(words::EMPTY_ASKS))
                     .role("heading")
                     .font(look::HEAD)
                     .color(on.ink)
@@ -360,12 +373,12 @@ fn nothing_yet(s: &Screen, look: &Look, chat: Option<&Chat>, room: f32) -> El {
 }
 
 /// Lets the user choose the folder of a chat in which nothing was said, or of one that is not there yet.
-fn choose_folder(slot: Option<Slot>, tx: &mut Tx) {
-    folder_dialog(tx, move |s: &mut Screen, path, tx| {
+fn choose_folder(lang: crate::language::Language, slot: Option<Slot>, tx: &mut Tx) {
+    folder_dialog(lang, tx, move |s: &mut Screen, path, tx| {
         // the dialog may have been open while the first message went out
         let begun = |slot| s.shell.chat(slot).is_none_or(|chat| !chat.is_blank());
         if slot.or(s.shell.shown()).is_some_and(begun) {
-            s.note = Some(words::FOLDER_TOO_LATE.into());
+            s.note = Some(lang.text(words::FOLDER_TOO_LATE).into());
             return;
         }
         let action = match slot {
@@ -381,9 +394,13 @@ fn choose_folder(slot: Option<Slot>, tx: &mut Tx) {
 }
 
 /// Opens the dialog of the system for a folder, and does something with the one that is chosen.
-pub(super) fn folder_dialog(tx: &mut Tx, then: impl FnOnce(&mut Screen, String, &mut Tx) + 'static) {
+pub(super) fn folder_dialog(
+    lang: crate::language::Language,
+    tx: &mut Tx,
+    then: impl FnOnce(&mut Screen, String, &mut Tx) + 'static,
+) {
     let options = FileDialogOptions {
-        title: words::CHOOSE_FOLDER.into(),
+        title: lang.text(words::CHOOSE_FOLDER).into(),
         ..FileDialogOptions::default()
     };
     tx.open_folder(
@@ -400,6 +417,7 @@ pub(super) fn folder_dialog(tx: &mut Tx, then: impl FnOnce(&mut Screen, String, 
 
 /// What goes on, and what there is to be told of the chat as a whole.
 fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static str, &str) -> El) -> El {
+    let lang = look.window.lang;
     let on = &look.window;
     let slot = chat.slot;
     let mut foot = col().key("foot").w_full().gap(6.0);
@@ -410,13 +428,13 @@ fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static 
         foot = foot.child(
             line(room)
                 .child(parts::icon(&icons::DONE, on.good))
-                .child(wide(words::COPIED, on)),
+                .child(wide(lang.text(words::COPIED), on)),
         );
     }
     if chat.has_old_settings() && !chat.works() {
         let key = format!("renew-{slot}");
         let own = key.clone();
-        let renew = parts::button(on, Kind::Plain, words::RENEW)
+        let renew = parts::button(on, Kind::Plain, lang.text(words::RENEW))
             .small()
             .on_press(move |s: &mut Screen, tx: &mut Tx| {
                 if s.is_meant(&own, tx) {
@@ -429,8 +447,8 @@ fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static 
         let says = col()
             .grow(1.0)
             .w(0.0)
-            .child(lines(words::OLD_SETTINGS, on.ink))
-            .child(lines(words::RENEW_ENDS, on.mute));
+            .child(lines(lang.text(words::OLD_SETTINGS), on.ink))
+            .child(lines(lang.text(words::RENEW_ENDS), on.mute));
         foot = foot.child(line(room).child(says).child(renew));
     }
     foot
@@ -452,6 +470,7 @@ fn most_lines(high: f32) -> usize {
 }
 
 fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) -> El {
+    let lang = look.window.lang;
     let on = &look.window;
     let foot = |what: El, below: Option<&'static str>| {
         col()
@@ -474,13 +493,13 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
     }
     let works = chat.is_some_and(Chat::works);
     let hint = if works {
-        words::MESSAGE_HINT_BUSY
+        lang.text(words::MESSAGE_HINT_BUSY)
     } else {
-        words::MESSAGE_HINT
+        lang.text(words::MESSAGE_HINT)
     };
     let (area, focused, empty) = s.typed(|edit| {
         let area = TextArea::new(edit)
-            .label(words::MESSAGE)
+            .label(lang.text(words::MESSAGE))
             .placeholder(hint)
             .width(None)
             .plain()
@@ -497,7 +516,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         let slot = chat.slot;
         el().key("stop-work")
             .role("button")
-            .label(words::STOP)
+            .label(lang.text(words::STOP))
             .focusable(true)
             .tab_always(true)
             .size(32., 32.)
@@ -513,7 +532,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             })
     });
     let send = (!empty || stop.is_none()).then(|| {
-        parts::button(on, Kind::First, words::SEND)
+        parts::button(on, Kind::First, lang.text(words::SEND))
             .small()
             .round(&icons::SEND)
             .off(empty)
@@ -549,7 +568,14 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .children(composer::menu(s, on, high))
             .children(composer::tray(s, on))
             .child(field);
-        return foot(field, Some(if works { words::QUEUES } else { words::SEND_KEYS }));
+        return foot(
+            field,
+            Some(if works {
+                lang.text(words::QUEUES)
+            } else {
+                lang.text(words::SEND_KEYS)
+            }),
+        );
     }
     let bar = row()
         .w_full()
@@ -574,18 +600,26 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .children(composer::tray(s, on))
         .child(area.key(FIELD).w_full())
         .child(bar);
-    foot(field, Some(if works { words::QUEUES } else { words::SEND_KEYS }))
+    foot(
+        field,
+        Some(if works {
+            lang.text(words::QUEUES)
+        } else {
+            lang.text(words::SEND_KEYS)
+        }),
+    )
 }
 
 /// Where the field would be, why there is none.
 fn shut(on: &Ground, slot: Slot, closed: Closed) -> El {
+    let lang = on.lang;
     let (icon, says) = match closed {
-        Closed::Elsewhere => (&icons::TERMINAL, words::OPEN_ELSEWHERE),
-        Closed::ToTerminal => (&icons::TERMINAL, words::CLOSES_FOR_TERMINAL),
-        Closed::Deleted => (&icons::DELETE, words::IS_DELETED),
+        Closed::Elsewhere => (&icons::TERMINAL, lang.text(words::OPEN_ELSEWHERE)),
+        Closed::ToTerminal => (&icons::TERMINAL, lang.text(words::CLOSES_FOR_TERMINAL)),
+        Closed::Deleted => (&icons::DELETE, lang.text(words::IS_DELETED)),
     };
     let again = (closed == Closed::Elsewhere).then(|| {
-        parts::button(on, Kind::Plain, words::LOOK_AGAIN)
+        parts::button(on, Kind::Plain, lang.text(words::LOOK_AGAIN))
             .small()
             .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::Show { slot }, tx))
             .build()

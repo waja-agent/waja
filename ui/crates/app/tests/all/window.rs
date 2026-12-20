@@ -124,6 +124,7 @@ impl Window {
             tried: Rc::clone(&tried),
         };
         let settings = Settings {
+            language: waja_app::language::Language::Thai,
             folder: FOLDER.into(),
             every: false,
             made,
@@ -2201,7 +2202,7 @@ fn a_long_folder_keeps_its_end() {
 }
 
 #[test]
-fn the_menus_of_rune_speak_thai_too() {
+fn rune_menus_default_to_english_and_have_thai_translations() {
     let _ = window::spec();
     for label in [
         rune::Label::Cut,
@@ -2209,8 +2210,9 @@ fn the_menus_of_rune_speak_thai_too() {
         rune::Label::Paste,
         rune::Label::SelectAll,
     ] {
-        let word = rune::labels::label(label);
-        assert!(!word.is_ascii(), "{word}");
+        assert!(rune::labels::label(label).is_ascii());
+        let thai = words::of_rune(label).expect("Thai menu label");
+        assert!(!thai.is_ascii(), "{thai}");
     }
 }
 
@@ -3280,4 +3282,34 @@ fn picker_works_in_small_chat_and_escape_never_sends() {
     assert!(!w.has("menuitemcheckbox", "Agilis 1"));
     assert!(w.did().is_empty());
     assert_eq!(w.rt.state.shell.draft(None), "ยังไม่ส่ง");
+}
+
+#[test]
+fn changing_language_updates_existing_views_and_keeps_the_draft() {
+    use waja_app::language::Language;
+    for size in [WIDE, (720., 480.)] {
+        let mut w = Window::new(size, vec![]);
+        w.types("แชทใหม่");
+        w.act(Action::Page(Page::Setup));
+        w.rt.click("language-en");
+        w.settle();
+        assert_eq!(w.rt.state.shell.settings().language, Language::English);
+        assert!(
+            w.did()
+                .iter()
+                .any(|e| matches!(e,Effect::Keep(settings) if settings.language==Language::English))
+        );
+        assert!(w.rt.find_by_role("radio", "ไทย").is_ok());
+        w.act(Action::Page(Page::Chat));
+        assert_eq!(w.rt.state.shell.draft(None), "แชทใหม่");
+        assert!(w.rt.find_by_role("textbox", "Message").is_ok());
+        assert!(w.has_button("Build mode · Agents"));
+        w.act(Action::Page(Page::Setup));
+        w.rt.click("language-th");
+        w.settle();
+        assert_eq!(w.rt.state.shell.settings().language, Language::Thai);
+        w.act(Action::Page(Page::Chat));
+        assert!(w.rt.find_by_role("textbox", words::MESSAGE).is_ok());
+        assert_eq!(w.rt.state.shell.draft(None), "แชทใหม่");
+    }
 }

@@ -39,6 +39,7 @@ fn name(id: &str) -> &str {
 }
 
 fn current(s: &Screen) -> &str {
+    let lang = s.shell.settings().language;
     s.shell
         .composer()
         .inference
@@ -46,7 +47,7 @@ fn current(s: &Screen) -> &str {
         .as_deref()
         .or_else(|| s.shell.setup().map(|v| v.model.as_str()))
         .filter(|m| !m.is_empty())
-        .unwrap_or(words::MODEL)
+        .unwrap_or(lang.text(words::MODEL))
 }
 
 fn effort(s: &Screen) -> &'static str {
@@ -57,13 +58,14 @@ fn effort(s: &Screen) -> &'static str {
 }
 
 pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
+    let lang = on.lang;
     let model = current(s);
     let options = &s.shell.composer().inference;
     let open = matches!(s.studio.composer, Some(Menu::Models(_)));
     let fill = if open { on.field } else { on.paper };
     let button = row()
         .role("button")
-        .label(format!("{} · {}", name(model), words::CHANGE_MODEL))
+        .label(format!("{} · {}", name(model), lang.text(words::CHANGE_MODEL)))
         .description(format!(
             "{} · Effort {} · Fast mode {}",
             model,
@@ -141,6 +143,7 @@ fn submenu(label: &str, sub: Sub, entries: Vec<MenuEntry>, open: Option<Sub>) ->
 }
 
 fn fast_switch(on: &Ground, fast: bool, blue: Color) -> El {
+    let lang = on.lang;
     let track = row()
         .size(32., 19.)
         .radius(10.)
@@ -153,7 +156,7 @@ fn fast_switch(on: &Ground, fast: bool, blue: Color) -> El {
         .role("switch")
         .checked(fast)
         .label("Enable fast mode")
-        .help("ขอ Priority จากผู้ให้บริการที่รองรับ อาจมีค่าใช้จ่ายเพิ่ม")
+        .help(lang.text("ขอ Priority จากผู้ให้บริการที่รองรับ อาจมีค่าใช้จ่ายเพิ่ม"))
         .focusable(true)
         .tab_always(true)
         .w_full()
@@ -169,13 +172,14 @@ fn fast_switch(on: &Ground, fast: bool, blue: Color) -> El {
 }
 
 pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
+    let lang = on.lang;
     let Some(Menu::Models(open)) = s.studio.composer else {
         return;
     };
     let selected = current(s);
     let blue = Color::srgb(if on.kit.dark { 0x64a9ff } else { 0x1674ed });
     let mut menu = rune_kit::Menu::new(KEY)
-        .label(words::CHANGE_MODEL)
+        .label(lang.text(words::CHANGE_MODEL))
         .open(true)
         .placement(Placement::TopStart)
         .min_width(222.)
@@ -194,7 +198,7 @@ pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             ids.push(id);
         }
     }
-    if selected != words::MODEL && !ids.contains(&selected) {
+    if selected != lang.text(words::MODEL) && !ids.contains(&selected) {
         ids.push(selected);
     }
     if let Some(i) = ids.iter().position(|id| *id == selected)
@@ -211,9 +215,9 @@ pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         menu = menu.item(item);
     }
     if s.shell.asks_models() {
-        menu = menu.group_label("กำลังโหลดโมเดล…");
+        menu = menu.group_label(lang.text("กำลังโหลดโมเดล…"));
     } else if s.shell.no_models().is_some() {
-        menu = menu.group_label("โหลดรายชื่อไม่ได้ · ลองใหม่เมื่อเปิด");
+        menu = menu.group_label(lang.text("โหลดรายชื่อไม่ได้ · ลองใหม่เมื่อเปิด"));
     }
     let efforts =
         EFFORT
@@ -232,7 +236,7 @@ pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     if !rest.is_empty() {
         rest.push(MenuEntry::Separator);
     }
-    rest.push(MenuEntry::item(MenuItem::new("ตั้งค่าโมเดล").on_select_tx(
+    rest.push(MenuEntry::item(MenuItem::new(lang.text("ตั้งค่าโมเดล")).on_select_tx(
         |s: &mut Screen, tx: &mut Tx| {
             s.studio.composer = None;
             s.act(Action::Page(Page::Setup), tx);
