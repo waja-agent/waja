@@ -522,6 +522,7 @@ fn asking_before_every_step_is_told_to_the_program() {
     let settings = Settings {
         language: waja_app::language::Language::Thai,
         folder: FOLDER.into(),
+        compact_at: None,
         every: true,
         permissions: Default::default(),
         made: true,
@@ -711,6 +712,7 @@ fn quotes_in_the_place_of_waja_are_written_too() {
     let settings = Settings {
         language: waja_app::language::Language::Thai,
         folder: "/w".into(),
+        compact_at: None,
         every: false,
         permissions: Default::default(),
         made: true,

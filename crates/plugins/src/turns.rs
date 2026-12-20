@@ -36,6 +36,7 @@ struct State {
 
 /// A turn the front end was told of.
 struct Told {
+    manual_compaction: bool,
     started: tokio::time::Instant,
     used_tools: bool,
     samples: Vec<waja_protocol::Sample>,
@@ -240,6 +241,9 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
     setup.after(&llm::CURRENT, LAST, |app, call| {
         if let Some(Some((provider, model))) = call.result.as_mut() {
             let options = options(app);
+            if let Some(percent) = options.compact_at {
+                provider.extras.insert("compact_at".into(), u64::from(percent).into());
+            }
             if let Some(limit) = options.context_window {
                 provider.extras.insert("context_window".into(), limit.into());
             }
@@ -286,6 +290,23 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             }
         }
         Ok(())
+    });
+    // Keep the regular turn lifecycle (queue, stop, usage) but never append
+    // a fake user prompt, dispatch tools or ask for another answer.
+    setup.wrap_async(&agent::TURN, FIRST, |app, call, next| {
+        Box::pin(async move {
+            let manual = app
+                .state::<State>()
+                .told
+                .borrow()
+                .as_ref()
+                .is_some_and(|t| t.manual_compaction);
+            if manual {
+                agent::work(app, |app| Box::pin(agent::compaction::manual(app))).await
+            } else {
+                next.run(app, call).await
+            }
+        })
     });
     setup.before(&kernel::ANSWER, 0, |app, call| {
         if serving(app) && !call.args.text.starts_with('/') {
@@ -471,6 +492,7 @@ fn began(app: &App) {
         message: None,
     });
     *app.state::<State>().told.borrow_mut() = Some(Told {
+        manual_compaction: start.why == Why::Compact,
         started: tokio::time::Instant::now(),
         used_tools: false,
         samples: vec![],
@@ -576,11 +598,28 @@ pub(crate) fn ended(app: &App) {
         return;
     };
     let told = state.told.take();
+    gate::forget(app);
     if matches!(outcome, Outcome::Done)
         && let Some(told) = told.filter(|turn| turn.used_tools || !turn.samples.is_empty())
         && chat::saved(app)
     {
-        remember_time(app, told.started.elapsed().as_millis() as u64, &told.samples);
+        if told.manual_compaction {
+            // Never overwrite the previous answer's duration or model calls.
+            let position = agent::messages(app).borrow().len().to_string();
+            let mut times = chat::meta(app)
+                .remove("work_times")
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            times[&position]["manual_summary"] = told
+                .samples
+                .iter()
+                .map(waja_protocol::Sample::value)
+                .collect::<Vec<_>>()
+                .into();
+            let _ = chat::update(app, "work_times", Some(times));
+        } else {
+            remember_time(app, told.started.elapsed().as_millis() as u64, &told.samples);
+        }
     }
     if let Outcome::Failed(text) = &outcome {
         // the line a terminal session writes for it; the front end is told, also when this fails

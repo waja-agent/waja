@@ -40,6 +40,7 @@ pub fn screen() -> Screen {
     let settings = Settings {
         language: waja_app::language::Language::English,
         folder: format!("{HOME}/Waja"),
+        compact_at: None,
         every: false,
         permissions: Default::default(),
         made: true, // there is no folder to make

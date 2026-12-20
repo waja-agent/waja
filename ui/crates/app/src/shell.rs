@@ -38,6 +38,8 @@ pub struct Settings {
     pub folder: String,
     /// Whether `waja` asks before every step, not only before one that may change something.
     pub every: bool,
+    /// User-selected percentage. None uses the core default or configuration.
+    pub compact_at: Option<u8>,
     pub permissions: waja_protocol::Permissions,
     /// Whether the user has confirmed the folder. It was made then; before, it may not be there.
     pub made: bool,
@@ -200,6 +202,19 @@ impl Shell {
         let here = chat.trouble != Some(Trouble::OpenElsewhere) && !self.leaves(chat);
         let stays = chat.in_use(now) || !self.island_draft.trim().is_empty();
         (here && stays).then_some(chat.slot)
+    }
+
+    pub fn can_compact(&self, slot: Slot) -> bool {
+        self.ready_for_request(Some(slot))
+            && self.chat(slot).is_some_and(|chat| {
+                chat.id.is_some()
+                    && !chat.works()
+                    && !chat.broken
+                    && matches!(
+                        chat.items.last(),
+                        Some(crate::chat::Item::Assistant { whole: true, .. })
+                    )
+            })
     }
 
     /// Whether a message can be sent to the chat.
@@ -410,6 +425,7 @@ impl Shell {
         let mut way = Way {
             now,
             every: self.settings.every,
+            compact_at: self.settings.compact_at,
             permissions: self.settings.permissions.clone(),
             next: self.next,
             effects: vec![],
@@ -565,6 +581,19 @@ impl Shell {
             Action::Stop { slot } => {
                 if let Some(chat) = self.chat_mut(slot) {
                     chat.stop(way);
+                }
+            }
+            Action::SetCompactAt(percent) => {
+                if (1..=100).contains(&percent) {
+                    self.settings.compact_at = Some(percent);
+                }
+            }
+            Action::Compact { slot } => {
+                if self.can_compact(slot) {
+                    let window = self.context_window(slot, crate::chat::From::Window);
+                    if let Some(chat) = self.writable_mut(slot) {
+                        chat.compact(window, way);
+                    }
                 }
             }
             Action::GoOn { slot } => {

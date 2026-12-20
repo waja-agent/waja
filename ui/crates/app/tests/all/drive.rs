@@ -29,6 +29,7 @@ impl Drive {
         let settings = Settings {
             language: waja_app::language::Language::Thai,
             folder: FOLDER.into(),
+            compact_at: None,
             every: false,
             permissions: Default::default(),
             made,
@@ -185,6 +186,7 @@ fn word(effect: &Effect) -> Option<String> {
             ToWaja::Choose { id, .. } => format!("choose {id}"),
             ToWaja::Answer { id, allow } => format!("answer {id} {allow:?}"),
             ToWaja::Continue {} => "continue".into(),
+            ToWaja::Compact { .. } => "compact".into(),
             ToWaja::Command { line, .. } => format!("command {line}"),
         },
         Effect::Close { .. } => "close".into(),

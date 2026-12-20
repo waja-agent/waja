@@ -48,6 +48,9 @@ pub struct Transcript {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Compacted,
+    ManualCompacted {
+        samples: Vec<Sample>,
+    },
     User {
         text: String,
     },
@@ -159,6 +162,9 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
     };
     let o = object(kind, body)?;
     Ok(Some(match kind.as_str() {
+        "compacted" if o.get("manual").and_then(Value::as_bool) == Some(true) => Item::ManualCompacted {
+            samples: o.get("samples").map(Sample::history).unwrap_or_default(),
+        },
         "compacted" => Item::Compacted,
         "user" => Item::User {
             text: text(kind, o, "text")?,
@@ -279,6 +285,13 @@ fn key_word(key: KeyState) -> &'static str {
 fn item_value(item: &Item) -> Value {
     let (kind, body) = match item {
         Item::Compacted => ("compacted", row(&[])),
+        Item::ManualCompacted { samples } => {
+            let mut body = row(&[("manual", true.into())]);
+            if !samples.is_empty() {
+                body["samples"] = samples.iter().map(Sample::value).collect::<Vec<_>>().into();
+            }
+            ("compacted", body)
+        }
         Item::User { text } => ("user", row(&[("text", text.as_str().into())])),
         Item::Assistant {
             text,

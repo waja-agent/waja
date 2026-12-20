@@ -2583,3 +2583,90 @@ fn restrictive_modes_and_opaque_commands_cannot_be_preapproved() {
         chat::end(&t.app).unwrap();
     }
 }
+
+#[test]
+fn local_python_edits_share_only_an_explicit_task_grant() {
+    use waja_protocol::Permissions;
+    let t = begin(vec![], Some(answering));
+    let app = &t.app;
+    gate::configure(app, Permissions::read(&json!({"defaultMode":"auto"})));
+    let first = format!(
+        "cd {} && python3 - <<'EOF'\nimport re\ns = open('collect.py').read()\nold_start = s.index('DETAIL_JS = ')\nnew_js = '''DETAIL_JS = (function () {{\n  return 'ok';\n}})'''\nopen('collect.py', 'w').write(s[:old_start] + new_js)\nEOF",
+        app.cwd().display()
+    );
+    std::fs::write(app.cwd().join("collect.py"), "DETAIL_JS = old").unwrap();
+    let second = "python3 - <<'PY'\nopen('result.txt','w').write('saved')\nPY";
+    answers(&t, &[Allow::Turn, Allow::Turn]);
+    run(async {
+        call(app, json!({"command":"touch local"})).await.unwrap();
+        call(app, json!({"command":first})).await.unwrap();
+        assert_eq!(
+            asked(&t),
+            [
+                ("touch local".into(), Reason::Change),
+                (first.clone(), Reason::ProjectScript)
+            ]
+        );
+        assert!(
+            std::fs::read_to_string(app.cwd().join("collect.py"))
+                .unwrap()
+                .contains("return 'ok'")
+        );
+        call(app, json!({"command":second})).await.unwrap();
+        assert!(made(&t, "result.txt"));
+        assert_eq!(asked(&t).len(), 2);
+        for command in [
+            "python3 - <<'PY'\nopen('../outside','w').write('bad')\nPY",
+            "python3 - <<'PY'\nopen('result.txt').read()\nimport os\nos.remove('local')\nPY",
+            "python3 - <<'PY'\nopen('.env','w').write('x')\nPY",
+            "python3 - <<'PY'\nopen('result.txt').read()\nprint = len\nprint('text')\nPY",
+            "python3 - <<'PY'\nopen('result.txt').read()\nother = input\nPY",
+            "python3 - <<'PY'\nopen('result.txt').read()\nprint(unknown)\nPY",
+            "python3 - <<'PY'\nopen('result.txt').read()\nPY\nrm local\nPY",
+            "rm local",
+        ] {
+            assert_eq!(
+                call(app, json!({"command":command})).await.unwrap().text,
+                REFUSED,
+                "{command}"
+            );
+        }
+        assert!(made(&t, "local"));
+        gate::forget(app);
+        assert_eq!(call(app, json!({"command":second})).await.unwrap().text, REFUSED);
+        assert_eq!(asked(&t).last(), Some(&(second.into(), Reason::ProjectScript)));
+    });
+    chat::end(app).unwrap();
+}
+
+#[test]
+fn local_python_edits_respect_restrictive_modes_and_shell_rules() {
+    use waja_protocol::Permissions;
+    for (mode, rules, prompts) in [
+        ("plan", json!([]), 0),
+        ("dontAsk", json!([]), 0),
+        (
+            "auto",
+            json!([{"action":"shell","resource":"python3 *","effect":"deny"}]),
+            0,
+        ),
+        (
+            "manual",
+            json!([{"action":"shell","resource":"python3 *","effect":"ask"}]),
+            1,
+        ),
+    ] {
+        let t = begin(vec![], Some(answering));
+        gate::configure(
+            &t.app,
+            Permissions::read(&json!({"defaultMode":mode,"permissions":{"rules":rules}})),
+        );
+        run(async {
+            let command = "python3 - <<'EOF'\nopen('local','w').write('value')\nEOF";
+            assert_eq!(call(&t.app, json!({"command":command})).await.unwrap().text, REFUSED);
+        });
+        assert_eq!(asked(&t).len(), prompts);
+        assert!(!made(&t, "local"));
+        chat::end(&t.app).unwrap();
+    }
+}

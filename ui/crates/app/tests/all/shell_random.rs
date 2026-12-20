@@ -731,6 +731,7 @@ impl World {
                         program.begin(Why::Continue);
                     }
                 }
+                ToWaja::Compact { .. } => panic!("no manual compaction in this model"),
                 ToWaja::Choose { .. } => panic!("no choices in this model"),
                 ToWaja::Answer { id, allow } => {
                     let turn = program.turn.as_mut().filter(|turn| turn.ask == Some(id));

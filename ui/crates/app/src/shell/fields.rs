@@ -32,13 +32,17 @@ impl Shell {
     }
 
     pub fn can_send_voice(&self, slot: Option<Slot>) -> bool {
+        self.ready_for_request(slot)
+    }
+
+    pub(super) fn ready_for_request(&self, slot: Option<Slot>) -> bool {
         !self.ends()
             && self.setup.is_some()
             && self.missing().is_none()
             && slot.is_none_or(|id| self.writable(id) && self.chat(id).is_some_and(|chat| chat.asks.is_empty()))
     }
 
-    fn context_window(&self, slot: Slot, from: From) -> Option<u64> {
+    pub(super) fn context_window(&self, slot: Slot, from: From) -> Option<u64> {
         let setup = self.setup()?;
         let model = match from {
             From::Window => self

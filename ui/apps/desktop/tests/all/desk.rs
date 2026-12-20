@@ -110,6 +110,7 @@ impl Bench {
         let settings = Settings {
             language: waja_app::language::Language::Thai,
             folder: "/home/me/Waja".into(),
+            compact_at: None,
             every: false,
             permissions: Default::default(),
             made: true,

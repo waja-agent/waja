@@ -113,6 +113,8 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::LoadModels => "load models",
         Action::SetModel { .. } => "set model",
         Action::SetFolder { .. } => "set folder",
+        Action::Compact { .. } => "compact context",
+        Action::SetCompactAt(_) => "set auto compaction",
         Action::SetLanguage(_) => "set language",
         Action::SetPermission(_) => "set permissions",
         Action::SetEvery { .. } => "set every",

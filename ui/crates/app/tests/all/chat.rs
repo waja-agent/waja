@@ -12,6 +12,7 @@ const DONE: &str = r#"{"done":{}}"#;
 /// What the list of a chat holds, a line for each.
 fn list(d: &Drive, slot: Slot) -> Vec<String> {
     let line = |item: &Item| match item {
+        Item::ManualCompacted => "manually compacted".into(),
         Item::Compacted => "compacted".into(),
         Item::User { text, .. } => format!("user {text}"),
         Item::Assistant { text, whole: true } => format!("whole {text}"),

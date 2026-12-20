@@ -128,7 +128,7 @@ impl Run {
     fn note(&mut self, message: &ToWaja) {
         let message = match message {
             ToWaja::Message { id, .. } => Some(*id),
-            ToWaja::Continue {} => None,
+            ToWaja::Continue {} | ToWaja::Compact { .. } => None,
             ToWaja::Choose { .. } | ToWaja::Command { .. } | ToWaja::Answer { .. } => return,
         };
         let stage = Stage::Sent;
@@ -280,7 +280,7 @@ impl Program {
                 run.take(|mail| mail.stage == Stage::Sent && mail.message.is_some())?
                     .message
             }
-            Why::Continue => run.take(|mail| mail.message.is_none())?.message,
+            Why::Continue | Why::Compact => run.take(|mail| mail.message.is_none())?.message,
             Why::Queue => {
                 for mail in run.mail.iter_mut().filter(|mail| mail.stage == Stage::Queued) {
                     mail.stage = Stage::Due;

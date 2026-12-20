@@ -13,6 +13,7 @@ const BETWEEN: &str = "\n\n";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Compacted,
+    ManualCompacted,
     User {
         id: u64,
         text: String,
@@ -208,9 +209,9 @@ impl Items {
         self.reply = Reply::None;
     }
 
-    pub(crate) fn compacted(&mut self) {
+    pub(crate) fn compacted(&mut self, manual: bool) {
         self.reply = Reply::None;
-        self.push(Item::Compacted);
+        self.push(if manual { Item::ManualCompacted } else { Item::Compacted });
     }
 
     pub(crate) fn begin_turn(&mut self) {
@@ -234,7 +235,8 @@ impl Items {
         }) else {
             return;
         };
-        if !matches!(&self.all[last], Item::Assistant { whole: true, text } if !text.trim().is_empty()) {
+        let manual = matches!(&self.all[last], Item::ManualCompacted);
+        if !manual && !matches!(&self.all[last], Item::Assistant { whole: true, text } if !text.trim().is_empty()) {
             return;
         }
         if !self.live.is_empty() && self.number(last) >= start {
@@ -246,11 +248,14 @@ impl Items {
                 },
             );
         }
+        if manual {
+            return;
+        }
         let mut first = last;
         let mut tools = false;
         while first > 0 && self.number(first - 1) >= start {
             match &self.all[first - 1] {
-                Item::User { .. } | Item::Compacted => break,
+                Item::User { .. } | Item::Compacted | Item::ManualCompacted => break,
                 Item::Step { .. } => tools = true,
                 Item::Assistant { .. } => {}
             }
@@ -413,6 +418,10 @@ impl Items {
                 self.finish_turn(None);
             }
             let elapsed = match &mut item {
+                protocol::Item::ManualCompacted { samples } => {
+                    self.live = std::mem::take(samples);
+                    None
+                }
                 protocol::Item::Assistant { worked_ms, samples, .. } => {
                     self.live = std::mem::take(samples);
                     *worked_ms
@@ -465,6 +474,7 @@ fn ends_with(all: &str, last: &str) -> bool {
 fn kept(item: protocol::Item, way: &mut Way) -> Item {
     match item {
         protocol::Item::Compacted => Item::Compacted,
+        protocol::Item::ManualCompacted { .. } => Item::ManualCompacted,
         protocol::Item::User { text } => Item::User {
             id: way.number(),
             compose: Default::default(),

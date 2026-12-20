@@ -430,7 +430,7 @@ fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static 
     let slot = chat.slot;
     let mut foot = col().key("foot").w_full().gap(6.0);
     if let Some(says) = &chat.note {
-        foot = foot.child(note("note-chat", says));
+        foot = foot.child(note("note-chat", lang.text(says)));
     }
     if chat.copied {
         foot = foot.child(

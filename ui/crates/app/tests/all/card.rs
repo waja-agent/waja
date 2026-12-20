@@ -202,6 +202,7 @@ fn a_question_holds_all_that_a_person_decides_by() {
         ("critical", words::WHY_CRITICAL, false),
         ("external", words::WHY_EXTERNAL, false),
         ("review", words::WHY_REVIEW, false),
+        ("project_script", words::WHY_SCRIPT, true),
         ("input", words::WHY_INPUT, true),
         ("every", words::WHY_EVERY, true),
         ("something new", words::WHY_UNKNOWN, false),

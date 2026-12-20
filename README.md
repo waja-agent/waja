@@ -88,7 +88,11 @@ Click the model, elapsed time and **tok/s** under an answer to inspect that turn
 - **Speed** divides generated tokens by time spent streaming, using full request time for buffered replies and hidden reasoning. The footer measures the lead. Team rows combine generation times across calls, including each worker’s reviews. The elapsed time under the answer also includes tool execution and waits.
 - Expand an agent to see model calls and requested tool names. A request may have been denied. Check the activity log for execution status. Only completed turns with a saved answer retain these metrics after reopening.
 
-When the next request reaches about **85% of the context window**, Waja [shows a status in chat](ui/shots/window-compacting-dark.png) and asks the selected model to summarize older messages without tools. Waja keeps the current request, recent exchanges and system instructions, then [marks the completed summary](ui/shots/window-compacted-dark.png) and continues. The extra model call can incur charges. It appears as **Context summary** in the raw metrics. The original chat remains in the transcript. Saved chats keep a separate `context-summary.json` for resuming.
+Waja automatically summarizes older exchanges when the next request reaches **85% of the context window** by default. In the desktop app, click the token counter at the top of the chat to open [**Context**](ui/shots/window-context-dark.png) or open [**Settings**](ui/shots/window-settings-dark.png) and set **Auto-compact at** to a whole percentage from 1 to 100. Use the presets on wide screens or adjust by one point with **−** and **+**. The app saves this preference for future messages across chats. Changing it leaves any running request alone. Waja keeps the current request, recent exchanges and system instructions. It can also retry after a context overflow.
+
+To summarize now, wait for a reply and select [**+ → Compact Context**](ui/shots/window-add-dark.png). Your draft and attachments stay in the composer. Waja [shows progress in chat](ui/shots/window-compacting-dark.png) and marks the result as **Context compacted** or [**Context automatically compacted**](ui/shots/window-compacted-dark.png). It skips a manual request when there is too little new text and keeps the current context if the summary would be longer. The original transcript stays available. Saved chats keep a separate `context-summary.json` for resuming.
+
+Summaries use the selected model with tools disabled. The extra call may incur charges. Look for **Context summary** in the raw usage panel. The input gauge updates on the next reply.
 
 The trigger uses the last reported input count plus estimated additions, or a local estimate when counts are unavailable. Set `context_window` to a positive token limit in Waja's config to override the model capacity. Without a client hint, Waja looks up capacity in the provider's model list as the chat grows and falls back to 32,768 tokens if unavailable. A very large individual request or attachment may still exceed the window. Summaries can omit details, especially from large outputs and old images.
 
@@ -159,6 +163,12 @@ Click the shield next to **Build** in chat, or open **Settings → Permissions**
 The desktop file `~/Library/Application Support/Waja/settings.json` contains `defaultMode` and a `permissions` object. Close Waja before editing the file. Set `permissions.disableAutoMode` or `permissions.disableBypassPermissionsMode` to `"disable"` to hide the corresponding option and fall back to Manual if selected. Set `permissions.denyInsteadOfPrompting` to `true` to refuse calls needing approval. The optional `additionalDirectories` list takes absolute directory paths. The `allow` list accepts exact shell rules such as `"Bash(make test)"` in the working directory. Review these rules carefully. The **Always ask** setting requests approval even for ordinary reads.
 
 These checks apply to chat tool invocations. They cannot constrain a program once it starts, protect against every unexpected shell behavior, or replace macOS permissions. Waja Control retains its own screen-sharing and action confirmations.
+
+#### Approvals for one task
+
+The [approval card](ui/shots/window-asks-dark.png) shows the active permission mode. **Allow once** covers just the displayed step. **Allow for this task** covers routine steps in the same agent until the turn ends, you stop it or a new request enters the conversation. The grant does not change the saved mode or extend to other agents.
+
+For inline Python edits, Waja recognizes a standalone, quoted here-document run from the project root, optionally preceded by `cd` to that root. It checks literal filenames in `open()` calls and a small set of text operations. The first such script requires an explicit decision even in Auto or Full access. Select **Allow for this task** on that card to include subsequent matching edits in the same task. Ordinary task approvals alone do not grant this access. Always ask, custom shell rules, ambiguous scripts and protected operations keep their separate checks. Only approve scripts you trust. Python runs with your account’s permissions.
 
 #### Commands that need a separate decision
 
@@ -262,7 +272,9 @@ For a program that drives Waja, `waja --isolated pipe` reads from piped input an
 
 A program that shows Waja to a person (an app, a web page) starts it as a child process and talks to it in JSON lines, one message per line, over stdin and stdout. This is protocol version 2.
 
-A message may include a positive integer `context_window` for the selected model. During a turn, `{"compaction":{"state":"running"}}` starts a transient chat status. Replace it on `completed` and clear it on `failed`, interruption or error. A saved transcript includes `{"compacted":{}}` at each successful summary. The summary contents stay out of the event stream. Count `usage.waja.kind = "compaction"` in session totals and keep it separate from the lead input gauge.
+A message may include a positive integer `context_window` for the selected model and a whole percentage `compact_at` from 1 to 100. This overrides the core `compact_at` setting for that request. On an idle chat, send `{"compact":{}}` with optional inference settings and `context_window` to start a separate `turn` with `why` set to `compact`. It adds no user message or assistant reply.
+
+During a turn, `{"compaction":{"state":"running"}}` starts a transient chat status. Replace it on `completed` and clear it on `unchanged`, `failed`, interruption or error. A saved transcript includes `{"compacted":{}}` for automatic summaries. A manual summary includes `manual: true` and any usage samples on its own marker. Summary contents stay out of the event stream. Count `usage.waja.kind = "compaction"` in session totals and keep it separate from the lead input gauge.
 
 The optional `usage.waja` object describes one model stream. Worker IDs and parent IDs refer to supervisor steps within the turn. A saved answer carries these records in `assistant.samples` alongside `worked_ms`. The measurements contain no prompt text, tool arguments or results. Clients can use the optional `windows` map next to `models` in the models query to resolve a context limit.
 

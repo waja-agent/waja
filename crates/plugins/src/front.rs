@@ -255,6 +255,22 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             }
             taken
         }
+        ToWaja::Compact {
+            inference,
+            context_window,
+        } => {
+            idle(app)?;
+            if turns::waiting(app) {
+                return Err(Error::Runtime(BUSY.into()));
+            }
+            let options = Compose {
+                inference,
+                context_window,
+                ..Default::default()
+            };
+            let request = Message::new(String::new(), &[], options).await?;
+            turns::start(app, Why::Compact, Some(request)).await
+        }
         ToWaja::Continue {} => {
             idle(app)?;
             if agent::messages(app).borrow().is_empty() {

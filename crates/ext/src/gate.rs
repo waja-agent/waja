@@ -9,6 +9,7 @@
 //! to the shell that the next command runs in.
 
 mod modes;
+mod project_script;
 mod shell;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -48,6 +49,8 @@ pub enum Reason {
     External,
     /// A command that requires explicit review, including opaque shell syntax.
     Review,
+    /// A standalone inline Python script working on local text files.
+    ProjectScript,
     /// It types into a program that runs.
     Input,
     /// Every call is, see [`Approve::All`].
@@ -235,6 +238,8 @@ struct State {
     task: RefCell<String>,
     /// Whether the user allowed the rest of the turn.
     allowed: Cell<bool>,
+    /// An ordinary tool grant alone never opts the user into inline scripts.
+    project_scripts: Cell<bool>,
 }
 
 fn setup(setup: &mut Setup) -> Result<()> {
@@ -301,7 +306,9 @@ pub fn policy(app: &App) -> Option<Approve> {
 
 /// Takes back what was allowed until the end of the turn.
 pub fn forget(app: &App) {
-    app.state::<State>().allowed.set(false);
+    let state = app.state::<State>();
+    state.allowed.set(false);
+    state.project_scripts.set(false);
 }
 
 /// Whether the current session permits asking the user for input.
@@ -347,6 +354,17 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             return Ok(());
         }
         (_, Some(Reason::Secret)) => Reason::Secret,
+        (shell::Check::Ask(Reason::Review), Some(Reason::Change))
+            if permissions.as_ref().is_some_and(|p| {
+                !p.always_ask
+                    && !flag(args, "reset")
+                    && !flag(args, "background")
+                    && string(args, "input").is_empty()
+                    && project_script::edit(&string(args, "command"), &app.cwd(), &cwd, p)
+            }) =>
+        {
+            Reason::ProjectScript
+        }
         (shell::Check::Ask(reason), _) => reason,
         // A saved rule cannot grant an interactive input or an entire background session.
         (shell::Check::Allow, Some(Reason::Change))
@@ -389,7 +407,15 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     };
     match allow {
         Allow::Once => pin(&cwd),
-        Allow::Turn => state.allowed.set(true),
+        Allow::Turn => {
+            if reason == Reason::ProjectScript {
+                state.project_scripts.set(true);
+            }
+            state.allowed.set(true);
+            if permissions.is_some() {
+                pin(&cwd);
+            }
+        }
         Allow::No => refuse(call),
     }
     Ok(())

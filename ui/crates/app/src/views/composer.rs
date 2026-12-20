@@ -174,6 +174,41 @@ fn entry(on: &Ground, title: &str, detail: &str, glyph: &'static Icon, i: usize,
         .children(selected.then(|| parts::icon(&icons::DONE, on.good)))
 }
 
+fn compact_action(s: &Screen, on: &Ground) -> El {
+    let slot = s.shell.shown();
+    let enabled = slot.is_some_and(|id| s.shell.can_compact(id));
+    let detail = if enabled {
+        "สรุปแชทนี้โดยเก็บข้อความเดิมไว้"
+    } else if slot.and_then(|id| s.shell.chat(id)).is_some_and(|c| c.works()) {
+        "รอให้จบงานก่อนย่อบริบท"
+    } else {
+        "ใช้เมื่อแชทมีคำตอบแล้ว"
+    };
+    let detail = on.lang.text(detail);
+    row()
+        .w_full()
+        .items_center()
+        .min_h(37.)
+        .gap(9.)
+        .child(
+            parts::button(on, Kind::Plain, on.lang.text("ย่อบริบท"))
+                .small()
+                .icon(&icons::COMPACT)
+                .off(!enabled)
+                .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                    if let Some(slot) = slot.filter(|&id| s.shell.shown() == Some(id) && s.shell.can_compact(id)) {
+                        s.studio.composer = None;
+                        s.act(Action::Compact { slot }, tx);
+                        s.back_to_field(tx);
+                    }
+                })
+                .build()
+                .key("compact-context")
+                .description(detail),
+        )
+        .child(small(detail, on.mute).w(0.).grow(1.).truncate().a11y_hidden())
+}
+
 pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
     let lang = on.lang;
     let menu = s.studio.composer?;
@@ -189,6 +224,8 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
         Menu::Permissions(confirm) => return Some(super::permissions::menu(s, on, high, confirm)),
         Menu::Add => {
             list = list
+                .child(compact_action(s, on))
+                .child(el().h(1.).w_full().fill(on.line))
                 .child(
                     entry(
                         on,

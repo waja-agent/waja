@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use waja_ai::Message;
 use waja_core::{App, config, kernel};
-use waja_protocol::Compaction;
+use waja_protocol::{Compaction, Compose};
 use waja_util::fs::write_atomic;
 use waja_util::hash::sha256_hex;
 use waja_util::{Error, Result};
@@ -21,12 +21,15 @@ const FILE: &str = "context-summary.json";
 const FALLBACK: u64 = 32_768;
 const START: &str = "Compacting context";
 const END: &str = "Context automatically compacted";
+const MANUAL_END: &str = "Context compacted";
+const UNCHANGED: &str = "Nothing to compact";
 const FAILED: &str = "Context compaction failed";
 
 pub fn status(s: &str) -> Option<Compaction> {
     match s {
         START => Some(Compaction::Running),
-        END => Some(Compaction::Completed),
+        END | MANUAL_END => Some(Compaction::Completed),
+        UNCHANGED => Some(Compaction::Unchanged),
         FAILED => Some(Compaction::Failed),
         _ => None,
     }
@@ -63,6 +66,8 @@ struct Checkpoint {
     fingerprint: String,
     summary: String,
     marks: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    manual: Vec<usize>,
     #[serde(skip)]
     system: String,
 }
@@ -85,8 +90,12 @@ fn read(file: &Path, all: &[Message]) -> Option<Checkpoint> {
 }
 
 /// Replay only the positions. The private summary is never a transcript item.
-pub fn markers(file: &Path, all: &[Message]) -> Vec<usize> {
-    read(file, all).map(|c| c.marks).unwrap_or_default()
+pub fn markers(file: &Path, all: &[Message]) -> Vec<(usize, bool)> {
+    let Some(c) = read(file, all) else { return Vec::new() };
+    c.marks
+        .into_iter()
+        .map(|at| (at, c.manual.binary_search(&at).is_ok()))
+        .collect()
 }
 
 pub(super) fn reset(app: &App) {
@@ -173,6 +182,7 @@ pub(super) fn overflow(error: &Error) -> bool {
 }
 
 pub(super) struct Budget {
+    percent: u8,
     identity: (String, String),
     limit: u64,
     catalog: u64,
@@ -181,9 +191,16 @@ pub(super) struct Budget {
 impl Budget {
     pub(super) async fn new(app: &App, tools: &[Value]) -> Self {
         let current = llm::current(app).ok();
-        let limit = config::load(app)
-            .ok()
-            .and_then(|settings| settings.get("context_window")?.as_u64())
+        let settings = config::load(app).unwrap_or_default();
+        let percent = current
+            .as_ref()
+            .and_then(|(p, _)| p.extras.get("compact_at"))
+            .or_else(|| settings.get("compact_at"))
+            .and_then(Compose::percent)
+            .unwrap_or(Compose::DEFAULT_COMPACT_AT);
+        let limit = settings
+            .get("context_window")
+            .and_then(Value::as_u64)
             .filter(|n| *n > 0)
             .or_else(|| {
                 let (provider, _) = current.as_ref()?;
@@ -194,6 +211,7 @@ impl Budget {
                     .filter(|n| *n > 0)
             });
         let mut budget = Self {
+            percent,
             identity: current
                 .as_ref()
                 .map(|(provider, model)| (provider.name.clone(), model.clone()))
@@ -217,7 +235,8 @@ impl Budget {
             if let Some(limit) = known {
                 budget.limit = limit;
             } else if messages(app).borrow().len() > 2
-                && budget.used(app, &messages(app).borrow(), active(app).as_deref()) >= 8192
+                && budget.used(app, &messages(app).borrow(), active(app).as_deref())
+                    >= 8192.min(FALLBACK * u64::from(percent) / 100)
             {
                 if matches!(
                     tokio::time::timeout(Duration::from_secs(5), llm::models(app, &provider)).await,
@@ -246,7 +265,7 @@ impl Budget {
     }
 
     fn near_limit(&self, tokens: u64) -> bool {
-        u128::from(tokens) * 100 >= u128::from(self.limit) * 85
+        u128::from(tokens) * 100 >= u128::from(self.limit) * u128::from(self.percent)
     }
 
     fn used(&self, app: &App, all: &[Message], saved: Option<&Checkpoint>) -> u64 {
@@ -281,7 +300,9 @@ impl Budget {
         let target = if forced {
             0
         } else {
-            self.limit.saturating_sub(self.catalog) / 3
+            // Low thresholds must shorten the retained tail as well.
+            let threshold = (u128::from(self.limit) * u128::from(self.percent) / 100) as u64;
+            threshold.saturating_sub(self.catalog) / 3
         };
         let mut cut = all.len();
         let mut cost = 0;
@@ -347,16 +368,28 @@ impl Budget {
             };
             cut
         };
+        self.run(app, saved.as_deref(), cut, false).await
+    }
+
+    async fn run(&self, app: &App, previous: Option<&Checkpoint>, cut: usize, manual: bool) -> Result<bool> {
         if kernel::cancel(app).is_cancelled() {
             return Err(Error::Interrupted { partial: None });
         }
         state(app, START)?;
-        let result = self.summarize(app, saved.as_deref(), cut).await;
-        state(app, if result.is_ok() { END } else { FAILED })?;
-        result.map(|()| true)
+        let result = self.summarize(app, previous, cut, manual).await;
+        state(
+            app,
+            match result {
+                Ok(true) if manual => MANUAL_END,
+                Ok(true) => END,
+                Ok(false) => UNCHANGED,
+                Err(_) => FAILED,
+            },
+        )?;
+        result
     }
 
-    async fn summarize(&self, app: &App, previous: Option<&Checkpoint>, cut: usize) -> Result<()> {
+    async fn summarize(&self, app: &App, previous: Option<&Checkpoint>, cut: usize, manual: bool) -> Result<bool> {
         let all = messages(app);
         let from = previous.map_or(1, |c| c.cut);
         let system = system_prompt(app, &sections(app)?)?;
@@ -384,16 +417,29 @@ impl Budget {
             })?;
         let mut marks = previous.map(|c| c.marks.clone()).unwrap_or_default();
         marks.push(before);
+        let mut requested = previous.map(|c| c.manual.clone()).unwrap_or_default();
+        if manual {
+            requested.push(before);
+        }
         let c = Checkpoint {
             cut,
             summary: summary.into(),
             system,
             fingerprint: fingerprint(&all.borrow()[..before])?,
             marks,
+            manual: requested,
         };
         let previous_size = previous.map_or(0, |p| size(&recap(&p.summary)));
-        let removed = previous_size + Self::removed(&all.borrow(), from, cut);
+        let removed = previous_size
+            + if manual {
+                all.borrow()[from..cut].iter().map(size).sum()
+            } else {
+                Self::removed(&all.borrow(), from, cut)
+            };
         if size(&recap(summary)) >= removed {
+            if manual {
+                return Ok(false);
+            }
             return Err(Error::Runtime(
                 "The summary did not shorten the context. Chat history is unchanged.".into(),
             ));
@@ -405,8 +451,33 @@ impl Budget {
         let memory = app.state::<Memory>();
         memory.saved.replace(Some(Rc::new(c)));
         memory.meter.take();
-        Ok(())
+        Ok(true)
     }
+}
+
+/// A manual request is its own cancellable turn. There is no pending user task
+/// to pin, so include the complete final answer in the handoff.
+pub async fn manual(app: &App) -> Result<()> {
+    let saved = active(app);
+    let from = saved.as_ref().map_or(1, |c| c.cut);
+    let all = messages(app);
+    let end = {
+        let rows = all.borrow();
+        if rows.len() <= from
+            || role(&rows[0]) != "system"
+            || !rows.last().is_some_and(|row| role(row) == "assistant")
+            || rows[from..].iter().map(size).sum::<u64>() <= size(&recap(""))
+        {
+            None
+        } else {
+            Some(rows.len())
+        }
+    };
+    let Some(cut) = end else {
+        return state(app, UNCHANGED);
+    };
+    let budget = Budget::new(app, &[]).await;
+    budget.run(app, saved.as_deref(), cut, true).await.map(|_| ())
 }
 
 // Send visible content and tool exchanges only. Omit private provider fields
@@ -459,6 +530,7 @@ mod tests {
 
     fn budget() -> Budget {
         Budget {
+            percent: Compose::DEFAULT_COMPACT_AT,
             identity: Default::default(),
             limit: 2000,
             catalog: 200,
@@ -473,6 +545,16 @@ mod tests {
         assert!(b.near_limit(u64::MAX));
         assert!(overflow(&Error::Runtime("HTTP 400: context_length_exceeded".into())));
         assert!(!overflow(&Error::Runtime("HTTP 400: invalid parameters".into())));
+    }
+
+    #[test]
+    fn custom_threshold_includes_the_exact_boundary() {
+        for percent in [1, 50, 72, 99, 100] {
+            let b = Budget { percent, ..budget() };
+            let threshold = b.limit * u64::from(percent) / 100;
+            assert!(!b.near_limit(threshold - 1));
+            assert!(b.near_limit(threshold));
+        }
     }
 
     #[test]

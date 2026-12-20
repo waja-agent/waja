@@ -34,6 +34,7 @@ pub fn waits(count: usize) -> String {
 pub const WHY_CHANGE: &str = "จะเปลี่ยนแปลงอะไรบางอย่าง";
 pub const WHY_CRITICAL: &str = "คำสั่งสำคัญ อาจลบข้อมูล เปลี่ยนสิทธิ์ หรือเผยแพร่งาน";
 pub const WHY_EXTERNAL: &str = "เข้าถึงนอกโฟลเดอร์งาน";
+pub const WHY_SCRIPT: &str = "Python แก้ไขไฟล์ในโปรเจกต์ เลือกอนุญาตจนจบงานนี้เพื่อลดการถามซ้ำ สิทธิ์สิ้นสุดเมื่อจบงานหรือมีคำสั่งใหม่";
 pub const WHY_REVIEW: &str = "ต้องตรวจคำสั่งนี้ก่อนอนุญาตเป็นรายครั้ง";
 pub const WHY_SECRET: &str = "แตะไฟล์ความลับ";
 pub const WHY_INPUT: &str = "พิมพ์เข้าโปรแกรมที่รันอยู่";

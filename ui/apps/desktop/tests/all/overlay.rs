@@ -80,6 +80,7 @@ fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End
     let settings = Settings {
         language: waja_app::language::Language::Thai,
         folder: "/home/me/Waja".into(),
+        compact_at: None,
         every: false,
         permissions: Default::default(),
         made: true,

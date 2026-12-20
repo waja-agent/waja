@@ -440,6 +440,9 @@ pub fn page(s: &Screen, dark: bool, width: f32, narrow: bool) -> El {
         .child(text(title).role("heading").font(look::TITLE).color(on.ink).wrap())
         .children(leads.then(|| lines(lang.text(words::FIRST_USE_MEANS), on.mute)));
     let mut all = col().w_full().max_w(WIDE).child(head).child(language_picker(on));
+    if !leads {
+        all = all.child(col().w_full().pb(14.).child(super::context::threshold(s, on, width)));
+    }
     if let Some(why) = s.shell.unknown() {
         all = all.child(el().w_full().pb(16.0).child(d.failed("note-setup", why, None)));
     }

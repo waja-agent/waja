@@ -80,6 +80,7 @@ async fn ask(app: &App, question: &gate::Question) -> gate::Allow {
             gate::Reason::Critical => Reason::Critical,
             gate::Reason::External => Reason::External,
             gate::Reason::Review => Reason::Review,
+            gate::Reason::ProjectScript => Reason::ProjectScript,
             gate::Reason::Input => Reason::Input,
             gate::Reason::Every => Reason::Every,
         },

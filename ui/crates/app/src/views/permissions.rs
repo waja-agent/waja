@@ -63,14 +63,17 @@ fn description(mode: Mode, en: bool) -> (&'static str, &'static str) {
     }
 }
 
-pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
+pub(super) fn mode_label(s: &Screen, on: &Ground) -> &'static str {
     let p = s.shell.settings();
-    let label = if p.every {
+    if p.every {
         on.lang.text(crate::words::ASKS_EVERY)
     } else {
         description(p.permissions.mode, on.lang.english()).0
-    };
-    let b = parts::button(on, Kind::Plain, label).small();
+    }
+}
+
+pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
+    let b = parts::button(on, Kind::Plain, mode_label(s, on)).small();
     let b = if compact {
         b.round(&icons::SHIELD)
     } else {

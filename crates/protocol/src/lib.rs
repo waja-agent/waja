@@ -94,6 +94,7 @@ pub enum FromWaja {
 pub enum Compaction {
     Running,
     Completed,
+    Unchanged,
     Failed,
     #[default]
     Unknown,
@@ -104,6 +105,7 @@ impl Compaction {
         match self {
             Self::Running => "running",
             Self::Completed => "completed",
+            Self::Unchanged => "unchanged",
             Self::Failed => "failed",
             Self::Unknown => "unknown",
         }
@@ -129,12 +131,19 @@ pub struct Inference {
 pub struct Compose {
     pub questions: bool,
     pub context_window: Option<u64>,
+    pub compact_at: Option<u8>,
     pub inference: Inference,
     pub mode: Mode,
     pub files: Vec<String>,
 }
 
 impl Compose {
+    pub const DEFAULT_COMPACT_AT: u8 = 85;
+
+    pub fn percent(value: &Value) -> Option<u8> {
+        value.as_u64().filter(|n| (1..=100).contains(n)).map(|n| n as u8)
+    }
+
     pub const MAX_FILES: usize = 8;
 
     fn decode(o: &Object) -> Result<Self, String> {
@@ -186,6 +195,10 @@ impl Compose {
             mode,
             files,
             inference: Inference { model, effort, fast },
+            compact_at: o
+                .get("compact_at")
+                .map(|v| Self::percent(v).ok_or("message: invalid compaction percentage"))
+                .transpose()?,
             context_window: o
                 .get("context_window")
                 .map(|v| v.as_u64().filter(|n| *n > 0).ok_or("message: invalid context window"))
@@ -217,6 +230,10 @@ pub enum ToWaja {
         allow: Allow,
     },
     Continue {},
+    Compact {
+        inference: Inference,
+        context_window: Option<u64>,
+    },
     Command {
         id: u64,
         line: String,
@@ -273,6 +290,7 @@ pub enum Why {
     Queue,
     Background,
     Continue,
+    Compact,
     Unknown,
 }
 
@@ -292,6 +310,7 @@ pub enum Reason {
     Critical,
     External,
     Review,
+    ProjectScript,
     Input,
     Every,
     Unknown,
@@ -326,7 +345,7 @@ const FROM_KINDS: &[&str] = &[
     "reply",
     "bad",
 ];
-const TO_KINDS: &[&str] = &["message", "choose", "answer", "continue", "command"];
+const TO_KINDS: &[&str] = &["message", "choose", "answer", "continue", "compact", "command"];
 
 // ---- reading ----
 
@@ -408,6 +427,7 @@ fn why(s: &str) -> Why {
         "queue" => Why::Queue,
         "background" => Why::Background,
         "continue" => Why::Continue,
+        "compact" => Why::Compact,
         _ => Why::Unknown,
     }
 }
@@ -429,6 +449,7 @@ fn reason(s: &str) -> Reason {
         "critical" => Reason::Critical,
         "external" => Reason::External,
         "review" => Reason::Review,
+        "project_script" => Reason::ProjectScript,
         "input" => Reason::Input,
         "every" => Reason::Every,
         _ => Reason::Unknown,
@@ -535,6 +556,7 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
         "compaction" => FromWaja::Compaction(match word(kind, o, "state")? {
             "running" => Compaction::Running,
             "completed" => Compaction::Completed,
+            "unchanged" => Compaction::Unchanged,
             "failed" => Compaction::Failed,
             _ => Compaction::Unknown,
         }),
@@ -602,6 +624,13 @@ pub fn decode_to(line: &str) -> Result<ToWaja, String> {
             allow: allow(word(kind, o, "allow")?),
         },
         "continue" => ToWaja::Continue {},
+        "compact" => {
+            let compose = Compose::decode(o)?;
+            ToWaja::Compact {
+                inference: compose.inference,
+                context_window: compose.context_window,
+            }
+        }
         "command" => ToWaja::Command {
             id: number(kind, o, "id")?,
             line: text(kind, o, "line")?,
@@ -642,6 +671,7 @@ fn why_word(w: Why) -> &'static str {
         Why::Queue => "queue",
         Why::Background => "background",
         Why::Continue => "continue",
+        Why::Compact => "compact",
         Why::Unknown => "unknown",
     }
 }
@@ -663,6 +693,7 @@ fn reason_word(r: Reason) -> &'static str {
         Reason::Critical => "critical",
         Reason::External => "external",
         Reason::Review => "review",
+        Reason::ProjectScript => "project_script",
         Reason::Input => "input",
         Reason::Every => "every",
         Reason::Unknown => "unknown",
@@ -781,6 +812,21 @@ pub fn encode_from(message: &FromWaja) -> String {
     wrap(kind, o)
 }
 
+fn encode_model(o: &mut Object, inference: &Inference, context_window: Option<u64>) {
+    if let Some(n) = context_window {
+        put(o, "context_window", n);
+    }
+    if let Some(model) = &inference.model {
+        put(o, "model", model.clone());
+    }
+    if let Some(effort) = &inference.effort {
+        put(o, "effort", effort.clone());
+    }
+    if inference.fast {
+        put(o, "fast", true);
+    }
+}
+
 /// One line, no line feed. Empty `hints` are not written.
 pub fn encode_to(message: &ToWaja) -> String {
     let mut o = Object::new();
@@ -791,20 +837,12 @@ pub fn encode_to(message: &ToWaja) -> String {
             hints,
             compose,
         } => {
-            if let Some(n) = compose.context_window {
-                put(&mut o, "context_window", n);
+            encode_model(&mut o, &compose.inference, compose.context_window);
+            if let Some(n) = compose.compact_at {
+                put(&mut o, "compact_at", u64::from(n));
             }
             if compose.questions {
                 put(&mut o, "questions", true);
-            }
-            if let Some(model) = &compose.inference.model {
-                put(&mut o, "model", model.clone());
-            }
-            if let Some(effort) = &compose.inference.effort {
-                put(&mut o, "effort", effort.clone());
-            }
-            if compose.inference.fast {
-                put(&mut o, "fast", true);
             }
             match compose.mode {
                 Mode::Build => {}
@@ -843,6 +881,13 @@ pub fn encode_to(message: &ToWaja) -> String {
             "answer"
         }
         ToWaja::Continue {} => "continue",
+        ToWaja::Compact {
+            inference,
+            context_window,
+        } => {
+            encode_model(&mut o, inference, *context_window);
+            "compact"
+        }
         ToWaja::Command { id, line } => {
             put(&mut o, "id", *id);
             put(&mut o, "line", line.as_str());

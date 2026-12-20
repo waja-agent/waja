@@ -126,6 +126,7 @@ impl Window {
         let settings = Settings {
             language: waja_app::language::Language::Thai,
             folder: FOLDER.into(),
+            compact_at: None,
             every: false,
             permissions: Default::default(),
             made,
@@ -1214,6 +1215,25 @@ fn a_closed_field_says_why() {
 }
 
 // ---- how a turn goes ----
+
+#[test]
+fn inline_project_edit_can_be_approved_for_this_task() {
+    let (mut w, slot) = Window::working();
+    w.says(slot,r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"python3"}}
+        {"ask":{"id":4,"step":1,"tool":"terminal","args":{"command":"python3 - <<'PY'\nopen('notes.txt','w').write('ok')\nPY"},"cwd":"/home/me/Waja","reason":"project_script"}}"#);
+    assert!(w.says_it(words::WHY_SCRIPT));
+    w.button(words::ALLOW_TURN);
+    assert!(w.did().iter().any(|e| matches!(
+        e,
+        Effect::Send {
+            message: ToWaja::Answer {
+                id: 4,
+                allow: waja_protocol::Allow::Turn
+            },
+            ..
+        }
+    )));
+}
 
 #[test]
 fn stopping_hides_pending_approval_controls_but_keeps_the_command_visible() {
@@ -3630,6 +3650,67 @@ fn choices_follow_the_chat_and_disappear_when_the_turn_stops() {
     w.says(slot, DONE);
     assert!(!w.says_it("รอคำตอบจากคุณ"));
     assert!(chosen(&mut w).is_empty());
+}
+
+#[test]
+fn context_threshold_applies_to_the_next_request() {
+    let (mut w, slot) = Window::working();
+    w.says(slot,r#"{"usage":{"waja":{"provider":"litellm","model":"agilis-1","kind":"chat","input":1000,"output":200,"ms":3200,"decode_ms":2000}}}
+        {"assistant":{"text":"Ready"}}
+        {"done":{}}"#);
+    w.button("1.0k");
+    w.models(Ok(r#"{"models":["agilis-1"],"windows":{"agilis-1":10000}}"#));
+    w.button("เพิ่มเกณฑ์การย่อบริบท");
+    assert_eq!(w.rt.state.shell.settings().compact_at, Some(86));
+    w.button("ปิดแผง");
+    w.types("ทดสอบ");
+    w.button(words::SEND);
+    assert!(
+        w.did()
+            .iter()
+            .any(|e| matches!(e,Effect::Send{message:ToWaja::Message{compose,..},..} if compose.compact_at==Some(86)))
+    );
+}
+
+#[test]
+fn manual_compaction_preserves_the_draft() {
+    let (mut w, slot) = Window::working();
+    assert!(!w.rt.state.shell.can_compact(slot));
+    w.says(
+        slot,
+        r#"{"assistant":{"text":"ตอบได้แล้ว"}}
+        {"done":{}}"#,
+    );
+    w.did();
+    w.types("เก็บร่าง");
+    w.button("เพิ่มเครื่องมือ");
+    assert!(!w.has_button("เพิ่มเกณฑ์การย่อบริบท"));
+    w.button("ย่อบริบท");
+    assert!(w.did().iter().any(|e| matches!(
+        e,
+        Effect::Send {
+            message: ToWaja::Compact { .. },
+            ..
+        }
+    )));
+    w.says(
+        slot,
+        r#"{"turn":{"why":"compact"}}
+        {"compaction":{"state":"running"}}"#,
+    );
+    assert!(w.says_it("กำลังย่อบริบท"));
+    assert!(!w.rt.state.shell.can_compact(slot));
+    w.says(
+        slot,
+        r#"{"compaction":{"state":"completed"}}
+        {"done":{}}"#,
+    );
+    assert!(w.says_it("ย่อบริบทแล้ว") && !w.says_it("ย่อบริบทอัตโนมัติแล้ว"));
+    assert!(w.says_it("ตอบได้แล้ว"));
+    assert!(!w.rt.state.shell.can_compact(slot));
+    assert_eq!(w.rt.state.shell.draft(Some(slot)), "เก็บร่าง");
+    w.button(words::SEND);
+    assert!(w.did().iter().any(|e| matches!(e,Effect::Send{message:ToWaja::Message{text,compose,..},..} if text=="เก็บร่าง" && compose.compact_at.is_none())));
 }
 
 #[test]

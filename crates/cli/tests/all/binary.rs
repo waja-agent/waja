@@ -1415,8 +1415,12 @@ fn compact_front(machine: &Machine, resume: Option<&str>) -> (Front, String) {
 }
 
 fn compact_turn(front: &mut Front, id: u64, prompt: &str, window: u64) -> Vec<String> {
-    use waja_protocol::Compaction;
     front.send(&serde_json::json!({"message":{"id":id,"text":prompt,"context_window":window}}).to_string());
+    compact_result(front)
+}
+
+fn compact_result(front: &mut Front) -> Vec<String> {
+    use waja_protocol::Compaction;
     let mut events = Vec::new();
     loop {
         match front.next().unwrap() {
@@ -1425,6 +1429,7 @@ fn compact_turn(front: &mut Front, id: u64, prompt: &str, window: u64) -> Vec<St
                     Compaction::Running => "running",
                     Compaction::Completed => "completed",
                     Compaction::Failed => "failed",
+                    Compaction::Unchanged => "unchanged",
                     Compaction::Unknown => panic!("unknown status"),
                 }
                 .into(),
@@ -1523,4 +1528,79 @@ fn compaction_rejects_a_tool_instead_of_a_summary_and_keeps_the_original() {
     let calls: Vec<_> = requests.try_iter().collect();
     assert_eq!(calls.len(), 3);
     assert!(calls[2]["messages"].to_string().contains(&first));
+}
+
+#[test]
+fn manual_compaction_is_an_independent_request_and_keeps_usage_on_resume() {
+    use waja_protocol::{Item, Why};
+    let machine = Machine::new();
+    let (url, requests) = scripted(
+        ["ack", "HIDDEN: code 123", "123"]
+            .map(|t| waja_ai_replay::chat_text(t).body)
+            .into(),
+    );
+    configure(&machine, &url);
+    let (mut front, id) = compact_front(&machine, None);
+    let first = "project code 123 ".repeat(460);
+    assert_eq!(compact_turn(&mut front, 1, &first, 64000), ["chat", "ack"]);
+    let request = r#"{"compact":{"model":"m2","context_window":64000}}"#;
+    front.send(request);
+    assert!(matches!(front.next(), Some(FromWaja::Turn { why: Why::Compact })));
+    assert_eq!(compact_result(&mut front), ["running", "compaction", "completed"]);
+    front.send(request);
+    assert_eq!(compact_result(&mut front), ["unchanged"]);
+    assert_eq!(front.close().0, Some(0));
+
+    let query = machine
+        .waja(&[OsStr::new("query"), OsStr::new("chat"), OsStr::new(&id)])
+        .output()
+        .unwrap();
+    let raw = text(&query.stdout);
+    assert!(!raw.contains("HIDDEN"));
+    let Query::Chat(saved) = decode_query(raw.trim_end()).unwrap() else {
+        panic!("missing chat")
+    };
+    assert!(matches!(saved.items.as_slice(),[
+        Item::User{text}, Item::Assistant{samples:original,..}, Item::ManualCompacted{samples}
+    ] if text == &first && original.iter().map(|s|s.kind.as_str()).eq(["chat"])
+        && samples.iter().map(|s|s.kind.as_str()).eq(["compaction"])));
+
+    let (mut front, _) = compact_front(&machine, Some(&id));
+    assert_eq!(compact_turn(&mut front, 2, "รหัสอะไร", 64000), ["chat", "123"]);
+    assert_eq!(front.close().0, Some(0));
+    let sent: Vec<_> = requests.try_iter().collect();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[1]["model"], "m2");
+    assert!(sent[1]["tools"].as_array().is_none_or(Vec::is_empty));
+    let prompt = sent[2]["messages"].to_string();
+    assert!(prompt.contains("HIDDEN: code 123") && prompt.contains("รหัสอะไร"));
+    assert!(!prompt.contains("project code 123"));
+}
+
+#[test]
+fn compaction_threshold_can_change_in_the_same_session() {
+    let machine = Machine::new();
+    let measured = waja_ai_replay::sse(&[serde_json::json!({
+        "choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":6000,"completion_tokens":3,"total_tokens":6003}
+    })])
+    .body;
+    let (url, requests) = scripted(vec![
+        measured.clone(),
+        measured,
+        waja_ai_replay::chat_text("HIDDEN: note").body,
+        waja_ai_replay::chat_text("done").body,
+    ]);
+    configure(&machine, &url);
+    let (mut front, _) = compact_front(&machine, None);
+    assert_eq!(compact_turn(&mut front, 1, &"memo ".repeat(800), 10000), ["chat", "ok"]);
+    front.send(r#"{"message":{"id":2,"text":"wait","context_window":10000,"compact_at":90}}"#);
+    assert_eq!(compact_result(&mut front), ["chat", "ok"]);
+    front.send(r#"{"message":{"id":3,"text":"now","context_window":10000,"compact_at":50}}"#);
+    assert_eq!(
+        compact_result(&mut front),
+        ["running", "compaction", "completed", "chat", "done"]
+    );
+    assert_eq!(front.close().0, Some(0));
+    assert_eq!(requests.try_iter().count(), 4);
 }

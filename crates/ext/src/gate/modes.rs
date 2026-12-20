@@ -30,6 +30,18 @@ pub(super) async fn decide(app: &App, q: Question, policy: Option<&Permissions>)
     if p.mode == Mode::Plan && q.reason != Reason::Every {
         return Ok(Allow::No);
     }
+    // A grant from an ordinary command never authorizes an interpreter.
+    // The first local Python edit requires an explicit script decision.
+    if q.reason == Reason::ProjectScript {
+        if p.deny_prompts || p.mode == Mode::DontAsk {
+            return Ok(Allow::No);
+        }
+        return if state.project_scripts.get() {
+            Ok(Allow::Once)
+        } else {
+            ask(app, q).await
+        };
+    }
     if !critical && (!p.always_ask || state.allowed.get()) {
         if p.mode == Mode::Bypass || state.allowed.get() {
             return Ok(Allow::Once);
@@ -70,7 +82,7 @@ fn protected(name: &str) -> bool {
     name.starts_with('.') || secret(name) || name.eq_ignore_ascii_case("credentials")
 }
 
-fn allowed_path(word: &str, cwd: &Path, root: &Path, p: &Permissions) -> bool {
+pub(super) fn allowed_path(word: &str, cwd: &Path, root: &Path, p: &Permissions) -> bool {
     if word.is_empty()
         || word.starts_with('-')
         || word.contains("..")

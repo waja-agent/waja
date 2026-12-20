@@ -281,6 +281,7 @@ fn kept(folder: &str) -> Kept {
         settings: Settings {
             language: waja_app::language::Language::Thai,
             folder: folder.into(),
+            compact_at: None,
             every: true,
             permissions: Default::default(),
             made: true,
@@ -294,6 +295,7 @@ fn defaults() -> Kept {
     let settings = Settings {
         language: waja_app::language::Language::English,
         folder: "/home/me/Waja".into(),
+        compact_at: None,
         every: false,
         permissions: Default::default(),
         made: false,
@@ -307,7 +309,8 @@ fn settings_come_back_as_they_were_kept() {
     let work = folder.file("งาน ของฉัน");
     std::fs::create_dir(&work).unwrap();
     let path = folder.file("Application Support/Waja/settings.json");
-    let kept = kept(work.to_str().unwrap());
+    let mut kept = kept(work.to_str().unwrap());
+    kept.settings.compact_at = Some(72);
     keep::write(&path, &kept).unwrap();
     assert_eq!(keep::read(&path, "/home/me/Waja"), kept);
     let mode = |path: &PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -319,6 +322,23 @@ fn settings_come_back_as_they_were_kept() {
     let names = std::fs::read_dir(path.parent().unwrap()).unwrap();
     assert_eq!(names.count(), 1);
     assert_eq!(mode(&path), 0o600);
+}
+
+#[test]
+fn compact_threshold_accepts_only_whole_percentages() {
+    let folder = Folder::new();
+    let path = folder.file("settings.json");
+    for (value, expected) in [
+        ("0", None),
+        ("1", Some(1)),
+        ("100", Some(100)),
+        ("101", None),
+        ("1.5", None),
+        ("null", None),
+    ] {
+        std::fs::write(&path, format!(r#"{{"compactAt":{value}}}"#)).unwrap();
+        assert_eq!(keep::read(&path, "/home/me/Waja").settings.compact_at, expected);
+    }
 }
 
 #[test]
@@ -468,6 +488,7 @@ impl Real {
         let settings = Settings {
             language: waja_app::language::Language::Thai,
             folder: folder.0.display().to_string(),
+            compact_at: None,
             every: false,
             permissions: Default::default(),
             made: true,
@@ -582,6 +603,7 @@ fn the_log_holds_kinds_and_times_only() {
     let settings = Settings {
         language: waja_app::language::Language::Thai,
         folder: "/home/ความลับ".into(),
+        compact_at: None,
         every: false,
         permissions: Default::default(),
         made: true,
@@ -705,6 +727,7 @@ fn app(folder: &Folder, window: Option<[f64; 4]>) -> rune::App<waja_app::Screen>
     let settings = Settings {
         language: waja_app::language::Language::Thai,
         folder: "/home/me/Waja".into(),
+        compact_at: None,
         every: false,
         permissions: Default::default(),
         made: true,

@@ -43,6 +43,9 @@ impl Language {
             words::WHY_CHANGE => "May make changes",
             words::WHY_CRITICAL => "May delete data, change access or publish work",
             words::WHY_EXTERNAL => "Access outside the working folders",
+            words::WHY_SCRIPT => {
+                "Python can edit project files. Allow for this task covers routine steps until the task ends or you send a new request."
+            }
             words::WHY_REVIEW => "Review this command and approve it only once",
             words::WHY_SECRET => "Accesses a sensitive file",
             words::WHY_INPUT => "Sends input to a running program",
@@ -501,6 +504,20 @@ impl Language {
             "เลือกแล้ว" => "Selected",
             "คำตอบของคุณ" => "Your answer",
             "พิมพ์คำตอบของคุณ…" => "Type your answer…",
+            "ย่อบริบท" => "Compact Context",
+            "ย่อบริบทแล้ว" => "Context compacted",
+            "บริบทยังสั้นอยู่ จึงไม่ได้ย่อ" => {
+                "Context is already short. Nothing was changed."
+            }
+            "ย่ออัตโนมัติเมื่อถึง" => "Auto-compact at",
+            "ลดเกณฑ์การย่อบริบท" => "Decrease compaction threshold",
+            "เพิ่มเกณฑ์การย่อบริบท" => "Increase compaction threshold",
+            "สรุปแชทนี้โดยเก็บข้อความเดิมไว้" => {
+                "Summarize this chat and keep the original messages"
+            }
+            "รอให้จบงานก่อนย่อบริบท" => "Wait for this turn to finish",
+            "ใช้เมื่อแชทมีคำตอบแล้ว" => "Available after a reply",
+            "ย่อแล้ว" => "Compacted",
             "กำลังย่อบริบท" => "Compacting context",
             "อาจใช้เวลาสักครู่" => "This can take a few minutes",
             "ย่อบริบทอัตโนมัติแล้ว" => "Context automatically compacted",

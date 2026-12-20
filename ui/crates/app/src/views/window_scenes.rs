@@ -47,6 +47,7 @@ fn begin(s: &mut Screen, chats: Vec<ChatItem>) -> Play<'_> {
     let settings = Settings {
         language: crate::language::Language::Thai,
         folder: FOLDER.into(),
+        compact_at: None,
         every: false,
         permissions: Default::default(),
         made: true,
@@ -216,6 +217,7 @@ pub fn attachments(s: &mut Screen) {
     p.act(Action::Compose {
         slot,
         options: waja_protocol::Compose {
+            compact_at: None,
             questions: true,
             context_window: None,
             mode: waja_protocol::Mode::Plan,
@@ -558,6 +560,7 @@ fn set_up<'a>(s: &'a mut Screen, done: Done, models: Option<Result<&str, &str>>)
     let settings = Settings {
         language: crate::language::Language::Thai,
         folder: FOLDER.into(),
+        compact_at: None,
         every: false,
         permissions: Default::default(),
         made: done >= Done::Folder,

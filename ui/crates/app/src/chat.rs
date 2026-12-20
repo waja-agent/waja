@@ -67,6 +67,7 @@ pub struct Chat {
     pub asks: Vec<Ask>,
     pub(crate) choice: Option<PendingChoice>,
     pub(crate) compacting: bool,
+    manual_compaction: bool,
     pub draft: String,
     pub(crate) compose: waja_protocol::Compose,
     /// When the user last did something with it, or a turn ended.
@@ -173,6 +174,7 @@ impl Chat {
             asks: vec![],
             choice: None,
             compacting: false,
+            manual_compaction: false,
             draft: String::new(),
             compose: Default::default(),
             used: now,
@@ -303,6 +305,7 @@ impl Chat {
         let compose = if self.from == From::Window {
             waja_protocol::Compose {
                 questions: true,
+                compact_at: way.compact_at,
                 context_window,
                 mode: self.compose.mode,
                 inference: self.compose.inference.clone(),
@@ -316,6 +319,7 @@ impl Chat {
         } else {
             waja_protocol::Compose {
                 context_window,
+                compact_at: way.compact_at,
                 ..Default::default()
             }
         };
@@ -357,6 +361,15 @@ impl Chat {
         if let Some((text, compose)) = self.items.take_lost(number) {
             self.submit(text, compose, None, way);
         }
+    }
+
+    pub(crate) fn compact(&mut self, context_window: Option<u64>, way: &mut Way) {
+        self.turns_to(way.now);
+        self.trouble = None;
+        self.waiting.push(ToWaja::Compact {
+            context_window,
+            inference: self.compose.inference.clone(),
+        });
     }
 
     pub(crate) fn go_on(&mut self, way: &mut Way) {
@@ -686,7 +699,9 @@ impl Chat {
                 if matches!(self.work, Work::Busy { .. }) && status != Compaction::Unknown {
                     self.answers();
                     if status == Compaction::Completed {
-                        self.items.compacted();
+                        self.items.compacted(self.manual_compaction);
+                    } else if status == Compaction::Unchanged {
+                        self.note = Some("บริบทยังสั้นอยู่ จึงไม่ได้ย่อ".into());
                     }
                     self.compacting = status == Compaction::Running;
                 }
@@ -716,12 +731,19 @@ impl Chat {
                 return true;
             }
             FromWaja::Error { text } => {
+                let manual = self.manual_compaction;
                 let interrupted = text == INTERRUPTED;
                 let late = self.closes_for(Then::Nothing); // it began too late, and nobody stopped it
                 if interrupted && !late && self.work == Work::Stopping {
                     self.forget_the_turn();
                 }
                 self.end(way.now);
+                if manual {
+                    if !interrupted {
+                        self.note = Some(text);
+                    }
+                    return true;
+                }
                 self.broken = true;
                 if !interrupted {
                     self.trouble = Some(Trouble::Said(text));
@@ -742,7 +764,10 @@ impl Chat {
         if self.work != Work::Idle {
             self.end(now); // no turn begins within another
         }
-        self.swarm = Default::default();
+        self.manual_compaction = why == Why::Compact;
+        if !self.manual_compaction {
+            self.swarm = Default::default();
+        }
         self.reading = false;
         self.read_back = None;
         self.items.begin_turn();
@@ -799,6 +824,7 @@ impl Chat {
         self.asks.clear();
         self.choice = None;
         self.compacting = false;
+        self.manual_compaction = false;
         self.items.rest();
     }
 

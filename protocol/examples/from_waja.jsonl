@@ -83,9 +83,16 @@
 {"ask":{"id":4,"step":4,"tool":"terminal","args":{"command":"sh -c 'pwd'"},"cwd":"/work/app","reason":"review"}}
 {"asked":{"id":4,"allow":"once"}}
 {"step":{"id":4,"state":"ok","took":1.1,"output":"/work/app"}}
+{"step":{"id":5,"state":"running","tool":"terminal","text":"Edit the project file"}}
+{"ask":{"id":5,"step":5,"tool":"terminal","args":{"command":"python3 - <<'PY'\nopen('notes.txt','w').write('ok')\nPY"},"cwd":"/work/app","reason":"project_script"}}
+{"asked":{"id":5,"allow":"turn"}}
+{"step":{"id":5,"state":"ok","took":0.1,"output":""}}
 {"done":{}}
 {"choice":{"id":4,"question":"Which formats?","multiple":true,"options":[{"label":"CSV","description":"For a spreadsheet","recommended":true},{"label":"JSON","description":"For an app","recommended":false}]}}
 {"chosen":{"id":4}}
 {"compaction":{"state":"running"}}
 {"compaction":{"state":"completed"}}
 {"compaction":{"state":"failed"}}
+{"turn":{"why":"compact"}}
+{"compaction":{"state":"unchanged"}}
+{"done":{}}

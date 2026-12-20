@@ -392,3 +392,11 @@ fn composer_options_are_additive_and_validate_paths() {
         assert!(waja_protocol::decode_to(&bad).is_err());
     }
 }
+
+#[test]
+fn messages_reject_invalid_compaction_percentages() {
+    for value in ["-1", "0", "101", "256", "85.5", "null", r#""85""#] {
+        let line = format!(r#"{{"message":{{"id":1,"text":"go","compact_at":{value}}}}}"#);
+        assert!(waja_protocol::decode_to(&line).is_err(), "{line}");
+    }
+}

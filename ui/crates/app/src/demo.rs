@@ -175,6 +175,7 @@ impl Link for Chat {
                 self.queued.borrow_mut().push(*id);
                 self.tell(FromWaja::Queued { id: *id });
             }
+            (ToWaja::Compact { .. }, _) => bad(None, "Context compaction requires a connected model."),
             (ToWaja::Continue {}, Some(_)) => bad(None, "A message is being answered"),
             (ToWaja::Answer { id, allow }, Some(asking)) if *id == asking.0 => {
                 if *allow == Allow::No && !self.refuses() {

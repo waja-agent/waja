@@ -39,7 +39,9 @@ const WORDS: f32 = 120.0;
 enum Row {
     User(usize),
     Answer(usize),
-    Compacted,
+    Compacted {
+        manual: bool,
+    },
     Activity {
         first: u64,
         range: Range<usize>,
@@ -93,7 +95,12 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
             }
         }
         match &items[n] {
-            Item::Compacted => add(format!("compacted-{number}"), Row::Compacted),
+            Item::Compacted | Item::ManualCompacted => add(
+                format!("compacted-{number}"),
+                Row::Compacted {
+                    manual: matches!(items[n], Item::ManualCompacted),
+                },
+            ),
             Item::User { .. } => add(format!("user-{number}"), Row::User(n)),
             Item::Assistant { .. } => add(format!("answer-{number}"), Row::Answer(n)),
             Item::Step { .. } => {
@@ -257,9 +264,9 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
             activity::fold(on, chat, *first, steps, *open)
         }
         Row::Step(n) => step(s, on, &line.key, chat, *n)?,
-        Row::Compacted => compaction(on, false),
+        Row::Compacted { manual } => compaction(on, false, *manual),
         Row::Working if chat.compacting && matches!(chat.work, Work::Busy { waiting: None, .. }) => {
-            compaction(on, true)
+            compaction(on, true, false)
         }
         Row::Working => working(chat, on, s.elapsed),
         Row::Trust => chat::trust(s, look, chat),
@@ -272,11 +279,13 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
     })
 }
 
-fn compaction(on: &Ground, running: bool) -> El {
+fn compaction(on: &Ground, running: bool, manual: bool) -> El {
     let mut label = on
         .lang
         .text(if running {
             "กำลังย่อบริบท"
+        } else if manual {
+            "ย่อบริบทแล้ว"
         } else {
             "ย่อบริบทอัตโนมัติแล้ว"
         })
@@ -658,7 +667,14 @@ pub fn asks(s: &Screen, look: &Look, question: &card::Question) -> El {
         .gap(10.0)
         .items_center()
         .child(parts::mark(on, 32.0).a11y_hidden())
-        .child(strong(says, on.ink));
+        .child(strong(says, on.ink).shrink().wrap())
+        .child(rune::el().grow(1.))
+        .child(
+            text(super::permissions::mode_label(s, on))
+                .color(on.mute)
+                .shrink()
+                .wrap(),
+        );
     parts::card(on)
         .role("group")
         .label(format!(

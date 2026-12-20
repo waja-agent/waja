@@ -56,6 +56,10 @@ pub enum Event {
 pub enum Action {
     SetPermission(waja_protocol::PermissionMode),
     SetLanguage(crate::language::Language),
+    SetCompactAt(u8),
+    Compact {
+        slot: Slot,
+    },
     LoadModels,
     CopyText(String),
     /// An explicit edit to the mode or local attachments of one window draft.
@@ -257,6 +261,7 @@ pub(crate) struct Way {
     pub now: f64,
     /// Whether a program that starts now asks before every step.
     pub every: bool,
+    pub compact_at: Option<u8>,
     pub permissions: waja_protocol::Permissions,
     /// The next number; none is given twice.
     pub next: u64,

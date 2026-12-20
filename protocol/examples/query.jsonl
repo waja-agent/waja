@@ -7,3 +7,4 @@
 {"ok":{}}
 {"models":["example"],"windows":{"example":524288}}
 {"chat":{"id":"example","title":"Example","cwd":"/work","items":[{"compacted":{}}]}}
+{"chat":{"id":"k3j9x0a1bc","title":"Summarize","cwd":"/work","items":[{"compacted":{"manual":true}}]}}

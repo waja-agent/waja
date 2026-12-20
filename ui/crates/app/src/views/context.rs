@@ -160,7 +160,11 @@ pub(super) fn indicator(s: &Screen, on: &Ground, chat: &Chat, narrow: bool) -> O
         return None;
     }
     let slot = chat.slot;
-    let used = latest.and_then(|s| s.input).map(compact).unwrap_or_else(|| "—".into());
+    let used = if matches!(chat.items.last(), Some(crate::chat::Item::ManualCompacted)) {
+        tr(on, "Compacted", "ย่อแล้ว").into()
+    } else {
+        latest.and_then(|s| s.input).map(compact).unwrap_or_else(|| "—".into())
+    };
     let help = tr(on, "Context and token usage", "บริบทและการใช้โทเคน");
     let active = visible(s);
     let b = parts::button(on, Kind::Plain, if narrow { help.to_owned() } else { used }).small();
@@ -375,6 +379,48 @@ fn team(s: &Screen, on: &Ground, samples: &[Sample]) -> El {
     list
 }
 
+pub(super) fn threshold(s: &Screen, on: &Ground, width: f32) -> El {
+    let current = s
+        .shell
+        .settings()
+        .compact_at
+        .unwrap_or(waja_protocol::Compose::DEFAULT_COMPACT_AT);
+    let lang = on.lang;
+    let step = |symbol: &'static str, label: &'static str, value: u8| {
+        parts::button(on, Kind::Plain, symbol)
+            .small()
+            .off(!(1..=100).contains(&value))
+            .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::SetCompactAt(value), tx))
+            .build()
+            .label(lang.text(label))
+    };
+    row()
+        .w_full()
+        .items_center()
+        .gap(5.)
+        .min_h(37.)
+        .child(strong(lang.text("ย่ออัตโนมัติเมื่อถึง"), on.ink).grow(1.).shrink().wrap())
+        .children([50, 70, 85, 95].into_iter().filter(|_| width >= 520.).map(|n| {
+            let selected = n == current;
+            parts::button(on, if selected { Kind::First } else { Kind::Plain }, format!("{n}%"))
+                .small()
+                .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::SetCompactAt(n), tx))
+                .build()
+                .key(format!("compact-at-{n}"))
+                .role("radio")
+                .checked(selected)
+        }))
+        .children((width >= 520.).then(|| el().w(1.).h(16.).mx(4.).fill(on.line)))
+        .child(step("−", "ลดเกณฑ์การย่อบริบท", current.saturating_sub(1)))
+        .child(
+            row()
+                .w(41.)
+                .justify_center()
+                .child(strong(format!("{current}%"), on.ink).key("compact-percent")),
+        )
+        .child(step("+", "เพิ่มเกณฑ์การย่อบริบท", current.saturating_add(1)))
+}
+
 pub(super) fn pane(s: &Screen, on: &Ground, width: f32) -> El {
     let Some(chat) = s.shell.shown().and_then(|slot| s.shell.chat(slot)) else {
         return el();
@@ -456,11 +502,27 @@ pub(super) fn pane(s: &Screen, on: &Ground, width: f32) -> El {
         .pr(4.)
         .pb(24.)
         .scroll(ScrollSpec::default());
+    if selected.is_none() {
+        body = body.child(threshold(s, on, width - 46.));
+    }
     let has_team = batch.iter().any(|m| m.worker.is_some());
     if !raw && has_team {
         body = body.child(team(s, on, batch));
     }
     if let Some(latest) = history.last() {
+        if selected.is_none() && matches!(chat.items.last(), Some(crate::chat::Item::ManualCompacted)) {
+            body = body.child(
+                small(
+                    tr(
+                        on,
+                        "Usage before compaction. Updates on the next reply.",
+                        "ยอดก่อนย่อบริบท จะอัปเดตเมื่อได้รับคำตอบถัดไป",
+                    ),
+                    on.mute,
+                )
+                .wrap(),
+            );
+        }
         let limit = s.shell.window(latest);
         let heading = match (latest.input, limit) {
             (Some(n), Some(max)) if n > 0 && (n as f64 * 200.) < max as f64 => {

@@ -360,6 +360,7 @@ pub(crate) fn question(lang: Language, chat: &Chat, id: u64, home: &str, named: 
             Reason::Critical => words::WHY_CRITICAL,
             Reason::External => words::WHY_EXTERNAL,
             Reason::Review => words::WHY_REVIEW,
+            Reason::ProjectScript => words::WHY_SCRIPT,
             Reason::Input => words::WHY_INPUT,
             Reason::Every => words::WHY_EVERY,
             Reason::Unknown => words::WHY_UNKNOWN,

@@ -349,6 +349,7 @@ impl App<'_> {
         let settings = Settings {
             language: waja_app::language::Language::Thai,
             folder: machine.work(),
+            compact_at: None,
             every: false,
             permissions: Default::default(),
             made: true,
@@ -590,6 +591,7 @@ impl Whole {
         let settings = Settings {
             language: waja_app::language::Language::Thai,
             folder: format!("{home}/Waja"),
+            compact_at: None,
             every: false,
             permissions: Default::default(),
             made: false,

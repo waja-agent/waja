@@ -249,8 +249,16 @@ fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
             }
             _ => {} // the system prompt is not shown
         }
-        while marks.next_if(|&n| n == at).is_some() {
-            found.push(Item::Compacted);
+        while let Some((_, manual)) = marks.next_if(|&(n, _)| n == at) {
+            found.push(if manual {
+                let samples = times
+                    .and_then(|t| t.get(at.to_string()))
+                    .map(|t| waja_protocol::Sample::history(&t["manual_summary"]))
+                    .unwrap_or_default();
+                Item::ManualCompacted { samples }
+            } else {
+                Item::Compacted
+            });
         }
     }
     Ok(found)

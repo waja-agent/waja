@@ -125,6 +125,7 @@ impl Default for Screen {
         let settings = Settings {
             language: crate::language::Language::English,
             folder: String::new(),
+            compact_at: None,
             every: false,
             permissions: Default::default(),
             made: false,
