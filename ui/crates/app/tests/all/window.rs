@@ -3500,9 +3500,9 @@ fn permission_picker_is_available_while_running_and_full_access_is_deliberate() 
     w.wait(0.5);
     w.did();
     w.button("ยืนยัน");
-    assert!(w.has_button("Full access"));
+    assert!(w.has_button("Auto"));
     assert!(w.chat().works());
-    assert!(w.says_it(words::QUEUES_NEW_MODE));
+    assert!(w.says_it("งานนี้ใช้ Auto · ข้อความใหม่ใช้ Full access"));
     assert_eq!(w.chat().active_permission(), Some((PermissionMode::Auto, false)));
     assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Bypass);
     assert!(w.did().iter().all(|e| matches!(e, Effect::Keep(_))));
@@ -3541,6 +3541,8 @@ fn live_access_dialog_follows_only_the_task_that_opened_it() {
         }
         w.button("ยืนยัน");
         assert!(w.says_it(words::ASKS_UPDATING));
+        assert!(w.has_button("Auto"));
+        assert!(!w.has_button("Full access"));
         assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Auto);
         let sent = w.did();
         let [
@@ -3560,9 +3562,10 @@ fn live_access_dialog_follows_only_the_task_that_opened_it() {
         w.says(slot, &format!(r#"{{"reply":{{"id":{id},"code":0,"output":""}}}}"#));
         assert_eq!(w.chat().active_permission(), Some((PermissionMode::Bypass, false)));
         assert!(w.has_button("Full access"));
-        assert!(!w.says_it(words::QUEUES_NEW_MODE));
+        assert!(w.says_it(words::QUEUES));
         assert!(!w.has_button("ยืนยัน"));
         w.button("Full access");
+        assert!(w.says_it("งานนี้และข้อความใหม่ใช้ Full access"));
         assert!(w.says_it(words::ASKS_REVOKE));
     }
 }
@@ -3586,10 +3589,41 @@ fn permission_picker_keeps_the_pending_card_in_its_original_mode() {
     assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Manual);
     w.button("Manual");
     w.button("Auto");
-    assert!(w.has_button("Auto"));
+    assert!(w.has_button("Manual"));
+    assert!(w.says_it("This task uses Manual · New messages use Auto"));
     assert!(w.says_it("Manual"));
+    assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Auto);
     assert_eq!(w.chat().asks[0].answered, None);
     assert_eq!(w.rt.state.shell.draft(Some(slot)), "draft");
+}
+
+#[test]
+fn permission_picker_separates_a_pending_full_access_task_from_the_new_auto_default() {
+    use waja_protocol::PermissionMode;
+    let mut w = Window::new(WIDE, vec![]);
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.act(Action::SetPermission(PermissionMode::Bypass));
+    let slot = w.begin("a1");
+    w.says(slot, ASK);
+    w.did();
+    w.button("Full access");
+    w.button("Auto");
+    assert!(w.has_button("Full access"));
+    assert!(!w.has_button("Auto"));
+    assert!(w.says_it("This task uses Full access · New messages use Auto"));
+    assert_eq!(w.chat().active_permission(), Some((PermissionMode::Bypass, false)));
+    assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Auto);
+    w.button("Full access");
+    assert!(w.says_it("Full access · This task"));
+    assert!(w.says_it("Auto · New messages"));
+    assert_eq!(w.chat().asks[0].answered, None);
+    assert!(matches!(&w.did()[..], [Effect::Keep(settings)] if settings.permissions.mode == PermissionMode::Auto));
+    w.key(Key::Escape);
+    w.says(slot, r#"{"asked":{"id":4,"allow":"no"}}"#);
+    w.says(slot, DONE);
+    assert!(w.has_button("Auto"));
+    assert!(!w.has_button("Full access"));
+    assert!(!w.says_it("This task uses Full access"));
 }
 
 #[test]
@@ -3605,8 +3639,12 @@ fn active_permission_picker_fits_compact_and_low_composers() {
         w.button("Auto");
         assert!(w.has_button("Manual"));
         w.button("Manual");
-        assert!(w.has_button("Manual"));
+        assert!(w.has_button("Auto"));
+        assert!(w.says_it("This task uses Auto · New messages use Manual"));
         assert!(w.chat().works());
+        w.button("Auto");
+        assert!(w.says_it("Auto · This task"));
+        assert!(w.says_it("Manual · New messages"));
         assert!(
             w.rt.overflow_warnings().is_empty(),
             "{size:?}: {:?}",

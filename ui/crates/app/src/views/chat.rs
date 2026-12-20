@@ -480,7 +480,7 @@ fn most_lines(high: f32) -> usize {
 fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) -> El {
     let lang = look.window.lang;
     let on = &look.window;
-    let foot = |what: El, below: Option<&'static str>| {
+    let foot = |what: El, below: Option<String>| {
         col()
             .key("write")
             .w_full()
@@ -501,12 +501,9 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
     }
     let works = chat.is_some_and(Chat::works);
     let footer = match chat.filter(|c| c.works()) {
-        Some(c) if c.turn_access_pending() => lang.text(words::ASKS_UPDATING),
-        Some(c) if super::permissions::active_label(s, on, c.slot) != super::permissions::mode_label(s, on) => {
-            lang.text(words::QUEUES_NEW_MODE)
-        }
-        Some(_) => lang.text(words::QUEUES),
-        None => lang.text(words::SEND_KEYS),
+        Some(c) if c.turn_access_pending() => lang.text(words::ASKS_UPDATING).into(),
+        Some(_) => super::permissions::mode_notice(s, on).unwrap_or_else(|| lang.text(words::QUEUES).into()),
+        None => lang.text(words::SEND_KEYS).into(),
     };
     let hint = if works {
         lang.text(words::MESSAGE_HINT_BUSY)

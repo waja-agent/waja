@@ -105,7 +105,15 @@ pub const TELL_HINT: &str = "บอกงานที่อยากให้ท
 pub const SEND: &str = "ส่ง";
 /// In front of the folder of a chat.
 pub const IN: &str = "ใน";
-pub const QUEUES_NEW_MODE: &str = "งานเดิมยังใช้สิทธิ์เดิม ข้อความใหม่จะเข้าคิวด้วยสิทธิ์ที่เลือก";
+pub const THIS_TASK: &str = "งานนี้";
+pub const NEW_MESSAGES: &str = "ข้อความใหม่";
+pub fn permission_modes(active: &str, future: &str) -> String {
+    if active == future {
+        format!("งานนี้และข้อความใหม่ใช้ {active}")
+    } else {
+        format!("งานนี้ใช้ {active} · ข้อความใหม่ใช้ {future}")
+    }
+}
 pub const QUEUES: &str = "แชทนี้กำลังทำงาน ข้อความจะเข้าคิว";
 pub const SET_UP: &str = "ตั้งค่า";
 pub const OPEN_APP: &str = "เปิดแอพใหญ่";

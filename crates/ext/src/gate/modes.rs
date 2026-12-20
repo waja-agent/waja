@@ -30,13 +30,13 @@ pub(super) async fn decide(app: &App, q: Question, policy: Option<&Permissions>,
     if p.mode == Mode::Plan && q.reason != Reason::Every {
         return Ok(Allow::No);
     }
-    // In interactive modes only a script-specific grant covers later scripts.
-    // An Auto task grant can cover recognized edits, never a whole interpreter.
+    // Both forms of Full access cover recognized edits, never a whole
+    // interpreter. An ordinary interactive turn grant does not cover scripts.
     if q.reason == Reason::ProjectScript && !automatic {
         if p.deny_prompts || p.mode == Mode::DontAsk {
             return Ok(Allow::No);
         }
-        return if state.project_scripts.get() {
+        return if p.mode == Mode::Bypass || state.project_scripts.get() {
             Ok(Allow::Once)
         } else {
             ask(app, q).await

@@ -10,6 +10,7 @@ mod litellm;
 mod llm;
 mod model;
 mod progress;
+mod project_access;
 mod session;
 mod skills;
 mod steer;

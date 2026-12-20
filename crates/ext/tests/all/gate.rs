@@ -2457,6 +2457,71 @@ fn turn_access_covers_local_edits_until_revoked_forgotten_or_reconfigured() {
 }
 
 #[test]
+fn opaque_preview_never_blocks_full_access_or_runs_a_partial_command() {
+    use waja_protocol::{PermissionMode, Permissions};
+    // Even a leading side effect must not run. This is an inert version of the
+    // detached preview command, with no actual server or network client.
+    let commands = [
+        "touch partial && (lsof -ti:8765 >/dev/null 2>&1 || nohup echo http.server >/dev/null 2>&1 &) ; echo verify",
+        "touch partial > preview.log 2>&1 & echo verify",
+        "cd .. && (nohup echo public >/dev/null 2>&1 &) ; echo verify",
+    ];
+    for mode in [PermissionMode::Bypass, PermissionMode::Auto] {
+        let t = begin(vec![], Some(answering));
+        gate::configure(
+            &t.app,
+            Permissions {
+                mode,
+                ..Default::default()
+            },
+        );
+        if mode == PermissionMode::Auto {
+            assert!(gate::set_turn_access(&t.app, true));
+        }
+        run(async {
+            for command in commands {
+                let result = call(&t.app, json!({"command":command})).await.unwrap();
+                assert_eq!(result.ok, Some(false));
+                assert!(
+                    result.text.contains("background") && result.text.contains("127.0.0.1"),
+                    "{command}: {}",
+                    result.text
+                );
+                assert!(!made(&t, "partial") && !made(&t, "preview.log"));
+            }
+            assert_eq!(
+                call(&t.app, json!({"command":"touch continued"})).await.unwrap().ok,
+                Some(true)
+            );
+        });
+        assert!(made(&t, "continued") && asked(&t).is_empty());
+        chat::end(&t.app).unwrap();
+    }
+}
+
+#[test]
+fn full_access_respects_explicit_review_of_opaque_commands() {
+    use waja_protocol::Permissions;
+    for settings in [
+        json!({"alwaysAsk":true}),
+        json!({"rules":[{"action":"shell","resource":"*","effect":"ask"}]}),
+    ] {
+        let t = begin(vec![], Some(answering));
+        gate::configure(
+            &t.app,
+            Permissions::read(&json!({"defaultMode":"bypassPermissions","permissions":settings})),
+        );
+        let command = "nohup touch blocked &";
+        run(async {
+            assert_eq!(call(&t.app, json!({"command":command})).await.unwrap().text, REFUSED);
+        });
+        assert_eq!(asked(&t), [(command.into(), Reason::Review)]);
+        assert!(!made(&t, "blocked"));
+        chat::end(&t.app).unwrap();
+    }
+}
+
+#[test]
 fn turn_access_never_overrides_required_reviews_or_protected_operations() {
     use waja_protocol::Permissions;
     let t = begin(vec![], Some(answering));

@@ -268,6 +268,9 @@ fn setup(setup: &mut Setup) -> Result<()> {
             && let Some(sections) = call.result.as_mut() {
             agent::put(sections, "tool_scope",
                 "Permission to run a tool does not expand the user request. Respect explicit limits on commands and call counts. When only one command is requested, use its exit status and output, then answer immediately. Do not run extra checks or cleanup. Do not remove user-requested results, including test files. If refused, do not retry through a different command.");
+            if matches!(p.mode, PermissionMode::Auto | PermissionMode::Bypass) && !p.always_ask {
+                agent::put(sections, "terminal_sessions", TERMINAL_SESSIONS);
+            }
             if p.mode == PermissionMode::Auto && !p.always_ask {
                 agent::put(sections, "auto_permissions",
                     "Auto checks each call without waiting for routine approval. Use a separate tool call for each independent operation. Never dump the environment or read credentials. If available, use env_status to check one required variable by name. Check installed packages via the package manager. For inline Python text edits use literal project paths and a standalone quoted here-document or one quoted python3 -c argument. End the call at the delimiter. Verify the result in a separate call. Never append cat or a pipeline to an edit. A skipped call did not execute any commands. Do not retry a blocked operation, bypass restrictions or wait for approval. Continue all independent permitted work and report any remaining gap.");
@@ -352,6 +355,27 @@ pub fn can_prompt(app: &App) -> bool {
         .is_none_or(|p| p.mode != PermissionMode::DontAsk && !p.deny_prompts)
 }
 
+const TERMINAL_SESSIONS: &str = "Use a separate terminal session with background=true for long-running commands. Never detach a process with nohup or a trailing &. For a local preview, serve only an authorized public subdirectory with python3 -I -m http.server PORT --bind 127.0.0.1 --directory SUBDIR in that session. Check the loopback URL in a separate call from another session. Do not change to a parent folder or expose the project root.";
+
+/// An unsupported detached launch can be declined without pausing the chat.
+/// This hint can only reject a call. Never rewrite or execute any part of it.
+fn detached(command: &str) -> bool {
+    if let Some(parts) = commands(command) {
+        return parts.iter().any(|part| {
+            part.end == "&"
+                || part
+                    .words
+                    .first()
+                    .is_some_and(|w| w.text.rsplit('/').next() == Some("nohup"))
+        });
+    }
+    // Redirects can make the whole command opaque.
+    command.trim_end().strip_suffix('&').is_some_and(|s| !s.ends_with('&'))
+        || command
+            .split(|c: char| c.is_whitespace() || "()|;".contains(c))
+            .any(|part| part == "&" || part.rsplit('/').next() == Some("nohup"))
+}
+
 /// Asks for a call that has to be asked for, and answers in place of the tool when it is refused.
 async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -> Result<()> {
     let state = app.state::<State>();
@@ -434,6 +458,22 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         }
     };
     if permissions.is_none() && state.allowed.get() && reason != Reason::Secret {
+        return Ok(());
+    }
+    if reason == Reason::Review
+        && permissions.as_ref().is_some_and(|p| {
+            !p.always_ask && p.rules.is_empty() && matches!(p.mode, PermissionMode::Auto | PermissionMode::Bypass)
+        })
+        && detached(&string(args, "command"))
+    {
+        let mode = if automatic { "Auto" } else { "Full access" };
+        call.result = Some(ToolResult {
+            text: format!(
+                "{mode} skipped an unsupported detached command. Nothing ran. {TERMINAL_SESSIONS} Continue only within the requested scope. If the site is outside the allowed folders, report the missing access."
+            ),
+            ok: Some(false),
+            ..ToolResult::default()
+        });
         return Ok(());
     }
     let question = Question {

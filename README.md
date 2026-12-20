@@ -149,7 +149,7 @@ Existing **พร้อมกัน** and **ทีละคน** drafts with no 
 
 ### Chat permissions
 
-Click the shield beside **Build** in chat, even while a command is running, or open **Settings → Permissions**. Narrow windows show just the shield. Choosing **Full access** opens a warning about files, terminal commands and network access. Only **Confirm** applies it. **Cancel** or Escape keeps the existing mode.
+Click the shield beside **Build** in chat, even while a command is running, or open **Settings → Permissions**. The shield shows the active task’s permissions while work is running. When the saved setting differs, the menu and composer footer show both the current task and new messages. Narrow windows show just the shield. Choosing **Full access** opens a warning about files, terminal commands and network access. Only **Confirm** applies it. **Cancel** or Escape keeps the existing mode.
 
 During an **Auto** task, choose **Full access** in that chat and confirm once. When the dialog says it applies to this task, ordinary calls and recognized project edits can continue immediately, including calls waiting for the Auto classifier. The running task still skips protected operations and respects mandatory rules. Choose Auto again in the same chat to revoke the grant for subsequent calls. A command already running is unaffected.
 
@@ -174,15 +174,17 @@ In **Auto**, Waja checks the whole shell call before running any part of it. If 
 
 For example, combining an environment dump with a folder listing can block both. The agent can check one exact uppercase variable name with `env_status` and list the directory separately. The tool reports only whether the value is nonempty in the Waja session. It does not list variables, read credential files or return values. It is available in Auto with Always ask off and no custom shell rules.
 
+For a local site preview, Waja directs the agent to use a separate terminal session with `background=true`, bind the server to `127.0.0.1`, serve only the requested public subdirectory and verify the URL from another session. In Auto and Full access, an uninspectable detached launch with `nohup` or `&` is skipped as a whole and the agent gets instructions for the supported workflow. Always ask and shell rules still take precedence. A site outside the allowed folders requires separate access.
+
 #### Approvals for one task
 
 The [approval card](ui/shots/window-asks-dark.png) shows the active permission mode. **Allow once** covers just the displayed step. **Allow for this task** covers routine steps in the same agent until the turn ends, you stop it or a new request enters the conversation. The grant does not change the saved mode or extend to other agents.
 
-For inline Python edits, Waja recognizes a standalone, quoted here-document run from the project root, optionally preceded by `cd` to that root. It checks literal filenames in `open()` calls and a small set of text operations. Auto submits each recognized edit to the classifier and can also check a single quoted `python3 -c` text edit. Run verification in a separate call. In interactive modes, including Full access, the first matching here-document requires a decision. Select **Allow for this task** on that card to include subsequent matching here-documents in the same task. Ordinary task approvals alone do not grant this access. Always ask, custom shell rules, ambiguous scripts and protected operations keep their separate checks. Only approve scripts you trust. Python runs with your account’s permissions.
+For inline Python edits, Waja recognizes a standalone, quoted here-document run from the project root, optionally preceded by `cd` to that root. It checks literal filenames in `open()` calls and a small set of text operations. Auto submits each recognized edit to the classifier and can also check a single quoted `python3 -c` text edit. Run verification in a separate call. Full access covers both forms of recognized local text edits, whether selected before sending or confirmed during an Auto task. In Manual and Accept edits, the first matching here-document requires a decision. Select **Allow for this task** on that card to include subsequent matching here-documents in the same task. Ordinary task approvals alone do not grant this access. Always ask, custom shell rules, ambiguous scripts and protected operations keep their separate checks. Only approve scripts you trust. Python runs with your account’s permissions.
 
 #### Commands that need a separate decision
 
-The desktop checks every visible shell subcommand, including pipelines and `&&` lists, before the read shortcut, Auto classifier, saved permissions or a grant for the rest of the turn. The permission card shows why a command needs review. Interactive approvals for protected calls cover one call only. Auto skips protected calls unless you configured a prompt. Plan and Don’t ask refuse them, as does `denyInsteadOfPrompting`. Even Full access asks first.
+The desktop checks every visible shell subcommand, including pipelines and `&&` lists, before the read shortcut, Auto classifier, saved permissions or a grant for the rest of the turn. The permission card shows why a command needs review. Interactive approvals for protected calls cover one call only. Auto skips protected calls unless you configured a prompt. Plan and Don’t ask refuse them, as does `denyInsteadOfPrompting`. Full access set at the start still asks about these protected calls, with the exception for skipped detached launches described above.
 
 | Reason | Examples |
 |---|---|

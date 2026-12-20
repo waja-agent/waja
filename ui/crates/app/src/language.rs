@@ -99,7 +99,8 @@ impl Language {
             words::TELL_HINT => "Describe a task",
             words::SEND => "Send",
             words::IN => "in",
-            words::QUEUES_NEW_MODE => "Current task unchanged. Your next message will queue with the new permissions.",
+            words::THIS_TASK => "This task",
+            words::NEW_MESSAGES => "New messages",
             words::QUEUES => "The next message will be queued",
             words::SET_UP => "Settings",
             words::OPEN_APP => "Open Waja",
@@ -667,6 +668,16 @@ impl Language {
             _ => label,
         }
     }
+    pub fn permission_modes(self, active: &str, future: &str) -> String {
+        if !self.english() {
+            words::permission_modes(active, future)
+        } else if active == future {
+            format!("This task and new messages use {active}")
+        } else {
+            format!("This task uses {active} · New messages use {future}")
+        }
+    }
+
     pub fn works(self, count: usize) -> String {
         if !self.english() {
             words::works(count)

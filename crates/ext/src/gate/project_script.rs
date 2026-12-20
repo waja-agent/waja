@@ -30,8 +30,8 @@ pub(super) fn edit(command: &str, root: &Path, cwd: &Path, p: &Permissions) -> b
     }
     let Some((head, script)) = command.split_once('\n') else {
         // No shell interpolation, escapes, second argument or command suffix.
-        // Only Auto can submit this form to the classifier. It never inherits
-        // an interactive task grant intended for here-documents.
+        // Auto can submit this form to the classifier. Full access covers
+        // it directly. Interactive grants for here-documents do not apply.
         let Some(arg) = command
             .strip_prefix("python3 -c ")
             .or_else(|| command.strip_prefix("python -c "))
@@ -44,7 +44,7 @@ pub(super) fn edit(command: &str, root: &Path, cwd: &Path, p: &Permissions) -> b
         let Some(body) = arg[1..].strip_suffix(quote) else {
             return false;
         };
-        return p.mode == PermissionMode::Auto
+        return matches!(p.mode, PermissionMode::Auto | PermissionMode::Bypass)
             && !body.contains([quote, '\\', '$', '`', '!'])
             && local_text(body, &root, p);
     };

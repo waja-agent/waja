@@ -7,7 +7,7 @@ use super::{
     window::Screen,
 };
 use crate::{
-    chat::Slot,
+    chat::{Slot, Work},
     look::{self, Ground},
     shell::{Action, Page},
     words,
@@ -69,7 +69,7 @@ fn description(mode: Mode, en: bool) -> (&'static str, &'static str) {
     }
 }
 
-pub(super) fn mode_label(s: &Screen, on: &Ground) -> &'static str {
+fn mode_label(s: &Screen, on: &Ground) -> &'static str {
     let p = s.shell.settings();
     if p.every || p.permissions.always_ask {
         on.lang.text(crate::words::ASKS_EVERY)
@@ -84,6 +84,19 @@ pub(super) fn active_label(s: &Screen, on: &Ground, slot: Slot) -> &'static str 
         Some((mode, false)) => description(mode, on.lang.english()).0,
         None => mode_label(s, on),
     }
+}
+
+/// In Settings and between tasks the picker represents the saved default.
+/// During a task it must agree with the mode shown on an approval card.
+fn task_label(s: &Screen, on: &Ground) -> Option<&'static str> {
+    let chat = s.shell.chat(s.shell.shown()?)?;
+    (s.shell.page() == Page::Chat && chat.work != Work::Idle).then(|| active_label(s, on, chat.slot))
+}
+
+pub(super) fn mode_notice(s: &Screen, on: &Ground) -> Option<String> {
+    let active = task_label(s, on)?;
+    let future = mode_label(s, on);
+    (active != future).then(|| on.lang.permission_modes(active, future))
 }
 
 /// Pin the confirmation to both the UI turn and the request inside its
@@ -117,8 +130,8 @@ fn live_grant(s: &Screen) -> bool {
 }
 
 pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
-    let live = live_grant(s);
-    let kind = if live || s.shell.settings().permissions.mode == Mode::Bypass {
+    let label = task_label(s, on).unwrap_or_else(|| mode_label(s, on));
+    let kind = if label == description(Mode::Bypass, on.lang.english()).0 {
         Kind::Danger
     } else {
         Kind::Plain
@@ -128,11 +141,6 @@ pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
             .shown()
             .and_then(|slot| s.shell.chat(slot))
             .is_some_and(|c| c.turn_access_pending());
-    let label = if live {
-        description(Mode::Bypass, on.lang.english()).0
-    } else {
-        mode_label(s, on)
-    };
     let b = parts::button(on, kind, label)
         .small()
         .off(s.shell.permissions_locked() || pending);
@@ -141,10 +149,15 @@ pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
     } else {
         b.icon(&icons::SHIELD)
     };
-    b.on_press(|s: &mut Screen| toggle(s, Menu::Permissions))
+    let button = b
+        .on_press(|s: &mut Screen| toggle(s, Menu::Permissions))
         .build()
         .key("permissions")
-        .expanded(matches!(s.studio.composer, Some(Menu::Permissions)))
+        .expanded(matches!(s.studio.composer, Some(Menu::Permissions)));
+    match mode_notice(s, on) {
+        Some(notice) => button.description(notice),
+        None => button,
+    }
 }
 
 pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
@@ -152,11 +165,15 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
     let settings = s.shell.settings();
 
     let current = target(s);
+    let active = task_label(s, on);
+    let future = mode_label(s, on);
     let warning = Color::srgb(0xe36c21);
-    let title = if en {
-        "How should Waja approve actions?"
+    let title = if let Some(active) = active {
+        on.lang.permission_modes(active, future)
+    } else if en {
+        "How should Waja approve actions?".into()
     } else {
-        "ให้ Waja ขออนุญาตอย่างไร"
+        "ให้ Waja ขออนุญาตอย่างไร".into()
     };
     let mut list = col()
         .key("permissions-menu")
@@ -189,12 +206,19 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
         }
         let (name, detail) = description(mode, en);
         let selected = settings.permissions.mode == mode && !settings.every;
+        let scope = match active {
+            Some(task) if task != future && name == task => Some(on.lang.text(words::THIS_TASK)),
+            Some(task) if task != future && name == future => Some(on.lang.text(words::NEW_MESSAGES)),
+            _ => None,
+        };
+        let heading = scope.map_or_else(|| name.to_owned(), |scope| format!("{name} · {scope}"));
+        let help = scope.map_or_else(|| detail.to_owned(), |scope| format!("{scope}. {detail}"));
         let ink = if mode == Mode::Bypass { warning } else { on.ink };
         let item = row()
             .w_full()
             .role("button")
             .label(name)
-            .description(detail)
+            .description(help)
             .focusable(true)
             .tab_always(true)
             .items_center()
@@ -208,7 +232,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
                     .grow(1.)
                     .w(0.)
                     .gap(2.)
-                    .child(strong(name, ink))
+                    .child(strong(heading, ink).wrap().w_full())
                     .child(small(detail, on.mute).wrap().w_full()),
             )
             .children(selected.then(|| parts::icon(&icons::DONE, warning)));
