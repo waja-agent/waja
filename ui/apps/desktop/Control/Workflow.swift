@@ -157,8 +157,9 @@ extension Controller {
                             throw Blocked("แถบควบคุมบังเป้าหมาย ลากแถบออกแล้วลองใหม่")
                         }
                     }
-                    guard Input.permission() else {
-                        throw Blocked("อนุญาต Waja ในการตั้งค่าระบบ › ความเป็นส่วนตัวและความปลอดภัย › การช่วยการเข้าถึง")
+                    guard readAccess().accessibility else {
+                        showPermissions()
+                        return
                     }
                     let current = try await capture(display, selected)
                     try Task.checkCancellation()

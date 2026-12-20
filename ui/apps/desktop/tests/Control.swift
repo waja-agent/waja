@@ -31,6 +31,7 @@ import AppKit
         precondition((try? Input.replacing("😀", range: CFRange(location: 1, length: 0), with: "a")) == nil)
         precondition((try? Input.replacing("x", range: CFRange(location: 2, length: Int.max), with: "a")) == nil)
         let controller = Controller()
+        controller.readAccess = { ControlAccess(screen: true, accessibility: true, microphone: .notDetermined) }
         let practice = Practice(on: controller.display)
         controller.practice = practice
         controller.mode = .practice
@@ -47,6 +48,7 @@ import AppKit
         controller.approvalAt = ready
         try await waitUntil { bar.primary?.isEnabled == true }
         let path = CommandLine.arguments.dropFirst().first ?? NSTemporaryDirectory()
+        try checkAccess(path)
         try snapshot(bar, to: path + "/review.png")
         try snapshot(practice, to: path + "/practice.png")
         let image = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: path + "/practice.png")))!
@@ -151,6 +153,54 @@ import AppKit
             let second = Frame(image: NSBitmapImageRep(data: png)!.cgImage!, region: practice.area, pid: 99)
             try await checkModel(frame: second, history: ["คลิก  A4"], expected: "A5")
         }
+    }
+
+    @MainActor static func checkAccess(_ path: String) throws {
+        let owner = Controller()
+        let none = ControlAccess(screen: false, accessibility: false, microphone: .notDetermined)
+        let partial = ControlAccess(screen: true, accessibility: false, microphone: .denied)
+        let keyboard = ControlAccess(screen: true, accessibility: true, microphone: .restricted)
+        let full = ControlAccess(screen: true, accessibility: true, microphone: .authorized)
+        owner.readAccess = { full }
+        owner.reviewed = false
+        precondition(owner.needsSetup)
+        owner.reviewed = true
+        precondition(!owner.needsSetup)
+        owner.readAccess = { keyboard }
+        precondition(!owner.needsSetup && keyboard.allows(.single, pointing: false))
+        owner.readAccess = { partial }
+        precondition(owner.needsSetup && partial.allows(.dual, pointing: true))
+        precondition(!partial.allows(.local, pointing: false) && !none.allows(.local, pointing: true))
+        precondition(none.allows(.practice, pointing: false))
+        precondition(!ControlAccess(screen: false, accessibility: true, microphone: .authorized).ready)
+
+        let panel = PermissionPanel(owner)
+        owner.permissions = panel
+        owner.bar.command.stringValue = "คลิก START"
+        owner.readAccess = { none }
+        panel.refreshNow()
+        func buttons(_ view: NSView) -> [NSButton] {
+            view.subviews.flatMap { child in (child as? NSButton).map { [$0] } ?? buttons(child) }
+        }
+        let controls = buttons(panel.contentView!)
+        func has(_ title: String, enabled: Bool, count: Int = 1) -> Bool {
+            controls.filter { $0.attributedTitle.string == title && $0.isEnabled == enabled }.count == count
+        }
+        precondition(has("ขอสิทธิ์", enabled: true, count: 3) && has("เปิดแถบควบคุม", enabled: false))
+        owner.finishPermissions(practice: false)
+        owner.start()
+        precondition(owner.permissions === panel && owner.work == nil && owner.speech == nil)
+        try snapshot(panel, to: path + "/setup.png")
+        panel.render(partial)
+        precondition(has("ใช้โหมดชี้เท่านั้น", enabled: true) && has("เปิดการตั้งค่า", enabled: true))
+        panel.render(keyboard)
+        precondition(has("เปิดแถบควบคุม", enabled: true) && has("ถูกจำกัด", enabled: false))
+        panel.render(full)
+        precondition(has("✓ เปิดแล้ว", enabled: false, count: 3))
+        try snapshot(panel, to: path + "/granted.png")
+        panel.close()
+        precondition(
+            owner.permissions == nil && !owner.bar.isVisible && owner.bar.command.stringValue == "คลิก START")
     }
 
     @MainActor static func waitUntil(_ ready: () -> Bool) async throws {

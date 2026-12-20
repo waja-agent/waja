@@ -3,6 +3,11 @@ import AppKit
 @MainActor
 final class Controller: NSObject, NSTextFieldDelegate {
     let bar = Bar()
+    var readAccess: () -> ControlAccess = ControlAccess.current
+    private static let setupKey = "controlSetupReviewed"
+    var reviewed = UserDefaults.standard.bool(forKey: Controller.setupKey)
+    var permissions: PermissionPanel?
+    private var returningToBar = false
     var display: NSScreen
     var crop: CGRect?
     var mode: Mode = .local
@@ -45,29 +50,103 @@ final class Controller: NSObject, NSTextFieldDelegate {
             exitPanel()
             return
         }
+        if let permissions {
+            display = screen
+            crop = nil
+            bar.place(on: screen)
+            permissions.present(on: screen)
+            return
+        }
+        guard bar.isVisible || overlay != nil else { return }
         change(.local, on: screen)
         bar.place(on: screen)
     }
 
+    var needsSetup: Bool { !reviewed || !readAccess().ready }
+
     func show(_ draft: String) {
         if overlay?.contentView is Crop { cancel() }
+        if !draft.isEmpty && bar.command.stringValue.isEmpty && work == nil && pending == nil {
+            bar.command.stringValue = draft
+        }
+        if let permissions {
+            permissions.present(on: display)
+            return
+        }
         if !bar.isVisible {
-            bar.title = "Waja Control"
-            monitors.forEach { NSEvent.removeMonitor($0) }
-            monitors = []
             if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) {
                 display = screen
             }
             crop = nil
             bar.place(on: display)
+            if needsSetup {
+                showPermissions()
+                return
+            }
+        }
+        presentBar()
+    }
+
+    private func presentBar() {
+        if !bar.isVisible {
+            bar.title = "Waja Control"
             updateTitle()
             watch()
         }
-        if !draft.isEmpty && bar.command.stringValue.isEmpty && work == nil && pending == nil {
-            bar.command.stringValue = draft
-        }
         bar.orderFrontRegardless()
         bar.makeKeyAndOrderFront(nil)
+        bar.makeFirstResponder(bar.command)
+    }
+
+    func showPermissions() {
+        if let permissions {
+            permissions.present(on: display)
+            return
+        }
+        cancel()
+        returningToBar = bar.isVisible
+        monitors.forEach { NSEvent.removeMonitor($0) }
+        monitors = []
+        practice?.silence()
+        practice?.orderOut(nil)
+        bar.message()
+        bar.orderOut(nil)
+        let panel = PermissionPanel(self)
+        permissions = panel
+        panel.present(on: display)
+    }
+
+    func dismissPermissions() {
+        permissions = nil
+        if returningToBar {
+            practice?.orderFrontRegardless()
+            presentBar()
+        }
+    }
+
+    func finishPermissions(practice training: Bool) {
+        guard let panel = permissions else { return }
+        let state = readAccess()
+        guard training || state.screen else {
+            panel.render(state)
+            return
+        }
+        panel.dismiss()
+        permissions = nil
+        if !training {
+            reviewed = true
+            UserDefaults.standard.set(true, forKey: Self.setupKey)
+            if !state.accessibility {
+                guide = true
+                smart = false
+            }
+        } else {
+            guide = false
+            smart = false
+        }
+        let next: Mode = training ? .practice : (mode == .practice ? .local : mode)
+        presentBar()
+        change(next, on: display)
         bar.makeFirstResponder(bar.command)
     }
 
@@ -97,6 +176,8 @@ final class Controller: NSObject, NSTextFieldDelegate {
     }
 
     @objc func exitPanel() {
+        permissions?.dismiss()
+        permissions = nil
         cancel()
         monitors.forEach { NSEvent.removeMonitor($0) }
         monitors = []
@@ -200,7 +281,11 @@ final class Controller: NSObject, NSTextFieldDelegate {
     }
 
     @objc func start() {
-        guard speech == nil else { return }
+        guard speech == nil, permissions == nil else { return }
+        if mode != .practice && !readAccess().allows(mode, pointing: guide) {
+            showPermissions()
+            return
+        }
         cancel()
         task = bar.command.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         history = []
@@ -249,10 +334,15 @@ final class Controller: NSObject, NSTextFieldDelegate {
     }
 
     @objc func microphone() {
+        guard permissions == nil else { return }
         practice?.silence()
         if let speech {
             try? speech.write(Data("stop\n".utf8))
             bar.message("กำลังถอดเสียงภาษาไทย…")
+            return
+        }
+        guard readAccess().microphone == .authorized else {
+            showPermissions()
             return
         }
         cancel()
@@ -385,6 +475,8 @@ final class Controller: NSObject, NSTextFieldDelegate {
         option("ยืนยันทุกขั้น", 11, !smart && !guide)
         option("Smart  ·  เฉพาะสนามฝึกและแท็บนำทาง", 12, smart)
         option("ย้ายกลับกลางจอ", 13)
+        menu.addItem(.separator())
+        option("สิทธิ์การใช้งาน…", 16)
         option("วิธีใช้", 14)
         menu.popUp(positioning: nil, at: CGPoint(x: 15, y: 31), in: bar.top)
     }
@@ -411,6 +503,8 @@ final class Controller: NSObject, NSTextFieldDelegate {
             }
         } else if i == 13 {
             bar.place(on: display)
+        } else if i == 16 {
+            showPermissions()
         } else if i == 14 {
             bar.message(
                 "คำสั่งบนเครื่อง   ·   ลากที่จุดหกจุดเพื่อย้ายแถบ",

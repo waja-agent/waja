@@ -26,7 +26,7 @@ struct Frame {
 
     @MainActor
     static func observe(_ screen: NSScreen, region: CGRect) async throws -> Frame {
-        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+        guard CGPreflightScreenCaptureAccess() else {
             throw Blocked("อนุญาตการบันทึกหน้าจอให้ Waja ในการตั้งค่าระบบ แล้วเปิดแอปใหม่")
         }
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
