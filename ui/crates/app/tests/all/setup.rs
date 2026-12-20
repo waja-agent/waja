@@ -1613,3 +1613,63 @@ fn run_without_prompts_is_a_bilingual_alternative_to_always_ask() {
         assert!(selected(&w, regular) && !selected(&w, quiet) && !selected(&w, every));
     }
 }
+
+#[test]
+fn all_commands_requires_one_deliberate_confirmation_in_both_languages() {
+    use waja_app::language::Language;
+    for (language, auto, full) in [
+        (Language::Thai, "Auto · ทุกสิทธิ์", "Full access · ทุกสิทธิ์"),
+        (Language::English, "Auto · All", "Full access · All"),
+    ] {
+        let mut w = Window::set_up(WIDE, SETUP);
+        w.act(Action::SetLanguage(language));
+        w.settle();
+        w.did();
+        let all = language.text(words::ASKS_ALL);
+        let confirm = language.text(words::ASKS_ALL_CONFIRM);
+        let regular = language.text(words::ASKS_CHANGES);
+        let selected = |w: &Window, name: &str| w.rt.find_by_role("radio", name).unwrap().item_selected;
+        assert!(selected(&w, regular) && !selected(&w, all));
+        w.rt.update(move |_, tx| tx.scroll_into_view(all));
+        w.settle();
+        w.press("radio", all);
+        assert!(w.says_it(language.text(words::ASKS_ALL_TITLE)));
+        assert!(w.says_it(language.text(words::ASKS_ALL_SCOPE)));
+        assert!(w.has_button(confirm) && w.did().is_empty());
+        w.key(Key::Enter); // Cancel has initial focus.
+        w.settle();
+        assert!(!w.has_button(confirm) && selected(&w, regular) && !selected(&w, all));
+        w.press("radio", all);
+        w.button(confirm);
+        assert!(matches!(w.did().as_slice(), [Effect::Keep(settings)] if settings.permissions.unrestricted()));
+        assert!(selected(&w, all) && !selected(&w, regular));
+        w.press("radio", all);
+        assert!(!w.has_button(confirm) && w.did().is_empty());
+
+        w.act(Action::Page(Page::Chat));
+        w.settle();
+        w.button(auto);
+        w.button(full);
+        assert!(w.has_button(full) && w.rt.state.shell.settings().permissions.unrestricted());
+        w.button(full);
+        w.button("Manual");
+        assert!(!w.rt.state.shell.settings().permissions.unrestricted());
+        w.button("Manual");
+        assert!(w.says_it(language.text(words::ASKS_ALL_MEANS)));
+        w.button(auto);
+        assert!(w.rt.state.shell.settings().permissions.unrestricted());
+        let slot = w.begin("a1");
+        assert!(w.chat().unrestricted());
+        w.act(Action::Page(Page::Setup));
+        w.tells(SETUP);
+        w.rt.click(regular);
+        w.settle();
+        assert!(selected(&w, regular) && !selected(&w, all));
+        assert!(!w.rt.state.shell.settings().permissions.allow_all_commands);
+        w.act(Action::Page(Page::Chat));
+        w.settle();
+        assert!(w.has_button(auto) && w.chat().unrestricted());
+        w.says(slot, DONE);
+        assert!(w.has_button("Auto") && !w.has_button(auto));
+    }
+}

@@ -16,8 +16,25 @@ use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::ScrollBar;
 use waja_protocol::PermissionMode as Mode;
 
-fn description(mode: Mode, en: bool) -> (&'static str, &'static str) {
+fn description(mode: Mode, on: &Ground, all: bool) -> (&'static str, &'static str) {
+    let en = on.lang.english();
     match mode {
+        Mode::Auto if all => (
+            if en {
+                "Auto · All"
+            } else {
+                "Auto · ทุกสิทธิ์"
+            },
+            on.lang.text(words::ASKS_ALL_MEANS),
+        ),
+        Mode::Bypass if all => (
+            if en {
+                "Full access · All"
+            } else {
+                "Full access · ทุกสิทธิ์"
+            },
+            on.lang.text(words::ASKS_ALL_MEANS),
+        ),
         Mode::Manual => (
             "Manual",
             if en {
@@ -69,33 +86,61 @@ fn description(mode: Mode, en: bool) -> (&'static str, &'static str) {
     }
 }
 
-fn mode_label(s: &Screen, on: &Ground) -> &'static str {
-    let p = s.shell.settings();
-    if p.every || p.permissions.always_ask {
-        on.lang.text(crate::words::ASKS_EVERY)
+struct Indicator {
+    label: &'static str,
+    kind: Kind,
+    icon: &'static Icon,
+}
+
+fn indicator(on: &Ground, mode: Mode, every: bool, all: bool) -> Indicator {
+    if every {
+        Indicator {
+            label: on.lang.text(words::ASKS_EVERY),
+            kind: Kind::Plain,
+            icon: &icons::SHIELD,
+        }
     } else {
-        description(p.permissions.mode, on.lang.english()).0
+        Indicator {
+            label: description(mode, on, all).0,
+            kind: if all || mode == Mode::Bypass {
+                Kind::Danger
+            } else {
+                Kind::Plain
+            },
+            icon: if all { &icons::WARNING } else { &icons::SHIELD },
+        }
     }
 }
 
-pub(super) fn active_label(s: &Screen, on: &Ground, slot: Slot) -> &'static str {
-    match s.shell.chat(slot).and_then(|c| c.active_permission()) {
-        Some((_, true)) => on.lang.text(words::ASKS_EVERY),
-        Some((mode, false)) => description(mode, on.lang.english()).0,
-        None => mode_label(s, on),
+fn selected(s: &Screen, on: &Ground) -> Indicator {
+    let settings = s.shell.settings();
+    let p = &settings.permissions;
+    indicator(on, p.mode, settings.every || p.always_ask, p.unrestricted())
+}
+
+fn active(s: &Screen, on: &Ground, slot: Slot) -> Indicator {
+    if let Some(chat) = s.shell.chat(slot)
+        && let Some((mode, every)) = chat.active_permission()
+    {
+        return indicator(on, mode, every, chat.unrestricted());
     }
+    selected(s, on)
+}
+
+pub(super) fn active_label(s: &Screen, on: &Ground, slot: Slot) -> &'static str {
+    active(s, on, slot).label
 }
 
 /// In Settings and between tasks the picker represents the saved default.
 /// During a task it must agree with the mode shown on an approval card.
-fn task_label(s: &Screen, on: &Ground) -> Option<&'static str> {
+fn task(s: &Screen, on: &Ground) -> Option<Indicator> {
     let chat = s.shell.chat(s.shell.shown()?)?;
-    (s.shell.page() == Page::Chat && chat.work != Work::Idle).then(|| active_label(s, on, chat.slot))
+    (s.shell.page() == Page::Chat && chat.work != Work::Idle).then(|| active(s, on, chat.slot))
 }
 
 pub(super) fn mode_notice(s: &Screen, on: &Ground) -> Option<String> {
-    let active = task_label(s, on)?;
-    let future = mode_label(s, on);
+    let active = task(s, on)?.label;
+    let future = selected(s, on).label;
     (active != future).then(|| on.lang.permission_modes(active, future))
 }
 
@@ -109,11 +154,15 @@ pub(super) struct Target {
 }
 
 pub(super) fn target(s: &Screen) -> Option<Target> {
-    if s.shell.page() != Page::Chat || s.shell.settings().permissions.always_ask {
+    let p = &s.shell.settings().permissions;
+    if s.shell.page() != Page::Chat || p.always_ask || p.allow_all_commands {
         return None;
     }
     let slot = s.shell.shown()?;
     let chat = s.shell.chat(slot)?;
+    if chat.unrestricted() {
+        return None;
+    }
     Some(Target {
         slot,
         turn: chat.turn?.id,
@@ -130,12 +179,7 @@ fn live_grant(s: &Screen) -> bool {
 }
 
 pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
-    let label = task_label(s, on).unwrap_or_else(|| mode_label(s, on));
-    let kind = if label == description(Mode::Bypass, on.lang.english()).0 {
-        Kind::Danger
-    } else {
-        Kind::Plain
-    };
+    let Indicator { label, kind, icon } = task(s, on).unwrap_or_else(|| selected(s, on));
     let pending = s.shell.page() == Page::Chat
         && s.shell
             .shown()
@@ -144,11 +188,7 @@ pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
     let b = parts::button(on, kind, label)
         .small()
         .off(s.shell.permissions_locked() || pending);
-    let b = if compact {
-        b.round(&icons::SHIELD)
-    } else {
-        b.icon(&icons::SHIELD)
-    };
+    let b = if compact { b.round(icon) } else { b.icon(icon) };
     let button = b
         .on_press(|s: &mut Screen| toggle(s, Menu::Permissions))
         .build()
@@ -163,10 +203,11 @@ pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
 pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
     let en = on.lang.english();
     let settings = s.shell.settings();
+    let all = settings.permissions.allow_all_commands && settings.permissions.can_allow_all_commands();
 
     let current = target(s);
-    let active = task_label(s, on);
-    let future = mode_label(s, on);
+    let active = task(s, on).map(|t| t.label);
+    let future = selected(s, on).label;
     let warning = Color::srgb(0xe36c21);
     let title = if let Some(active) = active {
         on.lang.permission_modes(active, future)
@@ -204,7 +245,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
         if !settings.permissions.enabled(mode) {
             continue;
         }
-        let (name, detail) = description(mode, en);
+        let (name, detail) = description(mode, on, all);
         let selected = settings.permissions.mode == mode && !settings.every;
         let scope = match active {
             Some(task) if task != future && name == task => Some(on.lang.text(words::THIS_TASK)),
@@ -213,7 +254,11 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
         };
         let heading = scope.map_or_else(|| name.to_owned(), |scope| format!("{name} · {scope}"));
         let help = scope.map_or_else(|| detail.to_owned(), |scope| format!("{scope}. {detail}"));
-        let ink = if mode == Mode::Bypass { warning } else { on.ink };
+        let ink = if mode == Mode::Bypass || (mode == Mode::Auto && all) {
+            warning
+        } else {
+            on.ink
+        };
         let item = row()
             .w_full()
             .role("button")
@@ -238,12 +283,46 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
             .children(selected.then(|| parts::icon(&icons::DONE, warning)));
         list = list.child(item.on_press(move |s: &mut Screen, tx: &mut Tx| {
             s.studio.composer = None;
-            if mode == Mode::Bypass && (!selected || current.is_some()) {
+            if mode == Mode::Bypass && !all && (!selected || current.is_some()) {
                 s.sure = Some(Sure::FullAccess(current));
             } else {
                 s.act(Action::SetPermission(mode), tx);
             }
         }));
+    }
+    if s.shell.page() == Page::Chat
+        && !settings.every
+        && settings.permissions.can_allow_all_commands()
+        && matches!(settings.permissions.mode, Mode::Auto | Mode::Bypass)
+    {
+        let label = on.lang.text(words::ASKS_ALL);
+        list = list.child(el().w_full().h(1.).fill(on.line)).child(
+            row()
+                .w_full()
+                .role("menuitemcheckbox")
+                .label(label)
+                .description(on.lang.text(words::ASKS_ALL_MEANS))
+                .checked(all)
+                .focusable(true)
+                .tab_always(true)
+                .items_center()
+                .px(8.)
+                .py(8.)
+                .radius(7.)
+                .gap(8.)
+                .hover_fill(on.touched(on.paper))
+                .child(parts::icon(&icons::WARNING, warning))
+                .child(strong(label, warning).wrap().w(0.).grow(1.))
+                .children(all.then(|| parts::icon(&icons::DONE, warning)))
+                .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                    s.studio.composer = None;
+                    if all {
+                        s.act(Action::SetEvery { every: false }, tx);
+                    } else {
+                        s.sure = Some(Sure::AllowAllCommands);
+                    }
+                }),
+        );
     }
     list.scroll_bar_styled(on.bar())
         .radius(12.)
@@ -253,8 +332,9 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
 
 /// The warning describes the existing policy. The modal host handles focus,
 /// cancellation and guarded confirmation in the same way as other decisions.
-pub(super) fn warning(on: &Ground, title: &str, actions: El, live: bool) -> El {
+pub(super) fn warning(on: &Ground, title: &str, actions: El, sure: &Sure) -> El {
     let en = on.lang.english();
+    let all = matches!(sure, Sure::AllowAllCommands);
     let section = |icon: &'static Icon, tint, name: &str, detail: &str| {
         row()
             .w_full()
@@ -272,7 +352,9 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El, live: bool) -> El {
     };
     let rule = || el().w_full().h(1.).fill(on.line);
     let blue = Color::srgb(if on.kit.dark { 0x63bcff } else { 0x0065aa });
-    let intro = if en {
+    let intro = if all {
+        on.lang.text(words::ASKS_ALL_MEANS)
+    } else if en {
         "Once you confirm, Waja can run routine commands, use the internet and edit files without asking again."
     } else {
         "เมื่อยืนยันแล้ว Waja จะรันคำสั่งทั่วไป ใช้อินเทอร์เน็ต และแก้ไฟล์ได้โดยไม่ถามซ้ำ"
@@ -296,7 +378,11 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El, live: bool) -> El {
             } else {
                 "ไฟล์และโฟลเดอร์"
             },
-            if en {
+            if all && en {
+                "Agents can change or delete data outside the project, including private files."
+            } else if all {
+                "เอเจนต์แก้ไขหรือลบข้อมูลนอกโปรเจกต์ได้ รวมถึงไฟล์ส่วนตัว"
+            } else if en {
                 "Use df and du for read-only disk checks. Access to secrets or writes outside the project may need approval or be blocked."
             } else {
                 "ใช้ df และ du ตรวจพื้นที่ดิสก์แบบอ่านอย่างเดียว การเข้าถึงข้อมูลลับหรือเขียนไฟล์นอกโปรเจกต์อาจต้องขออนุญาตหรือถูกบล็อก"
@@ -311,7 +397,11 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El, live: bool) -> El {
             } else {
                 "คำสั่งเทอร์มินัล"
             },
-            if en {
+            if all && en {
+                "Agents can run scripts and change settings without waiting for approval or answers."
+            } else if all {
+                "เอเจนต์รันสคริปต์และเปลี่ยนการตั้งค่าได้โดยไม่รออนุมัติหรือคำตอบ"
+            } else if en {
                 "Destructive commands or commands Waja can’t inspect may need approval or be blocked."
             } else {
                 "คำสั่งที่อาจทำลายข้อมูลหรือที่ Waja ตรวจสอบไม่ได้อาจต้องขออนุญาตหรือถูกบล็อก"
@@ -354,7 +444,11 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El, live: bool) -> El {
         .child(sections)
         .child(lines(risk, on.mute))
         .child(lines(
-            on.lang.text(if live { words::ASKS_LIVE } else { words::ASKS_FROM_NOW }),
+            on.lang.text(match sure {
+                Sure::AllowAllCommands => words::ASKS_ALL_SCOPE,
+                Sure::FullAccess(Some(_)) => words::ASKS_LIVE,
+                _ => words::ASKS_FROM_NOW,
+            }),
             on.mute,
         ))
         .child(actions)

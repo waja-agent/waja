@@ -969,6 +969,24 @@ fn permission_settings_persist_with_admin_restrictions() {
 }
 
 #[test]
+fn unrestricted_profile_survives_restart_but_conflicting_prompt_preferences_do_not_grant_it() {
+    let folder = Folder::new();
+    let path = folder.file("permissions.json");
+    let mut prefs = keep::read(&path, "/test");
+    assert!(!prefs.settings.permissions.unrestricted());
+    prefs.settings.permissions.allow_all_commands = true;
+    keep::write(&path, &prefs).unwrap();
+    assert_eq!(keep::read(&path, "/test"), prefs);
+    for every in [false, true] {
+        prefs.settings.every = every;
+        prefs.settings.without_prompts = !every;
+        keep::write(&path, &prefs).unwrap();
+        let saved = keep::read(&path, "/test");
+        assert!(!saved.settings.permissions.allow_all_commands);
+    }
+}
+
+#[test]
 fn run_without_prompts_round_trips_separately_from_a_required_policy() {
     let folder = Folder::new();
     let path = folder.file("preferences.json");

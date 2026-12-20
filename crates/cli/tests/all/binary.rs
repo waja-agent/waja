@@ -557,9 +557,14 @@ fn team_front(machine: &Machine, url: &str, header: &str) -> Front {
 }
 
 fn team_in(machine: &Machine, url: &str, header: &str, cwd: &Path) -> Front {
+    team_with_policy(machine, url, header, cwd, "approve=all")
+}
+
+fn team_with_policy(machine: &Machine, url: &str, header: &str, cwd: &Path, policy: &str) -> Front {
     configure(machine, url);
-    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=all"]));
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2"]));
     command
+        .arg(policy)
         .current_dir(cwd)
         .env("CUSTOM_API_KEY", "test")
         .stdin(Stdio::piped());
@@ -637,6 +642,53 @@ fn swarm_isolates_chat_histories_and_synthesizes_reports() {
     let output = machine.waja(&os(&["query", "chats"])).output().unwrap();
     let list = String::from_utf8(output.stdout).unwrap();
     assert_eq!(list.matches("\"id\"").count(), 1, "{list}");
+}
+
+#[test]
+fn worker_inherits_the_confirmed_command_policy_without_approval_round_trips() {
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    for mode in ["auto", "bypassPermissions"] {
+        let machine = Machine::new();
+        let project = machine.root().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let (url, requests) = scripted(vec![
+            chat_tool_calls(&[(
+                "c",
+                "terminal",
+                r#"{"command":"echo worker > ../result && cat ../result"}"#,
+            )])
+            .body,
+            chat_text("worker done").body,
+            chat_text("PASS").body,
+            chat_text("leader done").body,
+        ]);
+        let policy = serde_json::json!({"defaultMode":mode,"permissions":{"allowAllCommands":true}});
+        let mut front = team_with_policy(
+            &machine,
+            &url,
+            "ทีละคน นักพัฒนา worktree=shared",
+            &project,
+            &format!("permissions={policy}"),
+        );
+        let mut complete = false;
+        loop {
+            match front.next().expect("leader response") {
+                FromWaja::Ask(_) | FromWaja::Choice { .. } => panic!("unexpected prompt in {mode}"),
+                FromWaja::Usage(sample) => assert_ne!(sample["waja"]["kind"], "approval"),
+                FromWaja::Step(step) if step.state == waja_protocol::StepState::Ok => complete = true,
+                FromWaja::Error { text } => panic!("{text}"),
+                FromWaja::Done {} => break,
+                _ => {}
+            }
+        }
+        assert_eq!(front.close().0, Some(0));
+        assert!(complete);
+        assert_eq!(
+            std::fs::read_to_string(machine.root().join("result")).unwrap(),
+            "worker\n"
+        );
+        assert_eq!(requests.try_iter().count(), 4);
+    }
 }
 
 #[test]

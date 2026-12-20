@@ -47,6 +47,10 @@ pub fn read(path: &Path, folder: &str) -> Kept {
     let places = all["places"].as_object().into_iter().flatten();
     let places = places.filter_map(|(name, place)| Some((name.clone(), place.as_str()?.to_string())));
     let sides = ["x", "y", "width", "height"].map(|side| all["window"][side].as_f64());
+    let mut permissions = waja_protocol::Permissions::read(&all);
+    if all["every"] == true || all["withoutPrompts"] == true {
+        permissions.allow_all_commands = false;
+    }
     Kept {
         settings: Settings {
             language: if all["language"] == "th" {
@@ -58,7 +62,7 @@ pub fn read(path: &Path, folder: &str) -> Kept {
             compact_at: waja_protocol::Compose::percent(&all["compactAt"]),
             every: all["every"] == true,
             without_prompts: all["withoutPrompts"] == true,
-            permissions: waja_protocol::Permissions::read(&all),
+            permissions,
             made,
         },
         places: places.collect(),

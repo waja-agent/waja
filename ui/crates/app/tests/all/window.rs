@@ -3562,6 +3562,81 @@ fn required_approvals_remain_visible_when_the_underlying_mode_changes() {
     w.settle();
     assert!(w.says_it(words::ASKS_REQUIRED));
     assert!(!w.has("radio", words::ASKS_CHANGES));
+    assert!(!w.has("radio", words::ASKS_ALL));
+}
+
+#[test]
+fn all_commands_setting_is_unavailable_under_explicit_restrictions() {
+    use serde_json::json;
+    for policy in [
+        json!({"disableBypassPermissionsMode":"disable"}),
+        json!({"denyInsteadOfPrompting":true}),
+        json!({"rules":[{"action":"shell","resource":"sh *","effect":"ask"}]}),
+    ] {
+        let mut w = Window::new(WIDE, vec![]);
+        let mut settings = w.rt.state.shell.settings().clone();
+        settings.permissions = waja_protocol::Permissions::read(&json!({"permissions":policy}));
+        w.rt.update(|s, _| s.shell = Shell::new(settings, WAJA.into()));
+        w.on(Event::Started);
+        let effects = w.did();
+        w.answer(call(&effects, "query setup"), Ok(SETUP));
+        w.answer(call(&effects, "query chats"), Ok(&chats(vec![])));
+        w.act(Action::Page(Page::Setup));
+        w.settle();
+        assert!(w.says_it(words::ASKS_FROM_NOW));
+        assert!(!w.has("radio", words::ASKS_ALL));
+    }
+}
+
+#[test]
+fn all_commands_keeps_the_active_task_visible_in_compact_chat() {
+    for size in [(360., 780.), (760., 390.), (900., 800.)] {
+        let mut w = Window::new(size, vec![]);
+        w.rt.update(|s, _| s.voice.available = true);
+        let slot = w.begin("a1");
+        w.act(Action::AllowAllCommands);
+        w.settle();
+        assert!(w.has_button("Auto") && !w.chat().unrestricted());
+        assert!(w.says_it("งานนี้ใช้ Auto · ข้อความใหม่ใช้ Auto · ทุกสิทธิ์"));
+        w.says(slot, DONE);
+        w.act(Action::SetPermission(waja_protocol::PermissionMode::Bypass));
+        w.begin("b2");
+        w.types("draft");
+        w.settle();
+        assert!(w.chat().unrestricted());
+        assert!(w.has_button("Full access · ทุกสิทธิ์"));
+        assert!(
+            w.rt.overflow_warnings().is_empty(),
+            "{size:?}: {:?}",
+            w.rt.overflow_warnings()
+        );
+        w.button("Full access · ทุกสิทธิ์");
+        assert!(w.has_button("Auto · ทุกสิทธิ์"));
+        assert!(
+            w.rt.overflow_warnings().is_empty(),
+            "{size:?}: {:?}",
+            w.rt.overflow_warnings()
+        );
+    }
+}
+
+#[test]
+fn chat_can_enable_all_commands_once_and_restore_standard_checks() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("draft");
+    w.button("Auto");
+    w.press("menuitemcheckbox", words::ASKS_ALL);
+    assert!(!w.rt.state.shell.settings().permissions.unrestricted());
+    w.wait(0.5);
+    w.button(words::ASKS_ALL_CONFIRM);
+    w.button("Auto · ทุกสิทธิ์");
+    w.button("Full access · ทุกสิทธิ์");
+    assert!(w.rt.state.shell.settings().permissions.unrestricted());
+    w.button("Full access · ทุกสิทธิ์");
+    w.press("menuitemcheckbox", words::ASKS_ALL);
+    assert!(!w.rt.state.shell.settings().permissions.allow_all_commands);
+    assert!(w.has_button("Full access"));
+    assert_eq!(w.rt.state.shell.draft(None), "draft");
 }
 
 #[test]

@@ -95,6 +95,8 @@ pub struct Permissions {
     pub disable_auto: bool,
     pub disable_bypass: bool,
     pub deny_prompts: bool,
+    /// Explicit host consent, separate from refusing unapproved calls without prompting.
+    pub allow_all_commands: bool,
     pub directories: Vec<String>,
     /// Exact Bash(command) rules, without shell wildcards.
     pub allow: Vec<String>,
@@ -103,6 +105,17 @@ pub struct Permissions {
 }
 
 impl Permissions {
+    pub fn can_allow_all_commands(&self) -> bool {
+        !self.disable_bypass && !self.always_ask && !self.deny_prompts && self.rules.is_empty()
+    }
+
+    pub fn unrestricted(&self) -> bool {
+        self.allow_all_commands
+            && matches!(self.mode, PermissionMode::Auto | PermissionMode::Bypass)
+            && self.enabled(self.mode)
+            && self.can_allow_all_commands()
+    }
+
     pub fn enabled(&self, mode: PermissionMode) -> bool {
         !matches!(mode, PermissionMode::Auto if self.disable_auto)
             && !matches!(mode, PermissionMode::Bypass if self.disable_bypass)
@@ -130,6 +143,7 @@ impl Permissions {
             disable_auto: p["disableAutoMode"] == "disable",
             disable_bypass: p["disableBypassPermissionsMode"] == "disable",
             deny_prompts: p["denyInsteadOfPrompting"] == true,
+            allow_all_commands: p["allowAllCommands"] == true,
             directories: list("additionalDirectories"),
             allow: list("allow"),
             always_ask: p["alwaysAsk"] == true,
@@ -150,6 +164,10 @@ impl Permissions {
         if !policy.enabled(policy.mode) {
             policy.mode = PermissionMode::Manual;
         }
+        // Conflicting preferences must not leave a dormant grant that turns on later.
+        if !policy.can_allow_all_commands() {
+            policy.allow_all_commands = false;
+        }
         policy
     }
 
@@ -163,6 +181,9 @@ impl Permissions {
         }
         if self.deny_prompts {
             p["denyInsteadOfPrompting"] = json!(true);
+        }
+        if self.allow_all_commands && self.can_allow_all_commands() {
+            p["allowAllCommands"] = json!(true);
         }
         if !self.directories.is_empty() {
             p["additionalDirectories"] = json!(self.directories);
@@ -205,6 +226,34 @@ impl Permissions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_commands_require_explicit_host_consent_and_a_compatible_mode() {
+        for opt in [Value::Null, json!(false), json!("true"), json!(1)] {
+            assert!(!Permissions::read(&json!({"permissions":{"allowAllCommands":opt}})).unrestricted());
+        }
+        for mode in PermissionMode::ALL {
+            let p = Permissions::read(&json!({"defaultMode":mode.code(),"permissions":{"allowAllCommands":true}}));
+            assert_eq!(
+                p.unrestricted(),
+                matches!(mode, PermissionMode::Auto | PermissionMode::Bypass)
+            );
+            assert_eq!(Permissions::read(&p.json()), p);
+            assert_eq!(p.argument(), format!("permissions={}", p.json()));
+        }
+        for mut options in [
+            json!({"disableBypassPermissionsMode":"disable"}),
+            json!({"denyInsteadOfPrompting":true}),
+            json!({"alwaysAsk":true}),
+            json!({"rules":[{"action":"shell","resource":"*","effect":"deny"}]}),
+            json!({"rules":"malformed"}),
+        ] {
+            options["allowAllCommands"] = json!(true);
+            let p = Permissions::read(&json!({"permissions":options}));
+            assert!(!p.can_allow_all_commands() && !p.allow_all_commands && !p.unrestricted());
+            assert!(p.json()["permissions"].get("allowAllCommands").is_none());
+        }
+    }
 
     #[test]
     fn defaults_alias_and_restrictions_survive_restart() {

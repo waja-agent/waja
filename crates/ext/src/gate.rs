@@ -266,7 +266,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             .permissions
             .borrow()
             .as_ref()
-            .is_some_and(|p| p.mode == PermissionMode::Auto)
+            .is_some_and(|p| p.mode == PermissionMode::Auto && !p.unrestricted())
         {
             state.task.replace(call.args.clone());
         }
@@ -281,7 +281,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             agent::put(sections, "tool_scope",
                 "Permission to run a tool does not expand the user request. Finish routine steps without asking for confirmation. Make reversible, low-risk choices yourself. Ask only for a requested choice or a missing decision that materially affects the result, safety or irreversible scope. Combine related questions and never repeat an answered or refused request. Leave tool approvals to Waja. Respect explicit limits on commands and call counts. When only one command is requested, use its exit status and output, then answer immediately. Do not run extra checks or cleanup. Do not remove user-requested results, including test files. When blocked, do not retry the refused operation or work around permissions. Choose a permitted alternative that answers the question with less access, or finish the independent parts and explain what remains unknown.");
             agent::put(sections, "language", "Use the user's preferred language for progress and final answers, including Thai, English or a mix. Preserve literal filenames, commands and API identifiers. Apply the same permission boundaries in every language.");
-            if p.deny_prompts || p.mode == PermissionMode::DontAsk {
+            if !can_prompt(app) {
                 agent::put(sections, "unattended", "This job is unattended. Do not request an answer, approval or permission change. Choose reversible defaults within scope. If a step needs authorization or missing input, leave that step undone and finish independent work. Verify results and report unresolved items in the user's language. Never imply that a skipped step succeeded.");
             }
             if automatic_tools(app) {
@@ -291,6 +291,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             }
             if !p.always_ask {
                 let policy = match p.mode {
+                    _ if p.unrestricted() => "The user authorized unattended commands and file access in this profile, including outside the project. Complete the requested work without asking for approval. This does not authorize unrelated actions. Respect OS protections and report actual errors. An inspection is read-only unless the user requests changes.",
                     PermissionMode::Auto => "Auto checks each call against the task. If a step is blocked or skipped, it did not run. Continue with permitted work without asking for a mode change.",
                     PermissionMode::Bypass => "Full access covers ordinary work in scope. Prefer read-only tools for inspection. Avoid unrelated external paths, sensitive data, destructive changes and opaque scripts. Do not ask the user to approve routine work.",
                     PermissionMode::Manual => "Use known local reads first. Present only necessary changes through the permission system.",
@@ -303,7 +304,9 @@ fn setup(setup: &mut Setup) -> Result<()> {
             if matches!(p.mode, PermissionMode::Auto | PermissionMode::Bypass) && !p.always_ask {
                 agent::put(sections, "terminal_sessions", TERMINAL_SESSIONS);
                 agent::put(sections, "routine_work", "For local inspection prefer git status --short, git diff --name-status, git branch --show-current, rg, grep, test -f and wc. Use the project's documented build and test tools for its language. Read a nonzero exit status in context. If there is a fix in scope, apply it and verify. Do not repeat the same failed action without new evidence. Continue to completion unless cancelled or no permitted progress remains.");
-                agent::put(sections, "auto_permissions", "Use a separate tool call for each independent operation. Check installed packages via the package manager. For inline Python text edits use literal project paths and a standalone quoted here-document or one quoted python3 -c argument. End the call at the delimiter. Verify the result in a separate call. Never append cat or a pipeline to an edit.");
+                if !p.unrestricted() {
+                    agent::put(sections, "auto_permissions", "Use a separate tool call for each independent operation. Check installed packages via the package manager. For inline Python text edits use literal project paths and a standalone quoted here-document or one quoted python3 -c argument. End the call at the delimiter. Verify the result in a separate call. Never append cat or a pipeline to an edit.");
+                }
             }
         }
         Ok(())
@@ -353,11 +356,9 @@ pub fn policy(app: &App) -> Option<Approve> {
 pub fn set_turn_access(app: &App, enabled: bool) -> bool {
     let state = app.state::<State>();
     if enabled
-        && state
-            .permissions
-            .borrow()
-            .as_ref()
-            .is_none_or(|p| p.mode != PermissionMode::Auto || p.disable_bypass || p.always_ask || p.deny_prompts)
+        && state.permissions.borrow().as_ref().is_none_or(|p| {
+            p.mode != PermissionMode::Auto || p.disable_bypass || p.always_ask || p.deny_prompts || p.unrestricted()
+        })
     {
         return false;
     }
@@ -383,7 +384,7 @@ pub fn can_prompt(app: &App) -> bool {
         .permissions
         .borrow()
         .as_ref()
-        .is_none_or(|p| p.mode != PermissionMode::DontAsk && !p.deny_prompts)
+        .is_none_or(|p| p.mode != PermissionMode::DontAsk && !p.deny_prompts && !p.unrestricted())
 }
 
 const TERMINAL_SESSIONS: &str = "Start a new terminal task with command. Only wait after a tool result explicitly says a command is still running. Then call terminal with only that session number until the actual exit status arrives. Never poll idle sessions, restart a pending command or infer success from silence. Use a separate terminal session with background=true for a persistent service or independent work and check its result before claiming completion. Never detach a process with nohup or a trailing &. For a local preview, serve only an authorized public subdirectory with python3 -I -m http.server PORT --bind 127.0.0.1 --directory SUBDIR in that session. Check the loopback URL in a separate call from another session. Do not change to a parent folder or expose the project root.";
@@ -442,6 +443,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     };
     let place = Place::new(&app.cwd(), folder.clone(), app.env("HOME").map(PathBuf::from));
     let permissions = state.permissions.borrow().clone();
+    let unrestricted = permissions.as_ref().is_some_and(Permissions::unrestricted);
     let cwd = folder.unwrap_or_default();
     let check = match &permissions {
         Some(p) if tool == "terminal" => shell::inspect(p, &app.cwd(), &cwd, &string(args, "command")),
@@ -464,7 +466,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         && !flag(args, "background")
     {
         let command = string(args, "command");
-        if disk::incompatible(&command) {
+        if !unrestricted && disk::incompatible(&command) {
             call.result = Some(ToolResult::skipped(
                 "Nothing ran. macOS du cannot combine -d with -a or -s. Use du -h -d 1 . or du -sh -- ~/* instead.",
             ));
@@ -476,11 +478,23 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             &cwd,
             matches!(check, shell::Check::Ask(_)),
         ) {
-            pin(&cwd);
+            if !unrestricted {
+                pin(&cwd);
+            }
             call.args.1.insert(terminal::STORAGE_SCAN.into(), true.into());
             call.args.1.insert("command".into(), script.into());
             return Ok(());
         }
+        if unrestricted && let Some(script) = fallback::prepare(&command) {
+            call.args.1.insert("command".into(), script.into());
+            return Ok(());
+        }
+    }
+    // Only the startup policy of a trusted host can authorize this path.
+    // Commands outside the diagnostic helpers run as supplied, with normal
+    // terminal scheduling, exit codes and cancellation. No per-cwd grant.
+    if unrestricted {
+        return Ok(());
     }
     let reason = match (check, judge(approve, tool, args, &place)) {
         (shell::Check::Deny, _) => {

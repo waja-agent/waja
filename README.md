@@ -153,6 +153,18 @@ Existing **พร้อมกัน** and **ทีละคน** drafts with no 
 
 ### Chat permissions
 
+#### Allow all commands and files
+
+Open **Auto** or **Full access** in chat, select **Allow all commands and files** and confirm **Allow all** once. You can also enable it in **Settings → Permissions**. The chat shows **Auto · All** or **Full access · All** with a warning icon. In either mode Waja runs commands without permission prompts, automatic approval checks or interactive questions. The choice persists for new messages in every chat and their workers. Running and queued tasks keep their original permissions. Other modes keep their own rules. Uncheck the option in chat or choose **Use selected mode** in Settings to turn this off for future messages.
+
+**Risk of data loss or disclosure.** The agent and its workers can run arbitrary programs, send data and read, overwrite or delete any file your account can access, including outside the project. Only enable this in an isolated environment you trust. System permissions, command failures, cancellation and separate Waja Control confirmations still apply. The agent continues to report partial disk measurements and real command failures.
+
+กด **Auto** หรือ **Full access** ในแชท หรือไปที่ **ตั้งค่า → การขออนุญาต** เลือก **อนุญาตทุกคำสั่งและทุกไฟล์** แล้วยืนยัน **อนุญาตทั้งหมด** ครั้งเดียว มีผลกับข้อความใหม่และเอเจนต์ย่อยใน Auto และ Full access ทุกแชทจนกว่าจะเอาเครื่องหมายถูกออกหรือเลือก **ใช้โหมดสิทธิ์ที่เลือก** เอเจนต์สามารถแก้ไขหรือลบไฟล์นอกโปรเจกต์และส่งข้อมูลออกไปได้ตามสิทธิ์ของระบบ
+
+For a trusted `pipe 2` host, the setting is `permissions.allowAllCommands: true` with `defaultMode` set to `auto` or `bypassPermissions`. It defaults to off. A disabled Full access mode, a required prompt policy or custom shell rules disable this option. Chat messages and tool arguments cannot grant it.
+
+#### Standard permission checks
+
 Click the shield beside **Build** in chat, even while a command is running, or open **Settings → Permissions**. The shield shows the active task’s permissions while work is running. When the saved setting differs, the menu and composer footer show both the current task and new messages. Narrow windows show just the shield. Choosing **Full access** opens a warning about files, terminal commands and network access. Only **Confirm** applies it. **Cancel** or Escape keeps the existing mode.
 
 During an **Auto** task, choose **Full access** in that chat and confirm once. When the dialog says it applies to this task, ordinary calls and recognized project edits can continue immediately, including calls waiting for the Auto classifier. The running task still skips protected operations and respects mandatory rules. Choose Auto again in the same chat to revoke the grant for subsequent calls. A command already running is unaffected.

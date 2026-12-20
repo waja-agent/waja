@@ -1070,7 +1070,8 @@ impl Draw<'_> {
         let settings = self.s.shell.settings();
         let every = settings.every;
         let locked = self.s.shell.every_locked();
-        let choice = |name: &'static str, means: &'static str, is_on: bool, action: fn() -> Action| {
+        let all = settings.permissions.can_allow_all_commands() && settings.permissions.allow_all_commands;
+        let choice = |name: &'static str, means: &'static str, is_on: bool, press: fn(&mut Screen, &mut Tx)| {
             let dot = is_on.then(|| el().size(10.0, 10.0).radius(5.0).fill(on.ink));
             let (line, edge) = if is_on { (2.0, on.ink) } else { (1.0, on.edge) };
             row()
@@ -1092,7 +1093,7 @@ impl Draw<'_> {
                 .press_fill(on.pressed(on.paper))
                 .focusable(true)
                 .tab_always(true)
-                .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(action(), tx))
+                .on_press(press)
                 .child(
                     el().size(20.0, 20.0)
                         .radius(10.0)
@@ -1116,23 +1117,36 @@ impl Draw<'_> {
             .child(choice(
                 lang.text(words::ASKS_CHANGES),
                 lang.text(words::ASKS_CHANGES_MEANS),
-                !every && !settings.without_prompts,
-                || Action::SetEvery { every: false },
+                !every && !settings.without_prompts && !all,
+                |s, tx| s.act(Action::SetEvery { every: false }, tx),
             ))
             .children((!locked).then(|| {
                 choice(
                     lang.text(words::ASKS_EVERY),
                     lang.text(words::ASKS_EVERY_MEANS),
                     every,
-                    || Action::SetEvery { every: true },
+                    |s, tx| s.act(Action::SetEvery { every: true }, tx),
                 )
             }))
             .child(choice(
                 lang.text(words::ASKS_QUIET),
                 lang.text(words::ASKS_QUIET_MEANS),
                 !every && settings.without_prompts,
-                || Action::RunWithoutPrompts,
-            ));
+                |s, tx| s.act(Action::RunWithoutPrompts, tx),
+            ))
+            .children(settings.permissions.can_allow_all_commands().then(|| {
+                choice(
+                    lang.text(words::ASKS_ALL),
+                    lang.text(words::ASKS_ALL_MEANS),
+                    all,
+                    |s, _| {
+                        if !s.shell.settings().permissions.allow_all_commands {
+                            s.studio.composer = None;
+                            s.sure = Some(super::sure::Sure::AllowAllCommands);
+                        }
+                    },
+                )
+            }));
         self.part("asks", lang.text(words::ASKS))
             .child(
                 text(lang.text(words::ASKS))

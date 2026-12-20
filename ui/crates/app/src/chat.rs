@@ -251,6 +251,10 @@ impl Chat {
         self.active_policy().map(|policy| (policy.mode, policy.every))
     }
 
+    pub fn unrestricted(&self) -> bool {
+        self.active_policy().is_some_and(|p| p.unrestricted)
+    }
+
     fn active_policy(&self) -> Option<TurnPolicy> {
         let mut policy = self.program.active_permission()?;
         if self.has_turn_access() {
@@ -598,6 +602,7 @@ impl Chat {
         let mut permissions = way.permissions.clone();
         permissions.mode = policy.mode;
         permissions.deny_prompts = policy.deny_prompts;
+        permissions.allow_all_commands = policy.unrestricted;
         self.program.send(self.slot, message, way, || Open {
             chat: self.id.clone(),
             cwd: self.cwd.clone(),

@@ -33,6 +33,7 @@
           "disableAutoMode":{"type":"string","enum":["disable"]},
           "disableBypassPermissionsMode":{"type":"string","enum":["disable"]},
           "denyInsteadOfPrompting":{"type":"boolean"},
+          "allowAllCommands":{"type":"boolean","description":"Explicit host consent to unattended commands and file access in Auto and Full access. Defaults to false. Disabled by policy restrictions. Never accepted from a message or tool."},
           "additionalDirectories":{"type":"array","items":{"type":"string"}},
           "allow":{"type":"array","items":{"type":"string"}},
           "rules":{"type":"array","items":{"type":"object","required":["action","resource","effect"],"properties":{

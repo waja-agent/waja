@@ -779,6 +779,74 @@ fn quitting_waits_for_what_changes_something() {
 }
 
 #[test]
+fn unrestricted_access_is_bound_to_the_message_not_the_latest_setting() {
+    for mode in [PermissionMode::Auto, PermissionMode::Bypass] {
+        let mut d = Drive::new();
+        d.act(Action::SetPermission(mode));
+        let slot = with_access(&mut d, "a1", Mode::Build);
+        assert!(!d.chat(slot).unrestricted());
+        assert_eq!(brief(&d.act(Action::AllowAllCommands)), ["keep"]);
+        assert!(!d.chat(slot).unrestricted());
+        assert!(d.send(From::Window, "unrestricted").is_empty());
+        assert_eq!(brief(&d.act(Action::SetEvery { every: false })), ["keep"]);
+        assert!(d.send(From::Window, "ordinary").is_empty());
+        for (text, all) in [("unrestricted", true), ("ordinary", false)] {
+            let effects = d.says(slot, DONE);
+            assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
+            let effects = d.gone(slot, None);
+            assert_eq!(
+                brief(&effects),
+                [format!("open a1 in {FOLDER}"), format!("message {text}")]
+            );
+            let Effect::Open { open, .. } = &effects[0] else {
+                panic!()
+            };
+            assert_eq!(open.permissions.mode, mode);
+            assert_eq!(open.permissions.unrestricted(), all);
+            assert_eq!(open.permissions.argument().contains("allowAllCommands"), all);
+            d.says(slot, TURN);
+            assert_eq!(d.chat(slot).unrestricted(), all);
+        }
+    }
+}
+
+#[test]
+fn all_commands_does_not_upgrade_restricted_modes_or_override_required_policies() {
+    let mut d = Drive::new();
+    d.act(Action::RunWithoutPrompts);
+    d.act(Action::AllowAllCommands);
+    assert!(!d.shell.settings().without_prompts);
+    for mode in PermissionMode::ALL {
+        d.act(Action::SetPermission(mode));
+        let p = &d.shell.settings().permissions;
+        assert!(p.allow_all_commands);
+        assert_eq!(
+            p.unrestricted(),
+            matches!(mode, PermissionMode::Auto | PermissionMode::Bypass)
+        );
+    }
+    d.act(Action::RunWithoutPrompts);
+    assert!(!d.shell.settings().permissions.allow_all_commands);
+    d.act(Action::AllowAllCommands);
+    d.act(Action::SetEvery { every: true });
+    assert!(!d.shell.settings().permissions.allow_all_commands);
+
+    for opt in [
+        serde_json::json!({"alwaysAsk":true}),
+        serde_json::json!({"denyInsteadOfPrompting":true}),
+        serde_json::json!({"disableBypassPermissionsMode":"disable"}),
+        serde_json::json!({"rules":[{"action":"shell","resource":"*","effect":"deny"}]}),
+    ] {
+        let mut d = Drive::new();
+        let mut s = d.shell.settings().clone();
+        s.permissions = waja_protocol::Permissions::read(&serde_json::json!({"permissions":opt}));
+        d.shell = waja_app::shell::Shell::new(s, crate::drive::WAJA.into());
+        assert!(d.act(Action::AllowAllCommands).is_empty());
+        assert!(!d.shell.settings().permissions.allow_all_commands);
+    }
+}
+
+#[test]
 fn run_without_prompts_only_changes_future_messages_and_keeps_queued_choices() {
     let mut d = Drive::new();
     let slot = d.working("a1");

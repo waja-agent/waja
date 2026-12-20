@@ -483,6 +483,7 @@ impl Shell {
             self.pick(id, since, &mut way);
         }
         way.permissions.mode = self.settings.permissions.mode;
+        way.permissions.allow_all_commands = self.settings.permissions.allow_all_commands;
         way.permissions.deny_prompts = self.settings.deny_prompts();
         way.every = self.settings.every;
         let mut asks = vec![];
@@ -691,7 +692,12 @@ impl Shell {
             }
             Action::SetLanguage(language) => self.settings.language = language,
             Action::SetEvery { every } => {
-                if (self.settings.every != every || self.settings.without_prompts) && self.can_change_prompts(every) {
+                if (self.settings.every != every
+                    || self.settings.without_prompts
+                    || self.settings.permissions.allow_all_commands)
+                    && self.can_change_prompts(every)
+                {
+                    self.settings.permissions.allow_all_commands = false;
                     self.settings.without_prompts = false;
                     self.pending_access = None;
                     self.settings.every = every;
@@ -704,7 +710,16 @@ impl Shell {
                 if !self.settings.without_prompts && self.can_change_prompts(false) {
                     self.pending_access = None;
                     self.settings.every = false;
+                    self.settings.permissions.allow_all_commands = false;
                     self.settings.without_prompts = true;
+                }
+            }
+            Action::AllowAllCommands => {
+                if self.can_change_prompts(false) && self.settings.permissions.can_allow_all_commands() {
+                    self.pending_access = None;
+                    self.settings.every = false;
+                    self.settings.without_prompts = false;
+                    self.settings.permissions.allow_all_commands = true;
                 }
             }
             Action::ConfirmFullAccess { slot, generation } => {
@@ -712,6 +727,7 @@ impl Shell {
                     && self.shown == Some(slot)
                     && !self.permissions_locked()
                     && self.settings.permissions.enabled(PermissionMode::Bypass)
+                    && !self.settings.permissions.allow_all_commands
                     && !self.settings.permissions.always_ask
                     && let Some(chat) = self.chat_mut(slot)
                     && let Some(id) = chat.confirm_access(generation, way)

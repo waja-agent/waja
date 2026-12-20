@@ -176,6 +176,15 @@ impl Language {
             words::ASKS_EVERY => "Always ask",
             words::ASKS_QUIET => "Run without prompts",
             words::ASKS_QUIET_MEANS => "Keep the selected mode. Deny steps that need approval and continue other work.",
+            words::ASKS_ALL => "Allow all commands and files",
+            words::ASKS_ALL_MEANS => {
+                "In Auto and Full access only, agents can run any command and read, write or delete any file your system allows without asking."
+            }
+            words::ASKS_ALL_TITLE => "Allow all commands and files?",
+            words::ASKS_ALL_SCOPE => {
+                "Applies to new messages in all chats and their subagents until you turn it off. Running and queued tasks keep their permissions."
+            }
+            words::ASKS_ALL_CONFIRM => "Allow all",
             words::ASKS_QUIET_REQUIRED => {
                 "The permissions.denyInsteadOfPrompting setting denies steps that need approval."
             }

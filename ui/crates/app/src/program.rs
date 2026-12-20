@@ -28,6 +28,7 @@ pub(crate) struct TurnPolicy {
     pub mode: PermissionMode,
     pub every: bool,
     pub deny_prompts: bool,
+    pub unrestricted: bool,
 }
 
 impl TurnPolicy {
@@ -36,6 +37,7 @@ impl TurnPolicy {
             mode: permissions.mode,
             every: every || permissions.always_ask,
             deny_prompts: permissions.deny_prompts,
+            unrestricted: !every && permissions.unrestricted(),
         }
     }
 }
@@ -241,6 +243,7 @@ impl Program {
             let permission = TurnPolicy::new(&open.permissions, open.every);
             let bypass_allowed = permission.mode == PermissionMode::Auto
                 && !permission.every
+                && !permission.unrestricted
                 && !permission.deny_prompts
                 && open.permissions.enabled(PermissionMode::Auto)
                 && open.permissions.enabled(PermissionMode::Bypass);

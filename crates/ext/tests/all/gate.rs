@@ -29,6 +29,7 @@ mod fallback;
 mod find;
 mod routine;
 mod split_find;
+mod unrestricted;
 
 fn object(value: Value) -> Settings {
     match value {
