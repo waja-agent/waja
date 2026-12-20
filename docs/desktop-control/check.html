@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<title>Waja · ทดสอบการควบคุม</title>
+<style>
+  * { box-sizing: border-box }
+  body {
+    background: #142035; color: white; font: 22px system-ui; margin: 0;
+    display: grid; place-items: center; min-height: 100vh;
+  }
+  main {
+    width: min(810px, 94vw); padding: 30px; border: 1px solid #526787;
+    border-radius: 30px; background: #1e304d; margin-top: 65px;
+  }
+  section, header { display: flex; justify-content: space-between; align-items: center }
+  section { gap: 30px; margin: 25px 0 }
+  button, input, section div {
+    border-radius: 16px; font: 600 25px system-ui; display: grid;
+    place-items: center; height: 108px; border: none;
+  }
+  button { color: white; background: #2565f7; width: 205px; cursor: pointer }
+  input { color: #172131; width: 100%; padding: 18px }
+  input:focus { outline: 6px solid #62e6c2 }
+  section div { width: 226px; height: 126px; user-select: none; touch-action: none }
+  #src { background: #ffd671; color: #173454; cursor: grab }
+  #zone { border: 3px dashed #89e5d5; color: #89e5d5 }
+  small { color: #83f2c5; letter-spacing: 1px }
+  strong { font-size: 25px }
+  output { color: #9ad6ff; font-size: 19px; display: block; min-height: 31px }
+</style>
+<main>
+  <header><strong>ทดสอบการควบคุม</strong><small>LOCAL · WAJA</small></header>
+  <section>
+    <button id="go">START</button>
+    <span id="count">คลิก 0 ครั้ง</span>
+    <button id="reset">RESET</button>
+  </section>
+  <input id="note" placeholder="ข้อความภาษาไทย" autocomplete="off" spellcheck="false" aria-label="ข้อความภาษาไทย">
+  <section><div id="src">GOLD</div><b>→</b><div id="zone">DROP</div></section>
+  <output id="statusText">พร้อมทดสอบ</output>
+</main>
+<script>
+  const get = id => document.getElementById(id)
+  const source = get('src')
+  const zone = get('zone')
+  const result = get('statusText')
+  let clicks = 0
+  let moves = 0
+  get('reset').onclick = () => location.reload()
+  get('go').onclick = () => {
+    get('count').textContent = 'คลิก ' + (++clicks) + ' ครั้ง'
+    result.textContent = 'START ✓'
+  }
+  get('note').oninput = event => {
+    result.textContent = 'พิมพ์ ' + event.target.value.length + ' หน่วย UTF-16'
+  }
+  source.onpointerdown = event => {
+    moves = 0
+    source.setPointerCapture(event.pointerId)
+    result.textContent = 'กำลังลาก'
+  }
+  source.onpointermove = event => {
+    if (source.hasPointerCapture(event.pointerId)) moves++
+  }
+  source.onpointercancel = () => { result.textContent = 'ยกเลิกการลาก' }
+  source.onpointerup = event => {
+    const hit = document.elementFromPoint(event.clientX, event.clientY) === zone && moves > 1
+    result.textContent = (hit ? 'ลากสำเร็จ ✓' : 'ยังไม่ถึงเป้าหมาย') + ' · ' + moves + ' moves'
+    if (hit) {
+      zone.style.background = '#197364'
+      zone.textContent = 'GOLD ✓'
+      source.textContent = 'ย้ายแล้ว'
+      source.style.opacity = 0.45
+    }
+  }
+</script>
+</html>

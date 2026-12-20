@@ -18,12 +18,20 @@ struct Frame {
     let image: CGImage
     let region: CGRect
     let pid: pid_t
+    var windowID: CGWindowID? = nil
+
+    func sameSource(as other: Frame) -> Bool {
+        pid == other.pid && windowID == other.windowID && region == other.region
+    }
 
     @MainActor
     static func observe(_ screen: NSScreen, region: CGRect) async throws -> Frame {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             throw Blocked("อนุญาตการบันทึกหน้าจอให้ Waja ในการตั้งค่าระบบ แล้วเปิดแอปใหม่")
         }
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            pid != ProcessInfo.processInfo.processIdentifier
+        else { throw Blocked("เลือกแอปปลายทาง แล้วลองอีกครั้ง") }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == screen.displayID }),
             screen.bounds.contains(region), region.width >= 50, region.height >= 50
@@ -43,14 +51,14 @@ struct Frame {
         config.height = Int(region.height * scale)
         config.showsCursor = false
         config.captureResolution = .best
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
-            throw Blocked("เลือกแอปปลายทาง")
+        let front = content.windows.first {
+            $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.intersects(region)
         }
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
             throw Blocked("แอปเปลี่ยนแล้ว กรุณาลองใหม่")
         }
-        return Frame(image: image, region: region, pid: pid)
+        return Frame(image: image, region: region, pid: pid, windowID: front?.windowID)
     }
 
     func jpeg() throws -> String {
@@ -78,7 +86,7 @@ struct Frame {
 
     // Revalidate the visible target immediately before acting, including after waiting for approval.
     func unchanged(_ newer: Frame, _ step: Step) -> Bool {
-        guard pid == newer.pid, region == newer.region, image.width == newer.image.width,
+        guard sameSource(as: newer), image.width == newer.image.width,
             image.height == newer.image.height
         else { return false }
         let screen = CGRect(x: 0, y: 0, width: image.width, height: image.height)
@@ -122,19 +130,117 @@ enum Input {
         event.post(tap: .cghidEventTap)
     }
 
-    static func key(_ step: Step) throws {
+    // One scalar per key keeps supplementary characters intact.
+    static func chunks(_ text: String) -> [[UInt16]] {
+        text.unicodeScalars.map { Array(String($0).utf16) }
+    }
+
+    @MainActor static func focusedField(pid: pid_t) throws -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+            let focused, CFGetTypeID(focused) == AXUIElementGetTypeID()
+        else { return nil }
+        let field = focused as! AXUIElement
+        var subrole: CFTypeRef?
+        if AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole) == .success,
+            subrole as? String == kAXSecureTextFieldSubrole
+        {
+            throw Blocked("กรุณากรอกข้อมูลในช่องรหัสผ่านด้วยตนเอง")
+        }
+        return field
+    }
+
+    static func fieldValue(_ field: AXUIElement) -> String? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(field, kAXValueAttribute as CFString, &value) == .success else {
+            return nil
+        }
+        return value as? String
+    }
+
+    static func replacing(_ old: String, range: CFRange, with text: String) throws -> String {
+        func boundary(_ offset: Int) -> Bool {
+            let units = old.utf16
+            if offset == units.count { return true }
+            let unit = units[units.index(units.startIndex, offsetBy: offset)]
+            return !(0xDC00...0xDFFF).contains(unit)
+        }
+        guard range.location >= 0, range.length >= 0, range.location <= old.utf16.count,
+            range.length <= old.utf16.count - range.location,
+            boundary(range.location), boundary(range.location + range.length),
+            let selection = Range(NSRange(location: range.location, length: range.length), in: old)
+        else { throw Blocked("ตรวจตำแหน่งเคอร์เซอร์อีกครั้ง") }
+        return old.replacingCharacters(in: selection, with: text)
+    }
+
+    // Some input sources duplicate synthetic keys in Chromium. Use a single
+    // accessibility edit in plain text fields and verify it without logging values.
+    @MainActor static func editField(_ field: AXUIElement, pid: pid_t, text: String) async throws -> Bool {
+        var role: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) == .success else {
+            return false
+        }
+        if ["AXWebArea", "AXButton", "AXLink", "AXWindow"].contains(role as? String ?? "") {
+            throw Blocked("กรุณาคลิกช่องข้อความก่อนพิมพ์")
+        }
+        let attr = kAXValueAttribute as CFString
+        var writable = DarwinBoolean(false)
+        guard role as? String == kAXTextFieldRole,
+            AXUIElementIsAttributeSettable(field, attr, &writable) == .success, writable.boolValue,
+            let old = fieldValue(field)
+        else { return false }
+        var range = CFRange()
+        if !old.isEmpty {
+            var selected: CFTypeRef?
+            guard
+                AXUIElementCopyAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, &selected)
+                    == .success,
+                let selected, CFGetTypeID(selected) == AXValueGetTypeID(),
+                AXValueGetValue(selected as! AXValue, .cfRange, &range)
+            else { throw Blocked("ตรวจตำแหน่งเคอร์เซอร์ไม่ได้ กรุณาพิมพ์เอง") }
+        }
+        let new = try replacing(old, range: range, with: text)
+        try checkFocus(pid)
+        guard let current = try focusedField(pid: pid), CFEqual(current, field), fieldValue(field) == old,
+            AXUIElementSetAttributeValue(field, attr, new as CFString) == .success
+        else { throw Blocked("แก้ไขช่องข้อความไม่ได้ ตรวจช่องที่เลือกอีกครั้ง") }
+        try await Task.sleep(nanoseconds: 180_000_000)
+        guard fieldValue(field) == new else { throw Blocked("ข้อความในช่องไม่ตรงกับคำสั่ง โปรดตรวจสอบก่อนทำต่อ") }
+        if !old.isEmpty {
+            var caret = CFRange(location: range.location + text.utf16.count, length: 0)
+            if let next = AXValueCreate(.cfRange, &caret) {
+                AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, next)
+            }
+        }
+        return true
+    }
+
+    @MainActor static func key(_ step: Step, pid: pid_t) async throws {
         let codes: [String: CGKeyCode] = [
             "enter": 36, "tab": 48, "left": 123, "right": 124, "up": 126, "down": 125,
             "selectAll": 0, "backspace": 51, "save": 1, "undo": 6, "find": 3,
         ]
         guard let text = step.text else { throw Blocked("ไม่มีข้อความ") }
         if step.action == .type {
-            let units = Array(text.utf16)
-            for down in [true, false] {
-                let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
-                e?.flags = []
-                e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                try post(e)
+            let field = try focusedField(pid: pid)
+            if let field, try await editField(field, pid: pid, text: text) { return }
+            let empty = field.map { fieldValue($0) == "" } ?? false
+            for (index, units) in chunks(text).enumerated() {
+                if index > 0 { try await Task.sleep(nanoseconds: 12_000_000) }
+                try checkFocus(pid)
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+                    e?.flags = []
+                    e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                    try post(e)
+                }
+            }
+            if empty, let field {
+                try await Task.sleep(nanoseconds: 160_000_000)
+                if let actual = fieldValue(field), actual != text {
+                    throw Blocked("ข้อความในช่องไม่ตรงกับคำสั่ง โปรดตรวจสอบก่อนทำต่อ")
+                }
             }
         } else if let code = codes[text] {
             for down in [true, false] {
@@ -148,15 +254,20 @@ enum Input {
     }
 
     @MainActor
-    static func perform(_ step: Step, region: CGRect, pid: pid_t) async throws {
+    static func checkFocus(_ pid: pid_t) throws {
         try Task.checkCancellation()
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, AXIsProcessTrusted(),
             NSEvent.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
         else {
             throw Blocked("ตรวจแอปปลายทาง สิทธิ์ และปล่อยปุ่มคีย์ลัดก่อน")
         }
+    }
+
+    @MainActor
+    static func perform(_ step: Step, region: CGRect, pid: pid_t) async throws {
+        try checkFocus(pid)
         if step.action == .key || step.action == .type {
-            try key(step)
+            try await key(step, pid: pid)
             return
         }
         if step.action == .scroll {
@@ -177,19 +288,28 @@ enum Input {
             e?.setIntegerValueField(.mouseEventClickState, value: count)
             try post(e)
         }
+        if step.action == .drag {
+            try pointer(.mouseMoved, start, 0)
+            try await Task.sleep(nanoseconds: 65_000_000)
+            try checkFocus(pid)
+        }
         var point = start
         for count in 1...(step.action == .double ? 2 : 1) {
             try pointer(.leftMouseDown, start, Int64(count))
             defer { try? pointer(.leftMouseUp, point, Int64(count)) }
             if step.action == .drag, let end = step.position(in: region, end: true) {
+                try await Task.sleep(nanoseconds: 95_000_000)
                 for i in 1...24 {
-                    try await Task.sleep(nanoseconds: 12_000_000)
+                    try await Task.sleep(nanoseconds: 20_000_000)
+                    try checkFocus(pid)
                     let f = CGFloat(i) / 24
                     point = CGPoint(x: start.x + (end.x - start.x) * f, y: start.y + (end.y - start.y) * f)
                     try pointer(.leftMouseDragged, point, 1)
                 }
+                try await Task.sleep(nanoseconds: 75_000_000)
             }
         }
+        if step.action == .drag { try await Task.sleep(nanoseconds: 65_000_000) }
         if let original, !Task.isCancelled {
             try pointer(.mouseMoved, original, 0)
         }

@@ -21,6 +21,11 @@ final class Controller: NSObject, NSTextFieldDelegate {
     var paused = false
     var smart = false
     var guide = false
+    var destination: NSRunningApplication?
+    var sharedSource: Frame?
+    var capture: (NSScreen, CGRect) async throws -> Frame = { screen, area in
+        try await Frame.observe(screen, region: area)
+    }
     var monitors: [Any] = []
     var selected: CGRect { crop ?? display.bounds }
     var clock: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -84,6 +89,7 @@ final class Controller: NSObject, NSTextFieldDelegate {
         bar.mic.setAccessibilityLabel("พูดไทย")
         bar.mic.layer?.backgroundColor = blue.withAlphaComponent(0.1).cgColor
         pending = nil
+        sharedSource = nil
         overlay?.orderOut(nil)
         overlay = nil
         paused = false
@@ -99,6 +105,7 @@ final class Controller: NSObject, NSTextFieldDelegate {
         practice?.silence()
         practice?.orderOut(nil)
         practice = nil
+        destination = nil
         mode = .local
         smart = false
         guide = false
@@ -159,8 +166,8 @@ final class Controller: NSObject, NSTextFieldDelegate {
         guard work != nil || pending != nil else { return false }
         if event.window === bar && (event.type == .leftMouseDown || event.type == .keyDown) { return false }
         if [.mouseMoved, .leftMouseDragged].contains(event.type) {
-            if pending != nil || bar.frame.contains(NSEvent.mouseLocation) { return false }
-            let p = NSEvent.mouseLocation
+            let p = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
+            if pending != nil || bar.frame.contains(p) { return false }
             if hypot(p.x - initialPointer.x, p.y - initialPointer.y) < 10 { return false }
         }
         guard !paused else { return false }
@@ -202,22 +209,29 @@ final class Controller: NSObject, NSTextFieldDelegate {
             return
         }
         steps = practice?.commands(task) ?? Local.commands(task)
-        if mode.cloud {
-            let detail =
-                "ส่งภาพ\(crop == nil ? "เต็มจอ" : "เฉพาะพื้นที่")และคำสั่งให้โมเดลหลักของ Waja ก่อนแต่ละขั้น สูงสุด 12 ขั้น"
-                + (mode == .dual ? " · ตรวจซ้ำด้วยคำขออิสระอีกครั้งต่อขั้น" : "") + " · ตรวจข้อมูลส่วนตัวก่อนส่ง"
-            ask("แชร์ภาพกับโมเดล   ·   \(display.localizedName)", detail: detail, button: "แชร์สำหรับงานนี้") {
-                [weak self] in self?.advance()
-            }
-        } else {
-            advance()
+        advance()
+    }
+
+    // Show the exact first image before any request. After takeover the user
+    // reviews a fresh image even if the next step is in the same app.
+    func reviewSharing(_ frame: Frame) {
+        let app = NSRunningApplication(processIdentifier: frame.pid)?.localizedName ?? display.localizedName
+        let detail =
+            "ส่งภาพ\(crop == nil ? "เต็มจอ" : "เฉพาะพื้นที่")และคำสั่งให้โมเดลหลักของ Waja ทุกขั้น สูงสุด 12 ขั้น"
+            + (mode == .dual ? " · สองคำขอต่อขั้น" : "") + " · ตรวจภาพก่อนแชร์"
+        ask("ตรวจภาพก่อนแชร์   ·   \(app)", detail: detail, button: "แชร์สำหรับงานนี้", preview: frame.image) {
+            [weak self] in
+            self?.sharedSource = frame
+            self?.advance(reviewed: frame)
         }
     }
 
-    func ask(_ title: String, detail: String, button: String, action: @escaping () -> Void) {
+    func ask(
+        _ title: String, detail: String, button: String, preview: CGImage? = nil, action: @escaping () -> Void
+    ) {
         pending = action
         bar.running(true)
-        bar.message(title, color: .systemOrange, detail: detail, owner: self, button: button)
+        bar.message(title, color: .systemOrange, detail: detail, owner: self, button: button, preview: preview)
         approvalAt = clock + 0.4
         bar.primary?.isEnabled = false
         let current = revision
@@ -277,6 +291,7 @@ final class Controller: NSObject, NSTextFieldDelegate {
         display = screen
         self.mode = mode
         if mode == .practice {
+            destination = nil
             crop = nil
             practice = Practice(on: screen)
             practice?.orderFrontRegardless()
@@ -290,6 +305,55 @@ final class Controller: NSObject, NSTextFieldDelegate {
                 : (mode == .local
                     ? "อ่านชื่อปุ่มบนเครื่อง เช่น คลิก Settings แล้วคลิก Appearance"
                     : "ตรวจพื้นที่ก่อนแชร์ภาพ   ·   ใช้โมเดลหลักของ Waja"))
+    }
+
+    @objc func applications() {
+        cancel()
+        bar.message()
+        let menu = NSMenu()
+        let front = menu.addItem(withTitle: "ใช้แอปด้านหน้า", action: #selector(chooseApp(_:)), keyEquivalent: "")
+        front.target = self
+        front.state = destination == nil ? .on : .off
+        menu.addItem(.separator())
+        for app in NSWorkspace.shared.runningApplications
+            .filter({ $0.activationPolicy == .regular && $0.bundleURL != nil })
+            .sorted(by: { ($0.localizedName ?? "") < ($1.localizedName ?? "") })
+        {
+            guard let name = app.localizedName else { continue }
+            let item = menu.addItem(withTitle: name, action: #selector(chooseApp(_:)), keyEquivalent: "")
+            item.representedObject = app
+            item.target = self
+            if app == destination { item.state = .on }
+        }
+        menu.popUp(positioning: nil, at: CGPoint(x: 270, y: 31), in: bar.top)
+    }
+
+    @objc func chooseApp(_ item: NSMenuItem) {
+        if mode == .practice { change(.local, on: display) }
+        destination = item.representedObject as? NSRunningApplication
+        guard let app = destination else {
+            bar.message("ใช้แอปที่อยู่ด้านหน้าเมื่อกดเริ่ม")
+            return
+        }
+        let id = revision
+        guard !app.isTerminated, let url = app.bundleURL else {
+            fail(Blocked("แอปปิดแล้ว กรุณาเลือกใหม่"))
+            return
+        }
+        bar.resignKey()
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] activated, _ in
+            DispatchQueue.main.async {
+                guard let self, id == self.revision else { return }
+                guard activated == app else {
+                    self.fail(Blocked("เปิดแอปเป้าหมายไม่ได้ กรุณาเลือกใหม่"))
+                    return
+                }
+                self.bar.message("เลือกแล้ว   ·   " + (app.localizedName ?? ""), detail: "ตรวจพื้นที่และกดเริ่มเพื่อควบคุม")
+                self.bar.orderFrontRegardless()
+            }
+        }
     }
 
     @objc func menu() {

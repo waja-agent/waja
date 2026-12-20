@@ -22,6 +22,14 @@ import AppKit
         precondition(Local.commands("คลิก A4 แล้วคลิก A5") == ["คลิก A4", "คลิก A5"])
         precondition(Local.commands("พิมพ์ เสร็จแล้ว") == ["พิมพ์ เสร็จแล้ว"])
         precondition(Bundle.main.bundleIdentifier == "app.waja.mac.control")
+        let thai = "สวัสดีครับ วันนี้ทดสอบการควบคุม Waja ด้วยภาษาไทย ๒๕๖๙ 👩‍💻"
+        let chunks = Input.chunks(thai)
+        precondition(chunks.count == thai.unicodeScalars.count && chunks.allSatisfy { $0.count <= 2 })
+        precondition(chunks.map { String(decoding: $0, as: UTF16.self) }.joined().utf16.elementsEqual(thai.utf16))
+        let edit = try Input.replacing("A😀B", range: CFRange(location: 1, length: 2), with: thai)
+        precondition(edit == "A" + thai + "B")
+        precondition((try? Input.replacing("😀", range: CFRange(location: 1, length: 0), with: "a")) == nil)
+        precondition((try? Input.replacing("x", range: CFRange(location: 2, length: Int.max), with: "a")) == nil)
         let controller = Controller()
         let practice = Practice(on: controller.display)
         controller.practice = practice
@@ -82,6 +90,17 @@ import AppKit
         controller.approvalAt = 0
         controller.confirm()
         precondition(!controller.paused && controller.work != nil)
+        let origin = CGPoint(x: bar.frame.maxX + 50, y: bar.frame.midY)
+        controller.initialPointer = origin
+        for distance in [4.0, 30.0] {
+            let point = CGPoint(x: origin.x + distance, y: origin.y)
+            let move = NSEvent.mouseEvent(
+                with: .mouseMoved, location: bar.convertPoint(fromScreen: point),
+                modifierFlags: [], timestamp: 0, windowNumber: bar.windowNumber, context: nil, eventNumber: 2,
+                clickCount: 0, pressure: 0)!
+            controller.event(move)
+            precondition(controller.paused == (distance > 10))
+        }
         controller.clear()
         controller.guide = true
         bar.command.stringValue = "คลิก C8"
@@ -101,11 +120,28 @@ import AppKit
             practice.poster.yellow && practice.poster.sticker == practice.poster.record
                 && practice.poster.date == "08.24")
         try snapshot(practice, to: path + "/poster.png")
+        var moved = observed
+        moved.windowID = 77
+        precondition(!observed.sameSource(as: moved) && !observed.unchanged(moved, step))
+        controller.capture = { _, _ in observed }
         controller.mode = .dual
         controller.practice = nil
         bar.command.stringValue = "test"
         controller.start()
-        precondition(controller.pending != nil && controller.work == nil)
+        try await waitUntil { controller.pending != nil }
+        precondition(controller.sharedSource == nil && controller.work == nil)
+        precondition(bar.status?.subviews.contains { $0 is NSImageView } == true)
+        try snapshot(bar, to: path + "/preview.png")
+        // Interrupt before the network task begins. Resuming must never reuse permission.
+        controller.approvalAt = 0
+        controller.confirm()
+        precondition(controller.sharedSource != nil && controller.work != nil)
+        controller.event(down)
+        precondition(controller.paused && controller.sharedSource == nil)
+        controller.approvalAt = 0
+        controller.confirm()
+        try await waitUntil { controller.pending != nil }
+        precondition(controller.sharedSource == nil && bar.status?.subviews.contains { $0 is NSImageView } == true)
         controller.exitPanel()
 
         // No user desktop or real input events. Both test screenshots were rendered above.

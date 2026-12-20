@@ -129,8 +129,11 @@ final class Bar: FloatPanel {
         top.addSubview(Grip(frame: CGRect(x: 7, y: 5, width: 22, height: 22)))
         top.label("●", CGRect(x: 29, y: 10, width: 12, height: 16), 8, .systemOrange)
         source = top.button(
-            "เลือกพื้นที่และโหมด", CGRect(x: 45, y: 4, width: 262, height: 24), owner, #selector(Controller.menu))
+            "เลือกพื้นที่และโหมด", CGRect(x: 45, y: 4, width: 232, height: 24), owner, #selector(Controller.menu))
         source.alignment = .left
+        top.button(
+            "เลือกแอปเป้าหมาย", CGRect(x: 282, y: 4, width: 28, height: 24), owner,
+            #selector(Controller.applications), symbol: "macwindow.on.rectangle")
         top.button(
             "ล้างคำสั่ง", CGRect(x: 315, y: 4, width: 26, height: 24), owner, #selector(Controller.clear),
             symbol: "eraser")
@@ -189,7 +192,7 @@ final class Bar: FloatPanel {
 
     func message(
         _ text: String = "", color: NSColor = blue, detail: String = "",
-        owner: Controller? = nil, button: String? = nil
+        owner: Controller? = nil, button: String? = nil, preview: CGImage? = nil
     ) {
         primary = nil
         status?.removeFromSuperview()
@@ -209,7 +212,8 @@ final class Bar: FloatPanel {
                         options: [.usesLineFragmentOrigin, .usesFontLeading],
                         attributes: [.font: detailFont, .paragraphStyle: style]
                     ).height) + 10)
-        let height: CGFloat = text.isEmpty ? 0 : 46 + bodyHeight + (button == nil ? 0 : 42)
+        let extra: CGFloat = preview == nil ? 0 : 176
+        let height: CGFloat = text.isEmpty ? 0 : 46 + bodyHeight + extra + (button == nil ? 0 : 42)
         let below = height > 0 ? height + 8 : 0
         let safe = screen?.visibleFrame ?? frame
         let y = max(safe.minY, topY - 84 - below)
@@ -232,6 +236,14 @@ final class Bar: FloatPanel {
             label.maximumNumberOfLines = 0
             label.isSelectable = true
             label.toolTip = detail
+        }
+        if let preview {
+            let thumbnail = NSImageView(
+                frame: CGRect(x: 20, y: 40 + bodyHeight, width: width - 40, height: extra - 10))
+            thumbnail.image = NSImage(cgImage: preview, size: .zero)
+            thumbnail.imageScaling = .scaleProportionallyUpOrDown
+            thumbnail.setAccessibilityLabel("ภาพที่จะส่งให้โมเดล")
+            card.addSubview(thumbnail)
         }
         if let owner, let button {
             primary = card.button(

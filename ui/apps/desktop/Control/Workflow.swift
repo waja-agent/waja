@@ -14,7 +14,7 @@ extension Controller {
         }
     }
 
-    func advance() {
+    func advance(reviewed: Frame? = nil) {
         paused = false
         bar.running(true)
         let stepNumber = history.count
@@ -38,10 +38,29 @@ extension Controller {
                 frame = nil
                 step = try Local.plan(steps[stepNumber], targets: practice.targets)
             } else {
-                let observed = try await Frame.observe(display, region: selected)
+                let observed: Frame
+                if let reviewed {
+                    observed = reviewed
+                } else {
+                    observed = try await capture(display, selected)
+                }
                 try Task.checkCancellation()
+                if let destination,
+                    destination.isTerminated || destination.processIdentifier != observed.pid
+                        || observed.windowID == nil
+                {
+                    throw Blocked("เลือกแอปเป้าหมายอีกครั้ง และตรวจว่าหน้าต่างอยู่ในพื้นที่ที่เลือก")
+                }
                 frame = observed
                 if mode.cloud {
+                    guard let sharedSource else {
+                        work = nil
+                        reviewSharing(observed)
+                        return
+                    }
+                    guard sharedSource.sameSource(as: observed),
+                        NSWorkspace.shared.frontmostApplication?.processIdentifier == observed.pid
+                    else { throw Blocked("หน้าต่างเปลี่ยนแล้ว หยุดแชร์ภาพ กรุณาเลือกเป้าหมายใหม่") }
                     let jpeg = try observed.jpeg()
                     let pair: (Step, Step?)
                     if mode == .dual {
@@ -141,7 +160,7 @@ extension Controller {
                     guard Input.permission() else {
                         throw Blocked("อนุญาต Waja ในการตั้งค่าระบบ › ความเป็นส่วนตัวและความปลอดภัย › การช่วยการเข้าถึง")
                     }
-                    let current = try await Frame.observe(display, region: selected)
+                    let current = try await capture(display, selected)
                     try Task.checkCancellation()
                     guard frame.unchanged(current, step) else {
                         throw Blocked("หน้าจอหรือแอปเปลี่ยนแล้ว ตรวจใหม่ก่อนทำต่อ")
