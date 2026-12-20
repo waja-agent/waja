@@ -1,0 +1,144 @@
+//! Read-only find expressions for paths outside the project. Roots must never
+//! expand into options. No action may consume a command or a destination file.
+use super::{Word, count, quote};
+use crate::gate::shell::{protected, resolve};
+use std::path::{Path, PathBuf};
+
+// Prune common credential stores and private files on broad scans. Explicit
+// requests for protected names still go through the regular permission gate.
+const OMIT: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".kube",
+    ".docker",
+    ".waja",
+    ".git",
+    ".claude",
+    ".opencode",
+    ".profile",
+    ".bashrc",
+    ".zshrc",
+    ".env*",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".password-store",
+    "Keychains",
+    "credentials",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+];
+
+// -P protects traversal below a root, but its ancestors (and cd) can
+// still resolve through a link. Inspect the effective path as well.
+pub(super) fn literal_path(word: &Word, cwd: &Path, home: Option<&str>) -> Option<(String, PathBuf)> {
+    let text = word.text.as_str();
+    if text.is_empty()
+        || text.starts_with(['-', '!', '(', ')'])
+        || word.bare().contains(['*', '?', '['])
+        || (word.single_quoted && text.contains('$'))
+        || protected(text).is_some()
+    {
+        return None;
+    }
+    let mut literal = text.to_owned();
+    for prefix in ["$HOME", "${HOME}", "~"] {
+        if prefix == "~" && word.bare().is_empty() {
+            continue;
+        }
+        if let Some(rest) = text.strip_prefix(prefix) {
+            if rest.contains('$') || (!rest.is_empty() && !rest.starts_with('/')) {
+                return None;
+            }
+            literal = format!("{}{rest}", home?);
+            break;
+        }
+    }
+    if literal.contains('$') {
+        return None;
+    }
+    let real = resolve(&cwd.join(&literal))?;
+    if protected(real.to_str()?).is_some() {
+        return None;
+    }
+    Some((quote(&literal), real))
+}
+
+fn number(s: &str) -> bool {
+    let n = s.strip_prefix(['+', '-']).unwrap_or(s);
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn argument(test: &str, word: &Word) -> Option<String> {
+    let s = word.text.as_str();
+    let valid = match test {
+        "-name" | "-iname" | "-path" | "-ipath" => {
+            !s.is_empty()
+                && !s.starts_with('-')
+                && !s.contains('$')
+                && !word.bare().contains(['*', '?', '[', '{'])
+                && protected(s).is_none()
+        }
+        "-maxdepth" => count(s),
+        // Higher minimums suppress -prune on directories directly under a root.
+        "-mindepth" => matches!(s, "0" | "1"),
+        "-type" => matches!(s, "b" | "c" | "d" | "f" | "l" | "p" | "s"),
+        "-size" => number(s.strip_suffix(['c', 'k', 'M', 'G']).unwrap_or(s)),
+        "-mtime" | "-mmin" | "-ctime" | "-cmin" | "-atime" | "-amin" => number(s),
+        _ => return None,
+    };
+    valid.then(|| quote(s))
+}
+
+pub(super) fn render(args: &[Word], cwd: &Path, home: Option<&str>) -> Option<String> {
+    let mut words = args.iter().peekable();
+    words.next_if(|w| w.text == "-P");
+    let mut roots = Vec::new();
+    while let Some(root) = words.next_if(|w| !w.text.starts_with(['-', '!'])) {
+        roots.push(literal_path(root, cwd, home)?.0);
+    }
+    if roots.is_empty() {
+        return None;
+    }
+    let mut expr = Vec::new();
+    let mut prints = false;
+    while let Some(word) = words.next() {
+        let test = word.text.as_str();
+        match test {
+            "-print" => prints = true,
+            "-newer" => {
+                let (path, _) = literal_path(words.next()?, cwd, home)?;
+                expr.push(format!("-newer {path}"));
+                continue;
+            }
+            "-empty" | "-xdev" | "-prune" | "-not" | "!" | "-and" | "-a" | "-or" | "-o" => {}
+            _ => {
+                let value = argument(test, words.next()?)?;
+                expr.push(format!("{test} {value}"));
+                continue;
+            }
+        }
+        expr.push(quote(test));
+    }
+    let omit = OMIT
+        .iter()
+        .map(|pattern| format!("-iname {}", quote(pattern)))
+        .collect::<Vec<_>>()
+        .join(" -o ");
+    let mut cmd = format!("find -P {} '(' {omit} ')' -prune -o", roots.join(" "));
+    if !expr.is_empty() {
+        cmd.push_str(&format!(" '(' {} ')'", expr.join(" ")));
+    }
+    if !prints {
+        cmd.push_str(" -print");
+    }
+    Some(cmd)
+}

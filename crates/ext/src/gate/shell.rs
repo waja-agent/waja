@@ -44,7 +44,7 @@ fn opaque(p: &Permissions, command: &str, required: bool) -> Check {
 
 // Resolve the existing ancestor even when the last part is about to be created.
 // Reject dangling links and cycles rather than treating them as new local files.
-fn resolve(path: &Path) -> Option<PathBuf> {
+pub(super) fn resolve(path: &Path) -> Option<PathBuf> {
     let mut parent = path;
     loop {
         match parent.canonicalize() {

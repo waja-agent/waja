@@ -456,7 +456,12 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             ));
             return Ok(());
         }
-        if let Some(script) = disk::read_only(&command, app.env("HOME").as_deref()) {
+        if let Some(script) = disk::read_only(
+            &command,
+            app.env("HOME").as_deref(),
+            &cwd,
+            matches!(check, shell::Check::Ask(_)),
+        ) {
             pin(&cwd);
             call.args.1.insert("command".into(), script.into());
             return Ok(());
@@ -1184,6 +1189,8 @@ struct Word {
     text: String,
     /// Where the part in quotes begins, which goes on to the end.
     quoted: usize,
+    /// A dollar inside single quotes is a literal, even for $HOME.
+    single_quoted: bool,
 }
 
 impl Word {
@@ -1199,6 +1206,12 @@ impl Word {
 /// its quotes. A round bracket ends a command, as `;` does. A carriage return makes all unsure: it
 /// ends the line when it is typed, and is a part of the word in a script.
 fn commands(text: &str) -> Option<Vec<Command<'_>>> {
+    parse_commands(text, false)
+}
+
+// Only the storage gate can reconstruct a path with a quoted directory
+// and a separate glob. Other callers must reject partial quotes as before.
+fn parse_commands(text: &str, storage_paths: bool) -> Option<Vec<Command<'_>>> {
     if text.contains('\r') {
         return None;
     }
@@ -1225,20 +1238,34 @@ fn commands(text: &str) -> Option<Vec<Command<'_>>> {
         }
         let end = rest.find(|c| ends(c) || "'\"".contains(c)).unwrap_or(rest.len());
         let (plain, mut behind) = rest.split_at(end);
+        let single_quoted = behind.starts_with('\'');
         let mut held = "";
+        let mut suffix = "";
         let mut sure = !plain.starts_with('#') && !plain.contains(['\\', '`', '<', '>']);
         sure &= !(plain.ends_with('$') && behind.starts_with('('));
         if let Some(quote) = behind.chars().next().filter(|c| !ends(*c)) {
             (held, behind) = behind[1..].split_once(quote)?;
-            sure &= (plain.is_empty() || plain.ends_with('=')) && !behind.starts_with(|c| !ends(c));
+            if storage_paths && (plain.ends_with('/') || behind.starts_with('/')) {
+                (suffix, behind) = behind.split_at(behind.find(ends).unwrap_or(behind.len()));
+                sure &= (plain.is_empty() || plain.ends_with('/'))
+                    && !held.is_empty()
+                    && !held.contains(['*', '?', '['])
+                    && !(plain.is_empty() && held.starts_with('~'))
+                    && matches!(suffix, "" | "/*" | "/.*" | "/.[!.]*" | "/..?*");
+            } else {
+                sure &= (plain.is_empty() || plain.ends_with('=')) && !behind.starts_with(|c| !ends(c));
+            }
             sure &= quote == '\'' || !LIVE.is_match(held);
         }
         if !sure {
             return None;
         }
+        let text = format!("{plain}{held}{suffix}");
         commands.last_mut()?.words.push(Word {
-            text: format!("{plain}{held}"),
-            quoted: plain.len(),
+            // The quoted directory is literal. Only the trailing glob is live.
+            quoted: if suffix.is_empty() { plain.len() } else { text.len() },
+            text,
+            single_quoted,
         });
         rest = behind;
     }

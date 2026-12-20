@@ -1,8 +1,24 @@
 //! Recognize read-only storage checks in the terminal. A match covers the
 //! complete command, never a prefix or an arbitrary command that mentions du.
-use super::{Word, commands};
+use super::{Word, parse_commands};
+use std::path::Path;
 
-pub(super) const GUIDE: &str = "For storage checks run ordinary terminal commands. Start with df -h / ~, then du -sh -- ~/* ~/.[!.]* 2>/dev/null | sort -hr | head -25. Focus on the user's folders and requested locations. Do not enumerate other users' files. Use narrower folders as needed. Run one scan at a time and wait on the same terminal session if still running. Keep scans separate from file reads or changes. Disk checks run in a subshell. A scan may be partial, especially when errors are suppressed. Report only measured sizes. Identify candidates for review, never delete anything on an inspection request.";
+mod find;
+
+pub(super) const GUIDE: &str = concat!(
+    "For disk space and cleanup inspections, use only df, du and find in the terminal, even in Full access. ",
+    "Start with df -h / ~ for volume totals. Then run du -sh -- ~/* ~/.[!.]* 2>/dev/null | sort -hr | head -25. ",
+    "Treat ~ as the current home, regardless of size. Never enumerate accounts or infer a different home from /Users or /home. ",
+    "For general checks, use df for the whole machine and scan within ~. Inspect other locations only when requested. ",
+    "Use only measured directories for follow-up scans. ",
+    "To list entries use find ~ -mindepth 1 -maxdepth 2 -type d 2>/dev/null | head -20. ",
+    "For large files use find ~ -type f -size +100M 2>/dev/null | head -20. ",
+    "Use literal search roots and quoted name patterns. For a folder breakdown use du -sh -- ~/Downloads/* 2>/dev/null | sort -hr | head -10. ",
+    "Do not use ls, loops, scripts, substitutions, -exec, file reads or writes for these checks. ",
+    "Run one scan at a time in the foreground and wait on the same session until it finishes. ",
+    "Scans run in a subshell and may omit protected or inaccessible paths. Report only measured sizes. ",
+    "Suggest candidates for review and never delete anything on an inspection request.",
+);
 
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
@@ -14,6 +30,7 @@ fn count(s: &str) -> bool {
 
 fn filter(name: &str, args: &[Word]) -> bool {
     match name {
+        "wc" => matches!(args, [flag] if flag.text == "-l"),
         "sort" => args.iter().all(|a| {
             a.text
                 .strip_prefix('-')
@@ -39,20 +56,25 @@ fn path(word: &Word) -> Option<String> {
     if text.is_empty() || text.starts_with('-') || super::shell::protected(text).is_some() {
         return None;
     }
-    if text == "$HOME" {
-        return Some(r#""$HOME""#.into());
-    }
-    if text.contains('$') || (text.starts_with('~') && text != "~" && !text.starts_with("~/")) {
-        return None;
-    }
-    if word.bare().is_empty() {
-        return Some(quote(text));
-    }
-    let (prefix, rest) = if text == "~" || text.starts_with("~/") {
-        ("\"$HOME\"", &text[1..])
+    let (prefix, rest) = if let Some(rest) = text.strip_prefix("$HOME").or_else(|| text.strip_prefix("${HOME}")) {
+        if word.single_quoted || !(rest.is_empty() || rest.starts_with('/')) {
+            return None;
+        }
+        (r#""$HOME""#, rest)
+    } else if text.starts_with('~') && !word.bare().is_empty() {
+        if text != "~" && !text.starts_with("~/") {
+            return None;
+        }
+        (r#""$HOME""#, &text[1..])
     } else {
         ("", text)
     };
+    if rest.contains('$') {
+        return None;
+    }
+    if word.bare().is_empty() {
+        return Some(format!("{prefix}{}", quote(rest)));
+    }
     let (base, glob) = match rest.rsplit_once('/') {
         Some((base, leaf)) => (&rest[..=base.len()], leaf),
         None => ("", rest),
@@ -113,8 +135,11 @@ fn measure(program: &str, args: &[Word]) -> Option<String> {
 /// Keep the regular terminal, timers, output, cancellation and session lock.
 /// Rebuild the accepted pipeline in a clean child shell so cd, inherited
 /// functions, PATH and shell variables cannot change its meaning or leak out.
-pub(super) fn read_only(command: &str, home: Option<&str>) -> Option<String> {
-    if command.len() > 8192 || !requested(command) || command.contains(['\r', '\0', '`', '\\']) {
+pub(super) fn read_only(command: &str, home: Option<&str>, cwd: &Path, review: bool) -> Option<String> {
+    if command.len() > 8192
+        || !(requested(command) || review && command.contains("find"))
+        || command.contains(['\r', '\0', '`', '\\'])
+    {
         return None;
     }
     let text = command.trim();
@@ -125,15 +150,17 @@ pub(super) fn read_only(command: &str, home: Option<&str>) -> Option<String> {
         .and_then(|s| s.strip_suffix(')'))
         .unwrap_or(text)
         .trim();
-    let parts = commands(text)?;
+    let parts = parse_commands(text, true)?;
     if parts.len() > 32 {
         return None;
     }
+    let home = home.filter(|path| path.starts_with('/'));
+    let mut cwd = cwd.to_path_buf();
     let mut measured = false;
     let mut piped = false;
     let mut script = String::from("shopt -s nullglob; set -o pipefail; ");
     let mut start = 0;
-    for part in parts {
+    for (index, part) in parts.iter().enumerate() {
         let (program, args) = part.words.split_first()?;
         let name = program
             .text
@@ -147,17 +174,26 @@ pub(super) fn read_only(command: &str, home: Option<&str>) -> Option<String> {
         };
         let raw = text[start..end].trim();
         start = part.behind;
-        let quiet = raw.strip_suffix(" 2>/dev/null");
-        if quiet.unwrap_or(raw).contains(['>', '<']) || !matches!(part.end, "" | "&&" | "|" | ";" | "\n") {
+        let redirect = [" 2>/dev/null", " 2>&1"]
+            .into_iter()
+            .find(|suffix| raw.ends_with(suffix))
+            .unwrap_or("");
+        if raw[..raw.len() - redirect.len()].contains(['>', '<']) || !matches!(part.end, "" | "&&" | "|" | ";" | "\n") {
             return None;
         }
         let stage = match name {
+            "find" if !piped => {
+                measured = true;
+                find::render(args, &cwd, home)?
+            }
             "df" | "du" if !piped => {
                 measured = true;
                 measure(name, args)?
             }
             "cd" if !piped && args.len() == 1 && part.end == "&&" && !args[0].text.contains(['*', '?', '[']) => {
-                format!("cd -- {}", path(&args[0])?)
+                let (destination, real) = find::literal_path(&args[0], &cwd, home)?;
+                cwd = real;
+                format!("cd -P -- {destination}")
             }
             "pwd" if !piped && args.is_empty() && part.end != "|" => "pwd".into(),
             "echo" if !piped && part.end != "|" => {
@@ -173,21 +209,32 @@ pub(super) fn read_only(command: &str, home: Option<&str>) -> Option<String> {
                 .join(" "),
             _ => return None,
         };
+        // head can close its input early. Only its immediate producer may
+        // exit with SIGPIPE. Keep pipefail for every other error.
+        let capped = part.end == "|"
+            && parts
+                .get(index + 1)
+                .and_then(|next| next.words.first())
+                .is_some_and(|w| w.text.rsplit('/').next() == Some("head"));
+        if capped {
+            script.push_str("( ");
+        }
         script.push_str(&stage);
-        if quiet.is_some() {
-            script.push_str(" 2>/dev/null");
+        script.push_str(redirect);
+        if capped {
+            script.push_str(r#"; status=$?; [ "$status" -eq 141 ] || exit "$status" )"#);
         }
         piped = part.end == "|";
         if matches!(part.end, ";" | "\n") {
             script.push_str(" || incomplete=1");
         }
-        script.push_str(part.end);
+        // Only use the checked cwd. A failed cd must stop even across a semicolon.
+        script.push_str(if name == "cd" { " || exit 1; " } else { part.end });
     }
     if !measured {
         return None;
     }
     script.push_str(" || incomplete=1; [ -z \"$incomplete\" ] || { echo '[Disk check incomplete. Some paths may be missing or inaccessible.]'; exit 1; }");
-    let home = home.filter(|path| path.starts_with('/'));
     if script.contains("$HOME") && home.is_none() {
         return None;
     }
