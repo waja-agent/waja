@@ -182,6 +182,7 @@ fn word(effect: &Effect) -> Option<String> {
         }
         Effect::Send { message, .. } => match message {
             ToWaja::Message { text, .. } => format!("message {text}"),
+            ToWaja::Choose { id, .. } => format!("choose {id}"),
             ToWaja::Answer { id, allow } => format!("answer {id} {allow:?}"),
             ToWaja::Continue {} => "continue".into(),
             ToWaja::Command { line, .. } => format!("command {line}"),

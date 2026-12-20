@@ -264,6 +264,9 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             tools.retain(|t| matches!(t.name.as_str(), "delegate" | "delegate_many"));
         }
         if serving(app) && !chat::meta(app).contains_key("parent_chat") {
+            if options(app).questions && gate::can_prompt(app) {
+                tools.push(crate::questions::tool());
+            }
             let language = language(app);
             for tool in tools.iter_mut().filter(|t| reports(&t.name)) {
                 let params = &mut tool.parameters;

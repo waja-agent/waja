@@ -300,6 +300,7 @@ pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
 pub fn name_field(on: &Ground, naming: &Naming) -> El {
     let lang = on.lang;
     let input = TextInput::new(&naming.edit)
+        .height(if naming.place == Place::List { 30. } else { 44. })
         .label(lang.text(words::NAME))
         .placeholder(lang.text(words::NAME))
         .width(None)

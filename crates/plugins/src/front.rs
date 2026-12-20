@@ -262,6 +262,7 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             }
             turns::start(app, Why::Continue, None).await
         }
+        ToWaja::Choose { id, reply } => questions::choose(app, id, reply),
         ToWaja::Answer { id, allow } => questions::answer(app, id, allow),
         // at once, also while another command is answered
         ToWaja::Command { id, line } if name(app, &line) == "stop" => reply(app, id, line).await,

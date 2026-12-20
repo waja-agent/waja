@@ -40,6 +40,14 @@ pub enum From {
 }
 
 #[derive(Debug)]
+pub(crate) struct PendingChoice {
+    pub id: u64,
+    pub wire: u64,
+    pub prompt: waja_protocol::Choice,
+    pub sent: bool,
+}
+
+#[derive(Debug)]
 pub struct Chat {
     pub slot: Slot,
     /// What `waja` calls it; `None` until its first program says so.
@@ -57,6 +65,7 @@ pub struct Chat {
     pub turn: Option<Turn>,
     /// The questions that are open, in the order they came.
     pub asks: Vec<Ask>,
+    pub(crate) choice: Option<PendingChoice>,
     pub draft: String,
     pub(crate) compose: waja_protocol::Compose,
     /// When the user last did something with it, or a turn ended.
@@ -161,6 +170,7 @@ impl Chat {
             work: Work::Idle,
             turn: None,
             asks: vec![],
+            choice: None,
             draft: String::new(),
             compose: Default::default(),
             used: now,
@@ -284,6 +294,7 @@ impl Chat {
     pub(crate) fn say_with(&mut self, mut text: String, voice: Option<Vec<waja_protocol::Hint>>, way: &mut Way) {
         let compose = if self.from == From::Window {
             waja_protocol::Compose {
+                questions: true,
                 mode: self.compose.mode,
                 inference: self.compose.inference.clone(),
                 // Voice is a separate message. Leave the typed draft and its files together.
@@ -341,6 +352,21 @@ impl Chat {
             self.turns_to(way.now);
             self.trouble = None;
             self.waiting.push(ToWaja::Continue {});
+        }
+    }
+
+    pub(crate) fn choose(&mut self, number: u64, reply: waja_protocol::Selection, way: &mut Way) {
+        if matches!(self.work, Work::Busy { .. })
+            && !self.program.is_closing()
+            && let Some(q) = &mut self.choice
+            && q.id == number
+            && !q.sent
+            && q.prompt.valid(&reply)
+        {
+            q.sent = true;
+            let id = q.wire;
+            self.turns_to(way.now);
+            self.send(ToWaja::Choose { id, reply }, way);
         }
     }
 
@@ -619,6 +645,20 @@ impl Chat {
                     *now = running.to_string();
                 }
             }
+            FromWaja::Choice { id, prompt } => {
+                if matches!(self.work, Work::Busy { .. }) {
+                    self.answers();
+                    self.choice = Some(PendingChoice {
+                        id: way.number(),
+                        wire: id,
+                        prompt,
+                        sent: false,
+                    });
+                }
+            }
+            FromWaja::Chosen { id } => {
+                self.choice.take_if(|q| q.wire == id);
+            }
             FromWaja::Ask(what) => {
                 self.answers();
                 self.asks.push(Ask {
@@ -735,6 +775,7 @@ impl Chat {
             turn.ended.get_or_insert(now);
         }
         self.asks.clear();
+        self.choice = None;
         self.items.rest();
     }
 
@@ -781,6 +822,14 @@ impl Chat {
     }
 
     fn refused(&mut self, number: Option<u64>, why: String) {
+        if let Some(q) = &mut self.choice
+            && q.sent
+            && Some(q.wire) == number
+        {
+            q.sent = false;
+            self.note = Some(why);
+            return;
+        }
         match self.program.refused(number) {
             Refused::Message(id) => self.items.mark([id], Sent::Lost),
             Refused::Order => {}

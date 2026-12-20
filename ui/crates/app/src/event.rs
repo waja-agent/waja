@@ -114,6 +114,11 @@ pub enum Action {
     Renew {
         slot: Slot,
     },
+    Choose {
+        slot: Slot,
+        question: u64,
+        reply: waja_protocol::Selection,
+    },
     Answer {
         slot: Slot,
         ask: u64,

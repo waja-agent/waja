@@ -5,10 +5,21 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use waja_core::hooks::Setup;
 use waja_core::{App, kernel};
-use waja_ext::gate;
+use waja_ext::{
+    gate,
+    tools::{self, Tool, ToolResult},
+};
+use waja_protocol::{Choice, Selection};
+
+struct Pending {
+    id: u64,
+    prompt: Choice,
+    send: oneshot::Sender<Selection>,
+}
 use waja_protocol::{Allow, Ask, FromWaja, Reason};
 use waja_util::{Error, Result};
 
@@ -18,6 +29,7 @@ use crate::front::{LAST, serving, tell};
 struct State {
     /// The number of the last question. It outlives the front end: no number is used twice.
     last: Cell<u64>,
+    decision: RefCell<Option<Pending>>,
     /// The questions that are open, by number, with the way to the call that waits.
     open: RefCell<BTreeMap<u64, oneshot::Sender<Allow>>>,
     /// Whether serving ends: nobody is asked any more.
@@ -30,10 +42,19 @@ struct Waiting(Rc<App>, u64);
 impl Drop for Waiting {
     fn drop(&mut self) {
         close(&self.0, self.1, Allow::No);
+        finish(&self.0, self.1);
     }
 }
 
 pub(crate) fn setup(setup: &mut Setup) {
+    setup.after(&tools::TITLE, 0, |_, call| {
+        if call.args.0 == "ask_user"
+            && let Some(Value::String(q)) = call.args.1.get("question")
+        {
+            call.result = Some(q.clone());
+        }
+        Ok(())
+    });
     // behind the hooks that answer in the user's place
     setup.before_async(&gate::ASK, LAST, |app, call| {
         Box::pin(async move {
@@ -97,6 +118,10 @@ fn close(app: &App, id: u64, allow: Allow) -> bool {
 }
 
 fn close_all(app: &App) {
+    let id = app.state::<State>().decision.borrow().as_ref().map(|q| q.id);
+    if let Some(id) = id {
+        finish(app, id);
+    }
     let open: Vec<u64> = app.state::<State>().open.borrow().keys().copied().collect();
     for id in open {
         close(app, id, Allow::No);
@@ -123,4 +148,100 @@ pub(crate) fn begin(app: &App) {
 pub(crate) fn end(app: &App) {
     app.state::<State>().over.set(true);
     close_all(app);
+}
+
+fn finish(app: &App, id: u64) -> Option<Pending> {
+    let pending = app.state::<State>().decision.borrow_mut().take_if(|q| q.id == id)?;
+    tell(app, || FromWaja::Chosen { id });
+    Some(pending)
+}
+
+pub(crate) fn choose(app: &App, id: u64, reply: Selection) -> Result<()> {
+    if kernel::cancel(app).is_cancelled() {
+        close_all(app);
+    }
+    let valid = app
+        .state::<State>()
+        .decision
+        .borrow()
+        .as_ref()
+        .is_some_and(|q| q.id == id && q.prompt.valid(&reply));
+    if !valid {
+        return Err(Error::Runtime(format!(
+            "No matching question or invalid selection for {id}"
+        )));
+    }
+    if let Some(pending) = finish(app, id) {
+        let _ = pending.send.send(reply);
+    }
+    Ok(())
+}
+
+pub(crate) fn tool() -> Tool {
+    Tool {
+        name: "ask_user".into(),
+        description: concat!(
+            "Use this interactive question whenever the user asks to choose, or you need a material ",
+            "preference to continue. Offer 2–9 distinct options with short descriptions in the user's ",
+            "language. The UI adds labels for recommended and multiple automatically. ",
+            "Set multiple for independent choices. Ask one question alone, then wait for the reply. ",
+            "Never request secrets or tool permissions. Answer straightforward requests directly."
+        )
+        .into(),
+        parameters: json!({
+            "type":"object","additionalProperties":false,"required":["question","multiple","options"],
+            "properties":{
+                "question":{"type":"string","maxLength":500},
+                "multiple":{"type":"boolean"},
+                "options":{"type":"array","minItems":2,"maxItems":9,"items":{
+                    "type":"object","additionalProperties":false,
+                    "required":["label","description","recommended"],
+                    "properties":{"label":{"type":"string","maxLength":128},
+                                  "description":{"type":"string","maxLength":400},
+                                  "recommended":{"type":"boolean"}}
+                }}
+            }
+        }),
+        run: |app, args| Box::pin(decide(app, args)),
+    }
+}
+
+async fn decide(app: &App, args: waja_core::config::Settings) -> Result<ToolResult> {
+    let prompt = Choice::read(&args).map_err(Error::Runtime)?;
+    let state = app.state::<State>();
+    if !serving(app) || state.over.get() || !gate::can_prompt(app) || state.decision.borrow().is_some() {
+        return Err(Error::Runtime("Cannot open another question now".into()));
+    }
+    let id = state.last.get() + 1;
+    state.last.set(id);
+    let (send, receive) = oneshot::channel();
+    state.decision.replace(Some(Pending {
+        id,
+        prompt: prompt.clone(),
+        send,
+    }));
+    let _waiting = Waiting(app.rc(), id);
+    tell(app, || FromWaja::Choice {
+        id,
+        prompt: prompt.clone(),
+    });
+    let stop = kernel::cancel(app);
+    let reply = tokio::select! {
+        biased;
+        ()=stop.cancelled()=>return Err(Error::Interrupted{partial:None}),
+        r=receive=>r.map_err(|_|Error::Interrupted{partial:None})?
+    };
+    if reply.skip {
+        return Ok(ToolResult::text(
+            "User skipped the question. Do not assume consent or repeat it.",
+        ));
+    }
+    let selected = reply
+        .selected
+        .iter()
+        .map(|&i| &prompt.options[i as usize - 1].label)
+        .collect::<Vec<_>>();
+    Ok(ToolResult::text(
+        json!({"selected":selected,"text":reply.text.trim()}).to_string(),
+    ))
 }

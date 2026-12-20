@@ -8,8 +8,10 @@ use serde_json::{Map, Value};
 
 mod permissions;
 pub use permissions::{Effect as PermissionEffect, PermissionMode, Permissions, ShellRule};
+mod choice;
 mod query;
 mod sample;
+pub use choice::{Choice, OptionItem, Selection};
 pub use sample::Sample;
 
 pub use query::*;
@@ -37,6 +39,13 @@ pub enum FromWaja {
     },
     Step(Step),
     Agent(Agent),
+    Choice {
+        id: u64,
+        prompt: Choice,
+    },
+    Chosen {
+        id: u64,
+    },
     Ask(Ask),
     Asked {
         id: u64,
@@ -97,6 +106,7 @@ pub struct Inference {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Compose {
+    pub questions: bool,
     pub inference: Inference,
     pub mode: Mode,
     pub files: Vec<String>,
@@ -154,6 +164,11 @@ impl Compose {
             mode,
             files,
             inference: Inference { model, effort, fast },
+            questions: o
+                .get("questions")
+                .map(|value| value.as_bool().ok_or("message: expected a questions flag"))
+                .transpose()?
+                .unwrap_or(false),
         })
     }
 }
@@ -166,6 +181,10 @@ pub enum ToWaja {
         text: String,
         hints: Vec<Hint>,
         compose: Compose,
+    },
+    Choose {
+        id: u64,
+        reply: Selection,
     },
     Answer {
         id: u64,
@@ -267,6 +286,8 @@ const FROM_KINDS: &[&str] = &[
     "assistant",
     "step",
     "agent",
+    "choice",
+    "chosen",
     "ask",
     "asked",
     "queued",
@@ -278,7 +299,7 @@ const FROM_KINDS: &[&str] = &[
     "reply",
     "bad",
 ];
-const TO_KINDS: &[&str] = &["message", "answer", "continue", "command"];
+const TO_KINDS: &[&str] = &["message", "choose", "answer", "continue", "command"];
 
 // ---- reading ----
 
@@ -453,6 +474,13 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
             tool: some_text(kind, o, "tool")?,
             worktree: some_text(kind, o, "worktree")?,
         }),
+        "choice" => FromWaja::Choice {
+            id: number(kind, o, "id")?,
+            prompt: Choice::read(o)?,
+        },
+        "chosen" => FromWaja::Chosen {
+            id: number(kind, o, "id")?,
+        },
         "ask" => FromWaja::Ask(Ask {
             id: number(kind, o, "id")?,
             step: some_number(kind, o, "step")?,
@@ -531,6 +559,10 @@ pub fn decode_to(line: &str) -> Result<ToWaja, String> {
             text: text(kind, o, "text")?,
             hints: hints(o)?,
             compose: Compose::decode(o)?,
+        },
+        "choose" => ToWaja::Choose {
+            id: number(kind, o, "id")?,
+            reply: Selection::read(o)?,
         },
         "answer" => ToWaja::Answer {
             id: number(kind, o, "id")?,
@@ -655,6 +687,11 @@ pub fn encode_from(message: &FromWaja) -> String {
             put_some(&mut o, "worktree", &a.worktree);
             "agent"
         }
+        FromWaja::Choice { id, prompt } => return prompt.value(*id).to_string(),
+        FromWaja::Chosen { id } => {
+            put(&mut o, "id", *id);
+            "chosen"
+        }
         FromWaja::Ask(a) => {
             put(&mut o, "id", a.id);
             put_some(&mut o, "step", &a.step);
@@ -717,6 +754,9 @@ pub fn encode_to(message: &ToWaja) -> String {
             hints,
             compose,
         } => {
+            if compose.questions {
+                put(&mut o, "questions", true);
+            }
             if let Some(model) = &compose.inference.model {
                 put(&mut o, "model", model.clone());
             }
@@ -749,6 +789,13 @@ pub fn encode_to(message: &ToWaja) -> String {
                 put(&mut o, "hints", list);
             }
             "message"
+        }
+        ToWaja::Choose { id, reply } => {
+            put(&mut o, "id", *id);
+            put(&mut o, "selected", reply.selected.clone());
+            put(&mut o, "text", reply.text.as_str());
+            put(&mut o, "skip", reply.skip);
+            "choose"
         }
         ToWaja::Answer { id, allow } => {
             put(&mut o, "id", *id);

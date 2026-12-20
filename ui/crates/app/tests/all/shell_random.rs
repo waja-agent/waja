@@ -731,6 +731,7 @@ impl World {
                         program.begin(Why::Continue);
                     }
                 }
+                ToWaja::Choose { .. } => panic!("no choices in this model"),
                 ToWaja::Answer { id, allow } => {
                     let turn = program.turn.as_mut().filter(|turn| turn.ask == Some(id));
                     if let Some(turn) = turn {

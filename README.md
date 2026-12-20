@@ -51,6 +51,14 @@ Waja starts in English. Choose **English** or **ไทย** under **Settings →
 3. Open the full window for chat history, settings and pending questions. Closing the window leaves the island running. Quit from the menu bar to end the app.
 4. To continue in a terminal, open the chat menu and choose **Open in Terminal** and **Copy command**. Review the copied command and paste it in a terminal. It changes to the chat folder and resumes the same chat. **The terminal runs commands without asking for approval.**
 
+### Projects and questions
+
+The sidebar groups chats by working folder. Click a project name to collapse or expand it. Hover over a project to see its path. Use the sliders beside **Projects** to switch between folders and a single list of recent chats.
+
+When the lead agent needs a decision it can use `ask_user` in the chat window. Click an option or press its number while outside the answer field. Some questions allow multiple selections. You can type a separate answer or add details to your selection. Press **Send** to continue, or **×** to skip the question. Your chat draft stays separate. To return to a pending question, open **Needs attention** and select the chat.
+
+A recommendation is never selected automatically. Answering a question grants no tool permissions. The agent cannot open a choice card in `dontAsk` mode or when prompts are disabled.
+
 ### Desktop control on macOS
 
 Click **Desktop control** on the island or press **Control + Option + D**. On displays without a camera notch the launcher sits below the menu bar. Drag the six dots to move the control bar. For typed commands, press ↑ or Return. Click the waveform once to speak in English, Thai or both. The task starts automatically when you finish speaking. Press Esc to cancel. Screen sharing and action approvals still apply.

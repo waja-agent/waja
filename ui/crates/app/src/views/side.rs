@@ -1,6 +1,7 @@
 //! The menu of the window and the list of the chats.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use rune::{Color, Current, El, GrowthSpec, Icon, PointerPress, ScrollSpec, Tx, col, el, row, text};
@@ -12,17 +13,21 @@ use super::sure::{self, Place};
 use super::window::Screen;
 use crate::card;
 use crate::chat::{Chat, From, Slot, Trouble};
-use crate::look::{self, Ground, Look, radius};
+use crate::look::{self, Ground, Look};
 use crate::shell::{Action, Page};
 use crate::words;
 
-pub(super) const WIDE: f32 = 220.0;
+pub(super) const WIDE: f32 = 236.0;
 
 use super::studio::View;
 
 pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
     let lang = look.window.lang;
-    let on = &look.panel;
+    let mut panel = look.panel.clone();
+    if dark {
+        panel.paper = Color::srgb(0x0a0a0a);
+    }
+    let on = &panel;
     let go = |name, icon, view| {
         entry(on, name, icon, 0, s.studio.page == Some(view), false)
             .on_press(move |s: &mut Screen, tx: &mut Tx| s.visit(view, tx))
@@ -72,7 +77,25 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
         .items_center()
         .pt(6.)
         .pl(10.)
-        .child(strong(lang.text("โปรเจกต์"), on.ink).grow(1.))
+        .child(
+            small(
+                lang.text(if s.flat_chats {
+                    words::CHATS
+                } else {
+                    "โปรเจกต์"
+                }),
+                on.mute,
+            )
+            .grow(1.),
+        )
+        .child(
+            parts::button(on, Kind::Plain, lang.text(words::CHAT))
+                .small()
+                .round(&icons::CHAT)
+                .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Chat), tx))
+                .build()
+                .key(words::CHAT),
+        )
         .child(
             parts::button(on, Kind::Plain, lang.text("แชทในโฟลเดอร์ใหม่"))
                 .small()
@@ -89,8 +112,24 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
                     });
                 })
                 .build(),
+        )
+        .child(
+            parts::button(
+                on,
+                Kind::Plain,
+                lang.text(if s.flat_chats {
+                    "รวมแชทตามโปรเจกต์"
+                } else {
+                    "เรียงแชทตามเวลาล่าสุด"
+                }),
+            )
+            .small()
+            .round(&icons::SET_UP)
+            .on_press(|s: &mut Screen| s.flat_chats = !s.flat_chats)
+            .build()
+            .key("group-chats"),
         );
-    let waits = card::waiting(&s.shell).len();
+    let waits = card::pending_count(&s.shell);
     let settings = parts::button(on, Kind::Plain, lang.text(words::SET_UP))
         .small()
         .round(&icons::SET_UP)
@@ -132,23 +171,6 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
             .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Needs), tx)),
         )
         .child(projects)
-        .child(
-            row()
-                .role("button")
-                .key(words::CHAT)
-                .label(lang.text(words::CHAT))
-                .focusable(true)
-                .w_full()
-                .h(34.)
-                .px(10.)
-                .items_center()
-                .gap(6.)
-                .radius(6.)
-                .hover_fill(on.touched(on.paper))
-                .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Chat), tx))
-                .child(strong(lang.text(words::CHAT), on.ink))
-                .child(rune::icon(&icons::FOLD, 14.).color(on.mute)),
-        )
         .child(list(s, on, dark))
         .child(
             row()
@@ -229,7 +251,7 @@ pub fn new(on: &Ground, round: bool) -> El {
 
 fn pages(s: &Screen, on: &Ground, narrow: bool) -> Vec<El> {
     let lang = on.lang;
-    let waits = card::waiting(&s.shell).len();
+    let waits = card::pending_count(&s.shell);
     [
         (Page::Chat, lang.text(words::CHAT), &icons::CHAT),
         (Page::Needs, lang.text(words::NEEDS_YOU), &icons::NEEDS),
@@ -302,6 +324,20 @@ fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_
 // ---- the chats ----
 
 /// A row of the list: a chat that `waja` has kept, or one that only the app has.
+enum ListRow {
+    Project { key: String, path: String },
+    Chat(Entry),
+}
+
+impl ListRow {
+    fn key(&self) -> &str {
+        match self {
+            Self::Project { key, .. } => key,
+            Self::Chat(entry) => &entry.key,
+        }
+    }
+}
+
 struct Entry {
     key: String,
     /// What `waja` calls it.
@@ -331,48 +367,81 @@ fn does(chat: &Chat) -> Option<Does> {
 }
 
 /// The chats, the newest first. Those that `waja` does not know yet are newer than all others.
-fn entries(s: &Screen) -> Vec<Entry> {
+fn entries(s: &Screen) -> Vec<ListRow> {
     let lang = s.shell.settings().language;
     let shown = s
         .shell
         .shown()
         .filter(|_| s.studio.page.is_none() && s.shell.page() == Page::Chat);
-    let new = s.shell.unlisted().into_iter().map(|chat| Entry {
-        key: format!("new-{}", chat.slot),
-        id: chat.id.clone(),
-        slot: Some(chat.slot),
-        title: if chat.is_blank() && !chat.compose.files.is_empty() {
-            if lang.english() {
-                format!("Draft · {} files", chat.compose.files.len())
-            } else {
-                format!("ฉบับร่าง · {} ไฟล์", chat.compose.files.len())
-            }
-        } else {
-            card::title(lang, chat)
-        },
-        does: does(chat),
-        is_shown: shown == Some(chat.slot),
+    let new = s.shell.unlisted().into_iter().map(|chat| {
+        (
+            chat.cwd.as_str(),
+            Entry {
+                key: format!("new-{}", chat.slot),
+                id: chat.id.clone(),
+                slot: Some(chat.slot),
+                title: if chat.is_blank() && !chat.compose.files.is_empty() {
+                    if lang.english() {
+                        format!("Draft · {} files", chat.compose.files.len())
+                    } else {
+                        format!("ฉบับร่าง · {} ไฟล์", chat.compose.files.len())
+                    }
+                } else {
+                    card::title(lang, chat)
+                },
+                does: does(chat),
+                is_shown: shown == Some(chat.slot),
+            },
+        )
     });
     let kept = s.shell.list().iter().map(|item| {
         let here = s.shell.chats().iter().find(|chat| chat.id.as_ref() == Some(&item.id));
         let open = item.open.then_some(Does::InTerminal);
-        Entry {
-            key: format!("chat-{}", item.id),
-            id: Some(item.id.clone()),
-            slot: None,
-            title: if item.title.trim().is_empty() {
-                lang.text(words::NEW_CHAT).into()
-            } else {
-                item.title.clone()
+        (
+            item.cwd.as_str(),
+            Entry {
+                key: format!("chat-{}", item.id),
+                id: Some(item.id.clone()),
+                slot: None,
+                title: if item.title.trim().is_empty() {
+                    lang.text(words::NEW_CHAT).into()
+                } else {
+                    item.title.clone()
+                },
+                does: here.map_or(open, does),
+                is_shown: here.is_some_and(|chat| shown == Some(chat.slot)),
             },
-            does: here.map_or(open, does),
-            is_shown: here.is_some_and(|chat| shown == Some(chat.slot)),
-        }
+        )
     });
-    new.chain(kept).collect()
+    let all = new.chain(kept);
+    if s.flat_chats {
+        return all.map(|(_, entry)| ListRow::Chat(entry)).collect();
+    }
+    // The first chat encountered determines its project's place in recency order.
+    // Keep the full path as identity even when two projects have the same name.
+    let mut groups = Vec::new();
+    let mut index = BTreeMap::new();
+    for (folder, entry) in all {
+        let path = if folder.is_empty() {
+            s.shell.settings().folder.as_str()
+        } else {
+            folder
+        };
+        let idx = *index.entry(path).or_insert_with(|| {
+            groups.push(vec![ListRow::Project {
+                key: format!("project-{path}"),
+                path: path.to_owned(),
+            }]);
+            groups.len() - 1
+        });
+        if !s.folded_projects.contains(path) {
+            groups[idx].push(ListRow::Chat(entry));
+        }
+    }
+    groups.into_iter().flatten().collect()
 }
 
-/// Which row is that of the chat that is shown, and how it is called.
+/// Recency rank and stable key of the shown chat, to notice a reorder without rebuilding groups.
 pub fn shown_row(s: &Screen) -> Option<(usize, String)> {
     let slot = s.shell.shown()?;
     let new = s.shell.unlisted();
@@ -386,13 +455,14 @@ pub fn shown_row(s: &Screen) -> Option<(usize, String)> {
 
 fn list(s: &Screen, on: &Ground, dark: bool) -> El {
     let lang = on.lang;
-    let entries: Rc<[Entry]> = entries(s).into();
+    let entries: Rc<[ListRow]> = entries(s).into();
     let shown = entries
         .iter()
-        .find(|entry| entry.is_shown)
-        .map(|entry| entry.key.clone());
+        .find(|row| matches!(row,ListRow::Chat(entry) if entry.is_shown))
+        .map(|row| row.key().to_owned());
     let keys = Rc::clone(&entries);
-    let is_panel = on.paper != s.look.of(dark).window.paper;
+    let surface = on.paper;
+    let is_panel = surface != s.look.of(dark).window.paper;
     let rows = col()
         .key("chats")
         .role("listbox")
@@ -403,12 +473,16 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
         .scroll_anchor_off_top() // at the top what is new is seen at once
         .virtual_rows(
             entries.len(),
-            44.0,
-            move |_: &Screen, n| Cow::Owned(keys[n].key.clone()),
+            32.0,
+            move |_: &Screen, n| Cow::Owned(keys[n].key().to_owned()),
             move |s: &Screen, n| {
                 let look = s.look.of(dark);
                 let on = if is_panel { &look.panel } else { &look.window };
-                chat(s, on, &entries[n]).position_in_set(n + 1, entries.len())
+                match &entries[n] {
+                    ListRow::Project { path, .. } => project(s, on, path),
+                    ListRow::Chat(entry) => chat(s, on, entry, surface),
+                }
+                .position_in_set(n + 1, entries.len())
             },
         )
         .reveal_selected(true)
@@ -432,34 +506,89 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
     col().w_full().grow(1.0).min_h(0.0).children(note).child(scroll)
 }
 
-fn chat(s: &Screen, on: &Ground, entry: &Entry) -> El {
+fn project(s: &Screen, on: &Ground, path: &str) -> El {
+    let default_project = path == s.shell.settings().folder || path.is_empty();
+    let name = if default_project {
+        on.lang.text("โปรเจกต์เริ่มต้น")
+    } else {
+        path.trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(path)
+    };
+    let letter = if default_project {
+        "D".into()
+    } else {
+        name.chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default()
+    };
+    let folder = path.to_string();
+    let closed = s.folded_projects.contains(path);
+    row()
+        .w_full()
+        .h(38.)
+        .pt(6.)
+        .px(4.)
+        .items_center()
+        .gap(8.)
+        .role("button")
+        .label(name.to_owned())
+        .expanded(!closed)
+        .focusable(true)
+        .focus_group_item(false)
+        .tab_always(true)
+        .radius(6.)
+        .hover_fill(on.touched(on.paper))
+        .help(parts::honest(path))
+        .on_press(move |s: &mut Screen| {
+            if !s.folded_projects.remove(&folder) {
+                s.folded_projects.insert(folder.clone());
+            }
+        })
+        .child(
+            el().size(17., 17.)
+                .radius(4.)
+                .border(1., on.line)
+                .fill(on.field)
+                .center()
+                .a11y_hidden()
+                .child(small(letter, on.ink).font(look::strong(look::SMALL)).a11y_hidden()),
+        )
+        .child(small(name.to_owned(), on.mute).truncate().grow(1.).w(0.))
+        .children(closed.then(|| rune::icon(&icons::FOLD, 14.).color(on.mute)))
+}
+
+fn chat(s: &Screen, on: &Ground, entry: &Entry, surface: Color) -> El {
     if let Some(naming) = s.naming.as_ref().filter(|naming| naming.is(&entry.id, Place::List)) {
-        return el().w_full().padding(2.0).child(sure::name_field(on, naming));
+        return el().w_full().child(sure::name_field(on, naming).key("rename-in-place"));
     }
     let ground = if entry.is_shown {
-        crate::look::toward(on.paper, on.ink, 0.17)
+        crate::look::toward(surface, on.ink, 0.15)
     } else {
-        on.paper
+        surface
     };
     let title = text(&entry.title)
         .font(look::SMALL)
-        .color(on.ink)
-        .truncate_middle()
+        .color(if entry.is_shown {
+            on.ink
+        } else {
+            look::toward(on.mute, on.ink, 0.15)
+        })
+        .truncate()
         .help_when_truncated(parts::loose(&entry.title))
         .w_full();
     let (id, slot) = (entry.id.clone(), entry.slot);
+    let indent = (!s.flat_chats).then(|| row().w(18.).h(32.).center().child(el().w(1.).h_full().fill(on.line)));
     let mut chat = row()
         .role("option")
         .focus_selected(entry.is_shown)
         .w_full()
-        .min_h(44.)
-        .px(10.0)
-        .py(4.0)
+        .h(32.)
+        .pr(4.)
         .items_center()
-        .radius(radius::ROW)
-        .fill(ground)
-        .hover_fill(on.touched(ground))
-        .press_fill(on.pressed(ground))
         .focusable(true)
         .on_press(move |s: &mut Screen, tx: &mut Tx| {
             s.lists = false;
@@ -470,12 +599,25 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry) -> El {
             };
             s.act(action, tx);
         })
+        .children(indent)
         .child(
-            col()
-                .grow(1.0)
-                .w(0.0)
-                .child(title)
-                .children(entry.does.map(|does| sign(on, does))),
+            row()
+                .grow(1.)
+                .w(0.)
+                .h(28.)
+                .px(8.)
+                .items_center()
+                .gap(5.)
+                .radius(6.)
+                .fill(ground)
+                .hover_fill(on.touched(ground))
+                .press_fill(on.pressed(ground))
+                .child(title.grow(1.).w(0.))
+                .children(entry.does.map(|does| sign(on, does, &entry.title)))
+                .children(
+                    (entry.is_shown && entry.does.is_none())
+                        .then(|| rune::icon(&icons::GRID, 14.).color(on.mute).a11y_hidden()),
+                ),
         );
     if entry.is_shown {
         chat = chat
@@ -497,7 +639,7 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry) -> El {
 }
 
 /// What a chat does, in a word with its mark. The colour never says it alone.
-fn sign(on: &Ground, does: Does) -> El {
+fn sign(on: &Ground, does: Does, title: &str) -> El {
     let lang = on.lang;
     let dot = |colour: Color| el().size(8.0, 8.0).radius(4.0).fill(colour);
     let (mark, says) = match does {
@@ -510,10 +652,14 @@ fn sign(on: &Ground, does: Does) -> El {
     } else {
         on.ink
     };
-    row()
-        .w_full()
-        .gap(6.0)
-        .items_center()
-        .child(mark)
-        .child(small(says, colour).truncate().grow(1.0).w(0.0))
+    let width = |s| rune::text::measure(s, &[], look::SMALL, None).0;
+    if width(title) + width(says) > WIDE - 72. {
+        let (icon, tint) = match does {
+            Does::Waits => (&icons::NEEDS, on.wait),
+            Does::Works => (&icons::METER, on.ink),
+            Does::InTerminal => (&icons::TERMINAL, on.mute),
+        };
+        return rune::icon(icon, 15.).color(tint).label(says).help(says);
+    }
+    row().gap(4.).items_center().child(mark).child(small(says, colour))
 }

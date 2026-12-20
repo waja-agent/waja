@@ -203,9 +203,18 @@ pub(crate) fn waiting(shell: &Shell) -> Vec<(&Chat, &Ask)> {
     asks
 }
 
+pub(crate) fn pending_count(shell: &Shell) -> usize {
+    waiting(shell).len()
+        + shell
+            .chats()
+            .iter()
+            .filter(|c| c.choice.as_ref().is_some_and(|q| !q.sent))
+            .count()
+}
+
 fn compact(shell: &Shell, now: f64) -> Card {
     let lang = shell.settings().language;
-    let waits = waiting(shell).len();
+    let waits = pending_count(shell);
     if waits > 0 {
         let says = lang.waits(waits);
         return Card::Compact { says, waits: true };
@@ -226,7 +235,7 @@ fn working(shell: &Shell, now: f64) -> Vec<Working> {
 
 /// Whether a question of it waits for the user.
 pub(crate) fn waits(chat: &Chat) -> bool {
-    chat.asks.iter().any(|ask| ask.answered.is_none())
+    chat.choice.is_some() || chat.asks.iter().any(|ask| ask.answered.is_none())
 }
 
 /// Whether a step runs only when the user allows it.
@@ -544,7 +553,10 @@ fn panel(shell: &Shell, home: &str, now: f64) -> Panel {
         title: title(lang, chat),
         text: row(ask),
     });
-    let works = shell.chats().iter().filter(|chat| chat.works() && !self::waits(chat));
+    let works = shell
+        .chats()
+        .iter()
+        .filter(|chat| chat.works() && (!self::waits(chat) || chat.choice.is_some()));
     Panel {
         title: chat.map_or_else(|| lang.text(words::NEW_CHAT).into(), |chat| title(lang, chat)),
         folder: tilde(folder, home),

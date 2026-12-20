@@ -493,6 +493,21 @@ impl Language {
             "ร่างอีเมลภาษาไทยให้สุภาพและกระชับ" => {
                 "Draft a concise and polite email in Thai"
             }
+            "เปิดแชทเพื่อเลือกคำตอบ" => {
+                "Open a chat to answer its question."
+            }
+            "ข้ามคำถาม" => "Skip question",
+            "เลือกได้หลายข้อ" => "Select all that apply",
+            "เลือกแล้ว" => "Selected",
+            "คำตอบของคุณ" => "Your answer",
+            "พิมพ์คำตอบของคุณ…" => "Type your answer…",
+            "รอคำตอบจากคุณ" => "Waiting for your answer",
+            "พิมพ์ได้สูงสุด 4,000 ตัวอักษร" => {
+                "Answer must be 4,000 characters or fewer"
+            }
+            "รวมแชทตามโปรเจกต์" => "Group chats by project",
+            "เรียงแชทตามเวลาล่าสุด" => "Show recent chats",
+            "โปรเจกต์เริ่มต้น" => "Default Project",
             "แนะนำ" => "Recommended",
             "ถัดไป" => "Next",
             "ค้นหาเครื่องมือ" => "Search tools",

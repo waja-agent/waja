@@ -1,5 +1,6 @@
 mod art;
 pub mod chat;
+mod choice;
 mod composer;
 mod context;
 mod dashboard;

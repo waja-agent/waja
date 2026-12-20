@@ -129,7 +129,7 @@ impl Run {
         let message = match message {
             ToWaja::Message { id, .. } => Some(*id),
             ToWaja::Continue {} => None,
-            ToWaja::Command { .. } | ToWaja::Answer { .. } => return,
+            ToWaja::Choose { .. } | ToWaja::Command { .. } | ToWaja::Answer { .. } => return,
         };
         let stage = Stage::Sent;
         self.mail.push(Mail { message, stage });

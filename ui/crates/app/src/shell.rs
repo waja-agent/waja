@@ -552,6 +552,11 @@ impl Shell {
                     chat.renew(way);
                 }
             }
+            Action::Choose { slot, question, reply } => {
+                if let Some(chat) = self.chat_mut(slot) {
+                    chat.choose(question, reply, way);
+                }
+            }
             Action::Answer { slot, ask, allow } => {
                 if let Some(chat) = self.chat_mut(slot) {
                     chat.answer(ask, allow, way);

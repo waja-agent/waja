@@ -84,3 +84,5 @@
 {"asked":{"id":4,"allow":"once"}}
 {"step":{"id":4,"state":"ok","took":1.1,"output":"/work/app"}}
 {"done":{}}
+{"choice":{"id":4,"question":"Which formats?","multiple":true,"options":[{"label":"CSV","description":"For a spreadsheet","recommended":true},{"label":"JSON","description":"For an app","recommended":false}]}}
+{"chosen":{"id":4}}

@@ -20,13 +20,29 @@ pub fn page(s: &Screen, look: &Look, width: f32) -> El {
     let lang = look.window.lang;
     let on = &look.window;
     let asked = card::asked(&s.shell);
-    let says = match asked.len() {
+    let choices = s
+        .shell
+        .chats()
+        .iter()
+        .filter_map(|chat| {
+            let q = chat.choice.as_ref().filter(|q| !q.sent)?;
+            Some(
+                col()
+                    .key(format!("decision-{}", q.id))
+                    .w_full()
+                    .items_start()
+                    .child(chat_link(on, chat))
+                    .child(lines(&q.prompt.question, on.ink).wrap_anywhere()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let count = choices.len() + asked.len();
+    let says = match count {
         0 => lang.text(words::NOTHING_WAITS_MEANS).into(),
+        _ if !choices.is_empty() => lang.text("เปิดแชทเพื่อเลือกคำตอบ").to_owned(),
         count => lang.waits_means(count),
     };
-    let nothing = asked
-        .is_empty()
-        .then(|| text(lang.text(words::NOTHING_WAITS)).font(look::HEAD).color(on.ink));
+    let nothing = (count == 0).then(|| text(lang.text(words::NOTHING_WAITS)).font(look::HEAD).color(on.ink));
     let asks = asked.into_iter().filter_map(|(chat, ask)| question(s, look, chat, ask));
     let all = col()
         .w_full()
@@ -48,6 +64,7 @@ pub fn page(s: &Screen, look: &Look, width: f32) -> El {
                 .children(nothing)
                 .child(lines(says, on.mute).key("means")),
         )
+        .children(choices)
         .children(asks);
     col()
         .key(PAGE)
@@ -63,11 +80,23 @@ pub fn page(s: &Screen, look: &Look, width: f32) -> El {
 
 /// A question below the name of its chat, which leads there.
 fn question(s: &Screen, look: &Look, chat: &Chat, ask: &Ask) -> Option<El> {
-    let lang = look.window.lang;
     let on = &look.window;
     let question = card::question(s.shell.settings().language, chat, ask.id, &s.home, false)?;
+    Some(
+        col()
+            .key(format!("needs-{}", ask.id))
+            .w_full()
+            .items_start()
+            .gap(4.)
+            .child(chat_link(on, chat))
+            .child(talk::asks(s, look, &question)),
+    )
+}
+
+fn chat_link(on: &crate::look::Ground, chat: &Chat) -> El {
+    let lang = on.lang;
     let (slot, title) = (chat.slot, card::title(lang, chat));
-    let name = row()
+    row()
         .role("button")
         .description(lang.text(words::OPENS_CHAT))
         .max_w_full()
@@ -83,14 +112,5 @@ fn question(s: &Screen, look: &Look, chat: &Chat, ask: &Ask) -> Option<El> {
         .tab_always(true)
         .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::Show { slot }, tx))
         .child(parts::icon(&icons::CHAT, on.mute))
-        .child(parts::strong(&title, on.ink).truncate_middle().shrink());
-    Some(
-        col()
-            .key(format!("needs-{}", ask.id))
-            .w_full()
-            .items_start()
-            .gap(4.0)
-            .child(name)
-            .child(talk::asks(s, look, &question)),
-    )
+        .child(parts::strong(&title, on.ink).truncate_middle().shrink())
 }

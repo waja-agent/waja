@@ -5,3 +5,5 @@
 {"answer":{"id":9,"allow":"no"}}
 {"continue":{}}
 {"command":{"id":3,"line":"stop"}}
+{"message":{"id":3,"text":"Help me choose","questions":true}}
+{"choose":{"id":4,"selected":[1,2],"text":"Use UTF-8","skip":false}}

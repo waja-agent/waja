@@ -1,0 +1,108 @@
+//! A user decision is a tool result, separate from a tool permission.
+use super::{Object, text};
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OptionItem {
+    pub label: String,
+    pub description: String,
+    pub recommended: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub question: String,
+    pub multiple: bool,
+    pub options: Vec<OptionItem>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub selected: Vec<u64>,
+    pub text: String,
+    pub skip: bool,
+}
+
+fn field(v: &Value, max: usize) -> Result<String, String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= max && !s.contains(char::is_control))
+        .map(str::to_owned)
+        .ok_or_else(|| "Expected a short, non-empty single line".into())
+}
+fn flag(v: Option<&Value>) -> Result<bool, String> {
+    v.map_or(Ok(false), |f| f.as_bool().ok_or_else(|| "Expected a boolean".into()))
+}
+impl Choice {
+    pub fn read(o: &Object) -> Result<Self, String> {
+        let question = field(o.get("question").unwrap_or(&Value::Null), 500)?;
+        let multiple = flag(o.get("multiple"))?;
+        let raw = o
+            .get("options")
+            .and_then(Value::as_array)
+            .filter(|a| (2..=9).contains(&a.len()))
+            .ok_or("Offer 2 to 9 choices")?;
+        let mut options = Vec::<OptionItem>::new();
+        for item in raw {
+            let label = field(&item["label"], 128)?;
+            if options.iter().any(|x| x.label == label) {
+                return Err("Use distinct options".into());
+            }
+            let description = match item.get("description") {
+                None => String::new(),
+                Some(v) if v == "" => String::new(),
+                Some(v) => field(v, 400)?,
+            };
+            options.push(OptionItem {
+                label,
+                description,
+                recommended: flag(item.get("recommended"))?,
+            });
+        }
+        Ok(Choice {
+            question,
+            multiple,
+            options,
+        })
+    }
+    pub(crate) fn value(&self, id: u64) -> Value {
+        let options = self
+            .options
+            .iter()
+            .map(|v| json!({"label":v.label,"description":v.description,"recommended":v.recommended}))
+            .collect::<Vec<_>>();
+        json!({"choice":{"id":id,"question":self.question,"multiple":self.multiple,"options":options}})
+    }
+    pub fn valid(&self, reply: &Selection) -> bool {
+        let items = &reply.selected;
+        if reply.skip {
+            return items.is_empty() && reply.text.is_empty();
+        }
+        (self.multiple || items.len() <= 1)
+            && (!items.is_empty() || !reply.text.trim().is_empty())
+            && reply.text.chars().count() <= 4000
+            && !reply.text.contains('\0')
+            && items.len() <= self.options.len()
+            && items
+                .iter()
+                .enumerate()
+                .all(|(i, n)| (1..=self.options.len() as u64).contains(n) && !items[..i].contains(n))
+    }
+}
+impl Selection {
+    pub(crate) fn read(o: &Object) -> Result<Self, String> {
+        let selected = o
+            .get("selected")
+            .and_then(Value::as_array)
+            .ok_or("choose: expected option numbers")?
+            .iter()
+            .map(|n| n.as_u64().ok_or("choose: invalid option number"))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            selected,
+            text: text("choose", o, "text")?,
+            skip: o
+                .get("skip")
+                .and_then(Value::as_bool)
+                .ok_or("choose: expected skip flag")?,
+        })
+    }
+}

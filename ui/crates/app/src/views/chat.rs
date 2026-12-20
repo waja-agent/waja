@@ -60,7 +60,11 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool)
         .child(head(s, on, chat, narrow))
         .children(super::studio::roles(s, on, chat, size.0));
     let page = composer::drop_zone(page);
-    let write = field(s, look, chat, size.1, size.0);
+    let write = if let Some((c, q)) = chat.and_then(|c| Some((c, c.choice.as_ref()?))) {
+        super::choice::panel(s, on, c.slot, q, size.1)
+    } else {
+        field(s, look, chat, size.1, size.0)
+    };
     let note = s.note.as_ref().map(|says| note("note-window", says));
     if centered {
         let intro = col()

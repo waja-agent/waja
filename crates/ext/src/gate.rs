@@ -304,6 +304,15 @@ pub fn forget(app: &App) {
     app.state::<State>().allowed.set(false);
 }
 
+/// Whether the current session permits asking the user for input.
+pub fn can_prompt(app: &App) -> bool {
+    app.state::<State>()
+        .permissions
+        .borrow()
+        .as_ref()
+        .is_none_or(|p| p.mode != PermissionMode::DontAsk && !p.deny_prompts)
+}
+
 /// Asks for a call that has to be asked for, and answers in place of the tool when it is refused.
 async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -> Result<()> {
     let state = app.state::<State>();
@@ -314,6 +323,13 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         return Ok(()); // the tool does not run
     }
     let (tool, args) = &call.args;
+    // This tool only collects a reply. Any later tool call still goes through the gate.
+    if tool == "ask_user" {
+        if !can_prompt(app) {
+            refuse(call)
+        }
+        return Ok(());
+    }
     let folder = match tool.as_str() {
         "terminal" => terminal::folder(app, args),
         _ => Some(app.cwd()),

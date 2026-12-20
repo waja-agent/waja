@@ -2,7 +2,7 @@
 //! [`Action`]; the shell decides, and the window shows what it says then.
 
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use rune::{AppSpec, Cx, El, KeyEvent, Live, LiveRegion, TextEdit, Tx, col, row};
@@ -49,6 +49,10 @@ pub struct Screen {
     pub(super) field: Field,
     /// Whether the end of the conversation is seen.
     pub(super) at_end: bool,
+    /// Keep replies separate from chat drafts and discard them when the question closes.
+    pub(super) decisions: BTreeMap<(Slot, u64), super::choice::Draft>,
+    pub(super) folded_projects: BTreeSet<String>,
+    pub(super) flat_chats: bool,
     /// Completed activity logs are collapsed independently of the underlying commands.
     pub(super) open_activity: BTreeSet<(Slot, u64)>,
     pub(super) elapsed: Option<u64>,
@@ -200,6 +204,7 @@ pub const SCENES: &[Scene] = &[
     ("window-works", scenes::works),
     ("window-progress", |s| scenes::timeline(s, false, true)),
     ("window-recap", |s| scenes::timeline(s, true, false)),
+    ("window-choices", scenes::choices),
     ("window-context", scenes::context),
     ("window-log", |s| scenes::timeline(s, true, true)),
     ("window-asks", scenes::asks),
@@ -280,6 +285,9 @@ impl Screen {
             home,
             field: Field::default(),
             at_end: true,
+            decisions: BTreeMap::new(),
+            folded_projects: BTreeSet::new(),
+            flat_chats: false,
             open_activity: BTreeSet::new(),
             inspect: Default::default(),
             elapsed: None,
@@ -351,6 +359,7 @@ impl Screen {
             .and_then(|slot| self.shell.chat(slot).map(|c| (slot, c.items.last_activity())));
         let (stage, by_user) = (self.stage(), matches!(event, Event::User(_)));
         let (page, shown, row) = (self.shell.page(), self.shell.shown(), side::shown_row(self));
+        let was_choosing = shown.and_then(|slot| self.shell.chat(slot)?.choice.as_ref()).is_some();
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
         }
@@ -388,6 +397,15 @@ impl Screen {
             tx.scroll_into_view_in("chats-view", key);
         }
         let shell = &self.shell;
+        if shows && let Some(chat) = shell.shown().and_then(|slot| shell.chat(slot)) {
+            self.folded_projects.remove(&chat.cwd);
+        }
+        self.decisions.retain(|(slot, id), _| {
+            shell
+                .chat(*slot)
+                .and_then(|c| c.choice.as_ref())
+                .is_some_and(|q| q.id == *id)
+        });
         self.open_activity.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.open_steps.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.unfolded.retain(|(slot, _)| shell.chat(*slot).is_some());
@@ -398,7 +416,19 @@ impl Screen {
         }
         // whoever opens a chat with the keyboard may be on the way to the next one
         let slot = self.shell.shown();
-        if shows && !tx.by_keys() && slot.is_none_or(|slot| self.shell.writable(slot)) {
+        let choice = slot.and_then(|slot| self.shell.chat(slot)?.choice.as_ref());
+        if let Some(q) = choice
+            && (!was_choosing || shown != slot)
+        {
+            self.studio.composer = None;
+            tx.announce(q.prompt.question.clone(), LiveRegion::Polite);
+        }
+        if self.shell.page() == Page::Chat
+            && self.studio.page.is_none()
+            && choice.is_none()
+            && ((shows && !tx.by_keys()) || (was_choosing && shown == slot))
+            && slot.is_none_or(|slot| self.shell.writable(slot))
+        {
             tx.focus_when_shown(chat::FIELD, false);
         }
     }
@@ -708,6 +738,9 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == rune::Key::Escape && super::context::visible(s) {
         s.studio.panel = None;
         s.back_to_field(tx);
+        return true;
+    }
+    if super::choice::shortcut(s, event, tx) {
         return true;
     }
     still::stray_key(s, event, tx);

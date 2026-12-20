@@ -113,7 +113,7 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
         }
         n += 1;
     }
-    if chat.works() {
+    if chat.works() && chat.choice.is_none() {
         add("working".into(), Row::Working);
     }
     if chat::asks_for_trust(chat) {

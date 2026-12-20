@@ -1272,3 +1272,130 @@ fn desktop_permission_options_reach_the_real_tool_and_keep_rule_spaces() {
         }
     }
 }
+
+#[test]
+fn interactive_question_waits_for_a_valid_answer_without_granting_permission() {
+    use serde_json::json;
+    let machine = Machine::new();
+    let args = r#"{"question":"ส่งออกแบบไหน","options":[{"label":"PDF"},{"label":"CSV","recommended":true},{"label":"JSON"}],"multiple":true}"#;
+    let (url, requests) = scripted(vec![
+        waja_ai_replay::chat_tool_calls(&[("q", "ask_user", args)]).body,
+        waja_ai_replay::chat_text("ok").body,
+    ]);
+    configure(&machine, &url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=all"]));
+    command
+        .current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(r#"{"message":{"id":41,"questions":true,"text":"ask me about formats"}}"#);
+    let mut closed = false;
+    loop {
+        match front.next().unwrap() {
+            FromWaja::Choice { id, prompt } => {
+                assert!(prompt.multiple && prompt.options[1].recommended);
+                assert_eq!(requests.try_iter().count(), 1);
+                for selected in [vec![0], vec![2, 2], vec![4]] {
+                    front.send(&json!({"choose":{"id":id,"selected":selected,"text":"","skip":false}}).to_string());
+                    assert!(matches!(front.next(),Some(FromWaja::Bad{id:Some(n),..}) if n==id));
+                }
+                front.send(&json!({"choose":{"id":id,"selected":[1,3],"text":"สองไฟล์","skip":false}}).to_string());
+            }
+            FromWaja::Chosen { .. } => {
+                assert!(!closed);
+                closed = true;
+            }
+            FromWaja::Error { text } => panic!("{text}"),
+            FromWaja::Ask(_) => panic!("the decision is not a tool permission"),
+            FromWaja::Done {} => break,
+            _ => {}
+        }
+    }
+    assert!(closed);
+    assert_eq!(front.close().0, Some(0));
+    let reply = requests.try_recv().unwrap();
+    let result = reply["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(result["role"], "tool");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(result["content"].as_str().unwrap()).unwrap(),
+        json!({"selected":["PDF","JSON"],"text":"สองไฟล์"})
+    );
+}
+
+#[test]
+fn choice_tool_respects_the_client_and_unattended_permissions() {
+    for (policy, opt_in, available) in [
+        ("approve=auto", false, false),
+        ("approve=dontAsk", true, false),
+        ("approve=plan", true, true),
+    ] {
+        let machine = Machine::new();
+        let (url, requests) = scripted(vec![waja_ai_replay::chat_text("ok").body]);
+        configure(&machine, &url);
+        let mut command = machine.waja(&os(&["--isolated", "pipe", "2", policy]));
+        command
+            .current_dir(machine.root())
+            .env("CUSTOM_API_KEY", "test")
+            .stdin(Stdio::piped());
+        let mut front = Front::spawn(command);
+        session_id(front.next());
+        front.send(&serde_json::json!({"message":{"id":1,"questions":opt_in,"text":"hello"}}).to_string());
+        loop {
+            match front.next().unwrap() {
+                FromWaja::Done {} => break,
+                FromWaja::Error { text } => panic!("{text}"),
+                _ => {}
+            }
+        }
+        assert_eq!(front.close().0, Some(0));
+        let request = requests.try_recv().unwrap();
+        let has_tool = request["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == "ask_user"));
+        assert_eq!(has_tool, available, "{policy}, questions={opt_in}");
+    }
+}
+
+#[test]
+fn stop_closes_a_choice_and_rejects_a_late_reply() {
+    let machine = Machine::new();
+    let args = r#"{"question":"Choose one","options":[{"label":"A"},{"label":"B"}]}"#;
+    let (url, requests) = scripted(vec![waja_ai_replay::chat_tool_calls(&[("q", "ask_user", args)]).body]);
+    configure(&machine, &url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=auto"]));
+    command
+        .current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(r#"{"message":{"id":11,"questions":true,"text":"choose"}}"#);
+    let mut closed = 0;
+    loop {
+        match front.next().unwrap() {
+            FromWaja::Choice { id, .. } => {
+                assert_eq!(id, 1);
+                front.send(r#"{"command":{"id":2,"line":"stop"}}"#);
+            }
+            FromWaja::Chosen { id: 1 } => closed += 1,
+            FromWaja::Error { text } => {
+                assert_eq!(text, "Interrupted");
+                break;
+            }
+            FromWaja::Done {} => panic!("unexpected completion"),
+            _ => {}
+        }
+    }
+    assert_eq!(closed, 1);
+    front.send(r#"{"choose":{"id":1,"selected":[1],"text":"","skip":false}}"#);
+    let (code, remaining, _) = front.close();
+    assert_eq!(code, Some(0));
+    assert!(
+        remaining
+            .iter()
+            .any(|ev| matches!(ev, FromWaja::Bad { id: Some(1), .. }))
+    );
+    assert_eq!(requests.try_iter().count(), 1);
+}

@@ -2366,7 +2366,7 @@ fn many(first: &[&str]) -> Vec<ChatItem> {
 fn in_sight(w: &Window, id: &str) -> bool {
     let key = format!("chat-{id}");
     let row = w.all().into_iter().find(|e| e.key.as_deref() == Some(key.as_str()));
-    row.is_some_and(|e| e.visible[3] >= 40.0)
+    row.is_some_and(|e| e.visible[3] >= e.rect[3] - 1.)
 }
 
 /// A chat that has done a turn is the first one again. The list is told anew after each.
@@ -2424,7 +2424,7 @@ fn a_list_that_is_told_anew_stays_where_it_was() {
         let rows = w
             .all()
             .into_iter()
-            .filter(|e| e.role == "option" && e.visible[3] > 40.0);
+            .filter(|e| e.role == "option" && e.visible[3] >= e.rect[3] - 1.);
         rows.map(|e| (e.accessible_name.unwrap_or_default(), e.rect[1]))
             .collect()
     };
@@ -3481,4 +3481,153 @@ fn usage_context_replays_separate_answers_without_extrapolating_missing_counters
     assert!(w.says_it("140 tok"));
     w.button("ทั้งแชท");
     assert!(w.says_it("≥140 tok"));
+}
+
+const DECISION: &str = r#"{"choice":{"id":8,"question":"ส่งออกแบบไหน","multiple":true,"options":[{"label":"PDF","recommended":true,"description":"พร้อมพิมพ์"},{"label":"CSV"},{"label":"JSON"}]}}"#;
+
+fn chosen(w: &mut Window) -> Vec<waja_protocol::Selection> {
+    w.did()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Send {
+                message: ToWaja::Choose { id: 8, reply },
+                ..
+            } => Some(reply),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn choices_are_separate_from_the_composer_and_approval() {
+    let (mut w, slot) = Window::working();
+    w.types("draft");
+    w.says(slot, DECISION);
+    assert!(w.says_it("รอคำตอบจากคุณ"));
+    assert!(w.says_it("พร้อมพิมพ์"));
+    assert!(!w.has_button(words::ALLOW_ONCE));
+    w.key(Key::Text("1".into()));
+    w.rt.click("choice-option-3");
+    w.settle();
+    assert!(chosen(&mut w).is_empty());
+    w.rt.click("choice-input");
+    w.types_anywhere("2");
+    w.types_anywhere(" copies");
+    w.key(Key::Enter);
+    assert_eq!(
+        chosen(&mut w),
+        vec![waja_protocol::Selection {
+            selected: vec![1, 3],
+            text: "2 copies".into(),
+            skip: false
+        }]
+    );
+    w.says(slot, r#"{"chosen":{"id":8}}"#);
+    assert_eq!(w.chat().draft, "draft");
+    assert!(!w.says_it("รอคำตอบจากคุณ"));
+}
+
+#[test]
+fn choices_use_the_number_row_on_a_thai_keyboard_except_while_typing() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, DECISION);
+    let thai_three = || KeyEvent {
+        key: Key::Text("_".into()),
+        mods: Mods::default(),
+    };
+    w.rt.key_with(thai_three(), rune::PhysicalKeyCode::Digit3, Some('_'));
+    w.settle();
+    w.rt.click("choice-input");
+    w.settle();
+    w.rt.key_with(thai_three(), rune::PhysicalKeyCode::Digit3, Some('_'));
+    w.settle();
+    w.key(Key::Enter);
+    assert_eq!(
+        chosen(&mut w),
+        vec![waja_protocol::Selection {
+            selected: vec![3],
+            text: "_".into(),
+            skip: false,
+        }]
+    );
+}
+
+#[test]
+fn choices_support_one_option_free_text_and_skipping_without_a_default() {
+    let (mut w, slot) = Window::working();
+    for step in 0..3 {
+        w.says(slot, &DECISION.replace("\"multiple\":true", "\"multiple\":false"));
+        let mut expected = waja_protocol::Selection::default();
+        match step {
+            0 => {
+                w.rt.click("choice-option-1");
+                w.settle();
+                w.rt.click("choice-option-2");
+                expected.selected = vec![2];
+            }
+            1 => {
+                w.rt.click("choice-input");
+                w.types_anywhere("ตัวเลือกอื่น");
+                expected.text = "ตัวเลือกอื่น".into();
+            }
+            _ => expected.skip = true,
+        }
+        w.settle();
+        w.rt.click(if expected.skip { "choice-skip" } else { "choice-send" });
+        w.settle();
+        assert_eq!(chosen(&mut w), vec![expected]);
+        w.says(slot, r#"{"chosen":{"id":8}}"#);
+    }
+}
+
+#[test]
+fn projects_group_by_folder_and_restore_recency_order() {
+    let mut w = Window::new(
+        WIDE,
+        vec![
+            item("a", "First", "/work/Alpha", false),
+            item("b", "Second", FOLDER, false),
+            item("c", "Third", "/work/Alpha", false),
+        ],
+    );
+    assert!(w.place("Third")[1] < w.place("Second")[1]);
+    w.button("Alpha");
+    assert!(!w.says_it("First") && !w.says_it("Third") && w.says_it("Second"));
+    w.button("Alpha");
+    assert!(w.says_it("First"));
+    w.rt.click("group-chats");
+    w.settle();
+    assert!(!w.says_it("Alpha") && w.place("Second")[1] < w.place("Third")[1]);
+    w.press("option", "Second");
+    assert_eq!(w.chat().id.as_deref(), Some("b"));
+}
+
+#[test]
+fn choices_follow_the_chat_and_disappear_when_the_turn_stops() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, DECISION);
+    w.rt.click("choice-option-2");
+    w.settle();
+    w.rt.click("choice-input");
+    w.types_anywhere("keep this");
+    w.button(&words::needs(1));
+    assert!(w.says_it("ส่งออกแบบไหน"));
+    w.act(Action::Show { slot });
+    w.settle();
+    w.rt.click("choice-send");
+    w.settle();
+    assert_eq!(
+        chosen(&mut w),
+        vec![waja_protocol::Selection {
+            selected: vec![2],
+            text: "keep this".into(),
+            skip: false
+        }]
+    );
+    w.says(slot, r#"{"chosen":{"id":8}}"#);
+    w.says(slot, DECISION);
+    w.button(words::STOP);
+    w.says(slot, DONE);
+    assert!(!w.says_it("รอคำตอบจากคุณ"));
+    assert!(chosen(&mut w).is_empty());
 }

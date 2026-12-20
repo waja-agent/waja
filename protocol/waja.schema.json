@@ -1,6 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "choice": {
+      "description":"A question from the lead agent. A selection never approves tool use.",
+      "type":"object", "required":["id","question","multiple","options"],
+      "properties":{
+        "id":{"type":"integer"}, "question":{"type":"string"}, "multiple":{"type":"boolean"},
+        "options":{"type":"array","items":{"type":"object","required":["label","description","recommended"],
+          "properties":{"label":{"type":"string"},"description":{"type":"string"},"recommended":{"type":"boolean"}}}}
+      }
+    },
     "sample": {
       "type":"object", "required":["provider","model","kind","ms","decode_ms"],
       "description":"One completed model stream. Input includes cache, output includes reasoning. Missing counters mean unreported. Tools are names only. Parts are relative byte weights for the prompt estimate. Worker numbers are supervisor step IDs local to this turn.",
@@ -102,6 +111,8 @@
             "task": { "type": "string" },
             "tool": { "type": "string" },
             "worktree": { "type": "string" } } } } },
+        { "required": ["choice"], "properties":{"choice":{"$ref":"#/$defs/choice"}} },
+        { "required": ["chosen"], "properties":{"chosen":{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}} },
         { "required": ["ask"], "properties": { "ask": {
           "type": "object", "required": ["id", "tool", "args", "cwd", "reason"],
           "properties": {
@@ -163,8 +174,14 @@
             "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] },
             "fast": { "type": "boolean", "description": "Request priority service for this turn" },
             "mode": { "type": "string", "enum": ["build", "plan", "goal"], "description": "Omit for Build mode" },
+            "questions": {"type":"boolean","description":"The client can answer interactive choices for this turn."},
             "files": { "type": "array", "items": { "type": "string" }, "description": "Up to eight local absolute paths explicitly attached by the user" },
             "hints": { "type": "array", "items": { "$ref": "#/$defs/hint" } } } } } },
+        { "required": ["choose"], "properties":{"choose":{
+          "type":"object","required":["id","selected","text","skip"],
+          "description":"One-based option numbers and/or a custom answer. Skip dismisses without a selection.",
+          "properties":{"id":{"type":"integer"},"selected":{"type":"array","items":{"type":"integer"}},"text":{"type":"string"},"skip":{"type":"boolean"}}
+        }} },
         { "required": ["answer"], "properties": { "answer": {
           "type": "object", "required": ["id", "allow"],
           "properties": { "id": { "type": "integer" }, "allow": { "$ref": "#/$defs/allow" } } } } },

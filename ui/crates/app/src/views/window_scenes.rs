@@ -216,6 +216,7 @@ pub fn attachments(s: &mut Screen) {
     p.act(Action::Compose {
         slot,
         options: waja_protocol::Compose {
+            questions: true,
             mode: waja_protocol::Mode::Plan,
             inference: Default::default(),
             files: vec!["/Users/me/รายงาน.csv".into(), "/Users/me/ตัวอย่าง.png".into()],
@@ -733,4 +734,19 @@ pub fn context(s: &mut Screen) {
     );
     p.s.studio.panel = Some(super::panel::Tab::Context);
     p.s.inspect.slot = Some(p.slot);
+}
+
+pub fn choices(s: &mut Screen) {
+    let mut p = begin(
+        s,
+        vec![
+            kept("c1", "สรุปยอดขายประจำเดือน", FOLDER, false),
+            kept("c2", "ตรวจข้อมูลรายสาขา", FOLDER, false),
+            kept("c3", "เทียบยอดขายกับเป้าหมาย", FOLDER, false),
+            kept("c4", "Review onboarding flow", "/Users/me/Studio", false),
+            kept("c5", "ปรับหน้ารายงาน", "/Users/me/Studio", false),
+        ],
+    );
+    p.turn("ขอเลือกไฟล์ที่จะส่งออกสำหรับรายงานนี้");
+    p.says(r#"{"choice":{"id":7,"question":"ต้องการส่งออกรายงานเป็นไฟล์แบบไหนบ้าง","multiple":true,"options":[{"label":"PDF","description":"รักษาหน้ากระดาษและกราฟ เหมาะสำหรับแชร์ให้ทีม","recommended":true},{"label":"Excel","description":"แยกข้อมูลตามสาขา พร้อมสูตรสำหรับวิเคราะห์ต่อ","recommended":true},{"label":"CSV","description":"ตารางข้อมูลสำหรับนำเข้าเครื่องมืออื่น"},{"label":"JSON","description":"ข้อมูลแบบมีโครงสร้างสำหรับเชื่อมกับแอป"},{"label":"รูปภาพ PNG","description":"นำกราฟไปวางในสไลด์ได้ทันที"}]}}"#);
 }
