@@ -21,7 +21,7 @@ path = "src/main.rs"
 tooling = ["rune/tooling"]
 
 [dependencies]
-rune.workspace = true
+rune = { workspace = true, features = ["native-file-dialog"] }
 serde_json.workspace = true
 waja-app = { path = "../../crates/app" }
 waja-protocol.workspace = true
