@@ -272,10 +272,13 @@ pub fn update(v: &mut Voice, generation: u64, event: Value) -> bool {
         return false;
     }
     let Some(meter) = &mut v.meter else { return false };
-    if let Some(text) = event["draft"].as_str() {
-        return v.receive(generation, text.to_string());
-    }
-    if let Some(reason) = event["error"].as_str() {
+    let error = match (event["error"].as_str(), event["draft"].as_str().map(str::trim)) {
+        (Some(reason), _) => Some(reason),
+        (None, Some("")) => Some("silence"),
+        (None, Some(text)) => return v.receive(generation, text.to_owned()),
+        (None, None) => None,
+    };
+    if let Some(reason) = error {
         v.meter = None;
         v.microphone_error = matches!(reason, "mic" | "silence");
         v.error = Some(
@@ -362,10 +365,14 @@ mod tests {
 
     #[test]
     fn silent_and_denied_microphones_offer_settings_without_a_draft() {
-        for reason in ["silence", "mic"] {
+        for event in [
+            json!({"error":"silence"}),
+            json!({"error":"mic"}),
+            json!({"draft":"  "}),
+        ] {
             let mut v = Voice::default();
             v.meter = Some(Meter::default());
-            assert!(update(&mut v, 0, json!({"error":reason})));
+            assert!(update(&mut v, 0, event));
             assert!(!v.active() && !v.review() && v.microphone_error);
         }
     }

@@ -286,7 +286,12 @@ impl Chat {
             waja_protocol::Compose {
                 mode: self.compose.mode,
                 inference: self.compose.inference.clone(),
-                files: std::mem::take(&mut self.compose.files),
+                // Voice is a separate message. Leave the typed draft and its files together.
+                files: if voice.is_some() {
+                    Vec::new()
+                } else {
+                    std::mem::take(&mut self.compose.files)
+                },
             }
         } else {
             Default::default()

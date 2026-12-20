@@ -353,23 +353,33 @@ final class Controller: NSObject, NSTextFieldDelegate {
         bar.mic.setAccessibilityLabel("หยุดพูด")
         do {
             speech = try Worker.listen { [weak self] item in
-                guard let self, self.revision == current else { return }
-                if let draft = item["draft"] as? String {
-                    self.cancel()
-                    self.bar.command.stringValue = draft
-                    self.bar.message("ตรวจข้อความแล้วกด ↑ เพื่อเริ่ม", color: .systemGreen)
-                } else if item["error"] != nil {
-                    self.fail(Blocked("ถอดเสียงไม่ได้ ตรวจไมค์และโมเดลเสียงใน Waja"))
-                } else if item["finishing"] != nil {
-                    self.bar.message("กำลังถอดเสียงภาษาไทย…")
-                } else if item["listening"] != nil {
-                    self.bar.message("กำลังฟัง   ·   กดปุ่มพักเพื่อสิ้นสุด")
-                } else if let level = item["level"] as? Double {
-                    self.bar.mic.layer?.backgroundColor =
-                        blue.withAlphaComponent(min(0.8, 0.14 + level * 3)).cgColor
-                }
+                self?.speechEvent(item, revision: current)
             }
         } catch { fail(error) }
+    }
+
+    func speechEvent(_ item: [String: Any], revision current: Int) {
+        guard revision == current else { return }
+        if item["error"] != nil {
+            fail(Blocked("ถอดเสียงไม่ได้ ตรวจไมค์และโมเดลเสียงใน Waja"))
+        } else if let draft = item["draft"] as? String {
+            let command = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !command.isEmpty else {
+                fail(Blocked("ไม่ได้ยินเสียงพูด ลองอีกครั้ง"))
+                return
+            }
+            // Retire the recording before starting. Its exit callback can arrive during the task.
+            cancel()
+            bar.command.stringValue = command
+            start()
+        } else if item["finishing"] != nil {
+            bar.message("กำลังถอดเสียงภาษาไทย…")
+        } else if item["listening"] != nil {
+            bar.message("กำลังฟัง   ·   พูดจบแล้วเริ่มงานอัตโนมัติ")
+        } else if let level = item["level"] as? Double {
+            bar.mic.layer?.backgroundColor =
+                blue.withAlphaComponent(min(0.8, 0.14 + level * 3)).cgColor
+        }
     }
 
     func change(_ mode: Mode, on screen: NSScreen) {

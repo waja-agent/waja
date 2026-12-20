@@ -1,5 +1,5 @@
-//! Voice has its own editor. A partial, a timeout and a key release can only
-//! change this view. Sending requires the separate review button.
+//! Send the final transcript to the original chat. Keep a separate editor
+//! when the destination changes or the chat cannot accept a message.
 use super::parts::{self, Kind, lines, small, strong};
 use super::window::Screen;
 use crate::chat::Slot;
@@ -91,7 +91,7 @@ impl Meter {
         let status = if self.finishing {
             "กำลังถอดเสียง…"
         } else if self.live {
-            "กำลังฟัง"
+            "กำลังฟัง · พูดจบแล้วส่งอัตโนมัติ"
         } else {
             "กำลังเปิดไมค์…"
         };
@@ -216,6 +216,11 @@ impl Screen {
             host.voice(v, action);
         }
     }
+    pub fn finish_voice(&mut self, tx: &mut Tx) {
+        if self.voice.review() && self.shell.shown() == self.voice.target && self.unfit.is_none() {
+            self.send_voice(tx);
+        }
+    }
     fn send_voice(&mut self, tx: &mut Tx) {
         if self.shell.can_send_voice(self.voice.target)
             && let Some(action) = self.voice.confirm()
@@ -292,7 +297,7 @@ fn review(s: &Screen, on: &Ground) -> El {
     col()
         .w_full()
         .gap(12.0)
-        .child(strong("ตรวจและแก้ไขก่อนส่ง", on.ink))
+        .child(strong("ยังไม่ได้ส่ง · ตรวจข้อความและแชทปลายทาง", on.ink))
         .child(lines(format!("ส่งไปที่ {title}"), on.mute).truncate())
         .child(editor)
         .children(
@@ -354,7 +359,7 @@ fn preferences(s: &Screen, on: &Ground) -> El {
                 .child(listen)
                 .child(small(format!("หรือกด {} ค้างแล้วปล่อย", LABELS[opts.key]), on.ink)),
         )
-        .child(lines("แตะครั้งเดียวแล้วพูดจนจบ ระบบจะแสดงข้อความให้แก้ก่อนกดส่งทุกครั้ง", on.mute))
+        .child(lines("แตะครั้งเดียวแล้วพูด จบแล้วส่งอัตโนมัติ กด Esc ระหว่างฟังเพื่อยกเลิก", on.mute))
         .child(el().w_full().h(1.0).fill(on.edge))
         .child(strong("โมเดลถอดเสียง", on.ink))
         .child(small(
@@ -439,7 +444,7 @@ pub fn page(s: &Screen, on: &Ground) -> El {
             .gap(18.0)
             .items_center()
             .child(meter.view(on))
-            .child(button(on, "หยุดและตรวจข้อความ", Control::Finish))
+            .child(button(on, "หยุดและส่ง", Control::Finish))
     } else if v.review() {
         review(s, on)
     } else {

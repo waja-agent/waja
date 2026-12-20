@@ -1020,7 +1020,7 @@ impl Body<'_> {
         if let Some(meter) = &self.s.meter {
             let cancel =
                 parts::button(on, Kind::Plain, "ยกเลิก").on_press(|s: &mut IslandScreen| s.touch(Touch::Escape));
-            let stop = parts::button(on, Kind::First, "หยุดและตรวจข้อความ")
+            let stop = parts::button(on, Kind::First, "หยุดและส่ง")
                 .off(meter.finishing)
                 .on_press(|s: &mut IslandScreen| {
                     if let Some(f) = &s.microphone {

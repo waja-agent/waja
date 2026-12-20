@@ -485,7 +485,10 @@ pub(crate) fn heard(app: &AppHandle<Screen>, generation: u64, event: serde_json:
         }
         if finished {
             s.voice.open = true;
-            wanted(s, tx);
+            s.finish_voice(tx);
+            if s.voice.open {
+                wanted(s, tx);
+            }
         }
     });
 }

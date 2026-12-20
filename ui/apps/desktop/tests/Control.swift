@@ -37,8 +37,19 @@ import AppKit
         controller.mode = .practice
         controller.updateTitle()
         let bar = controller.bar
-        bar.command.stringValue = "คลิก A4 แล้วคลิก A5"
-        controller.start()
+        bar.command.stringValue = "คลิก B4"
+        let cancelled = controller.revision
+        controller.cancel()
+        controller.speechEvent(["draft": "คลิก B5"], revision: cancelled)
+        controller.speechEvent(["draft": "  "], revision: controller.revision)
+        let recording = controller.revision
+        controller.speechEvent(["partial": "คลิก A4"], revision: recording)
+        controller.speechEvent(["finishing": true], revision: recording)
+        precondition(controller.work == nil && controller.task.isEmpty && bar.command.stringValue == "คลิก B4")
+        controller.speechEvent(["draft": " คลิก A4 แล้วคลิก A5 "], revision: recording)
+        controller.speechEvent(["draft": "คลิก B4"], revision: recording)
+        controller.speechEvent(["error": "ended"], revision: recording)
+        precondition(controller.task == "คลิก A4 แล้วคลิก A5")
         try await waitUntil { controller.pending != nil }
         precondition(controller.pending != nil && practice.selected.isEmpty)
         let ready = controller.approvalAt
@@ -128,8 +139,7 @@ import AppKit
         controller.capture = { _, _ in observed }
         controller.mode = .dual
         controller.practice = nil
-        bar.command.stringValue = "test"
-        controller.start()
+        controller.speechEvent(["draft": "test"], revision: controller.revision)
         try await waitUntil { controller.pending != nil }
         precondition(controller.sharedSource == nil && controller.work == nil)
         precondition(bar.status?.subviews.contains { $0 is NSImageView } == true)

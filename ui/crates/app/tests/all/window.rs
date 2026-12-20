@@ -2687,8 +2687,7 @@ fn nothing_is_drawn_while_nothing_happens() {
 }
 
 #[test]
-fn voice_waits_for_the_review_button_and_preserves_typed_text() {
-    use waja_app::views::voice::Control;
+fn voice_sends_once_on_final_transcript_and_preserves_the_composer() {
     for size in [WIDE, (720.0, 480.0)] {
         let mut w = Window::new(size, vec![]);
         w.types("พิมพ์ค้าง");
@@ -2698,20 +2697,19 @@ fn voice_waits_for_the_review_button_and_preserves_typed_text() {
             s.voice.settings.words = "ชีต = Google Sheets\nอื่น = Other".into();
         });
         w.settle();
+        let [x, y, width, height] = w.rt.find_by_role("textbox", words::MESSAGE).unwrap().rect;
+        w.rt.drop_files(vec!["/tmp/draft.txt".into()], Some((x + width / 2., y + height / 2.)));
+        w.settle();
         w.button("พูดไทย");
         assert!(w.rt.state.voice.active());
-        w.rt.update(|s, _| {
-            s.control(Control::Release);
-            assert!(s.voice.receive(s.voice.generation, "เปิดชีต".into()));
+        assert!(w.did().is_empty());
+        w.rt.update(|s, tx| {
+            let generation = s.voice.generation;
+            assert!(s.voice.receive(generation, "เปิดชีต".into()));
+            s.finish_voice(tx);
+            assert!(!s.voice.receive(generation, "ซ้ำ".into()));
         });
         w.settle();
-        w.rt.click("transcript");
-        w.key(Key::Enter);
-        w.types_anywhere("วันนี้");
-        w.settle();
-        assert!(w.did().is_empty());
-        assert!(w.rt.state.shell.chats().is_empty());
-        w.button("ส่ง");
         let effects = w.did();
         let messages: Vec<_> = effects
             .iter()
@@ -2725,12 +2723,14 @@ fn voice_waits_for_the_review_button_and_preserves_typed_text() {
             .collect();
         assert_eq!(messages.len(), 1);
         let (text, hints) = messages[0];
-        assert!(text.contains("วันนี้") && text.contains("ชีต"), "{text}");
+        assert_eq!(text, "เปิดชีต");
         assert_eq!(hints.len(), 1);
         assert_eq!(hints[0].means, "Google Sheets");
         assert_eq!(w.rt.state.shell.draft(Some(w.shown())), "พิมพ์ค้าง");
-        assert_eq!(w.rt.state.voice.settings.corrected, 1);
-        assert!(!w.rt.state.voice.review());
+        assert_eq!(w.rt.state.shell.composer().files, ["/tmp/draft.txt"]);
+        assert_eq!(w.rt.state.voice.settings.trials, 1);
+        assert_eq!(w.rt.state.voice.settings.corrected, 0);
+        assert!(!w.rt.state.voice.review() && !w.rt.state.voice.open);
     }
 }
 
@@ -2740,7 +2740,7 @@ fn a_cancelled_or_late_voice_result_cannot_send_or_answer_a_permission_request()
     let (mut w, slot) = Window::working();
     w.says(slot, ASK);
     w.did();
-    w.rt.update(|s, _| {
+    w.rt.update(|s, tx| {
         s.voice.available = true;
         s.voice.ready = true;
         s.control(Control::Listen);
@@ -2749,6 +2749,7 @@ fn a_cancelled_or_late_voice_result_cannot_send_or_answer_a_permission_request()
         s.control(Control::Listen);
         assert!(!s.voice.receive(old, "ส่งเลย".into()));
         assert!(s.voice.receive(s.voice.generation, "อนุญาต".into()));
+        s.finish_voice(tx);
         assert!(!s.shell.can_send_voice(Some(slot)));
     });
     w.settle();
@@ -2966,13 +2967,22 @@ fn clipboard_reviewing_a_transcript_never_sends_it() {
         s.voice.ready = true;
         s.control(Control::Listen);
         s.control(Control::Release);
+    });
+    w.act(Action::NewChat {
+        from: From::Window,
+        cwd: None,
+    });
+    w.did();
+    w.rt.update(|s, tx| {
         assert!(s.voice.receive(s.voice.generation, "ถอดเสียง".into()));
+        s.finish_voice(tx);
+        assert!(s.voice.review() && s.voice.open);
     });
     w.settle();
     w.rt.click("transcript");
     w.frame();
     crate::clipboard::round_trip(&mut w.rt, "แก้ไขเสียง");
-    assert_eq!(w.rt.state.shell.draft(None), "เดิม");
+    assert_eq!(w.rt.state.shell.draft(Some(w.shown())), "เดิม");
     assert!(w.did().is_empty());
 }
 

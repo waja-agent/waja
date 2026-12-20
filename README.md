@@ -4,7 +4,7 @@ Waja is a Rust coding agent for the terminal and Mac desktop. A model can run co
 
 ## Status
 
-The [kernel](docs/p1-results.md) and [Mac app](docs/m1-results.md) have run real tasks with LiteLLM. The browser build uses sample data. The Mac app supports [on-device Thai dictation](docs/m2-speech.md) with an editable draft and a separate Send button.
+The [kernel](docs/p1-results.md) and [Mac app](docs/m1-results.md) have run real tasks with LiteLLM. The browser build uses sample data. The Mac app supports [on-device Thai dictation](docs/m2-speech.md) and sends the transcript automatically when you finish speaking.
 
 Verified:
 
@@ -51,7 +51,7 @@ The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signi
 
 ### Desktop control on macOS
 
-Click **ควบคุมหน้าจอ** on the island or press **Control + Option + D**. On displays without a camera notch the launcher sits below the menu bar. Drag the six dots to move the control bar. Type a command or dictate in Thai with the waveform button. Check the draft before pressing ↑ or Return.
+Click **ควบคุมหน้าจอ** on the island or press **Control + Option + D**. On displays without a camera notch the launcher sits below the menu bar. Drag the six dots to move the control bar. For typed commands, press ↑ or Return. For Thai speech, click the waveform once and speak. The task starts automatically when you finish speaking. Press Esc to cancel. Screen sharing and action approvals still apply.
 
 - On first use, [ตั้งค่าสิทธิ์ควบคุมหน้าจอ](docs/desktop-control/setup.png) lists the macOS permissions. Click **ขอสิทธิ์** for each one you want to grant. Screen Recording alone enables pointing. Add Accessibility for clicks, dragging and typing. Microphone is optional. The panel checks for changes and returns if required access is lost. Reopen it from **สิทธิ์การใช้งาน…** in the control bar menu.
 - Click **ลองสนามฝึก** in setup or open the menu at the top of the bar and choose **สนามฝึก** for an offline [seat picker](docs/desktop-control/practice.png). Try `คลิก A4 แล้วคลิก A5` or `Three seats in row C`. On [Poster](docs/desktop-control/poster.png), try `เปลี่ยนโปสเตอร์เป็นสีเหลือง วันที่ 24 สิงหาคม แล้วลากสติกเกอร์ไปบนแผ่นเสียง`. These examples use local rules. Rave plays a short loop. Export PDF opens a save dialog.
@@ -113,9 +113,9 @@ Existing **พร้อมกัน** and **ทีละคน** drafts with no 
 
 ### Thai dictation
 
-Open **เสียงภาษาไทย**, choose Zipformer Thai (157 MB) or Lomasub-open (299 MB), and allow the microphone when you first press **เริ่มพูดภาษาไทย**. Tap Option+Space for automatic silence detection, or hold it while speaking. Review the text, then click **ส่ง** to send it. Speech cannot approve commands. The optional Thai reply voice starts off.
+Open **เสียงภาษาไทย**, choose Zipformer Thai (157 MB) or Lomasub-open (299 MB), and allow the microphone when you first press **เริ่มพูดภาษาไทย**. Tap Option+Space for automatic silence detection, or hold it while speaking. The final transcript sends automatically. If the chat changes or cannot receive the message, Waja keeps the transcript for review. Speech cannot approve commands. The optional Thai reply voice starts off.
 
-Recordings stay in memory in the helper. The chat receives the reviewed text and any matching word hints. The app keeps models under `~/Library/Application Support/Waja/Models` and voice preferences, the dictionary and aggregate correction counts in `voice.json` beside that directory.
+Recordings stay in memory in the helper. The chat receives the transcript and matching word hints. Any text or attachments in the composer stay in your draft. The app keeps models under `~/Library/Application Support/Waja/Models` and voice preferences, the dictionary and aggregate correction counts in `voice.json` beside that directory.
 
 The bundle script verifies the native sherpa-onnx archive. For direct Cargo builds and offline UI tests on Apple silicon, prepare that archive first and set `export SHERPA_ONNX_LIB_DIR="$(ui/scripts/speech-native.sh)"` from the repository root. Cache dependencies with `(cd ui && cargo fetch --locked)` before going offline.
 
