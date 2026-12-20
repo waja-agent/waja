@@ -248,7 +248,10 @@ fn an_answer_is_read_into_its_types() {
                     text: "ls".into(),
                     output: String::new()
                 },
-                Item::Assistant { text: "ok".into() },
+                Item::Assistant {
+                    text: "ok".into(),
+                    worked_ms: None
+                },
             ],
         }))
     );

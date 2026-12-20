@@ -338,11 +338,19 @@ impl Window {
 
     /// Presses the row of so many steps.
     pub fn unfold(&mut self, steps: usize) {
-        let name = |e: &ElementInfo| e.accessible_name.clone().unwrap_or_default();
-        let all = self.all().into_iter();
-        let mut names = all.filter(|e| e.role == "button").map(|e| name(&e));
-        let name = names.find(|name| name.starts_with(&words::commands(steps)));
-        self.button(&name.expect("there are so many steps"));
+        let name = self.activity_button("tools-");
+        if steps > 1 {
+            assert!(name.contains(&words::commands(steps)));
+        }
+        self.button(&name);
+    }
+
+    fn activity_button(&self, prefix: &str) -> String {
+        self.all()
+            .into_iter()
+            .find(|e| e.role == "button" && e.key.as_ref().is_some_and(|k| k.starts_with(prefix)))
+            .and_then(|e| e.accessible_name)
+            .unwrap_or_else(|| panic!("missing {prefix}: {:?}", self.texts()))
     }
 
     fn reveal_command(&mut self, command: &str) {
@@ -485,6 +493,80 @@ fn a_conversation_is_shown_in_order() {
 }
 
 #[test]
+fn progress_streams_in_order_and_folds_around_only_the_finished_activity() {
+    let (mut w, slot) = Window::working();
+    let began = w.now.get();
+    w.says(
+        slot,
+        r#"{"assistant":{"text":"ขอตรวจโฟลเดอร์ก่อน"}}
+         {"step":{"id":1,"state":"running","tool":"terminal","text":"ls src"}}"#,
+    );
+    assert!(w.says_it("กำลังตรวจโฟลเดอร์") && !w.says_it("ใช้เวลา"));
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"ok","output":"a.txt"}}
+        {"delta":{"text":"พบไฟล์แล้ว"}}
+        {"usage":{}}
+        {"assistant":{"text":"พบไฟล์แล้ว"}}
+        {"step":{"id":2,"state":"running","tool":"terminal","text":"cat a.txt"}}"#,
+    );
+    let positions = ["ขอตรวจโฟลเดอร์ก่อน", "ตรวจโฟลเดอร์แล้ว", "พบไฟล์แล้ว", "กำลังอ่าน a.txt"].map(|v| w.place(v)[1]);
+    assert!(positions.is_sorted());
+    assert_eq!(w.texts().iter().filter(|s| s.contains("พบไฟล์แล้ว")).count(), 1);
+    w.says(
+        slot,
+        r#"{"step":{"id":2,"state":"ok","output":"hello"}}
+            {"delta":{"text":"สรุป"}}
+            {"usage":{}}
+            {"assistant":{"text":"สรุปผลเรียบร้อย"}}"#,
+    );
+    assert!(w.says_it("สรุปผลเรียบร้อย") && w.says_it("พบไฟล์แล้ว"));
+    w.now.set(began + 1463.);
+    w.says(slot, DONE);
+    let label = "ใช้เวลา 24 น. 23 วิ";
+    assert!(
+        w.has_button(label) && !w.says_it("พบไฟล์แล้ว") && w.says_it("สรุปผลเรียบร้อย"),
+        "{:?}",
+        w.texts()
+    );
+    w.button(label);
+    assert!(w.says_it("พบไฟล์แล้ว") && w.says_it("สรุปผลเรียบร้อย") && !w.says_it("hello"));
+    w.button(label);
+    assert!(!w.says_it("พบไฟล์แล้ว") && w.says_it("สรุปผลเรียบร้อย"));
+}
+
+#[test]
+fn saved_activity_keeps_its_own_duration_and_never_hides_followups() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.act(Action::Pick { chat: "a1".into() });
+    let effects = w.did();
+    let history = r#"{"chat":{"id":"a1","title":"One","cwd":"/home/me/Waja","items":[
+        {"user":{"text":"First task"}},{"assistant":{"text":"Working on one"}},
+        {"step":{"tool":"terminal","text":"pwd","output":"here"}},{"assistant":{"text":"First result","worked_ms":83000}},
+        {"user":{"text":"Follow up"}},{"step":{"tool":"terminal","text":"ls","output":"there"}},
+        {"assistant":{"text":"Second result"}}]}}"#;
+    w.answer(call(&effects, "query chat a1"), Ok(history));
+    w.settle();
+    assert!(
+        w.has_button("รายละเอียดการทำงาน") && w.has_button("ใช้เวลา 1 น. 23 วิ"),
+        "{:?}",
+        w.texts()
+    );
+    assert!(!w.says_it("Working on one"));
+    w.button("ใช้เวลา 1 น. 23 วิ");
+    for line in [
+        "First task",
+        "Working on one",
+        "First result",
+        "Follow up",
+        "Second result",
+    ] {
+        assert!(w.says_it(line), "{line}");
+    }
+    assert!(!w.says_it("there"));
+}
+
+#[test]
 fn steps_fold_and_open() {
     let (mut w, slot) = Window::working();
     w.says(
@@ -498,6 +580,9 @@ fn steps_fold_and_open() {
     );
     w.says(slot, &answer("it runs"));
     w.says(slot, DONE);
+    assert!(!w.says_it(&words::commands(3)) && w.says_it("it runs"));
+    assert!(w.says_it(&words::steps_failed(1)) && w.says_it(&words::steps_open(1)));
+    w.button(&w.activity_button("work-"));
     assert!(w.says_it(&words::commands(3)));
     assert!(!w.says_it("main.rs"), "they are folded");
     assert!(w.says_it(&words::steps_failed(1)), "that is not hidden");
@@ -2534,13 +2619,7 @@ fn the_keyboard_goes_back_to_the_field() {
 fn a_step_that_waits_for_permission_does_not_run() {
     let (mut w, slot) = Window::working();
     w.says(slot, ASK);
-    let name = |w: &Window| {
-        let all = w.all().into_iter().filter(|e| e.role == "button");
-        let mut names = all.filter_map(|e| e.accessible_name);
-        names
-            .find(|name| name.starts_with(&words::commands(1)))
-            .expect("the row of the steps")
-    };
+    let name = |w: &Window| w.activity_button("tools-");
     assert!(
         name(&w).contains(words::STEP_WAITS) && !name(&w).contains(words::STEP_RUNS),
         "{}",

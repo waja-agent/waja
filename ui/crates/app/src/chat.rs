@@ -600,6 +600,8 @@ impl Chat {
                 }
             }
             FromWaja::Step(step) => {
+                // A spoken task reads back only the final answer.
+                self.read_back = None;
                 self.swarm.finish(&step, way.now, self.work == Work::Stopping);
                 self.answers();
                 self.left |= step.state == StepState::Open;
@@ -638,6 +640,9 @@ impl Chat {
                 }
             }
             FromWaja::Done {} => {
+                if let Work::Busy { since, steps: 1.., .. } = self.work {
+                    self.items.finish_turn(Some((way.now - since).max(0.)));
+                }
                 self.end(way.now);
                 return true;
             }
@@ -671,6 +676,7 @@ impl Chat {
         self.swarm = Default::default();
         self.reading = false;
         self.read_back = None;
+        self.items.begin_turn();
         self.past.goes_on();
         if let Some(first) = self.program.begins(why) {
             self.takes(first);

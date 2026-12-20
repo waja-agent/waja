@@ -181,7 +181,7 @@ fn transcript(app: &App, id: &str) -> Result<Transcript> {
         id: id.to_string(),
         title: title(&meta, &last),
         cwd: text(&meta, "cwd"),
-        items: items(app, id)?,
+        items: items(app, id, meta.get("work_times"))?,
     })
 }
 
@@ -191,7 +191,7 @@ fn role(message: &Settings) -> &str {
 
 /// What a chat said, read without its lock. A result stands with the call of the reply directly
 /// before it: ids repeat in a chat, and in a reply.
-fn items(app: &App, id: &str) -> Result<Vec<Item>> {
+fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
     let file = chat::folder(app, id)?.join("messages.jsonl");
     let (all, _) = agent::stored(&file, id)?;
     let mut found = Vec::new();
@@ -208,7 +208,17 @@ fn items(app: &App, id: &str) -> Result<Vec<Item>> {
             "assistant" => {
                 let said = message.get("content").and_then(Value::as_str).unwrap_or_default();
                 if !said.is_empty() {
-                    found.push(Item::Assistant { text: said.to_string() });
+                    let worked_ms = times
+                        .and_then(|t| t.get(at.to_string()))
+                        .filter(|t| t["answer"] == waja_util::hash::sha256_hex(said.as_bytes()))
+                        .and_then(|t| t["ms"].as_u64());
+                    found.push(Item::Assistant {
+                        text: said.to_string(),
+                        worked_ms,
+                    });
+                }
+                if let Some(text) = crate::turns::progress(message) {
+                    found.push(Item::Assistant { text, worked_ms: None });
                 }
                 // the results behind it, each given to one call
                 let mut results: Vec<(&str, &str)> = Vec::new();

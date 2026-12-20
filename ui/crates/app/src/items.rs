@@ -1,5 +1,6 @@
 //! What was said and done in one chat, as a list in the order of the screen.
 
+use std::collections::BTreeMap;
 use std::ops::Deref;
 
 use waja_protocol::{self as protocol, StepState};
@@ -51,6 +52,10 @@ pub struct Items {
     /// The number of the next one.
     next: u64,
     reply: Reply,
+    /// First possible item of the current turn, independent of queued input.
+    start: u64,
+    /// First stable item number to number of rows before the final answer and elapsed time.
+    activities: BTreeMap<u64, (usize, Option<f64>)>,
 }
 
 /// How far the last [`Item::Assistant`] has come, while that still matters.
@@ -191,6 +196,52 @@ impl Items {
         self.reply = Reply::None;
     }
 
+    pub(crate) fn begin_turn(&mut self) {
+        self.start = self.next;
+    }
+
+    /// Only fold a completed run ending in an answer. In particular never hide a
+    /// user's intervening follow-up, a partial reply or an interrupted command.
+    pub(crate) fn finish_turn(&mut self, seconds: Option<f64>) {
+        let start = self.start;
+        self.start = self.next;
+        let Some(last) = self.all.iter().rposition(|item| {
+            !matches!(
+                item,
+                Item::User {
+                    state: Sent::Queued | Sent::Lost,
+                    ..
+                }
+            )
+        }) else {
+            return;
+        };
+        if !matches!(&self.all[last], Item::Assistant { whole: true, text } if !text.trim().is_empty()) {
+            return;
+        }
+        let mut first = last;
+        let mut tools = false;
+        while first > 0 && self.number(first - 1) >= start {
+            match &self.all[first - 1] {
+                Item::User { .. } => break,
+                Item::Step { .. } => tools = true,
+                Item::Assistant { .. } => {}
+            }
+            first -= 1;
+        }
+        if tools {
+            self.activities.insert(self.number(first), (last - first, seconds));
+        }
+    }
+
+    pub(crate) fn last_activity(&self) -> Option<u64> {
+        self.activities.last_key_value().map(|(id, _)| *id)
+    }
+
+    pub(crate) fn activity(&self, number: u64) -> Option<(usize, Option<f64>)> {
+        self.activities.get(&number).copied()
+    }
+
     // ---- its steps ----
 
     /// Takes in how a step stands. True when it begins one. A step is known by its number only while
@@ -322,8 +373,28 @@ impl Items {
         self.numbers.clear();
         let (end, rest): (Vec<Item>, Vec<Item>) = here.into_iter().partition(stays);
         let rest: Vec<Item> = rest.into_iter().filter(gone).collect();
-        let told = told.into_iter().map(|item| kept(item, way));
-        for item in rest.into_iter().chain(told).chain(end) {
+        self.activities.clear();
+        self.begin_turn();
+        for item in rest {
+            self.push(item);
+        }
+        for item in told {
+            // Older transcripts have no timings. Use message boundaries and
+            // display an untimed disclosure rather than guessing the duration.
+            if matches!(item, protocol::Item::User { .. }) {
+                self.finish_turn(None);
+            }
+            let elapsed = match &item {
+                protocol::Item::Assistant { worked_ms, .. } => *worked_ms,
+                _ => None,
+            };
+            self.push(kept(item, way));
+            if let Some(ms) = elapsed {
+                self.finish_turn(Some(ms as f64 / 1000.));
+            }
+        }
+        self.finish_turn(None);
+        for item in end {
             self.push(item);
         }
     }
@@ -368,7 +439,7 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             text,
             state: Sent::Read,
         },
-        protocol::Item::Assistant { text } => Item::Assistant { text, whole: true },
+        protocol::Item::Assistant { text, .. } => Item::Assistant { text, whole: true },
         protocol::Item::Step { tool, text, output } => Item::Step {
             id: 0,
             tool,

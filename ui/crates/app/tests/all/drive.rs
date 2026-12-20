@@ -288,7 +288,10 @@ pub fn transcript(id: &str, texts: &[&str]) -> String {
 pub fn kept(id: &str, lines: &[&str]) -> String {
     let piece = |line: &&str| match line.split_once(' ') {
         Some(("user", text)) => Item::User { text: text.into() },
-        Some(("said", text)) => Item::Assistant { text: text.into() },
+        Some(("said", text)) => Item::Assistant {
+            text: text.into(),
+            worked_ms: None,
+        },
         _ => panic!("user or said, not {line}"),
     };
     encode_query(&Query::Chat(Transcript {

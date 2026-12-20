@@ -48,7 +48,7 @@ pub struct Transcript {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     User { text: String },
-    Assistant { text: String },
+    Assistant { text: String, worked_ms: Option<u64> },
     Step { tool: String, text: String, output: String },
 }
 
@@ -153,6 +153,7 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
         },
         "assistant" => Item::Assistant {
             text: text(kind, o, "text")?,
+            worked_ms: o.get("worked_ms").and_then(Value::as_u64),
         },
         _ => Item::Step {
             tool: text(kind, o, "tool")?,
@@ -264,7 +265,13 @@ fn key_word(key: KeyState) -> &'static str {
 fn item_value(item: &Item) -> Value {
     let (kind, body) = match item {
         Item::User { text } => ("user", row(&[("text", text.as_str().into())])),
-        Item::Assistant { text } => ("assistant", row(&[("text", text.as_str().into())])),
+        Item::Assistant { text, worked_ms } => {
+            let mut body = row(&[("text", text.as_str().into())]);
+            if let Some(ms) = worked_ms {
+                body["worked_ms"] = (*ms).into();
+            }
+            ("assistant", body)
+        }
         Item::Step { tool, text, output } => (
             "step",
             row(&[

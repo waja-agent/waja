@@ -69,6 +69,10 @@ Run `ui/scripts/control-test.sh` on Apple silicon for the offline controller tes
 
 ### Chat workspace
 
+During multistep tasks the lead agent can send short updates alongside [live commands](ui/shots/window-progress-dark.png). Click a row to inspect commands, output and status. Waja distinguishes running steps, failures and requests for approval. Simple answers and requests for exact output can skip updates.
+
+When the agent finishes, [**Worked for …**](ui/shots/window-recap-dark.png) folds the activity above the final answer. Click it to [review the steps](ui/shots/window-log-dark.png). If you scrolled up to read, the activity stays open. Older conversations without timing data show **Work details**.
+
 In a wide window, choose [Agents](ui/shots/window-agents-dark.png) for one assistant or [Create team](ui/shots/window-team-dark.png) for a team. Add the task below the editable team line and press **Send**. The choice applies to this message. Removing the team line leaves an ordinary chat message. [Tools](ui/shots/window-abilities-dark.png) offers searchable prompt templates. The plus sign beside a template adds it to your favorites. Under **Appearance** you can change the theme and hide the chat wallpaper. Favorites and appearance choices last until the app quits.
 
 Open the [+ menu](ui/shots/window-add-dark.png) for quick prompts, pictures and files, or drop files onto the chat. Review the list and remove unwanted items before pressing Send. Waja reads up to 8 regular files on submission (8 MiB total, including up to 256 KiB of UTF-8 text). It sends text and PNG, JPEG, GIF or WebP images to the provider as part of the chat and keeps them in the conversation history. Images require a compatible model. Other binary files are referenced by local path, which the provider will see. Only attach material you intend to share.

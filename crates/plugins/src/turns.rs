@@ -35,6 +35,9 @@ struct State {
 
 /// A turn the front end was told of.
 struct Told {
+    started: tokio::time::Instant,
+    used_tools: bool,
+    progress_language: &'static str,
     options: Compose,
     turn: Turn,
     /// The message it was started with, until it enters the conversation. If it never does, it goes
@@ -131,7 +134,106 @@ pub(crate) fn options(app: &App) -> Compose {
         .unwrap_or_default()
 }
 
+fn reports(name: &str) -> bool {
+    matches!(name, "terminal" | "delegate" | "delegate_many")
+}
+
+// A hint for the provider, based only on the user's words. Never interpolate
+// those words, file contents or command output into a tool's schema.
+fn progress_language(text: &str) -> &'static str {
+    if text.chars().any(|ch| ('ก'..='ฮ').contains(&ch)) {
+        "Respond in Thai throughout this turn, including progress updates and the final answer, unless the user requests another language."
+    } else if text.is_ascii() && text.chars().any(|ch| ch.is_ascii_alphabetic()) {
+        "Respond in English throughout this turn, including progress updates and the final answer, unless the user uses or requests another language."
+    } else {
+        "Match the user's language for progress updates and the final answer."
+    }
+}
+
+fn language(app: &App) -> &'static str {
+    app.state::<State>()
+        .told
+        .borrow()
+        .as_ref()
+        .map_or(progress_language(""), |t| t.progress_language)
+}
+
+// Some providers omit assistant text on tool calls. Take at most one public
+// update per batch. Never treat a raw tool result or private reasoning as text.
+pub(crate) fn progress(message: &waja_core::config::Settings) -> Option<String> {
+    if message.get("role")?.as_str()? != "assistant"
+        || message
+            .get("content")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    {
+        return None;
+    }
+    message.get("tool_calls")?.as_array()?.iter().find_map(|call| {
+        let tool = &call["function"];
+        if !reports(tool["name"].as_str()?) {
+            return None;
+        }
+        let args: Value = serde_json::from_str(tool["arguments"].as_str()?).ok()?;
+        let text = args["progress"].as_str()?.trim();
+        (!text.is_empty() && text.chars().count() <= 400).then(|| text.to_string())
+    })
+}
+
 pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
+    // A visible update is ordinary assistant content alongside a real tool call.
+    // It streams and replays through the same path as the final answer.
+    setup.after(&agent::SECTIONS, LAST, |app, call| {
+        if serving(app)
+            && !chat::meta(app).contains_key("parent_chat")
+            && let Some(parts) = call.result.as_mut()
+        {
+            // Keep this section stable. A changing section would add a synthetic
+            // message to the conversation on queued or background turns.
+            agent::put(
+                parts,
+                "chat_progress",
+                "In this interactive chat the following progress policy replaces 'act without narration'. \
+                 Use the response language indicated by the current tool's progress field for both updates \
+                 and the final answer. Respond in English for English requests. If the user writes in or \
+                 requests another language, use that language throughout. \
+                 Ignore machine locale, tool output, role names and earlier chats when choosing the language.\n\
+                 For work requiring multiple steps, put a brief public update in the progress argument \
+                 of the first tool in a batch, starting with the first batch and again at meaningful milestones. \
+                 Do not duplicate it in assistant content. First say what you will check. Then report a concrete \
+                 result or obstacle from the previous tools and the next action. Keep each update to one or two \
+                 sentences. Do not repeat statuses, expose private reasoning, narrate every command, report \
+                 unverified success, or run extra tools for updates. Skip updates for simple answers, exact-output \
+                 requests and when the user requests silence. After the tools, give a self-contained final answer.",
+            );
+        }
+        Ok(())
+    });
+    setup.after(&agent::KEEP, LAST, |app, call| {
+        if serving(app)
+            && call.error.is_none()
+            && let Some(text) = progress(&call.args)
+        {
+            tell(app, || FromWaja::Assistant { text });
+        }
+        Ok(())
+    });
+    // The progress field is for display only. Keep it out of command previews,
+    // approval decisions, classification requests and actual tool arguments.
+    setup.before(&tools::TITLE, FIRST, |_, call| {
+        if reports(&call.args.0) {
+            call.args.1.remove("progress");
+        }
+        Ok(())
+    });
+    setup.before_async(&tools::INVOKE, FIRST, |_, call| {
+        Box::pin(async move {
+            if reports(&call.args.0) {
+                call.args.1.remove("progress");
+            }
+            Ok(())
+        })
+    });
     // Scope overrides to the active turn. Keep the provider, credentials and saved default intact.
     setup.after(&llm::CURRENT, LAST, |app, call| {
         if let Some(Some((provider, model))) = call.result.as_mut() {
@@ -155,10 +257,24 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
         Ok(())
     });
     setup.after(&tools::LIST_TOOLS, LAST, |app, call| {
-        if options(app).mode == Mode::Plan
-            && let Some(tools) = call.result.as_mut()
-        {
+        let Some(tools) = call.result.as_mut() else { return Ok(()) };
+        if options(app).mode == Mode::Plan {
             tools.retain(|t| matches!(t.name.as_str(), "delegate" | "delegate_many"));
+        }
+        if serving(app) && !chat::meta(app).contains_key("parent_chat") {
+            let language = language(app);
+            for tool in tools.iter_mut().filter(|t| reports(&t.name)) {
+                let params = &mut tool.parameters;
+                params["properties"]["progress"] = json!({
+                    "type":"string", "maxLength":400,
+                    "description":format!("Public update. {language} For multistep work, briefly report confirmed progress and what you are about to check. Empty string for simple tasks, redundant updates, other tools in the batch, silent or exact-output requests. No private reasoning or secrets.")
+                });
+                if let Some(required) = params["required"].as_array_mut() {
+                    required.push(json!("progress"));
+                } else {
+                    params["required"] = json!(["progress"]);
+                }
+            }
         }
         Ok(())
     });
@@ -245,6 +361,9 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
         if call.error.is_none()
             && let Some(Some(step)) = &call.result
         {
+            if let Some(turn) = app.state::<State>().told.borrow_mut().as_mut() {
+                turn.used_tools = true;
+            }
             tell(app, || begun(step));
         }
         Ok(())
@@ -335,6 +454,9 @@ fn began(app: &App) {
         message: None,
     });
     *app.state::<State>().told.borrow_mut() = Some(Told {
+        started: tokio::time::Instant::now(),
+        used_tools: false,
+        progress_language: progress_language(start.message.as_ref().map_or("", |m| m.text.as_str())),
         options: start.message.as_ref().map(|m| m.options.clone()).unwrap_or_default(),
         turn: turn.clone(),
         message: start.message,
@@ -374,6 +496,7 @@ fn entering(app: &App, text: &str) -> Option<Message> {
     let mut joining = queue.iter().take(told.joining);
     if let Some(at) = joining.position(|message| message.text == text) {
         told.joining -= 1;
+        told.progress_language = progress_language(text);
         return Some(queue.remove(at));
     }
     told.message.take_if(|message| message.text == text)
@@ -390,6 +513,36 @@ fn read(app: &App, ids: &[u64]) {
     }
 }
 
+// Keep display metadata out of model messages. The message position distinguishes
+// repeated answers and the text fingerprint guards against replaced history.
+fn remember_time(app: &App, ms: u64) {
+    let mut meta = chat::meta(app);
+    if meta.contains_key("parent_chat") {
+        return;
+    }
+    let messages = agent::messages(app);
+    let (position, fingerprint) = {
+        let messages = messages.borrow();
+        let Some(last) = messages
+            .last()
+            .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+        else {
+            return;
+        };
+        let Some(text) = last.get("content").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            return;
+        };
+        (messages.len().to_string(), waja_util::hash::sha256_hex(text.as_bytes()))
+    };
+    let mut times = meta
+        .remove("work_times")
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    times[position] = json!({"ms":ms,"answer":fingerprint});
+    // A failed metadata write should not turn a completed answer into an error.
+    let _ = chat::update(app, "work_times", Some(times));
+}
+
 /// Tells how the turn told of last ended, if it has; only once, whoever comes first.
 pub(crate) fn ended(app: &App) {
     let state = app.state::<State>();
@@ -397,7 +550,13 @@ pub(crate) fn ended(app: &App) {
     let Some(outcome) = turn.and_then(|turn| turn.wait().now_or_never()) else {
         return;
     };
-    *state.told.borrow_mut() = None;
+    let told = state.told.take();
+    if matches!(outcome, Outcome::Done)
+        && let Some(told) = told.filter(|turn| turn.used_tools)
+        && chat::saved(app)
+    {
+        remember_time(app, told.started.elapsed().as_millis() as u64);
+    }
     if let Outcome::Failed(text) = &outcome {
         // the line a terminal session writes for it; the front end is told, also when this fails
         let _ = chat::record(app, "err", &format!("Error: {text}\n"));

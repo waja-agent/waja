@@ -706,6 +706,70 @@ fn two_turns_in_one_program() {
 }
 
 #[test]
+fn public_progress_precedes_the_batch_and_is_not_a_command() {
+    let t = wired(vec![
+        chat_tool_calls(&[
+            ("a", "terminal", r#"{"command":"pwd","progress":"กำลังตรวจโฟลเดอร์"}"#),
+            ("b", "terminal", r#"{"command":"ls","progress":"second update"}"#),
+        ]),
+        chat_tool_calls(&[("c", "terminal", r#"{"command":"pwd","progress":"Checking again"}"#)]),
+        chat_text("finished"),
+    ]);
+    shell_ready(&t);
+    front(&t, async |wire| wire.turn("check").await);
+    let sent = t.app.state::<Wire>().sent();
+    let visible: Vec<_> = sent
+        .iter()
+        .filter_map(|event| match event {
+            FromWaja::Assistant { text } => Some(text.as_str()),
+            FromWaja::Step(step) if step.state == StepState::Running => step.text.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        visible,
+        ["กำลังตรวจโฟลเดอร์", "pwd", "ls", "Checking again", "pwd", "finished"]
+    );
+    let count = agent::messages(&t.app).borrow().len();
+    assert!(chat::meta(&t.app)["work_times"][count.to_string()]["ms"].is_u64());
+    let body = t.model.requests()[0].body.clone().unwrap();
+    assert!(
+        body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<chat_progress>")
+    );
+    assert!(
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["function"]["name"] == "terminal"
+                && tool["function"]["parameters"]["properties"]["progress"]["type"] == "string")
+    );
+}
+
+#[test]
+fn public_updates_follow_the_current_request_without_copying_it_into_the_schema() {
+    let t = wired(vec![chat_text("done"), chat_text("เสร็จ")]);
+    shell_ready(&t);
+    front(&t, async |wire| {
+        wire.turn("Check the saffron project").await;
+        wire.turn("ตรวจโปรเจกต์ saffron อีกครั้ง").await;
+    });
+    for (request, language) in t.model.requests().iter().zip(["English", "Thai"]) {
+        let tools = request.body.as_ref().unwrap()["tools"].as_array().unwrap();
+        let tool = tools.iter().find(|t| t["function"]["name"] == "terminal").unwrap();
+        let description = tool["function"]["parameters"]["properties"]["progress"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(description.contains(language), "{description}");
+        assert!(!description.contains("saffron"));
+    }
+    t.model.assert_exhausted();
+}
+
+#[test]
 fn the_shell_is_kept_between_turns() {
     let t = wired(vec![
         chat_tool_calls(&[("c1", "terminal", r#"{"command":"cd src"}"#)]),

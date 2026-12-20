@@ -48,6 +48,9 @@ pub struct Screen {
     pub(super) field: Field,
     /// Whether the end of the conversation is seen.
     pub(super) at_end: bool,
+    /// Completed activity logs are collapsed independently of the underlying commands.
+    pub(super) open_activity: BTreeSet<(Slot, u64)>,
+    pub(super) elapsed: Option<u64>,
     /// The steps that are unfolded: each group by its chat and the number of its first step.
     pub(super) unfolded: BTreeSet<(Slot, u64)>,
     /// Individual disclosures inside an expanded group, keyed by stable item number.
@@ -80,6 +83,10 @@ pub struct Screen {
 pub trait Host: Any {
     fn on(&mut self, shell: &mut Shell, event: Event, tx: &mut Tx);
 
+    /// Seconds on the same monotonic clock as shell events, while visible.
+    fn visible_time(&self) -> Option<f64> {
+        None
+    }
     /// The user wants an app that could not be used to be tried again.
     fn tries_again(&mut self) {}
     fn voice(&mut self, _: &mut super::voice::Voice, _: super::voice::Control) {}
@@ -190,6 +197,9 @@ pub const SCENES: &[Scene] = &[
     ("window-link", scenes::link),
     ("window-steps", scenes::steps),
     ("window-works", scenes::works),
+    ("window-progress", |s| scenes::timeline(s, false, true)),
+    ("window-recap", |s| scenes::timeline(s, true, false)),
+    ("window-log", |s| scenes::timeline(s, true, true)),
     ("window-asks", scenes::asks),
     ("window-asks-secret", scenes::asks_secret),
     ("window-died", scenes::died),
@@ -268,6 +278,8 @@ impl Screen {
             home,
             field: Field::default(),
             at_end: true,
+            open_activity: BTreeSet::new(),
+            elapsed: None,
             unfolded: BTreeSet::new(),
             open_steps: BTreeSet::new(),
             row_is_seen: false,
@@ -330,12 +342,22 @@ impl Screen {
             self.studio.composer = None;
             self.lists = false;
         }
+        // Finishing a turn must not remove the history someone scrolled up to read.
+        let reading = done
+            .filter(|slot| !self.at_end && self.shell.shown() == Some(*slot))
+            .and_then(|slot| self.shell.chat(slot).map(|c| (slot, c.items.last_activity())));
         let (stage, by_user) = (self.stage(), matches!(event, Event::User(_)));
         let (page, shown, row) = (self.shell.page(), self.shell.shown(), side::shown_row(self));
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
         }
         self.look.set_language(self.shell.settings().language);
+        if let Some((slot, previous)) = reading
+            && let Some(first) = self.shell.chat(slot).and_then(|c| c.items.last_activity())
+            && previous != Some(first)
+        {
+            self.open_activity.insert((slot, first));
+        }
         if let Some(slot) = done
             && self.voice.settings.reply
             && !self.voice.active()
@@ -363,6 +385,7 @@ impl Screen {
             tx.scroll_into_view_in("chats-view", key);
         }
         let shell = &self.shell;
+        self.open_activity.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.open_steps.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.unfolded.retain(|(slot, _)| shell.chat(*slot).is_some());
         if let Some((slot, news, failed)) = from
@@ -447,7 +470,10 @@ impl Screen {
     /// How many groups of steps and how many buttons it keeps something about, for the tests.
     #[doc(hidden)]
     pub fn remembers(&self) -> (usize, usize) {
-        (self.unfolded.len() + self.open_steps.len(), self.still.count())
+        (
+            self.open_activity.len() + self.unfolded.len() + self.open_steps.len(),
+            self.still.count(),
+        )
     }
 
     /// Opens an address. Whoever sees it has been shown where it leads. A screen reader says only the
@@ -649,7 +675,21 @@ impl Knows for Screen {
 /// Rune calls it at the beginning of each frame. Whoever sets another one calls this from there.
 pub fn poll(s: &mut Screen, _: f64, tx: &mut Tx) -> bool {
     s.look(tx);
-    false // nothing looks different by it
+    if s.host.is_none() {
+        return false;
+    }
+    let elapsed = s.shell.shown().and_then(|slot| {
+        if s.shell.page() != Page::Chat || s.studio.page.is_some() || s.voice.open || s.lists {
+            return None;
+        }
+        let crate::chat::Work::Busy { since, .. } = s.shell.chat(slot)?.work else {
+            return None;
+        };
+        let seconds = (s.host.as_ref()?.visible_time()? - since).max(0.);
+        tx.wake_at(tx.clock() + 1. - seconds.fract());
+        Some(seconds as u64)
+    });
+    std::mem::replace(&mut s.elapsed, elapsed) != elapsed
 }
 
 /// The keys that nothing in the window has taken.

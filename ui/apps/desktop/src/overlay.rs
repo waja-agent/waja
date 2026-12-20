@@ -444,7 +444,7 @@ fn shortcut(s: &mut Screen) {
 
 /// Rune calls it at the time that was asked for, and when the window is drawn.
 fn poll(s: &mut Screen, clock: f64, tx: &mut Tx) -> bool {
-    window::poll(s, clock, tx);
+    let elapsed_changed = window::poll(s, clock, tx);
     let Some((shell, glass)) = glass(s) else {
         return false;
     };
@@ -452,7 +452,7 @@ fn poll(s: &mut Screen, clock: f64, tx: &mut Tx) -> bool {
     let all = glass.desk.due(shell, now);
     let due = !all.is_empty();
     glass.does(all, tx); // and waits again, also when this was a moment too early
-    s.catches_up() || due
+    s.catches_up() || due || elapsed_changed
 }
 
 pub(crate) fn listen(s: &mut Screen, tx: &mut Tx, hold: bool) {
@@ -503,6 +503,9 @@ pub(crate) fn heard(app: &AppHandle<Screen>, generation: u64, event: serde_json:
 }
 
 impl Host for Glass {
+    fn visible_time(&self) -> Option<f64> {
+        self.app.is_visible().then(|| self.time())
+    }
     fn voice(&mut self, v: &mut Voice, action: Control) {
         if let Some(audio) = &mut self.audio {
             audio.control(&self.app, v, action);

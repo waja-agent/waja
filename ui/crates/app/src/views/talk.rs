@@ -1,5 +1,7 @@
 //! What was said and done in a chat, as rows. Only those that are seen are drawn.
 
+mod activity;
+
 use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
@@ -37,6 +39,12 @@ const WORDS: f32 = 120.0;
 enum Row {
     User(usize),
     Answer(usize),
+    Activity {
+        first: u64,
+        range: Range<usize>,
+        seconds: Option<f64>,
+        open: bool,
+    },
     /// Steps that follow one another, with the number of the first. Unfolded, each has a row of its own.
     Steps {
         steps: Range<usize>,
@@ -66,6 +74,23 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
     let mut n = 0;
     while n < items.len() {
         let number = items.number(n);
+        if let Some((length, seconds)) = items.activity(number) {
+            let open = s.open_activity.contains(&(chat.slot, number));
+            let range = n..n + length;
+            add(
+                format!("activity-{number}"),
+                Row::Activity {
+                    first: number,
+                    range,
+                    seconds,
+                    open,
+                },
+            );
+            if !open {
+                n += length; // Keep the final answer as an independent, stable row.
+                continue;
+            }
+        }
         match &items[n] {
             Item::User { .. } => add(format!("user-{number}"), Row::User(n)),
             Item::Assistant { .. } => add(format!("answer-{number}"), Row::Answer(n)),
@@ -127,8 +152,14 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
                 .and_then(|chat| draw(s, chat, look, &lines[n], deepest));
             let gap = match lines[n].row {
                 Row::Step(_) | Row::Steps { open: true, .. } => 0.,
-                Row::Steps { open: false, .. } => 8.,
-                _ => 12.,
+                Row::Steps { open: false, .. }
+                    if matches!(lines.get(n + 1).map(|line| &line.row), Some(Row::Steps { .. })) =>
+                {
+                    5.
+                }
+                Row::User(_) => 24.,
+                Row::Activity { .. } | Row::Steps { .. } => 10.,
+                _ => 15.,
             };
             el().w_full().px(room).pb(gap).children(what)
         },
@@ -156,11 +187,18 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
         })
         .child(rows);
     let to_end = (!s.at_end).then(|| {
-        let button = parts::button(on, Kind::First, lang.text(words::TO_END))
-            .small()
-            .icon(&icons::DOWN)
+        let button = el()
+            .role("button")
+            .label(lang.text(words::TO_END))
+            .focusable(true)
+            .size(34., 34.)
+            .radius(17.)
+            .border(1., on.line)
+            .fill(on.paper)
+            .hover_fill(on.touched(on.paper))
+            .center()
             .on_press(move |_: &mut Screen, tx: &mut Tx| tx.scroll_to_bottom(log(slot)))
-            .build();
+            .child(parts::icon(&icons::DOWN, on.ink));
         row().key("to-end").justify_center().child(button)
     });
     // it lies over what is read, and never over an answer: that would look as if it took a press
@@ -194,12 +232,18 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
             Item::Assistant { text, whole } => answer(on, &line.key, &shallow(text, deepest), !whole && chat.works()),
             _ => return None,
         },
+        Row::Activity {
+            first,
+            range,
+            seconds,
+            open,
+        } => activity::summary(on, (chat.slot, *first), chat.items.get(range.clone())?, *seconds, *open),
         Row::Steps { steps, first, open } => {
             let steps = chat.items.get(steps.clone())?;
-            fold(on, chat, *first, steps, *open)
+            activity::fold(on, chat, *first, steps, *open)
         }
         Row::Step(n) => step(s, on, &line.key, chat, *n)?,
-        Row::Working => working(chat, on),
+        Row::Working => working(chat, on, s.elapsed),
         Row::Trust => chat::trust(s, look, chat),
         Row::Question(ask) => asks(
             s,
@@ -210,7 +254,7 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
     })
 }
 
-fn working(chat: &Chat, on: &Ground) -> El {
+fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>) -> El {
     let lang = on.lang;
     let slot = chat.slot;
     let waits = matches!(&chat.work, Work::Busy { waiting: Some(_), .. });
@@ -286,13 +330,21 @@ fn working(chat: &Chat, on: &Ground) -> El {
             .child(small(label, on.mute))
             .child(rune::icon(if team { &super::dashboard::ICON } else { &icons::GROW }, 14.).color(on.mute))
     });
-    let doing = small(parts::honest(&status.chars().take(400).collect::<String>()), on.ink).shrink();
+    let doing = text(parts::honest(&status.chars().take(400).collect::<String>()))
+        .font(look::TEXT)
+        .color(on.mute)
+        .shrink();
+    let duration = elapsed
+        .filter(|secs| *secs >= 1 && !waits && !card::waits(chat))
+        .map(|secs| small(format!("{}:{:02}", secs / 60, secs % 60), on.mute));
     row()
         .w_full()
         .gap(10.)
         .items_center()
         .min_h(36.)
+        .child(parts::icon(&icons::RUNNING, on.mute))
         .child(if waits { doing.max_lines(3) } else { doing.truncate() })
+        .children(duration)
         .children(action)
 }
 
@@ -316,15 +368,10 @@ fn user(on: &Ground, slot: Slot, id: u64, says: &str, state: Sent) -> El {
         } else {
             on.kit.selection()
         });
-    let bubble = col()
-        .max_w_full()
-        .px(16.0)
-        .py(9.0)
-        .corners([20.0, 20.0, 4.0, 20.0])
-        .child(words);
+    let bubble = col().max_w_full().px(16.0).py(9.0).radius(20.0).child(words);
     let bubble = match state {
         Sent::Queued => bubble.border(1.0, on.mute).border_dash(4.0, 4.0),
-        Sent::Read => bubble.fill(on.field),
+        Sent::Read => bubble.fill(look::toward(on.paper, on.ink, 0.16)),
         Sent::Lost => bubble.border(1.0, on.bad),
     };
     let below = match state {
@@ -347,7 +394,12 @@ fn user(on: &Ground, slot: Slot, id: u64, says: &str, state: Sent) -> El {
             Some(row().gap(10.0).items_center().child(lost).child(again))
         }
     };
-    let said = col().max_w_frac(0.8).gap(4.0).items_end().child(bubble).children(below);
+    let said = col()
+        .max_w_frac(0.72)
+        .gap(4.0)
+        .items_end()
+        .child(bubble)
+        .children(below);
     row().w_full().justify_end().child(said)
 }
 
@@ -378,53 +430,6 @@ fn answer(on: &Ground, key: &str, says: &str, comes: bool) -> El {
 }
 
 // ---- what was done ----
-
-fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: bool) -> El {
-    let lang = on.lang;
-    let group = (chat.slot, first);
-    let count = |wanted: StepState| {
-        let same = |item: &&Item| matches!(item, Item::Step { state, .. } if *state == wanted);
-        steps.iter().filter(same).count()
-    };
-    let (failed, goes_on) = (count(StepState::Failed), count(StepState::Open));
-    let waits = steps.iter().filter(|step| waits(chat, step)).count();
-    let more = [
-        (waits > 0).then(|| small(lang.text(words::STEP_WAITS), on.ink)),
-        (count(StepState::Running) > waits).then(|| small(lang.text(words::STEP_RUNS), on.ink)),
-        (failed > 0).then(|| small(lang.steps_failed(failed), on.bad)),
-        (goes_on > 0).then(|| small(lang.steps_open(goes_on), on.ink)),
-    ];
-    let shell = steps
-        .iter()
-        .all(|item| matches!(item, Item::Step { tool, .. } if tool == "terminal"));
-    let label = if shell {
-        lang.commands(steps.len())
-    } else {
-        lang.steps(steps.len())
-    };
-    let row = row()
-        .role("button")
-        .expanded(open)
-        .min_h(32.0)
-        .pl(2.0)
-        .pr(10.0)
-        .gap(6.0)
-        .items_center()
-        .radius(look::radius::ROW)
-        .fill(on.paper)
-        .hover_fill(on.touched(on.paper))
-        .press_fill(on.pressed(on.paper))
-        .focusable(true)
-        .on_press(move |s: &mut Screen| {
-            if !s.unfolded.remove(&group) {
-                s.unfolded.insert(group);
-            }
-        })
-        .child(small(label, on.ink))
-        .child(rune::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, 13.).color(on.mute))
-        .children(more.into_iter().flatten().map(|more| more.ml(4.0)));
-    el().w_full().items_start().child(row)
-}
 
 /// Whether a step has begun only to ask whether it may run.
 fn waits(chat: &Chat, step: &Item) -> bool {

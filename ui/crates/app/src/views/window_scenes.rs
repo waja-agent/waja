@@ -253,6 +253,7 @@ pub fn steps(s: &mut Screen) {
         let is_step = |item: &Item| matches!(item, Item::Step { id: 1, .. });
         Some(chat.items.number(chat.items.iter().position(is_step)?))
     });
+    p.s.open_activity.extend(last.map(|number| (slot, number)));
     p.s.unfolded.extend(last.map(|number| (slot, number)));
 }
 
@@ -269,6 +270,42 @@ pub fn team(s: &mut Screen) {
         {"assistant":{"text":"พบไฟล์ยอดขายเดือนธันวาคมแล้วครับ ต้องการเทียบกับเดือนก่อนด้วยไหมครับ"}}
         {"done":{}}"#,
     );
+    p.s.voice.available = true;
+}
+
+pub fn timeline(s: &mut Screen, done: bool, expanded: bool) {
+    let mut p = begin(s, vec![kept("c1", "สรุปยอดเดือนเมษายน", FOLDER, false)]);
+    p.pick("c1", "");
+    p.send("ตรวจยอดเดือนเมษายนจากไฟล์ในโปรเจกต์ แล้วสรุปให้หน่อยว่าเกินเป้าเท่าไร");
+    p.says(
+        r#"{"session":{"id":"c1","protocol":2,"features":["approve","queue"]}}
+          {"turn":{"why":"message"}}
+          {"assistant":{"text":"ผมจะเริ่มจากอ่านไฟล์ index.txt เพื่อดูว่าเก็บยอดขายของเดือนเมษายนไว้ที่ไหนครับ"}}
+          {"step":{"id":1,"state":"running","tool":"terminal","text":"cat index.txt"}}
+          {"step":{"id":1,"state":"ok","took":0.2,"output":"Data file = april.txt"}}
+          {"assistant":{"text":"พบไฟล์ april.txt แล้วครับ ผมจะตรวจยอดแต่ละวันและหาไฟล์เป้าหมายที่ใช้อ้างอิง"}}
+          {"step":{"id":2,"state":"running","tool":"terminal","text":"cat april.txt"}}
+          {"step":{"id":2,"state":"ok","took":0.3,"output":"35, 8, 12. Target file = targets.txt"}}
+          {"assistant":{"text":"ยอดทั้งสามวันรวมได้ **55 หน่วย** ครับ ตอนนี้กำลังเทียบกับเป้าใน targets.txt"}}
+          {"step":{"id":3,"state":"running","tool":"terminal","text":"cat targets.txt"}}"#,
+    );
+    if done {
+        p.says(r#"{"step":{"id":3,"state":"ok","took":0.3,"output":"50"}}
+            {"assistant":{"text":"เดือนเมษายนทำได้ **55 หน่วย** เกินเป้า 5 หน่วย หรือ 10% \n\n| ยอดรวม | เป้าหมาย | ส่วนต่าง |\n| --- | --- | --- |\n| 55 | 50 | +5 |"}}"#);
+        p.s.shell.on(
+            Event::Incoming {
+                slot: p.slot,
+                what: Incoming::Message(waja_protocol::FromWaja::Done {}),
+            },
+            12.,
+        );
+        if expanded {
+            let items = &p.s.shell.chat(p.slot).unwrap().items;
+            p.s.open_activity.insert((p.slot, items.number(1)));
+        }
+    } else {
+        p.s.elapsed = Some(9);
+    }
     p.s.voice.available = true;
 }
 

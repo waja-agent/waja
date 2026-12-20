@@ -167,7 +167,10 @@
         { "required": ["user"], "properties": { "user": {
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["assistant"], "properties": { "assistant": {
-          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+          "type": "object", "required": ["text"], "properties": {
+            "text": { "type": "string" },
+            "worked_ms": { "type": "integer", "description": "Elapsed time in nonnegative milliseconds of the completed tool-using turn ending in this answer, when recorded." }
+          } } } },
         { "required": ["step"], "properties": { "step": {
           "type": "object", "required": ["tool", "text", "output"],
           "properties": {

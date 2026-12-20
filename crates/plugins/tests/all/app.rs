@@ -189,7 +189,10 @@ fn said_user(text: &str) -> Item {
 }
 
 fn said_assistant(text: &str) -> Item {
-    Item::Assistant { text: text.into() }
+    Item::Assistant {
+        text: text.into(),
+        worked_ms: None,
+    }
 }
 
 fn step(tool: &str, text: &str, output: &str) -> Item {
@@ -316,6 +319,53 @@ fn a_chat_without_a_title_is_known_by_its_last_input() {
     };
     assert_eq!((chat.title.as_str(), chat.cwd.as_str()), ("two", "/work"));
     assert_eq!(chat.items, []);
+}
+
+#[test]
+fn progress_and_elapsed_time_replay_once_without_relabeling_tool_calls() {
+    let world = World::new();
+    let all = [
+        user("check"),
+        calling(
+            "",
+            &[(
+                "a",
+                "terminal",
+                json!({"command":"pwd","progress":"Checking the folder"}),
+            )],
+        ),
+        result("a", "/work"),
+        calling(
+            "Reading files",
+            &[("b", "terminal", json!({"command":"ls","progress":"duplicate"}))],
+        ),
+        result("b", "one"),
+        assistant("done"),
+    ];
+    let times =
+        json!({"4":{"ms":4,"answer":"unrelated"},"6":{"ms":1574,"answer":waja_util::hash::sha256_hex(b"done")}});
+    save_chat(
+        &world,
+        "activity",
+        json!({"work_times":times}),
+        &["check"],
+        Some(&all),
+        1_700_000_000,
+    );
+    assert_eq!(
+        items(&query(&world, "chat activity")),
+        [
+            said_user("check"),
+            said_assistant("Checking the folder"),
+            step("terminal", "pwd", "/work"),
+            said_assistant("Reading files"),
+            step("terminal", "ls", "one"),
+            Item::Assistant {
+                text: "done".into(),
+                worked_ms: Some(1574)
+            }
+        ]
+    );
 }
 
 #[test]
