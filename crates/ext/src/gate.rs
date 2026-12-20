@@ -9,6 +9,7 @@
 //! to the shell that the next command runs in.
 
 mod disk;
+pub(crate) use disk::hide_protected_totals;
 mod fallback;
 mod modes;
 mod project_script;
@@ -1272,11 +1273,32 @@ fn parse_commands(text: &str, storage_paths: bool) -> Option<Vec<Command<'_>>> {
             let (end, behind) = rest.split_at(if double { 2 } else { 1 });
             if !" \t".contains(first) {
                 let command = commands.last_mut()?;
+                // A newline after a separator in a multiline scan does not
+                // start another pipeline or detach the preceding filter.
+                if storage_paths && first == '\n' && command.words.is_empty() {
+                    rest = behind;
+                    continue;
+                }
                 command.end = end;
                 command.behind = text.len() - behind.len();
                 commands.push(Command::default());
             }
             rest = behind;
+            continue;
+        }
+        // In the storage grammar only, a standalone escaped parenthesis
+        // belongs to find's expression. Never interpret it as a shell group.
+        if storage_paths
+            && matches!(rest.as_bytes(), [b'\\', b'(' | b')', ..])
+            && rest[2..].chars().next().is_none_or(ends)
+            && commands.last()?.words.first()?.text.rsplit('/').next() == Some("find")
+        {
+            commands.last_mut()?.words.push(Word {
+                text: rest[1..2].to_owned(),
+                quoted: 0,
+                single_quoted: false,
+            });
+            rest = &rest[2..];
             continue;
         }
         let boundary = |c| ends(c) || "'\"".contains(c);

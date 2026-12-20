@@ -98,11 +98,21 @@ fn argument(test: &str, word: &Word) -> Option<String> {
     valid.then(|| quote(s))
 }
 
-pub(super) fn render(args: &[Word], cwd: &Path, home: Option<&str>) -> Option<String> {
+/// Each literal root becomes a separate find invocation. Keep predicates
+/// together: splitting an OR across traversals changes -prune and ordering.
+pub(super) struct Search {
+    pub(super) roots: Vec<String>,
+    pub(super) grouped: bool,
+    expression: Vec<String>,
+    prints: bool,
+    named: bool,
+}
+
+pub(super) fn plan(args: &[Word], cwd: &Path, home: Option<&str>) -> Option<Search> {
     let mut words = args.iter().peekable();
     words.next_if(|w| w.text == "-P");
     let mut roots = Vec::new();
-    while let Some(root) = words.next_if(|w| !w.text.starts_with(['-', '!'])) {
+    while let Some(root) = words.next_if(|w| !w.text.starts_with(['-', '!', '(', ')'])) {
         roots.push(literal_path(root, cwd, home)?.0);
     }
     if roots.is_empty() {
@@ -110,35 +120,89 @@ pub(super) fn render(args: &[Word], cwd: &Path, home: Option<&str>) -> Option<St
     }
     let mut expr = Vec::new();
     let mut prints = false;
+    let mut named = false;
+    let mut depth = 0usize;
+    let mut grouped = false;
+    // Adjacent tests imply AND. A closing group or binary operator
+    // needs a complete test on its left, including after nested groups.
+    let mut complete = false;
     while let Some(word) = words.next() {
         let test = word.text.as_str();
-        match test {
-            "-print" => prints = true,
-            "-newer" => {
-                let (path, _) = literal_path(words.next()?, cwd, home)?;
-                expr.push(format!("-newer {path}"));
-                continue;
+        let piece = match test {
+            "(" => {
+                grouped = true;
+                depth += 1;
+                complete = false;
+                quote(test)
             }
-            "-empty" | "-xdev" | "-prune" | "-not" | "!" | "-and" | "-a" | "-or" | "-o" => {}
+            ")" => {
+                if !complete {
+                    return None;
+                }
+                depth = depth.checked_sub(1)?;
+                quote(test)
+            }
+            "-and" | "-a" | "-or" | "-o" | "-not" | "!" => {
+                if !complete && !matches!(test, "-not" | "!") {
+                    return None;
+                }
+                complete = false;
+                quote(test)
+            }
             _ => {
-                let value = argument(test, words.next()?)?;
-                expr.push(format!("{test} {value}"));
-                continue;
+                complete = true;
+                named |= matches!(test, "-name" | "-iname");
+                match test {
+                    "-print" => {
+                        prints = true;
+                        quote(test)
+                    }
+                    "-newer" => {
+                        let (path, _) = literal_path(words.next()?, cwd, home)?;
+                        format!("-newer {path}")
+                    }
+                    "-empty" | "-xdev" | "-prune" => quote(test),
+                    _ => format!("{test} {}", argument(test, words.next()?)?),
+                }
             }
+        };
+        expr.push(piece);
+    }
+    if depth != 0 || !expr.is_empty() && !complete {
+        return None;
+    }
+    Some(Search {
+        roots,
+        grouped,
+        expression: expr,
+        prints,
+        named,
+    })
+}
+
+impl Search {
+    pub(super) fn render(&self, size_matches: bool) -> Option<String> {
+        let omit = OMIT
+            .iter()
+            .map(|pattern| format!("-iname {}", quote(pattern)))
+            .collect::<Vec<_>>()
+            .join(" -o ");
+        let mut cmd = format!(
+            "search_roots {} {} '(' {omit} ')' -prune -o",
+            self.roots.len(),
+            self.roots.join(" ")
+        );
+        if !self.expression.is_empty() {
+            cmd.push_str(&format!(" '(' {} ')'", self.expression.join(" ")));
         }
-        expr.push(quote(test));
+        if size_matches {
+            if self.prints || !self.named {
+                return None;
+            }
+            cmd.push_str(" -print0 | measure_matches");
+        } else if !self.prints {
+            cmd.push_str(" -print");
+        }
+        Some(cmd)
     }
-    let omit = OMIT
-        .iter()
-        .map(|pattern| format!("-iname {}", quote(pattern)))
-        .collect::<Vec<_>>()
-        .join(" -o ");
-    let mut cmd = format!("find -P {} '(' {omit} ')' -prune -o", roots.join(" "));
-    if !expr.is_empty() {
-        cmd.push_str(&format!(" '(' {} ')'", expr.join(" ")));
-    }
-    if !prints {
-        cmd.push_str(" -print");
-    }
-    Some(cmd)
 }

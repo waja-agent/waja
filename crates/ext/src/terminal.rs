@@ -446,11 +446,14 @@ async fn interrupted(shell: &Shell) -> Result<ToolResult> {
 /// Both foreground waits and background notifications consume the same status.
 /// Trust the prompt exit code only for the gate's validated storage wrapper.
 pub(crate) fn told(session: &Session, followed: Followed) -> ToolResult {
+    let mut text = followed.text;
+    if session.storage_scan.get() {
+        gate::hide_protected_totals(&mut text);
+    }
     let partial = followed.ok.is_some()
         && session.storage_scan.replace(false)
         && followed.ok == Some(false)
         && session.shell.status() == "79";
-    let mut text = followed.text;
     if partial && let Some(body) = text.strip_suffix("[exit code 79]") {
         text.truncate(body.trim_end().len());
         if text.is_empty() {

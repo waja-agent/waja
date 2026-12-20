@@ -10,18 +10,22 @@ pub(super) const GUIDE: &str = concat!(
     "Start with df -h / ~ for volume totals. Then run du -sh -- ~/* ~/.[!.]* 2>/dev/null | sort -hr | head -25. ",
     "Treat ~ as the current home, regardless of size. Never enumerate accounts or infer a different home from /Users or /home. ",
     "For general checks, use df for the whole machine and scan within ~. Inspect other locations only when requested. ",
-    "For follow-ups, inspect only relevant measured directories, one per call. Prefer short, focused checks. ",
+    "For follow-ups, use exact paths returned by the scan or supplied by the user. Do not guess paths or shorten their prefixes. ",
     "Do not target credential stores or protected settings such as .ssh, .aws, .docker, .claude, .waja or Keychains. ",
-    "If a directory is denied, leave it out of subsequent calls. Continue with unrelated folders and report the gap. ",
+    "Protected totals are unavailable for further inspection. If a directory is denied, leave it out of subsequent calls. Continue with unrelated folders and report the gap. ",
     "To list entries use find ~ -mindepth 1 -maxdepth 2 -type d 2>/dev/null | head -20. ",
     "For large files use find ~ -type f -size +100M 2>/dev/null | head -20. ",
+    "Before running find, map each requested condition to ALL its roots and depth limits. Send one read-only terminal call per independent search. ",
+    "For identical conditions on multiple roots, put all roots before the tests in one find. Waja searches them separately. ",
+    "Keep alternatives sharing -prune or a result limit together. Verify coverage of every root and condition before answering. ",
+    r"For example, find . -maxdepth 5 -type d \( -name dist -o -name build -o -name .next \) -prune 2>/dev/null | head -20. ",
     "Use literal search roots and quoted name patterns. For a folder breakdown use du -sh -- ~/Downloads/* 2>/dev/null | sort -hr | head -10. ",
-    "Do not use ls, loops, scripts, substitutions, -exec, file reads or writes for these checks. ",
+    "Do not use ls, loops, scripts, substitutions, xargs, -exec, file reads or writes. Inspect find results before measuring a few exact matches with du -sh --. ",
     "Run one scan at a time in the foreground and wait on the same session until it finishes. ",
     "A Partial disk check has usable rows. It already skipped inaccessible or missing paths. ",
     "Do not retry these paths or ask for more access. Use the measured rows to finish the task, ",
     "report the limitation, and use a separate narrower scan only if needed. Do not restart the full scan. ",
-    "Report only measured sizes and distinguish volume totals from inspected folders. ",
+    "For general cleanup advice, finish as soon as the largest folders and a few actionable candidates are measured. Do not inventory every project. Report only measured sizes and distinguish volume totals from inspected folders. ",
     "Suggest candidates for review and never delete anything on an inspection request.",
 );
 
@@ -152,14 +156,33 @@ fn measure(program: &str, args: &[Word]) -> Option<(String, &'static str)> {
     Some((command, kind))
 }
 
+fn checked_redirect(text: &str, part: &super::Command<'_>, start: &mut usize) -> Option<&'static str> {
+    let end = if part.end.is_empty() {
+        text.len()
+    } else {
+        part.behind - part.end.len()
+    };
+    let raw = text[*start..end].trim();
+    *start = part.behind;
+    let redirect = [" 2>/dev/null", " 2>&1"]
+        .into_iter()
+        .find(|suffix| raw.ends_with(suffix))
+        .unwrap_or("");
+    if raw[..raw.len() - redirect.len()].contains(['>', '<']) || !matches!(part.end, "" | "&&" | "|" | ";" | "\n") {
+        return None;
+    }
+    Some(redirect)
+}
+
 /// Keep the regular terminal, timers, output, cancellation and session lock.
 /// Rebuild the accepted pipeline in a clean child shell so cd, inherited
 /// functions, PATH and shell variables cannot change its meaning or leak out.
 pub(super) fn read_only(command: &str, home: Option<&str>, cwd: &Path, review: bool) -> Option<String> {
-    if command.len() > 8192
-        || !(requested(command) || review && command.contains("find"))
-        || command.contains(['\r', '\0', '`'])
-    {
+    if command.len() > 8192 || command.contains(['\r', '\0', '`']) {
+        return None;
+    }
+    let storage = requested(command);
+    if !storage && !command.contains("find") {
         return None;
     }
     let text = command.trim();
@@ -171,17 +194,21 @@ pub(super) fn read_only(command: &str, home: Option<&str>, cwd: &Path, review: b
         .unwrap_or(text)
         .trim();
     let parts = parse_commands(text, true)?;
-    if parts.len() > 32 {
+    const MAX_STAGES: usize = 32;
+    if parts.len() > MAX_STAGES {
         return None;
     }
     let home = home.filter(|path| path.starts_with('/'));
     let mut cwd = cwd.to_path_buf();
     let mut measured = false;
+    let mut searches = 0;
+    let mut grouped = false;
     let mut piped = false;
     let mut script = String::from(include_str!("disk/scan.sh"));
     let mut report = None;
     let mut start = 0;
-    for (index, part) in parts.iter().enumerate() {
+    let mut parts = parts.iter().peekable();
+    while let Some(mut part) = parts.next() {
         if part.words.iter().any(|word| word.text.contains('\\')) {
             return None;
         }
@@ -191,25 +218,28 @@ pub(super) fn read_only(command: &str, home: Option<&str>, cwd: &Path, review: b
             .strip_prefix("/usr/bin/")
             .or_else(|| program.text.strip_prefix("/bin/"))
             .unwrap_or(&program.text);
-        let end = if part.end.is_empty() {
-            text.len()
-        } else {
-            part.behind - part.end.len()
-        };
-        let raw = text[start..end].trim();
-        start = part.behind;
-        let redirect = [" 2>/dev/null", " 2>&1"]
-            .into_iter()
-            .find(|suffix| raw.ends_with(suffix))
-            .unwrap_or("");
-        if raw[..raw.len() - redirect.len()].contains(['>', '<']) || !matches!(part.end, "" | "&&" | "|" | ";" | "\n") {
-            return None;
-        }
+        let redirect = checked_redirect(text, part, &mut start)?;
         let stage = match name {
             "find" if !piped => {
                 measured = true;
                 report = Some("find");
-                find::render(args, &cwd, home)?
+                let search = find::plan(args, &cwd, home)?;
+                grouped |= search.grouped;
+                searches += search.roots.len();
+                if searches > MAX_STAGES {
+                    return None;
+                }
+                // Treat exactly this size query as two fixed operations. Never
+                // dispatch xargs or use whitespace-delimited paths as arguments.
+                let size_matches = part.end == "|" && parts.peek().is_some_and(|next| {
+                    matches!(next.words.as_slice(), [x, du, flags] if x.text == "xargs" && du.text == "du" && matches!(flags.text.as_str(), "-sh" | "-hs"))
+                });
+                if size_matches {
+                    part = parts.next()?;
+                    checked_redirect(text, part, &mut start)?;
+                    report = Some("du");
+                }
+                search.render(size_matches)?
             }
             "df" | "du" if !piped => {
                 measured = true;
@@ -240,7 +270,7 @@ pub(super) fn read_only(command: &str, home: Option<&str>, cwd: &Path, review: b
         // exit with SIGPIPE. Keep pipefail for every other error.
         let capped = part.end == "|"
             && parts
-                .get(index + 1)
+                .peek()
                 .and_then(|next| next.words.first())
                 .is_some_and(|w| w.text.rsplit('/').next() == Some("head"));
         let producer = matches!(name, "df" | "du" | "find");
@@ -280,7 +310,8 @@ pub(super) fn read_only(command: &str, home: Option<&str>, cwd: &Path, review: b
         // Only use the checked cwd. A failed cd must stop even across a semicolon.
         script.push_str(if name == "cd" { " || exit 1; " } else { part.end });
     }
-    if !measured {
+    // Leave ordinary single-root project searches to the normal read path.
+    if !measured || (!storage && !review && searches < 2 && !grouped) {
         return None;
     }
     script.push_str(r#" || incomplete=1
@@ -315,6 +346,22 @@ pub(super) fn requested(command: &str) -> bool {
         .any(|word| matches!(word.rsplit('/').next(), Some("du" | "df")))
 }
 
+/// A broad du may report a credential directory among the largest entries.
+/// Keep its size, but don't offer the agent a protected follow-up path.
+pub(crate) fn hide_protected_totals(text: &mut String) {
+    let mut end = text.len();
+    while end > 0 {
+        let start = text[..end].rfind('\n').map_or(0, |i| i + 1);
+        if let Some((size, path)) = text[start..end].split_once('\t')
+            && size.trim_start().starts_with(|c: char| c.is_ascii_digit())
+            && super::shell::protected(path).is_some()
+        {
+            text.replace_range(start + size.len() + 1..end, "[protected directory, total only]");
+        }
+        end = start.saturating_sub(1);
+    }
+}
+
 /// On macOS an invalid du before a successful sort/head would be reported as success.
 pub(super) fn incompatible(command: &str) -> bool {
     cfg!(target_os = "macos")
@@ -338,4 +385,20 @@ pub(super) fn incompatible(command: &str) -> bool {
                 incompatible && depth
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_only;
+    use waja_util::TempDir;
+
+    #[test]
+    fn local_find_distinguishes_a_group_from_a_literal_filename() {
+        let cwd = TempDir::new("waja-local-find").unwrap();
+        let plan = |command| read_only(command, None, cwd.path(), false);
+        assert!(plan("find . -name 'report (1).txt'").is_none());
+        assert!(plan("find . -name '('").is_none());
+        assert!(plan(r"find . \( -name 'report (1).txt' -o -name notes \)").is_some());
+        assert!(plan("find . '(' -name notes ')'").is_some());
+    }
 }

@@ -28,6 +28,7 @@ mod denials;
 mod fallback;
 mod find;
 mod routine;
+mod split_find;
 
 fn object(value: Value) -> Settings {
     match value {

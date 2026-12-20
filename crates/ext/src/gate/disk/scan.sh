@@ -4,6 +4,42 @@ set -o pipefail
 incomplete=0
 measured=0
 
+# All roots and predicates have already been checked and quoted by Rust.
+# Feed one shared pipeline so sort, wc and head apply to the combined rows.
+search_roots() {
+    local n=$1 root code status=0
+    shift
+    for root in "${@:1:n}"; do
+        find -P "$root" "${@:n+1}"
+        code=$?
+        if ((code == 141)); then
+            # head has closed its input. Retain an earlier root's error.
+            if ((status)); then return "$status"; fi
+            return 141
+        fi
+        if ((code)); then status=$code; fi
+    done
+    return "$status"
+}
+
+# Size only actual matches. Preserve spaces, quotes and leading dashes,
+# keep argument lists bounded, and never invoke du with an empty list.
+measure_matches() {
+    local path code status=0
+    while IFS= read -r -d '' path; do
+        set -- "$@" "$path"
+        if (( $# == 32 )); then
+            du -sh -- "$@"
+            code=$?
+            if ((code == 141)); then return 141; fi
+            if ((code)); then status=$code; fi
+            set --
+        fi
+    done
+    if (( $# )); then du -sh -- "$@" || status=$?; fi
+    return "$status"
+}
+
 # nullglob would silently drop an unreadable parent in a mixed scan.
 # Check each literal parent once, before expanding its filename patterns.
 check_roots() {
