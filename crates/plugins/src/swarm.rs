@@ -612,6 +612,10 @@ impl Team {
                         work.task
                     );
                     pipe.write(encode_to(&ToWaja::Message {
+                        compose: waja_protocol::Compose {
+                            mode: crate::turns::mode(app),
+                            files: vec![],
+                        },
                         id: 1,
                         text,
                         hints: vec![],
@@ -678,6 +682,10 @@ impl Team {
                         work.depth, work.role, work.required
                     );
                     pipe.write(encode_to(&ToWaja::Message {
+                        compose: waja_protocol::Compose {
+                            mode: crate::turns::mode(app),
+                            files: vec![],
+                        },
                         id: 2,
                         text,
                         hints: vec![],
@@ -690,6 +698,10 @@ impl Team {
                     };
                     last.clear();
                     pipe.write(encode_to(&ToWaja::Message {
+                        compose: waja_protocol::Compose {
+                            mode: crate::turns::mode(app),
+                            files: vec![],
+                        },
                         id: 2 + u64::from(work.review.corrections),
                         text,
                         hints: vec![],

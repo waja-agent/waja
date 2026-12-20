@@ -15,12 +15,10 @@ pub enum Item {
         id: u64,
         text: String,
         state: Sent,
+        compose: protocol::Compose,
     },
     /// What the model said; not `whole` while it comes, or when it broke off.
-    Assistant {
-        text: String,
-        whole: bool,
-    },
+    Assistant { text: String, whole: bool },
     /// A step with the number its program gave it; 0 for one from before the app had the chat. How
     /// that one ended is [`StepState::Unknown`], as for one whose program ended first.
     Step {
@@ -95,9 +93,14 @@ impl Items {
 
     // ---- the user ----
 
-    pub(crate) fn say(&mut self, id: u64, text: String) {
+    pub(crate) fn say(&mut self, id: u64, text: String, compose: protocol::Compose) {
         let state = Sent::Queued;
-        self.push(Item::User { id, text, state });
+        self.push(Item::User {
+            id,
+            text,
+            state,
+            compose,
+        });
     }
 
     pub(crate) fn mark(&mut self, numbers: impl IntoIterator<Item = u64>, sent: Sent) {
@@ -113,11 +116,11 @@ impl Items {
     }
 
     /// Takes a lost message out of the list, for it to be sent again.
-    pub(crate) fn take_lost(&mut self, number: u64) -> Option<String> {
+    pub(crate) fn take_lost(&mut self, number: u64) -> Option<(String, protocol::Compose)> {
         let lost = |item: &Item| matches!(item, Item::User { id, state: Sent::Lost, .. } if *id == number);
         let at = self.all.iter().position(lost)?;
         match self.remove(at) {
-            Item::User { text, .. } => Some(text),
+            Item::User { text, compose, .. } => Some((text, compose)),
             _ => None,
         }
     }
@@ -361,6 +364,7 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
     match item {
         protocol::Item::User { text } => Item::User {
             id: way.number(),
+            compose: Default::default(),
             text,
             state: Sent::Read,
         },

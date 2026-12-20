@@ -133,6 +133,7 @@ fn unknown_fields_kinds_and_values_are_passed_over() {
     assert_eq!(
         decode_to(r#"{"message":{"id":1,"text":"hi"}}"#),
         Ok(ToWaja::Message {
+            compose: Default::default(),
             id: 1,
             text: "hi".into(),
             hints: vec![]
@@ -206,6 +207,7 @@ fn none_is_not_written_and_empty_hints_are_not_written() {
     });
     assert_eq!(encode_from(&step), r#"{"step":{"id":1,"state":"running"}}"#);
     let message = ToWaja::Message {
+        compose: Default::default(),
         id: 1,
         text: "ก".into(),
         hints: vec![],
@@ -364,5 +366,19 @@ fn the_schema_refuses_a_bad_answer() {
     for line in bad {
         let value: Value = serde_json::from_str(line).unwrap();
         assert!(check(&schema, "query", &value).is_err(), "query accepted {line}");
+    }
+}
+
+#[test]
+fn composer_options_are_additive_and_validate_paths() {
+    let wire = r#"{"message":{"id":8,"text":"abc","mode":"plan","files":["/tmp/a.jpg","/tmp/b.txt"]}}"#;
+    let m = waja_protocol::decode_to(wire).unwrap();
+    assert_eq!(waja_protocol::decode_to(&waja_protocol::encode_to(&m)).unwrap(), m);
+    for bad in [
+        wire.replace("plan", "execute"),
+        wire.replace("/tmp/a", "../a"),
+        wire.replace("/tmp/b", ""),
+    ] {
+        assert!(waja_protocol::decode_to(&bad).is_err());
     }
 }

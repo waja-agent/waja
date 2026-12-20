@@ -236,8 +236,8 @@ pub fn settings_button(on: &Ground) -> El {
         .on_press(|s: &mut Screen| s.voice.open = true)
         .build()
 }
-pub fn start(s: &Screen, on: &Ground) -> El {
-    parts::button(
+pub fn start(s: &Screen, on: &Ground, compact: bool) -> El {
+    let button = parts::button(
         on,
         Kind::Plain,
         if s.voice.review() {
@@ -246,8 +246,12 @@ pub fn start(s: &Screen, on: &Ground) -> El {
             "พูดไทย"
         },
     )
-    .small()
-    .icon(&super::parts::icons::MIC)
+    .small();
+    if compact {
+        button.round(&super::parts::icons::MIC)
+    } else {
+        button.icon(&super::parts::icons::MIC)
+    }
     .on_press(|s: &mut Screen| s.control(Control::Listen))
     .build()
     .key("voice")

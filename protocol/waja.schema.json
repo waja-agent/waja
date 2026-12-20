@@ -108,6 +108,8 @@
           "properties": {
             "id": { "type": "integer" },
             "text": { "type": "string" },
+            "mode": { "type": "string", "enum": ["build", "plan", "goal"], "description": "Omit for Build mode" },
+            "files": { "type": "array", "items": { "type": "string" }, "description": "Up to eight local absolute paths explicitly attached by the user" },
             "hints": { "type": "array", "items": { "$ref": "#/$defs/hint" } } } } } },
         { "required": ["answer"], "properties": { "answer": {
           "type": "object", "required": ["id", "allow"],

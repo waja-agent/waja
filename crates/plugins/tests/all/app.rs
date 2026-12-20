@@ -1538,6 +1538,7 @@ impl Front<'_> {
         let done = |sent: &[FromWaja]| sent.iter().filter(|m| matches!(m, FromWaja::Done {})).count();
         let before = done(&self.sent());
         self.world.input.push(&encode_to(&ToWaja::Message {
+            compose: Default::default(),
             id,
             text: text.into(),
             hints: Vec::new(),

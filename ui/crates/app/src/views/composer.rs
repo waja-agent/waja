@@ -1,0 +1,334 @@
+//! Draft controls shared by the centered and conversation composers.
+use super::{
+    art,
+    parts::{self, Kind, icons, small, strong},
+    studio::{TASKS, View},
+    window::Screen,
+};
+use crate::{look::Ground, shell::Action};
+use rune::{El, FileDialogOptions, Icon, ScrollSpec, Tx, col, el, row};
+use rune_kit::ScrollBar;
+use std::path::PathBuf;
+use waja_protocol::{Compose, Mode};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Menu {
+    Add,
+    Mode,
+}
+
+const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
+
+fn append(s: &mut Screen, paths: &[PathBuf], tx: &mut Tx) {
+    s.studio.composer = None;
+    s.studio.dropping = false;
+    let slot = s.shell.shown();
+    if slot.is_some_and(|slot| !s.shell.writable(slot)) {
+        s.note = Some("แชทนี้ไม่พร้อมรับไฟล์".into());
+        return;
+    }
+    let mut options = s.shell.composer().clone();
+    for path in paths {
+        let Some(name) = path
+            .to_str()
+            .filter(|p| path.is_absolute() && !p.contains(char::is_control))
+        else {
+            s.note = Some("ไม่สามารถอ่านชื่อไฟล์นี้ได้".into());
+            return;
+        };
+        if !options.files.iter().any(|old| old == name) {
+            if options.files.len() >= Compose::MAX_FILES {
+                s.note = Some(format!("แนบได้สูงสุด {} ไฟล์ต่อข้อความ", Compose::MAX_FILES));
+                return;
+            }
+            options.files.push(name.into());
+        }
+    }
+    s.act(Action::Compose { slot, options }, tx);
+    s.back_to_field(tx);
+}
+
+pub(super) fn drop_zone(page: El) -> El {
+    page.on_drop_files(append)
+        .on_drop_hover(|s: &mut Screen, over, _| s.studio.dropping = over)
+}
+
+fn pick(s: &mut Screen, images: bool, tx: &mut Tx) {
+    s.studio.composer = None;
+    let slot = s.shell.shown();
+    let mut dialog = FileDialogOptions {
+        title: if images {
+            "แนบรูปภาพ"
+        } else {
+            "แนบไฟล์"
+        }
+        .into(),
+        ..Default::default()
+    };
+    if images {
+        dialog.filters.push(("รูปภาพ".into(), PICTURES.map(String::from).into()));
+    }
+    tx.open_files(dialog, move |s: &mut Screen, result, tx| match result {
+        Ok(Some(paths)) if s.shell.shown() == slot => append(s, &paths, tx),
+        Ok(Some(_)) => s.note = Some("เปลี่ยนแชทแล้ว กรุณาเลือกไฟล์อีกครั้ง".into()),
+        Ok(None) => s.back_to_field(tx),
+        Err(e) => s.note = Some(e.to_string()),
+    });
+}
+
+fn toggle(s: &mut Screen, menu: Menu) {
+    s.studio.composer = (s.studio.composer != Some(menu)).then_some(menu);
+}
+
+pub(super) fn add(s: &Screen, on: &Ground) -> El {
+    let open = s.studio.composer == Some(Menu::Add);
+    parts::button(on, Kind::Plain, "เพิ่มเครื่องมือ")
+        .small()
+        .round(if open { &icons::CLOSE } else { &icons::NEW })
+        .on_press(|s: &mut Screen| toggle(s, Menu::Add))
+        .build()
+        .expanded(open)
+        .fill(if open { on.field } else { on.paper })
+}
+
+fn short(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Build => "Build",
+        Mode::Plan => "Plan",
+        Mode::Goal => "Goal",
+    }
+}
+
+pub(super) fn mode(s: &Screen, on: &Ground, compact: bool) -> El {
+    let team = s.shell.draft(s.shell.shown()).starts_with("@ทีม ");
+    let name = short(s.shell.composer().mode);
+    let label = if team {
+        format!("ทีม · {name}")
+    } else {
+        name.into()
+    };
+    row()
+        .role("button")
+        .label(format!("{name} mode · ทีมเอเจนต์"))
+        .expanded(s.studio.composer == Some(Menu::Mode))
+        .focusable(true)
+        .tab_always(true)
+        .h(32.)
+        .px(5.)
+        .gap(4.)
+        .items_center()
+        .radius(7.)
+        .hover_fill(on.touched(on.paper))
+        .on_press(|s: &mut Screen| toggle(s, Menu::Mode))
+        .children((!compact && team).then(|| parts::icon(&icons::BOT, on.mute)))
+        .child(strong(if compact { name.to_owned() } else { label }, on.ink))
+        .child(rune::icon(&icons::UNFOLDED, 14.).color(on.mute))
+}
+
+fn entry(on: &Ground, title: &str, detail: &str, glyph: &'static Icon, i: usize, selected: bool) -> El {
+    let fill = if selected { on.field } else { on.paper };
+    row()
+        .role("button")
+        .label(title.to_string())
+        .description(detail.to_string())
+        .focusable(true)
+        .tab_always(true)
+        .items_center()
+        .w_full()
+        .h(37.)
+        .px(8.)
+        .gap(10.)
+        .radius(7.)
+        .fill(fill)
+        .hover_fill(on.touched(fill))
+        .press_fill(on.pressed(fill))
+        .child(art::badge(i, glyph, 22.))
+        .child(strong(title.to_string(), on.ink))
+        .child(
+            small(detail.to_string(), on.mute)
+                .w(0.)
+                .grow(1.)
+                .truncate()
+                .a11y_hidden(),
+        )
+        .children(selected.then(|| parts::icon(&icons::DONE, on.good)))
+}
+
+pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
+    let menu = s.studio.composer?;
+    let mut list = col()
+        .key("composer-menu")
+        .w_full()
+        .gap(2.)
+        .pr(4.)
+        .max_h(((high - 406.) / 39.).floor().clamp(3., 7.) * 39. + 1.)
+        .scroll(ScrollSpec::default());
+    match menu {
+        Menu::Add => {
+            list = list
+                .child(
+                    entry(on, "แนบรูปภาพ", "PNG, JPEG, WebP, GIF", &icons::PHOTO, 1, false)
+                        .on_press(|s: &mut Screen, tx: &mut Tx| pick(s, true, tx)),
+                )
+                .child(
+                    entry(
+                        on,
+                        "แนบไฟล์",
+                        "ส่งข้อความในไฟล์ หรืออ้างอิงไฟล์ไบนารีด้วยพาธ",
+                        &icons::ATTACH,
+                        0,
+                        false,
+                    )
+                    .on_press(|s: &mut Screen, tx: &mut Tx| pick(s, false, tx)),
+                )
+                .child(
+                    entry(on, "เครื่องมือทั้งหมด", "เลือกเครื่องมือและรายการโปรด", &icons::GRID, 3, false)
+                        .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Abilities, tx)),
+                )
+                .child(el().h(1.).w_full().fill(on.line));
+            for (i, (name, desc, icon)) in TASKS.into_iter().enumerate() {
+                list = list.child(entry(on, name, desc, icon, i, false).on_press(
+                    move |s: &mut Screen, tx: &mut Tx| {
+                        s.studio.composer = None;
+                        s.insert(&format!("ช่วย{desc}"), tx);
+                    },
+                ));
+            }
+        }
+        Menu::Mode => {
+            for (i, (mode, desc, icon)) in [
+                (Mode::Build, "ลงมือทำตามคำขอและสิทธิ์ที่อนุมัติ", &icons::TERMINAL),
+                (Mode::Plan, "วางแผนอย่างเดียว ไม่รันคำสั่งหรือแก้ไฟล์", &icons::LIST),
+                (Mode::Goal, "กำหนดเกณฑ์ความสำเร็จ ลงมือทำและตรวจผล", &icons::GOAL),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                list = list.child(
+                    entry(
+                        on,
+                        &format!("{} mode", short(mode)),
+                        desc,
+                        icon,
+                        i,
+                        s.shell.composer().mode == mode,
+                    )
+                    .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                        let slot = s.shell.shown();
+                        let mut options = s.shell.composer().clone();
+                        options.mode = mode;
+                        s.studio.composer = None;
+                        s.act(Action::Compose { slot, options }, tx);
+                        s.back_to_field(tx);
+                    }),
+                );
+            }
+            list = list
+                .child(el().h(1.).w_full().fill(on.line))
+                .child(
+                    entry(on, "ทีมเอเจนต์", "เลือกเอเจนต์หรือทีมที่บันทึกไว้", &icons::BOT, 4, false)
+                        .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Agents, tx)),
+                )
+                .child(
+                    entry(
+                        on,
+                        "ตั้งค่า Swarm",
+                        "เลือกสมาชิก จำนวนและความลึก",
+                        &super::dashboard::ICON,
+                        5,
+                        false,
+                    )
+                    .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Team, tx)),
+                );
+            if s.shell.draft(s.shell.shown()).starts_with("@ทีม ") {
+                list = list.child(
+                    entry(on, "ใช้ Waja คนเดียว", "ยกเลิกทีมและเก็บข้อความไว้", &icons::CHAT, 6, false).on_press(
+                        |s: &mut Screen, tx: &mut Tx| {
+                            let slot = s.shell.shown();
+                            let text = s.shell.draft(slot).split_once('\n').map_or("", |(_, t)| t).to_owned();
+                            s.studio.composer = None;
+                            s.act(Action::Type { slot, text }, tx);
+                            s.back_to_field(tx);
+                        },
+                    ),
+                );
+            }
+        }
+    }
+    Some(
+        col()
+            .w_full()
+            .gap(6.)
+            .child(list.scroll_bar_styled(on.bar()))
+            .child(el().h(1.).w_full().fill(on.line)),
+    )
+}
+
+pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
+    if s.studio.dropping {
+        return Some(
+            row()
+                .w_full()
+                .h(40.)
+                .center()
+                .radius(8.)
+                .fill(on.field)
+                .child(strong("วางเพื่อแนบไฟล์หรือรูปภาพ", on.good)),
+        );
+    }
+    let files = &s.shell.composer().files;
+    if files.is_empty() {
+        return None;
+    }
+    let rows = files.iter().map(|path| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let image = name
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| PICTURES.contains(&ext.to_ascii_lowercase().as_str()));
+        let remove = path.clone();
+        row()
+            .w_full()
+            .h(34.)
+            .px(6.)
+            .gap(8.)
+            .items_center()
+            .radius(7.)
+            .fill(on.field)
+            .child(parts::icon(if image { &icons::PHOTO } else { &icons::ATTACH }, on.mute))
+            .child(
+                small(parts::honest(name), on.ink)
+                    .w(0.)
+                    .grow(1.)
+                    .truncate_middle()
+                    .help(parts::honest(path)),
+            )
+            .child(
+                parts::button(on, Kind::Plain, format!("เอา {} ออก", parts::honest(name)))
+                    .small()
+                    .round(&icons::CLOSE)
+                    .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                        let mut options = s.shell.composer().clone();
+                        options.files.retain(|p| p != &remove);
+                        s.act(
+                            Action::Compose {
+                                slot: s.shell.shown(),
+                                options,
+                            },
+                            tx,
+                        );
+                        s.back_to_field(tx);
+                    })
+                    .build(),
+            )
+    });
+    Some(
+        col()
+            .key("attachments")
+            .w_full()
+            .max_h(74.)
+            .gap(3.)
+            .scroll(ScrollSpec::default())
+            .children(rows)
+            .scroll_bar_styled(on.bar()),
+    )
+}

@@ -35,6 +35,7 @@ fn said(heard: &Heard) -> Vec<FromWaja> {
 
 fn message(id: u64) -> ToWaja {
     ToWaja::Message {
+        compose: Default::default(),
         id,
         text: "ลบโฟลเดอร์ build ให้หน่อย".into(),
         hints: vec![],

@@ -49,6 +49,8 @@ impl SwarmOptions {
 }
 #[derive(Default)]
 pub struct Studio {
+    pub(super) composer: Option<super::composer::Menu>,
+    pub dropping: bool,
     pub dashboard: super::dashboard::Options,
     pub page: Option<View>,
     pub panel: Option<panel::Tab>,
@@ -82,6 +84,7 @@ impl Screen {
         }
         self.studio.dashboard = Default::default();
         self.studio.page = Some(view);
+        self.studio.composer = None;
         self.studio.panel = None;
         self.menu = None;
         self.naming = None;
@@ -471,7 +474,7 @@ fn toggle(list: &mut Vec<usize>, id: usize) {
     }
 }
 
-const TASKS: [(&str, &str, &rune::Icon); 8] = [
+pub(super) const TASKS: [(&str, &str, &rune::Icon); 8] = [
     ("ตรวจโค้ด", "ตรวจโค้ด ระบุจุดผิดพลาด พร้อมวิธีแก้", &icons::TERMINAL),
     ("วางแผนทดสอบ", "เขียนกรณีทดสอบและผลลัพธ์ที่คาดหวัง", &icons::DONE),
     ("สำรวจโปรเจกต์", "สรุปโครงสร้างโฟลเดอร์และหน้าที่ของแต่ละส่วน", &icons::FOLDER),

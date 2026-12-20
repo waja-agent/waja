@@ -76,13 +76,67 @@ pub enum FromWaja {
     Unknown(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Build,
+    Plan,
+    Goal,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Compose {
+    pub mode: Mode,
+    pub files: Vec<String>,
+}
+
+impl Compose {
+    pub const MAX_FILES: usize = 8;
+
+    fn decode(o: &Object) -> Result<Self, String> {
+        let mode = match o.get("mode") {
+            None => Mode::Build,
+            Some(v) if v == "build" => Mode::Build,
+            Some(v) if v == "plan" => Mode::Plan,
+            Some(v) if v == "goal" => Mode::Goal,
+            _ => return Err("message: invalid mode".into()),
+        };
+        let mut files = Vec::new();
+        if let Some(value) = o.get("files") {
+            let paths = value.as_array().ok_or("message: expected a file list")?;
+            if paths.len() > Self::MAX_FILES {
+                return Err("message: too many files".into());
+            }
+            for path in paths {
+                let path = path
+                    .as_str()
+                    .filter(|p| p.starts_with('/') && !p.contains(char::is_control))
+                    .ok_or("message: invalid file path")?;
+                files.push(path.to_string());
+            }
+        }
+        Ok(Self { mode, files })
+    }
+}
+
 /// One message to waja.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToWaja {
-    Message { id: u64, text: String, hints: Vec<Hint> },
-    Answer { id: u64, allow: Allow },
+    Message {
+        id: u64,
+        text: String,
+        hints: Vec<Hint>,
+        compose: Compose,
+    },
+    Answer {
+        id: u64,
+        allow: Allow,
+    },
     Continue {},
-    Command { id: u64, line: String },
+    Command {
+        id: u64,
+        line: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -431,6 +485,7 @@ pub fn decode_to(line: &str) -> Result<ToWaja, String> {
             id: number(kind, o, "id")?,
             text: text(kind, o, "text")?,
             hints: hints(o)?,
+            compose: Compose::decode(o)?,
         },
         "answer" => ToWaja::Answer {
             id: number(kind, o, "id")?,
@@ -608,7 +663,20 @@ pub fn encode_from(message: &FromWaja) -> String {
 pub fn encode_to(message: &ToWaja) -> String {
     let mut o = Object::new();
     let kind = match message {
-        ToWaja::Message { id, text, hints } => {
+        ToWaja::Message {
+            id,
+            text,
+            hints,
+            compose,
+        } => {
+            match compose.mode {
+                Mode::Build => {}
+                Mode::Plan => put(&mut o, "mode", "plan"),
+                Mode::Goal => put(&mut o, "mode", "goal"),
+            }
+            if !compose.files.is_empty() {
+                put(&mut o, "files", compose.files.clone());
+            }
             put(&mut o, "id", *id);
             put(&mut o, "text", text.as_str());
             if !hints.is_empty() {

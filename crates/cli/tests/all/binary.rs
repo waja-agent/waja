@@ -1103,3 +1103,62 @@ fn swarm_rejected_leaf_blocks_a_required_chain_even_when_parent_claims_success()
     assert_eq!(result["reports"][0]["reached_depth"], 5, "{steps:?}");
     assert_eq!(result["reports"][0]["ok"], false);
 }
+
+#[test]
+fn composer_delivers_files_and_modes_with_no_plan_tools() {
+    use serde_json::json;
+    let machine = Machine::new();
+    let (url, requests) = model(waja_ai_replay::chat_text("the plan").body);
+    configure(&machine, &url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=all"]));
+    command
+        .current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    let note = machine.root().join("ข้อมูล.txt");
+    let image = machine.root().join("ภาพ.png");
+    std::fs::write(&note, "ทดสอบแนบเนื้อหา").unwrap();
+    std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+    front.send(&json!({"message":{"id":1,"text":"plan it","mode":"plan","files":[note,image]}}).to_string());
+    for id in 1..=3 {
+        if id > 1 {
+            front.send(&json!({"message":{"id":id,"text":"next","mode":if id==2 {"goal"} else {"build"}}}).to_string());
+        }
+        loop {
+            match front.next().unwrap() {
+                FromWaja::Done {} => break,
+                FromWaja::Bad { text, .. } | FromWaja::Error { text } => panic!("{text}"),
+                _ => {}
+            }
+        }
+    }
+    front.send(&json!({"message":{"id":4,"text":"invalid","files":[machine.root()]}}).to_string());
+    assert!(matches!(front.next(), Some(FromWaja::Bad { id: Some(4), .. })));
+    assert_eq!(front.close().0, Some(0));
+    let all: Vec<_> = requests.try_iter().collect();
+    assert_eq!(all.len(), 3);
+    assert!(all[0]["tools"].as_array().is_none_or(Vec::is_empty));
+    let parts = all[0]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    assert!(
+        parts.contains("ทดสอบแนบเนื้อหา")
+            && parts.contains("data:image/png;base64,iVBORw0KGgo=")
+            && parts.contains("Plan mode"),
+        "{parts}"
+    );
+    assert!(all[1]["tools"].as_array().is_some_and(|t| !t.is_empty()));
+    assert!(
+        all[1]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Goal mode")
+    );
+    assert_eq!(
+        all[2]["messages"].as_array().unwrap().last().unwrap()["content"],
+        "next"
+    );
+}

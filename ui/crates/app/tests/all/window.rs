@@ -343,6 +343,17 @@ impl Window {
         self.button(&name.expect("there are so many steps"));
     }
 
+    fn reveal_command(&mut self, command: &str) {
+        let name = self
+            .all()
+            .into_iter()
+            .filter(|e| e.role == "button")
+            .filter_map(|e| e.accessible_name)
+            .find(|n| n.starts_with("Shell") && n.contains(command))
+            .unwrap();
+        self.button(&name);
+    }
+
     pub fn button(&mut self, name: &str) {
         self.press("button", name);
     }
@@ -490,6 +501,9 @@ fn steps_fold_and_open() {
     assert!(w.says_it(&words::steps_failed(1)), "that is not hidden");
     assert!(w.says_it(&words::steps_open(1)));
     w.unfold(3);
+    assert!(!w.says_it("main.rs") && !w.says_it("no rule"));
+    w.reveal_command("ls src");
+    w.reveal_command("make");
     for text in ["ls src", "main.rs\nlib.rs", "make", "no rule", "npm start"] {
         assert!(w.says_it(text), "{text}: {:?}", w.texts());
     }
@@ -523,7 +537,8 @@ fn one_shell_output_folds_without_affecting_another_command() {
             .unwrap();
         w.button(&name);
     };
-    toggle(&mut w);
+    assert!(!w.says_it("result one") && !w.says_it("result two"));
+    w.reveal_command("second");
     assert!(w.says_it("first") && !w.says_it("result one") && w.says_it("result two"));
     w.unfold(2);
     w.unfold(2);
@@ -566,6 +581,7 @@ fn the_output_of_a_step_is_honest_and_has_a_limit() {
     w.says(slot, &step(1, &lines.join("\n")));
     w.says(slot, DONE);
     w.unfold(1);
+    w.reveal_command("cat");
     assert!(w.says_it("line 200") && !w.says_it("line 201"));
     assert!(w.says_it(&words::first_lines(200, 450)), "{:?}", w.texts());
     assert!(w.says_it(r"cat \u{202e}1"));
@@ -574,6 +590,7 @@ fn the_output_of_a_step_is_honest_and_has_a_limit() {
     w.says(slot, &step(1, &"ab ".repeat(40_000)));
     w.says(slot, DONE);
     w.unfold(1);
+    w.reveal_command("cat");
     let longest = w.texts().into_iter().map(|text| text.len()).max();
     assert!(longest.is_some_and(|long| long <= 20_000), "{longest:?}");
     assert!(w.says_it(words::ONLY_THE_BEGINNING));
@@ -3160,4 +3177,54 @@ fn dashboard_keeps_corrections_with_the_worker_through_cleanup() {
     {"step":{"id":3,"state":"ok","output":"103","took":2.5}}"#,
     );
     assert!(w.says_it("แก้แล้ว") && w.says_it("แก้ไข 1 ครั้ง") && w.has_button("เสร็จ 1"));
+}
+
+#[test]
+fn composer_drop_is_reviewed_before_send_and_mode_is_local_to_chat() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("วิเคราะห์");
+    w.button("Build mode · ทีมเอเจนต์");
+    assert!(w.has_button("Goal mode") && w.has_button("ทีมเอเจนต์"));
+    w.button("Plan mode");
+    let [x, y, width, height] = w.rt.find_by_role("textbox", words::MESSAGE).unwrap().rect;
+    w.rt.drop_files(
+        vec!["/tmp/ภาพ.png".into(), "/tmp/note.txt".into(), "/tmp/ภาพ.png".into()],
+        Some((x + width / 2., y + height / 2.)),
+    );
+    w.settle();
+    assert_eq!(w.rt.state.shell.composer().files, ["/tmp/ภาพ.png", "/tmp/note.txt"]);
+    assert!(w.did().is_empty());
+    w.button("เอา note.txt ออก");
+    w.button(words::SEND);
+    let effects = w.did();
+    assert!(effects.iter().any(
+        |effect| matches!(effect,Effect::Send{message:ToWaja::Message{text,compose,..},..}
+        if text.contains("วิเคราะห์") && compose.files==["/tmp/ภาพ.png"] && compose.mode==waja_protocol::Mode::Plan)
+    ));
+    assert!(w.rt.state.shell.composer().files.is_empty());
+    let slot = w.shown();
+    w.act(Action::NewChat {
+        from: From::Window,
+        cwd: None,
+    });
+    assert_eq!(w.rt.state.shell.composer().mode, waja_protocol::Mode::Build);
+    w.act(Action::Show { slot });
+    assert_eq!(w.rt.state.shell.composer().mode, waja_protocol::Mode::Plan);
+}
+
+#[test]
+fn composer_actions_and_escape_preserve_draft() {
+    for size in [WIDE, (360., 480.)] {
+        let mut w = Window::new(size, vec![]);
+        w.types("เก็บไว้");
+        w.button("เพิ่มเครื่องมือ");
+        assert!(w.has_button("แนบรูปภาพ") && w.has_button("แนบไฟล์"));
+        w.key(Key::Escape);
+        assert!(!w.has_button("แนบไฟล์"));
+        w.button("Build mode · ทีมเอเจนต์");
+        w.button("Goal mode");
+        assert!(w.has_button("Goal mode · ทีมเอเจนต์"));
+        assert_eq!(w.rt.state.shell.draft(None), "เก็บไว้");
+        assert!(w.did().is_empty());
+    }
 }

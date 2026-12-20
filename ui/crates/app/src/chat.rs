@@ -58,6 +58,7 @@ pub struct Chat {
     /// The questions that are open, in the order they came.
     pub asks: Vec<Ask>,
     pub draft: String,
+    pub(crate) compose: waja_protocol::Compose,
     /// When the user last did something with it, or a turn ended.
     pub used: f64,
     /// Why the chat does not go on.
@@ -161,6 +162,7 @@ impl Chat {
             turn: None,
             asks: vec![],
             draft: String::new(),
+            compose: Default::default(),
             used: now,
             trouble: None,
             note: None,
@@ -279,26 +281,52 @@ impl Chat {
         self.copied = false;
     }
 
-    pub(crate) fn say(&mut self, text: String, way: &mut Way) {
-        self.say_with(text, None, way);
+    pub(crate) fn say_with(&mut self, mut text: String, voice: Option<Vec<waja_protocol::Hint>>, way: &mut Way) {
+        let compose = if self.from == From::Window {
+            waja_protocol::Compose {
+                mode: self.compose.mode,
+                files: std::mem::take(&mut self.compose.files),
+            }
+        } else {
+            Default::default()
+        };
+        for path in &compose.files {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str("📎 ");
+            text.push_str(path.rsplit('/').next().unwrap_or(path));
+        }
+        self.submit(text, compose, voice, way);
     }
 
-    pub(crate) fn say_with(&mut self, text: String, voice: Option<Vec<waja_protocol::Hint>>, way: &mut Way) {
+    fn submit(
+        &mut self,
+        text: String,
+        compose: waja_protocol::Compose,
+        voice: Option<Vec<waja_protocol::Hint>>,
+        way: &mut Way,
+    ) {
         self.turns_to(way.now);
         self.trouble = None;
         let id = way.number();
-        self.items.say(id, text.clone());
+        self.items.say(id, text.clone(), compose.clone());
         if voice.is_some() {
             self.spoken.push(id);
         }
         let hints = voice.unwrap_or_default();
-        self.waiting.push(ToWaja::Message { id, text, hints });
+        self.waiting.push(ToWaja::Message {
+            id,
+            text,
+            hints,
+            compose,
+        });
     }
 
     /// Sends a lost message as a new one, at the end of the list.
     pub(crate) fn say_again(&mut self, number: u64, way: &mut Way) {
-        if let Some(text) = self.items.take_lost(number) {
-            self.say(text, way);
+        if let Some((text, compose)) = self.items.take_lost(number) {
+            self.submit(text, compose, None, way);
         }
     }
 

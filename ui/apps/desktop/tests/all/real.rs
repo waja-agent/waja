@@ -146,6 +146,7 @@ fn a_turn_with_the_real_waja() {
     let (link, heard) = machine.open(None, false);
     let id = session(&heard);
     link.send(&ToWaja::Message {
+        compose: Default::default(),
         id: 1_000_000,
         text: "สร้างไฟล์ made".into(),
         hints: vec![],
@@ -262,6 +263,7 @@ fn a_thai_name_of_a_file_is_not_lost() {
     let (link, heard) = machine.open(None, false);
     session(&heard);
     link.send(&ToWaja::Message {
+        compose: Default::default(),
         id: 1_000_000,
         text: "มีไฟล์อะไรบ้าง".into(),
         hints: vec![],

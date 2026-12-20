@@ -41,6 +41,7 @@ fn open(folder: &Folder, body: &str) -> (Box<dyn Link>, Heard) {
 
 fn message(id: u64, text: &str) -> ToWaja {
     ToWaja::Message {
+        compose: Default::default(),
         id,
         text: text.into(),
         hints: vec![],

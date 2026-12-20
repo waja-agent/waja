@@ -330,7 +330,11 @@ fn entries(s: &Screen) -> Vec<Entry> {
         key: format!("new-{}", chat.slot),
         id: chat.id.clone(),
         slot: Some(chat.slot),
-        title: card::title(chat),
+        title: if chat.is_blank() && !chat.compose.files.is_empty() {
+            format!("ฉบับร่าง · {} ไฟล์", chat.compose.files.len())
+        } else {
+            card::title(chat)
+        },
         does: does(chat),
         is_shown: shown == Some(chat.slot),
     });

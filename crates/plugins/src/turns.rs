@@ -4,6 +4,8 @@
 //! A message sent while a turn runs waits in a queue. It joins that turn behind a step
 //! ([`agent::MORE`]), and what no turn has read makes a turn of its own ([`follow`]).
 
+mod files;
+
 use std::cell::{Cell, RefCell};
 
 use futures_util::FutureExt;
@@ -13,7 +15,7 @@ use waja_core::App;
 use waja_core::hooks::Setup;
 use waja_core::kernel::{self, Outcome, Turn};
 use waja_ext::{agent, chat, gate, llm, tools};
-use waja_protocol::{FromWaja, Hint, Step, StepState, Why};
+use waja_protocol::{Compose, FromWaja, Hint, Mode, Step, StepState, Why};
 use waja_util::text::shorten;
 use waja_util::{Error, Result};
 
@@ -33,6 +35,7 @@ struct State {
 
 /// A turn the front end was told of.
 struct Told {
+    mode: Mode,
     turn: Turn,
     /// The message it was started with, until it enters the conversation. If it never does, it goes
     /// with the turn.
@@ -45,6 +48,7 @@ struct Told {
 /// of another text made in the same turn.
 #[derive(Clone)]
 pub(crate) struct Message {
+    mode: Mode,
     text: String,
     /// The parts that the model gets beside the text.
     beside: Vec<Value>,
@@ -53,25 +57,51 @@ pub(crate) struct Message {
 }
 
 impl Message {
-    pub(crate) fn new(text: String, hints: &[Hint]) -> Message {
+    pub(crate) async fn new(text: String, hints: &[Hint], compose: Compose) -> Result<Message> {
         let words: Vec<String> = hints
             .iter()
             .map(|hint| format!("{} = {}", hint.said, hint.means))
             .collect();
-        let beside = if words.is_empty() {
+        let mut beside = if words.is_empty() {
             Vec::new()
         } else {
             let said = format!("Words in this message, as the user defines them: {}", words.join("; "));
             vec![json!({"type": "text", "text": said})]
         };
         let ids = Vec::new();
-        Message { text, beside, ids }
+        let mode = compose.mode;
+        if !compose.files.is_empty() {
+            beside.extend(
+                tokio::task::spawn_blocking(move || files::parts(compose.files))
+                    .await
+                    .map_err(|e| Error::Runtime(e.to_string()))??,
+            );
+        }
+        let instruction = match mode {
+            Mode::Build => None,
+            Mode::Plan => Some(
+                "Plan mode for this request. Provide a concrete plan, constraints, risks and verification steps. Do not execute changes. Ask for missing information if needed.",
+            ),
+            Mode::Goal => Some(
+                "Goal mode for this request. Define measurable success criteria, work towards them, verify results, and correct gaps before finishing. Report evidence or concrete blockers. Respect scope and approvals.",
+            ),
+        };
+        if let Some(text) = instruction {
+            beside.push(json!({"type":"text","text":text}));
+        }
+        Ok(Message {
+            mode,
+            text,
+            beside,
+            ids,
+        })
     }
 
     /// One message of them all, a blank line between the texts.
     fn joined(messages: Vec<Message>) -> Message {
         let texts: Vec<&str> = messages.iter().map(|message| message.text.as_str()).collect();
         Message {
+            mode: messages[0].mode,
             text: texts.join("\n\n"),
             ids: messages.iter().flat_map(|message| message.ids.clone()).collect(),
             beside: messages.into_iter().flat_map(|message| message.beside).collect(),
@@ -91,7 +121,23 @@ tokio::task_local! {
     pub(crate) static START: Start;
 }
 
+pub(crate) fn mode(app: &App) -> Mode {
+    app.state::<State>()
+        .told
+        .borrow()
+        .as_ref()
+        .map_or(Mode::Build, |t| t.mode)
+}
+
 pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
+    setup.after(&tools::LIST_TOOLS, LAST, |app, call| {
+        if mode(app) == Mode::Plan
+            && let Some(tools) = call.result.as_mut()
+        {
+            tools.retain(|t| matches!(t.name.as_str(), "delegate" | "delegate_many"));
+        }
+        Ok(())
+    });
     setup.before(&kernel::ANSWER, 0, |app, call| {
         if serving(app) && !call.args.text.starts_with('/') {
             call.args.strict = true; // how the turn failed is told at its end, not written
@@ -228,7 +274,15 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
         if kernel::quitting(app) {
             return Ok(());
         }
-        let left = state.queue.take();
+        // Do not combine a plan with a later request to implement it.
+        let left: Vec<_> = {
+            let mut queue = state.queue.borrow_mut();
+            let count = queue.iter().take_while(|m| m.mode == queue[0].mode).count();
+            queue.drain(..count).collect()
+        };
+        if waiting(app) {
+            state.queued.notify_one();
+        }
         if !left.is_empty() {
             let before = state.began.get();
             let started = start(app, Why::Queue, Some(Message::joined(left))).await;
@@ -257,6 +311,7 @@ fn began(app: &App) {
         message: None,
     });
     *app.state::<State>().told.borrow_mut() = Some(Told {
+        mode: start.message.as_ref().map_or(Mode::Build, |m| m.mode),
         turn: turn.clone(),
         message: start.message,
         joining: 0,
@@ -278,8 +333,12 @@ fn joining(app: &App) -> Vec<String> {
         return Vec::new(); // a turn from before the front end was served
     };
     let queue = state.queue.borrow();
-    told.joining = queue.len();
-    queue.iter().map(|message| message.text.clone()).collect()
+    told.joining = queue.iter().take_while(|m| m.mode == told.mode).count();
+    queue
+        .iter()
+        .take(told.joining)
+        .map(|message| message.text.clone())
+        .collect()
 }
 
 /// The message that enters the conversation with this text, once: it is handed over, and gone.

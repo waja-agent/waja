@@ -16,7 +16,7 @@ use waja_core::config::Settings;
 use waja_core::hooks::{Call, Plugin, Setup};
 use waja_core::{App, Sink, commands, kernel, plugins, ui};
 use waja_ext::{agent, chat, commands as life, gate, input, session};
-use waja_protocol::{FromWaja, Hint, ToWaja, VERSION, Why, decode_to, encode_from, number_of};
+use waja_protocol::{Compose, FromWaja, Hint, ToWaja, VERSION, Why, decode_to, encode_from, number_of};
 use waja_util::{Error, Result};
 
 use crate::questions;
@@ -215,7 +215,15 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
         return Err(Error::Runtime("Line too long".into()));
     }
     match decode_to(line).map_err(Error::Runtime)? {
-        ToWaja::Message { id, text, hints } => {
+        ToWaja::Message {
+            id,
+            text,
+            hints,
+            compose,
+        } => {
+            if text.starts_with('/') && compose != Compose::default() {
+                return Err(Error::Runtime("ใช้คำสั่ง / ใน Build mode โดยไม่แนบไฟล์".into()));
+            }
             if text.trim().is_empty() {
                 return Err(Error::Runtime("The message is empty".into()));
             }
@@ -226,7 +234,7 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
                 idle(app)?; // only a turn reads messages that wait
             }
             let inputs = input::history(app);
-            let taken = enter(app, id, text, &hints).await;
+            let taken = enter(app, id, text, &hints, compose).await;
             if taken.is_err() {
                 // a message that was not taken is no input, nor in the file, which may be written by now
                 input::set_history(app, inputs);
@@ -267,7 +275,8 @@ fn idle(app: &App) -> Result<()> {
 /// Leaves a message in the chat as a terminal session does, and starts its turn, with its hints
 /// beside it. While another turn runs, or is about to with messages that were sent before this one,
 /// it waits in the queue.
-async fn enter(app: &App, id: u64, text: String, hints: &[Hint]) -> Result<()> {
+async fn enter(app: &App, id: u64, text: String, hints: &[Hint], compose: Compose) -> Result<()> {
+    let message = Message::new(text.clone(), hints, compose).await?;
     if text.starts_with('/') {
         chat::record(app, "in", &text)?; // `entered` takes it for a command
     }
@@ -275,7 +284,7 @@ async fn enter(app: &App, id: u64, text: String, hints: &[Hint]) -> Result<()> {
     inputs.push(text.clone());
     input::set_history(app, inputs); // `entered` saves it
     chat::entered(app, Some(text.clone()))?;
-    let message = Message::new(text, hints);
+
     if kernel::busy(app) || turns::waiting(app) {
         turns::queue(app, id, message);
         return Ok(());

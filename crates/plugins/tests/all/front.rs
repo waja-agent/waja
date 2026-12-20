@@ -193,6 +193,7 @@ fn message(id: u64, text: &str, hints: &[(&str, &str)]) -> ToWaja {
         means: (*means).into(),
     };
     ToWaja::Message {
+        compose: Default::default(),
         id,
         text: text.into(),
         hints: hints.iter().map(hint).collect(),
@@ -2749,6 +2750,7 @@ fn one_message(t: &T) -> Vec<FromWaja> {
         let app = t.app.clone();
         let program = tokio::task::spawn_local(async move { kernel::run(&app, app.argv()).await });
         t.world.input.push(&encode_to(&ToWaja::Message {
+            compose: Default::default(),
             id: 1,
             text: "go".into(),
             hints: Vec::new(),

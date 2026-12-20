@@ -180,6 +180,22 @@ pub fn new(s: &mut Screen) {
     p.act(Action::NewChat { from, cwd: None });
 }
 
+pub fn attachments(s: &mut Screen) {
+    let mut p = play(s);
+    p.act(Action::NewChat {
+        from: From::Window,
+        cwd: None,
+    });
+    let slot = p.s.shell.shown();
+    p.act(Action::Compose {
+        slot,
+        options: waja_protocol::Compose {
+            mode: waja_protocol::Mode::Plan,
+            files: vec!["/Users/me/รายงาน.csv".into(), "/Users/me/ตัวอย่าง.png".into()],
+        },
+    });
+}
+
 pub fn answer(s: &mut Screen) {
     let mut p = play(s);
     p.turn("ทำกราฟยอดขายเดือนธันวา แล้วเทียบกับเดือนก่อน");
@@ -243,14 +259,9 @@ pub fn works(s: &mut Screen) {
     );
     let chat = p.s.shell.chat(p.slot).unwrap();
     for (index, item) in chat.items.iter().enumerate() {
-        match item {
-            Item::Step { id: 2, .. } => {
-                p.s.unfolded.insert((p.slot, chat.items.number(index)));
-            }
-            Item::Step { id: 3, .. } => {
-                p.s.folded_steps.insert((p.slot, chat.items.number(index)));
-            }
-            _ => {}
+        if let Item::Step { id: 2, .. } = item {
+            p.s.unfolded.insert((p.slot, chat.items.number(index)));
+            p.s.open_steps.insert((p.slot, chat.items.number(index)));
         }
     }
     p.send("ใส่เส้นค่าเฉลี่ยด้วย");

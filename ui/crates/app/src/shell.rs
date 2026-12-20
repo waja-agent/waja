@@ -83,6 +83,7 @@ pub struct Shell {
     island_draft: String,
     /// What was typed in the window while there is no chat for it.
     draft: String,
+    compose: waja_protocol::Compose,
     /// The fields whose text goes out once `waja` says that it is ready.
     held: Vec<Field>,
     list: Vec<ChatItem>,
@@ -129,6 +130,7 @@ impl Shell {
             island: None,
             island_draft: String::new(),
             draft: String::new(),
+            compose: Default::default(),
             held: vec![],
             list: vec![],
             list_note: None,
@@ -228,7 +230,7 @@ impl Shell {
     /// and those whose program did not start. They are shown by their slots.
     pub fn unlisted(&self) -> Vec<&Chat> {
         let listed = |chat: &Chat| self.list.iter().any(|item| Some(&item.id) == chat.id.as_ref());
-        let empty = |chat: &Chat| chat.is_blank() && chat.draft.trim().is_empty();
+        let empty = |chat: &Chat| chat.is_blank() && chat.draft.trim().is_empty() && chat.compose.files.is_empty();
         let chats = self.chats.iter().rev();
         chats.filter(|chat| !listed(chat) && !empty(chat)).collect()
     }
@@ -482,6 +484,16 @@ impl Shell {
 
     fn act(&mut self, action: Action, way: &mut Way) {
         match action {
+            Action::Compose { slot, options } => {
+                self.held.retain(|field| *field != slot.map_or(Field::New, Field::Chat));
+                if let Some(slot) = slot {
+                    if let Some(chat) = self.chat_mut(slot) {
+                        chat.compose = options;
+                    }
+                } else {
+                    self.compose = options;
+                }
+            }
             Action::Type { slot, text } => self.types(slot.map_or(Field::New, Field::Chat), text, way),
             Action::TypeIsland { text } => self.types(Field::Island, text, way),
             Action::Send { from } => self.send(from, way),
@@ -687,6 +699,9 @@ impl Shell {
         let other = self.chats.remove(at);
         if let Some(chat) = self.chat_mut(slot) {
             chat.types_too(other.draft);
+            if chat.compose.files.is_empty() {
+                chat.compose = other.compose;
+            }
         }
         if self.shown == Some(other.slot) {
             self.shown = Some(slot);

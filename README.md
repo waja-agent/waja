@@ -53,6 +53,16 @@ The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signi
 
 In a wide window, choose [เอเจนต์](ui/shots/window-agents-dark.png) for one assistant or [จัดทีม](ui/shots/window-team-dark.png) for a team. Add the task below the editable team line and press **ส่ง**. The choice applies to this message. Removing the team line leaves an ordinary chat message. [เครื่องมือ](ui/shots/window-abilities-dark.png) offers searchable prompt templates. The plus sign beside a template adds it to your favorites. Under **รูปลักษณ์** you can change the theme and hide the chat wallpaper. Favorites and appearance choices last until the app quits.
 
+Open the [+ menu](ui/shots/window-add-dark.png) for quick prompts, pictures and files, or drop files onto the chat. Review the list and remove unwanted items before pressing Send. Waja reads up to 8 regular files on submission (8 MiB total, including up to 256 KiB of UTF-8 text). It sends text and PNG, JPEG, GIF or WebP images to the provider as part of the chat and keeps them in the conversation history. Images require a compatible model. Other binary files are referenced by local path, which the provider will see. Only attach material you intend to share.
+
+The [mode menu](ui/shots/window-modes-light.png) next to **+** also opens the team picker and Swarm settings. Each open chat remembers its mode. Messages queued with a different mode start a separate turn.
+
+- **Build** uses the usual tools and approvals. This is the default.
+- **Plan** asks for a plan and limits tools to team delegation. Workers inherit the same restriction.
+- **Goal** asks the agent to define success, implement, verify and address gaps during the request. It stops when the turn ends.
+
+[Command groups](ui/shots/window-steps-dark.png) start collapsed. Expand a group to see its steps, then select one step to see its input and output.
+
 The [split button](ui/shots/window-browser-dark.png) opens the right pane. Select files and click a name to add its path to the draft. This action does not upload the file. In the macOS bundle, choose **เบราว์เซอร์**, enter an HTTP or HTTPS address and press Return. Chromium runs inside the pane. Use the arrows, reload, or the external-browser button. A website has no bridge to the agent or its approvals. The web demo and unbundled builds use the system browser.
 
 The macOS arm64 bundle downloads a pinned [CEF distribution](https://cef-builds.spotifycdn.com/index.html), verifies the archive, and signs the framework, browser module and sandbox helpers. The runtime checks the C API hash. Run `ui/scripts/cef-smoke.sh ui/target/Waja.app` to test the packaged engine against two loopback pages using a temporary copy. The shared UI has a single Rune native slot. If Rune changes its macOS container class, check the adapter in `ui/apps/desktop/Browser.m` before updating the pin.

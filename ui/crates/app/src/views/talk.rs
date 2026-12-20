@@ -186,7 +186,7 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
     let on = &look.window;
     Some(match &line.row {
         Row::User(n) => match chat.items.get(*n)? {
-            Item::User { id, text, state } => user(on, chat.slot, *id, text, *state),
+            Item::User { id, text, state, .. } => user(on, chat.slot, *id, text, *state),
             _ => return None,
         },
         Row::Answer(n) => match chat.items.get(*n)? {
@@ -422,7 +422,7 @@ fn waits(chat: &Chat, step: &Item) -> bool {
 fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option<El> {
     let item = chat.items.get(index)?;
     let id = (chat.slot, chat.items.number(index));
-    let open = !s.folded_steps.contains(&id);
+    let open = s.open_steps.contains(&id);
     let Item::Step {
         tool,
         text,
@@ -474,8 +474,8 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
             .gap(6.)
             .items_center()
             .on_press(move |s: &mut Screen| {
-                if !s.folded_steps.remove(&id) {
-                    s.folded_steps.insert(id);
+                if !s.open_steps.remove(&id) {
+                    s.open_steps.insert(id);
                 }
             })
             .child(small(name, on.mute).truncate().shrink())

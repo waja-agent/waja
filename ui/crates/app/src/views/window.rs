@@ -51,7 +51,7 @@ pub struct Screen {
     /// The steps that are unfolded: each group by its chat and the number of its first step.
     pub(super) unfolded: BTreeSet<(Slot, u64)>,
     /// Individual disclosures inside an expanded group, keyed by stable item number.
-    pub(super) folded_steps: BTreeSet<(Slot, u64)>,
+    pub(super) open_steps: BTreeSet<(Slot, u64)>,
     /// Whether the row of the shown chat can be seen in the list.
     pub(super) row_is_seen: bool,
     /// Whether a narrow window shows the list of chats in place of the chat.
@@ -148,6 +148,16 @@ pub const SCENES: &[Scene] = &[
     ("island-panel-setup", |s| s.island(island_scenes::panel_setup())),
     ("window-new", |s| {
         scenes::new(s);
+        s.voice.available = true;
+    }),
+    ("window-add", |s| {
+        scenes::new(s);
+        s.studio.composer = Some(super::composer::Menu::Add);
+        s.voice.available = true;
+    }),
+    ("window-modes", |s| {
+        scenes::attachments(s);
+        s.studio.composer = Some(super::composer::Menu::Mode);
         s.voice.available = true;
     }),
     ("window-team", scenes::team),
@@ -254,7 +264,7 @@ impl Screen {
             field: Field::default(),
             at_end: true,
             unfolded: BTreeSet::new(),
-            folded_steps: BTreeSet::new(),
+            open_steps: BTreeSet::new(),
             row_is_seen: false,
             lists: false,
             menu: None,
@@ -312,6 +322,7 @@ impl Screen {
         );
         if shows || matches!(&event, Event::User(Action::Page(_))) {
             self.studio.page = None;
+            self.studio.composer = None;
             self.lists = false;
         }
         let (stage, by_user) = (self.stage(), matches!(event, Event::User(_)));
@@ -333,6 +344,8 @@ impl Screen {
         self.goes_on(&stage, by_user, tx);
         self.comes_to_ask();
         if self.shell.page() != page || self.shell.shown() != shown {
+            self.studio.composer = None;
+            self.studio.dropping = false;
             self.menu = None; // what it hangs on may be gone
         }
         // the chat in use goes to the top of the list, and the list goes with it
@@ -341,7 +354,7 @@ impl Screen {
             tx.scroll_into_view_in("chats-view", key);
         }
         let shell = &self.shell;
-        self.folded_steps.retain(|(slot, _)| shell.chat(*slot).is_some());
+        self.open_steps.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.unfolded.retain(|(slot, _)| shell.chat(*slot).is_some());
         if let Some((slot, news, failed)) = from
             && let Some(says) = self.news(slot, news, failed)
@@ -416,7 +429,7 @@ impl Screen {
     /// How many groups of steps and how many buttons it keeps something about, for the tests.
     #[doc(hidden)]
     pub fn remembers(&self) -> (usize, usize) {
-        (self.unfolded.len() + self.folded_steps.len(), self.still.count())
+        (self.unfolded.len() + self.open_steps.len(), self.still.count())
     }
 
     /// Opens an address. Whoever sees it has been shown where it leads. A screen reader says only the
@@ -512,6 +525,7 @@ impl Screen {
     }
 
     pub(super) fn has_typed(&mut self, tx: &mut Tx) {
+        self.studio.composer = None;
         let text = self.field.edit.text.clone();
         self.field.text.clone_from(&text);
         let slot = self.field.slot;
@@ -519,9 +533,10 @@ impl Screen {
     }
 
     pub(super) fn send(&mut self, tx: &mut Tx) {
-        if self.shell.draft(self.shell.shown()).trim().is_empty() {
+        if self.shell.draft(self.shell.shown()).trim().is_empty() && self.shell.composer().files.is_empty() {
             return;
         }
+        self.studio.composer = None;
         self.act(Action::Send { from: From::Window }, tx);
         if let Some(slot) = self.shell.shown() {
             tx.scroll_to_bottom(chat::log(slot));
@@ -621,6 +636,10 @@ pub fn poll(s: &mut Screen, _: f64, tx: &mut Tx) -> bool {
 fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
     if s.voice.active() && event.key == rune::Key::Escape {
         s.control(super::voice::Control::Cancel);
+        return true;
+    }
+    if event.key == rune::Key::Escape && s.studio.composer.take().is_some() {
+        s.back_to_field(tx);
         return true;
     }
     still::stray_key(s, event, tx);

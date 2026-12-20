@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use rune::{Align, El, FileDialogError, FileDialogOptions, ScrollSpec, Tx, col, el, memo, row, text};
 use rune_kit::{ScrollBar, TextArea};
 
+use super::composer;
 use super::parts::{self, Kind, icons, lines, small, strong};
 use super::side;
 use super::sure::{self, Place};
@@ -54,6 +55,7 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool)
         .children((empty && !s.studio.plain && !narrow).then(|| super::art::wallpaper(on, size, empty)))
         .child(head(s, on, chat, narrow))
         .children(super::studio::roles(s, on, chat, size.0));
+    let page = composer::drop_zone(page);
     let write = field(s, look, chat, size.1, size.0);
     let note = s.note.as_ref().map(|says| note("note-window", says));
     if centered {
@@ -490,6 +492,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .build(&on.kit);
         (area, edit.focused, edit.text.trim().is_empty())
     });
+    let empty = empty && s.shell.composer().files.is_empty();
     let stop = chat.filter(|chat| matches!(chat.work, Work::Busy { .. })).map(|chat| {
         let slot = chat.slot;
         el().key("stop-work")
@@ -533,10 +536,18 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .radius(11.)
             .fill(on.paper)
             .border(1., if focused { on.mute } else { on.edge })
+            .child(composer::add(s, on))
+            .child(composer::mode(s, on, true))
             .child(area.key(FIELD).grow(1.).w(0.))
-            .children(s.voice.available.then(|| super::voice::start(s, on)))
+            .children(s.voice.available.then(|| super::voice::start(s, on, width < 480.)))
             .children(send)
             .children(stop);
+        let field = col()
+            .w_full()
+            .gap(4.)
+            .children(composer::menu(s, on, high))
+            .children(composer::tray(s, on))
+            .child(field);
         return foot(field, Some(if works { words::QUEUES } else { words::SEND_KEYS }));
     }
     let model = s
@@ -571,38 +582,11 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .w_full()
         .gap(6.)
         .items_center()
-        .child(
-            parts::button(on, Kind::Plain, "เพิ่มเครื่องมือ")
-                .small()
-                .round(&icons::NEW)
-                .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(super::studio::View::Abilities, tx))
-                .build()
-                .fill(on.paper),
-        )
-        .children((width >= 410.).then(|| {
-            let team = s.shell.draft(s.shell.shown()).starts_with("@ทีม ");
-            row()
-                .role("button")
-                .label(if team {
-                    "ทีมสำหรับข้อความนี้"
-                } else {
-                    "เอเจนต์สำหรับข้อความนี้"
-                })
-                .focusable(true)
-                .tab_always(true)
-                .h(34.)
-                .px(6.)
-                .gap(5.)
-                .items_center()
-                .radius(7.)
-                .hover_fill(on.touched(on.paper))
-                .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(super::studio::View::Agents, tx))
-                .child(small(if team { "ทีม" } else { "เอเจนต์" }, on.mute))
-                .child(rune::icon(&icons::UNFOLDED, 14.).color(on.mute))
-        }))
+        .child(composer::add(s, on))
+        .child(composer::mode(s, on, width < 540.))
         .child(models)
         .child(el().grow(1.))
-        .children(s.voice.available.then(|| super::voice::start(s, on)))
+        .children(s.voice.available.then(|| super::voice::start(s, on, width < 480.)))
         .children(send)
         .children(stop);
     let field = col()
@@ -613,6 +597,8 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .radius(11.)
         .fill(on.paper)
         .border(1., if focused { on.mute } else { on.edge })
+        .children(composer::menu(s, on, high))
+        .children(composer::tray(s, on))
         .child(area.key(FIELD).w_full())
         .child(bar);
     foot(field, Some(if works { words::QUEUES } else { words::SEND_KEYS }))

@@ -41,6 +41,9 @@ pub mod icons {
         CHAT "chat" r#"<path d="M4 5h16v11H9l-5 4z"/>"#;
         /// What waits for the user.
         NEEDS "needs" r#"<path d="M12 3a6 6 0 0 1 6 6c0 5 2 7 2 7H4s2-2 2-7a6 6 0 0 1 6-6zM10 20h4"/>"#;
+        PHOTO "photo" r#"<rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="2"/><path d="M4 18l5-5 3 3 4-5 5 6"/>"#;
+        ATTACH "attach" r#"<path d="M20 11l-9 9a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l9-9"/>"#;
+        GOAL "goal" r#"<circle cx="12" cy="12" r="8"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/><circle cx="12" cy="12" r="1"/>"#;
         NEW "new" r#"<path d="M12 5v14M5 12h14"/>"#;
         SEND "send" r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#;
         STOP "stop" r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#;

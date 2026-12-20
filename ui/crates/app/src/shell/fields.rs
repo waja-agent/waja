@@ -16,6 +16,21 @@ pub(super) enum Field {
 }
 
 impl Shell {
+    pub fn composer(&self) -> &waja_protocol::Compose {
+        self.shown
+            .and_then(|id| self.chat(id))
+            .map_or(&self.compose, |c| &c.compose)
+    }
+
+    fn empty_field(&self, field: Field) -> bool {
+        self.text(field).trim().is_empty()
+            && match field {
+                Field::Island => true,
+                Field::Chat(slot) => self.chat(slot).is_none_or(|c| c.compose.files.is_empty()),
+                Field::New => self.compose.files.is_empty(),
+            }
+    }
+
     pub fn can_send_voice(&self, slot: Option<Slot>) -> bool {
         !self.ends()
             && self.setup.is_some()
@@ -93,7 +108,7 @@ impl Shell {
             (From::Window, Some(slot)) => Field::Chat(slot),
             (From::Window, None) => Field::New,
         };
-        if self.text(field).trim().is_empty() || self.held.contains(&field) {
+        if self.empty_field(field) || self.held.contains(&field) {
             return;
         }
         // as long as nobody has confirmed the folder, a chat could not even start
@@ -113,14 +128,20 @@ impl Shell {
             Field::Chat(slot) => (From::Window, Some(slot)),
             Field::New => (From::Window, None),
         };
-        if self.text(field).trim().is_empty() || to.is_some_and(|slot| !self.writable(slot)) {
+        if self.empty_field(field) || to.is_some_and(|slot| !self.writable(slot)) {
             return;
         }
         let text = self.text_mut(field).map(std::mem::take).unwrap_or_default();
         let slot = to.unwrap_or_else(|| self.begin(from, None, way));
+        if field == Field::New {
+            let options = std::mem::take(&mut self.compose);
+            if let Some(chat) = self.chat_mut(slot) {
+                chat.compose = options;
+            }
+        }
         if let Some(chat) = self.chat_mut(slot) {
             chat.from = from;
-            chat.say(text, way);
+            chat.say_with(text, None, way);
         }
     }
 
@@ -129,7 +150,10 @@ impl Shell {
         let cwd = cwd.unwrap_or_else(|| self.settings.folder.clone());
         let shown = self.shown;
         let empty = |chat: &&mut Chat| {
-            chat.is_blank() && chat.from == from && (chat.draft.trim().is_empty() || Some(chat.slot) == shown)
+            chat.is_blank()
+                && chat.from == from
+                && chat.compose.files.is_empty()
+                && (chat.draft.trim().is_empty() || Some(chat.slot) == shown)
         };
         let slot = if let Some(chat) = self.chats.iter_mut().find(empty) {
             chat.touch(way.now);
@@ -153,8 +177,12 @@ impl Shell {
         let slot = self.begin(from, cwd, way);
         if from == From::Window && self.draft(Some(slot)).trim().is_empty() {
             let typed = std::mem::take(&mut self.draft);
+            let options = std::mem::take(&mut self.compose);
             if let Some(chat) = self.chat_mut(slot) {
                 chat.draft = typed;
+                if options != Default::default() {
+                    chat.compose = options;
+                }
             }
         }
     }
