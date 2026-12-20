@@ -165,8 +165,8 @@ final class Controller: NSObject, NSTextFieldDelegate {
         speech?.stop()
         speech = nil
         bar.mic.image = NSImage(
-            systemSymbolName: "waveform", accessibilityDescription: localized("Speak Thai", "พูดไทย"))
-        bar.mic.setAccessibilityLabel(localized("Speak Thai", "พูดไทย"))
+            systemSymbolName: "waveform", accessibilityDescription: localized("Speak", "พูด"))
+        bar.mic.setAccessibilityLabel(localized("Speak", "พูด"))
         bar.mic.layer?.backgroundColor = blue.withAlphaComponent(0.1).cgColor
         pending = nil
         sharedSource = nil
@@ -304,7 +304,7 @@ final class Controller: NSObject, NSTextFieldDelegate {
             bar.message(
                 mode == .practice
                     ? localized("Try “Click A4 then click A5”", "ลองพิมพ์ “คลิก A4 แล้วคลิก A5”")
-                    : localized("Type a command or use the mic to speak Thai", "พิมพ์คำสั่ง หรือกดไมค์เพื่อพูดภาษาไทย"))
+                    : localized("Type a command or use the mic to speak", "พิมพ์คำสั่ง หรือกดไมค์เพื่อพูด"))
             return
         }
         steps = practice?.commands(task) ?? Local.commands(task)
@@ -358,7 +358,7 @@ final class Controller: NSObject, NSTextFieldDelegate {
         practice?.silence()
         if let speech {
             try? speech.write(Data("stop\n".utf8))
-            bar.message(localized("Transcribing Thai…", "กำลังถอดเสียงภาษาไทย…"))
+            bar.message(localized("Transcribing…", "กำลังถอดเสียงพูด…"))
             return
         }
         guard readAccess().microphone == .authorized else {
@@ -398,7 +398,7 @@ final class Controller: NSObject, NSTextFieldDelegate {
             bar.command.stringValue = command
             start()
         } else if item["finishing"] != nil {
-            bar.message(localized("Transcribing Thai…", "กำลังถอดเสียงภาษาไทย…"))
+            bar.message(localized("Transcribing…", "กำลังถอดเสียงพูด…"))
         } else if item["listening"] != nil {
             bar.message(
                 localized(

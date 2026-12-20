@@ -14,6 +14,7 @@ use waja_protocol::{Compose, Mode};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Menu {
     Models(Option<super::picker::Sub>),
+    Permissions(bool),
     Add,
     Mode,
 }
@@ -85,7 +86,7 @@ fn pick(s: &mut Screen, images: bool, tx: &mut Tx) {
     });
 }
 
-fn toggle(s: &mut Screen, menu: Menu) {
+pub(super) fn toggle(s: &mut Screen, menu: Menu) {
     s.studio.composer = (s.studio.composer != Some(menu)).then_some(menu);
 }
 
@@ -185,6 +186,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
         .scroll(ScrollSpec::default());
     match menu {
         Menu::Models(_) => return None,
+        Menu::Permissions(confirm) => return Some(super::permissions::menu(s, on, high, confirm)),
         Menu::Add => {
             list = list
                 .child(

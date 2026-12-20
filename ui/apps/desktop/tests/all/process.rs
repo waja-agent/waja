@@ -29,6 +29,7 @@ fn new_chat(cwd: &Path) -> Open {
         chat: None,
         cwd: cwd.display().to_string(),
         every: false,
+        permissions: Default::default(),
     }
 }
 
@@ -120,12 +121,12 @@ fn a_chat_is_opened_with_its_options_in_its_folder() {
     let body = r#"pwd > "$here/pwd"; for arg; do printf '%s\n' "$arg"; done > "$here/args""#;
     let processes = processes(&folder, body);
     let forms: [(Option<&str>, bool, &[&str]); 3] = [
-        (None, false, &["--isolated", "pipe", "2", "approve=changes"]),
+        (None, false, &["--isolated", "pipe", "2", "approve=auto"]),
         (None, true, &["--isolated", "pipe", "2", "approve=all"]),
         (
             Some("k3j9x0a1bc"),
             false,
-            &["--isolated", "resume", "k3j9x0a1bc", "pipe", "2", "approve=changes"],
+            &["--isolated", "resume", "k3j9x0a1bc", "pipe", "2", "approve=auto"],
         ),
     ];
     for (chat, every, args) in forms {
@@ -134,6 +135,7 @@ fn a_chat_is_opened_with_its_options_in_its_folder() {
             chat: chat.map(str::to_string),
             cwd: work.display().to_string(),
             every,
+            permissions: Default::default(),
         };
         let _link = processes.open(open, sink).unwrap();
         assert_eq!(heard.end(), (vec![], None));

@@ -1167,3 +1167,72 @@ fn composer_delivers_files_and_modes_with_no_plan_tools() {
         "next"
     );
 }
+
+#[test]
+fn desktop_permission_options_reach_the_real_tool_and_keep_rule_spaces() {
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    for (option, created, prompt, checks) in [
+        ("approve=auto", true, false, true),
+        ("approve=manual", false, true, false),
+        ("approve=acceptEdits", true, false, false),
+        ("approve=plan", false, false, false),
+        ("approve=dontAsk", false, false, false),
+        ("approve=bypassPermissions", true, false, false),
+        (
+            r#"permissions={"defaultMode":"dontAsk","permissions":{"allow":["Bash(touch local)"]}}"#,
+            true,
+            false,
+            false,
+        ),
+        (
+            r#"permissions={"defaultMode":"auto","permissions":{"disableAutoMode":"disable","denyInsteadOfPrompting":true}}"#,
+            false,
+            false,
+            false,
+        ),
+    ] {
+        let machine = Machine::new();
+        let mut replies = vec![chat_tool_calls(&[("c1", "terminal", r#"{"command":"touch local"}"#)]).body];
+        if checks {
+            replies.push(chat_text("ALLOW").body);
+        }
+        replies.push(chat_text("done").body);
+        let (url, requests) = scripted(replies);
+        configure(&machine, &url);
+        let mut cmd = machine.waja(&os(&["--isolated", "pipe", "2", option]));
+        cmd.current_dir(machine.root())
+            .env("CUSTOM_API_KEY", "test")
+            .stdin(Stdio::piped());
+        let mut front = Front::spawn(cmd);
+        session_id(front.next());
+        front.send(r#"{"message":{"id":1,"text":"create local"}}"#);
+        let mut asked = false;
+        loop {
+            match front.next().expect("turn finishes") {
+                FromWaja::Ask(q) => {
+                    assert!(prompt && !asked, "{option}");
+                    asked = true;
+                    front.send(&serde_json::json!({"answer":{"id":q.id,"allow":"no"}}).to_string());
+                }
+                FromWaja::Done {} => break,
+                FromWaja::Error { text } => panic!("{option} {text}"),
+                _ => {}
+            }
+        }
+        assert_eq!(front.close().0, Some(0));
+        assert_eq!(asked, prompt, "{option}");
+        assert_eq!(machine.root().join("local").exists(), created, "{option}");
+        let calls: Vec<_> = requests.try_iter().collect();
+        assert_eq!(calls.len(), if checks { 3 } else { 2 });
+        if checks {
+            let review = &calls[1];
+            assert!(
+                review
+                    .get("tools")
+                    .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+            );
+            let text = review["messages"].to_string();
+            assert!(text.contains("create local") && text.contains("touch local"));
+        }
+    }
+}

@@ -520,13 +520,7 @@ impl Team {
         }
         let mut args = vec!["--isolated".into(), "pipe".into(), "2".into(), member];
         if front::serving(app) {
-            args.push(
-                match gate::policy(app) {
-                    Some(gate::Approve::Changes) => "approve=changes",
-                    _ => "approve=all",
-                }
-                .into(),
-            );
+            args.push(gate::argument(app));
         }
         let mut env = app.started_env();
         if self.repo.is_some() {

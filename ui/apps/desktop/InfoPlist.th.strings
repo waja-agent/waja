@@ -1,4 +1,4 @@
-"NSMicrophoneUsageDescription" = "Waja ใช้ไมค์เมื่อคุณกดพูด เพื่อถอดเสียงภาษาไทยบนเครื่องและส่งข้อความอัตโนมัติเมื่อพูดจบ";
+"NSMicrophoneUsageDescription" = "Waja ใช้ไมค์เมื่อคุณกดพูด เพื่อถอดเสียงอังกฤษและไทยบนเครื่องและส่งข้อความอัตโนมัติเมื่อพูดจบ";
 "NSDocumentsFolderUsageDescription" = "Waja ต้องเปิดโฟลเดอร์เอกสารของคุณ เมื่อคุณให้แชททำงานในโฟลเดอร์นั้น";
 "NSDesktopFolderUsageDescription" = "Waja ต้องเปิดโฟลเดอร์เดสก์ท็อปของคุณ เมื่อคุณให้แชททำงานในโฟลเดอร์นั้น";
 "NSDownloadsFolderUsageDescription" = "Waja ต้องเปิดโฟลเดอร์ดาวน์โหลดของคุณ เมื่อคุณให้แชททำงานในโฟลเดอร์นั้น";

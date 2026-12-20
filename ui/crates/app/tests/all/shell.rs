@@ -523,6 +523,7 @@ fn asking_before_every_step_is_told_to_the_program() {
         language: waja_app::language::Language::Thai,
         folder: FOLDER.into(),
         every: true,
+        permissions: Default::default(),
         made: true,
     };
     let mut shell = Shell::new(settings, WAJA.into());
@@ -711,6 +712,7 @@ fn quotes_in_the_place_of_waja_are_written_too() {
         language: waja_app::language::Language::Thai,
         folder: "/w".into(),
         every: false,
+        permissions: Default::default(),
         made: true,
     };
     let mut d = Drive {

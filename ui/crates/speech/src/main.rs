@@ -29,7 +29,7 @@ fn recognizer(dir: &str, whisper: bool) -> Result<OfflineRecognizer, Failure> {
     if whisper {
         model.whisper.encoder = path("encoder.int8.onnx");
         model.whisper.decoder = path("decoder.int8.onnx");
-        model.whisper.language = Some("th".into());
+        model.whisper.language = Some(String::new());
         model.whisper.task = Some("transcribe".into());
     } else {
         model.transducer.encoder = path("encoder.int8.onnx");
@@ -47,6 +47,9 @@ fn decode(dir: &str, whisper: bool, pieces: Receiver<Vec<f32>>) -> Result<String
         let start = Instant::now();
         let piece = decode_segment(&samples, |audio| {
             let stream = model.create_stream();
+            if whisper {
+                stream.set_option("language_candidates", "th,en");
+            }
             stream.accept_waveform(RATE, audio);
             model.decode(&stream);
             stream.get_result().map(|r| r.text).unwrap_or_default()
@@ -106,7 +109,7 @@ impl Detector {
         cfg.silero_vad.model = Some(format!("{dir}/silero_vad.int8.onnx"));
         cfg.silero_vad.threshold = 0.5;
         cfg.silero_vad.min_speech_duration = 0.25;
-        cfg.silero_vad.min_silence_duration = 0.1;
+        cfg.silero_vad.min_silence_duration = 0.3;
         cfg.silero_vad.max_speech_duration = 8.0;
         cfg.silero_vad.window_size = WINDOW as i32;
         cfg.sample_rate = RATE;

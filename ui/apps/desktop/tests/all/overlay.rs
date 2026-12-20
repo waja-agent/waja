@@ -81,6 +81,7 @@ fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End
         language: waja_app::language::Language::Thai,
         folder: "/home/me/Waja".into(),
         every: false,
+        permissions: Default::default(),
         made: true,
     };
     // The script takes less time than it says. So the clock runs ahead: what the app waits for has

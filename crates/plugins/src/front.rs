@@ -52,6 +52,7 @@ pub trait Channel {
 pub struct Open {
     /// What the user is asked for before it runs; with `None` nothing is.
     pub approve: Option<gate::Approve>,
+    pub permissions: Option<waja_protocol::Permissions>,
 }
 
 #[derive(Default)]
@@ -170,7 +171,11 @@ pub async fn serve(app: &App, channel: Rc<dyn Channel>, open: Open) -> Result<()
         return Err(Error::Runtime(format!("The plugin {} is off", PLUGIN.id)));
     }
     let _serving = Serving::new(app, channel.clone());
-    gate::set(app, open.approve);
+    if let Some(policy) = open.permissions {
+        gate::configure(app, policy);
+    } else {
+        gate::set(app, open.approve);
+    }
     app.set_stdout(Rc::new(chat::Recorder::new(app, Rc::new(Nowhere), "out")));
     kernel::start(app).await?;
     let id = chat::meta(app).get("id").and_then(Value::as_str).map(str::to_string);

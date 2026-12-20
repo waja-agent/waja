@@ -30,6 +30,7 @@ impl Drive {
             language: waja_app::language::Language::Thai,
             folder: FOLDER.into(),
             every: false,
+            permissions: Default::default(),
             made,
         };
         Drive {

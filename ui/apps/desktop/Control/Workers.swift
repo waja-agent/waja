@@ -81,7 +81,7 @@ final class Worker: @unchecked Sendable {
         let settings =
             (try? JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("voice.json"))))
             as? [String: Any]
-        let model = settings?["model"] as? String == "lomasub" ? "lomasub" : "zipformer"
+        let model = settings?["model"] as? String == "zipformer" ? "zipformer" : "lomasub"
         let dir = root.appendingPathComponent("Models/\(model)").path
         guard FileManager.default.fileExists(atPath: dir) else {
             throw Blocked(localized("Install a voice model in Waja first.", "ติดตั้งโมเดลเสียงใน Waja ก่อน"))
@@ -89,7 +89,7 @@ final class Worker: @unchecked Sendable {
         let data =
             try JSONSerialization.data(withJSONObject: [
                 "listen": true, "dir": dir, "model": model,
-                "pause": settings?["pause"] as? Int ?? 1500,
+                "pause": settings?["pause"] as? Int ?? 1000,
             ]) + Data("\ntap\n".utf8)
         let worker = Worker("waja-speech", [])
         try worker.launch()

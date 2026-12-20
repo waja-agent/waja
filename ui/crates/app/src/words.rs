@@ -245,11 +245,11 @@ pub const FOLDER_NOT_MADE: &str = "สร้างโฟลเดอร์ไม
 pub const FOLDER_NOT_WRITTEN: &str = "สร้างไฟล์ในโฟลเดอร์นี้ไม่ได้";
 
 pub const ASKS: &str = "การขออนุญาต";
-pub const ASKS_CHANGES: &str = "ถามเมื่อจะเปลี่ยนแปลงอะไร";
-pub const ASKS_CHANGES_MEANS: &str = "คำสั่งที่แค่อ่านรันได้เลย นอกนั้นถามคุณก่อน";
+pub const ASKS_CHANGES: &str = "ใช้โหมดสิทธิ์ที่เลือก";
+pub const ASKS_CHANGES_MEANS: &str = "ตรวจตามโหมดที่เลือกไว้ด้านบน";
 pub const ASKS_EVERY: &str = "ถามทุกคำสั่ง";
 pub const ASKS_EVERY_MEANS: &str = "ถามคุณก่อน แม้แต่คำสั่งที่แค่อ่าน";
-pub const ASKS_FROM_NOW: &str = "มีผลกับแชทที่เปิดหลังจากนี้ แชทที่เปิดอยู่ยังถามแบบเดิม";
+pub const ASKS_FROM_NOW: &str = "เปลี่ยนโหมดได้เมื่อทุกแชททำงานเสร็จ การตั้งค่าจะใช้กับงานถัดไป";
 
 // The app itself: whether it can be used, and its end.
 pub const WAJA_BROKEN: &str = "ไฟล์ของแอพไม่ครบหรือคนละรุ่น ติดตั้ง Waja ใหม่";

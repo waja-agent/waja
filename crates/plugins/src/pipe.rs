@@ -57,7 +57,10 @@ fn setup(setup: &mut Setup) -> Result<()> {
             description: "One steerable turn over JSON lines: --isolated [resume <id>] pipe",
             run: pipe_command,
             aliases: &[],
-            options: &[("2", "Many turns, for a front end: pipe 2 [approve=changes|all]")],
+            options: &[(
+                "2",
+                "Many turns, for a front end: pipe 2 [approve=auto|default|acceptEdits|plan|dontAsk|bypassPermissions|changes|all]",
+            )],
         },
     );
     // nothing is shown or read the usual way while a pipe is open
@@ -130,7 +133,18 @@ fn pipe_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
         }
         let mut words = args.split_whitespace();
         if words.next() == Some("2") {
-            return pipe_two(app, words.collect()).await;
+            // The CLI joins argv with spaces before dispatch. The optional final
+            // JSON argument may contain spaces in directory names and rules.
+            let mut options = Vec::new();
+            for word in words {
+                if word.starts_with("permissions=") {
+                    let (_, suffix) = args.split_at(args.find(word).expect("word from args"));
+                    options.push(suffix);
+                    break;
+                }
+                options.push(word);
+            }
+            return pipe_two(app, options).await;
         }
         if !chat::isolated(app) {
             return Err(Error::Runtime(REFUSED.into()));
@@ -197,20 +211,39 @@ fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
             crate::swarm::mark_worker(app, parent)?;
             continue;
         }
+        if open.approve.is_some() || open.permissions.is_some() {
+            return Err(Error::Runtime(format!(
+                "approve is given twice, the second is {option}"
+            )));
+        }
+        if let Some(name) = option.strip_prefix("approve=")
+            && let Some(mode) = waja_protocol::PermissionMode::parse(name)
+        {
+            open.permissions = Some(waja_protocol::Permissions {
+                mode,
+                ..Default::default()
+            });
+            continue;
+        }
+        if let Some(raw) = option.strip_prefix("permissions=") {
+            let config: serde_json::Value =
+                serde_json::from_str(raw).map_err(|_| Error::Runtime("Invalid permission settings".into()))?;
+            if !config.is_object() {
+                return Err(Error::Runtime("Invalid permission settings".into()));
+            }
+            open.permissions = Some(waja_protocol::Permissions::read(&config));
+            continue;
+        }
         let approve = match *option {
             "approve=changes" => gate::Approve::Changes,
             "approve=all" => gate::Approve::All,
             _ => {
                 return Err(Error::Runtime(format!(
-                    "Unknown option {option}. It is pipe 2 [approve=changes|all]"
+                    "Unknown option {option}. It is pipe 2 [approve=auto|default|acceptEdits|plan|dontAsk|bypassPermissions|changes|all]"
                 )));
             }
         };
-        if open.approve.replace(approve).is_some() {
-            return Err(Error::Runtime(format!(
-                "approve is given twice, the second is {option}"
-            )));
-        }
+        open.approve = Some(approve);
     }
     Ok(open)
 }

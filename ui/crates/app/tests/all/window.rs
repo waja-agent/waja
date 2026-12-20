@@ -127,6 +127,7 @@ impl Window {
             language: waja_app::language::Language::Thai,
             folder: FOLDER.into(),
             every: false,
+            permissions: Default::default(),
             made,
         };
         let shell = Shell::new(settings, WAJA.into());
@@ -2702,7 +2703,12 @@ fn voice_sends_once_on_final_transcript_and_preserves_the_composer() {
         let [x, y, width, height] = w.rt.find_by_role("textbox", words::MESSAGE).unwrap().rect;
         w.rt.drop_files(vec!["/tmp/draft.txt".into()], Some((x + width / 2., y + height / 2.)));
         w.settle();
-        w.button("พูดไทย");
+        w.button("พูด");
+        assert!(!w.rt.state.voice.open);
+        assert!(w.rt.find_by_role("textbox", words::MESSAGE).is_ok());
+        w.button("ยกเลิก");
+        assert!(!w.rt.state.voice.active());
+        w.button("พูด");
         assert!(w.rt.state.voice.active());
         assert!(w.did().is_empty());
         w.rt.update(|s, tx| {
@@ -2803,8 +2809,13 @@ fn voice_controls_fit_the_window_even_with_the_longest_shortcut() {
             s.voice.settings.rate = 1.25;
         });
         w.settle();
-        for name in ["เพิ่ม", "⌃ ⌥ Space", "เร็วขึ้น", "บันทึกคำใบ้", "เลือก Lomasub-open · 299 MB"]
-        {
+        for name in [
+            "เพิ่ม",
+            "⌃ ⌥ Space",
+            "เร็วขึ้น",
+            "บันทึกคำใบ้",
+            "✓ Lomasub-open · EN + TH · 299 MB",
+        ] {
             let [x, _, width, _] = w.rt.find_by_role("button", name).unwrap().rect;
             assert!(
                 width > 0.0 && x >= 0.0 && x + width <= size.0,
@@ -3312,4 +3323,27 @@ fn changing_language_updates_existing_views_and_keeps_the_draft() {
         assert!(w.rt.find_by_role("textbox", words::MESSAGE).is_ok());
         assert_eq!(w.rt.state.shell.draft(None), "แชทใหม่");
     }
+}
+
+#[test]
+fn permission_picker_changes_policy_and_requires_bypass_confirmation() {
+    use waja_protocol::PermissionMode;
+    let mut w = Window::new(WIDE, vec![]);
+    assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Auto);
+    w.button("Auto");
+    w.button("Accept edits");
+    assert_eq!(
+        w.rt.state.shell.settings().permissions.mode,
+        PermissionMode::AcceptEdits
+    );
+    w.button("Accept edits");
+    w.button("Full access");
+    assert_eq!(
+        w.rt.state.shell.settings().permissions.mode,
+        PermissionMode::AcceptEdits
+    );
+    w.button("ยกเลิก");
+    w.button("Accept edits");
+    w.button("Manual");
+    assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Manual);
 }

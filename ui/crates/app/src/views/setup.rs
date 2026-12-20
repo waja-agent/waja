@@ -1125,7 +1125,15 @@ impl Draw<'_> {
                     .font(look::strong(look::TEXT))
                     .color(on.ink),
             )
-            .child(choices)
+            .children((!self.s.shell.permissions_locked()).then(|| super::permissions::button(self.s, on, false)))
+            .children(
+                if let Some(super::composer::Menu::Permissions(confirm)) = self.s.studio.composer {
+                    Some(super::permissions::menu(self.s, on, 880., confirm))
+                } else {
+                    None
+                },
+            )
+            .children((!self.s.shell.permissions_locked()).then_some(choices))
             .child(lines(lang.text(words::ASKS_FROM_NOW), on.mute))
     }
 

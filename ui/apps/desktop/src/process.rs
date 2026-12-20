@@ -72,7 +72,12 @@ impl Port for Processes {
         if let Some(id) = &open.chat {
             args.extend(["resume", id]);
         }
-        args.extend(["pipe", "2", if open.every { "approve=all" } else { "approve=changes" }]);
+        let policy = if open.every {
+            "approve=all".to_owned()
+        } else {
+            open.permissions.argument()
+        };
+        args.extend(["pipe", "2", &policy]);
         let program = Program::start(&self.program, &args, &self.env, Path::new(&open.cwd))?;
         let (lines, queue) = mpsc::channel();
         let closing = Closing::default();

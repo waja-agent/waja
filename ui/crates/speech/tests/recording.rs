@@ -51,14 +51,14 @@ fn a_tap_waits_for_speech_and_one_unbroken_pause() {
         (7_999, Speech(true)),
         (8_000, Tick),
         (8_100, Speech(false)),
-        (9_599, Speech(true)),
+        (9_099, Speech(true)),
         (12_000, Speech(false)),
-        (13_499, Speech(false)),
+        (12_999, Speech(false)),
     ] {
         assert_eq!(r.update(time, event), None);
     }
-    assert_eq!(r.update(13_500, Tick), Some(Stop::Finish));
-    assert_eq!(r.update(13_501, Tick), None);
+    assert_eq!(r.update(13_000, Tick), Some(Stop::Finish));
+    assert_eq!(r.update(13_001, Tick), None);
 }
 
 #[test]

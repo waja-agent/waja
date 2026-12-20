@@ -54,6 +54,7 @@ pub enum Event {
 /// Something the user does.
 #[derive(Debug)]
 pub enum Action {
+    SetPermission(waja_protocol::PermissionMode),
     SetLanguage(crate::language::Language),
     LoadModels,
     /// An explicit edit to the mode or local attachments of one window draft.
@@ -250,6 +251,7 @@ pub(crate) struct Way {
     pub now: f64,
     /// Whether a program that starts now asks before every step.
     pub every: bool,
+    pub permissions: waja_protocol::Permissions,
     /// The next number; none is given twice.
     pub next: u64,
     pub effects: Vec<Effect>,

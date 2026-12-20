@@ -48,6 +48,7 @@ fn begin(s: &mut Screen, chats: Vec<ChatItem>) -> Play<'_> {
         language: crate::language::Language::Thai,
         folder: FOLDER.into(),
         every: false,
+        permissions: Default::default(),
         made: true,
     };
     *s = Screen::new(Shell::new(settings, "/waja".into()), HOME.into(), None);
@@ -519,6 +520,7 @@ fn set_up<'a>(s: &'a mut Screen, done: Done, models: Option<Result<&str, &str>>)
         language: crate::language::Language::Thai,
         folder: FOLDER.into(),
         every: false,
+        permissions: Default::default(),
         made: done >= Done::Folder,
     };
     *s = Screen::new(Shell::new(settings, "/waja".into()), HOME.into(), None);

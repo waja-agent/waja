@@ -1,6 +1,20 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "permission_settings": {
+      "description":"Session startup settings supplied by the trusted host via pipe 2, never model input.",
+      "type":"object",
+      "properties":{
+        "defaultMode":{"enum":["default","manual","acceptEdits","plan","auto","dontAsk","bypassPermissions"],"description":"Defaults to auto."},
+        "permissions":{"type":"object","properties":{
+          "disableAutoMode":{"type":"string","enum":["disable"]},
+          "disableBypassPermissionsMode":{"type":"string","enum":["disable"]},
+          "denyInsteadOfPrompting":{"type":"boolean"},
+          "additionalDirectories":{"type":"array","items":{"type":"string"}},
+          "allow":{"type":"array","items":{"type":"string"}}
+        }}
+      }
+    },
     "steer_input": {
       "description": "One stateless query steer request on stdin. The image is base64 JPEG, restricted to the selected workspace.",
       "type": "object", "required": ["task", "jpeg"],

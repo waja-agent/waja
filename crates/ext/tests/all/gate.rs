@@ -2354,3 +2354,132 @@ fn an_earlier_command_that_moved_the_session_counts() {
     assert_eq!(asked.len(), 2, "each time, also after leave for the turn: {asked:?}");
     assert!(asked.iter().all(|(_, reason)| *reason == Reason::Secret), "{asked:?}");
 }
+
+#[test]
+fn permission_modes_gate_real_shells_and_inherit_without_grants() {
+    use waja_protocol::{PermissionMode as M, Permissions};
+    for (mode, expected, prompts) in [
+        (M::Manual, false, 1),
+        (M::AcceptEdits, true, 0),
+        (M::Plan, false, 0),
+        (M::DontAsk, false, 0),
+        (M::Bypass, true, 0),
+        (M::Auto, false, 1),
+    ] {
+        let t = begin(vec![], Some(answering));
+        let p = Permissions {
+            mode,
+            ..Default::default()
+        };
+        gate::configure(&t.app, p.clone());
+        assert_eq!(gate::argument(&t.app), p.argument());
+        run(async {
+            assert_eq!(call(&t.app, json!({"command":"pwd"})).await.unwrap().ok, Some(true));
+            call(&t.app, json!({"command":"touch made"})).await.unwrap();
+        });
+        assert_eq!(made(&t, "made"), expected, "{mode:?}");
+        assert_eq!(asked(&t).len(), prompts, "{mode:?}");
+        chat::end(&t.app).unwrap();
+    }
+}
+
+#[test]
+fn permission_classifier_checks_actual_requests_and_requires_exact_allow() {
+    for (verdict, ok) in [("ALLOW", true), ("ASK", false), ("ALLOW because", false)] {
+        let mut replies = runs(&["touch made"]);
+        replies.extend([chat_text(verdict), chat_text("done")]);
+        let t = begin(replies, Some(answering));
+        gate::configure(&t.app, Default::default());
+        run(async {
+            assert_eq!(answer(&t.app, "create made").await, Outcome::Done);
+        });
+        assert_eq!(made(&t, "made"), ok);
+        assert_eq!(asked(&t).len(), usize::from(!ok));
+        assert!(!conversation(&t.app).iter().any(|msg| msg["content"] == verdict));
+        chat::end(&t.app).unwrap();
+    }
+}
+
+#[test]
+fn permission_edits_stay_local_and_simple() {
+    use waja_protocol::{PermissionMode as M, Permissions};
+    let t = begin(vec![], Some(answering));
+    let other = TempDir::new("waja-more").unwrap();
+    let dir = other.path().canonicalize().unwrap();
+    std::os::unix::fs::symlink(&dir, t.app.cwd().join("link")).unwrap();
+    let mut p = Permissions {
+        mode: M::AcceptEdits,
+        deny_prompts: true,
+        ..Default::default()
+    };
+    gate::configure(&t.app, p.clone());
+    run(async {
+        for cmd in [
+            "mkdir -p docs",
+            "echo 'hello' > docs/note",
+            "cp docs/note c",
+            "mv c copied",
+            "touch new",
+        ] {
+            assert_eq!(
+                call(&t.app, json!({"command":cmd})).await.unwrap().ok,
+                Some(true),
+                "{cmd}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(t.app.cwd().join("copied")).unwrap(), "hello\n");
+        let extra = format!("touch {}/file", dir.display());
+        for cmd in [
+            "touch .git/config",
+            "touch ../outside",
+            "touch link/other",
+            "touch x; touch y",
+            "touch $(pwd)/a",
+            "cp copied link",
+            "touch .env",
+            &extra,
+        ] {
+            assert_eq!(
+                call(&t.app, json!({"command":cmd})).await.unwrap().ok,
+                Some(false),
+                "{cmd}"
+            );
+        }
+        p.directories.push(dir.display().to_string());
+        gate::configure(&t.app, p);
+        assert_eq!(call(&t.app, json!({"command":extra})).await.unwrap().ok, Some(true));
+        assert!(dir.join("file").exists());
+    });
+    assert!(asked(&t).is_empty());
+    chat::end(&t.app).unwrap();
+}
+
+#[test]
+fn permission_rules_and_critical_actions_take_precedence() {
+    use waja_protocol::{PermissionMode as M, Permissions};
+    let t = begin(vec![], Some(answering));
+    run(async {
+        gate::configure(
+            &t.app,
+            Permissions {
+                mode: M::DontAsk,
+                allow: vec!["Bash(touch allowed)".into()],
+                ..Default::default()
+            },
+        );
+        call(&t.app, json!({"command":"touch allowed"})).await.unwrap();
+        assert!(made(&t, "allowed"));
+        gate::configure(
+            &t.app,
+            Permissions {
+                mode: M::Bypass,
+                ..Default::default()
+            },
+        );
+        call(&t.app, json!({"command":"rm allowed"})).await.unwrap();
+        call(&t.app, json!({"command":"cat .env"})).await.unwrap();
+        assert_eq!(asked(&t).len(), 2);
+        assert!(made(&t, "allowed"));
+    });
+    chat::end(&t.app).unwrap();
+}

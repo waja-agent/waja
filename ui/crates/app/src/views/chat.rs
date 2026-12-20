@@ -557,9 +557,10 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .border(1., if focused { on.mute } else { on.edge })
             .child(composer::add(s, on))
             .child(composer::mode(s, on, true))
+            .children((!s.shell.permissions_locked()).then(|| super::permissions::button(s, on, true)))
             .child(super::picker::button(s, on, width.min(420.)))
             .child(area.key(FIELD).grow(1.).w(0.))
-            .children(s.voice.available.then(|| super::voice::start(s, on, width < 480.)))
+            .children(s.voice.available.then(|| super::voice::start(s, on, width < 570.)))
             .children(send)
             .children(stop);
         let field = col()
@@ -567,6 +568,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .gap(4.)
             .children(composer::menu(s, on, high))
             .children(composer::tray(s, on))
+            .children(super::voice::inline(s, on))
             .child(field);
         return foot(
             field,
@@ -583,9 +585,10 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .items_center()
         .child(composer::add(s, on))
         .child(composer::mode(s, on, width < 540.))
+        .children((!s.shell.permissions_locked()).then(|| super::permissions::button(s, on, width < 640.)))
         .child(super::picker::button(s, on, width))
         .child(el().grow(1.))
-        .children(s.voice.available.then(|| super::voice::start(s, on, width < 480.)))
+        .children(s.voice.available.then(|| super::voice::start(s, on, width < 570.)))
         .children(send)
         .children(stop);
     let field = col()
@@ -598,6 +601,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .border(1., if focused { on.mute } else { on.edge })
         .children(composer::menu(s, on, high))
         .children(composer::tray(s, on))
+        .children(super::voice::inline(s, on))
         .child(area.key(FIELD).w_full())
         .child(bar);
     foot(

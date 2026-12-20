@@ -14,8 +14,8 @@ const LABELS: [&str; 3] = ["⌥ Space", "⌥ ⇧ Space", "⌃ ⌥ Space"];
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Model {
-    #[default]
     Zipformer,
+    #[default]
     Lomasub,
 }
 
@@ -29,7 +29,7 @@ impl Model {
     fn name(self) -> &'static str {
         match self {
             Self::Zipformer => "Zipformer Thai · 157 MB",
-            Self::Lomasub => "Lomasub-open · 299 MB",
+            Self::Lomasub => "Lomasub-open · EN + TH · 299 MB",
         }
     }
 }
@@ -48,8 +48,8 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            model: Model::Zipformer,
-            pause: 1500,
+            model: Model::default(),
+            pause: 1000,
             reply: false,
             rate: 1.0,
             key: 0,
@@ -123,6 +123,7 @@ pub struct Voice {
     pub available: bool,
     pub open: bool,
     pub ready: bool,
+    pub offer_download: bool,
     pub busy: bool,
     pub settings: Options,
     pub error: Option<String>,
@@ -199,10 +200,18 @@ impl Screen {
             return;
         }
         if matches!(action, Control::Listen | Control::Hold) {
-            v.open = true;
-            if v.review() || v.active() || !v.ready || v.busy {
+            if v.review() {
+                v.open = true;
                 return;
             }
+            if v.active() || v.busy {
+                return;
+            }
+            if !v.ready {
+                v.offer_download = true;
+                return;
+            }
+            v.offer_download = false;
             v.target = self.shell.shown();
             v.error = None;
             v.microphone_error = false;
@@ -238,20 +247,85 @@ impl Screen {
 
 pub fn settings_button(on: &Ground) -> El {
     let lang = on.lang;
-    parts::button(on, Kind::Plain, lang.text("เสียงภาษาไทย"))
+    parts::button(on, Kind::Plain, lang.text("เสียงพูด"))
         .small()
         .on_press(|s: &mut Screen| s.voice.open = true)
         .build()
 }
+pub(super) fn inline(s: &Screen, on: &Ground) -> Option<El> {
+    let v = &s.voice;
+    let lang = on.lang;
+    if !v.available {
+        return None;
+    }
+    if let Some(meter) = &v.meter {
+        return Some(
+            col()
+                .key("voice-wave")
+                .w_full()
+                .items_center()
+                .gap(4.)
+                .child(meter.view(on))
+                .child(button(on, lang.text("ยกเลิก"), Control::Cancel)),
+        );
+    }
+    if v.error.is_none() && (!v.offer_download || v.ready) {
+        return None;
+    }
+    let close = parts::button(on, Kind::Plain, lang.text("ปิด"))
+        .small()
+        .round(&parts::icons::CLOSE)
+        .on_press(|s: &mut Screen| {
+            s.voice.error = None;
+            s.voice.offer_download = false;
+        })
+        .build();
+    Some(
+        col()
+            .w_full()
+            .children(v.error.as_ref().map(|why| lines(lang.text(why), on.bad)))
+            .child(
+                group()
+                    .children(
+                        v.microphone_error
+                            .then(|| button(on, lang.text("เปิดการตั้งค่าไมโครโฟน"), Control::Privacy)),
+                    )
+                    .children((!v.ready).then(|| {
+                        let label = match (lang.english(), v.busy) {
+                            (true, true) => "Preparing voice input…",
+                            (false, true) => "กำลังเตรียมโมเดลเสียง…",
+                            (true, false) => "Download English + Thai · 299 MB",
+                            (false, false) => "ดาวน์โหลดโมเดลไทย + อังกฤษ · 299 MB",
+                        };
+                        parts::button(on, Kind::Plain, label)
+                            .small()
+                            .off(v.busy)
+                            .on_press(|s: &mut Screen| s.control(Control::Install(Model::Lomasub)))
+                            .build()
+                    }))
+                    .child(close),
+            ),
+    )
+}
+
 pub fn start(s: &Screen, on: &Ground, compact: bool) -> El {
     let lang = on.lang;
+    if let Some(meter) = &s.voice.meter {
+        return parts::button(on, Kind::First, lang.text("หยุดและส่ง"))
+            .small()
+            .round(&parts::icons::MIC)
+            .off(meter.finishing)
+            .on_press(|s: &mut Screen| s.control(Control::Finish))
+            .build()
+            .key("voice");
+    }
     let button = parts::button(
         on,
         Kind::Plain,
         if s.voice.review() {
             lang.text("ตรวจข้อความ")
         } else {
-            lang.text("พูดไทย")
+            lang.text("พูด")
         },
     )
     .small();
@@ -332,12 +406,12 @@ fn preferences(s: &Screen, on: &Ground) -> El {
     let lang = on.lang;
     let v = &s.voice;
     let opts = &v.settings;
-    let listen = parts::button(on, Kind::First, lang.text("เริ่มพูดภาษาไทย"))
+    let listen = parts::button(on, Kind::First, lang.text("เริ่มพูด"))
         .off(!v.ready || v.busy)
         .on_press(|s: &mut Screen| s.control(Control::Listen))
         .build()
         .key("listen");
-    let models = [Model::Zipformer, Model::Lomasub].map(|model| {
+    let models = [Model::Lomasub, Model::Zipformer].map(|model| {
         let selected = v.ready && opts.model == model;
         let prefix = if selected {
             "✓ "
@@ -396,7 +470,7 @@ fn preferences(s: &Screen, on: &Ground) -> El {
             if v.busy {
                 lang.text("กำลังตรวจสอบหรือดาวน์โหลดโมเดล…")
             } else {
-                lang.text("รองรับภาษาไทยเท่านั้น เมื่อเลือกโมเดลที่ยังไม่มี แอปจะดาวน์โหลดมาเก็บบนเครื่อง")
+                lang.text("Lomasub ตรวจจับไทยและอังกฤษอัตโนมัติ ส่วน Zipformer ใช้กับภาษาไทยเท่านั้น เลือกโมเดลเพื่อดาวน์โหลดลงเครื่อง")
             },
             on.mute,
         ))
@@ -506,7 +580,7 @@ pub fn page(s: &Screen, on: &Ground) -> El {
         .padding(24.0)
         .child(
             group()
-                .child(text(lang.text("เสียงภาษาไทย")).font(look::HEAD).color(on.ink).grow(1.0))
+                .child(text(lang.text("เสียงพูด")).font(look::HEAD).color(on.ink).grow(1.0))
                 .child(back),
         )
         .child(lines(

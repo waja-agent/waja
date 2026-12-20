@@ -1349,7 +1349,11 @@ fn when_waja_asks_counts_for_the_next_chats() {
     // a program that runs goes on as it was started
     let mut d = Drive::new();
     d.working("a1");
-    assert_eq!(brief(&d.act(Action::SetEvery { every: true })), ["keep"]);
+    assert!(d.act(Action::SetEvery { every: true }).is_empty());
+    assert!(
+        d.act(Action::SetPermission(waja_protocol::PermissionMode::Bypass))
+            .is_empty()
+    );
 }
 
 #[test]

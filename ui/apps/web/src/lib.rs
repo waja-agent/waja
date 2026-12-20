@@ -41,6 +41,7 @@ pub fn screen() -> Screen {
         language: waja_app::language::Language::English,
         folder: format!("{HOME}/Waja"),
         every: false,
+        permissions: Default::default(),
         made: true, // there is no folder to make
     };
     let host = Sample::default();

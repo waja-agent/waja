@@ -26,12 +26,15 @@ fn preferences(root: &Path) -> Options {
     let bytes = fs::read(root.join("voice.json")).unwrap_or_default();
     let file: Value = serde_json::from_slice(&bytes).unwrap_or_default();
     Options {
-        model: if file["model"] == "lomasub" {
-            Model::Lomasub
-        } else {
+        model: if file["model"] == "zipformer" {
             Model::Zipformer
+        } else {
+            Model::default()
         },
-        pause: file["pause"].as_u64().unwrap_or(1500).clamp(500, 5000),
+        pause: file["pause"]
+            .as_u64()
+            .unwrap_or(Options::default().pause)
+            .clamp(500, 5000),
         reply: file["reply"] == true,
         rate: file["rate"].as_f64().unwrap_or(1.0).clamp(0.75, 1.5) as f32,
         key: file["key"]

@@ -109,6 +109,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::SetModel { .. } => "set model",
         Action::SetFolder { .. } => "set folder",
         Action::SetLanguage(_) => "set language",
+        Action::SetPermission(_) => "set permissions",
         Action::SetEvery { .. } => "set every",
         Action::OpenLink { .. } => "open link",
         Action::Page(_) => "page",

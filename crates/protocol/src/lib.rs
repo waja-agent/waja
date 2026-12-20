@@ -6,6 +6,8 @@
 
 use serde_json::{Map, Value};
 
+mod permissions;
+pub use permissions::{PermissionMode, Permissions};
 mod query;
 
 pub use query::*;

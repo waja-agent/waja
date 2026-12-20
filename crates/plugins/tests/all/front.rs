@@ -312,7 +312,15 @@ fn wire_command(app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
     Box::pin(async move {
         let wire = app.state::<Wire>();
         let approve = wire.approve.get();
-        front::serve(app, wire, Open { approve }).await
+        front::serve(
+            app,
+            wire,
+            Open {
+                approve,
+                ..Default::default()
+            },
+        )
+        .await
     })
 }
 

@@ -16,6 +16,7 @@ pub struct Open {
     pub cwd: String,
     /// Whether `waja` asks before every call, not only before one that may change something.
     pub every: bool,
+    pub permissions: waja_protocol::Permissions,
 }
 
 /// What comes from an open chat.

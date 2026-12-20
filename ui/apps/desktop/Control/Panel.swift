@@ -181,7 +181,7 @@ final class Bar: FloatPanel {
         command.delegate = owner
         top.addSubview(command)
         mic = top.button(
-            localized("Speak Thai", "พูดไทย"), CGRect(x: 375, y: 35, width: 38, height: 38), owner,
+            localized("Speak", "พูด"), CGRect(x: 375, y: 35, width: 38, height: 38), owner,
             #selector(Controller.microphone),
             symbol: "waveform", color: blue, fill: blue.withAlphaComponent(0.1), radius: 19)
         send = top.button(

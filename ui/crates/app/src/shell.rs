@@ -38,6 +38,7 @@ pub struct Settings {
     pub folder: String,
     /// Whether `waja` asks before every step, not only before one that may change something.
     pub every: bool,
+    pub permissions: waja_protocol::Permissions,
     /// Whether the user has confirmed the folder. It was made then; before, it may not be there.
     pub made: bool,
 }
@@ -163,6 +164,13 @@ impl Shell {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// Replacing a running tool session would interrupt its work or orphan a pending approval.
+    pub fn permissions_locked(&self) -> bool {
+        self.chats
+            .iter()
+            .any(|c| c.works() || c.leaves_open() || !c.asks.is_empty())
     }
 
     /// The chats that were begun or shown since the app is there.
@@ -396,6 +404,7 @@ impl Shell {
         let mut way = Way {
             now,
             every: self.settings.every,
+            permissions: self.settings.permissions.clone(),
             next: self.next,
             effects: vec![],
         };
@@ -604,7 +613,29 @@ impl Shell {
                 way.effects.push(Effect::MakeFolder { path });
             }
             Action::SetLanguage(language) => self.settings.language = language,
-            Action::SetEvery { every } => self.settings.every = every,
+            Action::SetEvery { every } => {
+                if self.settings.every != every && !self.permissions_locked() {
+                    self.settings.every = every;
+                    if every && self.settings.permissions.mode == waja_protocol::PermissionMode::Bypass {
+                        self.settings.permissions.mode = waja_protocol::PermissionMode::Manual;
+                    }
+                    for chat in &mut self.chats {
+                        chat.outdate(true);
+                    }
+                }
+            }
+            Action::SetPermission(mode) => {
+                if self.settings.permissions.enabled(mode)
+                    && (self.settings.every || self.settings.permissions.mode != mode)
+                    && !self.permissions_locked()
+                {
+                    self.settings.every = false;
+                    self.settings.permissions.mode = mode;
+                    for chat in &mut self.chats {
+                        chat.outdate(true);
+                    }
+                }
+            }
             Action::OpenLink { url } => {
                 if link::opens(&url) {
                     way.effects.push(Effect::OpenLink(url));

@@ -17,6 +17,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 waja-ai = { path = "../ai" }
 waja-core = { path = "../core" }
 waja-pty = { path = "../pty" }
+waja-protocol = { path = "../protocol" }
 waja-util = { path = "../util" }
 
 [dev-dependencies]

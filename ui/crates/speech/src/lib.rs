@@ -1,4 +1,4 @@
-//! Offline processing for the Thai speech helper. The caller owns the microphone,
+//! Offline processing for the English and Thai speech helper. The caller owns the microphone,
 //! the detector and the clock. Nothing here sends a message or approves a command.
 
 pub const SAMPLE_RATE: usize = 16_000;
@@ -60,7 +60,7 @@ pub fn decode_segment(samples: &[f32], decode: impl FnOnce(&[f32]) -> String) ->
 
 const TAP_MS: u64 = 300;
 const NO_SPEECH_MS: u64 = 8_000;
-pub const DEFAULT_PAUSE_MS: u64 = 1_500;
+pub const DEFAULT_PAUSE_MS: u64 = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {

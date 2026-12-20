@@ -65,6 +65,7 @@ pub mod icons {
         DELETE "delete" r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>"#;
         TERMINAL "terminal" r#"<path d="M4 5h16v14H4zM7.500 9.500l3 2.500-3 2.500M13 15h4"/>"#;
         /// What can be read on its way.
+        SHIELD "shield" r#"<path d="M12 2l8 3v6q0 7-8 11Q4 18 4 11V5zM8 11l3 3 5-6"/>"#;
         OPEN "open" r#"<path d="M6 11h12v9H6zM8 11V8a4 4 0 0 1 7.500-2"/>"#;
         MORE "more" r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#;
     }

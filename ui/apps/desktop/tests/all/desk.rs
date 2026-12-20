@@ -111,6 +111,7 @@ impl Bench {
             language: waja_app::language::Language::Thai,
             folder: "/home/me/Waja".into(),
             every: false,
+            permissions: Default::default(),
             made: true,
         };
         let told = Rc::new(RefCell::new(Vec::new()));

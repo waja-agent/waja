@@ -8,9 +8,11 @@
 //! see [`Place`]: a script, a link or a name put together by the shell may still lead to a secret. It is no sandbox: what the user allowed may do all the user may, also
 //! to the shell that the next command runs in.
 
-use std::cell::Cell;
+mod modes;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::LazyLock;
+use waja_protocol::{PermissionMode, Permissions};
 
 use regex_lite::{Captures, Regex};
 use waja_core::config::Settings;
@@ -221,12 +223,23 @@ const VALUED: &str = "ABCDdefm";
 #[derive(Default)]
 struct State {
     approve: Cell<Option<Approve>>,
+    permissions: RefCell<Option<Permissions>>,
+    task: RefCell<String>,
     /// Whether the user allowed the rest of the turn.
     allowed: Cell<bool>,
 }
 
 fn setup(setup: &mut Setup) -> Result<()> {
-    setup.before(&kernel::MESSAGE, -2, |app, _| {
+    setup.before(&kernel::MESSAGE, -2, |app, call| {
+        let state = app.state::<State>();
+        if state
+            .permissions
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.mode == PermissionMode::Auto)
+        {
+            state.task.replace(call.args.clone());
+        }
         forget(app);
         Ok(())
     });
@@ -238,8 +251,31 @@ fn setup(setup: &mut Setup) -> Result<()> {
 /// Turns the gate on, or off with `None`, which is how an app starts. What was allowed until the
 /// end of the turn is taken back.
 pub fn set(app: &App, approve: Option<Approve>) {
+    app.state::<State>().permissions.take();
+    app.state::<State>().task.take();
     app.state::<State>().approve.set(approve);
     forget(app);
+}
+
+/// Start a front-end session with a trusted host policy.
+pub fn configure(app: &App, mut policy: Permissions) {
+    set(app, Some(Approve::Changes));
+    if !policy.enabled(policy.mode) {
+        policy.mode = PermissionMode::Manual;
+    }
+    app.state::<State>().permissions.replace(Some(policy));
+}
+
+/// The worker receives no per-turn approvals or parent transcript.
+pub fn argument(app: &App) -> String {
+    if let Some(p) = app.state::<State>().permissions.borrow().as_ref() {
+        return p.argument();
+    }
+    match policy(app) {
+        Some(Approve::Changes) => "approve=changes",
+        _ => "approve=all",
+    }
+    .into()
 }
 
 /// Child sessions inherit the policy, never a grant for this turn.
@@ -270,7 +306,8 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     let Some(reason) = judge(approve, tool, args, &place) else {
         return Ok(());
     };
-    if state.allowed.get() && reason != Reason::Secret {
+    let permissions = state.permissions.borrow().clone();
+    if permissions.is_none() && state.allowed.get() && reason != Reason::Secret {
         return Ok(());
     }
     let cwd = folder.unwrap_or_default();
@@ -285,7 +322,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     let allow = tokio::select! {
         biased;
         () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
-        allow = ASK.call(app, question, |_, _| Box::pin(async { Ok(Allow::No) })) => allow?,
+        allow = modes::decide(app, question, permissions.as_ref()) => allow?,
     };
     match allow {
         Allow::Once => {

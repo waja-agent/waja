@@ -160,11 +160,11 @@ impl Language {
             words::FOLDER_NOT_MADE => "Couldn’t create the folder",
             words::FOLDER_NOT_WRITTEN => "Couldn’t write to this folder",
             words::ASKS => "Permissions",
-            words::ASKS_CHANGES => "Ask before changes",
-            words::ASKS_CHANGES_MEANS => "Run read-only commands automatically and ask before other commands.",
+            words::ASKS_CHANGES => "Use selected mode",
+            words::ASKS_CHANGES_MEANS => "Apply the permission mode selected above.",
             words::ASKS_EVERY => "Always ask",
             words::ASKS_EVERY_MEANS => "Ask before every command, including read-only commands.",
-            words::ASKS_FROM_NOW => "Applies to new chats. Open chats keep their current permissions.",
+            words::ASKS_FROM_NOW => "Change modes when all chats are idle. The change applies to the next task.",
             words::WAJA_BROKEN => "Waja files are missing or incompatible. Reinstall Waja.",
             words::WAJA_DOES_NOT_START => "Couldn’t start Waja",
             words::QUIT => "Quit Waja",
@@ -342,7 +342,7 @@ impl Language {
             }
             "ควบคุมหน้าจอ" => "Desktop control",
             "หยุดและส่ง" => "Stop and send",
-            "พูดไทย" => "Speak Thai",
+            "พูด" => "Speak",
             "ไฟล์" => "Files",
             "เบราว์เซอร์" => "Browser",
             "ปิดแผง" => "Close panel",
@@ -518,7 +518,7 @@ impl Language {
                 "Listening · Sends when you finish"
             }
             "กำลังเปิดไมค์…" => "Starting microphone…",
-            "เสียงภาษาไทย" => "Thai voice",
+            "เสียงพูด" => "Voice input",
             "ตรวจข้อความ" => "Review transcript",
             "ข้อความที่ถอดเสียง" => "Transcript",
             "ทิ้งข้อความ" => "Discard",
@@ -528,7 +528,7 @@ impl Language {
             "กลับไปตรวจการตั้งค่าหรือคำขออนุญาตก่อน ข้อความนี้จะยังอยู่" => {
                 "Check setup or pending approvals. Your transcript will stay here."
             }
-            "เริ่มพูดภาษาไทย" => "Speak Thai",
+            "เริ่มพูด" => "Speak",
             "เลือก " => "Use ",
             "คำใบ้" => "Word hints",
             "บันทึกคำใบ้" => "Save hints",
@@ -539,8 +539,8 @@ impl Language {
             "กำลังตรวจสอบหรือดาวน์โหลดโมเดล…" => {
                 "Checking or downloading the model…"
             }
-            "รองรับภาษาไทยเท่านั้น เมื่อเลือกโมเดลที่ยังไม่มี แอปจะดาวน์โหลดมาเก็บบนเครื่อง" => {
-                "Thai speech only. Selecting a new model downloads it to this device."
+            "Lomasub ตรวจจับไทยและอังกฤษอัตโนมัติ ส่วน Zipformer ใช้กับภาษาไทยเท่านั้น เลือกโมเดลเพื่อดาวน์โหลดลงเครื่อง" => {
+                "Lomasub detects English and Thai automatically. Zipformer is Thai only. Select a model to download it locally."
             }
             "หยุดเมื่อเงียบ" => "Silence delay",
             "ลด" => "Less",

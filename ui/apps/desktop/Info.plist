@@ -12,7 +12,7 @@
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Waja transcribes Thai speech on this Mac when you press the microphone and sends the message when you finish speaking.</string>
+<key>NSMicrophoneUsageDescription</key><string>Waja transcribes English and Thai speech on this Mac when you press the microphone and sends the message when you finish speaking.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>Waja uses Documents when you choose to work in that folder.</string>
 <key>NSDesktopFolderUsageDescription</key><string>Waja uses Desktop when you choose to work in that folder.</string>
 <key>NSDownloadsFolderUsageDescription</key><string>Waja uses Downloads when you choose to work in that folder.</string>

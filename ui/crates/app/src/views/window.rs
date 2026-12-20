@@ -114,6 +114,7 @@ impl Default for Screen {
             language: crate::language::Language::English,
             folder: String::new(),
             every: false,
+            permissions: Default::default(),
             made: false,
         };
         Screen::new(Shell::new(settings, String::new()), String::new(), None)
@@ -315,7 +316,7 @@ impl Screen {
         {
             self.studio.dashboard = Default::default();
         }
-        let onboarding = self.shell.leads() && self.shell.missing().is_some();
+
         let from = match &event {
             Event::Incoming { slot, what } => Some((*slot, News::of(what), self.failed(*slot))),
             _ => None,
@@ -343,8 +344,11 @@ impl Screen {
         {
             host.read_back(answer, self.voice.settings.rate);
         }
-        if onboarding && self.voice.available && self.shell.knows_setup() && self.shell.missing().is_none() {
-            self.voice.open = true;
+
+        if self.shell.permissions_locked()
+            && matches!(self.studio.composer, Some(super::composer::Menu::Permissions(_)))
+        {
+            self.studio.composer = None;
         }
         self.goes_on(&stage, by_user, tx);
         self.comes_to_ask();

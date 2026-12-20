@@ -56,6 +56,7 @@ pub fn read(path: &Path, folder: &str) -> Kept {
             },
             folder: own.unwrap_or(folder).into(),
             every: all["every"] == true,
+            permissions: waja_protocol::Permissions::read(&all),
             made,
         },
         places: places.collect(),
@@ -79,10 +80,14 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     let Settings {
         folder,
         every,
+        permissions,
         made,
         language,
     } = &kept.settings;
     let mut all = json!({ "language":language.code(), "folder": folder, "every": every, "made": made });
+    all.as_object_mut()
+        .unwrap()
+        .extend(permissions.json().as_object().unwrap().clone());
     if !kept.places.is_empty() {
         all["places"] = json!(kept.places);
     }

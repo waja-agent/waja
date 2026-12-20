@@ -282,6 +282,7 @@ fn kept(folder: &str) -> Kept {
             language: waja_app::language::Language::Thai,
             folder: folder.into(),
             every: true,
+            permissions: Default::default(),
             made: true,
         },
         places: [("custom".to_string(), "https://old.example".to_string())].into(),
@@ -294,6 +295,7 @@ fn defaults() -> Kept {
         language: waja_app::language::Language::English,
         folder: "/home/me/Waja".into(),
         every: false,
+        permissions: Default::default(),
         made: false,
     };
     settings.into()
@@ -467,6 +469,7 @@ impl Real {
             language: waja_app::language::Language::Thai,
             folder: folder.0.display().to_string(),
             every: false,
+            permissions: Default::default(),
             made: true,
         };
         let mut real = Real {
@@ -580,6 +583,7 @@ fn the_log_holds_kinds_and_times_only() {
         language: waja_app::language::Language::Thai,
         folder: "/home/ความลับ".into(),
         every: false,
+        permissions: Default::default(),
         made: true,
     };
     let mut shell = Shell::new(settings, "/waja".into());
@@ -702,6 +706,7 @@ fn app(folder: &Folder, window: Option<[f64; 4]>) -> rune::App<waja_app::Screen>
         language: waja_app::language::Language::Thai,
         folder: "/home/me/Waja".into(),
         every: false,
+        permissions: Default::default(),
         made: true,
     };
     let kept = Kept {
@@ -773,7 +778,20 @@ fn the_app_keeps_what_is_new_and_nothing_else() {
     play(ISLAND, app(&folder, None), &script, 6.5);
     let kept: Value = serde_json::from_str(&folder.read("settings.json")).unwrap();
     let names: Vec<&String> = kept.as_object().unwrap().keys().collect();
-    assert_eq!(names, ["language", "folder", "every", "made", "window"]);
+    assert_eq!(
+        names,
+        [
+            "language",
+            "folder",
+            "every",
+            "made",
+            "defaultMode",
+            "permissions",
+            "window"
+        ]
+    );
+    assert_eq!(kept["defaultMode"], "auto");
+    assert_eq!(kept["permissions"], json!({}));
     assert_eq!(kept["language"], "th");
     assert!(kept["window"]["width"].as_f64().unwrap() >= 720.0, "{kept}");
     assert!(folder.read("Waja.log").lines().any(|line| line.ends_with(" page")));
@@ -903,4 +921,21 @@ fn changing_desktop_language_updates_the_edit_menu() {
             assert_eq!(actual.is_ascii(), language.english(), "{actual}");
         }
     }
+}
+
+#[test]
+fn permission_settings_persist_with_admin_restrictions() {
+    use waja_protocol::PermissionMode;
+    let folder = Folder::new();
+    let path = folder.file("permissions.json");
+    assert_eq!(
+        keep::read(&path, "/test").settings.permissions.mode,
+        PermissionMode::Auto
+    );
+    std::fs::write(&path,r#"{"defaultMode":"auto","permissions":{"disableAutoMode":"disable","disableBypassPermissionsMode":"disable","denyInsteadOfPrompting":true,"additionalDirectories":["/extra"]}}"#).unwrap();
+    let prefs = keep::read(&path, "/test");
+    assert_eq!(prefs.settings.permissions.mode, PermissionMode::Manual);
+    assert!(!prefs.settings.permissions.enabled(PermissionMode::Bypass));
+    keep::write(&path, &prefs).unwrap();
+    assert_eq!(keep::read(&path, "/test"), prefs);
 }

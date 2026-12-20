@@ -4,7 +4,7 @@ Waja is a Rust coding agent for the terminal and Mac desktop. A model can run co
 
 ## Status
 
-The [kernel](docs/p1-results.md) and [Mac app](docs/m1-results.md) have run real tasks with LiteLLM. The browser build uses sample data. The Mac app supports [on-device Thai dictation](docs/m2-speech.md) and sends the transcript automatically when you finish speaking.
+The [kernel](docs/p1-results.md) and [Mac app](docs/m1-results.md) have run real tasks with LiteLLM. The browser build uses sample data. The Mac app supports [on-device English and Thai dictation](docs/m2-speech.md) and sends the transcript automatically when you finish speaking.
 
 Verified:
 
@@ -44,7 +44,7 @@ open ui/target/Waja.app
 
 The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signing identity to sign the app and its helpers with the hardened runtime. The app and CLI share the same Waja home. The [Rune](https://github.com/anomalyco/rune) interface runs a separate `waja --isolated pipe 2` process per active chat. The app leaves `SSH_AUTH_SOCK` out of its environment, so the shell cannot use keys from your SSH agent.
 
-Waja starts in English. Choose **English** or **ไทย** under **Settings → Language** or during setup. Waja saves this choice on your Mac. Switching languages leaves your drafts, existing conversations and Thai voice model unchanged. If the desktop control panel or embedded browser is already open, close and reopen that panel to refresh its labels.
+Waja starts in English. Choose **English** or **ไทย** under **Settings → Language** or during setup. Waja saves this choice on your Mac. Switching languages leaves your drafts, existing conversations and voice model unchanged. If the desktop control panel or embedded browser is already open, close and reopen that panel to refresh its labels.
 
 1. Click the island at the top of the screen. Select a provider, model and working folder on first use. Enter a key in the app if needed.
 2. Type a task and press Enter. Read the command and working folder before approving it. Choose **Allow once** to allow a single request. You can also use Tab and Enter to choose a button. Enter in a text field never approves a command. The app can ask about every command. See [what the model can reach](#what-the-model-can-reach).
@@ -53,7 +53,7 @@ Waja starts in English. Choose **English** or **ไทย** under **Settings →
 
 ### Desktop control on macOS
 
-Click **Desktop control** on the island or press **Control + Option + D**. On displays without a camera notch the launcher sits below the menu bar. Drag the six dots to move the control bar. For typed commands, press ↑ or Return. For Thai speech, click the waveform once and speak. The task starts automatically when you finish speaking. Press Esc to cancel. Screen sharing and action approvals still apply.
+Click **Desktop control** on the island or press **Control + Option + D**. On displays without a camera notch the launcher sits below the menu bar. Drag the six dots to move the control bar. For typed commands, press ↑ or Return. Click the waveform once to speak in English, Thai or both. The task starts automatically when you finish speaking. Press Esc to cancel. Screen sharing and action approvals still apply.
 
 - On first use, [Screen control permissions](docs/desktop-control/setup.png) lists the macOS permissions. Click **Allow** for each one you want to grant. Screen Recording alone enables pointing. Add Accessibility for clicks, dragging and typing. Microphone is optional. The panel checks for changes and returns if required access is lost. Reopen it from **Permissions…** in the control bar menu.
 - Click **Try Practice** in setup or open the menu at the top of the bar and choose **Practice** for an offline [seat picker](docs/desktop-control/practice.png). Try `คลิก A4 แล้วคลิก A5` or `Three seats in row C`. On [Poster](docs/desktop-control/poster.png), try `เปลี่ยนโปสเตอร์เป็นสีเหลือง วันที่ 24 สิงหาคม แล้วลากสติกเกอร์ไปบนแผ่นเสียง`. These examples use local rules. Rave plays a short loop. Export PDF opens a save dialog.
@@ -120,9 +120,26 @@ Thai commands also work in either interface language.
 
 Existing **พร้อมกัน** and **ทีละคน** drafts with no options retain their previous limits and shared folder.
 
-### Thai dictation
+### Chat permissions
 
-Open **Thai voice**, choose Zipformer Thai (157 MB) or Lomasub-open (299 MB), and allow the microphone when you first press **Speak Thai**. Tap Option+Space for automatic silence detection, or hold it while speaking. The final transcript sends automatically. If the chat changes or cannot receive the message, Waja keeps the transcript for review. Speech cannot approve commands. The optional Thai reply voice starts off.
+Click the shield next to **Build** in chat, or open **Settings → Permissions**. Select a mode when all chats are idle. Waja saves this choice on the Mac and restarts idle chat processes with the new policy. Workers inherit the policy. A one-time or turn approval stays with the process where you gave it.
+
+| Mode | Setting | What happens |
+| --- | --- | --- |
+| Auto (initial setting) | `auto` | Known reads run immediately. For other routine actions Waja asks the configured model to check the proposed tool and arguments against your request in a separate, tool-free call. This consumes provider tokens. Ambiguous results and timeouts require approval. |
+| Manual | `default` or `manual` | Ask before most edits, shell commands and network access. |
+| Accept edits | `acceptEdits` | Also allow simple local `mkdir`, `touch`, file `cp` and `mv`, and literal single-quoted `echo` writes. Paths with links, hidden names or shell expansions need review. |
+| Plan | `plan` | Only the recognized read-only commands run. Other tool calls are refused. This is separate from the Plan writing mode. |
+| Don’t ask | `dontAsk` | Run known reads and pre-approved actions. Refuse calls that would prompt. |
+| Full access | `bypassPermissions` | Skip most checks after explicit confirmation. Use only in an isolated environment. Waja still asks about recognized secrets and critical operations such as deletions. |
+
+The desktop file `~/Library/Application Support/Waja/settings.json` contains `defaultMode` and a `permissions` object. Close Waja before editing the file. Set `permissions.disableAutoMode` or `permissions.disableBypassPermissionsMode` to `"disable"` to hide the corresponding option and fall back to Manual if selected. Set `permissions.denyInsteadOfPrompting` to `true` to refuse calls needing approval. The optional `additionalDirectories` list takes absolute directory paths. The `allow` list accepts exact shell rules such as `"Bash(make test)"` in the working directory. Review these rules carefully. The legacy **Always ask** setting separately selects strict approval of every call.
+
+These checks apply to chat tool invocations. They cannot constrain a program once it starts, protect against every unexpected shell behavior, or replace macOS permissions. Waja Control retains its own screen-sharing and action confirmations.
+
+### English and Thai dictation
+
+Click **Speak** in the composer and allow the microphone when prompted. Watch the live waveform and press Esc to cancel. The default Lomasub-open model (299 MB) detects English and Thai per speech segment. Try switching languages in the same message. **Voice input** also offers Zipformer Thai (157 MB) for Thai only. Existing model and silence-delay choices are preserved. Tap Option+Space for automatic silence detection, or hold it while speaking. The final transcript sends automatically. If the chat changes or cannot receive the message, Waja keeps the transcript for review. Speech cannot approve commands. The optional Thai reply voice starts off.
 
 Recordings stay in memory in the helper. The chat receives the transcript and matching word hints. Any text or attachments in the composer stay in your draft. The app keeps models under `~/Library/Application Support/Waja/Models` and voice preferences, the dictionary and aggregate correction counts in `voice.json` beside that directory.
 
@@ -196,7 +213,7 @@ waja --isolated pipe 2 approve=changes          # a new chat
 waja --isolated resume <id> pipe 2 approve=changes   # go on with a saved chat
 ```
 
-`--isolated` is required. `approve` is optional: `approve=changes` asks before everything that is not a known read, `approve=all` asks before every call, except one that only waits for a running command or resets a shell, and without it nothing is asked. The first line Waja writes is always `session`, with the id of the chat, `protocol: 2` and the `features` it has (today `approve` and `queue`). Then the front end can send:
+`--isolated` is required. The desktop sends `approve=auto` by default, or one of the [chat permission modes](#chat-permissions). A trusted host can supply a final `permissions=<JSON>` argument with the settings instead. For legacy clients, `approve=changes` asks before everything that is not a known read, `approve=all` asks before every call, except one that only waits for a running command or resets a shell, and without it nothing is asked. The first line Waja writes is always `session`, with the id of the chat, `protocol: 2` and the `features` it has (today `approve` and `queue`). Then the front end can send:
 
 ```json
 {"message":{"id":1,"text":"list the files here"}}

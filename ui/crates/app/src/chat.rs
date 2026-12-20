@@ -393,10 +393,12 @@ impl Chat {
 
     fn send(&mut self, message: ToWaja, way: &mut Way) {
         let every = way.every;
+        let permissions = way.permissions.clone();
         self.program.send(self.slot, message, way, || Open {
             chat: self.id.clone(),
             cwd: self.cwd.clone(),
             every,
+            permissions,
         });
     }
 

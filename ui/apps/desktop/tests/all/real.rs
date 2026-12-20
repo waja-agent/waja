@@ -83,6 +83,10 @@ impl Machine {
             chat: chat.map(str::to_string),
             cwd: self.work(),
             every,
+            permissions: waja_protocol::Permissions {
+                mode: waja_protocol::PermissionMode::Manual,
+                ..Default::default()
+            },
         };
         (self.waja.open(open, sink).expect("waja starts"), heard)
     }
@@ -287,7 +291,8 @@ fn a_thai_name_of_a_file_is_not_lost() {
 fn work_that_was_broken_off_goes_on_after_a_start() {
     let machine = Machine::new();
     let says = stream(json!({"role": "assistant", "content": "finished"}), "stop");
-    machine.choose(&model(vec![runs("touch began; sleep 60"), says]));
+    let verdict = stream(json!({"role":"assistant", "content":"ASK"}), "stop");
+    machine.choose(&model(vec![runs("touch began; sleep 60"), verdict, says]));
     let began = Path::new(&machine.work()).join("began");
     let mut app = App::new(&machine);
     app.on(Event::Started);
@@ -345,6 +350,7 @@ impl App<'_> {
             language: waja_app::language::Language::Thai,
             folder: machine.work(),
             every: false,
+            permissions: Default::default(),
             made: true,
         };
         App {
@@ -436,6 +442,7 @@ fn the_rules_of_the_app_hold_with_the_real_waja() {
         says("one"),
         says("two"),
         leaves_running("sleep 60"),
+        says("ASK"), // The Auto classifier requests an explicit approval.
         says("three"),
         says("four"),
     ]));
@@ -584,6 +591,7 @@ impl Whole {
             language: waja_app::language::Language::Thai,
             folder: format!("{home}/Waja"),
             every: false,
+            permissions: Default::default(),
             made: false,
         };
         let (sends, events) = mpsc::channel();

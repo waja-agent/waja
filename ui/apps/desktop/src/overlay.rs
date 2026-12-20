@@ -494,7 +494,6 @@ pub(crate) fn heard(app: &AppHandle<Screen>, generation: u64, event: serde_json:
             g.island.update(move |island, _| island.meter = meter);
         }
         if finished {
-            s.voice.open = true;
             s.finish_voice(tx);
             if s.voice.open {
                 wanted(s, tx);

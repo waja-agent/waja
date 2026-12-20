@@ -1125,7 +1125,7 @@ impl Body<'_> {
             .icon(&icons::GROW)
             .on_press(|s: &mut IslandScreen| s.act(Action::Page(Page::Chat)));
         let mic = self.s.microphone.as_ref().map(|_| {
-            parts::button(on, Kind::Plain, lang.text("พูดไทย"))
+            parts::button(on, Kind::Plain, lang.text("พูด"))
                 .on_press(|s: &mut IslandScreen| {
                     if let Some(f) = &s.microphone {
                         f();
