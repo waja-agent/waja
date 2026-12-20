@@ -4,6 +4,7 @@
 use waja_app::chat::{From, Sent, Slot, Trouble, Work};
 use waja_app::port::Secret;
 use waja_app::shell::{Action, Effect};
+use waja_protocol::{Allow, PermissionMode};
 
 use crate::drive::{
     DONE, Drive, FOLDER, NO_MODEL, NOTHING, OK, SERVER, TURN, brief, call, command, item, kept, opened, reply, session,
@@ -145,6 +146,136 @@ fn a_busy_chat_is_asked_when_it_comes_to_rest() {
     d.says(slot, &format!(r#"{{"read":{{"id":{number}}}}}"#));
     let effects = d.says(slot, DONE);
     assert_eq!(brief(&effects), ["query chats", "command terminals"]);
+}
+
+#[test]
+fn changing_permissions_preserves_a_pending_approval_and_applies_to_the_follow_up() {
+    let mut d = Drive::new();
+    d.act(Action::SetPermission(PermissionMode::Manual));
+    let slot = d.working("a1");
+    d.says(
+        slot,
+        r#"{"ask":{"id":4,"step":1,"tool":"terminal","args":{},"cwd":"/work","reason":"change"}}"#,
+    );
+    let ask = d.chat(slot).asks[0].id;
+    let effects = d.act(Action::SetPermission(PermissionMode::Auto));
+    assert!(matches!(&effects[..], [Effect::Keep(settings)] if settings.permissions.mode == PermissionMode::Auto));
+    assert!(d.send(From::Window, "next").is_empty());
+    assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Manual, false)));
+    assert_eq!(d.chat(slot).asks[0].answered, None);
+    assert_eq!(d.sent(slot)[1], ("next", Sent::Queued));
+    assert_eq!(
+        brief(&d.act(Action::Answer {
+            slot,
+            ask,
+            allow: Allow::No
+        })),
+        ["answer 4 No"]
+    );
+    d.says(slot, r#"{"asked":{"id":4,"allow":"no"}}"#);
+    let effects = d.says(slot, DONE);
+    assert_eq!(brief(&effects), ["query chats", "command terminals"]);
+    assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
+    let effects = d.gone(slot, None);
+    assert_eq!(brief(&effects), [format!("open a1 in {FOLDER}"), "message next".into()]);
+    assert!(matches!(&effects[0], Effect::Open { open, .. } if open.permissions.mode == PermissionMode::Auto));
+    assert_eq!(d.sent(slot)[1], ("next", Sent::Read));
+}
+
+#[test]
+fn reverting_the_permission_cancels_only_its_own_terminal_check() {
+    for model_changed in [false, true] {
+        let mut d = Drive::new();
+        let slot = d.rested("a1");
+        let mut effects = d.act(Action::SetPermission(PermissionMode::Plan));
+        if model_changed {
+            effects = renewed(&mut d);
+        }
+        d.act(Action::SetPermission(PermissionMode::Auto));
+        assert_eq!(d.chat(slot).has_old_settings(), model_changed);
+        let end = d.says(slot, &reply(&effects, "terminals", NOTHING));
+        if model_changed {
+            assert_eq!(brief(&end), ["close"]);
+        } else {
+            assert!(end.is_empty());
+            assert_eq!(brief(&d.send(From::Window, "next")), ["message next"]);
+        }
+    }
+}
+
+#[test]
+fn managed_permission_limits_still_apply_during_work() {
+    let mut d = Drive::new();
+    let mut settings = d.shell.settings().clone();
+    settings.permissions.mode = PermissionMode::Manual;
+    settings.permissions.always_ask = true;
+    settings.permissions.disable_auto = true;
+    settings.permissions.disable_bypass = true;
+    d.shell = waja_app::shell::Shell::new(settings, crate::drive::WAJA.into());
+    let slot = d.working("a1");
+    for mode in [PermissionMode::Auto, PermissionMode::Bypass] {
+        assert!(d.act(Action::SetPermission(mode)).is_empty());
+        assert_eq!(d.shell.settings().permissions.mode, PermissionMode::Manual);
+    }
+    d.act(Action::SetPermission(PermissionMode::Plan));
+    assert!(d.shell.settings().permissions.always_ask);
+    assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Manual, true)));
+}
+
+#[test]
+fn each_queued_message_keeps_its_permissions_when_the_selection_changes_back() {
+    let mut d = Drive::new();
+    let slot = d.working("a1");
+    assert_eq!(brief(&d.send(From::Window, "queued")), ["message queued"]);
+    let number = d.number(slot, "queued");
+    d.says(slot, &format!(r#"{{"queued":{{"id":{number}}}}}"#));
+    d.act(Action::SetPermission(PermissionMode::Plan));
+    assert!(d.send(From::Window, "plan").is_empty());
+    d.act(Action::SetPermission(PermissionMode::Auto));
+    assert!(d.send(From::Window, "auto").is_empty());
+    assert_eq!(brief(&d.says(slot, DONE)), ["query chats"]);
+    d.says(slot, r#"{"turn":{"why":"queue"}}"#);
+    d.says(slot, &format!(r#"{{"read":{{"id":{number}}}}}"#));
+    for (text, mode) in [("plan", PermissionMode::Plan), ("auto", PermissionMode::Auto)] {
+        let effects = d.says(slot, DONE);
+        assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
+        let effects = d.gone(slot, None);
+        assert_eq!(
+            brief(&effects),
+            [format!("open a1 in {FOLDER}"), format!("message {text}")]
+        );
+        assert_eq!(d.chat(slot).active_permission(), Some((mode, false)));
+        d.says(slot, TURN);
+    }
+    assert_eq!(brief(&d.says(slot, DONE)), ["query chats"]);
+}
+
+#[test]
+fn a_terminal_blocks_new_permissions_without_losing_the_message_or_ending_the_terminal() {
+    for timeout in [false, true] {
+        let mut d = Drive::new();
+        let slot = d.rested("a1");
+        let effects = d.act(Action::SetPermission(PermissionMode::Plan));
+        assert!(d.send(From::Window, "safe").is_empty());
+        let blocked = if timeout {
+            d.wait(10.0)
+        } else {
+            d.says(slot, &reply(&effects, "terminals", SERVER))
+        };
+        assert!(blocked.is_empty());
+        assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Auto, false)));
+        assert_eq!(d.sent(slot)[1], ("safe", Sent::Lost));
+        assert!(d.chat(slot).note.is_some());
+        let id = d.number(slot, "safe");
+        let effects = d.act(Action::SendAgain { slot, id });
+        assert_eq!(brief(&effects), ["command terminals"]);
+        assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
+        assert_eq!(
+            brief(&d.gone(slot, None)),
+            [format!("open a1 in {FOLDER}"), "message safe".into()]
+        );
+        assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Plan, false)));
+    }
 }
 
 #[test]

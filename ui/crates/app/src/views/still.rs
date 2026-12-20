@@ -183,8 +183,13 @@ impl Still {
 
     /// The others may come to lie where it fades.
     pub fn goes(&mut self, key: &str, now: f64) {
-        self.buttons.remove(key);
-        self.turns(now);
+        // A row evicted outside the scroll viewport cannot fade over another answer.
+        // Keep the guard if it was visible at either the last look or unmount.
+        if let Some(button) = self.buttons.remove(key)
+            && (button.last.is_some() || button.seen().is_some())
+        {
+            self.turns(now);
+        }
     }
 }
 

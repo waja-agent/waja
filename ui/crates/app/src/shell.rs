@@ -170,11 +170,18 @@ impl Shell {
         &self.settings
     }
 
-    /// Replacing a running tool session would interrupt its work or orphan a pending approval.
+    /// New messages can use a different mode while an earlier turn finishes.
     pub fn permissions_locked(&self) -> bool {
-        self.chats
-            .iter()
-            .any(|c| c.works() || c.leaves_open() || !c.asks.is_empty())
+        self.ends()
+    }
+
+    /// The legacy ask-before-every-call switch only changes between jobs.
+    pub fn every_locked(&self) -> bool {
+        self.ends()
+            || self
+                .chats
+                .iter()
+                .any(|c| c.works() || c.leaves_open() || !c.asks.is_empty())
     }
 
     /// The chats that were begun or shown since the app is there.
@@ -454,6 +461,8 @@ impl Shell {
         if let Some((id, since)) = self.wanted.take() {
             self.pick(id, since, &mut way);
         }
+        way.permissions.mode = self.settings.permissions.mode;
+        way.every = self.settings.every;
         let mut asks = vec![];
         let unsure = self.is_unsure();
         for chat in &mut self.chats {
@@ -655,13 +664,10 @@ impl Shell {
             }
             Action::SetLanguage(language) => self.settings.language = language,
             Action::SetEvery { every } => {
-                if self.settings.every != every && !self.permissions_locked() {
+                if self.settings.every != every && !self.every_locked() {
                     self.settings.every = every;
                     if every && self.settings.permissions.mode == waja_protocol::PermissionMode::Bypass {
                         self.settings.permissions.mode = waja_protocol::PermissionMode::Manual;
-                    }
-                    for chat in &mut self.chats {
-                        chat.outdate(true);
                     }
                 }
             }
@@ -672,9 +678,6 @@ impl Shell {
                 {
                     self.settings.every = false;
                     self.settings.permissions.mode = mode;
-                    for chat in &mut self.chats {
-                        chat.outdate(true);
-                    }
                 }
             }
             Action::OpenLink { url } => {

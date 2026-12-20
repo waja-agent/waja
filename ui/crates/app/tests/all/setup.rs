@@ -1348,11 +1348,16 @@ fn when_waja_asks_counts_for_the_next_chats() {
     assert!(brief(&w.did()).contains(&format!("open new in {FOLDER} every")));
     // a program that runs goes on as it was started
     let mut d = Drive::new();
-    d.working("a1");
+    let slot = d.working("a1");
+    assert!(d.shell.every_locked());
+    assert!(!d.shell.permissions_locked());
     assert!(d.act(Action::SetEvery { every: true }).is_empty());
-    assert!(
-        d.act(Action::SetPermission(waja_protocol::PermissionMode::Bypass))
-            .is_empty()
+    let mode = waja_protocol::PermissionMode::Bypass;
+    let effects = d.act(Action::SetPermission(mode));
+    assert!(matches!(&effects[..], [Effect::Keep(settings)] if settings.permissions.mode == mode));
+    assert_eq!(
+        d.chat(slot).active_permission(),
+        Some((waja_protocol::PermissionMode::Auto, false))
     );
 }
 

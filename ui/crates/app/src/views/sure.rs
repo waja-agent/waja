@@ -46,6 +46,7 @@ impl Naming {
 
 /// What the user is asked before it is done.
 pub enum Sure {
+    FullAccess,
     Delete {
         id: String,
     },
@@ -66,6 +67,7 @@ impl Sure {
     /// one does not do the other.
     fn button(&self) -> &'static str {
         match self {
+            Sure::FullAccess => "enable-full-access",
             Sure::Delete { .. } => "delete-now",
             Sure::ToTerminal { stops: false, .. } => "copy-command",
             Sure::ToTerminal { stops: true, .. } => "stop-and-copy",
@@ -77,7 +79,7 @@ impl Sure {
     fn chat(&self) -> Option<&str> {
         match self {
             Sure::Delete { id } | Sure::ToTerminal { id, .. } => Some(id),
-            Sure::Quit { .. } => None,
+            Sure::Quit { .. } | Sure::FullAccess => None,
         }
     }
 }
@@ -200,9 +202,10 @@ impl Screen {
         self.sure = Some(sure);
     }
 
-    /// The window has closed, and with it the question whether to quit.
+    /// Do not carry a quit or permission confirmation across window closes.
     pub(super) fn asks_quit_no_more(&mut self) {
-        self.sure.take_if(|sure| matches!(sure, Sure::Quit { .. }));
+        self.sure
+            .take_if(|sure| matches!(sure, Sure::Quit { .. } | Sure::FullAccess));
     }
 
     fn ask_before_deleting(&mut self, tx: &mut Tx) {
@@ -228,6 +231,7 @@ impl Screen {
             return;
         }
         match self.sure.take() {
+            Some(Sure::FullAccess) => self.act(Action::SetPermission(waja_protocol::PermissionMode::Bypass), tx),
             Some(Sure::Delete { id }) => self.act(Action::Delete { chat: id }, tx),
             Some(Sure::ToTerminal { id, stops }) => self.hand_over(id, stops, tx),
             Some(Sure::Quit { .. }) => self.act(Action::Quit, tx),
@@ -341,6 +345,14 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     // a chat that works says so, and that tells enough
     let open = (!works && of.is_some_and(Chat::leaves_open)).then_some(lang.text(words::OPEN_STOPS));
     let (title, says, kind, name) = match sure {
+        Sure::FullAccess => {
+            let (title, label) = if lang.english() {
+                ("Turn on Full Access?", "Confirm")
+            } else {
+                ("เปิดสิทธิ์เข้าถึงเต็มรูปแบบไหม", "ยืนยัน")
+            };
+            (title.into(), [None, None], Kind::Danger, label)
+        }
         Sure::Delete { .. } => {
             let stops = works.then_some(lang.text(words::DELETE_STOPS)).or(open);
             let says = [Some(lang.text(words::DELETE_MEANS)), stops];
@@ -389,31 +401,51 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let cancel = parts::button(on, Kind::Plain, not)
         .on_press(|s: &mut Screen| s.sure = None)
         .build();
-    let does_it = parts::button(on, kind, name)
-        .on_press(move |s: &mut Screen, tx: &mut Tx| s.do_it(key, tx))
-        .build();
-    let body = col()
+    let does_it = parts::button(on, kind, name);
+    let does_it = if matches!(sure, Sure::FullAccess) {
+        does_it.icon(&icons::WARNING)
+    } else {
+        does_it
+    }
+    .on_press(move |s: &mut Screen, tx: &mut Tx| s.do_it(key, tx))
+    .build();
+    let full = matches!(sure, Sure::FullAccess);
+    let (cancel, does_it) = if full {
+        let red = look::toward(on.paper, on.bad, 0.14);
+        (
+            cancel.radius(20.),
+            does_it.radius(20.).fill(red).hover_fill(on.touched(red)),
+        )
+    } else {
+        (cancel, does_it)
+    };
+    let actions = row()
         .w_full()
-        .gap(8.0)
-        .children(chat.map(|title| parts::strong(title, on.mute).truncate_middle().w_full()))
-        .children(says.into_iter().flatten().map(line))
-        .child(
-            row()
-                .w_full()
-                .pt(8.0)
-                .gap(10.0)
-                .flex_wrap()
-                .justify_end()
-                .child(cancel.key("sure-not")) // the first one gets the keyboard
-                .child(s.careful(does_it, key, None)),
-        );
+        .pt(8.)
+        .gap(10.)
+        .flex_wrap()
+        .justify_end()
+        .child(cancel.key("sure-not")) // the first one gets the keyboard
+        .child(s.careful(does_it, key, None));
+    let body = if full {
+        super::permissions::warning(on, &title, actions)
+    } else {
+        col()
+            .w_full()
+            .gap(8.)
+            .children(chat.map(|title| parts::strong(title, on.mute).truncate_middle().w_full()))
+            .children(says.into_iter().flatten().map(line))
+            .child(actions)
+    };
     // a dialog keeps its presses and its keys to itself
     let body = still::hears_keys::<Screen>(still::hears::<Screen>(body));
     Dialog::alert("sure", title)
         .open(true)
         .fit()
-        .body_padded(true)
-        .width(440.0)
+        .header(!full)
+        .body_padded(!full)
+        .body_scrollable(full)
+        .width(if full { 520. } else { 440. })
         .close_button(false)
         .on_close(|s: &mut Screen| s.sure = None)
         .child(body)

@@ -69,6 +69,7 @@ pub mod icons {
         RUN "run" r#"<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 8 3 3-3 3m6 1h4"/>"#;
         RUNNING "running" r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#;
         TERMINAL "terminal" r#"<path d="M4 5h16v14H4zM7.500 9.500l3 2.500-3 2.500M13 15h4"/>"#;
+        WARNING "warning" r#"<path d="M10.4 4a1.85 1.85 0 0 1 3.2 0l8 14a1.85 1.85 0 0 1-1.6 2.8H4A1.85 1.85 0 0 1 2.4 18Z M12 9v5m0 3v.2"/>"#;
         /// What can be read on its way.
         SHIELD "shield" r#"<path d="M12 2l8 3v6q0 7-8 11Q4 18 4 11V5zM8 11l3 3 5-6"/>"#;
         OPEN "open" r#"<path d="M6 11h12v9H6zM8 11V8a4 4 0 0 1 7.500-2"/>"#;

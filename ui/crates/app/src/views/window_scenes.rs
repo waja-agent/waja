@@ -338,6 +338,14 @@ pub fn works(s: &mut Screen) {
     p.act(Action::Type { slot, text });
 }
 
+pub fn full_access(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา");
+    p.says(r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"python3 graph.py"}}"#);
+    s.voice.available = true;
+    s.sure = Some(Sure::FullAccess);
+}
+
 pub fn asks(s: &mut Screen) {
     let mut p = play(s);
     p.act(Action::SetPermission(waja_protocol::PermissionMode::Manual));

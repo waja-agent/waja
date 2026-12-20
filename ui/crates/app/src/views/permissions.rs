@@ -3,10 +3,16 @@
 use super::{
     composer::{Menu, toggle},
     parts::{self, Kind, icons, lines, small, strong},
+    sure::Sure,
     window::Screen,
 };
-use crate::{look::Ground, shell::Action};
-use rune::{Color, El, ScrollSpec, Tx, col, row};
+use crate::{
+    chat::Slot,
+    look::{self, Ground},
+    shell::Action,
+    words,
+};
+use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::ScrollBar;
 use waja_protocol::PermissionMode as Mode;
 
@@ -72,29 +78,43 @@ pub(super) fn mode_label(s: &Screen, on: &Ground) -> &'static str {
     }
 }
 
+pub(super) fn active_label(s: &Screen, on: &Ground, slot: Slot) -> &'static str {
+    match s.shell.chat(slot).and_then(|c| c.active_permission()) {
+        Some((_, true)) => on.lang.text(words::ASKS_EVERY),
+        Some((mode, false)) => description(mode, on.lang.english()).0,
+        None => mode_label(s, on),
+    }
+}
+
 pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
-    let b = parts::button(on, Kind::Plain, mode_label(s, on)).small();
+    let kind = if s.shell.settings().permissions.mode == Mode::Bypass {
+        Kind::Danger
+    } else {
+        Kind::Plain
+    };
+    let b = parts::button(on, kind, mode_label(s, on))
+        .small()
+        .off(s.shell.permissions_locked());
     let b = if compact {
         b.round(&icons::SHIELD)
     } else {
         b.icon(&icons::SHIELD)
     };
-    b.on_press(|s: &mut Screen| toggle(s, Menu::Permissions(false)))
+    b.on_press(|s: &mut Screen| toggle(s, Menu::Permissions))
         .build()
         .key("permissions")
-        .expanded(matches!(s.studio.composer, Some(Menu::Permissions(_))))
+        .expanded(matches!(s.studio.composer, Some(Menu::Permissions)))
 }
 
-pub(super) fn menu(s: &Screen, on: &Ground, high: f32, confirm: bool) -> El {
+pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
     let en = on.lang.english();
     let settings = s.shell.settings();
 
     let warning = Color::srgb(0xe36c21);
-    let title = match (confirm, en) {
-        (true, true) => "Allow file and network access across this Mac?",
-        (true, false) => "ให้เข้าถึงไฟล์และเครือข่ายทั้งเครื่องหรือไม่",
-        (_, true) => "How should Waja approve actions?",
-        (_, false) => "ให้ Waja ขออนุญาตอย่างไร",
+    let title = if en {
+        "How should Waja approve actions?"
+    } else {
+        "ให้ Waja ขออนุญาตอย่างไร"
     };
     let mut list = col()
         .key("permissions-menu")
@@ -103,22 +123,16 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32, confirm: bool) -> El {
         .padding(8.)
         .max_h((high - 300.).clamp(128., 424.))
         .scroll(ScrollSpec::default())
-        .child(lines(title, on.mute).px(8.).py(5.));
+        .child(strong(title, on.ink).wrap().w_full().px(8.).pt(5.))
+        .child(lines(on.lang.text(words::ASKS_FROM_NOW), on.mute).px(8.).pb(5.));
     if settings.permissions.always_ask {
         list = list.child(lines(on.lang.text(crate::words::ASKS_REQUIRED), on.ink).px(8.).py(5.));
     }
     for mode in Mode::ALL {
-        if !settings.permissions.enabled(mode) || (confirm && mode != Mode::Bypass) {
+        if !settings.permissions.enabled(mode) {
             continue;
         }
-        let (mut name, detail) = description(mode, en);
-        if confirm {
-            name = if en {
-                "Enable full access"
-            } else {
-                "ยืนยันการเข้าถึงเต็มรูปแบบ"
-            };
-        }
+        let (name, detail) = description(mode, en);
         let selected = settings.permissions.mode == mode && !settings.every;
         let ink = if mode == Mode::Bypass { warning } else { on.ink };
         let item = row()
@@ -144,24 +158,122 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32, confirm: bool) -> El {
             )
             .children(selected.then(|| parts::icon(&icons::DONE, warning)));
         list = list.child(item.on_press(move |s: &mut Screen, tx: &mut Tx| {
-            if mode == Mode::Bypass && !confirm && !selected {
-                s.studio.composer = Some(Menu::Permissions(true));
+            s.studio.composer = None;
+            if mode == Mode::Bypass && !selected {
+                s.sure = Some(Sure::FullAccess);
             } else {
-                s.studio.composer = None;
                 s.act(Action::SetPermission(mode), tx);
             }
         }));
-    }
-    if confirm {
-        list = list.child(
-            parts::button(on, Kind::Plain, on.lang.text("ยกเลิก"))
-                .small()
-                .on_press(|s: &mut Screen| s.studio.composer = None)
-                .build(),
-        );
     }
     list.scroll_bar_styled(on.bar())
         .radius(12.)
         .fill(on.paper)
         .border(1., on.edge)
+}
+
+/// The warning describes the existing policy. The modal host handles focus,
+/// cancellation and guarded confirmation in the same way as other decisions.
+pub(super) fn warning(on: &Ground, title: &str, actions: El) -> El {
+    let en = on.lang.english();
+    let section = |icon: &'static Icon, tint, name: &str, detail: &str| {
+        row()
+            .w_full()
+            .items_center()
+            .gap(12.)
+            .py(9.)
+            .child(rune::icon(icon, 21.).color(tint).a11y_hidden())
+            .child(
+                col()
+                    .w(0.)
+                    .grow(1.)
+                    .child(strong(name, on.ink).wrap().w_full())
+                    .child(lines(detail, on.mute)),
+            )
+    };
+    let rule = || el().w_full().h(1.).fill(on.line);
+    let blue = Color::srgb(if on.kit.dark { 0x63bcff } else { 0x0065aa });
+    let intro = if en {
+        "Waja can run commands, access the internet and change files across this computer without asking each time."
+    } else {
+        "Waja จะรันคำสั่ง ใช้อินเทอร์เน็ต และแก้ไฟล์ในเครื่องได้โดยไม่ต้องถามทุกครั้ง"
+    };
+    let risk = if en {
+        "Untrusted instructions could cause data loss or expose private information. Protected actions still require review."
+    } else {
+        "คำสั่งแฝงอาจทำให้ข้อมูลสูญหายหรือรั่วไหลได้ คำสั่งที่ระบบป้องกันไว้ยังต้องตรวจสอบก่อน"
+    };
+    let sections = col()
+        .w_full()
+        .px(16.)
+        .py(3.)
+        .radius(16.)
+        .fill(look::toward(on.paper, on.ink, if on.kit.dark { 0.17 } else { 0.064 }))
+        .child(section(
+            &icons::FOLDER,
+            blue,
+            if en {
+                "Files and folders"
+            } else {
+                "ไฟล์และโฟลเดอร์"
+            },
+            if en {
+                "Read, create, edit or upload files outside the project."
+            } else {
+                "อ่าน สร้าง แก้ไข หรืออัปโหลดไฟล์นอกโฟลเดอร์โปรเจกต์"
+            },
+        ))
+        .child(rule())
+        .child(section(
+            &icons::RUN,
+            on.mute,
+            if en {
+                "Terminal commands"
+            } else {
+                "คำสั่งเทอร์มินัล"
+            },
+            if en {
+                "Run programs, install software and change settings."
+            } else {
+                "รันโปรแกรม ติดตั้งซอฟต์แวร์ และเปลี่ยนการตั้งค่า"
+            },
+        ))
+        .child(rule())
+        .child(section(
+            &icons::WORLD,
+            blue,
+            if en {
+                "Internet and connected apps"
+            } else {
+                "อินเทอร์เน็ตและแอปที่เชื่อมต่อ"
+            },
+            if en {
+                "Access websites, send data and use connected tools."
+            } else {
+                "เข้าถึงเว็บไซต์ ส่งข้อมูล และใช้เครื่องมือที่เชื่อมต่อไว้"
+            },
+        ));
+    col()
+        .w_full()
+        .radius(15.)
+        .fill(if on.kit.dark {
+            look::toward(on.paper, on.ink, 0.10)
+        } else {
+            on.paper
+        })
+        .padding(20.)
+        .gap(12.)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(9.)
+                .child(parts::icon(&icons::WARNING, on.ink))
+                .child(text(title).font(look::HEAD).color(on.ink).wrap().shrink()),
+        )
+        .child(text(intro).font(look::TEXT).color(on.mute).wrap().w_full())
+        .child(sections)
+        .child(lines(risk, on.mute))
+        .child(lines(on.lang.text(words::ASKS_FROM_NOW), on.mute))
+        .child(actions)
 }

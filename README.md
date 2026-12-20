@@ -149,7 +149,9 @@ Existing **พร้อมกัน** and **ทีละคน** drafts with no 
 
 ### Chat permissions
 
-Click the shield next to **Build** in chat, or open **Settings → Permissions**. Select a mode when all chats are idle. Waja saves this choice on the Mac and restarts idle chat processes with the new policy. Workers inherit the policy. A one-time or turn approval stays with the process where you gave it.
+Click the shield beside **Build** in chat, even while a command is running, or open **Settings → Permissions**. Narrow windows show just the shield. Choosing **Full access** opens a warning about files, terminal commands and network access. Only **Confirm** applies it. **Cancel** or Escape keeps the existing mode.
+
+Waja remembers the selection on this Mac for new messages in all chats. Each queued message keeps the mode selected when you sent it. Running jobs, their workers and pending approvals keep their original permissions. A one-time or turn approval stays with the process where you gave it. If a background terminal or a timeout prevents a safe switch, Waja keeps the unsent message for retry. Wait for the terminal to finish or restart the chat process before retrying.
 
 | Mode | Setting | What happens |
 | --- | --- | --- |

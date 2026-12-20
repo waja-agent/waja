@@ -105,6 +105,7 @@ pub const TELL_HINT: &str = "บอกงานที่อยากให้ท
 pub const SEND: &str = "ส่ง";
 /// In front of the folder of a chat.
 pub const IN: &str = "ใน";
+pub const QUEUES_NEW_MODE: &str = "งานเดิมยังใช้สิทธิ์เดิม ข้อความใหม่จะเข้าคิวด้วยสิทธิ์ที่เลือก";
 pub const QUEUES: &str = "แชทนี้กำลังทำงาน ข้อความจะเข้าคิว";
 pub const SET_UP: &str = "ตั้งค่า";
 pub const OPEN_APP: &str = "เปิดแอพใหญ่";
@@ -254,7 +255,7 @@ pub const ASKS_CHANGES_MEANS: &str = "ตรวจตามโหมดที่
 pub const ASKS_EVERY: &str = "ถามทุกคำสั่ง";
 pub const ASKS_REQUIRED: &str = "การตั้งค่า permissions.alwaysAsk กำหนดให้ถามก่อนรันคำสั่ง แม้เลือก Auto";
 pub const ASKS_EVERY_MEANS: &str = "ถามคุณก่อน แม้แต่คำสั่งที่แค่อ่าน";
-pub const ASKS_FROM_NOW: &str = "เปลี่ยนโหมดได้เมื่อทุกแชททำงานเสร็จ การตั้งค่าจะใช้กับงานถัดไป";
+pub const ASKS_FROM_NOW: &str = "ใช้กับข้อความใหม่ในทุกแชท งานที่กำลังทำอยู่จะใช้สิทธิ์เดิมจนจบ";
 
 // The app itself: whether it can be used, and its end.
 pub const WAJA_BROKEN: &str = "ไฟล์ของแอพไม่ครบหรือคนละรุ่น ติดตั้ง Waja ใหม่";

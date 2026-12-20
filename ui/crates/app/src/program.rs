@@ -1,7 +1,7 @@
 //! The program of one chat, as far as the app knows it: whether there is one, and what was sent to
 //! it that it has not dealt with yet. It knows messages by their numbers alone.
 
-use waja_protocol::{ToWaja, Why};
+use waja_protocol::{PermissionMode, ToWaja, Why};
 
 use crate::chat::{IN_USE, Slot};
 use crate::event::{Effect, Way};
@@ -25,6 +25,10 @@ pub(crate) enum Program {
 /// What is known of a program as long as there is one.
 #[derive(Debug, Default)]
 pub(crate) struct Run {
+    /// The immutable mode and effective ask-before-every-call flag of this process.
+    permission: (PermissionMode, bool),
+    /// Only this reason for renewal can be withdrawn by reselecting the running mode.
+    permission_only: bool,
     /// What was sent and no turn has taken yet, in that order.
     mail: Vec<Mail>,
     /// The names it was told to give the chat, with the numbers of the commands.
@@ -163,6 +167,13 @@ impl Program {
         !matches!(self, Program::None)
     }
 
+    pub fn active_permission(&self) -> Option<(PermissionMode, bool)> {
+        match self {
+            Program::Open(run) | Program::Closing(run, _) => Some(run.permission),
+            Program::None => None,
+        }
+    }
+
     pub fn is_closing(&self) -> bool {
         matches!(self, Program::Closing(..))
     }
@@ -188,8 +199,12 @@ impl Program {
     pub fn send(&mut self, slot: Slot, message: ToWaja, way: &mut Way, open: impl FnOnce() -> Open) {
         if !self.is_there() {
             let open = open();
+            let permission = (open.permissions.mode, open.every || open.permissions.always_ask);
             way.effects.push(Effect::Open { slot, open });
-            *self = Program::Open(Run::default());
+            *self = Program::Open(Run {
+                permission,
+                ..Run::default()
+            });
         }
         if let Program::Open(run) = self {
             run.note(&message);
@@ -358,6 +373,7 @@ impl Program {
     /// The settings it was started with do not count any more.
     pub fn outdate(&mut self, distrusted: bool) {
         if let Some(run) = self.run() {
+            run.permission_only = false;
             if distrusted {
                 run.settings = Settings::Distrusted;
             } else if run.settings != Settings::Distrusted {
@@ -368,6 +384,24 @@ impl Program {
 
     pub fn has_old_settings(&self) -> bool {
         matches!(self, Program::Open(run) | Program::Closing(run, _) if run.settings != Settings::Current)
+    }
+
+    pub fn kept(&self) -> bool {
+        matches!(self, Program::Open(run) if run.settings == Settings::Kept)
+    }
+
+    /// Reverting the mode cancels an outstanding terminal check for that change alone.
+    pub fn check_permission(&mut self, switch: bool, retry: bool) {
+        let Program::Open(run) = self else { return };
+        if switch && run.settings == Settings::Current {
+            run.settings = Settings::Old;
+            run.permission_only = true;
+        } else if switch && retry && run.settings == Settings::Kept {
+            run.settings = Settings::Old;
+        } else if !switch && run.permission_only {
+            run.settings = Settings::Current;
+            run.permission_only = false;
+        }
     }
 
     pub fn renewal(&self) -> Renewal {

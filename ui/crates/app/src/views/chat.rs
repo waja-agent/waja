@@ -500,6 +500,13 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         return foot(shut(&look.panel, chat.slot, closed), None);
     }
     let works = chat.is_some_and(Chat::works);
+    let footer = match chat.filter(|c| c.works()) {
+        Some(c) if super::permissions::active_label(s, on, c.slot) != super::permissions::mode_label(s, on) => {
+            lang.text(words::QUEUES_NEW_MODE)
+        }
+        Some(_) => lang.text(words::QUEUES),
+        None => lang.text(words::SEND_KEYS),
+    };
     let hint = if works {
         lang.text(words::MESSAGE_HINT_BUSY)
     } else {
@@ -565,7 +572,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .border(1., if focused { on.mute } else { on.edge })
             .child(composer::add(s, on))
             .child(composer::mode(s, on, true))
-            .children((!s.shell.permissions_locked()).then(|| super::permissions::button(s, on, true)))
+            .child(super::permissions::button(s, on, true))
             .child(super::picker::button(s, on, width.min(420.)))
             .child(area.key(FIELD).grow(1.).w(0.))
             .children(s.voice.available.then(|| super::voice::start(s, on, width < 570.)))
@@ -578,22 +585,17 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .children(composer::tray(s, on))
             .children(super::voice::inline(s, on))
             .child(field);
-        return foot(
-            field,
-            Some(if works {
-                lang.text(words::QUEUES)
-            } else {
-                lang.text(words::SEND_KEYS)
-            }),
-        );
+        return foot(field, Some(footer));
     }
+    // The mic, Send and Stop can all be present beside the pickers.
+    let tight = width < 400. && s.voice.available && send.is_some() && stop.is_some();
     let bar = row()
         .w_full()
-        .gap(6.)
+        .gap(if tight { 2. } else { 6. })
         .items_center()
         .child(composer::add(s, on))
         .child(composer::mode(s, on, width < 540.))
-        .children((!s.shell.permissions_locked()).then(|| super::permissions::button(s, on, width < 640.)))
+        .child(super::permissions::button(s, on, width < 640.))
         .child(super::picker::button(s, on, width))
         .child(el().grow(1.))
         .children(s.voice.available.then(|| super::voice::start(s, on, width < 570.)))
@@ -601,7 +603,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .children(stop);
     let field = col()
         .w_full()
-        .px(10.)
+        .px(if tight { 6. } else { 10. })
         .py(7.)
         .gap(5.)
         .radius(11.)
@@ -612,14 +614,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .children(super::voice::inline(s, on))
         .child(area.key(FIELD).w_full())
         .child(bar);
-    foot(
-        field,
-        Some(if works {
-            lang.text(words::QUEUES)
-        } else {
-            lang.text(words::SEND_KEYS)
-        }),
-    )
+    foot(field, Some(footer))
 }
 
 /// Where the field would be, why there is none.

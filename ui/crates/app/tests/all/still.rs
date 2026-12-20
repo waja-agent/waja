@@ -181,6 +181,29 @@ fn a_press_counts_when_the_button_has_stood() {
     assert!(!one.still.takes_press("a"), "nobody has pressed anything");
 }
 
+#[test]
+fn only_a_visible_departing_answer_can_cover_another() {
+    for (before, after, accepts) in [
+        (200., 200., true), // fully clipped both times
+        (99., 200., false), // a sliver was visible at the last look
+        (200., 99., false), // it became visible before unmount
+        (50., 50., false),
+    ] {
+        let mut one = One::new();
+        let viewport = Live::new([0., 0., 100., 100.]);
+        let other = Live::new([10., before, 80., 40.]);
+        one.still.comes("other".into(), other.clone(), Some(viewport));
+        one.wait(2., false);
+        other.set([10., after, 80., 40.]);
+        one.still.goes("other", one.now);
+        one.wait(0.3, false);
+        assert_eq!(one.press(), accepts, "{before} -> {after}");
+        assert_eq!(one.still.takes_reader("a", one.now), accepts);
+        one.wait(0.5, false);
+        assert!(one.press());
+    }
+}
+
 // ---- in the window ----
 
 /// Where each answer is seen.

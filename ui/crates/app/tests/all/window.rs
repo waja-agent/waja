@@ -3471,6 +3471,92 @@ fn permission_picker_changes_policy_and_requires_bypass_confirmation() {
 }
 
 #[test]
+fn permission_picker_is_available_while_running_and_full_access_is_deliberate() {
+    use waja_protocol::PermissionMode;
+    let (mut w, slot) = Window::working();
+    w.types("draft");
+    w.button("Auto");
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"pwd"}}"#,
+    );
+    w.button("Full access");
+    assert!(w.says_it("ไฟล์และโฟลเดอร์"));
+    assert!(w.says_it("คำสั่งเทอร์มินัล"));
+    assert!(w.says_it("อินเทอร์เน็ตและแอปที่เชื่อมต่อ"));
+    assert!(w.has_button("ยืนยัน"));
+    w.key(Key::Escape);
+    w.settle();
+    assert!(!w.has_button("ยืนยัน"));
+    assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Auto);
+    w.button("Auto");
+    w.button("Full access");
+    w.key(Key::Enter);
+    w.settle();
+    assert!(!w.has_button("ยืนยัน"));
+    assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Auto);
+    w.button("Auto");
+    w.button("Full access");
+    w.wait(0.5);
+    w.did();
+    w.button("ยืนยัน");
+    assert!(w.has_button("Full access"));
+    assert!(w.chat().works());
+    assert!(w.says_it(words::QUEUES_NEW_MODE));
+    assert_eq!(w.chat().active_permission(), Some((PermissionMode::Auto, false)));
+    assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Bypass);
+    assert!(w.did().iter().all(|e| matches!(e, Effect::Keep(_))));
+}
+
+#[test]
+fn permission_picker_keeps_the_pending_card_in_its_original_mode() {
+    use waja_protocol::PermissionMode;
+    let mut w = Window::new(WIDE, vec![]);
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.act(Action::SetPermission(PermissionMode::Manual));
+    let slot = w.begin("a1");
+    w.says(slot, ASK);
+    w.types("draft");
+    w.button("Manual");
+    w.button("Full access");
+    assert!(w.says_it("Turn on Full Access?"));
+    assert!(w.says_it("Files and folders"));
+    assert!(w.says_it("Terminal commands"));
+    assert!(w.says_it("Internet and connected apps"));
+    w.button("Cancel");
+    assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Manual);
+    w.button("Manual");
+    w.button("Auto");
+    assert!(w.has_button("Auto"));
+    assert!(w.says_it("Manual"));
+    assert_eq!(w.chat().asks[0].answered, None);
+    assert_eq!(w.rt.state.shell.draft(Some(slot)), "draft");
+}
+
+#[test]
+fn active_permission_picker_fits_compact_and_low_composers() {
+    for size in [(360., 780.), (760., 390.), (1280., 800.)] {
+        let mut w = Window::new(size, vec![]);
+        w.rt.update(|s, _| s.voice.available = true);
+        w.act(Action::SetLanguage(waja_app::language::Language::English));
+        w.begin("a1");
+        w.types("draft");
+        w.settle();
+        assert!(w.has_button("Auto"), "{size:?}");
+        w.button("Auto");
+        assert!(w.has_button("Manual"));
+        w.button("Manual");
+        assert!(w.has_button("Manual"));
+        assert!(w.chat().works());
+        assert!(
+            w.rt.overflow_warnings().is_empty(),
+            "{size:?}: {:?}",
+            w.rt.overflow_warnings()
+        );
+    }
+}
+
+#[test]
 fn usage_context_counts_children_checks_and_lead_once_and_copies_only_the_answer() {
     let (mut w, slot) = Window::working();
     w.says(slot,r#"{"usage":{"waja":{"provider":"litellm","model":"agilis-1","kind":"chat","worker":2,"depth":2,"role":"นักพัฒนา","parent":1,"input":100,"output":15,"ms":410,"decode_ms":300,"tools":["terminal"]}}}

@@ -14,7 +14,7 @@ use waja_protocol::{Compose, Mode};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Menu {
     Models(Option<super::picker::Sub>),
-    Permissions(bool),
+    Permissions,
     Add,
     Mode,
 }
@@ -221,7 +221,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
         .scroll(ScrollSpec::default());
     match menu {
         Menu::Models(_) => return None,
-        Menu::Permissions(confirm) => return Some(super::permissions::menu(s, on, high, confirm)),
+        Menu::Permissions => return Some(super::permissions::menu(s, on, high)),
         Menu::Add => {
             list = list
                 .child(compact_action(s, on))

@@ -166,6 +166,8 @@ pub const SCENES: &[Scene] = &[
         s.voice.available = true;
     }),
     ("window-picker", scenes::picker),
+    ("window-full-access", scenes::full_access),
+    ("window-full-access-360", scenes::full_access),
     ("window-add", |s| {
         scenes::new(s);
         s.studio.composer = Some(super::composer::Menu::Add);
@@ -382,9 +384,7 @@ impl Screen {
             host.read_back(answer, self.voice.settings.rate);
         }
 
-        if self.shell.permissions_locked()
-            && matches!(self.studio.composer, Some(super::composer::Menu::Permissions(_)))
-        {
+        if self.shell.permissions_locked() && matches!(self.studio.composer, Some(super::composer::Menu::Permissions)) {
             self.studio.composer = None;
         }
         self.goes_on(&stage, by_user, tx);

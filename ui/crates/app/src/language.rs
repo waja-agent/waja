@@ -99,6 +99,7 @@ impl Language {
             words::TELL_HINT => "Describe a task",
             words::SEND => "Send",
             words::IN => "in",
+            words::QUEUES_NEW_MODE => "Current task unchanged. Your next message will queue with the new permissions.",
             words::QUEUES => "The next message will be queued",
             words::SET_UP => "Settings",
             words::OPEN_APP => "Open Waja",
@@ -171,7 +172,12 @@ impl Language {
             words::ASKS_EVERY => "Always ask",
             words::ASKS_REQUIRED => "The permissions.alwaysAsk setting requires approval even in Auto.",
             words::ASKS_EVERY_MEANS => "Ask before every command, including read-only commands.",
-            words::ASKS_FROM_NOW => "Change modes when all chats are idle. The change applies to the next task.",
+            words::ASKS_FROM_NOW => {
+                "Applies to new messages in all chats. Running tasks keep their current permissions."
+            }
+            "แชทยังใช้สิทธิ์เดิม รอให้งานเบื้องหลังจบหรือเริ่มโปรแกรมใหม่ แล้วกดส่งอีกครั้ง" => {
+                "This chat still uses its previous permissions. Wait for the background task to finish or restart the program, then retry."
+            }
             words::WAJA_BROKEN => "Waja files are missing or incompatible. Reinstall Waja.",
             words::WAJA_DOES_NOT_START => "Couldn’t start Waja",
             words::QUIT => "Quit Waja",

@@ -670,7 +670,7 @@ pub fn asks(s: &Screen, look: &Look, question: &card::Question) -> El {
         .child(strong(says, on.ink).shrink().wrap())
         .child(rune::el().grow(1.))
         .child(
-            text(super::permissions::mode_label(s, on))
+            text(super::permissions::active_label(s, on, slot))
                 .color(on.mute)
                 .shrink()
                 .wrap(),

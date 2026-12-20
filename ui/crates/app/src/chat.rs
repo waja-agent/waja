@@ -47,6 +47,17 @@ pub(crate) struct PendingChoice {
     pub sent: bool,
 }
 
+/// Remember what was selected at submission even if the user changes mode again.
+#[derive(Debug)]
+struct Pending {
+    message: ToWaja,
+    permission: (protocol::PermissionMode, bool),
+}
+
+fn permission(way: &Way) -> (protocol::PermissionMode, bool) {
+    (way.permissions.mode, way.every || way.permissions.always_ask)
+}
+
 #[derive(Debug)]
 pub struct Chat {
     pub slot: Slot,
@@ -92,7 +103,7 @@ pub struct Chat {
     /// waits for it.
     look: Option<(u64, f64)>,
     /// The messages of the user that the program was not given yet, and `continue`, in their order.
-    waiting: Vec<ToWaja>,
+    waiting: Vec<Pending>,
     past: Past,
     /// The number the app gave next when its last program was gone. What was asked before knows this
     /// chat with a program of ours.
@@ -224,6 +235,11 @@ impl Chat {
         self.program.has_old_settings()
     }
 
+    /// The mode and effective ask-before-every-call flag for work already in this program.
+    pub fn active_permission(&self) -> Option<(protocol::PermissionMode, bool)> {
+        self.program.active_permission()
+    }
+
     /// Whether something runs in its terminals that ends with its program, as far as that is known. The
     /// turn that began it is over.
     pub fn leaves_open(&self) -> bool {
@@ -348,12 +364,15 @@ impl Chat {
             self.spoken.push(id);
         }
         let hints = voice.unwrap_or_default();
-        self.waiting.push(ToWaja::Message {
-            id,
-            text,
-            hints,
-            compose,
-        });
+        self.queue(
+            ToWaja::Message {
+                id,
+                text,
+                hints,
+                compose,
+            },
+            way,
+        );
     }
 
     /// Sends a lost message as a new one, at the end of the list.
@@ -366,17 +385,20 @@ impl Chat {
     pub(crate) fn compact(&mut self, context_window: Option<u64>, way: &mut Way) {
         self.turns_to(way.now);
         self.trouble = None;
-        self.waiting.push(ToWaja::Compact {
-            context_window,
-            inference: self.compose.inference.clone(),
-        });
+        self.queue(
+            ToWaja::Compact {
+                context_window,
+                inference: self.compose.inference.clone(),
+            },
+            way,
+        );
     }
 
     pub(crate) fn go_on(&mut self, way: &mut Way) {
         if self.id.is_some() && !self.works() {
             self.turns_to(way.now);
             self.trouble = None;
-            self.waiting.push(ToWaja::Continue {});
+            self.queue(ToWaja::Continue {}, way);
         }
     }
 
@@ -391,7 +413,7 @@ impl Chat {
             q.sent = true;
             let id = q.wire;
             self.turns_to(way.now);
-            self.send(ToWaja::Choose { id, reply }, way);
+            self.send(ToWaja::Choose { id, reply }, permission(way), way);
         }
     }
 
@@ -404,7 +426,7 @@ impl Chat {
             ask.answered = Some(allow);
             let id = ask.what.id;
             self.turns_to(way.now);
-            self.send(ToWaja::Answer { id, allow }, way);
+            self.send(ToWaja::Answer { id, allow }, permission(way), way);
         }
     }
 
@@ -442,9 +464,18 @@ impl Chat {
 
     // ---- its program ----
 
-    fn send(&mut self, message: ToWaja, way: &mut Way) {
-        let every = way.every;
-        let permissions = way.permissions.clone();
+    fn queue(&mut self, message: ToWaja, way: &Way) {
+        let permission = permission(way);
+        if self.waiting.is_empty() && self.program.kept() {
+            self.program
+                .check_permission(self.active_permission() != Some(permission), true);
+        }
+        self.waiting.push(Pending { message, permission });
+    }
+
+    fn send(&mut self, message: ToWaja, (mode, every): (protocol::PermissionMode, bool), way: &mut Way) {
+        let mut permissions = way.permissions.clone();
+        permissions.mode = mode;
         self.program.send(self.slot, message, way, || Open {
             chat: self.id.clone(),
             cwd: self.cwd.clone(),
@@ -463,6 +494,11 @@ impl Chat {
     /// Does what can be done now, whatever it was that happened. `held` says that a short command has
     /// to end before anything is sent. True when what `waja` has kept has to be asked for before that.
     pub(crate) fn settle(&mut self, held: bool, way: &mut Way) -> bool {
+        let next = self.waiting.first().map_or_else(|| permission(way), |p| p.permission);
+        let switch = self.active_permission().is_some_and(|active| active != next);
+        if self.rests() {
+            self.program.check_permission(switch, false);
+        }
         match self.program.renewal() {
             Renewal::Ask if self.rests() => {
                 if let Some(number) = self.program.command(self.slot, "terminals".into(), way) {
@@ -476,17 +512,29 @@ impl Chat {
         if self.waiting.is_empty() || held || self.holds() {
             return false;
         }
+        if switch {
+            // Never run a new message under stale permissions or kill a background terminal.
+            if self.program.kept() && self.rests() {
+                self.lose_waiting();
+                self.note = Some("แชทยังใช้สิทธิ์เดิม รอให้งานเบื้องหลังจบหรือเริ่มโปรแกรมใหม่ แล้วกดส่งอีกครั้ง".into());
+            }
+            return false;
+        }
         if !self.has_program() && !self.past.gives_up() && self.asks_for_its_past() {
             return true; // with the next program it could not be told any more
         }
-        for message in std::mem::take(&mut self.waiting) {
+        let mut batch = std::mem::take(&mut self.waiting);
+        let count = batch.iter().take_while(|p| p.permission == next).count();
+        let later = batch.split_off(count);
+        for Pending { message, permission } in batch {
             if let ToWaja::Message { id, .. } = &message
                 && !self.works()
             {
                 self.items.mark([*id], Sent::Read); // a turn begins with it
             }
-            self.send(message, way);
+            self.send(message, permission, way);
         }
+        self.waiting = later;
         false
     }
 
@@ -495,14 +543,19 @@ impl Chat {
         self.program.close(self.slot, Then::Nothing, way);
     }
 
-    /// Ends the program, whatever it does, for `then`. What waits is not wanted any more. False when
-    /// there is none.
-    pub(crate) fn close(&mut self, then: Then, way: &mut Way) -> bool {
-        for message in std::mem::take(&mut self.waiting) {
+    fn lose_waiting(&mut self) {
+        for Pending { message, .. } in std::mem::take(&mut self.waiting) {
             if let ToWaja::Message { id, .. } = message {
+                self.spoken.retain(|&spoken| spoken != id);
                 self.items.mark([id], Sent::Lost);
             }
         }
+    }
+
+    /// Ends the program, whatever it does, for `then`. What waits is not wanted any more. False when
+    /// there is none.
+    pub(crate) fn close(&mut self, then: Then, way: &mut Way) -> bool {
+        self.lose_waiting();
         self.program.close(self.slot, then, way);
         if self.work != Work::Idle {
             self.work = Work::Stopping;
@@ -919,7 +972,7 @@ impl Chat {
                 last,
                 Some(protocol::Item::User { .. } | protocol::Item::Step { .. } | protocol::Item::Compacted)
             );
-            let waiting = self.waiting.iter().filter_map(|message| match message {
+            let waiting = self.waiting.iter().filter_map(|p| match &p.message {
                 ToWaja::Message { id, .. } => Some(*id),
                 _ => None,
             });

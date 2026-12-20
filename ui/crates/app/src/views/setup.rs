@@ -1130,8 +1130,8 @@ impl Draw<'_> {
             )
             .children((!self.s.shell.permissions_locked()).then(|| super::permissions::button(self.s, on, false)))
             .children(
-                if let Some(super::composer::Menu::Permissions(confirm)) = self.s.studio.composer {
-                    Some(super::permissions::menu(self.s, on, 880., confirm))
+                if let Some(super::composer::Menu::Permissions) = self.s.studio.composer {
+                    Some(super::permissions::menu(self.s, on, 880.))
                 } else {
                     None
                 },
@@ -1139,7 +1139,7 @@ impl Draw<'_> {
             .children(if self.s.shell.settings().permissions.always_ask {
                 Some(lines(lang.text(words::ASKS_REQUIRED), on.mute))
             } else {
-                (!self.s.shell.permissions_locked()).then_some(choices)
+                (!self.s.shell.every_locked()).then_some(choices)
             })
             .child(lines(lang.text(words::ASKS_FROM_NOW), on.mute))
     }
