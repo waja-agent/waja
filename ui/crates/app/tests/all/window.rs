@@ -3138,3 +3138,26 @@ fn dashboard_zoom_pan_and_fit_keep_nodes_clickable() {
     assert!(w.says_it("#1  หัวหน้าทีม  ·  L1"));
     assert!(w.did().is_empty());
 }
+
+#[test]
+fn dashboard_keeps_corrections_with_the_worker_through_cleanup() {
+    let (mut w, slot) = Window::working();
+    w.button("Swarm Dashboard");
+    w.says(
+        slot,
+        r#"{"step":{"id":3,"state":"running","tool":"delegate","text":"one"}}
+    {"agent":{"id":3,"depth":1,"limit":32,"phase":"start","role":"นักวิจัย","task":"งานคำนวณ"}}
+    {"agent":{"id":3,"depth":1,"limit":32,"phase":"checking_local"}}"#,
+    );
+    assert!(w.says_it("กำลังตรวจผลคำนวณ") && w.has_button("ทำงาน 1"));
+    w.says(slot, r#"{"agent":{"id":3,"depth":1,"limit":32,"phase":"correcting"}}"#);
+    assert!(w.says_it("กำลังแก้คำตอบครั้งที่ 1") && w.has_button("ทำงาน 1"));
+    w.says(
+        slot,
+        r#"{"agent":{"id":3,"depth":1,"limit":32,"phase":"checking_local"}}
+    {"agent":{"id":3,"depth":1,"limit":32,"phase":"verified"}}
+    {"agent":{"id":3,"depth":1,"limit":32,"phase":"cleanup"}}
+    {"step":{"id":3,"state":"ok","output":"103","took":2.5}}"#,
+    );
+    assert!(w.says_it("แก้แล้ว") && w.says_it("แก้ไข 1 ครั้ง") && w.has_button("เสร็จ 1"));
+}

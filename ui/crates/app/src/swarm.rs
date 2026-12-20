@@ -19,6 +19,8 @@ pub(crate) struct Worker {
     pub history: Vec<(f64, String)>,
     pub status: Status,
     pub report: String,
+    pub review: Option<Review>,
+    pub corrections: usize,
     pub took: Option<f64>,
     began: f64,
 }
@@ -26,6 +28,8 @@ pub(crate) struct Worker {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Status {
     Active,
+    Checking,
+    Correcting,
     Waiting,
     Approval,
     Done,
@@ -33,9 +37,32 @@ pub(crate) enum Status {
     Stopped,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Review {
+    Passed,
+    Rejected,
+    Unknown,
+}
+
+impl Status {
+    pub fn running(self) -> bool {
+        matches!(self, Self::Active | Self::Checking | Self::Correcting)
+    }
+}
+
 impl Worker {
+    pub fn verification(&self) -> Option<&'static str> {
+        match self.review {
+            Some(Review::Passed) if self.corrections > 0 => Some("แก้แล้ว"),
+            Some(Review::Passed) => Some("ผ่าน"),
+            Some(Review::Rejected) => Some("ไม่ผ่าน"),
+            Some(Review::Unknown) => Some("ตรวจไม่ได้"),
+            None => None,
+        }
+    }
+
     pub fn active(&self) -> bool {
-        matches!(self.status, Status::Active | Status::Approval | Status::Waiting)
+        self.status.running() || matches!(self.status, Status::Approval | Status::Waiting)
     }
 
     pub fn activity(&self) -> &str {
@@ -89,6 +116,8 @@ impl Run {
                 history: Vec::new(),
                 status: Status::Active,
                 report: String::new(),
+                review: None,
+                corrections: 0,
                 took: None,
                 began: now,
             });
@@ -114,6 +143,27 @@ impl Run {
             "children" => (Status::Waiting, "รอผลจากลูกทีม"),
             "resume" => (Status::Waiting, "รอคิวทำงานต่อ"),
             "retry" => (Status::Waiting, "รอเชื่อมต่อ API อีกครั้ง"),
+            "checking_local" => (Status::Checking, "กำลังตรวจผลคำนวณ"),
+            "checking" => (Status::Checking, "กำลังตรวจคำตอบด้วยโมเดล"),
+            "correcting" => {
+                if w.status != Status::Correcting {
+                    w.corrections += 1;
+                }
+                w.record(now, Status::Correcting, format!("กำลังแก้คำตอบครั้งที่ {}", w.corrections));
+                return;
+            }
+            "verified" => {
+                w.review = Some(Review::Passed);
+                (Status::Active, "ผ่านการตรวจคำตอบ")
+            }
+            "rejected" => {
+                w.review = Some(Review::Rejected);
+                (Status::Active, "คำตอบยังไม่ผ่านหลังแก้ไข")
+            }
+            "review_error" => {
+                w.review = Some(Review::Unknown);
+                (Status::Active, "ตรวจยืนยันคำตอบไม่ได้")
+            }
             "cleanup" => (Status::Active, "ตรวจ Git Worktree"),
             _ => return,
         };

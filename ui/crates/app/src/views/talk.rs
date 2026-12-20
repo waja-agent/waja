@@ -209,10 +209,7 @@ fn working(chat: &Chat, on: &Ground) -> El {
     let slot = chat.slot;
     let waits = matches!(&chat.work, Work::Busy { waiting: Some(_), .. });
     let workers = &chat.swarm.workers;
-    let running = workers
-        .iter()
-        .filter(|w| w.status == crate::swarm::Status::Active)
-        .count();
+    let running = workers.iter().filter(|w| w.status.running()).count();
     let pending = workers.iter().filter(|w| w.active()).count() - running;
     let busy = matches!(&chat.work, Work::Busy { .. });
     let team = pending + running > 0;

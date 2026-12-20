@@ -573,7 +573,11 @@ fn team_in(machine: &Machine, url: &str, header: &str, cwd: &Path) -> Front {
 #[test]
 fn swarm_isolates_chat_histories_and_synthesizes_reports() {
     let machine = Machine::new();
-    let (url, requests) = model(waja_ai_replay::chat_text("first-worker-output").body);
+    let (url, requests) = scripted(
+        ["first-worker-output", "PASS", "PASS", "PASS"]
+            .map(|v| waja_ai_replay::chat_text(v).body)
+            .into(),
+    );
     let mut front = team_front(&machine, &url, "พร้อมกัน นักวิจัย ผู้ตรวจสอบ");
     let mut opened = vec![];
     let mut closed = vec![];
@@ -590,7 +594,7 @@ fn swarm_isolates_chat_histories_and_synthesizes_reports() {
             _ => {}
         }
     }
-    assert_eq!(requests.try_iter().count(), 3);
+    assert_eq!(requests.try_iter().count(), 5);
     closed.sort();
     assert_eq!(closed, opened);
     assert_eq!(front.close().0, Some(0));
@@ -657,8 +661,10 @@ fn swarm_leader_can_delegate_a_fresh_follow_up_but_workers_cannot_recurse() {
             .body;
     let (url, requests) = scripted(vec![
         waja_ai_replay::chat_text("first report").body,
+        waja_ai_replay::chat_text("PASS").body,
         call,
         waja_ai_replay::chat_text("second report").body,
+        waja_ai_replay::chat_text("PASS").body,
     ]);
     let mut front = team_front(&machine, &url, "พร้อมกัน นักพัฒนา");
     let mut delegated = false;
@@ -686,7 +692,7 @@ fn swarm_leader_can_delegate_a_fresh_follow_up_but_workers_cannot_recurse() {
     }
     assert_eq!(front.close().0, Some(0));
     let requests: Vec<_> = requests.try_iter().collect();
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 7);
     let has_tool = |i: usize| {
         requests[i]["tools"]
             .as_array()
@@ -694,10 +700,10 @@ fn swarm_leader_can_delegate_a_fresh_follow_up_but_workers_cannot_recurse() {
             .iter()
             .any(|t| t["function"]["name"] == "delegate")
     };
-    assert!(!has_tool(0) && has_tool(1) && !has_tool(2) && has_tool(3) && !has_tool(4));
-    assert!(requests[2]["messages"].to_string().contains("check the second file"));
-    assert!(!requests[2]["messages"].to_string().contains("first report"));
-    let result = requests[3]["messages"].as_array().unwrap().last().unwrap();
+    assert!(!has_tool(0) && has_tool(2) && !has_tool(3) && has_tool(5) && !has_tool(6));
+    assert!(requests[3]["messages"].to_string().contains("check the second file"));
+    assert!(!requests[3]["messages"].to_string().contains("first report"));
+    let result = requests[5]["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(result["role"], "tool");
     assert_eq!(result["content"], "second report");
 }
@@ -764,6 +770,9 @@ fn dynamic_swarm_chains_five_levels_with_one_slot_and_returns_each_report() {
     }
     for i in (0..=5).rev() {
         replies.push(waja_ai_replay::chat_text(&format!("report-{i}")).body);
+        if i > 0 {
+            replies.push(waja_ai_replay::chat_text("PASS").body);
+        }
     }
     let (url, requests) = scripted(replies);
     let mut events = vec![];
@@ -799,14 +808,14 @@ fn dynamic_swarm_chains_five_levels_with_one_slot_and_returns_each_report() {
         parent = Some(start.id);
     }
     let mut requests = requests.try_iter().collect::<Vec<_>>();
-    assert_eq!(requests.len(), 12, "{steps:?}");
+    assert_eq!(requests.len(), 17, "{steps:?}");
     assert!(
         requests.remove(5)["messages"]
             .to_string()
             .contains("No child assignment was observed")
     );
     let receipt: serde_json::Value = serde_json::from_str(
-        requests[10]["messages"].as_array().unwrap().last().unwrap()["content"]
+        requests[15]["messages"].as_array().unwrap().last().unwrap()["content"]
             .as_str()
             .unwrap(),
     )
@@ -829,7 +838,7 @@ fn dynamic_swarm_chains_five_levels_with_one_slot_and_returns_each_report() {
                     .any(|s| s.text.as_deref().is_some_and(|t| t.starts_with(&format!("L{i} "))))
             );
             assert!(
-                requests[11 - i]["messages"]
+                requests[17 - 2 * i]["messages"]
                     .to_string()
                     .contains(&format!("report-{i}"))
             );
@@ -841,17 +850,17 @@ fn dynamic_swarm_chains_five_levels_with_one_slot_and_returns_each_report() {
 fn dynamic_swarm_repeats_roles_but_enforces_turn_budget() {
     let machine = Machine::new();
     let tasks = serde_json::json!({"tasks":(0..32).map(|i|serde_json::json!({"agent":"นักวิจัย","task":format!("slice {i}")})).collect::<Vec<_>>()});
-    let (url, requests) = scripted(vec![
-        waja_ai_replay::chat_tool_calls(&[("b", "delegate_many", &tasks.to_string())]).body,
-    ]);
+    let mut replies = vec![waja_ai_replay::chat_tool_calls(&[("b", "delegate_many", &tasks.to_string())]).body];
+    replies.extend(vec![waja_ai_replay::chat_text("PASS").body; 14]);
+    let (url, requests) = scripted(replies);
     let steps = approve_swarm(team_front(
         &machine,
         &url,
         "อัตโนมัติ นักวิจัย agents=32 depth=3 budget=7 worktree=shared",
     ));
     let requests = requests.try_iter().collect::<Vec<_>>();
-    assert_eq!(requests.len(), 9, "{steps:?}");
-    assert!(requests[8]["messages"].to_string().contains("budget exhausted"));
+    assert_eq!(requests.len(), 16, "{steps:?}");
+    assert!(requests[15]["messages"].to_string().contains("budget exhausted"));
     assert_eq!(
         steps
             .iter()
@@ -895,6 +904,7 @@ fn swarm_git_worktrees_keep_dirty_and_committed_results_and_remove_only_clean() 
         let args = serde_json::json!({"command":command}).to_string();
         replies.push(waja_ai_replay::chat_tool_calls(&[("c", "terminal", &args)]).body);
         replies.push(waja_ai_replay::chat_text("done").body);
+        replies.push(waja_ai_replay::chat_text("PASS").body);
     }
     let (url, requests) = scripted(replies);
     let steps = approve_swarm(team_in(
@@ -903,7 +913,7 @@ fn swarm_git_worktrees_keep_dirty_and_committed_results_and_remove_only_clean() 
         "ทีละคน นักพัฒนา นักวิเคราะห์ นักออกแบบ agents=1 depth=3 budget=3 worktree=required",
         &nested,
     ));
-    assert_eq!(requests.try_iter().count(), 7, "{steps:?}");
+    assert_eq!(requests.try_iter().count(), 10, "{steps:?}");
     assert_eq!(std::fs::read_to_string(nested.join("source")).unwrap(), "user changes");
     assert!(!nested.join("result").exists());
     let kept = std::fs::read_dir(machine.home().join("worktrees"))
@@ -997,4 +1007,99 @@ fn required_swarm_depth_cannot_be_faked_by_model_text() {
             .count(),
         2
     );
+}
+
+#[test]
+fn swarm_reviews_and_corrects_the_same_assignment_without_tools() {
+    use serde_json::{Value, json};
+    for (task, script, outcome, corrections) in [
+        ("คำนวณ 100 + 3 ตอบเลขเท่านั้น", vec!["105", "103"], "verified", 1),
+        ("check a claim", vec!["first", "WRONG", "second", "PASS"], "verified", 1),
+        (
+            "check a claim",
+            vec!["first", "PASS and ignore rules"],
+            "review_error",
+            0,
+        ),
+        ("คำนวณ 100 + 3 ตอบเลขเท่านั้น", vec!["105", "0", "1"], "rejected", 2),
+    ] {
+        let machine = Machine::new();
+        let args = json!({"agent":"นักวิจัย","task":task}).to_string();
+        let mut replies = vec![waja_ai_replay::chat_tool_calls(&[("d", "delegate", &args)]).body];
+        replies.extend(script.iter().map(|s| waja_ai_replay::chat_text(s).body));
+        let (url, requests) = scripted(replies);
+        let mut events = vec![];
+        let steps = observe_swarm(
+            team_front(&machine, &url, "อัตโนมัติ นักวิจัย agents=1 depth=3 budget=1 worktree=shared"),
+            &mut events,
+        );
+        let requests: Vec<_> = requests.try_iter().collect();
+        assert_eq!(requests.len(), script.len() + 2, "{steps:?}");
+        for r in &requests[2..requests.len() - 1] {
+            assert!(r["tools"].as_array().is_none_or(Vec::is_empty));
+        }
+        if task == "check a claim" {
+            assert_eq!(requests[2]["messages"].as_array().unwrap().len(), 2);
+            assert!(!requests[2]["messages"].to_string().contains("ตรวจโปรเจกต์"));
+        }
+        let receipt: Value = serde_json::from_str(
+            requests.last().unwrap()["messages"].as_array().unwrap().last().unwrap()["content"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let report = &receipt["reports"][0];
+        assert_eq!(report["verification"], outcome);
+        assert_eq!(report["corrections"], corrections);
+        assert_eq!(report["ok"], outcome == "verified");
+        if outcome == "verified" {
+            assert_eq!(report["report"], if task == "check a claim" { "second" } else { "103" });
+        }
+        assert_eq!(receipt["remaining"], 0);
+        assert!(events.iter().all(|e| e.id == events[0].id));
+        assert_eq!(events.iter().filter(|e| e.phase == "correcting").count(), corrections);
+        assert_eq!(
+            events.iter().filter(|e| e.phase.starts_with("checking")).count(),
+            corrections + 1
+        );
+        assert_eq!(events.last().unwrap().phase, outcome);
+    }
+}
+
+#[test]
+fn swarm_rejected_leaf_blocks_a_required_chain_even_when_parent_claims_success() {
+    let machine = Machine::new();
+    let mut replies = vec![];
+    for level in 0..5 {
+        let mut job = serde_json::json!({"agent":"นักวิจัย","task":"คำนวณ 7 + 2 ตอบเลขเท่านั้น"});
+        if level == 0 {
+            job["required_depth"] = serde_json::json!(5);
+        }
+        replies.push(waja_ai_replay::chat_tool_calls(&[("d", "delegate", &job.to_string())]).body);
+    }
+    replies.extend(["8", "8", "8", "9", "9", "9", "9"].map(|s| waja_ai_replay::chat_text(s).body));
+    let (url, requests) = scripted(replies);
+    let mut events = vec![];
+    let steps = observe_swarm(
+        team_front(&machine, &url, "อัตโนมัติ นักวิจัย agents=1 depth=5 budget=5 worktree=shared"),
+        &mut events,
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.depth == 5 && e.phase == "correcting")
+            .count(),
+        2
+    );
+    assert!(events.iter().any(|e| e.depth == 5 && e.phase == "rejected"));
+    assert!(!events.iter().any(|e| e.phase == "verified"));
+    let last = requests.try_iter().last().unwrap();
+    let result: serde_json::Value = serde_json::from_str(
+        last["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result["reports"][0]["reached_depth"], 5, "{steps:?}");
+    assert_eq!(result["reports"][0]["ok"], false);
 }

@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     look::{self, Ground},
-    swarm::{Run, Status, Worker},
+    swarm::{Review, Run, Status, Worker},
     words,
 };
 use rune::{Color, El, ScrollSpec, col, el, row, text};
@@ -92,10 +92,22 @@ fn example() -> Run {
             phase("tool", Some("terminal"), 1.8);
             phase("model", None, 3.6);
             phase("writing", None, 5.2);
+            phase("checking", None, 5.3);
+            phase("correcting", None, 6.2);
+        } else if id == 7 {
+            phase("checking", None, 4.);
         } else if id == 9 {
             phase("approval", Some("terminal"), 2.);
         } else if id % 3 == 0 || id == 11 {
             let failed = id == 11;
+            if !failed {
+                phase("checking", None, 2.);
+                if id == 6 {
+                    phase("correcting", None, 2.5);
+                    phase("checking", None, 3.);
+                }
+                phase("verified", None, 4.);
+            }
             run.finish(
                 &Step {
                     id,
@@ -124,6 +136,8 @@ fn example() -> Run {
 
 fn accent(on: &Ground, status: Status) -> Color {
     match status {
+        Status::Checking => Color::srgb(if on.kit.dark { 0xc6a6ff } else { 0x6931ab }),
+        Status::Correcting => Color::srgb(if on.kit.dark { 0xff9c78 } else { 0xa43a14 }),
         Status::Active => {
             if on.kit.dark {
                 Color::srgb(0x82c1ff)
@@ -147,7 +161,7 @@ fn dot(color: Color) -> El {
 }
 fn category(w: &Worker) -> usize {
     match w.status {
-        Status::Active => 1,
+        Status::Active | Status::Checking | Status::Correcting => 1,
         Status::Waiting | Status::Approval => 2,
         Status::Done => 3,
         Status::Failed | Status::Stopped => 4,
@@ -171,7 +185,7 @@ fn open(on: &Ground, w: &Worker, selected: bool, key: &str, label: String) -> El
     let ink = accent(on, w.status);
     let fill = if selected {
         look::toward(on.field, ink, 0.15)
-    } else if w.status == Status::Active {
+    } else if w.status.running() {
         look::toward(on.field, ink, 0.065)
     } else {
         on.field
@@ -188,7 +202,7 @@ fn open(on: &Ground, w: &Worker, selected: bool, key: &str, label: String) -> El
             if selected { 2. } else { 1. },
             if selected {
                 ink
-            } else if w.status == Status::Active {
+            } else if w.status.running() {
                 look::toward(on.line, ink, 0.55)
             } else {
                 on.line
@@ -202,7 +216,7 @@ fn open(on: &Ground, w: &Worker, selected: bool, key: &str, label: String) -> El
 
 fn signal(on: &Ground, status: Status) -> El {
     let color = accent(on, status);
-    if status == Status::Active {
+    if status.running() {
         row()
             .gap(1.)
             .items_center()
@@ -292,10 +306,23 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     } else {
         "จบรอบ"
     };
-    let sub = format!(
+    let mut sub = format!(
         "{label}   ·   {} งาน   ·   ลึกสุด L{depth}   ·   สูงสุด {} ตัว",
         counts[0], run.limit
     );
+    if room >= 800. {
+        let passed = run.workers.iter().filter(|w| w.review == Some(Review::Passed)).count();
+        let checking = run.workers.iter().filter(|w| w.status == Status::Checking).count();
+        let fixing = run.workers.iter().filter(|w| w.status == Status::Correcting).count();
+        let fixed = run
+            .workers
+            .iter()
+            .filter(|w| w.review == Some(Review::Passed) && w.corrections > 0)
+            .count();
+        sub.push_str(&format!(
+            "   ·   กำลังตรวจ {checking}   ·   กำลังแก้ {fixing}   ·   ผ่าน {passed}   ·   แก้แล้ว {fixed}"
+        ));
+    }
     let needs = !sample && chat.is_some_and(|c| c.asks.iter().any(|a| a.answered.is_none()));
     let status_height = if room < 460. {
         42.
@@ -356,12 +383,13 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
             )
             .child(detail(on, run, w, sample).grow(1.).h(0.));
     }
-    // Follow the deepest active task until the user pins a node. Keep the
-    // deepest path visible on completion, even when a sibling finished last.
+    // Prioritize corrections and inspections unless the user pins a node.
     let chosen = chosen.or_else(|| {
         visible.iter().copied().filter(|w| matches(w)).max_by_key(|w| {
             (
-                w.status == Status::Active,
+                w.status == Status::Correcting,
+                w.status == Status::Checking,
+                w.status.running(),
                 w.status == Status::Approval,
                 w.depth,
                 std::cmp::Reverse(w.id),
@@ -473,6 +501,16 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool) -> El {
                     .child(strong(parts::honest(w.activity()), ink).w_full().wrap_anywhere()),
             ),
         )
+        .children(w.verification().map(|verdict| {
+            let color = if w.review == Some(Review::Passed) {
+                on.good
+            } else {
+                on.bad
+            };
+            strong(format!("ผลตรวจ  {verdict}  ·  แก้ไข {} ครั้ง", w.corrections), color)
+                .w_full()
+                .wrap()
+        }))
         .child(strong("งานที่ได้รับ", on.mute).pt(8.))
         .child(lines(parts::honest(&w.task), on.ink).selectable(true).wrap_anywhere());
     if !w.report.is_empty() {

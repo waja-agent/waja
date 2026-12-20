@@ -337,14 +337,16 @@ fn card(on: &Ground, n: &Node<'_>, camera: Camera, selected: bool) -> El {
             format!("#{}  {}", w.id, w.role)
         };
         let status = match w.status {
+            Status::Checking => "ตรวจอยู่",
+            Status::Correcting => "กำลังแก้",
             Status::Active if w.activity().starts_with("ใช้เครื่องมือ") => "ใช้คำสั่ง",
             Status::Active if w.activity() == "กำลังตอบ" => "กำลังตอบ",
             Status::Active => "ทำงาน",
             Status::Approval => "รออนุมัติ",
             Status::Waiting => "รอผล",
-            Status::Done => "เสร็จ",
+            Status::Done => w.verification().unwrap_or("เสร็จ"),
             Status::Stopped => "หยุด",
-            Status::Failed => "มีปัญหา",
+            Status::Failed => w.verification().unwrap_or("มีปัญหา"),
         };
         let subtitle = if z < 1. {
             status.to_string()
