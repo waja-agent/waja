@@ -777,3 +777,51 @@ fn quitting_waits_for_what_changes_something() {
     assert_eq!(brief(&effects), ["delete a1"]);
     assert_eq!(brief(&d.answer(call(&effects, "delete a1"), Ok(OK))), ["quit"]);
 }
+
+#[test]
+fn run_without_prompts_only_changes_future_messages_and_keeps_queued_choices() {
+    let mut d = Drive::new();
+    let slot = d.working("a1");
+    assert_eq!(brief(&d.act(Action::RunWithoutPrompts)), ["keep"]);
+    assert!(d.send(From::Window, "ทำต่อ").is_empty());
+    assert_eq!(brief(&d.act(Action::SetEvery { every: false })), ["keep"]);
+    assert!(d.send(From::Window, "next").is_empty());
+    for (text, quiet) in [("ทำต่อ", true), ("next", false)] {
+        let effects = d.says(slot, DONE);
+        assert_eq!(brief(&effects), ["query chats", "command terminals"]);
+        assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
+        let effects = d.gone(slot, None);
+        assert_eq!(
+            brief(&effects),
+            [format!("open a1 in {FOLDER}"), format!("message {text}")]
+        );
+        let Effect::Open { open, .. } = &effects[0] else {
+            panic!()
+        };
+        assert_eq!(open.permissions.mode, PermissionMode::Auto);
+        assert!(!open.every);
+        assert_eq!(open.permissions.deny_prompts, quiet);
+        assert_eq!(open.permissions.argument().contains("denyInsteadOfPrompting"), quiet);
+        d.says(slot, TURN);
+    }
+}
+
+#[test]
+fn run_without_prompts_cannot_override_required_approvals_or_grant_access() {
+    for always in [false, true] {
+        let mut d = Drive::new();
+        let mut s = d.shell.settings().clone();
+        s.permissions.always_ask = always;
+        s.permissions.deny_prompts = !always;
+        d.shell = waja_app::shell::Shell::new(s, crate::drive::WAJA.into());
+        assert!(d.act(Action::RunWithoutPrompts).is_empty());
+        assert!(d.act(Action::SetEvery { every: !always }).is_empty());
+        assert_eq!(d.shell.settings().permissions.deny_prompts, !always);
+        assert_eq!(d.shell.settings().permissions.always_ask, always);
+    }
+    let mut d = Drive::new();
+    d.act(Action::RunWithoutPrompts);
+    let slot = with_access(&mut d, "a1", Mode::Build);
+    assert_eq!(d.chat(slot).turn_access_target(), None);
+    assert!(d.act(Action::ConfirmFullAccess { slot, generation: 1 }).is_empty());
+}

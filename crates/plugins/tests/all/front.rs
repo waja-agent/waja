@@ -772,20 +772,41 @@ fn public_progress_precedes_the_batch_and_is_not_a_command() {
 
 #[test]
 fn public_updates_follow_the_current_request_without_copying_it_into_the_schema() {
-    let t = wired(vec![chat_text("done"), chat_text("เสร็จ")]);
+    let prompts = [
+        "Check the saffron project",
+        "ตรวจโปรเจกต์ saffron อีกครั้ง",
+        "Report in English after reading 'รายงาน ข้อมูล.txt'",
+        "Read README.md แล้วตอบเป็นภาษาไทย",
+        "Resume el archivo '日本語.txt' en español",
+    ];
+    let t = wired(prompts.iter().map(|_| chat_text("done")).collect());
     shell_ready(&t);
     front(&t, async |wire| {
-        wire.turn("Check the saffron project").await;
-        wire.turn("ตรวจโปรเจกต์ saffron อีกครั้ง").await;
+        for prompt in prompts {
+            wire.turn(prompt).await;
+        }
     });
-    for (request, language) in t.model.requests().iter().zip(["English", "Thai"]) {
+    let requests = t.model.requests();
+    assert_eq!(requests.len(), prompts.len());
+    let mut previous = None;
+    for request in &requests {
         let tools = request.body.as_ref().unwrap()["tools"].as_array().unwrap();
         let tool = tools.iter().find(|t| t["function"]["name"] == "terminal").unwrap();
         let description = tool["function"]["parameters"]["properties"]["progress"]["description"]
             .as_str()
             .unwrap();
-        assert!(description.contains(language), "{description}");
-        assert!(!description.contains("saffron"));
+        assert_eq!(
+            tool["function"]["parameters"]["required"],
+            json!(["command", "progress"])
+        );
+        assert!(description.contains("requested language"), "{description}");
+        assert!(description.contains("filenames"), "{description}");
+        assert!(!description.contains("saffron") && !description.contains("รายงาน"));
+        // Quoted filenames and language switches must never override the
+        // user's instructions by changing the tool schema.
+        if let Some(last) = previous.replace(description) {
+            assert_eq!(description, last);
+        }
     }
     t.model.assert_exhausted();
 }

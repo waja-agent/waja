@@ -195,6 +195,8 @@ pub enum Action {
     SetEvery {
         every: bool,
     },
+    /// Reject actions that would need approval for messages sent from now on.
+    RunWithoutPrompts,
     /// Opens an address that stands in a text, if it is one of those that are opened.
     OpenLink {
         url: String,

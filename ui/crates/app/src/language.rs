@@ -173,6 +173,11 @@ impl Language {
             words::ASKS_CHANGES => "Use selected mode",
             words::ASKS_CHANGES_MEANS => "Apply the permission mode selected above.",
             words::ASKS_EVERY => "Always ask",
+            words::ASKS_QUIET => "Run without prompts",
+            words::ASKS_QUIET_MEANS => "Keep the selected mode. Deny steps that need approval and continue other work.",
+            words::ASKS_QUIET_REQUIRED => {
+                "The permissions.denyInsteadOfPrompting setting denies steps that need approval."
+            }
             words::ASKS_REQUIRED => "The permissions.alwaysAsk setting requires approval even in Auto.",
             words::ASKS_EVERY_MEANS => "Ask before every command, including read-only commands.",
             words::ASKS_LIVE => {

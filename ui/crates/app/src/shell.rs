@@ -38,11 +38,19 @@ pub struct Settings {
     pub folder: String,
     /// Whether `waja` asks before every step, not only before one that may change something.
     pub every: bool,
+    /// User preference, distinct from a required permissions.denyInsteadOfPrompting policy.
+    pub without_prompts: bool,
     /// User-selected percentage. None uses the core default or configuration.
     pub compact_at: Option<u8>,
     pub permissions: waja_protocol::Permissions,
     /// Whether the user has confirmed the folder. It was made then; before, it may not be there.
     pub made: bool,
+}
+
+impl Settings {
+    fn deny_prompts(&self) -> bool {
+        self.permissions.deny_prompts || (self.without_prompts && !self.every && !self.permissions.always_ask)
+    }
 }
 
 /// Names of providers, and for each the place that its key was given for: see [`address::origin`].
@@ -185,6 +193,15 @@ impl Shell {
                 .chats
                 .iter()
                 .any(|c| c.works() || c.leaves_open() || !c.asks.is_empty())
+    }
+
+    /// A managed prompt policy takes precedence. The legacy Always ask setting
+    /// can only be changed between jobs.
+    fn can_change_prompts(&self, every: bool) -> bool {
+        !self.permissions_locked()
+            && !self.settings.permissions.always_ask
+            && !self.settings.permissions.deny_prompts
+            && (!(every || self.settings.every) || !self.every_locked())
     }
 
     /// The chats that were begun or shown since the app is there.
@@ -440,6 +457,7 @@ impl Shell {
             next: self.next,
             effects: vec![],
         };
+        way.permissions.deny_prompts = self.settings.deny_prompts();
         match event {
             Event::Started => {
                 self.ask(Question::Setup, &mut way);
@@ -465,6 +483,7 @@ impl Shell {
             self.pick(id, since, &mut way);
         }
         way.permissions.mode = self.settings.permissions.mode;
+        way.permissions.deny_prompts = self.settings.deny_prompts();
         way.every = self.settings.every;
         let mut asks = vec![];
         let unsure = self.is_unsure();
@@ -672,12 +691,20 @@ impl Shell {
             }
             Action::SetLanguage(language) => self.settings.language = language,
             Action::SetEvery { every } => {
-                if self.settings.every != every && !self.every_locked() {
+                if (self.settings.every != every || self.settings.without_prompts) && self.can_change_prompts(every) {
+                    self.settings.without_prompts = false;
                     self.pending_access = None;
                     self.settings.every = every;
                     if every && self.settings.permissions.mode == waja_protocol::PermissionMode::Bypass {
                         self.settings.permissions.mode = waja_protocol::PermissionMode::Manual;
                     }
+                }
+            }
+            Action::RunWithoutPrompts => {
+                if !self.settings.without_prompts && self.can_change_prompts(false) {
+                    self.pending_access = None;
+                    self.settings.every = false;
+                    self.settings.without_prompts = true;
                 }
             }
             Action::ConfirmFullAccess { slot, generation } => {

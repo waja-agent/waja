@@ -1203,6 +1203,12 @@ fn desktop_permission_options_reach_the_real_tool_and_keep_rule_spaces() {
     use waja_ai_replay::{chat_text, chat_tool_calls};
     for (option, created, prompt, checks) in [
         ("approve=auto", true, false, true),
+        (
+            r#"permissions={"defaultMode":"auto","permissions":{"denyInsteadOfPrompting":true}}"#,
+            true,
+            false,
+            true,
+        ),
         ("approve=manual", false, true, false),
         ("approve=acceptEdits", true, false, false),
         ("approve=plan", false, false, false),
@@ -1543,6 +1549,11 @@ fn choice_tool_respects_the_client_and_unattended_permissions() {
     for (policy, opt_in, available) in [
         ("approve=auto", false, false),
         ("approve=dontAsk", true, false),
+        (
+            r#"permissions={"defaultMode":"auto","permissions":{"denyInsteadOfPrompting":true}}"#,
+            true,
+            false,
+        ),
         ("approve=plan", true, true),
     ] {
         let machine = Machine::new();
@@ -1817,4 +1828,50 @@ fn compaction_threshold_can_change_in_the_same_session() {
     );
     assert_eq!(front.close().0, Some(0));
     assert_eq!(requests.try_iter().count(), 4);
+}
+
+#[test]
+fn unattended_auto_declines_an_explicit_ask_and_continues_the_same_job() {
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    use waja_protocol::StepState;
+    let machine = Machine::new();
+    std::fs::write(machine.root().join("บันทึก.txt"), "line one\nline two\n").unwrap();
+    let (url, requests) = scripted(vec![
+        chat_tool_calls(&[("one", "terminal", r#"{"command":"touch denied"}"#)]).body,
+        chat_tool_calls(&[("two", "terminal", r#"{"command":"wc -l 'บันทึก.txt'"}"#)]).body,
+        chat_text("two lines").body,
+    ]);
+    configure(&machine, &url);
+    let policy = r#"permissions={"defaultMode":"auto","permissions":{"denyInsteadOfPrompting":true,"rules":[{"action":"shell","resource":"touch *","effect":"ask"}]}}"#;
+    let mut cmd = machine.waja(&os(&["--isolated", "pipe", "2", policy]));
+    cmd.current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .env("LANG", "en_US.UTF-8")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(cmd);
+    session_id(front.next());
+    front.send(r#"{"message":{"id":1,"text":"สร้างไฟล์ denied แล้วนับบรรทัดใน บันทึก.txt","questions":true}}"#);
+    let mut outcomes = vec![];
+    loop {
+        match front.next().expect("job finishes") {
+            FromWaja::Ask(_) | FromWaja::Choice { .. } => panic!("unexpected prompt"),
+            FromWaja::Step(step) if step.state != StepState::Running => outcomes.push(step.state),
+            FromWaja::Done {} => break,
+            FromWaja::Error { text } => panic!("{text}"),
+            _ => {}
+        }
+    }
+    assert_eq!(front.close().0, Some(0));
+    assert!(!machine.root().join("denied").exists());
+    assert_eq!(outcomes, [StepState::Blocked, StepState::Ok]);
+    let calls: Vec<_> = requests.try_iter().collect();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0]["messages"].to_string().contains("This job is unattended"));
+    let result = |i: usize| {
+        calls[i]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(result(1).contains("without prompts"), "{}", result(1));
+    assert!(result(2).contains("2 บันทึก.txt"), "{}", result(2));
 }

@@ -390,6 +390,7 @@ impl App<'_> {
             folder: machine.work(),
             compact_at: None,
             every: false,
+            without_prompts: false,
             permissions: Default::default(),
             made: true,
         };
@@ -632,6 +633,7 @@ impl Whole {
             folder: format!("{home}/Waja"),
             compact_at: None,
             every: false,
+            without_prompts: false,
             permissions: Default::default(),
             made: false,
         };

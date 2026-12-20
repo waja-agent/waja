@@ -128,6 +128,7 @@ impl Window {
             folder: FOLDER.into(),
             compact_at: None,
             every: false,
+            without_prompts: false,
             permissions: Default::default(),
             made,
         };

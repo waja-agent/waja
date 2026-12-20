@@ -118,6 +118,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::SetLanguage(_) => "set language",
         Action::SetPermission(_) | Action::ConfirmFullAccess { .. } => "set permissions",
         Action::SetEvery { .. } => "set every",
+        Action::RunWithoutPrompts => "run without prompts",
         Action::OpenLink { .. } => "open link",
         Action::Page(_) => "page",
         Action::AskQuit => "ask quit",

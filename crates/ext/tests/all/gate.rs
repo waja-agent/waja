@@ -26,6 +26,7 @@ use crate::support::{T, start};
 
 mod denials;
 mod find;
+mod routine;
 
 fn object(value: Value) -> Settings {
     match value {

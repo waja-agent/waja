@@ -57,6 +57,7 @@ pub fn read(path: &Path, folder: &str) -> Kept {
             folder: own.unwrap_or(folder).into(),
             compact_at: waja_protocol::Compose::percent(&all["compactAt"]),
             every: all["every"] == true,
+            without_prompts: all["withoutPrompts"] == true,
             permissions: waja_protocol::Permissions::read(&all),
             made,
         },
@@ -81,12 +82,16 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     let Settings {
         folder,
         every,
+        without_prompts,
         permissions,
         compact_at,
         made,
         language,
     } = &kept.settings;
     let mut all = json!({ "language":language.code(), "folder": folder, "every": every, "made": made });
+    if *without_prompts {
+        all["withoutPrompts"] = json!(true);
+    }
     if let Some(percent) = compact_at {
         all["compactAt"] = json!(percent);
     }

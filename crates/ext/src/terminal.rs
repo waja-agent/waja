@@ -45,6 +45,8 @@ pub(crate) struct Session {
     pub(crate) turn: Mutex<()>,
     /// Whether its first prompt was waited for.
     pub(crate) started: Cell<bool>,
+    /// A foreground command yielded control and its final status is still due.
+    waiting: Cell<bool>,
     /// Whether the agent was promised a message when what runs here ends.
     pub(crate) background: Cell<bool>,
     /// What was last run here, and when it started.
@@ -57,6 +59,12 @@ struct State {
     sessions: RefCell<BTreeMap<i64, Rc<Session>>>,
     /// For a command or input, and for waiting on what runs.
     times: Cell<(Timers, Timers)>,
+}
+
+impl Session {
+    fn result_due(&self) -> bool {
+        self.waiting.get() || self.background.get()
+    }
 }
 
 impl Default for State {
@@ -158,6 +166,12 @@ pub(crate) fn sessions(app: &App) -> Vec<(i64, Rc<Session>)> {
 /// The timers of a command or input.
 pub(crate) fn run_times(app: &App) -> Timers {
     app.state::<State>().times.get().0
+}
+
+/// A chat can send a wait or input instead of a command while a previous
+/// call is outstanding, even if its process exited between model requests.
+pub fn can_wait(app: &App) -> bool {
+    sessions(app).iter().any(|(_, session)| session.result_due())
 }
 
 /// The sessions in which a command runs.
@@ -267,6 +281,7 @@ fn create(app: &App) -> Result<Session> {
         shell: Shell::spawn(spawn, &marker())?,
         turn: Mutex::new(()),
         started: Cell::new(false),
+        waiting: Cell::new(false),
         background: Cell::new(false),
         command: RefCell::new(String::new()),
         since: Cell::new(Instant::now()),
@@ -280,8 +295,20 @@ async fn terminal(app: &App, args: Settings) -> Result<ToolResult> {
     let (command, input) = (string(&args, "command"), string(&args, "input"));
     let state = app.state::<State>();
     let found = state.sessions.borrow().get(&number).cloned();
+    // Some providers repeat the original command instead of sending a wait.
+    // An exact repeat may collect an outstanding foreground result once.
+    // Check before replacing a dead shell, including a silent nonzero exit.
+    let repeated = !reset
+        && !background
+        && !command.is_empty()
+        && input.is_empty()
+        && found
+            .as_ref()
+            .is_some_and(|s| s.waiting.get() && *s.command.borrow() == command);
+    let waiting = repeated || command.is_empty() && input.is_empty();
     let found = match found {
-        Some(session) if reset || session.shell.exited().is_some() => {
+        // An exited shell can still owe the caller its final output and exit code.
+        Some(session) if reset || session.shell.exited().is_some() && !(waiting && session.result_due()) => {
             session.shell.close();
             state.sessions.borrow_mut().remove(&number);
             None
@@ -305,7 +332,19 @@ async fn terminal(app: &App, args: Settings) -> Result<ToolResult> {
     if cancel.is_cancelled() {
         return Err(Error::Interrupted { partial: None }); // nothing is run or typed after Ctrl+C
     }
-    call(app, &session, command, &input, reset, background, &cancel).await
+    let command = if repeated { String::new() } else { command };
+    let mut result = call(app, &session, command, &input, reset, background, &cancel).await?;
+    if repeated {
+        result
+            .text
+            .push_str("\n[Waited for the previous command. It was not started again.]");
+    }
+    if result.ok.is_none() && session.waiting.get() {
+        result.text.push_str(&format!(
+            "\n[To wait without restarting this command, call terminal with {{\"session\":{number}}} only.]"
+        ));
+    }
+    Ok(result)
 }
 
 /// One call in a session that no other call is using.
@@ -345,8 +384,8 @@ async fn call(
         let typed = input.strip_suffix("\\n").unwrap_or(input);
         let typed = typed.strip_suffix('\n').unwrap_or(typed);
         shell.send(&format!("{typed}\n"))?;
-    } else if !shell.busy() && !shell.buffered() {
-        // output of a command that ended between calls is still handed over
+    } else if !shell.busy() && !shell.buffered() && !session.result_due() {
+        // Even a silent command that ended between calls has a status to deliver.
         return Ok(ToolResult::text(if reset { RESET } else { NOTHING }));
     }
     let given = !command.is_empty() || !input.is_empty();
@@ -373,8 +412,9 @@ async fn call(
         None => interrupted(shell).await,
     };
     // what ended in a call was handed over there, and needs no message
-    let promised = session.background.get() && shell.busy() && shell.exited().is_none();
-    session.background.set(promised);
+    let open = ended.as_ref().is_ok_and(|result| result.ok.is_none());
+    session.waiting.set(open && !session.background.get());
+    session.background.set(open && session.background.get());
     ended
 }
 

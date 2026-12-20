@@ -170,6 +170,12 @@ These checks apply to chat tool invocations. They cannot constrain a program onc
 
 #### Working without interruptions
 
+For a long task, choose **Auto** and **Settings → Permissions → Run without prompts** (ทำงานโดยไม่ถาม). Waja applies your current permission mode and refuses steps that still require a decision. The agent can finish independent work and report what remains. This also disables interactive questions for that task. The desktop saves this preference as `withoutPrompts`. It applies to new messages across chats. Active and already queued messages keep their original settings. An unattended Auto job cannot switch to Full access mid-run. Choose **Use selected mode** to restore ordinary prompts. An explicit `permissions.denyInsteadOfPrompting` still takes precedence.
+
+Auto and Full access recognize [local inspection commands](docs/command-catalog.md) across projects in any programming language. Waja checks the whole pipeline, arguments and paths. Project builds, tests and edits can run code and still go through the selected mode's checks. See [the Codex and OpenCode comparison](docs/command-research.md) for examples and limits.
+
+For finite commands that outlast the first wait, the agent can call `terminal` with only the same session number, for example `{"session":0}`. Waja keeps the exit status even if the command finished silently between waits. A pending command still needs a result before the agent can report success.
+
 In all modes, the agent handles routine, reversible choices within your request. It asks for a preference when you request a choice or a missing decision materially affects the result or safety. A reply to a question never grants tool permissions.
 
 In **Auto**, Waja checks the whole shell call before running any part of it. When a call cannot proceed, the agent receives the reason and guidance to try a narrower, permitted method or finish independent work. **Always ask** and explicit ask rules can still require a decision. Questions about what you want and macOS system permissions remain separate.

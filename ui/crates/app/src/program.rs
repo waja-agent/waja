@@ -22,11 +22,28 @@ pub(crate) enum Program {
     Closing(Run, After),
 }
 
+/// The policy at submission must also match the process that receives the message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TurnPolicy {
+    pub mode: PermissionMode,
+    pub every: bool,
+    pub deny_prompts: bool,
+}
+
+impl TurnPolicy {
+    pub fn new(permissions: &waja_protocol::Permissions, every: bool) -> Self {
+        Self {
+            mode: permissions.mode,
+            every: every || permissions.always_ask,
+            deny_prompts: permissions.deny_prompts,
+        }
+    }
+}
+
 /// What is known of a program as long as there is one.
 #[derive(Debug, Default)]
 pub(crate) struct Run {
-    /// The immutable mode and effective ask-before-every-call flag of this process.
-    permission: (PermissionMode, bool),
+    permission: TurnPolicy,
     /// A live grant needs both host permission and support from this particular process.
     bypass_allowed: bool,
     turn_access: bool,
@@ -176,7 +193,7 @@ impl Program {
         !matches!(self, Program::None)
     }
 
-    pub fn active_permission(&self) -> Option<(PermissionMode, bool)> {
+    pub fn active_permission(&self) -> Option<TurnPolicy> {
         match self {
             Program::Open(run) | Program::Closing(run, _) => Some(run.permission),
             Program::None => None,
@@ -221,9 +238,10 @@ impl Program {
     pub fn send(&mut self, slot: Slot, message: ToWaja, way: &mut Way, open: impl FnOnce() -> Open) {
         if !self.is_there() {
             let open = open();
-            let permission = (open.permissions.mode, open.every || open.permissions.always_ask);
-            let bypass_allowed = permission == (PermissionMode::Auto, false)
-                && !open.permissions.deny_prompts
+            let permission = TurnPolicy::new(&open.permissions, open.every);
+            let bypass_allowed = permission.mode == PermissionMode::Auto
+                && !permission.every
+                && !permission.deny_prompts
                 && open.permissions.enabled(PermissionMode::Auto)
                 && open.permissions.enabled(PermissionMode::Bypass);
             way.effects.push(Effect::Open { slot, open });

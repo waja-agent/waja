@@ -11,7 +11,7 @@ use crate::event::Way;
 pub use crate::items::{Item, Items, Sent};
 use crate::past::Past;
 use crate::port::Open;
-use crate::program::{Program, Refused, Renewal, Replied, Then};
+use crate::program::{Program, Refused, Renewal, Replied, Then, TurnPolicy};
 
 /// The number of a chat in the app, which it has before `waja` gives it an id.
 pub type Slot = u64;
@@ -51,11 +51,11 @@ pub(crate) struct PendingChoice {
 #[derive(Debug)]
 struct Pending {
     message: ToWaja,
-    permission: (protocol::PermissionMode, bool),
+    permission: TurnPolicy,
 }
 
-fn permission(way: &Way) -> (protocol::PermissionMode, bool) {
-    (way.permissions.mode, way.every || way.permissions.always_ask)
+fn permission(way: &Way) -> TurnPolicy {
+    TurnPolicy::new(&way.permissions, way.every)
 }
 
 /// A cancellation can be sent before the original grant has been acknowledged.
@@ -248,11 +248,15 @@ impl Chat {
 
     /// The mode and effective ask-before-every-call flag for work already in this program.
     pub fn active_permission(&self) -> Option<(protocol::PermissionMode, bool)> {
+        self.active_policy().map(|policy| (policy.mode, policy.every))
+    }
+
+    fn active_policy(&self) -> Option<TurnPolicy> {
+        let mut policy = self.program.active_permission()?;
         if self.has_turn_access() {
-            Some((protocol::PermissionMode::Bypass, false))
-        } else {
-            self.program.active_permission()
+            policy.mode = protocol::PermissionMode::Bypass;
         }
+        Some(policy)
     }
 
     pub fn has_turn_access(&self) -> bool {
@@ -585,18 +589,19 @@ impl Chat {
         let permission = permission(way);
         if self.waiting.is_empty() && self.program.kept() {
             self.program
-                .check_permission(self.active_permission() != Some(permission), true);
+                .check_permission(self.active_policy() != Some(permission), true);
         }
         self.waiting.push(Pending { message, permission });
     }
 
-    fn send(&mut self, message: ToWaja, (mode, every): (protocol::PermissionMode, bool), way: &mut Way) {
+    fn send(&mut self, message: ToWaja, policy: TurnPolicy, way: &mut Way) {
         let mut permissions = way.permissions.clone();
-        permissions.mode = mode;
+        permissions.mode = policy.mode;
+        permissions.deny_prompts = policy.deny_prompts;
         self.program.send(self.slot, message, way, || Open {
             chat: self.id.clone(),
             cwd: self.cwd.clone(),
-            every,
+            every: policy.every,
             permissions,
         });
     }
@@ -612,7 +617,7 @@ impl Chat {
     /// to end before anything is sent. True when what `waja` has kept has to be asked for before that.
     pub(crate) fn settle(&mut self, held: bool, way: &mut Way) -> bool {
         let next = self.waiting.first().map_or_else(|| permission(way), |p| p.permission);
-        let switch = self.active_permission().is_some_and(|active| active != next);
+        let switch = self.active_policy().is_some_and(|active| active != next);
         if self.rests() {
             self.program.check_permission(switch, false);
         }

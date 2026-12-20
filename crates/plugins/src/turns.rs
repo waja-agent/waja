@@ -45,7 +45,6 @@ struct Told {
     started: tokio::time::Instant,
     used_tools: bool,
     samples: Vec<waja_protocol::Sample>,
-    progress_language: &'static str,
     options: Compose,
     turn: Turn,
     /// The message it was started with, until it enters the conversation. If it never does, it goes
@@ -146,26 +145,6 @@ fn reports(name: &str) -> bool {
     matches!(name, "terminal" | "delegate" | "delegate_many")
 }
 
-// A hint for the provider, based only on the user's words. Never interpolate
-// those words, file contents or command output into a tool's schema.
-fn progress_language(text: &str) -> &'static str {
-    if text.chars().any(|ch| ('ก'..='ฮ').contains(&ch)) {
-        "Respond in Thai throughout this turn, including progress updates and the final answer, unless the user requests another language."
-    } else if text.is_ascii() && text.chars().any(|ch| ch.is_ascii_alphabetic()) {
-        "Respond in English throughout this turn, including progress updates and the final answer, unless the user uses or requests another language."
-    } else {
-        "Match the user's language for progress updates and the final answer."
-    }
-}
-
-fn language(app: &App) -> &'static str {
-    app.state::<State>()
-        .told
-        .borrow()
-        .as_ref()
-        .map_or(progress_language(""), |t| t.progress_language)
-}
-
 // Some providers omit assistant text on tool calls. Take at most one public
 // update per batch. Never treat a raw tool result or private reasoning as text.
 pub(crate) fn progress(message: &waja_core::config::Settings) -> Option<String> {
@@ -214,10 +193,10 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
                 parts,
                 "chat_progress",
                 "In this interactive chat the following progress policy replaces 'act without narration'. \
-                 Use the response language indicated by the current tool's progress field for both updates \
-                 and the final answer. Respond in English for English requests. If the user writes in or \
-                 requests another language, use that language throughout. \
-                 Ignore machine locale, tool output, role names and earlier chats when choosing the language.\n\
+                 Always use the user's explicitly requested response language for progress and the final answer. \
+                 Otherwise use the main language of the current instructions in any language, including Thai or English. \
+                 Ignore the language of filenames, code, quoted data, tool output, machine locale and earlier chats. \
+                 For example, an English request about a Thai filename gets an English answer.\n\
                  For work requiring multiple steps, put a brief public update in the progress argument \
                  of the first tool in a batch, starting with the first batch and again at meaningful milestones. \
                  Do not duplicate it in assistant content. First say what you will check. Then report a concrete \
@@ -292,13 +271,21 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             if options(app).questions && gate::can_prompt(app) {
                 tools.push(crate::questions::tool());
             }
-            let language = language(app);
+            // Keep this hint stable across turns. A filename in another script
+            // is not a request to switch languages.
             for tool in tools.iter_mut().filter(|t| reports(&t.name)) {
                 let params = &mut tool.parameters;
                 params["properties"]["progress"] = json!({
                     "type":"string", "maxLength":400,
-                    "description":format!("Public update. {language} For multistep work, briefly report confirmed progress and what you are about to check. Empty string for simple tasks, redundant updates, other tools in the batch, silent or exact-output requests. No private reasoning or secrets.")
+                    "description":"Public update. Use the requested language for updates and the final answer, otherwise match the current instructions. Ignore filenames and tool output when choosing the language. For multistep work, briefly report confirmed progress and what you are about to check. Empty string for simple tasks, redundant updates, other tools in the batch, silent or exact-output requests. No private reasoning or secrets."
                 });
+                // A progress-only terminal call polls an idle shell and gets
+                // no work done. Rebuild the schema on each model request so
+                // genuine waits and interactive replies remain available.
+                if tool.name == "terminal" && !waja_ext::terminal::can_wait(app) {
+                    params["required"] = json!(["command"]);
+                    params["properties"]["command"]["minLength"] = json!(1);
+                }
                 if let Some(required) = params["required"].as_array_mut() {
                     required.push(json!("progress"));
                 } else {
@@ -551,7 +538,6 @@ fn began(app: &App) {
         started: tokio::time::Instant::now(),
         used_tools: false,
         samples: vec![],
-        progress_language: progress_language(start.message.as_ref().map_or("", |m| m.text.as_str())),
         options: start.message.as_ref().map(|m| m.options.clone()).unwrap_or_default(),
         turn: turn.clone(),
         message: start.message,
@@ -595,7 +581,6 @@ fn entering(app: &App, text: &str) -> Option<Message> {
     let mut joining = queue.iter().take(told.joining);
     if let Some(at) = joining.position(|message| message.text == text) {
         told.joining -= 1;
-        told.progress_language = progress_language(text);
         return Some(queue.remove(at));
     }
     told.message.take_if(|message| message.text == text)

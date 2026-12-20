@@ -11,6 +11,7 @@
 mod disk;
 mod modes;
 mod project_script;
+mod routine;
 mod shell;
 mod status;
 use std::cell::{Cell, RefCell};
@@ -277,6 +278,10 @@ fn setup(setup: &mut Setup) -> Result<()> {
             && let Some(sections) = call.result.as_mut() {
             agent::put(sections, "tool_scope",
                 "Permission to run a tool does not expand the user request. Finish routine steps without asking for confirmation. Make reversible, low-risk choices yourself. Ask only for a requested choice or a missing decision that materially affects the result, safety or irreversible scope. Combine related questions and never repeat an answered or refused request. Leave tool approvals to Waja. Respect explicit limits on commands and call counts. When only one command is requested, use its exit status and output, then answer immediately. Do not run extra checks or cleanup. Do not remove user-requested results, including test files. When blocked, do not retry the refused operation or work around permissions. Choose a permitted alternative that answers the question with less access, or finish the independent parts and explain what remains unknown.");
+            agent::put(sections, "language", "Use the user's preferred language for progress and final answers, including Thai, English or a mix. Preserve literal filenames, commands and API identifiers. Apply the same permission boundaries in every language.");
+            if p.deny_prompts || p.mode == PermissionMode::DontAsk {
+                agent::put(sections, "unattended", "This job is unattended. Do not request an answer, approval or permission change. Choose reversible defaults within scope. If a step needs authorization or missing input, leave that step undone and finish independent work. Verify results and report unresolved items in the user's language. Never imply that a skipped step succeeded.");
+            }
             if automatic_tools(app) {
                 agent::put(sections, "storage", disk::GUIDE);
                 agent::put(sections, "presence", "For a required environment setting use env_status with one exact variable name. Never dump the environment or read credentials to check availability.");
@@ -294,6 +299,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             }
             if matches!(p.mode, PermissionMode::Auto | PermissionMode::Bypass) && !p.always_ask {
                 agent::put(sections, "terminal_sessions", TERMINAL_SESSIONS);
+                agent::put(sections, "routine_work", "For local inspection prefer git status --short, git diff --name-status, git branch --show-current, rg, grep, test -f and wc. Use the project's documented build and test tools for its language. Read a nonzero exit status in context. If there is a fix in scope, apply it and verify. Do not repeat the same failed action without new evidence. Continue to completion unless cancelled or no permitted progress remains.");
                 agent::put(sections, "auto_permissions", "Use a separate tool call for each independent operation. Check installed packages via the package manager. For inline Python text edits use literal project paths and a standalone quoted here-document or one quoted python3 -c argument. End the call at the delimiter. Verify the result in a separate call. Never append cat or a pipeline to an edit.");
             }
         }
@@ -377,7 +383,7 @@ pub fn can_prompt(app: &App) -> bool {
         .is_none_or(|p| p.mode != PermissionMode::DontAsk && !p.deny_prompts)
 }
 
-const TERMINAL_SESSIONS: &str = "Use a separate terminal session with background=true for long-running commands. Never detach a process with nohup or a trailing &. For a local preview, serve only an authorized public subdirectory with python3 -I -m http.server PORT --bind 127.0.0.1 --directory SUBDIR in that session. Check the loopback URL in a separate call from another session. Do not change to a parent folder or expose the project root.";
+const TERMINAL_SESSIONS: &str = "Start a new terminal task with command. Only wait after a tool result explicitly says a command is still running. Then call terminal with only that session number until the actual exit status arrives. Never poll idle sessions, restart a pending command or infer success from silence. Use a separate terminal session with background=true for a persistent service or independent work and check its result before claiming completion. Never detach a process with nohup or a trailing &. For a local preview, serve only an authorized public subdirectory with python3 -I -m http.server PORT --bind 127.0.0.1 --directory SUBDIR in that session. Check the loopback URL in a separate call from another session. Do not change to a parent folder or expose the project root.";
 
 /// An unsupported detached launch can be declined without pausing the chat.
 /// This hint can only reject a call. Never rewrite or execute any part of it.
@@ -473,6 +479,19 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             return Ok(());
         }
         (_, Some(Reason::Secret)) => Reason::Secret,
+        // Only upgrade an unrecognized local read, never a secret, an
+        // explicit rule, a dynamic command or an interactive/background job.
+        (shell::Check::Normal, Some(Reason::Change))
+            if tool == "terminal"
+                && automatic_tools(app)
+                && !flag(args, "background")
+                && !flag(args, "reset")
+                && string(args, "input").is_empty()
+                && routine::reads(&string(args, "command"), &place) =>
+        {
+            pin(&cwd);
+            return Ok(());
+        }
         (shell::Check::Ask(Reason::Review), Some(Reason::Change))
             if permissions.as_ref().is_some_and(|p| {
                 !p.always_ask
@@ -598,6 +617,11 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             } else {
                 ToolResult::skipped(text)
             });
+        }
+        Allow::No if permissions.as_ref().is_some_and(|p| p.deny_prompts) => {
+            call.result = Some(ToolResult::blocked(
+                "This step requires permission or is restricted. Nothing ran. This job runs without prompts. Do not retry this step or run extra checks just to prove it never ran. Finish independent work and report the limitation.",
+            ));
         }
         Allow::No => refuse(call),
     }
@@ -966,6 +990,10 @@ fn environment(command: &str) -> bool {
 
 /// Whether a text is made of [`READS`] alone, joined by `|`, `&&`, `||`, `;` or line breaks.
 fn known_reads(text: &str) -> bool {
+    pipeline(text, known_read)
+}
+
+fn pipeline(text: &str, accepts: impl Fn(&[Word]) -> bool) -> bool {
     let odd = |c: char| "$`".contains(c) || c != '\n' && (c.is_control() || c.is_whitespace() && c != ' ');
     if text.contains(odd) || text.trim_end().ends_with(['|', '&']) {
         return false;
@@ -973,14 +1001,18 @@ fn known_reads(text: &str) -> bool {
     let commands = commands(text).unwrap_or_default();
     commands.iter().any(|command| !command.words.is_empty())
         && commands.iter().all(|Command { words, end, .. }| match *end {
-            "" | "\n" => words.is_empty() || known_read(words),
-            "|" | "&&" | "||" | ";" => known_read(words),
+            "" | "\n" => words.is_empty() || accepts(words),
+            "|" | "&&" | "||" | ";" => accepts(words),
             _ => false,
         })
 }
 
 /// Whether a command is one of [`READS`], with no other options and operands than it may have.
 fn known_read(words: &[Word]) -> bool {
+    known_read_in(words, READS)
+}
+
+fn known_read_in(words: &[Word], reads: &[Read]) -> bool {
     // a quoted name is none of the table
     let named = |read: &&Read| {
         let mut names = read.name.split(' ').enumerate();
@@ -990,7 +1022,7 @@ fn known_read(words: &[Word]) -> bool {
                 .is_some_and(|word| word.bare() == name && word.text == name)
         })
     };
-    let Some(read) = READS.iter().find(named) else {
+    let Some(read) = reads.iter().find(named) else {
         return false;
     };
     if !words.iter().all(|word| plain(read, word)) {

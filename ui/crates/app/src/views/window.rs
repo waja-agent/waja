@@ -127,6 +127,7 @@ impl Default for Screen {
             folder: String::new(),
             compact_at: None,
             every: false,
+            without_prompts: false,
             permissions: Default::default(),
             made: false,
         };

@@ -1067,9 +1067,10 @@ impl Draw<'_> {
     fn asks(&self) -> El {
         let lang = self.on.lang;
         let on = self.on;
-        let every = self.s.shell.settings().every;
-        let choice = |name: &'static str, means: &'static str, is: bool| {
-            let is_on = every == is;
+        let settings = self.s.shell.settings();
+        let every = settings.every;
+        let locked = self.s.shell.every_locked();
+        let choice = |name: &'static str, means: &'static str, is_on: bool, action: fn() -> Action| {
             let dot = is_on.then(|| el().size(10.0, 10.0).radius(5.0).fill(on.ink));
             let (line, edge) = if is_on { (2.0, on.ink) } else { (1.0, on.edge) };
             row()
@@ -1091,7 +1092,7 @@ impl Draw<'_> {
                 .press_fill(on.pressed(on.paper))
                 .focusable(true)
                 .tab_always(true)
-                .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::SetEvery { every: is }, tx))
+                .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(action(), tx))
                 .child(
                     el().size(20.0, 20.0)
                         .radius(10.0)
@@ -1115,12 +1116,22 @@ impl Draw<'_> {
             .child(choice(
                 lang.text(words::ASKS_CHANGES),
                 lang.text(words::ASKS_CHANGES_MEANS),
-                false,
+                !every && !settings.without_prompts,
+                || Action::SetEvery { every: false },
             ))
+            .children((!locked).then(|| {
+                choice(
+                    lang.text(words::ASKS_EVERY),
+                    lang.text(words::ASKS_EVERY_MEANS),
+                    every,
+                    || Action::SetEvery { every: true },
+                )
+            }))
             .child(choice(
-                lang.text(words::ASKS_EVERY),
-                lang.text(words::ASKS_EVERY_MEANS),
-                true,
+                lang.text(words::ASKS_QUIET),
+                lang.text(words::ASKS_QUIET_MEANS),
+                !every && settings.without_prompts,
+                || Action::RunWithoutPrompts,
             ));
         self.part("asks", lang.text(words::ASKS))
             .child(
@@ -1136,10 +1147,12 @@ impl Draw<'_> {
                     None
                 },
             )
-            .children(if self.s.shell.settings().permissions.always_ask {
+            .children(if settings.permissions.always_ask {
                 Some(lines(lang.text(words::ASKS_REQUIRED), on.mute))
+            } else if settings.permissions.deny_prompts {
+                Some(lines(lang.text(words::ASKS_QUIET_REQUIRED), on.mute))
             } else {
-                (!self.s.shell.every_locked()).then_some(choices)
+                (!self.s.shell.permissions_locked() && !(every && locked)).then_some(choices)
             })
             .child(lines(lang.text(words::ASKS_FROM_NOW), on.mute))
     }

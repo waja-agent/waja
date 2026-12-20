@@ -248,6 +248,70 @@ fn terminal_keeps_its_session_and_hands_control_back() {
 }
 
 #[test]
+fn repeating_a_pending_command_collects_its_result_without_restarting_it() {
+    let t = begin(Vec::new(), None);
+    let app = &t.app;
+    run(async {
+        let args =
+            json!({"session": 3, "command": "echo once >> runs; while [ ! -f ready ]; do sleep 0.05; done; false"});
+        assert_eq!(text(&t, json!({"session":3})).await, NOTHING);
+        terminal::set_times(app, Timers { first: 0.1, ..SHORT }, SHORT);
+        assert_eq!(call(&t, args.clone()).await.1, None);
+        std::fs::write(app.cwd().join("ready"), "").unwrap();
+        until("first call finished", || !terminal::running(app).contains(&3)).await;
+        terminal::set_times(app, RUN, WAIT);
+        let (output, status) = call(&t, args.clone()).await;
+        assert_eq!(status, Some(false));
+        assert!(
+            output.contains("exit code 1") && output.contains("not started again"),
+            "{output}"
+        );
+        assert_eq!(std::fs::read_to_string(app.cwd().join("runs")).unwrap(), "once\n");
+        assert_eq!(call(&t, args).await.1, Some(false));
+        assert_eq!(std::fs::read_to_string(app.cwd().join("runs")).unwrap(), "once\nonce\n");
+    });
+    chat::end(app).unwrap();
+}
+
+#[test]
+fn waiting_after_a_silent_command_finishes_delivers_its_status_once() {
+    let t = begin(Vec::new(), None);
+    let app = &t.app;
+    run(async {
+        let brief = Timers { first: 0.1, ..SHORT };
+        for (number, finish, ok, message) in [
+            (3, "false", false, "[exit code 1]"),
+            (4, "true", true, "[no output]"),
+            (5, "exit 7", false, "shell exited with code 7"),
+        ] {
+            let wait = json!({"session":number});
+            assert_eq!(text(&t, wait.clone()).await, NOTHING);
+            assert!(!terminal::can_wait(app));
+            terminal::set_times(app, brief, SHORT);
+            let marker = format!("พร้อม ready {number}");
+            let command = format!("while [ ! -f '{marker}' ]; do sleep 0.05; done; {finish}");
+            let (notice, state) = call(&t, json!({"session": number, "command": command})).await;
+            assert_eq!(state, None, "{notice}");
+            assert!(terminal::can_wait(app));
+            std::fs::write(app.cwd().join(marker), "").unwrap();
+            until("command finishes between terminal calls", || {
+                !terminal::running(app).contains(&number)
+            })
+            .await;
+            terminal::set_times(app, RUN, WAIT);
+            assert!(terminal::can_wait(app));
+            let (output, state) = call(&t, wait.clone()).await;
+            assert!(!terminal::can_wait(app));
+            assert_eq!(state, Some(ok), "{finish}: {output}");
+            assert!(output.contains(message), "{finish}: {output}");
+            assert_eq!(text(&t, wait.clone()).await, NOTHING);
+            assert!(notice.contains(&wait.to_string()), "{notice}");
+        }
+    });
+    chat::end(app).unwrap();
+}
+
+#[test]
 fn background_terminal_returns_at_once_and_tells_the_agent_when_it_ends() {
     let t = begin(Vec::new(), None);
     let app = &t.app;

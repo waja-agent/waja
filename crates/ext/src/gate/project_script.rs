@@ -1,6 +1,9 @@
 //! Recognize small local edits eligible for classification or interactive review.
 //! A match is never, by itself, permission to execute Python.
-use super::{PermissionMode, Permissions, modes::allowed_path};
+use super::{
+    PermissionMode, Permissions,
+    modes::{allowed_path, literal_char},
+};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -21,7 +24,7 @@ pub(super) fn edit(command: &str, root: &Path, cwd: &Path, p: &Permissions) -> b
         };
         let dir = dir.trim_matches([' ', '\t']);
         if !dir.starts_with('/')
-            || !dir.chars().all(|c| c.is_alphanumeric() || "/-._".contains(c))
+            || !dir.chars().all(|c| c != ' ' && literal_char(c))
             || Path::new(dir).canonicalize().ok().as_ref() != Some(&root)
         {
             return false;

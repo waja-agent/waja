@@ -283,6 +283,7 @@ fn kept(folder: &str) -> Kept {
             folder: folder.into(),
             compact_at: None,
             every: true,
+            without_prompts: false,
             permissions: Default::default(),
             made: true,
         },
@@ -297,6 +298,7 @@ fn defaults() -> Kept {
         folder: "/home/me/Waja".into(),
         compact_at: None,
         every: false,
+        without_prompts: false,
         permissions: Default::default(),
         made: false,
     };
@@ -490,6 +492,7 @@ impl Real {
             folder: folder.0.display().to_string(),
             compact_at: None,
             every: false,
+            without_prompts: false,
             permissions: Default::default(),
             made: true,
         };
@@ -605,6 +608,7 @@ fn the_log_holds_kinds_and_times_only() {
         folder: "/home/ความลับ".into(),
         compact_at: None,
         every: false,
+        without_prompts: false,
         permissions: Default::default(),
         made: true,
     };
@@ -729,6 +733,7 @@ fn app(folder: &Folder, window: Option<[f64; 4]>) -> rune::App<waja_app::Screen>
         folder: "/home/me/Waja".into(),
         compact_at: None,
         every: false,
+        without_prompts: false,
         permissions: Default::default(),
         made: true,
     };
@@ -961,4 +966,17 @@ fn permission_settings_persist_with_admin_restrictions() {
     assert!(!prefs.settings.permissions.enabled(PermissionMode::Bypass));
     keep::write(&path, &prefs).unwrap();
     assert_eq!(keep::read(&path, "/test"), prefs);
+}
+
+#[test]
+fn run_without_prompts_round_trips_separately_from_a_required_policy() {
+    let folder = Folder::new();
+    let path = folder.file("preferences.json");
+    let mut prefs = keep::read(&path, "/test");
+    assert!(!prefs.settings.without_prompts && !prefs.settings.permissions.deny_prompts);
+    for enabled in [true, false] {
+        prefs.settings.without_prompts = enabled;
+        keep::write(&path, &prefs).unwrap();
+        assert_eq!(keep::read(&path, "/test"), prefs);
+    }
 }

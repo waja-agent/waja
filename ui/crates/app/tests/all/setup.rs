@@ -1586,3 +1586,30 @@ fn clipboard_setup_accepts_paste_but_never_copies_the_secret() {
     w.frame();
     crate::clipboard::round_trip(&mut w.rt, "gpt-5");
 }
+
+#[test]
+fn run_without_prompts_is_a_bilingual_alternative_to_always_ask() {
+    use waja_app::language::Language;
+    for language in [Language::Thai, Language::English] {
+        let mut w = Window::set_up(WIDE, SETUP);
+        w.act(Action::SetLanguage(language));
+        w.settle();
+        w.did();
+        let quiet = language.text(words::ASKS_QUIET);
+        let every = language.text(words::ASKS_EVERY);
+        let regular = language.text(words::ASKS_CHANGES);
+        let selected = |w: &Window, name: &str| w.rt.find_by_role("radio", name).unwrap().item_selected;
+        assert!(selected(&w, regular) && !selected(&w, quiet));
+        w.press("radio", quiet);
+        assert!(matches!(w.did().as_slice(), [Effect::Keep(settings)] if settings.without_prompts && !settings.every));
+        assert!(selected(&w, quiet) && !selected(&w, regular));
+        w.press("radio", quiet);
+        assert!(w.did().is_empty());
+        w.press("radio", every);
+        assert!(matches!(w.did().as_slice(), [Effect::Keep(settings)] if !settings.without_prompts && settings.every));
+        assert!(selected(&w, every) && !selected(&w, quiet));
+        w.press("radio", quiet);
+        w.press("radio", regular);
+        assert!(selected(&w, regular) && !selected(&w, quiet) && !selected(&w, every));
+    }
+}
