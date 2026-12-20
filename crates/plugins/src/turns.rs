@@ -35,7 +35,7 @@ struct State {
 
 /// A turn the front end was told of.
 struct Told {
-    mode: Mode,
+    options: Compose,
     turn: Turn,
     /// The message it was started with, until it enters the conversation. If it never does, it goes
     /// with the turn.
@@ -48,7 +48,7 @@ struct Told {
 /// of another text made in the same turn.
 #[derive(Clone)]
 pub(crate) struct Message {
-    mode: Mode,
+    options: Compose,
     text: String,
     /// The parts that the model gets beside the text.
     beside: Vec<Value>,
@@ -57,7 +57,7 @@ pub(crate) struct Message {
 }
 
 impl Message {
-    pub(crate) async fn new(text: String, hints: &[Hint], compose: Compose) -> Result<Message> {
+    pub(crate) async fn new(text: String, hints: &[Hint], mut compose: Compose) -> Result<Message> {
         let words: Vec<String> = hints
             .iter()
             .map(|hint| format!("{} = {}", hint.said, hint.means))
@@ -70,9 +70,10 @@ impl Message {
         };
         let ids = Vec::new();
         let mode = compose.mode;
-        if !compose.files.is_empty() {
+        let files = std::mem::take(&mut compose.files);
+        if !files.is_empty() {
             beside.extend(
-                tokio::task::spawn_blocking(move || files::parts(compose.files))
+                tokio::task::spawn_blocking(move || files::parts(files))
                     .await
                     .map_err(|e| Error::Runtime(e.to_string()))??,
             );
@@ -90,7 +91,7 @@ impl Message {
             beside.push(json!({"type":"text","text":text}));
         }
         Ok(Message {
-            mode,
+            options: compose,
             text,
             beside,
             ids,
@@ -101,7 +102,7 @@ impl Message {
     fn joined(messages: Vec<Message>) -> Message {
         let texts: Vec<&str> = messages.iter().map(|message| message.text.as_str()).collect();
         Message {
-            mode: messages[0].mode,
+            options: messages[0].options.clone(),
             text: texts.join("\n\n"),
             ids: messages.iter().flat_map(|message| message.ids.clone()).collect(),
             beside: messages.into_iter().flat_map(|message| message.beside).collect(),
@@ -121,17 +122,40 @@ tokio::task_local! {
     pub(crate) static START: Start;
 }
 
-pub(crate) fn mode(app: &App) -> Mode {
+pub(crate) fn options(app: &App) -> Compose {
     app.state::<State>()
         .told
         .borrow()
         .as_ref()
-        .map_or(Mode::Build, |t| t.mode)
+        .map(|t| t.options.clone())
+        .unwrap_or_default()
 }
 
 pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
+    // Scope overrides to the active turn. Keep the provider, credentials and saved default intact.
+    setup.after(&llm::CURRENT, LAST, |app, call| {
+        if let Some(Some((provider, model))) = call.result.as_mut() {
+            let inference = options(app).inference;
+            if let Some(id) = inference.model {
+                *model = id;
+            }
+            if provider.api == "chat" {
+                if let Some(effort) = inference.effort {
+                    provider.body.insert("reasoning_effort".into(), json!(effort));
+                }
+                if inference.fast {
+                    provider.body.insert("service_tier".into(), json!("priority"));
+                }
+            } else if inference.fast || inference.effort.is_some() {
+                return Err(Error::Runtime(
+                    "API นี้ไม่รองรับการตั้งค่า Effort หรือ Fast mode ใน Waja".into(),
+                ));
+            }
+        }
+        Ok(())
+    });
     setup.after(&tools::LIST_TOOLS, LAST, |app, call| {
-        if mode(app) == Mode::Plan
+        if options(app).mode == Mode::Plan
             && let Some(tools) = call.result.as_mut()
         {
             tools.retain(|t| matches!(t.name.as_str(), "delegate" | "delegate_many"));
@@ -277,7 +301,7 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
         // Do not combine a plan with a later request to implement it.
         let left: Vec<_> = {
             let mut queue = state.queue.borrow_mut();
-            let count = queue.iter().take_while(|m| m.mode == queue[0].mode).count();
+            let count = queue.iter().take_while(|m| m.options == queue[0].options).count();
             queue.drain(..count).collect()
         };
         if waiting(app) {
@@ -311,7 +335,7 @@ fn began(app: &App) {
         message: None,
     });
     *app.state::<State>().told.borrow_mut() = Some(Told {
-        mode: start.message.as_ref().map_or(Mode::Build, |m| m.mode),
+        options: start.message.as_ref().map(|m| m.options.clone()).unwrap_or_default(),
         turn: turn.clone(),
         message: start.message,
         joining: 0,
@@ -333,7 +357,7 @@ fn joining(app: &App) -> Vec<String> {
         return Vec::new(); // a turn from before the front end was served
     };
     let queue = state.queue.borrow();
-    told.joining = queue.iter().take_while(|m| m.mode == told.mode).count();
+    told.joining = queue.iter().take_while(|m| m.options == told.options).count();
     queue
         .iter()
         .take(told.joining)

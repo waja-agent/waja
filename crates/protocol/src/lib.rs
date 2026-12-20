@@ -85,7 +85,15 @@ pub enum Mode {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Inference {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub fast: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Compose {
+    pub inference: Inference,
     pub mode: Mode,
     pub files: Vec<String>,
 }
@@ -115,7 +123,34 @@ impl Compose {
                 files.push(path.to_string());
             }
         }
-        Ok(Self { mode, files })
+        let model = o
+            .get("model")
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 512 && s.trim() == *s && !s.contains(char::is_control))
+                    .map(String::from)
+                    .ok_or("message: invalid model")
+            })
+            .transpose()?;
+        let effort = o
+            .get("effort")
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| matches!(*s, "low" | "medium" | "high" | "xhigh"))
+                    .map(String::from)
+                    .ok_or("message: invalid effort")
+            })
+            .transpose()?;
+        let fast = o
+            .get("fast")
+            .map(|v| v.as_bool().ok_or("message: invalid fast flag"))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            mode,
+            files,
+            inference: Inference { model, effort, fast },
+        })
     }
 }
 
@@ -669,6 +704,15 @@ pub fn encode_to(message: &ToWaja) -> String {
             hints,
             compose,
         } => {
+            if let Some(model) = &compose.inference.model {
+                put(&mut o, "model", model.clone());
+            }
+            if let Some(effort) = &compose.inference.effort {
+                put(&mut o, "effort", effort.clone());
+            }
+            if compose.inference.fast {
+                put(&mut o, "fast", true);
+            }
             match compose.mode {
                 Mode::Build => {}
                 Mode::Plan => put(&mut o, "mode", "plan"),

@@ -371,11 +371,14 @@ fn the_schema_refuses_a_bad_answer() {
 
 #[test]
 fn composer_options_are_additive_and_validate_paths() {
-    let wire = r#"{"message":{"id":8,"text":"abc","mode":"plan","files":["/tmp/a.jpg","/tmp/b.txt"]}}"#;
+    let wire = r#"{"message":{"id":8,"text":"abc","mode":"plan","model":"m2","effort":"high","fast":true,"files":["/tmp/a.jpg","/tmp/b.txt"]}}"#;
     let m = waja_protocol::decode_to(wire).unwrap();
     assert_eq!(waja_protocol::decode_to(&waja_protocol::encode_to(&m)).unwrap(), m);
     for bad in [
         wire.replace("plan", "execute"),
+        wire.replace("m2", " "),
+        wire.replace("high", "maximum"),
+        wire.replace("true", "1"),
         wire.replace("/tmp/a", "../a"),
         wire.replace("/tmp/b", ""),
     ] {

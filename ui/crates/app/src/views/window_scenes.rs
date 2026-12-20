@@ -52,7 +52,8 @@ fn begin(s: &mut Screen, chats: Vec<ChatItem>) -> Play<'_> {
     *s = Screen::new(Shell::new(settings, "/waja".into()), HOME.into(), None);
     let mut play = Play { s, slot: 0 };
     let effects = play.on(Event::Started);
-    let setup = r#"{"setup":{"provider":"litellm","model":"gpt-5","url":"","key":"set","ready":true}}"#;
+    let setup =
+        r#"{"setup":{"provider":"litellm","model":"gpt-5","url":"http://localhost:4000/v1","key":"set","ready":true}}"#;
     play.answer(&effects, "setup", setup);
     play.answer(&effects, "chats", &encode_query(&Query::Chats(chats)));
     play
@@ -180,6 +181,29 @@ pub fn new(s: &mut Screen) {
     p.act(Action::NewChat { from, cwd: None });
 }
 
+pub fn picker(s: &mut Screen) {
+    let mut p = play(s);
+    p.act(Action::NewChat {
+        from: From::Window,
+        cwd: None,
+    });
+    let asks = p.act(Action::LoadModels);
+    p.answer(
+        &asks,
+        "models",
+        r#"{"models":["agilis-1","claude-opus-5-5","claude-sonnet-5-5","gpt-5"]}"#,
+    );
+    let mut options = p.s.shell.composer().clone();
+    options.inference.model = Some("claude-opus-5-5".into());
+    options.inference.effort = Some("high".into());
+    p.act(Action::Compose {
+        slot: p.s.shell.shown(),
+        options,
+    });
+    s.studio.composer = Some(super::composer::Menu::Models(None));
+    s.voice.available = true;
+}
+
 pub fn attachments(s: &mut Screen) {
     let mut p = play(s);
     p.act(Action::NewChat {
@@ -191,6 +215,7 @@ pub fn attachments(s: &mut Screen) {
         slot,
         options: waja_protocol::Compose {
             mode: waja_protocol::Mode::Plan,
+            inference: Default::default(),
             files: vec!["/Users/me/รายงาน.csv".into(), "/Users/me/ตัวอย่าง.png".into()],
         },
     });

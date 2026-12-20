@@ -7,6 +7,7 @@ pub mod island_scenes;
 mod needs;
 mod panel;
 pub mod parts;
+mod picker;
 pub mod question;
 pub mod setup;
 mod sheet;

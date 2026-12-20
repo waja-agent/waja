@@ -108,6 +108,9 @@
           "properties": {
             "id": { "type": "integer" },
             "text": { "type": "string" },
+            "model": { "type": "string", "description": "Per-turn model ID on the active provider" },
+            "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] },
+            "fast": { "type": "boolean", "description": "Request priority service for this turn" },
             "mode": { "type": "string", "enum": ["build", "plan", "goal"], "description": "Omit for Build mode" },
             "files": { "type": "array", "items": { "type": "string" }, "description": "Up to eight local absolute paths explicitly attached by the user" },
             "hints": { "type": "array", "items": { "$ref": "#/$defs/hint" } } } } } },

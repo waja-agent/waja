@@ -338,6 +338,10 @@ impl Shell {
 
     /// What was or will be told of the models is no longer about the provider that is set.
     fn forget_models(&mut self) {
+        self.compose.inference = Default::default();
+        for chat in &mut self.chats {
+            chat.compose.inference = Default::default();
+        }
         self.models = None;
         self.calls.forget(Question::Models);
         self.failed.remove(Question::Models);

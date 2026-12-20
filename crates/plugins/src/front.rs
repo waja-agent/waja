@@ -221,7 +221,7 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             hints,
             compose,
         } => {
-            if text.starts_with('/') && compose != Compose::default() {
+            if text.starts_with('/') && (compose.mode != waja_protocol::Mode::Build || !compose.files.is_empty()) {
                 return Err(Error::Runtime("ใช้คำสั่ง / ใน Build mode โดยไม่แนบไฟล์".into()));
             }
             if text.trim().is_empty() {

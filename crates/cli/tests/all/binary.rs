@@ -1121,7 +1121,7 @@ fn composer_delivers_files_and_modes_with_no_plan_tools() {
     let image = machine.root().join("ภาพ.png");
     std::fs::write(&note, "ทดสอบแนบเนื้อหา").unwrap();
     std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
-    front.send(&json!({"message":{"id":1,"text":"plan it","mode":"plan","files":[note,image]}}).to_string());
+    front.send(&json!({"message":{"id":1,"text":"plan it","mode":"plan","model":"m2","effort":"high","fast":true,"files":[note,image]}}).to_string());
     for id in 1..=3 {
         if id > 1 {
             front.send(&json!({"message":{"id":id,"text":"next","mode":if id==2 {"goal"} else {"build"}}}).to_string());
@@ -1139,6 +1139,11 @@ fn composer_delivers_files_and_modes_with_no_plan_tools() {
     assert_eq!(front.close().0, Some(0));
     let all: Vec<_> = requests.try_iter().collect();
     assert_eq!(all.len(), 3);
+    assert_eq!(all[0]["model"], "m2");
+    assert_eq!(all[0]["reasoning_effort"], "high");
+    assert_eq!(all[0]["service_tier"], "priority");
+    assert_eq!(all[1]["model"], "m1");
+    assert!(all[1].get("reasoning_effort").is_none() && all[1].get("service_tier").is_none());
     assert!(all[0]["tools"].as_array().is_none_or(Vec::is_empty));
     let parts = all[0]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
     assert!(

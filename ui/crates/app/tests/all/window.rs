@@ -3228,3 +3228,46 @@ fn composer_actions_and_escape_preserve_draft() {
         assert!(w.did().is_empty());
     }
 }
+
+#[test]
+fn picker_selects_model_effort_and_fast_for_this_chat_only() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("เก็บฉบับร่าง");
+    w.button("gpt-5 · เปลี่ยนโมเดล");
+    w.models(Ok(
+        r#"{"models":["gpt-5","agilis-1","claude-opus-5-5","claude-sonnet-5-5","m5"]}"#,
+    ));
+    w.press("menuitemcheckbox", "Opus 5.5");
+    w.button("Opus 5.5 · เปลี่ยนโมเดล");
+    w.press("menuitem", "Effort");
+    w.press("menuitemcheckbox", "High");
+    w.button("Opus 5.5 · เปลี่ยนโมเดล");
+    w.press("switch", "Enable fast mode");
+    assert_eq!(w.rt.state.shell.draft(None), "เก็บฉบับร่าง");
+    assert!(w.did().is_empty());
+    w.button(words::SEND);
+    assert!(w.did().iter().any(|e| matches!(e,Effect::Send{message:ToWaja::Message{compose,..},..}
+        if compose.inference.model.as_deref()==Some("claude-opus-5-5") && compose.inference.effort.as_deref()==Some("high") && compose.inference.fast)));
+    w.act(Action::NewChat {
+        from: From::Window,
+        cwd: None,
+    });
+    assert_eq!(w.rt.state.shell.composer().inference, Default::default());
+    w.button("gpt-5 · เปลี่ยนโมเดล");
+    w.press("menuitem", "More models");
+    w.press("menuitemcheckbox", "m5");
+    assert!(w.has_button("m5 · เปลี่ยนโมเดล"));
+}
+
+#[test]
+fn picker_works_in_small_chat_and_escape_never_sends() {
+    let mut w = Window::new((360., 480.), vec![]);
+    w.types("ยังไม่ส่ง");
+    w.button("gpt-5 · เปลี่ยนโมเดล");
+    w.models(Ok(r#"{"models":["agilis-1"]}"#));
+    assert!(w.has("menuitemcheckbox", "Agilis 1"));
+    w.key(Key::Escape);
+    assert!(!w.has("menuitemcheckbox", "Agilis 1"));
+    assert!(w.did().is_empty());
+    assert_eq!(w.rt.state.shell.draft(None), "ยังไม่ส่ง");
+}

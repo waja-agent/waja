@@ -61,6 +61,10 @@ The [mode menu](ui/shots/window-modes-light.png) next to **+** also opens the te
 - **Plan** asks for a plan and limits tools to team delegation. Workers inherit the same restriction.
 - **Goal** asks the agent to define success, implement, verify and address gaps during the request. It stops when the turn ends.
 
+The [model picker](ui/shots/window-picker-light.png) lists models from the configured provider. Choose a model for the current chat without changing the saved default. **More models** includes additional models and setup. Workers inherit the selection. Queued messages with different model settings start separate turns.
+
+For Chat Completions, **Effort** offers Auto (use the provider default), Low, Medium, High and Extra (`xhigh`). **Fast mode** requests priority service and may cost more. Providers may ignore or reject unsupported options.
+
 [Command groups](ui/shots/window-steps-dark.png) start collapsed. Expand a group to see its steps, then select one step to see its input and output.
 
 The [split button](ui/shots/window-browser-dark.png) opens the right pane. Select files and click a name to add its path to the draft. This action does not upload the file. In the macOS bundle, choose **เบราว์เซอร์**, enter an HTTP or HTTPS address and press Return. Chromium runs inside the pane. Use the arrows, reload, or the external-browser button. A website has no bridge to the agent or its approvals. The web demo and unbundled builds use the system browser.

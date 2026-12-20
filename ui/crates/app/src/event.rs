@@ -54,6 +54,7 @@ pub enum Event {
 /// Something the user does.
 #[derive(Debug)]
 pub enum Action {
+    LoadModels,
     /// An explicit edit to the mode or local attachments of one window draft.
     Compose {
         slot: Option<Slot>,

@@ -484,6 +484,20 @@ impl Shell {
 
     fn act(&mut self, action: Action, way: &mut Way) {
         match action {
+            Action::LoadModels => {
+                if self.models.is_none()
+                    && !self.calls.asks(Question::Models)
+                    && self.changing().is_none()
+                    && self.setup.as_ref().is_some_and(|s| {
+                        !s.provider.is_empty()
+                            && !s.url.is_empty()
+                            && s.key != KeyState::Missing
+                            && !self.strange.contains_key(&s.provider)
+                    })
+                {
+                    self.ask(Question::Models, way);
+                }
+            }
             Action::Compose { slot, options } => {
                 self.held.retain(|field| *field != slot.map_or(Field::New, Field::Chat));
                 if let Some(slot) = slot {

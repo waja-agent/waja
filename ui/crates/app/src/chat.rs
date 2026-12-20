@@ -285,6 +285,7 @@ impl Chat {
         let compose = if self.from == From::Window {
             waja_protocol::Compose {
                 mode: self.compose.mode,
+                inference: self.compose.inference.clone(),
                 files: std::mem::take(&mut self.compose.files),
             }
         } else {

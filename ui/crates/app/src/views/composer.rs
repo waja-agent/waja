@@ -13,6 +13,7 @@ use waja_protocol::{Compose, Mode};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Menu {
+    Models(Option<super::picker::Sub>),
     Add,
     Mode,
 }
@@ -164,6 +165,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
         .max_h(((high - 406.) / 39.).floor().clamp(3., 7.) * 39. + 1.)
         .scroll(ScrollSpec::default());
     match menu {
+        Menu::Models(_) => return None,
         Menu::Add => {
             list = list
                 .child(

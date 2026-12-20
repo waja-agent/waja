@@ -105,6 +105,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::MoveProvider { .. } => "move provider",
         Action::KeepKey => "keep key",
         Action::SetKey { .. } => "set key",
+        Action::LoadModels => "load models",
         Action::SetModel { .. } => "set model",
         Action::SetFolder { .. } => "set folder",
         Action::SetEvery { .. } => "set every",

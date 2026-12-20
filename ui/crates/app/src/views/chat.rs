@@ -524,7 +524,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .build()
             .radius(7.)
     });
-    if high < LOW {
+    if high < LOW && width >= 520. {
         let field = row()
             .w_full()
             .min_h(52.)
@@ -538,6 +538,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .border(1., if focused { on.mute } else { on.edge })
             .child(composer::add(s, on))
             .child(composer::mode(s, on, true))
+            .child(super::picker::button(s, on, width.min(420.)))
             .child(area.key(FIELD).grow(1.).w(0.))
             .children(s.voice.available.then(|| super::voice::start(s, on, width < 480.)))
             .children(send)
@@ -550,41 +551,13 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .child(field);
         return foot(field, Some(if works { words::QUEUES } else { words::SEND_KEYS }));
     }
-    let model = s
-        .shell
-        .setup()
-        .map(|v| v.model.as_str())
-        .filter(|m| !m.is_empty())
-        .unwrap_or(words::MODEL);
-    let models = row()
-        .role("button")
-        .label(format!("{model} · {}", words::CHANGE_MODEL))
-        .focusable(true)
-        .h(34.)
-        .min_w(45.)
-        .max_w((width - 320.).clamp(64., 192.))
-        .px(6.)
-        .gap(4.)
-        .radius(8.)
-        .items_center()
-        .hover_fill(on.touched(on.field))
-        .on_press(|s: &mut Screen, tx: &mut Tx| {
-            s.act(Action::Page(crate::shell::Page::Setup), tx);
-            s.unfold(Some(crate::shell::Step::Model), tx);
-        })
-        .child(
-            small(model, on.ink)
-                .truncate_middle()
-                .help_when_truncated(parts::loose(model)),
-        )
-        .child(rune::icon(&icons::UNFOLDED, 14.).color(on.mute));
     let bar = row()
         .w_full()
         .gap(6.)
         .items_center()
         .child(composer::add(s, on))
         .child(composer::mode(s, on, width < 540.))
-        .child(models)
+        .child(super::picker::button(s, on, width))
         .child(el().grow(1.))
         .children(s.voice.available.then(|| super::voice::start(s, on, width < 480.)))
         .children(send)

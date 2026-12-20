@@ -150,6 +150,7 @@ pub const SCENES: &[Scene] = &[
         scenes::new(s);
         s.voice.available = true;
     }),
+    ("window-picker", scenes::picker),
     ("window-add", |s| {
         scenes::new(s);
         s.studio.composer = Some(super::composer::Menu::Add);
@@ -421,7 +422,10 @@ impl Screen {
             self.still.turns(now);
         }
         let asks = self.sure_button();
-        let lies_over = self.open_menu().is_some() || asks.is_some() || !tx.window_visible();
+        let lies_over = matches!(self.studio.composer, Some(super::composer::Menu::Models(_)))
+            || self.open_menu().is_some()
+            || asks.is_some()
+            || !tx.window_visible();
         self.still.look(self.drawn, now, |key| lies_over && asks != Some(key));
         self.drawn = now;
     }
@@ -614,6 +618,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
         all.w_full().h_full()
     };
     let mut over = vec![];
+    super::picker::overlay(s, on, &mut over);
     sure::menu(s, on, &mut over);
     sure::dialog(s, on, &mut over);
     let all = still::hears::<Screen>(all);
