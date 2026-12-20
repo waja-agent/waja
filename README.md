@@ -88,6 +88,10 @@ Click the model, elapsed time and **tok/s** under an answer to inspect that turn
 - **Speed** divides generated tokens by time spent streaming, using full request time for buffered replies and hidden reasoning. The footer measures the lead. Team rows combine generation times across calls, including each worker’s reviews. The elapsed time under the answer also includes tool execution and waits.
 - Expand an agent to see model calls and requested tool names. A request may have been denied. Check the activity log for execution status. Only completed turns with a saved answer retain these metrics after reopening.
 
+When the next request reaches about **85% of the context window**, Waja [shows a status in chat](ui/shots/window-compacting-dark.png) and asks the selected model to summarize older messages without tools. Waja keeps the current request, recent exchanges and system instructions, then [marks the completed summary](ui/shots/window-compacted-dark.png) and continues. The extra model call can incur charges. It appears as **Context summary** in the raw metrics. The original chat remains in the transcript. Saved chats keep a separate `context-summary.json` for resuming.
+
+The trigger uses the last reported input count plus estimated additions, or a local estimate when counts are unavailable. Set `context_window` to a positive token limit in Waja's config to override the model capacity. Without a client hint, Waja looks up capacity in the provider's model list as the chat grows and falls back to 32,768 tokens if unavailable. A very large individual request or attachment may still exceed the window. Summaries can omit details, especially from large outputs and old images.
+
 In a wide window, choose [Agents](ui/shots/window-agents-dark.png) for one assistant or [Create team](ui/shots/window-team-dark.png) for a team. Add the task below the editable team line and press **Send**. The choice applies to this message. Removing the team line leaves an ordinary chat message. [Tools](ui/shots/window-abilities-dark.png) offers searchable prompt templates. The plus sign beside a template adds it to your favorites. Under **Appearance** you can change the theme and hide the chat wallpaper. Favorites and appearance choices last until the app quits.
 
 Open the [+ menu](ui/shots/window-add-dark.png) for quick prompts, pictures and files, or drop files onto the chat. Review the list and remove unwanted items before pressing Send. Waja reads up to 8 regular files on submission (8 MiB total, including up to 256 KiB of UTF-8 text). It sends text and PNG, JPEG, GIF or WebP images to the provider as part of the chat and keeps them in the conversation history. Images require a compatible model. Other binary files are referenced by local path, which the provider will see. Only attach material you intend to share.
@@ -258,6 +262,8 @@ For a program that drives Waja, `waja --isolated pipe` reads from piped input an
 
 A program that shows Waja to a person (an app, a web page) starts it as a child process and talks to it in JSON lines, one message per line, over stdin and stdout. This is protocol version 2.
 
+A message may include a positive integer `context_window` for the selected model. During a turn, `{"compaction":{"state":"running"}}` starts a transient chat status. Replace it on `completed` and clear it on `failed`, interruption or error. A saved transcript includes `{"compacted":{}}` at each successful summary. The summary contents stay out of the event stream. Count `usage.waja.kind = "compaction"` in session totals and keep it separate from the lead input gauge.
+
 The optional `usage.waja` object describes one model stream. Worker IDs and parent IDs refer to supervisor steps within the turn. A saved answer carries these records in `assistant.samples` alongside `worked_ms`. The measurements contain no prompt text, tool arguments or results. Clients can use the optional `windows` map next to `models` in the models query to resolve a context limit.
 
 ```bash
@@ -347,7 +353,6 @@ Reads that run without a question can still start programs or show more than you
 - Input is plain line reading. The text of the model and its tool calls are shown as plain text: no input box, no markdown, no status line. A pasted text of several lines becomes one message per line.
 - You choose the provider and model with `provider` and `model`, and see model names with `models`. There is no dialog to choose from yet. `--config` holds for that process only and does not follow into `/new` or `/resume`.
 - A project folder you have not trusted is skipped; Waja names the folders you have not decided on at every start until you decide, and one you refused with `waja trust off` is skipped silently. You trust folders with the `trust` command (every project folder from the working folder upward); nothing asks you.
-- There is no compaction. A chat that grows past the context of the model gets an error from the provider, and you start a new chat.
 - In a terminal session you cannot send a message while the model works. Interrupt with Ctrl+C or `/stop`. A front end can, see "For a front end".
 - `/cleanup` deletes old chats without asking, and `resume` without an id only lists them.
 - If the model answers with nothing, the turn ends quietly.

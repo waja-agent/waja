@@ -226,6 +226,7 @@ pub(super) fn footer(on: &Ground, slot: Slot, number: u64, answer: &str, stats: 
 
 fn raw_line(on: &Ground, s: &Sample, index: usize) -> El {
     let label = match s.kind.as_str() {
+        "compaction" => tr(on, "Context summary", "สรุปบริบท"),
         "approval" => tr(on, "Permission check", "ตรวจสิทธิ์"),
         "review" => tr(on, "Review", "ตรวจคำตอบ"),
         _ if s.tools.is_empty() => tr(on, "Reply", "ตอบกลับ"),

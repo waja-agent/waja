@@ -264,6 +264,7 @@ pub(crate) fn doing(lang: Language, chat: &Chat) -> String {
         _ if waits(chat) => lang.text(words::NEEDS_YOU).into(),
         Work::Idle => lang.text(words::STARTS).into(),
         Work::Busy { waiting: Some(why), .. } => provider_waits(lang, why),
+        Work::Busy { .. } if chat.compacting => lang.text("กำลังย่อบริบท").into(),
         Work::Busy { now, .. } if now.trim().is_empty() => lang.text(words::THINKS).into(),
         Work::Busy { now, .. } => line(now),
     }

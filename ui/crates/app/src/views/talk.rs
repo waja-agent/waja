@@ -39,6 +39,7 @@ const WORDS: f32 = 120.0;
 enum Row {
     User(usize),
     Answer(usize),
+    Compacted,
     Activity {
         first: u64,
         range: Range<usize>,
@@ -92,6 +93,7 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
             }
         }
         match &items[n] {
+            Item::Compacted => add(format!("compacted-{number}"), Row::Compacted),
             Item::User { .. } => add(format!("user-{number}"), Row::User(n)),
             Item::Assistant { .. } => add(format!("answer-{number}"), Row::Answer(n)),
             Item::Step { .. } => {
@@ -255,6 +257,10 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
             activity::fold(on, chat, *first, steps, *open)
         }
         Row::Step(n) => step(s, on, &line.key, chat, *n)?,
+        Row::Compacted => compaction(on, false),
+        Row::Working if chat.compacting && matches!(chat.work, Work::Busy { waiting: None, .. }) => {
+            compaction(on, true)
+        }
         Row::Working => working(chat, on, s.elapsed),
         Row::Trust => chat::trust(s, look, chat),
         Row::Question(ask) => asks(
@@ -264,6 +270,41 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
         ),
         Row::End => end(look, chat)?,
     })
+}
+
+fn compaction(on: &Ground, running: bool) -> El {
+    let mut label = on
+        .lang
+        .text(if running {
+            "กำลังย่อบริบท"
+        } else {
+            "ย่อบริบทอัตโนมัติแล้ว"
+        })
+        .to_string();
+    let mut spans = vec![];
+    if running {
+        label.push_str(" · ");
+        let start = label.len();
+        label.push_str(on.lang.text("อาจใช้เวลาสักครู่"));
+        spans.push(rune::Span::new(start, label.len()).color(look::toward(on.mute, on.ink, 0.55)));
+    }
+    row()
+        .w_full()
+        .min_h(26.)
+        .items_center()
+        .gap(8.)
+        .role("status")
+        .label(label.clone())
+        .live_region(LiveRegion::Polite)
+        .child(rune::icon(&icons::COMPACT, 16.).color(on.mute))
+        .child(
+            rune::rich(label, spans)
+                .font(look::TEXT)
+                .color(on.mute)
+                .wrap()
+                .wrap_anywhere()
+                .shrink(),
+        )
 }
 
 fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>) -> El {

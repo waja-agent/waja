@@ -15,7 +15,7 @@
       "description":"One completed model stream. Input includes cache, output includes reasoning. Missing counters mean unreported. Tools are names only. Parts are relative byte weights for the prompt estimate. Worker numbers are supervisor step IDs local to this turn.",
       "properties":{
         "provider":{"type":"string"}, "model":{"type":"string"}, "effort":{"type":"string"},
-        "kind":{"enum":["chat","review","approval"]},
+        "kind":{"enum":["chat","review","approval","compaction"]},
         "ms":{"type":"integer"}, "decode_ms":{"type":"integer"},
         "input":{"type":"integer"}, "output":{"type":"integer"},
         "cached":{"type":"integer"}, "reasoning":{"type":"integer"},
@@ -146,6 +146,9 @@
         { "required": ["done"], "properties": { "done": { "type": "object" } } },
         { "required": ["error"], "properties": { "error": {
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+        { "required": ["compaction"], "properties": { "compaction": {
+          "description": "A model context summary is being prepared. Completed means the new context is ready. Failed leaves the previous context intact.",
+          "type":"object","required":["state"],"properties":{"state":{"enum":["running","completed","failed"]}} } } },
         { "required": ["waiting"], "properties": { "waiting": {
           "description": "The provider cannot be reached or is overloaded; text says why. Waja goes on trying until the provider answers or the turn is stopped. The next delta, assistant, usage, step, done or error means that the waiting is over. Every delta that came before waiting with no usage behind it belongs to a reply that broke off: it is void, with the assistant that repeats it, and the reply comes again from its start.",
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
@@ -174,6 +177,7 @@
             "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh"] },
             "fast": { "type": "boolean", "description": "Request priority service for this turn" },
             "mode": { "type": "string", "enum": ["build", "plan", "goal"], "description": "Omit for Build mode" },
+            "context_window":{"type":"integer","description":"The positive input capacity advertised for this turn's model."},
             "questions": {"type":"boolean","description":"The client can answer interactive choices for this turn."},
             "files": { "type": "array", "items": { "type": "string" }, "description": "Up to eight local absolute paths explicitly attached by the user" },
             "hints": { "type": "array", "items": { "$ref": "#/$defs/hint" } } } } } },
@@ -195,6 +199,7 @@
       "type": "object",
       "minProperties": 1,
       "oneOf": [
+        { "required": ["compacted"], "properties": { "compacted": { "type": "object", "description":"An automatic context summary was saved here. The transcript remains complete." } } },
         { "required": ["user"], "properties": { "user": {
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["assistant"], "properties": { "assistant": {

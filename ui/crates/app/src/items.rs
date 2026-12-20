@@ -12,6 +12,7 @@ const BETWEEN: &str = "\n\n";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
+    Compacted,
     User {
         id: u64,
         text: String,
@@ -19,7 +20,10 @@ pub enum Item {
         compose: protocol::Compose,
     },
     /// What the model said; not `whole` while it comes, or when it broke off.
-    Assistant { text: String, whole: bool },
+    Assistant {
+        text: String,
+        whole: bool,
+    },
     /// A step with the number its program gave it; 0 for one from before the app had the chat. How
     /// that one ended is [`StepState::Unknown`], as for one whose program ended first.
     Step {
@@ -204,6 +208,11 @@ impl Items {
         self.reply = Reply::None;
     }
 
+    pub(crate) fn compacted(&mut self) {
+        self.reply = Reply::None;
+        self.push(Item::Compacted);
+    }
+
     pub(crate) fn begin_turn(&mut self) {
         self.live.clear();
         self.start = self.next;
@@ -241,7 +250,7 @@ impl Items {
         let mut tools = false;
         while first > 0 && self.number(first - 1) >= start {
             match &self.all[first - 1] {
-                Item::User { .. } => break,
+                Item::User { .. } | Item::Compacted => break,
                 Item::Step { .. } => tools = true,
                 Item::Assistant { .. } => {}
             }
@@ -455,6 +464,7 @@ fn ends_with(all: &str, last: &str) -> bool {
 
 fn kept(item: protocol::Item, way: &mut Way) -> Item {
     match item {
+        protocol::Item::Compacted => Item::Compacted,
         protocol::Item::User { text } => Item::User {
             id: way.number(),
             compose: Default::default(),

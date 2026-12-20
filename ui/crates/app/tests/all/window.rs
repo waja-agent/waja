@@ -3631,3 +3631,36 @@ fn choices_follow_the_chat_and_disappear_when_the_turn_stops() {
     assert!(!w.says_it("รอคำตอบจากคุณ"));
     assert!(chosen(&mut w).is_empty());
 }
+
+#[test]
+fn compaction_status_is_replaced_and_stays_in_the_chat() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, r#"{"compaction":{"state":"running"}}"#);
+    assert!(w.says_it("กำลังย่อบริบท · อาจใช้เวลาสักครู่"));
+    assert!(!w.says_it("ย่อบริบทอัตโนมัติแล้ว"));
+    w.says(
+        slot,
+        r#"{"compaction":{"state":"completed"}}
+        {"step":{"id":1,"state":"running","tool":"terminal","text":"pwd"}}
+        {"step":{"id":1,"state":"ok","output":"/home"}}
+        {"assistant":{"text":"ตอบได้แล้ว"}}
+        {"done":{}}"#,
+    );
+    assert!(!w.says_it("กำลังย่อบริบท"));
+    assert!(w.says_it("ย่อบริบทอัตโนมัติแล้ว"));
+    assert!(w.says_it("ตอบได้แล้ว"));
+}
+
+#[test]
+fn failed_or_stopped_compaction_does_not_claim_success() {
+    for end in [
+        r#"{"compaction":{"state":"failed"}}"#,
+        r#"{"error":{"text":"interrupted"}}"#,
+    ] {
+        let (mut w, slot) = Window::working();
+        w.says(slot, r#"{"compaction":{"state":"running"}}"#);
+        w.says(slot, end);
+        assert!(!w.says_it("กำลังย่อบริบท"));
+        assert!(!w.says_it("ย่อบริบทอัตโนมัติแล้ว"));
+    }
+}

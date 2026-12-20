@@ -194,6 +194,7 @@ fn role(message: &Settings) -> &str {
 fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
     let file = chat::folder(app, id)?.join("messages.jsonl");
     let (all, _) = agent::stored(&file, id)?;
+    let mut marks = agent::compaction::markers(&file, &all).into_iter().peekable();
     let mut found = Vec::new();
     let mut at = 0;
     while at < all.len() {
@@ -247,6 +248,9 @@ fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
                 }
             }
             _ => {} // the system prompt is not shown
+        }
+        while marks.next_if(|&n| n == at).is_some() {
+            found.push(Item::Compacted);
         }
     }
     Ok(found)

@@ -205,6 +205,8 @@ pub const SCENES: &[Scene] = &[
     ("window-progress", |s| scenes::timeline(s, false, true)),
     ("window-recap", |s| scenes::timeline(s, true, false)),
     ("window-choices", scenes::choices),
+    ("window-compacting", scenes::compacting),
+    ("window-compacted", scenes::compacted),
     ("window-context", scenes::context),
     ("window-log", |s| scenes::timeline(s, true, true)),
     ("window-asks", scenes::asks),

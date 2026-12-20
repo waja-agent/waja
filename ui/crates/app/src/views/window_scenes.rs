@@ -217,6 +217,7 @@ pub fn attachments(s: &mut Screen) {
         slot,
         options: waja_protocol::Compose {
             questions: true,
+            context_window: None,
             mode: waja_protocol::Mode::Plan,
             inference: Default::default(),
             files: vec!["/Users/me/รายงาน.csv".into(), "/Users/me/ตัวอย่าง.png".into()],
@@ -734,6 +735,25 @@ pub fn context(s: &mut Screen) {
     );
     p.s.studio.panel = Some(super::panel::Tab::Context);
     p.s.inspect.slot = Some(p.slot);
+}
+
+fn long_chat(s: &mut Screen) -> Play<'_> {
+    let mut p = play(s);
+    p.turn("ช่วยเทียบยอดขายสองสาขานี้ แล้วสรุปส่วนต่างให้หน่อย");
+    p.says(r#"{"compaction":{"state":"running"}}"#);
+    p
+}
+
+pub fn compacting(s: &mut Screen) {
+    long_chat(s);
+}
+
+pub fn compacted(s: &mut Screen) {
+    long_chat(s).says(
+        r#"{"compaction":{"state":"completed"}}
+        {"assistant":{"text":"บางนามียอดขายมากกว่าลาดพร้าว **57,000 บาท** ครับ"}}
+        {"done":{}}"#,
+    );
 }
 
 pub fn choices(s: &mut Screen) {

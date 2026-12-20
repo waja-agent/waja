@@ -239,7 +239,11 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
     // Scope overrides to the active turn. Keep the provider, credentials and saved default intact.
     setup.after(&llm::CURRENT, LAST, |app, call| {
         if let Some(Some((provider, model))) = call.result.as_mut() {
-            let inference = options(app).inference;
+            let options = options(app);
+            if let Some(limit) = options.context_window {
+                provider.extras.insert("context_window".into(), limit.into());
+            }
+            let inference = options.inference;
             if let Some(id) = inference.model {
                 *model = id;
             }
@@ -329,6 +333,14 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             && let Some(texts) = &mut call.result
         {
             texts.extend(joining(app));
+        }
+        Ok(())
+    });
+    setup.after(&agent::STATE, 0, |app, call| {
+        if call.error.is_none()
+            && let Some(status) = agent::compaction::status(&call.args)
+        {
+            tell(app, || FromWaja::Compaction(status));
         }
         Ok(())
     });

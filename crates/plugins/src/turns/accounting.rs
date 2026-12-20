@@ -107,7 +107,9 @@ pub(super) fn counted(app: &App, counts: &Settings) {
             output: counts.get("completion_tokens").and_then(Value::as_u64),
             cached: details("prompt_tokens_details", "cached_tokens"),
             reasoning: details("completion_tokens_details", "reasoning_tokens"),
-            kind: if llm::APPROVAL.try_with(|_| ()).is_ok() {
+            kind: if waja_ext::agent::compaction::SUMMARIZING.try_with(|_| ()).is_ok() {
+                "compaction"
+            } else if llm::APPROVAL.try_with(|_| ()).is_ok() {
                 "approval"
             } else {
                 "chat"

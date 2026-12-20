@@ -47,6 +47,7 @@ pub struct Transcript {
 /// One piece of a transcript; on the wire an object with one key.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
+    Compacted,
     User {
         text: String,
     },
@@ -101,7 +102,7 @@ pub struct FolderItem {
 }
 
 const KINDS: &[&str] = &["chats", "chat", "models", "providers", "setup", "folder", "ok"];
-const ITEM_KINDS: &[&str] = &["user", "assistant", "step"];
+const ITEM_KINDS: &[&str] = &["user", "assistant", "step", "compacted"];
 
 // ---- reading ----
 
@@ -158,6 +159,7 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
     };
     let o = object(kind, body)?;
     Ok(Some(match kind.as_str() {
+        "compacted" => Item::Compacted,
         "user" => Item::User {
             text: text(kind, o, "text")?,
         },
@@ -276,6 +278,7 @@ fn key_word(key: KeyState) -> &'static str {
 
 fn item_value(item: &Item) -> Value {
     let (kind, body) = match item {
+        Item::Compacted => ("compacted", row(&[])),
         Item::User { text } => ("user", row(&[("text", text.as_str().into())])),
         Item::Assistant {
             text,

@@ -37,6 +37,7 @@ pub enum FromWaja {
     Assistant {
         text: String,
     },
+    Compaction(Compaction),
     Step(Step),
     Agent(Agent),
     Choice {
@@ -90,6 +91,26 @@ pub enum FromWaja {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Compaction {
+    Running,
+    Completed,
+    Failed,
+    #[default]
+    Unknown,
+}
+
+impl Compaction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
     Build,
@@ -107,6 +128,7 @@ pub struct Inference {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Compose {
     pub questions: bool,
+    pub context_window: Option<u64>,
     pub inference: Inference,
     pub mode: Mode,
     pub files: Vec<String>,
@@ -164,6 +186,10 @@ impl Compose {
             mode,
             files,
             inference: Inference { model, effort, fast },
+            context_window: o
+                .get("context_window")
+                .map(|v| v.as_u64().filter(|n| *n > 0).ok_or("message: invalid context window"))
+                .transpose()?,
             questions: o
                 .get("questions")
                 .map(|value| value.as_bool().ok_or("message: expected a questions flag"))
@@ -295,6 +321,7 @@ const FROM_KINDS: &[&str] = &[
     "usage",
     "done",
     "error",
+    "compaction",
     "waiting",
     "reply",
     "bad",
@@ -505,6 +532,12 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
         "error" => FromWaja::Error {
             text: text(kind, o, "text")?,
         },
+        "compaction" => FromWaja::Compaction(match word(kind, o, "state")? {
+            "running" => Compaction::Running,
+            "completed" => Compaction::Completed,
+            "failed" => Compaction::Failed,
+            _ => Compaction::Unknown,
+        }),
         "waiting" => FromWaja::Waiting {
             text: text(kind, o, "text")?,
         },
@@ -724,6 +757,10 @@ pub fn encode_from(message: &FromWaja) -> String {
             put(&mut o, "text", text.as_str());
             "error"
         }
+        FromWaja::Compaction(status) => {
+            put(&mut o, "state", status.name());
+            "compaction"
+        }
         FromWaja::Waiting { text } => {
             put(&mut o, "text", text.as_str());
             "waiting"
@@ -754,6 +791,9 @@ pub fn encode_to(message: &ToWaja) -> String {
             hints,
             compose,
         } => {
+            if let Some(n) = compose.context_window {
+                put(&mut o, "context_window", n);
+            }
             if compose.questions {
                 put(&mut o, "questions", true);
             }

@@ -501,6 +501,9 @@ impl Language {
             "เลือกแล้ว" => "Selected",
             "คำตอบของคุณ" => "Your answer",
             "พิมพ์คำตอบของคุณ…" => "Type your answer…",
+            "กำลังย่อบริบท" => "Compacting context",
+            "อาจใช้เวลาสักครู่" => "This can take a few minutes",
+            "ย่อบริบทอัตโนมัติแล้ว" => "Context automatically compacted",
             "รอคำตอบจากคุณ" => "Waiting for your answer",
             "พิมพ์ได้สูงสุด 4,000 ตัวอักษร" => {
                 "Answer must be 4,000 characters or fewer"

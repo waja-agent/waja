@@ -76,6 +76,7 @@ fn incoming(what: &Incoming) -> Option<&'static str> {
         FromWaja::Usage(_) => "incoming usage",
         FromWaja::Done {} => "incoming done",
         FromWaja::Error { .. } => "incoming error",
+        FromWaja::Compaction(_) => "incoming compaction",
         FromWaja::Waiting { .. } => "incoming waiting",
         FromWaja::Reply { .. } => "incoming reply",
         FromWaja::Bad { .. } => "incoming bad",

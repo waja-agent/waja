@@ -1399,3 +1399,128 @@ fn stop_closes_a_choice_and_rejects_a_late_reply() {
     );
     assert_eq!(requests.try_iter().count(), 1);
 }
+
+fn compact_front(machine: &Machine, resume: Option<&str>) -> (Front, String) {
+    let mut command = machine.waja(&os(&["--isolated"]));
+    if let Some(id) = resume {
+        command.args(["resume", id]);
+    }
+    command
+        .args(["pipe", "2", "approve=plan"])
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    let id = session_id(front.next());
+    (front, id)
+}
+
+fn compact_turn(front: &mut Front, id: u64, prompt: &str, window: u64) -> Vec<String> {
+    use waja_protocol::Compaction;
+    front.send(&serde_json::json!({"message":{"id":id,"text":prompt,"context_window":window}}).to_string());
+    let mut events = Vec::new();
+    loop {
+        match front.next().unwrap() {
+            FromWaja::Compaction(state) => events.push(
+                match state {
+                    Compaction::Running => "running",
+                    Compaction::Completed => "completed",
+                    Compaction::Failed => "failed",
+                    Compaction::Unknown => panic!("unknown status"),
+                }
+                .into(),
+            ),
+            FromWaja::Usage(u) => events.push(u["waja"]["kind"].as_str().unwrap().to_string()),
+            FromWaja::Delta { text } => assert!(!text.contains("HIDDEN")),
+            FromWaja::Assistant { text } => events.push(text),
+            FromWaja::Done {} => return events,
+            FromWaja::Error { text } if events.last().is_some_and(|s| s == "failed") => {
+                assert!(text.contains("summary"), "{text}");
+                events.push("error".to_string());
+                return events;
+            }
+            FromWaja::Error { text } | FromWaja::Bad { text, .. } => panic!("{text}"),
+            FromWaja::Step(_) | FromWaja::Ask(_) => panic!("a summary cannot run a tool"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn compaction_keeps_the_transcript_while_resuming_with_a_short_prompt() {
+    let machine = Machine::new();
+    let (url, requests) = scripted(
+        ["ack", "HIDDEN: code orchid", "orchid", "again"]
+            .map(|t| waja_ai_replay::chat_text(t).body)
+            .into(),
+    );
+    configure(&machine, &url);
+    let (mut front, id) = compact_front(&machine, None);
+    let first = "project code orchid ".repeat(540);
+    assert_eq!(compact_turn(&mut front, 1, &first, 64000), ["chat", "ack"]);
+    assert_eq!(
+        compact_turn(&mut front, 2, "รหัสอะไร", 2048),
+        ["running", "compaction", "completed", "chat", "orchid"]
+    );
+    assert_eq!(front.close().0, Some(0));
+
+    let query = machine
+        .waja(&[OsStr::new("query"), OsStr::new("chat"), OsStr::new(&id)])
+        .output()
+        .unwrap();
+    let raw = text(&query.stdout);
+    let Query::Chat(saved) = decode_query(raw.trim_end()).unwrap() else {
+        panic!("missing chat")
+    };
+    assert!(!raw.contains("HIDDEN"));
+    assert!(matches!(&saved.items[0],waja_protocol::Item::User{text} if text == &first));
+    assert!(matches!(saved.items[3], waja_protocol::Item::Compacted));
+    assert!(
+        matches!(&saved.items[4],waja_protocol::Item::Assistant{samples,..} if samples.iter().map(|s|s.kind.as_str()).eq(["compaction","chat"]))
+    );
+    let (mut front, reopened) = compact_front(&machine, Some(&id));
+    assert_eq!(reopened, id);
+    assert_eq!(compact_turn(&mut front, 3, "another", 64000), ["chat", "again"]);
+    assert_eq!(front.close().0, Some(0));
+
+    let sent: Vec<_> = requests.try_iter().collect();
+    assert_eq!(sent.len(), 4);
+    assert!(sent[1]["tools"].as_array().is_none_or(Vec::is_empty));
+    assert!(!sent[1]["messages"].to_string().contains("รหัสอะไร"));
+    for call in &sent[2..] {
+        let prompt = call["messages"].to_string();
+        assert!(prompt.contains("HIDDEN: code orchid") && prompt.contains("รหัสอะไร"));
+        assert!(!prompt.contains("project code orchid"));
+        assert_eq!(call["messages"][0]["role"], "system");
+    }
+}
+
+#[test]
+fn compaction_rejects_a_tool_instead_of_a_summary_and_keeps_the_original() {
+    let machine = Machine::new();
+    let (url, requests) = scripted(vec![
+        waja_ai_replay::chat_text("ok").body,
+        waja_ai_replay::chat_tool_calls(&[("bad", "terminal", r#"{"command":"pwd"}"#)]).body,
+        waja_ai_replay::chat_text("recovered").body,
+    ]);
+    configure(&machine, &url);
+    let (mut front, id) = compact_front(&machine, None);
+    let first = "ต้นฉบับ".repeat(450);
+    assert_eq!(compact_turn(&mut front, 1, &first, 64000), ["chat", "ok"]);
+    assert_eq!(
+        compact_turn(&mut front, 2, "next", 2048),
+        ["running", "compaction", "failed", "error"]
+    );
+    assert!(
+        !machine
+            .home()
+            .join("chats")
+            .join(&id)
+            .join("context-summary.json")
+            .exists()
+    );
+    assert_eq!(compact_turn(&mut front, 3, "recover", 64000), ["chat", "recovered"]);
+    assert_eq!(front.close().0, Some(0));
+    let calls: Vec<_> = requests.try_iter().collect();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[2]["messages"].to_string().contains(&first));
+}

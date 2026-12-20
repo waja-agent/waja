@@ -6,3 +6,4 @@
 {"folder":[{"path":"/work/app","trust":true},{"path":"/work","trust":false},{"path":"/"}]}
 {"ok":{}}
 {"models":["example"],"windows":{"example":524288}}
+{"chat":{"id":"example","title":"Example","cwd":"/work","items":[{"compacted":{}}]}}

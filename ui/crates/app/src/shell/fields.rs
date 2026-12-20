@@ -38,6 +38,21 @@ impl Shell {
             && slot.is_none_or(|id| self.writable(id) && self.chat(id).is_some_and(|chat| chat.asks.is_empty()))
     }
 
+    fn context_window(&self, slot: Slot, from: From) -> Option<u64> {
+        let setup = self.setup()?;
+        let model = match from {
+            From::Window => self
+                .chat(slot)?
+                .compose
+                .inference
+                .model
+                .as_ref()
+                .unwrap_or(&setup.model),
+            From::Island => &setup.model,
+        };
+        self.windows.get(model).copied()
+    }
+
     pub(super) fn reviewed(
         &mut self,
         slot: Option<Slot>,
@@ -56,9 +71,10 @@ impl Shell {
                 id
             }
         };
+        let limit = self.context_window(slot, From::Window);
         if let Some(chat) = self.chat_mut(slot) {
             chat.from = From::Window;
-            chat.say_with(text, Some(hints), way);
+            chat.say_with(text, Some(hints), limit, way);
         }
     }
 
@@ -139,9 +155,10 @@ impl Shell {
                 chat.compose = options;
             }
         }
+        let limit = self.context_window(slot, from);
         if let Some(chat) = self.chat_mut(slot) {
             chat.from = from;
-            chat.say_with(text, None, way);
+            chat.say_with(text, None, limit, way);
         }
     }
 

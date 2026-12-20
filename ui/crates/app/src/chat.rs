@@ -66,6 +66,7 @@ pub struct Chat {
     /// The questions that are open, in the order they came.
     pub asks: Vec<Ask>,
     pub(crate) choice: Option<PendingChoice>,
+    pub(crate) compacting: bool,
     pub draft: String,
     pub(crate) compose: waja_protocol::Compose,
     /// When the user last did something with it, or a turn ended.
@@ -171,6 +172,7 @@ impl Chat {
             turn: None,
             asks: vec![],
             choice: None,
+            compacting: false,
             draft: String::new(),
             compose: Default::default(),
             used: now,
@@ -291,10 +293,17 @@ impl Chat {
         self.copied = false;
     }
 
-    pub(crate) fn say_with(&mut self, mut text: String, voice: Option<Vec<waja_protocol::Hint>>, way: &mut Way) {
+    pub(crate) fn say_with(
+        &mut self,
+        mut text: String,
+        voice: Option<Vec<waja_protocol::Hint>>,
+        context_window: Option<u64>,
+        way: &mut Way,
+    ) {
         let compose = if self.from == From::Window {
             waja_protocol::Compose {
                 questions: true,
+                context_window,
                 mode: self.compose.mode,
                 inference: self.compose.inference.clone(),
                 // Voice is a separate message. Leave the typed draft and its files together.
@@ -305,7 +314,10 @@ impl Chat {
                 },
             }
         } else {
-            Default::default()
+            waja_protocol::Compose {
+                context_window,
+                ..Default::default()
+            }
         };
         for path in &compose.files {
             if !text.is_empty() && !text.ends_with('\n') {
@@ -669,6 +681,16 @@ impl Chat {
                 });
             }
             FromWaja::Asked { id, .. } => self.asks.retain(|ask| ask.what.id != id),
+            FromWaja::Compaction(status) => {
+                use protocol::Compaction;
+                if matches!(self.work, Work::Busy { .. }) && status != Compaction::Unknown {
+                    self.answers();
+                    if status == Compaction::Completed {
+                        self.items.compacted();
+                    }
+                    self.compacting = status == Compaction::Running;
+                }
+            }
             FromWaja::Waiting { text } => {
                 self.answers();
                 self.items.take_back();
@@ -776,6 +798,7 @@ impl Chat {
         }
         self.asks.clear();
         self.choice = None;
+        self.compacting = false;
         self.items.rest();
     }
 
@@ -866,7 +889,10 @@ impl Chat {
         if past.replaces {
             // an answer is the end of a turn: without one it was broken off, and nobody here has seen it
             let last = told.items.last();
-            self.broken = matches!(last, Some(protocol::Item::User { .. } | protocol::Item::Step { .. }));
+            self.broken = matches!(
+                last,
+                Some(protocol::Item::User { .. } | protocol::Item::Step { .. } | protocol::Item::Compacted)
+            );
             let waiting = self.waiting.iter().filter_map(|message| match message {
                 ToWaja::Message { id, .. } => Some(*id),
                 _ => None,

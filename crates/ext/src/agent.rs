@@ -4,6 +4,8 @@
 //! resumed chat goes on where it stopped. The conversation, what waits to join it and how deep
 //! the work on it is nested are state of the `App`.
 
+pub mod compaction;
+
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::Path;
@@ -267,6 +269,7 @@ pub fn restart(app: &App, start: Vec<Message>) -> Result<()> {
                 .collect();
             write_atomic(&file, text.as_bytes())?;
         }
+        compaction::reset(app);
         *messages(app).borrow_mut() = start;
         Ok(())
     })
@@ -440,7 +443,11 @@ impl Failure {
 /// one.
 async fn respond(app: &App) -> Result<()> {
     let mut cuts = 0;
+    let mut retry_overflow = false;
     loop {
+        let schemas = tools::schemas(app)?;
+        let budget = compaction::Budget::new(app, &schemas).await;
+        let reduced = budget.prepare(app, retry_overflow).await?;
         state(app, "Thinking")?;
         let said = Rc::new(RefCell::new(String::new()));
         let failure = Failure::default();
@@ -451,8 +458,7 @@ async fn respond(app: &App) -> Result<()> {
                 failure.keep(stream(&app, text));
             })
         };
-        let schemas = tools::schemas(app)?;
-        let asked = llm::complete(app, messages(app), Some(sink), schemas).await;
+        let asked = llm::complete(app, compaction::prompt(app), Some(sink), schemas).await;
         let asked = match failure.take() {
             Some(error) => Err(error),
             None => asked,
@@ -460,6 +466,16 @@ async fn respond(app: &App) -> Result<()> {
         let arrived = std::mem::take(&mut *said.borrow_mut());
         let answer = match asked {
             Ok(answer) => answer,
+            Err(error)
+                if !reduced
+                    && !retry_overflow
+                    && arrived.is_empty()
+                    && compaction::overflow(&error)
+                    && budget.can_reduce(app, true) =>
+            {
+                retry_overflow = true;
+                continue;
+            }
             Err(error @ (Error::Unavailable(_) | Error::Io(_))) if !arrived.is_empty() && cuts < CUTS => {
                 cuts += 1;
                 say(app, &arrived)?; // the piece stays on screen, and the whole reply is asked for again
@@ -474,7 +490,10 @@ async fn respond(app: &App) -> Result<()> {
             }
         };
         cuts = 0;
-        count(app, llm::usage(app))?;
+        retry_overflow = false;
+        let usage = llm::usage(app);
+        budget.observe(app, &usage);
+        count(app, usage)?;
         let calls = match answer.get("tool_calls") {
             Some(Value::Array(calls)) => calls.clone(),
             _ => Vec::new(),
@@ -730,6 +749,7 @@ fn read(app: &App, load: &chat::Load) -> Result<()> {
             .collect();
         write_atomic(&file, text.as_bytes())?;
     }
+    compaction::restore(app, &file, &repaired);
     *messages(app).borrow_mut() = repaired;
     Ok(())
 }
