@@ -120,6 +120,7 @@ pub fn permission_modes(active: &str, future: &str) -> String {
 }
 pub const QUEUES: &str = "แชทนี้กำลังทำงาน ข้อความจะเข้าคิว";
 pub const SET_UP: &str = "ตั้งค่า";
+pub const QUICK_PANEL: &str = "แผงด่วน";
 pub const OPEN_APP: &str = "เปิดแอพใหญ่";
 pub fn more(count: usize) -> String {
     format!("และอีก {count} เรื่อง")

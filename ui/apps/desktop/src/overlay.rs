@@ -1,9 +1,8 @@
 //! The app on a real screen: the island in an overlay over the notch, and the window that opens from
 //! it. Here stands what the desk gives back to be done with the screen, and nothing decides anything.
 //!
-//! The overlay is as large as the notch while the island rests, so nothing has to follow the
-//! pointer. It grows before something is shown and shrinks when that has folded. While the island
-//! becomes the window or the window the island, it is as large as the screen and takes no pointer.
+//! The overlay is hidden at rest. It grows before something is shown and shrinks when that has
+//! folded. During window transitions it spans the screen and takes no pointer.
 
 use std::any::Any;
 use std::path::PathBuf;
@@ -212,14 +211,7 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
             s.commit_update();
         });
     if audio.is_none() {
-        app = app.global_shortcut(SHORTCUT, |s, tx| {
-            if let Some((shell, glass)) = glass(s)
-                && glass.good
-            {
-                let now = glass.now;
-                glass.touch(shell, Touch::Shortcut, &now, tx);
-            }
-        });
+        app = app.global_shortcut(SHORTCUT, panel);
     }
     let handle = app.handle();
     let overlay = OverlaySpec::new("waja-island", NO_NOTCH, island::view)
@@ -231,7 +223,7 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
                 inset: 0.0,
             }),
             keys: KeyPolicy::OnDemand,
-            input: OverlayInput::All,
+            input: OverlayInput::None,
             ..OverlayOptions::default()
         })
         .macos_level(LEVEL)
@@ -409,6 +401,15 @@ pub fn launch(app: &AppHandle<Screen>) {
 /// Opens the window, or brings it to the front.
 pub fn window(app: &AppHandle<Screen>) {
     app.update(wanted);
+}
+
+pub(crate) fn panel(s: &mut Screen, tx: &mut Tx) {
+    if let Some((shell, glass)) = glass(s)
+        && glass.good
+    {
+        let now = glass.now;
+        glass.touch(shell, Touch::Shortcut, &now, tx);
+    }
 }
 
 fn wanted(s: &mut Screen, tx: &mut Tx) {
@@ -814,7 +815,7 @@ impl Glass {
         let (notch, real) = (self.notch(), found.notch.is_some());
         self.island.update(move |s, _| (s.notch, s.real_notch) = (notch, real));
         self.takes_room();
-        if begins {
+        if begins && self.there {
             self.island.after_presented(|s, _, tx| s.look(tx)); // the pointer may be there already
         }
     }
@@ -856,9 +857,16 @@ impl Glass {
         self.island.after_presented(|s, _, tx| s.release(tx));
     }
 
-    /// Takes the size of the island, which has folded. The launcher is also usable on external displays.
+    /// Leave the menu bar entirely to the system once the island folds away.
     fn fit(&mut self) {
         if self.way != Way::Apart {
+            return;
+        }
+        if self.now == Island::Rest {
+            self.island.set_input(OverlayInput::None);
+            if std::mem::take(&mut self.there) {
+                self.island.hide();
+            }
             return;
         }
         if let Some(size) = island::size(&self.now, self.notch()) {
@@ -884,12 +892,11 @@ impl Glass {
                     self.kept.window = Some(frame(self.kept.window, &screens, &at));
                 }
                 match self.in_view() {
-                    // without a notch there may be nothing yet that could become it
-                    Some(window) if self.there => {
+                    Some(window) => {
                         self.way = Way::Opens;
                         self.covers_screen(move |s, screen, tx| s.opens(window, screen, tx));
                     }
-                    _ => self.open(tx),
+                    None => self.open(tx),
                 }
             }
         }
@@ -963,7 +970,9 @@ impl Glass {
             return; // the app ends
         }
         self.takes_room();
-        self.island.after_presented(|s, _, tx| s.look(tx)); // the pointer did not count meanwhile
+        if self.there {
+            self.island.after_presented(|s, _, tx| s.look(tx)); // the pointer did not count meanwhile
+        }
         self.keep();
         if way == (Way::Folds { again: true }) {
             self.window(tx);

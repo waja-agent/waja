@@ -64,7 +64,7 @@ Waja starts in English. Choose **English** or **ไทย** under **Settings →
 
 1. Launch Waja to open the main window. It fills the available desktop on first use and remembers later changes to size and position. Select a provider, model and working folder. Enter a key in the app if needed.
 2. Type a task and press Enter. Read the command and working folder before approving it. Choose **Allow once** to allow a single request. You can also use Tab and Enter to choose a button. Enter in a text field never approves a command. The app can ask about every command. See [what the model can reach](#what-the-model-can-reach).
-3. Open the full window for chat history, settings and pending questions. Closing the window leaves the island running. Quit from the menu bar to end the app.
+3. Open the full window for chat history, settings and pending questions. Closing the window leaves Waja running in the background. The island appears during tasks and hides when idle. Choose **Quick panel** from the Waja menu bar icon to open it on demand, or **Quit** to end the app.
 4. To continue in a terminal, open the chat menu and choose **Open in Terminal** and **Copy command**. Review the copied command and paste it in a terminal. It changes to the chat folder and resumes the same chat. **The terminal runs commands without asking for approval.**
 
 ### Projects and questions
@@ -92,7 +92,7 @@ In the bundled Mac app, **Settings → Browser** imports bookmarks from a Chrome
 
 ### Desktop control on macOS
 
-Click **Desktop control** on the island or press **Control + Option + D**. On displays without a camera notch the launcher sits below the menu bar. Drag the six dots to move the control bar. For typed commands, press ↑ or Return. Click the waveform once to speak in English, Thai or both. The task starts automatically when you finish speaking. Press Esc to cancel. Screen sharing and action approvals still apply.
+Choose **Quick panel** from the Waja menu bar icon and click **Desktop control**, or press **Control + Option + D**. Drag the six dots to move the control bar. For typed commands, press ↑ or Return. Click the waveform once to speak in English, Thai or both. The task starts automatically when you finish speaking. Press Esc to cancel. Screen sharing and action approvals still apply.
 
 - On first use, [Screen control permissions](docs/desktop-control/setup.png) lists the macOS permissions. Click **Allow** for each one you want to grant. Screen Recording alone enables pointing. Add Accessibility for clicks, dragging and typing. Microphone is optional. The panel checks for changes and returns if required access is lost. Reopen it from **Permissions…** in the control bar menu.
 - Click **Try Practice** in setup or open the menu at the top of the bar and choose **Practice** for an offline [seat picker](docs/desktop-control/practice.png). Try `คลิก A4 แล้วคลิก A5` or `Three seats in row C`. On [Poster](docs/desktop-control/poster.png), try `เปลี่ยนโปสเตอร์เป็นสีเหลือง วันที่ 24 สิงหาคม แล้วลากสติกเกอร์ไปบนแผ่นเสียง`. These examples use local rules. Rave plays a short loop. Export PDF opens a save dialog.

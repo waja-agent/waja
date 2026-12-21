@@ -139,7 +139,7 @@ fn answers(g: &Glass) -> Vec<String> {
 fn every_state_has_its_width() {
     let mut g = Glass::new(NOTCH, true);
     for (shown, more) in [
-        (scenes::rest(), 80.0),
+        (scenes::rest(), 0.0),
         (scenes::compact(), 104.0),
         (scenes::peek(), 230.0),
         (scenes::act(), 310.0),
@@ -236,21 +236,42 @@ fn nothing_lies_behind_the_notch() {
 }
 
 #[test]
-fn a_screen_without_a_notch_has_a_launcher_at_rest() {
-    let mut g = Glass::new((180.0, 32.0), false);
-    g.shows(scenes::rest());
-    assert_eq!(g.rect("island")[2], 260.0);
-    g.shows(scenes::compact());
-    assert_eq!(g.rect("island")[2], 284.0);
+fn idle_is_invisible_and_passes_clicks_through_with_or_without_a_notch() {
+    for real in [true, false] {
+        let mut g = Glass::new(NOTCH, real);
+        g.shows(scenes::rest());
+        assert!(g.drawn().is_empty());
+        assert!(
+            !g.rt
+                .elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("island") && (e.role == "button" || e.fill.a > 0.0))
+        );
+        g.told();
+        let x = island::canvas(NOTCH).0 / 2.0;
+        g.rt.pointer_move(x, 12.);
+        g.rt.pointer_down(x, 12.);
+        g.rt.pointer_up(x, 12.);
+        g.frame();
+        assert!(g.told().is_empty());
+        g.shows(scenes::compact());
+        assert_eq!(g.rect("island")[2], NOTCH.0 + 104.0);
+        g.shows(scenes::rest());
+        assert!(g.drawn().is_empty());
+    }
 }
 
 #[test]
-fn every_state_names_itself_to_a_screen_reader() {
+fn every_visible_state_names_itself_to_a_screen_reader() {
     let mut g = Glass::new(NOTCH, true);
     let mut names = Vec::new();
     for (name, shown) in scenes::ALL {
         g.shows(shown());
         let says = g.name();
+        if g.rt.state.now == Island::Rest {
+            assert!(says.is_empty());
+            continue;
+        }
         let role =
             g.rt.elements()
                 .into_iter()
@@ -264,7 +285,7 @@ fn every_state_names_itself_to_a_screen_reader() {
     }
     names.sort();
     names.dedup();
-    assert_eq!(names.len(), scenes::ALL.len(), "each one is another: {names:#?}");
+    assert_eq!(names.len(), scenes::ALL.len() - 1, "each one is another: {names:#?}");
 }
 
 // ---- a question ----
@@ -941,7 +962,7 @@ fn an_end_leads_to_the_chat_and_a_failure_on() {
 #[test]
 fn a_click_beside_the_buttons_opens_the_panel() {
     let mut g = Glass::new(NOTCH, true);
-    for shown in [scenes::rest(), scenes::compact(), scenes::peek(), scenes::say()] {
+    for shown in [scenes::compact(), scenes::peek(), scenes::say()] {
         let state = shown.now;
         g.shows(shown);
         g.told();
@@ -1041,7 +1062,7 @@ fn what_comes_before_there_is_room_is_shown_once_there_is() {
     g.shows(scenes::act());
     g.shows(scenes::panel());
     assert_eq!(g.rt.state.now, Island::Rest);
-    assert_eq!(g.rect("island")[2], NOTCH.0 + 80.0);
+    assert_eq!(g.rect("island")[2], NOTCH.0);
     g.rt.update(|s, tx| s.release(tx));
     g.rt.frame(1.0 / 60.0);
     assert_eq!(g.rt.state.now, Island::Panel, "the last one counts");

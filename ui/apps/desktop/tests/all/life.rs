@@ -117,7 +117,7 @@ fn the_shape_grows_to_the_window_and_goes_when_that_has_come() {
     let Some((start, seen)) = s.at() else {
         panic!("it grows")
     };
-    assert_eq!((start, seen), (LAUNCHER_IN_THE_MIDDLE, 1.0));
+    assert_eq!((start, seen), (NOTCH_IN_THE_MIDDLE, 1.0));
     s.island.frame(OPENS / 2.0);
     let Some((half, _)) = s.at() else { panic!("it grows") };
     assert!(
@@ -151,7 +151,7 @@ fn the_shape_grows_to_the_window_and_goes_when_that_has_come() {
     assert_eq!(s.told(), ["Settled"]);
 }
 
-const LAUNCHER_IN_THE_MIDDLE: Rect = [605.5, 0.0, 259.0, 32.0];
+const NOTCH_IN_THE_MIDDLE: Rect = [645.5, 0.0, 179.0, 32.0];
 
 /// A window that does not come must not leave a black shape over the whole screen.
 #[test]
@@ -827,7 +827,9 @@ fn the_window_opens_from_the_island_and_closes_into_it() {
         { "t": 7.0, "window": WINDOW, "reopen": true },
     ]);
     let at = |seconds: f64| play(ISLAND, app(&folder, Some(place)), &script, seconds);
+    assert!(!window(&at(0.9), ISLAND).0);
     let before = at(1.9);
+    assert!(window(&before, ISLAND).0);
     assert!(!window(&before, WINDOW).0);
     for seconds in [4.5, 9.0] {
         let open = at(seconds);
@@ -837,16 +839,12 @@ fn the_window_opens_from_the_island_and_closes_into_it() {
             "where it was the last time"
         );
         assert!(!open.keys.contains(&"grows".to_string()), "and the shape is gone");
-        let [.., high] = frame_of(&window(&open, ISLAND).1);
-        assert!(high < 100.0, "the overlay is small again: {high}");
+        assert!(!window(&open, ISLAND).0, "the idle overlay is hidden");
     }
     let closed = at(6.5);
     assert!(!window(&closed, WINDOW).0);
+    assert!(!window(&closed, ISLAND).0);
     assert!(!closed.keys.contains(&"grows".to_string()));
-}
-
-fn frame_of(value: &Value) -> [f64; 4] {
-    serde_json::from_value(value.clone()).unwrap()
 }
 
 #[test]
@@ -982,7 +980,7 @@ fn a_keyboard_that_is_wanted_while_the_overlay_is_hidden_is_asked_for_again() {
 // ---- the menu bar ----
 
 #[test]
-fn the_tray_opens_the_window_and_quits() {
+fn the_tray_opens_the_window_and_quick_panel_and_quits() {
     let items: Vec<(String, String)> = tray::menu()
         .into_iter()
         .filter_map(|item| match item {
@@ -991,8 +989,9 @@ fn the_tray_opens_the_window_and_quits() {
         })
         .collect();
     let ids: Vec<&str> = items.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(ids, [tray::OPEN, tray::QUIT]);
-    assert_eq!(items[1].1, words::QUIT);
+    assert_eq!(ids, [tray::OPEN, tray::PANEL, tray::QUIT]);
+    assert_eq!(items[1].1, words::QUICK_PANEL);
+    assert_eq!(items[2].1, words::QUIT);
     // the sign: something is drawn, with room around it, and the letter is left free
     let (side, pixels) = tray::sign();
     let solid = |x: usize, y: usize| pixels[(y * side + x) * 4 + 3] > 200;

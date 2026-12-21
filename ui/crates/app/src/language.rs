@@ -107,6 +107,7 @@ impl Language {
             words::NEW_MESSAGES => "New messages",
             words::QUEUES => "The next message will be queued",
             words::SET_UP => "Settings",
+            words::QUICK_PANEL => "Quick panel",
             words::OPEN_APP => "Open Waja",
             words::MENU => "Menu",
             words::CHATS => "Recent chats",

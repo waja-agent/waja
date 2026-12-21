@@ -7,6 +7,7 @@ use waja_app::words;
 use crate::overlay;
 
 pub const OPEN: &str = "open";
+pub const PANEL: &str = "panel";
 pub const QUIT: &str = "quit";
 
 pub fn apply_language(lang: waja_app::language::Language) {
@@ -25,6 +26,7 @@ pub fn show(app: &AppHandle<Screen>, lang: waja_app::language::Language) -> Opti
     let app = app.clone();
     let does = move |event| match event {
         TrayEvent::Menu(id) if id == OPEN => overlay::window(&app),
+        TrayEvent::Menu(id) if id == PANEL => app.update(overlay::panel),
         TrayEvent::Menu(id) if id == QUIT => app.request_quit(), // as the menu of the app and the Dock do
         _ => {}
     };
@@ -37,6 +39,7 @@ pub fn menu() -> Vec<TrayItem> {
 pub(crate) fn local_menu(lang: waja_app::language::Language) -> Vec<TrayItem> {
     vec![
         TrayItem::action(OPEN, lang.text(words::OPEN_APP)),
+        TrayItem::action(PANEL, lang.text(words::QUICK_PANEL)),
         TrayItem::Separator,
         TrayItem::action(QUIT, lang.text(words::QUIT)),
     ]

@@ -140,7 +140,7 @@ pub struct IslandScreen {
     pub draft: TextEdit,
     /// The width and height of the notch, or of what stands for it.
     pub notch: (f32, f32),
-    /// Whether the screen has one. Without it the launcher floats below the menus.
+    /// Whether the screen has one. Without it the active island floats below the menus.
     pub real_notch: bool,
     /// Whether it was told that they type.
     typing: bool,
@@ -297,7 +297,7 @@ impl IslandScreen {
 
     /// Tells whether the pointer is on it now.
     pub fn look(&mut self, tx: &mut Tx) {
-        self.touch(if tx.is_hovered(ISLAND) {
+        self.touch(if self.now != Island::Rest && tx.is_hovered(ISLAND) {
             Touch::Enter
         } else {
             Touch::Leave { really: true }
@@ -616,7 +616,7 @@ pub fn on_key(s: &mut IslandScreen, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// How much wider than the notch a state is.
 fn wider(now: &Island) -> f32 {
     match now {
-        Island::Rest => 80.0,
+        Island::Rest => 0.0,
         Island::Compact => 104.0,
         Island::Peek => 230.0,
         Island::Act { .. } => 310.0,
@@ -660,11 +660,18 @@ pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
     let folded = size(&s.now, s.notch).is_some();
     let beside = if folded { 0.0 } else { BESIDE };
     let wide = (s.notch.0 + wider(&s.now)).min(room - beside);
-    let (round, shadow) = match s.now {
-        Island::Rest => (10.0, 0.0),
-        Island::Compact => (14.0, 0.0),
-        _ => (30.0, 0.35),
-    };
+    if s.now == Island::Rest {
+        // Keep the origin for the next motion without drawing or taking menu bar clicks.
+        return window.child(
+            col()
+                .key(ISLAND)
+                .absolute((room - wide) / 2.0, 0.0)
+                .size(wide, s.notch.1)
+                .motion(MOTION)
+                .a11y_hidden(),
+        );
+    }
+    let (round, shadow) = if folded { (14.0, 0.0) } else { (30.0, 0.35) };
     let corners = if s.real_notch {
         [0.0, 0.0, round, round]
     } else {
@@ -781,29 +788,7 @@ impl Body<'_> {
         let on = self.on;
         // each state has a name of its own, so that it fades in over the one before
         let (key, ears, body) = match &self.s.card {
-            Card::Rest => {
-                let blue = Color::srgb(0x568fff);
-                let wave = row()
-                    .items_center()
-                    .gap(2.)
-                    .children([6., 12., 17., 10., 6.].map(|h| el().size(2., h).radius(1.).fill(blue)));
-                let logo = rune::icon(&icons::GOAL, 18.).color(blue);
-                let row = if self.s.real_notch {
-                    self.ears(vec![logo], vec![wave])
-                } else {
-                    row()
-                        .w_full()
-                        .h(self.s.notch.1)
-                        .px(14.)
-                        .gap(8.)
-                        .items_center()
-                        .child(logo)
-                        .child(strong("Waja", on.ink))
-                        .child(el().grow(1.))
-                        .child(wave)
-                };
-                ("rest", row, None)
-            }
+            Card::Rest => return el(),
             Card::Compact { says, waits } => {
                 let says = if *waits {
                     strong(says, on.wait)
