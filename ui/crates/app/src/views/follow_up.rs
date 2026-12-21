@@ -1,16 +1,12 @@
 //! Suggestions are optional drafts, scoped to the final assistant message that inspired them.
 use std::collections::BTreeMap;
 
-use rune::{El, Key, KeyEvent, Mods, Tx, el, row};
+use rune::{Key, KeyEvent, Mods, Tx};
 
-use super::{
-    parts::{self, Kind, icons, lines, small},
-    window::Screen,
-};
+use super::window::Screen;
 use crate::{
     chat::Slot,
     items::Item,
-    look::Ground,
     shell::{Action, Page},
 };
 
@@ -105,7 +101,7 @@ impl Screen {
         }
     }
 
-    fn follow_up_text(&self) -> Option<&str> {
+    pub(super) fn follow_up_text(&self) -> Option<&str> {
         let (slot, number) = self.follow_up_turn()?;
         let (turn, suggestion) = self.follow_ups.entries.get(&slot)?;
         (*turn == number).then_some(suggestion.as_deref()).flatten()
@@ -145,60 +141,4 @@ impl Screen {
         }
         true
     }
-}
-
-pub(super) fn view(s: &Screen, on: &Ground) -> Option<El> {
-    let suggestion = s.follow_up_text()?;
-    let label = if on.lang.english() {
-        "Use suggested follow-up"
-    } else {
-        "ใช้คำถามต่อเนื่องที่แนะนำ"
-    };
-    Some(
-        row()
-            .key("follow-up-suggestion")
-            .w_full()
-            .gap(5.)
-            .items_center()
-            .radius(8.)
-            .child(
-                row()
-                    .grow(1.)
-                    .w(0.)
-                    .gap(6.)
-                    .items_center()
-                    .padding(6.)
-                    .role("button")
-                    .label(label)
-                    .description(suggestion.to_owned())
-                    .focusable(true)
-                    .tab_always(true)
-                    .radius(8.)
-                    .hover_fill(on.field)
-                    .on_press(Screen::accept_follow_up)
-                    .child(lines(suggestion, on.mute).grow(1.).w(0.).wrap_anywhere())
-                    .child(
-                        el().radius(4.)
-                            .border(1., on.line)
-                            .px(5.)
-                            .py(2.)
-                            .child(small("Tab", on.mute)),
-                    ),
-            )
-            .child(
-                parts::button(
-                    on,
-                    Kind::Plain,
-                    if on.lang.english() {
-                        "Dismiss suggestion"
-                    } else {
-                        "ซ่อนคำแนะนำ"
-                    },
-                )
-                .small()
-                .round(&icons::CLOSE)
-                .on_press(Screen::dismiss_follow_up)
-                .build(),
-            ),
-    )
 }

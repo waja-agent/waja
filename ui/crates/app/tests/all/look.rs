@@ -383,9 +383,8 @@ fn every_scene_can_be_read_and_pressed() {
         }
         for field in painted_fields(&rt) {
             let found = field.contrast();
-            // The idle composer is identified by its prompt and controls, and has a subtle
-            // decorative outline. A focused composer still has a visible 3:1 field boundary.
-            let minimum = if field.composer() && !field.focused { 1.2 } else { 3.0 };
+            // The composer uses a subtle outline and shows focus with its caret and shadow.
+            let minimum = if field.composer() { 1.2 } else { 3.0 };
             assert!(found >= minimum, "{name}: the edge of {field:?}: {found:.2}");
         }
         assert!(
@@ -397,15 +396,18 @@ fn every_scene_can_be_read_and_pressed() {
 }
 
 #[test]
-fn composer_has_a_soft_outline_at_rest_and_a_clear_edge_on_focus() {
+fn composer_outline_stays_soft_and_darkens_slightly_on_focus() {
     let scene = SCENES.iter().find(|(name, _)| *name == "empty").unwrap().1;
     for dark in [false, true] {
         let mut rt = runtime(scene, dark, (1280., 800.));
-        let edge = |rt: &Runtime<Screen>| painted_fields(rt).into_iter().find(Field::composer).unwrap().contrast();
-        assert!((1.2..2.0).contains(&edge(&rt)));
+        let composer = |rt: &Runtime<Screen>| painted_fields(rt).into_iter().find(Field::composer).unwrap();
+        let rest = composer(&rt).contrast();
+        assert!((1.2..2.0).contains(&rest));
         rt.click("message");
         rt.frame(0.5);
-        assert!(edge(&rt) >= 3.0);
+        let active = composer(&rt);
+        assert!(active.focused);
+        assert!(active.contrast() > rest && active.contrast() < 2.0, "{active:?}");
     }
 }
 

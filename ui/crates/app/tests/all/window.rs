@@ -3663,6 +3663,10 @@ fn composer_previews_images_inside_the_window_and_removes_only_the_chosen_file()
         Some((x + width / 2., y + height / 2.)),
     );
     w.settle();
+    let [x, y, width, _] = w.rt.find_by_role("button", "ดูรูป preview.png").unwrap().rect;
+    let [left, top, w_close, h_close] = w.rt.find_by_role("button", "เอา preview.png ออก").unwrap().rect;
+    assert!(left < x + width && left + w_close > x + width);
+    assert!(top < y && top + h_close > y);
     w.button("ดูรูป preview.png");
     assert!(w.has("dialog", "preview.png"));
     let [_, _, width, height] = panel_rect(&w, "preview-image");
@@ -3674,6 +3678,9 @@ fn composer_previews_images_inside_the_window_and_removes_only_the_chosen_file()
         w.rt.state.shell.composer().files,
         ["/tmp/preview.png", "/tmp/sheet.xlsx"]
     );
+    w.button("เอา preview.png ออก");
+    assert!(!w.has("dialog", "preview.png"));
+    assert_eq!(w.rt.state.shell.composer().files, ["/tmp/sheet.xlsx"]);
     assert_eq!(w.rt.state.shell.draft(w.rt.state.shell.shown()), "keep this draft");
     assert!(
         w.did()
@@ -3700,24 +3707,61 @@ fn follow_up_is_contextual_and_tab_accepts_it_without_sending() {
     w.rt.update(|s, _| s.follow_up_received(slot, number, Some("เปิดคลิป EDM ลำดับแรก".into())));
     w.settle();
     assert_eq!(w.rt.state.shell.draft(Some(slot)), "draft entered while waiting");
-    assert!(!w.says_it("เปิดคลิป EDM ลำดับแรก"));
+    assert!(!w.rt.accessibility_json().to_string().contains("เปิดคลิป EDM ลำดับแรก"));
     w.act(Action::Type {
         slot: Some(slot),
         text: String::new(),
     });
     w.settle();
-    assert!(w.says_it("เปิดคลิป EDM ลำดับแรก"));
+    let tree = w.rt.accessibility_json().to_string();
+    assert!(tree.contains(r#""placeholder":"เปิดคลิป EDM ลำดับแรก""#));
+    assert!(!w.has_button("ใช้คำถามต่อเนื่องที่แนะนำ") && !w.has_button("ซ่อนคำแนะนำ"));
+    assert!(!w.says_it("Tab"));
     assert!(w.rt.state.shell.draft(Some(slot)).is_empty());
     w.did();
     w.rt.click("message");
+    w.key(Key::Enter);
+    assert!(w.rt.state.shell.draft(Some(slot)).is_empty());
     w.key(Key::Tab);
     assert_eq!(w.rt.state.shell.draft(Some(slot)), "เปิดคลิป EDM ลำดับแรก");
     assert!(w.did().iter().all(|effect| !matches!(effect, Effect::Send { .. })));
-    assert!(!w.has_button("ซ่อนคำแนะนำ"));
+    assert!(
+        !w.rt
+            .accessibility_json()
+            .to_string()
+            .contains(r#""placeholder":"เปิดคลิป EDM ลำดับแรก""#)
+    );
     w.key(Key::Enter);
     assert!(w.did().iter().any(|effect| matches!(
         effect, Effect::Send { message: ToWaja::Message { text, .. }, .. } if text == "เปิดคลิป EDM ลำดับแรก"
     )));
+}
+
+#[test]
+fn long_follow_up_wraps_in_the_empty_editor_and_escape_restores_the_prompt() {
+    let mut w = Window::new((420., 780.), vec![]);
+    w.predict.set(true);
+    w.types("ยอดขายสาขา");
+    w.key(Key::Enter);
+    let slot = w.shown();
+    w.says(slot, &session("wrap-follow-up"));
+    w.says(slot, TURN);
+    w.says(slot, r#"{"assistant":{"text":"ยอดขายเพิ่มขึ้นสามสาขา"}}"#);
+    w.says(slot, DONE);
+    w.settle();
+    let height = |w: &Window| w.rt.find_by_role("textbox", words::MESSAGE).unwrap().rect[3];
+    let single_line = height(&w);
+    let number = w.chat().items.number(w.chat().items.len() - 1);
+    let suggestion = "ช่วยเปรียบเทียบยอดขายของทั้งสามสาขาในเดือนนี้กับเดือนที่แล้ว แล้วทำตารางสรุปเป็นเปอร์เซ็นต์ให้หน่อย";
+    w.rt.update(|s, _| s.follow_up_received(slot, number, Some(suggestion.into())));
+    w.settle();
+    assert!(height(&w) > single_line);
+    w.rt.click("message");
+    w.key(Key::Escape);
+    w.settle();
+    assert!(!w.rt.accessibility_json().to_string().contains(suggestion));
+    assert!(w.rt.state.shell.draft(Some(slot)).is_empty());
+    assert_eq!(height(&w), single_line);
 }
 
 #[test]

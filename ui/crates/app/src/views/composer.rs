@@ -385,17 +385,28 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
         let extension = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
         let image = extension.as_ref().is_some_and(|ext| PICTURES.contains(&ext.as_str()));
         let remove = path.clone();
-        let preview = path.clone();
-        let thumbnail = image.then(|| s.host.as_ref()?.thumbnail(path, None)).flatten();
-        let kind = extension
-            .as_deref()
-            .filter(|ext| !ext.is_empty() && ext.len() <= 12)
-            .map(str::to_ascii_uppercase)
-            .unwrap_or_else(|| lang.text("ไฟล์").to_owned());
-        let picture = thumbnail.map(|img| {
-            el().w(82.)
-                .h(82.)
-                .radius(8.)
+        let label = if lang.english() {
+            format!("Remove {}", parts::honest(name))
+        } else {
+            format!("เอา {} ออก", parts::honest(name))
+        };
+        let remove_file = move |s: &mut Screen, tx: &mut Tx| {
+            let mut options = s.shell.composer().clone();
+            options.files.retain(|p| p != &remove);
+            s.act(
+                Action::Compose {
+                    slot: s.shell.shown(),
+                    options,
+                },
+                tx,
+            );
+            s.back_to_field(tx);
+        };
+        if let Some(img) = image.then(|| s.host.as_ref()?.thumbnail(path, None)).flatten() {
+            let preview = path.clone();
+            let picture = el()
+                .size(64., 64.)
+                .radius(10.)
                 .pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
                 .role("button")
                 .label(if lang.english() {
@@ -405,10 +416,34 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
                 })
                 .focusable(true)
                 .tab_always(true)
-                .on_press(move |s: &mut Screen| s.show_image(&preview, None))
-        });
+                .on_press(move |s: &mut Screen| s.show_image(&preview, None));
+            // Keep the entire hit target inside the scrolling tray, above the photo.
+            let close = el()
+                .absolute(46., 0.)
+                .size(32., 32.)
+                .role("button")
+                .label(label)
+                .focusable(true)
+                .tab_always(true)
+                .center()
+                .child(
+                    el().size(22., 22.)
+                        .radius(11.)
+                        .fill(on.paper)
+                        .border(1., on.line)
+                        .center()
+                        .child(rune::icon(&icons::CLOSE, 14.).color(on.ink).a11y_hidden()),
+                )
+                .on_press(remove_file);
+            return el().size(78., 78.).pt(14.).child(picture).child(close);
+        }
+        let kind = extension
+            .as_deref()
+            .filter(|ext| !ext.is_empty() && ext.len() <= 12)
+            .map(str::to_ascii_uppercase)
+            .unwrap_or_else(|| lang.text("ไฟล์").to_owned());
         row()
-            .w(if picture.is_some() { 132. } else { 208. })
+            .w(208.)
             .h(92.)
             .padding(5.)
             .gap(6.)
@@ -416,7 +451,7 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
             .radius(10.)
             .border(1., on.line)
             .fill(on.field)
-            .child(picture.unwrap_or_else(|| {
+            .child(
                 row()
                     .grow(1.)
                     .w(0.)
@@ -437,33 +472,14 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
                             .gap(4.)
                             .child(small(parts::honest(name), on.ink).w_full().truncate_middle())
                             .child(small(kind, on.mute).w_full().truncate()),
-                    )
-            }))
+                    ),
+            )
             .child(
-                parts::button(
-                    on,
-                    Kind::Plain,
-                    if lang.english() {
-                        format!("Remove {}", parts::honest(name))
-                    } else {
-                        format!("เอา {} ออก", parts::honest(name))
-                    },
-                )
-                .small()
-                .round(&icons::CLOSE)
-                .on_press(move |s: &mut Screen, tx: &mut Tx| {
-                    let mut options = s.shell.composer().clone();
-                    options.files.retain(|p| p != &remove);
-                    s.act(
-                        Action::Compose {
-                            slot: s.shell.shown(),
-                            options,
-                        },
-                        tx,
-                    );
-                    s.back_to_field(tx);
-                })
-                .build(),
+                parts::button(on, Kind::Plain, label)
+                    .small()
+                    .round(&icons::CLOSE)
+                    .on_press(remove_file)
+                    .build(),
             )
     });
     Some(

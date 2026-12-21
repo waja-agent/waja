@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use rune::{Align, El, FileDialogError, FileDialogOptions, ScrollSpec, Tx, col, el, memo, row, text};
+use rune::{Align, Color, El, FileDialogError, FileDialogOptions, ScrollSpec, Tx, col, el, memo, row, text};
 use rune_kit::{ScrollBar, TextArea};
 
 use super::composer;
@@ -493,10 +493,11 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             super::permissions::mode_notice(s, on).unwrap_or_else(|| lang.text(words::QUEUES).into())
         }
     });
+    let suggestion = s.follow_up_text();
     let hint = if works {
         lang.text(words::MESSAGE_HINT_BUSY)
     } else {
-        lang.text(words::MESSAGE_HINT)
+        suggestion.unwrap_or_else(|| lang.text(words::MESSAGE_HINT))
     };
     let (area, focused, empty) = s.typed(|edit| {
         let area = TextArea::new(edit)
@@ -509,13 +510,33 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .on_edit(Screen::edit)
             .on_change(Screen::has_typed)
             .on_submit(Screen::send)
-            .on_key_preview(Screen::follow_up_key)
-            .build(&on.kit);
+            .on_key_preview(Screen::follow_up_key);
+        // The suggestion wraps inside the editor and stays out of its value until Tab.
+        let area = if suggestion.is_some() {
+            let mut kit = on.kit.clone();
+            kit.c.text_faint = look::toward(on.paper, on.mute, if kit.dark { 0.58 } else { 0.36 });
+            area.description(if lang.english() {
+                "Tab to accept the suggestion, Escape to dismiss"
+            } else {
+                "กด Tab เพื่อใช้คำแนะนำ หรือ Esc เพื่อซ่อน"
+            })
+            .build(&kit)
+        } else {
+            area.build(&on.kit)
+        };
         (area, edit.focused, edit.text.trim().is_empty())
     });
     let empty = empty && s.shell.composer().files.is_empty();
-    let follow_up = super::follow_up::view(s, on);
-    let edge = if focused { on.edge } else { on.line };
+    let edge = if focused {
+        look::toward(on.line, on.edge, 0.14)
+    } else {
+        on.line
+    };
+    let frame = col().w_full().radius(16.).fill(on.paper).border(1., edge).shadow(
+        2.,
+        12.,
+        Color::BLACK.alpha(if focused { 0.07 } else { 0.04 }),
+    );
     let stop = chat.filter(|chat| matches!(chat.work, Work::Busy { .. })).map(|chat| {
         let slot = chat.slot;
         el().key("stop-work")
@@ -571,18 +592,14 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .children(s.voice.available.then(|| super::voice::start(s, on)))
             .children(send)
             .children(stop);
-        let field = col()
-            .w_full()
+        let field = frame
             .gap(4.)
             .px(7.)
             .py(4.)
             .radius(14.)
-            .fill(on.paper)
-            .border(1., edge)
             .children(composer::menu(s, on, high))
             .children(composer::tray(s, on))
             .children(super::voice::inline(s, on))
-            .children(follow_up)
             .child(field);
         return foot(field, status);
     }
@@ -600,18 +617,13 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .children(s.voice.available.then(|| super::voice::start(s, on)))
         .children(send)
         .children(stop);
-    let field = col()
-        .w_full()
+    let field = frame
         .px(if tight { 6. } else { 10. })
         .py(7.)
         .gap(5.)
-        .radius(16.)
-        .fill(on.paper)
-        .border(1., edge)
         .children(composer::menu(s, on, high))
         .children(composer::tray(s, on))
         .children(super::voice::inline(s, on))
-        .children(follow_up)
         .child(area.key(FIELD).w_full())
         .child(bar);
     foot(field, status)
