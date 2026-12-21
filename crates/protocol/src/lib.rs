@@ -40,6 +40,12 @@ pub enum FromWaja {
     Compaction(Compaction),
     Step(Step),
     Agent(Agent),
+    Browser {
+        id: u64,
+        action: String,
+        target: u64,
+        text: String,
+    },
     Choice {
         id: u64,
         prompt: Choice,
@@ -221,6 +227,11 @@ pub enum ToWaja {
         hints: Vec<Hint>,
         compose: Compose,
     },
+    BrowserResult {
+        id: u64,
+        ok: bool,
+        text: String,
+    },
     Choose {
         id: u64,
         reply: Selection,
@@ -371,6 +382,7 @@ const FROM_KINDS: &[&str] = &[
     "assistant",
     "step",
     "agent",
+    "browser",
     "choice",
     "chosen",
     "ask",
@@ -387,6 +399,7 @@ const FROM_KINDS: &[&str] = &[
 ];
 const TO_KINDS: &[&str] = &[
     "message",
+    "browser_result",
     "choose",
     "answer",
     "turn_access",
@@ -560,6 +573,12 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
             tool: some_text(kind, o, "tool")?,
             worktree: some_text(kind, o, "worktree")?,
         }),
+        "browser" => FromWaja::Browser {
+            id: number(kind, o, "id")?,
+            action: text(kind, o, "action")?,
+            target: number(kind, o, "target")?,
+            text: text(kind, o, "text")?,
+        },
         "choice" => FromWaja::Choice {
             id: number(kind, o, "id")?,
             prompt: Choice::read(o)?,
@@ -652,6 +671,14 @@ pub fn decode_to(line: &str) -> Result<ToWaja, String> {
             text: text(kind, o, "text")?,
             hints: hints(o)?,
             compose: Compose::decode(o)?,
+        },
+        "browser_result" => ToWaja::BrowserResult {
+            id: number(kind, o, "id")?,
+            ok: o
+                .get("ok")
+                .and_then(Value::as_bool)
+                .ok_or("browser_result: expected ok flag")?,
+            text: text(kind, o, "text")?,
         },
         "choose" => ToWaja::Choose {
             id: number(kind, o, "id")?,
@@ -792,6 +819,18 @@ pub fn encode_from(message: &FromWaja) -> String {
             put_some(&mut o, "worktree", &a.worktree);
             "agent"
         }
+        FromWaja::Browser {
+            id,
+            action,
+            target,
+            text,
+        } => {
+            put(&mut o, "id", *id);
+            put(&mut o, "action", action.as_str());
+            put(&mut o, "target", *target);
+            put(&mut o, "text", text.as_str());
+            "browser"
+        }
         FromWaja::Choice { id, prompt } => return prompt.value(*id).to_string(),
         FromWaja::Chosen { id } => {
             put(&mut o, "id", *id);
@@ -908,6 +947,12 @@ pub fn encode_to(message: &ToWaja) -> String {
                 put(&mut o, "hints", list);
             }
             "message"
+        }
+        ToWaja::BrowserResult { id, ok, text } => {
+            put(&mut o, "id", *id);
+            put(&mut o, "ok", *ok);
+            put(&mut o, "text", text.as_str());
+            "browser_result"
         }
         ToWaja::Choose { id, reply } => {
             put(&mut o, "id", *id);

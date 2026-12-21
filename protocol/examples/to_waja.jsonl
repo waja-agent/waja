@@ -7,6 +7,7 @@
 {"continue":{}}
 {"command":{"id":3,"line":"stop"}}
 {"message":{"id":3,"text":"Help me choose","questions":true}}
+{"browser_result":{"id":1,"ok":true,"text":"Welcome to the demo"}}
 {"choose":{"id":4,"selected":[1,2],"text":"Use UTF-8","skip":false}}
 {"message":{"id":27,"text":"continue the task","context_window":32768}}
 {"compact":{"model":"m1","context_window":64000}}

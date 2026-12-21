@@ -1,5 +1,5 @@
 // macOS browser module. The Rune slot owns the native pane; Chromium owns
-// rendering in sandboxed helper processes. No JS or network bridge to the agent.
+// rendering in sandboxed helper processes. Agent control uses a private, in-process CEF observer.
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import "CefRuntime.h"
@@ -33,7 +33,8 @@ static const short navigateEvent = 0x5742;
 // A private one-way stream from the desktop shell. No URL on disk, in the
 // clipboard, or in a command line. Consume complete frames on the main queue,
 // including requests sent before Rune has mounted its native view.
-static NSPipe *navigation;
+static NSPipe *navigation, *replies;
+static void control(NSArray *request);
 static NSString *pendingURL;
 static NSAppearance *browserAppearance;
 static void receiveNavigation(NSData *data) {
@@ -48,7 +49,10 @@ static void receiveNavigation(NSData *data) {
         if ([message isEqual:@"dark"]) browserAppearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         else if ([message isEqual:@"light"]) browserAppearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
         else if ([message isEqual:@"system"]) browserAppearance = nil;
-        else pendingURL = message;
+        else if ([message hasPrefix:@"["]) {
+            NSArray *request = [NSJSONSerialization JSONObjectWithData:[message dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            if (request.count == 2) control(request);
+        } else pendingURL = message;
         [buffer replaceBytesInRange:NSMakeRange(0,NSMaxRange(end)) withBytes:NULL length:0];
     }
 }
@@ -56,6 +60,8 @@ static void receiveNavigation(NSData *data) {
 __attribute__((constructor)) static void install(void) {
     [WajaApplication sharedApplication];
     navigation = [NSPipe pipe];
+    replies = [NSPipe pipe];
+    setenv("WAJA_BROWSER_REPLY_FD", @(replies.fileHandleForReading.fileDescriptor).stringValue.UTF8String, 1);
     NSString *number = @(navigation.fileHandleForWriting.fileDescriptor).stringValue;
     setenv("WAJA_BROWSER_FD", number.UTF8String, 1);
     navigation.fileHandleForReading.readabilityHandler = ^(NSFileHandle *reader) {
@@ -181,9 +187,11 @@ static BOOL start(void) {
 }
 
 @interface WajaBrowser : NSView
+- (cef_browser_t *)visibleBrowser;
 @property(nonatomic, readonly) NSTextField *address;
 @end
 static NSHashTable<WajaBrowser *> *panes;
+#import "BrowserControl.h"
 static __weak WajaBrowser *ready;
 static void navigate(void) {
     WajaBrowser *pane = ready;
@@ -289,6 +297,10 @@ static BOOL addressShortcut(NSEvent *event) {
     return self;
 }
 
+- (cef_browser_t *)visibleBrowser {
+    return self.window.isVisible && !self.isHiddenOrHasHiddenAncestor && !_page.hidden &&
+        _browser && _browser->is_valid(_browser) ? _browser : NULL;
+}
 - (void)updateBar {
     if (!_browser || !_browser->is_valid(_browser)) return;
     if (!_page.hidden && !_browser->is_loading(_browser)) _notice.hidden = YES;
@@ -366,6 +378,7 @@ static BOOL addressShortcut(NSEvent *event) {
 - (void)stop {
     [_refresh invalidate];
     if (!_browser) return;
+    if (self == controlledPane) detachControl();
     cef_browser_host_t *host = _browser->get_host(_browser);
     if (host) host->close_browser(host,1);
     DROP(host);

@@ -2,6 +2,7 @@
 
 pub mod anthropic;
 pub mod app;
+mod browser;
 pub mod front;
 pub mod gemini;
 pub mod pipe;

@@ -127,6 +127,12 @@ pub enum Action {
     Renew {
         slot: Slot,
     },
+    BrowserResult {
+        slot: Slot,
+        id: u64,
+        ok: bool,
+        text: String,
+    },
     Choose {
         slot: Slot,
         question: u64,

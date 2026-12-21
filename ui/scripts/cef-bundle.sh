@@ -12,6 +12,7 @@ name="Chromium Embedded Framework.framework"
 framework="$frameworks/$name"
 mkdir -p "$framework/Versions" "$app/Contents/Resources/CEF"
 cp -R "$root/Release/$name" "$framework/Versions/A"
+cp apps/desktop/BrowserControl.js "$app/Contents/Resources/"
 cp "$root/LICENSE.txt" "$root/CREDITS.html" "$app/Contents/Resources/CEF/"
 (
     cd "$framework"

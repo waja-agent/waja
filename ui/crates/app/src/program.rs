@@ -159,7 +159,11 @@ impl Run {
         let message = match message {
             ToWaja::Message { id, .. } => Some(*id),
             ToWaja::Continue {} | ToWaja::Compact { .. } => None,
-            ToWaja::Choose { .. } | ToWaja::Command { .. } | ToWaja::Answer { .. } | ToWaja::TurnAccess { .. } => {
+            ToWaja::BrowserResult { .. }
+            | ToWaja::Choose { .. }
+            | ToWaja::Command { .. }
+            | ToWaja::Answer { .. }
+            | ToWaja::TurnAccess { .. } => {
                 return;
             }
         };

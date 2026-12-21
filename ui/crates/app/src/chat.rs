@@ -85,6 +85,7 @@ pub struct Chat {
     pub turn: Option<Turn>,
     /// The questions that are open, in the order they came.
     pub asks: Vec<Ask>,
+    browser: Option<u64>,
     pub(crate) choice: Option<PendingChoice>,
     pub(crate) compacting: bool,
     manual_compaction: bool,
@@ -193,6 +194,7 @@ impl Chat {
             work: Work::Idle,
             turn: None,
             asks: vec![],
+            browser: None,
             choice: None,
             compacting: false,
             manual_compaction: false,
@@ -527,6 +529,13 @@ impl Chat {
         }
     }
 
+    pub(crate) fn browser_result(&mut self, id: u64, ok: bool, text: String, way: &mut Way) {
+        if self.browser == Some(id) {
+            self.browser = None;
+            self.send(ToWaja::BrowserResult { id, ok, text }, permission(way), way);
+        }
+    }
+
     pub(crate) fn choose(&mut self, number: u64, reply: waja_protocol::Selection, way: &mut Way) {
         if matches!(self.work, Work::Busy { .. })
             && !self.program.is_closing()
@@ -754,6 +763,7 @@ impl Chat {
     pub(crate) fn gone(&mut self, said: Option<String>, way: &mut Way) -> Option<Gone> {
         let sent = self.program.has_mail();
         let ended = self.program.gone()?;
+        self.browser = None;
         (self.left, self.look) = (false, None);
         self.gone = way.next;
         self.items.mark(ended.unread, Sent::Lost);
@@ -864,6 +874,7 @@ impl Chat {
                     *now = running.to_string();
                 }
             }
+            FromWaja::Browser { id, .. } => self.browser = Some(id),
             FromWaja::Choice { id, prompt } => {
                 if matches!(self.work, Work::Busy { .. }) {
                     self.answers();
@@ -919,6 +930,7 @@ impl Chat {
                 }
             }
             FromWaja::Done {} => {
+                self.browser = None;
                 if let Work::Busy { since, .. } = self.work {
                     self.items.finish_turn(Some((way.now - since).max(0.)));
                 }

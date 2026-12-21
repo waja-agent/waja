@@ -727,6 +727,54 @@ fn two_turns_in_one_program() {
 }
 
 #[test]
+fn visible_browser_round_trip_ignores_an_unrelated_reply() {
+    let t = wired(vec![
+        chat_tool_calls(&[(
+            "page",
+            "browser",
+            r#"{"action":"read","target":0,"text":"","description":"Read visible page"}"#,
+        )]),
+        chat_tool_calls(&[(
+            "result",
+            "browser",
+            r#"{"action":"click","target":3,"text":"ดูผล","description":"คลิกดูผล"}"#,
+        )]),
+        chat_text("done"),
+    ]);
+    t.app.set_env("WAJA_APP_BROWSER", Some("1"));
+    front(&t, async |wire| {
+        wire.message("อ่านหน้าเว็บ");
+        wire.until("read the visible browser", |messages| {
+            messages
+                .iter()
+                .any(|m| matches!(m,FromWaja::Browser{id:1,action,..} if action=="read"))
+        })
+        .await;
+        for (id, text) in [(99, "wrong-page"), (1, "เนื้อหาทดสอบ")] {
+            wire.say(&ToWaja::BrowserResult {
+                id,
+                ok: true,
+                text: text.into(),
+            });
+        }
+        wire.until("click by ID and label", |sent| {
+            sent.iter()
+                .any(|m| matches!(m,FromWaja::Browser{id:2,action,target:3,text} if action=="click" && text=="ดูผล"))
+        })
+        .await;
+        wire.say(&ToWaja::BrowserResult {
+            id: 2,
+            ok: true,
+            text: "done".into(),
+        });
+        wire.ends(1).await;
+    });
+    let request = t.model.requests()[1].body.as_ref().unwrap().to_string();
+    assert!(request.contains("เนื้อหาทดสอบ"));
+    assert!(!request.contains("wrong-page"));
+}
+
+#[test]
 fn desktop_preview_instructions_keep_the_server_session_free_of_probes() {
     for enabled in [false, true] {
         let t = wired(vec![chat_text("done")]);

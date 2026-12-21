@@ -36,6 +36,10 @@ struct Fake {
 }
 
 impl Host for Fake {
+    fn browser_command(&mut self, ticket: u64, _msg: &waja_protocol::FromWaja) -> bool {
+        self.replies.borrow_mut().push(format!("browser {ticket}"));
+        true
+    }
     fn navigate(&mut self, url: &str) {
         self.replies.borrow_mut().push(format!("web {url}"));
     }
@@ -4625,6 +4629,35 @@ fn browser_chat(task: &str) -> (Window, Slot) {
     w.says(slot, &session("a1"));
     w.says(slot, TURN);
     (w, slot)
+}
+
+#[test]
+fn browser_control_correlates_responses_and_refuses_hidden_pages() {
+    let (mut w, slot) = browser_chat("เปิดเว็บ https://example.org/");
+    let read = r#"{"browser":{"id":8,"action":"read","target":0,"text":""}}"#;
+    w.says(slot, read);
+    assert_eq!(*w.replies.borrow(), ["web https://example.org/", "browser 1"]);
+    w.rt.update(|s, tx| {
+        s.browser_reply(99, true, "stale".into(), tx);
+        s.browser_reply(1, true, "visible".into(), tx);
+        s.browser_reply(1, true, "duplicate".into(), tx);
+    });
+    let results = |w: &mut Window| {
+        w.did()
+            .into_iter()
+            .filter_map(|e| match e {
+                Effect::Send {
+                    message: ToWaja::BrowserResult { id, ok, text },
+                    ..
+                } => Some((id, ok, text)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(results(&mut w), [(8, true, "visible".into())]);
+    w.button("ปิดแผง");
+    w.says(slot, read);
+    assert!(matches!(results(&mut w).as_slice(), [(8, false, _)]));
 }
 
 #[test]

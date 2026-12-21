@@ -94,6 +94,7 @@
 {"asked":{"id":5,"allow":"turn"}}
 {"step":{"id":5,"state":"ok","took":0.1,"output":""}}
 {"done":{}}
+{"browser":{"id":1,"action":"read","target":0,"text":""}}
 {"choice":{"id":4,"question":"Which formats?","multiple":true,"options":[{"label":"CSV","description":"For a spreadsheet","recommended":true},{"label":"JSON","description":"For an app","recommended":false}]}}
 {"chosen":{"id":4}}
 {"compaction":{"state":"running"}}

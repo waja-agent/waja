@@ -34,6 +34,9 @@ pub(super) struct Panes {
     start: Option<f32>,
     pub full: bool,
     request: Option<preview::Request>,
+    owner: Option<crate::chat::Slot>,
+    sequence: u64,
+    active: Option<(u64, crate::chat::Slot, u64)>,
 }
 
 impl Panes {
@@ -48,6 +51,7 @@ impl Screen {
             if let Some(host) = &mut self.host {
                 host.browser_theme(self.studio.dark);
             }
+            self.studio.panes.owner = self.shell.shown();
             let view = rune::NativeView::new();
             view.set_occupied(true);
             self.studio.web = Some(view);
@@ -65,6 +69,7 @@ impl Screen {
     }
 
     fn fold_panel(&mut self) {
+        self.cancel_control(None);
         self.studio.panes.full = false;
         self.studio.panes.request = None;
         self.studio.panes.folded = self.studio.panel.take().filter(|t| *t != Tab::Context);

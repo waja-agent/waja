@@ -158,11 +158,117 @@ fn intent(text: &str) -> Option<Intent> {
 }
 
 impl Screen {
+    fn send_browser_result(&mut self, slot: Slot, id: u64, ok: bool, text: String, tx: &mut rune::Tx) {
+        use crate::shell::{Action, Event};
+        if let Some(host) = &mut self.host {
+            host.on(
+                &mut self.shell,
+                Event::User(Action::BrowserResult { slot, id, ok, text }),
+                tx,
+            );
+        }
+    }
+
+    pub fn browser_reply(&mut self, ticket: u64, ok: bool, text: String, tx: &mut rune::Tx) {
+        if let Some((n, slot, id)) = self.studio.panes.active
+            && n == ticket
+        {
+            self.studio.panes.active = None;
+            self.send_browser_result(slot, id, ok, text, tx);
+        }
+    }
+
+    pub(in crate::views) fn cancel_control(&mut self, slot: Option<Slot>) {
+        if let Some((ticket, owner, _)) = self.studio.panes.active
+            && slot.is_none_or(|s| s == owner)
+            && let Some(host) = &mut self.host
+        {
+            host.cancel_browser(ticket);
+        }
+    }
+
+    pub(in crate::views) fn browser_command(&mut self, slot: Slot, command: FromWaja, tx: &mut rune::Tx) {
+        let FromWaja::Browser {
+            id,
+            ref action,
+            ref text,
+            ..
+        } = command
+        else {
+            return;
+        };
+        let foreground = self.studio.embedded
+            && self.shell.shown() == Some(slot)
+            && super::in_chat(self)
+            && !self.lists
+            && !self.voice.open
+            && self.shell.chat(slot).is_some_and(|c| c.from == From::Window);
+        if self.studio.panes.active.is_some() {
+            self.send_browser_result(slot, id, false, "Another browser action is in progress.".into(), tx);
+            return;
+        }
+        if foreground && action == "open" {
+            let requested = self
+                .shell
+                .chat(slot)
+                .and_then(|c| {
+                    c.items.iter().rev().find_map(|i| match i {
+                        Item::User {
+                            text,
+                            state: Sent::Read,
+                            ..
+                        } => Some(text),
+                        _ => None,
+                    })
+                })
+                .is_some_and(|user| {
+                    requested_address(user, true)
+                        .as_deref()
+                        .is_some_and(|url| url.trim_end_matches('/') == text.trim_end_matches('/'))
+                });
+            let local_run = local(text)
+                && self
+                    .studio
+                    .panes
+                    .request
+                    .as_ref()
+                    .is_some_and(|r| r.slot == slot && r.site.is_none());
+            if !(requested || local_run) || !self.preview(text) {
+                self.send_browser_result(
+                    slot,
+                    id,
+                    false,
+                    "Open only a URL supplied by the user or a requested local preview.".into(),
+                    tx,
+                );
+                return;
+            }
+        }
+        if foreground && self.studio.panel == Some(Tab::Browser) && self.studio.panes.owner == Some(slot) {
+            let panes = &mut self.studio.panes;
+            panes.sequence += 1;
+            if let Some(host) = &mut self.host
+                && host.browser_command(panes.sequence, &command)
+            {
+                panes.active = Some((panes.sequence, slot, id));
+                return;
+            }
+        }
+        self.send_browser_result(
+            slot,
+            id,
+            false,
+            "Browser unavailable. Use the visible Browser of this chat only. Do not retry a closed pane.".into(),
+            tx,
+        );
+    }
+
     pub(in crate::views) fn preview(&mut self, url: &str) -> bool {
         if !self.studio.embedded || !valid(url) {
             return false;
         }
         self.studio.panes.request = None;
+        self.studio.panes.owner = self.shell.shown();
         self.select_panel(Tab::Browser);
         if let Some(host) = &mut self.host {
             host.navigate(url);

@@ -287,6 +287,22 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
                 .ok()
         });
     let embedded = browser.is_some();
+    if embedded
+        && let Some(fd) = std::env::var("WAJA_BROWSER_REPLY_FD")
+            .ok()
+            .and_then(|n| n.parse::<u32>().ok())
+        && let Ok(pipe) = std::fs::File::open(format!("/dev/fd/{fd}"))
+    {
+        let screen = handle.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                if let Ok((ticket, ok, text)) = serde_json::from_str::<(u64, bool, String)>(&line) {
+                    screen.update(move |s, tx| s.browser_reply(ticket, ok, text, tx));
+                }
+            }
+        });
+    }
     let glass = Glass {
         browser,
         tray: None,
@@ -534,6 +550,18 @@ impl Host for Glass {
             Some(false) => "light",
             None => "system",
         });
+    }
+
+    fn browser_command(&mut self, ticket: u64, message: &waja_protocol::FromWaja) -> bool {
+        use std::io::Write;
+        let encoded = waja_protocol::encode_from(message);
+        self.browser
+            .as_mut()
+            .is_some_and(|pipe| writeln!(pipe, "[{ticket},{encoded}]").is_ok())
+    }
+
+    fn cancel_browser(&mut self, ticket: u64) {
+        self.browser_message(&format!("[{ticket},null]"));
     }
 
     fn navigate(&mut self, url: &str) {

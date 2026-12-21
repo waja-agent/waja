@@ -54,6 +54,31 @@ static void until(BOOL (^condition)(void), NSString *step) {
     NSLog(@"PASS %@", step);
 }
 
+static NSArray *action(NSFileHandle *writer, NSFileHandle *reader, NSString *action, int target, NSString *text) {
+    static int count;
+    NSNumber *ticket = @(++count);
+    NSDictionary *body = @{@"browser":@{@"action":action,@"target":@(target),@"text":text}};
+    NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:@[ticket,body] options:0 error:nil] mutableCopy];
+    [line appendBytes:"\n" length:1];
+    __block NSArray *response;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        NSMutableData *data = [NSMutableData data];
+        while (true) {
+            NSData *part = [reader availableData];
+            if (!part.length) return;
+            [data appendData:part];
+            if (((const char *)part.bytes)[part.length-1] == '\n') break;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            response = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        });
+    });
+    [writer writeData:line];
+    until(^BOOL {return response != nil;}, action);
+    NSCAssert([response[0] isEqual:ticket],@"Unexpected reply");
+    return response;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         NSCAssert(argc == 2, @"Expected a loopback URL");
@@ -105,6 +130,23 @@ int main(int argc, char **argv) {
         NSCAssert([pane.appearance.name isEqual:NSAppearanceNameDarkAqua], @"Dark browser toolbar");
         [writer writeData:[@"light\n" dataUsingEncoding:NSUTF8StringEncoding]];
         until(^BOOL { return [pane.appearance.name isEqual:NSAppearanceNameAqua]; }, @"light browser toolbar");
+        NSString *fd = [NSString stringWithFormat:@"/dev/fd/%s",getenv("WAJA_BROWSER_REPLY_FD")];
+        NSFileHandle *reader = [NSFileHandle fileHandleForReadingAtPath:fd];
+        NSCAssert(reader,@"Missing private response channel");
+        NSArray *read = action(writer,reader,@"read",0,@"");
+        NSCAssert([read[2] containsString:@"Waja browser test"] && ![read[2] containsString:@"masked"],@"%@",read);
+        NSArray *typed = action(writer,reader,@"type",1,@"ทดสอบ");
+        NSCAssert([typed[1] boolValue],@"%@",typed);
+        NSArray *selected = action(writer,reader,@"select",2,@"Two");
+        NSCAssert([selected[1] boolValue],@"%@",selected);
+        NSArray *mismatch = action(writer,reader,@"click",3,@"Wrong label");
+        NSCAssert(![mismatch[1] boolValue],@"Mismatched label accepted");
+        NSArray *clicked = action(writer,reader,@"click",3,@"Show");
+        NSCAssert([clicked[2] containsString:@"ทดสอบTwo"],@"%@",clicked);
+        NSArray *scrolled = action(writer,reader,@"scroll",0,@"1500");
+        NSCAssert([scrolled[2] containsString:@"Reached bottom"],@"%@",scrolled);
+        NSArray *stale = action(writer,reader,@"click",1,@"");
+        NSCAssert(![stale[1] boolValue],@"Stale target accepted");
         box.frame = NSMakeRect(0,0,360,310);
         [pane layoutSubtreeIfNeeded];
         NSCAssert(pane.bounds.size.width == 360 && page.bounds.size.width == 360, @"Browser follows divider");

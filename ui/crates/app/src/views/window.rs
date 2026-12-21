@@ -88,6 +88,10 @@ pub struct Screen {
 /// shell asks for.
 pub trait Host: Any {
     fn browser_theme(&mut self, _dark: Option<bool>) {}
+    fn browser_command(&mut self, _ticket: u64, _message: &FromWaja) -> bool {
+        false
+    }
+    fn cancel_browser(&mut self, _ticket: u64) {}
     fn navigate(&mut self, _url: &str) {}
     fn save_sidebar(&mut self, _order: &SidebarOrder) {}
     fn on(&mut self, shell: &mut Shell, event: Event, tx: &mut Tx);
@@ -360,6 +364,21 @@ impl Screen {
 
     /// Takes in what happened, also what the user does in the window.
     pub fn on(&mut self, event: Event, tx: &mut Tx) {
+        match &event {
+            Event::User(Action::Stop { slot })
+            | Event::Incoming {
+                slot,
+                what: Incoming::Gone { .. } | Incoming::Message(FromWaja::Done {}),
+            } => self.cancel_control(Some(*slot)),
+            _ => {}
+        }
+        let command = match &event {
+            Event::Incoming {
+                slot,
+                what: Incoming::Message(msg @ FromWaja::Browser { .. }),
+            } => Some((*slot, msg.clone())),
+            _ => None,
+        };
         let browser_event = match &event {
             Event::Incoming {
                 slot,
@@ -415,6 +434,9 @@ impl Screen {
         if let Some((slot, msg)) = browser_event {
             self.preview_event(slot, &msg);
         }
+        if let Some((slot, command)) = command {
+            self.browser_command(slot, command, tx);
+        }
         self.finish_move();
         self.look.set_language(self.shell.settings().language);
         if let Some((slot, previous)) = reading
@@ -439,6 +461,7 @@ impl Screen {
         self.comes_to_ask();
         if self.shell.page() != page || self.shell.shown() != shown {
             self.studio.composer = None;
+            self.cancel_control(None);
             self.studio.panes.cancel_request();
             self.studio.dropping = false;
             self.sidebar.menu = None;

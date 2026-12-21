@@ -631,6 +631,11 @@ impl Shell {
                     chat.renew(way);
                 }
             }
+            Action::BrowserResult { slot, id, ok, text } => {
+                if let Some(chat) = self.chat_mut(slot) {
+                    chat.browser_result(id, ok, text, way);
+                }
+            }
             Action::Choose { slot, question, reply } => {
                 if let Some(chat) = self.chat_mut(slot) {
                     chat.choose(question, reply, way);

@@ -185,6 +185,7 @@ fn word(effect: &Effect) -> Option<String> {
         }
         Effect::Send { message, .. } => match message {
             ToWaja::Message { text, .. } => format!("message {text}"),
+            ToWaja::BrowserResult { id, .. } => format!("browser_result {id}"),
             ToWaja::Choose { id, .. } => format!("choose {id}"),
             ToWaja::TurnAccess {
                 generation, enabled, ..

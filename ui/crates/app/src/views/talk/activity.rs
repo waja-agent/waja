@@ -186,6 +186,7 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
         Item::Step { tool, .. } => Some(tool.as_str()),
         _ => None,
     });
+    let browser = tools.clone().all(|tool| tool == "browser");
     let shell = tools.clone().all(|tool| tool == "terminal");
     let team = tools.clone().all(|tool| matches!(tool, "delegate" | "delegate_many"));
     let count = tools.count() - steps.iter().filter(|item| poll(item)).count();
@@ -208,6 +209,20 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
             (false, false) => "สถานะ Shell",
         }
         .into()
+    } else if browser {
+        let title = steps.iter().rev().find_map(|step| match step {
+            Item::Step {
+                text,
+                state: StepState::Running,
+                ..
+            } if !text.is_empty() => Some(text),
+            _ => None,
+        });
+        if let Some(title) = title {
+            format!("{} · {title}", lang.text("เบราว์เซอร์"))
+        } else {
+            format!("{} · {}", lang.text("เบราว์เซอร์"), lang.steps(count))
+        }
     } else if team {
         match (lang.english(), running) {
             (true, true) => "Delegating to agents",
@@ -243,6 +258,8 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
     };
     let icon = if waiting {
         &icons::SHIELD
+    } else if browser {
+        &icons::WORLD
     } else if team {
         &icons::BOT
     } else if shell {

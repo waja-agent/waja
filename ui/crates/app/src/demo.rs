@@ -196,9 +196,13 @@ impl Link for Chat {
                     self.play(Some(*allow));
                 }
             }
-            (ToWaja::TurnAccess { id, .. } | ToWaja::Choose { id, .. } | ToWaja::Answer { id, .. }, _) => {
-                bad(Some(*id), &format!("No question {id} is open"))
-            }
+            (
+                ToWaja::TurnAccess { id, .. }
+                | ToWaja::BrowserResult { id, .. }
+                | ToWaja::Choose { id, .. }
+                | ToWaja::Answer { id, .. },
+                _,
+            ) => bad(Some(*id), &format!("No question {id} is open")),
             (ToWaja::Command { id, line }, asking) => {
                 let stop = line == "stop";
                 let output = if stop { "" } else { "No running terminals\n" };

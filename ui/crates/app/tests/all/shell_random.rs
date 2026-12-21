@@ -732,6 +732,7 @@ impl World {
                     }
                 }
                 ToWaja::Compact { .. } => panic!("no manual compaction in this model"),
+                ToWaja::BrowserResult { .. } => panic!("no browser in this model"),
                 ToWaja::Choose { .. } => panic!("no choices in this model"),
                 ToWaja::TurnAccess { .. } => panic!("turn access was not advertised"),
                 ToWaja::Answer { id, allow } => {

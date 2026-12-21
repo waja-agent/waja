@@ -112,6 +112,10 @@
             "task": { "type": "string" },
             "tool": { "type": "string" },
             "worktree": { "type": "string" } } } } },
+        { "required": ["browser"], "properties":{"browser":{
+          "type":"object","required":["id","action","target","text"],
+          "properties":{"id":{"type":"integer"},"action":{"type":"string"},"target":{"type":"integer"},"text":{"type":"string"}}
+        }}},
         { "required": ["choice"], "properties":{"choice":{"$ref":"#/$defs/choice"}} },
         { "required": ["chosen"], "properties":{"chosen":{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}} },
         { "required": ["ask"], "properties": { "ask": {
@@ -183,6 +187,10 @@
             "questions": {"type":"boolean","description":"The client can answer interactive choices for this turn."},
             "files": { "type": "array", "items": { "type": "string" }, "description": "Up to eight local absolute paths explicitly attached by the user" },
             "hints": { "type": "array", "items": { "$ref": "#/$defs/hint" } } } } } },
+        { "required": ["browser_result"], "properties":{"browser_result":{
+          "type":"object","required":["id","ok","text"],
+          "properties":{"id":{"type":"integer"},"ok":{"type":"boolean"},"text":{"type":"string"}}
+        }}},
         { "required": ["choose"], "properties":{"choose":{
           "type":"object","required":["id","selected","text","skip"],
           "description":"One-based option numbers and/or a custom answer. Skip dismisses without a selection.",

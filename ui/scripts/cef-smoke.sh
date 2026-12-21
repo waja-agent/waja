@@ -23,7 +23,11 @@ class Page(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(b"<p>Waja browser test</p>")
+        self.wfile.write(b"""<!doctype html><p>Waja browser test</p>
+          <input placeholder="Name" id="field"><input type="password" value="masked">
+          <select id="list"><option>One</option><option>Two</option></select>
+          <button onclick="this.textContent=field.value+list.value">Show</button>
+          <div style="height:1100px"></div><p>Reached bottom</p><button>Different control</button>""")
 
 with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()

@@ -279,6 +279,10 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             }
             turns::start(app, Why::Continue, None).await
         }
+        ToWaja::BrowserResult { id, ok, text } => {
+            crate::browser::reply(app, id, ok, text);
+            Ok(())
+        }
         ToWaja::Choose { id, reply } => questions::choose(app, id, reply),
         ToWaja::Answer { id, allow } => questions::answer(app, id, allow),
         ToWaja::TurnAccess {
