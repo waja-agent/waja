@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{context, gate};
 use regex_lite::Regex;
+use serde_json::Value;
 use waja_core::{App, config::Settings, kernel};
 use waja_util::{Error, Result, hash::sha256_hex};
 
@@ -93,6 +94,14 @@ fn existing(path: &Path) -> Result<String> {
 pub(super) fn read(app: &App, args: &Settings) -> Result<ToolResult> {
     let path = resolve(app, Path::new(required(args, "path")?))?;
     let text = existing(&path)?;
+    let json = match args.get("format").and_then(Value::as_str) {
+        None | Some("text") => false,
+        Some("json") if !args.contains_key("offset") && !args.contains_key("limit") => {
+            serde_json::from_str::<Value>(&text)?;
+            true
+        }
+        _ => return Err(Error::Runtime("Use format json only for a whole JSON file.".into())),
+    };
     let start = args
         .get("offset")
         .and_then(|v| v.as_u64())
@@ -119,7 +128,7 @@ pub(super) fn read(app: &App, args: &Settings) -> Result<ToolResult> {
         .0
         .borrow_mut()
         .insert(path, sha256_hex(text.as_bytes()));
-    Ok(ToolResult::text(output.join("\n")))
+    Ok(ToolResult::text(if json { text } else { output.join("\n") }))
 }
 
 pub(super) fn write(app: &App, args: &Settings, edit: bool) -> Result<ToolResult> {

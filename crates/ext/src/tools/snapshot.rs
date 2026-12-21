@@ -2,11 +2,16 @@
 use super::{ToolResult, files, store};
 use crate::chat;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use waja_core::{App, commands, config::Settings, hooks::Setup, kernel, ui};
 use waja_util::{Error, Result, fs::write_atomic, hash::sha256_hex, id::random_hex};
+
+tokio::task_local! {
+    /// One ID across all model steps, parallel tools and execute children.
+    pub(crate) static FILE_TURN: String;
+}
 
 pub(super) struct Change {
     pub path: PathBuf,
@@ -25,6 +30,8 @@ struct Entry {
 struct Snapshot {
     root: PathBuf,
     files: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<String>,
 }
 
 pub(super) fn setup(setup: &mut Setup) {
@@ -38,10 +45,30 @@ pub(super) fn setup(setup: &mut Setup) {
             name: "revert",
             aliases: &[],
             options: &[],
-            description: "List snapshots or undo a file change with revert <id>",
+            description: "List snapshots or restore files with revert [preview] [turn] <id>",
             run: |app, args| {
                 Box::pin(async move {
-                    let result = revert(app, (!args.is_empty()).then_some(args.as_str()))?;
+                    let mut fields = Settings::new();
+                    let mut words = args.split_whitespace().peekable();
+                    if words.peek() == Some(&"preview") {
+                        words.next();
+                        fields.insert("preview".into(), true.into());
+                    }
+                    let key = if words.peek() == Some(&"turn") {
+                        words.next();
+                        "turn_id"
+                    } else {
+                        "id"
+                    };
+                    if let Some(id) = words.next() {
+                        fields.insert(key.into(), id.into());
+                    } else if key == "turn_id" || !fields.is_empty() {
+                        return Err(invalid());
+                    }
+                    if words.next().is_some() {
+                        return Err(invalid());
+                    }
+                    let result = revert(app, &fields)?;
                     ui::write(app, &result.text)
                 })
             },
@@ -71,6 +98,11 @@ fn replace(app: &App, path: &Path, before: &Option<String>, after: &Option<Strin
 }
 
 pub(super) fn apply(app: &App, changes: Vec<Change>) -> Result<ToolResult> {
+    commit(app, changes, FILE_TURN.try_with(Clone::clone).ok())
+}
+
+// Restores have their own undo snapshot and never join the turn being undone.
+fn commit(app: &App, changes: Vec<Change>, turn: Option<String>) -> Result<ToolResult> {
     let root = app.cwd().canonicalize()?;
     let mut seen = HashSet::new();
     let mut files = Vec::new();
@@ -98,8 +130,25 @@ pub(super) fn apply(app: &App, changes: Vec<Change>) -> Result<ToolResult> {
     }
     let id = random_hex(12);
     let path = store::artifact(app, "snapshots", &id)?;
-    let snapshot = Snapshot { root, files };
+    let snapshot = Snapshot { root, files, turn };
     write_atomic(&path, &serde_json::to_vec(&snapshot)?)?;
+    let index = if let Some(turn) = &snapshot.turn {
+        let index = store::artifact(app, "turns", turn)?;
+        let old = if index.exists() {
+            fs::read(&index)?
+        } else {
+            b"[]".to_vec()
+        };
+        let mut ids: Vec<String> = serde_json::from_slice(&old)?;
+        ids.push(id.clone());
+        if let Err(e) = write_atomic(&index, &serde_json::to_vec(&ids)?) {
+            let _ = fs::remove_file(&path);
+            return Err(e);
+        }
+        Some((index, old))
+    } else {
+        None
+    };
     for (i, change) in changes.iter().enumerate() {
         if let Err(e) = replace(app, &change.path, &change.before, &change.after) {
             let mut failed = false;
@@ -108,6 +157,9 @@ pub(super) fn apply(app: &App, changes: Vec<Change>) -> Result<ToolResult> {
             }
             if failed {
                 return Err(Error::Runtime(format!("{e}. Partial rollback, inspect snapshot {id}.")));
+            }
+            if let Some((index, old)) = &index {
+                write_atomic(index, old)?;
             }
             let _ = fs::remove_file(path);
             return Err(e);
@@ -124,7 +176,8 @@ pub(super) fn apply(app: &App, changes: Vec<Change>) -> Result<ToolResult> {
         .map(|f| f.path.to_string_lossy())
         .collect::<Vec<_>>()
         .join(", ");
-    Ok(ToolResult::text(format!("Updated {names}\nSnapshot {id}")))
+    let turn = snapshot.turn.map(|t| format!("Turn {t}\n")).unwrap_or_default();
+    Ok(ToolResult::text(format!("Updated {names}\n{turn}Snapshot {id}")))
 }
 
 fn load(app: &App, id: &str, root: &Path) -> Result<Snapshot> {
@@ -138,8 +191,7 @@ fn load(app: &App, id: &str, root: &Path) -> Result<Snapshot> {
 /// Show the consequences of this ID on the approval card without disclosing file contents.
 /// Only the original ID is passed to the tool. Execution still checks every after-image.
 pub(crate) fn describe_revert(app: &App, args: &mut Settings) -> Result<()> {
-    let id = super::required(args, "id")?;
-    let snapshot = load(app, id, &app.cwd().canonicalize()?)?;
+    let snapshot = target(app, args, &app.cwd().canonicalize()?)?;
     for (label, remove) in [("restore", false), ("remove", true)] {
         let paths: Vec<_> = snapshot
             .files
@@ -154,9 +206,100 @@ pub(crate) fn describe_revert(app: &App, args: &mut Settings) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn revert(app: &App, id: Option<&str>) -> Result<ToolResult> {
+fn invalid() -> Error {
+    Error::Runtime("Specify one snapshot id or turn_id. Use preview=true to inspect it.".into())
+}
+
+fn target(app: &App, args: &Settings, root: &Path) -> Result<Snapshot> {
+    if !args.contains_key("turn_id") {
+        return load(app, super::required(args, "id")?, root);
+    }
+    if args.contains_key("id") {
+        return Err(invalid());
+    }
+    let turn = super::required(args, "turn_id")?;
+    let index = store::artifact(app, "turns", turn)?;
+    let ids: Vec<String> = serde_json::from_slice(&fs::read(index)?)?;
+    let mut files = BTreeMap::<PathBuf, Entry>::new();
+    // Fold in execution order. The previous after-image must be the next
+    // before-image, including edits that touched the same file repeatedly.
+    for id in ids {
+        let snap = load(app, &id, root)?;
+        if snap.turn.as_deref() != Some(turn) {
+            return Err(invalid());
+        }
+        for entry in snap.files {
+            if let Some(first) = files.get_mut(&entry.path) {
+                if first.digest != digest(&entry.before) {
+                    return Err(conflict(&entry.path));
+                }
+                first.digest = entry.digest;
+            } else {
+                files.insert(entry.path.clone(), entry);
+            }
+        }
+    }
+    let files = files.into_values().filter(|e| digest(&e.before) != e.digest).collect();
+    Ok(Snapshot {
+        root: root.into(),
+        files,
+        turn: Some(turn.into()),
+    })
+}
+
+fn preview(changes: &[Change]) -> String {
+    let mut diff = String::from("Preview only. Native file changes, excluding shell and chat history.\n");
+    for change in changes {
+        let name = change.path.display().to_string();
+        let old = change
+            .before
+            .as_deref()
+            .unwrap_or("")
+            .split_inclusive('\n')
+            .collect::<Vec<_>>();
+        let new = change
+            .after
+            .as_deref()
+            .unwrap_or("")
+            .split_inclusive('\n')
+            .collect::<Vec<_>>();
+        let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let end = old[start..]
+            .iter()
+            .rev()
+            .zip(new[start..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let a = &old[start..old.len() - end];
+        let b = &new[start..new.len() - end];
+        diff.push_str(&format!(
+            "--- {}\n+++ {}\n@@ -{},{} +{},{} @@\n",
+            if change.before.is_some() { &name } else { "/dev/null" },
+            if change.after.is_some() { &name } else { "/dev/null" },
+            start + usize::from(!a.is_empty()),
+            a.len(),
+            start + usize::from(!b.is_empty()),
+            b.len()
+        ));
+        for (mark, lines) in [('-', a), ('+', b)] {
+            for line in lines {
+                diff.push(mark);
+                diff.push_str(line);
+                if !line.ends_with('\n') {
+                    diff.push_str("\n\\ No newline at end of file\n");
+                }
+            }
+        }
+    }
+    diff
+}
+
+pub(super) fn revert(app: &App, args: &Settings) -> Result<ToolResult> {
     let root = app.cwd().canonicalize()?;
-    let Some(id) = id else {
+    if !args.contains_key("id") && !args.contains_key("turn_id") {
+        if args.contains_key("preview") {
+            return Err(invalid());
+        }
         let mut entries = Vec::new();
         for entry in fs::read_dir(store::directory(app, "snapshots")?)?.flatten() {
             if entry.file_type()?.is_file() {
@@ -174,7 +317,8 @@ pub(super) fn revert(app: &App, id: Option<&str>) -> Result<ToolResult> {
                     .map(|f| f.path.to_string_lossy())
                     .collect::<Vec<_>>()
                     .join(", ");
-                list.push(format!("{} {names}", path.file_name().unwrap().to_string_lossy()));
+                let turn = snapshot.turn.map(|t| format!(" turn_id={t}")).unwrap_or_default();
+                list.push(format!("{}{turn} {names}", path.file_name().unwrap().to_string_lossy()));
             }
         }
         if list.is_empty() {
@@ -182,7 +326,13 @@ pub(super) fn revert(app: &App, id: Option<&str>) -> Result<ToolResult> {
         }
         return Ok(ToolResult::text(list.join("\n")));
     };
-    let snapshot = load(app, id, &root)?;
+    if args.get("preview").is_some_and(|v| !v.is_boolean()) {
+        return Err(invalid());
+    }
+    let snapshot = target(app, args, &root)?;
+    if snapshot.files.is_empty() {
+        return Ok(ToolResult::text("No net file changes in this turn."));
+    }
     let mut changes = Vec::new();
     for entry in snapshot.files {
         let path = files::resolve(app, &entry.path)?;
@@ -196,5 +346,8 @@ pub(super) fn revert(app: &App, id: Option<&str>) -> Result<ToolResult> {
             after: entry.before,
         });
     }
-    apply(app, changes)
+    if args.get("preview").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Ok(ToolResult::text(preview(&changes)));
+    }
+    commit(app, changes, None)
 }

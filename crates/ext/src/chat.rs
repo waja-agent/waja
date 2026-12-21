@@ -552,7 +552,7 @@ fn seconds(time: SystemTime) -> i64 {
 }
 
 /// The names of the folders in `chats` that are valid chat ids, sorted.
-fn folders(app: &App) -> Vec<String> {
+pub(crate) fn folders(app: &App) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(app.home().join("chats"))
         .into_iter()
         .flatten()

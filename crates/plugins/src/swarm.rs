@@ -128,6 +128,10 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
         state.revising.set(text.starts_with(review::REPAIR));
         return Ok(());
     }
+    // Static teams start before the model's tool list is built.
+    if crate::turns::planning(app) {
+        return Ok(());
+    }
     let Some(plan) = plan::parse(text)? else { return Ok(()) };
     let cwd = app.cwd();
     let repo = if plan.tree == "shared" {
@@ -331,6 +335,7 @@ struct Work<'a> {
     task: &'a str,
     step: u64,
     review: review::Review,
+    receipt: agent::jobs::Worker,
     required: usize,
     reached: usize,
     completed: usize,
@@ -403,6 +408,7 @@ impl Team {
                     task,
                     step: step.id,
                     review: review::Review::default(),
+                    receipt: agent::jobs::Worker::start(app, role),
                     required: job.required,
                     reached: depth,
                     completed: depth,
@@ -410,6 +416,9 @@ impl Team {
                 self.progress(app, &work, "start", None, None);
                 let result = self.run(app, &mut work, slot).await;
                 let ok = result.is_ok();
+                if !matches!(result, Err(Error::Interrupted { .. })) {
+                    work.receipt.finish(ok);
+                }
                 let report = result.unwrap_or_else(|error| match error {
                     Error::Interrupted { partial } => {
                         step.mark_stopped();
@@ -600,6 +609,7 @@ impl Team {
             }
             match decode_from(&line).map_err(Error::Runtime)? {
                 FromWaja::Session { id, protocol: 2, .. } if session.is_none() => {
+                    work.receipt.attach(&id);
                     session = Some(id);
                     self.progress(app, work, "model", None, None);
                     let scope = if self.repo.is_some() {

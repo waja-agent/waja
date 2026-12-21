@@ -14,8 +14,9 @@ use waja_util::fs::write_atomic;
 use waja_util::hash::sha256_hex;
 use waja_util::{Error, Result};
 
+use super::jobs::Jobs;
 use super::{message, messages, role, sections, state, system_prompt};
-use crate::{chat, llm, terminal};
+use crate::{chat, llm};
 
 const FILE: &str = "context-summary.json";
 const FALLBACK: u64 = 32_768;
@@ -68,6 +69,8 @@ struct Checkpoint {
     marks: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     manual: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Jobs::empty")]
+    jobs: Jobs,
     #[serde(skip)]
     system: String,
 }
@@ -143,12 +146,9 @@ impl Checkpoint {
 
 /// Only the provider view gets per-request guidance, never the transcript
 /// or the checkpoint. Model switches take effect even after restoring a chat.
-pub(super) fn prompt(app: &App, guidance: &str, reminder: Option<&str>) -> llm::Messages {
+pub(super) fn prompt(app: &App, tools: &[Value], guidance: &str, reminder: Option<&str>) -> llm::Messages {
     let all = messages(app);
     let saved = active(app);
-    if saved.is_none() && guidance.is_empty() && reminder.is_none() {
-        return all;
-    }
     let mut projected = {
         let rows = all.borrow();
         saved.as_ref().map_or_else(|| rows.clone(), |c| c.project(&rows))
@@ -156,18 +156,14 @@ pub(super) fn prompt(app: &App, guidance: &str, reminder: Option<&str>) -> llm::
     if let Some(first) = projected.first_mut().filter(|m| role(m) == "system")
         && let Some(Value::String(text)) = first.get_mut("content")
     {
+        super::profile::project(text, tools);
         text.push_str(guidance);
     }
-    if saved.is_some() {
-        let jobs = terminal::background(app);
-        if !jobs.is_empty() {
-            projected.push(message(
-                "user",
-                json!(format!(
-                    "[system] Background terminal sessions awaiting results: {jobs:?}"
-                )),
-            ));
-        }
+    super::profile::after_plan(&mut projected, tools);
+    if let Some(checkpoint) = &saved
+        && let Some(note) = Jobs::current(app, Some(&checkpoint.jobs)).notice()
+    {
+        projected.insert(2, message("user", json!(note)));
     }
     if let Some(text) = reminder {
         projected.push(message("user", json!(text)));
@@ -216,8 +212,11 @@ pub(super) struct Budget {
 }
 
 impl Budget {
-    pub(super) async fn new(app: &App, tools: &[Value]) -> Self {
+    pub(super) async fn new(app: &App, tools: &mut [Value]) -> Self {
         let current = llm::current(app).ok();
+        if let Some((provider, model)) = &current {
+            super::profile::prepare_tools(&provider.name, model, tools);
+        }
         let settings = config::load(app).unwrap_or_default();
         let percent = current
             .as_ref()
@@ -292,7 +291,9 @@ impl Budget {
     }
 
     pub(super) fn guidance(&self, app: &App, tools: &[Value]) -> Result<String> {
-        super::profile::guidance(app, &self.identity.0, &self.identity.1, tools)
+        let mut text = super::profile::guidance(app, &self.identity.0, &self.identity.1)?;
+        text.push_str(&super::profile::tool_guidance(app, tools));
+        Ok(text)
     }
 
     pub(super) fn reserve(&mut self, bytes: usize) {
@@ -467,6 +468,7 @@ impl Budget {
             fingerprint: fingerprint(&all.borrow()[..before])?,
             marks,
             manual: requested,
+            jobs: Jobs::current(app, previous.map(|c| &c.jobs)),
         };
         let previous_size = previous.map_or(0, |p| size(&recap(&p.summary)));
         let removed = previous_size
@@ -515,7 +517,7 @@ pub async fn manual(app: &App) -> Result<()> {
     let Some(cut) = end else {
         return state(app, UNCHANGED);
     };
-    let budget = Budget::new(app, &[]).await;
+    let budget = Budget::new(app, &mut []).await;
     budget.run(app, saved.as_deref(), cut, true).await.map(|_| ())
 }
 

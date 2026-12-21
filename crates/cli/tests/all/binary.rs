@@ -1194,7 +1194,7 @@ fn swarm_rejected_leaf_blocks_a_required_chain_even_when_parent_claims_success()
 }
 
 #[test]
-fn composer_delivers_files_and_modes_with_no_plan_tools() {
+fn composer_delivers_files_and_modes_with_only_scoped_plan_readers() {
     use serde_json::json;
     let machine = Machine::new();
     let (url, requests) = scripted(
@@ -1237,7 +1237,16 @@ fn composer_delivers_files_and_modes_with_no_plan_tools() {
     assert_eq!(all[0]["service_tier"], "priority");
     assert_eq!(all[1]["model"], "m1");
     assert!(all[1].get("reasoning_effort").is_none() && all[1].get("service_tier").is_none());
-    assert!(all[0]["tools"].as_array().is_none_or(Vec::is_empty));
+    let names = |index: usize| {
+        all[index]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["function"]["name"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(0), ["read", "glob", "grep"]);
+    assert!(names(3).contains(&"write"));
     let parts = all[0]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
     assert!(
         parts.contains("ทดสอบแนบเนื้อหา")
@@ -2211,4 +2220,95 @@ fn unattended_auto_declines_an_explicit_ask_and_continues_the_same_job() {
     };
     assert!(result(1).contains("without prompts"), "{}", result(1));
     assert!(result(2).contains("2 บันทึก.txt"), "{}", result(2));
+}
+
+#[test]
+fn auto_plan_filters_tools_and_guidance_even_for_team_requests_after_compaction() {
+    use serde_json::json;
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    let machine = Machine::new();
+    let (url, requests) = scripted(vec![
+        chat_text("build").body,
+        chat_text(&handoff("earlier")).body,
+        chat_tool_calls(&[
+            ("w", "write", r#"{"path":"forbidden","content":"no"}"#),
+            ("s", "terminal", r#"{"command":"touch forbidden"}"#),
+            (
+                "e",
+                "execute",
+                r#"{"steps":[{"as":"x","tool":"write","args":{"path":"forbidden","content":"no"}}]}"#,
+            ),
+            ("d", "delegate", r#"{"agent":"Analyst","task":"change a file"}"#),
+            ("r", "read", r#"{"path":"note"}"#),
+        ])
+        .body,
+        chat_text("plan").body,
+        chat_text("back").body,
+    ]);
+    configure(&machine, &url);
+    std::fs::write(machine.root().join("note"), "evidence").unwrap();
+    let mut cmd = machine.waja(&os(&["--isolated", "pipe", "2", "approve=auto"]));
+    cmd.current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .env("WAJA_APP_BROWSER", "1")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(cmd);
+    session_id(front.next());
+    compact_turn(&mut front, 1, &"long material ".repeat(500), 64000);
+    front.send(r#"{"compact":{"context_window":64000}}"#);
+    assert_eq!(compact_result(&mut front), ["running", "compaction", "completed"]);
+    front.send(&json!({"message":{"id":2,"text":"@team Sequential Analyst worktree=shared\ninspect note","mode":"plan","questions":true}}).to_string());
+    loop {
+        match front.next().unwrap() {
+            FromWaja::Done {} => break,
+            FromWaja::Error { text } => panic!("{text}"),
+            FromWaja::Ask(_) | FromWaja::Agent(_) => panic!("plan must not launch workers or prompt for changes"),
+            _ => {}
+        }
+    }
+    compact_turn(&mut front, 3, "build", 64000);
+    assert_eq!(front.close().0, Some(0));
+    assert!(!machine.root().join("forbidden").exists());
+    let sent: Vec<_> = requests.try_iter().collect();
+    assert_eq!(sent.len(), 5);
+    for i in [0, 2, 3, 4] {
+        let plan = matches!(i, 2 | 3);
+        let transition = sent[i]["messages"].to_string().contains("The previous Plan turn ended");
+        assert_eq!(transition, i == 4);
+        let prompt = sent[i]["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("Use glob"));
+        for hint in [
+            "Use memory and revert",
+            "<presence>",
+            "<terminal_sessions>",
+            "<web_preview>",
+            "Use execute",
+            "session_search",
+            "read_output",
+        ] {
+            assert_eq!(prompt.contains(hint), !plan, "{hint} in request {i}");
+        }
+        if plan {
+            let names = sent[i]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["function"]["name"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(names, ["read", "glob", "grep", "ask_user"]);
+        }
+    }
+    let results = sent[3]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 5);
+    assert!(
+        results[..4]
+            .iter()
+            .all(|m| m["content"].as_str().unwrap().contains("Unknown tool"))
+    );
+    assert!(results[4]["content"].as_str().unwrap().contains("evidence"));
 }

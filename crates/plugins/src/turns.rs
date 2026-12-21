@@ -100,9 +100,7 @@ impl Message {
         }
         let instruction = match mode {
             Mode::Build | Mode::Goal => None,
-            Mode::Plan => Some(
-                "Plan mode for this request. Provide a concrete plan, constraints, risks and verification steps. Do not execute changes. Ask for missing information if needed.",
-            ),
+            Mode::Plan => Some(agent::PLAN_INSTRUCTION),
         };
         if let Some(text) = instruction {
             beside.push(json!({"type":"text","text":text}));
@@ -146,6 +144,10 @@ pub(crate) fn options(app: &App) -> Compose {
         .as_ref()
         .map(|t| t.options.clone())
         .unwrap_or_default()
+}
+
+pub(crate) fn planning(app: &App) -> bool {
+    options(app).mode == Mode::Plan || gate::planning(app)
 }
 
 fn reports(name: &str) -> bool {
@@ -319,11 +321,15 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
     });
     setup.after(&tools::LIST_TOOLS, LAST, |app, call| {
         let Some(tools) = call.result.as_mut() else { return Ok(()) };
-        if options(app).mode == Mode::Plan {
-            tools.retain(|t| matches!(t.name.as_str(), "delegate" | "delegate_many"));
+        let plan = planning(app);
+        if plan {
+            // A host Plan policy on Build/Goal still permits terminal reads
+            // through the shell gate. A Plan message never exposes a shell.
+            let shell = options(app).mode != Mode::Plan;
+            tools.retain(|tool| tools::plan_reader(tool) || (shell && tool.name == "terminal"));
         }
         if serving(app) && !chat::meta(app).contains_key("parent_chat") {
-            if options(app).mode != Mode::Plan && app.env("WAJA_APP_BROWSER").as_deref()==Some("1") {
+            if !plan && app.env("WAJA_APP_BROWSER").as_deref()==Some("1") {
                 tools.push(crate::browser::tool());
             }
             if options(app).questions && gate::can_prompt(app) {

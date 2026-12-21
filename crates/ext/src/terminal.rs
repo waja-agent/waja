@@ -53,6 +53,7 @@ pub(crate) struct Session {
     storage_scan: Cell<bool>,
     /// Whether the agent was promised a message when what runs here ends.
     pub(crate) background: Cell<bool>,
+    pub(crate) job_id: RefCell<String>,
     /// What was last run here, and when it started.
     command: RefCell<String>,
     since: Cell<Instant>,
@@ -288,6 +289,7 @@ fn create(app: &App) -> Result<Session> {
         waiting: Cell::new(false),
         storage_scan: Cell::new(false),
         background: Cell::new(false),
+        job_id: RefCell::new(String::new()),
         command: RefCell::new(String::new()),
         since: Cell::new(Instant::now()),
     })
@@ -388,6 +390,7 @@ async fn call(
     }
     if !command.is_empty() {
         shell.run(&command)?;
+        session.job_id.replace(waja_util::id::random_hex(8));
         session.storage_scan.set(flag(args, STORAGE_SCAN));
     } else if !input.is_empty() {
         // "\n" is Enter alone, also when a model writes the two characters

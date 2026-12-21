@@ -6,6 +6,7 @@
 
 pub mod compaction;
 pub mod goal;
+pub mod jobs;
 mod profile;
 
 use std::cell::{Cell, RefCell};
@@ -33,6 +34,8 @@ use crate::{chat, commands, input, session, tools};
 
 /// Replies in a row that may break off and are asked for again.
 pub const CUTS: u32 = 3;
+/// Appended as a separate content part by the composer, scoped to one request.
+pub const PLAN_INSTRUCTION: &str = "Plan mode for this request only. For implementation tasks provide a concrete plan, constraints, risks and verification steps. Answer direct questions in the requested format. Inspect files only when needed and allowed. Do not execute changes or delegate.";
 /// What the conversation is told of a reload.
 pub const RELOADED: &str = "Waja was reloaded: extensions, skills, context files and settings are read again";
 /// A section that changed, with `{name}` for its name; the section follows it.
@@ -82,6 +85,7 @@ struct State {
 
 fn setup(setup: &mut Setup) -> Result<()> {
     goal::setup(setup);
+    jobs::setup(setup);
     core_commands::register(
         setup,
         Command {
@@ -390,7 +394,11 @@ pub async fn turn(app: &App, text: &str) -> Result<()> {
             }
             work(app, move |app| {
                 let goal = goal::Goal::begin(app, &text, from);
-                Box::pin(async move { respond(app, goal?).await })
+                Box::pin(async move {
+                    tools::FILE_TURN
+                        .scope(waja_util::id::random_hex(12), respond(app, goal?))
+                        .await
+                })
             })
             .await
         })
@@ -492,8 +500,8 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         if goal.is_some() {
             goal::Goal::check(app)?;
         }
-        let schemas = tools::schemas(app)?;
-        let mut budget = compaction::Budget::new(app, &schemas).await;
+        let mut schemas = tools::schemas(app)?;
+        let mut budget = compaction::Budget::new(app, &mut schemas).await;
         let guidance = budget.guidance(app, &schemas)?;
         let reminder = goal.as_ref().map(|g| g.reminder(app)).transpose()?;
         budget.reserve(guidance.len() + reminder.as_ref().map_or(0, String::len));
@@ -515,7 +523,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
                 failure.keep(stream(&app, text));
             })
         };
-        let prompt = compaction::prompt(app, &guidance, reminder.as_deref());
+        let prompt = compaction::prompt(app, &schemas, &guidance, reminder.as_deref());
         let asked = llm::complete(app, prompt, Some(sink), schemas).await;
         let asked = match failure.take() {
             Some(error) => Err(error),

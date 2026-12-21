@@ -39,6 +39,16 @@ fn litellm_keeps_alias_and_receives_the_qwen4_profile() {
     run(answer(&t.app, "hello"));
     let body = t.model.requests()[0].body.clone().unwrap();
     assert_eq!(body["model"], "agilis-1");
+    let terminal = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "terminal")
+        .unwrap();
+    let required = terminal["function"]["parameters"]["required"].as_array().unwrap();
+    for name in ["session", "background"] {
+        assert!(required.contains(&json!(name)));
+    }
     let prompt = body["messages"][0]["content"].to_string();
     assert!(
         prompt.contains("Follow the tool schema exactly") && prompt.contains("Qwen4 via LiteLLM"),
@@ -447,4 +457,250 @@ fn trusted_subdirectories_cannot_import_symlinked_rules_or_oversized_files() {
             );
         }
     });
+}
+
+#[test]
+fn session_lookup_is_project_scoped_and_only_returns_visible_conversation() {
+    let t = start(vec![], json!({}), None);
+    let app = &t.app;
+    let elsewhere = app.cwd().join("other");
+    fs::create_dir(&elsewhere).unwrap();
+    for name in ["local", "elsewhere", "child", "mixed", "link"] {
+        let mut meta = chat::fresh(app, name);
+        if name == "elsewhere" {
+            meta.insert("cwd".into(), json!(elsewhere));
+        }
+        if name == "child" {
+            meta.insert("parent_chat".into(), json!("local"));
+        }
+        chat::write_meta(app, &meta).unwrap();
+        let path = chat::folder(app, name).unwrap().join("messages.jsonl");
+        if name == "link" {
+            symlink(chat::folder(app, "local").unwrap().join("messages.jsonl"), path).unwrap();
+            continue;
+        }
+        let mut rows = vec![
+            json!({"role":"system","content":"system jewel"}),
+            json!({"role":"user","content":[{"type":"text","text":"รหัส Jewel 64"},{"type":"text","text":"attached jewel"}]}),
+            json!({"role":"assistant","content":"answer jewel","reasoning_content":"private jewel"}),
+            json!({"role":"tool","content":"tool jewel"}),
+            json!({"role":"user","content":"jewel password=avoid"}),
+            json!({"role":"assistant","content":"jewel","tool_calls":[{"function":{"name":"private"}}]}),
+        ];
+        if name == "mixed" {
+            rows.push(json!({"role":"user","content":"The <cwd> section of your system prompt changed."}));
+        }
+        fs::write(path, rows.iter().map(chat::line).collect::<String>()).unwrap();
+    }
+    run(async {
+        let hits = call(app, "session_search", json!({"query":"JEWEL"})).await;
+        let hits: Value = serde_json::from_str(&hits).unwrap();
+        assert_eq!(hits["matches"].as_array().unwrap().len(), 2, "{hits}");
+        assert_eq!(hits["matches"][0]["chat_id"], "local");
+        assert_eq!(hits["matches"][0]["message"], 2);
+        assert_eq!(hits["matches"][0]["excerpt"], "รหัส Jewel 64");
+        let read = |id: &'static str, n| call(app, "session_read", json!({"chat_id":id,"message":n}));
+        let body = read("local", 3).await;
+        assert!(body.contains("answer jewel") && !body.contains("private"));
+        for n in [1, 4, 5, 6] {
+            assert!(read("local", n).await.starts_with("Error:"));
+        }
+        for id in ["elsewhere", "link", "child", "mixed", "../local", ""] {
+            assert!(read(id, 2).await.starts_with("Error:"), "{id}");
+        }
+    });
+}
+
+#[test]
+fn typed_steps_project_json_and_fail_before_a_dependent_write() {
+    let t = start(vec![], json!({}), None);
+    let app = &t.app;
+    fs::write(
+        app.cwd().join("version.json"),
+        r#"{"release":{"codes":["jade"],"revision":72}}"#,
+    )
+    .unwrap();
+    let file = app.cwd().join("chosen");
+    run(async {
+        let program = json!({
+            "steps":[
+                {"as":"paths","tool":"glob","format":"lines","args":{"pattern":"*.json"}},
+                {"as":"cfg","tool":"read","format":"json","args":{"path":{"$ref":"paths","path":[0],"type":"string"}}},
+                {"as":"save","tool":"write","args":{"path":"chosen","content":{"$ref":"cfg","path":["release","codes",0],"type":"string"}}}
+            ],
+            "output":{"revision":{"$ref":"cfg","path":["release","revision"],"type":"integer"}}
+        });
+        for bad in [
+            json!({"$ref":"cfg","path":["missing"]}),
+            json!({"$ref":"cfg","path":["release","revision"],"type":"string"}),
+            json!({"$ref":"later"}),
+            json!({"$ref":"cfg","type":"invalid"}),
+        ] {
+            let mut changed = program.clone();
+            changed["output"]["revision"] = bad;
+            let result = call(app, "execute", changed).await;
+            assert!(result.starts_with("Error:"), "{result}");
+            assert!(!file.exists());
+        }
+        let result = call(app, "execute", program).await;
+        assert_eq!(result, r#"{"revision":72}"#);
+        assert_eq!(fs::read_to_string(file).unwrap(), "jade");
+    });
+}
+
+#[test]
+fn auto_checks_the_resolved_write_and_its_json_source_independently() {
+    let program = json!({"steps":[
+        {"as":"cfg","tool":"read","format":"json","args":{"path":"meta.json"}},
+        {"as":"save","tool":"write","args":{"path":"chosen","content":{"$ref":"cfg","path":["code"],"type":"string"}}}
+    ]});
+    for (verdict, ok) in [("ALLOW", true), ("ASK", false)] {
+        let t = start(
+            vec![
+                chat_tool_calls(&[("program", "execute", &program.to_string())]),
+                chat_text(verdict),
+                chat_text("done"),
+            ],
+            json!({}),
+            None,
+        );
+        let app = &t.app;
+        gate::configure(
+            app,
+            Permissions {
+                mode: PermissionMode::Auto,
+                ..Default::default()
+            },
+        );
+        fs::write(app.cwd().join("meta.json"), r#"{"code":"jade","unused":"unselected"}"#).unwrap();
+        run(answer(app, "Use execute to write the code from meta.json to chosen"));
+        assert_eq!(app.cwd().join("chosen").is_file(), ok);
+        let requests = t.model.requests();
+        let body = requests[1].body.as_ref().unwrap();
+        let input = body["messages"][1]["content"].as_str().unwrap();
+        let proposal: Value = serde_json::from_str(input).unwrap();
+        assert_eq!(proposal["tool"], "write");
+        assert_eq!(proposal["arguments"]["content"], "jade");
+        let source = &proposal["execute_step"]["resolved_arguments"]["content"];
+        assert_eq!(source["source"]["path"], "meta.json");
+        assert_eq!(source["selection"]["path"], json!(["code"]));
+        assert!(!input.contains("unselected"));
+        assert!(
+            !requests[2]
+                .body
+                .as_ref()
+                .unwrap()
+                .to_string()
+                .contains("resolved_arguments")
+        );
+    }
+}
+
+#[test]
+fn turn_preview_conflict_and_redo_after_resume() {
+    let t = start(
+        vec![
+            chat_tool_calls(&[("first", "edit", r#"{"path":"a","old_text":"red","new_text":"green"}"#)]),
+            chat_tool_calls(&[
+                ("second", "edit", r#"{"path":"a","old_text":"green","new_text":"blue"}"#),
+                ("last", "write", r#"{"path":"b","content":"extra"}"#),
+            ]),
+            chat_text("done"),
+        ],
+        json!({}),
+        None,
+    );
+    let app = &t.app;
+    chat::new(app, "").unwrap();
+    chat::save(app).unwrap();
+    let a = app.cwd().join("a");
+    let b = app.cwd().join("b");
+    fs::write(&a, "red\n").unwrap();
+    run(async {
+        answer(app, "change files").await;
+        let other = beside(&t, &TABLE, &[]);
+        chat::load(&other, &chat::open_id(app).unwrap(), false).unwrap();
+        gate::configure(
+            &other,
+            Permissions {
+                mode: PermissionMode::Auto,
+                ..Default::default()
+            },
+        );
+        let list = call(&other, "revert", json!({})).await;
+        let ids: Vec<_> = list
+            .split_whitespace()
+            .filter_map(|s| s.strip_prefix("turn_id="))
+            .collect();
+        assert_eq!(ids.len(), 3, "{list}");
+        let turn = ids[0];
+        assert!(ids.iter().all(|v| *v == turn));
+        let preview = call(&other, "revert", json!({"turn_id":turn,"id":turn,"preview":true})).await;
+        assert!(
+            preview.contains("-blue\n+red\n") && preview.contains("-extra") && !preview.contains("green"),
+            "{preview}"
+        );
+        assert_eq!(fs::read_to_string(&a).unwrap(), "blue\n");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "extra");
+        assert!(
+            call(&other, "revert", json!({"turn_id":turn,"id":turn}))
+                .await
+                .starts_with("Error:")
+        );
+        fs::write(&b, "user").unwrap();
+        let restore = || call(&other, "revert", json!({"turn_id":turn}));
+        assert!(restore().await.contains("Refusing"));
+        assert_eq!(fs::read_to_string(&a).unwrap(), "blue\n");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "user");
+        fs::write(&b, "extra").unwrap();
+        let result = restore().await;
+        assert_eq!(fs::read_to_string(&a).unwrap(), "red\n");
+        assert!(!b.exists());
+        call(&other, "revert", json!({"id":id(&result)})).await;
+        assert_eq!(fs::read_to_string(&a).unwrap(), "blue\n");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "extra");
+    });
+}
+
+#[test]
+fn checkpoint_uses_current_jobs_and_does_not_revive_workers_after_restart() {
+    let summary = "## Objective\n- check\n## Requirements\n- none\n## Decisions\n- none\n## Work State\n### Completed\n- none\n### Active\n- none\n### Blocked\n- none\n## Next Move\n- verify\n## Relevant Files\n- none\n## Important Context\n- none";
+    let t = start(
+        vec![chat_text("ok"), chat_text(summary), chat_text("after")],
+        json!({"context_window":64000}),
+        None,
+    );
+    let app = &t.app;
+    chat::new(app, "").unwrap();
+    chat::save(app).unwrap();
+    run(async {
+        answer(app, &"original request ".repeat(400)).await;
+        let active = agent::jobs::Worker::start(app, "Analyst");
+        active.attach("work123");
+        let done = agent::jobs::Worker::start(app, "Reviewer");
+        done.attach("work456");
+        done.finish(true);
+        agent::compaction::manual(app).await.unwrap();
+        let file = chat::folder(app, "").unwrap().join("context-summary.json");
+        let cp: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(cp["jobs"]["workers"][1]["status"], "running");
+        active.finish(false);
+        answer(app, "current?").await;
+        let body = t.model.requests()[2].body.clone().unwrap();
+        let note = body["messages"][2]["content"].as_str().unwrap();
+        assert!(note.contains("work123") && note.contains("failed") && note.contains("completed"));
+        assert!(!note.contains(cp["jobs"]["workers"][1]["id"].as_str().unwrap()));
+    });
+    let id = chat::open_id(app).unwrap();
+    let resumed = crate::support::again(t, &TABLE, &[], vec![chat_text("resumed")]);
+    chat::load(&resumed.app, &id, false).unwrap();
+    run(answer(&resumed.app, "check again after restart"));
+    let body = resumed.model.requests()[0].body.clone().unwrap();
+    let note = body["messages"][2]["content"].as_str().unwrap();
+    let view: Value = serde_json::from_str(note.lines().last().unwrap()).unwrap();
+    assert_eq!(view["workers"][0]["status"], "completed");
+    assert_eq!(view["workers"][1]["chat_id"], "work123");
+    assert_eq!(view["workers"][1]["status"], "no_longer_active");
+    let original = fs::read_to_string(chat::folder(&resumed.app, "").unwrap().join("messages.jsonl")).unwrap();
+    assert!(!original.contains("Current job status"));
 }

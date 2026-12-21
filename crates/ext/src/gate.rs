@@ -262,6 +262,22 @@ fn automatic_tools(app: &App) -> bool {
     })
 }
 
+pub fn planning(app: &App) -> bool {
+    app.state::<State>()
+        .permissions
+        .borrow()
+        .as_ref()
+        .is_some_and(|p| p.mode == PermissionMode::Plan)
+}
+
+pub(crate) fn auto_notes(app: &App) -> bool {
+    app.state::<State>()
+        .permissions
+        .borrow()
+        .as_ref()
+        .is_some_and(|p| p.mode == PermissionMode::Auto && !p.always_ask)
+}
+
 fn setup(setup: &mut Setup) -> Result<()> {
     status::setup(setup);
     setup.before(&kernel::MESSAGE, -2, |app, call| {
@@ -296,7 +312,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             if !p.always_ask {
                 let policy = match p.mode {
                     _ if p.unrestricted() => "The user authorized unattended commands and file access in this profile, including outside the project. Complete the requested work without asking for approval. This does not authorize unrelated actions. Respect OS protections and report actual errors. An inspection is read-only unless the user requests changes.",
-                    PermissionMode::Auto => "Auto runs requested memory changes and snapshot restores directly. Use memory and revert without asking for confirmation. If a step is blocked or skipped, it did not run. Continue with permitted work without asking for a mode change.",
+                    PermissionMode::Auto => "Auto is active. If a step is blocked or skipped, it did not run. Continue with permitted work without asking for a mode change.",
                     PermissionMode::Bypass => "Full access covers ordinary work in scope. Prefer read-only tools for inspection. Avoid unrelated external paths, sensitive data, destructive changes and opaque scripts. Do not ask the user to approve routine work.",
                     PermissionMode::Manual => "Use known local reads first. Present only necessary changes through the permission system.",
                     PermissionMode::AcceptEdits => "Use simple local edits with literal paths inside working folders. Keep unrelated operations separate.",
@@ -507,7 +523,12 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             // Only the built-ins may use their own note and snapshot checks directly in Auto.
             "memory" | "revert" if automatic => return Ok(()),
             "memory" if args.get("action").and_then(|v| v.as_str()) != Some("list") => Some(Reason::Critical),
-            "revert" if args.contains_key("id") => Some(Reason::Critical),
+            "revert"
+                if (args.contains_key("id") || args.contains_key("turn_id"))
+                    && args.get("preview").and_then(serde_json::Value::as_bool) != Some(true) =>
+            {
+                Some(Reason::Critical)
+            }
             "patch"
                 if string(args, "patch")
                     .lines()
@@ -515,7 +536,11 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             {
                 Some(Reason::Critical)
             }
-            "read" | "glob" | "grep" | "read_output" | "memory" | "revert" if approve == Approve::Changes => None,
+            "read" | "glob" | "grep" | "read_output" | "session_search" | "session_read" | "memory" | "revert"
+                if approve == Approve::Changes =>
+            {
+                None
+            }
             _ => judge(approve, tool, args, &place),
         }
     } else {

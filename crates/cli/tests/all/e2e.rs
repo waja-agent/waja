@@ -139,7 +139,15 @@ fn a_turn_with_several_tool_calls_runs_end_to_end_and_resumes() {
     assert_eq!(out[0], json!({"session": id}));
     assert_eq!(out.last(), Some(&json!({"done": true})));
     let messages = sent(&t, 0);
-    assert_eq!(messages[..8], saved[..]);
+    assert_eq!(messages[0], third[0]);
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with(saved[0]["content"].as_str().unwrap())
+    );
+    assert!(!saved[0]["content"].as_str().unwrap().contains("<tool_guidance>"));
+    assert_eq!(messages[1..8], saved[1..]);
     assert_eq!(messages[8]["role"], "user");
     assert!(messages[8]["content"].to_string().contains("again"), "{}", messages[8]);
     assert_eq!(messages.len(), 9);

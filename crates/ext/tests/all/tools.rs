@@ -200,7 +200,7 @@ fn an_unknown_tool_and_broken_arguments_are_answered_not_raised() {
         let result = tools::run(&t.app, call("nope", "")).await.unwrap();
         assert_eq!(
             result,
-            "Error: Unknown tool 'nope'. The tools are: terminal, shout, read, glob, grep, write, edit, patch, revert, read_output, memory, execute"
+            "Error: Unknown tool 'nope'. The tools are: terminal, shout, read, glob, grep, write, edit, patch, revert, read_output, memory, session_search, session_read, execute"
         );
         let started = t.app.state::<Log>().started.borrow().clone();
         assert_eq!(started, vec![("nope".to_string(), String::new())]);
@@ -288,6 +288,8 @@ fn a_tool_registered_twice_keeps_its_place_and_runs_the_second() {
             "revert",
             "read_output",
             "memory",
+            "session_search",
+            "session_read",
             "execute"
         ]
     ); // the bundled terminal first

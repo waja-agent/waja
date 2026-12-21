@@ -48,9 +48,7 @@ pub(super) fn arguments(tool: &Tool, raw: &Value) -> Result<(Settings, bool)> {
     };
     // Existing extensions own their validation. Provider-only required fields
     // (such as progress on delegate) can legitimately be absent at runtime.
-    let native = super::BUILTINS
-        .iter()
-        .any(|t| t.name == tool.name && std::ptr::fn_addr_eq(t.run, tool.run));
+    let native = super::builtin(tool);
     if !native && tool.name != "terminal" {
         return Ok((args, changed));
     }
@@ -112,6 +110,17 @@ pub(super) fn arguments(tool: &Tool, raw: &Value) -> Result<(Settings, bool)> {
         if output.insert(key.clone(), value).is_some() {
             return Err(Error::Runtime(format!("Conflicting arguments for {key}")));
         }
+    }
+    // Some gateways repeat the turn id in both optional fields. Only
+    // normalize identical values for a read-only preview, never a restore.
+    if native
+        && tool.name == "revert"
+        && output.get("preview") == Some(&Value::Bool(true))
+        && output.contains_key("turn_id")
+        && output.get("id") == output.get("turn_id")
+    {
+        output.remove("id");
+        changed = true;
     }
     if native && let Some(required) = tool.parameters["required"].as_array() {
         for key in required.iter().filter_map(Value::as_str) {
