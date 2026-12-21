@@ -337,11 +337,11 @@ pub fn stand(app: &AppHandle<Screen>) {
 
 /// The app cannot be used. The window says why, and there is no island.
 pub fn unfit(app: &AppHandle<Screen>, why: Unfit) {
-    app.update(|s, _| {
+    app.update(|s, tx| {
         if let Some((_, glass)) = glass(s) {
             glass.island.update(|s, _| s.unavailable = true);
             glass.desk.note("unfit");
-            glass.window();
+            glass.window(tx);
         }
         s.unfit = Some(why);
     });
@@ -408,7 +408,7 @@ fn tell(app: &AppHandle<Screen>) -> island::Tell {
         }),
         Told::Grown => with(&app, |_, glass, tx| glass.grown(tx)),
         Told::Covered => with(&app, |_, glass, _| glass.app.close()),
-        Told::Settled => with(&app, |_, glass, _| glass.settled()),
+        Told::Settled => with(&app, |_, glass, tx| glass.settled(tx)),
     })
 }
 
@@ -553,7 +553,7 @@ impl Glass {
 
     fn does(&mut self, all: Vec<Do>, tx: &mut Tx) {
         if all.contains(&Do::Window) {
-            self.window(); // before the island folds, so that it grows as it is now
+            self.window(tx); // before the island folds, so that it grows as it is now
         }
         for what in all {
             self.does_one(what, tx);
@@ -724,9 +724,9 @@ impl Glass {
     // ---- the window ----
 
     /// The window is wanted. One that is open comes to the front; else the island becomes it.
-    fn window(&mut self) {
+    fn window(&mut self, tx: &mut Tx) {
         match self.way {
-            Way::Opens => self.open(), // they do not want to wait for it
+            Way::Opens => self.open(tx), // they do not want to wait for it
             Way::Folds { .. } => self.way = Way::Folds { again: true },
             Way::Apart if self.app.is_visible() => self.app.open(),
             Way::Apart => {
@@ -740,18 +740,19 @@ impl Glass {
                         self.way = Way::Opens;
                         self.covers_screen(move |s, screen, tx| s.opens(window, screen, tx));
                     }
-                    _ => self.open(),
+                    _ => self.open(tx),
                 }
             }
         }
     }
 
     /// Opens it where it belongs, with its icon in the Dock.
-    fn open(&self) {
-        if let Some([x, y, width, height]) = self.kept.window.map(|sides| sides.map(|side| side as f32)) {
-            // on the first screen a place counts for the desk of all of them
-            let at = OverlayPlacement::Rect { x, y, width, height };
-            self.app.place(DisplayTarget::Primary, at);
+    fn open(&self, tx: &mut Tx) {
+        if let Some(frame) = self.kept.window {
+            // Restore once in global logical points. Rune reapplies a persistent
+            // display placement on scale changes, undoing a drag across monitors.
+            tx.instant();
+            tx.set_window_frame(frame.map(|side| side as f32));
         }
         self.app.set_dock_icon(true);
         self.app.open();
@@ -790,7 +791,7 @@ impl Glass {
             return; // the app ends
         }
         let island = self.island.clone();
-        self.open();
+        self.open(tx);
         tx.after_presented(move |_: &mut Screen, _, _| island.update(|s, _| s.uncover()));
     }
 
@@ -807,7 +808,7 @@ impl Glass {
     }
 
     /// The shape is gone.
-    fn settled(&mut self) {
+    fn settled(&mut self, tx: &mut Tx) {
         let way = std::mem::replace(&mut self.way, Way::Apart);
         if !self.good {
             return; // the app ends
@@ -816,7 +817,7 @@ impl Glass {
         self.island.after_presented(|s, _, tx| s.look(tx)); // the pointer did not count meanwhile
         self.keep();
         if way == (Way::Folds { again: true }) {
-            self.window();
+            self.window(tx);
         }
     }
 

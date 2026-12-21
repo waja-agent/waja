@@ -810,6 +810,38 @@ fn frame_of(value: &Value) -> [f64; 4] {
     serde_json::from_value(value.clone()).unwrap()
 }
 
+#[test]
+fn reopening_uses_the_screen_with_most_of_the_title_bar_in_global_points() {
+    let built_in = screen(1, 0., true);
+    let external = Screen {
+        display: 2,
+        bounds: [1470., 0., 1920., 1080.],
+        work: [1470., 30., 1920., 1050.],
+        main: false,
+        notch: None,
+    };
+    let island = Place {
+        display: 1,
+        center_x: 735.,
+        notch: None,
+    };
+    let spanning = [1350., 60., 1580., 940.];
+    for screens in [
+        [built_in.clone(), external.clone()],
+        [external.clone(), built_in.clone()],
+    ] {
+        assert_eq!(frame(Some(spanning), &screens, &island), spanning);
+    }
+    let upper_left = Screen {
+        bounds: [-1920., -1080., 1920., 1080.],
+        work: [-1920., -1050., 1920., 1050.],
+        ..external
+    };
+    let saved = [-1760., -980., 1530., 900.];
+    assert_eq!(frame(Some(saved), &[built_in.clone(), upper_left], &island), saved);
+    assert_eq!(frame(Some(saved), &[built_in], &island), [0., 33., 1470., 860.]);
+}
+
 /// What was set and where the window was is there the next time.
 #[test]
 fn the_app_keeps_what_is_new_and_nothing_else() {

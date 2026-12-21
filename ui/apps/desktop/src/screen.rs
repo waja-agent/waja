@@ -53,11 +53,19 @@ pub fn place(screens: &[Screen]) -> Option<Place> {
 /// Where the window opens: where it was, if somebody can take hold of it there. Else it is in the middle
 /// of the screen of the island, as large as it was.
 pub fn frame(kept: Option<Frame>, screens: &[Screen], at: &Place) -> Frame {
-    let held = |[x, y, width, _]: Frame, work: Frame| {
-        let seen = (x + width).min(work[0] + work[2]) - x.max(work[0]);
-        seen >= HOLD && (work[1]..work[1] + work[3] - BAR).contains(&y)
-    };
-    let here = kept.and_then(|kept| screens.iter().find(|screen| held(kept, screen.work)));
+    // A window can straddle two screens. Size it for the one holding more of
+    // its title bar, independently of the order in which displays are listed.
+    let here = kept.and_then(|[x, y, width, _]| {
+        screens
+            .iter()
+            .filter_map(|screen| {
+                let [left, top, wide, high] = screen.work;
+                let seen = (x + width).min(left + wide) - x.max(left);
+                (seen >= HOLD && (top..=top + high - BAR).contains(&y)).then_some((seen, screen))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, screen)| screen)
+    });
     let island = || screens.iter().find(|screen| screen.display == at.display);
     let first = (f64::from(WINDOW.0), f64::from(WINDOW.1));
     let (width, height) = kept.map_or(first, |[.., width, height]| (width, height));
