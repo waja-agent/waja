@@ -1156,3 +1156,29 @@ fn sidebar_drag_restores_flat_chats_and_mixed_pins_separately() {
         assert!(place("chat-p0q8w7e6rt") < place(first));
     }
 }
+
+#[test]
+fn sidebar_drag_in_and_out_of_pinned_survives_a_restart() {
+    let folder = Folder::new();
+    let path = folder.file("settings.json");
+    let drag = |key: &str, dy: f64| {
+        json!([
+            {"t":1.0,"shortcut":"alt+space"},
+            {"t":2.0,"window":ISLAND,"type":"tap","key":"open-app"},
+            {"t":4.0,"window":WINDOW,"type":"drag","key":key,"dy":dy}
+        ])
+    };
+    let mut settings = defaults();
+    settings.sidebar.empty_projects.push("/old/place".into());
+    let script = drag("chat-k3j9x0a1bc", -72.);
+    play(WINDOW, app_with_settings(&folder, settings), &script, 5.);
+    let saved = keep::read(&path, "/home/me/Waja");
+    assert_eq!(saved.sidebar.pins, ["chat-k3j9x0a1bc"]);
+    assert_eq!(saved.sidebar.empty_projects, ["/old/place"]);
+    let again = drag("chat-k3j9x0a1bc", 36.);
+    let reopened = play(WINDOW, app_with_settings(&folder, saved.clone()), &again, 3.5);
+    assert!(reopened.words.contains(&"Pinned".into()));
+    assert!(reopened.keys.contains(&"project-/old/place".into()));
+    play(WINDOW, app_with_settings(&folder, saved), &again, 5.);
+    assert!(keep::read(&path, "/home/me/Waja").sidebar.pins.is_empty());
+}

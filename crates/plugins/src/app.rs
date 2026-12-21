@@ -21,7 +21,7 @@ mod steer;
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
 const USAGE: &str = "It is query chats | chat <id> | models | providers | setup | folder";
-const CHAT_USAGE: &str = "It is chat rename <id> [name], or chat delete <id>";
+const CHAT_USAGE: &str = "It is chat rename <id> [name], chat move <id>, or chat delete <id>";
 const KEY_USAGE: &str = "It is key set <provider>, with the key on piped input";
 /// The most characters of the title that a chat takes from its last input.
 const TITLE: usize = 200;
@@ -52,11 +52,12 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "chat",
-            description: "Change a saved chat: chat rename <id> [name], which is read from piped input when left out, or chat delete <id>",
+            description: "Change a saved chat: chat rename <id> [name], which is read from piped input when left out, chat move <id> to this folder, or chat delete <id>",
             run: chat_command,
             aliases: &[],
             options: &[
                 ("rename", "Give a chat a name"),
+                ("move", "Move a saved chat to the current folder"),
                 ("delete", "Delete a chat with all its folder holds"),
             ],
         },
@@ -105,8 +106,9 @@ fn chat_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
         let (verb, rest) = commands::word(&args);
         let (id, name) = commands::word(rest);
         match (verb, id, name) {
-            ("rename" | "delete", "", _) => return Err(Error::Runtime(CHAT_USAGE.into())),
+            ("rename" | "move" | "delete", "", _) => return Err(Error::Runtime(CHAT_USAGE.into())),
             ("rename", id, name) => rename(app, id, name).await?,
+            ("move", id, "") => move_chat(app, id)?,
             ("delete", id, "") => delete(app, id)?,
             _ => return Err(Error::Runtime(CHAT_USAGE.into())),
         }
@@ -446,6 +448,19 @@ fn checked(name: &str) -> Result<&str> {
         return Ok(name);
     };
     Err(Error::Runtime(why))
+}
+
+/// Only change the working folder for subsequent turns. Keep the transcript and
+/// its timestamp intact, and never write behind a running session's back.
+fn move_chat(app: &App, id: &str) -> Result<()> {
+    if chat::open_id(app).as_deref() == Some(id) {
+        return Err(Error::Runtime(format!("The chat {id} is open here")));
+    }
+    chat::stored(app, id)?;
+    let _lock = session::lock(app, id)?;
+    let mut meta = chat::stored(app, id)?;
+    meta.insert("cwd".into(), app.cwd().to_string_lossy().into_owned().into());
+    chat::write_meta(app, &meta)
 }
 
 /// Deletes a chat with all its folder holds, and nothing that a link in it leads to. Its lock file

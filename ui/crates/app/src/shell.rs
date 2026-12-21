@@ -84,6 +84,7 @@ pub enum Closed {
     ToTerminal,
     /// It is about to be deleted.
     Deleted,
+    Moving,
 }
 
 #[derive(Debug, PartialEq)]
@@ -120,6 +121,8 @@ pub struct Shell {
     /// The fields whose text goes out once `waja` says that it is ready.
     held: Vec<Field>,
     list: Vec<ChatItem>,
+    /// An idle session must release its lock before changing folders.
+    relocating: Option<(String, String)>,
     /// Why something was not done with a chat that is only in the list.
     list_note: Option<String>,
     setup: Option<Setup>,
@@ -168,6 +171,7 @@ impl Shell {
             compose: Default::default(),
             held: vec![],
             list: vec![],
+            relocating: None,
             list_note: None,
             setup: None,
             told: false,
@@ -271,7 +275,9 @@ impl Shell {
     /// Why no message can be sent to the chat, if that is so.
     pub fn closed(&self, slot: Slot) -> Option<Closed> {
         let chat = self.chat(slot)?;
-        if self.leaves(chat) {
+        if chat.id.as_deref().is_some_and(|id| self.moving(id)) {
+            Some(Closed::Moving)
+        } else if self.leaves(chat) {
             Some(Closed::Deleted)
         } else if chat.closes_for(Then::Copy) {
             Some(Closed::ToTerminal)
@@ -503,12 +509,14 @@ impl Shell {
         }
         self.settings.apply_mode(&mut way.permissions);
         way.every = self.settings.every;
+        self.advance_move(&mut way);
         let mut asks = vec![];
         let unsure = self.is_unsure();
         for chat in &mut self.chats {
             // a program would be in the way of the name, and might still find the trust
             let naming = chat.id.as_ref().is_some_and(|id| self.calls.names(id));
-            let held = (naming && !chat.has_program()) || self.calls.distrusts(chat) || unsure;
+            let moving = chat.id.as_deref().is_some_and(|id| self.calls.moves(id));
+            let held = moving || (naming && !chat.has_program()) || self.calls.distrusts(chat) || unsure;
             if chat.settle(held, &mut way) {
                 asks.push(chat.slot);
             }
@@ -657,6 +665,7 @@ impl Shell {
                 }
             }
             Action::Rename { chat, title } => self.rename(chat, title, way),
+            Action::Move { chat, folder } => self.move_chat(chat, folder),
             Action::Delete { chat } => self.delete(chat, way),
             Action::Look { slot } => {
                 if let Some(chat) = self.chat_mut(slot) {
@@ -952,8 +961,61 @@ impl Shell {
         }
     }
 
+    pub(crate) fn moving(&self, id: &str) -> bool {
+        self.relocating.as_ref().is_some_and(|(chat, _)| chat == id) || self.calls.moves(id)
+    }
+
+    fn move_chat(&mut self, id: String, folder: String) {
+        if self.relocating.is_some()
+            || self.calls.moves(&id)
+            || self.calls.deletes(&id)
+            || !folder.starts_with('/')
+            || !self.list.iter().any(|c| c.id == id && c.cwd != folder)
+        {
+            return;
+        }
+        self.list_note = None;
+        if let Some(slot) = self.slot_of(&id) {
+            if !self.writable(slot)
+                || self
+                    .chat(slot)
+                    .is_some_and(|c| c.works() || !c.rests() || c.leaves_open())
+            {
+                self.list_note = Some(self.settings.language.text("รอให้งานในแชทจบก่อนย้ายโปรเจกต์").into());
+                return;
+            }
+            // Reuse the terminal check on settings changes. Never interrupt background work.
+            if let Some(chat) = self.chat_mut(slot) {
+                chat.outdate(false);
+            }
+        }
+        self.relocating = Some((id, folder));
+    }
+
+    fn advance_move(&mut self, way: &mut Way) {
+        let Some((id, folder)) = self.relocating.take() else {
+            return;
+        };
+        if let Some(chat) = self.chats.iter().find(|c| c.id.as_ref() == Some(&id)) {
+            if chat.kept_for_terminals() {
+                self.list_note = Some(self.settings.language.text("รอให้งานในแชทจบก่อนย้ายโปรเจกต์").into());
+                return;
+            }
+            if chat.has_program() {
+                self.relocating = Some((id, folder));
+                return;
+            }
+        }
+        self.calls.call(
+            Call::Move { chat: id.clone() },
+            folder.clone(),
+            Asked::Move { chat: id, folder },
+            way,
+        );
+    }
+
     fn rename(&mut self, id: String, title: String, way: &mut Way) {
-        if self.calls.deletes(&id) {
+        if self.moving(&id) || self.calls.deletes(&id) {
             return;
         }
         let slot = self.slot_of(&id);
@@ -989,7 +1051,7 @@ impl Shell {
     }
 
     fn delete(&mut self, id: String, way: &mut Way) {
-        if self.calls.deletes(&id) {
+        if self.moving(&id) || self.calls.deletes(&id) {
             return;
         }
         self.list_note = None;
@@ -1009,7 +1071,7 @@ impl Shell {
 
     fn go_to_terminal(&mut self, slot: Slot, sure: bool, way: &mut Way) {
         let Some(chat) = self.chat(slot) else { return };
-        if chat.id.is_none() || self.leaves(chat) {
+        if chat.id.as_deref().is_none_or(|id| self.moving(id)) || self.leaves(chat) {
             return;
         }
         if (chat.works() || chat.leaves_open()) && !sure {

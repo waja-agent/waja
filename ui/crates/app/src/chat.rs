@@ -235,7 +235,7 @@ impl Chat {
     }
 
     /// Whether nothing is done in its program, and nothing is expected of it.
-    fn rests(&self) -> bool {
+    pub(crate) fn rests(&self) -> bool {
         self.work == Work::Idle && !self.program.has_mail() && self.asks.is_empty() && !self.program.is_naming()
     }
 
@@ -692,6 +692,14 @@ impl Chat {
             self.work = Work::Stopping;
         }
         self.has_program()
+    }
+
+    pub(crate) fn kept_for_terminals(&self) -> bool {
+        self.program.kept() || self.leaves_open()
+    }
+
+    pub(crate) fn reading_history(&self) -> bool {
+        self.past.is_asked()
     }
 
     /// The settings its program was started with do not count any more. Those of a folder that is

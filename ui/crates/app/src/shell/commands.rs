@@ -44,6 +44,10 @@ pub(super) enum Asked {
     Rename {
         chat: String,
     },
+    Move {
+        chat: String,
+        folder: String,
+    },
     Delete {
         chat: String,
     },
@@ -129,6 +133,12 @@ impl Calls {
         let distrusts =
             |asked: &Asked| matches!(asked, Asked::Trust { folder, on: false, .. } if chat.is_within(folder));
         self.0.values().any(distrusts)
+    }
+
+    pub fn moves(&self, id: &str) -> bool {
+        self.0
+            .values()
+            .any(|asked| matches!(asked, Asked::Move { chat, .. } if chat == id))
     }
 
     pub fn deletes(&self, id: &str) -> bool {
@@ -256,6 +266,24 @@ impl Shell {
             Asked::Rename { chat } => match result.and_then(|text| done(&text)) {
                 Ok(()) => self.ask(Question::Chats, way),
                 Err(why) => self.tell(self.slot_of(&chat), why),
+            },
+            Asked::Move { chat, folder } => match result.and_then(|text| done(&text)) {
+                Ok(()) => {
+                    if let Some(item) = self.list.iter_mut().find(|item| item.id == chat) {
+                        item.cwd = folder.clone();
+                    }
+                    if let Some(slot) = self.slot_of(&chat) {
+                        let current = self.chat_mut(slot).expect("known slot");
+                        current.cwd = folder;
+                        current.folders.clear();
+                        if current.reading_history() {
+                            self.ask(Question::Past(slot), way);
+                        }
+                        self.ask(Question::Folder(slot), way);
+                    }
+                    self.ask(Question::Chats, way);
+                }
+                Err(why) => self.list_note = Some(why),
             },
             Asked::Delete { chat } => match result.and_then(|text| done(&text)) {
                 Ok(()) => self.deleted(&chat, way),

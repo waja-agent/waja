@@ -1132,3 +1132,42 @@ fn a_pick_that_waits_for_another_chat_is_a_reason_to_wake_up() {
     assert!((found.0 - 3.0).abs() < 0.001, "{found:?}");
     assert_eq!(d.shell.until(), None);
 }
+
+#[test]
+fn sidebar_move_releases_only_an_idle_program_then_resumes_in_the_new_folder() {
+    for answer in [NOTHING, SERVER] {
+        let mut d = Drive::new();
+        let slot = d.working("a1");
+        let action = || Action::Move {
+            chat: "a1".into(),
+            folder: "/work/Other".into(),
+        };
+        let list = chats(vec![item("a1", "Today", FOLDER, false)]);
+        d.answer(d.last_call, Ok(&list));
+        assert!(d.act(action()).is_empty());
+        assert!(d.chat(slot).works());
+        let refresh = call(&d.says(slot, DONE), "query chats");
+        d.answer(refresh, Ok(&list));
+        let check = d.act(action());
+        let result = d.says(slot, &reply(&check, "terminals", answer));
+        if answer == SERVER {
+            assert!(result.is_empty());
+            assert_eq!(d.chat(slot).cwd, FOLDER);
+            assert!(d.shell.writable(slot));
+            continue;
+        }
+        assert!(result.iter().any(|e| matches!(e, Effect::Close { .. })));
+        let number = call(&d.gone(slot, None), "move a1");
+        assert!(!d.shell.writable(slot));
+        d.answer(number, Ok(OK));
+        assert_eq!(d.chat(slot).cwd, "/work/Other");
+        let effects = d.send(From::Window, "continue");
+        assert!(
+            effects.iter().any(
+                |e| matches!(e,Effect::Open {open,..} if open.cwd == "/work/Other" && open.chat.as_deref()==Some("a1"))
+            ),
+            "{:?}",
+            brief(&effects)
+        );
+    }
+}

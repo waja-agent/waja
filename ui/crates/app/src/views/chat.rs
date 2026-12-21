@@ -630,6 +630,7 @@ fn shut(on: &Ground, slot: Slot, closed: Closed) -> El {
     let (icon, says) = match closed {
         Closed::Elsewhere => (&icons::TERMINAL, lang.text(words::OPEN_ELSEWHERE)),
         Closed::ToTerminal => (&icons::TERMINAL, lang.text(words::CLOSES_FOR_TERMINAL)),
+        Closed::Moving => (&icons::FOLDER, lang.text("กำลังย้ายแชท")),
         Closed::Deleted => (&icons::DELETE, lang.text(words::IS_DELETED)),
     };
     let again = (closed == Closed::Elsewhere).then(|| {

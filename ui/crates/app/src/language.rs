@@ -421,6 +421,12 @@ impl Language {
             "เริ่มแชท" => "Start chat",
             "สร้างแชทใหม่" => "New chat",
             "ซ่อนแถบซ้าย" => "Hide sidebar",
+            "กำลังย้ายแชท" => "Moving chat",
+            "รอให้งานในแชทจบก่อนย้ายโปรเจกต์" => {
+                "Wait for this chat to finish before moving it."
+            }
+            "วางที่นี่เพื่อปักหมุด" => "Drop here to pin",
+            "วางที่นี่เพื่อเลิกปักหมุด" => "Drop here to unpin",
             "ปักหมุดไว้" => "Pinned",
             "ปักหมุดแชท" => "Pin chat",
             "เลิกปักหมุดแชท" => "Unpin chat",

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use rune::{El, PointerEvent, Tx, el};
 
-use super::{Entry, ListRow, Screen};
+use super::{Action, Entry, ListRow, Screen, small};
 use crate::look::Ground;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -18,6 +18,7 @@ pub enum ChatSort {
 pub struct SidebarOrder {
     pub pins: Vec<String>,
     pub projects: Vec<String>,
+    pub empty_projects: Vec<String>,
     pub chats: BTreeMap<String, Vec<String>>,
     pub flat_chats: Vec<String>,
     pub flat: bool,
@@ -63,6 +64,7 @@ fn ranks(keys: &[String]) -> BTreeMap<&str, usize> {
 
 #[derive(Clone, PartialEq, Eq)]
 enum Group {
+    Restore,
     Pins,
     Projects,
     Folder(String),
@@ -109,47 +111,92 @@ impl Item {
         })
     }
 
-    fn accepts(&self, source: &Self) -> bool {
-        self.group == source.group && self.key != source.key
+    fn restore() -> Self {
+        Self {
+            group: Group::Restore,
+            key: String::new(),
+        }
     }
 
-    fn drop_at(&self, s: &mut Screen, source: &Self, after: bool) {
+    fn accepts(&self, source: &Self) -> bool {
+        if self == source {
+            return false;
+        }
+        match self.group {
+            Group::Restore => source.group == Group::Pins,
+            Group::Pins => true,
+            Group::Projects => source.group != Group::Flat,
+            Group::Folder(_) => matches!(source.group, Group::Pins | Group::Folder(_)),
+            Group::Flat => matches!(source.group, Group::Pins | Group::Flat),
+        }
+    }
+
+    fn drop_at(&self, s: &mut Screen, source: &Self, after: bool, tx: &mut Tx) {
         if !self.accepts(source) {
             return;
         }
-        // Include filtered-out siblings. A drop only moves the dragged item.
-        let mut keys = match &self.group {
-            Group::Pins => s.sidebar.order.pins.clone(),
-            group => super::all_entries(s, false)
-                .into_iter()
-                .filter_map(|row| match row {
-                    ListRow::Project { path, .. } if *group == Group::Projects => Some(path),
-                    ListRow::Chat(entry)
-                        if !entry.pinned
-                            && (*group == Group::Flat
-                                || matches!(group, Group::Folder(path) if *path == entry.path)) =>
-                    {
-                        entry.id
-                    }
-                    _ => None,
-                })
-                .collect(),
-        };
-        let Some(from) = keys.iter().position(|k| k == &source.key) else {
-            return;
-        };
-        let moved = keys.remove(from);
-        let Some(target) = keys.iter().position(|k| k == &self.key) else {
-            return;
-        };
-        let to = target + usize::from(after);
-        if from == to {
+        // A pin is a shortcut. Dragging it back out restores its original project.
+        if self.group == Group::Pins {
+            let key = match source.group {
+                Group::Projects => format!("project-{}", source.key),
+                Group::Pins => source.key.clone(),
+                _ => format!("chat-{}", source.key),
+            };
+            let pins = &mut s.sidebar.order.pins;
+            if self.key == key {
+                return;
+            }
+            insert_at(pins, key, &self.key, after);
+            s.save_sidebar();
             return;
         }
-        keys.insert(to, moved);
+        if source.group == Group::Pins {
+            if let Some(id) = source.key.strip_prefix("chat-")
+                && let Some(chat) = s.shell.list().iter().find(|c| c.id == id)
+            {
+                s.folded_projects.remove(&chat.cwd);
+            }
+            s.sidebar.order.pins.retain(|pin| pin != &source.key);
+            s.save_sidebar();
+            return;
+        }
+        if let Group::Folder(from) = &source.group {
+            let (folder, anchor) = match &self.group {
+                Group::Projects => (&self.key, None),
+                Group::Folder(folder) => (folder, Some(self.key.clone())),
+                _ => return,
+            };
+            if folder != from {
+                if s.sidebar.pending.is_some() {
+                    return;
+                }
+                s.sidebar.pending = Some(Placement {
+                    id: source.key.clone(),
+                    from: from.clone(),
+                    folder: folder.clone(),
+                    anchor,
+                    after,
+                });
+                s.act(
+                    Action::Move {
+                        chat: source.key.clone(),
+                        folder: folder.clone(),
+                    },
+                    tx,
+                );
+                return;
+            }
+            if anchor.is_none() {
+                return;
+            }
+        }
+        let mut keys = siblings(s, &self.group);
+        if !keys.contains(&source.key) || !keys.contains(&self.key) {
+            return;
+        }
+        insert_at(&mut keys, source.key.clone(), &self.key, after);
         let order = &mut s.sidebar.order;
         match &self.group {
-            Group::Pins => order.pins = keys,
             Group::Projects => order.projects = keys,
             Group::Folder(path) => {
                 order.chats.insert(path.clone(), keys);
@@ -159,6 +206,7 @@ impl Item {
                 order.flat_chats = keys;
                 order.sort = ChatSort::Manual;
             }
+            _ => return,
         }
         s.save_sidebar();
     }
@@ -177,12 +225,86 @@ impl Item {
     }
 }
 
+fn insert_at(keys: &mut Vec<String>, key: String, anchor: &str, after: bool) {
+    keys.retain(|k| k != &key);
+    let at = keys
+        .iter()
+        .position(|k| k == anchor)
+        .map_or(0, |n| n + usize::from(after));
+    keys.insert(at, key);
+}
+
+// Include hidden siblings so that filtering never changes their relative order.
+fn siblings(s: &Screen, group: &Group) -> Vec<String> {
+    super::all_entries(s, false)
+        .into_iter()
+        .filter_map(|row| match row {
+            ListRow::Project { path, .. } if *group == Group::Projects => Some(path),
+            ListRow::Chat(entry)
+                if !entry.pinned
+                    && (*group == Group::Flat || matches!(group, Group::Folder(path) if *path == entry.path)) =>
+            {
+                entry.id
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) struct Placement {
+    id: String,
+    from: String,
+    folder: String,
+    anchor: Option<String>,
+    after: bool,
+}
+
+impl Screen {
+    /// Only apply the drop position once the CLI has saved the new working directory.
+    pub(in crate::views) fn finish_move(&mut self) {
+        let Some(place) = self.sidebar.pending.take_if(|p| !self.shell.moving(&p.id)) else {
+            return;
+        };
+        let list = self.shell.list();
+        if !list.iter().any(|c| c.id == place.id && c.cwd == place.folder) {
+            return;
+        }
+        self.folded_projects.remove(&place.folder);
+        let order = &mut self.sidebar.order;
+        order.empty_projects.retain(|p| p != &place.folder && p != &place.from);
+        if !list.iter().any(|c| c.cwd == place.from) {
+            order.empty_projects.push(place.from.clone());
+        }
+        if let Some(old) = order.chats.get_mut(&place.from) {
+            old.retain(|key| key != &place.id);
+        }
+        if place.anchor.is_some() || order.sort == ChatSort::Manual {
+            let mut keys = siblings(self, &Group::Folder(place.folder.clone()));
+            insert_at(&mut keys, place.id, place.anchor.as_deref().unwrap_or(""), place.after);
+            self.sidebar.order.chats.insert(place.folder, keys);
+            self.sidebar.order.sort = ChatSort::Manual;
+        }
+        self.save_sidebar();
+    }
+}
+
 // Position is only a tie-breaker for a drop near the centre of another row.
 // Use the latest order and stable identities at drop time, even if a chat updated mid-drag.
 #[derive(Clone)]
 pub(super) struct Drag {
     item: Item,
     position: usize,
+}
+
+/// The unused area below the last row also belongs to Projects.
+pub(super) fn trailing_space() -> El {
+    el().w_full()
+        .grow(1.)
+        .a11y_hidden()
+        .accepts_payload(|_: &Screen, p| p.downcast_ref::<Drag>().is_some_and(|d| d.item.group == Group::Pins))
+        .on_payload_drop_as(|s: &mut Screen, drag: &Drag, _, tx: &mut Tx| {
+            Item::restore().drop_at(s, &drag.item, false, tx)
+        })
 }
 
 pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], n: usize) -> El {
@@ -199,7 +321,34 @@ pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], 
             };
             item
         }
-        _ => return row,
+        ListRow::Pinned | ListRow::Projects => {
+            let restore = n != 0;
+            if let Some(drag) = &sidebar.drag
+                && (drag.item.group == Group::Pins) == restore
+            {
+                let label = if restore {
+                    "วางที่นี่เพื่อเลิกปักหมุด"
+                } else {
+                    "วางที่นี่เพื่อปักหมุด"
+                };
+                row = rune::row()
+                    .w_full()
+                    .h(38.)
+                    .items_center()
+                    .pl(6.)
+                    .radius(6.)
+                    .fill(on.touched(on.paper))
+                    .child(small(on.lang.text(label), on.ink));
+            }
+            if restore {
+                Item::restore()
+            } else {
+                Item {
+                    group: Group::Pins,
+                    key: String::new(),
+                }
+            }
+        }
     };
     if sidebar.drag.as_ref().is_some_and(|d| d.item == dest) {
         row = row.opacity(0.48);
@@ -209,7 +358,9 @@ pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], 
         && *target == dest
     {
         let next_chat = matches!(entries.get(n + 1), Some(ListRow::Chat(_)));
-        if !project_drag || (if *after { !next_chat } else { !child }) {
+        if dest.key.is_empty() || (!project_drag && dest.group == Group::Projects) {
+            row = row.radius(6.).fill(on.pressed(on.paper));
+        } else if !project_drag || dest.group == Group::Pins || (if *after { !next_chat } else { !child }) {
             let height = if matches!(entries[n], ListRow::Project { .. }) {
                 38.
             } else {
@@ -226,8 +377,9 @@ pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], 
             );
         }
     }
+    let project_child = matches!(&entries[n], ListRow::Chat(entry) if !entry.pinned);
     let below = move |drag: &Drag, p: PointerEvent| {
-        if child && drag.item.group == Group::Projects {
+        if project_child && drag.item.group == Group::Projects {
             return true;
         }
         let offset = p.y - p.h / 2.;
@@ -247,7 +399,7 @@ pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], 
                 s.sidebar.marker = None;
             }
         })
-        .on_payload_drop_as(move |s: &mut Screen, drag: &Drag, point, _: &mut Tx| {
-            dest.drop_at(s, &drag.item, below(drag, point))
+        .on_payload_drop_as(move |s: &mut Screen, drag: &Drag, point, tx: &mut Tx| {
+            dest.drop_at(s, &drag.item, below(drag, point), tx)
         })
 }

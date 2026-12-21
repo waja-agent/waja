@@ -268,6 +268,7 @@ fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_
 pub(super) struct Sidebar {
     pub order: SidebarOrder,
     drag: Option<order::Drag>,
+    pending: Option<order::Placement>,
     marker: Option<(Item, bool)>,
     pub menu: Option<Options>,
     pub hover: Option<String>,
@@ -619,8 +620,27 @@ fn all_entries(s: &Screen, filtered: bool) -> Vec<ListRow> {
         if let Some(rank) = entry.id.as_ref().and_then(|id| pins.get(format!("chat-{id}").as_str())) {
             entry.pinned = true;
             pinned.insert(*rank, ListRow::Chat(entry));
-        } else if s.sidebar.order.flat || !s.folded_projects.contains(path) {
+        } else if !filtered || s.sidebar.order.flat || !s.folded_projects.contains(path) {
             groups[idx].push(ListRow::Chat(entry));
+        }
+    }
+    // A folder whose last chat moved out is still a destination for a return drag.
+    if !filtered || s.sidebar.filter.is_none() {
+        for path in &s.sidebar.order.empty_projects {
+            let key = format!("project-{path}");
+            if !s.sidebar.order.flat && !index.contains_key(path.as_str()) {
+                groups.push(vec![ListRow::Project {
+                    key: key.clone(),
+                    path: path.clone(),
+                }]);
+            }
+            if let Some(rank) = pins.get(key.as_str()) {
+                pinned.entry(*rank).or_insert_with(|| ListRow::Shortcut {
+                    key: format!("shortcut-{path}"),
+                    path: path.clone(),
+                    target: Target::New(path.clone()),
+                });
+            }
         }
     }
     let mut rows = Vec::new();
@@ -636,6 +656,7 @@ fn all_entries(s: &Screen, filtered: bool) -> Vec<ListRow> {
 
 #[derive(Clone)]
 enum Target {
+    New(String),
     Show(Slot),
     Pick(String),
 }
@@ -653,6 +674,7 @@ impl Target {
         s.lists = false;
         let action = match self {
             Self::Show(slot) => Action::Show { slot: *slot },
+            Self::New(cwd) => Action::NewProjectChat { cwd: cwd.clone() },
             Self::Pick(id) => Action::Pick { chat: id.clone() },
         };
         s.act(action, tx);
@@ -722,7 +744,8 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
         .h_full()
         .pb(10.0)
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(rows);
+        .child(rows)
+        .child(order::trailing_space());
     let scroll = el()
         .w_full()
         .grow(1.0)

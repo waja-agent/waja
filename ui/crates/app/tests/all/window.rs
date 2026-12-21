@@ -4481,6 +4481,9 @@ fn sidebar_drag_reorders_projects_and_chats_without_opening_or_moving_them() {
     sidebar_drag(&mut w, "Beta", "Alpha", false, false);
     assert!(w.place("Blue")[1] < w.place("Alpha")[1]);
     sidebar_drag(&mut w, "Cat", "Blue", false, false);
+    let moved = call(&w.did(), "move c");
+    w.answer(moved, Err("Destination unavailable"));
+    w.settle();
     assert!(w.place("Cat")[1] > w.place("Alpha")[1]);
     sidebar_drag(&mut w, "Apple", "Cat", false, true);
     assert!(w.place("Cat")[1] < w.place("Apple")[1]);
@@ -4546,4 +4549,66 @@ fn sidebar_drag_onto_a_child_moves_the_entire_project_below_that_group() {
     w.settle();
     assert!(w.place("Three")[1] < w.place("Alpha")[1]);
     assert!(w.place("Alpha")[1] < w.place("One")[1]);
+}
+
+#[test]
+fn sidebar_drag_between_projects_waits_for_save_and_preserves_empty_destinations() {
+    let mut w = Window::new(
+        WIDE,
+        vec![
+            item("a", "Apple", "/work/Alpha", false),
+            item("b", "Blue", "/other/Beta", false),
+        ],
+    );
+    w.types("keep this draft");
+    sidebar_drag(&mut w, "Apple", "Blue", true, false);
+    let effects = w.did();
+    let number = call(&effects, "move a");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Call {what: Call::Move {..},cwd,..} if cwd == "/other/Beta"))
+    );
+    assert!(w.place("Apple")[1] < w.place("Blue")[1]);
+    w.answer(number, Ok(OK));
+    w.settle();
+    assert!(w.place("Apple")[1] > w.place("Blue")[1]);
+    assert_eq!(w.rt.state.shell.list()[0].cwd, "/other/Beta");
+    w.button("Alpha");
+    sidebar_drag(&mut w, "Apple", "Alpha", false, false);
+    let number = call(&w.did(), "move a");
+    w.answer(number, Ok(OK));
+    w.settle();
+    assert!(w.place("Apple")[1] < w.place("Beta")[1]);
+    assert_eq!(w.rt.state.shell.list()[0].cwd, "/work/Alpha");
+    assert_eq!(w.rt.state.shell.draft(None), "keep this draft");
+}
+
+#[test]
+fn sidebar_drag_to_first_pin_then_unpin_both_kinds_without_moving_chats() {
+    let mut w = Window::new(
+        WIDE,
+        vec![
+            item("a", "Apple", "/work/Alpha", false),
+            item("b", "Blue", "/other/Beta", false),
+        ],
+    );
+    sidebar_drag(&mut w, "Apple", "โปรเจกต์", false, true);
+    assert!(!w.says_it("ปักหมุดไว้"));
+    sidebar_drag(&mut w, "Apple", "โปรเจกต์", false, false);
+    assert!(w.place("Apple")[1] < w.place("โปรเจกต์")[1]);
+    sidebar_drag(&mut w, "Beta", "Apple", false, false);
+    assert!(w.place("Beta")[1] < w.place("Apple")[1]);
+    sidebar_drag(&mut w, "Apple", "โปรเจกต์", true, false);
+    assert!(w.place("Apple")[1] > w.place("Alpha")[1]);
+    sidebar_drag(&mut w, "Beta", "Apple", true, false);
+    assert!(!w.says_it("ปักหมุดไว้"));
+    assert!(w.place("Beta")[1] > w.place("Apple")[1]);
+    assert!(!w.did().iter().any(|e| matches!(
+        e,
+        Effect::Call {
+            what: Call::Move { .. },
+            ..
+        }
+    )));
 }

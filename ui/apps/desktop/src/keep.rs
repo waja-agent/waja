@@ -88,6 +88,7 @@ pub fn read(path: &Path, folder: &str) -> Kept {
         sidebar: SidebarOrder {
             pins: strings(&all["pins"]),
             projects: strings(&order["projects"]),
+            empty_projects: strings(&order["emptyProjects"]),
             flat_chats: strings(&order["flatChats"]),
             chats: order["chats"]
                 .as_object()
@@ -153,6 +154,7 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
         || order.sort != ChatSort::Recent
         || !order.chats.is_empty()
         || !order.projects.is_empty()
+        || !order.empty_projects.is_empty()
         || !order.flat_chats.is_empty()
     {
         let sort = match order.sort {
@@ -160,7 +162,7 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
             ChatSort::Manual => "manual",
             ChatSort::Title => "title",
         };
-        all["sidebarOrder"] = json!({"projects":order.projects,"chats":order.chats,"flatChats":order.flat_chats,"flat":order.flat,"sort":sort});
+        all["sidebarOrder"] = json!({"projects":order.projects,"emptyProjects":order.empty_projects,"chats":order.chats,"flatChats":order.flat_chats,"flat":order.flat,"sort":sort});
     }
     if !kept.places.is_empty() {
         all["places"] = json!(kept.places);

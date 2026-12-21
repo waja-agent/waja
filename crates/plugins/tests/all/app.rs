@@ -2012,7 +2012,7 @@ fn a_name_is_not_read_where_the_input_is_taken() {
 }
 
 #[test]
-fn a_chat_open_elsewhere_is_neither_renamed_nor_deleted() {
+fn a_chat_open_elsewhere_cannot_be_renamed_moved_or_deleted() {
     let world = World::new();
     save_chat(
         &world,
@@ -2028,13 +2028,19 @@ fn a_chat_open_elsewhere_is_neither_renamed_nor_deleted() {
     for said in [
         give(&world, &["chat", "rename", "busy"], &["New"]),
         ask(&world, &["chat", "rename", "busy", "New"]),
+        ask(&world, &["chat", "move", "busy"]),
         ask(&world, &["chat", "delete", "busy"]),
     ] {
         assert_eq!(said.error(), "Error: The chat busy is open in another session\n");
         assert_eq!(tree(&home(&world).join("chats")), before);
     }
-    // once it is closed there, both can be done
+    // once it is closed there, changes can be made
     chat::end(&other).unwrap();
+    let file = chat_file(&world, "busy", "meta.json");
+    let mut expected = read_json(&file);
+    expected["cwd"] = json!(other.cwd());
+    ask(&world, &["chat", "move", "busy"]).ok();
+    assert_eq!(read_json(&file), expected);
     ask(&world, &["chat", "rename", "busy", "New"]).ok();
     ask(&world, &["chat", "delete", "busy"]).ok();
     assert!(!home(&world).join("chats/busy").exists());
@@ -2504,7 +2510,7 @@ fn a_key_is_not_read_where_the_input_is_taken() {
 
 #[test]
 fn words_that_are_no_command_name_the_forms_there_are() {
-    const CHAT: &str = "Error: It is chat rename <id> [name], or chat delete <id>\n";
+    const CHAT: &str = "Error: It is chat rename <id> [name], chat move <id>, or chat delete <id>\n";
     const KEY: &str = "Error: It is key set <provider>, with the key on piped input\n";
     let world = World::new();
     save_chat(&world, "one", json!({}), &["x"], None, 1_700_000_000);
@@ -2514,6 +2520,8 @@ fn words_that_are_no_command_name_the_forms_there_are() {
         ("chat", CHAT),
         ("chat copy x", CHAT),
         ("chat rename", CHAT),
+        ("chat move", CHAT),
+        ("chat move one two", CHAT),
         ("chat delete", CHAT),
         ("chat delete one two", CHAT),
         ("chat deleted one", CHAT),
@@ -2603,7 +2611,7 @@ fn the_commands_that_change_something_are_in_the_help() {
     let world = World::new();
     let help = ask(&world, &["help"]).out;
     for (command, options) in [
-        ("/chat ", "[rename | delete]"),
+        ("/chat ", "[rename | move | delete]"),
         ("/key ", "[set]"),
         ("/trust ", "[off | only]"),
     ] {

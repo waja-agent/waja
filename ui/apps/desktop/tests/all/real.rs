@@ -244,6 +244,26 @@ fn the_real_waja_takes_every_call() {
     machine.run(rename).expect("rename the chat");
     assert!(matches!(machine.query("chats"), Query::Chats(all) if all.len() == 1 && all[0].title == "งานของวันนี้"));
     assert!(matches!(machine.query(&format!("chat {id}")), Query::Chat(chat) if chat.id == id));
+    let change = Call::Move { chat: id.clone() };
+    let dest = machine.folder.file("โปรเจกต์ ใหม่");
+    let path = dest.to_str().unwrap();
+    assert!(
+        machine.waja.run(&change, path, LIMIT).is_err(),
+        "never fall back to HOME"
+    );
+    std::fs::create_dir(&dest).unwrap();
+    let canonical = dest.canonicalize().unwrap();
+    let (running, heard) = machine.open(Some(&id), false);
+    assert_eq!(session(&heard), id);
+    assert!(machine.waja.run(&change, path, LIMIT).is_err(), "locked by its process");
+    running.close();
+    heard.end();
+    machine.waja.run(&change, path, LIMIT).expect("move saved chat");
+    let expected = canonical.to_str().unwrap();
+    assert!(matches!(machine.query("chats"), Query::Chats(all) if all[0].cwd == expected));
+    assert!(
+        matches!(machine.query(&format!("chat {id}")), Query::Chat(chat) if chat.cwd == expected && chat.title == "งานของวันนี้")
+    );
     machine.run(Call::Delete { chat: id.clone() }).expect("delete the chat");
     assert_eq!(machine.query("chats"), Query::Chats(vec![]));
     let error = machine.run(Call::Delete { chat: id.clone() }).expect_err("it is gone");
@@ -466,6 +486,51 @@ impl App<'_> {
             }
         }
     }
+}
+
+#[test]
+fn sidebar_move_keeps_history_and_runs_the_next_turn_in_the_new_project() {
+    let machine = Machine::new();
+    let destination = machine.folder.file("งาน ใหม่");
+    std::fs::create_dir(&destination).unwrap();
+    std::fs::write(destination.join("marker.txt"), "second-project").unwrap();
+    let folder = destination.canonicalize().unwrap().display().to_string();
+    let answer = |text: &str| stream(json!({"role":"assistant","content":text}), "stop");
+    machine.choose(&model(vec![answer("first"), runs("cat marker.txt"), answer("second")]));
+    let mut app = App::new(&machine);
+    app.on(Event::Started);
+    app.until("ready", |app| app.shell.setup().is_some());
+    app.send("hello");
+    app.until("first saved turn", |app| {
+        !app.chat().works() && app.shell.list().len() == 1
+    });
+    let chat = app.chat().id.clone().unwrap();
+    app.act(Action::Move {
+        chat: chat.clone(),
+        folder: folder.clone(),
+    });
+    app.until("new working folder", |app| {
+        assert_eq!(app.shell.list_note(), None);
+        app.chat().cwd == folder
+    });
+    app.send("Read marker.txt");
+    app.until("second turn", |app| !app.chat().works());
+    assert_eq!(app.chat().id.as_ref(), Some(&chat));
+    assert!(
+        app.chat()
+            .items
+            .iter()
+            .any(|item| matches!(item,Item::Assistant{text,..} if text == "first"))
+    );
+    assert!(
+        app.chat()
+            .items
+            .iter()
+            .any(|item| matches!(item,Item::Step{output,..} if output.contains("second-project")))
+    );
+    assert!(
+        matches!(machine.query(&format!("chat {chat}")), Query::Chat(saved) if saved.cwd == folder && saved.items.len() >= 5)
+    );
 }
 
 /// The model wants a command to run on in the background.

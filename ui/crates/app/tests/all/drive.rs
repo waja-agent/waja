@@ -216,6 +216,7 @@ fn called(call: &Call) -> String {
         Call::Model { id } => format!("model {id}"),
         Call::Key { provider, .. } => format!("key {provider}"),
         Call::Trust { folder, on } => format!("trust {folder} {on}"),
+        Call::Move { chat } => format!("move {chat}"),
         Call::Rename { chat, title } => format!("rename {chat} {title}"),
         Call::Delete { chat } => format!("delete {chat}"),
     }

@@ -102,6 +102,10 @@ pub enum Call {
         chat: String,
         title: String,
     },
+    /// Set the saved working directory to the folder of this call.
+    Move {
+        chat: String,
+    },
     Delete {
         chat: String,
     },

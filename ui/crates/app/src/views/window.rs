@@ -403,6 +403,7 @@ impl Screen {
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
         }
+        self.finish_move();
         self.look.set_language(self.shell.settings().language);
         if let Some((slot, previous)) = reading
             && let Some(first) = self.shell.chat(slot).and_then(|c| c.items.last_activity())

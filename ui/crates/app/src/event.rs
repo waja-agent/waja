@@ -148,6 +148,10 @@ pub enum Action {
         chat: String,
         title: String,
     },
+    Move {
+        chat: String,
+        folder: String,
+    },
     Delete {
         chat: String,
     },

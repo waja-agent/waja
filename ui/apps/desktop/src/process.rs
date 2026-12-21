@@ -183,13 +183,19 @@ impl Processes {
             Call::Trust { folder, on: true } => (vec!["trust", "only", folder], None),
             Call::Trust { folder, on: false } => (vec!["trust", "off", "only", folder], None),
             Call::Rename { chat, title } => (vec!["chat", "rename", chat], Some(title)),
+            Call::Move { chat } => (vec!["chat", "move", chat], None),
             Call::Delete { chat } => (vec!["chat", "delete", chat], None),
         };
         let input = input.map(one_line).transpose()?;
         let cwd = Path::new(cwd);
         let start = |there: &Path| Program::start(&self.program, &args, &self.env, there);
         // the system says whether it can be entered, by not starting the program
-        let program = start(cwd).or_else(|error| self.home().map_or(Err(error), start))?;
+        // For a move the working directory *is* the destination, never fall back to HOME.
+        let program = if matches!(call, Call::Move { .. }) {
+            start(cwd)?
+        } else {
+            start(cwd).or_else(|error| self.home().map_or(Err(error), start))?
+        };
         program.answer(input, until)
     }
 }

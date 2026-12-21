@@ -99,6 +99,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::Answer { .. } => "answer",
         Action::Stop { .. } => "stop",
         Action::GoOn { .. } => "go on",
+        Action::Move { .. } => "move",
         Action::Rename { .. } => "rename",
         Action::Delete { .. } => "delete",
         Action::Look { .. } => "look",
