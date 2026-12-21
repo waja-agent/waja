@@ -368,7 +368,13 @@ impl Screen {
         };
         let shows = matches!(
             &event,
-            Event::User(Action::Show { .. } | Action::Pick { .. } | Action::NewChat { .. } | Action::Page(Page::Chat))
+            Event::User(
+                Action::Show { .. }
+                    | Action::Pick { .. }
+                    | Action::NewChat { .. }
+                    | Action::NewProjectChat { .. }
+                    | Action::Page(Page::Chat)
+            )
         );
         if shows || matches!(&event, Event::User(Action::Page(_))) {
             self.studio.page = None;

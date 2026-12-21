@@ -423,6 +423,7 @@ impl Language {
             "ซ่อนแถบซ้าย" => "Hide sidebar",
             "โปรเจกต์" => "Projects",
             "แชทในโฟลเดอร์ใหม่" => "New chat in folder",
+            "แชทใหม่ในโปรเจกต์" => "New chat in project",
             "เอเจนต์" => "Agents",
             "เครื่องมือ" => "Tools",
             "รูปลักษณ์" => "Appearance",

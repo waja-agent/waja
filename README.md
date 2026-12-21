@@ -57,7 +57,7 @@ Waja starts in English. Choose **English** or **ไทย** under **Settings →
 
 ### Projects and questions
 
-The sidebar groups chats by working folder. Click a project name to collapse or expand it. Hover over a project to see its path. Use the sliders beside **Projects** to switch between folders and a single list of recent chats.
+The sidebar groups chats by working folder. Click **+** beside a project name to start a **New chat in project** without moving any existing draft. Click the name itself to collapse or expand the group. Hover over a project to see its path. Use the sliders beside **Projects** to switch between folders and a single list of recent chats.
 
 When the lead agent needs a decision it can use `ask_user` in the chat window. Click an option or press its number while outside the answer field. Some questions allow multiple selections. You can type a separate answer or add details to your selection. Press **Send** to continue, or **×** to skip the question. Your chat draft stays separate. To return to a pending question, open **Needs attention** and select the chat.
 

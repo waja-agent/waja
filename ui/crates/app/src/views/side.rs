@@ -526,10 +526,10 @@ fn project(s: &Screen, on: &Ground, path: &str) -> El {
     };
     let folder = path.to_string();
     let closed = s.folded_projects.contains(path);
-    row()
-        .w_full()
-        .h(38.)
-        .pt(6.)
+    let toggle = row()
+        .grow(1.)
+        .w(0.)
+        .h(32.)
         .px(4.)
         .items_center()
         .gap(8.)
@@ -557,7 +557,34 @@ fn project(s: &Screen, on: &Ground, path: &str) -> El {
                 .child(small(letter, on.ink).font(look::strong(look::SMALL)).a11y_hidden()),
         )
         .child(small(name.to_owned(), on.mute).truncate().grow(1.).w(0.))
-        .children(closed.then(|| rune::icon(&icons::FOLD, 14.).color(on.mute)))
+        .children(closed.then(|| rune::icon(&icons::FOLD, 14.).color(on.mute)));
+    let cwd = path.to_owned();
+    let action = on.lang.text("แชทใหม่ในโปรเจกต์");
+    let new_chat = el()
+        .key(format!("new-project-chat-{path}"))
+        .role("button")
+        .label(format!("{action} · {name}"))
+        .help(format!("{action} · {}", parts::honest(path)))
+        .focusable(true)
+        .tab_always(true)
+        .focus_group_item(false)
+        .size(32., 32.)
+        .radius(6.)
+        .center()
+        .hover_fill(on.touched(on.paper))
+        .press_fill(on.pressed(on.paper))
+        .child(rune::icon(&icons::NEW, 16.).color(on.mute).a11y_hidden())
+        .on_press(move |s: &mut Screen, tx: &mut Tx| {
+            s.act(Action::NewProjectChat { cwd: cwd.clone() }, tx);
+            tx.focus_when_shown(FIELD, false);
+        });
+    row()
+        .w_full()
+        .h(38.)
+        .pt(6.)
+        .items_center()
+        .child(toggle)
+        .child(new_chat)
 }
 
 fn chat(s: &Screen, on: &Ground, entry: &Entry, surface: Color) -> El {

@@ -105,6 +105,10 @@ pub enum Action {
         from: From,
         cwd: Option<String>,
     },
+    /// Start with an empty composer, keeping other drafts in their own folders.
+    NewProjectChat {
+        cwd: String,
+    },
     /// Shows a saved chat in the window.
     Pick {
         chat: String,

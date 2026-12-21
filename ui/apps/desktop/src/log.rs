@@ -90,7 +90,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::Compose { .. } | Action::Type { .. } | Action::TypeIsland { .. } => return None,
         Action::Send { .. } | Action::SendVoice { .. } => "send",
         Action::SendAgain { .. } => "send again",
-        Action::NewChat { .. } => "new chat",
+        Action::NewChat { .. } | Action::NewProjectChat { .. } => "new chat",
         Action::Pick { .. } => "pick",
         Action::Show { .. } => "show",
         Action::SetChatFolder { .. } => "set chat folder",

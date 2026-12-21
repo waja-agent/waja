@@ -609,6 +609,7 @@ impl Shell {
                 }
             }
             Action::NewChat { from, cwd } => self.new_chat(from, cwd, way),
+            Action::NewProjectChat { cwd } => self.new_project_chat(cwd, way),
             Action::Pick { chat } => self.pick(chat, way.now, way),
             Action::Show { slot } => self.look_at(slot, way),
             Action::SetChatFolder { slot, path } => {

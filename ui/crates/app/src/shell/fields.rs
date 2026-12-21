@@ -152,7 +152,7 @@ impl Shell {
             return;
         }
         let text = self.text_mut(field).map(std::mem::take).unwrap_or_default();
-        let slot = to.unwrap_or_else(|| self.begin(from, None, way));
+        let slot = to.unwrap_or_else(|| self.begin(from, None, true, way));
         if field == Field::New {
             let options = std::mem::take(&mut self.compose);
             if let Some(chat) = self.chat_mut(slot) {
@@ -167,14 +167,14 @@ impl Shell {
     }
 
     /// Makes a chat for a place. An empty one that was begun there is taken again.
-    fn begin(&mut self, from: From, cwd: Option<String>, way: &mut Way) -> Slot {
+    fn begin(&mut self, from: From, cwd: Option<String>, reuse_draft: bool, way: &mut Way) -> Slot {
         let cwd = cwd.unwrap_or_else(|| self.settings.folder.clone());
         let shown = self.shown;
         let empty = |chat: &&mut Chat| {
             chat.is_blank()
                 && chat.from == from
                 && chat.compose.files.is_empty()
-                && (chat.draft.trim().is_empty() || Some(chat.slot) == shown)
+                && (chat.draft.trim().is_empty() || (reuse_draft && Some(chat.slot) == shown))
         };
         let slot = if let Some(chat) = self.chats.iter_mut().find(empty) {
             chat.touch(way.now);
@@ -192,10 +192,22 @@ impl Shell {
         slot
     }
 
+    pub(super) fn new_project_chat(&mut self, cwd: String, way: &mut Way) {
+        // The initial composer has no slot yet. Keep its draft reachable in
+        // the default project when the user starts a separate conversation.
+        if !self.empty_field(Field::New) {
+            let mut draft = Chat::new(way.number(), From::Window, self.settings.folder.clone(), way.now);
+            draft.draft = std::mem::take(&mut self.draft);
+            draft.compose = std::mem::take(&mut self.compose);
+            self.chats.push(draft);
+        }
+        self.begin(From::Window, Some(cwd), false, way);
+    }
+
     /// Begins a chat for the user to type in. What was typed for a chat that is not there yet goes
     /// with it; what stands in the island goes there by itself.
     pub(super) fn new_chat(&mut self, from: From, cwd: Option<String>, way: &mut Way) {
-        let slot = self.begin(from, cwd, way);
+        let slot = self.begin(from, cwd, true, way);
         if from == From::Window && self.draft(Some(slot)).trim().is_empty() {
             let typed = std::mem::take(&mut self.draft);
             let options = std::mem::take(&mut self.compose);

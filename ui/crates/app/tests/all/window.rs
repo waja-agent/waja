@@ -4133,6 +4133,61 @@ fn choices_support_one_option_free_text_and_skipping_without_a_default() {
 }
 
 #[test]
+fn project_plus_opens_a_clean_composer_in_the_exact_folder() {
+    let mut w = Window::new(
+        WIDE,
+        vec![
+            item("a", "First", "/work/Alpha", false),
+            item("b", "Second", "/other/Alpha", false),
+        ],
+    );
+    w.types("keep this draft");
+    w.rt.click("new-project-chat-/work/Alpha");
+    w.settle();
+    assert_eq!(w.chat().cwd, "/work/Alpha");
+    assert!(field_has_keys(&w) && w.chat().draft.is_empty());
+    assert!(w.rt.file_dialog().is_none());
+    assert!(
+        w.rt.state
+            .shell
+            .unlisted()
+            .iter()
+            .any(|c| c.cwd == FOLDER && c.draft == "keep this draft")
+    );
+    w.types("first project");
+    let first = w.shown();
+    w.rt.click("new-project-chat-/other/Alpha");
+    w.settle();
+    assert_ne!(w.shown(), first);
+    assert_eq!(w.rt.state.shell.draft(Some(first)), "first project");
+    assert_eq!(w.chat().cwd, "/other/Alpha");
+    assert!(w.chat().draft.is_empty());
+    w.types("hello");
+    w.key(Key::Enter);
+    w.settle();
+    assert!(brief(&w.did()).contains(&"open new in /other/Alpha".to_string()));
+}
+
+#[test]
+fn a_folded_project_can_start_a_chat_in_either_sidebar_layout() {
+    for size in [WIDE, (360., 720.)] {
+        let mut w = Window::new(size, vec![item("a", "First", "/work/Alpha", false)]);
+        if size != WIDE {
+            w.button(words::ALL_CHATS);
+        }
+        w.button("Alpha");
+        assert!(!w.says_it("First"));
+        w.button("แชทใหม่ในโปรเจกต์ · Alpha");
+        assert_eq!(w.chat().cwd, "/work/Alpha");
+        assert!(field_has_keys(&w));
+        if size != WIDE {
+            w.button(words::ALL_CHATS);
+        }
+        assert!(w.says_it("First"));
+    }
+}
+
+#[test]
 fn projects_group_by_folder_and_restore_recency_order() {
     let mut w = Window::new(
         WIDE,
