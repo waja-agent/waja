@@ -81,8 +81,8 @@ pub struct StepState {
     /// The name of the tool whose call it is.
     pub tool: String,
     pub ok: Cell<Option<bool>>,
-    prevented: Cell<Option<Prevention>>,
-    partial: Cell<bool>,
+    /// More precise status for a FINISH hook with Some(false).
+    unsuccessful: Cell<Outcome>,
     pub began: Instant,
     /// Once it ended.
     pub took: Cell<Option<Duration>>,
@@ -93,16 +93,16 @@ pub struct StepState {
 }
 
 impl StepState {
+    /// A supervisor can also finish a step directly, outside the tool runner.
+    pub fn mark_stopped(&self) {
+        self.unsuccessful.set(Outcome::Stopped);
+    }
+
     /// Shared by the live FINISH hook and the transcript writer.
     pub fn outcome(&self) -> Outcome {
         match self.ok.get() {
             Some(true) => Outcome::Ok,
-            Some(false) => match self.prevented.get() {
-                Some(Prevention::Skipped) => Outcome::Skipped,
-                Some(Prevention::Blocked) => Outcome::Blocked,
-                None if self.partial.get() => Outcome::Partial,
-                None => Outcome::Failed,
-            },
+            Some(false) => self.unsuccessful.get(),
             None => Outcome::Open,
         }
     }
@@ -239,8 +239,7 @@ pub fn start(app: &App, text: &str, tool: &str) -> Result<Step> {
             text: flat(&text),
             tool,
             ok: Cell::new(None),
-            prevented: Cell::new(None),
-            partial: Cell::new(false),
+            unsuccessful: Cell::new(Outcome::Failed),
             began: Instant::now(),
             took: Cell::new(None),
             output: RefCell::new(String::new()),
@@ -328,30 +327,36 @@ async fn attempt(app: &App, call: &Value, step: &mut Option<Step>) -> Result<Too
 
 async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<String> {
     let mut step = None;
-    let (text, ok) = match attempt(app, &call, &mut step).await {
-        Ok(result) => {
-            if let Some(step) = &step {
-                step.prevented.set(result.prevented);
-                step.partial.set(result.partial);
-            }
-            (result.text, result.ok)
-        }
-        Err(Error::Interrupted { partial }) => {
-            let text = match partial {
-                Some(Value::String(so_far)) if !so_far.is_empty() => format!("{so_far}\n{INTERRUPTED}"),
-                _ => INTERRUPTED.to_string(),
-            };
-            (text, Some(false))
-        }
-        Err(error @ Error::Exit(_)) => return Err(error),
-        Err(error) => (format!("Error: {error}"), Some(false)),
-    };
+    let result = attempt(app, &call, &mut step).await;
+    if let Err(error @ Error::Exit(_)) = result {
+        return Err(error);
+    }
     let step = match step {
         Some(step) => step,
         None => {
             let name = call["function"]["name"].as_str().unwrap_or_default();
             start(app, if name.is_empty() { "?" } else { name }, "")?
         }
+    };
+    let (text, ok) = match result {
+        Ok(result) => {
+            step.unsuccessful.set(match result.prevented {
+                Some(Prevention::Skipped) => Outcome::Skipped,
+                Some(Prevention::Blocked) => Outcome::Blocked,
+                None if result.partial => Outcome::Partial,
+                None => Outcome::Failed,
+            });
+            (result.text, result.ok)
+        }
+        Err(Error::Interrupted { partial }) => {
+            step.mark_stopped();
+            let text = match partial {
+                Some(Value::String(so_far)) if !so_far.is_empty() => format!("{so_far}\n{INTERRUPTED}"),
+                _ => INTERRUPTED.to_string(),
+            };
+            (text, Some(false))
+        }
+        Err(error) => (format!("Error: {error}"), Some(false)),
     };
     *step.output.borrow_mut() = text.clone();
     finish(app, &step, ok)?;

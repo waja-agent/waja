@@ -43,7 +43,9 @@
 {"turn":{"why":"queue"}}
 {"read":{"id":3}}
 {"waiting":{"text":"custom cannot be reached at http://127.0.0.1:4000/v1: error sending request"}}
+{"step":{"id":10,"state":"running","tool":"terminal","text":"sleep 30"}}
 {"reply":{"id":4,"output":"","code":0}}
+{"step":{"id":10,"state":"stopped","took":0.21,"output":"[Interrupted by the user]"}}
 {"error":{"text":"Interrupted"}}
 {"bad":{"id":5,"text":"message: missing field text"}}
 {"bad":{"text":"not JSON: expected value at line 1 column 1"}}

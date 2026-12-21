@@ -63,7 +63,7 @@
       }
     },
     "why": { "type": "string", "enum": ["message", "queue", "background", "continue", "compact"] },
-    "step_state": { "type": "string", "enum": ["running", "ok", "failed", "open", "skipped", "blocked", "partial"], "description": "Skipped means the call could not be confirmed or was unsupported. Blocked means a permission rule or the user prevented it. Neither ran. Partial means a completed operation produced usable results with gaps. Failed indicates an actual error." },
+    "step_state": { "type": "string", "enum": ["running", "ok", "failed", "open", "skipped", "blocked", "partial", "stopped"], "description": "Skipped means the call could not be confirmed or was unsupported. Blocked means a permission rule or the user prevented it. Neither ran. Partial means a completed operation produced usable results with gaps. Stopped means the call was interrupted and can include output captured before cancellation. Failed indicates an actual error." },
     "reason": { "type": "string", "enum": ["change", "secret", "input", "every", "critical", "external", "review", "project_script"] },
     "allow": { "type": "string", "enum": ["once", "turn", "no"] },
     "key_state": { "type": "string", "enum": ["set", "missing", "not_needed"] },

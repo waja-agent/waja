@@ -824,7 +824,7 @@ impl Program {
     }
 
     fn interrupt(&mut self) {
-        self.finish(Allow::No, StepState::Failed);
+        self.finish(Allow::No, StepState::Stopped);
         self.turn = None;
         let text = "Interrupted".into();
         self.out.push_back(FromWaja::Error { text });

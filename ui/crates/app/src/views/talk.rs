@@ -48,12 +48,13 @@ enum Row {
         seconds: Option<f64>,
         open: bool,
     },
-    /// Steps that follow one another, with the number of the first. Unfolded, each has a row of its own.
+    /// Related commands and their intervening updates. Each retains its own key.
     Steps {
         steps: Range<usize>,
         first: u64,
         open: bool,
     },
+    Note(usize),
     Step(usize),
     Working,
     /// Whether to use the files of a project.
@@ -75,6 +76,7 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
     let mut lines = vec![];
     let mut add = |key: String, row| lines.push(Line { key, row });
     let mut n = 0;
+    let mut activity_end = 0;
     while n < items.len() {
         let number = items.number(n);
         if let Some((length, seconds)) = items.activity(number) {
@@ -93,6 +95,7 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
                 n += length; // Keep the final answer as an independent, stable row.
                 continue;
             }
+            activity_end = n + length;
         }
         match &items[n] {
             Item::Compacted | Item::ManualCompacted => add(
@@ -104,8 +107,8 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
             Item::User { .. } => add(format!("user-{number}"), Row::User(n)),
             Item::Assistant { .. } => add(format!("answer-{number}"), Row::Answer(n)),
             Item::Step { .. } => {
-                let more = items[n..].iter().take_while(|item| matches!(item, Item::Step { .. }));
-                let steps = n..n + more.count();
+                let limit = if n < activity_end { activity_end } else { items.len() };
+                let steps = n..activity::group_end(items, n, limit);
                 let open = s.unfolded.contains(&(chat.slot, number));
                 n = steps.end;
                 let group = Row::Steps {
@@ -114,8 +117,15 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
                     open,
                 };
                 add(format!("steps-{number}"), group);
-                for step in steps.filter(|_| open) {
-                    add(format!("step-{}", items.number(step)), Row::Step(step));
+                if open {
+                    for i in steps {
+                        let number = items.number(i);
+                        if matches!(&items[i], Item::Step { .. }) {
+                            add(format!("step-{number}"), Row::Step(i));
+                        } else {
+                            add(format!("note-{number}"), Row::Note(i));
+                        }
+                    }
                 }
                 continue;
             }
@@ -160,7 +170,7 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
                 .chat(slot)
                 .and_then(|chat| draw(s, chat, look, &lines[n], deepest));
             let gap = match lines[n].row {
-                Row::Step(_) | Row::Steps { open: true, .. } => 0.,
+                Row::Step(_) | Row::Note(_) | Row::Steps { open: true, .. } => 0.,
                 Row::Steps { open: false, .. }
                     if matches!(lines.get(n + 1).map(|line| &line.row), Some(Row::Steps { .. })) =>
                 {
@@ -264,6 +274,17 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
             activity::fold(on, chat, *first, steps, *open)
         }
         Row::Step(n) => step(s, on, &line.key, chat, *n)?,
+        Row::Note(n) => {
+            let Item::Assistant { text, .. } = chat.items.get(*n)? else {
+                return None;
+            };
+            row().w_full().pl(3.).gap(11.).child(el().w(1.).fill(on.line)).child(
+                el().grow(1.)
+                    .w(0.)
+                    .py(5.)
+                    .child(answer(on, &line.key, &shallow(text, deepest), false)),
+            )
+        }
         Row::Compacted { manual } => compaction(on, false, *manual),
         Row::Working if chat.compacting && matches!(chat.work, Work::Busy { waiting: None, .. }) => {
             compaction(on, true, false)
@@ -541,9 +562,13 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
                 parts::icon(&icons::BLOCKED, on.blocked()),
                 lang.text(words::STEP_BLOCKED),
             ),
+            StepState::Stopped => (parts::icon(&icons::STOP, on.mute), lang.text(words::STEP_STOPPED)),
             StepState::Failed => (parts::icon(&icons::CLOSE, on.bad), lang.text(words::STEP_FAILED)),
             StepState::Running if waits => (dot(on.wait), lang.text(words::STEP_WAITS)),
             StepState::Running => (dot(on.ink), lang.text(words::STEP_RUNS)),
+            StepState::Open if tool == "terminal" && activity::foreground(output) => {
+                (dot(on.mute), lang.text("รอผลจาก Shell"))
+            }
             StepState::Open => (dot(on.ink), lang.text(words::STEP_OPEN)),
             StepState::Unknown => (dot(on.mute), lang.text(words::STEP_UNKNOWN)),
         };
@@ -742,7 +767,10 @@ fn end(look: &Look, chat: &Chat) -> Option<El> {
             .w_full()
             .max_w(QUESTION)
             .items_start()
-            .child(strong(failed.head, on.bad))
+            .child(strong(
+                failed.head,
+                if chat.trouble.is_none() { on.mute } else { on.bad },
+            ))
             .child(says)
             .children(again),
     )

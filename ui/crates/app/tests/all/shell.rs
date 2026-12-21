@@ -1049,7 +1049,12 @@ fn the_demo_goes_through_the_shell() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(states.len(), 11, "one of the past, nine, and one of the second session");
+    assert_eq!(
+        states.len(),
+        12,
+        "one saved step, ten in the first session and one in the second"
+    );
+    assert_eq!(states[10], protocol::StepState::Stopped, "the interrupted sleep");
     for state in [
         protocol::StepState::Blocked,
         protocol::StepState::Skipped,

@@ -97,6 +97,7 @@ pub const STEP_DONE: &str = "เสร็จ";
 pub const STEP_PARTIAL: &str = "สำเร็จบางส่วน";
 pub const STEP_SKIPPED: &str = "ข้าม";
 pub const STEP_BLOCKED: &str = "ถูกบล็อก";
+pub const STEP_STOPPED: &str = "หยุดแล้ว";
 pub const STEP_FAILED: &str = "ไม่สำเร็จ";
 pub const STEP_OPEN: &str = "ทำต่ออยู่เบื้องหลัง";
 pub const STOP: &str = "หยุด";

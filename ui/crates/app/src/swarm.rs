@@ -175,7 +175,7 @@ impl Run {
         w.record(now, status, detail);
     }
 
-    pub fn finish(&mut self, step: &Step, now: f64, stopping: bool) {
+    pub fn finish(&mut self, step: &Step, now: f64) {
         if step.state == StepState::Running {
             return;
         }
@@ -185,8 +185,8 @@ impl Run {
             let (status, label) = match step.state {
                 StepState::Ok => (Status::Done, "เสร็จแล้ว"),
                 StepState::Partial => (Status::Partial, crate::words::STEP_PARTIAL),
-                StepState::Failed if !stopping => (Status::Failed, "ไม่สำเร็จ"),
-                _ => (Status::Stopped, "หยุดแล้ว"),
+                StepState::Failed => (Status::Failed, crate::words::STEP_FAILED),
+                _ => (Status::Stopped, crate::words::STEP_STOPPED),
             };
             w.record(now, status, label.into());
         }
@@ -194,7 +194,7 @@ impl Run {
 
     pub fn stop(&mut self, now: f64) {
         for w in self.workers.iter_mut().filter(|w| w.active()) {
-            w.record(now, Status::Stopped, "หยุดแล้ว".into());
+            w.record(now, Status::Stopped, crate::words::STEP_STOPPED.into());
         }
     }
 

@@ -948,6 +948,30 @@ fn continue_goes_on_without_a_message() {
 }
 
 #[test]
+fn stop_keeps_partial_terminal_output_and_records_the_cancellation() {
+    let command = "echo started; touch ready; sleep 60";
+    let t = wired(vec![chat_tool_calls(&[("c1", "terminal", &shell(1, command))])]);
+    shell_ready(&t);
+    front(&t, async |wire| {
+        wire.message("go");
+        wire.until("the terminal has written output", |_| made(&t, "ready"))
+            .await;
+        wire.command(2, "stop");
+        wire.ends(1).await;
+        let sent = wire.sent();
+        let ended = steps(&sent).pop().unwrap();
+        assert_eq!(ended.state, StepState::Stopped);
+        let text = ended.output.unwrap();
+        assert!(text.contains("started") && text.ends_with(tools::INTERRUPTED), "{text}");
+        assert_eq!(sent.last(), Some(&error("Interrupted")));
+    });
+    let file = chat_folder(&t).join("messages.jsonl");
+    let (all, _) = agent::stored(&file, "test").unwrap();
+    assert_eq!(agent::step_states(&file, &all).last(), Some(&StepState::Stopped));
+    t.model.assert_exhausted();
+}
+
+#[test]
 fn stop_is_heard_while_another_command_is_answered() {
     let t = wired(vec![chat_tool_calls(&[("c1", "wait", "{}")])]);
     front(&t, async |wire| {
@@ -961,6 +985,7 @@ fn stop_is_heard_while_another_command_is_answered() {
         let sent = wire.sent();
         assert_eq!(reply(&sent, 9), Some((String::new(), 0)));
         assert_eq!(sent.last(), Some(&error("Interrupted")));
+        assert_eq!(steps(&sent).last().unwrap().state, StepState::Stopped);
         assert_eq!((reply(&sent, 7), reply(&sent, 8)), (None, None), "one after another");
         wire.go.cancel();
         wire.until("the other commands are answered", |sent| reply(sent, 8).is_some())
@@ -2122,6 +2147,7 @@ fn stop_closes_the_question() {
         assert_eq!(closed(&sent), [(1, Allow::No)]);
         assert!(at(&sent, &told(1, Allow::No)) < step_end(&sent, 1));
         assert_eq!(sent.last(), Some(&error("Interrupted")));
+        assert_eq!(steps(&sent).last().unwrap().state, StepState::Stopped);
         let said = wire.refused(|| wire.answer(1, Allow::Once)).await;
         assert_eq!(said, "No question 1 is open");
 

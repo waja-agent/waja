@@ -122,7 +122,12 @@ fn what_is_not_allowed_does_not_happen() {
             assert!(matches!(reply, FromWaja::Reply { id: 5, code: 0, .. }), "{reply:?}");
         }
         assert_eq!(rest[0], FromWaja::Asked { id, allow: Allow::No });
-        assert!(matches!(&rest[1], FromWaja::Step(step) if step.state == StepState::Blocked));
+        let state = if stopped {
+            StepState::Stopped
+        } else {
+            StepState::Blocked
+        };
+        assert!(matches!(&rest[1], FromWaja::Step(step) if step.state == state));
         assert_eq!(rest[2..], [end]);
         link.send(&message(2));
         question(&said(&heard)); // and the chat goes on

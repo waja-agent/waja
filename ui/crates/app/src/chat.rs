@@ -759,7 +759,7 @@ impl Chat {
         if ended.then.is_some_and(|then| then != Then::Nothing) {
             self.forget_the_turn(); // the user took the chat away from it
         }
-        self.rest(way.now);
+        self.rest(way.now, false);
         if sent && ended.then.is_none() {
             // no turn will begin with what was sent
             self.turn = Some(Turn {
@@ -846,7 +846,7 @@ impl Chat {
             FromWaja::Step(step) => {
                 // A spoken task reads back only the final answer.
                 self.read_back = None;
-                self.swarm.finish(&step, way.now, self.work == Work::Stopping);
+                self.swarm.finish(&step, way.now);
                 self.answers();
                 self.left |= step.state == StepState::Open;
                 let begins = self.items.step(step);
@@ -914,7 +914,7 @@ impl Chat {
                 if let Work::Busy { since, .. } = self.work {
                     self.items.finish_turn(Some((way.now - since).max(0.)));
                 }
-                self.end(way.now);
+                self.end(way.now, false);
                 return true;
             }
             FromWaja::Error { text } => {
@@ -924,7 +924,7 @@ impl Chat {
                 if interrupted && !late && self.work == Work::Stopping {
                     self.forget_the_turn();
                 }
-                self.end(way.now);
+                self.end(way.now, interrupted && !late);
                 if manual {
                     if !interrupted {
                         self.note = Some(text);
@@ -949,7 +949,7 @@ impl Chat {
     fn begin(&mut self, why: Why, way: &mut Way) {
         let now = way.now;
         if self.work != Work::Idle {
-            self.end(now); // no turn begins within another
+            self.end(now, false); // no turn begins within another
         }
         self.manual_compaction = why == Why::Compact;
         if !self.manual_compaction {
@@ -984,13 +984,13 @@ impl Chat {
         };
     }
 
-    fn end(&mut self, now: f64) {
+    fn end(&mut self, now: f64, interrupted: bool) {
         let unread = self.program.ends();
         self.spoken.retain(|id| !unread.contains(id));
         self.items.mark(unread, Sent::Lost);
         self.used = now;
         self.past.settles();
-        self.rest(now);
+        self.rest(now, interrupted);
     }
 
     /// A turn takes a message.
@@ -1002,7 +1002,7 @@ impl Chat {
     }
 
     /// No turn runs, so nothing of one does.
-    fn rest(&mut self, now: f64) {
+    fn rest(&mut self, now: f64, interrupted: bool) {
         self.access = None;
         self.swarm.stop(now);
         self.work = Work::Idle;
@@ -1013,7 +1013,7 @@ impl Chat {
         self.choice = None;
         self.compacting = false;
         self.manual_compaction = false;
-        self.items.rest();
+        self.items.rest(interrupted);
     }
 
     /// The user ends the turn that runs. One that has ended before stays.

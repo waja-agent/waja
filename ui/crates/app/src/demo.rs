@@ -137,8 +137,8 @@ impl Chat {
         asked == Some(Allow::No)
     }
 
-    /// Refuses the question, so that what it asked for does not happen, and ends the turn with `end`.
-    fn refuse(&self, (id, step): Asking, end: FromWaja) {
+    /// Both denial and Stop dismiss the question, but only Stop interrupts the turn.
+    fn refuse(&self, (id, step): Asking, stopped: bool) {
         self.asking.set(None);
         while let Some(line) = self.next() {
             if matches!(line, FromWaja::Done {} | FromWaja::Error { .. }) {
@@ -147,16 +147,27 @@ impl Chat {
         }
         self.tell(FromWaja::Asked { id, allow: Allow::No });
         if let Some(id) = step {
+            let (state, output) = if stopped {
+                (StepState::Stopped, "[Interrupted by the user]")
+            } else {
+                (StepState::Blocked, "The user did not allow this")
+            };
             self.tell(FromWaja::Step(Step {
                 id,
-                state: StepState::Blocked,
+                state,
                 tool: None,
                 text: None,
                 took: None,
-                output: Some("The user did not allow this".into()),
+                output: Some(output.into()),
             }));
         }
-        self.tell(end);
+        self.tell(if stopped {
+            FromWaja::Error {
+                text: "Interrupted".into(),
+            }
+        } else {
+            FromWaja::Done {}
+        });
     }
 }
 
@@ -179,7 +190,7 @@ impl Link for Chat {
             (ToWaja::Continue {}, Some(_)) => bad(None, "A message is being answered"),
             (ToWaja::Answer { id, allow }, Some(asking)) if *id == asking.0 => {
                 if *allow == Allow::No && !self.refuses() {
-                    self.refuse(asking, FromWaja::Done {});
+                    self.refuse(asking, false);
                 } else {
                     self.asking.set(None);
                     self.play(Some(*allow));
@@ -197,8 +208,7 @@ impl Link for Chat {
                     code: 0,
                 });
                 if let Some(asking) = asking.filter(|_| stop) {
-                    let text = "Interrupted".into();
-                    self.refuse(asking, FromWaja::Error { text });
+                    self.refuse(asking, true);
                 }
             }
         }

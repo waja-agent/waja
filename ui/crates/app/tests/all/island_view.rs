@@ -860,14 +860,19 @@ fn long_lists_scroll_inside_the_panel() {
 // ---- work and its end ----
 
 #[test]
-fn the_island_labels_partial_results_for_screen_readers() {
+fn the_island_labels_partial_and_stopped_results_for_screen_readers() {
     use waja_app::language::Language;
     let mut g = Glass::new(NOTCH, true);
-    for (lang, name) in [(Language::Thai, "สำเร็จบางส่วน"), (Language::English, "Partial")] {
+    for (lang, mark, name) in [
+        (Language::Thai, Mark::Partial, "สำเร็จบางส่วน"),
+        (Language::English, Mark::Partial, "Partial"),
+        (Language::Thai, Mark::Stopped, "หยุดแล้ว"),
+        (Language::English, Mark::Stopped, "Stopped"),
+    ] {
         g.rt.update(|s, _| s.set_language(lang));
         let mut shown = scenes::act();
         let Card::Act(act) = &mut shown.card else { panic!() };
-        act.lines[0] = ("du -sh .".into(), Mark::Partial);
+        act.lines[0] = ("du -sh .".into(), mark);
         g.shows(shown);
         assert!(g.rt.find_by_role("listitem", &format!("{name}: du -sh .")).is_ok());
         assert!(g.drawn().iter().any(|e| e.text.as_deref() == Some(name) && !e.text_cut));

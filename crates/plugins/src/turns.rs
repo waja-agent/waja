@@ -158,10 +158,22 @@ pub(crate) fn progress(message: &waja_core::config::Settings) -> Option<String> 
     }
     message.get("tool_calls")?.as_array()?.iter().find_map(|call| {
         let tool = &call["function"];
-        if !reports(tool["name"].as_str()?) {
+        let name = tool["name"].as_str()?;
+        if !reports(name) {
             return None;
         }
         let args: Value = serde_json::from_str(tool["arguments"].as_str()?).ok()?;
+        // Waiting for an existing command already has a live status in the
+        // client. Apply the same rule when the transcript is reopened.
+        if name == "terminal"
+            && !["command", "input"]
+                .iter()
+                .any(|key| args[key].as_str().is_some_and(|s| !s.is_empty()))
+            && args["reset"] != true
+            && args["background"] != true
+        {
+            return None;
+        }
         let text = args["progress"].as_str()?.trim();
         (!text.is_empty() && text.chars().count() <= 400).then(|| text.to_string())
     })
@@ -197,13 +209,13 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
                  Otherwise use the main language of the current instructions in any language, including Thai or English. \
                  Ignore the language of filenames, code, quoted data, tool output, machine locale and earlier chats. \
                  For example, an English request about a Thai filename gets an English answer.\n\
-                 For work requiring multiple steps, put a brief public update in the progress argument \
-                 of the first tool in a batch, starting with the first batch and again at meaningful milestones. \
-                 Do not duplicate it in assistant content. First say what you will check. Then report a concrete \
-                 result or obstacle from the previous tools and the next action. Keep each update to one or two \
-                 sentences. Do not repeat statuses, expose private reasoning, narrate every command, report \
-                 unverified success, or run extra tools for updates. Skip updates for simple answers, exact-output \
-                 requests and when the user requests silence. After the tools, give a self-contained final answer.",
+                 The chat already shows tool activity. Leave progress empty by default. For longer tasks, \
+                 briefly introduce the work once in the first tool's progress field. Group related checks \
+                 before reporting a meaningful finding, change of approach or blocker in one short update. \
+                 Never narrate each command, repeat a status or announce a wait, poll or retry. Keep assistant \
+                 content empty during tool calls. Do not expose private reasoning, claim unverified success or \
+                 run extra tools for updates. Skip updates for simple tasks, exact-output requests and when \
+                 the user requests silence. Finish with one self-contained answer covering the combined results.",
             );
         }
         Ok(())
@@ -277,7 +289,7 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
                 let params = &mut tool.parameters;
                 params["properties"]["progress"] = json!({
                     "type":"string", "maxLength":400,
-                    "description":"Public update. Use the requested language for updates and the final answer, otherwise match the current instructions. Ignore filenames and tool output when choosing the language. For multistep work, briefly report confirmed progress and what you are about to check. Empty string for simple tasks, redundant updates, other tools in the batch, silent or exact-output requests. No private reasoning or secrets."
+                    "description":"Default to an empty string, including for routine commands, waits, polls and retries. On longer tasks only, briefly introduce the work once or summarize a significant milestone after several checks. Use the requested language or match the current instructions, ignoring filenames and tool output. No private reasoning or secrets."
                 });
                 // A progress-only terminal call polls an idle shell and gets
                 // no work done. Rebuild the schema on each model request so

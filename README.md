@@ -81,7 +81,9 @@ Run `ui/scripts/control-test.sh` on Apple silicon for the offline controller tes
 
 ### Chat workspace
 
-During multistep tasks the lead agent can send short updates alongside [live commands](ui/shots/window-progress-dark.png). Click a row to inspect commands, output and status. Waja distinguishes running steps, failures and requests for approval. Simple answers and requests for exact output can skip updates.
+During multistep tasks the chat groups [live commands](ui/shots/window-progress-dark.png) into expandable rows. The initial update stays visible. During longer runs the next update after eight commands can start a new group. Waiting for a shell result does not count as another command. Expand the row to read intervening notes, commands, output and status.
+
+**Stop** marks interrupted steps as **Stopped** and keeps any output already received. **Continue** resumes the conversation. A command that returned an error still shows **Failed**.
 
 When the agent finishes, [**Worked for …**](ui/shots/window-recap-dark.png) folds the activity above the final answer. Click it to [review the steps](ui/shots/window-log-dark.png). If you scrolled up to read, the activity stays open. Older conversations without timing data show **Work details**.
 

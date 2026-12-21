@@ -580,7 +580,7 @@ fn record_steps(app: &App, states: &[&str]) -> Result<()> {
         return Ok(());
     };
     let hash = sha256_hex(&serde_json::to_vec(&all[at..])?);
-    let line = json!({"at":at, "hash":hash, "states":states});
+    let line = json!({"version":1, "at":at, "hash":hash, "states":states});
     append_line(&chat::folder(app, "")?.join(STEPS), &line.to_string())
 }
 
@@ -588,6 +588,8 @@ fn record_steps(app: &App, states: &[&str]) -> Result<()> {
 pub fn step_states(file: &Path, all: &[Message]) -> Vec<StepState> {
     #[derive(serde::Deserialize)]
     struct Batch {
+        #[serde(default)]
+        version: u8,
         at: usize,
         hash: String,
         states: Vec<String>,
@@ -609,7 +611,20 @@ pub fn step_states(file: &Path, all: &[Message]) -> Vec<StepState> {
             continue;
         }
         for (offset, code) in batch.states.iter().enumerate() {
-            states[batch.at + 1 + offset] = StepState::parse(code);
+            // Before explicit stops, the terminal appended this exact final
+            // line to interrupted output and stored "failed". Only recover it
+            // for a verified legacy batch. New statuses never depend on output.
+            let state = StepState::parse(code);
+            let legacy_stop = batch.version == 0
+                && state == StepState::Failed
+                && rows[0]
+                    .get("tool_calls")
+                    .is_some_and(|calls| calls[offset]["function"]["name"] == "terminal")
+                && rows[1 + offset]
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.rsplit('\n').next() == Some(tools::INTERRUPTED));
+            states[batch.at + 1 + offset] = if legacy_stop { StepState::Stopped } else { state };
         }
     }
     states

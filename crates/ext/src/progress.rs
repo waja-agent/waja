@@ -63,7 +63,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         let (step, ok) = &call.args;
         let output = step.output.borrow().clone();
         shown(app, |app| {
-            if *ok == Some(false) {
+            if *ok == Some(false) && step.outcome() != waja_protocol::StepState::Stopped {
                 failed(app, &output)
             } else {
                 Ok(())

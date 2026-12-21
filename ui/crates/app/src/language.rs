@@ -93,6 +93,7 @@ impl Language {
             words::STEP_PARTIAL => "Partial",
             words::STEP_SKIPPED => "Skipped",
             words::STEP_BLOCKED => "Blocked",
+            words::STEP_STOPPED => "Stopped",
             words::STEP_OPEN => "Running in background",
             words::STOP => "Stop",
             words::TELL_MORE => "Add instructions",
@@ -657,7 +658,6 @@ impl Language {
             "คำตอบยังไม่ผ่านหลังแก้ไข" => "Revised answer rejected",
             "ตรวจยืนยันคำตอบไม่ได้" => "Couldn’t verify answer",
             "ตรวจ Git Worktree" => "Checking Git worktree",
-            "หยุดแล้ว" => "Stopped",
             "บันทึกการตั้งค่าเสียงไม่ได้" => {
                 "Couldn’t save voice settings"
             }

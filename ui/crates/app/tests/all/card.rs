@@ -200,6 +200,12 @@ fn the_island_shows_policy_decisions_separately_from_errors() {
         panic!()
     };
     assert_eq!(act.lines[1], ("du -sh .".into(), Mark::Partial));
+    k.d.says(slot, &step(4, "du -sh ~"));
+    k.d.says(slot, &ended(4, "stopped"));
+    let Card::Act(act) = k.card(Island::Act { slot }) else {
+        panic!()
+    };
+    assert_eq!(act.lines[1], ("du -sh ~".into(), Mark::Stopped));
 }
 
 #[test]
@@ -373,6 +379,8 @@ fn a_failure_says_why_and_gives_a_way_on() {
     let slot = k.works("a4");
     k.d.says(slot, r#"{"error":{"text":"Interrupted"}}"#);
     let said = k.said(slot);
+    assert!(said.stopped);
+    assert_eq!(said.head, words::STEP_STOPPED);
     assert_eq!((said.good, said.text.as_str()), (false, words::INTERRUPTED));
     assert_eq!(said.again, Some((words::GO_ON, Again::GoOn)));
 }

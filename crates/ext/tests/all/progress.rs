@@ -76,6 +76,7 @@ fn an_interrupted_turn_ends_with_its_line() {
     });
     let shown = t.world.out.text();
     assert!(lines(&shown).last().unwrap().starts_with("■ Interrupted"), "{shown:?}");
+    assert!(!shown.contains('▲'), "{shown:?}");
 }
 
 #[test]

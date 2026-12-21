@@ -496,7 +496,7 @@ fn a_conversation_is_shown_in_order() {
 }
 
 #[test]
-fn progress_streams_in_order_and_folds_around_only_the_finished_activity() {
+fn progress_groups_related_checks_and_preserves_the_final_answer() {
     let (mut w, slot) = Window::working();
     let began = w.now.get();
     w.says(
@@ -513,7 +513,10 @@ fn progress_streams_in_order_and_folds_around_only_the_finished_activity() {
         {"assistant":{"text":"พบไฟล์แล้ว"}}
         {"step":{"id":2,"state":"running","tool":"terminal","text":"cat a.txt"}}"#,
     );
-    let positions = ["ขอตรวจโฟลเดอร์ก่อน", "ตรวจโฟลเดอร์แล้ว", "พบไฟล์แล้ว", "กำลังอ่าน a.txt"].map(|v| w.place(v)[1]);
+    assert!(w.says_it("ขอตรวจโฟลเดอร์ก่อน"));
+    assert!(!w.says_it("พบไฟล์แล้ว"));
+    w.button("กำลังรัน 2 คำสั่ง");
+    let positions = ["ขอตรวจโฟลเดอร์ก่อน", "ls src", "พบไฟล์แล้ว", "cat a.txt"].map(|v| w.place(v)[1]);
     assert!(positions.is_sorted());
     assert_eq!(w.texts().iter().filter(|s| s.contains("พบไฟล์แล้ว")).count(), 1);
     w.says(
@@ -524,6 +527,8 @@ fn progress_streams_in_order_and_folds_around_only_the_finished_activity() {
             {"assistant":{"text":"สรุปผลเรียบร้อย"}}"#,
     );
     assert!(w.says_it("สรุปผลเรียบร้อย") && w.says_it("พบไฟล์แล้ว"));
+    w.button(&words::commands(2));
+    assert!(w.says_it("สรุปผลเรียบร้อย") && !w.says_it("พบไฟล์แล้ว"));
     w.now.set(began + 1463.);
     w.says(slot, DONE);
     let label = "ใช้เวลา 24 น. 23 วิ";
@@ -533,9 +538,82 @@ fn progress_streams_in_order_and_folds_around_only_the_finished_activity() {
         w.texts()
     );
     w.button(label);
+    assert!(!w.says_it("พบไฟล์แล้ว") && w.says_it("สรุปผลเรียบร้อย"));
+    w.unfold(2);
     assert!(w.says_it("พบไฟล์แล้ว") && w.says_it("สรุปผลเรียบร้อย") && !w.says_it("hello"));
     w.button(label);
     assert!(!w.says_it("พบไฟล์แล้ว") && w.says_it("สรุปผลเรียบร้อย"));
+}
+
+#[test]
+fn waiting_for_one_shell_command_does_not_inflate_the_count_or_repeat_updates() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.says(
+        slot,
+        r#"{"assistant":{"text":"Checking the disk"}}
+        {"step":{"id":1,"state":"running","tool":"terminal","text":"df -h /"}}
+        {"step":{"id":1,"state":"ok","output":"85GiB"}}
+        {"assistant":{"text":"Next, folder sizes"}}
+        {"step":{"id":2,"state":"running","tool":"terminal","text":"du -sh ~"}}
+        {"step":{"id":2,"state":"open","output":"[To wait without restarting this command, call terminal with {\"session\":0} only.]"}}
+        {"assistant":{"text":"Still scanning"}}
+        {"step":{"id":3,"state":"running","tool":"terminal","text":"Waiting for session 0"}}
+        {"step":{"id":3,"state":"open","output":"[To wait without restarting this command, call terminal with {\"session\":0} only.]"}}
+        {"step":{"id":4,"state":"running","tool":"terminal","text":"Waiting for session 0"}}"#,
+    );
+    assert!(w.has_button("Running 2 commands"), "{:?}", w.texts());
+    assert!(w.says_it("Checking the disk") && !w.says_it("Still scanning"));
+    w.says(
+        slot,
+        r#"{"step":{"id":4,"state":"partial","output":"52 GiB"}}
+    {"delta":{"text":"Summary"}}"#,
+    );
+    let badge = w.activity_button("tools-");
+    assert!(
+        badge.contains("Ran 2 commands") && badge.contains("Partial 1"),
+        "{badge}"
+    );
+    assert!(!badge.contains("background"));
+    assert!(w.says_it("Summary") && !w.says_it("Next, folder sizes"));
+    w.button(&badge);
+    assert!(w.says_it("Next, folder sizes") && w.says_it("Still scanning"));
+    w.reveal_command("du -sh ~");
+    assert!(w.says_it("Summary"));
+}
+
+#[test]
+fn saved_updates_group_across_waits_but_stop_at_milestones_and_followups() {
+    use serde_json::json;
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.act(Action::Pick { chat: "a1".into() });
+    let effects = w.did();
+    let mut entries = vec![json!({"user":{"text":"Check folder sizes"}})];
+    for id in 1..=8 {
+        entries.push(json!({"assistant":{"text":format!("Checking folder {id}")}}));
+        entries.push(json!({"step":{"tool":"terminal","text":format!("du -sh {id}"),"state":"ok","output":"4M"}}));
+    }
+    entries.extend([
+        json!({"assistant":{"text":"Waiting for sizes"}}),
+        json!({"step":{"tool":"terminal","text":"Waiting for session 0","state":"partial","output":"6M"}}),
+        json!({"assistant":{"text":"Comparing totals"}}),
+        json!({"step":{"tool":"terminal","text":"df -h /","state":"stopped","output":"cancelled"}}),
+        json!({"user":{"text":"Summarize now"}}),
+        json!({"assistant":{"text":"The largest folder is 6M"}}),
+    ]);
+    let history = json!({"chat":{"id":"a1","title":"One","cwd":FOLDER,"items":entries}});
+    w.answer(call(&effects, "query chat a1"), Ok(&history.to_string()));
+    w.settle();
+    let first = w.activity_button("tools-");
+    assert!(
+        first.contains("Ran 8 commands") && first.contains("Partial 1"),
+        "{first}"
+    );
+    assert!(w.says_it("Checking folder 1") && w.says_it("Comparing totals"));
+    assert!(!w.says_it("Checking folder 2") && !w.says_it("Waiting for sizes"));
+    assert!(w.says_it("Stopped 1") && !w.says_it("Failed 1"));
+    assert!(w.says_it("Summarize now") && w.says_it("The largest folder is 6M"));
 }
 
 #[test]
@@ -669,6 +747,7 @@ fn saved_permission_outcomes_preserve_recorded_states_and_recognize_legacy_denia
         {"step":{"tool":"terminal","text":"ls","output":"Denied","state":"blocked"}},
         {"step":{"tool":"terminal","text":"make","output":"Uncertain","state":"skipped"}},
         {"step":{"tool":"terminal","text":"ls missing","output":"Missing","state":"failed"}},
+        {"step":{"tool":"terminal","text":"sleep 3","output":"[Interrupted by the user]","state":"stopped"}},
         {"step":{"tool":"terminal","text":"du -sh .","output":"4 MiB accessible","state":"partial"}},
         {"step":{"tool":"terminal","text":"cat log","output":"Partial: 4 MiB accessible"}},
         {"assistant":{"text":"Ready"}}
@@ -676,7 +755,7 @@ fn saved_permission_outcomes_preserve_recorded_states_and_recognize_legacy_denia
     w.answer(call(&effects, "query chat a1"), Ok(&history.to_string()));
     w.settle();
     let summary = w.activity_button("work-");
-    for label in ["Partial 1", "Blocked 2", "Skipped 2", "Failed 1"] {
+    for label in ["Partial 1", "Blocked 2", "Skipped 2", "Stopped 1", "Failed 1"] {
         assert!(summary.contains(label), "{summary}");
     }
 }
@@ -1343,6 +1422,30 @@ fn stopping_hides_pending_approval_controls_but_keeps_the_command_visible() {
 }
 
 #[test]
+fn stopped_commands_keep_their_output_and_offer_to_continue() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"du -sh ."}}"#,
+    );
+    w.button(words::STOP);
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"stopped","output":"12 MiB measured","took":2.5}}
+           {"error":{"text":"Interrupted"}}"#,
+    );
+    assert!(w.says_it("หยุดแล้ว 1") && !w.says_it(words::FAILED));
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.settle();
+    let group = w.activity_button("tools-");
+    assert!(group.contains("Stopped 1") && !group.contains("Ran"), "{group}");
+    w.button(&group);
+    w.reveal_command("du -sh .");
+    assert!(w.says_it("12 MiB measured") && w.says_it("Stopped") && !w.says_it("Failed"));
+    assert!(w.has_button("Continue"));
+}
+
+#[test]
 fn what_works_can_be_stopped() {
     let (mut w, slot) = Window::working();
     assert!(w.says_it(words::THINKS));
@@ -1361,6 +1464,7 @@ fn what_works_can_be_stopped() {
     assert!(!w.has_button(words::STOP), "that is done");
     w.says(slot, r#"{"error":{"text":"Interrupted"}}"#);
     assert!(!w.says_it(words::STOPS));
+    assert!(w.says_it(words::STEP_STOPPED) && !w.says_it(words::STEP_UNKNOWN));
     assert!(w.says_it(words::INTERRUPTED));
     w.button(words::GO_ON);
     assert!(brief(&w.did()).contains(&"continue".to_string()));
@@ -3254,6 +3358,19 @@ fn dashboard_filters_only_workers_reporting_partial_results() {
     w.settle();
     let last = w.rt.find_by_role("button", "Partial 1").unwrap();
     assert!(last.rect[0] + last.rect[2] <= 360., "{:?}", last.rect);
+    w.says(
+        slot,
+        r#"{"step":{"id":5,"state":"running","tool":"delegate","text":"scan"}}
+        {"agent":{"id":5,"depth":1,"limit":32,"phase":"start","role":"นักวิจัย","task":"scan"}}
+        {"step":{"id":5,"state":"stopped","output":"unfinished"}}"#,
+    );
+    let stopped = w.rt.find_by_role("button", "Stopped 1").unwrap();
+    assert!(stopped.rect[0] + stopped.rect[2] <= 360., "{:?}", stopped.rect);
+    assert!(w.has_button("Partial 1"));
+    w.button("Stopped 1");
+    w.rt.set_viewport(WIDE, 2.);
+    w.settle();
+    assert!(w.says_it("unfinished") && !w.says_it("worker report"));
 }
 
 #[test]
@@ -3292,7 +3409,8 @@ fn dashboard_updates_the_selected_worker_by_step_across_nested_calls() {
     assert!(w.has_button("L2   #12  นักวิจัย") && !w.says_it("child-error"));
     w.says(slot, DONE);
     assert!(w.says_it("หยุดแล้ว") && w.says_it("จบรอบ"));
-    w.button("มีปัญหา 2");
+    assert!(w.has_button("หยุดแล้ว 1"));
+    w.button("มีปัญหา 1");
     assert!(!w.says_it("อีกสาขา"));
     w.says(slot, TURN);
     assert!(!w.says_it("ต้นทาง") && w.says_it("รอหัวหน้าทีม"));

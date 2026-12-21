@@ -1,7 +1,50 @@
 //! Activity stays in transcript order. A disclosure never replaces the underlying
 //! command or its output, and a status comes from tool events, not model prose.
 use super::{Chat, El, Ground, Item, Screen, Slot, StepState, el, icons, look, row, small, text, waits};
-use crate::{language::Language, words};
+use crate::{chat::Items, language::Language, words};
+
+// A terminal can return control to the model many times during one command.
+// Only recognise the terminal's own titles and trailers. This affects the
+// summary, never the recorded result or the details of a call.
+fn poll(item: &Item) -> bool {
+    matches!(item, Item::Step { tool, text, output, .. }
+        if tool == "terminal" && (text.strip_prefix("Waiting for session ").is_some_and(|id| id.parse::<i64>().is_ok())
+            || output.ends_with("\n[Waited for the previous command. It was not started again.]")))
+}
+
+pub(super) fn foreground(output: &str) -> bool {
+    output.lines().next_back().is_some_and(|last| {
+        last.strip_prefix("[To wait without restarting this command, call terminal with {\"session\":")
+            .and_then(|s| s.strip_suffix("} only.]"))
+            .is_some_and(|id| id.parse::<i64>().is_ok())
+    })
+}
+
+/// Leave the introduction and final answer in the chat. Fold an update only
+/// once another tool actually follows it, never while an answer is streaming.
+/// On long jobs let the next real update after a batch stand on its own.
+pub(super) fn group_end(items: &Items, start: usize, limit: usize) -> usize {
+    const BATCH: usize = 8;
+    let mut n = start;
+    let mut commands = 0;
+    while n < limit {
+        if n != start && items.activity(items.number(n)).is_some() {
+            break;
+        }
+        match &items[n] {
+            Item::Step { .. } => commands += usize::from(!poll(&items[n])),
+            Item::Assistant { whole: true, .. }
+                if n + 1 < limit
+                    && matches!(items[n + 1], Item::Step { .. })
+                    && !items.usage.contains_key(&items.number(n))
+                    && items.activity(items.number(n + 1)).is_none()
+                    && (commands < BATCH || poll(&items[n + 1])) => {}
+            _ => break,
+        }
+        n += 1;
+    }
+    n
+}
 
 fn disclosure(on: &Ground, label: String, open: bool) -> El {
     row()
@@ -58,6 +101,7 @@ fn outcomes(mut button: El, on: &Ground, items: &[Item], open: bool) -> El {
         (StepState::Partial, words::STEP_PARTIAL, on.partial()),
         (StepState::Skipped, words::STEP_SKIPPED, on.mute),
         (StepState::Blocked, words::STEP_BLOCKED, on.blocked()),
+        (StepState::Stopped, words::STEP_STOPPED, on.mute),
     ] {
         let n = count(state);
         if n != 0 {
@@ -65,7 +109,13 @@ fn outcomes(mut button: El, on: &Ground, items: &[Item], open: bool) -> El {
         }
     }
     let failed = count(StepState::Failed);
-    let background = count(StepState::Open);
+    let background = items
+        .iter()
+        .filter(|item| {
+            matches!(item, Item::Step { state: StepState::Open, tool, output, .. }
+            if tool != "terminal" || (!foreground(output) && !poll(item)))
+        })
+        .count();
     if failed != 0 {
         button = button.child(small(on.lang.steps_failed(failed), on.bad));
     }
@@ -132,23 +182,32 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
             }
         ) && !waits(chat, step)
     });
-    let shell = steps
-        .iter()
-        .all(|item| matches!(item, Item::Step { tool, .. } if tool == "terminal"));
-    let team = steps
-        .iter()
-        .all(|item| matches!(item, Item::Step {tool, ..} if matches!(tool.as_str(), "delegate" | "delegate_many")));
+    let tools = steps.iter().filter_map(|item| match item {
+        Item::Step { tool, .. } => Some(tool.as_str()),
+        _ => None,
+    });
+    let shell = tools.clone().all(|tool| tool == "terminal");
+    let team = tools.clone().all(|tool| matches!(tool, "delegate" | "delegate_many"));
+    let count = tools.count() - steps.iter().filter(|item| poll(item)).count();
     let unconfirmed = steps.iter().any(|step| {
         matches!(
             step,
             Item::Step {
-                state: StepState::Skipped | StepState::Blocked | StepState::Unknown,
+                state: StepState::Skipped | StepState::Blocked | StepState::Stopped | StepState::Unknown,
                 ..
             }
         )
     });
     let label = if waiting {
         lang.text(words::STEP_WAITS).into()
+    } else if count == 0 {
+        match (lang.english(), running) {
+            (true, true) => "Waiting for shell",
+            (true, false) => "Shell status",
+            (false, true) => "รอผลจาก Shell",
+            (false, false) => "สถานะ Shell",
+        }
+        .into()
     } else if team {
         match (lang.english(), running) {
             (true, true) => "Delegating to agents",
@@ -158,7 +217,6 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
         }
         .into()
     } else if shell {
-        let count = steps.len();
         let detail = match steps {
             [
                 Item::Step {
@@ -179,9 +237,9 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
             _ => lang.commands(count),
         })
     } else if unconfirmed && !lang.english() {
-        format!("{} ขั้นตอน", steps.len())
+        format!("{count} ขั้นตอน")
     } else {
-        lang.steps(steps.len())
+        lang.steps(count)
     };
     let icon = if waiting {
         &icons::SHIELD
@@ -218,6 +276,10 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
                 .truncate(),
         )
         .children((waiting && running).then(|| small(lang.text(words::STEP_RUNS), on.mute)))
-        .children(open.then(|| rune::icon(&icons::UNFOLDED, 12.).color(on.mute).a11y_hidden()));
+        .child(
+            rune::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, 12.)
+                .color(on.mute)
+                .a11y_hidden(),
+        );
     el().w_full().items_start().child(outcomes(button, on, steps, open))
 }

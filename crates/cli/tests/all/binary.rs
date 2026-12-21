@@ -799,7 +799,7 @@ fn swarm_stop_interrupts_active_members_and_the_queue() {
     let mut stopped = false;
     while !stopped {
         match front.next().unwrap() {
-            FromWaja::Step(s) => assert_eq!(s.state, waja_protocol::StepState::Failed),
+            FromWaja::Step(s) => assert_eq!(s.state, waja_protocol::StepState::Stopped),
             FromWaja::Error { text } => {
                 assert_eq!(text, "Interrupted");
                 stopped = true;
@@ -1028,11 +1028,16 @@ fn swarm_stop_reaps_parked_parent_and_closes_nested_question() {
     let mut front = team_front(&machine, &url, "พร้อมกัน นักพัฒนา agents=1 depth=3 worktree=shared");
     let mut interrupted = false;
     let mut levels = vec![];
+    let mut stopped = vec![];
     let mut waiting = None;
     let mut closed = None;
     while !interrupted {
         match front.next().expect("interruption") {
             FromWaja::Step(step) if step.state == waja_protocol::StepState::Running => levels.push(step.id),
+            FromWaja::Step(step) => {
+                assert_eq!(step.state, waja_protocol::StepState::Stopped);
+                stopped.push(step.id);
+            }
             FromWaja::Ask(ask) if ask.tool == "delegate" => {
                 assert_eq!(ask.member, Some(levels[0]));
                 front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":"once"}}).to_string());
@@ -1057,6 +1062,8 @@ fn swarm_stop_reaps_parked_parent_and_closes_nested_question() {
     }
     assert!(waiting.is_some());
     assert_eq!(waiting, closed);
+    stopped.sort_unstable();
+    assert_eq!(stopped, levels);
     assert!(!machine.root().join("should-not-run").exists());
     assert_eq!(front.close().0, Some(0));
 }

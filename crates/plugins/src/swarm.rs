@@ -410,7 +410,16 @@ impl Team {
                 self.progress(app, &work, "start", None, None);
                 let result = self.run(app, &mut work, slot).await;
                 let ok = result.is_ok();
-                let report = result.unwrap_or_else(|error| error.to_string());
+                let report = result.unwrap_or_else(|error| match error {
+                    Error::Interrupted { partial } => {
+                        step.mark_stopped();
+                        match partial {
+                            Some(Value::String(note)) => note,
+                            _ => tools::INTERRUPTED.into(),
+                        }
+                    }
+                    _ => error.to_string(),
+                });
                 *step.output.borrow_mut() = report.clone();
                 tools::finish(app, &step, Some(ok))?;
                 Ok::<_, Error>((
@@ -481,9 +490,12 @@ impl Team {
                 cleanup => {
                     let reason = cleanup.err().map(|e| format!(" ({e})")).unwrap_or_default();
                     let note = format!("Git worktree: {}{reason}\n", path.display());
-                    result
-                        .map(|text| format!("{note}{text}"))
-                        .map_err(|e| Error::Runtime(format!("{note}{e}")))
+                    result.map(|text| format!("{note}{text}")).map_err(|e| match e {
+                        Error::Interrupted { .. } => Error::Interrupted {
+                            partial: Some(Value::String(format!("{note}{}", tools::INTERRUPTED))),
+                        },
+                        _ => Error::Runtime(format!("{note}{e}")),
+                    })
                 }
             }
         } else {

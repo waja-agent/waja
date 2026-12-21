@@ -370,7 +370,7 @@ fn card(on: &Ground, n: &Node<'_>, camera: Camera, selected: bool) -> El {
                 .map(|name| lang.text(name))
                 .unwrap_or(lang.text("เสร็จ")),
             Status::Partial => lang.text(crate::words::STEP_PARTIAL),
-            Status::Stopped => lang.text("หยุด"),
+            Status::Stopped => lang.text(crate::words::STEP_STOPPED),
             Status::Failed => w
                 .verification()
                 .map(|name| lang.text(name))

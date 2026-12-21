@@ -68,6 +68,7 @@ pub enum Mark {
     Partial,
     Skipped,
     Blocked,
+    Stopped,
     Failed,
     /// It goes on behind the turn, or nobody knows.
     Open,
@@ -106,6 +107,7 @@ pub struct Said {
     /// Whether the panel goes to another chat, so that this one has to be named.
     pub named: bool,
     pub good: bool,
+    pub stopped: bool,
     pub head: &'static str,
     pub text: String,
     /// The way on after a failure, and its name.
@@ -342,6 +344,7 @@ fn mark(state: StepState) -> Mark {
         StepState::Partial => Mark::Partial,
         StepState::Skipped => Mark::Skipped,
         StepState::Blocked => Mark::Blocked,
+        StepState::Stopped => Mark::Stopped,
         StepState::Failed => Mark::Failed,
         StepState::Open | StepState::Unknown => Mark::Open,
     }
@@ -457,7 +460,7 @@ pub(crate) fn failed(lang: Language, chat: &Chat) -> Option<Failed> {
         ),
         Some(Trouble::OpenElsewhere) => (lang.text(words::FAILED), lang.text(words::OPEN_ELSEWHERE).into(), None),
         None if chat.broken => (
-            lang.text(words::BROKE),
+            lang.text(words::STEP_STOPPED),
             lang.text(words::INTERRUPTED).into(),
             go_on(lang.text(words::GO_ON)),
         ),
@@ -492,6 +495,7 @@ fn said(shell: &Shell, chat: &Chat, now: f64) -> Said {
         title: title(lang, chat),
         named: shell.island_chat(now) != Some(chat.slot),
         good,
+        stopped: chat.broken && chat.trouble.is_none(),
         head,
         text,
         again,

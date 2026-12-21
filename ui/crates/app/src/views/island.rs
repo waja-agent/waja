@@ -771,7 +771,13 @@ impl Body<'_> {
                 ("ask", ears, Some(self.ask(question)))
             }
             Card::Say(said) => {
-                let colour = if said.good { on.good } else { on.bad };
+                let colour = if said.good {
+                    on.good
+                } else if said.stopped {
+                    on.mute
+                } else {
+                    on.bad
+                };
                 let ears = self.ears(vec![strong(said.head, colour)], vec![]);
                 ("say", ears, Some(self.say(said)))
             }
@@ -914,6 +920,11 @@ impl Body<'_> {
                 lang.text(words::STEP_BLOCKED),
                 on.mute,
             ),
+            Mark::Stopped => (
+                parts::icon(&icons::STOP, on.mute),
+                lang.text(words::STEP_STOPPED),
+                on.mute,
+            ),
             Mark::Failed => (
                 parts::icon(&icons::CLOSE, on.bad),
                 lang.text(words::STEP_FAILED),
@@ -939,7 +950,11 @@ impl Body<'_> {
             } else {
                 says_it.truncate()
             })
-            .children((mark == Mark::Partial).then(|| small(name, on.partial()).a11y_hidden()))
+            .children(match mark {
+                Mark::Partial => Some(small(name, on.partial()).a11y_hidden()),
+                Mark::Stopped => Some(small(name, on.mute).a11y_hidden()),
+                _ => None,
+            })
     }
 
     fn stop(&self, work: &Working) -> parts::Button<'_> {

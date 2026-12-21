@@ -292,6 +292,27 @@ fn a_stop_is_sent_once_and_is_no_trouble() {
     assert!(d.act(Action::Stop { slot }).is_empty(), "nothing runs");
 }
 
+#[test]
+fn interruption_only_stops_unfinished_steps_and_preserves_real_failures() {
+    let mut d = Drive::new();
+    let slot = d.working("a1");
+    d.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"test"}}
+           {"step":{"id":2,"state":"running","tool":"terminal","text":"scan"}}"#,
+    );
+    d.act(Action::Stop { slot });
+    d.says(
+        slot,
+        r#"{"step":{"id":1,"state":"failed","output":"no rule"}}
+           {"error":{"text":"Interrupted"}}"#,
+    );
+    assert_eq!(
+        list(&d, slot)[1..],
+        ["terminal 1 Failed test: no rule", "terminal 2 Stopped scan:"]
+    );
+}
+
 // ---- messages of the user ----
 
 #[test]

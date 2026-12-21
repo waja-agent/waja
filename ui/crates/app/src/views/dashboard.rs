@@ -124,7 +124,6 @@ fn example() -> Run {
                     ),
                 },
                 4.7,
-                false,
             );
         } else if id % 2 == 0 {
             phase("tool", Some("terminal"), 2.5);
@@ -153,7 +152,8 @@ fn accent(on: &Ground, status: Status) -> Color {
         }
         Status::Done => on.good,
         Status::Partial => on.partial(),
-        Status::Failed | Status::Stopped => on.bad,
+        Status::Failed => on.bad,
+        Status::Stopped => on.mute,
     }
 }
 fn dot(color: Color) -> El {
@@ -164,8 +164,9 @@ fn category(w: &Worker) -> usize {
         Status::Active | Status::Checking | Status::Correcting => 1,
         Status::Waiting | Status::Approval => 2,
         Status::Done => 3,
-        Status::Failed | Status::Stopped => 4,
+        Status::Failed => 4,
         Status::Partial => 5,
+        Status::Stopped => 6,
     }
 }
 fn face(w: &Worker, size: f32) -> El {
@@ -302,7 +303,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                 })),
         );
     };
-    let mut counts = [run.workers.len(), 0, 0, 0, 0, 0];
+    let mut counts = [run.workers.len(), 0, 0, 0, 0, 0, 0];
     for worker in &run.workers {
         counts[category(worker)] += 1;
     }
@@ -421,6 +422,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
         lang.text("เสร็จ"),
         lang.text("มีปัญหา"),
         lang.text(crate::words::STEP_PARTIAL),
+        lang.text(crate::words::STEP_STOPPED),
     ];
     let groups = [
         Status::Active,
@@ -429,12 +431,22 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
         Status::Done,
         Status::Failed,
         Status::Partial,
+        Status::Stopped,
     ];
-    let shown = if counts[5] > 0 || opts.filter == 5 { 6 } else { 5 };
-    let per_filter = room / shown as f32;
-    let filters = filters[..shown].iter().enumerate().map(|(i, label)| {
+    let visible_filters = (0..filters.len()).filter(|&i| i < 5 || counts[i] > 0 || opts.filter == i);
+    let per_filter = room / visible_filters.clone().count() as f32;
+    let narrow = per_filter < 60.;
+    let filters = visible_filters.map(|i| {
+        let label = filters[i];
         let name = format!("{label} {}", counts[i]);
         let color = if i == 0 { on.ink } else { accent(on, groups[i]) };
+        let compact = match groups[i] {
+            Status::Waiting if narrow => Some(&icons::RUNNING),
+            Status::Failed if narrow => Some(&icons::CLOSE),
+            Status::Partial if per_filter < 84. => Some(&icons::PARTIAL),
+            Status::Stopped if per_filter < 84. => Some(&icons::STOP),
+            _ => None,
+        };
         let selected = i == opts.filter;
         let fill = if selected { on.pressed(on.field) } else { on.field };
         row()
@@ -444,7 +456,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
             .key(format!("swarm-filter-{i}"))
             .px(if per_filter < 98. { 3. } else { 10. })
             .h(33.)
-            .gap(6.)
+            .gap(if narrow { 3. } else { 6. })
             .items_center()
             .justify_center()
             .grow(1.)
@@ -453,9 +465,9 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
             .border(1., if selected { on.edge } else { on.line })
             .hover_fill(on.touched(fill))
             .children((i > 0 && per_filter >= 102.).then(|| dot(color)))
-            .children((groups[i] == Status::Partial && per_filter < 84.).then(|| parts::icon(&icons::PARTIAL, color)))
+            .children(compact.map(|icon| parts::icon(icon, color)))
             .child(strong(
-                if per_filter < 84. && groups[i] == Status::Partial {
+                if compact.is_some() {
                     counts[i].to_string()
                 } else if per_filter < 84. {
                     format!(
@@ -481,7 +493,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                 dash.selected = None;
             })
     });
-    page = page.child(row().w_full().gap(5.).children(filters));
+    page = page.child(row().w_full().gap(if narrow { 2. } else { 5. }).children(filters));
     // Reserve the header, status, filters, four gaps and bottom inset before
     // first paint. Graph buttons must already be hit-testable on that frame.
     let inspector_width = (room * 0.32).clamp(268., 366.).round();

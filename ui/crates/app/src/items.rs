@@ -322,15 +322,19 @@ impl Items {
         })
     }
 
-    /// No turn runs any more: nothing more is said, and how a step ended that still runs here is not
-    /// known.
-    pub(crate) fn rest(&mut self) {
+    /// Only an acknowledged interruption can stop unfinished steps. A lost
+    /// connection leaves their outcomes unknown. Explicit results always win.
+    pub(crate) fn rest(&mut self, interrupted: bool) {
         self.reply = Reply::None;
         for item in &mut self.all {
             if let Item::Step { state, .. } = item
                 && *state == StepState::Running
             {
-                *state = StepState::Unknown;
+                *state = if interrupted {
+                    StepState::Stopped
+                } else {
+                    StepState::Unknown
+                };
             }
         }
     }

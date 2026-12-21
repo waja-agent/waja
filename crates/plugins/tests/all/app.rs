@@ -376,6 +376,40 @@ fn progress_and_elapsed_time_replay_once_without_relabeling_tool_calls() {
 }
 
 #[test]
+fn terminal_waits_keep_their_results_without_repeating_progress() {
+    let world = World::new();
+    let messages = [
+        user("check"),
+        calling(
+            "",
+            &[(
+                "a",
+                "terminal",
+                json!({"command":"du -sh .","progress":"Checking disk usage"}),
+            )],
+        ),
+        result("a", "working"),
+        calling(
+            "",
+            &[("b", "terminal", json!({"session":0,"progress":"Still waiting"}))],
+        ),
+        result("b", "12 GiB"),
+        assistant("Found 12 GiB"),
+    ];
+    save_chat(&world, "polls", json!({}), &["check"], Some(&messages), 1_700_000_000);
+    assert_eq!(
+        items(&query(&world, "chat polls")),
+        [
+            said_user("check"),
+            said_assistant("Checking disk usage"),
+            step("terminal", "du -sh .", "working"),
+            step("terminal", "Waiting for session 0", "12 GiB"),
+            said_assistant("Found 12 GiB"),
+        ]
+    );
+}
+
+#[test]
 fn steps_stand_where_their_calls_stand() {
     let world = World::new();
     let all = [
@@ -619,6 +653,43 @@ fn run_front_turn(world: &World, turn: &Rc<App>, text: &str) -> Vec<FromWaja> {
     });
     world.out.take();
     sent
+}
+
+#[test]
+fn only_legacy_terminal_failures_with_a_final_interruption_marker_are_recovered() {
+    let world = World::new();
+    let all = [
+        user("go"),
+        calling(
+            "",
+            &[
+                ("a", "terminal", json!({"command":"sleep 60"})),
+                ("b", "terminal", json!({"command":"false"})),
+                ("c", "other", json!({})),
+            ],
+        ),
+        result("a", "part one\n[Interrupted by the user]"),
+        result("b", "[Interrupted by the user]\n[exit code 1]"),
+        result("c", tools::INTERRUPTED),
+    ];
+    save_chat(&world, "old", json!({}), &["go"], Some(&all), 1_700_000_000);
+    let file = messages_file(&world, "old").with_file_name("step-states.jsonl");
+    let hash = waja_util::hash::sha256_hex(&serde_json::to_vec(&all[1..]).unwrap());
+    let mut batch = json!({"at":1, "hash":hash, "states":["failed","failed","failed"]});
+    let outcomes = || {
+        items(&query(&world, "chat old"))
+            .into_iter()
+            .filter_map(|item| match item {
+                Item::Step { state, .. } => Some(state),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    fs::write(&file, batch.to_string()).unwrap();
+    assert_eq!(outcomes(), [StepState::Stopped, StepState::Failed, StepState::Failed]);
+    batch["version"] = json!(1);
+    fs::write(&file, batch.to_string()).unwrap();
+    assert_eq!(outcomes(), [StepState::Failed; 3]);
 }
 
 #[test]
