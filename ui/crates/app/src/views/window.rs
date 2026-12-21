@@ -10,6 +10,7 @@ use waja_protocol::FromWaja;
 
 use super::island::{IslandScreen, Shown};
 use super::setup::SetUp;
+pub use super::side::order::{ChatSort, SidebarOrder};
 use super::still::{self, Knows, Place, Still};
 use super::sure::{Menu, Naming, Sure};
 use super::unfit::{self, Unfit};
@@ -86,7 +87,7 @@ pub struct Screen {
 /// The program around the screens. What happens goes to it; it tells the shell, and does what the
 /// shell asks for.
 pub trait Host: Any {
-    fn save_pins(&mut self, _pins: &[String]) {}
+    fn save_sidebar(&mut self, _order: &SidebarOrder) {}
     fn on(&mut self, shell: &mut Shell, event: Event, tx: &mut Tx);
 
     /// Seconds on the same monotonic clock as shell events, while visible.
@@ -170,7 +171,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("window-pinned", |s| {
         scenes::new(s);
-        s.sidebar.pins = vec!["chat-c2".into(), "project-/Users/me/Waja".into(), "chat-c4".into()];
+        s.sidebar.order.pins = vec!["chat-c2".into(), "project-/Users/me/Waja".into(), "chat-c4".into()];
         s.sidebar.hover = Some("chat-c1".into());
     }),
     ("window-voice", |s| {
@@ -296,8 +297,8 @@ pub fn picture_size(scene: &str) -> (f32, f32) {
 }
 
 impl Screen {
-    pub fn with_pins(mut self, pins: Vec<String>) -> Self {
-        self.sidebar.pins = pins;
+    pub fn with_sidebar(mut self, order: SidebarOrder) -> Self {
+        self.sidebar.order = order;
         self
     }
 

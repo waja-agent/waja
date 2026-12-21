@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use waja_app::language::Language;
 use waja_app::shell::{Places, Settings};
+use waja_app::views::window::{ChatSort, SidebarOrder};
 
 use crate::screen::Frame;
 
@@ -20,7 +21,7 @@ const LOOK: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
-    pub pins: Vec<String>,
+    pub sidebar: SidebarOrder,
     pub settings: Settings,
     /// The names of providers and the places that their keys were given for.
     pub places: Places,
@@ -31,7 +32,7 @@ pub struct Kept {
 impl From<Settings> for Kept {
     fn from(settings: Settings) -> Kept {
         Kept {
-            pins: vec![],
+            sidebar: SidebarOrder::default(),
             settings,
             places: Places::new(),
             window: None,
@@ -73,15 +74,34 @@ pub fn read(path: &Path, folder: &str) -> Kept {
         made,
     };
     normalize_grants(&mut settings);
-    Kept {
-        settings,
-        pins: all["pins"]
-            .as_array()
+    let order = &all["sidebarOrder"];
+    let strings = |v: &Value| {
+        v.as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .map(str::to_owned)
-            .collect(),
+            .collect()
+    };
+    Kept {
+        settings,
+        sidebar: SidebarOrder {
+            pins: strings(&all["pins"]),
+            projects: strings(&order["projects"]),
+            flat_chats: strings(&order["flatChats"]),
+            chats: order["chats"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), strings(v)))
+                .collect(),
+            flat: order["flat"] == true,
+            sort: match order["sort"].as_str() {
+                Some("title") => ChatSort::Title,
+                Some("manual") => ChatSort::Manual,
+                _ => ChatSort::Recent,
+            },
+        },
         places: places.collect(),
         window: match sides {
             [Some(x), Some(y), Some(width), Some(height)] => Some([x, y, width, height]),
@@ -125,8 +145,22 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     all.as_object_mut()
         .unwrap()
         .extend(permissions.json().as_object().unwrap().clone());
-    if !kept.pins.is_empty() {
-        all["pins"] = json!(kept.pins);
+    let order = &kept.sidebar;
+    if !order.pins.is_empty() {
+        all["pins"] = json!(order.pins);
+    }
+    if order.flat
+        || order.sort != ChatSort::Recent
+        || !order.chats.is_empty()
+        || !order.projects.is_empty()
+        || !order.flat_chats.is_empty()
+    {
+        let sort = match order.sort {
+            ChatSort::Recent => "recent",
+            ChatSort::Manual => "manual",
+            ChatSort::Title => "title",
+        };
+        all["sidebarOrder"] = json!({"projects":order.projects,"chats":order.chats,"flatChats":order.flat_chats,"flat":order.flat,"sort":sort});
     }
     if !kept.places.is_empty() {
         all["places"] = json!(kept.places);

@@ -428,6 +428,7 @@ impl Language {
             "เลิกปักหมุดโปรเจกต์" => "Unpin project",
             "ตัวเลือกโปรเจกต์" => "Project options",
             "เรียงแชทตาม" => "Sort chats by",
+            "เรียงเอง" => "Manual order",
             "ล่าสุดก่อน" => "Most recent",
             "กรองตาม" => "Filter by",
             "พับทุกโปรเจกต์" => "Collapse all projects",

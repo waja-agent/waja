@@ -278,7 +278,7 @@ fn the_window_comes_where_it_was_or_in_the_middle_of_the_screen_of_the_island() 
 
 fn kept(folder: &str) -> Kept {
     Kept {
-        pins: vec![],
+        sidebar: Default::default(),
         settings: Settings {
             language: waja_app::language::Language::Thai,
             folder: folder.into(),
@@ -316,7 +316,14 @@ fn settings_come_back_as_they_were_kept() {
     let path = folder.file("Application Support/Waja/settings.json");
     let mut kept = kept(work.to_str().unwrap());
     kept.settings.compact_at = Some(72);
-    kept.pins = vec!["chat-abc".into(), "project-/work/รายงาน".into()];
+    kept.sidebar.pins = vec!["chat-abc".into(), "project-/work/รายงาน".into()];
+    kept.sidebar.projects = vec!["/work/Alpha".into(), "/other/Alpha".into()];
+    kept.sidebar
+        .chats
+        .insert("/work/Alpha".into(), vec!["b".into(), "a".into()]);
+    kept.sidebar.flat_chats = vec!["a".into(), "c".into(), "b".into()];
+    kept.sidebar.flat = true;
+    kept.sidebar.sort = waja_app::views::window::ChatSort::Manual;
     keep::write(&path, &kept).unwrap();
     assert_eq!(keep::read(&path, "/home/me/Waja"), kept);
     let mode = |path: &PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -1088,7 +1095,7 @@ fn sidebar_pin_survives_an_app_restart_and_can_be_removed() {
     let pinned = play(WINDOW, app(&folder, None), &toggle, 5.);
     assert!(pinned.words.contains(&"ปักหมุดไว้".into()), "{:?}", pinned.keys);
     let saved = keep::read(&settings, "/home/me/Waja");
-    assert_eq!(saved.pins, ["project-/work/app"]);
+    assert_eq!(saved.sidebar.pins, ["project-/work/app"]);
     let reopened = play(WINDOW, app_with_settings(&folder, saved), &toggle, 3.8);
     assert!(reopened.words.contains(&"ปักหมุดไว้".into()));
     let removed = play(
@@ -1098,5 +1105,54 @@ fn sidebar_pin_survives_an_app_restart_and_can_be_removed() {
         5.,
     );
     assert!(!removed.words.contains(&"ปักหมุดไว้".into()));
-    assert!(keep::read(&settings, "/home/me/Waja").pins.is_empty());
+    assert!(keep::read(&settings, "/home/me/Waja").sidebar.pins.is_empty());
+}
+
+#[test]
+fn sidebar_drag_saves_the_project_order_and_restores_it_on_launch() {
+    let folder = Folder::new();
+    let script = json!([
+        {"t":1.0,"shortcut":"alt+space"},
+        {"t":2.0,"window":ISLAND,"type":"tap","key":"open-app"},
+        {"t":4.0,"window":WINDOW,"type":"drag","key":"project-/work/app","dy":80.0}
+    ]);
+    let moved = play(WINDOW, app(&folder, None), &script, 5.);
+    let saved = keep::read(&folder.file("settings.json"), "/home/me/Waja");
+    assert_eq!(saved.sidebar.projects, ["/work", "/work/app"], "{:?}", moved.keys);
+    let reopened = play(WINDOW, app_with_settings(&folder, saved), &script, 3.5);
+    let place = |id: &str| reopened.keys.iter().position(|k| k == id).expect(id);
+    assert!(place("project-/work") < place("project-/work/app"));
+    assert!(place("chat-p0q8w7e6rt") < place("chat-k3j9x0a1bc"));
+}
+
+#[test]
+fn sidebar_drag_restores_flat_chats_and_mixed_pins_separately() {
+    for pinned in [false, true] {
+        let folder = Folder::new();
+        let mut kept = defaults();
+        kept.sidebar.flat = !pinned;
+        let first = if pinned {
+            kept.sidebar.pins = vec!["project-/work/app".into(), "chat-p0q8w7e6rt".into()];
+            "shortcut-/work/app"
+        } else {
+            "chat-k3j9x0a1bc"
+        };
+        let script = json!([
+            {"t":1.0,"shortcut":"alt+space"},
+            {"t":2.0,"window":ISLAND,"type":"tap","key":"open-app"},
+            {"t":4.0,"window":WINDOW,"type":"drag","key":first,"dy":36.0}
+        ]);
+        play(WINDOW, app_with_settings(&folder, kept), &script, 5.);
+        let saved = keep::read(&folder.file("settings.json"), "/home/me/Waja");
+        if pinned {
+            assert_eq!(saved.sidebar.pins, ["chat-p0q8w7e6rt", "project-/work/app"]);
+            assert!(saved.sidebar.projects.is_empty());
+        } else {
+            assert_eq!(saved.sidebar.flat_chats, ["p0q8w7e6rt", "k3j9x0a1bc"]);
+            assert!(saved.sidebar.flat && saved.sidebar.chats.is_empty());
+        }
+        let reopened = play(WINDOW, app_with_settings(&folder, saved), &script, 3.5);
+        let place = |id: &str| reopened.keys.iter().position(|k| k == id).expect(id);
+        assert!(place("chat-p0q8w7e6rt") < place(first));
+    }
 }

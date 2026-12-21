@@ -309,7 +309,7 @@ pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                 .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.begin_naming(tx)),
         );
     let key = format!("chat-{}", menu.id);
-    let label = if s.sidebar.pins.contains(&key) {
+    let label = if s.sidebar.order.pins.contains(&key) {
         "เลิกปักหมุดแชท"
     } else {
         "ปักหมุดแชท"

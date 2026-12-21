@@ -4444,3 +4444,106 @@ fn sidebar_close_requires_confirmation_and_chat_menu_can_pin() {
     choose(&mut w, "เลิกปักหมุดแชท");
     assert!(!w.says_it("ปักหมุดไว้"));
 }
+
+fn sidebar_drag(w: &mut Window, name: &str, target: &str, after: bool, cancel: bool) {
+    let [x, y, _, h] = w.place(name);
+    let [_, end, _, height] = w.place(target);
+    let start = y + h * 0.5;
+    let finish = end + height * if after { 0.9 } else { 0.1 };
+    let x = x + 6.;
+    w.rt.pointer_move(x, start);
+    w.settle();
+    w.rt.pointer_down(x, start);
+    w.rt.pointer_move(x, finish);
+    w.settle();
+    if cancel {
+        w.key(Key::Escape);
+    }
+    w.rt.pointer_up(x, finish);
+    w.settle();
+    w.rt.pointer_move(280., 120.);
+    w.settle();
+}
+
+#[test]
+fn sidebar_drag_reorders_projects_and_chats_without_opening_or_moving_them() {
+    let mut w = Window::new(
+        WIDE,
+        vec![
+            item("a", "Apple", "/work/Alpha", false),
+            item("b", "Blue", "/other/Beta", false),
+            item("c", "Cat", "/work/Alpha", false),
+        ],
+    );
+    w.types("still here");
+    sidebar_drag(&mut w, "Apple", "Cat", true, false);
+    assert!(w.place("Cat")[1] < w.place("Apple")[1]);
+    sidebar_drag(&mut w, "Beta", "Alpha", false, false);
+    assert!(w.place("Blue")[1] < w.place("Alpha")[1]);
+    sidebar_drag(&mut w, "Cat", "Blue", false, false);
+    assert!(w.place("Cat")[1] > w.place("Alpha")[1]);
+    sidebar_drag(&mut w, "Apple", "Cat", false, true);
+    assert!(w.place("Cat")[1] < w.place("Apple")[1]);
+    assert_eq!(w.rt.state.shell.draft(None), "still here");
+    w.button("ตัวเลือกโปรเจกต์");
+    w.press("menuitem", "เรียงแชทตาม");
+    w.press("menuitemradio", "ล่าสุดก่อน");
+    assert!(w.place("Apple")[1] < w.place("Cat")[1]);
+    w.button("ตัวเลือกโปรเจกต์");
+    w.press("menuitem", "เรียงแชทตาม");
+    w.press("menuitemradio", "เรียงเอง");
+    assert!(w.place("Cat")[1] < w.place("Apple")[1]);
+}
+
+#[test]
+fn sidebar_drag_mixes_pinned_folders_and_chats() {
+    let mut w = Window::new(
+        WIDE,
+        vec![
+            item("a", "Apple", "/work/Alpha", false),
+            item("b", "Blue", "/work/Beta", false),
+        ],
+    );
+    let [x, y, _, _] = w.place("Apple");
+    w.rt.pointer_move(x + 4., y + 6.);
+    w.settle();
+    w.rt.click("pin-chat-a");
+    w.settle();
+    w.rt.click("pin-project-/work/Beta");
+    w.settle();
+    assert!(w.place("Beta")[1] < w.place("Apple")[1]);
+    sidebar_drag(&mut w, "Apple", "Beta", false, false);
+    assert!(w.place("Apple")[1] < w.place("Beta")[1]);
+    sidebar_drag(&mut w, "Beta", "Apple", false, false);
+    assert!(w.place("Beta")[1] < w.place("Apple")[1]);
+    assert!(w.place("Alpha")[1] < w.place("Blue")[1]);
+}
+
+#[test]
+fn sidebar_drag_onto_a_child_moves_the_entire_project_below_that_group() {
+    let mut w = Window::new(
+        WIDE,
+        vec![
+            item("a", "One", "/work/Alpha", false),
+            item("b", "Two", "/work/Beta", false),
+            item("c", "Three", "/work/Beta", false),
+        ],
+    );
+    let [x, y, _, _] = w.place("Alpha");
+    let [_, dest, _, _] = w.place("Two");
+    w.rt.pointer_down(x + 8., y + 6.);
+    w.rt.pointer_move(x + 8., dest + 8.);
+    w.settle();
+    w.rt.pointer_move(x + 8., dest + 10.);
+    w.settle();
+    let line = w
+        .all()
+        .into_iter()
+        .find(|node| node.key.as_deref() == Some("sidebar-insertion"))
+        .expect("drop marker");
+    assert!(line.rect[1] > w.place("Three")[1]);
+    w.rt.pointer_up(x + 8., dest + 10.);
+    w.settle();
+    assert!(w.place("Three")[1] < w.place("Alpha")[1]);
+    assert!(w.place("Alpha")[1] < w.place("One")[1]);
+}

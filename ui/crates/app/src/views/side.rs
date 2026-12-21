@@ -1,5 +1,7 @@
 //! The menu of the window and the list of the chats.
 
+pub(super) mod order;
+use order::{ChatSort, Item, SidebarOrder};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -264,12 +266,11 @@ fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_
 
 #[derive(Default)]
 pub(super) struct Sidebar {
-    /// Ordered by the last pin, never by chat title or short folder name.
-    pub pins: Vec<String>,
+    pub order: SidebarOrder,
+    drag: Option<order::Drag>,
+    marker: Option<(Item, bool)>,
     pub menu: Option<Options>,
     pub hover: Option<String>,
-    flat: bool,
-    by_title: bool,
     filter: Option<Does>,
 }
 
@@ -282,15 +283,19 @@ pub(super) enum Options {
 
 impl Screen {
     pub(super) fn toggle_pin(&mut self, key: &str) {
-        let pins = &mut self.sidebar.pins;
+        let pins = &mut self.sidebar.order.pins;
         if pins.iter().any(|pin| pin == key) {
             pins.retain(|pin| pin != key);
         } else {
             pins.insert(0, key.to_owned());
         }
         self.sidebar.hover = None;
+        self.save_sidebar();
+    }
+
+    fn save_sidebar(&mut self) {
         if let Some(host) = &mut self.host {
-            host.save_pins(pins);
+            host.save_sidebar(&self.sidebar.order);
         }
     }
 }
@@ -299,7 +304,7 @@ const OPTIONS: &str = "project-options";
 
 fn projects(s: &Screen, on: &Ground) -> El {
     let lang = on.lang;
-    let flat = s.sidebar.flat;
+    let flat = s.sidebar.order.flat;
     let options = parts::button(on, Kind::Plain, lang.text("ตัวเลือกโปรเจกต์"))
         .small()
         .round(&icons::SET_UP)
@@ -329,7 +334,10 @@ fn projects(s: &Screen, on: &Ground) -> El {
                 .items_center()
                 .radius(6.)
                 .hover_fill(on.touched(on.paper))
-                .on_press(|s: &mut Screen| s.sidebar.flat = !s.sidebar.flat)
+                .on_press(|s: &mut Screen| {
+                    s.sidebar.order.flat = !s.sidebar.order.flat;
+                    s.save_sidebar();
+                })
                 .child(small(lang.text(if flat { words::CHATS } else { "โปรเจกต์" }), on.mute))
                 .child(rune::icon(&icons::UNFOLDED, 14.).color(on.mute).a11y_hidden()),
         )
@@ -384,19 +392,24 @@ fn options(s: &Screen, on: &Ground, open: Options, over: &mut Vec<El>) {
                 }
             })
     };
-    let sort = [("ล่าสุดก่อน", false), (words::NAME, true)]
-        .into_iter()
-        .map(|(label, by_title)| {
-            MenuEntry::Item(Box::new(
-                MenuItem::new(lang.text(label))
-                    .radio(s.sidebar.by_title == by_title)
-                    .on_select(move |s: &mut Screen| {
-                        s.sidebar.by_title = by_title;
-                        s.sidebar.menu = None;
-                    }),
-            ))
-        })
-        .collect();
+    let sort = [
+        ("ล่าสุดก่อน", ChatSort::Recent),
+        (words::NAME, ChatSort::Title),
+        ("เรียงเอง", ChatSort::Manual),
+    ]
+    .into_iter()
+    .map(|(label, mode)| {
+        MenuEntry::Item(Box::new(
+            MenuItem::new(lang.text(label))
+                .radio(s.sidebar.order.sort == mode)
+                .on_select(move |s: &mut Screen| {
+                    s.sidebar.order.sort = mode;
+                    s.save_sidebar();
+                    s.sidebar.menu = None;
+                }),
+        ))
+    })
+    .collect();
     let filter = [
         (words::ALL_CHATS, None),
         (words::WORKS, Some(Does::Works)),
@@ -423,7 +436,7 @@ fn options(s: &Screen, on: &Ground, open: Options, over: &mut Vec<El>) {
         .on_close(|s: &mut Screen| s.sidebar.menu = None)
         .item(submenu("เรียงแชทตาม", &icons::SORT, Options::Sort, sort))
         .item(submenu("กรองตาม", &icons::FILTER, Options::Filter, filter));
-    if !s.sidebar.flat {
+    if !s.sidebar.order.flat {
         let paths: Vec<_> = entries(s)
             .into_iter()
             .filter_map(|r| match r {
@@ -506,6 +519,10 @@ fn does(chat: &Chat) -> Option<Does> {
 
 /// The chats, the newest first. Those that `waja` does not know yet are newer than all others.
 fn entries(s: &Screen) -> Vec<ListRow> {
+    all_entries(s, true)
+}
+
+fn all_entries(s: &Screen, filtered: bool) -> Vec<ListRow> {
     let lang = s.shell.settings().language;
     let shown = s
         .shell
@@ -557,6 +574,7 @@ fn entries(s: &Screen) -> Vec<ListRow> {
     });
     let pins: BTreeMap<_, _> = s
         .sidebar
+        .order
         .pins
         .iter()
         .enumerate()
@@ -566,7 +584,8 @@ fn entries(s: &Screen) -> Vec<ListRow> {
     let mut groups: Vec<Vec<ListRow>> = Vec::new();
     let mut index = BTreeMap::new();
     for (folder, mut entry) in new.chain(kept) {
-        if let Some(filter) = s.sidebar.filter
+        if filtered
+            && let Some(filter) = s.sidebar.filter
             && entry.does != Some(filter)
         {
             continue;
@@ -578,10 +597,10 @@ fn entries(s: &Screen) -> Vec<ListRow> {
         };
         entry.path = path.to_owned();
         let folder_key = format!("project-{path}");
-        let group_path = if s.sidebar.flat { "" } else { path };
+        let group_path = if s.sidebar.order.flat { "" } else { path };
         let idx = *index.entry(group_path).or_insert_with(|| {
             let mut group = vec![];
-            if !s.sidebar.flat {
+            if !s.sidebar.order.flat {
                 group.push(ListRow::Project {
                     key: folder_key.clone(),
                     path: path.to_owned(),
@@ -600,7 +619,7 @@ fn entries(s: &Screen) -> Vec<ListRow> {
         if let Some(rank) = entry.id.as_ref().and_then(|id| pins.get(format!("chat-{id}").as_str())) {
             entry.pinned = true;
             pinned.insert(*rank, ListRow::Chat(entry));
-        } else if s.sidebar.flat || !s.folded_projects.contains(path) {
+        } else if s.sidebar.order.flat || !s.folded_projects.contains(path) {
             groups[idx].push(ListRow::Chat(entry));
         }
     }
@@ -610,15 +629,8 @@ fn entries(s: &Screen) -> Vec<ListRow> {
         rows.extend(pinned.into_values());
     }
     rows.push(ListRow::Projects);
-    for mut group in groups {
-        if s.sidebar.by_title {
-            group.sort_by_cached_key(|r| match r {
-                ListRow::Chat(entry) => Some(entry.title.to_lowercase()),
-                _ => None,
-            });
-        }
-        rows.extend(group);
-    }
+    s.sidebar.order.arrange(&mut groups);
+    rows.extend(groups.into_iter().flatten());
     rows
 }
 
@@ -684,18 +696,18 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
             move |s: &Screen, n| {
                 let look = s.look.of(dark);
                 let on = if is_panel { &look.panel } else { &look.window };
-                match &entries[n] {
+                let line = match &entries[n] {
                     ListRow::Pinned => row()
                         .h(38.)
                         .pl(6.)
                         .items_center()
                         .child(small(lang.text("ปักหมุดไว้"), on.mute)),
                     ListRow::Projects => projects(s, on),
-                    ListRow::Shortcut { path, target, .. } => shortcut(s, on, path, target),
-                    ListRow::Project { path, .. } => project(s, on, path),
-                    ListRow::Chat(entry) => chat(s, on, entry, surface),
-                }
-                .position_in_set(n + 1, entries.len())
+                    ListRow::Shortcut { path, target, .. } => shortcut(s, on, path, target, n),
+                    ListRow::Project { path, .. } => project(s, on, path, n),
+                    ListRow::Chat(entry) => chat(s, on, entry, surface, n),
+                };
+                order::target(line, s, on, &entries, n).position_in_set(n + 1, entries.len())
             },
         )
         .reveal_selected(true)
@@ -763,33 +775,37 @@ fn pin(on: &Ground, key: String, title: &str, pinned: bool) -> El {
     .on_press(move |s: &mut Screen| s.toggle_pin(&key))
 }
 
-fn shortcut(s: &Screen, on: &Ground, path: &str, target: &Target) -> El {
+fn shortcut(s: &Screen, on: &Ground, path: &str, target: &Target, n: usize) -> El {
     let name = project_name(s, on, path);
     let target = target.clone();
+    let item = Item::project(path, true);
     row()
         .w_full()
         .h(32.)
         .items_center()
         .hover_group()
         .child(
-            row()
-                .role("button")
-                .label(name.to_owned())
-                .focusable(true)
-                .tab_always(true)
-                .focus_group_item(false)
-                .grow(1.)
-                .w(0.)
-                .h(32.)
-                .radius(6.)
-                .px(6.)
-                .items_center()
-                .gap(8.)
-                .help(parts::honest(&card::tilde(path, &s.home)))
-                .hover_fill(on.touched(on.paper))
-                .child(rune::icon(&icons::FOLDER, 16.).color(on.ink).a11y_hidden())
-                .child(small(name.to_owned(), on.ink).grow(1.).w(0.).truncate())
-                .on_press(move |s: &mut Screen, tx: &mut Tx| target.open(s, tx)),
+            item.source(
+                n,
+                row()
+                    .role("button")
+                    .label(name.to_owned())
+                    .focusable(true)
+                    .tab_always(true)
+                    .focus_group_item(false)
+                    .grow(1.)
+                    .w(0.)
+                    .h(32.)
+                    .radius(6.)
+                    .px(6.)
+                    .items_center()
+                    .gap(8.)
+                    .help(parts::honest(&card::tilde(path, &s.home)))
+                    .hover_fill(on.touched(on.paper))
+                    .child(rune::icon(&icons::FOLDER, 16.).color(on.ink).a11y_hidden())
+                    .child(small(name.to_owned(), on.ink).grow(1.).w(0.).truncate())
+                    .on_press(move |s: &mut Screen, tx: &mut Tx| target.open(s, tx)),
+            ),
         )
         .child(pin(on, format!("project-{path}"), name, true).group_opacity(0., 1.))
 }
@@ -808,7 +824,7 @@ pub(super) fn overlay(s: &Screen, on: &Ground, narrow: bool, over: &mut Vec<El>)
         options(s, on, menu, over);
         return;
     }
-    if narrow || s.menu.is_some() || s.sure.is_some() || s.naming.is_some() {
+    if narrow || s.sidebar.drag.is_some() || s.menu.is_some() || s.sure.is_some() || s.naming.is_some() {
         return;
     }
     let Some(key) = &s.sidebar.hover else {
@@ -837,12 +853,13 @@ pub(super) fn overlay(s: &Screen, on: &Ground, narrow: bool, over: &mut Vec<El>)
     );
 }
 
-fn project(s: &Screen, on: &Ground, path: &str) -> El {
+fn project(s: &Screen, on: &Ground, path: &str, n: usize) -> El {
     let name = project_name(s, on, path);
     let key = format!("project-{path}");
-    let pinned = s.sidebar.pins.contains(&key);
+    let pinned = s.sidebar.order.pins.contains(&key);
     let folder = path.to_string();
     let closed = s.folded_projects.contains(path);
+    let item = Item::project(path, false);
     let toggle = row()
         .grow(1.)
         .w(0.)
@@ -893,12 +910,12 @@ fn project(s: &Screen, on: &Ground, path: &str) -> El {
         .pt(6.)
         .items_center()
         .hover_group()
-        .child(toggle)
+        .child(item.source(n, toggle))
         .children((!pinned).then(|| pin(on, key, name, false).group_opacity(0., 1.)))
         .child(new_chat)
 }
 
-fn chat(s: &Screen, on: &Ground, entry: &Entry, surface: Color) -> El {
+fn chat(s: &Screen, on: &Ground, entry: &Entry, surface: Color, n: usize) -> El {
     if let Some(naming) = s.naming.as_ref().filter(|naming| naming.is(&entry.id, Place::List)) {
         return el().w_full().child(sure::name_field(on, naming).key("rename-in-place"));
     }
@@ -917,8 +934,8 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry, surface: Color) -> El {
         .truncate()
         .w_full();
     let target = entry.target();
-    let hover = s.sidebar.hover.as_ref() == Some(&entry.key);
-    let indent = (!entry.pinned && !s.sidebar.flat)
+    let hover = s.sidebar.drag.is_none() && s.sidebar.hover.as_ref() == Some(&entry.key);
+    let indent = (!entry.pinned && !s.sidebar.order.flat)
         .then(|| row().w(18.).h(32.).center().child(el().w(1.).h_full().fill(on.line)));
     let mut chat = row()
         .role("option")
@@ -968,6 +985,9 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry, surface: Color) -> El {
         chat = chat.on_secondary_press(move |s: &mut Screen, at: PointerPress, _: &mut Tx| {
             s.opens_menu(id.clone(), Place::List, Some(at));
         });
+    }
+    if let Some(source) = Item::chat(entry, s.sidebar.order.flat) {
+        chat = source.source(n, chat);
     }
     let key = entry.key.clone();
     let mounted = key.clone();
