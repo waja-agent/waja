@@ -36,6 +36,10 @@ struct Fake {
 }
 
 impl Host for Fake {
+    fn check_release(&mut self) -> bool {
+        self.replies.borrow_mut().push("check-release".into());
+        true
+    }
     fn browser_command(&mut self, ticket: u64, _msg: &waja_protocol::FromWaja) -> bool {
         self.replies.borrow_mut().push(format!("browser {ticket}"));
         true
@@ -4808,4 +4812,57 @@ fn browser_fits_small_windows_and_reopens_the_folded_tab() {
         w.button("ปิดแผง");
         assert!(w.has_button("ไฟล์และเบราว์เซอร์"));
     }
+}
+
+#[test]
+fn updates_offer_a_download_only_for_a_newer_release_and_only_on_press() {
+    use waja_app::views::updates::{Release, VERSION};
+    let mut w = Window::new(WIDE, vec![]);
+    w.rt.update(|s, tx| {
+        s.enable_updates(tx);
+        s.enable_updates(tx);
+    });
+    w.settle();
+    assert_eq!(w.replies.borrow().as_slice(), ["check-release"]);
+    assert!(!w.has_button("อัปเดต"));
+    w.button("เกี่ยวกับ Waja");
+    assert!(w.says_it(&format!("เวอร์ชัน {VERSION}")));
+    w.rt.update(|s, _| s.release_checked(Release::new(VERSION, "Changes", true)));
+    w.settle();
+    assert!(w.says_it("Waja เป็นเวอร์ชันล่าสุดแล้ว"));
+    assert!(!w.has_button("อัปเดต"));
+    w.button("ตรวจสอบอัปเดต");
+    assert_eq!(w.replies.borrow().len(), 2);
+    w.rt.update(|s, _| s.release_checked(None));
+    w.settle();
+    assert!(w.says_it("ตรวจสอบ GitHub ไม่สำเร็จ ลองอีกครั้ง"));
+    w.button("ตรวจสอบอัปเดต");
+    w.rt.update(|s, _| s.release_checked(Release::new("v99.10.0", "### Improvements\n- Faster tabs", true)));
+    w.settle();
+    w.button("มีอะไรใหม่");
+    assert!(w.says_it("Faster tabs"));
+    w.button("กลับ");
+    w.key(Key::Escape);
+    w.settle();
+    w.button("อัปเดต");
+    assert!(!w.did().iter().any(|e| matches!(e, Effect::OpenLink(_))));
+    w.button("อัปเดตเป็น 99.10.0");
+    assert!(w.did().iter().any(|e| matches!(e, Effect::OpenLink(url) if url ==
+        "https://github.com/waja-agent/waja/releases/download/v99.10.0/Waja-v99.10.0-macos-arm64.dmg")));
+}
+
+#[test]
+fn updates_open_from_narrow_settings_and_fall_back_to_the_tag_if_there_is_no_dmg() {
+    use waja_app::views::updates::{Release, VERSION};
+    let mut w = Window::new((360., 640.), vec![]);
+    w.rt.update(|s, tx| {
+        s.enable_updates(tx);
+        s.release_checked(Release::new("v99.2.0", "", false));
+    });
+    w.act(Action::Page(Page::Setup));
+    w.settle();
+    w.button(&format!("Waja {VERSION} · อัปเดต"));
+    w.button("อัปเดตเป็น 99.2.0");
+    assert!(w.did().iter().any(|e| matches!(e, Effect::OpenLink(url) if url ==
+        "https://github.com/waja-agent/waja/releases/tag/v99.2.0")));
 }

@@ -437,7 +437,22 @@ pub fn page(s: &Screen, dark: bool, width: f32, narrow: bool) -> El {
         .w_full()
         .pb(18.0)
         .gap(4.0)
-        .child(text(title).role("heading").font(look::TITLE).color(on.ink).wrap())
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.)
+                .flex_wrap()
+                .child(
+                    text(title)
+                        .role("heading")
+                        .font(look::TITLE)
+                        .color(on.ink)
+                        .wrap()
+                        .grow(1.),
+                )
+                .child(super::updates::settings(s, on)),
+        )
         .children(leads.then(|| lines(lang.text(words::FIRST_USE_MEANS), on.mute)));
     let mut all = col().w_full().max_w(WIDE).child(head).child(language_picker(on));
     if !leads {

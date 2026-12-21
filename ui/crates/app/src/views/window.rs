@@ -31,6 +31,7 @@ pub(super) const NARROW: f32 = 820.0;
 
 /// What the window knows.
 pub struct Screen {
+    pub(super) updates: super::updates::Updates,
     pub(super) studio: super::studio::Studio,
     pub(super) inspect: super::context::Inspect,
     pub(super) native_title: bool,
@@ -87,6 +88,9 @@ pub struct Screen {
 /// The program around the screens. What happens goes to it; it tells the shell, and does what the
 /// shell asks for.
 pub trait Host: Any {
+    fn check_release(&mut self) -> bool {
+        false
+    }
     fn hover_link(&mut self, _url: Option<&str>) {}
     fn document(&self, _path: &str, _root: &str) -> bool {
         false
@@ -321,6 +325,7 @@ impl Screen {
         let mut look = Looks::default();
         look.set_language(shell.settings().language);
         Screen {
+            updates: Default::default(),
             studio: Default::default(),
             native_title: false,
             voice: super::voice::Voice::default(),
@@ -788,6 +793,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     super::picker::overlay(s, on, &mut over);
     side::overlay(s, on, narrow, &mut over);
     sure::menu(s, on, &mut over);
+    super::updates::dialog(s, on, &mut over);
     sure::dialog(s, on, &mut over);
     let all = still::hears::<Screen>(all);
     still::hears_keys::<Screen>(col().w_full().h_full().child(all).children(over))
@@ -816,7 +822,8 @@ pub fn poll(s: &mut Screen, _: f64, tx: &mut Tx) -> bool {
         tx.wake_at(tx.clock() + 1. - seconds.fract());
         Some(seconds as u64)
     });
-    std::mem::replace(&mut s.elapsed, elapsed) != elapsed
+    let changed = std::mem::replace(&mut s.elapsed, elapsed) != elapsed;
+    s.poll_updates(tx) || changed
 }
 
 /// The keys that nothing in the window has taken.

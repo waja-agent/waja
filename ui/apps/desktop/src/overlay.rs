@@ -549,7 +549,11 @@ impl Glass {
 }
 
 mod media;
+mod updates;
 impl Host for Glass {
+    fn check_release(&mut self) -> bool {
+        updates::check(self.app.clone())
+    }
     fn hover_link(&mut self, url: Option<&str>) {
         self.browser_message(&format!("hover {}", url.unwrap_or_default()));
     }

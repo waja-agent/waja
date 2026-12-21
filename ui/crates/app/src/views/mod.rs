@@ -20,6 +20,7 @@ mod studio;
 mod sure;
 mod talk;
 pub mod unfit;
+pub mod updates;
 pub mod voice;
 pub mod window;
 mod window_scenes;

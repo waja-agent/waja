@@ -67,6 +67,7 @@ fn main() {
         overlay::files(&handle, Files { settings, log });
     }
     overlay::enable_tray(&handle);
+    handle.update(|s, tx| s.enable_updates(tx));
     let shell = PathBuf::from(of("SHELL").unwrap_or_else(|| "/bin/zsh".into()));
     let started = handle.clone();
     let begins = move || {

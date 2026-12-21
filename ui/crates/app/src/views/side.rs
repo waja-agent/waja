@@ -123,8 +123,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool, width: f32) -> El {
                 .gap(6.)
                 .pb(8.)
                 .px(4.)
-                .child(parts::mark(on, 28.).a11y_hidden())
-                .child(el().grow(1.))
+                .child(super::updates::sidebar(s, on))
                 .child(settings),
         )
 }
