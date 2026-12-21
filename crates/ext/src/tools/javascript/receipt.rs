@@ -3,6 +3,14 @@
 //! by the MCP host after the client exited.
 use super::*;
 use waja_util::FileLock;
+mod verify;
+
+pub(super) struct Context<'a> {
+    request: &'a Value,
+    tools: &'a [Value],
+    servers: &'a [String],
+    record: &'a Record,
+}
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Receipt {
@@ -97,7 +105,7 @@ impl Receipt {
         }
         Ok(())
     }
-    pub(super) async fn recover(&self, app: &App) -> Result<Option<Value>> {
+    pub(super) async fn recover(&self, app: &App, ctx: Option<&Context<'_>>) -> Result<Option<Value>> {
         let path = self.path(app)?;
         if !path.try_exists()? {
             return Ok(None);
@@ -130,13 +138,23 @@ impl Receipt {
             }
             Mark::Answer(v) => Ok(Some(v)),
             Mark::File(id) => Ok(Some(json!([true, crate::tools::snapshot::confirmed(app, &id)?]))),
-            Mark::Started if self.retry_allowed(app, &path)? => Ok(None),
-            Mark::Started => Err(err(format!(
-                "Interrupted {} has no confirmed result. Nothing was repeated. Verify externally, then use /jobs resolve {} {} <verified JSON result> or cancel.",
-                self.tool,
-                self.job,
-                &self.key[..16]
-            ))),
+            Mark::Started => {
+                if let Some(ctx) = ctx
+                    && let Some(value) = self.confirmed(app, ctx).await?
+                {
+                    self.deliver(app, value.clone())?;
+                    return Ok(Some(value));
+                }
+                if !self.has_lookup(app) && self.retry_allowed(app, &path)? {
+                    return Ok(None);
+                }
+                Err(err(format!(
+                    "Interrupted {} has no confirmed result. Nothing was repeated. Wait again for independent confirmation or verify externally, then use /jobs resolve {} {} <verified JSON result> or cancel.",
+                    self.tool,
+                    self.job,
+                    &self.key[..16]
+                )))
+            }
         }
     }
 }
@@ -167,9 +185,8 @@ pub(super) async fn call(
     record: &Record,
     job: Option<&Journal>,
 ) -> Result<Value> {
-    let future = child(app, request, tools, servers, record);
     let Some(path) = job.and_then(|j| j.path.as_ref()).filter(|_| request["id"].is_string()) else {
-        return Ok(answer(future.await));
+        return Ok(answer(child(app, request, tools, servers, record).await));
     };
     let receipt = Receipt {
         tool: request["tool"].as_str().unwrap_or_default().into(),
@@ -181,16 +198,25 @@ pub(super) async fn call(
             .to_string(),
         key: waja_util::hash::sha256_hex(&serde_json::to_vec(request)?),
     };
-    if let Some(value) = receipt.recover(app).await? {
+    let ctx = Context {
+        request,
+        tools,
+        servers,
+        record,
+    };
+    if let Some(value) = receipt.recover(app, Some(&ctx)).await? {
         return Ok(value);
     }
+    let mut tracked = request.clone();
+    receipt.track(app, &mut tracked)?;
+    let future = child(app, &tracked, tools, servers, record);
     let (outcome, disconnected) = DISCONNECTED
         .scope(std::cell::Cell::new(false), async {
             let out = ACTIVE.scope(receipt.clone(), future).await;
             (out, DISCONNECTED.with(std::cell::Cell::get))
         })
         .await;
-    if disconnected {
+    if disconnected || (outcome.is_err() && receipt.has_lookup(app) && receipt.running(app)) {
         // Do not overwrite evidence with a local transport error.
         return Err(Error::Interrupted { partial: None });
     }
@@ -311,7 +337,7 @@ impl Receipt {
                     return Ok(());
                 }
             } else {
-                let key = revision(&format!("{}:{}:{}", self.chat, self.job, self.key));
+                let key = self.operation_id();
                 headers.insert("Idempotency-Key".into(), json!(key));
             }
         }
@@ -332,13 +358,12 @@ impl Receipt {
             return Err(err("No unique pending call"));
         };
         let tool = call["tool"].as_str().ok_or_else(|| err("Missing tool"))?;
-        if tool == "terminal" && !value.is_string() {
-            return Err(err("Use a JSON string for the verified shell output"));
-        }
-        if tool == "fetch"
-            && !(value["status"].as_u64().is_some_and(|n| (100..=599).contains(&n)) && value["body"].is_string())
-        {
-            return Err(err("Use the verified HTTP status and body as a JSON object"));
+        if !verify::valid_result(tool, &value) {
+            return Err(err(match tool {
+                "terminal" => "Use a JSON string for the verified shell output",
+                "fetch" => "Use the verified HTTP status and body as a JSON object",
+                _ => "Use a JSON object for the verified MCP result",
+            }));
         }
         let receipt = Self {
             chat: chat::open_id(app).ok_or_else(|| err("No open chat"))?,

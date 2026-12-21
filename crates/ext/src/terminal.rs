@@ -2,6 +2,7 @@
 //! its own. A command that runs long or asks something does not hang the agent: control goes back
 //! with what was printed so far, and the agent waits on, types an answer or resets the session.
 
+mod checkpoint;
 pub mod host;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -44,6 +45,7 @@ pub const PLUGIN: Plugin = Plugin { id: "terminal", setup };
 /// A shell and what is kept beside it.
 pub(crate) struct Session {
     pub(crate) shell: Shell,
+    capture: Option<checkpoint::Capture>,
     /// Calls to one shell take turns, in the order they came.
     pub(crate) turn: Mutex<()>,
     /// Whether its first prompt was waited for.
@@ -244,6 +246,10 @@ pub fn listing(app: &App) -> Vec<String> {
         let took = span((app.now() - s.since).max(0) as f64);
         rows.push(format!("{:<3} {flag:<3} {took:<9} [interactive terminal]", s.number));
     }
+    for s in host::checkpoints(app) {
+        let state = s.checkpoint_label();
+        rows.push(format!("{:<3} N   -         [{state}]", s.number));
+    }
     if !rows.is_empty() {
         rows.insert(0, HEAD.to_string());
     }
@@ -299,14 +305,16 @@ fn run(app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
 
 /// A new session: a bash in the working folder with the App's environment.
 fn create(app: &App) -> Result<Session> {
-    let spawn = Spawn {
+    let mut spawn = Spawn {
         argv: ["bash", "--noprofile", "--norc", "--noediting"]
             .map(String::from)
             .to_vec(),
         env: app.envs(),
         cwd: app.cwd(),
     };
+    let capture = checkpoint::Capture::install(app, &mut spawn)?;
     Ok(Session {
+        capture,
         shell: Shell::spawn(spawn, &marker())?,
         turn: Mutex::new(()),
         started: Cell::new(false),
@@ -330,6 +338,9 @@ pub(crate) fn standalone(app: &App, args: &Settings) -> bool {
         && number(args).is_ok_and(|n| !app.state::<State>().sessions.borrow().contains_key(&n))
 }
 
+tokio::task_local! {
+    pub(crate) static JOB_INFO:(String,PathBuf);
+}
 pub(crate) async fn job_command(app: &App, args: Settings) -> Result<ToolResult> {
     if !standalone(app, &args) {
         return Err(Error::Runtime("Expected a standalone shell command".into()));
@@ -443,7 +454,8 @@ async fn call(
         return Ok(ToolResult::blocked(moved));
     }
     if !command.is_empty() {
-        shell.run(&command)?;
+        let info = JOB_INFO.try_with(Clone::clone).ok();
+        shell.run_tracked(&command, info.as_ref().map(|(id, path)| (id.as_str(), path.as_path())))?;
         session.job_id.replace(waja_util::id::random_hex(8));
         session.storage_scan.set(flag(args, STORAGE_SCAN));
     } else if !input.is_empty() {
@@ -550,7 +562,8 @@ fn terminals(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
         }
         let (verb, which) = args.split_once(' ').unwrap_or((&args, ""));
         let which = which.trim();
-        let remote = host::sessions(app);
+        let mut remote = host::sessions(app);
+        remote.extend(host::checkpoints(app));
         let mut ended: Vec<i64> = running(app)
             .into_iter()
             .chain(remote.iter().map(|s| s.number))

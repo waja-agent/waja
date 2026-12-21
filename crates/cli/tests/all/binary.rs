@@ -2523,3 +2523,110 @@ echo "$$ $keep $answer" > result
     assert!(!alive(&pid));
     assert_eq!(second.close().0, Some(0));
 }
+
+#[test]
+fn saved_interactive_terminal_restores_only_prompt_data_after_owner_loss() {
+    use serde_json::json;
+    use std::fs;
+    fn turn(front: &mut Front, cmd: &str) {
+        front.send(MESSAGE);
+        loop {
+            match front.next().expect("client should answer") {
+                FromWaja::Ask(a) => {
+                    assert_eq!(a.tool, "terminal");
+                    assert_eq!(json!(a.args), json!({"command":cmd,"session":12}));
+                    front.send(&json!({"answer":{"id":a.id,"allow":"once"}}).to_string());
+                }
+                FromWaja::Done {} => break,
+                FromWaja::Error { text } | FromWaja::Waiting { text } => panic!("{text}"),
+                _ => {}
+            }
+        }
+    }
+    let machine = Machine::new();
+    let setup = "source setup.sh";
+    let probe = "source probe.sh";
+    let script = |id: &str, cmd: &str| {
+        waja_ai_replay::chat_tool_calls(&[(id, "terminal", &json!({"session":12,"command":cmd}).to_string())]).body
+    };
+    let (url, _) = scripted(vec![
+        script("c1", setup),
+        waja_ai_replay::chat_text("ready").body,
+        script("c2", "source blocked.sh"),
+        waja_ai_replay::chat_text("interrupted").body,
+        script("c3", probe),
+        waja_ai_replay::chat_text("done").body,
+    ]);
+    configure(&machine, &url);
+    let cfg = machine.home().join("config/.waja/config.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    config["providers"]["custom"]["key"] = json!("test");
+    config["code_mode"] = json!({"full":true,"snapshots":true});
+    fs::write(cfg, config.to_string()).unwrap();
+    let root = machine.root();
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(
+        root.join("setup.sh"),
+        r#"keep="literal' "'$(touch injected)'
+export TEST_SAMPLE=pear
+API_TOKEN=not_for_storage
+printf '%s %s\n' "$$" "$PPID" >> started
+cd sub
+printf ready
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("sub/probe.sh"),
+        r#"printf '%s\n' "$$" > ../second
+printf '%s/%s/%s\n' "$keep" "$(/usr/bin/printenv TEST_SAMPLE)" "$API_TOKEN" > ../result
+"#,
+    )
+    .unwrap();
+    let mut first = Front::start(&machine, &["--isolated", "pipe", "2", "approve=manual"]);
+    let id = session_id(first.next());
+    turn(&mut first, setup);
+    let started = written(&root.join("started"));
+    let (pid, owner) = started.split_once(' ').unwrap();
+    let status = fs::read_dir(machine.home().join("chats").join(&id))
+        .unwrap()
+        .flatten()
+        .find(|p| p.file_name().to_string_lossy().starts_with("terminals-"))
+        .unwrap()
+        .path()
+        .join("12");
+    let saved = fs::read_to_string(&status).unwrap();
+    assert!(saved.contains("TEST_SAMPLE") && !saved.contains("not_for_storage"));
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
+    let check = Command::new("ps")
+        .args(["-p", owner, "-o", "command="])
+        .output()
+        .unwrap();
+    assert!(text(&check.stdout).contains("--terminal-host"));
+    kill(owner.parse().unwrap(), "-KILL");
+    fs::remove_file(root.join("setup.sh")).unwrap();
+    // Simulate a crash between the intent record and the next prompt.
+    // Rejecting the duplicate must still publish the new owner generation.
+    fs::write(root.join("sub/blocked.sh"), "touch repeated\n").unwrap();
+    let mut pending: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    pending["pending_command"] = json!(waja_util::hash::sha256_hex(b"source blocked.sh"));
+    fs::write(&status, pending.to_string()).unwrap();
+    let mut second = Front::start(&machine, &["--isolated", "resume", &id, "pipe", "2", "approve=manual"]);
+    assert_eq!(session_id(second.next()), id);
+    turn(&mut second, "source blocked.sh");
+    assert!(!root.join("sub/repeated").exists());
+    turn(&mut second, probe);
+    assert_eq!(written(&root.join("result")), "literal' $(touch injected)/pear/");
+    assert_ne!(written(&root.join("second")), pid);
+    assert_eq!(fs::read_to_string(root.join("started")).unwrap().lines().count(), 1);
+    assert!(!root.join("sub/injected").exists());
+    second.send(r#"{"command":{"id":2,"line":"terminals kill 12"}}"#);
+    loop {
+        if let FromWaja::Reply { code, output, .. } = second.next().expect("kill reply") {
+            assert_eq!(code, 0, "{output}");
+            break;
+        }
+    }
+    assert_eq!(second.close().0, Some(0));
+}

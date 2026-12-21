@@ -33,6 +33,24 @@ pub(crate) struct Status {
     pub folder: Option<PathBuf>,
     generation: String,
     policy: String,
+    #[serde(default)]
+    image: Option<checkpoint::Image>,
+    #[serde(default)]
+    pending_command: Option<String>,
+    #[serde(default)]
+    interrupted: Option<String>,
+}
+
+impl Status {
+    pub(super) fn checkpoint_label(&self) -> &'static str {
+        if self.image.is_none() {
+            "reset required"
+        } else if self.pending_command.is_some() || self.interrupted.is_some() {
+            "saved prompt, interrupted command"
+        } else {
+            "saved prompt"
+        }
+    }
 }
 
 struct Address {
@@ -73,7 +91,7 @@ impl Address {
             return Ok(None);
         }
         let meta = fs::symlink_metadata(&self.status)?;
-        if !meta.is_file() || meta.len() > 32768 {
+        if !meta.is_file() || meta.len() > 1024 * 1024 {
             return Err(error("Invalid terminal record"));
         }
         Ok(Some(serde_json::from_slice(&fs::read(&self.status)?)?))
@@ -98,7 +116,7 @@ impl Address {
             }
             if !start {
                 return Err(error(
-                    "Terminal owner stopped. Verify the previous command and reset the session before running new commands.",
+                    "Terminal owner stopped. Check the last result with a session-only wait.",
                 ));
             }
             if !launched {
@@ -119,6 +137,12 @@ fn socket_dir(key: &str) -> Result<PathBuf> {
     Ok(Path::new("/tmp").join(format!("waja-pty-{key}")))
 }
 pub(crate) fn sessions(app: &App) -> Vec<Status> {
+    records(app, true)
+}
+pub(super) fn checkpoints(app: &App) -> Vec<Status> {
+    records(app, false)
+}
+fn records(app: &App, live: bool) -> Vec<Status> {
     if !tools::job_worker::enabled(app) || !chat::saved(app) || agent::roles::scoped() {
         return vec![];
     }
@@ -133,13 +157,14 @@ pub(crate) fn sessions(app: &App) -> Vec<Status> {
             let n = file.file_name().to_str()?.parse::<i64>().ok()?;
             let addr = Address::new(app, &id, n).ok()?;
             let s = addr.read().ok()??;
-            (s.number == n && s.policy == tag && addr.live().ok()?).then_some(s)
+            (s.number == n && s.policy == tag && addr.live().ok()? == live).then_some(s)
         })
         .collect()
 }
 pub(super) fn folder(app: &App, n: i64) -> Option<PathBuf> {
     let addr = Address::new(app, &chat::open_id(app)?, n).ok()?;
     match addr.read().ok()? {
+        Some(s) if !addr.live().ok()? => s.image.map(|i| i.cwd),
         Some(s) => s.folder,
         None => Some(app.cwd()),
     }
@@ -213,7 +238,18 @@ pub(super) async fn kill(app: &App, n: i64) -> Result<()> {
     if s.policy != policy(app) {
         return Err(error("Terminal permission policy changed"));
     }
-    if !addr.live()? {
+    // A stopped owner may leave only its saved prompt. Hold the same
+    // lease as a restarting owner while deleting that checkpoint.
+    tools::store::private(&addr.dir)?;
+    ipc::check(&addr.dir)?;
+    if let Some(_guard) = FileLock::try_exclusive(&addr.dir)? {
+        if addr.read()?.is_some_and(|current| current.generation == s.generation) {
+            fs::remove_file(&addr.status)?;
+            fs::File::open(addr.status.parent().unwrap())?.sync_all()?;
+        }
+        let _ = fs::remove_file(addr.dir.join("host"));
+        let _ = fs::remove_file(addr.dir.join("stop"));
+        let _ = fs::remove_dir(&addr.dir);
         return Ok(());
     }
     // A command may currently own the socket for minutes. Request shutdown
@@ -238,8 +274,16 @@ async fn send(app: &App, args: Settings, action: Action) -> Result<Option<ToolRe
     if prior.as_ref().is_some_and(|s| s.policy != policy) && !reset {
         return Err(error("Use the original permission policy or reset this terminal"));
     }
+    let restore = prior.is_some() && !reset && !addr.live()?;
     let folder = if reset || prior.is_none() {
         Some(app.cwd().canonicalize()?)
+    } else if restore {
+        let image = prior
+            .as_ref()
+            .and_then(|s| s.image.as_ref())
+            .ok_or_else(|| error("No portable shell checkpoint. Use reset."))?;
+        image.check()?;
+        Some(image.cwd.clone())
     } else {
         prior.as_ref().and_then(|s| s.folder.clone())
     };
@@ -248,11 +292,11 @@ async fn send(app: &App, args: Settings, action: Action) -> Result<Option<ToolRe
     {
         return Ok(Some(ToolResult::blocked(reason)));
     }
-    if action == Action::Call && !string(&args, "input").is_empty() && (prior.is_none() || reset) {
+    if action == Action::Call && !string(&args, "input").is_empty() && (prior.is_none() || reset || restore) {
         return Err(error("There is no interactive command to answer"));
     }
     let mut stream = addr
-        .connect(app, (prior.is_none() || reset) && action == Action::Call)
+        .connect(app, (prior.is_none() || reset || restore) && action == Action::Call)
         .await?;
     let receipt = tools::receipt::current().filter(|r| r.tool == "terminal" && action == Action::Call);
     let request = Request {
@@ -261,7 +305,7 @@ async fn send(app: &App, args: Settings, action: Action) -> Result<Option<ToolRe
         generation: prior.map(|s| s.generation),
         folder,
         args,
-        env: if reset || !addr.status.exists() {
+        env: if reset || restore || !addr.status.exists() {
             app.envs()
         } else {
             vec![]
@@ -300,6 +344,12 @@ impl Owner {
         let path = self.addr.dir.join("stop");
         path.is_file() && !path.is_symlink() && fs::read_to_string(path).is_ok_and(|s| s == self.state.generation)
     }
+    fn save(&mut self, next: Status) -> Result<()> {
+        waja_util::fs::write_atomic(&self.addr.status, &serde_json::to_vec(&next)?)?;
+        fs::File::open(self.addr.status.parent().unwrap())?.sync_all()?;
+        self.state = next;
+        Ok(())
+    }
     fn publish(&mut self, app: &App, drain: bool) -> Result<()> {
         let mut next = self.state.clone();
         if let Some(session) = app.state::<State>().sessions.borrow().get(&next.number) {
@@ -312,13 +362,24 @@ impl Owner {
             next.waiting = session.waiting.get() || self.unclaimed.is_some();
             next.job = session.job_id.borrow().clone();
             next.folder = sh.folder().or_else(|| Some(app.cwd()));
+            if drain
+                && !sh.busy()
+                && sh.exited().is_none()
+                && let Some(capture) = &session.capture
+                && let Some(folder) = &next.folder
+            {
+                match capture.read(folder) {
+                    Ok(Some(image)) => next.image = Some(image),
+                    Ok(None) => {}
+                    Err(_) => next.image = None,
+                }
+            }
             if next.job != self.state.job {
                 next.since = app.now() - session.since.get().elapsed().as_secs() as i64;
             }
         }
         if self.state != next || !self.addr.status.exists() {
-            waja_util::fs::write_atomic(&self.addr.status, &serde_json::to_vec(&next)?)?;
-            self.state = next;
+            self.save(next)?;
         }
         Ok(())
     }
@@ -369,7 +430,11 @@ impl Owner {
         let n = self.state.number;
         let session = app.state::<State>().sessions.borrow().get(&n).cloned();
         if !reset {
-            let now = super::folder_local(app, &req.args).map(|p| p.canonicalize().unwrap_or(p));
+            let now = if fresh || session.is_none() {
+                self.state.folder.clone()
+            } else {
+                super::folder_local(app, &req.args).map(|p| p.canonicalize().unwrap_or(p))
+            };
             if now != req.folder {
                 return Err(error("Terminal directory changed after approval"));
             }
@@ -398,6 +463,8 @@ impl Owner {
             self.unclaimed = None;
             self.state.generation = random_hex(16);
             self.state.policy = req.policy;
+            self.state.image = Some(checkpoint::Image::empty(app.cwd())?);
+            app.state::<checkpoint::Launch>().restore.take();
         }
         let run = Timers {
             first: 600.0,
@@ -416,7 +483,31 @@ impl Owner {
             WAIT
         };
         set_times(app, if receipt.is_some() { run } else { RUN }, wait);
-        let work = terminal(app, req.args, true);
+        let command = string(&req.args, "command");
+        let recovered_wait = session.is_none() && !reset && req.generation.is_some() && command.is_empty();
+        if reset {
+            self.state.interrupted = None;
+            self.state.pending_command = None;
+        }
+        if !command.is_empty() && (reset || session.as_ref().is_none_or(|s| !s.shell.busy())) {
+            let digest = sha256_hex(command.as_bytes());
+            if self.state.interrupted.as_ref() == Some(&digest) {
+                return Err(error(
+                    "This command was interrupted. Verify its effects and reset before repeating it.",
+                ));
+            }
+            let mut next = self.state.clone();
+            next.pending_command = Some(digest);
+            self.save(next)?;
+        }
+        let work = async {
+            let work = terminal(app, req.args, true);
+            if let Some(r) = receipt {
+                JOB_INFO.scope(r.shell_evidence(app)?, work).await
+            } else {
+                work.await
+            }
+        };
         tokio::pin!(work);
         let mut connected = true;
         let mut ticks = tokio::time::interval(Duration::from_millis(100));
@@ -447,17 +538,33 @@ impl Owner {
                 }
             }
         };
-        let reply = Reply::from(result.unwrap_or_else(|e| ToolResult {
+        let mut reply = Reply::from(result.unwrap_or_else(|e| ToolResult {
             text: e.to_string(),
             ok: Some(false),
             ..Default::default()
         }));
+        if recovered_wait && reply.ok != Some(false) {
+            reply.text = "[Restored a new shell from the last saved prompt. The previous process ended. No commands were replayed.]".into();
+        }
+        if !self.retired && self.addr.status.is_file() {
+            self.publish(app, true)?;
+        }
         if let Some(r) = receipt {
             if r.running(app) {
                 save_reply(app, r, &reply)?;
             }
         } else {
             self.unclaimed = Some(reply.clone())
+        }
+        if reply.ok.is_some()
+            && !self.state.running
+            && self.state.pending_command.is_some()
+            && !self.retired
+            && self.addr.status.is_file()
+        {
+            let mut next = self.state.clone();
+            next.pending_command = None;
+            self.save(next)?;
         }
         Ok(Some(reply))
     }
@@ -489,9 +596,31 @@ async fn handle(app: &App, key: &str, stream: &mut UnixStream, owner: &mut Optio
     let status = addr.status.clone();
     let fresh = owner.is_none();
     if fresh {
-        if req.action != Action::Call || !reset && (req.generation.is_some() || addr.status.exists()) {
-            return Err(error("Terminal owner stopped. Verify its outcome before resetting."));
+        if req.action != Action::Call || !string(&req.args, "input").is_empty() {
+            return Err(error("There is no interactive command to answer"));
         }
+        let prior = addr.read()?;
+        if req.generation.as_deref() != prior.as_ref().map(|s| s.generation.as_str()) {
+            return Err(error("Terminal changed before restoration"));
+        }
+        let mut interrupted = None;
+        let image = if let Some(saved) = prior.filter(|_| !reset) {
+            interrupted = saved.pending_command.or(saved.interrupted);
+            if saved.policy != req.policy || saved.number != n {
+                return Err(error("Terminal permission policy changed"));
+            }
+            let image = saved
+                .image
+                .ok_or_else(|| error("No portable shell checkpoint. Use reset."))?;
+            image.check()?;
+            if req.folder.as_ref() != Some(&image.cwd) {
+                return Err(error("Terminal checkpoint directory changed"));
+            }
+            app.state::<checkpoint::Launch>().restore.replace(Some(image.clone()));
+            image
+        } else {
+            checkpoint::Image::empty(app.cwd())?
+        };
         let folder = addr.status.parent().unwrap();
         tools::store::private(folder)?;
         ipc::check(folder)?;
@@ -502,7 +631,10 @@ async fn handle(app: &App, key: &str, stream: &mut UnixStream, owner: &mut Optio
             waiting: false,
             job: String::new(),
             since: app.now(),
-            folder: Some(app.cwd()),
+            folder: Some(image.cwd.clone()),
+            image: Some(image),
+            pending_command: None,
+            interrupted,
             generation: random_hex(16),
             policy: req.policy.clone(),
         };
@@ -517,7 +649,13 @@ async fn handle(app: &App, key: &str, stream: &mut UnixStream, owner: &mut Optio
     if current.state.number != n || current.addr.status != status {
         return Err(error("Terminal identity changed"));
     }
-    current.publish(app, true)?;
+    // Even a rejected first call (for example a duplicate after a crash)
+    // must leave the next client looking at this owner's generation.
+    if fresh {
+        current.save(current.state.clone())?;
+    } else {
+        current.publish(app, true)?;
+    }
     let result = current
         .execute(app, req, stream, fresh)
         .await
@@ -542,6 +680,7 @@ async fn handle(app: &App, key: &str, stream: &mut UnixStream, owner: &mut Optio
 
 /// Private CLI entry point. Shell environment and input arrive over the socket.
 pub async fn serve(app: &App, key: &str) -> Result<()> {
+    app.state::<checkpoint::Launch>().active.set(true);
     let dir = socket_dir(key)?;
     tools::store::private(&dir)?;
     ipc::check(&dir)?;

@@ -144,6 +144,12 @@ impl Shell {
 
     /// Write `command` to the session's script file and type one short line that runs it.
     pub fn run(&self, command: &str) -> Result<()> {
+        self.run_tracked(command, None)
+    }
+
+    /// Temporary assignments are scoped to the sourced command. Do not leak
+    /// a previous job's result path into the next interactive command.
+    pub fn run_tracked(&self, command: &str, receipt: Option<(&str, &Path)>) -> Result<()> {
         let path = self
             .folder
             .borrow()
@@ -151,7 +157,10 @@ impl Shell {
             .map(|folder| folder.path().join(SCRIPT))
             .ok_or_else(closed)?;
         write_atomic(&path, format!("{command}\n").as_bytes())?;
-        self.send(&format!(". {}\n", quote(&path)))
+        let prefix = receipt.map_or_else(String::new, |(id, out)| {
+            format!("WAJA_CALL_ID={} WAJA_CALL_RESULT={} ", quote(Path::new(id)), quote(out))
+        });
+        self.send(&format!("{prefix}. {}\n", quote(&path)))
     }
 
     /// Type `text` into the terminal.

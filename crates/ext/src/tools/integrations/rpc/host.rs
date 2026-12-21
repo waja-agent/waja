@@ -251,6 +251,7 @@ impl Service {
         if let Some(receipt) = receipt {
             match &reply {
                 Ok(Some(v)) => receipt.deliver(&app, json!([true, v]))?,
+                Err(_) if receipt.has_lookup(&app) => {}
                 Err(e) => receipt.deliver(&app, json!([false, e.to_string()]))?,
                 Ok(None) => {}
             }

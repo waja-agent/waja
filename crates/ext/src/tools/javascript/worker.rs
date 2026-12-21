@@ -73,7 +73,7 @@ pub(in crate::tools) async fn dispatch(app: &App, name: &str, args: &Settings) -
     if status.is_err() {
         receipt::disconnected();
     }
-    let Some(answer) = receipt.recover(app).await? else {
+    let Some(answer) = receipt.recover(app, None).await? else {
         status?;
         return Err(err("Worker exited before claiming the external call"));
     };
@@ -155,7 +155,14 @@ pub async fn serve(root: &App) -> Result<()> {
     if receipt.tool == "fetch" {
         receipt.prepare_fetch(&app, &mut args)?;
     }
-    let work = run(&app, &receipt.tool, args);
+    let work = async {
+        let future = run(&app, &receipt.tool, args);
+        if receipt.tool == "terminal" {
+            terminal::JOB_INFO.scope(receipt.shell_evidence(&app)?, future).await
+        } else {
+            future.await
+        }
+    };
     tokio::pin!(work);
     let timeout = tokio::time::sleep(Duration::from_secs(600));
     tokio::pin!(timeout);
@@ -169,6 +176,11 @@ pub async fn serve(root: &App) -> Result<()> {
         }
     };
     if receipt.running(&app) {
+        // Failure to receive a reply is not a negative acknowledgement
+        // from the remote service. Leave Started for the independent lookup.
+        if result.is_err() && receipt.has_lookup(&app) {
+            return Err(err("External result unavailable. Check the saved job with wait."));
+        }
         let value = match result {
             Ok(v) => json!([true, v]),
             Err(e) => json!([false, e.to_string()]),
