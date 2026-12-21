@@ -434,11 +434,11 @@ fn bare(typed: &str) -> &str {
 // ---- the page ----
 
 /// What the parts of the page are drawn with.
-struct Draw<'a> {
-    s: &'a Screen,
-    on: &'a Ground,
-    dark: bool,
-    narrow: bool,
+pub(super) struct Draw<'a> {
+    pub(super) s: &'a Screen,
+    pub(super) on: &'a Ground,
+    pub(super) dark: bool,
+    pub(super) narrow: bool,
 }
 
 pub fn page(s: &Screen, dark: bool, width: f32, narrow: bool) -> El {

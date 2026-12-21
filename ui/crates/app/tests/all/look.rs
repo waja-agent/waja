@@ -417,14 +417,30 @@ fn a_scene_is_the_same_every_time() {
         let size = window::picture_size(name);
         let once = || {
             let mut rt = runtime(*scene, true, size);
-            // later frames too: nothing moves by itself
+            // The same frame must be reproducible, including active loaders.
             rt.frame(0.5);
             rt.frame(2.0);
             (rt.accessibility_json().to_string(), format!("{:?}", rt.instances))
         };
         assert_eq!(once(), once(), "{name}");
-        let first = runtime(*scene, true, size);
-        assert_eq!(format!("{:?}", first.instances), once().1, "{name} moves");
+        let mut first = runtime(*scene, true, size);
+        // A modal can hide the sidebar from accessibility while it still paints.
+        if first.state.shell.chats().iter().any(|chat| chat.works()) {
+            if *name == "window-works" {
+                assert_ne!(
+                    format!("{:?}", first.instances),
+                    once().1,
+                    "the busy indicator should turn"
+                );
+            }
+            // Only active chats animate. Reduce Motion must freeze them too.
+            first.set_system_reduced_motion(true);
+            first.frame(0.);
+        }
+        let still = format!("{:?}", first.instances);
+        first.frame(0.5);
+        first.frame(2.);
+        assert_eq!(still, format!("{:?}", first.instances), "{name} moves");
     }
 }
 

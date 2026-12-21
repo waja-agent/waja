@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 use waja_app::Screen;
-use waja_app::views::voice::{Control, KEYS, Model, Options, Voice};
+use waja_app::views::voice::{Control, KEYS, MODEL, Options, Voice};
 
 pub struct Audio {
     root: PathBuf,
@@ -26,11 +26,6 @@ fn preferences(root: &Path) -> Options {
     let bytes = fs::read(root.join("voice.json")).unwrap_or_default();
     let file: Value = serde_json::from_slice(&bytes).unwrap_or_default();
     Options {
-        model: if file["model"] == "zipformer" {
-            Model::Zipformer
-        } else {
-            Model::default()
-        },
         pause: file["pause"]
             .as_u64()
             .unwrap_or(Options::default().pause)
@@ -49,7 +44,7 @@ fn preferences(root: &Path) -> Options {
 
 fn save(root: &Path, v: &mut Voice) {
     let o = &v.settings;
-    let file = json!({"model":o.model.id(),"pause":o.pause,"reply":o.reply,"rate":o.rate,"key":o.key,
+    let file = json!({"model":MODEL,"pause":o.pause,"reply":o.reply,"rate":o.rate,"key":o.key,
         "words":o.words,"trials":o.trials,"corrected":o.corrected});
     if keep::store(&root.join("voice.json"), &file).is_err() {
         v.error = Some("บันทึกการตั้งค่าเสียงไม่ได้".into());
@@ -72,7 +67,7 @@ impl Audio {
         v.settings = preferences(&self.root);
         v.dictionary = TextEdit::new(&v.settings.words);
         self.bind(app, v, v.settings.key);
-        self.install(app, v, v.settings.model, false);
+        self.install(app, v, false);
     }
     fn bind(&mut self, app: &AppHandle<Screen>, v: &mut Voice, key: usize) {
         let Some(chord) = KEYS.get(key).and_then(|value| value.parse().ok()) else {
@@ -96,7 +91,7 @@ impl Audio {
             Err(_) => v.shortcut_error = true,
         }
     }
-    fn install(&self, app: &AppHandle<Screen>, v: &mut Voice, model: Model, download: bool) {
+    fn install(&self, app: &AppHandle<Screen>, v: &mut Voice, download: bool) {
         if v.busy || v.active() {
             return;
         }
@@ -105,13 +100,12 @@ impl Audio {
         let root = self.root.clone();
         let app = app.clone();
         thread::spawn(move || {
-            let result = models::prepare(&root.join("Models").join(model.id()), model, download);
+            let result = models::prepare(&root.join("Models").join(MODEL), download);
             app.update(move |s, _| {
                 let v = &mut s.voice;
                 v.busy = false;
                 match result {
                     Ok(ready) => {
-                        v.settings.model = model;
                         v.ready = ready;
                         if download {
                             save(&root, v);
@@ -124,7 +118,7 @@ impl Audio {
     }
     pub fn control(&mut self, app: &AppHandle<Screen>, v: &mut Voice, action: Control) {
         match action {
-            Control::Install(model) => self.install(app, v, model, true),
+            Control::Install => self.install(app, v, true),
             Control::Privacy => {
                 thread::spawn(|| {
                     let _ = Command::new("/usr/bin/open")
@@ -133,6 +127,7 @@ impl Audio {
                         .status();
                 });
             }
+            Control::Key(key) if key == v.settings.key && !v.shortcut_error => {}
             Control::Key(key) => {
                 self.bind(app, v, key);
                 save(&self.root, v);
@@ -156,9 +151,8 @@ impl Audio {
                 self.pressed = matches!(action, Control::Hold).then(Instant::now);
                 let (send, recv) = mpsc::channel();
                 self.commands = Some(send);
-                let model = v.settings.model;
-                let dir = self.root.join("Models").join(model.id());
-                let request = json!({"listen":true,"dir":dir,"model":model.id(),"pause":v.settings.pause});
+                let dir = self.root.join("Models").join(MODEL);
+                let request = json!({"listen":true,"dir":dir,"model":MODEL,"pause":v.settings.pause});
                 let helper = self.helper.clone();
                 let generation = v.generation;
                 let app = app.clone();
@@ -343,6 +337,26 @@ fn spoken(text: &str) -> String {
 mod tests {
     use super::*;
     use waja_app::views::voice::Meter;
+
+    #[test]
+    fn legacy_model_choice_does_not_override_bilingual_input() {
+        let dir = std::env::temp_dir().join(format!("waja-voice-settings-{}", std::process::id()));
+        let path = dir.join("voice.json");
+        keep::store(
+            &path,
+            &json!({"model":"zipformer","pause":2500,"key":2,"words":"ชีต = Sheets"}),
+        )
+        .unwrap();
+        let mut v = Voice::default();
+        v.settings = preferences(&dir);
+        save(&dir, &mut v);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["model"], "lomasub");
+        assert_eq!(saved["pause"], 2500);
+        assert_eq!(saved["key"], 2);
+        assert_eq!(saved["words"], "ชีต = Sheets");
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn read_only_the_first_three_sentences_of_prose() {

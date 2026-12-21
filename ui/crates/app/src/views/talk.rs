@@ -557,6 +557,7 @@ fn answer(s: &Screen, chat: &Chat, number: u64, on: &Ground, key: &str, says: &s
             image.clone(),
             path.clone(),
             Some(chat.cwd.clone()),
+            std::rc::Rc::from([path.clone()]),
             (288., 162.),
             rune::SurfaceFit::Fit,
         ))

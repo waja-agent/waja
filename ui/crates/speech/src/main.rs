@@ -20,22 +20,16 @@ fn report(event: Value) {
     let _ = writeln!(io::stdout().lock(), "{event}");
 }
 
-fn recognizer(dir: &str, whisper: bool) -> Result<OfflineRecognizer, Failure> {
+fn recognizer(dir: &str) -> Result<OfflineRecognizer, Failure> {
     let path = |name: &str| Some(format!("{dir}/{name}"));
     let mut cfg = OfflineRecognizerConfig::default();
     let model = &mut cfg.model_config;
     model.tokens = path("tokens.txt");
     model.num_threads = 2;
-    if whisper {
-        model.whisper.encoder = path("encoder.int8.onnx");
-        model.whisper.decoder = path("decoder.int8.onnx");
-        model.whisper.language = Some(String::new());
-        model.whisper.task = Some("transcribe".into());
-    } else {
-        model.transducer.encoder = path("encoder.int8.onnx");
-        model.transducer.decoder = path("decoder.int8.onnx");
-        model.transducer.joiner = path("joiner.int8.onnx");
-    }
+    model.whisper.encoder = path("encoder.int8.onnx");
+    model.whisper.decoder = path("decoder.int8.onnx");
+    model.whisper.language = Some(String::new());
+    model.whisper.task = Some("transcribe".into());
     cfg.decoding_method = Some("greedy_search".into());
     OfflineRecognizer::create(&cfg).ok_or("model")
 }
@@ -60,8 +54,8 @@ fn transcript(text: &mut String, piece: &str, preview: bool) -> String {
     }
 }
 
-fn decode(dir: &str, whisper: bool, pieces: Receiver<Piece>) -> Result<String, Failure> {
-    let model = recognizer(dir, whisper)?;
+fn decode(dir: &str, pieces: Receiver<Piece>) -> Result<String, Failure> {
+    let model = recognizer(dir)?;
     let mut text = String::new();
     for input in pieces {
         let (samples, preview) = match input {
@@ -72,9 +66,7 @@ fn decode(dir: &str, whisper: bool, pieces: Receiver<Piece>) -> Result<String, F
         let start = Instant::now();
         let piece = decode_segment(&samples, |audio| {
             let stream = model.create_stream();
-            if whisper {
-                stream.set_option("language_candidates", "th,en");
-            }
+            stream.set_option("language_candidates", "th,en");
             stream.accept_waveform(RATE, audio);
             model.decode(&stream);
             stream.get_result().map(|r| r.text).unwrap_or_default()
@@ -345,10 +337,9 @@ fn run() -> Result<String, Failure> {
     let line = controls.recv_timeout(Duration::from_secs(300)).map_err(|_| "cancel")?;
     let request: Value = serde_json::from_str(&line).map_err(|_| "request")?;
     let dir = request["dir"].as_str().ok_or("request")?.to_owned();
-    let whisper = request["model"] == "lomasub";
     let (pieces, receive) = mpsc::sync_channel(16);
     let models = dir.clone();
-    let worker = thread::spawn(move || decode(&models, whisper, receive));
+    let worker = thread::spawn(move || decode(&models, receive));
     if let Some(file) = request["file"].as_str() {
         let wav = Wave::read(file).ok_or("file")?;
         let mut detector = Detector::new(&dir, wav.sample_rate(), pieces)?;

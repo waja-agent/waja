@@ -602,7 +602,7 @@ impl Draw<'_> {
             .child(text(tr(on, en, th)).font(look::TEXT).color(on.mute).w_full().wrap())
     }
 
-    fn group(&self, title: &str, items: Vec<El>) -> El {
+    pub(in crate::views) fn group(&self, title: &str, items: Vec<El>) -> El {
         let on = self.on;
         let bg = look::toward(on.paper, on.ink, if self.dark { 0.068 } else { 0.019 });
         let line = look::toward(on.paper, on.ink, if self.dark { 0.18 } else { 0.105 });
@@ -632,7 +632,7 @@ impl Draw<'_> {
             .child(panel)
     }
 
-    fn setting(&self, name: &str, hint: &str, control: El) -> El {
+    pub(in crate::views) fn setting(&self, name: &str, hint: &str, control: El) -> El {
         let on = self.on;
         let copy = col()
             .gap(2.)
@@ -646,7 +646,13 @@ impl Draw<'_> {
         base.w_full().py(if hint.is_empty() { 10. } else { 16. }).child(control)
     }
 
-    fn toggle(&self, name: &str, hint: &str, enabled: bool, press: impl Fn(&mut Screen) + 'static) -> El {
+    pub(in crate::views) fn toggle(
+        &self,
+        name: &str,
+        hint: &str,
+        enabled: bool,
+        press: impl Fn(&mut Screen) + 'static,
+    ) -> El {
         let on = self.on;
         let knob = el().size(14., 14.).radius(3.).fill(self.s.look.of(false).window.paper);
         let track = row()

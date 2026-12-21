@@ -46,7 +46,20 @@ impl Host for Fake {
         true
     }
     fn thumbnail(&self, path: &str, _root: Option<&str>) -> Option<rune::Image> {
-        (path == "/tmp/preview.png").then(|| self.images.rgba(1, 1, vec![0_u8, 128, 255, 255]))
+        matches!(path, "/tmp/preview.png" | "/tmp/second.jpg")
+            .then(|| self.images.rgba(1, 1, vec![0_u8, 128, 255, 255]))
+    }
+    fn image_preview(&self, path: &str, root: Option<&str>) -> Option<rune::Image> {
+        self.thumbnail(path, root)?;
+        let image = self.images.rgba(800, 600, vec![255; 800 * 600 * 4]);
+        image.wait().unwrap();
+        Some(image)
+    }
+    fn save_image(&self, path: &str, _root: Option<&str>, dest: &std::path::Path) -> bool {
+        self.replies
+            .borrow_mut()
+            .push(format!("copy {path} to {}", dest.display()));
+        true
     }
     fn bookmarks(&mut self, source: &str, _thai: bool) {
         self.replies.borrow_mut().push(format!("bookmarks {source}"));
@@ -1805,11 +1818,26 @@ fn the_list_has_the_newest_first() {
 }
 
 #[test]
+fn folded_recents_keep_the_busy_indicator_until_the_turn_ends() {
+    let (mut w, slot) = Window::working();
+    w.rt.click("group-chats");
+    w.settle();
+    assert!(w.has("progressbar", words::WORKS));
+    w.button("แชทล่าสุด");
+    w.settle();
+    assert!(w.has("progressbar", words::WORKS));
+    assert!(!w.has("option", "begin"));
+    w.says(slot, DONE);
+    w.settle();
+    assert!(!w.has("progressbar", words::WORKS));
+}
+
+#[test]
 fn the_list_says_what_a_chat_does() {
     let mut w = Window::new(WIDE, vec![item("b2", "Two", FOLDER, true)]);
     assert!(w.says_it(words::IN_TERMINAL));
     let slot = w.begin("a1");
-    assert!(w.says_it(words::WORKS));
+    assert!(w.has("progressbar", words::WORKS));
     let needs = |w: &Window| {
         let all = w.all().into_iter();
         all.filter(|e| e.text.as_deref() == Some(words::NEEDS_YOU)).count()
@@ -3033,7 +3061,11 @@ fn nothing_is_drawn_while_nothing_happens() {
     w.rt.click("message");
     rests(&mut w, "the keyboard in the field");
     let (mut w, slot) = Window::working();
-    rests(&mut w, "a chat that works");
+    w.settle();
+    assert!(w.rt.wake_deadline().is_some(), "the busy indicator needs frames");
+    w.rt.set_system_reduced_motion(true);
+    rests(&mut w, "a chat that works with reduced motion");
+    w.rt.set_system_reduced_motion(false);
     w.says(slot, ASK);
     rests(&mut w, "a question");
     let (mut w, slot) = Window::working();
@@ -3173,6 +3205,22 @@ fn voice_reads_a_finished_reply_once_and_skips_the_next_typed_turn() {
 }
 
 #[test]
+fn voice_settings_offer_one_download_and_only_show_speed_when_enabled() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.rt.update(|s, _| {
+        s.voice.available = true;
+        s.voice.open = true;
+    });
+    w.settle();
+    assert!(w.says_it("Lomasub-open"));
+    assert!(w.has_button("ดาวน์โหลด · 299 MB"));
+    assert!(!w.has_button("เร็วขึ้น"));
+    w.press("switch", "อ่านคำตอบ");
+    assert!(w.has_button("เร็วขึ้น"));
+    w.button("เพิ่ม");
+    assert_eq!(w.rt.state.voice.settings.pause, 1500);
+}
+#[test]
 fn voice_controls_fit_the_window_even_with_the_longest_shortcut() {
     for size in [WIDE, (720.0, 480.0)] {
         let mut w = Window::new(size, vec![]);
@@ -3181,16 +3229,12 @@ fn voice_controls_fit_the_window_even_with_the_longest_shortcut() {
             s.voice.open = true;
             s.voice.ready = true;
             s.voice.settings.key = 2;
+            s.voice.settings.reply = true;
             s.voice.settings.rate = 1.25;
         });
         w.settle();
-        for name in [
-            "เพิ่ม",
-            "⌃ ⌥ Space",
-            "เร็วขึ้น",
-            "บันทึกคำใบ้",
-            "✓ Lomasub-open · EN + TH · 299 MB",
-        ] {
+        for name in ["เพิ่ม", "⌃ ⌥ Space", "เร็วขึ้น", "บันทึกคำใบ้", "เริ่มพูด"]
+        {
             let [x, _, width, _] = w.rt.find_by_role("button", name).unwrap().rect;
             assert!(
                 width > 0.0 && x >= 0.0 && x + width <= size.0,
@@ -3650,6 +3694,35 @@ fn composer_drop_is_reviewed_before_send_and_mode_is_local_to_chat() {
 }
 
 #[test]
+fn preview_moves_only_between_images_and_escape_preserves_the_draft() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("stay");
+    let [x, y, width, height] = w.rt.find_by_role("textbox", words::MESSAGE).unwrap().rect;
+    w.rt.drop_files(
+        vec![
+            "/tmp/preview.png".into(),
+            "/tmp/report.pdf".into(),
+            "/tmp/second.jpg".into(),
+        ],
+        Some((x + width / 2., y + height / 2.)),
+    );
+    w.settle();
+    w.button("ดูรูป preview.png");
+    assert!(!w.has_button("รูปก่อนหน้า"));
+    w.button("รูปถัดไป");
+    assert!(w.has("dialog", "second.jpg"));
+    assert!(!w.has_button("รูปถัดไป"));
+    w.key(Key::Left);
+    w.settle();
+    assert!(w.has("dialog", "preview.png"));
+    w.key(Key::Escape);
+    w.settle();
+    assert!(!w.has("dialog", "preview.png"));
+    assert_eq!(w.rt.state.shell.composer().files.len(), 3);
+    assert_eq!(w.rt.state.shell.draft(w.rt.state.shell.shown()), "stay");
+}
+
+#[test]
 fn composer_previews_images_inside_the_window_and_removes_only_the_chosen_file() {
     let mut w = Window::new(WIDE, vec![]);
     w.types("keep this draft");
@@ -3669,8 +3742,23 @@ fn composer_previews_images_inside_the_window_and_removes_only_the_chosen_file()
     assert!(top < y && top + h_close > y);
     w.button("ดูรูป preview.png");
     assert!(w.has("dialog", "preview.png"));
+    assert!(w.has_button("ขยายรูป"));
     let [_, _, width, height] = panel_rect(&w, "preview-image");
     assert!(width > 200. && height > 200., "preview is too small");
+    assert!(!w.has_button("รูปถัดไป"));
+    w.button("ขยายรูป");
+    assert!(panel_rect(&w, "preview-image")[2] > width);
+    w.button("พอดีหน้าต่าง");
+    assert!((panel_rect(&w, "preview-image")[2] - width).abs() < 1.);
+    w.button("บันทึกรูปภาพ");
+    w.rt.resolve_file_dialog(Some("/tmp/copied.png".into())).unwrap();
+    w.settle();
+    assert!(
+        w.replies
+            .borrow()
+            .iter()
+            .any(|line| line == "copy /tmp/preview.png to /tmp/copied.png")
+    );
     w.button("ปิดตัวอย่างรูปภาพ");
     assert!(!w.has("dialog", "preview.png"));
     w.button("เอา report.pdf ออก");

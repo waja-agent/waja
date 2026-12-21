@@ -12,31 +12,10 @@ use waja_protocol::Hint;
 pub const KEYS: [&str; 3] = ["alt+space", "alt+shift+space", "ctrl+alt+space"];
 pub(super) const LABELS: [&str; 3] = ["⌥ Space", "⌥ ⇧ Space", "⌃ ⌥ Space"];
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub enum Model {
-    Zipformer,
-    #[default]
-    Lomasub,
-}
-
-impl Model {
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Zipformer => "zipformer",
-            Self::Lomasub => "lomasub",
-        }
-    }
-    fn name(self) -> &'static str {
-        match self {
-            Self::Zipformer => "Zipformer Thai · 157 MB",
-            Self::Lomasub => "Lomasub-open · EN + TH · 299 MB",
-        }
-    }
-}
+pub const MODEL: &str = "lomasub";
 
 #[derive(Clone)]
 pub struct Options {
-    pub model: Model,
     pub pause: u64,
     pub reply: bool,
     pub rate: f32,
@@ -48,7 +27,6 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            model: Model::default(),
             pause: 1000,
             reply: false,
             rate: 1.0,
@@ -69,7 +47,7 @@ pub enum Control {
     Cancel,
     Save,
     Key(usize),
-    Install(Model),
+    Install,
     Privacy,
 }
 
@@ -291,7 +269,7 @@ pub(super) fn inline(s: &Screen, on: &Ground) -> Option<El> {
                         parts::button(on, Kind::Plain, label)
                             .small()
                             .off(v.busy)
-                            .on_press(|s: &mut Screen| s.control(Control::Install(Model::Lomasub)))
+                            .on_press(|s: &mut Screen| s.control(Control::Install))
                             .build()
                     }))
                     .child(close),
@@ -448,38 +426,128 @@ fn review(s: &Screen, on: &Ground) -> El {
         .child(group().justify_end().child(discard).child(send))
 }
 
-fn preferences(s: &Screen, on: &Ground) -> El {
+fn preferences(s: &Screen, on: &Ground, width: f32) -> El {
     let lang = on.lang;
+    let tr = |en: &'static str, th: &'static str| if lang.english() { en } else { th };
     let v = &s.voice;
     let opts = &v.settings;
-    let listen = parts::button(on, Kind::First, lang.text("เริ่มพูด"))
-        .off(!v.ready || v.busy)
-        .on_press(|s: &mut Screen| s.control(Control::Listen))
+    let narrow = width < 580.;
+    let draw = super::setup::Draw {
+        s,
+        on,
+        dark: on.kit.dark,
+        narrow,
+    };
+    let (label, action) = if v.busy {
+        (tr("Preparing…", "กำลังเตรียม…"), Control::Install)
+    } else if v.ready {
+        (lang.text("เริ่มพูด"), Control::Listen)
+    } else {
+        (tr("Download · 299 MB", "ดาวน์โหลด · 299 MB"), Control::Install)
+    };
+    let start = parts::button(on, Kind::First, label)
+        .small()
+        .off(v.busy)
+        .on_press(move |s: &mut Screen| s.control(action))
         .build()
-        .key("listen");
-    let models = [Model::Lomasub, Model::Zipformer].map(|model| {
-        let selected = v.ready && opts.model == model;
-        let prefix = if selected {
-            "✓ "
-        } else {
-            lang.text("เลือก ")
-        };
-        parts::button(on, Kind::Plain, format!("{prefix}{}", model.name()))
+        .key(if v.ready { "listen" } else { "download-voice" });
+    let status = if v.ready {
+        tr(
+            "Ready · Detects Thai and English automatically",
+            "พร้อมใช้ · ตรวจจับภาษาไทยและอังกฤษอัตโนมัติ",
+        )
+    } else {
+        tr(
+            "Thai and English · Runs on this device",
+            "ภาษาไทยและอังกฤษ · ถอดเสียงบนเครื่อง",
+        )
+    };
+    let shortcut = (if narrow { col().w_full() } else { row() })
+        .gap(4.)
+        .children(LABELS.into_iter().enumerate().map(|(i, name)| {
+            let selected = i == opts.key && !v.shortcut_error;
+            el().role("button")
+                .label(name)
+                .focusable(true)
+                .tab_always(true)
+                .h(32.)
+                .px(9.)
+                .radius(7.)
+                .center()
+                .border(1., if selected { on.selection() } else { on.line })
+                .fill(if selected {
+                    look::toward(on.paper, on.selection(), 0.1)
+                } else {
+                    on.paper
+                })
+                .hover_fill(on.touched(on.paper))
+                .on_press(move |s: &mut Screen| s.control(Control::Key(i)))
+                .child(small(name, if selected { on.ink } else { on.mute }))
+        }));
+    let step = |symbol: &str, name: &str, limit: bool, f: fn(&mut Options)| {
+        parts::button(on, Kind::Plain, symbol)
             .small()
-            .off(v.busy || selected)
-            .on_press(move |s: &mut Screen| s.control(Control::Install(model)))
-            .build()
-    });
-    let option = |label: &str, f: fn(&mut Options)| {
-        parts::button(on, Kind::Plain, label)
-            .small()
+            .off(limit)
             .on_press(move |s: &mut Screen| {
                 f(&mut s.voice.settings);
                 s.control(Control::Save);
             })
             .build()
+            .label(name.to_string())
     };
-    let key = button(on, LABELS[opts.key], Control::Key((opts.key + 1) % KEYS.len()));
+    let pause = row()
+        .items_center()
+        .gap(6.)
+        .child(step("−", lang.text("ลด"), opts.pause <= 500, |o| {
+            o.pause = o.pause.saturating_sub(500).max(500)
+        }))
+        .child(el().w(68.).center().child(small(
+            format!("{:.1} {}", opts.pause as f32 / 1000., tr("s", "วินาที")),
+            on.ink,
+        )))
+        .child(step("+", lang.text("เพิ่ม"), opts.pause >= 5000, |o| {
+            o.pause = (o.pause + 500).min(5000)
+        }));
+    let mut controls = vec![
+        draw.setting(
+            tr("Hold to speak", "กดค้างเพื่อพูด"),
+            tr("Release to send", "ปล่อยปุ่มเพื่อส่ง"),
+            shortcut,
+        ),
+        draw.setting(
+            tr("Send after silence", "ส่งเมื่อหยุดพูด"),
+            tr(
+                "When using the mic button, press Esc to cancel.",
+                "เมื่อกดปุ่มไมค์ กด Esc เพื่อยกเลิกได้",
+            ),
+            pause,
+        ),
+        draw.toggle(
+            lang.text("อ่านคำตอบ"),
+            tr("Read replies aloud in Thai", "อ่านออกเสียงภาษาไทย"),
+            opts.reply,
+            |s| {
+                s.voice.settings.reply = !s.voice.settings.reply;
+                s.control(Control::Save);
+            },
+        ),
+    ];
+    if opts.reply {
+        let rate = row()
+            .items_center()
+            .gap(6.)
+            .child(step("−", lang.text("ช้าลง"), opts.rate <= 0.75, |o| {
+                o.rate = (o.rate - 0.25).max(0.75)
+            }))
+            .child(el().w(68.).center().child(small(format!("{}×", opts.rate), on.ink)))
+            .child(step(
+                "+",
+                lang.text("เร็วขึ้น"),
+                opts.rate >= 1.5,
+                |o| o.rate = (o.rate + 0.25).min(1.5),
+            ));
+        controls.push(draw.setting(tr("Reading speed", "ความเร็วในการอ่าน"), "", rate));
+    }
     let words = TextArea::new(&v.dictionary)
         .label(lang.text("คำใบ้"))
         .placeholder("ชีต = Google Sheets")
@@ -497,98 +565,22 @@ fn preferences(s: &Screen, on: &Ground) -> El {
         .build();
     col()
         .w_full()
-        .gap(14.0)
-        .child(group().child(listen).child(small(
-            if lang.english() {
-                format!("or hold {} and release", LABELS[opts.key])
-            } else {
-                format!("หรือกด {} ค้างแล้วปล่อย", LABELS[opts.key])
-            },
-            on.ink,
-        )))
-        .child(lines(
-            lang.text("แตะครั้งเดียวแล้วพูด จบแล้วส่งอัตโนมัติ กด Esc ระหว่างฟังเพื่อยกเลิก"),
-            on.mute,
-        ))
-        .child(el().w_full().h(1.0).fill(on.edge))
-        .child(strong(lang.text("โมเดลถอดเสียง"), on.ink))
-        .child(small(
-            if v.busy {
-                lang.text("กำลังตรวจสอบหรือดาวน์โหลดโมเดล…")
-            } else {
-                lang.text("Lomasub ตรวจจับไทยและอังกฤษอัตโนมัติ ส่วน Zipformer ใช้กับภาษาไทยเท่านั้น เลือกโมเดลเพื่อดาวน์โหลดลงเครื่อง")
-            },
-            on.mute,
-        ))
-        .child(group().children(models))
-        .child(el().w_full().h(1.0).fill(on.edge))
-        .child(
-            group()
-                .child(strong(lang.text("หยุดเมื่อเงียบ"), on.ink))
-                .child(option(lang.text("ลด"), |o| o.pause = (o.pause - 500).max(500)))
-                .child(small(
-                    if lang.english() {
-                        format!("{:.1} s", opts.pause as f32 / 1000.0)
-                    } else {
-                        format!("{:.1} วินาที", opts.pause as f32 / 1000.0)
-                    },
-                    on.ink,
-                ))
-                .child(option(lang.text("เพิ่ม"), |o| {
-                    o.pause = (o.pause + 500).min(5000)
-                }))
-                .child(el().w(16.0))
-                .child(strong(lang.text("เปลี่ยนปุ่มพูด"), on.ink))
-                .child(key),
-        )
+        .gap(16.)
+        .child(draw.group("", vec![draw.setting("Lomasub-open", status, start)]))
+        .child(draw.group("", controls))
         .children(
             v.shortcut_error
                 .then(|| lines(lang.text("ปุ่มลัดนี้ใช้ไม่ได้ ลองเปลี่ยนปุ่มหรือกดเริ่มพูด"), on.bad)),
         )
-        .child(
-            group()
-                .child(strong(lang.text("อ่านคำตอบ"), on.ink))
-                .child(option(
-                    if opts.reply {
-                        lang.text("เปิดอยู่")
-                    } else {
-                        lang.text("ปิดอยู่")
-                    },
-                    |o| o.reply = !o.reply,
-                ))
-                .child(option(lang.text("ช้าลง"), |o| {
-                    o.rate = (o.rate - 0.25).max(0.75)
-                }))
-                .child(small(format!("{}×", opts.rate), on.ink))
-                .child(option(lang.text("เร็วขึ้น"), |o| {
-                    o.rate = (o.rate + 0.25).min(1.5)
-                })),
-        )
-        .child(el().w_full().h(1.0).fill(on.edge))
-        .child(
-            group()
-                .child(strong(lang.text("คำใบ้"), on.ink))
-                .child(small(lang.text("หนึ่งคู่ต่อบรรทัด เช่น ชีต = Google Sheets"), on.mute).grow(1.0))
-                .child(save),
-        )
-        .child(words.key("voice-words").w_full())
-        .child(small(
-            if lang.english() {
-                format!(
-                    "{} sent  ·  {} edited before sending  ·  Counts only",
-                    opts.trials, opts.corrected
-                )
-            } else {
-                format!(
-                    "ส่งด้วยเสียง {} ครั้ง  ·  แก้ก่อนส่ง {} ครั้ง  ·  เก็บเฉพาะจำนวน",
-                    opts.trials, opts.corrected
-                )
-            },
-            on.mute,
+        .child(draw.group(
+            "",
+            vec![col().w_full().pb(14.)
+            .child(draw.setting(lang.text("คำใบ้"),lang.text("หนึ่งคู่ต่อบรรทัด เช่น ชีต = Google Sheets"),save))
+            .child(words.key("voice-words").w_full())],
         ))
 }
 
-pub fn page(s: &Screen, on: &Ground) -> El {
+pub fn page(s: &Screen, on: &Ground, width: f32) -> El {
     let lang = on.lang;
     let v = &s.voice;
     let back = parts::button(
@@ -617,7 +609,7 @@ pub fn page(s: &Screen, on: &Ground) -> El {
     } else if v.review() {
         review(s, on)
     } else {
-        preferences(s, on)
+        preferences(s, on, width)
     };
     let content = col()
         .w_full()

@@ -2,19 +2,13 @@
 // resolved by the desktop host within this chat's project.
 use super::*;
 
-fn picture(path: &str) -> bool {
-    path.rsplit_once('.').is_some_and(|(_, ext)| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "gif"
-        )
-    })
-}
+use crate::views::image_preview::picture;
 
 pub(super) fn tile(
     image: rune::Image,
     path: String,
     root: Option<String>,
+    pictures: std::rc::Rc<[String]>,
     size: (f32, f32),
     fit: rune::SurfaceFit,
 ) -> El {
@@ -28,11 +22,12 @@ pub(super) fn tile(
         .focusable(true)
         .label(label.clone())
         .help(label)
-        .on_press(move |s: &mut Screen| s.show_image(&path, root.as_deref()))
+        .on_press(move |s: &mut Screen| s.show_image(&path, root.as_deref(), pictures.clone()))
 }
 
 pub(super) fn attachments<'a>(s: &Screen, on: &Ground, says: &'a str, paths: &[String]) -> (&'a str, Option<El>) {
     let Some(host) = &s.host else { return (says, None) };
+    let pictures = crate::views::image_preview::pictures(paths);
     let mut text = says;
     let mut rows = Vec::new();
     for path in paths.iter().rev() {
@@ -43,7 +38,14 @@ pub(super) fn attachments<'a>(s: &Screen, on: &Ground, says: &'a str, paths: &[S
         if picture(path)
             && let Some(image) = host.thumbnail(path, None)
         {
-            rows.push(tile(image, path.clone(), None, (80., 80.), rune::SurfaceFit::Fill));
+            rows.push(tile(
+                image,
+                path.clone(),
+                None,
+                pictures.clone(),
+                (80., 80.),
+                rune::SurfaceFit::Fill,
+            ));
         } else {
             rows.push(
                 small(parts::honest(path.rsplit('/').next().unwrap_or(path)), on.mute)
@@ -218,6 +220,7 @@ pub(super) fn gallery(s: &Screen, on: &Ground, chat: &Chat, number: u64, assets:
             }
         });
     Some(col().w_full().gap(10.).child(toggle).children(expanded.then(|| {
+        let pictures: std::rc::Rc<[String]> = assets.pictures.iter().map(|(path, _)| path.clone()).collect();
         row()
             .w_full()
             .scroll_x()
@@ -226,6 +229,7 @@ pub(super) fn gallery(s: &Screen, on: &Ground, chat: &Chat, number: u64, assets:
                     image.clone(),
                     path.clone(),
                     Some(chat.cwd.clone()),
+                    pictures.clone(),
                     (118., 82.),
                     rune::SurfaceFit::Fill,
                 )

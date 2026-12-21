@@ -381,6 +381,9 @@ fn launch(s: &mut Screen, tx: &mut Tx) {
 
 fn browser(s: &Screen, on: &Ground) -> El {
     let lang = on.lang;
+    if s.image_preview.is_some() {
+        return el().w_full().h_full().fill(on.paper);
+    }
     if let Some(view) = &s.studio.web {
         return el().key("web-content").w_full().h_full().native_view(view);
     }

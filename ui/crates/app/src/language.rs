@@ -642,9 +642,6 @@ impl Language {
             "กำลังตรวจสอบหรือดาวน์โหลดโมเดล…" => {
                 "Checking or downloading the model…"
             }
-            "Lomasub ตรวจจับไทยและอังกฤษอัตโนมัติ ส่วน Zipformer ใช้กับภาษาไทยเท่านั้น เลือกโมเดลเพื่อดาวน์โหลดลงเครื่อง" => {
-                "Lomasub detects English and Thai automatically. Zipformer is Thai only. Select a model to download it locally."
-            }
             "หยุดเมื่อเงียบ" => "Silence delay",
             "ลด" => "Less",
             "เพิ่ม" => "More",
@@ -702,11 +699,11 @@ impl Language {
             "เปิดโฟลเดอร์โมเดลไม่ได้ ตรวจพื้นที่ว่างและสิทธิ์เข้าถึง" => {
                 "Check available space and access to the model folder."
             }
-            "ไฟล์โมเดลไม่ตรงกับค่า SHA-256 ที่กำหนด ลบไฟล์แล้ว กรุณาเลือกโมเดลอีกครั้ง" => {
-                "The model failed SHA-256 verification and was removed. Select it again."
+            "ไฟล์โมเดลไม่ผ่านการตรวจสอบและถูกลบแล้ว กดดาวน์โหลดอีกครั้ง" => {
+                "The model file failed verification and was removed. Click Download to try again."
             }
-            "ดาวน์โหลดไม่สำเร็จ เลือกโมเดลเดิมเพื่อดาวน์โหลดต่อ" => {
-                "Download failed. Select the same model to resume."
+            "ดาวน์โหลดไม่สำเร็จ ตรวจสอบการเชื่อมต่อแล้วกดดาวน์โหลดเพื่อทำต่อ" => {
+                "Download interrupted. Check your connection and click Download to resume."
             }
             _ => label,
         }

@@ -45,7 +45,7 @@ impl Windows {
     }
 }
 
-/// Zipformer often misses the first word after a VAD cut. Give only the decoder
+/// Speech recognition can miss the first word after a VAD cut. Give only the decoder
 /// 300 ms of silence, so neither the input level nor the stop timer sees it.
 pub fn decode_segment(samples: &[f32], decode: impl FnOnce(&[f32]) -> String) -> String {
     if samples.is_empty() {

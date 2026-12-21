@@ -24,6 +24,19 @@ pub(super) fn file(raw: &str, root: Option<&str>, picture: bool) -> Option<PathB
     let meta = path.symlink_metadata().ok()?;
     (path.is_absolute() && meta.is_file() && (!picture || meta.len() <= 24 * 1024 * 1024)).then_some(path)
 }
+/// Copy the original file, not the downsampled preview. Never follow an
+/// existing destination link or truncate the source if selected again.
+pub(super) fn save_image(path: &str, root: Option<&str>, dest: &Path) -> std::io::Result<()> {
+    let source = file(path, root, true).ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut input = std::fs::File::open(source)?;
+    let mut output = std::fs::File::create_new(dest)?;
+    if let Err(err) = std::io::copy(&mut input, &mut output) {
+        let _ = std::fs::remove_file(dest);
+        return Err(err);
+    }
+    Ok(())
+}
+
 pub(super) fn preview(path: PathBuf) {
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]
@@ -63,6 +76,11 @@ mod tests {
         assert!(file("../other.png", root, true).is_none());
         assert!(file(other.to_str().unwrap(), root, true).is_none());
         assert!(file(other.to_str().unwrap(), None, true).is_some());
+        let copy = home.join("copy.JPG");
+        assert!(save_image("link.png", root, &copy).is_err());
+        save_image("photo.JPG", root, &copy).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), b"test");
+        assert!(save_image("photo.JPG", root, &copy).is_err());
         std::fs::remove_dir_all(home).unwrap();
     }
 }

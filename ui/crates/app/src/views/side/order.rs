@@ -321,6 +321,7 @@ pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], 
             };
             item
         }
+        ListRow::Recents(_) => return row,
         ListRow::Pinned | ListRow::Projects => {
             let restore = n != 0;
             if let Some(drag) = &sidebar.drag

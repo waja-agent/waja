@@ -81,7 +81,7 @@ final class Worker: @unchecked Sendable {
         let settings =
             (try? JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("voice.json"))))
             as? [String: Any]
-        let model = settings?["model"] as? String == "zipformer" ? "zipformer" : "lomasub"
+        let model = "lomasub"
         let dir = root.appendingPathComponent("Models/\(model)").path
         guard FileManager.default.fileExists(atPath: dir) else {
             throw Blocked(localized("Install a voice model in Waja first.", "ติดตั้งโมเดลเสียงใน Waja ก่อน"))

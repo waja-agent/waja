@@ -32,6 +32,9 @@ pub mod icons {
     }
 
     icons! {
+        NEXT "next" r#"<path d="M4 12H20m-7-7 7 7-7 7"/>"#;
+        MINUS "minus" r#"<path d="M5 12h14"/>"#;
+        DOWNLOAD "download" r#"<path d="M12 3v12m-5-5 5 5 5-5M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/>"#;
         BACK "back" r#"<path d="M20 12H4m7-7-7 7 7 7"/>"#;
         SEARCH "search" r#"<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>"#;
         INFO "info" r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 17v-6h-2m2-4v.3"/>"#;

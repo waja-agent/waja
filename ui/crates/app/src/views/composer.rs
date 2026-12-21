@@ -19,7 +19,7 @@ pub(super) enum Menu {
     Mode,
 }
 
-const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
+pub(super) const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
 
 fn append(s: &mut Screen, paths: &[PathBuf], tx: &mut Tx) {
     let lang = s.shell.settings().language;
@@ -380,6 +380,7 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
     if files.is_empty() {
         return None;
     }
+    let pictures = super::image_preview::pictures(files);
     let cards = files.iter().map(|path| {
         let name = path.rsplit('/').next().unwrap_or(path);
         let extension = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
@@ -404,6 +405,7 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
         };
         if let Some(img) = image.then(|| s.host.as_ref()?.thumbnail(path, None)).flatten() {
             let preview = path.clone();
+            let pictures = pictures.clone();
             let picture = el()
                 .size(64., 64.)
                 .radius(10.)
@@ -416,7 +418,7 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
                 })
                 .focusable(true)
                 .tab_always(true)
-                .on_press(move |s: &mut Screen| s.show_image(&preview, None));
+                .on_press(move |s: &mut Screen| s.show_image(&preview, None, pictures.clone()));
             // Keep the entire hit target inside the scrolling tray, above the photo.
             let close = el()
                 .absolute(46., 0.)

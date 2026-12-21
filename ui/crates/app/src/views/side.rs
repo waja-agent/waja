@@ -266,6 +266,7 @@ fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_
 #[derive(Default)]
 pub(super) struct Sidebar {
     pub order: SidebarOrder,
+    recents_folded: bool,
     drag: Option<order::Drag>,
     pending: Option<order::Placement>,
     marker: Option<(Item, bool)>,
@@ -305,11 +306,13 @@ const OPTIONS: &str = "project-options";
 fn projects(s: &Screen, on: &Ground) -> El {
     let lang = on.lang;
     let flat = s.sidebar.order.flat;
-    let options = parts::button(on, Kind::Plain, lang.text("ตัวเลือกโปรเจกต์"))
-        .small()
-        .round(&icons::SET_UP)
-        .on_press(|s: &mut Screen| s.sidebar.menu = Some(Options::Main))
-        .build();
+    let options = action_button(
+        on,
+        "project-options".into(),
+        lang.text("ตัวเลือกโปรเจกต์").into(),
+        &icons::SET_UP,
+    )
+    .on_press(|s: &mut Screen| s.sidebar.menu = Some(Options::Main));
     row()
         .w_full()
         .items_center()
@@ -317,8 +320,9 @@ fn projects(s: &Screen, on: &Ground) -> El {
         .child(
             row()
                 .key("group-chats")
+                .expanded(!flat)
                 .role("button")
-                .label(lang.text(if flat { words::CHATS } else { "โปรเจกต์" }))
+                .label(lang.text("โปรเจกต์"))
                 .focusable(true)
                 .tab_always(true)
                 .focus_group_item(false)
@@ -331,46 +335,89 @@ fn projects(s: &Screen, on: &Ground) -> El {
                 .hover_fill(on.touched(on.paper))
                 .on_press(|s: &mut Screen| {
                     s.sidebar.order.flat = !s.sidebar.order.flat;
+                    s.sidebar.recents_folded = false;
                     s.save_sidebar();
                 })
-                .child(small(lang.text(if flat { words::CHATS } else { "โปรเจกต์" }), on.mute))
-                .child(rune::icon(&icons::UNFOLDED, 14.).color(on.mute).a11y_hidden()),
+                .child(small(lang.text("โปรเจกต์"), on.mute))
+                .child(
+                    rune::icon(if flat { &icons::FOLD } else { &icons::UNFOLDED }, 14.)
+                        .color(on.mute)
+                        .a11y_hidden(),
+                ),
         )
         .child(
-            parts::button(on, Kind::Plain, lang.text(words::CHAT))
-                .small()
-                .round(&icons::CHAT)
-                .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Chat), tx))
-                .build()
-                .key(words::CHAT)
-                .tab_always(true)
-                .focus_group_item(false),
+            action_button(on, words::CHAT.into(), lang.text(words::CHAT).into(), &icons::CHAT)
+                .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Chat), tx)),
         )
         .child(
             rune_kit::Menu::new(OPTIONS)
                 .open(s.sidebar.menu.is_some())
-                .trigger(options.tab_always(true).focus_group_item(false))
+                .trigger(options)
                 .build_trigger(&on.kit),
         )
         .child(
-            parts::button(on, Kind::Plain, lang.text("แชทในโฟลเดอร์ใหม่"))
-                .small()
-                .round(&icons::NEW)
-                .on_press(move |_: &mut Screen, tx: &mut Tx| {
-                    super::chat::folder_dialog(lang, tx, |s, path, tx| {
-                        s.act(
-                            Action::NewChat {
-                                from: From::Window,
-                                cwd: Some(path),
-                            },
-                            tx,
-                        )
-                    });
-                })
-                .build()
-                .tab_always(true)
-                .focus_group_item(false),
+            action_button(
+                on,
+                "new-folder-chat".into(),
+                lang.text("แชทในโฟลเดอร์ใหม่").into(),
+                &icons::NEW,
+            )
+            .on_press(move |_: &mut Screen, tx: &mut Tx| {
+                super::chat::folder_dialog(lang, tx, |s, path, tx| {
+                    s.act(
+                        Action::NewChat {
+                            from: From::Window,
+                            cwd: Some(path),
+                        },
+                        tx,
+                    )
+                });
+            }),
         )
+}
+
+fn working(on: &Ground) -> El {
+    rune_kit::Loader::new()
+        .size(13.)
+        .color(on.mute)
+        .build(&on.kit)
+        .label(on.lang.text(words::WORKS))
+}
+
+fn recents(s: &Screen, on: &Ground, busy: bool) -> El {
+    let closed = s.sidebar.recents_folded;
+    let name = if on.lang.english() {
+        "Recents"
+    } else {
+        "แชทล่าสุด"
+    };
+    row()
+        .key("toggle-recents")
+        .role("button")
+        .label(name)
+        .expanded(!closed)
+        .w_full()
+        .h(36.)
+        .pl(6.)
+        .pr(10.)
+        .gap(5.)
+        .items_center()
+        .focusable(true)
+        .tab_always(true)
+        .focus_group_item(false)
+        .radius(6.)
+        .hover_group()
+        .hover_fill(on.touched(on.paper))
+        .on_press(|s: &mut Screen| s.sidebar.recents_folded = !s.sidebar.recents_folded)
+        .child(small(name, on.mute))
+        .child(
+            rune::icon(if closed { &icons::FOLD } else { &icons::UNFOLDED }, 14.)
+                .color(on.mute)
+                .group_opacity(if closed { 1. } else { 0. }, 1.)
+                .a11y_hidden(),
+        )
+        .child(el().grow(1.))
+        .children((closed && busy).then(|| working(on)))
 }
 
 fn options(s: &Screen, on: &Ground, open: Options, over: &mut Vec<El>) {
@@ -466,6 +513,7 @@ fn options(s: &Screen, on: &Ground, open: Options, over: &mut Vec<El>) {
 enum ListRow {
     Pinned,
     Projects,
+    Recents(bool),
     Shortcut { key: String, path: String, target: Target },
     Project { key: String, path: String },
     Chat(Entry),
@@ -476,6 +524,7 @@ impl ListRow {
         match self {
             Self::Pinned => "pinned",
             Self::Projects => "projects",
+            Self::Recents(_) => "recents",
             Self::Shortcut { key, .. } | Self::Project { key, .. } => key,
             Self::Chat(entry) => &entry.key,
         }
@@ -647,6 +696,16 @@ fn all_entries(s: &Screen, filtered: bool) -> Vec<ListRow> {
     }
     rows.push(ListRow::Projects);
     s.sidebar.order.arrange(&mut groups);
+    if filtered && s.sidebar.order.flat {
+        let busy = groups
+            .iter()
+            .flatten()
+            .any(|row| matches!(row,ListRow::Chat(entry) if entry.does==Some(Does::Works)));
+        rows.push(ListRow::Recents(busy));
+        if s.sidebar.recents_folded {
+            return rows;
+        }
+    }
     rows.extend(groups.into_iter().flatten());
     rows
 }
@@ -722,6 +781,7 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
                         .items_center()
                         .child(small(lang.text("ปักหมุดไว้"), on.mute)),
                     ListRow::Projects => projects(s, on),
+                    ListRow::Recents(busy) => recents(s, on, *busy),
                     ListRow::Shortcut { path, target, .. } => shortcut(s, on, path, target, n),
                     ListRow::Project { path, .. } => project(s, on, path, n),
                     ListRow::Chat(entry) => chat(s, on, entry, surface, n),
@@ -872,7 +932,16 @@ fn project(s: &Screen, on: &Ground, path: &str, n: usize) -> El {
         })
         .child(rune::icon(&icons::FOLDER, 16.).color(on.mute).a11y_hidden())
         .child(small(name.to_owned(), on.mute).truncate().grow(1.).w(0.))
-        .children(closed.then(|| rune::icon(&icons::FOLD, 14.).color(on.mute)));
+        .children(closed.then(|| {
+            if s.shell.chats().iter().any(|chat| {
+                (chat.cwd == path || (chat.cwd.is_empty() && path == s.shell.settings().folder))
+                    && does(chat) == Some(Does::Works)
+            }) {
+                working(on)
+            } else {
+                rune::icon(&icons::FOLD, 14.).color(on.mute)
+            }
+        }));
     let cwd = path.to_owned();
     let action = on.lang.text("แชทใหม่ในโปรเจกต์");
     let new_chat = action_button(
@@ -901,7 +970,7 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry, surface: Color, n: usize) -> El 
         return el().w_full().child(sure::name_field(on, naming).key("rename-in-place"));
     }
     let ground = if entry.is_shown {
-        crate::look::toward(surface, on.ink, 0.15)
+        crate::look::toward(surface, on.ink, if on.kit.dark { 0.12 } else { 0.06 })
     } else {
         surface
     };
@@ -936,7 +1005,7 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry, surface: Color, n: usize) -> El 
                 .px(7.)
                 .items_center()
                 .gap(7.)
-                .radius(6.)
+                .radius(8.)
                 .fill(if hover { on.touched(ground) } else { ground })
                 .press_fill(on.pressed(ground))
                 .children(
@@ -945,11 +1014,7 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry, surface: Color, n: usize) -> El 
                         .then(|| rune::icon(&icons::CHAT, 16.).color(on.ink).a11y_hidden()),
                 )
                 .child(title.grow(1.).w(0.))
-                .children(entry.does.map(|does| sign(on, does, &entry.title)))
-                .children(
-                    (!hover && entry.is_shown && entry.does.is_none())
-                        .then(|| rune::icon(&icons::GRID, 14.).color(on.mute).a11y_hidden()),
-                ),
+                .children(entry.does.map(|does| sign(on, does, &entry.title))),
         );
     if entry.is_shown {
         chat = chat
@@ -1015,7 +1080,7 @@ fn sign(on: &Ground, does: Does, title: &str) -> El {
     let dot = |colour: Color| el().size(8.0, 8.0).radius(4.0).fill(colour);
     let (mark, says) = match does {
         Does::Waits => (dot(on.wait), lang.text(words::NEEDS_YOU)),
-        Does::Works => (dot(on.ink), lang.text(words::WORKS)),
+        Does::Works => return working(on),
         Does::InTerminal => (dot(on.mute), lang.text(words::IN_TERMINAL)),
     };
     let colour = if does == Does::InTerminal {

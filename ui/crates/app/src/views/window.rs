@@ -85,6 +85,7 @@ pub struct Screen {
     pub home: String,
     pub(super) field: Field,
     pub(super) follow_ups: super::follow_up::FollowUps,
+    pub(super) image_zoom: rune_kit::ImageZoom,
     pub(super) image_preview: Option<super::image_preview::Preview>,
     /// Whether the end of the conversation is seen.
     pub(super) at_end: bool,
@@ -144,6 +145,9 @@ pub trait Host: Any {
     }
     fn thumbnail(&self, _path: &str, _root: Option<&str>) -> Option<rune::Image> {
         None
+    }
+    fn save_image(&self, _path: &str, _root: Option<&str>, _dest: &std::path::Path) -> bool {
+        false
     }
     fn image_preview(&self, path: &str, root: Option<&str>) -> Option<rune::Image> {
         self.thumbnail(path, root)
@@ -400,6 +404,7 @@ impl Screen {
             home,
             field: Field::default(),
             follow_ups: Default::default(),
+            image_zoom: rune_kit::ImageZoom::new(),
             image_preview: None,
             at_end: true,
             decisions: BTreeMap::new(),
@@ -831,7 +836,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     let sidebar = super::panel::sidebar_width(s, cx.window_size().0);
     let on = &look.window;
     let all = if s.voice.open {
-        super::voice::page(s, on)
+        super::voice::page(s, on, cx.window_size().0)
     } else if s.shell.page() == Page::Setup && !s.shell.leads() {
         setup::page(s, on.kit.dark, cx.window_size().0, narrow)
     } else {
@@ -873,7 +878,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     sure::menu(s, on, &mut over);
     super::updates::dialog(s, on, &mut over);
     sure::dialog(s, on, &mut over);
-    super::image_preview::dialog(s, on, cx.window_size(), &mut over);
+    super::image_preview::dialog(s, on, cx.window_size(), cx.is_reduced_motion(), &mut over);
     let all = still::hears::<Screen>(all);
     still::hears_keys::<Screen>(col().w_full().h_full().child(all).children(over))
 }
@@ -885,7 +890,7 @@ impl Knows for Screen {
 }
 
 /// Rune calls it at the beginning of each frame. Whoever sets another one calls this from there.
-pub fn poll(s: &mut Screen, _: f64, tx: &mut Tx) -> bool {
+pub fn poll(s: &mut Screen, now: f64, tx: &mut Tx) -> bool {
     s.look(tx);
     if s.host.is_none() {
         return false;
@@ -903,7 +908,8 @@ pub fn poll(s: &mut Screen, _: f64, tx: &mut Tx) -> bool {
     });
     let changed = std::mem::replace(&mut s.elapsed, elapsed) != elapsed;
     s.request_follow_up();
-    s.poll_updates(tx) || changed
+    let zoom = s.image_preview.is_some() && s.image_zoom.poll(now, tx);
+    s.poll_updates(tx) || changed || zoom
 }
 
 /// The keys that nothing in the window has taken.
