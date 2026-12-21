@@ -15,6 +15,7 @@ use waja_protocol::StepState as Outcome;
 mod execute;
 mod files;
 pub(crate) mod integrations;
+pub use integrations::McpPool;
 mod javascript;
 mod mailbox;
 pub(crate) mod memory;
@@ -195,6 +196,16 @@ fn setup(setup: &mut Setup) -> Result<()> {
                 }
                 if !list.iter().any(|t| t.name == tool.name) {
                     let mut entry = tool.clone();
+                    if javascript::inside(){
+                        let fields=match entry.name.as_str(){
+                            "write"=>json!({"operation":{"type":"string"},"encoding":{"type":"string"},"createPath":{"type":"boolean"}}),
+                            "glob"=>json!({"bun":{"type":"boolean"},"absolute":{"type":"boolean"},"onlyFiles":{"type":"boolean"},"dot":{"type":"boolean"}}),
+                            _=>Value::Null,
+                        };
+                        if let Value::Object(properties)=fields{
+                            entry.parameters["properties"].as_object_mut().unwrap().extend(properties);
+                        }
+                    }
                     if entry.name == "execute" {
                         entry.parameters["oneOf"] =
                             json!([{"required":["steps"]},{"required":["code"]},{"required":["script"]}]);
@@ -390,7 +401,7 @@ fn builtins() -> Vec<Tool> {
         ),
         tool(
             "execute",
-            "Choose one of code (plain JavaScript) or steps. For JavaScript: await tools.read({path:'data.json',format:'json'}), search({query}) or tools[server][name](args). Use return or a last expression. Bun.file, Bun.write, Bun.Glob and approved fetch use Waja permissions. REPL state lasts until reset or chat end. For isolated read-only JS jobs use background:true or timeout in ms, then wait({id}). For steps: run 1-8 ordered named steps, each gated. Allowed tools: read, glob, grep, write, edit, patch, read_output, terminal. Stops on failure. Default result is text. Set step format=json for read or lines for glob/grep. Use {\"$ref\":\"stepName\",\"path\":[\"items\",0],\"type\":\"string\"} for a prior result in a non-terminal argument. Path and type are optional. For typed output omit return, e.g. \"output\":{\"count\":{\"$ref\":\"cfg\",\"path\":[\"total\"],\"type\":\"integer\"}}. Use return only to include raw step results. Optional schema validates a step or final output. Use llm with args.prompt, format=json and a schema for a tool-free transformation, or delegate if available. save_as retains a small result in this chat process. Use load with saved names as prior references.",
+            "Choose one of code (plain JavaScript) or steps. For JavaScript: await tools.read({path:'data.json',format:'json'}), search({query}) or tools[server][name](args). Use return or a last expression. Bun.file, Bun.write, Bun.Glob and approved fetch use Waja permissions. Use globalThis or top-level declarations for REPL state. For JS jobs use background:true or timeout in ms, then wait({id}). In full mode the same permission checks apply in background. For steps: run 1-8 ordered named steps, each gated. Allowed tools: read, glob, grep, write, edit, patch, read_output, terminal. Stops on failure. Default result is text. Set step format=json for read or lines for glob/grep. Use {\"$ref\":\"stepName\",\"path\":[\"items\",0],\"type\":\"string\"} for a prior result in a non-terminal argument. Path and type are optional. For typed output omit return, e.g. \"output\":{\"count\":{\"$ref\":\"cfg\",\"path\":[\"total\"],\"type\":\"integer\"}}. Use return only to include raw step results. Optional schema validates a step or final output. Use llm with args.prompt, format=json and a schema for a tool-free transformation, or delegate if available. save_as retains a small result in this chat process. Use load with saved names as prior references.",
             json!({"code":s,"script":s,"schemaDraft":s,"externalSchemas":{"type":"object"},"validateFormats":{"type":"boolean"},"background":{"type":"boolean"},"timeout":n,"inputs":{"type":"object"},"reset":{"type":"boolean"},"schema":{},"save_as":s,"load":{"type":"array","items":s},"steps":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"as":s,"tool":s,"schema":{"description":"JSON schema for this step, object or boolean"},"format":{"type":"string","enum":["text","json","lines"]},"args":{"type":"object"}},"required":["as","tool","args"],"additionalProperties":false}},"return":{"type":"array","items":s},"output":{"type":"object","additionalProperties":{"type":"object","properties":{"$ref":s,"path":{"type":"array","items":{"type":["string","integer"]}},"type":s},"required":["$ref"],"additionalProperties":false}}}),
             &[],
             |app, args| Box::pin(execute::run(app, args)),
@@ -619,7 +630,14 @@ async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<Str
         Err(error) => (format!("Error: {error}"), Some(false)),
     };
     // Keep raw capture offsets and Code Mode references independent of repair feedback.
-    let mut text = store::display(app, text);
+    javascript::capture(&step.tool, &text);
+    let bytes =
+        step.tool == "read" && ok == Some(true) && EXECUTE_STEP.try_with(|v| v["format"] == "bytes").unwrap_or(false);
+    let mut text = if bytes {
+        format!("Read {} bytes", text.len() / 2)
+    } else {
+        store::display(app, text)
+    };
     if repaired && self::step().is_none() {
         let notice = format!(
             "[Normalized tool call to {}. Use its declared schema next time.]\n",

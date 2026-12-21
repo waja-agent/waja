@@ -366,6 +366,13 @@ pub fn argument(app: &App) -> String {
     .into()
 }
 
+// Detached programs are judged against their initiating request, including
+// when the user has already moved to another turn.
+tokio::task_local! {pub(crate) static JOB_TASK:String;}
+pub(crate) fn task(app: &App) -> String {
+    app.state::<State>().task.borrow().clone()
+}
+
 /// Child sessions inherit the policy, never a grant for this turn.
 pub fn policy(app: &App) -> Option<Approve> {
     app.state::<State>().approve.get()
@@ -522,6 +529,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             "execute" | "wait" => return Ok(()),
             // Only the built-ins may use their own note and snapshot checks directly in Auto.
             "memory" | "revert" if automatic => return Ok(()),
+            "write" if string(args, "operation") == "delete" => Some(Reason::Critical),
             "skill" | "reference" | "review_diff" if approve == Approve::Changes => None,
             "memory" if args.get("action").and_then(|v| v.as_str()) != Some("list") => Some(Reason::Critical),
             "revert"

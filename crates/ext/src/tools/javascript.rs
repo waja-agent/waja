@@ -1,11 +1,14 @@
-//! QuickJS has no loader, host bindings or native I/O. Tool calls leave the
+//! QuickJS has no module loader or direct system access. Tool calls leave the
 //! realm as untrusted JSON and go through the same approval path as direct calls.
 use super::{ToolResult, execute::EXECUTE_STEP, integrations, run_recorded, schema, store};
 use crate::{agent, chat, llm};
-use rquickjs::{CatchResultExt, Context, Runtime};
+mod engine;
+mod jobs;
+use engine::{Engine, Event};
+use jobs::Journal;
+pub(super) use jobs::{pending, run, wait};
 use serde_json::{Value, json};
 use std::{
-    cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -23,107 +26,125 @@ fn err(s: impl std::fmt::Display) -> Error {
 #[derive(Default)]
 struct Repl(tokio::sync::Mutex<Option<Machine>>);
 struct Machine {
-    ctx: Context,
-    deadline: Rc<Cell<Instant>>,
+    engine: Engine,
+    owner: (Option<String>, String),
+    history: Vec<Record>,
+    data_only: bool,
 }
-// Saved chats may opt into a small data checkpoint, scoped to their working
-// directory. Never deserialize engine bytecode or replay an earlier program.
-const SNAPSHOT_LIMIT: usize = 256 * 1024;
-fn snapshot_path(app: &App) -> Result<Option<PathBuf>> {
+
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
+struct Record {
+    cell: Value,
+    // Match complete batches, including arguments. Reconstitution cannot
+    // dispatch a tool, even if the runtime or the saved source has changed.
+    batches: Vec<(Vec<Value>, Vec<Value>)>,
+    #[serde(default)]
+    completed: Option<String>,
+}
+
+const HISTORY_LIMIT: usize = 8 * 1024 * 1024;
+fn persist(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+    let text = serde_json::to_string(value)?;
+    if text.len() > HISTORY_LIMIT || store::sensitive(&text) {
+        return Err(err("Checkpoint too large or contains sensitive data"));
+    }
+    waja_util::fs::write_atomic(path, text.as_bytes())?;
+    waja_util::fs::set_private(path)
+}
+fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let m = std::fs::symlink_metadata(path)?;
+    if !m.is_file() || m.len() > HISTORY_LIMIT as u64 {
+        return Err(err("Invalid REPL checkpoint"));
+    }
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
+fn snapshots(app: &App) -> Result<bool> {
     if !chat::saved(app) {
-        return Ok(None);
+        return Ok(false);
     }
     let path = waja_core::paths::personal(app, None).join("config.json");
     let settings = waja_core::config::read(&path)?;
-    if !settings.get("code_mode").is_some_and(|c| c["snapshots"] == true) {
-        return Ok(None);
-    }
-    let key = waja_util::hash::sha256_hex(app.cwd().as_os_str().as_encoded_bytes());
-    store::artifact(app, "repl", &key[..24]).map(Some)
+    Ok(settings
+        .get("code_mode")
+        .is_some_and(|c| c["snapshots"].as_bool().unwrap_or(c["full"] == true)))
+}
+fn workspace(app: &App) -> String {
+    waja_util::hash::sha256_hex(app.cwd().as_os_str().as_encoded_bytes())[..24].to_string()
 }
 
 impl Machine {
-    fn restore(&self, path: &Path) -> Result<()> {
-        if !path.is_file() {
-            return Ok(());
-        }
-        if std::fs::metadata(path)?.len() > SNAPSHOT_LIMIT as u64 {
-            return Err(err("Oversized REPL checkpoint. Use reset:true"));
-        }
-        let data: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-        if !data.is_object() {
-            return Err(err("Invalid REPL checkpoint. Use reset:true"));
-        }
-        self.ctx.with(|cx| {
-            let restore: rquickjs::Function = cx.eval("__waja.restore").map_err(err)?;
-            let value = cx.json_parse(data.to_string()).map_err(err)?;
-            restore.call::<_, ()>((value,)).catch(&cx).map_err(err)
-        })
-    }
-    fn save(&self, path: &Path) -> Result<()> {
-        let text = self
-            .ctx
-            .with(|cx| cx.eval::<String, _>("__waja.snapshot()").catch(&cx).map_err(err))?;
-        if text.len() > SNAPSHOT_LIMIT || store::sensitive(&text) {
-            return Err(err("REPL checkpoint too large or contains sensitive text"));
-        }
-        waja_util::fs::write_atomic(path, text.as_bytes())?;
-        waja_util::fs::set_private(path)
-    }
-    fn new(app: &App) -> Result<Self> {
-        let rt = Runtime::new().map_err(err)?;
-        rt.set_memory_limit(32 * 1024 * 1024);
-        rt.set_max_stack_size(512 * 1024);
-        let deadline = Rc::new(Cell::new(Instant::now() + Duration::from_secs(2)));
-        let end = deadline.clone();
+    async fn execute(
+        &mut self,
+        app: &App,
+        record: &mut Record,
+        tools: &[Value],
+        servers: &[String],
+        job: Option<&Journal>,
+    ) -> Result<(Value, String)> {
+        self.engine.start(&record.cell)?;
+        let replay = record.completed.is_some();
         let cancel = kernel::cancel(app);
-        rt.set_interrupt_handler(Some(Box::new(move || {
-            Instant::now() > end.get() || cancel.is_cancelled()
-        })));
-        let ctx = Context::full(&rt).map_err(err)?;
-        ctx.with(|cx| cx.eval::<(), _>(include_str!("repl.js")).catch(&cx).map_err(err))?;
-        Ok(Self { ctx, deadline })
-    }
-    fn eval(&self, code: &str) -> Result<()> {
-        self.ctx.with(|cx| cx.eval::<(), _>(code).catch(&cx).map_err(err))
-    }
-    fn begin(&self, code: &str) -> Result<()> {
-        self.ctx.with(|cx| {
-            // A script with an explicit return must be parsed as a function body.
-            // Retry parsing only on a syntax error, never rerun a failed program.
-            match cx.eval_promise(code).catch(&cx) {
-                Ok(p) => {
-                    cx.globals().set("__wajaProgram", p).map_err(err)?;
-                    cx.eval::<(), _>("__waja.track(__wajaProgram,true);delete globalThis.__wajaProgram")
-                        .catch(&cx)
-                        .map_err(err)
+        let mut index = 0;
+        let mut remaining = 64usize;
+        loop {
+            let event = tokio::select! {
+                _=cancel.cancelled()=>return Err(Error::Interrupted{partial:None}),
+                event=self.engine.events.recv()=>event.ok_or_else(||err("JavaScript worker stopped"))?,
+            };
+            match event {
+                Event::Done(done) => {
+                    let (result, snapshot) = done.map_err(err)?;
+                    let digest = waja_util::hash::sha256_hex(&serde_json::to_vec(&result)?);
+                    if index != record.batches.len() || record.completed.as_ref().is_some_and(|d| d != &digest) {
+                        return Err(err("Incompatible REPL state. Use reset:true"));
+                    }
+                    record.completed = Some(digest);
+                    return Ok((result, snapshot));
                 }
-                Err(rquickjs::CaughtError::Exception(e))
-                    if e.message().as_deref() == Some("return not in a function") =>
-                {
-                    cx.eval::<(), _>(format!("__waja.track((async()=>{{\n{code}\n}})(),false)"))
-                        .catch(&cx)
-                        .map_err(err)
+                Event::Calls(requests, reply) => {
+                    remaining = remaining
+                        .checked_sub(requests.len())
+                        .ok_or_else(|| err("More than 64 tool calls"))?;
+                    let answers = if let Some((expected, answers)) = record.batches.get(index) {
+                        if *expected != requests || answers.len() != requests.len() {
+                            return Err(err("REPL history mismatch. Use reset:true"));
+                        }
+                        answers.clone()
+                    } else {
+                        if replay {
+                            return Err(err("Unexpected tool during restoration. Use reset:true"));
+                        }
+                        if let Some(journal) = job {
+                            journal.before(app, record, &requests)?;
+                        }
+                        let outcomes = futures_util::future::join_all(
+                            requests.iter().map(|r| child(app, r, tools, servers, record)),
+                        )
+                        .await;
+                        let answers: Vec<_> = outcomes
+                            .into_iter()
+                            .map(|outcome| match outcome {
+                                Ok(v) => json!([true, v]),
+                                Err(e) => json!([false, e.to_string()]),
+                            })
+                            .collect();
+                        record.batches.push((requests, answers.clone()));
+                        if let Some(journal) = job {
+                            journal.save(record, false)?
+                        }
+                        answers
+                    };
+                    index += 1;
+                    reply.send(answers).map_err(|_| err("Interpreter stopped"))?;
                 }
-                Err(e) => Err(err(e)),
             }
-        })
-    }
-    fn poll(&self) -> Result<Value> {
-        let text = self.ctx.with(|cx| {
-            cx.drain_jobs().map_err(err)?;
-            cx.eval::<String, _>("__waja.poll()").catch(&cx).map_err(err)
-        })?;
-        if text.len() > 1024 * 1024 {
-            return Err(err("response exceeds 1 MiB"));
         }
-        Ok(serde_json::from_str(&text)?)
     }
 }
 
 pub(super) fn setup(setup: &mut Setup) {
     setup.after(&chat::END, 0, |app, _| {
-        app.state::<Jobs>().0.borrow_mut().clear();
+        jobs::clear(app);
         if let Ok(mut state) = app.state::<Repl>().0.try_lock() {
             *state = None
         }
@@ -131,7 +152,66 @@ pub(super) fn setup(setup: &mut Setup) {
     });
 }
 
-async fn child(app: &App, request: &Value, catalog: &[Value], servers: &[String]) -> Result<Value> {
+pub(super) fn inside() -> bool {
+    EXECUTE_STEP.try_with(|s| s["name"] == "javascript").unwrap_or(false)
+}
+// Only the JS caller sees full file data. Keep UI transcripts bounded.
+tokio::task_local! {static CAPTURE: std::cell::RefCell<Option<String>>;}
+pub(super) fn capture(tool: &str, text: &str) {
+    if matches!(tool, "read" | "glob") && text.len() <= 2 * 1024 * 1024 {
+        let _ = CAPTURE.try_with(|v| v.replace(Some(text.to_string())));
+    }
+}
+
+// Attach evidence from successful reads only. Never infer permission from
+// the proposed script, or disclose additional file contents to the classifier.
+fn provenance(record: &Record, content: &Value) -> Value {
+    let Some(output) = content.as_str().filter(|s| !s.is_empty() && s.len() <= 32768) else {
+        return json!({});
+    };
+    for (batch, replies) in record.batches.iter().rev() {
+        for (call, reply) in batch.iter().zip(replies) {
+            if call["tool"] != "read" || reply[0] != true {
+                continue;
+            }
+            let Some(value) = reply[1].as_str().filter(|s| s.len() <= 65536) else {
+                continue;
+            };
+            let source = match call["args"]["format"].as_str() {
+                Some("raw") => value.to_owned(),
+                Some("bytes") if value.is_ascii() && value.len() % 2 == 0 => {
+                    let Ok(bytes) = value
+                        .as_bytes()
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16))
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                    else {
+                        continue;
+                    };
+                    let Ok(text) = String::from_utf8(bytes) else { continue };
+                    text
+                }
+                _ => continue,
+            };
+            let relation = if output == source {
+                "identical"
+            } else if output == source.to_uppercase() {
+                "uppercase"
+            } else if output == source.to_lowercase() {
+                "lowercase"
+            } else if output == source.trim() {
+                "trimmed"
+            } else {
+                continue;
+            };
+            return json!({"content":{"source":{"tool":"read","path":call["args"]["path"]},"verified_transformation":relation}});
+        }
+    }
+    json!({})
+}
+async fn child(app: &App, request: &Value, catalog: &[Value], servers: &[String], record: &Record) -> Result<Value> {
     let name = request["tool"].as_str().ok_or_else(|| err("missing tool"))?;
     let args = &request["args"];
     if !args.is_object() || !catalog.iter().any(|item| item["name"] == name) || name == "execute" {
@@ -144,13 +224,27 @@ async fn child(app: &App, request: &Value, catalog: &[Value], servers: &[String]
         schema::check(args.get("schema").ok_or_else(|| err("llm requires a schema"))?, None)?;
     }
     let raw = json!({"function":{"name":name,"arguments":args.to_string()}});
-    let context = json!({"name":"javascript","resolved_arguments":{},"schema":args["schema"]});
-    let (text, outcome) = EXECUTE_STEP.scope(context, run_recorded(app, raw)).await;
+    let refs = if name == "write" && args["encoding"] != "hex" {
+        provenance(record, &args["content"])
+    } else {
+        json!({})
+    };
+    let context =
+        json!({"name":"javascript","resolved_arguments":refs,"schema":args["schema"],"format":args["format"]});
+    let (text, outcome) = CAPTURE
+        .scope(Default::default(), async {
+            let (out, outcome) = EXECUTE_STEP.scope(context, run_recorded(app, raw)).await;
+            let value = CAPTURE.with(|v| v.take());
+            (out.map(|t| value.unwrap_or(t)), outcome)
+        })
+        .await;
     let text = text?;
     if outcome != StepState::Ok {
         return Err(err(format!("{name} {outcome:?}: {text}")));
     }
-    if (name == "read" && args["format"] == "json") || matches!(name, "mcp" | "fetch" | "llm" | "websearch" | "session")
+    if (name == "read" && matches!(args["format"].as_str(), Some("json" | "stat")))
+        || (name == "glob" && args["bun"] == true)
+        || matches!(name, "mcp" | "fetch" | "llm" | "websearch" | "session")
     {
         let v = serde_json::from_str(&text).map_err(|_| err("expected a complete JSON tool result"))?;
         if name == "llm" {
@@ -162,7 +256,7 @@ async fn child(app: &App, request: &Value, catalog: &[Value], servers: &[String]
     }
 }
 
-async fn program(app: &App, mut args: Settings, background: bool) -> Result<ToolResult> {
+async fn program(app: &App, mut args: Settings, job: Option<&Journal>) -> Result<ToolResult> {
     let code = args
         .remove("code")
         .or_else(|| args.remove("script"))
@@ -191,7 +285,7 @@ async fn program(app: &App, mut args: Settings, background: bool) -> Result<Tool
     let state = app.state::<Repl>();
     let settings = waja_core::config::load(app)?;
     let persistent = settings.get("code_mode").is_none_or(|v| v["repl"] != false);
-    let mut slot = if background || !persistent {
+    let mut slot = if job.is_some() || !persistent {
         None
     } else {
         Some(
@@ -201,29 +295,11 @@ async fn program(app: &App, mut args: Settings, background: bool) -> Result<Tool
                 .map_err(|_| err("REPL busy, wait before the next program"))?,
         )
     };
-    let checkpoint = if slot.is_some() { snapshot_path(app)? } else { None };
-    let previous = slot.as_mut().and_then(|s| s.take());
-    let js = match previous {
-        Some(js) if !reset => js,
-        _ => {
-            let js = Machine::new(app)?;
-            if let Some(path) = &checkpoint {
-                if reset {
-                    if path.try_exists()? {
-                        std::fs::remove_file(path)?;
-                    }
-                } else {
-                    js.restore(path)?;
-                }
-            }
-            js
-        }
-    };
     let mut tools = EXECUTE_STEP.sync_scope(json!({"name":"javascript"}), || super::schemas(app))?;
     if let Ok((provider, model)) = llm::current(app) {
         agent::profile::prepare_tools(app, &provider.name, &model, &mut tools)
     }
-    if background {
+    if job.is_some_and(|j| !j.full) {
         tools.retain(|t| matches!(t["function"]["name"].as_str(), Some("read" | "glob" | "grep")))
     }
     let catalog: Vec<_> = tools
@@ -236,152 +312,101 @@ async fn program(app: &App, mut args: Settings, background: bool) -> Result<Tool
     } else {
         vec![]
     };
-    js.deadline.set(Instant::now() + Duration::from_secs(2));
-    js.eval(&format!(
-        "__waja.init({},{},{},{})",
-        json!(chat::open_id(app)),
-        json!(catalog),
-        json!(servers),
-        inputs
-    ))?;
-    js.begin(&code)?;
-    let mut remaining = 64usize;
-    loop {
-        if kernel::cancel(app).is_cancelled() {
-            return Err(Error::Interrupted { partial: None });
-        }
-        let result = js.poll()?;
-        if let Some(failure) = result["failure"].as_str() {
-            return Err(err(failure));
-        }
-        let requests = result["requests"].as_array().ok_or_else(|| err("invalid tool queue"))?;
-        if result["done"] == true {
-            if !requests.is_empty() {
-                return Err(err("await all tool calls before returning"));
-            }
-            let value = &result["value"];
-            if let Some(rule) = &validation {
-                schema::validate(rule, value)?;
-            }
-            let logs = result["logs"].as_array().filter(|v| !v.is_empty());
-            let output = if let Some(logs) = logs {
-                json!({"logs":logs,"value":value})
-            } else {
-                value.clone()
-            };
-            if let Some(mut state) = slot {
-                if let Some(path) = &checkpoint
-                    && js.save(path).is_err()
-                {
-                    // Side effects have completed. Don't trigger a retry or restore stale data.
-                    let _ = std::fs::remove_file(path);
-                    waja_core::ui::write(app, "REPL checkpoint unavailable. State is in memory only.")?;
-                }
-                *state = Some(js)
-            }
-            return Ok(ToolResult::text(output.to_string()));
-        }
-        if requests.is_empty() || requests.len() > remaining {
-            return Err(err("unresolved promise or more than 64 tool calls"));
-        }
-        remaining -= requests.len();
-        let answers = futures_util::future::join_all(requests.iter().map(|r| child(app, r, &catalog, &servers))).await;
-        js.deadline.set(Instant::now() + Duration::from_secs(2));
-        for (r, v) in requests.iter().zip(answers) {
-            let id = r["id"].as_u64().ok_or_else(|| err("invalid request id"))?;
-            let ok = v.is_ok();
-            let data = v.unwrap_or_else(|e| json!(e.to_string()));
-            js.eval(&format!("__waja.settle({id},{ok},{data})"))?;
-        }
-    }
-}
 
-// Jobs are chat-owned. A detached task must not inherit ambient shell,
-// mutation or service authority from a different turn.
-#[derive(Default)]
-struct Jobs(std::cell::RefCell<std::collections::BTreeMap<String, Rc<Job>>>);
-struct Job {
-    done: tokio::sync::Notify,
-    result: std::cell::RefCell<Option<Result<ToolResult>>>,
-    stop: waja_util::Cancel,
-}
-pub(super) fn pending(app: &App) -> bool {
-    !app.state::<Jobs>().0.borrow().is_empty()
-}
-async fn collect(app: &App, id: &str, job: Rc<Job>) -> Result<ToolResult> {
-    let cancel = kernel::cancel(app);
-    loop {
-        let notified = job.done.notified();
-        if let Some(result) = job.result.borrow_mut().take() {
-            app.state::<Jobs>().0.borrow_mut().remove(id);
-            return result;
+    let checkpoint = slot.is_some() && snapshots(app)?;
+    let key = workspace(app);
+    let paths = if checkpoint {
+        Some((
+            store::artifact(app, "repl", &key)?,
+            store::artifact(app, "repl-cells", &key)?,
+        ))
+    } else {
+        None
+    };
+    let mut baseline = Value::Null;
+    let owner = (chat::open_id(app), key.clone());
+    let previous = slot
+        .as_mut()
+        .and_then(|s| s.take())
+        .filter(|js| !reset && js.owner == owner);
+    let mut js = if let Some(js) = previous {
+        js
+    } else {
+        let mut machine = Machine {
+            engine: Engine::new()?,
+            owner,
+            history: vec![],
+            data_only: false,
+        };
+        if let Some((data, path)) = &paths {
+            if reset {
+                for p in [path, data] {
+                    if p.try_exists()? {
+                        std::fs::remove_file(p)?
+                    }
+                }
+            } else if path.try_exists()? {
+                let mut history: Vec<Record> = load(path)?;
+                if history.len() > 128 {
+                    return Err(err("Invalid REPL history"));
+                }
+                for prior in &mut history {
+                    if prior.completed.is_none() {
+                        return Err(err("Incomplete REPL checkpoint"));
+                    }
+                    machine.execute(app, prior, &[], &[], None).await?;
+                }
+                machine.history = history;
+            } else if data.try_exists()? {
+                baseline = load(data)?;
+            }
         }
-        if !app.state::<Jobs>().0.borrow().contains_key(id) {
-            return Err(err("Job already collected"));
-        }
-        tokio::select! {
-            _=cancel.cancelled()=>return Err(Error::Interrupted{partial:None}),
-            _=notified=>{}
-        }
-    }
-}
-pub(super) async fn wait(app: &App, args: Settings) -> Result<ToolResult> {
-    let id = super::required(&args, "id")?;
-    let entry = app
-        .state::<Jobs>()
-        .0
-        .borrow()
-        .get(id)
-        .cloned()
-        .ok_or_else(|| err("Unknown Code Mode job"))?;
-    if args.get("cancel") == Some(&Value::Bool(true)) {
-        entry.stop.cancel()
-    }
-    collect(app, id, entry).await
-}
-pub(super) async fn run(app: &App, mut args: Settings) -> Result<ToolResult> {
-    let background = args.remove("background") == Some(Value::Bool(true));
-    let wait = args.remove("timeout").and_then(|t| t.as_u64());
-    if !background && wait.is_none() {
-        return program(app, args, false).await;
-    }
-    if agent::roles::scoped() || app.state::<Jobs>().0.borrow().len() >= 8 {
-        return Err(err(
-            "Use foreground code for scoped roles or collect outstanding jobs first",
-        ));
-    }
-    let worker = agent::jobs::Worker::start(app, "code_mode");
-    let id = worker.id().to_owned();
-    let job = Rc::new(Job {
-        result: Default::default(),
-        stop: waja_util::Cancel::new(),
-        done: tokio::sync::Notify::new(),
+        machine
+    };
+    let mut record = job.and_then(|j| j.prior.clone()).unwrap_or_else(|| Record {
+        cell: json!({"id":chat::open_id(app),"catalog":catalog,"servers":servers,"inputs":inputs,
+            "code":code,"snapshot":checkpoint,"baseline":baseline,"now":app.now()*1000,
+            "seed":waja_util::id::random_hex(4)}),
+        ..Default::default()
     });
-    app.state::<Jobs>().0.borrow_mut().insert(id.clone(), job.clone());
-    let owned = app.rc();
-    let task = job.clone();
-    chat::start(
-        app,
-        Box::pin(async move {
-            let result = tokio::select! {
-                biased;
-                _=task.stop.cancelled()=>Err(err("Cancelled")),
-                r=program(&owned,args,true)=>r
-            };
-            worker.finish(result.is_ok());
-            *task.result.borrow_mut() = Some(result);
-            task.done.notify_waiters();
-        }),
-    );
-    if !background
-        && let Some(ms) = wait
-        && let Ok(done) = tokio::time::timeout(Duration::from_millis(ms.min(600000)), collect(app, &id, job)).await
-    {
-        return done;
+    let (result, snapshot) = js.execute(app, &mut record, &catalog, &servers, job).await?;
+    let value = &result["value"];
+    if let Some(rule) = &validation {
+        schema::validate(rule, value)?
     }
-    Ok(ToolResult::text(
-        json!({"id":id,"status":"running","message":"Use wait with id to collect this result."}).to_string(),
-    ))
+    let output = if let Some(logs) = result["logs"].as_array().filter(|v| !v.is_empty()) {
+        json!({"logs":logs,"value":value})
+    } else {
+        value.clone()
+    };
+    if let Some(mut state) = slot {
+        if let Some((data, path)) = &paths {
+            if !js.data_only {
+                js.history.push(record);
+            }
+            if !js.data_only && (js.history.len() > 128 || persist(path, &js.history).is_err()) {
+                // Later programs depend on discarded cells. Do not silently
+                // persist a partial history that cannot be reconstructed.
+                js.data_only = true;
+                let _ = std::fs::remove_file(path);
+                js.history.clear();
+                waja_core::ui::write(
+                    app,
+                    "Full REPL history unavailable. Use reset:true to start a fresh checkpoint.",
+                )?;
+            }
+            if snapshot.len() > 256 * 1024
+                || store::sensitive(&snapshot)
+                || waja_util::fs::write_atomic(data, snapshot.as_bytes())
+                    .and_then(|_| waja_util::fs::set_private(data))
+                    .is_err()
+            {
+                let _ = std::fs::remove_file(data);
+            }
+        }
+        *state = Some(js);
+    }
+    Ok(ToolResult::text(output.to_string()))
 }
 
 /// Remove literal input blocks before parsing code. Never execute a malformed block.

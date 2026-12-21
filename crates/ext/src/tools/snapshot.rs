@@ -13,16 +13,48 @@ tokio::task_local! {
     pub(crate) static FILE_TURN: String;
 }
 
-pub(super) struct Change {
+pub(super) struct Change<T = String> {
     pub path: PathBuf,
-    pub before: Option<String>,
-    pub after: Option<String>,
+    pub before: Option<T>,
+    pub after: Option<T>,
+}
+
+// Keep the existing JSON representation for every text snapshot.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum Image {
+    Text(String),
+    Binary(Vec<u8>),
+}
+impl Image {
+    pub fn from_bytes(data: Vec<u8>) -> Self {
+        match String::from_utf8(data) {
+            Ok(text) if !text.contains('\0') => Self::Text(text),
+            Ok(text) => Self::Binary(text.into_bytes()),
+            Err(e) => Self::Binary(e.into_bytes()),
+        }
+    }
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(t) => t.as_bytes(),
+            Self::Binary(b) => b,
+        }
+    }
+    fn preview(&self) -> &str {
+        match self {
+            Self::Text(t) => t,
+            Self::Binary(_) => "[binary data]\n",
+        }
+    }
+}
+pub(super) fn current(path: &Path) -> Result<Option<Image>> {
+    Ok(files::load_bytes(path)?.map(Image::from_bytes))
 }
 
 #[derive(Serialize, Deserialize)]
 struct Entry {
     path: PathBuf,
-    before: Option<String>,
+    before: Option<Image>,
     digest: Option<String>,
 }
 
@@ -76,8 +108,8 @@ pub(super) fn setup(setup: &mut Setup) {
     );
 }
 
-fn digest(value: &Option<String>) -> Option<String> {
-    value.as_ref().map(|s| sha256_hex(s.as_bytes()))
+fn digest(value: &Option<Image>) -> Option<String> {
+    value.as_ref().map(|s| sha256_hex(s.bytes()))
 }
 
 fn conflict(path: &Path) -> Error {
@@ -87,22 +119,35 @@ fn conflict(path: &Path) -> Error {
     ))
 }
 
-fn replace(app: &App, path: &Path, before: &Option<String>, after: &Option<String>) -> Result<()> {
-    if files::resolve(app, path)? != path || files::load(path)? != *before {
+fn replace(app: &App, path: &Path, before: &Option<Image>, after: &Option<Image>) -> Result<()> {
+    if files::resolve(app, path)? != path || current(path)? != *before {
         return Err(conflict(path));
     }
     match after {
-        Some(text) => write_atomic(path, text.as_bytes()),
+        Some(text) => write_atomic(path, text.bytes()),
         None => Ok(fs::remove_file(path)?),
     }
 }
 
 pub(super) fn apply(app: &App, changes: Vec<Change>) -> Result<ToolResult> {
+    apply_images(
+        app,
+        changes
+            .into_iter()
+            .map(|c| Change {
+                path: c.path,
+                before: c.before.map(Image::Text),
+                after: c.after.map(Image::Text),
+            })
+            .collect(),
+    )
+}
+pub(super) fn apply_images(app: &App, changes: Vec<Change<Image>>) -> Result<ToolResult> {
     commit(app, changes, FILE_TURN.try_with(Clone::clone).ok())
 }
 
 // Restores have their own undo snapshot and never join the turn being undone.
-fn commit(app: &App, changes: Vec<Change>, turn: Option<String>) -> Result<ToolResult> {
+fn commit(app: &App, changes: Vec<Change<Image>>, turn: Option<String>) -> Result<ToolResult> {
     let root = app.cwd().canonicalize()?;
     let mut seen = HashSet::new();
     let mut files = Vec::new();
@@ -113,10 +158,15 @@ fn commit(app: &App, changes: Vec<Change>, turn: Option<String>) -> Result<ToolR
         if change.before == change.after || !seen.insert(&change.path) {
             return Err(Error::Runtime("Empty change or duplicate file".into()));
         }
-        if let Some(text) = &change.after {
-            files::check(text)?;
+        if let Some(image) = &change.after {
+            if image.bytes().len() > files::FILE_LIMIT {
+                return Err(invalid());
+            }
+            if let Image::Text(text) = image {
+                files::check(text)?;
+            }
         }
-        if files::resolve(app, &change.path)? != change.path || files::load(&change.path)? != change.before {
+        if files::resolve(app, &change.path)? != change.path || current(&change.path)? != change.before {
             return Err(conflict(&change.path));
         }
         files.push(Entry {
@@ -247,20 +297,20 @@ fn target(app: &App, args: &Settings, root: &Path) -> Result<Snapshot> {
     })
 }
 
-fn preview(changes: &[Change]) -> String {
+fn preview(changes: &[Change<Image>]) -> String {
     let mut diff = String::from("Preview only. Native file changes, excluding shell and chat history.\n");
     for change in changes {
         let name = change.path.display().to_string();
         let old = change
             .before
-            .as_deref()
-            .unwrap_or("")
+            .as_ref()
+            .map_or("", Image::preview)
             .split_inclusive('\n')
             .collect::<Vec<_>>();
         let new = change
             .after
-            .as_deref()
-            .unwrap_or("")
+            .as_ref()
+            .map_or("", Image::preview)
             .split_inclusive('\n')
             .collect::<Vec<_>>();
         let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
@@ -336,7 +386,7 @@ pub(super) fn revert(app: &App, args: &Settings) -> Result<ToolResult> {
     let mut changes = Vec::new();
     for entry in snapshot.files {
         let path = files::resolve(app, &entry.path)?;
-        let before = files::load(&path)?;
+        let before = current(&path)?;
         if digest(&before) != entry.digest {
             return Err(conflict(&path));
         }

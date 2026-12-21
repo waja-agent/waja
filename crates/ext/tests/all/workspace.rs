@@ -1157,8 +1157,12 @@ fn schema_composition_local_refs_and_offline_resolution() {
 }
 
 #[test]
-fn javascript_jobs_are_isolated_and_collected_once() {
-    let t = start(vec![chat_text("ok")], json!({"code_mode":{"full":true}}), None);
+fn javascript_jobs_obey_read_only_setting_and_are_collected_once() {
+    let t = start(
+        vec![chat_text("ok")],
+        json!({"code_mode":{"full":true,"background_read_only":true}}),
+        None,
+    );
     let app = &t.app;
     fs::write(app.cwd().join("test.txt"), "read only").unwrap();
     run(async {
@@ -1433,7 +1437,7 @@ fn mcp_legacy_sse_keeps_the_endpoint_same_origin_and_decodes_chunked_events() {
 }
 
 #[test]
-fn javascript_checkpoints_are_data_only_chat_scoped_and_resettable() {
+fn javascript_checkpoints_restore_functions_and_cycles_and_are_resettable() {
     let t = start(vec![], json!({"code_mode":{"snapshots":true}}), None);
     let app = &t.app;
     chat::new(app, "").unwrap();
@@ -1457,7 +1461,7 @@ fn javascript_checkpoints_are_data_only_chat_scoped_and_resettable() {
         "execute",
         json!({"code":"[sample.n, typeof twice, typeof cycle]"}),
     ));
-    assert_eq!(second, r#"[21,"undefined","undefined"]"#);
+    assert_eq!(second, r#"[21,"function","object"]"#);
     let reset = run(call(&t.app, "execute", json!({"code":"typeof sample","reset":true})));
     assert_eq!(reset, r#""undefined""#);
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -1524,5 +1528,291 @@ fn javascript_search_follows_mcp_cursors_with_the_same_connection() {
             "{echoed}"
         );
         assert_eq!(server.requests().len(), 5);
+    })
+}
+
+#[test]
+fn javascript_bun_binary_slices_streams_metadata_and_globs() {
+    let t = start(vec![], json!({"code_mode":{"full":true}}), None);
+    let app = &t.app;
+    run(async {
+        let code = r#"const f=Bun.file("assets/blob.bin")
+const n=await Bun.write(f, new Uint8Array([0,255,2,3]))
+const stats=await f.stat()
+const copy=await Bun.write("copy.bin",f)
+const tail=new Uint8Array(await f.slice(-2).arrayBuffer())
+const g=new Bun.Glob("**/*.bin")
+return [n,f.name,f.size,f.type,stats.isFile(),f.lastModified===stats.mtimeMs,await f.exists(),Array.from(tail),copy,g.match("a/b.bin"),g.scanSync(),g.scan({cwd:"assets"})]"#;
+        let result = call(app, "execute", json!({"code":code})).await;
+        assert_eq!(
+            result,
+            r#"[4,"assets/blob.bin",4,"application/octet-stream",true,true,true,[2,3],4,true,["assets/blob.bin","copy.bin"],["blob.bin"]]"#
+        );
+        assert_eq!(fs::read(app.cwd().join("copy.bin")).unwrap(), [0, 255, 2, 3]);
+        let code = r#"const f=Bun.file("text.txt"); const w=f.writer({highWaterMark:2})
+await w.write("ไทย"); await w.write("!"); await w.end()
+const message=await f.text(); await f.unlink()
+return [message,await f.exists()]"#;
+        assert_eq!(call(app, "execute", json!({"code":code})).await, r#"["ไทย!",false]"#);
+        assert!(
+            call(app, "execute", json!({"code":"Bun.file('../secret').size"}))
+                .await
+                .starts_with("Error:")
+        );
+    })
+}
+
+#[test]
+fn javascript_restart_rebuilds_closures_and_classes_without_repeating_io() {
+    let t = start(vec![], json!({"code_mode":{"full":true}}), None);
+    let app = &t.app;
+    chat::new(app, "").unwrap();
+    chat::save(app).unwrap();
+    let id = chat::open_id(app).unwrap();
+    fs::write(app.cwd().join("seed.txt"), "21").unwrap();
+    let code = r#"var base=Number(await Bun.file("seed.txt").text())
+class Scale { constructor(n) {this.n=n} apply(x) {return x*this.n} }
+var f=((s)=>x=>s.apply(x))(new Scale(base))
+await Bun.write("once.txt","initial")
+f(2)"#;
+    assert_eq!(run(call(app, "execute", json!({"code":code}))), "42");
+    fs::remove_file(app.cwd().join("seed.txt")).unwrap();
+    fs::write(app.cwd().join("once.txt"), "subsequent edit").unwrap();
+    let t = crate::support::again(t, &TABLE, &[], vec![]);
+    chat::load(&t.app, &id, false).unwrap();
+    let out = run(call(&t.app, "execute", json!({"code":"[f(3),new Scale(7).apply(8)]"})));
+    assert_eq!(out, "[63,56]");
+    assert_eq!(
+        fs::read_to_string(t.app.cwd().join("once.txt")).unwrap(),
+        "subsequent edit"
+    );
+}
+
+#[test]
+fn javascript_full_background_writes_and_wait_survives_a_restart() {
+    let t = start(vec![], json!({"code_mode":{"full":true}}), None);
+    let app = &t.app;
+    chat::new(app, "").unwrap();
+    chat::save(app).unwrap();
+    let id = chat::open_id(app).unwrap();
+    let job = run(async {
+        let text = call(
+            app,
+            "execute",
+            json!({"code":"await Bun.write('saved.txt','written'); 42","background":true}),
+        )
+        .await;
+        let job: Value = serde_json::from_str(&text).unwrap();
+        let file = chat::folder(app, "")
+            .unwrap()
+            .join("code-jobs")
+            .join(job["id"].as_str().unwrap());
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let data: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+                if !data["result"].is_null() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        job
+    });
+    assert_eq!(fs::read_to_string(app.cwd().join("saved.txt")).unwrap(), "written");
+    fs::remove_file(app.cwd().join("saved.txt")).unwrap();
+    let t = crate::support::again(t, &TABLE, &[], vec![]);
+    chat::load(&t.app, &id, false).unwrap();
+    assert_eq!(run(call(&t.app, "wait", json!({"id":job["id"]}))), "42");
+    assert!(!t.app.cwd().join("saved.txt").exists());
+    assert!(run(call(&t.app, "wait", json!({"id":job["id"]}))).starts_with("Error:"));
+}
+
+#[test]
+fn modern_http_shares_across_projects_and_carries_validated_parameter_headers() {
+    use std::rc::Rc;
+    use waja_ai_replay::{CassetteTransport, Reply, script};
+    let t = start(
+        vec![],
+        json!({"mcp":{"servers":{"svc":{"type":"remote","url":"https://example.test/mcp","protocol":"2026-07-28"}}}}),
+        None,
+    );
+    let other = beside(&t, &TABLE, &[]);
+    let dir = t.app.cwd().join("second");
+    fs::create_dir(&dir).unwrap();
+    other.set_cwd(dir);
+    let pool = tools::McpPool::default();
+    pool.attach(&t.app);
+    pool.attach(&other);
+    let reply = |id, result: Value| Reply {
+        status: 200,
+        headers: Default::default(),
+        cut: None,
+        body: json!({"jsonrpc":"2.0","id":id,"result":result}).to_string(),
+    };
+    let discovery = json!({"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}});
+    let server = Rc::new(CassetteTransport::new(script(
+        "POST",
+        "https://example.test/mcp",
+        vec![
+            reply(0, discovery.clone()),
+            reply(
+                2,
+                json!({"tools":[
+                    {"name":"lookup","inputSchema":{"type":"object","properties":{"params":{"type":"object","properties":{"id":{"type":"string","x-mcp-header":"ID"},"part":{"type":"integer","x-mcp-header":"Part"}}}}}},
+                    {"name":"duplicate","inputSchema":{"properties":{"a":{"type":"string","x-mcp-header":"ID"},"b":{"type":"integer","x-mcp-header":"Id"}}}},
+                    {"name":"array","inputSchema":{"items":{"type":"string","x-mcp-header":"bad"}}},
+                    {"name":"number","inputSchema":{"properties":{"a":{"type":"number","x-mcp-header":"ID"}}}}
+                ]}),
+            ),
+            reply(3, json!({"content":[]})),
+            reply(0, discovery),
+            reply(2, json!({"tools":[]})),
+        ],
+    )));
+    waja_ext::llm::set_transport(&t.app, server.clone());
+    waja_ext::llm::set_transport(&other, server.clone());
+    run(async {
+        let list = call(&t.app, "mcp", json!({"server":"svc","method":"tools/list"})).await;
+        let parsed: Value = serde_json::from_str(&list).unwrap();
+        assert_eq!(parsed["tools"].as_array().unwrap().len(), 1);
+        chat::end(&t.app).unwrap();
+        let out=call(&other,"mcp",json!({"server":"svc","method":"tools/call","name":"lookup","arguments":{"params":{"id":"abc\n","part":9}}})).await;
+        assert_eq!(out, r#"{"content":[]}"#);
+        let sent = server.requests();
+        assert_eq!(sent.len(), 3);
+        let r = &sent[2];
+        assert_eq!(r.headers["mcp-param-id"], "=?base64?YWJjCg==?=");
+        assert_eq!(r.headers["mcp-param-part"], "9");
+        assert_eq!(r.headers["mcp-method"], "tools/call");
+        assert!(!r.headers.contains_key("mcp-session-id"));
+        assert_eq!(
+            r.body.as_ref().unwrap()["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
+            "2026-07-28"
+        );
+        let cfg = paths::personal(&other, None).join("config.json");
+        let mut settings: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+        settings["mcp"]["servers"]["svc"]["key"] = json!("changed-token");
+        fs::write(cfg, settings.to_string()).unwrap();
+        let _ = call(&other, "mcp", json!({"server":"svc","method":"tools/list"})).await;
+        assert_eq!(server.requests().len(), 5);
+    })
+}
+
+#[test]
+fn interrupted_javascript_resumes_after_the_last_finished_tool() {
+    fn pause_read(setup: &mut waja_core::hooks::Setup) -> waja_util::Result<()> {
+        setup.before_async(&tools::INVOKE, 0, |app, call| {
+            Box::pin(async move {
+                if call.args.0 == "read" && app.cwd().join("pause").exists() {
+                    fs::write(app.cwd().join("reached"), "yes")?;
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            })
+        });
+        Ok(())
+    }
+    let t = start(vec![], json!({"code_mode":{"full":true}}), Some(pause_read));
+    let app = &t.app;
+    chat::new(app, "").unwrap();
+    chat::save(app).unwrap();
+    let id = chat::open_id(app).unwrap();
+    fs::write(app.cwd().join("pause"), "").unwrap();
+    let job = run(async {
+        let code = "await Bun.write('first.txt','first'); return await Bun.file('second.txt').text()";
+        let text = call(app, "execute", json!({"code":code,"background":true})).await;
+        let job: Value = serde_json::from_str(&text).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !app.cwd().join("reached").exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        chat::end(app).unwrap();
+        job
+    });
+    fs::remove_file(app.cwd().join("pause")).unwrap();
+    fs::remove_file(app.cwd().join("first.txt")).unwrap();
+    fs::write(app.cwd().join("second.txt"), "resume").unwrap();
+    let t = crate::support::again(t, &TABLE, &[], vec![]);
+    chat::load(&t.app, &id, false).unwrap();
+    let answer = run(call(&t.app, "wait", json!({"id":job["id"]})));
+    assert_eq!(answer, r#""resume""#);
+    assert!(!t.app.cwd().join("first.txt").exists());
+}
+
+#[test]
+fn mcp_discovery_distinguishes_modern_rejections_and_legacy_http() {
+    use std::rc::Rc;
+    use waja_ai_replay::{CassetteTransport, Reply, script};
+    for code in [-32022, -32021, -32020, -32600] {
+        let t = start(
+            vec![],
+            json!({"mcp":{"servers":{"svc":{"type":"remote","url":"https://example.test/mcp"}}}}),
+            None,
+        );
+        let response = |status, body: Value| Reply {
+            status,
+            headers: Default::default(),
+            cut: None,
+            body: body.to_string(),
+        };
+        let server = Rc::new(CassetteTransport::new(script(
+            "POST",
+            "https://example.test/mcp",
+            vec![
+                response(
+                    400,
+                    json!({"jsonrpc":"2.0","id":0,"error":{"code":code,"message":"no"}}),
+                ),
+                response(
+                    200,
+                    json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}),
+                ),
+                response(202, Value::Null),
+                response(200, json!({"jsonrpc":"2.0","id":2,"result":{"tools":[]}})),
+            ],
+        )));
+        waja_ext::llm::set_transport(&t.app, server.clone());
+        let answer = run(call(&t.app, "mcp", json!({"server":"svc","method":"tools/list"})));
+        if code == -32600 {
+            assert_eq!(answer, r#"{"tools":[]}"#);
+            assert_eq!(server.requests().len(), 4);
+        } else {
+            assert!(answer.contains(&code.to_string()), "{answer}");
+            assert_eq!(server.requests().len(), 1)
+        }
+    }
+}
+
+#[test]
+fn javascript_warm_state_never_leaks_between_projects_or_chats() {
+    let t = start(vec![], json!({}), None);
+    let app = &t.app;
+    chat::new(app, "").unwrap();
+    run(async {
+        assert_eq!(
+            call(app, "execute", json!({"code":"var localValue=42;localValue"})).await,
+            "42"
+        );
+        chat::new(app, "").unwrap();
+        assert_eq!(
+            call(app, "execute", json!({"code":"typeof localValue"})).await,
+            r#""undefined""#
+        );
+        assert_eq!(
+            call(app, "execute", json!({"code":"var localValue=4;localValue"})).await,
+            "4"
+        );
+        let second = app.cwd().join("project2");
+        fs::create_dir_all(&second).unwrap();
+        app.set_cwd(second);
+        assert_eq!(
+            call(app, "execute", json!({"code":"typeof localValue"})).await,
+            r#""undefined""#
+        );
     })
 }

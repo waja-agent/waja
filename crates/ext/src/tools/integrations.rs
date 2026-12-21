@@ -13,7 +13,9 @@ use waja_core::{
 };
 use waja_util::{Error, Result};
 
+mod modern;
 mod oauth;
+pub use rpc::McpPool;
 mod rpc;
 use rpc::invoke;
 pub(super) use rpc::setup;
@@ -351,7 +353,8 @@ fn custom_headers(app: &App, spec: Option<&Value>, resolve: bool) -> Result<Vec<
                     | "proxy-authorization"
                     | "mcp-session-id"
                     | "mcp-protocol-version"
-            ) || !resolve && matches!(lower.as_str(), "authorization" | "cookie")
+            ) || lower.starts_with("mcp-")
+                || !resolve && matches!(lower.as_str(), "authorization" | "cookie")
                 || name.is_empty()
                 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
                 || value.is_empty()

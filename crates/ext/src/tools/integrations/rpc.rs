@@ -13,7 +13,59 @@ const MODERN: &str = "2026-07-28";
 type Headers = Vec<(String, String)>;
 type Slot = Rc<Mutex<Option<Connection>>>;
 #[derive(Default)]
-struct Hub(RefCell<BTreeMap<String, Slot>>);
+struct Hub(RefCell<BTreeMap<String, Slot>>, RefCell<McpPool>);
+
+/// Host-owned, never process-global. A host running multiple Apps on one
+/// local runtime can attach the same pool before opening their chats.
+#[derive(Clone, Default)]
+pub struct McpPool(Rc<RefCell<BTreeMap<String, (std::time::Instant, Slot)>>>);
+impl McpPool {
+    pub fn attach(&self, app: &App) {
+        let hub = app.state::<Hub>();
+        hub.0.borrow_mut().clear();
+        hub.1.replace(self.clone());
+    }
+    fn acquire(&self, id: &str) -> Slot {
+        let mut slots = self.0.borrow_mut();
+        slots.retain(|_, (last, slot)| Rc::strong_count(slot) > 1 || last.elapsed() < Duration::from_secs(1800));
+        if slots.len() >= 32 && !slots.contains_key(id) {
+            if let Some(k) = slots
+                .iter()
+                .filter(|(_, (_, slot))| Rc::strong_count(slot) == 1)
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+            {
+                slots.remove(&k);
+            } else {
+                return Slot::default();
+            }
+        }
+        let item = slots
+            .entry(id.into())
+            .or_insert_with(|| (std::time::Instant::now(), Slot::default()));
+        item.0 = std::time::Instant::now();
+        item.1.clone()
+    }
+}
+fn detach(app: &App, name: &str) {
+    let hub = app.state::<Hub>();
+    if let Some(slot) = hub.0.borrow_mut().remove(name) {
+        hub.1.borrow().0.borrow_mut().retain(|_, (_, s)| !Rc::ptr_eq(s, &slot));
+    }
+}
+fn pool_key(app: &App, s: &Value, headers: &Headers) -> Result<String> {
+    let mut spec = s.clone();
+    let local = s["type"] == "local";
+    if local {
+        spec["cwd"] = json!(app.cwd().join(s["cwd"].as_str().unwrap_or(".")).canonicalize()?);
+        spec["environment"] = json!(env(app, s)?);
+    }
+    // Only the effective connection configuration and credential fingerprint
+    // enter the shared key. Caches for unlike tool policies never mix.
+    let mut key = json!([app.home(), app.version(), spec, headers]);
+    key.sort_all_objects();
+    Ok(sha256_hex(&serde_json::to_vec(&key)?))
+}
 struct Connection {
     fingerprint: String,
     version: String,
@@ -21,6 +73,7 @@ struct Connection {
     next: u64,
     transport: Transport,
     schemas: BTreeMap<String, Value>,
+    rejected: std::collections::BTreeSet<String>,
     notices: Vec<String>,
 }
 enum Transport {
@@ -51,6 +104,9 @@ fn header(res: &HttpResponse, key: &str) -> Option<String> {
         .map(|(_, v)| v.clone())
 }
 pub(super) async fn send(app: &App, req: HttpRequest) -> Result<HttpResponse> {
+    send_request(app, req, false).await
+}
+async fn send_request(app: &App, req: HttpRequest, modern: bool) -> Result<HttpResponse> {
     let response = llm::transport(app)?
         .send(req)
         .await
@@ -58,7 +114,7 @@ pub(super) async fn send(app: &App, req: HttpRequest) -> Result<HttpResponse> {
     if response.status == 401 {
         return Err(err("MCP needs authorization. Use /mcp auth <server>"));
     }
-    if !(200..300).contains(&response.status) {
+    if !(200..300).contains(&response.status) && !(modern && matches!(response.status, 400 | 404 | 405)) {
         return Err(err(&format!("Service returned HTTP {}", response.status)));
     }
     Ok(response)
@@ -224,6 +280,7 @@ impl Transport {
         mut msg: Value,
         notices: &mut Vec<String>,
         wait: Duration,
+        parameters: Headers,
     ) -> Result<Value> {
         let id = msg["id"].clone();
         if version == MODERN {
@@ -275,18 +332,14 @@ impl Transport {
                 if version == MODERN {
                     h.push(("Mcp-Method".into(), msg["method"].as_str().unwrap_or_default().into()));
                     if let Some(name) = msg["params"]["name"].as_str().or_else(|| msg["params"]["uri"].as_str()) {
-                        let value = if name.bytes().all(|c| c.is_ascii_graphic()) && !name.starts_with("=?base64?") {
-                            name.to_string()
-                        } else {
-                            format!("=?base64?{}?=", oauth::base64(name.as_bytes(), false))
-                        };
-                        h.push(("Mcp-Name".into(), value))
+                        h.push(("Mcp-Name".into(), modern::encode(name)))
                     }
                 }
                 if let Some(s) = session.as_ref() {
                     h.push(("Mcp-Session-Id".into(), s.clone()))
                 }
-                let res = send(
+                h.extend(parameters);
+                let res = send_request(
                     app,
                     HttpRequest {
                         method: "POST",
@@ -295,8 +348,17 @@ impl Transport {
                         body: Some(serde_json::to_vec(&msg)?),
                         timeout: wait,
                     },
+                    version == MODERN,
                 )
                 .await?;
+                if matches!(res.status, 400 | 404 | 405) {
+                    let status = res.status;
+                    let body = json_body(res).await.unwrap_or(Value::Null);
+                    if modern::recognized(&body) || msg["method"] == "server/discover" {
+                        return Ok(body);
+                    }
+                    return Err(err(&format!("MCP service returned HTTP {status}")));
+                }
                 if msg["method"] == "initialize" {
                     *session = header(&res, "mcp-session-id")
                         .filter(|s| s.len() < 1024 && s.bytes().all(|c| c.is_ascii_graphic()));
@@ -347,11 +409,14 @@ async fn connect(app: &App, s: &Value, headers: Headers, fingerprint: String) ->
     let mut notices = Vec::new();
     let mut version = String::new();
     let mut capabilities = Value::Null;
+    if sse && protocol == MODERN {
+        return Err(err("2026-07-28 requires Streamable HTTP or stdio"));
+    }
     if protocol != "legacy" && !sse {
         let probe = json!({"jsonrpc":"2.0","id":0,"method":"server/discover","params":{}});
         let response = tokio::time::timeout(
             wait.min(Duration::from_secs(3)),
-            transport.exchange(app, MODERN, probe, &mut notices, wait),
+            transport.exchange(app, MODERN, probe, &mut notices, wait, vec![]),
         )
         .await;
         match response {
@@ -363,7 +428,11 @@ async fn connect(app: &App, s: &Value, headers: Headers, fingerprint: String) ->
                 version = MODERN.to_string();
                 capabilities = data["capabilities"].clone();
             }
-            Ok(Ok(v)) if v["error"]["data"]["supported"].is_array() => return Err(err("Incompatible MCP revision")),
+            Ok(Ok(v)) if modern::recognized(&v) && !(s["type"] == "local" && v["error"]["code"] == -32601) => {
+                return Err(err(&format!("MCP discovery rejected ({})", v["error"]["code"])));
+            }
+            Ok(Err(e)) if s["type"] != "local" => return Err(e),
+            Err(_) if s["type"] != "local" => return Err(err("MCP discovery timed out")),
             _ if protocol == MODERN => return Err(err("MCP server does not support the required revision")),
             Ok(Ok(_)) => {}
             _ => {
@@ -373,10 +442,15 @@ async fn connect(app: &App, s: &Value, headers: Headers, fingerprint: String) ->
     }
     if version.is_empty() {
         let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":LEGACY,"capabilities":{"roots":{"listChanged":false},"extensions":{"io.modelcontextprotocol/skills":{}}},"clientInfo":{"name":"waja","version":app.version()}}});
-        let reply = match transport.exchange(app, LEGACY, init.clone(), &mut notices, wait).await {
+        let reply = match transport
+            .exchange(app, LEGACY, init.clone(), &mut notices, wait, vec![])
+            .await
+        {
             Err(e) if !sse && (e.to_string().contains("HTTP 405") || e.to_string().contains("HTTP 404")) => {
                 transport = Transport::open(app, s, headers, true).await?;
-                transport.exchange(app, LEGACY, init, &mut notices, wait).await?
+                transport
+                    .exchange(app, LEGACY, init, &mut notices, wait, vec![])
+                    .await?
             }
             value => value?,
         };
@@ -394,6 +468,7 @@ async fn connect(app: &App, s: &Value, headers: Headers, fingerprint: String) ->
                 json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
                 &mut notices,
                 wait,
+                vec![],
             )
             .await?;
     }
@@ -405,6 +480,7 @@ async fn connect(app: &App, s: &Value, headers: Headers, fingerprint: String) ->
         next: 2,
         notices,
         schemas: BTreeMap::new(),
+        rejected: Default::default(),
     })
 }
 
@@ -420,55 +496,31 @@ fn allowed(s: &Value, name: &Value) -> bool {
     s.get("allowed_tools")
         .is_none_or(|r| r.as_array().is_some_and(|a| a.contains(name)))
 }
-pub(super) async fn invoke(app: &App, server: &str, method: &str, params: Value) -> Result<Value> {
-    let cfg = registry(app)?;
-    let s = servers(app, &cfg)
-        .remove(server)
-        .ok_or_else(|| err("MCP server unavailable"))?;
-    if method == "tools/call" && !allowed(s, &params["name"]) {
-        return Err(err("MCP tool outside the configured allowlist"));
-    }
-    let target = slot(app, server);
-    let cancel = kernel::cancel(app);
-    let work = async {
-        let mut guard = target.lock().await;
-        let mut headers = custom_headers(app, s.get("headers"), true)?;
-        let mut token = key(app, s).ok_or_else(|| err("Missing MCP credentials"))?;
-        if token.is_empty()
-            && s["type"] != "local"
-            && s["oauth"] != false
-            && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
-        {
-            token = oauth::access(app, server, s).await?;
-        }
-        if !token.is_empty() {
-            headers.push(("Authorization".into(), format!("Bearer {token}")))
-        }
-        let stamp = sha256_hex(&serde_json::to_vec(&(s, &headers, app.cwd(), env(app, s)?))?);
-        let initial = guard.take().filter(|c| c.fingerprint == stamp);
-        let mut conn = match initial {
-            Some(existing) => existing,
-            None => tokio::time::timeout(timeout(s, "startup"), connect(app, s, headers.clone(), stamp))
-                .await
-                .map_err(|_| err("MCP startup timed out"))??,
-        };
-        let capability = method.split('/').next().unwrap_or_default();
-        let skills =
-            capability == "skills" && conn.capabilities["extensions"]["io.modelcontextprotocol/skills"].is_object();
-        if method != "ping" && !skills && !conn.capabilities[capability].is_object() {
-            *guard = Some(conn);
-            return Err(err("Server did not advertise this MCP capability"));
-        }
-        let name = params["name"].as_str().unwrap_or_default().to_string();
-        if method == "tools/call"
-            && let Some(rule) = conn.schemas.get(&name).and_then(|v| v.get("inputSchema"))
-            && let Err(error) = schema::check(rule, Some(&params["arguments"]))
-        {
-            *guard = Some(conn);
-            return Err(error);
-        }
-        let id = conn.next;
-        conn.next += 1;
+struct Destination<'a> {
+    app: &'a App,
+    server: &'a str,
+    config: &'a Value,
+    headers: &'a Headers,
+    token: &'a str,
+}
+impl Connection {
+    async fn request(
+        &mut self,
+        target: &Destination<'_>,
+        method: &str,
+        params: Value,
+        param_headers: Headers,
+    ) -> Result<Value> {
+        let Destination {
+            app,
+            server,
+            config: s,
+            headers,
+            token,
+        } = *target;
+        let http_modern = self.version == MODERN && s["type"] != "local";
+        let id = self.next;
+        self.next += 1;
         let wait = timeout(
             s,
             if method.ends_with("/list") {
@@ -481,8 +533,8 @@ pub(super) async fn invoke(app: &App, server: &str, method: &str, params: Value)
         let msg = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
         let reply = tokio::time::timeout(
             wait,
-            conn.transport
-                .exchange(app, &conn.version, msg, &mut conn.notices, wait),
+            self.transport
+                .exchange(app, &self.version, msg, &mut self.notices, wait, param_headers),
         )
         .await
         .map_err(|_| err("MCP request timed out"))??;
@@ -501,13 +553,14 @@ pub(super) async fn invoke(app: &App, server: &str, method: &str, params: Value)
                         && value
                             .split_once(' ')
                             .is_some_and(|(_, v)| !v.is_empty() && raw.contains(v)))
-        }) || !token.is_empty() && raw.contains(&token)
+        }) || !token.is_empty() && raw.contains(token)
         {
             return Err(err("MCP service echoed credentials"));
         }
-        for kind in conn.notices.drain(..) {
+        for kind in self.notices.drain(..) {
             if kind == "notifications/tools/list_changed" {
-                conn.schemas.clear()
+                self.schemas.clear();
+                self.rejected.clear()
             }
             if kind == "notifications/prompts/list_changed" {
                 app.state::<Catalog>().0.borrow_mut().remove(server);
@@ -517,15 +570,141 @@ pub(super) async fn invoke(app: &App, server: &str, method: &str, params: Value)
             && let Some(items) = data["tools"].as_array_mut()
         {
             if msg_first_page {
-                conn.schemas.clear();
+                self.schemas.clear();
+                self.rejected.clear();
             }
-            items.retain(|t| allowed(s, &t["name"]));
+            items.retain(|t| {
+                if !allowed(s, &t["name"]) {
+                    return false;
+                }
+                if http_modern && modern::parameters(&t["inputSchema"], &Value::Null).is_err() {
+                    if let Some(n) = t["name"].as_str() {
+                        self.rejected.insert(n.into());
+                    }
+                    return false;
+                }
+                true
+            });
             for item in items {
                 if let Some(n) = item["name"].as_str() {
-                    conn.schemas.insert(n.into(), item.clone());
+                    self.schemas.insert(n.into(), item.clone());
                 }
             }
         }
+
+        Ok(data)
+    }
+    // A model can call a known tool by name without first looking it up.
+    // Acquire the annotated input schema before the first HTTP invocation.
+    async fn describe(&mut self, target: &Destination<'_>, name: &str) -> Result<()> {
+        let mut cursor = json!({});
+        for _ in 0..8 {
+            if self.schemas.contains_key(name) || self.rejected.contains(name) {
+                return Ok(());
+            }
+            let page = self.request(target, "tools/list", cursor, vec![]).await?;
+            let Some(next) = page["nextCursor"].as_str().filter(|v| !v.is_empty()) else {
+                break;
+            };
+            cursor = json!({"cursor":next});
+        }
+        if !self.schemas.contains_key(name) && !self.rejected.contains(name) {
+            return Err(err("Tool unavailable in MCP catalog"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn invoke(app: &App, server: &str, method: &str, params: Value) -> Result<Value> {
+    let cfg = registry(app)?;
+    let s = servers(app, &cfg)
+        .remove(server)
+        .ok_or_else(|| err("MCP server unavailable"))?;
+    if method == "tools/call" && !allowed(s, &params["name"]) {
+        return Err(err("MCP tool outside the configured allowlist"));
+    }
+    let cancel = kernel::cancel(app);
+    let work = async {
+        let mut headers = custom_headers(app, s.get("headers"), true)?;
+        let mut token = key(app, s).ok_or_else(|| err("Missing MCP credentials"))?;
+        if token.is_empty()
+            && s["type"] != "local"
+            && s["oauth"] != false
+            && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
+        {
+            token = oauth::access(app, server, s).await?;
+        }
+        if !token.is_empty() {
+            headers.push(("Authorization".into(), format!("Bearer {token}")))
+        }
+        let stamp = pool_key(app, s, &headers)?;
+        let share = s["protocol"] != "legacy"
+            && s.get("identity").is_none()
+            && s["transport"] != "sse"
+            && s.get("pool").and_then(Value::as_bool).unwrap_or(s["type"] == "remote");
+        let hub = app.state::<Hub>();
+        let local_key = format!("{}:{}", server, app.cwd().display());
+        let private = slot(app, &local_key);
+        let private_open = private
+            .try_lock()
+            .is_ok_and(|g| g.as_ref().is_some_and(|c| c.fingerprint == stamp));
+        let target = if share && !private_open {
+            hub.1.borrow().acquire(&stamp)
+        } else {
+            private.clone()
+        };
+        hub.0.borrow_mut().insert(server.into(), target.clone());
+        let mut guard = target.lock().await;
+        let initial = guard.take().filter(|c| c.fingerprint == stamp);
+        let mut conn = match initial {
+            Some(existing) => existing,
+            None => tokio::time::timeout(timeout(s, "startup"), connect(app, s, headers.clone(), stamp))
+                .await
+                .map_err(|_| err("MCP startup timed out"))??,
+        };
+        if conn.version != MODERN && !Rc::ptr_eq(&target, &private) {
+            drop(guard);
+            guard = private.lock().await;
+            hub.0.borrow_mut().insert(server.into(), private.clone());
+        }
+        let capability = method.split('/').next().unwrap_or_default();
+        let skills =
+            capability == "skills" && conn.capabilities["extensions"]["io.modelcontextprotocol/skills"].is_object();
+        if method != "ping" && !skills && !conn.capabilities[capability].is_object() {
+            *guard = Some(conn);
+            return Err(err("Server did not advertise this MCP capability"));
+        }
+        let name = params["name"].as_str().unwrap_or_default().to_string();
+        let target_info = Destination {
+            app,
+            server,
+            config: s,
+            headers: &headers,
+            token: &token,
+        };
+        let http_modern = conn.version == MODERN && s["type"] != "local";
+        if method == "tools/call" && http_modern {
+            conn.describe(&target_info, &name).await?;
+        }
+        if method == "tools/call"
+            && let Some(rule) = conn.schemas.get(&name).and_then(|v| v.get("inputSchema"))
+            && let Err(error) = schema::check(rule, Some(&params["arguments"]))
+        {
+            *guard = Some(conn);
+            return Err(error);
+        }
+
+        let mut param_headers = vec![];
+        if method == "tools/call" && http_modern {
+            if conn.rejected.contains(&name) {
+                *guard = Some(conn);
+                return Err(err("Invalid MCP parameter header annotation"));
+            }
+            if let Some(spec) = conn.schemas.get(&name) {
+                param_headers = modern::parameters(&spec["inputSchema"], &params["arguments"])?;
+            }
+        }
+        let data = conn.request(&target_info, method, params, param_headers).await?;
         if method == "tools/call"
             && let Some(rule) = conn.schemas.get(&name).and_then(|v| v.get("outputSchema"))
         {
@@ -583,7 +762,8 @@ pub(crate) fn setup(setup: &mut Setup) {
                             invoke(app, name, "ping", json!({})).await?;
                         }
                         "disconnect" | "auth" | "logout" => {
-                            app.state::<Hub>().0.borrow_mut().remove(name);
+                            detach(app, name);
+                            detach(app, &format!("{}:{}", name, app.cwd().display()));
                             app.state::<Catalog>().0.borrow_mut().remove(name);
                             if action == "auth" {
                                 oauth::login(app, name, s).await?

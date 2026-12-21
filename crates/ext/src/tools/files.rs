@@ -17,7 +17,7 @@ use serde_json::Value;
 use waja_core::{App, config::Settings, kernel};
 use waja_util::{Error, Result, hash::sha256_hex};
 
-const FILE_LIMIT: usize = 1024 * 1024;
+pub(super) const FILE_LIMIT: usize = 1024 * 1024;
 #[derive(Default)]
 pub(super) struct Seen(pub RefCell<HashMap<PathBuf, String>>);
 
@@ -73,17 +73,27 @@ pub(super) fn check(text: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn load(path: &Path) -> Result<Option<String>> {
+pub(super) fn load_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     match path.symlink_metadata() {
         Ok(m) if !m.is_file() || m.nlink() != 1 || m.len() > FILE_LIMIT as u64 => return Err(invalid()),
         Ok(_) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     }
-    let mut text = String::new();
+    let mut data = Vec::new();
     fs::File::open(path)?
         .take(FILE_LIMIT as u64 + 1)
-        .read_to_string(&mut text)?;
+        .read_to_end(&mut data)?;
+    if data.len() > FILE_LIMIT {
+        return Err(invalid());
+    }
+    Ok(Some(data))
+}
+pub(super) fn load(path: &Path) -> Result<Option<String>> {
+    let Some(bytes) = load_bytes(path)? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(bytes).map_err(|_| invalid())?;
     check(&text)?;
     Ok(Some(text))
 }
@@ -94,6 +104,31 @@ fn existing(path: &Path) -> Result<String> {
 
 pub(super) fn read(app: &App, args: &Settings) -> Result<ToolResult> {
     let path = resolve(app, Path::new(required(args, "path")?))?;
+    if super::javascript::inside() {
+        match args.get("format").and_then(Value::as_str) {
+            Some("stat") => {
+                let value = match path.symlink_metadata() {
+                    Ok(m) => {
+                        serde_json::json!({"size":m.len(),"mtimeMs":m.mtime()*1000+m.mtime_nsec()/1_000_000,"directory":m.is_dir()})
+                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound => Value::Null,
+                    Err(e) => return Err(e.into()),
+                };
+                return Ok(ToolResult::text(value.to_string()));
+            }
+            Some("bytes") => {
+                let bytes = load_bytes(&path)?.ok_or_else(|| Error::Lookup("ENOENT".into()))?;
+                context::visited(app, &path)?;
+                app.state::<Seen>().0.borrow_mut().insert(path, sha256_hex(&bytes));
+                return Ok(ToolResult::text(bytes.iter().fold(String::new(), |mut s, b| {
+                    use std::fmt::Write;
+                    write!(&mut s, "{b:02x}").unwrap();
+                    s
+                })));
+            }
+            _ => {}
+        }
+    }
     let text = existing(&path)?;
     let json = match args.get("format").and_then(Value::as_str) {
         None | Some("text") => false,
@@ -141,6 +176,12 @@ pub(super) fn read(app: &App, args: &Settings) -> Result<ToolResult> {
 
 pub(super) fn write(app: &App, args: &Settings, edit: bool) -> Result<ToolResult> {
     let path = resolve(app, Path::new(required(args, "path")?))?;
+    if !edit
+        && super::javascript::inside()
+        && let Some(op) = args.get("operation").and_then(Value::as_str)
+    {
+        return bun_write(app, path, args, op);
+    }
     let before = load(&path)?;
     let after = if edit {
         let old = required(args, "old_text")?;
@@ -177,7 +218,65 @@ pub(super) fn write(app: &App, args: &Settings, edit: bool) -> Result<ToolResult
     )
 }
 
-fn glob(pattern: &str) -> Result<Regex> {
+fn bun_write(app: &App, path: PathBuf, args: &Settings, op: &str) -> Result<ToolResult> {
+    let before = snapshot::current(&path)?;
+    if let Some(old) = &before
+        && app.state::<Seen>().0.borrow().get(&path) != Some(&sha256_hex(old.bytes()))
+    {
+        return Err(Error::Runtime("Read the current file before overwriting it".into()));
+    }
+    let after = match op {
+        "delete" => None,
+        "put" | "append" => {
+            if args.get("createPath") == Some(&Value::Bool(false)) && !path.parent().is_some_and(Path::is_dir) {
+                return Err(invalid());
+            }
+            let content = required(args, "content")?;
+            let mut bytes = if op == "append" {
+                before.as_ref().map_or_else(Vec::new, |image| image.bytes().to_vec())
+            } else {
+                vec![]
+            };
+            if args.get("encoding").is_some_and(|e| e == "hex") {
+                if content.len() % 2 != 0 || !content.is_ascii() {
+                    return Err(invalid());
+                }
+                for pair in content.as_bytes().as_chunks::<2>().0 {
+                    bytes.push(
+                        u8::from_str_radix(std::str::from_utf8(pair).map_err(|_| invalid())?, 16)
+                            .map_err(|_| invalid())?,
+                    );
+                }
+            } else {
+                bytes.extend(content.as_bytes());
+            }
+            if bytes.len() > FILE_LIMIT {
+                return Err(invalid());
+            }
+            Some(snapshot::Image::from_bytes(bytes))
+        }
+        _ => return Err(invalid()),
+    };
+    if before == after && after.is_some() {
+        return Ok(ToolResult::text("Unchanged"));
+    }
+    let hash = after.as_ref().map(|i| sha256_hex(i.bytes()));
+    let result = snapshot::apply_images(
+        app,
+        vec![Change {
+            path: path.clone(),
+            before,
+            after,
+        }],
+    )?;
+    if let Some(hash) = hash {
+        app.state::<Seen>().0.borrow_mut().insert(path, hash);
+    }
+    Ok(result)
+}
+
+fn glob(pattern: &str, bun: bool) -> Result<Regex> {
+    let mut braces = 0;
     let mut re = String::from("^");
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
@@ -191,6 +290,30 @@ fn glob(pattern: &str) -> Result<Regex> {
             }
             '*' => re.push_str("[^/]*"),
             '?' => re.push_str("[^/]"),
+            '{' if bun => {
+                braces += 1;
+                re.push_str("(?:");
+            }
+            ',' if braces > 0 => re.push('|'),
+            '}' if braces > 0 => {
+                braces -= 1;
+                re.push(')');
+            }
+            '[' if bun => {
+                re.push('[');
+                if chars.next_if_eq(&'!').is_some() {
+                    re.push('^')
+                }
+                for item in chars.by_ref() {
+                    if matches!(item, '\\' | '[') {
+                        re.push('\\')
+                    }
+                    re.push(item);
+                    if item == ']' {
+                        break;
+                    }
+                }
+            }
             c => {
                 if ".+()[]{}|^$\\".contains(c) {
                     re.push('\\');
@@ -219,7 +342,11 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
     } else {
         pattern
     };
-    let paths = glob(filter)?;
+    let bun = !grep && super::javascript::inside() && args.get("bun") == Some(&Value::Bool(true));
+    let absolute = bun && args.get("absolute") == Some(&Value::Bool(true));
+    let all = bun && args.get("onlyFiles") == Some(&Value::Bool(false));
+    let dot = bun && args.get("dot") == Some(&Value::Bool(true));
+    let paths = glob(filter, bun)?;
     let query = if grep { Some(regex(pattern)?) } else { None };
     let cancel = kernel::cancel(app);
     let home = app.home().canonicalize().unwrap_or_else(|_| app.home().to_owned());
@@ -253,17 +380,26 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if protected(name) || path.starts_with(&home) {
+            let visible_dot = dot
+                && name.starts_with('.')
+                && !gate::protected(name)
+                && !name.chars().any(char::is_control)
+                && !matches!(name, ".ssh" | ".gnupg" | ".aws" | ".config" | ".cache" | ".env")
+                && !name.starts_with(".env.")
+                && entry.file_type().is_ok_and(|t| t.is_file());
+            if protected(name) && !visible_dot || path.starts_with(&home) {
                 continue;
             }
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() {
                 if !matches!(name, "target" | "node_modules") {
-                    dirs.push(path);
+                    dirs.push(path.clone());
                 }
-                continue;
+                if !all {
+                    continue;
+                }
             }
-            if !kind.is_file()
+            if (!kind.is_file() && !all)
                 || !paths.is_match(if grep && !filter.contains('/') {
                     name
                 } else {
@@ -272,7 +408,12 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
             {
                 continue;
             }
-            let relative = path.strip_prefix(&root).unwrap().display();
+            let relative = if absolute {
+                &path
+            } else {
+                path.strip_prefix(if bun { &base } else { &root }).unwrap()
+            }
+            .display();
             if let Some(re) = &query {
                 if path.canonicalize().as_ref().ok() != Some(&path) {
                     continue;
@@ -301,6 +442,9 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
         }
     }
     output.sort();
+    if bun {
+        return Ok(ToolResult::text(serde_json::to_string(&output)?));
+    }
     if output.is_empty() {
         output.push("No matches".into());
     }
