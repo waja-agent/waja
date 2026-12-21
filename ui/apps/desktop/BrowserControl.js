@@ -1,6 +1,14 @@
 // Loaded only in a Chromium isolated world. The agent supplies data, never code.
 ({action, target, text}) => {
     const fail = error => ({error});
+    // A Google verification page includes the visitor's IP and the full
+    // continuation URL. Leave the challenge entirely in the user's pane.
+    if (["www.google.com","google.com","www.google.co.th","google.co.th"].includes(location.hostname)
+            && location.pathname.startsWith("/sorry/")) {
+        globalThis.wajaControls?.clear();
+        if (action !== "read") return fail("Human verification required. Wait for the user.");
+        return {needsUser:true,controls:[],visibleText:"Google requires human verification. Ask the user to complete it in Waja. Stop here, then read after confirmation."};
+    }
     const clean = s => (s || "").replace(/\s+/g, " ").trim().slice(0, 120);
     const sensitive = e => e.matches("input[type=password],input[type=file],input[type=hidden]") ||
         /password|passcode|one-time-code|cc-|otp|secret|credit.card|รหัสผ่าน/i.test(
@@ -25,7 +33,7 @@
         const e = item.node;
         if (action === "click" && text && clean(text) !== label(e) &&
             !(e.matches("input[type=button],input[type=submit]") && clean(text) === clean(e.value)))
-            return fail("Label does not match. Read and choose a control by ID.");
+            return fail("Label does not match. Read again, verify the target and click by ID with empty text. Do not translate labels.");
         if (sensitive(e) || e.matches(":disabled,[aria-disabled=true]")) return fail("Protected or disabled field.");
         e.scrollIntoView({block:"center", inline:"nearest", behavior:"instant"});
         const r = e.getBoundingClientRect();

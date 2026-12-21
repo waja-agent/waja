@@ -210,12 +210,21 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
         }
         .into()
     } else if browser {
+        // A browser call can finish in a single frame. Keep its title until
+        // the next activity arrives, without relabelling historical groups.
         let title = steps.iter().rev().find_map(|step| match step {
             Item::Step {
                 text,
                 state: StepState::Running,
                 ..
             } if !text.is_empty() => Some(text),
+            Item::Step {
+                text,
+                state: StepState::Ok,
+                ..
+            } if chat.works() && !text.is_empty() && chat.items.last().is_some_and(|last| std::ptr::eq(last, step)) => {
+                Some(text)
+            }
             _ => None,
         });
         if let Some(title) = title {

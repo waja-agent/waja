@@ -143,6 +143,10 @@ int main(int argc, char **argv) {
         NSCAssert(![mismatch[1] boolValue],@"Mismatched label accepted");
         NSArray *clicked = action(writer,reader,@"click",3,@"Show");
         NSCAssert([clicked[2] containsString:@"ทดสอบTwo"],@"%@",clicked);
+        NSArray *translated = action(writer,reader,@"click",4,@"ค้นหา");
+        NSCAssert(![translated[1] boolValue] && [translated[2] containsString:@"empty text"],@"%@",translated);
+        NSArray *byID = action(writer,reader,@"click",4,@"");
+        NSCAssert([byID[1] boolValue] && [byID[2] containsString:@"Results"],@"%@",byID);
         NSArray *scrolled = action(writer,reader,@"scroll",0,@"1500");
         NSCAssert([scrolled[2] containsString:@"Reached bottom"],@"%@",scrolled);
         NSArray *stale = action(writer,reader,@"click",1,@"");

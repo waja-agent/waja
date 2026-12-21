@@ -789,6 +789,7 @@ fn desktop_preview_instructions_keep_the_server_session_free_of_probes() {
             assert!(system.contains("background=true"));
             assert!(system.contains("different session"));
             assert!(system.contains("literal loopback URL"));
+            assert!(system.contains("Never construct search or destination URLs"));
         }
     }
 }

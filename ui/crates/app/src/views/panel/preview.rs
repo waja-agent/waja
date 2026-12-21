@@ -71,6 +71,8 @@ enum Intent {
     WaitForSite(Option<String>),
 }
 
+const GOOGLE_HOME: &str = "https://www.google.com/";
+
 fn intent(text: &str) -> Option<Intent> {
     let original = text.split("\n📎 ").next()?.trim();
     // Thai instructions can be joined directly to the URL.
@@ -154,6 +156,11 @@ fn intent(text: &str) -> Option<Intent> {
                     | "server"
             )
     });
+    // A search needs a live page before the first model reply. Do not wait
+    // for a final answer containing a link, or accept a model-supplied query.
+    if site == Some("google") || words("กูเกิล") || words("กูเกิ้ล") {
+        return Some(Intent::Open(GOOGLE_HOME.into()));
+    }
     (web || site.is_some()).then(|| Intent::WaitForSite(site.map(str::to_owned)))
 }
 
@@ -225,6 +232,10 @@ impl Screen {
                     requested_address(user, true)
                         .as_deref()
                         .is_some_and(|url| url.trim_end_matches('/') == text.trim_end_matches('/'))
+                        || (matches!(
+                            text.trim_end_matches('/'),
+                            "https://www.google.com" | "https://google.com"
+                        ) && matches!(intent(user), Some(Intent::Open(url)) if url == GOOGLE_HOME))
                 });
             let local_run = local(text)
                 && self

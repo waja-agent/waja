@@ -478,7 +478,7 @@ fn shift() -> Mods {
 }
 
 fn answer(text: &str) -> String {
-    format!("{{\"usage\":{{}}}}\n{{\"assistant\":{{\"text\":{text:?}}}}}")
+    format!("{{\"usage\":{{}}}}\n{}", serde_json::json!({"assistant":{"text":text}}))
 }
 
 // ---- the conversation ----
@@ -4748,6 +4748,30 @@ fn browser_dividers_clamp_collapse_and_restore_without_touching_the_draft() {
     w.button("แสดงแถบซ้าย");
     assert_eq!(panel_rect(&w, "side")[2], 216.);
     assert_eq!(w.rt.state.shell.draft(None), "draft");
+}
+
+#[test]
+fn google_search_can_start_before_the_answer_and_keeps_the_last_browser_action_visible() {
+    let (mut w, slot) = browser_chat("เปิด Google ค้นหา NASA Mars Facts");
+    assert_eq!(*w.replies.borrow(), ["web https://www.google.com/"]);
+    w.says(
+        slot,
+        r#"{"browser":{"id":1,"action":"open","target":0,"text":"https://www.google.com.evil.org/"}}"#,
+    );
+    assert_eq!(w.replies.borrow().len(), 1);
+    w.says(
+        slot,
+        r#"{"browser":{"id":2,"action":"open","target":0,"text":"https://www.google.com"}}"#,
+    );
+    assert_eq!(w.replies.borrow().last().unwrap(), "browser 1");
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"browser","text":"อ่านผลค้นหา"}}
+    {"step":{"id":1,"state":"ok","output":"NASA"}}"#,
+    );
+    assert!(w.says_it("เบราว์เซอร์ · อ่านผลค้นหา"), "{:?}", w.texts());
+    w.says(slot, &answer("จบการค้นหา"));
+    assert!(!w.says_it("เบราว์เซอร์ · อ่านผลค้นหา"));
 }
 
 #[test]

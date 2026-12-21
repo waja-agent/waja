@@ -27,6 +27,7 @@ class Page(BaseHTTPRequestHandler):
           <input placeholder="Name" id="field"><input type="password" value="masked">
           <select id="list"><option>One</option><option>Two</option></select>
           <button onclick="this.textContent=field.value+list.value">Show</button>
+          <input type="button" value="Google Search" onclick="this.value='Results'">
           <div style="height:1100px"></div><p>Reached bottom</p><button>Different control</button>""")
 
 with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
