@@ -16,6 +16,11 @@ if [ "$#" -gt 0 ]; then
     fi
 fi
 sign="${WAJA_SIGN:--}"
+case "${WAJA_ICON_BACKGROUND:-white}" in
+    white) icon=apps/desktop/icons/Waja.svg ;;
+    transparent) icon=apps/desktop/icons/Waja-transparent.svg ;;
+    *) echo "WAJA_ICON_BACKGROUND must be white or transparent" >&2; exit 1 ;;
+esac
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
 [ -n "$version" ] || { echo "no version in ui/Cargo.toml" >&2; exit 1; }
 
@@ -29,12 +34,12 @@ cargo build --locked --release -p waja-speech --target-dir target
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# the icon: the picture is 1024 x 1024, and the system wants it in every size it uses
+# Render the SVG at each macOS icon size. Keep all rasters in the temporary iconset.
 icons="$work/icon.iconset"
 mkdir "$icons"
 for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" apps/desktop/icon.png --out "$icons/icon_${size}x${size}.png" >/dev/null
-    sips -z "$((size * 2))" "$((size * 2))" apps/desktop/icon.png --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+    sips -s format png -z "$size" "$size" "$icon" --out "$icons/icon_${size}x${size}.png" >/dev/null
+    sips -s format png -z "$((size * 2))" "$((size * 2))" "$icon" --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$work/icon.icns"
 

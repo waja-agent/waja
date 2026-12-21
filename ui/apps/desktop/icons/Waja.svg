@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 384 384">
+  <title>Waja</title>
+  <rect width="384" height="384" fill="#fff"/>
+  <g transform="translate(60 60) scale(11)">
+    <path fill="#1b1520" d="M0 12a12 12 0 1 1 12 12H3.36A3.36 3.36 0 0 1 0 20.64Z"/>
+    <path d="M7.4 9C8.2 7.1 9.9 6 12 6c3.1 0 5 2.4 5 6s-1.9 6-5 6h-1"
+          fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>
+  </g>
+</svg>

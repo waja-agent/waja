@@ -46,6 +46,8 @@ ui/scripts/bundle.sh
 open ui/target/Waja.app
 ```
 
+The build generates the icons for Waja and Waja Control from [Waja.svg](ui/apps/desktop/icons/Waja.svg) on a white background. To use [Waja-transparent.svg](ui/apps/desktop/icons/Waja-transparent.svg), run `WAJA_ICON_BACKGROUND=transparent ui/scripts/bundle.sh`. The same setting works with `ui/scripts/dmg.sh`.
+
 To package the app in a compressed disk image, run `ui/scripts/dmg.sh` from the repository root. It builds a separate copy, verifies the image and writes the DMG and its SHA-256 checksum to `ui/target/release/`. Packaging uses Python 3 to collect dependency notices.
 
 The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signing identity to sign the app and its helpers with the hardened runtime. The app and CLI share the same Waja home. The [Rune](https://github.com/anomalyco/rune) interface runs a separate `waja --isolated pipe 2` process per active chat. The app leaves `SSH_AUTH_SOCK` out of its environment, so the shell cannot use keys from your SSH agent.
