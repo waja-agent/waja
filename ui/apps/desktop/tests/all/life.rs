@@ -124,6 +124,16 @@ fn the_shape_grows_to_the_window_and_goes_when_that_has_come() {
         half[2] > start[2] && half[2] < FRAME[2] && half[3] < FRAME[3],
         "{half:?}"
     );
+    let mark = s
+        .island
+        .elements()
+        .into_iter()
+        .find(|el| el.key.as_deref() == Some("launch-mark"))
+        .expect("Waja mark");
+    for i in 0..2 {
+        let centre = |rect: Rect| rect[i] + rect[i + 2] / 2.;
+        assert!((centre(mark.rect) - centre(half)).abs() <= 1.);
+    }
     assert!(s.told().is_empty(), "the window does not come before it is there");
     s.island.frame(OPENS / 2.0 + 0.01);
     assert_eq!(s.at(), Some((FRAME, 1.0)));
@@ -215,6 +225,12 @@ fn with_reduce_motion_nothing_moves_and_it_fades() {
     s.island.update(|s, tx| s.opens(FRAME, 1470.0, tx));
     s.island.frame(0.0);
     assert_eq!(s.at(), Some((FRAME, 0.0)));
+    assert!(
+        !s.island
+            .elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("launch-mark"))
+    );
     s.island.frame(FADES / 2.0);
     let Some((at, seen)) = s.at() else {
         panic!("it fades in")
@@ -248,15 +264,14 @@ fn screen(display: u32, x: f64, main: bool) -> Screen {
 }
 
 #[test]
-fn the_window_comes_where_it_was_or_in_the_middle_of_the_screen_of_the_island() {
+fn the_first_window_fills_the_work_area_and_then_remembers_its_frame() {
     let screens = [screen(1, 0.0, true), screen(2, 1470.0, false)];
     let at = Place {
         display: 1,
         center_x: 735.0,
         notch: None,
     };
-    let middle = [165.0, 73.0, 1140.0, 780.0];
-    assert_eq!(frame(None, &screens, &at), middle);
+    assert_eq!(frame(None, &screens, &at), screens[0].work);
     for kept in [[40.0, 60.0, 900.0, 600.0], [1600.0, 100.0, 1140.0, 780.0]] {
         assert_eq!(frame(Some(kept), &screens, &at), kept, "also on the other screen");
     }
@@ -775,6 +790,23 @@ fn window(seen: &Seen, key: &str) -> (bool, Value) {
     let all = tree["windows"].as_array().unwrap().clone();
     let one = all.into_iter().find(|window| window["key"] == key).expect(key);
     (one["visible"] == true, one["frame"].clone())
+}
+
+#[test]
+fn launching_opens_the_main_window_even_before_the_shell_is_ready() {
+    for saved in [None, Some([50.0, 60.0, 920.0, 640.0])] {
+        let mut kept = defaults();
+        kept.window = saved;
+        kept.settings.made = saved.is_some();
+        let app = overlay::app(kept, "/waja".into(), "/home/me".into(), clock());
+        overlay::launch(&app.handle());
+        let seen = play(WINDOW, app, &json!([]), 2.0);
+        let (visible, frame) = window(&seen, WINDOW);
+        assert!(visible);
+        if let Some(saved) = saved {
+            assert_eq!(frame, json!(saved));
+        }
+    }
 }
 
 #[test]

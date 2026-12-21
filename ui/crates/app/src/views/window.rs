@@ -102,6 +102,7 @@ pub trait Host: Any {
         None
     }
     fn preview_file(&self, _path: &str, _root: Option<&str>) {}
+    fn entrance_theme(&mut self, _dark: Option<bool>) {}
     fn browser_theme(&mut self, _dark: Option<bool>) {}
     fn browser_command(&mut self, _ticket: u64, _message: &FromWaja) -> bool {
         false
@@ -365,8 +366,15 @@ impl Screen {
         }
     }
 
+    pub fn set_appearance(&mut self, dark: Option<bool>) {
+        self.studio.dark = dark;
+        if let Some(host) = &mut self.host {
+            host.entrance_theme(dark);
+        }
+    }
+
     pub fn desktop(mut self, title: bool) -> Self {
-        self.studio.dark = Some(true);
+        self.set_appearance(Some(true));
         self.native_title = title;
         self
     }

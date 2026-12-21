@@ -50,8 +50,8 @@ pub fn place(screens: &[Screen]) -> Option<Place> {
     })
 }
 
-/// Where the window opens: where it was, if somebody can take hold of it there. Else it is in the middle
-/// of the screen of the island, as large as it was.
+/// Use the whole work area on first launch. Restore a saved window or centre it on the
+/// remaining screen if the title bar is no longer reachable.
 pub fn frame(kept: Option<Frame>, screens: &[Screen], at: &Place) -> Frame {
     // A window can straddle two screens. Size it for the one holding more of
     // its title bar, independently of the order in which displays are listed.
@@ -67,10 +67,11 @@ pub fn frame(kept: Option<Frame>, screens: &[Screen], at: &Place) -> Frame {
             .map(|(_, screen)| screen)
     });
     let island = || screens.iter().find(|screen| screen.display == at.display);
-    let first = (f64::from(WINDOW.0), f64::from(WINDOW.1));
-    let (width, height) = kept.map_or(first, |[.., width, height]| (width, height));
+    let Some(saved @ [.., width, height]) = kept else {
+        return island().map_or([0., 0., WINDOW.0.into(), WINDOW.1.into()], |screen| screen.work);
+    };
     let Some([left, top, wide, high]) = here.or_else(island).map(|screen| screen.work) else {
-        return kept.unwrap_or([0.0, 0.0, width, height]);
+        return saved;
     };
     let width = width.min(wide).max(SMALLEST.0.into());
     let height = height.min(high).max(f64::from(SMALLEST.1) + BAR);

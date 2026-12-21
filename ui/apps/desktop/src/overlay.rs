@@ -392,6 +392,12 @@ pub fn start(app: &AppHandle<Screen>, start: Start) {
     });
 }
 
+/// Start the entrance as soon as the bundle is verified, even before setup answers.
+pub fn launch(app: &AppHandle<Screen>) {
+    stand(app);
+    window(app);
+}
+
 /// Opens the window, or brings it to the front.
 pub fn window(app: &AppHandle<Screen>) {
     app.update(wanted);
@@ -573,6 +579,9 @@ impl Host for Glass {
             media::preview(path);
         }
     }
+    fn entrance_theme(&mut self, dark: Option<bool>) {
+        self.island.update(move |s, _| s.window_dark = dark);
+    }
     fn browser_theme(&mut self, dark: Option<bool>) {
         self.browser_message(match dark {
             Some(true) => "dark",
@@ -738,13 +747,16 @@ impl Glass {
         };
         let begins = self.place.is_none();
         let here = screens.iter().find(|screen| screen.display == found.display);
-        self.screen = here.map_or(NO_SCREEN, |screen| screen.bounds);
         self.place = Some(found);
         let margin = if found.notch.is_some() {
             0.0
         } else {
             here.map_or(32., |s| (s.work[1] - s.bounds[1]).max(0.) as f32 + 6.)
         };
+        self.screen = here.map_or(NO_SCREEN, |screen| screen.bounds);
+        // The transition uses overlay-local coordinates, including on a Mac with no notch.
+        self.screen[1] += f64::from(margin);
+        self.screen[3] -= f64::from(margin);
         self.island.set_placement(Some(OverlayPlacement::Edge {
             edge: ScreenEdge::Top,
             margin,
@@ -819,7 +831,7 @@ impl Glass {
     /// The window is wanted. One that is open comes to the front; else the island becomes it.
     fn window(&mut self, tx: &mut Tx) {
         match self.way {
-            Way::Opens => self.open(tx), // they do not want to wait for it
+            Way::Opens => {} // Setup and Dock reopen can both request the same entrance.
             Way::Folds { .. } => self.way = Way::Folds { again: true },
             Way::Apart if self.app.is_visible() => self.app.open(),
             Way::Apart => {

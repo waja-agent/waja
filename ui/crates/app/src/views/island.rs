@@ -37,12 +37,12 @@ const MOTION: Spring = Spring::new(0.4, 0.15);
 pub const FOLD: f64 = 0.7;
 
 /// How many seconds it takes to become the window, and to come back from it.
-pub const OPENS: f64 = 0.5;
+pub const OPENS: f64 = 0.46;
 pub const FOLDS: f64 = 0.3;
 /// How many seconds it fades instead under Reduce Motion.
 pub const FADES: f64 = 0.15;
-/// How many seconds the black shape takes to go from the window that has come below it.
-const CLEARS: f64 = 0.12;
+/// Crossfade into the first presented frame of the real window.
+const CLEARS: f64 = 0.16;
 /// How many seconds it waits for that window, and for itself to be seen over one that closes. Neither
 /// may come, as while the display sleeps.
 const COMES: f64 = 1.0;
@@ -70,14 +70,15 @@ pub struct Shown {
 /// The left and the upper edge of something, its width and its height, in points.
 pub type Rect = [f32; 4];
 
-/// Where something is on its way from one place to another, when `t` of the time is over. It is fast
-/// first and goes beyond neither. The four corners go their way like the four numbers of a place.
+/// Start at rest and decelerate into the final frame without overshooting. The same
+/// curve drives all four edges and the corner radii.
 pub fn grow(from: Rect, to: Rect, t: f32) -> Rect {
-    let left = (1.0 - t.clamp(0.0, 1.0)).powi(3);
-    std::array::from_fn(|n| from[n] * left + to[n] * (1.0 - left))
+    let t = f64::from(t.clamp(0.0, 1.0));
+    let left = (1.0 - t).powi(3) * (1.0 + 3.0 * t);
+    std::array::from_fn(|n| (f64::from(from[n]) * left + f64::from(to[n]) * (1.0 - left)) as f32)
 }
 
-/// The black shape, while the island becomes the window or the window the island.
+/// The transition surface while the island becomes the window or the window the island.
 struct Growth {
     stage: Stage,
     /// When the stage began: at the first frame that shows it.
@@ -130,6 +131,8 @@ pub struct IslandScreen {
     pub called: bool,
     pub covers: bool,
     pub unavailable: bool,
+    /// Follow the main window override, falling back to the system theme.
+    pub window_dark: Option<bool>,
     pub steer: Option<Box<dyn Fn(String)>>,
     pub microphone: Option<Box<dyn Fn()>>,
     pub meter: Option<super::voice::Meter>,
@@ -170,6 +173,7 @@ impl IslandScreen {
             called: false,
             covers: false,
             unavailable: false,
+            window_dark: None,
             steer: None,
             microphone: None,
             meter: None,
@@ -462,6 +466,73 @@ impl IslandScreen {
 }
 
 impl Growth {
+    fn view(&self, on: &Ground, dark: bool, reduced: bool, notch: bool) -> El {
+        let ([x, y, w, h], seen) = self.at(reduced);
+        let start = if notch { [0., 0., 14., 14.] } else { [14.; 4] };
+        let round = if reduced {
+            [WINDOW_ROUND; 4]
+        } else {
+            self.way(start, [WINDOW_ROUND; 4])
+        };
+        let shape = el()
+            .key("grows")
+            .absolute(x, y)
+            .size(w, h)
+            .corners(round)
+            .opacity(seen)
+            .a11y_hidden()
+            .transition(Transition::none());
+        if matches!(self.stage, Stage::Covers | Stage::Folds) {
+            return shape.fill(on.paper);
+        }
+
+        let (paper, ink, light) = look::entrance(dark);
+        if reduced {
+            return shape.fill(paper);
+        }
+
+        // A single wave expands from the mark. Freeze it while the native window
+        // draws, then fade the whole surface out together, including the rim.
+        let t = if self.stage == Stage::Opens { self.over } else { 1. };
+        let reveal = ((t - 0.06) / 0.48).clamp(0., 1.);
+        let reveal = reveal * reveal * (3. - 2. * reveal);
+        let base = look::toward(on.paper, paper, reveal);
+        let size = (30. + 44. * reveal).min(h * 0.52);
+        let glow = (size * (1.4 + 2.4 * t)).min(h * 0.65);
+        let rim = light.alpha(0.38 * reveal);
+        let mut shape = shape
+            .radial_gradient(
+                [0.5, 0.5],
+                glow,
+                [
+                    (0., look::toward(base, light, 0.36 * reveal)),
+                    (0.45, look::toward(base, light, 0.14 * reveal)),
+                    (1., base),
+                ],
+            )
+            .border_gradient(1., rim, light.alpha(0.08 * reveal))
+            .shadow(10., 32., Color::BLACK.alpha(0.18 * reveal));
+        for delay in [0., 0.22] {
+            let wave = (t - delay).max(0.);
+            let diameter = (size * (1.25 + 3. * wave)).min(h * 0.92);
+            shape = shape.child(
+                el().absolute((w - diameter) / 2., (h - diameter) / 2.)
+                    .size(diameter, diameter)
+                    .radius(diameter / 2.)
+                    .border(1., light.alpha(0.42 * reveal * (1. - wave)))
+                    .transition(Transition::none()),
+            );
+        }
+        shape.child(
+            rune::icon(&parts::MARK, size)
+                .key("launch-mark")
+                .absolute((w - size) / 2., (h - size) / 2.)
+                .color(ink)
+                .opacity(reveal)
+                .transition(Transition::none()),
+        )
+    }
+
     fn lasts(&self, reduced: bool) -> f64 {
         match self.stage {
             Stage::Opens | Stage::Folds if reduced => FADES,
@@ -574,11 +645,12 @@ pub fn view(s: &IslandScreen, cx: &mut Cx<IslandScreen>) -> El {
     }
     s.reduced.set(cx.is_reduced_motion());
     if let Some(growth) = &s.growth {
-        let ([x, y, wide, high], seen) = growth.at(s.reduced.get());
-        let round = growth.way([0.0, 0.0, 14.0, 14.0], [WINDOW_ROUND; 4]);
-        let shape = el().key("grows").absolute(x, y).size(wide, high).corners(round);
-        let shape = shape.fill(s.look.paper).opacity(seen).a11y_hidden();
-        return window.child(shape.transition(Transition::none())); // it has its own time
+        return window.child(growth.view(
+            &s.look,
+            s.window_dark.unwrap_or(cx.system_dark()),
+            s.reduced.get(),
+            s.real_notch,
+        ));
     }
     let on = &s.look;
     on.begin(cx);

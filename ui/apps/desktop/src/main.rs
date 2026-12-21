@@ -70,18 +70,14 @@ fn main() {
     handle.update(|s, tx| s.enable_updates(tx));
     let shell = PathBuf::from(of("SHELL").unwrap_or_else(|| "/bin/zsh".into()));
     let started = handle.clone();
-    let updated = std::env::args_os().nth(1).is_some_and(|a| a == "--waja-updated");
     let begins = move || {
         if let Err(why) = check(&program, CHECK) {
             return overlay::unfit(&started, why);
         }
-        overlay::stand(&started); // the island is there while the shell of the user is asked
+        overlay::launch(&started); // show the window while the login shell supplies PATH
         let mut env = env;
         env.push(("PATH".into(), path(&shell, SHELL).unwrap_or_else(|| USUAL.into())));
         overlay::begin(&started, Arc::new(Processes::new(program, env)));
-        if updated {
-            overlay::window(&started);
-        }
     };
     let start = move || {
         if thread::Builder::new().spawn(begins.clone()).is_err() {

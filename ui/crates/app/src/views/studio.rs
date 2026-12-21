@@ -755,7 +755,7 @@ fn design(s: &Screen, on: &Ground) -> El {
             name,
         )
         .small()
-        .on_press(move |s: &mut Screen| s.studio.dark = dark)
+        .on_press(move |s: &mut Screen| s.set_appearance(dark))
         .build()
     };
     col()

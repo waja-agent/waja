@@ -9,7 +9,6 @@ struct Updater {
     @MainActor
     static func launch(_ app: URL) async throws {
         let config = NSWorkspace.OpenConfiguration()
-        config.arguments = ["--waja-updated"]
         config.createsNewApplicationInstance = true
         let running = try await NSWorkspace.shared.openApplication(at: app, configuration: config)
         // Catch immediate launch failures before discarding the old bundle.

@@ -190,6 +190,13 @@ const DARK: Colours = Colours {
     button_line: None,
 };
 
+/// Window, mark and reflected light during the entrance.
+pub(crate) fn entrance(dark: bool) -> (Color, Color, Color) {
+    let palette = if dark { DARK } else { LIGHT };
+    let light = if dark { 0x78d7ff } else { 0x407ee8 };
+    (Color::srgb(palette.paper), Color::srgb(palette.ink), Color::srgb(light))
+}
+
 /// Black, to be one with the notch.
 const ISLAND: Colours = Colours {
     paper: 0x000000,

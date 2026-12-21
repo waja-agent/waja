@@ -62,7 +62,7 @@ The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signi
 
 Waja starts in English. Choose **English** or **ไทย** under **Settings → Language** or during setup. Waja saves this choice on your Mac. Switching languages leaves your drafts, existing conversations and voice model unchanged. If the desktop control panel or embedded browser is already open, close and reopen that panel to refresh its labels.
 
-1. Click the island at the top of the screen. Select a provider, model and working folder on first use. Enter a key in the app if needed.
+1. Launch Waja to open the main window. It fills the available desktop on first use and remembers later changes to size and position. Select a provider, model and working folder. Enter a key in the app if needed.
 2. Type a task and press Enter. Read the command and working folder before approving it. Choose **Allow once** to allow a single request. You can also use Tab and Enter to choose a button. Enter in a text field never approves a command. The app can ask about every command. See [what the model can reach](#what-the-model-can-reach).
 3. Open the full window for chat history, settings and pending questions. Closing the window leaves the island running. Quit from the menu bar to end the app.
 4. To continue in a terminal, open the chat menu and choose **Open in Terminal** and **Copy command**. Review the copied command and paste it in a terminal. It changes to the chat folder and resumes the same chat. **The terminal runs commands without asking for approval.**
