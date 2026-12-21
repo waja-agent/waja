@@ -17,6 +17,7 @@ mod files;
 mod memory;
 mod repair;
 mod snapshot;
+pub(crate) use snapshot::describe_revert;
 pub(crate) mod store;
 use waja_util::{Error, Result};
 

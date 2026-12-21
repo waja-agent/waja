@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use waja_core::{App, commands, hooks::Setup, kernel, ui};
+use waja_core::{App, commands, config::Settings, hooks::Setup, kernel, ui};
 use waja_util::{Error, Result, fs::write_atomic, hash::sha256_hex, id::random_hex};
 
 pub(super) struct Change {
@@ -127,6 +127,33 @@ pub(super) fn apply(app: &App, changes: Vec<Change>) -> Result<ToolResult> {
     Ok(ToolResult::text(format!("Updated {names}\nSnapshot {id}")))
 }
 
+fn load(app: &App, id: &str, root: &Path) -> Result<Snapshot> {
+    let snapshot: Snapshot = serde_json::from_slice(&fs::read(store::artifact(app, "snapshots", id)?)?)?;
+    if snapshot.root != root {
+        return Err(Error::Runtime("Snapshot belongs to a different workspace".into()));
+    }
+    Ok(snapshot)
+}
+
+/// Show the consequences of this ID on the approval card without disclosing file contents.
+/// Only the original ID is passed to the tool. Execution still checks every after-image.
+pub(crate) fn describe_revert(app: &App, args: &mut Settings) -> Result<()> {
+    let id = super::required(args, "id")?;
+    let snapshot = load(app, id, &app.cwd().canonicalize()?)?;
+    for (label, remove) in [("restore", false), ("remove", true)] {
+        let paths: Vec<_> = snapshot
+            .files
+            .iter()
+            .filter(|f| f.before.is_none() == remove)
+            .map(|f| &f.path)
+            .collect();
+        if !paths.is_empty() {
+            args.insert(label.to_owned(), serde_json::to_value(paths)?);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn revert(app: &App, id: Option<&str>) -> Result<ToolResult> {
     let root = app.cwd().canonicalize()?;
     let Some(id) = id else {
@@ -155,10 +182,7 @@ pub(super) fn revert(app: &App, id: Option<&str>) -> Result<ToolResult> {
         }
         return Ok(ToolResult::text(list.join("\n")));
     };
-    let snapshot: Snapshot = serde_json::from_slice(&fs::read(store::artifact(app, "snapshots", id)?)?)?;
-    if snapshot.root != root {
-        return Err(Error::Runtime("Snapshot belongs to a different workspace".into()));
-    }
+    let snapshot = load(app, id, &root)?;
     let mut changes = Vec::new();
     for entry in snapshot.files {
         let path = files::resolve(app, &entry.path)?;

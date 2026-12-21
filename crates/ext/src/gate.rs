@@ -454,10 +454,6 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         _ => shell::Check::Normal,
     };
     let required = matches!(check, shell::Check::Require(_));
-    let automatic = permissions
-        .as_ref()
-        .is_some_and(|p| p.mode == PermissionMode::Auto && !p.always_ask)
-        && !required;
     if tool == "terminal"
         && automatic_tools(app)
         && matches!(
@@ -582,6 +578,14 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     if permissions.is_none() && state.allowed.get() && !matches!(reason, Reason::Secret | Reason::Critical) {
         return Ok(());
     }
+    // Changing persistent notes and restoring a snapshot need a one-call decision.
+    // In interactive Auto use the normal permission card, never the model classifier.
+    let review = reason == Reason::Critical && matches!(tool.as_str(), "memory" | "revert");
+    let automatic = permissions
+        .as_ref()
+        .is_some_and(|p| p.mode == PermissionMode::Auto && !p.always_ask)
+        && !required
+        && !review;
     let active_mode = || {
         if automatic && !state.turn_access.get() {
             "Auto"
@@ -612,13 +616,20 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         )));
         return Ok(());
     }
-    let question = Question {
+    let mut question = Question {
         step: tools::step().map(|step| step.id),
         tool: tool.clone(),
         args: args.clone(),
         cwd: cwd.clone(),
         reason,
     };
+    if review && can_prompt(app) && permissions.as_ref().is_none_or(|p| p.mode != PermissionMode::Plan) {
+        if tool == "revert" {
+            tools::describe_revert(app, &mut question.args)?;
+        } else {
+            question.args.entry("scope").or_insert_with(|| "project".into());
+        }
+    }
     let cancel = kernel::cancel(app);
     let allow = tokio::select! {
         biased;
@@ -627,6 +638,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     };
     match allow {
         Allow::Once => pin(&cwd),
+        Allow::Turn if review => pin(&cwd),
         Allow::Turn => {
             if reason == Reason::ProjectScript {
                 state.project_scripts.set(true);

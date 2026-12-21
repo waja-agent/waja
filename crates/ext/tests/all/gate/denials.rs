@@ -197,3 +197,82 @@ fn concurrent_duplicates_wait_for_the_refusal_without_delaying_other_questions()
     });
     chat::end(&t.app).unwrap();
 }
+
+#[test]
+fn interactive_auto_asks_once_per_memory_change_or_restore_and_honors_refusals() {
+    let t = begin(vec![], Some(answering));
+    let app = &t.app;
+    run(async {
+        let created = tools::invoke(app, "write", object(json!({"path":"draft.txt","content":"trial"})))
+            .await
+            .unwrap();
+        let id = created.text.split_once("Snapshot ").unwrap().1;
+        gate::configure(app, Permissions::read(&json!({"defaultMode":"auto"})));
+        answers(&t, &[Allow::Turn, Allow::No, Allow::Once]);
+        let memory = |action: &str| {
+            tools::invoke(
+                app,
+                "memory",
+                object(json!({"action":action,"key":"color","value":"jade"})),
+            )
+        };
+        assert_eq!(memory("set").await.unwrap().ok, Some(true));
+        assert!(memory("list").await.unwrap().text.contains("jade"));
+        for _ in 0..2 {
+            assert_eq!(memory("forget").await.unwrap().text, REFUSED);
+        }
+        assert!(memory("list").await.unwrap().text.contains("jade"));
+        assert!(
+            tools::invoke(app, "revert", Settings::new())
+                .await
+                .unwrap()
+                .text
+                .contains(id)
+        );
+        assert_eq!(
+            tools::invoke(app, "revert", object(json!({"id":id}))).await.unwrap().ok,
+            Some(true)
+        );
+        assert!(!app.cwd().join("draft.txt").exists());
+        let state = app.state::<Asked>();
+        let questions = state.questions.borrow();
+        assert_eq!(questions.len(), 3);
+        assert!(questions.iter().all(|q| q.reason == Reason::Critical));
+        assert_eq!(questions[0].args["scope"], "project");
+        assert_eq!(questions[2].args["remove"], json!(["draft.txt"]));
+        assert!(t.model.requests().is_empty());
+    });
+}
+
+#[test]
+fn unattended_and_read_only_modes_never_prompt_for_notes_or_restore_files() {
+    for policy in [
+        json!({"defaultMode":"auto","permissions":{"denyInsteadOfPrompting":true}}),
+        json!({"defaultMode":"dontAsk"}),
+        json!({"defaultMode":"plan"}),
+    ] {
+        let t = begin(vec![], Some(answering));
+        let app = &t.app;
+        run(async {
+            let created = tools::invoke(app, "write", object(json!({"path":"draft.txt","content":"trial"})))
+                .await
+                .unwrap();
+            let id = created.text.split_once("Snapshot ").unwrap().1;
+            gate::configure(app, Permissions::read(&policy));
+            answers(&t, &[Allow::Once, Allow::Once]);
+            for (tool, args) in [
+                ("memory", json!({"action":"set","key":"color","value":"jade"})),
+                ("revert", json!({"id":id})),
+            ] {
+                let result = tools::invoke(app, tool, object(args)).await.unwrap();
+                assert!(
+                    matches!(result.prevented, Some(tools::Prevention::Blocked)),
+                    "{policy}: {tool}"
+                );
+            }
+            assert!(app.cwd().join("draft.txt").exists());
+            assert!(!app.home().join("memory").exists());
+            assert!(asked(&t).is_empty());
+        });
+    }
+}
