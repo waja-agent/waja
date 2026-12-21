@@ -20,3 +20,4 @@ mod tools;
 mod tooltext;
 mod tree;
 mod trust;
+mod workspace;

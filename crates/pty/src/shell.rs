@@ -1,6 +1,5 @@
 use crate::clean::clean;
 use crate::folder::folder;
-use crate::follow::LIMIT;
 use regex_lite::Regex;
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{Mode, OFlags};
@@ -16,8 +15,18 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use waja_util::fs::write_atomic;
 use waja_util::id::random_hex;
-use waja_util::text::shorten;
 use waja_util::{Error, Result, TempDir, Utf8Stream};
+
+// Bound each buffer before the tool layer saves the result and selects a preview.
+fn bound(text: &mut String) {
+    use crate::follow::LIMIT as CAP;
+    if text.len() > CAP {
+        text.replace_range(
+            text.floor_char_boundary(CAP / 2)..text.ceil_char_boundary(text.len() - CAP / 4),
+            "\n[Terminal capture limit reached, middle omitted]\n",
+        );
+    }
+}
 
 /// What a session runs: the program and its arguments, its whole environment and where it starts.
 #[derive(Clone)]
@@ -263,6 +272,9 @@ impl Shell {
     pub fn absorb(&self) -> bool {
         self.look();
         let (came, got) = self.read();
+        if !got && came.is_empty() {
+            return false;
+        }
         let mut pending = self.pending.borrow_mut();
         let joined = std::mem::take(&mut *pending) + &came;
         let mut lines: Vec<&str> = joined.split('\n').collect();
@@ -273,7 +285,8 @@ impl Shell {
             kept.push_str(&clean(line));
             kept.push('\n');
         }
-        *text = shorten(&kept, LIMIT);
+        bound(&mut kept);
+        *text = kept;
         let tail = clean(last);
         *pending = match self.prompt.captures(&tail) {
             Some(found) => {
@@ -284,9 +297,7 @@ impl Shell {
             }
             None => last.to_string(),
         };
-        if pending.chars().count() > LIMIT {
-            *pending = shorten(&pending, LIMIT); // keep the tail, where a prompt may have begun
-        }
+        bound(&mut pending);
         got
     }
 
@@ -306,6 +317,10 @@ impl Shell {
                 Ok(n) => {
                     got = true;
                     came.push_str(&decoder.push(&buf[..n]));
+                    // Return control to the event loop even under continuous output.
+                    if came.len() >= 256 * 1024 {
+                        break;
+                    }
                 }
                 Err(Errno::INTR) => {}
                 Err(_) => break, // EAGAIN: nothing more now; EIO: the terminal's other end is gone

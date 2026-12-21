@@ -133,9 +133,10 @@ fn a_call_that_is_cut_off_or_returns_too_much_still_has_a_result() {
         assert_eq!(ended, vec![(Some(false), result)]);
 
         let result = tools::run(&t.app, call("much", "")).await.unwrap();
-        let half = LIMIT / 2;
-        let expected = format!("{}\n[... output shortened ...]\n{}", "a".repeat(half), "b".repeat(half));
-        assert_eq!(result, expected);
+        assert!(result.starts_with("[read_output id="));
+        assert!(result.contains("aaa\n[... output shortened ...]\nbbb"));
+        assert!(result.ends_with(&"b".repeat(LIMIT / 2 - 100)));
+        assert!(result.len() <= LIMIT);
     });
 }
 
@@ -197,7 +198,10 @@ fn an_unknown_tool_and_broken_arguments_are_answered_not_raised() {
     let t = start(vec![], json!({}), Some(setup_shout));
     run_paused(async {
         let result = tools::run(&t.app, call("nope", "")).await.unwrap();
-        assert_eq!(result, "Error: Unknown tool 'nope'. The tools are: terminal, shout");
+        assert_eq!(
+            result,
+            "Error: Unknown tool 'nope'. The tools are: terminal, shout, read, glob, grep, write, edit, patch, revert, read_output, memory, execute"
+        );
         let started = t.app.state::<Log>().started.borrow().clone();
         assert_eq!(started, vec![("nope".to_string(), String::new())]);
         assert_eq!(t.app.state::<Log>().ended.borrow()[0].0, Some(false));
@@ -245,7 +249,7 @@ fn schemas_have_the_function_shape() {
     let schemas = tools::schemas(&t.app).unwrap();
     assert_eq!(schemas[0]["function"]["name"], "terminal"); // bundled
     assert_eq!(
-        schemas[1..],
+        schemas[1..2],
         vec![json!({"type": "function", "function": {
             "name": "shout", "description": "The tool shout", "parameters": {"type": "object", "properties": {}}}})]
     );
@@ -270,7 +274,23 @@ fn a_tool_registered_twice_keeps_its_place_and_runs_the_second() {
         .into_iter()
         .map(|tool| tool.name)
         .collect();
-    assert_eq!(names, ["terminal", "shout", "write"]); // the bundled terminal first
+    assert_eq!(
+        names,
+        [
+            "terminal",
+            "shout",
+            "write",
+            "read",
+            "glob",
+            "grep",
+            "edit",
+            "patch",
+            "revert",
+            "read_output",
+            "memory",
+            "execute"
+        ]
+    ); // the bundled terminal first
     let schemas = tools::schemas(&t.app).unwrap();
     assert_eq!(schemas[1]["function"]["description"], "Second");
     assert_eq!(schemas[2]["function"]["name"], "write");

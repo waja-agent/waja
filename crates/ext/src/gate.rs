@@ -32,6 +32,10 @@ use crate::ground::Place;
 use crate::terminal::{self, flag, string};
 use crate::tools::{self, ToolResult};
 
+pub(crate) fn protected(name: &str) -> bool {
+    shell::protected(name).is_some()
+}
+
 /// What is asked for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Approve {
@@ -496,7 +500,26 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     if unrestricted {
         return Ok(());
     }
-    let reason = match (check, judge(approve, tool, args, &place)) {
+    // A Code Mode envelope has no authority. Its children are gated individually.
+    let assessment = if tool != "terminal" && tools::native(app, tool)? {
+        match tool.as_str() {
+            "execute" => return Ok(()),
+            "memory" if args.get("action").and_then(|v| v.as_str()) != Some("list") => Some(Reason::Critical),
+            "revert" if args.contains_key("id") => Some(Reason::Critical),
+            "patch"
+                if string(args, "patch")
+                    .lines()
+                    .any(|line| line.starts_with("*** Delete File:")) =>
+            {
+                Some(Reason::Critical)
+            }
+            "read" | "glob" | "grep" | "read_output" | "memory" | "revert" if approve == Approve::Changes => None,
+            _ => judge(approve, tool, args, &place),
+        }
+    } else {
+        judge(approve, tool, args, &place)
+    };
+    let reason = match (check, assessment) {
         (shell::Check::Deny, _) => {
             refuse(call);
             return Ok(());
@@ -542,7 +565,10 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             return Ok(());
         }
         (_, Some(reason)) => reason,
-        (_, None) if permissions.as_ref().is_some_and(|p| p.always_ask) && !string(args, "command").is_empty() => {
+        (_, None)
+            if permissions.as_ref().is_some_and(|p| p.always_ask)
+                && (tool != "terminal" || !string(args, "command").is_empty()) =>
+        {
             Reason::Every
         }
         (_, None) => {
@@ -553,7 +579,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             return Ok(());
         }
     };
-    if permissions.is_none() && state.allowed.get() && reason != Reason::Secret {
+    if permissions.is_none() && state.allowed.get() && !matches!(reason, Reason::Secret | Reason::Critical) {
         return Ok(());
     }
     let active_mode = || {

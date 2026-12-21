@@ -349,6 +349,9 @@ async fn terminal(app: &App, args: Settings) -> Result<ToolResult> {
             "\n[To wait without restarting this command, call terminal with {{\"session\":{number}}} only.]"
         ));
     }
+    if tools::step().is_none() {
+        result.text = tools::store::display(app, result.text);
+    }
     Ok(result)
 }
 

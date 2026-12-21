@@ -11,7 +11,11 @@ static CODES: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Terminal output as plain text: without control codes, and of a line that was redrawn only its last state.
 pub fn clean(text: &str) -> String {
-    let plain = CODES.replace_all(text, "");
+    let plain = if text.bytes().any(|c| matches!(c,0..=8|11..=12|14..=31|127)) {
+        CODES.replace_all(text, "")
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
     plain
         .split('\n')
         .map(|line| {

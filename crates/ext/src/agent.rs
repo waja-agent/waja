@@ -195,7 +195,7 @@ fn opening(app: &App) -> Result<Message> {
 /// Attaches the sections that are not as the model was told them: after a reload, a resume
 /// elsewhere, a changed file. The system prompt stays as it was sent, so what the provider has
 /// cached of the conversation stays valid.
-fn renew(app: &App) -> Result<()> {
+pub(crate) fn renew(app: &App) -> Result<()> {
     if chat::open_id(app).is_none() {
         return Ok(()); // without a chat nothing is noted, and nothing outlives the process
     }

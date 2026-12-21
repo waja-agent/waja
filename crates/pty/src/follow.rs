@@ -29,8 +29,8 @@ pub const WAIT: Timers = Timers {
     dialog: 2.0,
 };
 pub const POLL: Duration = Duration::from_millis(50);
-/// Characters of output kept.
-pub const LIMIT: usize = 20_000;
+/// Bytes kept in each PTY capture buffer before the tool layer saves and previews output.
+pub const LIMIT: usize = 4 * 1024 * 1024;
 pub const TIMEOUT_HINT: &str =
     "Same session, omit command. Wait by default, background=true to notify on completion, reset=true to kill session.";
 

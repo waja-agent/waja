@@ -12,7 +12,12 @@ use waja_core::App;
 use waja_core::config::Settings;
 use waja_core::hooks::{AsyncPoint, Extras, Plugin, Point, Setup};
 use waja_protocol::StepState as Outcome;
-use waja_util::text::shorten;
+mod execute;
+mod files;
+mod memory;
+mod repair;
+mod snapshot;
+pub(crate) mod store;
 use waja_util::{Error, Result};
 
 /// Characters of a result the model gets; of more, the start and the end.
@@ -149,8 +154,142 @@ pub const RUN: AsyncPoint<Value, String> = AsyncPoint::new("extensions.tools.run
 
 pub const PLUGIN: Plugin = Plugin { id: "tools", setup };
 
-fn setup(_setup: &mut Setup) -> Result<()> {
+fn setup(setup: &mut Setup) -> Result<()> {
+    store::setup(setup);
+    memory::setup(setup);
+    snapshot::setup(setup);
+    setup.after(&LIST_TOOLS, 1, |app, call| {
+        if let Some(list) = call.result.as_mut() {
+            let worker = crate::chat::meta(app).contains_key("parent_chat");
+            for tool in BUILTINS.iter() {
+                if worker && matches!(tool.name.as_str(), "memory" | "revert") {
+                    continue;
+                }
+                if !list.iter().any(|t| t.name == tool.name) {
+                    list.push(tool.clone());
+                }
+            }
+        }
+        Ok(())
+    });
+    setup.after(&TITLE, 1, |_, call| {
+        let (name, args) = &call.args;
+        let key = match name.as_str() {
+            "read" | "edit" | "write" => "path",
+            "grep" | "glob" => "pattern",
+            "revert" | "read_output" => "id",
+            "memory" => "action",
+            "patch" | "execute" => "",
+            _ => return Ok(()),
+        };
+        let detail = args.get(key).and_then(Value::as_str).unwrap_or("");
+        call.result = Some(format!("{name} {detail}").trim_end().to_string());
+        Ok(())
+    });
     Ok(())
+}
+
+fn required<'a>(args: &'a Settings, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Runtime(format!("Expected string for {key}")))
+}
+
+static BUILTINS: std::sync::LazyLock<Vec<Tool>> = std::sync::LazyLock::new(builtins);
+
+fn builtins() -> Vec<Tool> {
+    fn tool(name: &str, description: &str, properties: Value, required: &[&str], run: ToolFn) -> Tool {
+        Tool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            run,
+            parameters: json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
+        }
+    }
+    let s = json!({"type":"string"});
+    let n = json!({"type":"integer","minimum":1});
+    vec![
+        tool(
+            "read",
+            "Read numbered lines of a workspace text file. Offset starts at 1. Loads trusted nested AGENTS.md.",
+            json!({"path":s,"offset":n,"limit":n}),
+            &["path"],
+            |app, args| Box::pin(async move { files::read(app, &args) }),
+        ),
+        tool(
+            "glob",
+            "List workspace files using *, ** or ? under an optional directory.",
+            json!({"pattern":s,"path":s}),
+            &["pattern"],
+            |app, args| Box::pin(files::search(app, args, false)),
+        ),
+        tool(
+            "grep",
+            "Search workspace text with a regex. Optional directory path and include glob.",
+            json!({"pattern":s,"path":s,"include":s}),
+            &["pattern"],
+            |app, args| Box::pin(files::search(app, args, true)),
+        ),
+        tool(
+            "write",
+            "Create a workspace file or replace a file read earlier in this chat. Returns a snapshot id.",
+            json!({"path":s,"content":s}),
+            &["path", "content"],
+            |app, args| Box::pin(async move { files::write(app, &args, false) }),
+        ),
+        tool(
+            "edit",
+            "Replace unique exact text, or all occurrences with replace_all. Returns a snapshot id.",
+            json!({"path":s,"old_text":s,"new_text":s,"replace_all":{"type":"boolean"}}),
+            &["path", "old_text", "new_text"],
+            |app, args| Box::pin(async move { files::write(app, &args, true) }),
+        ),
+        tool(
+            "patch",
+            "Apply *** Begin Patch through *** End Patch. Use *** Add File: path (+lines), *** Update File: path (@@ hunks with space context, -old, +new), or *** Delete File: path. One snapshot.",
+            json!({"patch":s}),
+            &["patch"],
+            |app, args| Box::pin(async move { files::patch(app, required(&args, "patch")?) }),
+        ),
+        tool(
+            "revert",
+            "List snapshots, or undo a native file operation by id if its files are unchanged.",
+            json!({"id":s}),
+            &[],
+            |app, args| Box::pin(async move { snapshot::revert(app, args.get("id").and_then(Value::as_str)) }),
+        ),
+        tool(
+            "read_output",
+            "Retrieve a shortened output from this chat. Zero-based character offset, optional literal query.",
+            json!({"id":s,"offset":{"type":"integer","minimum":0},"limit":n,"query":s}),
+            &["id"],
+            |app, args| Box::pin(async move { store::read(app, &args) }),
+        ),
+        tool(
+            "memory",
+            "List, set or forget user-requested notes across chats. Default project scope. Never store secrets.",
+            json!({"action":{"type":"string","enum":["list","set","forget"]},"scope":{"type":"string","enum":["project","global"]},"key":s,"value":s}),
+            &["action"],
+            |app, args| Box::pin(async move { memory::run(app, &args) }),
+        ),
+        tool(
+            "execute",
+            "Code Mode: run 1-8 named file, read_output or terminal steps in order. Each needs permission. Use {\"$ref\":\"name\"} as a non-shell argument value for earlier result text. Stops on failure. Optional return selects result names.",
+            json!({"steps":{"type":"array","items":{"type":"object","properties":{"as":s,"tool":s,"args":{"type":"object"}},"required":["as","tool","args"],"additionalProperties":false}},"return":{"type":"array","items":s}}),
+            &["steps"],
+            |app, args| Box::pin(execute::run(app, args)),
+        ),
+    ]
+}
+
+/// A third-party replacement of a built-in must not inherit its read-only policy.
+pub(crate) fn native(app: &App, name: &str) -> Result<bool> {
+    let Some(expected) = BUILTINS.iter().find(|t| t.name == name) else {
+        return Ok(false);
+    };
+    Ok(list_tools(app)?
+        .into_iter()
+        .any(|t| t.name == name && std::ptr::fn_addr_eq(t.run, expected.run)))
 }
 
 /// Adds a tool to `list_tools`. One that is already there under the name is replaced in its
@@ -303,26 +442,19 @@ pub(crate) async fn run_recorded(app: &App, call: Value) -> (Result<String>, Out
     (result, outcome.get())
 }
 
-async fn attempt(app: &App, call: &Value, step: &mut Option<Step>) -> Result<ToolResult> {
+async fn attempt(app: &App, call: &Value, step: &mut Option<Step>) -> Result<(ToolResult, bool)> {
     let function = &call["function"];
     let name = function["name"].as_str().unwrap_or_default();
     let tools = list_tools(app)?;
-    if !tools.iter().any(|tool| tool.name == name) {
-        return Err(unknown(name, &tools));
-    }
-    let raw = match &function["arguments"] {
-        Value::Null => "",
-        Value::String(text) => text,
-        _ => return Err(Error::Runtime("The arguments are not a JSON string".into())),
-    };
-    let args = match serde_json::from_str::<Value>(if raw.is_empty() { "{}" } else { raw })? {
-        Value::Object(args) => args,
-        _ => return Err(Error::Runtime("The arguments are not a JSON object".into())),
-    };
+    let tool = repair::find(&tools, name)?;
+    let (args, changed) = repair::arguments(tool, &function["arguments"])?;
+    let repaired = changed || name != tool.name;
+    let name = &tool.name;
     let text = title(app, name, &args)?;
     let started = start(app, &text, name)?;
     *step = Some(started.clone());
-    CURRENT.scope(started, invoke(app, name, args)).await
+    let result = CURRENT.scope(started, invoke(app, name, args)).await?;
+    Ok((result, repaired))
 }
 
 async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<String> {
@@ -338,8 +470,9 @@ async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<Str
             start(app, if name.is_empty() { "?" } else { name }, "")?
         }
     };
+    let repaired = matches!(&result, Ok((_, true)));
     let (text, ok) = match result {
-        Ok(result) => {
+        Ok((result, _)) => {
             step.unsuccessful.set(match result.prevented {
                 Some(Prevention::Skipped) => Outcome::Skipped,
                 Some(Prevention::Blocked) => Outcome::Blocked,
@@ -358,8 +491,19 @@ async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<Str
         }
         Err(error) => (format!("Error: {error}"), Some(false)),
     };
+    // Keep raw capture offsets and Code Mode references independent of repair feedback.
+    let mut text = store::display(app, text);
+    if repaired && self::step().is_none() {
+        let notice = format!(
+            "[Normalized tool call to {}. Use its declared schema next time.]\n",
+            step.tool
+        );
+        if text.chars().count() + notice.len() <= LIMIT {
+            text.insert_str(0, &notice);
+        }
+    }
     *step.output.borrow_mut() = text.clone();
     finish(app, &step, ok)?;
     outcome.set(step.outcome());
-    Ok(shorten(&text, LIMIT))
+    Ok(text)
 }

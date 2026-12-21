@@ -9,8 +9,15 @@ use waja_util::{Error, Result};
 
 use super::section;
 
+fn agilis(provider: &str, model: &str) -> bool {
+    provider.eq_ignore_ascii_case("litellm") && model.eq_ignore_ascii_case("agilis-1")
+}
+
 fn automatic(provider: &str, model: &str) -> Option<&'static str> {
     let id = model.to_ascii_lowercase();
+    if agilis(provider, model) {
+        return Some("qwen");
+    }
     if id.contains("gpt-astra-latest") {
         return Some("gpt-astra-6.3");
     }
@@ -87,6 +94,9 @@ pub(super) fn guidance(app: &App, provider: &str, model: &str, tools: &[Value]) 
         return Ok(String::new());
     }
     let mut text = config::prompt(app, &path)?;
+    if name == "qwen" && agilis(provider, model) {
+        text.push_str("\nFor agilis-1 (Qwen4 via LiteLLM), use native function calls with one JSON object per call. Keep reasoning private. Wait for tool results before reporting success.");
+    }
     if name == "meta-ember" {
         text.push_str("\n\n");
         text.push_str(&config::prompt(app, "models/meta")?);
@@ -140,5 +150,7 @@ mod tests {
         assert_eq!(automatic("moonshot", "k3.1-pro"), Some("kimi"));
         assert_eq!(automatic("ollama", "my-model"), Some("local"));
         assert_eq!(automatic("test", "unknown"), None);
+        assert_eq!(automatic("LiteLLM", "agilis-1"), Some("qwen"));
+        assert_eq!(automatic("other", "agilis-1"), None);
     }
 }

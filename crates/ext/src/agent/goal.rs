@@ -234,6 +234,7 @@ impl Goal {
 
     async fn judge(&self, app: &App, draft: &str, limit: u64) -> Result<Option<Verdict>> {
         let mut instructions = config::prompt(app, "goal/judge")?;
+        instructions.push_str("\nA read_output id identifies clipped evidence. If the missing part matters, return continue and have the working agent request the relevant range or query by id. You cannot call tools.");
         let jobs = terminal::background(app);
         let all = messages(app);
         let mut room = limit.min(64_000);

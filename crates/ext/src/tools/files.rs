@@ -1,0 +1,380 @@
+//! Bounded operations on regular workspace text files. Never follow a link.
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fs;
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+
+use super::{
+    ToolResult, required,
+    snapshot::{self, Change},
+};
+use crate::{context, gate};
+use regex_lite::Regex;
+use waja_core::{App, config::Settings, kernel};
+use waja_util::{Error, Result, hash::sha256_hex};
+
+const FILE_LIMIT: usize = 1024 * 1024;
+#[derive(Default)]
+pub(super) struct Seen(pub RefCell<HashMap<PathBuf, String>>);
+
+fn invalid() -> Error {
+    Error::Runtime("Expected a regular, unprotected file inside the workspace".into())
+}
+
+fn protected(name: &str) -> bool {
+    name.starts_with('.')
+        || name.eq_ignore_ascii_case("credentials")
+        || name.chars().any(char::is_control)
+        || gate::protected(name)
+}
+
+pub(super) fn resolve(app: &App, name: &Path) -> Result<PathBuf> {
+    let root = app.cwd().canonicalize()?;
+    let path = if name.is_absolute() {
+        name.strip_prefix(&root)
+            .or_else(|_| name.strip_prefix(app.cwd()))
+            .map_err(|_| invalid())?
+    } else {
+        name
+    };
+    let mut at = root;
+    for part in path.components() {
+        if part == Component::CurDir {
+            continue;
+        }
+        let Component::Normal(part) = part else {
+            return Err(invalid());
+        };
+        if protected(part.to_str().ok_or_else(invalid)?) {
+            return Err(invalid());
+        }
+        at.push(part);
+        match at.symlink_metadata() {
+            Ok(m) if !m.is_dir() && (!m.is_file() || m.nlink() != 1) => return Err(invalid()),
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if at.starts_with(app.home().canonicalize().unwrap_or_else(|_| app.home().to_owned())) {
+        return Err(invalid());
+    }
+    Ok(at)
+}
+
+pub(super) fn check(text: &str) -> Result<()> {
+    if text.len() > FILE_LIMIT || text.contains('\0') {
+        return Err(Error::Runtime("Expected UTF-8 text up to 1 MiB".into()));
+    }
+    Ok(())
+}
+
+pub(super) fn load(path: &Path) -> Result<Option<String>> {
+    match path.symlink_metadata() {
+        Ok(m) if !m.is_file() || m.nlink() != 1 || m.len() > FILE_LIMIT as u64 => return Err(invalid()),
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let mut text = String::new();
+    fs::File::open(path)?
+        .take(FILE_LIMIT as u64 + 1)
+        .read_to_string(&mut text)?;
+    check(&text)?;
+    Ok(Some(text))
+}
+
+fn existing(path: &Path) -> Result<String> {
+    load(path)?.ok_or_else(|| Error::Lookup(format!("Missing file {}", path.display())))
+}
+
+pub(super) fn read(app: &App, args: &Settings) -> Result<ToolResult> {
+    let path = resolve(app, Path::new(required(args, "path")?))?;
+    let text = existing(&path)?;
+    let start = args
+        .get("offset")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1)
+        .saturating_sub(1) as usize;
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(2000)
+        .clamp(1, 10000) as usize;
+    let total = text.lines().count();
+    if start >= total && start != 0 {
+        return Err(Error::Runtime(format!("File has {total} lines")));
+    }
+    let mut output = vec![format!("[{} lines in {}]", total, path.display())];
+    for (i, line) in text.lines().enumerate().skip(start).take(limit) {
+        output.push(format!("{}: {line}", i + 1));
+    }
+    if start + limit < total {
+        output.push(format!("[Continue at offset {}]", start + limit + 1));
+    }
+    context::visited(app, &path)?;
+    app.state::<Seen>()
+        .0
+        .borrow_mut()
+        .insert(path, sha256_hex(text.as_bytes()));
+    Ok(ToolResult::text(output.join("\n")))
+}
+
+pub(super) fn write(app: &App, args: &Settings, edit: bool) -> Result<ToolResult> {
+    let path = resolve(app, Path::new(required(args, "path")?))?;
+    let before = load(&path)?;
+    let after = if edit {
+        let old = required(args, "old_text")?;
+        let new = required(args, "new_text")?;
+        let all = args.get("replace_all").and_then(|v| v.as_bool()).unwrap_or(false);
+        let Some(text) = &before else {
+            return Err(invalid());
+        };
+        if old.is_empty() || !text.contains(old) || !all && text.matches(old).count() != 1 {
+            return Err(Error::Runtime(
+                "Expected a unique nonempty match. Read the file or specify replace_all.".into(),
+            ));
+        }
+        let count = if all { text.matches(old).count() } else { 1 };
+        if new.len().saturating_mul(count) > FILE_LIMIT {
+            return Err(invalid());
+        }
+        text.replacen(old, new, count)
+    } else {
+        if let Some(text) = &before
+            && app.state::<Seen>().0.borrow().get(&path) != Some(&sha256_hex(text.as_bytes()))
+        {
+            return Err(Error::Runtime("Read the current file before overwriting it".into()));
+        }
+        required(args, "content")?.to_owned()
+    };
+    snapshot::apply(
+        app,
+        vec![Change {
+            path,
+            before,
+            after: Some(after),
+        }],
+    )
+}
+
+fn glob(pattern: &str) -> Result<Regex> {
+    let mut re = String::from("^");
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' if chars.next_if_eq(&'*').is_some() => {
+                re.push_str(if chars.next_if_eq(&'/').is_some() {
+                    "(.*/)?"
+                } else {
+                    ".*"
+                });
+            }
+            '*' => re.push_str("[^/]*"),
+            '?' => re.push_str("[^/]"),
+            c => {
+                if ".+()[]{}|^$\\".contains(c) {
+                    re.push('\\');
+                }
+                re.push(c);
+            }
+        }
+    }
+    re.push('$');
+    regex(&re)
+}
+
+fn regex(pattern: &str) -> Result<Regex> {
+    if pattern.len() > 2048 {
+        return Err(Error::Runtime("Pattern too long".into()));
+    }
+    Regex::new(pattern).map_err(|e| Error::Runtime(e.to_string()))
+}
+
+pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<ToolResult> {
+    let base = resolve(app, Path::new(args.get("path").and_then(|v| v.as_str()).unwrap_or(".")))?;
+    let root = app.cwd().canonicalize()?;
+    let pattern = required(&args, "pattern")?;
+    let filter = if grep {
+        args.get("include").and_then(|v| v.as_str()).unwrap_or("**")
+    } else {
+        pattern
+    };
+    let paths = glob(filter)?;
+    let query = if grep { Some(regex(pattern)?) } else { None };
+    let cancel = kernel::cancel(app);
+    let home = app.home().canonicalize().unwrap_or_else(|_| app.home().to_owned());
+    let mut dirs = vec![base.clone()];
+    let mut output = Vec::new();
+    let mut visited = 0;
+    let mut bytes = 0;
+    let mut size = 0;
+    'walk: while let Some(dir) = dirs.pop() {
+        if dir.canonicalize().as_ref().ok() != Some(&dir) {
+            continue;
+        }
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if dir == base => return Err(e.into()),
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited % 64 == 0 {
+                tokio::task::yield_now().await;
+            }
+            if cancel.is_cancelled() {
+                return Err(Error::Interrupted { partial: None });
+            }
+            if visited > 20000 || bytes >= 32 * FILE_LIMIT || output.len() >= 1000 || size >= FILE_LIMIT {
+                output.push("[Search limit reached. Narrow path or pattern.]".to_string());
+                break 'walk;
+            }
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if protected(name) || path.starts_with(&home) {
+                continue;
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                if !matches!(name, "target" | "node_modules") {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            if !kind.is_file()
+                || !paths.is_match(if grep && !filter.contains('/') {
+                    name
+                } else {
+                    path.strip_prefix(&base).unwrap().to_str().unwrap()
+                })
+            {
+                continue;
+            }
+            let relative = path.strip_prefix(&root).unwrap().display();
+            if let Some(re) = &query {
+                if path.canonicalize().as_ref().ok() != Some(&path) {
+                    continue;
+                }
+                let Ok(Some(text)) = load(&path) else {
+                    continue;
+                };
+                bytes += text.len();
+                if text.len() > 64 * 1024 {
+                    tokio::task::yield_now().await;
+                }
+                for (i, line) in text.lines().enumerate() {
+                    if re.is_match(line) {
+                        let item = format!("{relative}:{}:{line}", i + 1);
+                        size += item.len();
+                        output.push(item);
+                        if output.len() >= 1000 || size >= FILE_LIMIT {
+                            output.push("[Search limit reached]".into());
+                            break 'walk;
+                        }
+                    }
+                }
+            } else {
+                output.push(relative.to_string());
+            }
+        }
+    }
+    output.sort();
+    if output.is_empty() {
+        output.push("No matches".into());
+    }
+    Ok(ToolResult::text(output.join("\n")))
+}
+
+fn malformed() -> Error {
+    Error::Runtime("Invalid patch or ambiguous hunk. Use exact lines and unique context.".into())
+}
+
+/// Match complete lines, preserving the original line endings and final newline.
+fn update(text: &str, body: &[&str]) -> Result<String> {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut result: Vec<_> = text.lines().collect();
+    let mut from = 0;
+    let mut i = 0;
+    if body.is_empty() {
+        return Err(malformed());
+    }
+    while i < body.len() {
+        if !body[i].starts_with("@@") {
+            return Err(malformed());
+        }
+        i += 1;
+        let mut old = vec![];
+        let mut new = vec![];
+        while i < body.len() && !body[i].starts_with("@@") {
+            let line = body[i];
+            let value = line.get(1..).ok_or_else(malformed)?;
+            match line.as_bytes()[0] {
+                b' ' => {
+                    old.push(value);
+                    new.push(value);
+                }
+                b'-' => old.push(value),
+                b'+' => new.push(value),
+                _ => return Err(malformed()),
+            }
+            i += 1;
+        }
+        if old.is_empty() {
+            return Err(malformed());
+        }
+        let mut hits = result[from..].windows(old.len()).enumerate().filter(|(_, w)| *w == old);
+        let at = from + hits.next().ok_or_else(malformed)?.0;
+        if hits.next().is_some() {
+            return Err(malformed());
+        }
+        from = at + new.len();
+        result.splice(at..at + old.len(), new);
+    }
+    let mut changed = result.join(newline);
+    if text.ends_with('\n') && !result.is_empty() {
+        changed.push_str(newline);
+    }
+    Ok(changed)
+}
+
+pub(super) fn patch(app: &App, patch: &str) -> Result<ToolResult> {
+    check(patch)?;
+    let mut lines = patch.lines();
+    if lines.next() != Some("*** Begin Patch") || lines.next_back() != Some("*** End Patch") {
+        return Err(malformed());
+    }
+    let mut lines = lines.peekable();
+    let mut changes = vec![];
+    while let Some(header) = lines.next() {
+        let (action, name) = header.split_once(": ").ok_or_else(malformed)?;
+        if name.trim().is_empty() || changes.len() >= 16 {
+            return Err(malformed());
+        }
+        let path = resolve(app, Path::new(name))?;
+        let before = load(&path)?;
+        let mut body = vec![];
+        while lines.peek().is_some_and(|line| !line.starts_with("*** ")) {
+            body.push(lines.next().unwrap());
+        }
+        let after = match (action, &before) {
+            ("*** Add File", None) => {
+                let mut content = String::new();
+                for line in body {
+                    content.push_str(line.strip_prefix('+').ok_or_else(malformed)?);
+                    content.push('\n');
+                }
+                Some(content)
+            }
+            ("*** Delete File", Some(_)) if body.is_empty() => None,
+            ("*** Update File", Some(text)) => Some(update(text, &body)?),
+            _ => return Err(malformed()),
+        };
+        changes.push(Change { path, before, after });
+    }
+    snapshot::apply(app, changes)
+}

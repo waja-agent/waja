@@ -102,7 +102,7 @@ pub async fn ended(app: &App) -> Result<Vec<String>> {
                     .await
                     .map(|followed| terminal::told(&session, followed).text)
                     .unwrap_or_default();
-                texts.push(finished(number, &text));
+                texts.push(finished(number, &crate::tools::store::display(app, text)));
             }
         }
     }

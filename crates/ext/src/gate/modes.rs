@@ -115,6 +115,13 @@ async fn evaluate(app: &App, q: Question, p: &Permissions, automatic: bool, refu
         if p.mode == Mode::Bypass || (!automatic && state.allowed.get()) {
             return Ok(Allow::Once);
         }
+        if p.mode == Mode::AcceptEdits
+            && q.reason == Reason::Change
+            && matches!(q.tool.as_str(), "write" | "edit" | "patch")
+            && crate::tools::native(app, &q.tool)?
+        {
+            return Ok(Allow::Once);
+        }
         if terminal
             && q.reason == Reason::Change
             && !background

@@ -141,6 +141,31 @@ The [mode menu](ui/shots/window-modes-light.png) next to **+** also opens the te
 - **Plan** asks for a plan and limits tools to team delegation. Workers inherit the same restriction.
 - **Goal** checks a proposed final answer against the objective, visible conversation and tool results. The same model reviews it in a separate request with no tools. Only the accepted answer or a pause reason is published. Each review adds model usage, recorded as `review`. The team leader owns the goal. Workers retain their own existing reviews.
 
+### Workspace tools
+
+Waja adapts the file tools, output storage, input repair, nested instructions, snapshots, home memory and Code Mode from [OpenCode core at 622abd710d](https://github.com/anomalyco/opencode/tree/622abd710d350b5180817f44bcb9618d4a52ed0b/packages/core/src). The [tool schemas](crates/ext/src/tools.rs) are part of each model request when tools are enabled.
+
+- **Read and search** with `read`, `glob` and `grep`. Paths are relative to the working folder or absolute inside it. `read` numbers lines from 1. Use `offset` and `limit` to page. `glob` understands `*`, `?` and `**`. `grep` takes a regular expression and an optional `include` glob. Search skips hidden paths, links, protected names, `node_modules` and `target`, with limits of 20,000 entries, 32 MiB of text and 1,000 results.
+- **Follow nested instructions.** After a successful `read`, Waja checks the file's parent directories up to the working folder. It includes personal instructions and each trusted directory's `.waja/AGENTS.md` and `AGENTS.md` for that subtree, up to 512 KiB in total. To trust a nested directory, run `waja trust only <absolute-folder>` from inside it. Waja remembers the directories in that chat, checks trust again, and sends changed sections. Shell commands do not trigger discovery.
+- **Change files** with `write`, `edit` or `patch`. The file tools handle regular UTF-8 text up to 1 MiB. Read the current version before overwriting an existing file with `write`. For `edit`, supply unique `old_text` and `new_text`, or specify `replace_all`. Use `*** Begin Patch`, `*** Add File: path`, `*** Update File: path` with exact `@@` hunks, `*** Delete File: path` and `*** End Patch` for up to 16 files.
+- **Undo file contents.** Each successful change returns a snapshot ID. In a terminal session use `/revert` to list recent snapshots and `/revert <id>` to restore one. The model can use `revert` under the active permissions. Waja checks all affected files for later changes first. Undo creates a new snapshot. This covers native file operations in the same chat and workspace. Shell effects, file metadata, directories and chat history are outside the snapshot.
+- **Recover long results.** Results above 20,000 characters, 2,000 lines or 50 KiB include a preview and a private ID when storage succeeds. Use `read_output` with `id`, zero-based character `offset`, `limit` or a literal `query`. The Goal reviewer can ask the agent to retrieve missing evidence. Captures over 4 MiB can lose the middle. Saved chats keep up to 32 recent captures. Access expires after seven days and the next save clears expired files. Unsaved sessions use temporary storage. Avoid printing secrets. Common credential dumps are withheld, but filtering cannot recognize all secrets.
+- **Repair input before approval.** Waja accepts unambiguous aliases such as `Bash` and `read_file`, double-encoded JSON, and string forms of booleans and integers. It uses the normalized call for the step, approval and execution. Conflicting aliases and unsupported shell working directories fail without running the command.
+- **Remember explicit notes.** In a terminal session use `/memory set language Thai`, `/memory list` and `/memory forget language`. Add `global` before the action to share a note across workspaces. Project scope uses the canonical working folder. Waja stores notes in plain JSON under `WAJA_HOME/memory` and includes them in future prompts, up to 8 KiB per scope. Only save information suitable for the selected model provider. The `memory` tool exposes the same actions. A note grants no permissions.
+- **Code Mode** uses `execute` to run up to eight ordered calls in one model request. Each child has its own permission check. A failed, blocked or unfinished step stops the sequence. Earlier successful changes remain. Reference a prior result with `{"$ref":"name"}` in a non-terminal argument. The interpreter accepts JSON only, with no embedded JavaScript or recursive `execute`.
+
+For example, when the glob finds a single file, this program returns its first 20 lines.
+
+```json
+{
+  "steps": [
+    {"as": "file", "tool": "glob", "args": {"pattern": "src/**/main.rs"}},
+    {"as": "source", "tool": "read", "args": {"path": {"$ref": "file"}, "limit": 20}}
+  ],
+  "return": ["source"]
+}
+```
+
 ### Goal verification
 
 Choose **Goal** for the request, or run `/goal <objective>` in a terminal session. The reviewer may accept the result, identify a missing step, report a blocker, pause or wait for a specific background terminal. Waja checks that the terminal exists. Every new action goes through the usual permissions. The model can still misjudge evidence, especially if a long result was clipped or the necessary information is in an image. The reviewer sees text, not binary attachments.
@@ -164,6 +189,8 @@ Waja adds guidance for the selected model to the outgoing system message. Switch
 ```
 
 [Profiles](assets/prompts/models) include `gpt`, `gpt-6.2`, `gpt-astra`, `gpt-astra-6.3`, `anthropic`, `kimi`, `meta`, `meta-ember`, `trinity`, `gemini`, `qwen` and `local`. Muse Ember gets both Meta files. Override a profile in `prompts/models/<profile>.md` under a trusted config root. Use `none` to disable guidance for one model.
+
+LiteLLM deployment `agilis-1` automatically uses the `qwen` profile with Qwen4 guidance. Set `"provider": "litellm"` and `"model": "agilis-1"`. The model ID sent to the proxy remains `agilis-1`. With a custom system prompt, opt in through `"model_profiles": {"litellm/agilis-1": "qwen"}`.
 
 Manual and automatic compaction use the [handoff template](assets/prompts/compaction.md). The summary covers the objective, requirements, decisions, completed, active and blocked work, next actions, files and important context. Keep the headings in order when customizing it. Waja retries a malformed handoff once, then fails without overwriting the earlier checkpoint. Running background terminal IDs come from Waja when it builds the next request. Older saved summaries remain readable.
 
