@@ -37,7 +37,7 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && ca
 
 ## Mac app
 
-Download the macOS arm64 DMG and its SHA256SUMS file from [GitHub Releases](https://github.com/waja-agent/waja/releases/latest). Verify the download with `shasum -a 256 -c SHA256SUMS` in the download folder. Open the image and drag Waja into Applications. The v0.2.1 build is ad hoc signed and has no Apple notarization. macOS may prevent it from opening.
+Download the macOS arm64 DMG and its SHA256SUMS file from [GitHub Releases](https://github.com/waja-agent/waja/releases/latest). Verify the download with `shasum -a 256 -c SHA256SUMS` in the download folder. Open the image and drag Waja into Applications. The v0.2.2 build is ad hoc signed and has no Apple notarization. macOS may prevent it from opening.
 
 Click the version at the bottom of the sidebar or in **Settings** to open **About Waja**. The Mac app checks public GitHub Releases at launch and every 12 hours. You can also choose **Check for Updates** or read **What’s New**.
 
@@ -461,7 +461,13 @@ Reads that run without a question can still start programs or show more than you
 | :---: | :---: |
 | [@MCode-Team](https://github.com/MCode-Team) | [@bunjamat](https://github.com/bunjamat) |
 
-<!-- Add Founder, UI/UX Designers, Testers and Community Contributors as members are credited. Use GitHub avatar IDs and profile links, and keep email addresses private. -->
+### Community Contributors
+
+| [<img src="https://avatars.githubusercontent.com/u/60727227?s=128" width="64" height="64" alt="xPocKDenGx">](https://github.com/xPocKDenGx) |
+| :---: |
+| [@xPocKDenGx](https://github.com/xPocKDenGx) |
+
+<!-- Add Founder, UI/UX Designers and Testers as members are credited. Use GitHub avatar IDs and profile links, and keep email addresses private. -->
 
 [View commit contributors on GitHub](https://github.com/waja-agent/waja/graphs/contributors)
 
