@@ -2,12 +2,10 @@
 //! credentials and approve calls. Only a successful, explicit legacy handoff
 //! before dispatch may cause a client to perform the request itself.
 use super::*;
+use crate::tools::ipc::{check, peer, receive, send_frame};
 use crate::tools::javascript::receipt::{self, Receipt};
 use std::{cell::Cell, fs, os::unix::fs::MetadataExt, path::PathBuf, time::Instant};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
-};
+use tokio::net::{UnixListener, UnixStream};
 use waja_core::Boot;
 use waja_util::{FileLock, child::start_mcp_host, posix::effective_uid};
 
@@ -70,38 +68,6 @@ fn directory(app: &App) -> Result<PathBuf> {
     ]);
     Ok(Path::new("/tmp").join(format!("waja-mcp-{}", &sha256_hex(&serde_json::to_vec(&key)?)[..32])))
 }
-fn check(dir: &Path) -> Result<()> {
-    let meta = fs::symlink_metadata(dir)?;
-    if !meta.is_dir() || meta.uid() != effective_uid() || meta.mode() & 0o077 != 0 {
-        return Err(err("Unsafe MCP socket directory"));
-    }
-    Ok(())
-}
-fn peer(stream: &UnixStream) -> Result<()> {
-    if stream.peer_cred()?.uid() != effective_uid() {
-        return Err(err("MCP peer owner mismatch"));
-    }
-    Ok(())
-}
-const MAX_FRAME: usize = 4 * 1024 * 1024;
-async fn send_frame(stream: &mut UnixStream, item: &impl serde::Serialize) -> Result<()> {
-    let data = serde_json::to_vec(item)?;
-    if data.len() > MAX_FRAME {
-        return Err(err("MCP pool frame too large"));
-    }
-    stream.write_u32(data.len() as u32).await?;
-    stream.write_all(&data).await?;
-    Ok(())
-}
-async fn receive<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T> {
-    let len = stream.read_u32().await? as usize;
-    if len > MAX_FRAME {
-        return Err(err("MCP pool frame too large"));
-    }
-    let mut bytes = vec![0; len];
-    stream.read_exact(&mut bytes).await?;
-    Ok(serde_json::from_slice(&bytes)?)
-}
 async fn open(app: &App, start: bool) -> Result<Option<UnixStream>> {
     let dir = directory(app)?;
     let socket = dir.join("host");
@@ -143,9 +109,10 @@ async fn roundtrip(app: &App, request: Request, start: bool) -> Result<Option<Va
         return Ok(None);
     };
     send_frame(&mut stream, &request).await?;
-    let reply: Reply = receive(&mut stream)
-        .await
-        .map_err(|_| err("MCP pool connection lost. Check the operation before retrying."))?;
+    let reply: Reply = receive(&mut stream).await.map_err(|_| {
+        receipt::disconnected();
+        err("MCP pool connection lost. Check the operation before retrying.")
+    })?;
     match reply {
         Reply::Value(v) => Ok(Some(v)),
         Reply::Private => Ok(None),

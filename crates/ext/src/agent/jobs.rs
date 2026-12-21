@@ -46,10 +46,16 @@ pub(super) fn setup(setup: &mut Setup) {
         waja_core::commands::Command {
             name: "jobs",
             description: "Show terminal and worker status from the current runtime and checkpoint",
-            options: &[],
+            options: &[(
+                "resolve",
+                "Record an externally verified result for an interrupted call",
+            )],
             aliases: &[],
-            run: |app, _| {
+            run: |app, args| {
                 Box::pin(async move {
+                    if let Some(input) = args.strip_prefix("resolve ") {
+                        return crate::tools::resolve_job(app, input);
+                    }
                     let note = super::compaction::jobs(app)
                         .notice()
                         .unwrap_or_else(|| "No background jobs.".to_owned());
@@ -147,6 +153,22 @@ impl Jobs {
             if terminals.len() == LIMIT {
                 break;
             }
+        }
+        for s in terminal::host::sessions(app).into_iter().filter(|s| s.background) {
+            if terminals.len() >= LIMIT {
+                break;
+            }
+            terminals.push(Job {
+                id: s.job,
+                session: Some(s.number),
+                role: None,
+                chat_id: None,
+                status: if s.running {
+                    Status::Running
+                } else {
+                    Status::ResultPending
+                },
+            });
         }
         let mut workers = app.state::<Registry>().0.borrow().clone();
         // Job files are authoritative across CLI restarts. Do not mark a

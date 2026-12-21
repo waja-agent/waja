@@ -2,6 +2,7 @@
 //! its own. A command that runs long or asks something does not hang the agent: control goes back
 //! with what was printed so far, and the agent waits on, types an answer or resets the session.
 
+pub mod host;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -49,6 +50,7 @@ pub(crate) struct Session {
     pub(crate) started: Cell<bool>,
     /// A foreground command yielded control and its final status is still due.
     waiting: Cell<bool>,
+    dialog: Cell<bool>,
     /// Survives waits, including an exact repeat delivered as a wait.
     storage_scan: Cell<bool>,
     /// Whether the agent was promised a message when what runs here ends.
@@ -148,6 +150,12 @@ pub fn set_times(app: &App, run: Timers, wait: Timers) {
 /// to: the one that what is in front in its session is in, the shell or a program, or that a new
 /// session starts in. `None` when nobody can tell.
 pub(crate) fn folder(app: &App, args: &Settings) -> Option<PathBuf> {
+    if !flag(args, "reset") && host::enabled(app).ok()? {
+        return host::folder(app, number(args).ok()?);
+    }
+    folder_local(app, args)
+}
+fn folder_local(app: &App, args: &Settings) -> Option<PathBuf> {
     let state = app.state::<State>();
     let found = number(args)
         .ok()
@@ -177,6 +185,7 @@ pub(crate) fn run_times(app: &App) -> Timers {
 /// call is outstanding, even if its process exited between model requests.
 pub fn can_wait(app: &App) -> bool {
     sessions(app).iter().any(|(_, session)| session.result_due())
+        || host::sessions(app).iter().any(|s| s.waiting || s.background)
 }
 
 /// The sessions in which a command runs.
@@ -188,6 +197,7 @@ pub fn running(app: &App) -> Vec<i64> {
     all.into_iter()
         .filter(|(_, session)| session.started.get() && session.shell.busy() && session.shell.exited().is_none())
         .map(|(number, _)| number)
+        .chain(host::sessions(app).into_iter().filter(|s| s.running).map(|s| s.number))
         .collect()
 }
 
@@ -197,6 +207,12 @@ pub fn background(app: &App) -> Vec<i64> {
         .into_iter()
         .filter(|(_, session)| session.background.get())
         .map(|(number, _)| number)
+        .chain(
+            host::sessions(app)
+                .into_iter()
+                .filter(|s| s.background)
+                .map(|s| s.number),
+        )
         .collect()
 }
 
@@ -219,6 +235,14 @@ pub fn listing(app: &App) -> Vec<String> {
             text.chars().take(SHOWN).collect::<String>() + "…"
         };
         rows.push(format!("{number:<3} {flag:<3} {took:<9} {command}"));
+    }
+    for s in host::sessions(app)
+        .into_iter()
+        .filter(|s| s.running || s.waiting || s.background)
+    {
+        let flag = if s.background { "Y" } else { "N" };
+        let took = span((app.now() - s.since).max(0) as f64);
+        rows.push(format!("{:<3} {flag:<3} {took:<9} [interactive terminal]", s.number));
     }
     if !rows.is_empty() {
         rows.insert(0, HEAD.to_string());
@@ -270,7 +294,7 @@ fn number(args: &Settings) -> Result<i64> {
 }
 
 fn run(app: &App, args: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
-    Box::pin(terminal(app, args))
+    Box::pin(terminal(app, args, false))
 }
 
 /// A new session: a bash in the working folder with the App's environment.
@@ -287,6 +311,7 @@ fn create(app: &App) -> Result<Session> {
         turn: Mutex::new(()),
         started: Cell::new(false),
         waiting: Cell::new(false),
+        dialog: Cell::new(false),
         storage_scan: Cell::new(false),
         background: Cell::new(false),
         job_id: RefCell::new(String::new()),
@@ -316,9 +341,9 @@ pub(crate) async fn job_command(app: &App, args: Settings) -> Result<ToolResult>
         dialog: 600.0,
     };
     set_times(app, timers, timers);
-    terminal(app, args).await
+    terminal(app, args, false).await
 }
-async fn terminal(app: &App, args: Settings) -> Result<ToolResult> {
+async fn terminal(app: &App, args: Settings, hosted: bool) -> Result<ToolResult> {
     let number = number(&args)?;
     let reset = flag(&args, "reset");
     let background = flag(&args, "background");
@@ -369,12 +394,18 @@ async fn terminal(app: &App, args: Settings) -> Result<ToolResult> {
             .text
             .push_str("\n[Waited for the previous command. It was not started again.]");
     }
-    if result.ok.is_none() && session.waiting.get() {
+    if hosted && session.dialog.get() && result.ok.is_none() {
+        result.text.push_str(&format!("\n[Session {number} is awaiting input. Report the prompt and stop unless the user supplied an answer. Use only session and input to answer it.]"));
+    } else if result.ok.is_none() && session.waiting.get() {
         result.text.push_str(&format!(
             "\n[To wait without restarting this command, call terminal with {{\"session\":{number}}} only.]"
         ));
     }
-    if tools::step().is_none() {
+    if hosted && result.ok.is_none() && session.background.get() {
+        result.text.push_str(&format!("\n[Terminal session {number} started. Report the launch now. For a later status check use tools.terminal({{session:{number}}}). No Code Mode job ID or read_output ID was issued.]"));
+    }
+    // The connected client owns output storage and the read_output ID.
+    if !hosted && tools::step().is_none() {
         result.text = tools::store::display(app, result.text);
     }
     Ok(result)
@@ -475,6 +506,7 @@ async fn interrupted(shell: &Shell) -> Result<ToolResult> {
 /// Both foreground waits and background notifications consume the same status.
 /// Trust the prompt exit code only for the gate's validated storage wrapper.
 pub(crate) fn told(session: &Session, followed: Followed) -> ToolResult {
+    session.dialog.set(followed.dialog);
     let mut text = followed.text;
     if session.storage_scan.get() {
         gate::hide_protected_totals(&mut text);
@@ -518,10 +550,14 @@ fn terminals(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
         }
         let (verb, which) = args.split_once(' ').unwrap_or((&args, ""));
         let which = which.trim();
-        let ended: Vec<i64> = running(app)
+        let remote = host::sessions(app);
+        let mut ended: Vec<i64> = running(app)
             .into_iter()
+            .chain(remote.iter().map(|s| s.number))
             .filter(|number| which == "all" || which == number.to_string())
             .collect();
+        ended.sort();
+        ended.dedup();
         if verb == "kill" && which == "all" && ended.is_empty() {
             return ui::write(app, "No running terminals");
         }
@@ -529,6 +565,9 @@ fn terminals(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             return Err(Error::Runtime(NO_SESSION.into()));
         }
         let state = app.state::<State>();
+        for s in remote.into_iter().filter(|s| ended.contains(&s.number)) {
+            host::kill(app, s.number).await?;
+        }
         let closing: Vec<Rc<Session>> = {
             let mut sessions = state.sessions.borrow_mut();
             ended.iter().filter_map(|number| sessions.remove(number)).collect()

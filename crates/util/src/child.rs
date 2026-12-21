@@ -67,9 +67,17 @@ impl Pipe {
 /// Start a home-scoped service independently of this terminal and its signals.
 /// Reap it if this client outlives it. No client credentials are inherited.
 pub fn start_mcp_host(program: &Path, home: &Path) -> Result<()> {
+    start_service(program, home, home, &["--mcp-pool-host"])
+}
+
+pub fn start_terminal_host(program: &Path, home: &Path, cwd: &Path, scope: &str) -> Result<()> {
+    start_service(program, home, cwd, &["--terminal-host", scope])
+}
+
+fn start_service(program: &Path, home: &Path, cwd: &Path, args: &[&str]) -> Result<()> {
     let mut child = Command::new(program)
-        .arg("--mcp-pool-host")
-        .current_dir(home)
+        .args(args)
+        .current_dir(cwd)
         .process_group(0)
         .env_clear()
         .env("WAJA_HOME", home)

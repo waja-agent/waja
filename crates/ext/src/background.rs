@@ -106,6 +106,9 @@ pub async fn ended(app: &App) -> Result<Vec<String>> {
             }
         }
     }
+    for (number, text) in terminal::host::ended(app).await? {
+        texts.push(finished(number, &crate::tools::store::display(app, text)));
+    }
     Ok(texts)
 }
 

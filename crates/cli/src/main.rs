@@ -105,6 +105,13 @@ async fn run(process: Process) -> i32 {
         clock: Rc::new(time::now_unix),
         interrupts: Some(interrupts),
     };
+    if matches!(boot.argv.as_slice(),[arg,_] if arg=="--terminal-host") {
+        let scope = boot.argv[1].clone();
+        return match waja_ext::terminal::host::serve(&App::new(boot), &scope).await {
+            Ok(()) => 0,
+            Err(error) => failed(&error),
+        };
+    }
     if boot.argv == ["--mcp-pool-host"] || boot.argv == ["--job-call"] {
         let external = boot.argv == ["--job-call"];
         let app = App::new(boot);

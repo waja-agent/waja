@@ -16,9 +16,11 @@ mod execute;
 mod files;
 pub(crate) mod integrations;
 pub use integrations::{McpPool, pool_host};
+pub(crate) mod ipc;
 mod javascript;
-pub(crate) use javascript::code_jobs;
 pub use javascript::worker as job_worker;
+pub(crate) use javascript::{code_jobs, resolve_job};
+pub(crate) use javascript::{receipt, snapshots};
 mod mailbox;
 pub(crate) mod memory;
 mod repair;
@@ -37,7 +39,7 @@ pub const INTERRUPTED: &str = "[Interrupted by the user]";
 
 /// A permission decision made before execution. Tool output is untrusted and
 /// cannot be used to distinguish one of these from a real failure.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum Prevention {
     Skipped,
     Blocked,
@@ -561,6 +563,9 @@ async fn invoke_tool(app: &App, name: String, args: Settings) -> Result<ToolResu
     let tools = list_tools(app)?;
     match tools.iter().find(|tool| tool.name == name) {
         Some(tool) => {
+            if name == "terminal" && crate::terminal::host::enabled(app)? {
+                return crate::terminal::host::invoke(app, args).await;
+            }
             if let Some(result) = job_worker::dispatch(app, &name, &args).await? {
                 return Ok(result);
             }

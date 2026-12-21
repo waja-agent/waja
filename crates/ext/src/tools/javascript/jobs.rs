@@ -140,7 +140,16 @@ pub(in crate::tools) async fn wait(app: &App, args: Settings) -> Result<ToolResu
         if cancel {
             entry.stop.cancel()
         }
-        return collect(app, id, entry).await;
+        let result = collect(app, id, entry).await;
+        // A detached owner may have exited while the client is still here.
+        // Consult the same evidence as a restarted client before reporting.
+        if !matches!(result, Err(Error::Interrupted { .. }))
+            || cancel
+            || kernel::cancel(app).is_cancelled()
+            || !disk_jobs(app).iter().any(|item| item == id)
+        {
+            return result;
+        }
     }
     if !disk_jobs(app).iter().any(|item| item == id) {
         return Err(err("Unknown Code Mode job"));
@@ -273,4 +282,35 @@ pub(in crate::tools) async fn run(app: &App, mut args: Settings) -> Result<ToolR
     Ok(ToolResult::text(
         json!({"id":id,"status":"running","message":"Use wait with id to collect this result."}).to_string(),
     ))
+}
+
+/// A local user can supply a result already verified out of band. This is
+/// deliberately a slash command, never a tool or a model-supplied wait flag.
+pub(crate) fn resolve(app: &App, args: &str) -> Result<()> {
+    let mut parts = args.trim().splitn(3, ' ');
+    let id = parts.next().unwrap_or_default();
+    let key = parts.next().unwrap_or_default();
+    let value = parts.next().unwrap_or_default();
+    if !valid(id) || key.is_empty() || value.is_empty() || value.len() > 1024 * 1024 {
+        return Err(err("Usage: /jobs resolve <job> <call> <verified JSON result>"));
+    }
+    if agent::roles::scoped() || gate::planning(app) || !disk_jobs(app).iter().any(|s| s == id) {
+        return Err(err("Resolve an interrupted job in its original Build chat"));
+    }
+    let path = directory(app)?.join(id);
+    let _lease = lease(&path)?;
+    let saved: Saved = load(&path)?;
+    if saved.chat != chat::open_id(app)
+        || saved.policy != gate::argument(app)
+        || saved.workspace != workspace(app)
+        || saved.result.is_some()
+    {
+        return Err(err("Use the original workspace and permissions for an unfinished job"));
+    }
+    let prior = saved.prior.ok_or_else(|| err("No pending calls"))?;
+    receipt::Receipt::reconcile(app, id, key, &prior.waiting, serde_json::from_str(value)?)?;
+    waja_core::ui::write(
+        app,
+        &format!("Verified result recorded. Use wait for job {id} to resume."),
+    )
 }

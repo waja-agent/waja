@@ -23,7 +23,7 @@ pub(super) fn setup(setup: &mut Setup) {
     });
 }
 
-pub(super) fn private(path: &Path) -> Result<()> {
+pub(crate) fn private(path: &Path) -> Result<()> {
     match create_private_dir(path) {
         Ok(()) => Ok(()),
         Err(_) if path.is_dir() && !path.is_symlink() => Ok(()),

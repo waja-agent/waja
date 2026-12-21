@@ -2450,3 +2450,76 @@ fn external_job_accepts_only_the_approved_request_once() {
     assert_eq!(fs::read_to_string(&path).unwrap(), result);
     assert_eq!(fs::read_to_string(machine.root().join("count")).unwrap(), "x");
 }
+
+#[test]
+fn saved_interactive_terminal_keeps_the_original_shell_after_client_death() {
+    use serde_json::json;
+    use std::fs;
+    fn turn(front: &mut Front) {
+        front.send(MESSAGE);
+        loop {
+            match front.next().expect("client should answer") {
+                FromWaja::Ask(a) => {
+                    assert_eq!(a.tool, "terminal");
+                    assert!(
+                        a.args
+                            == json!({"command":"source ask.sh","session":12})
+                                .as_object()
+                                .unwrap()
+                                .clone()
+                            || a.args == json!({"input":"kiwi","session":12}).as_object().unwrap().clone()
+                    );
+                    front.send(&json!({"answer":{"id":a.id,"allow":"once"}}).to_string())
+                }
+                FromWaja::Done {} => break,
+                FromWaja::Error { text } | FromWaja::Waiting { text } => panic!("{text}"),
+                _ => {}
+            }
+        }
+    }
+    let machine = Machine::new();
+    let cmd = json!({"session":12,"command":"source ask.sh"}).to_string();
+    let reply = json!({"session":12,"input":"kiwi"}).to_string();
+    let (url, _) = scripted(vec![
+        waja_ai_replay::chat_tool_calls(&[("c1", "terminal", &cmd)]).body,
+        waja_ai_replay::chat_text("waiting").body,
+        waja_ai_replay::chat_tool_calls(&[("c2", "terminal", &reply)]).body,
+        waja_ai_replay::chat_text("answered").body,
+    ]);
+    configure(&machine, &url);
+    let cfg = machine.home().join("config/.waja/config.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+    config["providers"]["custom"]["key"] = json!("test");
+    config["code_mode"] = json!({"full":true});
+    fs::write(cfg, config.to_string()).unwrap();
+    fs::write(
+        machine.root().join("ask.sh"),
+        r#"echo $$ >> started
+keep=pear
+read -r -p 'Tag? ' answer
+echo "$$ $keep $answer" > result
+"#,
+    )
+    .unwrap();
+    let mut first = Front::start(&machine, &["--isolated", "pipe", "2", "approve=manual"]);
+    let id = session_id(first.next());
+    turn(&mut first);
+    let pid = written(&machine.root().join("started"));
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
+    fs::remove_file(machine.root().join("ask.sh")).unwrap();
+    assert!(alive(&pid));
+    let mut second = Front::start(&machine, &["--isolated", "resume", &id, "pipe", "2", "approve=manual"]);
+    assert_eq!(session_id(second.next()), id);
+    turn(&mut second);
+    assert_eq!(written(&machine.root().join("result")), format!("{pid} pear kiwi"));
+    second.send(r#"{"command":{"id":2,"line":"terminals kill 12"}}"#);
+    loop {
+        if let FromWaja::Reply { code, output, .. } = second.next().expect("kill reply") {
+            assert_eq!(code, 0, "{output}");
+            break;
+        }
+    }
+    assert!(!alive(&pid));
+    assert_eq!(second.close().0, Some(0));
+}

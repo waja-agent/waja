@@ -7,10 +7,10 @@ mod jobs;
 mod session;
 pub mod worker;
 use session::Repl;
-pub(super) mod receipt;
+pub(crate) mod receipt;
 use engine::{Engine, Event};
 use jobs::Journal;
-pub(crate) use jobs::code_jobs;
+pub(crate) use jobs::{code_jobs, resolve as resolve_job};
 pub(super) use jobs::{run, wait};
 use serde_json::{Value, json};
 use std::{
@@ -48,7 +48,13 @@ fn persist(path: &Path, value: &impl serde::Serialize) -> Result<()> {
         return Err(err("Checkpoint too large or contains sensitive data"));
     }
     waja_util::fs::write_atomic(path, text.as_bytes())?;
-    waja_util::fs::set_private(path)
+    waja_util::fs::set_private(path)?;
+    sync_folder(path)
+}
+fn sync_folder(path: &Path) -> Result<()> {
+    let directory = path.parent().ok_or_else(|| err("Missing checkpoint directory"))?;
+    std::fs::File::open(directory)?.sync_all()?;
+    Ok(())
 }
 fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let m = std::fs::symlink_metadata(path)?;
@@ -67,7 +73,7 @@ fn read_vm(path: &Path) -> Result<Option<String>> {
         Ok(None)
     }
 }
-fn snapshots(app: &App) -> Result<bool> {
+pub(crate) fn snapshots(app: &App) -> Result<bool> {
     if !chat::saved(app) {
         return Ok(false);
     }
@@ -176,7 +182,7 @@ async fn child(app: &App, request: &Value, catalog: &[Value], servers: &[String]
         })
         .await;
     let text = text?;
-    if outcome != StepState::Ok {
+    if outcome != StepState::Ok && !(name == "terminal" && outcome == StepState::Open) {
         return Err(err(format!("{name} {outcome:?}: {text}")));
     }
     if (name == "read" && matches!(args["format"].as_str(), Some("json" | "stat")))

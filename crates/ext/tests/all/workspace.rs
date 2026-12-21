@@ -2076,3 +2076,67 @@ fn javascript_two_clients_serialize_slices_but_share_progress_during_io() {
         assert_eq!(call(&b, "execute", json!({"code":"count"})).await, "4");
     });
 }
+
+#[test]
+fn javascript_interrupted_terminal_uses_confirmed_or_verified_output_once() {
+    fn pause_call(setup: &mut waja_core::hooks::Setup) -> waja_util::Result<()> {
+        setup.before_async(&tools::INVOKE, 0, |app, call| {
+            Box::pin(async move {
+                if call.args.0 == "terminal" {
+                    let probe = app.cwd().join("dispatched");
+                    assert!(!probe.exists(), "the external command was issued twice");
+                    fs::write(probe, "")?;
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            })
+        });
+        Ok(())
+    }
+    for confirmed in [false, true] {
+        let t = start(vec![], json!({"code_mode":{"full":true}}), Some(pause_call));
+        chat::new(&t.app, "").unwrap();
+        chat::save(&t.app).unwrap();
+        let chat_id = chat::open_id(&t.app).unwrap();
+        let dir = chat::folder(&t.app, "").unwrap().join("code-jobs");
+        let job = run(async {
+            let raw=call(&t.app,"execute",json!({"code":"const out=await tools.shell('printf value'); return out.toUpperCase()","background":true})).await;
+            let data: Value = serde_json::from_str(&raw).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                while !t.app.cwd().join("dispatched").exists() {
+                    tokio::task::yield_now().await
+                }
+            })
+            .await
+            .unwrap();
+            chat::end(&t.app).unwrap();
+            data["id"].as_str().unwrap().to_owned()
+        });
+        let saved: Value = serde_json::from_slice(&fs::read(dir.join(&job)).unwrap()).unwrap();
+        let request = &saved["prior"]["waiting"][0];
+        let key = waja_util::hash::sha256_hex(&serde_json::to_vec(request).unwrap());
+        let receipt = dir.join(format!("{job}.{key}"));
+        fs::write(&receipt, r#""Started""#).unwrap();
+        let t = crate::support::again(t, &TABLE, &[], vec![]);
+        chat::load(&t.app, &chat_id, false).unwrap();
+        let resolve = format!("/jobs resolve {job} {} \"value\"", &key[..16]);
+        if confirmed {
+            fs::write(
+                receipt.with_added_extension("confirmed"),
+                r#"{"Answer":[true,"value"]}"#,
+            )
+            .unwrap();
+        } else {
+            let failed = run(call(&t.app, "wait", json!({"id":job})));
+            assert!(failed.contains("no confirmed result"), "{failed}");
+            let guard = waja_util::FileLock::exclusive(&receipt.with_added_extension("lock")).unwrap();
+            assert!(run(waja_core::commands::run(&t.app, &resolve)).is_err());
+            drop(guard);
+            run(waja_core::commands::run(&t.app, &resolve)).unwrap();
+        }
+        assert!(run(waja_core::commands::run(&t.app, &resolve)).is_err());
+        let done = run(call(&t.app, "wait", json!({"id":job})));
+        assert_eq!(done, r#""VALUE""#);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+}

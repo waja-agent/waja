@@ -8,6 +8,9 @@ use std::cell::Cell;
 
 #[derive(Default)]
 struct Enabled(Cell<bool>);
+pub(crate) fn enabled(app: &App) -> bool {
+    app.state::<Enabled>().0.get()
+}
 pub fn enable(app: &App) {
     app.state::<Enabled>().0.set(true)
 }
@@ -25,7 +28,7 @@ struct Request {
 }
 
 pub(in crate::tools) async fn dispatch(app: &App, name: &str, args: &Settings) -> Result<Option<ToolResult>> {
-    let Some(receipt) = receipt::current().filter(|r| r.tool == name && app.state::<Enabled>().0.get()) else {
+    let Some(receipt) = receipt::current().filter(|r| r.tool == name && enabled(app)) else {
         return Ok(None);
     };
     match name {
@@ -67,6 +70,9 @@ pub(in crate::tools) async fn dispatch(app: &App, name: &str, args: &Settings) -
             return Err(Error::Interrupted{partial:None})
         }
     };
+    if status.is_err() {
+        receipt::disconnected();
+    }
     let Some(answer) = receipt.recover(app).await? else {
         status?;
         return Err(err("Worker exited before claiming the external call"));
@@ -112,7 +118,7 @@ pub async fn serve(root: &App) -> Result<()> {
     let Request {
         nonce: _,
         receipt,
-        args,
+        mut args,
         cwd,
         env,
         started,
@@ -146,6 +152,9 @@ pub async fn serve(root: &App) -> Result<()> {
     }
     llm::set_transport(&app, llm::transport(root)?);
     let _guard = receipt.claim_for(&app, Some(&input))?;
+    if receipt.tool == "fetch" {
+        receipt.prepare_fetch(&app, &mut args)?;
+    }
     let work = run(&app, &receipt.tool, args);
     tokio::pin!(work);
     let timeout = tokio::time::sleep(Duration::from_secs(600));

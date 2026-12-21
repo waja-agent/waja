@@ -43,6 +43,8 @@ static DIALOG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)y/n|yes/no|:\
 pub struct Followed {
     pub text: String,
     pub ok: Option<bool>,
+    /// Output ended in a prompt while the program remained active.
+    pub dialog: bool,
 }
 
 /// Collect output until the command ends or it is time to hand control back. `None` when
@@ -61,6 +63,7 @@ pub async fn follow(shell: &Shell, timers: Timers, cancel: &Cancel) -> Option<Fo
             got = true;
         }
         let since = |from: Instant| now.duration_since(from).as_secs_f64();
+        let mut dialog = false;
         let note = if !shell.busy() {
             let status = shell.status();
             if status == "0" {
@@ -77,6 +80,7 @@ pub async fn follow(shell: &Shell, timers: Timers, cancel: &Cancel) -> Option<Fo
         } else if got && since(last) > timers.between {
             format!("[No new output for {}s. {TIMEOUT_HINT}]", timers.between)
         } else if got && since(last) > timers.dialog && DIALOG.is_match(&shell.last_line()) {
+            dialog = true;
             "[It seems to wait for an answer. Type one with `input` alone, \"\\n\" for Enter, or call without arguments to wait if it does not.]".to_string()
         } else {
             tokio::select! {
@@ -98,6 +102,6 @@ pub async fn follow(shell: &Shell, timers: Timers, cancel: &Cancel) -> Option<Fo
         } else {
             text
         };
-        return Some(Followed { text, ok });
+        return Some(Followed { text, ok, dialog });
     }
 }
