@@ -319,11 +319,6 @@ fn projects(s: &Screen, on: &Ground) -> El {
                 .key("group-chats")
                 .role("button")
                 .label(lang.text(if flat { words::CHATS } else { "โปรเจกต์" }))
-                .help(lang.text(if flat {
-                    "รวมแชทตามโปรเจกต์"
-                } else {
-                    "เรียงแชทตามเวลาล่าสุด"
-                }))
                 .focusable(true)
                 .tab_always(true)
                 .focus_group_item(false)
@@ -771,8 +766,7 @@ pub(super) fn project_name<'a>(s: &Screen, on: &Ground, path: &'a str) -> &'a st
 fn action_button(on: &Ground, key: String, label: String, icon: &'static Icon) -> El {
     el().key(key)
         .role("button")
-        .label(label.clone())
-        .help(label)
+        .label(label)
         .focusable(true)
         .tab_always(true)
         .focus_group_item(false)
@@ -825,7 +819,6 @@ fn shortcut(s: &Screen, on: &Ground, path: &str, target: &Target, n: usize) -> E
                     .px(6.)
                     .items_center()
                     .gap(8.)
-                    .help(parts::honest(&card::tilde(path, &s.home)))
                     .hover_fill(on.touched(on.paper))
                     .child(rune::icon(&icons::FOLDER, 16.).color(on.ink).a11y_hidden())
                     .child(small(name.to_owned(), on.ink).grow(1.).w(0.).truncate())
@@ -847,35 +840,7 @@ pub(super) fn overlay(s: &Screen, on: &Ground, narrow: bool, over: &mut Vec<El>)
     }
     if let Some(menu) = s.sidebar.menu {
         options(s, on, menu, over);
-        return;
     }
-    if narrow || s.sidebar.drag.is_some() || s.menu.is_some() || s.sure.is_some() || s.naming.is_some() {
-        return;
-    }
-    let Some(key) = &s.sidebar.hover else {
-        return;
-    };
-    let Some(ListRow::Chat(entry)) = entries(s).into_iter().find(|r| r.key() == key) else {
-        return;
-    };
-    let name = project_name(s, on, &entry.path);
-    let path = parts::honest(&card::tilde(&entry.path, &s.home));
-    over.push(
-        col()
-            .key("chat-preview")
-            .anchored(key.clone(), rune::Side::Right, rune::Align::Start, 6.)
-            .w(264.)
-            .padding(12.)
-            .gap(5.)
-            .radius(8.)
-            .fill(on.paper)
-            .border(1., on.line)
-            .shadow(5., 16., Color::BLACK.alpha(0.16))
-            .a11y_hidden()
-            .child(small(name.to_owned(), on.mute).truncate())
-            .child(strong(entry.title, on.ink).truncate())
-            .child(small(path, on.mute).truncate_head()),
-    );
 }
 
 fn project(s: &Screen, on: &Ground, path: &str, n: usize) -> El {
@@ -900,7 +865,6 @@ fn project(s: &Screen, on: &Ground, path: &str, n: usize) -> El {
         .tab_always(true)
         .radius(6.)
         .hover_fill(on.touched(on.paper))
-        .help(parts::honest(path))
         .on_press(move |s: &mut Screen| {
             if !s.folded_projects.remove(&folder) {
                 s.folded_projects.insert(folder.clone());
@@ -911,24 +875,16 @@ fn project(s: &Screen, on: &Ground, path: &str, n: usize) -> El {
         .children(closed.then(|| rune::icon(&icons::FOLD, 14.).color(on.mute)));
     let cwd = path.to_owned();
     let action = on.lang.text("แชทใหม่ในโปรเจกต์");
-    let new_chat = el()
-        .key(format!("new-project-chat-{path}"))
-        .role("button")
-        .label(format!("{action} · {name}"))
-        .help(format!("{action} · {}", parts::honest(path)))
-        .focusable(true)
-        .tab_always(true)
-        .focus_group_item(false)
-        .size(32., 32.)
-        .radius(6.)
-        .center()
-        .hover_fill(on.touched(on.paper))
-        .press_fill(on.pressed(on.paper))
-        .child(rune::icon(&icons::NEW, 16.).color(on.mute).a11y_hidden())
-        .on_press(move |s: &mut Screen, tx: &mut Tx| {
-            s.act(Action::NewProjectChat { cwd: cwd.clone() }, tx);
-            tx.focus_when_shown(FIELD, false);
-        });
+    let new_chat = action_button(
+        on,
+        format!("new-project-chat-{path}"),
+        format!("{action} · {name}"),
+        &icons::NEW,
+    )
+    .on_press(move |s: &mut Screen, tx: &mut Tx| {
+        s.act(Action::NewProjectChat { cwd: cwd.clone() }, tx);
+        tx.focus_when_shown(FIELD, false);
+    });
     row()
         .w_full()
         .h(38.)
@@ -1074,7 +1030,7 @@ fn sign(on: &Ground, does: Does, title: &str) -> El {
             Does::Works => (&icons::METER, on.ink),
             Does::InTerminal => (&icons::TERMINAL, on.mute),
         };
-        return rune::icon(icon, 15.).color(tint).label(says).help(says);
+        return rune::icon(icon, 15.).color(tint).label(says);
     }
     row().gap(4.).items_center().child(mark).child(small(says, colour))
 }

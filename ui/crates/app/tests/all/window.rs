@@ -2528,11 +2528,7 @@ fn a_long_folder_keeps_its_end() {
         .find(|e| e.text.as_deref().is_some_and(|text| text.ends_with("ลาดพร้าว")));
     let line = line.unwrap_or_else(|| panic!("{:?}", w.texts()));
     assert!(line.text_cut, "there is no room for all of it");
-    assert!(
-        line.help
-            .is_some_and(|whole| whole.replace('\u{200b}', "").starts_with("~/Projects")),
-        "the whole is shown beside it"
-    );
+    assert!(line.help.is_none(), "the full folder path stays out of hover popups");
 }
 
 #[test]
@@ -4398,8 +4394,15 @@ fn full_access_only_keeps_auto_separate_in_the_chat_menu() {
     assert!(!w.rt.state.shell.settings().allow_all_full_access);
 }
 
+fn hover_without_popup(w: &mut Window, (x, y): (f32, f32)) {
+    w.rt.pointer_move(x, y);
+    w.settle();
+    assert!(w.rt.help_tooltip().is_none());
+    assert!(w.rt.find("chat-preview").is_none());
+}
+
 #[test]
-fn sidebar_preview_and_mixed_pins_leave_the_current_draft_alone() {
+fn sidebar_hover_and_mixed_pins_leave_the_current_draft_alone() {
     let mut w = Window::new(
         WIDE,
         vec![
@@ -4410,17 +4413,12 @@ fn sidebar_preview_and_mixed_pins_leave_the_current_draft_alone() {
     w.types("keep this draft");
     let hover = |w: &mut Window| {
         let [x, y, _, _] = w.place("Second");
-        w.rt.pointer_move(x + 5., y + 6.);
-        w.settle();
+        hover_without_popup(w, (x + 5., y + 6.));
     };
     hover(&mut w);
-    assert!(
-        w.place("/other/Alpha")[0] >= 236.,
-        "preview to the right of the sidebar"
-    );
+    assert!(!w.says_it("/other/Alpha"));
     let [x, y, _, _] = w.rt.find_by_role("button", "ปักหมุดแชท · Second").unwrap().rect;
-    w.rt.pointer_move(x + 16., y + 16.);
-    w.settle();
+    hover_without_popup(&mut w, (x + 16., y + 16.));
     w.rt.click("pin-chat-b");
     w.settle();
     assert!(w.place("Second")[1] < w.place("โปรเจกต์")[1]);
@@ -4436,6 +4434,24 @@ fn sidebar_preview_and_mixed_pins_leave_the_current_draft_alone() {
     w.settle();
     assert!(!w.says_it("ปักหมุดไว้"));
     assert!(w.place("First")[1] < w.place("Second")[1]);
+}
+
+#[test]
+fn sidebar_project_rows_and_actions_have_no_hover_popups() {
+    let mut w = Window::new(WIDE, vec![item("a", "One", "/work/Alpha", false)]);
+    let [x, y, _, _] = w.place("Alpha");
+    hover_without_popup(&mut w, (x + 4., y + 6.));
+    for key in ["new-project-chat-/work/Alpha", "pin-project-/work/Alpha"] {
+        let button = w.rt.find(key).unwrap();
+        hover_without_popup(&mut w, button);
+    }
+    w.rt.click("pin-project-/work/Alpha");
+    w.settle();
+    let [x, y, _, _] = w.place("Alpha");
+    assert!(y < w.place("โปรเจกต์")[1]);
+    hover_without_popup(&mut w, (x + 4., y + 6.));
+    let unpin = w.rt.find("pin-project-/work/Alpha").unwrap();
+    hover_without_popup(&mut w, unpin);
 }
 
 #[test]
@@ -4470,6 +4486,8 @@ fn sidebar_close_requires_confirmation_and_chat_menu_can_pin() {
     let [x, y, _, _] = w.rt.find_by_role("option", "One").unwrap().rect;
     w.rt.pointer_move(x + 32., y + 13.);
     w.settle();
+    let delete = w.rt.find("delete-chat-a").unwrap();
+    hover_without_popup(&mut w, delete);
     w.rt.click("delete-chat-a");
     w.settle();
     assert!(w.says_it(words::DELETE_MEANS));

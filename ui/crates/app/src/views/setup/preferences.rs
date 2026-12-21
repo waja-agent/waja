@@ -912,8 +912,7 @@ impl Draw<'_> {
                             .child(
                                 small(parts::honest(&card::tilde(path, &s.home)), on.mute)
                                     .w_full()
-                                    .truncate_middle()
-                                    .help(parts::honest(path)),
+                                    .truncate_middle(),
                             ),
                     )
                     .child(side::pin(on, key, title, pinned)),

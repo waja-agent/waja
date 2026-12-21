@@ -165,9 +165,7 @@ fn folder_line(s: &Screen, on: &Ground, folder: &str) -> El {
     let colour = on.mute;
     memo("folder", (folder, &s.home, colour), || {
         let folder = parts::honest(&card::tilde(folder, &s.home));
-        small(&folder, colour)
-            .truncate_head()
-            .help_when_truncated(parts::loose(&folder))
+        small(folder, colour).truncate_head()
     })
 }
 
@@ -188,8 +186,7 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32) 
                         .role("heading")
                         .font(look::strong(look::TEXT))
                         .color(on.ink)
-                        .truncate_middle()
-                        .help_when_truncated(parts::loose(&title)),
+                        .truncate_middle(),
                 )
                 .child(folder_line(s, on, folder_of(s, chat)))
         }
