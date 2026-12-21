@@ -88,6 +88,9 @@ pub struct Screen {
 /// The program around the screens. What happens goes to it; it tells the shell, and does what the
 /// shell asks for.
 pub trait Host: Any {
+    fn install_release(&mut self, _release: &super::updates::Release) -> bool {
+        false
+    }
     fn check_release(&mut self) -> bool {
         false
     }

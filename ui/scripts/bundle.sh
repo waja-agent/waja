@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes ui/target/Waja.app: the app, with CLI, control and speech helpers in Contents/Helpers/. All are built in release and
+# Makes ui/target/Waja.app: the app, with CLI, updater, control and speech helpers in Contents/Helpers/. All are built in release and
 # signed, ad-hoc unless WAJA_SIGN names a certificate. Nothing of the certificate is kept in a file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -52,6 +52,9 @@ fi
 xcrun swiftc -whole-module-optimization -parse-as-library -target arm64-apple-macos15.0 -swift-version 5 -warnings-as-errors -O \
     apps/desktop/Control/*.swift -o "$work/waja-control"
 
+xcrun swiftc -whole-module-optimization -parse-as-library -target arm64-apple-macos15.0 -swift-version 5 -warnings-as-errors -O \
+    apps/desktop/Updater/*.swift -o "$work/waja-update"
+
 if [ "$#" -eq 0 ]; then rm -rf "$app"; fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 sed "s/@VERSION@/$version/g" apps/desktop/Info.plist >"$app/Contents/Info.plist"
@@ -65,6 +68,7 @@ mkdir -p "$app/Contents/Resources/th.lproj" "$control/Contents/Resources/th.lpro
 cp apps/desktop/InfoPlist.th.strings "$app/Contents/Resources/th.lproj/InfoPlist.strings"
 cp apps/desktop/Control/InfoPlist.th.strings "$control/Contents/Resources/th.lproj/InfoPlist.strings"
 cp "$work/waja-control" "$control/Contents/MacOS/"
+cp "$work/waja-update" "$app/Contents/Helpers/"
 cp target/release/waja-speech "$app/Contents/Helpers/waja-speech"
 cp target/release/Waja "$app/Contents/MacOS/Waja"
 cp "$root/target/release/waja" "$app/Contents/Helpers/waja"
@@ -81,6 +85,7 @@ options=()
 [ "$sign" = "-" ] || options=(--options runtime)
 scripts/cef-bundle.sh "$app" "$cef" "$sign"
 codesign --force --sign "$sign" ${options[@]+"${options[@]}"} "$app/Contents/Helpers/waja"
+codesign --force --sign "$sign" ${options[@]+"${options[@]}"} "$app/Contents/Helpers/waja-update"
 for helper in "$app/Contents/Helpers/waja-speech" "$control"; do
     codesign --force --sign "$sign" ${options[@]+"${options[@]}"} --entitlements apps/desktop/audio.entitlements "$helper"
 done

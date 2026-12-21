@@ -1,5 +1,6 @@
 //! Only the desktop program enables release checks. Never pass user settings or credentials to GitHub.
-use std::process::Command;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
 use std::thread;
 
 use rune::AppHandle;
@@ -54,11 +55,67 @@ fn parse(bytes: &[u8]) -> Option<Release> {
     }
     let tag = json["tag_name"].as_str()?;
     let dmg = format!("Waja-v{}-macos-arm64.dmg", tag.strip_prefix('v').unwrap_or(tag));
-    let ready = json["assets"]
+    let digest = json["assets"]
         .as_array()?
         .iter()
-        .any(|a| a["name"] == dmg && a["state"] == "uploaded");
-    Release::new(tag, json["body"].as_str().unwrap_or_default(), ready)
+        .find(|a| a["name"] == dmg && a["state"] == "uploaded")
+        .and_then(|a| a["digest"].as_str());
+    Release::new(tag, json["body"].as_str().unwrap_or_default(), digest)
+}
+
+pub(super) fn install(app: AppHandle<Screen>, release: &Release) -> bool {
+    let Some((tag, digest)) = release.installer() else {
+        return false;
+    };
+    let Ok(exe) = std::env::current_exe() else { return false };
+    if !exe.ends_with("Contents/MacOS/Waja") {
+        return false;
+    }
+    let helper = exe.ancestors().nth(2).unwrap().join("Helpers/waja-update");
+    let mut command = Command::new(helper);
+    command
+        .env_clear()
+        .arg(std::process::id().to_string())
+        .args([env!("CARGO_PKG_VERSION"), tag, digest])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    thread::Builder::new()
+        .name("waja-update".into())
+        .spawn(move || {
+            let Ok(mut child) = command.spawn() else {
+                app.update(|s, _| s.update_failed(false));
+                return;
+            };
+            let mut read_only = false;
+            for line in BufReader::new(child.stdout.take().unwrap())
+                .lines()
+                .map_while(Result::ok)
+            {
+                match line.as_str() {
+                    "verifying" => app.update(|s, _| s.verifying_update()),
+                    "readonly" => read_only = true,
+                    "ready" => {
+                        let mut pipe = child.stdin.take().unwrap();
+                        app.update(move |s, tx| {
+                            s.update_ready(
+                                Box::new(move || {
+                                    let _ = pipe.write_all(b"install\n");
+                                }),
+                                tx,
+                            );
+                        });
+                        let _ = child.wait();
+                        return;
+                    }
+                    _ => break,
+                }
+            }
+            drop(child.stdin.take());
+            let _ = child.wait();
+            app.update(move |s, _| s.update_failed(read_only));
+        })
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -70,15 +127,20 @@ mod tests {
         let mut json = serde_json::json!({
             "tag_name":"v12.4.1", "draft":false, "prerelease":false, "body":null,
             "assets":[{"name":"Waja-v12.4.1-macos-arm64.dmg", "state":"uploaded",
-                       "browser_download_url":"https://example.org/wrong"}]
+                       "digest":format!("sha256:{}", "a".repeat(64)), "browser_download_url":"https://example.org/wrong"}]
         });
         let read = |v: &Value| parse(v.to_string().as_bytes());
         assert_eq!(
-            read(&json).unwrap().download_url().as_deref(),
-            Some("https://github.com/waja-agent/waja/releases/download/v12.4.1/Waja-v12.4.1-macos-arm64.dmg")
+            read(&json).unwrap().installer(),
+            Some(("v12.4.1", "a".repeat(64).as_str()))
         );
+        for bad in ["", "sha256:123", &format!("sha256:{}", "g".repeat(64))] {
+            json["assets"][0]["digest"] = bad.into();
+            assert!(read(&json).unwrap().installer().is_none());
+        }
+        json["assets"][0]["digest"] = format!("sha256:{}", "b".repeat(64)).into();
         json["assets"][0]["name"] = "wrong.dmg".into();
-        assert!(read(&json).unwrap().download_url().is_none());
+        assert!(read(&json).unwrap().installer().is_none());
         for key in ["draft", "prerelease"] {
             json[key] = true.into();
             assert!(read(&json).is_none());

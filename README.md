@@ -39,9 +39,13 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && ca
 
 Download the macOS arm64 DMG and its SHA256SUMS file from [GitHub Releases](https://github.com/waja-agent/waja/releases/latest). Verify the download with `shasum -a 256 -c SHA256SUMS` in the download folder. Open the image and drag Waja into Applications. The v0.2.1 build is ad hoc signed and has no Apple notarization. macOS may prevent it from opening.
 
-Click the version at the bottom of the sidebar or in **Settings** to open **About Waja**. The Mac app checks the public GitHub Releases API at launch and every 12 hours. You can also choose **Check for Updates** or read **What’s New**. When a newer stable version is available, **Update** opens the download options. Choose **Update to …** to download the Apple silicon DMG in your browser. If the installer is missing, the button opens that release on GitHub. Verify and install the download as described above. Waja never replaces the running app.
+Click the version at the bottom of the sidebar or in **Settings** to open **About Waja**. The Mac app checks public GitHub Releases at launch and every 12 hours. You can also choose **Check for Updates** or read **What’s New**.
 
-Build on Apple silicon with macOS 15 or later. The app includes `waja`, `waja-speech` and Waja Control. Run the script from the repository root with the app closed.
+In builds with the updater, **Update** downloads the newer stable Apple silicon release, verifies its SHA-256 against GitHub’s asset metadata, checks the app identity, version and code signature, then installs it in place and reopens Waja. Keep Waja in a writable folder. Finish active tasks and send or clear drafts first. The updater waits for a clean shutdown and keeps a backup until the new app launches. If launch fails immediately it attempts to restore and reopen the previous version. Ad hoc builds rely on the GitHub repository and release credentials for authenticity. Team-signed installations also require the same Apple signing team.
+
+For an offline installation and rollback test on macOS, run `ui/scripts/update-test.sh`.
+
+Build on Apple silicon with macOS 15 or later. The app includes `waja`, `waja-update`, `waja-speech` and Waja Control. Run the script from the repository root with the app closed.
 
 ```bash
 ui/scripts/bundle.sh

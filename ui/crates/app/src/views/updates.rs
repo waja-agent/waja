@@ -27,11 +27,11 @@ pub struct Release {
     tag: String,
     notes: String,
     newer: bool,
-    dmg: bool,
+    digest: Option<String>,
 }
 
 impl Release {
-    pub fn new(tag: &str, body: &str, dmg: bool) -> Option<Self> {
+    pub fn new(tag: &str, body: &str, digest: Option<&str>) -> Option<Self> {
         let newer = version(tag)? > version(VERSION)?;
         // Display public notes as bounded plain text. Never follow URLs in the body.
         let notes = body
@@ -46,7 +46,10 @@ impl Release {
             tag: tag.into(),
             notes,
             newer,
-            dmg,
+            digest: digest
+                .and_then(|d| d.strip_prefix("sha256:"))
+                .filter(|d| d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit()))
+                .map(str::to_ascii_lowercase),
         })
     }
 
@@ -54,14 +57,8 @@ impl Release {
         self.tag.trim_start_matches('v')
     }
 
-    pub fn download_url(&self) -> Option<String> {
-        self.dmg.then(|| {
-            format!(
-                "{RELEASES}/download/{}/Waja-v{}-macos-arm64.dmg",
-                self.tag,
-                self.number()
-            )
-        })
+    pub fn installer(&self) -> Option<(&str, &str)> {
+        Some((&self.tag, self.digest.as_deref()?))
     }
 
     fn page(&self) -> String {
@@ -69,8 +66,18 @@ impl Release {
     }
 }
 
+enum Install {
+    Downloading,
+    Verifying,
+    Ready(Box<dyn FnOnce()>),
+    Busy,
+    Failed,
+    ReadOnly,
+}
+
 #[derive(Default)]
 pub(super) struct Updates {
+    install: Option<Install>,
     next: Option<f64>,
     checking: bool,
     failed: bool,
@@ -80,6 +87,18 @@ pub(super) struct Updates {
 }
 
 impl Updates {
+    fn installing(&self) -> bool {
+        matches!(
+            self.install,
+            Some(Install::Downloading | Install::Verifying | Install::Ready(_))
+        )
+    }
+
+    fn offer(&self) -> Option<&Release> {
+        self.available()
+            .filter(|r| r.installer().is_some() && !self.checking && !self.installing())
+    }
+
     fn available(&self) -> Option<&Release> {
         self.latest.as_ref().filter(|r| r.newer)
     }
@@ -88,7 +107,8 @@ impl Updates {
 impl Screen {
     /// Only enabled by the desktop entry point, never by the web demo or snapshots.
     pub fn enable_updates(&mut self, tx: &mut Tx) {
-        if !self.updates.checking {
+        if !self.updates.checking && !self.updates.installing() {
+            self.updates.install = None;
             let next = tx.clock() + INTERVAL;
             self.updates.next = Some(next);
             tx.wake_at(next);
@@ -98,7 +118,11 @@ impl Screen {
     }
 
     pub(super) fn poll_updates(&mut self, tx: &mut Tx) -> bool {
-        if self.updates.next.is_some_and(|due| tx.clock() >= due) && !self.updates.checking && !self.shell.ends() {
+        if self.updates.next.is_some_and(|due| tx.clock() >= due)
+            && !self.updates.checking
+            && !self.updates.installing()
+            && !self.shell.ends()
+        {
             self.enable_updates(tx);
             return true;
         }
@@ -113,18 +137,82 @@ impl Screen {
         }
     }
 
+    fn busy(&self) -> bool {
+        self.sure.is_some()
+            || self.voice.active()
+            || self.shell.has_unsent_input()
+            // AskQuit refreshes terminal status since a previous command may have finished.
+            || self.shell.chats().iter().any(|c| c.works())
+    }
+
+    fn update(&mut self) {
+        self.about();
+        let Some(release) = self.updates.offer() else { return };
+        self.updates.install = Some(if self.busy() {
+            Install::Busy
+        } else if self.host.as_mut().is_some_and(|host| host.install_release(release)) {
+            Install::Downloading
+        } else {
+            Install::Failed
+        });
+    }
+
+    pub fn verifying_update(&mut self) {
+        self.updates.install = Some(Install::Verifying);
+    }
+
+    pub fn update_failed(&mut self, read_only: bool) {
+        self.about();
+        self.updates.install = Some(if read_only { Install::ReadOnly } else { Install::Failed });
+    }
+
+    /// Dropping the handoff cancels the staged installation. Only a normal shutdown commits it.
+    pub fn update_ready(&mut self, handoff: Box<dyn FnOnce()>, tx: &mut Tx) {
+        if self.shell.ends() || self.busy() {
+            self.about();
+            self.updates.install = Some(Install::Busy);
+            return;
+        }
+        self.updates.install = Some(Install::Ready(handoff));
+        self.act(Action::AskQuit, tx);
+    }
+
+    pub(super) fn pause_update_for_work(&mut self) -> bool {
+        if !matches!(self.updates.install, Some(Install::Ready(_))) {
+            return false;
+        }
+        self.about();
+        self.updates.install = Some(Install::Busy);
+        true
+    }
+
+    pub fn commit_update(&mut self) {
+        if self.shell.ends()
+            && let Some(Install::Ready(handoff)) = self.updates.install.take()
+        {
+            handoff();
+        }
+    }
+
     fn about(&mut self) {
         self.updates.open = true;
         self.updates.notes = false;
     }
 }
 
-fn update_label(on: &Ground) -> &'static str {
-    if on.lang.english() {
+fn update_button(s: &Screen, on: &Ground) -> Option<El> {
+    s.updates.offer()?;
+    let label = if on.lang.english() {
         "Update"
     } else {
         "อัปเดต"
-    }
+    };
+    Some(
+        parts::button(on, Kind::First, label)
+            .small()
+            .on_press(Screen::update)
+            .build(),
+    )
 }
 
 pub(super) fn sidebar(s: &Screen, on: &Ground) -> El {
@@ -157,30 +245,25 @@ pub(super) fn sidebar(s: &Screen, on: &Ground) -> El {
         .gap(4.)
         .child(version)
         .child(el().grow(1.))
-        .children(s.updates.available().map(|_| {
-            parts::button(on, Kind::First, update_label(on))
-                .small()
-                .on_press(Screen::about)
-                .build()
-        }))
+        .children(update_button(s, on))
 }
 
 pub(super) fn settings(s: &Screen, on: &Ground) -> El {
     if s.updates.next.is_none() {
         return small(format!("Waja {VERSION}"), on.mute);
     }
-    let available = s.updates.available().is_some();
-    let label = if available {
-        format!("Waja {VERSION} · {}", update_label(on))
-    } else {
-        format!("Waja {VERSION}")
-    };
-    parts::button(on, if available { Kind::First } else { Kind::Plain }, label)
-        .small()
-        .icon(&parts::MARK)
-        .on_press(Screen::about)
-        .build()
-        .key("settings-version")
+    row()
+        .items_center()
+        .gap(4.)
+        .child(
+            parts::button(on, Kind::Plain, format!("Waja {VERSION}"))
+                .small()
+                .icon(&parts::MARK)
+                .on_press(Screen::about)
+                .build()
+                .key("settings-version"),
+        )
+        .children(update_button(s, on))
 }
 
 fn external(on: &Ground, kind: Kind, label: &str, url: String) -> El {
@@ -244,7 +327,26 @@ pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             );
     } else {
         let version = format!("{} {VERSION}", t("Version", "เวอร์ชัน"));
-        let status = if u.checking {
+        let status = if let Some(install) = &u.install {
+            match install {
+                Install::Downloading => t("Downloading from GitHub…", "กำลังดาวน์โหลดจาก GitHub…"),
+                Install::Verifying => t("Verifying the update…", "กำลังตรวจสอบไฟล์อัปเดต…"),
+                Install::Ready(_) => t("Installing and restarting Waja…", "กำลังติดตั้งและเปิด Waja ใหม่…"),
+                Install::Busy => t(
+                    "Finish active tasks and send or clear drafts before updating.",
+                    "รอให้งานจบ ปิดเทอร์มินัล และส่งหรือล้างข้อความร่างก่อนอัปเดต",
+                ),
+                Install::ReadOnly => t(
+                    "Run Waja from a writable Applications folder.",
+                    "เปิด Waja จากโฟลเดอร์ Applications ที่คุณมีสิทธิ์เขียน",
+                ),
+                Install::Failed => t(
+                    "Update failed. Your current version is unchanged. Try again.",
+                    "อัปเดตไม่สำเร็จ ยังใช้เวอร์ชันเดิมอยู่ ลองอีกครั้ง",
+                ),
+            }
+            .into()
+        } else if u.checking {
             t("Checking for updates…", "กำลังตรวจสอบอัปเดต…").into()
         } else if u.failed {
             t("Couldn’t check GitHub. Try again.", "ตรวจสอบ GitHub ไม่สำเร็จ ลองอีกครั้ง").into()
@@ -254,15 +356,16 @@ pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             t("Waja is up to date", "Waja เป็นเวอร์ชันล่าสุดแล้ว").into()
         };
         let mut actions = row().w_full().gap(8.).flex_wrap().items_center();
-        if let Some(r) = u.available() {
-            let url = r.download_url().unwrap_or_else(|| r.page());
+        if let Some(r) = u.offer() {
             actions = actions.child(
-                external(
+                parts::button(
                     on,
                     Kind::First,
-                    &format!("{} {}", t("Update to", "อัปเดตเป็น"), r.number()),
-                    url,
+                    format!("{} {}", t("Update to", "อัปเดตเป็น"), r.number()),
                 )
+                .small()
+                .on_press(Screen::update)
+                .build()
                 .key("download-update"),
             );
         }
@@ -279,7 +382,7 @@ pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             parts::button(on, Kind::Plain, t("Check for Updates", "ตรวจสอบอัปเดต"))
                 .small()
                 .icon(&icons::AGAIN)
-                .off(u.checking)
+                .off(u.checking || u.installing())
                 .on_press(Screen::enable_updates)
                 .build()
                 .key("check-for-updates"),
@@ -290,18 +393,29 @@ pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             .padding(16.)
             .radius(14.)
             .fill(on.field)
-            .child(strong(status, if u.failed { on.bad } else { on.ink }).wrap().w_full())
+            .child(
+                strong(
+                    status,
+                    if u.failed || matches!(u.install, Some(Install::Failed | Install::ReadOnly)) {
+                        on.bad
+                    } else {
+                        on.ink
+                    },
+                )
+                .wrap()
+                .w_full(),
+            )
             .child(actions);
         if let Some(r) = u.available() {
-            let hint = if r.dmg {
+            let hint = if r.installer().is_some() {
                 t(
-                    "Download the DMG from GitHub, then open it to install.",
-                    "ดาวน์โหลดไฟล์ DMG จาก GitHub แล้วเปิดไฟล์เพื่อติดตั้ง",
+                    "Waja will install the update and restart automatically.",
+                    "Waja จะติดตั้งอัปเดตและเปิดแอปใหม่โดยอัตโนมัติ",
                 )
             } else {
                 t(
-                    "Open the release on GitHub for installation options.",
-                    "เปิดหน้ารีลีสบน GitHub เพื่อดูวิธีติดตั้ง",
+                    "A verified Mac update is not available yet.",
+                    "ยังไม่มีไฟล์อัปเดตสำหรับ Mac ที่ตรวจสอบได้",
                 )
             };
             card = card.child(lines(hint, on.mute).key("update-hint"));
@@ -354,10 +468,10 @@ mod tests {
     fn release_numbers_are_ordered_numerically_and_only_stable_tags_are_accepted() {
         assert!(version("v0.10.0") > version("0.9.99"));
         assert!(version("1.0.0") > version("v0.99.99"));
-        assert!(!Release::new(VERSION, "", true).unwrap().newer);
-        assert!(!Release::new("v0.0.0", "", true).unwrap().newer);
+        assert!(!Release::new(VERSION, "", None).unwrap().newer);
+        assert!(!Release::new("v0.0.0", "", None).unwrap().newer);
         for bad in ["v1", "v1.2", "1.2.3.4", "1.2.3-beta.1", "v1.02.3", "1.2.3/x", "1.2.+3"] {
-            assert!(Release::new(bad, "", true).is_none());
+            assert!(Release::new(bad, "", None).is_none());
         }
     }
 }

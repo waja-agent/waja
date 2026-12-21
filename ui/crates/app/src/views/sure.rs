@@ -176,7 +176,9 @@ impl Screen {
 
     /// The shell wants to know whether to quit while so many chats work, or something runs in others.
     pub fn ask_to_quit(&mut self, working: usize, open: bool) {
-        self.sure = Some(Sure::Quit { working, open });
+        if !self.pause_update_for_work() {
+            self.sure = Some(Sure::Quit { working, open });
+        }
     }
 
     /// Asks this as soon as it is known whether something runs in the terminals of its chat.

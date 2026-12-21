@@ -299,6 +299,16 @@ impl Shell {
         }
     }
 
+    pub(crate) fn has_unsent_input(&self) -> bool {
+        !self.draft.is_empty()
+            || !self.island_draft.is_empty()
+            || !self.compose.files.is_empty()
+            || self
+                .chats
+                .iter()
+                .any(|c| !c.draft.is_empty() || !c.compose.files.is_empty())
+    }
+
     /// What was typed in the island, for [`island_chat`](Shell::island_chat).
     pub fn island_draft(&self) -> &str {
         &self.island_draft

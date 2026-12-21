@@ -204,6 +204,7 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
             if let Some((_, glass)) = glass(s) {
                 glass.keep();
             }
+            s.commit_update();
         });
     if audio.is_none() {
         app = app.global_shortcut(SHORTCUT, |s, tx| {
@@ -551,6 +552,9 @@ impl Glass {
 mod media;
 mod updates;
 impl Host for Glass {
+    fn install_release(&mut self, release: &waja_app::views::updates::Release) -> bool {
+        updates::install(self.app.clone(), release)
+    }
     fn check_release(&mut self) -> bool {
         updates::check(self.app.clone())
     }

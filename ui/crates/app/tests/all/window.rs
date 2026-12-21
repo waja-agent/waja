@@ -36,6 +36,12 @@ struct Fake {
 }
 
 impl Host for Fake {
+    fn install_release(&mut self, release: &waja_app::views::updates::Release) -> bool {
+        self.replies
+            .borrow_mut()
+            .push(format!("install {}", release.installer().unwrap().0));
+        true
+    }
     fn check_release(&mut self) -> bool {
         self.replies.borrow_mut().push("check-release".into());
         true
@@ -4814,8 +4820,16 @@ fn browser_fits_small_windows_and_reopens_the_folded_tab() {
     }
 }
 
+fn new_release() -> Option<waja_app::views::updates::Release> {
+    waja_app::views::updates::Release::new(
+        "v99.10.0",
+        "### Improvements\n- Faster tabs",
+        Some(&format!("sha256:{}", "a".repeat(64))),
+    )
+}
+
 #[test]
-fn updates_offer_a_download_only_for_a_newer_release_and_only_on_press() {
+fn updates_install_only_on_press_and_retry_after_failure() {
     use waja_app::views::updates::{Release, VERSION};
     let mut w = Window::new(WIDE, vec![]);
     w.rt.update(|s, tx| {
@@ -4827,7 +4841,7 @@ fn updates_offer_a_download_only_for_a_newer_release_and_only_on_press() {
     assert!(!w.has_button("อัปเดต"));
     w.button("เกี่ยวกับ Waja");
     assert!(w.says_it(&format!("เวอร์ชัน {VERSION}")));
-    w.rt.update(|s, _| s.release_checked(Release::new(VERSION, "Changes", true)));
+    w.rt.update(|s, _| s.release_checked(Release::new(VERSION, "Changes", None)));
     w.settle();
     assert!(w.says_it("Waja เป็นเวอร์ชันล่าสุดแล้ว"));
     assert!(!w.has_button("อัปเดต"));
@@ -4837,7 +4851,7 @@ fn updates_offer_a_download_only_for_a_newer_release_and_only_on_press() {
     w.settle();
     assert!(w.says_it("ตรวจสอบ GitHub ไม่สำเร็จ ลองอีกครั้ง"));
     w.button("ตรวจสอบอัปเดต");
-    w.rt.update(|s, _| s.release_checked(Release::new("v99.10.0", "### Improvements\n- Faster tabs", true)));
+    w.rt.update(|s, _| s.release_checked(new_release()));
     w.settle();
     w.button("มีอะไรใหม่");
     assert!(w.says_it("Faster tabs"));
@@ -4846,23 +4860,79 @@ fn updates_offer_a_download_only_for_a_newer_release_and_only_on_press() {
     w.settle();
     w.button("อัปเดต");
     assert!(!w.did().iter().any(|e| matches!(e, Effect::OpenLink(_))));
+    assert_eq!(w.replies.borrow().last().unwrap(), "install v99.10.0");
+    assert!(w.says_it("กำลังดาวน์โหลดจาก GitHub…"));
+    assert!(!w.has_button("อัปเดตเป็น 99.10.0"));
+    w.rt.update(|s, _| s.verifying_update());
+    w.settle();
+    assert!(w.says_it("กำลังตรวจสอบไฟล์อัปเดต…"));
+    w.rt.update(|s, _| s.update_failed(false));
+    w.settle();
     w.button("อัปเดตเป็น 99.10.0");
-    assert!(w.did().iter().any(|e| matches!(e, Effect::OpenLink(url) if url ==
-        "https://github.com/waja-agent/waja/releases/download/v99.10.0/Waja-v99.10.0-macos-arm64.dmg")));
+    assert_eq!(
+        w.replies.borrow().iter().filter(|e| e.starts_with("install ")).count(),
+        2
+    );
+    let committed = Rc::new(Cell::new(false));
+    let called = committed.clone();
+    w.rt.update(move |s, tx| s.update_ready(Box::new(move || called.set(true)), tx));
+    assert!(!committed.get());
+    w.rt.update(|s, _| s.commit_update());
+    assert!(committed.get());
 }
 
 #[test]
-fn updates_open_from_narrow_settings_and_fall_back_to_the_tag_if_there_is_no_dmg() {
+fn updates_open_from_narrow_settings_but_never_offer_an_unverified_package() {
     use waja_app::views::updates::{Release, VERSION};
     let mut w = Window::new((360., 640.), vec![]);
     w.rt.update(|s, tx| {
         s.enable_updates(tx);
-        s.release_checked(Release::new("v99.2.0", "", false));
+        s.release_checked(Release::new("v99.2.0", "", None));
     });
     w.act(Action::Page(Page::Setup));
     w.settle();
-    w.button(&format!("Waja {VERSION} · อัปเดต"));
-    w.button("อัปเดตเป็น 99.2.0");
-    assert!(w.did().iter().any(|e| matches!(e, Effect::OpenLink(url) if url ==
-        "https://github.com/waja-agent/waja/releases/tag/v99.2.0")));
+    w.button(&format!("Waja {VERSION}"));
+    assert!(!w.has_button("อัปเดตเป็น 99.2.0"));
+    assert!(w.says_it("ยังไม่มีไฟล์อัปเดตสำหรับ Mac ที่ตรวจสอบได้"));
+    assert_eq!(w.replies.borrow().as_slice(), ["check-release"]);
+}
+
+#[test]
+fn updates_keep_unsent_input_even_if_typed_during_download() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.rt.update(|s, tx| {
+        s.enable_updates(tx);
+        s.release_checked(new_release());
+    });
+    w.settle();
+    w.button("อัปเดต");
+    w.key(Key::Escape);
+    w.settle();
+    w.types("pending");
+    w.rt.update(|s, tx| s.update_ready(Box::new(|| panic!("draft lost")), tx));
+    w.settle();
+    assert!(w.says_it("รอให้งานจบ ปิดเทอร์มินัล และส่งหรือล้างข้อความร่างก่อนอัปเดต"));
+    w.rt.update(|s, _| assert!(!s.shell.ends()));
+}
+
+#[test]
+fn updates_recheck_terminals_and_cancel_the_handoff_if_a_process_is_running() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, DONE);
+    w.runs.set(SERVER);
+    w.did();
+    w.rt.update(|s, tx| {
+        s.enable_updates(tx);
+        s.release_checked(new_release());
+    });
+    w.settle();
+    w.button("อัปเดต");
+    w.rt.update(|s, tx| s.update_ready(Box::new(|| panic!("unexpected install")), tx));
+    assert_eq!(brief(&w.did()), ["ask quit 0 and what is open"]);
+    w.rt.update(|s, _| s.ask_to_quit(0, true));
+    w.settle();
+    assert!(!w.rt.state.shell.ends());
+    assert!(w.has_button("อัปเดตเป็น 99.10.0"));
+    w.act(Action::Quit);
+    w.rt.update(|s, _| s.commit_update());
 }

@@ -18,7 +18,7 @@ const SHELL: Duration = Duration::from_secs(3);
 const ID: &str = "app.waja.mac";
 
 fn main() {
-    // The app takes no arguments. Who makes it gives some for Rune, which draws a picture and opens nothing.
+    // Debug builds accept Rune snapshot arguments.
     if cfg!(debug_assertions) && std::env::args_os().len() > 1 {
         return rune::run(window::spec());
     }
@@ -70,6 +70,7 @@ fn main() {
     handle.update(|s, tx| s.enable_updates(tx));
     let shell = PathBuf::from(of("SHELL").unwrap_or_else(|| "/bin/zsh".into()));
     let started = handle.clone();
+    let updated = std::env::args_os().nth(1).is_some_and(|a| a == "--waja-updated");
     let begins = move || {
         if let Err(why) = check(&program, CHECK) {
             return overlay::unfit(&started, why);
@@ -78,6 +79,9 @@ fn main() {
         let mut env = env;
         env.push(("PATH".into(), path(&shell, SHELL).unwrap_or_else(|| USUAL.into())));
         overlay::begin(&started, Arc::new(Processes::new(program, env)));
+        if updated {
+            overlay::window(&started);
+        }
     };
     let start = move || {
         if thread::Builder::new().spawn(begins.clone()).is_err() {
