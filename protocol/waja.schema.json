@@ -60,6 +60,18 @@
         }}
       }
     },
+    "follow_up_input": {
+      "description": "One stateless query follow-up request on stdin using recent conversation text. No tools or chat changes.",
+      "type": "object", "required": ["user", "answer"],
+      "properties": {
+        "user": {"type": "string", "description": "At most 2000 characters."},
+        "answer": {"type": "string", "description": "At most 6000 characters."}
+      }
+    },
+    "follow_up_output": {
+      "type": "object", "required": ["suggestion"],
+      "properties": {"suggestion": {"type": "string", "description": "One line, at most 240 characters. Empty when no suggestion is available."}}
+    },
     "steer_input": {
       "description": "One stateless query steer request on stdin. The image is base64 JPEG, restricted to the selected workspace.",
       "type": "object", "required": ["task", "jpeg"],

@@ -103,6 +103,23 @@ impl Port for Processes {
             done(Err(not_started(error)));
         }
     }
+
+    fn follow_up(&self, cwd: &str, user: &str, answer: &str, done: Done) -> bool {
+        let processes = self.clone();
+        let cwd = cwd.to_owned();
+        let input = serde_json::json!({"user": user, "answer": answer}).to_string();
+        spawn(move || {
+            let result = processes.run_command(
+                &["query", "follow-up"],
+                Some(&input),
+                &cwd,
+                false,
+                Duration::from_secs(25),
+            );
+            done(result);
+        })
+        .is_ok()
+    }
 }
 
 impl Processes {
@@ -173,7 +190,6 @@ impl Processes {
     /// blocks until the command has ended, for up to `limit`: then the command is ended.
     /// [`Port::call`] does the same on a thread of its own.
     pub fn run(&self, call: &Call, cwd: &str, limit: Duration) -> Result<String, String> {
-        let until = Instant::now() + limit;
         let (args, input): (Vec<&str>, Option<&str>) = match call {
             Call::Query { what } => (["query"].into_iter().chain(what.split_whitespace()).collect(), None),
             Call::Provider { name, url } if url.is_empty() => (vec!["provider", name], None),
@@ -186,12 +202,24 @@ impl Processes {
             Call::Move { chat } => (vec!["chat", "move", chat], None),
             Call::Delete { chat } => (vec!["chat", "delete", chat], None),
         };
+        self.run_command(&args, input, cwd, matches!(call, Call::Move { .. }), limit)
+    }
+
+    fn run_command(
+        &self,
+        args: &[&str],
+        input: Option<&str>,
+        cwd: &str,
+        moving: bool,
+        limit: Duration,
+    ) -> Result<String, String> {
+        let until = Instant::now() + limit;
         let input = input.map(one_line).transpose()?;
         let cwd = Path::new(cwd);
-        let start = |there: &Path| Program::start(&self.program, &args, &self.env, there);
+        let start = |there: &Path| Program::start(&self.program, args, &self.env, there);
         // the system says whether it can be entered, by not starting the program
         // For a move the working directory *is* the destination, never fall back to HOME.
-        let program = if matches!(call, Call::Move { .. }) {
+        let program = if moving {
             start(cwd)?
         } else {
             start(cwd).or_else(|error| self.home().map_or(Err(error), start))?

@@ -33,9 +33,21 @@ struct Fake {
     runs: Rc<Cell<&'static str>>,
     /// How often the app was to be tried again.
     tried: Rc<Cell<usize>>,
+    predict: Rc<Cell<bool>>,
+    images: rune::ImageCache,
 }
 
 impl Host for Fake {
+    fn follow_up(&mut self, _slot: Slot, _number: u64, _cwd: &str, user: &str, answer: &str) -> bool {
+        if !self.predict.get() {
+            return false;
+        }
+        self.replies.borrow_mut().push(format!("follow-up {user} | {answer}"));
+        true
+    }
+    fn thumbnail(&self, path: &str, _root: Option<&str>) -> Option<rune::Image> {
+        (path == "/tmp/preview.png").then(|| self.images.rgba(1, 1, vec![0_u8, 128, 255, 255]))
+    }
     fn bookmarks(&mut self, source: &str, _thai: bool) {
         self.replies.borrow_mut().push(format!("bookmarks {source}"));
     }
@@ -105,6 +117,7 @@ pub struct Window {
     heard: Rc<RefCell<Vec<Effect>>>,
     runs: Rc<Cell<&'static str>>,
     tried: Rc<Cell<usize>>,
+    predict: Rc<Cell<bool>>,
     now: Rc<Cell<f64>>,
     /// The question for the models that was asked last.
     asks_models: Option<u64>,
@@ -146,12 +159,15 @@ impl Window {
         let runs = Rc::new(Cell::new(NOTHING));
         let now = Rc::new(Cell::new(1000.0));
         let replies = Rc::default();
+        let predict = Rc::new(Cell::new(false));
         let host = Fake {
             replies: Rc::clone(&replies),
             now: Rc::clone(&now),
             heard: Rc::clone(&heard),
             runs: Rc::clone(&runs),
             tried: Rc::clone(&tried),
+            predict: Rc::clone(&predict),
+            images: rune::ImageCache::new(std::sync::Arc::new(|| {})),
         };
         let settings = Settings {
             language: waja_app::language::Language::Thai,
@@ -175,6 +191,7 @@ impl Window {
             heard,
             runs,
             tried,
+            predict,
             now,
             asks_models: None,
             seen: vec![],
@@ -3613,6 +3630,77 @@ fn composer_drop_is_reviewed_before_send_and_mode_is_local_to_chat() {
 }
 
 #[test]
+fn composer_previews_images_inside_the_window_and_removes_only_the_chosen_file() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("keep this draft");
+    let [x, y, width, height] = w.rt.find_by_role("textbox", words::MESSAGE).unwrap().rect;
+    w.rt.drop_files(
+        vec![
+            "/tmp/preview.png".into(),
+            "/tmp/report.pdf".into(),
+            "/tmp/sheet.xlsx".into(),
+        ],
+        Some((x + width / 2., y + height / 2.)),
+    );
+    w.settle();
+    w.button("ดูรูป preview.png");
+    assert!(w.has("dialog", "preview.png"));
+    let [_, _, width, height] = panel_rect(&w, "preview-image");
+    assert!(width > 200. && height > 200., "preview is too small");
+    w.button("ปิดตัวอย่างรูปภาพ");
+    assert!(!w.has("dialog", "preview.png"));
+    w.button("เอา report.pdf ออก");
+    assert_eq!(
+        w.rt.state.shell.composer().files,
+        ["/tmp/preview.png", "/tmp/sheet.xlsx"]
+    );
+    assert_eq!(w.rt.state.shell.draft(w.rt.state.shell.shown()), "keep this draft");
+    assert!(
+        w.did()
+            .iter()
+            .all(|effect| !matches!(effect, Effect::Send { .. } | Effect::OpenLink(_)))
+    );
+}
+
+#[test]
+fn follow_up_is_contextual_and_tab_accepts_it_without_sending() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.predict.set(true);
+    w.types("หาเพลง EDM 2027");
+    w.key(Key::Enter);
+    let slot = w.shown();
+    w.says(slot, &session("follow-up-chat"));
+    w.says(slot, TURN);
+    w.says(slot, r#"{"assistant":{"text":"เจอคลิป EDM สามคลิป"}} "#);
+    assert!(w.replies.borrow().is_empty());
+    w.says(slot, DONE);
+    assert_eq!(*w.replies.borrow(), ["follow-up หาเพลง EDM 2027 | เจอคลิป EDM สามคลิป"]);
+    let number = w.chat().items.number(w.chat().items.len() - 1);
+    w.types("draft entered while waiting");
+    w.rt.update(|s, _| s.follow_up_received(slot, number, Some("เปิดคลิป EDM ลำดับแรก".into())));
+    w.settle();
+    assert_eq!(w.rt.state.shell.draft(Some(slot)), "draft entered while waiting");
+    assert!(!w.says_it("เปิดคลิป EDM ลำดับแรก"));
+    w.act(Action::Type {
+        slot: Some(slot),
+        text: String::new(),
+    });
+    w.settle();
+    assert!(w.says_it("เปิดคลิป EDM ลำดับแรก"));
+    assert!(w.rt.state.shell.draft(Some(slot)).is_empty());
+    w.did();
+    w.rt.click("message");
+    w.key(Key::Tab);
+    assert_eq!(w.rt.state.shell.draft(Some(slot)), "เปิดคลิป EDM ลำดับแรก");
+    assert!(w.did().iter().all(|effect| !matches!(effect, Effect::Send { .. })));
+    assert!(!w.has_button("ซ่อนคำแนะนำ"));
+    w.key(Key::Enter);
+    assert!(w.did().iter().any(|effect| matches!(
+        effect, Effect::Send { message: ToWaja::Message { text, .. }, .. } if text == "เปิดคลิป EDM ลำดับแรก"
+    )));
+}
+
+#[test]
 fn composer_actions_and_escape_preserve_draft() {
     for size in [WIDE, (360., 480.)] {
         let mut w = Window::new(size, vec![]);
@@ -4796,6 +4884,35 @@ fn browser_dividers_clamp_collapse_and_restore_without_touching_the_draft() {
     w.button("แสดงแถบซ้าย");
     assert_eq!(panel_rect(&w, "side")[2], 216.);
     assert_eq!(w.rt.state.shell.draft(None), "draft");
+}
+
+#[test]
+fn folding_sidebar_with_native_browser_keeps_composer_above_window_bottom() {
+    let (width, height) = (1470., 923.);
+    let mut w = Window::new((width, height), vec![]);
+    w.rt.update(|s, _| *s = std::mem::take(s).desktop(true).with_browser(true));
+    w.types("เปิดเว็บ https://example.org/");
+    w.key(Key::Enter);
+    let slot = w.shown();
+    w.says(slot, &session("split-chat"));
+    w.says(slot, TURN);
+    w.says(slot, r#"{"assistant":{"text":"เปิดเว็บแล้ว"}} "#);
+    w.says(slot, DONE);
+    let bottom = |w: &Window| {
+        let [_, y, _, h] = panel_rect(w, "write");
+        y + h
+    };
+    let before = bottom(&w);
+    w.button("ซ่อนแถบซ้าย");
+    let after = bottom(&w);
+    assert!(
+        after <= height && (before - after).abs() <= 1.,
+        "{before} -> {after}, height {height}"
+    );
+    let send = w.rt.find_by_role("button", words::SEND).unwrap();
+    assert!(send.visible[3] >= send.rect[3] - 1.);
+    w.button("แสดงแถบซ้าย");
+    assert!((bottom(&w) - before).abs() <= 1.);
 }
 
 #[test]

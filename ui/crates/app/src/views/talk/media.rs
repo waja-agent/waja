@@ -28,11 +28,7 @@ pub(super) fn tile(
         .focusable(true)
         .label(label.clone())
         .help(label)
-        .on_press(move |s: &mut Screen| {
-            if let Some(host) = &s.host {
-                host.preview_file(&path, root.as_deref());
-            }
-        })
+        .on_press(move |s: &mut Screen| s.show_image(&path, root.as_deref()))
 }
 
 pub(super) fn attachments<'a>(s: &Screen, on: &Ground, says: &'a str, paths: &[String]) -> (&'a str, Option<El>) {

@@ -270,6 +270,7 @@ fn every_scene_builds_in_both_themes() {
 #[derive(Debug)]
 pub struct Field {
     path: String,
+    focused: bool,
     /// The line around it, or `None` if nothing is drawn there.
     edge: Option<Color>,
     /// What is inside of the line and what is outside.
@@ -277,6 +278,10 @@ pub struct Field {
 }
 
 impl Field {
+    fn composer(&self) -> bool {
+        self.path.contains("/write/") && self.path.contains("/message/")
+    }
+
     /// Of the line against the worse of its two sides.
     pub fn contrast(&self) -> f32 {
         let edge = self.edge.unwrap_or_else(|| panic!("{} has no edge", self.path));
@@ -332,6 +337,7 @@ pub fn painted_fields<S: 'static>(rt: &Runtime<S>) -> Vec<Field> {
             let (inside, outside) = (grounds.next().unwrap(), grounds.next().unwrap());
             Field {
                 path: input.path.clone(),
+                focused: input.focused,
                 edge: outer.iter().find_map(|e| line(e)),
                 beside: [inside, outside],
             }
@@ -377,7 +383,10 @@ fn every_scene_can_be_read_and_pressed() {
         }
         for field in painted_fields(&rt) {
             let found = field.contrast();
-            assert!(found >= 3.0, "{name}: the edge of {field:?}: {found:.2}");
+            // The idle composer is identified by its prompt and controls, and has a subtle
+            // decorative outline. A focused composer still has a visible 3:1 field boundary.
+            let minimum = if field.composer() && !field.focused { 1.2 } else { 3.0 };
+            assert!(found >= minimum, "{name}: the edge of {field:?}: {found:.2}");
         }
         assert!(
             rt.overflow_warnings().is_empty(),
@@ -385,6 +394,19 @@ fn every_scene_can_be_read_and_pressed() {
             rt.overflow_warnings()
         );
     });
+}
+
+#[test]
+fn composer_has_a_soft_outline_at_rest_and_a_clear_edge_on_focus() {
+    let scene = SCENES.iter().find(|(name, _)| *name == "empty").unwrap().1;
+    for dark in [false, true] {
+        let mut rt = runtime(scene, dark, (1280., 800.));
+        let edge = |rt: &Runtime<Screen>| painted_fields(rt).into_iter().find(Field::composer).unwrap().contrast();
+        assert!((1.2..2.0).contains(&edge(&rt)));
+        rt.click("message");
+        rt.frame(0.5);
+        assert!(edge(&rt) >= 3.0);
+    }
 }
 
 #[test]

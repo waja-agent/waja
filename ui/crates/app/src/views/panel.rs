@@ -193,14 +193,20 @@ pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool) -> El {
             .grow(1.)
             .w(0.)
             .h_full()
-            .children((top > 0.).then(|| row().w_full().h(top).window_drag()))
-            .child(chat::page(
-                s,
-                look,
-                look.window.kit.dark,
-                (width - split - if shared { HANDLE } else { 0. }, size.1 - top),
-                narrow,
-            ))
+            .children((top > 0.).then(|| row().key("chat-title-inset").w_full().h(top).window_drag()))
+            .child(
+                chat::page(
+                    s,
+                    look,
+                    look.window.kit.dark,
+                    (width - split - if shared { HANDLE } else { 0. }, size.1 - top),
+                    narrow,
+                )
+                .key("chat-pane")
+                .grow(1.)
+                .h(0.)
+                .min_h(0.),
+            )
     });
     row()
         .w_full()

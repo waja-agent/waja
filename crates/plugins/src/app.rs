@@ -16,6 +16,7 @@ use waja_util::{Error, Result};
 
 use crate::front;
 
+mod follow_up;
 mod steer;
 
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
@@ -84,6 +85,7 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
         let words: Vec<&str> = args.split_whitespace().collect();
         let answer = match words.as_slice() {
             ["steer"] if !input_taken(app) && !app.stdin().is_tty() => return steer::propose(app).await,
+            ["follow-up"] if !input_taken(app) && !app.stdin().is_tty() => return follow_up::propose(app).await,
             ["chats"] => Query::Chats(chats(app)),
             ["chat", id] => Query::Chat(transcript(app, id)?),
             ["models"] => Query::Models(models(app).await?, llm::model_windows(app)),

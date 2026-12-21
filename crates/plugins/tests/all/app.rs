@@ -693,6 +693,41 @@ fn only_legacy_terminal_failures_with_a_final_interruption_marker_are_recovered(
 }
 
 #[test]
+fn follow_up_query_uses_one_tool_free_model_request_and_creates_no_chat() {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"provider": "test", "model": "m", "providers": {"test": {"url": "http://model.test/v1", "key": "k"}}}),
+    );
+    let (app, _) = launch(&world, &["query", "follow-up"], None, &[], None);
+    let model = Rc::new(CassetteTransport::new(script(
+        "POST",
+        "http://model.test/v1/chat/completions",
+        vec![chat_text("เปิดคลิป EDM ลำดับแรก")],
+    )));
+    llm::set_transport(&app, model.clone() as Rc<dyn Transport>);
+    let input = json!({"user": "หาเพลง EDM", "answer": "พบสามคลิป"});
+    assert_eq!(check(&load(), "follow_up_input", &input), Ok(()));
+    world.input.push(&input.to_string());
+    world.input.close();
+    let said = finish(&world, &app);
+    assert_eq!(said.code, 0, "{}", said.err);
+    let reply: Value = serde_json::from_str(&said.out).unwrap();
+    assert_eq!(reply, json!({"suggestion": "เปิดคลิป EDM ลำดับแรก"}));
+    assert_eq!(check(&load(), "follow_up_output", &reply), Ok(()));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let body = requests[0].body.as_ref().unwrap();
+    assert!(
+        body.get("tools")
+            .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty))
+    );
+    let context: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(context, input);
+    assert_eq!(query(&world, "chats").answer(), Query::Chats(vec![]));
+}
+
+#[test]
 fn outcomes_survive_repeated_ids_and_identical_outputs_without_changing_provider_messages() {
     let world = World::new();
     configure(

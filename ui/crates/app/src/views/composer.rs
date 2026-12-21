@@ -380,37 +380,65 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
     if files.is_empty() {
         return None;
     }
-    let rows = files.iter().map(|path| {
+    let cards = files.iter().map(|path| {
         let name = path.rsplit('/').next().unwrap_or(path);
-        let image = name
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| PICTURES.contains(&ext.to_ascii_lowercase().as_str()));
+        let extension = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+        let image = extension.as_ref().is_some_and(|ext| PICTURES.contains(&ext.as_str()));
         let remove = path.clone();
-        row()
-            .w_full()
-            .h(34.)
-            .px(6.)
-            .gap(8.)
-            .items_center()
-            .radius(7.)
-            .fill(on.field)
-            .child(
-                if image && let Some(img) = s.host.as_ref().and_then(|host| host.thumbnail(path, None)) {
-                    el().w(28.)
-                        .h(28.)
-                        .radius(5.)
-                        .pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
+        let preview = path.clone();
+        let thumbnail = image.then(|| s.host.as_ref()?.thumbnail(path, None)).flatten();
+        let kind = extension
+            .as_deref()
+            .filter(|ext| !ext.is_empty() && ext.len() <= 12)
+            .map(str::to_ascii_uppercase)
+            .unwrap_or_else(|| lang.text("ไฟล์").to_owned());
+        let picture = thumbnail.map(|img| {
+            el().w(82.)
+                .h(82.)
+                .radius(8.)
+                .pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
+                .role("button")
+                .label(if lang.english() {
+                    format!("Preview {}", parts::honest(name))
                 } else {
-                    parts::icon(if image { &icons::PHOTO } else { &icons::ATTACH }, on.mute)
-                },
-            )
-            .child(
-                small(parts::honest(name), on.ink)
-                    .w(0.)
+                    format!("ดูรูป {}", parts::honest(name))
+                })
+                .focusable(true)
+                .tab_always(true)
+                .on_press(move |s: &mut Screen| s.show_image(&preview, None))
+        });
+        row()
+            .w(if picture.is_some() { 132. } else { 208. })
+            .h(92.)
+            .padding(5.)
+            .gap(6.)
+            .items_center()
+            .radius(10.)
+            .border(1., on.line)
+            .fill(on.field)
+            .child(picture.unwrap_or_else(|| {
+                row()
                     .grow(1.)
-                    .truncate_middle()
-                    .help(parts::honest(path)),
-            )
+                    .w(0.)
+                    .gap(7.)
+                    .items_center()
+                    .px(3.)
+                    .child(
+                        el().size(32., 38.)
+                            .radius(7.)
+                            .fill(on.paper)
+                            .center()
+                            .child(parts::icon(if image { &icons::PHOTO } else { &icons::ATTACH }, on.mute)),
+                    )
+                    .child(
+                        col()
+                            .grow(1.)
+                            .w(0.)
+                            .gap(4.)
+                            .child(small(parts::honest(name), on.ink).w_full().truncate_middle())
+                            .child(small(kind, on.mute).w_full().truncate()),
+                    )
+            }))
             .child(
                 parts::button(
                     on,
@@ -439,13 +467,11 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
             )
     });
     Some(
-        col()
+        row()
             .key("attachments")
             .w_full()
-            .max_h(74.)
-            .gap(3.)
-            .scroll(ScrollSpec::default())
-            .children(rows)
-            .scroll_bar_styled(on.bar()),
+            .max_w_full()
+            .scroll_x()
+            .child(row().gap(7.).items_center().children(cards)),
     )
 }

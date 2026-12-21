@@ -512,10 +512,13 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .on_edit(Screen::edit)
             .on_change(Screen::has_typed)
             .on_submit(Screen::send)
+            .on_key_preview(Screen::follow_up_key)
             .build(&on.kit);
         (area, edit.focused, edit.text.trim().is_empty())
     });
     let empty = empty && s.shell.composer().files.is_empty();
+    let follow_up = super::follow_up::view(s, on);
+    let edge = if focused { on.edge } else { on.line };
     let stop = chat.filter(|chat| matches!(chat.work, Work::Busy { .. })).map(|chat| {
         let slot = chat.slot;
         el().key("stop-work")
@@ -558,16 +561,11 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
     });
     if high < LOW && width >= 520. {
         let field = row()
+            .key("compact-controls")
             .w_full()
             .min_h(52.)
-            .pl(10.)
-            .pr(4.)
-            .py(4.)
             .gap(8.)
             .items_end()
-            .radius(11.)
-            .fill(on.paper)
-            .border(1., if focused { on.mute } else { on.edge })
             .child(composer::add(s, on))
             .child(composer::mode(s, on, true))
             .child(super::permissions::button(s, on, true))
@@ -579,9 +577,15 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         let field = col()
             .w_full()
             .gap(4.)
+            .px(7.)
+            .py(4.)
+            .radius(14.)
+            .fill(on.paper)
+            .border(1., edge)
             .children(composer::menu(s, on, high))
             .children(composer::tray(s, on))
             .children(super::voice::inline(s, on))
+            .children(follow_up)
             .child(field);
         return foot(field, Some(footer));
     }
@@ -604,12 +608,13 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .px(if tight { 6. } else { 10. })
         .py(7.)
         .gap(5.)
-        .radius(11.)
+        .radius(16.)
         .fill(on.paper)
-        .border(1., if focused { on.mute } else { on.edge })
+        .border(1., edge)
         .children(composer::menu(s, on, high))
         .children(composer::tray(s, on))
         .children(super::voice::inline(s, on))
+        .children(follow_up)
         .child(area.key(FIELD).w_full())
         .child(bar);
     foot(field, Some(footer))

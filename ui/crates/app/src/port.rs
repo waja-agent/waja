@@ -123,4 +123,10 @@ pub trait Port: Send + Sync {
     /// [`Call::Query`], run one after another, in the order they were called. `done` is called once,
     /// whatever happens, and may be called before this returns.
     fn call(&self, call: Call, cwd: &str, done: Done);
+
+    /// A stateless prediction from recent conversation text, with no tools or chat mutations.
+    /// Hosts without a model-backed service may decline it.
+    fn follow_up(&self, _cwd: &str, _user: &str, _answer: &str, _done: Done) -> bool {
+        false
+    }
 }

@@ -84,6 +84,8 @@ pub struct Screen {
     /// The folder that is written as `~`.
     pub home: String,
     pub(super) field: Field,
+    pub(super) follow_ups: super::follow_up::FollowUps,
+    pub(super) image_preview: Option<super::image_preview::Preview>,
     /// Whether the end of the conversation is seen.
     pub(super) at_end: bool,
     /// Keep replies separate from chat drafts and discard them when the question closes.
@@ -142,6 +144,12 @@ pub trait Host: Any {
     }
     fn thumbnail(&self, _path: &str, _root: Option<&str>) -> Option<rune::Image> {
         None
+    }
+    fn image_preview(&self, path: &str, root: Option<&str>) -> Option<rune::Image> {
+        self.thumbnail(path, root)
+    }
+    fn follow_up(&mut self, _slot: Slot, _number: u64, _cwd: &str, _user: &str, _answer: &str) -> bool {
+        false
     }
     fn preview_file(&self, _path: &str, _root: Option<&str>) {}
     fn appearance(&self) -> Option<bool> {
@@ -391,6 +399,8 @@ impl Screen {
             unfit: None,
             home,
             field: Field::default(),
+            follow_ups: Default::default(),
+            image_preview: None,
             at_end: true,
             decisions: BTreeMap::new(),
             folded_projects: BTreeSet::new(),
@@ -537,6 +547,7 @@ impl Screen {
         self.comes_to_ask();
         if self.shell.page() != page || self.shell.shown() != shown {
             self.studio.composer = None;
+            self.image_preview = None;
             self.cancel_control(None);
             self.studio.panes.cancel_request();
             self.studio.dropping = false;
@@ -808,7 +819,7 @@ pub fn window(s: &Screen, cx: &mut Cx<Screen>) -> El {
                     || (super::panel::sidebar_width(s, cx.window_size().0) == 0. && !super::panel::native_browser(s))))
             .then(|| row().w_full().h(48.0).window_drag()),
         )
-        .child(page.grow(1.0).h(0.0))
+        .child(page.grow(1.0).h(0.0).min_h(0.0))
 }
 
 fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
@@ -862,6 +873,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     sure::menu(s, on, &mut over);
     super::updates::dialog(s, on, &mut over);
     sure::dialog(s, on, &mut over);
+    super::image_preview::dialog(s, on, cx.window_size(), &mut over);
     let all = still::hears::<Screen>(all);
     still::hears_keys::<Screen>(col().w_full().h_full().child(all).children(over))
 }
@@ -890,11 +902,16 @@ pub fn poll(s: &mut Screen, _: f64, tx: &mut Tx) -> bool {
         Some(seconds as u64)
     });
     let changed = std::mem::replace(&mut s.elapsed, elapsed) != elapsed;
+    s.request_follow_up();
     s.poll_updates(tx) || changed
 }
 
 /// The keys that nothing in the window has taken.
 fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if event.key == rune::Key::Escape && s.image_preview.take().is_some() {
+        s.back_to_field(tx);
+        return true;
+    }
     if s.voice.active() && event.key == rune::Key::Escape {
         s.control(super::voice::Control::Cancel);
         return true;

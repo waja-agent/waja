@@ -4,6 +4,8 @@ mod choice;
 mod composer;
 mod context;
 mod dashboard;
+mod follow_up;
+mod image_preview;
 pub mod island;
 pub mod island_scenes;
 mod needs;
