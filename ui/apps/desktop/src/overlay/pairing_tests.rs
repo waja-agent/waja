@@ -177,3 +177,57 @@ fn paired_chat_reaches_the_configured_waja_model() {
     model.join().unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn scan_link_on_loopback_then_confirm_and_disconnect() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let origin = format!("http://{addr}");
+    let (allow, approvals) = mpsc::channel();
+    let (tx, events) = mpsc::channel();
+    let host = origin.clone();
+    let worker = thread::spawn(move || {
+        let tunnel = Mutex::new(Some(Tunnel::Local));
+        listener.set_nonblocking(true).unwrap();
+        run(listener, &host, &tunnel, approvals, session(), &|event| {
+            tx.send(event).unwrap()
+        })
+        .unwrap()
+    });
+    let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+    let Pairing::Invite { link, remaining } = next() else {
+        panic!()
+    };
+    assert!((299..=300).contains(&remaining));
+    let key = link.strip_prefix(&format!("{origin}/#")).unwrap();
+    assert_eq!(key.len(), 32);
+    assert!(key.bytes().all(|v| v.is_ascii_hexdigit()));
+    let exchange = |request: String| {
+        let mut client = TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+        client.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        response
+    };
+    assert!(exchange("GET / HTTP/1.1\r\nHost: other.example\r\n\r\n".into()).is_empty());
+    let page = exchange(format!("GET / HTTP/1.1\r\nHost: {addr}\r\n\r\n"));
+    assert!(page.contains("location.hash") && !page.contains(key));
+    let send = |path: &str, token: &str, data: Value| -> Value {
+        let body = data.to_string();
+        let response = exchange(format!(
+            "POST /{path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ));
+        serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let paired = send("pair", "", json!({"code":key}));
+    let token = paired["token"].as_str().unwrap();
+    assert!(matches!(next(),Pairing::Confirm(n) if paired["check"]==n));
+    assert_eq!(send("state", token, json!({}))["state"], "pending");
+    allow.send(()).unwrap();
+    assert!(matches!(next(), Pairing::Connected));
+    assert_eq!(send("state", token, json!({}))["state"], "ready");
+    send("disconnect", token, json!({}));
+    assert!(matches!(worker.join().unwrap(), Pairing::Off));
+}

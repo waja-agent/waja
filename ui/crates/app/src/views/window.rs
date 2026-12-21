@@ -36,8 +36,8 @@ pub enum Pairing {
     Off,
     Starting,
     Invite {
-        url: String,
-        code: String,
+        link: String,
+        remaining: u64,
     },
     Confirm(String),
     Connected,
@@ -54,6 +54,7 @@ impl Pairing {
 #[derive(Clone, Copy)]
 pub enum PairAction {
     Start,
+    Remote,
     Accept,
     Stop,
 }
@@ -855,7 +856,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
         all.w_full().h_full()
     };
     let mut over = vec![];
-    setup::overlay(s, on, &mut over);
+    setup::overlay(s, on, cx, &mut over);
     super::picker::overlay(s, on, &mut over);
     side::overlay(s, on, narrow, &mut over);
     sure::menu(s, on, &mut over);

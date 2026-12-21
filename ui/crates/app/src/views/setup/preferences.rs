@@ -1,5 +1,6 @@
 //! Settings use a separate navigation column. First use still follows the missing steps.
 mod devices;
+mod qr;
 use super::{Draw, NOTHING, Screen};
 use crate::views::parts::{self, Kind, icons, lines, small, strong};
 use crate::views::{
@@ -19,6 +20,9 @@ use waja_protocol::KeyState;
 #[derive(Default, Debug)]
 pub(super) struct Navigation {
     current: Section,
+    pair_remote: bool,
+    copied: bool,
+    revealed: std::cell::Cell<Option<i64>>,
     query: TextEdit,
     projects: TextEdit,
     menu: bool,
@@ -147,7 +151,7 @@ impl Section {
                     "Chat with Waja from another device on your private network.",
                     "แชทกับ Waja จากอุปกรณ์อื่นในเครือข่ายส่วนตัวของคุณ",
                 ],
-                keywords: "remote access tailscale device phone awake sleep จับคู่ ทางไกล โทรศัพท์ หน้าจอ",
+                keywords: "QR code scan Wi-Fi remote access tailscale device phone awake sleep สแกน จับคู่ ทางไกล โทรศัพท์ หน้าจอ",
             },
             Browser => Info {
                 id: "browser",
@@ -241,6 +245,10 @@ fn back(s: &mut Screen, tx: &mut Tx) {
 pub(in crate::views) fn escape(s: &mut Screen, tx: &mut Tx) -> bool {
     if s.shell.page() != Page::Setup || s.shell.leads() || s.voice.open || s.sure.is_some() || s.updates.open {
         return false;
+    }
+    if devices::modal(s) {
+        devices::cancel(s);
+        return true;
     }
     let nav = &mut s.set_up.nav;
     if nav.popup.is_some() {
@@ -490,7 +498,11 @@ impl Popup {
     }
 }
 
-pub(in crate::views) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
+pub(in crate::views) fn overlay(s: &Screen, on: &Ground, cx: &rune::Cx<Screen>, over: &mut Vec<El>) {
+    if devices::modal(s) {
+        devices::dialog(s, on, cx, over);
+        return;
+    }
     let Some(popup) = s.set_up.nav.popup else {
         return;
     };

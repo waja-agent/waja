@@ -1,7 +1,7 @@
-//! A single, revocable HTTPS companion. Only the foreground Tailscale Serve
-//! process reaches the loopback service. Neither Funnel nor a LAN listener is used.
+//! One revocable companion. Bind one private interface for trusted Wi-Fi,
+//! or keep the listener on loopback behind an optional HTTPS proxy.
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -40,9 +40,13 @@ pub(super) fn keep_awake() -> Option<ChildGuard> {
         .map(ChildGuard)
 }
 
+enum Tunnel {
+    Local,
+    Https(ChildGuard),
+}
 pub(super) struct Service {
     accept: mpsc::Sender<()>,
-    tunnel: Arc<Mutex<Option<ChildGuard>>>,
+    tunnel: Arc<Mutex<Option<Tunnel>>>,
 }
 impl Drop for Service {
     fn drop(&mut self) {
@@ -55,7 +59,13 @@ impl Service {
         self.accept.send(()).is_ok()
     }
 
-    pub(super) fn start(app: AppHandle<Screen>, generation: u64, port: Arc<dyn Port>, folder: String) -> Option<Self> {
+    pub(super) fn start(
+        app: AppHandle<Screen>,
+        generation: u64,
+        remote: bool,
+        port: Arc<dyn Port>,
+        folder: String,
+    ) -> Option<Self> {
         let (accept, rx) = mpsc::channel();
         let tunnel = Arc::new(Mutex::new(None));
         let service = Self {
@@ -72,7 +82,7 @@ impl Service {
                         }
                     })
                 };
-                let result = serve(&tunnel, rx, port, folder, &notify);
+                let result = serve(&tunnel, rx, remote, port, folder, &notify);
                 tunnel.lock().unwrap_or_else(|e| e.into_inner()).take();
                 notify(result.unwrap_or(Pairing::Failed));
             })
@@ -101,13 +111,35 @@ fn private_url(line: &str, port: u16) -> Option<String> {
     .then(|| url.to_string())
 }
 
-fn serve(
-    tunnel: &Mutex<Option<ChildGuard>>,
-    rx: mpsc::Receiver<()>,
-    port: Arc<dyn Port>,
-    folder: String,
-    notify: &impl Fn(Pairing),
-) -> io::Result<Pairing> {
+// Prefer the physical interface over VPN, bridge and container addresses.
+#[cfg(target_os = "macos")]
+fn local_address() -> io::Result<Ipv4Addr> {
+    for index in 0..8 {
+        if let Ok(output) = Command::new("/usr/sbin/ipconfig")
+            .args(["getifaddr", &format!("en{index}")])
+            .output()
+            && output.status.success()
+            && let Ok(ip) = String::from_utf8_lossy(&output.stdout).trim().parse::<Ipv4Addr>()
+            && ip.is_private()
+        {
+            return Ok(ip);
+        }
+    }
+    Err(invalid())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn local_address() -> io::Result<Ipv4Addr> {
+    // Select the default route without sending any datagrams.
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    socket.connect(("192.0.2.1", 9))?;
+    match socket.local_addr()?.ip() {
+        IpAddr::V4(ip) if ip.is_private() => Ok(ip),
+        _ => Err(invalid()),
+    }
+}
+
+fn https(tunnel: &Mutex<Option<Tunnel>>, rx: &mpsc::Receiver<()>, listener: &TcpListener) -> io::Result<String> {
     // The macOS CLI shim is a shell script. Own the foreground process directly
     // so revoking an invitation cannot leave a proxy behind.
     let cli = [
@@ -119,15 +151,13 @@ fn serve(
     .into_iter()
     .find(|p| Path::new(p).is_file())
     .ok_or_else(invalid)?;
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
     let public = addr.port();
     let (ready, announced) = mpsc::channel();
     {
         let mut guard = tunnel.lock().unwrap_or_else(|e| e.into_inner());
         if rx.try_recv() == Err(mpsc::TryRecvError::Disconnected) {
-            return Ok(Pairing::Off);
+            return Err(invalid());
         }
         let mut child = ChildGuard(
             Command::new(cli)
@@ -138,7 +168,7 @@ fn serve(
                 .spawn()?,
         );
         let out = child.0.stdout.take().ok_or_else(invalid)?;
-        *guard = Some(child);
+        *guard = Some(Tunnel::Https(child));
         thread::Builder::new().name("waja-serve".into()).spawn(move || {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 if let Some(url) = private_url(&line, public) {
@@ -147,19 +177,59 @@ fn serve(
             }
         })?;
     }
-    let url = announced.recv_timeout(Duration::from_secs(20)).map_err(|_| invalid())?;
-    let mut session = Session::new(port, folder)?;
-    notify(Pairing::Invite {
-        url: url.clone(),
-        code: session.code.clone(),
-    });
+    announced.recv_timeout(Duration::from_secs(20)).map_err(|_| invalid())
+}
+
+fn serve(
+    tunnel: &Mutex<Option<Tunnel>>,
+    rx: mpsc::Receiver<()>,
+    remote: bool,
+    port: Arc<dyn Port>,
+    folder: String,
+    notify: &impl Fn(Pairing),
+) -> io::Result<Pairing> {
+    let ip = if remote { Ipv4Addr::LOCALHOST } else { local_address()? };
+    let listener = TcpListener::bind((ip, 0))?;
+    listener.set_nonblocking(true)?;
+    let url = if remote {
+        https(tunnel, &rx, &listener)?
+    } else {
+        let mut guard = tunnel.lock().unwrap_or_else(|e| e.into_inner());
+        if rx.try_recv() == Err(mpsc::TryRecvError::Disconnected) {
+            return Ok(Pairing::Off);
+        }
+        *guard = Some(Tunnel::Local);
+        format!("http://{}", listener.local_addr()?)
+    };
+    run(listener, &url, tunnel, rx, Session::new(port, folder)?, notify)
+}
+
+fn run(
+    listener: TcpListener,
+    url: &str,
+    tunnel: &Mutex<Option<Tunnel>>,
+    rx: mpsc::Receiver<()>,
+    mut session: Session,
+    notify: &impl Fn(Pairing),
+) -> io::Result<Pairing> {
+    let mut paired_ip = None;
+    let local = url.starts_with("http://");
+    let mut last = 0;
     loop {
         if session.expired() {
             return Ok(Pairing::Expired);
         }
+        let remaining = session.deadline.saturating_duration_since(Instant::now()).as_secs() + 1;
+        if session.token.is_empty() && last != remaining {
+            last = remaining;
+            notify(Pairing::Invite {
+                link: format!("{url}/#{}", session.code),
+                remaining,
+            });
+        }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(Pairing::Off),
-            Ok(()) if session.pending() => {
+            Ok(()) if session.pending() && !session.expired() => {
                 session.approve();
                 notify(Pairing::Connected);
             }
@@ -167,18 +237,26 @@ fn serve(
         }
         {
             let mut guard = tunnel.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(child) = guard.as_mut() else {
+            let Some(current) = guard.as_mut() else {
                 return Ok(Pairing::Off);
             };
-            if child.0.try_wait()?.is_some() {
+            if let Tunnel::Https(child) = current
+                && child.0.try_wait()?.is_some()
+            {
                 return Err(invalid());
             }
         }
         session.read_events();
         match listener.accept() {
-            Ok((mut stream, _)) => {
+            Ok((mut stream, peer)) => {
+                if local
+                    && (!matches!(peer.ip(), IpAddr::V4(ip) if ip.is_private() || ip.is_loopback())
+                        || paired_ip.is_some_and(|approved| approved != peer.ip()))
+                {
+                    continue;
+                }
                 stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-                if let Ok(req) = request(&mut stream, &url) {
+                if let Ok(req) = request(&mut stream, url) {
                     let was_pending = session.pending();
                     let guard = tunnel.lock().unwrap_or_else(|e| e.into_inner());
                     if guard.is_none() {
@@ -190,6 +268,7 @@ fn serve(
                     let response = session.respond(req);
                     drop(guard);
                     if !was_pending && session.pending() {
+                        paired_ip = Some(peer.ip());
                         notify(Pairing::Confirm(session.check.clone()));
                     }
                     let _ = stream.write_all(response.as_bytes());
@@ -248,11 +327,16 @@ fn request(stream: &mut TcpStream, url: &str) -> io::Result<Request> {
         let key = key.to_ascii_lowercase();
         if matches!(
             key.as_str(),
-            "content-length" | "origin" | "authorization" | "transfer-encoding" | "content-type"
+            "host" | "content-length" | "origin" | "authorization" | "transfer-encoding" | "content-type"
         ) && headers.insert(key, value.trim()).is_some()
         {
             return Err(invalid());
         }
+    }
+    if let Some(host) = url.strip_prefix("http://")
+        && headers.get("host") != Some(&host)
+    {
+        return Err(invalid());
     }
     if method == "GET" && path == "/" {
         return Ok(Request {
@@ -317,7 +401,7 @@ struct Session {
 impl Session {
     fn new(port: Arc<dyn Port>, folder: String) -> io::Result<Self> {
         Ok(Self {
-            code: format!("{:08}", u64::from_ne_bytes(random()?) % 100_000_000),
+            code: random::<16>()?.iter().map(|b| format!("{b:02x}")).collect(),
             check: format!("{:04}", u32::from_ne_bytes(random()?) % 10_000),
             token: String::new(),
             approved: false,

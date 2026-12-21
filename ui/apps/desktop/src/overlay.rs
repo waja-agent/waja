@@ -570,10 +570,16 @@ mod updates;
 impl Host for Glass {
     fn pair(&mut self, action: window::PairAction, generation: u64, folder: &str) -> bool {
         match action {
-            window::PairAction::Start => {
+            window::PairAction::Start | window::PairAction::Remote => {
                 self.pairing = None;
                 self.pairing = self.pair_port.as_ref().and_then(|port| {
-                    pairing::Service::start(self.app.clone(), generation, port.clone(), folder.to_owned())
+                    pairing::Service::start(
+                        self.app.clone(),
+                        generation,
+                        matches!(action, window::PairAction::Remote),
+                        port.clone(),
+                        folder.to_owned(),
+                    )
                 });
                 self.pairing.is_some()
             }

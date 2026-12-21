@@ -2,10 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
     "pairedRequest": {
-      "description":"Private HTTPS companion POST bodies, separate from pipe v2. /pair exchanges a short-lived code for a pending session. /state, /send and /disconnect require that session as a bearer token.",
+      "description":"Companion POST bodies (trusted LAN or private HTTPS), separate from pipe v2. /pair exchanges a short-lived code for a pending session. /state, /send and /disconnect require that session as a bearer token.",
       "type":"object",
       "properties":{
-        "code":{"type":"string","description":"Eight digits for /pair."},
+        "code":{"type":"string","description":"One-time invitation from the link fragment for /pair."},
         "text":{"type":"string","description":"One message for /send, up to 4096 characters."}
       }
     },

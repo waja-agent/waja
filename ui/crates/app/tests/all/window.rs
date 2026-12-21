@@ -42,6 +42,7 @@ impl Host for Fake {
     fn pair(&mut self, action: window::PairAction, generation: u64, _folder: &str) -> bool {
         let name = match action {
             window::PairAction::Start => "start",
+            window::PairAction::Remote => "remote",
             window::PairAction::Accept => "accept",
             window::PairAction::Stop => "stop",
         };
@@ -4972,6 +4973,7 @@ fn desktop_starts_in_system_mode_and_opens_only_bookmark_links() {
     w.rt.update(|s, _| s.pairing = window::Pairing::Confirm("1234".into()));
     w.settle();
     w.rt.click("pair-allow");
+    w.rt.update(|s, _| s.pairing = window::Pairing::Connected);
     w.settle();
     w.rt.click("pair-device");
     w.settle();
@@ -4988,4 +4990,36 @@ fn desktop_starts_in_system_mode_and_opens_only_bookmark_links() {
     w.settle();
     assert_eq!(w.rt.state.shell.page(), Page::Chat);
     assert_eq!(w.replies.borrow().last().unwrap(), "web https://example.org/");
+}
+
+#[test]
+fn pairing_invite_can_be_copied_refreshed_and_revoked_with_escape() {
+    for size in [WIDE, (360., 480.)] {
+        let mut w = Window::new(size, vec![]);
+        w.rt.update(|s, _| *s = std::mem::take(s).desktop(true));
+        w.act(Action::Page(Page::Setup));
+        w.settle();
+        let invite = |s: &mut Screen| {
+            s.pairing = window::Pairing::Invite {
+                link: "http://192.0.2.10:52460/#0123456789abcdef0123456789abcdef".into(),
+                remaining: 287,
+            }
+        };
+        w.rt.update(|s, _| invite(s));
+        w.settle();
+        w.rt.click("pair-copy");
+        w.settle();
+        assert!(w.has_button("คัดลอกแล้ว"));
+        w.rt.click("pair-refresh");
+        w.settle();
+        assert!(matches!(w.rt.state.pairing, window::Pairing::Starting));
+        w.rt.update(|s, _| invite(s));
+        w.settle();
+        assert!(w.has_button("คัดลอกลิงก์"));
+        w.key(Key::Escape);
+        w.settle();
+        assert!(matches!(w.rt.state.pairing, window::Pairing::Off));
+        assert_eq!(*w.replies.borrow(), ["start 1", "stop 2"]);
+        assert_eq!(w.rt.state.shell.page(), Page::Setup);
+    }
 }
