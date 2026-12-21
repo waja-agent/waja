@@ -293,6 +293,7 @@ fn the_first_window_fills_the_work_area_and_then_remembers_its_frame() {
 
 fn kept(folder: &str) -> Kept {
     Kept {
+        dark: None,
         sidebar: Default::default(),
         settings: Settings {
             language: waja_app::language::Language::Thai,
@@ -330,6 +331,12 @@ fn settings_come_back_as_they_were_kept() {
     std::fs::create_dir(&work).unwrap();
     let path = folder.file("Application Support/Waja/settings.json");
     let mut kept = kept(work.to_str().unwrap());
+    assert_eq!(keep::read(&path, "/home/me/Waja").dark, None);
+    for theme in [Some(false), Some(true), None] {
+        kept.dark = theme;
+        keep::write(&path, &kept).unwrap();
+        assert_eq!(keep::read(&path, "/home/me/Waja").dark, theme);
+    }
     kept.settings.compact_at = Some(72);
     kept.sidebar.pins = vec!["chat-abc".into(), "project-/work/รายงาน".into()];
     kept.sidebar.projects = vec!["/work/Alpha".into(), "/other/Alpha".into()];

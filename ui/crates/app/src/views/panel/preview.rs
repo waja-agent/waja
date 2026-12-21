@@ -179,6 +179,15 @@ impl Screen {
     pub fn browser_reply(&mut self, ticket: u64, ok: bool, text: String, tx: &mut rune::Tx) {
         // Ticket zero is reserved for the native toolbar, never an agent request.
         if ticket == 0 {
+            if ok
+                && self.shell.page() == crate::shell::Page::Setup
+                && !self.shell.leads()
+                && let Some(url) = text.strip_prefix("bookmark ").filter(|url| valid(url))
+            {
+                self.act(crate::shell::Action::Page(crate::shell::Page::Chat), tx);
+                self.preview(url);
+                return;
+            }
             if !ok || !super::in_chat(self) || self.voice.open || self.lists {
                 return;
             }

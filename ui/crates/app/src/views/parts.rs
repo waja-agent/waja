@@ -44,6 +44,7 @@ pub mod icons {
         PALETTE "palette" r#"<path d="M20 13c4-4-1-11-8-11a10 10 0 0 0 0 20c4 0-2-5 1-7 2-1 5 1 7-2Z"/><circle cx="7" cy="11" r="1"/><circle cx="11" cy="7" r="1"/><circle cx="16" cy="8" r="1"/>"#;
         SPLIT "split" r#"<rect x="2.5" y="4" width="19" height="16" rx="4"/><path d="M15 4v16"/>"#;
         MIC "mic" r#"<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>"#;
+        DEVICES "devices" r#"<path d="M13 17H2l2-4V4h15v3M4 13h8"/><rect x="15" y="10" width="7" height="11" rx="1"/><path d="M18 18h1"/>"#;
         WORLD "world" r#"<circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M3 8h18M3 16h18"/>"#;
         PIN "pin" r#"<path d="m14 3 7 7m-6-6-6 5-4 1 9 9 1-4 5-6M9.5 14.5 3 21"/>"#;
         UNPIN "unpin" r#"<path d="m14 3 7 7m-6-6-3 2.5M20 9l-2.5 3M8 9l-3 1 9 9 1-4M9.5 14.5 3 21M3 3l18 18"/>"#;

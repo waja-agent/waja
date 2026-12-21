@@ -317,6 +317,7 @@
     }];
 }
 - (void)choose:(NSMenuItem *)item {
+    if (item.tag == 9) { [[WajaBookmarks new] show:_thai fromSettings:NO]; return; }
     if (item.representedObject) { [self openTarget:item.representedObject]; return; }
     if (!_browser) return;
     cef_browser_host_t *host = _browser->get_host(_browser);
@@ -347,6 +348,9 @@
         item.tag = i;
         item.target = self;
     }
+    NSMenuItem *saved = [menu addItemWithTitle:(_thai ? @"บุ๊กมาร์ก…" : @"Bookmarks…") action:@selector(choose:) keyEquivalent:@""];
+    saved.target = self;
+    saved.tag = 9;
     NSMenu *history = [NSMenu new];
     for (NSURL *url in _history) {
         NSMenuItem *item = [history addItemWithTitle:url.absoluteString action:@selector(choose:) keyEquivalent:@""];

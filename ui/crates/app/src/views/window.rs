@@ -29,8 +29,42 @@ const SMALLEST: (f32, f32) = (360.0, 480.0);
 /// Below this width the menu stands above the page, and the list of chats has a page of its own.
 pub(super) const NARROW: f32 = 820.0;
 
+/// Temporary state of the private companion. No bearer credential is held by the view.
+#[derive(Default)]
+pub enum Pairing {
+    #[default]
+    Off,
+    Starting,
+    Invite {
+        url: String,
+        code: String,
+    },
+    Confirm(String),
+    Connected,
+    Failed,
+    Expired,
+}
+
+impl Pairing {
+    pub fn active(&self) -> bool {
+        !matches!(self, Self::Off | Self::Failed | Self::Expired)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum PairAction {
+    Start,
+    Accept,
+    Stop,
+}
+
 /// What the window knows.
 pub struct Screen {
+    pub pairing: Pairing,
+    pub pair_generation: u64,
+    pub awake: bool,
+    pub awake_failed: bool,
+    pub(super) desktop: bool,
     pub(super) updates: super::updates::Updates,
     pub(super) studio: super::studio::Studio,
     pub(super) inspect: super::context::Inspect,
@@ -88,6 +122,13 @@ pub struct Screen {
 /// The program around the screens. What happens goes to it; it tells the shell, and does what the
 /// shell asks for.
 pub trait Host: Any {
+    fn pair(&mut self, _what: PairAction, _generation: u64, _folder: &str) -> bool {
+        false
+    }
+    fn keep_awake(&mut self, _awake: bool) -> bool {
+        false
+    }
+    fn bookmarks(&mut self, _source: &str, _thai: bool) {}
     fn install_release(&mut self, _release: &super::updates::Release) -> bool {
         false
     }
@@ -102,6 +143,9 @@ pub trait Host: Any {
         None
     }
     fn preview_file(&self, _path: &str, _root: Option<&str>) {}
+    fn appearance(&self) -> Option<bool> {
+        None
+    }
     fn entrance_theme(&mut self, _dark: Option<bool>) {}
     fn browser_theme(&mut self, _dark: Option<bool>) {}
     fn browser_command(&mut self, _ticket: u64, _message: &FromWaja) -> bool {
@@ -329,6 +373,11 @@ impl Screen {
         let mut look = Looks::default();
         look.set_language(shell.settings().language);
         Screen {
+            pairing: Pairing::Off,
+            pair_generation: 0,
+            awake: false,
+            awake_failed: false,
+            desktop: false,
             updates: Default::default(),
             studio: Default::default(),
             native_title: false,
@@ -370,11 +419,13 @@ impl Screen {
         self.studio.dark = dark;
         if let Some(host) = &mut self.host {
             host.entrance_theme(dark);
+            host.browser_theme(dark);
         }
     }
 
     pub fn desktop(mut self, title: bool) -> Self {
-        self.set_appearance(Some(true));
+        self.desktop = true;
+        self.set_appearance(self.host.as_ref().and_then(|host| host.appearance()));
         self.native_title = title;
         self
     }

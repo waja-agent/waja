@@ -36,6 +36,18 @@ struct Fake {
 }
 
 impl Host for Fake {
+    fn bookmarks(&mut self, source: &str, _thai: bool) {
+        self.replies.borrow_mut().push(format!("bookmarks {source}"));
+    }
+    fn pair(&mut self, action: window::PairAction, generation: u64, _folder: &str) -> bool {
+        let name = match action {
+            window::PairAction::Start => "start",
+            window::PairAction::Accept => "accept",
+            window::PairAction::Stop => "stop",
+        };
+        self.replies.borrow_mut().push(format!("{name} {generation}"));
+        true
+    }
     fn install_release(&mut self, release: &waja_app::views::updates::Release) -> bool {
         self.replies
             .borrow_mut()
@@ -4942,4 +4954,38 @@ fn updates_recheck_terminals_and_cancel_the_handoff_if_a_process_is_running() {
     assert!(w.has_button("อัปเดตเป็น 99.10.0"));
     w.act(Action::Quit);
     w.rt.update(|s, _| s.commit_update());
+}
+
+#[test]
+fn desktop_starts_in_system_mode_and_opens_only_bookmark_links() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.rt.update(|s, _| *s = std::mem::take(s).desktop(true).with_browser(true));
+    w.act(Action::Page(Page::Setup));
+    w.settle();
+    w.rt.click("settings-appearance");
+    w.settle();
+    assert!(w.says_it("ตามระบบ"));
+    w.rt.click("settings-pairing");
+    w.settle();
+    w.rt.click("pair-device");
+    w.settle();
+    w.rt.update(|s, _| s.pairing = window::Pairing::Confirm("1234".into()));
+    w.settle();
+    w.rt.click("pair-allow");
+    w.settle();
+    w.rt.click("pair-device");
+    w.settle();
+    assert_eq!(*w.replies.borrow(), ["start 1", "accept 1", "stop 2"]);
+    w.rt.click("settings-browser");
+    w.settle();
+    w.rt.click("bookmarks-chrome");
+    w.settle();
+    assert_eq!(w.replies.borrow().last().unwrap(), "bookmarks chrome");
+    w.rt.update(|s, tx| s.browser_reply(0, true, "bookmark file:///tmp/test".into(), tx));
+    w.settle();
+    assert_eq!(w.rt.state.shell.page(), Page::Setup);
+    w.rt.update(|s, tx| s.browser_reply(0, true, "bookmark https://example.org/".into(), tx));
+    w.settle();
+    assert_eq!(w.rt.state.shell.page(), Page::Chat);
+    assert_eq!(w.replies.borrow().last().unwrap(), "web https://example.org/");
 }

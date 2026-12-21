@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Waja · Companion</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif;--panel:light-dark(#f7f7f8,#202023);--line:light-dark(#dedee2,#37373d)}
+body{max-width:42rem;margin:auto;padding:clamp(16px,5vw,48px)}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line)}
+h1{font-size:1.25rem;letter-spacing:-.03em}p{opacity:.8}
+form{padding:1.2rem;background:var(--panel);border-radius:16px}
+input,textarea,button{box-sizing:border-box;color:inherit;border:1px solid var(--line);font:inherit;border-radius:10px;padding:.6rem 1rem}
+input,textarea{display:block;width:100%;margin:.8rem 0 1rem}
+input{letter-spacing:.22em;font-size:1.4rem;max-width:15em}
+textarea{resize:vertical}button{cursor:pointer;background:var(--panel)}
+form button{background:#3955e8;color:white;border:none;font-weight:600}button:disabled{opacity:.55}
+article{white-space:pre-wrap;overflow-wrap:anywhere;margin:1rem 0}
+.mine{margin-left:auto;padding:.65rem 1rem;width:fit-content;max-width:85%;background:var(--panel);border-radius:14px}
+</style>
+<header><h1>Waja</h1><button id="end" hidden>Disconnect</button></header>
+<p role="status" id="note"></p>
+<form id="pair"><label><span id="label">Pairing code</span><input id="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" placeholder="00000000"></label><button>Pair device</button></form>
+<section id="log" aria-live="polite"></section>
+<form id="chat" hidden><textarea required rows="3" maxlength="4096" aria-label="Message" placeholder="Message Waja"></textarea><button>Send</button></form>
+<script>
+const $=s=>document.querySelector(s), pair=$('#pair'),chat=$('#chat'),note=$('#note'),end=$('#end'),input=$('textarea');
+const th=navigator.language.startsWith('th'), t=(en,thai)=>th?thai:en;
+if(th){document.documentElement.lang='th';$('#label').textContent='รหัสจับคู่';pair.querySelector('button').textContent='จับคู่อุปกรณ์';end.textContent='ตัดการเชื่อมต่อ';input.placeholder='ส่งข้อความถึง Waja';chat.querySelector('button').textContent='ส่ง'}
+const help=t('Open Settings → Pairing in Waja on your computer.','เปิดการตั้งค่า → จับคู่อุปกรณ์ ใน Waja บนคอมพิวเตอร์');
+let token=sessionStorage.getItem('waja')||'',timer,answer,revision=0;
+function message(value,kind){let item=document.createElement('article');item.className=kind;item.textContent=value;$('#log').append(item);return item}
+function reset(label){revision++;clearTimeout(timer);token='';sessionStorage.removeItem('waja');chat.hidden=end.hidden=true;pair.hidden=false;pair.reset();$('#log').replaceChildren();answer=null;note.textContent=label}
+async function call(path,data={}){
+ const response=await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify(data),cache:'no-store',signal:AbortSignal.timeout(9000)});
+ if(!response.ok)throw Error();return response.json()
+}
+function update(r){
+ clearTimeout(timer);pair.hidden=true;end.hidden=false;
+ if(r.token){token=r.token;sessionStorage.setItem('waja',token);pair.reset()}
+ const pending=r.state==='pending',busy=r.state==='busy';
+ chat.hidden=pending;chat.querySelector('button').disabled=busy;
+ note.textContent=pending?t('Confirm this number on your computer · ','ยืนยันหมายเลขบนคอมพิวเตอร์ · ')+r.check:
+ busy?t('Waja is working…','Waja กำลังตอบ…'):r.state==='error'?t('Could not answer. Check the model on your computer.','ตอบไม่ได้ โปรดตรวจสอบโมเดลบนคอมพิวเตอร์'):t('Connected · Private chat','เชื่อมต่อแล้ว · แชทส่วนตัว');
+ if(!pending&&!busy&&r.reply){answer??=message('','reply');answer.textContent=r.reply}
+ timer=setTimeout(refresh,pending||busy?1200:15000)
+}
+const lost=()=>reset(t('Disconnected. Pair again from your computer.','ตัดการเชื่อมต่อแล้ว กรุณาจับคู่ใหม่จากคอมพิวเตอร์'));
+async function refresh(){const n=revision;try{const r=await call('state');if(n===revision)update(r)}catch{if(n===revision)lost()}}
+pair.onsubmit=async e=>{e.preventDefault();const b=pair.querySelector('button');b.disabled=true;try{update(await call('pair',{code:$('#code').value}))}catch{reset(t('Check your code and try again.','ตรวจสอบรหัสแล้วลองใหม่'))}finally{b.disabled=false}};
+chat.onsubmit=async e=>{e.preventDefault();const text=input.value.trim();if(!text||chat.querySelector('button').disabled)return;
+ revision++;clearTimeout(timer);chat.querySelector('button').disabled=true;const before=token;
+ try{const r=await call('send',{text});if(before!==token)return;message(text,'mine');answer=null;input.value='';update(r)}catch{lost()}};
+end.onclick=async()=>{revision++;clearTimeout(timer);try{await call('disconnect')}catch{}finally{reset(help)}};
+if(token){pair.hidden=true;refresh()}else note.textContent=help;
+</script></html>

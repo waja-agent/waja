@@ -42,6 +42,9 @@ const WAKE: WakeKey = WakeKey::new(1);
 
 /// The desk, and the way to the screen.
 struct Glass {
+    pair_port: Option<Arc<dyn Port>>,
+    pairing: Option<pairing::Service>,
+    awake: Option<pairing::ChildGuard>,
     images: rune::ImageCache,
     browser: Option<std::fs::File>,
     tray: Option<rune::Tray>,
@@ -202,6 +205,8 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         })
         .on_quit(|s, _| {
             if let Some((_, glass)) = glass(s) {
+                glass.pairing = None;
+                glass.awake = None;
                 glass.keep();
             }
             s.commit_update();
@@ -307,6 +312,9 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
     }
     let wake = handle.clone();
     let glass = Glass {
+        pair_port: None,
+        pairing: None,
+        awake: None,
         images: rune::ImageCache::new(Arc::new(move || {
             wake.update(|_, _| {});
         })),
@@ -416,6 +424,7 @@ pub fn begin(app: &AppHandle<Screen>, port: Arc<dyn Port>) {
     stand(app);
     with(app, |shell, glass, tx| {
         let now = glass.time();
+        glass.pair_port = Some(port.clone());
         let all = glass.desk.begin(port, shell, now);
         glass.does(all, tx);
     });
@@ -556,8 +565,32 @@ impl Glass {
 }
 
 mod media;
+mod pairing;
 mod updates;
 impl Host for Glass {
+    fn pair(&mut self, action: window::PairAction, generation: u64, folder: &str) -> bool {
+        match action {
+            window::PairAction::Start => {
+                self.pairing = None;
+                self.pairing = self.pair_port.as_ref().and_then(|port| {
+                    pairing::Service::start(self.app.clone(), generation, port.clone(), folder.to_owned())
+                });
+                self.pairing.is_some()
+            }
+            window::PairAction::Accept => self.pairing.as_ref().is_some_and(pairing::Service::accept),
+            window::PairAction::Stop => {
+                self.pairing = None;
+                true
+            }
+        }
+    }
+    fn keep_awake(&mut self, awake: bool) -> bool {
+        self.awake = awake.then(pairing::keep_awake).flatten();
+        self.awake.is_some() == awake
+    }
+    fn bookmarks(&mut self, source: &str, thai: bool) {
+        self.browser_message(&format!("bookmarks {} {source}", if thai { "th" } else { "en" }));
+    }
     fn install_release(&mut self, release: &waja_app::views::updates::Release) -> bool {
         updates::install(self.app.clone(), release)
     }
@@ -579,7 +612,12 @@ impl Host for Glass {
             media::preview(path);
         }
     }
+    fn appearance(&self) -> Option<bool> {
+        self.kept.dark
+    }
     fn entrance_theme(&mut self, dark: Option<bool>) {
+        self.kept.dark = dark;
+        self.keep();
         self.island.update(move |s, _| s.window_dark = dark);
     }
     fn browser_theme(&mut self, dark: Option<bool>) {

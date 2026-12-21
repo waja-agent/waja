@@ -21,6 +21,8 @@ const LOOK: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
+    /// Missing for System, false for Light and true for Dark.
+    pub dark: Option<bool>,
     pub sidebar: SidebarOrder,
     pub settings: Settings,
     /// The names of providers and the places that their keys were given for.
@@ -32,6 +34,7 @@ pub struct Kept {
 impl From<Settings> for Kept {
     fn from(settings: Settings) -> Kept {
         Kept {
+            dark: None,
             sidebar: SidebarOrder::default(),
             settings,
             places: Places::new(),
@@ -84,6 +87,7 @@ pub fn read(path: &Path, folder: &str) -> Kept {
             .collect()
     };
     Kept {
+        dark: all["dark"].as_bool(),
         settings,
         sidebar: SidebarOrder {
             pins: strings(&all["pins"]),
@@ -134,6 +138,9 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
         language,
     } = settings;
     let mut all = json!({ "language":language.code(), "folder": folder, "every": every, "made": made });
+    if let Some(dark) = kept.dark {
+        all["dark"] = json!(dark);
+    }
     if without_prompts {
         all["withoutPrompts"] = json!(true);
     }

@@ -1336,7 +1336,7 @@ fn settings_pages_fit_both_languages_and_narrow_windows() {
     ] {
         let mut w = Window::set_up(size, SETUP);
         w.rt.update(|s, _| {
-            *s = std::mem::take(s).with_browser(true);
+            *s = std::mem::take(s).desktop(true).with_browser(true);
             s.voice.available = true;
         });
         w.act(Action::SetLanguage(language));
@@ -1350,6 +1350,7 @@ fn settings_pages_fit_both_languages_and_narrow_windows() {
             "projects",
             "worktrees",
             "permissions",
+            "pairing",
             "browser",
             "about",
             "appearance",

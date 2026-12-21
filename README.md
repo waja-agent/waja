@@ -75,6 +75,21 @@ When the lead agent needs a decision it can use `ask_user` in the chat window. C
 
 A recommendation is never selected automatically. Answering a question grants no tool permissions. The agent cannot open a choice card in `dontAsk` mode or when prompts are disabled.
 
+### Desktop settings in this source build
+
+**Appearance** starts in **System** mode. Choose **Light** or **Dark** to keep that choice across launches. Select **System** again to follow the OS.
+
+**Pairing** lets one other device use a separate Waja chat. It requires [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) with HTTPS enabled on the host and a second device on the same tailnet. Tailscale is an optional external program. Waja starts a foreground Serve proxy only when you request pairing.
+
+1. Configure a working folder, provider and model in Waja. Choose **Settings → Pairing → Pair device**.
+2. Open the private link on the other device and enter the eight-digit code within five minutes. Five incorrect attempts invalidate the invitation.
+3. Compare the four digits on both screens before choosing **Allow** on the host. Disconnect if the numbers differ.
+4. Send a message from the browser. Messages use the configured model and a new session in the chosen working folder. The companion cannot list old conversations or grant tool permissions. It displays the assistant’s reply, so pair only a device you trust.
+
+Choose **Disconnect** or switch off **Remote access** to revoke the session. Quitting Waja or going 30 minutes without sending a message also ends it. Switching on **Keep screen active** on macOS prevents display sleep while Waja runs. If connection fails, check your Tailscale sign-in, HTTPS setup, Serve permissions and tailnet access rules.
+
+In the bundled Mac app, **Settings → Browser** imports bookmarks from a Chrome or Edge profile, Safari’s Bookmarks.plist, or a file you select. For OpenCode, use an exported bookmarks file. If macOS restricts access to a profile, choose an exported HTML, JSON or plist file instead. Waja imports HTTP and HTTPS links and titles, skips duplicates, and leaves cookies, passwords and browsing history in the source browser. The limit is 16 MB per file and 10,000 saved links. Use **Manage** or **Bookmarks** in the browser menu to search, open or remove them.
+
 ### Desktop control on macOS
 
 Click **Desktop control** on the island or press **Control + Option + D**. On displays without a camera notch the launcher sits below the menu bar. Drag the six dots to move the control bar. For typed commands, press ↑ or Return. Click the waveform once to speak in English, Thai or both. The task starts automatically when you finish speaking. Press Esc to cancel. Screen sharing and action approvals still apply.

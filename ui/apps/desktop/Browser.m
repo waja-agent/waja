@@ -49,6 +49,8 @@ static void reply(NSArray *packet) {
 }
 static void chrome(NSString *action) { reply(@[@0,@YES,action]); }
 
+#import "BrowserBookmarks.h"
+
 static NSString *pendingURL;
 static NSAppearance *browserAppearance;
 static void receiveNavigation(NSData *data) {
@@ -63,6 +65,12 @@ static void receiveNavigation(NSData *data) {
         if ([message isEqual:@"dark"]) browserAppearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         else if ([message isEqual:@"light"]) browserAppearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
         else if ([message isEqual:@"system"]) browserAppearance = nil;
+        else if ([message hasPrefix:@"bookmarks "]) {
+            NSArray *parts = [message componentsSeparatedByString:@" "];
+            if (parts.count == 3) dispatch_async(dispatch_get_main_queue(), ^{
+                bookmarkAction(parts[2], [parts[1] isEqual:@"th"]);
+            });
+        }
         else if ([message hasPrefix:@"hover "]) previewLink([message substringFromIndex:6]);
         else if ([message hasPrefix:@"["]) {
             NSArray *request = [NSJSONSerialization JSONObjectWithData:[message dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
@@ -92,12 +100,6 @@ static __typeof__(&cef_string_userfree_utf16_free) freeString;
 static NSTimer *timer;
 static BOOL started;
 static int browsers;
-
-static BOOL webURL(NSURL *url) {
-    NSString *scheme = url.scheme.lowercaseString;
-    return ([scheme isEqual:@"https"] || [scheme isEqual:@"http"])
-        && url.host.length && !url.user && !url.password;
-}
 
 static NSString *readString(const cef_string_t *value) {
     return value && value->length ? [NSString stringWithCharacters:value->str length:value->length] : @"";

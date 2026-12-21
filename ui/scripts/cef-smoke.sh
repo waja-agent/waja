@@ -6,6 +6,8 @@ work="$(mktemp -d /private/tmp/waja-cef.XXXXXXXX)"
 trap 'rm -rf "$work"' EXIT
 cp -R "$app" "$work/Waja.app"
 cd "$(dirname "$0")/.."
+xcrun clang -fobjc-arc -Wall -Werror -framework AppKit apps/desktop/tests/bookmarks.m -o "$work/bookmarks"
+"$work/bookmarks" "$work"
 exe="$work/Waja.app/Contents/MacOS/Waja"
 xcrun clang -fobjc-arc -Wall -Werror -framework AppKit -framework Security apps/desktop/tests/browser.m -o "$exe"
 codesign --force --sign - "$work/Waja.app"

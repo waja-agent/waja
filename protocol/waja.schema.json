@@ -1,6 +1,21 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "pairedRequest": {
+      "description":"Private HTTPS companion POST bodies, separate from pipe v2. /pair exchanges a short-lived code for a pending session. /state, /send and /disconnect require that session as a bearer token.",
+      "type":"object",
+      "properties":{
+        "code":{"type":"string","description":"Eight digits for /pair."},
+        "text":{"type":"string","description":"One message for /send, up to 4096 characters."}
+      }
+    },
+    "pairedResponse": {
+      "type":"object","description":"Companion session state. Only the paired chat is visible after local approval.",
+      "properties":{
+        "token":{"type":"string"},"check":{"type":"string"},"state":{"enum":["pending","ready","busy","error"]},
+        "reply":{"type":"string"},"error":{"type":"string"}
+      }
+    },
     "choice": {
       "description":"A question from the lead agent. A selection never approves tool use.",
       "type":"object", "required":["id","question","multiple","options"],

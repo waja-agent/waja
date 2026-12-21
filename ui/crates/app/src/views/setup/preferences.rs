@@ -1,4 +1,5 @@
 //! Settings use a separate navigation column. First use still follows the missing steps.
+mod devices;
 use super::{Draw, NOTHING, Screen};
 use crate::views::parts::{self, Kind, icons, lines, small, strong};
 use crate::views::{
@@ -36,6 +37,7 @@ enum Section {
     Worktrees,
     Tools,
     Permissions,
+    Pairing,
     Browser,
     About,
 }
@@ -137,15 +139,25 @@ impl Section {
                 subtitle: ["Choose when Waja asks for approval.", "เลือกว่าจะให้ Waja ขออนุญาตเมื่อใด"],
                 keywords: "auto manual full access commands ask คำสั่ง อนุญาต ถาม",
             },
+            Pairing => Info {
+                id: "pairing",
+                icon: &icons::DEVICES,
+                title: ["Pairing", "จับคู่อุปกรณ์"],
+                subtitle: [
+                    "Chat with Waja from another device on your private network.",
+                    "แชทกับ Waja จากอุปกรณ์อื่นในเครือข่ายส่วนตัวของคุณ",
+                ],
+                keywords: "remote access tailscale device phone awake sleep จับคู่ ทางไกล โทรศัพท์ หน้าจอ",
+            },
             Browser => Info {
                 id: "browser",
                 icon: &icons::WORLD,
                 title: ["Browser", "เบราว์เซอร์"],
                 subtitle: [
-                    "Choose where links from chat open in this window.",
-                    "เลือกวิธีเปิดลิงก์จากแชทในหน้าต่างนี้",
+                    "Import bookmarks and choose where links open.",
+                    "นำเข้าบุ๊กมาร์กและเลือกวิธีเปิดลิงก์จากแชท",
                 ],
-                keywords: "links web ลิงก์ เว็บ",
+                keywords: "links web bookmarks import chrome safari edge opencode ลิงก์ เว็บ นำเข้า บุ๊กมาร์ก",
             },
             About => Info {
                 id: "about",
@@ -163,7 +175,7 @@ impl Section {
     }
 
     fn matches(self, s: &Screen) -> bool {
-        if self == Browser && !s.studio.embedded {
+        if (self == Browser && !s.studio.embedded) || (self == Pairing && !s.desktop) {
             return false;
         }
         if s.set_up.nav.query.text.trim().is_empty() {
@@ -308,7 +320,7 @@ fn navigation(s: &Screen, on: &Ground, compact: bool) -> El {
     for sections in [
         &[General, Appearance, Shortcuts][..],
         &[Providers, Models, Tools, Projects, Worktrees][..],
-        &[Permissions, Browser][..],
+        &[Permissions, Pairing, Browser][..],
         &[About][..],
     ] {
         let items: Vec<_> = sections
@@ -995,19 +1007,8 @@ impl Draw<'_> {
                 Some(setup) => self.group(self.set_title(), vec![self.step(1, Step::Model, setup)]),
                 None => lines(on.lang.text(words::SETUP_IS_READ), on.mute),
             },
-            Browser => self.group(
-                "",
-                vec![self.toggle(
-                    tr(on, "Open links in Waja", "เปิดลิงก์ใน Waja"),
-                    tr(
-                        on,
-                        "Turn this off to use your default browser.",
-                        "ปิดเพื่อใช้เบราว์เซอร์เริ่มต้นของระบบ",
-                    ),
-                    !s.studio.external_links,
-                    |s| s.studio.external_links = !s.studio.external_links,
-                )],
-            ),
+            Pairing => self.pairing(),
+            Browser => self.browser(),
             About => {
                 let github = |title: &str, url: &'static str| {
                     self.setting(

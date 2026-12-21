@@ -664,6 +664,9 @@ pub fn folder_failed(s: &mut Screen) {
 
 pub fn settings(s: &mut Screen) {
     set_up(s, Done::Folder, Some(Ok(MODELS)));
+    s.desktop = true;
+    s.native_title = true;
+    s.studio.embedded = true;
 }
 
 /// The provider does not answer, and another program has the shortcut.
