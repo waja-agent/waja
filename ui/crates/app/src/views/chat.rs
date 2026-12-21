@@ -57,7 +57,7 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool)
         .w_full()
         .h_full()
         .children((empty && !s.studio.plain && !narrow).then(|| super::art::wallpaper(on, size, empty)))
-        .child(head(s, on, chat, narrow))
+        .child(head(s, on, chat, narrow, size.0))
         .children(super::studio::roles(s, on, chat, size.0));
     let page = composer::drop_zone(page);
     let write = if let Some((c, q)) = chat.and_then(|c| Some((c, c.choice.as_ref()?))) {
@@ -171,7 +171,7 @@ fn folder_line(s: &Screen, on: &Ground, folder: &str) -> El {
     })
 }
 
-fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
+fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32) -> El {
     let lang = on.lang;
     let id = chat.and_then(|chat| chat.id.clone());
     let naming = s.naming.as_ref().filter(|naming| naming.is(&id, Place::Head));
@@ -255,17 +255,11 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool) -> El {
                 .and_then(|chat| super::context::indicator(s, on, chat, narrow)),
         )
         .children(menu.map(|id| sure::menu_button(on, &id)))
-        .children((!narrow).then(|| {
+        .children((!narrow || width >= 600.).then(|| {
             parts::button(on, Kind::Plain, lang.text("ไฟล์และเบราว์เซอร์"))
                 .small()
                 .round(&icons::SPLIT)
-                .on_press(|s: &mut Screen| {
-                    s.studio.panel = if s.studio.panel.is_none() || super::context::visible(s) {
-                        Some(super::panel::Tab::Files)
-                    } else {
-                        None
-                    }
-                })
+                .on_press(|s: &mut Screen| s.toggle_panel())
                 .build()
         }))
 }

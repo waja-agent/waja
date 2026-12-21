@@ -199,6 +199,18 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             && !chat::meta(app).contains_key("parent_chat")
             && let Some(parts) = call.result.as_mut()
         {
+            if app.env("WAJA_APP_BROWSER").as_deref() == Some("1") {
+                agent::put(
+                    parts,
+                    "web_preview",
+                    "This Waja chat has an embedded browser. When asked to open a website or run a web app, \
+                     use it instead of launching a system browser (no open, xdg-open, browser launcher or --open). \
+                     For a local app, disable automatic external launch, start the server if necessary, verify \
+                     readiness, then put the working http://localhost:PORT/path or loopback URL first in the \
+                     final answer for Waja to preview. Preserve the actual port and path. For a website, give \
+                     the requested HTTP(S) link. Do not claim to have seen a page just because you returned a URL.",
+                );
+            }
             // Keep this section stable. A changing section would add a synthetic
             // message to the conversation on queued or background turns.
             agent::put(

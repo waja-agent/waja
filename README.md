@@ -118,7 +118,11 @@ For Chat Completions, **Effort** offers Auto (use the provider default), Low, Me
 
 [Command groups](ui/shots/window-steps-dark.png) start collapsed. Expand a group to see its steps, then select one step to see its input and output.
 
-The [split button](ui/shots/window-browser-dark.png) opens the right pane. Select files and click a name to add its path to the draft. This action does not upload the file. In the macOS bundle, choose **เบราว์เซอร์**, enter an HTTP or HTTPS address and press Return. Chromium runs inside the pane. Use the arrows, reload, or the external-browser button. A website has no bridge to the agent or its approvals. The web demo and unbundled builds use the system browser.
+The [split button](ui/shots/window-browser-dark.png) opens or folds the right pane. Drag either divider to resize, or drag toward its outside edge to fold. The sidebar starts at 236 points (minimum 216). The right pane starts at 42% of available width (360–530 points for Files and Browser). Expand fills the Waja window. Use Restore to return to the split, or Escape when focus is in Waja. Closing with × ends the browser view.
+
+In the macOS bundle, click an HTTP(S) link in chat or ask for a website, for example `เปิดเว็บ https://example.com`. For `run the web app`, the agent is instructed to verify the server first and return the actual loopback URL. The active chat previews it when the answer finishes. Terminal output and restored messages do not trigger navigation.
+
+Select files and click a name to add its path to the draft. This action does not upload the file. In the macOS bundle, choose **เบราว์เซอร์**, enter an HTTP or HTTPS address and press Return. Chromium runs inside the pane. Use the arrows, reload, or the external-browser button. A website has no bridge to the agent or its approvals. The web demo and unbundled builds use the system browser.
 
 The macOS arm64 bundle downloads a pinned [CEF distribution](https://cef-builds.spotifycdn.com/index.html), verifies the archive, and signs the framework, browser module and sandbox helpers. The runtime checks the C API hash. Run `ui/scripts/cef-smoke.sh ui/target/Waja.app` to test the packaged engine against two loopback pages using a temporary copy. The shared UI has a single Rune native slot. If Rune changes its macOS container class, check the adapter in `ui/apps/desktop/Browser.m` before updating the pin.
 

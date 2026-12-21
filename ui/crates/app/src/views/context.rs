@@ -37,7 +37,7 @@ fn open(s: &mut Screen, slot: Slot, answer: Option<u64>, tx: &mut Tx) {
         answer,
         ..Default::default()
     };
-    s.studio.panel = Some(Tab::Context);
+    s.select_panel(Tab::Context);
     s.act(Action::LoadModels, tx);
 }
 
@@ -176,7 +176,7 @@ pub(super) fn indicator(s: &Screen, on: &Ground, chat: &Chat, narrow: bool) -> O
         }
         .on_press(move |s: &mut Screen, tx: &mut Tx| {
             if active && s.inspect.answer.is_none() {
-                s.studio.panel = None
+                s.close_panel()
             } else {
                 open(s, slot, None, tx)
             }
@@ -484,11 +484,12 @@ pub(super) fn pane(s: &Screen, on: &Ground, width: f32) -> El {
                 .build()
                 .key("usage-raw"),
         )
+        .children((width >= 420. || s.studio.panes.full).then(|| super::panel::expand(s, on)))
         .child(
             parts::button(on, Kind::Plain, on.lang.text("ปิดแผง"))
                 .small()
                 .round(&icons::CLOSE)
-                .on_press(|s: &mut Screen| s.studio.panel = None)
+                .on_press(|s: &mut Screen| s.close_panel())
                 .build()
                 .key("close-context"),
         );

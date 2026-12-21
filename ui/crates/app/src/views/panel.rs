@@ -19,39 +19,171 @@ pub enum Tab {
     Context,
 }
 
-pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool) -> El {
-    let width = size.0
-        - if narrow || s.studio.collapsed(s) {
-            0.
-        } else {
-            side::WIDE
-        };
-    let tab = s.studio.panel.filter(|tab| {
-        if *tab == Tab::Context {
-            super::context::visible(s)
-        } else {
-            !narrow
+mod preview;
+
+const HANDLE: f32 = 10.;
+const LEFT_MIN: f32 = 216.;
+const CHAT_MIN: f32 = 400.;
+const RIGHT_MIN: f32 = 360.;
+
+#[derive(Default)]
+pub(super) struct Panes {
+    folded: Option<Tab>,
+    left: Option<f32>,
+    right: Option<f32>,
+    start: Option<f32>,
+    pub full: bool,
+    request: Option<preview::Request>,
+}
+
+impl Panes {
+    pub(super) fn cancel_request(&mut self) {
+        self.request = None;
+    }
+}
+
+impl Screen {
+    pub(super) fn select_panel(&mut self, tab: Tab) {
+        if tab == Tab::Browser && self.studio.embedded && self.studio.web.is_none() {
+            if let Some(host) = &mut self.host {
+                host.browser_theme(self.studio.dark);
+            }
+            let view = rune::NativeView::new();
+            view.set_occupied(true);
+            self.studio.web = Some(view);
         }
-    });
+        self.studio.panes.folded = None;
+        self.studio.panel = Some(tab);
+    }
+
+    pub(super) fn toggle_panel(&mut self) {
+        if matches!(self.studio.panel, Some(Tab::Files | Tab::Browser)) {
+            self.fold_panel();
+        } else {
+            self.select_panel(self.studio.panes.folded.unwrap_or(Tab::Files));
+        }
+    }
+
+    fn fold_panel(&mut self) {
+        self.studio.panes.full = false;
+        self.studio.panes.request = None;
+        self.studio.panes.folded = self.studio.panel.take().filter(|t| *t != Tab::Context);
+    }
+
+    pub(super) fn close_panel(&mut self) {
+        self.fold_panel();
+        self.studio.panes.folded = None;
+        self.studio.web = None;
+    }
+}
+
+fn in_chat(s: &Screen) -> bool {
+    s.shell.page() == crate::shell::Page::Chat && s.studio.page.is_none()
+}
+
+fn left_max(s: &Screen, width: f32) -> f32 {
+    let reserve = if matches!(s.studio.panel, Some(Tab::Files | Tab::Browser)) {
+        RIGHT_MIN + HANDLE
+    } else {
+        0.
+    };
+    (width - CHAT_MIN - HANDLE - reserve).min(420.)
+}
+
+pub(super) fn sidebar_width(s: &Screen, width: f32) -> f32 {
+    if width < super::window::NARROW || s.studio.collapsed(s) {
+        return 0.;
+    }
+    if !in_chat(s) {
+        return side::WIDE;
+    }
+    let max = left_max(s, width);
+    if max < LEFT_MIN {
+        return 0.;
+    }
+    s.studio.panes.left.unwrap_or(side::WIDE).clamp(LEFT_MIN, max)
+}
+
+pub(super) fn left_handle(s: &Screen, on: &Ground, width: f32, left: f32) -> Option<El> {
+    (left > 0. && in_chat(s)).then(|| handle(on, true, left, left_max(s, width)))
+}
+
+fn handle(on: &Ground, left: bool, width: f32, max: f32) -> El {
+    use rune::Phase;
+    let min = if left { LEFT_MIN } else { RIGHT_MIN };
+    let label = if left {
+        "ปรับความกว้างแถบซ้าย"
+    } else {
+        "ปรับความกว้างแผงขวา"
+    };
+    // Keep the target mounted until release so a drag past the edge can be reversed.
+    col()
+        .key(if left { "resize-sidebar" } else { "resize-panel" })
+        .w(HANDLE)
+        .h_full()
+        .center()
+        .hit()
+        .cursor(rune::Cursor::ResizeEw)
+        .label(on.lang.text(label))
+        .hover_fill(on.touched(on.paper))
+        .child(el().w(3.).h(38.).radius(1.5).fill(on.line))
+        .on_drag(move |s: &mut Screen, d, _| {
+            let panes = &mut s.studio.panes;
+            if d.phase == Phase::Down {
+                panes.start = Some(width);
+                return;
+            }
+            let Some(start) = panes.start else { return };
+            let raw = start + if left { d.dx } else { -d.dx };
+            let value = if left { &mut panes.left } else { &mut panes.right };
+            if d.cancelled() {
+                *value = Some(start);
+            } else if d.phase == Phase::Up && raw < min / 2. {
+                *value = Some(start);
+                if left {
+                    s.studio.hide_side = true;
+                } else {
+                    s.fold_panel();
+                }
+            } else if !left && d.phase == Phase::Up && raw > max + CHAT_MIN / 2. {
+                *value = Some(start);
+                panes.full = true;
+            } else {
+                *value = Some(raw.clamp(min, max));
+            }
+            if d.phase == Phase::Up {
+                s.studio.panes.start = None;
+            }
+        })
+}
+
+pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool) -> El {
+    let left = sidebar_width(s, size.0);
+    let width = size.0 - if left > 0. { left + HANDLE } else { 0. };
+    let tab = s
+        .studio
+        .panel
+        .filter(|tab| *tab != Tab::Context || super::context::visible(s));
+    let max = width - CHAT_MIN - HANDLE;
+    let shared = tab.is_some() && !s.studio.panes.full && max >= RIGHT_MIN;
     let split = if tab.is_none() {
         0.
-    } else if tab == Some(Tab::Context) {
-        if width < 800. {
-            width
-        } else {
-            (width * 0.465).clamp(360., 640.)
-        }
-    } else if width < 740. {
+    } else if !shared {
         width
     } else {
-        (width * 0.42).clamp(320., 530.)
+        let default = if tab == Some(Tab::Context) {
+            (width * 0.465).min(640.)
+        } else {
+            (width * 0.42).min(530.)
+        };
+        s.studio.panes.right.unwrap_or(default).clamp(RIGHT_MIN, max)
     };
     let chat = (width > split).then(|| {
         col().grow(1.).w(0.).h_full().child(chat::page(
             s,
             look,
             look.window.kit.dark,
-            (width - split, size.1),
+            (width - split - if shared { HANDLE } else { 0. }, size.1),
             narrow,
         ))
     });
@@ -59,7 +191,22 @@ pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool) -> El {
         .w_full()
         .h_full()
         .children(chat)
-        .children(tab.map(|t| pane(s, &look.window, t, split)))
+        .children(shared.then(|| handle(&look.window, false, split, max)))
+        .children(tab.map(|t| pane(s, &look.window, t, split).key("right-pane")))
+}
+
+pub(super) fn expand(s: &Screen, on: &Ground) -> El {
+    let (label, icon) = if s.studio.panes.full {
+        ("กลับไปมุมมองแยก", &icons::RESTORE)
+    } else {
+        ("ขยายเต็มหน้าต่าง", &icons::GROW)
+    };
+    parts::button(on, Kind::Plain, on.lang.text(label))
+        .small()
+        .round(icon)
+        .on_press(|s: &mut Screen| s.studio.panes.full = !s.studio.panes.full)
+        .build()
+        .key("expand-panel")
 }
 
 fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
@@ -72,12 +219,7 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
             .small()
             .icon(icon)
             .on_press(move |s: &mut Screen| {
-                if t == Tab::Browser && s.studio.embedded && s.studio.web.is_none() {
-                    let view = rune::NativeView::new();
-                    view.set_occupied(true);
-                    s.studio.web = Some(view);
-                }
-                s.studio.panel = Some(t);
+                s.select_panel(t);
             })
             .build()
     };
@@ -88,13 +230,13 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
         .child(select(Tab::Files, lang.text("ไฟล์"), &icons::FOLDER))
         .child(select(Tab::Browser, lang.text("เบราว์เซอร์"), &icons::WORLD))
         .child(el().grow(1.))
+        .child(expand(s, on))
         .child(
             parts::button(on, Kind::Plain, lang.text("ปิดแผง"))
                 .small()
                 .round(&icons::CLOSE)
                 .on_press(|s: &mut Screen| {
-                    s.studio.panel = None;
-                    s.studio.web = None;
+                    s.close_panel();
                 })
                 .build(),
         );
@@ -109,7 +251,7 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
         .px(12.)
         .pb(12.)
         .gap(10.)
-        .child(row().h(48.).w_full().window_drag())
+        .children((!s.studio.panes.full && !s.studio.collapsed(s)).then(|| row().h(48.).w_full().window_drag()))
         .child(tabs)
         .child(
             col()
@@ -166,7 +308,7 @@ fn files(s: &Screen, on: &Ground) -> El {
                     .focusable(true)
                     .hover_fill(on.touched(on.field))
                     .on_press(move |s: &mut Screen, tx: &mut Tx| {
-                        s.studio.panel = None;
+                        s.close_panel();
                         s.insert(&format!("{} ", parts::honest(&path)), tx);
                     })
                     .child(

@@ -61,6 +61,7 @@ pub mod icons {
         BLOCKED "blocked" r#"<path d="M12 2l8 3v6q0 7-8 11Q4 18 4 11V5zM9 11h6"/>"#;
         CLOSE "close" r#"<path d="M6 6l12 12M18 6L6 18"/>"#;
         /// From the island to the window.
+        RESTORE "restore" r#"<path d="M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7"/>"#;
         GROW "grow" r#"<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>"#;
         /// What is folded.
         FOLD "fold" r#"<path d="M9 5l7 7-7 7"/>"#;

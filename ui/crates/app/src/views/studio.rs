@@ -58,6 +58,7 @@ pub struct Studio {
     pub page: Option<View>,
     pub panel: Option<panel::Tab>,
     pub hide_side: bool,
+    pub(super) panes: panel::Panes,
     pub dark: Option<bool>,
     pub plain: bool,
     pub files: Vec<String>,
@@ -77,7 +78,9 @@ impl Studio {
     }
 
     pub fn collapsed(&self, s: &Screen) -> bool {
-        (self.hide_side || super::context::visible(s)) && self.page.is_none() && s.shell.page() == Page::Chat
+        (self.hide_side || self.panes.full || super::context::visible(s))
+            && self.page.is_none()
+            && s.shell.page() == Page::Chat
     }
 }
 impl Screen {
@@ -88,7 +91,7 @@ impl Screen {
         self.studio.dashboard = Default::default();
         self.studio.page = Some(view);
         self.studio.composer = None;
-        self.studio.panel = None;
+        self.close_panel();
         self.menu = None;
         self.naming = None;
     }

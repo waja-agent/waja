@@ -26,7 +26,10 @@ fn main() {
         return; // the one that runs opens its window now
     }
     let of = |name: &str| std::env::var(name).ok();
-    let env = children(of);
+    let mut env = children(of);
+    if cfg!(target_os = "macos") && of("WAJA_BROWSER_FD").is_some() {
+        env.push(("WAJA_APP_BROWSER".into(), "1".into()));
+    }
     let home = of("HOME").unwrap_or_default();
     let library = Path::new(&home).join("Library");
     let settings = library.join("Application Support/Waja/settings.json");

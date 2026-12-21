@@ -36,6 +36,9 @@ struct Fake {
 }
 
 impl Host for Fake {
+    fn navigate(&mut self, url: &str) {
+        self.replies.borrow_mut().push(format!("web {url}"));
+    }
     fn read_back(&mut self, text: &str, _: f32) {
         self.replies.borrow_mut().push(text.to_owned());
     }
@@ -4611,4 +4614,141 @@ fn sidebar_drag_to_first_pin_then_unpin_both_kinds_without_moving_chats() {
             ..
         }
     )));
+}
+
+fn browser_chat(task: &str) -> (Window, Slot) {
+    let mut w = Window::new(WIDE, vec![]);
+    w.rt.update(|s, _| *s = std::mem::take(s).with_browser(true));
+    w.types(task);
+    w.key(Key::Enter);
+    let slot = w.shown();
+    w.says(slot, &session("a1"));
+    w.says(slot, TURN);
+    (w, slot)
+}
+
+#[test]
+fn browser_opens_requested_site_and_clicked_links_in_place() {
+    let (mut w, slot) = browser_chat("ช่วยเปิดเว็บ https://example.org/Case?q=Big ให้หน่อย");
+    assert_eq!(*w.replies.borrow(), ["web https://example.org/Case?q=Big"]);
+    w.says(slot, &answer("[next](https://example.org/b)"));
+    w.says(slot, DONE);
+    w.press("link", "next");
+    assert_eq!(
+        *w.replies.borrow(),
+        ["web https://example.org/Case?q=Big", "web https://example.org/b"]
+    );
+    assert!(!w.did().iter().any(|e| matches!(e, Effect::OpenLink(_))));
+}
+
+#[test]
+fn browser_previews_only_requested_local_servers_once_after_completion() {
+    let (mut w, slot) = browser_chat("รันเว็บโปรเจกต์นี้ให้ดู");
+    w.says(slot, &answer("Ready [site](http://localhost:5173/MyApp)"));
+    assert!(w.replies.borrow().is_empty());
+    w.says(slot, DONE);
+    assert_eq!(*w.replies.borrow(), ["web http://localhost:5173/MyApp"]);
+    w.button("ปิดแผง");
+    for task in [
+        "do not open http://localhost:8080",
+        "explain this URL",
+        "open https://bad@example.org/",
+    ] {
+        let (mut w, slot) = browser_chat(task);
+        w.says(slot, &answer("http://localhost:8080"));
+        w.says(slot, DONE);
+        assert!(w.replies.borrow().is_empty(), "{task}");
+    }
+    let (mut w, slot) = browser_chat("start the dev server");
+    w.says(slot, &answer("http://localhost.attacker.example:3000/"));
+    w.says(slot, DONE);
+    assert!(w.replies.borrow().is_empty());
+}
+
+fn panel_rect(w: &Window, key: &str) -> [f32; 4] {
+    w.all()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .rect
+}
+
+fn drag_panel(w: &mut Window, key: &str, dx: f32) {
+    let [x, y, width, height] = panel_rect(w, key);
+    let (x, y) = (x + width / 2., y + height / 2.);
+    w.rt.pointer_move(x, y);
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(x + dx, y);
+    w.frame();
+    w.rt.pointer_up(x + dx, y);
+    w.settle();
+}
+
+#[test]
+fn browser_dividers_clamp_collapse_and_restore_without_touching_the_draft() {
+    let mut w = Window::new((1400., 800.), vec![]);
+    w.types("draft");
+    assert_eq!(panel_rect(&w, "side")[2], 236.);
+    drag_panel(&mut w, "resize-sidebar", 60.);
+    assert_eq!(panel_rect(&w, "side")[2], 296.);
+    drag_panel(&mut w, "resize-sidebar", -100.);
+    assert_eq!(panel_rect(&w, "side")[2], 216.);
+    w.button("ไฟล์และเบราว์เซอร์");
+    w.button("เบราว์เซอร์");
+    let width = panel_rect(&w, "right-pane")[2];
+    drag_panel(&mut w, "resize-panel", -100.);
+    let wide = panel_rect(&w, "right-pane")[2];
+    assert!((wide - width - 100.).abs() < 1.);
+    w.button("ขยายเต็มหน้าต่าง");
+    assert_eq!(panel_rect(&w, "right-pane")[2], 1400.);
+    w.key(Key::Escape);
+    w.settle();
+    assert_eq!(panel_rect(&w, "right-pane")[2], wide);
+    w.button("ขยายเต็มหน้าต่าง");
+    w.button("กลับไปมุมมองแยก");
+    assert_eq!(panel_rect(&w, "right-pane")[2], wide);
+    drag_panel(&mut w, "resize-panel", wide - 300.);
+    assert_eq!(panel_rect(&w, "right-pane")[2], 360.);
+    drag_panel(&mut w, "resize-panel", 260.);
+    assert!(!w.has_button("ปิดแผง"));
+    drag_panel(&mut w, "resize-sidebar", -170.);
+    w.button("แสดงแถบซ้าย");
+    assert_eq!(panel_rect(&w, "side")[2], 216.);
+    assert_eq!(w.rt.state.shell.draft(None), "draft");
+}
+
+#[test]
+fn browser_recognizes_named_sites_and_preserves_loopback_paths() {
+    let (mut w, slot) = browser_chat("เปิดเว็บ Google");
+    w.says(
+        slot,
+        &answer("https://google.com.other.org/ [Google](https://www.google.com/)"),
+    );
+    w.says(slot, DONE);
+    assert_eq!(*w.replies.borrow(), ["web https://www.google.com/"]);
+    let (w, _) = browser_chat("open localhost:9000/Test");
+    assert_eq!(*w.replies.borrow(), ["web http://localhost:9000/Test"]);
+    let (w, _) = browser_chat("เปิดเว็บhttps://example.org/Upper");
+    assert_eq!(*w.replies.borrow(), ["web https://example.org/Upper"]);
+}
+
+#[test]
+fn browser_fits_small_windows_and_reopens_the_folded_tab() {
+    for width in [720., 900., 1024., 1400.] {
+        let mut w = Window::new((width, 620.), vec![]);
+        w.button("ไฟล์และเบราว์เซอร์");
+        w.button("เบราว์เซอร์");
+        let rect = panel_rect(&w, "right-pane");
+        assert!(rect[2] >= 360. && (rect[0] + rect[2] - width).abs() < 1.);
+        if width >= 900. {
+            drag_panel(&mut w, "resize-panel", rect[2] - 110.);
+            w.button("ไฟล์และเบราว์เซอร์");
+            assert_eq!(panel_rect(&w, "right-pane")[2], rect[2]);
+            assert!(w.has_button("เปิดในเบราว์เซอร์"));
+        }
+        w.button("ขยายเต็มหน้าต่าง");
+        assert_eq!(panel_rect(&w, "right-pane")[2], width);
+        w.button("ปิดแผง");
+        assert!(w.has_button("ไฟล์และเบราว์เซอร์"));
+    }
 }

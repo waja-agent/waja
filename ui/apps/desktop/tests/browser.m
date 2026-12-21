@@ -97,8 +97,20 @@ int main(int argc, char **argv) {
             visit(bad);
             NSCAssert(page.hidden && !page.subviews.count, @"Unsafe URL");
         }
-        visit(home);
-        until(^BOOL { return !page.hidden && [[pane valueForKey:@"external"] isEnabled]; }, @"load");
+        NSString *path = [NSString stringWithFormat:@"/dev/fd/%s",getenv("WAJA_BROWSER_FD")];
+        NSFileHandle *writer = [NSFileHandle fileHandleForWritingAtPath:path];
+        NSCAssert(writer, @"Desktop navigation channel");
+        [writer writeData:[[NSString stringWithFormat:@"dark\n%@\n",home] dataUsingEncoding:NSUTF8StringEncoding]];
+        until(^BOOL { return !page.hidden && [[pane valueForKey:@"external"] isEnabled]; }, @"load from chat");
+        NSCAssert([pane.appearance.name isEqual:NSAppearanceNameDarkAqua], @"Dark browser toolbar");
+        [writer writeData:[@"light\n" dataUsingEncoding:NSUTF8StringEncoding]];
+        until(^BOOL { return [pane.appearance.name isEqual:NSAppearanceNameAqua]; }, @"light browser toolbar");
+        box.frame = NSMakeRect(0,0,360,310);
+        [pane layoutSubtreeIfNeeded];
+        NSCAssert(pane.bounds.size.width == 360 && page.bounds.size.width == 360, @"Browser follows divider");
+        box.frame = window.contentView.bounds;
+        [pane layoutSubtreeIfNeeded];
+        NSCAssert(pane.bounds.size.width == 500 && page.bounds.size.width == 500, @"Browser restores width");
         visit([home stringByAppendingString:@"two.html"]);
         until(^BOOL { return [[pane valueForKey:@"back"] isEnabled]; }, @"second page");
         [[pane valueForKey:@"back"] performClick:nil];

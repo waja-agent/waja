@@ -8,6 +8,8 @@
 #include <crt_externs.h>
 
 static BOOL addressShortcut(NSEvent *event);
+static void navigate(void);
+static const short navigateEvent = 0x5742;
 
 @interface WajaApplication : NSApplication <CefAppProtocol>
 @property(nonatomic,getter=isHandlingSendEvent) BOOL handlingSendEvent;
@@ -17,6 +19,10 @@ static BOOL addressShortcut(NSEvent *event);
     BOOL previous = self.isHandlingSendEvent;
     self.handlingSendEvent = YES;
     @try {
+        if (event.type == NSEventTypeApplicationDefined && event.subtype == navigateEvent) {
+            navigate();
+            return;
+        }
         if (event.type == NSEventTypeKeyDown && addressShortcut(event)) return;
         [super sendEvent:event];
     }
@@ -24,8 +30,38 @@ static BOOL addressShortcut(NSEvent *event);
 }
 @end
 
+// A private one-way stream from the desktop shell. No URL on disk, in the
+// clipboard, or in a command line. Consume complete frames on the main queue,
+// including requests sent before Rune has mounted its native view.
+static NSPipe *navigation;
+static NSString *pendingURL;
+static NSAppearance *browserAppearance;
+static void receiveNavigation(NSData *data) {
+    static NSMutableData *buffer;
+    if (!buffer) buffer = [NSMutableData data];
+    [buffer appendData:data];
+    NSData *newline = [@"\n" dataUsingEncoding:NSUTF8StringEncoding];
+    while (buffer.length) {
+        NSRange end = [buffer rangeOfData:newline options:0 range:NSMakeRange(0,buffer.length)];
+        if (end.location == NSNotFound) break;
+        NSString *message = [[NSString alloc] initWithBytes:buffer.bytes length:end.location encoding:NSUTF8StringEncoding];
+        if ([message isEqual:@"dark"]) browserAppearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        else if ([message isEqual:@"light"]) browserAppearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        else if ([message isEqual:@"system"]) browserAppearance = nil;
+        else pendingURL = message;
+        [buffer replaceBytesInRange:NSMakeRange(0,NSMaxRange(end)) withBytes:NULL length:0];
+    }
+}
+
 __attribute__((constructor)) static void install(void) {
     [WajaApplication sharedApplication];
+    navigation = [NSPipe pipe];
+    NSString *number = @(navigation.fileHandleForWriting.fileDescriptor).stringValue;
+    setenv("WAJA_BROWSER_FD", number.UTF8String, 1);
+    navigation.fileHandleForReading.readabilityHandler = ^(NSFileHandle *reader) {
+        NSData *data = reader.availableData;
+        dispatch_async(dispatch_get_main_queue(), ^{ receiveNavigation(data); });
+    };
 }
 
 static __typeof__(&cef_do_message_loop_work) pump;
@@ -148,6 +184,17 @@ static BOOL start(void) {
 @property(nonatomic, readonly) NSTextField *address;
 @end
 static NSHashTable<WajaBrowser *> *panes;
+static __weak WajaBrowser *ready;
+static void navigate(void) {
+    WajaBrowser *pane = ready;
+    ready = nil;
+    NSString *target = pendingURL;
+    pendingURL = nil;
+    if (!pane.window || pane.isHiddenOrHasHiddenAncestor || !target) return;
+    if (pane.address.currentEditor) [pane.window makeFirstResponder:nil];
+    pane.address.stringValue = target;
+    [NSApp sendAction:pane.address.action to:pane from:pane.address];
+}
 // Rune has no AppKit Edit menu. Match the active field editor, which
 // can be hosted outside the native slot. Leave all other shortcuts alone.
 static BOOL addressShortcut(NSEvent *event) {
@@ -195,7 +242,7 @@ static BOOL addressShortcut(NSEvent *event) {
     id settings = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
     _thai = [settings isKindOfClass:NSDictionary.class] && [@"th" isEqual:settings[@"language"]];
     self.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    self.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    self.appearance = browserAppearance;
     _page = [NSView new];
     _page.hidden = YES;
     _address = [NSTextField textFieldWithString:@""];
@@ -279,7 +326,7 @@ static BOOL addressShortcut(NSEvent *event) {
         _page.hidden = YES;
         return;
     }
-    [self.window makeFirstResponder:nil];
+    if (_address.currentEditor) [self.window makeFirstResponder:nil];
     _page.hidden = NO;
     _notice.hidden = _browser != NULL;
     _notice.stringValue = (_thai ? @"กำลังเปิด Chromium…" : @"Opening Chromium…");
@@ -344,6 +391,18 @@ static BOOL addressShortcut(NSEvent *event) {
     if ([view isKindOfClass:WajaBrowser.class]) return;
     if ([view.className isEqual:@"RuneNativeViewContainer"]) {
         if (!view.subviews.count) [view addSubview:[[self alloc] initWithFrame:view.bounds]];
+        WajaBrowser *pane = (WajaBrowser *)view.subviews.firstObject;
+        if (![pane isKindOfClass:self]) return;
+        if (pane.appearance != browserAppearance) pane.appearance = browserAppearance;
+        if (!ready && pendingURL && !pane.isHiddenOrHasHiddenAncestor &&
+            pane.bounds.size.width > 0 && pane.bounds.size.height > 0) {
+            // Initialize Chromium from normal event dispatch, outside the run-loop
+            // observer that discovers the slot. CEF installs its own observers.
+            ready = pane;
+            [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+                modifierFlags:0 timestamp:0 windowNumber:view.window.windowNumber context:nil
+                subtype:navigateEvent data1:0 data2:0] atStart:NO];
+        }
         return;
     }
     for (NSView *child in view.subviews) [self mount:child];

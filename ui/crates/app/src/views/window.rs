@@ -87,6 +87,8 @@ pub struct Screen {
 /// The program around the screens. What happens goes to it; it tells the shell, and does what the
 /// shell asks for.
 pub trait Host: Any {
+    fn browser_theme(&mut self, _dark: Option<bool>) {}
+    fn navigate(&mut self, _url: &str) {}
     fn save_sidebar(&mut self, _order: &SidebarOrder) {}
     fn on(&mut self, shell: &mut Shell, event: Event, tx: &mut Tx);
 
@@ -358,6 +360,13 @@ impl Screen {
 
     /// Takes in what happened, also what the user does in the window.
     pub fn on(&mut self, event: Event, tx: &mut Tx) {
+        let browser_event = match &event {
+            Event::Incoming {
+                slot,
+                what: Incoming::Message(msg @ (FromWaja::Turn { .. } | FromWaja::Read { .. } | FromWaja::Done {})),
+            } if self.studio.embedded => Some((*slot, msg.clone())),
+            _ => None,
+        };
         let done = match &event {
             Event::Incoming {
                 slot,
@@ -403,6 +412,9 @@ impl Screen {
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
         }
+        if let Some((slot, msg)) = browser_event {
+            self.preview_event(slot, &msg);
+        }
         self.finish_move();
         self.look.set_language(self.shell.settings().language);
         if let Some((slot, previous)) = reading
@@ -427,6 +439,7 @@ impl Screen {
         self.comes_to_ask();
         if self.shell.page() != page || self.shell.shown() != shown {
             self.studio.composer = None;
+            self.studio.panes.cancel_request();
             self.studio.dropping = false;
             self.sidebar.menu = None;
             self.menu = None; // what it hangs on may be gone
@@ -561,7 +574,9 @@ impl Screen {
             return;
         }
         self.told = None;
-        self.act(Action::OpenLink { url: url.into() }, tx);
+        if !self.preview(url) {
+            self.act(Action::OpenLink { url: url.into() }, tx);
+        }
     }
 
     /// Something is done, and what comes next is a message. Only a key shows where the keyboard is.
@@ -688,8 +703,8 @@ pub fn window(s: &Screen, cx: &mut Cx<Screen>) -> El {
         .fill(look.window.paper)
         .children(
             (s.native_title
-                && (s.voice.open || s.unfit.is_some() || cx.window_size().0 < NARROW || s.studio.collapsed(s)))
-            .then(|| row().w_full().h(48.0).window_drag()),
+                && (s.voice.open || s.unfit.is_some() || super::panel::sidebar_width(s, cx.window_size().0) == 0.))
+                .then(|| row().w_full().h(48.0).window_drag()),
         )
         .child(page.grow(1.0).h(0.0))
 }
@@ -700,6 +715,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     cx.press_on_return();
     cx.help_look(look.window.help(cx.window_size().0));
     let narrow = cx.window_size().0 < NARROW;
+    let sidebar = super::panel::sidebar_width(s, cx.window_size().0);
     let on = &look.window;
     let all = if s.voice.open {
         super::voice::page(s, on)
@@ -724,10 +740,13 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
         };
         let page = col().key("page").grow(1.0).child(page);
         let all = if narrow {
-            col().child(side::top(s, look)).child(page.w_full().min_h(0.0))
+            col()
+                .children((!s.studio.panes.full).then(|| side::top(s, look)))
+                .child(page.w_full().min_h(0.0))
         } else {
             row()
-                .children((!s.studio.collapsed(s)).then(|| side::side(s, look, dark)))
+                .children((sidebar > 0.).then(|| side::side(s, look, dark, sidebar)))
+                .children(super::panel::left_handle(s, on, size.0, sidebar))
                 .child(page.w(0.0).h_full())
         };
         all.w_full().h_full()
@@ -777,8 +796,17 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
         s.back_to_field(tx);
         return true;
     }
-    if event.key == rune::Key::Escape && super::context::visible(s) {
-        s.studio.panel = None;
+    if event.key == rune::Key::Escape && s.studio.panes.full {
+        s.studio.panes.full = false;
+        s.back_to_field(tx);
+        return true;
+    }
+    if event.key == rune::Key::Escape
+        && s.studio.panel.is_some()
+        && s.studio.page.is_none()
+        && s.shell.page() == Page::Chat
+    {
+        s.close_panel();
         s.back_to_field(tx);
         return true;
     }

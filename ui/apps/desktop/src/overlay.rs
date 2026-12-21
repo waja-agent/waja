@@ -42,6 +42,7 @@ const WAKE: WakeKey = WakeKey::new(1);
 
 /// The desk, and the way to the screen.
 struct Glass {
+    browser: Option<std::fs::File>,
     tray: Option<rune::Tray>,
     audio: Option<Audio>,
     desk: Desk,
@@ -267,7 +268,27 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         let app = handle.clone();
         Arc::new(move |event| app.update(move |s, tx| s.on(event, tx)))
     };
+    // Browser.m owns both ends. Duplicate the private writer once at startup.
+    // Only the descriptor number (never a URL) travels in the process environment.
+    let browser = std::env::var("WAJA_BROWSER_FD")
+        .ok()
+        .filter(|_| {
+            cfg!(target_os = "macos")
+                && std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent()?.parent().map(|d| d.join("Frameworks/WajaBrowser.dylib")))
+                    .is_some_and(|p| p.is_file())
+        })
+        .and_then(|n| n.parse::<u32>().ok())
+        .and_then(|fd| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(format!("/dev/fd/{fd}"))
+                .ok()
+        });
+    let embedded = browser.is_some();
     let glass = Glass {
+        browser,
         tray: None,
         audio,
         desk: Desk::new(post, home.clone()),
@@ -295,13 +316,7 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
             Screen::new(shell, home, Some(Box::new(glass)))
                 .with_sidebar(kept.sidebar)
                 .desktop(cfg!(target_os = "macos"))
-                .with_browser(
-                    cfg!(target_os = "macos")
-                        && std::env::current_exe()
-                            .ok()
-                            .and_then(|p| p.parent()?.parent().map(|d| d.join("Frameworks/WajaBrowser.dylib")))
-                            .is_some_and(|p| p.is_file()),
-                ),
+                .with_browser(embedded),
         )
         .on_displays(move |_, _| with(&moves, |_, glass, _| glass.stand()));
     handle.update(|s, _| shortcut(s));
@@ -503,7 +518,28 @@ pub(crate) fn heard(app: &AppHandle<Screen>, generation: u64, event: serde_json:
     });
 }
 
+impl Glass {
+    fn browser_message(&mut self, message: &str) {
+        use std::io::Write;
+        if let Some(pipe) = &mut self.browser {
+            let _ = pipe.write_all(format!("{message}\n").as_bytes());
+        }
+    }
+}
+
 impl Host for Glass {
+    fn browser_theme(&mut self, dark: Option<bool>) {
+        self.browser_message(match dark {
+            Some(true) => "dark",
+            Some(false) => "light",
+            None => "system",
+        });
+    }
+
+    fn navigate(&mut self, url: &str) {
+        self.browser_message(url);
+    }
+
     fn save_sidebar(&mut self, order: &window::SidebarOrder) {
         self.kept.sidebar.clone_from(order);
         self.keep();

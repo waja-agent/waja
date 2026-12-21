@@ -23,7 +23,7 @@ pub(super) const WIDE: f32 = 236.0;
 
 use super::studio::View;
 
-pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
+pub fn side(s: &Screen, look: &Look, dark: bool, width: f32) -> El {
     let lang = look.window.lang;
     let mut panel = look.panel.clone();
     if dark {
@@ -85,7 +85,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
         .key("side")
         .role("navigation")
         .label(lang.text(words::MENU))
-        .w(WIDE)
+        .w(width)
         .h_full()
         .px(6.)
         .gap(2.)
