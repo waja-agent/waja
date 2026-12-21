@@ -84,7 +84,7 @@ fn save(app: &App, text: &str) -> Result<String> {
     Ok(id)
 }
 
-pub(super) fn sensitive(text: &str) -> bool {
+pub(crate) fn sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     [
         "authorization: bearer ",

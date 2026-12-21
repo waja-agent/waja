@@ -38,11 +38,8 @@ fn assets_name_no_other_product() {
     assert!(providers["openrouter"].get("headers").is_none());
     assert_eq!(providers["litellm"]["keep"], serde_json::json!(["thinking_blocks"]));
     assert_eq!(providers["litellm"]["cache"], "cache_control");
-    assert_eq!(providers["opencode"]["headers"]["x-opencode-session"], "$WAJA_SESSION");
-    assert_eq!(
-        providers["opencode-go"]["headers"]["x-opencode-session"],
-        "$WAJA_SESSION"
-    );
+    assert_eq!(providers["waja-zen"]["headers"]["x-opencode-session"], "$WAJA_SESSION");
+    assert_eq!(providers["waja-go"]["headers"]["x-opencode-session"], "$WAJA_SESSION");
     let (_, system) = FILES.iter().find(|(path, _)| *path == "prompts/system.md").unwrap();
     assert!(system.starts_with("Waja on user's machine\n"));
 }
@@ -52,8 +49,8 @@ fn assets_name_no_other_product() {
 #[test]
 fn a_change_of_the_assets_raises_the_version() {
     const PINNED: (&str, &str) = (
-        "0.2.3",
-        "109705aba61b5457fa9e2e8cade04a29166b88dff5465ef5eb56277a410b985e",
+        "0.2.4",
+        "af36e2fc84f20d28a7d8168815bbaac4827f8de0dcdbadb571ba69ffdf003c22",
     );
     let mut all = Vec::new();
     for (path, text) in FILES {

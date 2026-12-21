@@ -144,6 +144,10 @@ impl Checkpoint {
     }
 }
 
+pub(super) fn jobs(app: &App) -> Jobs {
+    Jobs::current(app, active(app).as_ref().map(|c| &c.jobs))
+}
+
 /// Only the provider view gets per-request guidance, never the transcript
 /// or the checkpoint. Model switches take effect even after restoring a chat.
 pub(super) fn prompt(app: &App, tools: &[Value], guidance: &str, reminder: Option<&str>) -> llm::Messages {
@@ -212,10 +216,10 @@ pub(super) struct Budget {
 }
 
 impl Budget {
-    pub(super) async fn new(app: &App, tools: &mut [Value]) -> Self {
+    pub(super) async fn new(app: &App, tools: &mut Vec<Value>) -> Self {
         let current = llm::current(app).ok();
         if let Some((provider, model)) = &current {
-            super::profile::prepare_tools(&provider.name, model, tools);
+            super::profile::prepare_tools(app, &provider.name, model, tools);
         }
         let settings = config::load(app).unwrap_or_default();
         let percent = current
@@ -291,7 +295,12 @@ impl Budget {
     }
 
     pub(super) fn guidance(&self, app: &App, tools: &[Value]) -> Result<String> {
-        let mut text = super::profile::guidance(app, &self.identity.0, &self.identity.1)?;
+        let mut text = super::profile::identity(app, &self.identity.0, &self.identity.1)?;
+        text.push_str(&super::profile::guidance(app, &self.identity.0, &self.identity.1)?);
+        if tools.iter().any(|t| t["function"]["name"] == "memory") {
+            text.push_str(&crate::tools::memory::guidance(app)?);
+        }
+        text.push_str(&super::roles::instruction());
         text.push_str(&super::profile::tool_guidance(app, tools));
         Ok(text)
     }
@@ -517,7 +526,7 @@ pub async fn manual(app: &App) -> Result<()> {
     let Some(cut) = end else {
         return state(app, UNCHANGED);
     };
-    let budget = Budget::new(app, &mut []).await;
+    let budget = Budget::new(app, &mut Vec::new()).await;
     budget.run(app, saved.as_deref(), cut, true).await.map(|_| ())
 }
 

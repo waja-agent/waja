@@ -145,7 +145,7 @@ fn refused(result: Result<()>) -> String {
 
 #[test]
 fn help_lists_every_command_with_its_aliases() {
-    let t = start(Vec::new(), json!({}), None);
+    let t = start(Vec::new(), json!({"commands":{"inspect":"Inspect $ARGUMENTS"}}), None);
     command(&t.app, "help").unwrap();
     let out = t.world.out.text();
     assert!(out.starts_with("Launch options before the command\n"), "{out}");
@@ -154,7 +154,11 @@ fn help_lists_every_command_with_its_aliases() {
     assert!(out.contains("  /clear, /new         "), "{out}");
     assert!(out.contains("  /help, /?            List commands\n"), "{out}");
     assert!(
-        out.contains("  /init                Custom config for this dir [shared]\n"),
+        out.contains("  /init                Set up this directory or draft AGENTS.md [shared | agents]\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  /inspect             Run a configured Waja prompt"),
         "{out}"
     );
     let rows: Vec<&str> = out.lines().skip(3).collect();
@@ -245,7 +249,10 @@ fn init_in_wajas_own_folder_uses_the_global_config() {
 #[test]
 fn init_takes_nothing_else() {
     let t = start(Vec::new(), json!({}), None);
-    assert_eq!(refused(command(&t.app, "init nonsense")), "It is init, or init shared");
+    assert_eq!(
+        refused(command(&t.app, "init nonsense")),
+        "Use init, init shared or init agents"
+    );
     assert!(!paths::personal(&t.app, Some(&t.app.cwd())).exists());
 }
 

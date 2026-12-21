@@ -218,4 +218,4 @@ find src -type f -name '*.ts' | wc -l
 sort names.txt | uniq -c | sort -nr | head -10
 ~~~
 
-การตรวจพื้นที่นอกโปรเจกต์ใช้ตัวตรวจแยก ดู [คำแนะนำการทำงานต่อเนื่อง](../README.md#working-without-interruptions) และ [ผลการเปรียบเทียบกับ Codex และ OpenCode](command-research.md)
+การตรวจพื้นที่นอกโปรเจกต์ใช้ตัวตรวจแยก ดู [คำแนะนำการทำงานต่อเนื่อง](../README.md#working-without-interruptions) และ [ผลการเปรียบเทียบกับ Codex และ Waja](command-research.md)

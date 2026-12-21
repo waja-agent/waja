@@ -55,6 +55,11 @@ pub fn word(args: &str) -> (&str, &str) {
     }
 }
 
+tokio::task_local! {
+    /// Dynamic commands share a handler, but keep the name typed by the user.
+    pub static INVOKED: String;
+}
+
 /// Run a command line such as `help` or `/init`.
 pub async fn run(app: &App, line: &str) -> Result<()> {
     let line = line.trim();
@@ -62,5 +67,9 @@ pub async fn run(app: &App, line: &str) -> Result<()> {
     let Some(command) = find(app, name.trim_start_matches(['/', '-']))? else {
         return Err(Error::Lookup(format!("Unknown command: {name}")));
     };
-    (command.run)(app, args.trim().to_string()).await
+    INVOKED
+        .scope(name.trim_start_matches(['/', '-']).into(), async {
+            (command.run)(app, args.trim().to_string()).await
+        })
+        .await
 }

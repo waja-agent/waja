@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use super::{
     ToolResult, required,
     snapshot::{self, Change},
+    store,
 };
 use crate::{context, gate};
 use regex_lite::Regex;
@@ -386,4 +387,37 @@ pub(super) fn patch(app: &App, patch: &str) -> Result<ToolResult> {
         changes.push(Change { path, before, after });
     }
     snapshot::apply(app, changes)
+}
+
+pub(super) async fn review(app: &App, args: Settings) -> Result<ToolResult> {
+    let root = app.cwd().canonicalize()?;
+    let file = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(|p| resolve(app, Path::new(p)))
+        .transpose()?;
+    let path = file
+        .as_ref()
+        .and_then(|p| p.strip_prefix(&root).ok())
+        .and_then(|p| p.to_str());
+    let diff = waja_util::worktree::review(
+        &root,
+        &app.started_env(),
+        path,
+        args.get("staged") == Some(&Value::Bool(true)),
+    )
+    .await?;
+    if path.is_none() {
+        return Ok(ToolResult::text(
+            diff.lines()
+                .filter(|p| resolve(app, Path::new(p)).is_ok())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ));
+    }
+    check(&diff)?;
+    if store::sensitive(&diff) {
+        return Err(invalid());
+    }
+    Ok(ToolResult::text(diff))
 }

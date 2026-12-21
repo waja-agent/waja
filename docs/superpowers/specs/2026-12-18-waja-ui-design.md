@@ -19,7 +19,7 @@
 - สร้างเอเจนต์ได้แบบ OpenBot และสร้างทีมได้
 - ปุ่มขยายเปิดเป็นแอพใหญ่สำหรับจัดการแชทและเอเจนต์
 - **ใช้ [Rune](https://github.com/anomalyco/rune) เป็นเฟรมเวิร์ก UI หลักของ Desktop และ Web** โดยมี `waja` เป็น process แยก
-- ออกแบบให้เพิ่มแพลตฟอร์มอื่นได้ตามแนวของ opencode: ทีมทำงานใน `waja` ไม่ใช่ในแอพ, protocol มี JSON Schema เป็นต้นฉบับ และรูปข้อความแยกจากช่องทางส่ง
+- ออกแบบให้เพิ่มแพลตฟอร์มอื่นได้ใน Waja: ทีมทำงานใน `waja` ไม่ใช่ในแอพ, protocol มี JSON Schema เป็นต้นฉบับ และรูปข้อความแยกจากช่องทางส่ง
 
 **เหตุผลที่ผู้เขียนเข้าใจ** (ผู้ใช้ไม่ได้บอกตรง ๆ แก้ได้): Waja แปลว่าคำพูด และตอนนี้มีแค่เทอร์มินัล แอพนี้ทำให้คนไทยสั่งงานด้วยภาษาไทยได้โดยไม่ต้องออกจากงานที่ทำอยู่
 
@@ -84,7 +84,7 @@
 
 **ค. Tauri หรือเว็บล้วน** ใช้ HTML ของต้นแบบต่อได้ แต่หน้าต่างที่ notch, hotkey แบบกดค้าง และเสียงต้องเขียนด้วยของ macOS เอง
 
-ผู้ใช้เลือก ก ก่อน แล้วเปลี่ยนเป็น ข เมื่อ 2026-12-18 หลังดูว่า opencode รองรับหลายแพลตฟอร์มอย่างไร การเลือกนี้ตอบข้อที่ผังรวมค้างไว้เรื่องภาษาของ client บน macOS และอนุมัติ Rune เป็น dependency ของหน้าจอ
+ผู้ใช้เปลี่ยนแนวทางวันที่ 2026-12-18 เพื่อให้ Waja รองรับหลายแพลตฟอร์ม
 
 ## 5. ภาพรวมของระบบ
 
@@ -105,7 +105,7 @@
 
 ### 5.1 อะไรอยู่ฝั่งไหน
 
-เกณฑ์เดียว: **ถ้าแพลตฟอร์มที่สองต้องเขียนซ้ำ สิ่งนั้นต้องอยู่ใน `waja`** ฝั่งหน้าจอเก็บแค่สิ่งที่ต่างกันตามเครื่อง แนวนี้มาจาก opencode ที่มี server เดียวทำงานทั้งหมด และ TUI, desktop กับ web เป็น client
+เกณฑ์เดียว: **ถ้าแพลตฟอร์มที่สองต้องเขียนซ้ำ สิ่งนั้นต้องอยู่ใน `waja`** ฝั่งหน้าจอเก็บแค่สิ่งที่ต่างกันตามเครื่อง
 
 | อยู่ใน `waja` (ใช้ร่วมทุก client) | อยู่ในหน้าจอ |
 | --- | --- |
@@ -556,7 +556,6 @@ log ของแอพเก็บชนิดเหตุการณ์แล�
 
 ## ที่มาของข้อเท็จจริง
 
-- แนวแยก core กับ client ของ opencode: <https://github.com/anomalyco/opencode/tree/5b4973a4> (`AGENTS.md`, `packages/protocol`, `packages/client`, `packages/cli-rs/docs/architecture.md`) อ่านอย่างเดียว
 - Rune: <https://github.com/anomalyco/rune> commit `9abba7e5` (`README.md`, `WEB.md`, `crates/rune/README.md`, `crates/rune-shell`, `crates/rune-objc`, `crates/rune-text/src/segmenter`) อ่านอย่างเดียว ไม่ได้ build
 - crate `sherpa-onnx` และ `cpal`: <https://crates.io/crates/sherpa-onnx>, <https://crates.io/crates/cpal>
 - Zipformer Thai: <https://huggingface.co/yfyeung/icefall-asr-gigaspeech2-th-zipformer-2024-06-20> และหน้า offline transducer ของ sherpa-onnx <https://k2-fsa.github.io/sherpa/onnx/pretrained_models/offline-transducer/zipformer-transducer-models.html>

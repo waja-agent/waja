@@ -52,6 +52,45 @@ impl Drop for Waiting {
 }
 
 pub(crate) fn setup(setup: &mut Setup) {
+    setup.after(&tools::LIST_TOOLS, 900, |app, call| {
+        if terminal_form(app)
+            && kernel::in_turn()
+            && gate::can_prompt(app)
+            && let Some(list) = &mut call.result
+            && !list.iter().any(|t| t.name == "ask_user")
+        {
+            list.push(tool());
+        }
+        Ok(())
+    });
+    setup.after(&waja_core::commands::LIST_COMMANDS, 0, |app, call| {
+        if terminal_form(app)
+            && let Some(list) = &mut call.result
+        {
+            list.insert(
+                "reply".into(),
+                waja_core::commands::Command {
+                    name: "reply",
+                    description: "Reply to a pending choice with numbers, text or skip",
+                    aliases: &[],
+                    options: &[],
+                    run: |app, args| {
+                        Box::pin(async move {
+                            let id = app
+                                .state::<State>()
+                                .decision
+                                .borrow()
+                                .as_ref()
+                                .map(|p| p.id)
+                                .ok_or_else(|| Error::Runtime("No pending choice".into()))?;
+                            choose(app, id, selection(&args))
+                        })
+                    },
+                },
+            );
+        }
+        Ok(())
+    });
     setup.after(&tools::TITLE, 0, |_, call| {
         if call.args.0 == "ask_user"
             && let Some(Value::String(q)) = call.args.1.get("question")
@@ -212,10 +251,29 @@ pub(crate) fn tool() -> Tool {
     }
 }
 
+fn terminal_form(app: &App) -> bool {
+    !serving(app) && waja_ext::input::in_session(app) && !waja_ext::chat::meta(app).contains_key("parent_chat")
+}
+fn selection(args: &str) -> Selection {
+    let mut result = Selection::default();
+    if args == "skip" {
+        result.skip = true;
+    } else if let Ok(numbers) = args
+        .split(',')
+        .map(|n| n.trim().parse::<u64>())
+        .collect::<std::result::Result<Vec<_>, _>>()
+    {
+        result.selected = numbers;
+    } else {
+        result.text = args.to_owned();
+    }
+    result
+}
 async fn decide(app: &App, args: waja_core::config::Settings) -> Result<ToolResult> {
     let prompt = Choice::read(&args).map_err(Error::Runtime)?;
     let state = app.state::<State>();
-    if !serving(app) || state.over.get() || !gate::can_prompt(app) || state.decision.borrow().is_some() {
+    let terminal = terminal_form(app);
+    if (!terminal && !serving(app)) || state.over.get() || !gate::can_prompt(app) || state.decision.borrow().is_some() {
         return Err(Error::Runtime("Cannot open another question now".into()));
     }
     let id = state.last.get() + 1;
@@ -227,6 +285,14 @@ async fn decide(app: &App, args: waja_core::config::Settings) -> Result<ToolResu
         send,
     }));
     let _waiting = Waiting(app.rc(), id);
+    if terminal {
+        let mut lines = vec![prompt.question.clone()];
+        for (i, option) in prompt.options.iter().enumerate() {
+            lines.push(format!("{}. {}  {}", i + 1, option.label, option.description));
+        }
+        lines.push("Use /reply 1, /reply <text> or /reply skip. Separate multiple choices with commas.".into());
+        waja_core::ui::write(app, &lines.join("\n"))?;
+    }
     tell(app, || FromWaja::Choice {
         id,
         prompt: prompt.clone(),

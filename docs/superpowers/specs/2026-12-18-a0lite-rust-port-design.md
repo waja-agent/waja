@@ -7,7 +7,6 @@
 แหล่งอ้างอิง (อ่านอย่างเดียว ไม่เคย build หรือรัน):
 
 - a0lite `agent0ai/a0lite` commit `601a7d3` (v0.14.0, MIT) — **สเปกพฤติกรรม** ของส่วนที่ port
-- opencode `anomalyco/opencode` commit `ce27919` (MIT) — รูปแบบ workspace, LLM library และ test harness
 
 ---
 
@@ -22,7 +21,6 @@
 **ข้อเท็จจริงที่กำหนดรูปงาน:**
 
 - a0lite มี `@extensible` 201 จุด ถูก hook จริง 62 เป้าหมาย และ `@wrap` ไม่ถูกใช้เลยในโค้ดจริง
-- `packages/cli-rs` ของ opencode เป็น client ของ server TypeScript ไม่มี agent loop ภาษา Rust ให้ลอก พฤติกรรม loop จึงมาจาก Python ของ a0lite
 - Rust โหลดไฟล์โค้ดตอนรันไม่ได้ Plugin ภาษา Python ของ a0lite ใช้ไม่ได้
 
 ## 2. Goals, Non-goals, Anti-goals
@@ -100,11 +98,11 @@ AgentZero/
 
 ชื่อผลิตภัณฑ์คือ `waja` (วาจา: คำพูด) ผู้ใช้เลือกเมื่อ 2026-12-18 ชื่อ crate คือ `waja-<ชื่อโฟลเดอร์>`
 
-**ทิศทางการพึ่งพา** (บนพึ่งล่างไม่ได้): `util` → `ai`, `pty` → `ai-replay` → `core` → `ext` → `plugins` → `cli` test หนึ่งตัวใน `cli` อ่าน `cargo metadata` แล้วล้มถ้ามี crate พึ่งผิดทิศ (รูปแบบจาก `crates/cli/tests/deps.rs` ของ opencode)
+**ทิศทางการพึ่งพา** (บนพึ่งล่างไม่ได้): `util` → `ai`, `pty` → `ai-replay` → `core` → `ext` → `plugins` → `cli` test หนึ่งตัวใน `cli` อ่าน `cargo metadata` แล้วล้มถ้ามี crate พึ่งผิดทิศ (รูปแบบจาก `crates/cli/tests/deps.rs` ของ Waja)
 
 ชั้นนี้ตรงกับชั้นของ a0lite: kernel → `extensions/` → plugin ในตัว โมดูลของ `ext` รวมอยู่ใน crate เดียวเพราะโมดูล agent กับ UI อ้างถึงกันสองทาง แยก crate แล้วจะวน
 
-**Lints ระดับ workspace** (จาก opencode): deny `unsafe_code`, `unused_must_use`, `clippy::await_holding_refcell_ref`, `clippy::dbg_macro`, `clippy::undocumented_unsafe_blocks` และ `clippy.toml` ห้าม `print!`/`println!`/`eprintln!` นอก `core::ui` `unsafe` อนุญาตได้สองที่เท่านั้น: crate `pty` ถ้าจำเป็น (หัวข้อ 9) และ `util::time` สำหรับ `localtime_r`
+**Lints ระดับ workspace**: deny `unsafe_code`, `unused_must_use`, `clippy::await_holding_refcell_ref`, `clippy::dbg_macro`, `clippy::undocumented_unsafe_blocks` และ `clippy.toml` ห้าม `print!`/`println!`/`eprintln!` นอก `core::ui` `unsafe` อนุญาตได้สองที่เท่านั้น: crate `pty` ถ้าจำเป็น (หัวข้อ 9) และ `util::time` สำหรับ `localtime_r`
 
 ### 5.2 Runtime
 
@@ -150,7 +148,7 @@ impl Setup<'_> {
 
 ### 5.4 โมดูลในตัวและ plugin ในตัว
 
-รูปแบบจาก `plugin-abi` ของ opencode:
+รูปแบบจาก `plugin-abi` ของ Waja:
 
 ```rust
 pub struct Plugin { pub id: &'static str, pub setup: fn(&mut Setup) -> Result<()> }
@@ -170,7 +168,7 @@ Plugin แยก process แบบ JSONL ออกแบบไว้แล้ว
 
 ### 5.6 ชั้น LLM
 
-**Crate `ai`** ไม่รู้จัก `core` ออกแบบตาม `opencode-ai` ที่ตัดให้เล็ก:
+**Crate `ai`** ไม่รู้จัก `core` ออกแบบตาม `waja-ai` ที่ตัดให้เล็ก:
 
 - `Transport` trait (`send(HttpRequest) -> HttpResponse` ที่ body เป็น stream) มี 2 ตัว: reqwest และ `CassetteTransport`
 - ตัวถอด SSE เขียนเอง แบบ incremental รับ chunk ที่ตัดตรงไหนก็ได้
@@ -280,7 +278,7 @@ Port ตรงจาก `agent.py` และ `chat.py`:
 ## 7. Test harness และเกณฑ์คุณภาพ
 
 - **Contract test** port จาก `tests/test_*.py` ของ a0lite เป็น integration test ต่อ crate (`tests/all/main.rs` หนึ่ง binary ต่อ crate) **port ตามโมดูล ไม่ใช่ตามไฟล์** เพราะไฟล์ test ของต้นฉบับคร่อมหลายโมดูล test แต่ละตัวมาพร้อมโมดูลที่มันทดสอบ ทุก test ใช้ home ชั่วคราว และไม่แตะเครือข่าย
-- **Cassette replay** (จาก `opencode-ai-replay`): ไฟล์ JSON `{version, interactions: [{request, response}]}` จับคู่ request แบบตรงตัวหลังลบความลับ, ตรวจว่าใช้ครบทุก interaction, และตัด body เป็น chunk ขนาดอื่นได้ Cassette ชุดแรกสร้างจาก SSE ที่ test ของ a0lite เสิร์ฟเอง
+- **Cassette replay** (จาก `waja-ai-replay`): ไฟล์ JSON `{version, interactions: [{request, response}]}` จับคู่ request แบบตรงตัวหลังลบความลับ, ตรวจว่าใช้ครบทุก interaction, และตัด body เป็น chunk ขนาดอื่นได้ Cassette ชุดแรกสร้างจาก SSE ที่ test ของ a0lite เสิร์ฟเอง
 - **Chunk invariance:** สำหรับตัวถอด SSE และ `Decoder` ผลจากการป้อนทั้งก้อนต้องเท่ากับการป้อนโดยตัดที่ทุกตำแหน่ง เขียนเป็น loop ธรรมดา ไม่เพิ่ม dependency
 - **Test tool จริง:** รัน bash จริงใน PTY เหมือน `test_tools.py`
 - **Test โครงสร้าง:** ทิศทาง crate, `deps-allow.txt` ต้องตรงกับ dependency graph ที่ shipped, และตารางลำดับการลงทะเบียน
@@ -326,7 +324,7 @@ P1 เสร็จเมื่อ: (1) หนึ่ง turn ที่มีก�
 5. **Prompt เริ่มจากของ a0lite แล้วแก้จุดที่ระบุตัว:** บรรทัดแรกของ `system.md` ("Agent Zero Lite on user's machine") เปลี่ยนเป็นชื่อ Waja ส่วนอื่นคงเดิม
 6. **Header ระบุตัว:** ตัด `HTTP-Referer`, `X-Title` และ `X-OpenRouter-Categories` ของ Agent Zero ออกจาก preset OpenRouter ตัด provider `a0` (API ของ Agent Zero) ออกจาก preset และใช้ `User-Agent: waja/<version>`
 7. **Skill `a0lite_docs` ไม่นำมา** เพราะบรรยายการขยายด้วย Python เขียน skill ของตัวเองเมื่อมีส่วนขยายภายนอกใน P2
-8. **ฟีเจอร์เสริมจาก opencode** (permission, จำกัดรอบ, จำกัดการลองใหม่, เก็บ output ฉบับเต็ม) ไม่อยู่ใน P1 ส่วนการกั้นการกระทำจะออกแบบใน P3 พร้อม safety gate ของจอ
+8. **ฟีเจอร์เสริมใน Waja** (permission, จำกัดรอบ, จำกัดการลองใหม่, เก็บ output ฉบับเต็ม) ไม่อยู่ใน P1 ส่วนการกั้นการกระทำจะออกแบบใน P3 พร้อม safety gate ของจอ
 9. **`AGENTS.md` ไฟล์เดียวที่ราก** บันทึกกฎของโปรเจคและคำสั่งตรวจ
 10. **โค้ดอ้างอิง** clone ไว้ที่ `.reference/` (a0lite `601a7d3`, freefall `6557f21`) และ ignore จาก git
 11. **เทอร์มินัลจริงนับเป็นโหมดเทอร์มินัล** แม้ P1 อ่านแค่ทีละบรรทัด chat จึงถูกบันทึกและเปิดต่อได้

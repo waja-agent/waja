@@ -2312,3 +2312,47 @@ fn auto_plan_filters_tools_and_guidance_even_for_team_requests_after_compaction(
     );
     assert!(results[4]["content"].as_str().unwrap().contains("evidence"));
 }
+
+#[test]
+fn strict_messages_dispatch_scoped_prompts_and_leave_admin_commands_literal() {
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    let machine = Machine::new();
+    let (url, requests) = scripted(vec![
+        chat_tool_calls(&[("write", "write", r#"{"path":"not-allowed","content":"no"}"#)]).body,
+        chat_text("scoped").body,
+        chat_text("summary").body,
+        chat_text("still here").body,
+    ]);
+    configure(&machine, &url);
+    let mut cmd = machine.waja(&os(&["--isolated", "pipe", "2", "approve=auto"]));
+    cmd.current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(cmd);
+    session_id(front.next());
+    front.send(r#"{"message":{"id":1,"text":"/explore inspect files","context_window":64000}}"#);
+    loop {
+        match front.next().expect("explore finishes") {
+            FromWaja::Ask(_) => panic!("explore must reject write before approval"),
+            FromWaja::Error { text } | FromWaja::Bad { text, .. } => panic!("{text}"),
+            FromWaja::Done {} => break,
+            _ => {}
+        }
+    }
+    compact_turn(&mut front, 2, "/summary", 64000);
+    compact_turn(&mut front, 3, "/exit", 64000);
+    assert_eq!(front.close().0, Some(0));
+    assert!(!machine.root().join("not-allowed").exists());
+    let sent: Vec<_> = requests.try_iter().collect();
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[0]["tools"].as_array().unwrap().len(), 3);
+    assert!(
+        sent[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Waja role: explore")
+    );
+    assert!(sent[1]["messages"].to_string().contains("Unknown tool"));
+    assert!(sent[2].get("tools").is_none_or(|t| t.as_array().unwrap().is_empty()));
+    assert!(sent[3]["messages"].to_string().contains("/exit"));
+}

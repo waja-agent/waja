@@ -147,7 +147,7 @@ pub(crate) fn options(app: &App) -> Compose {
 }
 
 pub(crate) fn planning(app: &App) -> bool {
-    options(app).mode == Mode::Plan || gate::planning(app)
+    options(app).mode == Mode::Plan || gate::planning(app) || agent::roles::read_only()
 }
 
 fn reports(name: &str) -> bool {
@@ -322,7 +322,7 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
     setup.after(&tools::LIST_TOOLS, LAST, |app, call| {
         let Some(tools) = call.result.as_mut() else { return Ok(()) };
         let plan = planning(app);
-        if plan {
+        if options(app).mode == Mode::Plan || gate::planning(app) {
             // A host Plan policy on Build/Goal still permits terminal reads
             // through the shell gate. A Plan message never exposes a shell.
             let shell = options(app).mode != Mode::Plan;
@@ -667,7 +667,13 @@ fn entering(app: &App, text: &str) -> Option<Message> {
         told.joining -= 1;
         return Some(queue.remove(at));
     }
-    told.message.take_if(|message| message.text == text)
+    told.message.take_if(|message| {
+        message.text == text
+            || (message.text.starts_with('/')
+                && waja_core::commands::INVOKED
+                    .try_with(|n| message.text.trim_start_matches('/').split_whitespace().next() == Some(n.as_str()))
+                    .unwrap_or(false))
+    })
 }
 
 /// The model gets these messages. The work may be another one now, so what was allowed for the rest

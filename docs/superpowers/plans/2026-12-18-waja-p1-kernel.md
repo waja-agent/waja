@@ -505,7 +505,7 @@ pub fn materialize(app: &App) -> Result<PathBuf>;                 // ถ้า r
 
 - [ ] **Step 1: สร้าง `assets/`**
   - คัดลอก prompt 7 ไฟล์จาก `.reference/a0lite/a0lite/prompts/` บรรทัดแรกของ `system.md` เปลี่ยนจาก `Agent Zero Lite on user's machine` เป็น `Waja on user's machine` บรรทัดอื่นคงเดิม
-  - คัดลอก `config.json` แล้วแก้: ลบ `providers.a0`; ลบคีย์ `headers` ของ `providers.openrouter`; เปลี่ยน `$A0LITE_SESSION` เป็น `$WAJA_SESSION` ใน `opencode` และ `opencode-go`; เพิ่มเป็นตัวแรกของ `providers`:
+  - คัดลอก `config.json` แล้วแก้: ลบ `providers.a0`; ลบคีย์ `headers` ของ `providers.openrouter`; เปลี่ยน `$A0LITE_SESSION` เป็น `$WAJA_SESSION` ใน `waja-zen` และ `waja-go`; เพิ่มเป็นตัวแรกของ `providers`:
 
 ```json
 "litellm": {"title": "LiteLLM", "description": "Your own LiteLLM proxy and every model it routes to", "url": "http://localhost:4000/v1", "ask": ["url"], "placement": "first", "keep": ["thinking_blocks"], "cache": "cache_control"}
@@ -871,7 +871,7 @@ pub fn run_paused<F: Future>(future: F) -> F::Output;         // เหมือ
 
 ```rust
 #[test] fn presets_stand_behind_the_users_providers() { /* add_preset("x", {url:"http://a"}); config providers.x.url = "http://b" → providers()["x"].url == "http://b" */ }
-#[test] fn the_key_defaults_to_the_provider_name() { /* providers()["opencode-go"].key == "$OPENCODE_GO_API_KEY"; ["litellm"].keep == ["thinking_blocks"] */ }
+#[test] fn the_key_defaults_to_the_provider_name() { /* providers()["waja-go"].key == "$WAJA_GO_API_KEY"; ["litellm"].keep == ["thinking_blocks"] */ }
 #[test] fn the_basic_presets_ask_at_their_own_address() {
     // สำหรับ litellm, openai, openrouter, ollama, lmstudio, llamacpp, vllm: config {"provider": name, "model": "m"} และ transport
     // script("POST", "{url ของ preset}/chat/completions", [chat_text("hi")]) → complete คืน "hi"

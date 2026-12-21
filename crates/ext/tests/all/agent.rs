@@ -700,7 +700,8 @@ fn sections_that_change_are_told_once() {
         ])
     );
     let projected = sent[0]["content"].as_str().unwrap();
-    assert!(projected.starts_with(&format!("{system}\n\n<tool_guidance>")));
+    assert!(projected.starts_with(&format!("{system}\n\n<model_identity>")));
+    assert!(projected.contains("\n\n<tool_guidance>"));
     assert_eq!(
         sent[0],
         request(&t, 0)["messages"][0],

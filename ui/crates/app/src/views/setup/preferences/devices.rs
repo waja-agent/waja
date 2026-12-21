@@ -18,10 +18,10 @@ fn source_icon(source: &str) -> El {
         view: 24.,
         body: r##"<circle cx="12" cy="12" r="11" fill="#1198ed"/><circle cx="12" cy="12" r="9" fill="none" stroke="white" stroke-width="1.5" stroke-dasharray="0.6 1.75"/><path d="M4 20 10 10 14 14Z" fill="white"/><path d="M20 4 10 10 14 14Z" fill="#ff383e"/>"##,
     };
-    static CODE: Icon = Icon {
-        name: "bookmark-opencode",
+    static WAJA: Icon = Icon {
+        name: "bookmark-waja",
         view: 24.,
-        body: r##"<rect x="1" y="1" width="22" height="22" rx="5" fill="#232325"/><path d="M7 5h10v14H7Z" fill="#fafafa"/><path d="M9 8h6v8H9Z" fill="#444"/>"##,
+        body: r##"<rect x="1" y="1" width="22" height="22" rx="5" fill="#232325"/><path d="M4 6L8 18L12 10L16 18L20 6" stroke="#fff" stroke-width="2.3" fill="none" stroke-linejoin="round"/>"##,
     };
     static FILE: Icon = Icon {
         name: "bookmark-file",
@@ -32,7 +32,7 @@ fn source_icon(source: &str) -> El {
         match source {
             "chrome" => &CHROME,
             "safari" => &SAFARI,
-            "opencode" => &CODE,
+            "waja" => &WAJA,
             "edge" => &EDGE,
             _ => &FILE,
         },
@@ -435,7 +435,7 @@ impl Draw<'_> {
         let providers = [
             ("edge", "Microsoft Edge"),
             ("safari", "Safari"),
-            ("opencode", "OpenCode"),
+            ("waja", "Waja"),
             ("chrome", "Google Chrome"),
             ("file", tr(on, "Bookmarks file", "ไฟล์บุ๊กมาร์ก")),
         ];
@@ -443,7 +443,7 @@ impl Draw<'_> {
             .into_iter()
             .map(|(source, title)| {
                 let hint = match source {
-                    "opencode" => tr(on, "Choose an exported bookmarks file.", "เลือกไฟล์บุ๊กมาร์กที่ส่งออกไว้"),
+                    "waja" => tr(on, "Choose an exported bookmarks file.", "เลือกไฟล์บุ๊กมาร์กที่ส่งออกไว้"),
                     "file" => "HTML · JSON · plist",
                     _ => "",
                 };

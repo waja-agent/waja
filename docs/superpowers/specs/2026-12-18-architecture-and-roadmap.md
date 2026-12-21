@@ -22,7 +22,6 @@
 | แหล่ง | สิ่งที่นำมา | สิ่งที่ไม่นำมา |
 | --- | --- | --- |
 | a0lite 0.14.0 (`601a7d3`, MIT) | Kernel: ระบบ hook, config ซ้อนชั้น, agent loop แบบ tool call, tool `terminal`, การเก็บ chat | Plugin ภาษา Python, ตัวติดตั้ง, การอ้างตัวเป็น Agent Zero |
-| opencode (`ce27919`, MIT) | ผัง workspace และกฎคุณภาพ, การออกแบบ LLM library, test แบบ cassette | Client/server แบบของเขา, TUI เต็มจอ, 17 crates |
 | freefall (`6557f21`, MIT) | การแยก brain กับ client ด้วย protocol ที่มี schema, capability flag, คำสั่งแบบข้อความทีละบรรทัด, model ตัดสินใจเร็วแยกต่างหาก, safety gate หลายชั้น, การจับคู่เป้าหมายแบบ accessibility ก่อน pixel | Brain ภาษา Python แล้วค่อย port, การเลียนแบบ regex ของ Python, การผูกกับ loopback เท่านั้น |
 
 **สิ่งที่ตั้งใจทำต่างจาก freefall:** เริ่มที่ Rust ตั้งแต่ต้น, มี protocol สำหรับ plugin และ MCP client, brain รับ client ระยะไกลได้, มีโหมดไม่มีจอ, build สำหรับ Linux ARM

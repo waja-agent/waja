@@ -172,8 +172,8 @@ fn presets_stand_behind_the_users_providers() {
 fn the_key_defaults_to_the_provider_name() {
     let t = start(Vec::new(), json!({}), None);
     let providers = llm::providers(&t.app).unwrap();
-    assert_eq!(providers["opencode-go"].key, "$OPENCODE_GO_API_KEY");
-    assert_eq!(providers["opencode-go"].title, "OpenCode Go");
+    assert_eq!(providers["waja-go"].key, "$WAJA_GO_API_KEY");
+    assert_eq!(providers["waja-go"].title, "Waja Go");
     assert_eq!(providers["test"].title, "test");
     assert_eq!(providers["test"].api, "chat");
     assert_eq!(providers["litellm"].keep, ["thinking_blocks"]);

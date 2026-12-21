@@ -90,7 +90,7 @@ A recommendation is never selected automatically. Answering a question grants no
 
 Close the invitation to cancel it. **Disconnect**, switching off **Remote access**, quitting Waja or 30 minutes without a message ends the session. **Keep screen active** prevents display sleep on macOS. If the phone cannot open the link, check local network permissions, the computer’s firewall and whether the Wi-Fi isolates devices from each other.
 
-In the bundled Mac app, **Settings → Browser** imports bookmarks from a Chrome or Edge profile, Safari’s Bookmarks.plist, or a file you select. For OpenCode, use an exported bookmarks file. If macOS restricts access to a profile, choose an exported HTML, JSON or plist file instead. Waja imports HTTP and HTTPS links and titles, skips duplicates, and leaves cookies, passwords and browsing history in the source browser. The limit is 16 MB per file and 10,000 saved links. Use **Manage** or **Bookmarks** in the browser menu to search, open or remove them.
+In the bundled Mac app, **Settings → Browser** imports bookmarks from a Chrome or Edge profile, Safari’s Bookmarks.plist, or a file you select. Choose Waja to load a previously exported bookmarks file. If macOS restricts access to a profile, choose an exported HTML, JSON or plist file instead. Waja imports HTTP and HTTPS links and titles, skips duplicates, and leaves cookies, passwords and browsing history in the source browser. The limit is 16 MB per file and 10,000 saved links. Use **Manage** or **Bookmarks** in the browser menu to search, open or remove them.
 
 ### Desktop control on macOS
 
@@ -143,7 +143,9 @@ The [mode menu](ui/shots/window-modes-light.png) next to **+** also opens the te
 
 ### Workspace tools
 
-Waja adapts the file tools, output storage, input repair, nested instructions, snapshots, home memory and Code Mode from [OpenCode core at 622abd710d](https://github.com/anomalyco/opencode/tree/622abd710d350b5180817f44bcb9618d4a52ed0b/packages/core/src). Waja builds the model’s tool guidance from the [schemas](crates/ext/src/tools.rs) available for each request. Switching modes, resuming a chat or compacting context refreshes that guidance. Tool permissions still apply to every call.
+See the [Waja agent guide (ภาษาไทย)](docs/waja-harness.md) for role commands, job recovery, model settings, typed programs, project prompts and optional memory, session, search and MCP integrations.
+
+Waja builds the model’s tool guidance from the [schemas](crates/ext/src/tools.rs) available for each request. Switching modes, resuming a chat or compacting context refreshes that guidance. Tool permissions still apply to every call.
 
 - **Read and search** with `read`, `glob` and `grep`. Paths are relative to the working folder or absolute inside it. `read` numbers lines from 1. Use `offset` and `limit` to page. `glob` understands `*`, `?` and `**`. `grep` takes a regular expression and an optional `include` glob. Search skips hidden paths, links, protected names, `node_modules` and `target`, with limits of 20,000 entries, 32 MiB of text and 1,000 results.
 - **Follow nested instructions.** After a successful `read`, Waja checks the file's parent directories up to the working folder. It includes personal instructions and each trusted directory's `.waja/AGENTS.md` and `AGENTS.md` for that subtree, up to 512 KiB in total. To trust a nested directory, run `waja trust only <absolute-folder>` from inside it. Waja remembers the directories in that chat, checks trust again, and sends changed sections. Shell commands do not trigger discovery.
@@ -205,7 +207,7 @@ LiteLLM deployment `agilis-1` automatically uses the `qwen` profile with Qwen4 g
 
 Manual and automatic compaction use the [handoff template](assets/prompts/compaction.md). The summary covers the objective, requirements, decisions, completed, active and blocked work, next actions, files and important context. Keep the headings in order when customizing it. Waja retries a malformed handoff once, then fails without overwriting the earlier checkpoint. Running background terminal IDs come from Waja when it builds the next request. Older saved summaries remain readable.
 
-The [goal prompts](assets/prompts/goal), model routing and handoff format adapt OpenCode's [goal plugin](https://github.com/anomalyco/opencode/blob/622abd710d350b5180817f44bcb9618d4a52ed0b/packages/core/src/plugin/goal.ts), [model prompts](https://github.com/anomalyco/opencode/blob/622abd710d350b5180817f44bcb9618d4a52ed0b/packages/core/src/plugin/optimize.ts) and [compaction](https://github.com/anomalyco/opencode/blob/622abd710d350b5180817f44bcb9618d4a52ed0b/packages/core/src/session/compaction.ts) for Waja.
+Waja uses [goal prompts](assets/prompts/goal), [model profiles](assets/prompts/models) and [structured handoffs](crates/ext/src/agent/compaction.rs).
 
 The [model picker](ui/shots/window-picker-light.png) lists models from the configured provider. Choose a model for the current chat without changing the saved default. **More models** includes additional models and setup. Workers inherit the selection. Queued messages with different model settings start separate turns.
 
@@ -291,7 +293,7 @@ These checks apply to chat tool invocations. They cannot constrain a program onc
 
 For a long task, choose **Auto** and **Settings → Permissions → Run without prompts** (ทำงานโดยไม่ถาม). Waja applies your current permission mode and refuses steps that still require a decision. The agent can finish independent work and report what remains. This also disables interactive questions for that task. The desktop saves this preference as `withoutPrompts`. It applies to new messages across chats. Active and already queued messages keep their original settings. An unattended Auto job cannot switch to Full access mid-run. Choose **Use selected mode** to restore ordinary prompts. An explicit `permissions.denyInsteadOfPrompting` still takes precedence.
 
-Auto and Full access recognize [local inspection commands](docs/command-catalog.md) across projects in any programming language. Waja checks the whole pipeline, arguments and paths. Project builds, tests and edits can run code and still go through the selected mode's checks. See [the Codex and OpenCode comparison](docs/command-research.md) for examples and limits.
+Auto and Full access recognize [local inspection commands](docs/command-catalog.md) across projects in any programming language. Waja checks the whole pipeline, arguments and paths. Project builds, tests and edits can run code and still go through the selected mode's checks. See [the Waja permission guide](docs/command-research.md) for examples and limits.
 
 For finite commands that outlast the first wait, the agent can call `terminal` with only the same session number, for example `{"session":0}`. Waja keeps the exit status even if the command finished silently between waits. A pending command still needs a result before the agent can report success.
 
@@ -331,7 +333,7 @@ The desktop checks every visible shell subcommand, including pipelines and `&&` 
 | Working folder boundary | External paths, including a new file under a symlink to another folder. Use `additionalDirectories` for other trusted roots. |
 | Shell review | Dynamic execution such as `eval`, shell scripts via `sh -c`, command substitutions, ambiguous redirects or an explicit ask rule |
 
-The policy adapts [OpenCode's shell checks](https://github.com/anomalyco/opencode/blob/525d80a1876e5167387251177579432dd1ccbae3/packages/core/src/shell/permissions.ts) and [rule precedence](https://github.com/anomalyco/opencode/blob/525d80a1876e5167387251177579432dd1ccbae3/packages/core/src/permission/policy.ts). Waja chooses its own protected operations. The [scanner](crates/ext/src/gate/shell.rs) checks visible command names and path arguments. It cannot predict what an executable, alias, glob or script will do.
+The [scanner](crates/ext/src/gate/shell.rs) checks visible command names and path arguments. It cannot predict what an executable, alias, glob or script will do.
 
 Optional `permissions.rules` entries apply to the `shell` action. Resources are normalized commands, a prefix ending in ` *` (also matches the prefix itself), or `*`. Use narrow patterns. For example:
 
@@ -398,7 +400,7 @@ Set the key yourself, in your own terminal or editor. Do not put it on a command
 `waja provider` shows the current provider. `waja provider <name>` selects one of the presets that ship with Waja. The key of a provider is read from `<NAME>_API_KEY` (upper case, every character that is not a letter, a digit or `_` becomes `_`).
 
 - `anthropic` (`ANTHROPIC_API_KEY`) and `gemini` (`GEMINI_API_KEY`): written from the official documentation and tested offline against it. Not yet run against the live API.
-- Chat-completions providers: `openrouter`, `venice`, `openai`, `groq`, `deepseek`, `mistral`, `xai`, `together`, `fireworks`, `cerebras`, `nvidia`, `huggingface`, `moonshot`, `alibaba`, `zai`, `minimax`, `deepinfra`, `sambanova`, `vercel`, `opencode`, `opencode-go`. They ship as presets and have never been run against their live APIs.
+- Chat-completions providers: `openrouter`, `venice`, `openai`, `groq`, `deepseek`, `mistral`, `xai`, `together`, `fireworks`, `cerebras`, `nvidia`, `huggingface`, `moonshot`, `alibaba`, `zai`, `minimax`, `deepinfra`, `sambanova`, `vercel`, `waja-zen`, `waja-go`. They ship as presets and have never been run against their live APIs.
 - Local servers: `ollama`, `lmstudio`, `llamacpp`, `vllm`. Give the address with `waja provider <name> <url>`.
 - `custom`: any chat-completions endpoint. Give the address with `waja provider custom <url>`.
 

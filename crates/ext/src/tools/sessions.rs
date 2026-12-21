@@ -159,3 +159,42 @@ pub(super) fn read(app: &App, args: &Settings) -> Result<ToolResult> {
     let excerpt: String = text.chars().skip(offset).take(4000).collect();
     Ok(ToolResult::text(json!({"chat_id":id,"message":number,"role":role,"offset":offset,"total_chars":text.chars().count(),"text":excerpt}).to_string()))
 }
+
+/// The maintenance pass looks only at human text, with source coordinates.
+pub(super) fn candidates(app: &App) -> Result<Vec<Value>> {
+    let root = app.cwd().canonicalize()?;
+    let mut logs = chat::folders(app)
+        .into_iter()
+        .filter_map(|id| log(app, &root, &id).map(|(t, path, n)| (t, path, n, id)))
+        .collect::<Vec<_>>();
+    logs.sort_unstable_by(|a, b| b.cmp(a));
+    let mut out = Vec::new();
+    let mut budget = 16 * MIB;
+    for (_, path, size, id) in logs.into_iter().take(32) {
+        if size > budget {
+            break;
+        }
+        budget -= size;
+        let Some(body) = history(&path, size) else { continue };
+        let mut recent = std::collections::VecDeque::new();
+        for (i, line) in body.lines().enumerate() {
+            let Some((role, text)) = visible(line) else { continue };
+            if role != "user"
+                || text.starts_with('[')
+                || text.starts_with('/')
+                || text.len() > 512
+                || text.contains('\n')
+            {
+                continue;
+            }
+            recent.push_front(json!({"chat_id":id,"message":i+1,"text":text}));
+            recent.truncate(16);
+        }
+        out.extend(recent);
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    out.truncate(48);
+    Ok(out)
+}

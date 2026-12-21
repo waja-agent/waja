@@ -45,6 +45,20 @@ fn litellm_keeps_alias_and_receives_the_qwen4_profile() {
         .iter()
         .find(|t| t["function"]["name"] == "terminal")
         .unwrap();
+    let execute = body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "execute")
+        .unwrap();
+    let step = &execute["function"]["parameters"]["properties"]["steps"]["items"];
+    assert!(step["required"].as_array().unwrap().contains(&json!("schema")));
+    assert!(
+        step["properties"]["schema"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("exactly")
+    );
     let required = terminal["function"]["parameters"]["required"].as_array().unwrap();
     for name in ["session", "background"] {
         assert!(required.contains(&json!(name)));
@@ -703,4 +717,368 @@ fn checkpoint_uses_current_jobs_and_does_not_revive_workers_after_restart() {
     assert_eq!(view["workers"][1]["status"], "no_longer_active");
     let original = fs::read_to_string(chat::folder(&resumed.app, "").unwrap().join("messages.jsonl")).unwrap();
     assert!(!original.contains("Current job status"));
+}
+
+#[test]
+fn model_identity_and_editor_policy_follow_the_current_provider() {
+    for (model, patch) in [
+        ("gpt-5.2", true),
+        ("gpt-4o", false),
+        ("gpt-oss-20b", false),
+        ("agilis-1", false),
+    ] {
+        let t = start(
+            vec![chat_text("ok")],
+            json!({"model":model,"model_names":{(model):"My deployment"},"verbosity":"medium"}),
+            None,
+        );
+        run(answer(&t.app, "hello"));
+        let request = t.model.requests()[0].body.clone().unwrap();
+        let prompt = request["messages"][0]["content"].as_str().unwrap();
+        assert!(prompt.contains("My deployment") && prompt.contains(model) && prompt.contains("medium"));
+        assert!(request.get("verbosity").is_none(), "no unsupported provider option");
+        for (name, shown) in [("patch", patch), ("write", !patch), ("edit", !patch)] {
+            assert_eq!(
+                request["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["function"]["name"] == name),
+                shown
+            );
+        }
+        assert!(
+            !agent::messages(&t.app).borrow()[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("model_identity")
+        );
+    }
+}
+
+#[test]
+fn role_commands_scope_tools_and_never_expand_shell_in_templates() {
+    let t = start(
+        (0..6).map(|_| chat_text("ok")).collect(),
+        json!({
+            "commands":{"audit":{"role":"check","template":"Inspect $ARGUMENTS"}},
+            "roles":{"check":{"prompt":"check carefully","tools":["read","write"]}}
+        }),
+        None,
+    );
+    let dir = paths::personal(&t.app, None).join("commands");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("trace.md"), "---\nrole: explore\n---\nLook at $ARGUMENTS").unwrap();
+    run(async {
+        for text in [
+            "/plan check",
+            "/summary",
+            "/audit $(touch injected)",
+            "/trace lib",
+            "/review",
+            "/build go",
+        ] {
+            waja_core::commands::run(&t.app, text).await.unwrap();
+        }
+    });
+    let calls = t.model.requests();
+    let body = |i: usize| calls[i].body.as_ref().unwrap();
+    let names = |i| {
+        body(i)["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| v["function"]["name"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(0), ["read", "glob", "grep"]);
+    assert!(names(1).is_empty());
+    assert_eq!(names(2), ["read"]);
+    assert_eq!(names(3), ["read", "glob", "grep"]);
+    assert!(names(4).contains(&"review_diff"));
+    assert!(names(5).contains(&"write") && !names(5).contains(&"review_diff"));
+    assert!(body(2)["messages"].to_string().contains("Inspect $(touch injected)"));
+    assert!(!t.app.cwd().join("injected").exists());
+}
+
+#[test]
+fn schema_blocks_bad_projections_and_binds_only_validated_results() {
+    let t = start(vec![chat_text(r#"{"n":42}"#)], json!({}), None);
+    let app = &t.app;
+    fs::write(app.cwd().join("data.json"), r#"{"n":"not an integer"}"#).unwrap();
+    run(async {
+        let result = call(
+            app,
+            "execute",
+            json!({
+                "steps":[{"as":"source","tool":"read","args":{"path":"data.json","format":"json"}},
+                {"as":"save","tool":"write","args":{"path":"target","content":"ignored"}}],
+                "output":{"count":{"$ref":"source","path":["n"]}},
+                "schema":{"type":"object","required":["count"],"properties":{"count":{"type":"integer"}}}
+            }),
+        )
+        .await;
+        assert!(result.contains("schema"), "{result}");
+        assert!(!app.cwd().join("target").exists());
+        let nested = call(app,"execute",json!({
+            "steps":[{"as":"source","tool":"read","args":{"path":"data.json","format":"json","schema":{"properties":{"n":{"type":"integer"}}}}}]
+        })).await;
+        assert!(nested.contains("schema"), "{nested}");
+        let llm=call(app,"execute",json!({
+            "steps":[{"as":"x","tool":"llm","format":"json","args":{"prompt":"Return n"},"schema":{"type":"object","required":["n"],"properties":{"n":{"type":"integer","minimum":1}},"additionalProperties":false}}],
+            "save_as":"previous"
+        })).await;
+        assert_eq!(llm, r#"{"x":{"n":42}}"#);
+        let recall = call(
+            app,
+            "execute",
+            json!({
+                "load":["previous"],"steps":[{"as":"source","tool":"read","args":{"path":"data.json"}}],
+                "output":{"answer":{"$ref":"previous","path":["x","n"]}}
+            }),
+        )
+        .await;
+        assert_eq!(recall, r#"{"answer":42}"#);
+        chat::end(app).unwrap();
+        let gone = call(
+            app,
+            "execute",
+            json!({"load":["previous"],"steps":[{"as":"x","tool":"read","args":{"path":"data.json"}}]}),
+        )
+        .await;
+        assert!(gone.starts_with("Error:"));
+    });
+}
+
+#[test]
+fn remote_catalog_and_search_use_the_selected_service_and_check_rpc_identity() {
+    use std::rc::Rc;
+    use waja_ai_replay::{CassetteTransport, Reply, script};
+    let t = start(
+        vec![],
+        json!({
+            "mcp":{"public":{"url":"https://example.test/mcp","allowed_tools":["find"],"prompts":{"research":"get-info"}}},
+            "websearch":{"default":"index","providers":{"index":{"type":"mcp","server":"public","tool":"find"}}}
+        }),
+        None,
+    );
+    let app = &t.app;
+    let reply = |status: u16, body: Value| Reply {
+        status,
+        body: body.to_string(),
+        headers: Default::default(),
+        cut: None,
+    };
+    let mut init = reply(
+        200,
+        json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{},"resources":{},"prompts":{}}}}),
+    );
+    init.headers.insert("mcp-session-id".into(), "test-session".into());
+    let mut replies = Vec::new();
+    for (id, data) in [
+        (2, json!({"tools":[{"name":"find"},{"name":"blocked"}]})),
+        (2, json!({"content":[{"type":"text","text":"found document"}]})),
+        (9, json!({"contents":[]})),
+        (2, json!({"prompts":[{"name":"draft"}]})),
+    ] {
+        replies.extend([
+            init.clone(),
+            reply(202, Value::Null),
+            reply(200, json!({"jsonrpc":"2.0","id":id,"result":data})),
+        ]);
+    }
+    let server = Rc::new(CassetteTransport::new(script(
+        "POST",
+        "https://example.test/mcp",
+        replies,
+    )));
+    waja_ext::llm::set_transport(app, server.clone());
+    run(async {
+        assert!(waja_core::commands::find(app, "research").unwrap().is_some());
+        let list = call(app, "mcp", json!({"method":"tools/list","server":"public"})).await;
+        assert!(list.contains("find") && !list.contains("blocked"), "{list}");
+        let denied = call(
+            app,
+            "mcp",
+            json!({"method":"tools/call","name":"blocked","server":"public"}),
+        )
+        .await;
+        assert!(denied.starts_with("Error:"));
+        let search = call(app, "websearch", json!({"query":"rust ownership"})).await;
+        assert!(search.contains("found document"), "{search}");
+        let bad = call(
+            app,
+            "mcp",
+            json!({"method":"resources/read","uri":"notes:///one","server":"public"}),
+        )
+        .await;
+        assert!(bad.starts_with("Error:"));
+        waja_core::commands::run(app, "/prompts public").await.unwrap();
+        assert!(waja_core::commands::find(app, "public-draft").unwrap().is_some());
+    });
+    let sent = server.requests();
+    assert_eq!(sent.len(), 12);
+    assert_eq!(sent[1].body.as_ref().unwrap()["method"], "notifications/initialized");
+    assert_eq!(sent[2].headers["mcp-session-id"], "test-session");
+    assert_eq!(sent[5].body.as_ref().unwrap()["params"]["name"], "find");
+}
+
+#[test]
+fn project_mailbox_cancels_only_its_own_delivery_and_runs_read_only() {
+    use crate::support::start_with;
+    let t = start_with(
+        &TABLE,
+        &[],
+        vec![chat_text("accepted")],
+        json!({"session_messaging":true}),
+        None,
+    );
+    let receiver = &t.app;
+    chat::new(receiver, "receiver").unwrap();
+    chat::save(receiver).unwrap();
+    let sender = beside(&t, &TABLE, &[]);
+    chat::new(&sender, "sender").unwrap();
+    chat::save(&sender).unwrap();
+    run(async {
+        let send = || {
+            call(
+                &sender,
+                "session",
+                json!({"action":"send","chat_id":"receiver","text":"Report status"}),
+            )
+        };
+        let created = call(&sender, "session", json!({"action":"create"})).await;
+        let id: Value = serde_json::from_str(&created).unwrap();
+        assert!(chat::stored(receiver, id["chat_id"].as_str().unwrap()).is_ok());
+        let queued: Value = serde_json::from_str(&send().await).unwrap();
+        let stop = call(
+            &sender,
+            "session",
+            json!({"action":"interrupt","chat_id":"receiver","request_id":queued["request_id"]}),
+        )
+        .await;
+        assert!(stop.contains("interrupted"));
+        let request: Value = serde_json::from_str(&send().await).unwrap();
+        waja_core::kernel::start(receiver).await.unwrap();
+        let mut status = String::new();
+        for _ in 0..40 {
+            status = call(
+                &sender,
+                "session",
+                json!({"action":"status","chat_id":"receiver","request_id":request["request_id"]}),
+            )
+            .await;
+            if status.contains("completed") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(status.contains("accepted"), "{status}");
+        let body = t.model.requests()[0].body.clone().unwrap();
+        assert_eq!(body["tools"].as_array().unwrap().len(), 3);
+        assert!(body["messages"].to_string().contains("sender"));
+        assert!(
+            call(
+                &sender,
+                "session",
+                json!({"action":"send","chat_id":"sender","text":"loop"})
+            )
+            .await
+            .starts_with("Error:")
+        );
+        chat::end(receiver).unwrap();
+    });
+}
+
+#[test]
+fn daily_recall_is_project_only_source_linked_and_does_not_resurrect_cleared_notes() {
+    let t = start(
+        vec![chat_text("[0]"), chat_text("ok"), chat_text("again")],
+        json!({"memory_maintenance":true}),
+        None,
+    );
+    let app = &t.app;
+    let meta = chat::fresh(app, "prior");
+    chat::write(app, &meta, &[], Some(&[])).unwrap();
+    let rows = [
+        json!({"role":"user","content":"I prefer Thai explanations."}),
+        json!({"role":"assistant","content":"not-a-user-note"}),
+        json!({"role":"user","content":"password=not-for-recall"}),
+    ];
+    fs::write(
+        chat::folder(app, "prior").unwrap().join("messages.jsonl"),
+        rows.iter().map(chat::line).collect::<String>(),
+    )
+    .unwrap();
+    chat::new(app, "here").unwrap();
+    chat::save(app).unwrap();
+    gate::configure(
+        app,
+        Permissions {
+            mode: PermissionMode::Auto,
+            ..Default::default()
+        },
+    );
+    run(async {
+        answer(app, "hello").await;
+        answer(app, "more").await;
+        let found = call(app, "memory", json!({"action":"recall"})).await;
+        assert!(
+            found.contains("prior") && found.contains("Thai explanations"),
+            "{found}"
+        );
+        let inputs = t.model.requests();
+        assert_eq!(inputs.len(), 3);
+        let extraction = inputs[0].body.as_ref().unwrap().to_string();
+        assert!(!extraction.contains("not-a-user-note") && !extraction.contains("not-for-recall"));
+        assert!(
+            inputs[1].body.as_ref().unwrap()["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("project_recall")
+        );
+        call(app, "memory", json!({"action":"clear_recall"})).await;
+        waja_core::commands::run(app, "/memory refresh").await.unwrap();
+        assert_eq!(call(app, "memory", json!({"action":"recall"})).await, "[]");
+        assert_eq!(t.model.requests().len(), 3);
+    });
+}
+
+#[test]
+fn skills_and_references_obey_catalog_and_links() {
+    let t = start(vec![], json!({"allowed_skills":["one"]}), None);
+    let root = paths::personal(&t.app, None);
+    for name in ["one", "two"] {
+        let path = root.join("skills").join(name);
+        fs::create_dir_all(path.join("references")).unwrap();
+        fs::write(path.join("SKILL.md"), "specialist").unwrap();
+        fs::write(path.join("references/manual.md"), "safe").unwrap();
+    }
+    fs::create_dir_all(root.join("references")).unwrap();
+    fs::write(root.join("references/guide.md"), "example").unwrap();
+    symlink(root.join("config.json"), root.join("skills/one/references/link")).unwrap();
+    run(async {
+        waja_core::kernel::run(&t.app, vec!["help".into()]).await.unwrap();
+        let fetch = |name: &str, reference: &str| call(&t.app, "skill", json!({"name":name,"reference":reference}));
+        assert!(fetch("one", "manual.md").await.contains("safe"));
+        for (name, path) in [("one", "link"), ("two", "manual.md"), ("one", "../SKILL.md")] {
+            assert!(fetch(name, path).await.starts_with("Error:"));
+        }
+        assert!(
+            call(&t.app, "reference", json!({"name":"guide.md"}))
+                .await
+                .contains("example")
+        );
+    });
+}
+
+#[test]
+fn older_provider_ids_keep_the_original_service_and_secrets() {
+    let t = start(vec![], json!({"provider":"opencode-go","model":"go-test"}), None);
+    t.app.set_env("OPENCODE_GO_API_KEY", Some("legacy-fixture"));
+    let (p, _) = waja_ext::llm::current(&t.app).unwrap();
+    assert_eq!(p.name, "waja-go");
+    assert_eq!(p.title, "Waja Go");
+    assert_eq!(waja_core::config::resolve(&t.app, &p.key), "legacy-fixture");
+    assert_eq!(p.url, "https://opencode.ai/inference/go/openai/v1");
 }

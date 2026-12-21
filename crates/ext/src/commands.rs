@@ -6,7 +6,7 @@ use std::cell::Cell;
 use futures_util::future::LocalBoxFuture;
 use waja_core::commands::{self, Command};
 use waja_core::hooks::{Plugin, Point, Setup};
-use waja_core::{App, paths, ui};
+use waja_core::{App, kernel, paths, ui};
 use waja_util::{Error, Result, posix};
 
 use crate::{agent, header};
@@ -53,13 +53,16 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "init",
-            description: "Custom config for this dir",
+            description: "Set up this directory or draft AGENTS.md",
             run: init_command,
             aliases: &[],
-            options: &[(
-                "shared",
-                "Put the config into the dir itself, to share with the project",
-            )],
+            options: &[
+                (
+                    "shared",
+                    "Put the config into the dir itself, to share with the project",
+                ),
+                ("agents", "Draft or update project instructions with the current agent"),
+            ],
         },
     );
     commands::register(
@@ -98,8 +101,8 @@ fn setup(setup: &mut Setup) -> Result<()> {
 fn help_command(app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
     Box::pin(async move {
         ui::write(app, LAUNCH_OPTIONS)?;
-        for command in commands::list_commands(app)?.into_values() {
-            let names = std::iter::once(command.name)
+        for (name, command) in commands::list_commands(app)? {
+            let names = std::iter::once(name.as_str())
                 .chain(command.aliases.iter().copied())
                 .map(|name| format!("/{name}"))
                 .collect::<Vec<_>>()
@@ -118,14 +121,19 @@ fn help_command(app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
 }
 
 fn init_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
-    Box::pin(async move { init(app, &args) })
+    Box::pin(async move {
+        if args == "agents" {
+            return kernel::message(app, "Inspect the project and create or update AGENTS.md with verified build, test, structure and development instructions. Preserve existing project rules. Use native workspace tools.").await;
+        }
+        init(app, &args)
+    })
 }
 
 /// Gives the working directory its own config: the user's own, or with `shared` one in the
 /// directory itself.
 fn init(app: &App, args: &str) -> Result<()> {
     if !matches!(args, "" | "shared") {
-        return Err(Error::Runtime("It is init, or init shared".into()));
+        return Err(Error::Runtime("Use init, init shared or init agents".into()));
     }
     let cwd = app.cwd();
     let own = cwd.join(paths::DIR) == app.home(); // the home folder: its config is the global one

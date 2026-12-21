@@ -522,6 +522,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             "execute" => return Ok(()),
             // Only the built-ins may use their own note and snapshot checks directly in Auto.
             "memory" | "revert" if automatic => return Ok(()),
+            "skill" | "reference" | "review_diff" if approve == Approve::Changes => None,
             "memory" if args.get("action").and_then(|v| v.as_str()) != Some("list") => Some(Reason::Critical),
             "revert"
                 if (args.contains_key("id") || args.contains_key("turn_id"))

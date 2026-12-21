@@ -161,7 +161,7 @@ impl Section {
                     "Import bookmarks and choose where links open.",
                     "นำเข้าบุ๊กมาร์กและเลือกวิธีเปิดลิงก์จากแชท",
                 ],
-                keywords: "links web bookmarks import chrome safari edge opencode ลิงก์ เว็บ นำเข้า บุ๊กมาร์ก",
+                keywords: "links web bookmarks import chrome safari edge waja ลิงก์ เว็บ นำเข้า บุ๊กมาร์ก",
             },
             About => Info {
                 id: "about",

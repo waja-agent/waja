@@ -14,8 +14,11 @@ use waja_core::hooks::{AsyncPoint, Extras, Plugin, Point, Setup};
 use waja_protocol::StepState as Outcome;
 mod execute;
 mod files;
-mod memory;
+pub(crate) mod integrations;
+mod mailbox;
+pub(crate) mod memory;
 mod repair;
+mod schema;
 mod sessions;
 mod snapshot;
 pub(crate) use execute::EXECUTE_STEP;
@@ -160,11 +163,24 @@ pub const PLUGIN: Plugin = Plugin { id: "tools", setup };
 fn setup(setup: &mut Setup) -> Result<()> {
     store::setup(setup);
     memory::setup(setup);
+    execute::setup(setup);
     snapshot::setup(setup);
+    mailbox::setup(setup);
     setup.after(&LIST_TOOLS, 1, |app, call| {
         if let Some(list) = call.result.as_mut() {
             let worker = crate::chat::meta(app).contains_key("parent_chat");
             for tool in BUILTINS.iter() {
+                if !match tool.name.as_str() {
+                    "llm" => EXECUTE_STEP.try_with(|_| ()).is_ok(),
+                    "review_diff" => crate::agent::roles::reviewing(),
+                    "skill" => !crate::skills::skills(app).is_empty(),
+                    "reference" => !worker && !crate::skills::references(app).is_empty(),
+                    "mcp" | "websearch" => !worker && integrations::available(app, &tool.name)?,
+                    "session" => !worker && mailbox::enabled(app)?,
+                    _ => true,
+                } {
+                    continue;
+                }
                 if worker
                     && matches!(
                         tool.name.as_str(),
@@ -174,7 +190,11 @@ fn setup(setup: &mut Setup) -> Result<()> {
                     continue;
                 }
                 if !list.iter().any(|t| t.name == tool.name) {
-                    list.push(tool.clone());
+                    let mut entry = tool.clone();
+                    if matches!(entry.name.as_str(), "websearch" | "mcp") {
+                        integrations::describe(app, &mut entry)?;
+                    }
+                    list.push(entry);
                 }
             }
         }
@@ -278,8 +298,8 @@ fn builtins() -> Vec<Tool> {
         ),
         tool(
             "memory",
-            "List, set or forget user-requested notes across chats. Default project scope. Never store secrets.",
-            json!({"action":{"type":"string","enum":["list","set","forget"]},"scope":{"type":"string","enum":["project","global"]},"key":s,"value":s}),
+            "List, set or forget user-requested notes across chats. Use recall for learned project facts or clear_recall to forget them. Default project scope. Never store secrets.",
+            json!({"action":{"type":"string","enum":["list","set","forget","recall","clear_recall"]},"scope":{"type":"string","enum":["project","global"]},"key":s,"value":s}),
             &["action"],
             |app, args| Box::pin(async move { memory::run(app, &args) }),
         ),
@@ -298,9 +318,58 @@ fn builtins() -> Vec<Tool> {
             |app, args| Box::pin(async move { sessions::read(app, &args) }),
         ),
         tool(
+            "reference",
+            "List trusted project references and user docs or scripts. Supply a listed name to read as data. Never execute scripts automatically.",
+            json!({"name":s}),
+            &[],
+            |app, args| Box::pin(async move { crate::skills::reference(app, &args) }),
+        ),
+        tool(
+            "skill",
+            "Read a listed skill by folder name, or one of its bundled references. Omit reference to see its index.",
+            json!({"name":s,"reference":s}),
+            &["name"],
+            |app, args| Box::pin(async move { crate::skills::load(app, &args) }),
+        ),
+        tool(
+            "llm",
+            "Return a JSON transformation without tools.",
+            json!({"prompt":s}),
+            &["prompt"],
+            |app, args| Box::pin(execute::generate(app, args)),
+        ),
+        tool(
+            "review_diff",
+            "List changed tracked files or inspect the Git diff of one safe workspace file. Set staged for the index.",
+            json!({"path":s,"staged":{"type":"boolean"}}),
+            &[],
+            |app, args| Box::pin(files::review(app, args)),
+        ),
+        tool(
+            "session",
+            "Manage same-project sessions. Create a chat, send a bounded request, inspect delivery status or interrupt your own request. Never relay credentials.",
+            json!({"action":{"type":"string","enum":["create","send","status","interrupt","list"]},"chat_id":s,"text":s,"request_id":s}),
+            &["action"],
+            |app, args| Box::pin(async move { mailbox::run(app, &args) }),
+        ),
+        tool(
+            "mcp",
+            "MCP client. List tools, prompts or resources before selecting a name or resource URI. Supply arguments as an object.",
+            json!({"server":s,"method":{"type":"string","enum":["tools/list","tools/call","resources/list","resources/read","prompts/list","prompts/get"]},"name":s,"uri":s,"cursor":s,"arguments":{"type":"object"}}),
+            &["server", "method"],
+            |app, args| Box::pin(integrations::mcp(app, args)),
+        ),
+        tool(
+            "websearch",
+            "Search public sources. Use short public queries only. Cite the returned links.",
+            json!({"query":s,"provider":s,"limit":{"type":"integer","minimum":1}}),
+            &["query"],
+            |app, args| Box::pin(integrations::search(app, args)),
+        ),
+        tool(
             "execute",
-            "Run 1-8 ordered named steps, each gated. Allowed tools: read, glob, grep, write, edit, patch, read_output, terminal. Stops on failure. Default result is text. Set step format=json for read or lines for glob/grep. Use {\"$ref\":\"stepName\",\"path\":[\"items\",0],\"type\":\"string\"} for a prior result in a non-terminal argument. Path and type are optional. For typed output omit return, e.g. \"output\":{\"count\":{\"$ref\":\"cfg\",\"path\":[\"total\"],\"type\":\"integer\"}}. Use return only to include raw step results.",
-            json!({"steps":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"as":s,"tool":s,"format":{"type":"string","enum":["text","json","lines"]},"args":{"type":"object"}},"required":["as","tool","args"],"additionalProperties":false}},"return":{"type":"array","items":s},"output":{"type":"object","additionalProperties":{"type":"object","properties":{"$ref":s,"path":{"type":"array","items":{"type":["string","integer"]}},"type":s},"required":["$ref"],"additionalProperties":false}}}),
+            "Run 1-8 ordered named steps, each gated. Allowed tools: read, glob, grep, write, edit, patch, read_output, terminal. Stops on failure. Default result is text. Set step format=json for read or lines for glob/grep. Use {\"$ref\":\"stepName\",\"path\":[\"items\",0],\"type\":\"string\"} for a prior result in a non-terminal argument. Path and type are optional. For typed output omit return, e.g. \"output\":{\"count\":{\"$ref\":\"cfg\",\"path\":[\"total\"],\"type\":\"integer\"}}. Use return only to include raw step results. Optional schema validates a step or final output. Use llm with args.prompt, format=json and a schema for a tool-free transformation, or delegate if available. save_as retains a small result in this chat process. Use load with saved names as prior references.",
+            json!({"schema":{"type":"object"},"save_as":s,"load":{"type":"array","items":s},"steps":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"as":s,"tool":s,"schema":{"type":"object"},"format":{"type":"string","enum":["text","json","lines"]},"args":{"type":"object"}},"required":["as","tool","args"],"additionalProperties":false}},"return":{"type":"array","items":s},"output":{"type":"object","additionalProperties":{"type":"object","properties":{"$ref":s,"path":{"type":"array","items":{"type":["string","integer"]}},"type":s},"required":["$ref"],"additionalProperties":false}}}),
             &["steps"],
             |app, args| Box::pin(execute::run(app, args)),
         ),
@@ -312,7 +381,7 @@ pub fn plan_reader(tool: &Tool) -> bool {
     matches!(tool.name.as_str(), "read" | "glob" | "grep") && builtin(tool)
 }
 
-fn builtin(tool: &Tool) -> bool {
+pub(crate) fn builtin(tool: &Tool) -> bool {
     BUILTINS
         .iter()
         .any(|t| t.name == tool.name && std::ptr::fn_addr_eq(t.run, tool.run))

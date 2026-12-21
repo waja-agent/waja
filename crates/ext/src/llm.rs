@@ -136,6 +136,46 @@ pub const PLUGIN: Plugin = Plugin { id: "llm", setup };
 
 fn setup(setup: &mut Setup) -> Result<()> {
     setup.after(&config::LOAD, 0, presets);
+    // Translate old user settings in memory. Never rewrite a home or copy a
+    // credential to a newly configured endpoint.
+    setup.after(&config::LOAD, 1, |app, call| {
+        let Some(settings) = &mut call.result else {
+            return Ok(());
+        };
+        for (old, new) in [("opencode", "waja-zen"), ("opencode-go", "waja-go")] {
+            let selected = settings.get("provider").and_then(Value::as_str) == Some(old);
+            let Some(rows) = settings.get_mut("providers").and_then(Value::as_object_mut) else {
+                continue;
+            };
+            let Some(base) = rows.get_mut(new).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            if !base
+                .get("url")
+                .and_then(Value::as_str)
+                .is_some_and(|v| v.starts_with("https://opencode.ai/"))
+            {
+                continue;
+            }
+            let legacy = default_key(old);
+            if !base.contains_key("key") && app.env(&default_key(new)[1..]).is_none() && app.env(&legacy[1..]).is_some()
+            {
+                base.insert("key".into(), legacy.into());
+            }
+            if let Some(Value::Object(mut old_values)) = rows.remove(old)
+                && let Some(new_values) = rows.get_mut(new).and_then(Value::as_object_mut)
+            {
+                if old_values.contains_key("url") && !old_values.contains_key("key") {
+                    old_values.insert("key".into(), default_key(old).into());
+                }
+                config::merge(new_values, old_values);
+            }
+            if selected {
+                settings.insert("provider".into(), new.into());
+            }
+        }
+        Ok(())
+    });
     Ok(())
 }
 
@@ -177,7 +217,7 @@ pub fn set_transport(app: &App, transport: Rc<dyn Transport>) {
     *app.state::<State>().transport.borrow_mut() = Some(transport);
 }
 
-fn transport(app: &App) -> Result<Rc<dyn Transport>> {
+pub(crate) fn transport(app: &App) -> Result<Rc<dyn Transport>> {
     let state = app.state::<State>();
     let found = state.transport.borrow().clone();
     match found {
@@ -714,7 +754,17 @@ pub async fn complete(app: &App, messages: Messages, on_text: Option<TextSink>, 
 }
 
 async fn answer(app: &App, args: Complete) -> Result<Message> {
-    let (provider, model) = current(app)?;
+    let (mut provider, model) = current(app)?;
+    if provider.api == "chat"
+        && matches!(provider.name.as_str(), "openai" | "azure")
+        && crate::agent::profile::supports_verbosity(&model)
+        && !provider.body.contains_key("verbosity")
+    {
+        provider.body.insert(
+            "verbosity".into(),
+            crate::agent::profile::verbosity(app, &provider.name, &model)?.into(),
+        );
+    }
     let state = app.state::<State>();
     let api = state.apis.borrow().get(&provider.api).copied();
     let api = api.ok_or_else(|| Error::Lookup(format!("Unknown API: {}", provider.api)))?;

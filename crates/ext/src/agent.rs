@@ -7,7 +7,8 @@
 pub mod compaction;
 pub mod goal;
 pub mod jobs;
-mod profile;
+pub(crate) mod profile;
+pub mod roles;
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -86,6 +87,7 @@ struct State {
 fn setup(setup: &mut Setup) -> Result<()> {
     goal::setup(setup);
     jobs::setup(setup);
+    roles::setup(setup);
     core_commands::register(
         setup,
         Command {
@@ -458,7 +460,7 @@ impl Failure {
 
 /// Utility calls have their own system message, no tools, no stream to the
 /// user and no writes to messages.jsonl. Count every attempt separately.
-async fn private_call(app: &App, instructions: &str, input: &str) -> Result<Option<String>> {
+pub(crate) async fn private_call(app: &App, instructions: &str, input: &str) -> Result<Option<String>> {
     if kernel::cancel(app).is_cancelled() {
         return Err(Error::Interrupted { partial: None });
     }
@@ -501,6 +503,11 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             goal::Goal::check(app)?;
         }
         let mut schemas = tools::schemas(app)?;
+        if schemas.iter().any(|t| t["function"]["name"] == "memory")
+            && let Err(error @ Error::Interrupted { .. }) = tools::memory::maintain(app, false).await
+        {
+            return Err(error);
+        }
         let mut budget = compaction::Budget::new(app, &mut schemas).await;
         let guidance = budget.guidance(app, &schemas)?;
         let reminder = goal.as_ref().map(|g| g.reminder(app)).transpose()?;

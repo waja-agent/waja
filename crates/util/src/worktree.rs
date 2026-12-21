@@ -52,6 +52,27 @@ async fn git(cwd: &Path, env: &[(String, String)], args: &[&str]) -> Result<Stri
         .map_err(|_| Error::Runtime("Invalid Git output".into()))
 }
 
+/// A fixed read-only diff scoped to the working folder. Pathspecs are literal.
+pub async fn review(cwd: &Path, env: &[(String, String)], path: Option<&str>, staged: bool) -> Result<String> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--relative",
+        "--ignore-submodules",
+    ];
+    if staged {
+        args.push("--cached");
+    }
+    if path.is_none() {
+        args.push("--name-only");
+    }
+    args.extend(["--", path.unwrap_or(".")]);
+    git(cwd, env, &args).await
+}
+
 impl Repository {
     /// Pin the source revision once per turn. Auto mode falls back only outside Git.
     pub async fn discover(cwd: &Path, mut env: Vec<(String, String)>, required: bool) -> Result<Option<Self>> {

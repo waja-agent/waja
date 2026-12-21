@@ -4,19 +4,19 @@
 
 เอกสารนี้แยก **พฤติกรรมที่ตรวจจากต้นทาง** ออกจาก **ตัวอย่างสำหรับออกแบบกฎ** ตารางคำสั่งด้านล่างใช้วางแผนและทดสอบ ไม่ควรนำชื่อโปรแกรมทั้งรายการไปตั้งเป็น `allow` คำสั่งเดียวกันอาจเปลี่ยนจากการอ่านเป็นการเขียนหรือเรียกโปรแกรมอื่นได้เมื่อเปลี่ยนอาร์กิวเมนต์
 
-## สิ่งที่พบใน Codex และ OpenCode / Verified behavior
+## สิ่งที่พบใน Codex และ Waja / Verified behavior
 
-| ประเด็น | Codex | OpenCode V2 |
+| ประเด็น | Codex | Waja |
 | --- | --- | --- |
-| ขอบเขตเริ่มต้น | ในโปรเจกต์ที่เชื่อถือได้ ชุด Auto แบบ `workspace-write` + `on-request` ให้ทำงานใน workspace ได้โดยใช้ sandbox ของระบบปฏิบัติการ ค่าเริ่มต้นปิดเครือข่ายของคำสั่ง [Sandbox และ approvals](https://developers.openai.com/codex/agent-approvals-security/) | Build เริ่มจากกฎอนุญาตทั่วไป รวมถึงโฟลเดอร์ภายนอก เครื่องมือ `read` ถามเมื่ออ่าน `*.env` และ `*.env.*` ยกเว้น `*.env.example` กฎนี้ไม่ครอบคลุมทุกสิ่งที่โปรแกรมใน shell อ่าน [กฎตั้งต้น](https://github.com/anomalyco/opencode/blob/e03b5874f523583855c8cf654c5b736a7e7df108/packages/schema/src/agent.ts#L48-L61) |
-| การจับคู่กฎ | `prefix_rule` เทียบรายการอาร์กิวเมนต์ เมื่อหลายกฎตรงกัน ใช้ `forbidden` ก่อน `prompt` ก่อน `allow` มี `match` และ `not_match` ไว้ทดสอบตัวอย่าง [Rules](https://developers.openai.com/codex/rules/) | เทียบ `action` กับ `resource` ใช้กฎสุดท้ายที่ตรงในแต่ละรายการ แล้วรวมหลายรายการด้วยลำดับ `deny` ก่อน `ask` ก่อน `allow` สิทธิ์ที่เคยบันทึกไม่ลบล้างข้อห้าม [Permission policy](https://github.com/anomalyco/opencode/blob/e03b5874f523583855c8cf654c5b736a7e7df108/packages/core/src/permission/policy.ts#L114-L148) |
-| คำสั่งต่อกัน | เมื่อแยก shell script แบบง่ายได้ จะตรวจทุกคำสั่งย่อยและใช้ผลที่เข้มที่สุด สคริปต์ซับซ้อนอาจถูกพิจารณารวมทั้งชุด [Shell wrappers](https://developers.openai.com/codex/rules/#shell-wrappers-and-compound-commands) | ตรวจพาธของ working directory และพาธที่อนุมานได้ แล้วตรวจกฎ `shell` ของคำสั่งย่อย การวิเคราะห์มีข้อจำกัด โดยโปรแกรมยังใช้สิทธิ์ของผู้ใช้บนเครื่อง [Scanner](https://github.com/anomalyco/opencode/blob/e03b5874f523583855c8cf654c5b736a7e7df108/packages/core/src/shell/permissions.ts#L28-L67) |
-| การวางแผน | ใช้ sandbox `read-only` เพื่อจำกัดการเขียน งานที่ออกนอกขอบเขตขึ้นกับนโยบายอนุมัติ [ตัวเลือกความปลอดภัย](https://developers.openai.com/codex/agent-approvals-security/) | Plan ปฏิเสธการแก้ไฟล์ทั่วไป ยกเว้นพื้นที่เขียนแผน สิทธิ์ shell แยกต่างหาก ส่วน subagent มีกฎของตัวเอง [Agents](https://opencode.ai/docs/agents/#built-ins) |
-| งานที่ไม่มีคนตอบ | `codex exec` เริ่มด้วย sandbox อ่านอย่างเดียวโดยปริยาย คำขอที่ส่งถึงคนจะถูกปฏิเสธทันที เลือกผู้ตรวจอัตโนมัติสำหรับงานที่เข้าเกณฑ์ หรือใช้ `never` ภายใต้ขอบเขตที่กำหนด [Non-interactive](https://developers.openai.com/codex/noninteractive/) · [โค้ด CLI](https://github.com/openai/codex/blob/ad29dc197acc3e38c27f01969b6826214825e188/codex-rs/exec/src/approval_warning.rs#L1-L28) | `opencode run` ปฏิเสธคำขออนุมัติที่ยังต้องถามโดยปริยาย เมื่อเปิด `--auto` CLI ตอบอนุมัติครั้งเดียวเฉพาะรายการที่ไม่บังคับให้คนตัดสินใจ กฎปฏิเสธยังทำงาน [CLI](https://opencode.ai/docs/cli/commands/#run) · [โค้ด noninteractive](https://github.com/anomalyco/opencode/blob/e03b5874f523583855c8cf654c5b736a7e7df108/packages/cli/src/run/noninteractive.ts#L54-L111) |
+| ขอบเขตเริ่มต้น | ในโปรเจกต์ที่เชื่อถือได้ ชุด Auto แบบ `workspace-write` + `on-request` ให้ทำงานใน workspace ได้โดยใช้ sandbox ของระบบปฏิบัติการ ค่าเริ่มต้นปิดเครือข่ายของคำสั่ง [Sandbox และ approvals](https://developers.openai.com/codex/agent-approvals-security/) | ตรวจสิทธิ์ตามโหมดและโฟลเดอร์ทำงาน |
+| การจับคู่กฎ | `prefix_rule` เทียบรายการอาร์กิวเมนต์ เมื่อหลายกฎตรงกัน ใช้ `forbidden` ก่อน `prompt` ก่อน `allow` มี `match` และ `not_match` ไว้ทดสอบตัวอย่าง [Rules](https://developers.openai.com/codex/rules/) | ตรวจคำสั่งและอาร์กิวเมนต์กับนโยบายของผู้ใช้ |
+| คำสั่งต่อกัน | เมื่อแยก shell script แบบง่ายได้ จะตรวจทุกคำสั่งย่อยและใช้ผลที่เข้มที่สุด สคริปต์ซับซ้อนอาจถูกพิจารณารวมทั้งชุด [Shell wrappers](https://developers.openai.com/codex/rules/#shell-wrappers-and-compound-commands) | ตรวจทุกส่วนของ pipeline ก่อนรัน |
+| การวางแผน | ใช้ sandbox `read-only` เพื่อจำกัดการเขียน งานที่ออกนอกขอบเขตขึ้นกับนโยบายอนุมัติ [ตัวเลือกความปลอดภัย](https://developers.openai.com/codex/agent-approvals-security/) | Plan เปิดให้อ่านไฟล์และค้นหาในโครงการ |
+| งานที่ไม่มีคนตอบ | `codex exec` เริ่มด้วย sandbox อ่านอย่างเดียวโดยปริยาย คำขอที่ส่งถึงคนจะถูกปฏิเสธทันที เลือกผู้ตรวจอัตโนมัติสำหรับงานที่เข้าเกณฑ์ หรือใช้ `never` ภายใต้ขอบเขตที่กำหนด [Non-interactive](https://developers.openai.com/codex/noninteractive/) · [โค้ด CLI](https://github.com/openai/codex/blob/ad29dc197acc3e38c27f01969b6826214825e188/codex-rs/exec/src/approval_warning.rs#L1-L28) | Auto ข้ามงานที่ยืนยันขอบเขตไม่ได้และทำส่วนที่เหลือต่อ |
 
 **เหตุผลที่บางคำสั่งรันได้เลยใน Codex** เมื่อไม่มีกฎเฉพาะตรงกับคำสั่ง โค้ดส่วนหนึ่งอนุญาตคำสั่งทั่วไปใน sandbox ที่จำกัดสิทธิ์ภายใต้ `on-request` หากไม่ขอขยายสิทธิ์ ส่วนคำสั่งที่ระบบจัดว่าอันตรายอาจถูกปฏิเสธเมื่อใช้ `never` ดู [exec_policy.rs](https://github.com/openai/codex/blob/ad29dc197acc3e38c27f01969b6826214825e188/codex-rs/core/src/exec_policy.rs#L891-L950) การตั้ง [Auto-review](https://developers.openai.com/codex/auto-review/) เปลี่ยนผู้ตรวจคำขอที่เข้าเกณฑ์ โดยยังใช้ขอบเขต sandbox เดิม
 
-**เหตุผลที่ควรจำสิทธิ์เป็นคำสั่งย่อย** OpenCode แยกชื่อโปรแกรม เช่น `docker ps` และ `docker compose ps` รวมถึง `npm run test` ออกจากคำสั่งอื่นในโปรแกรมเดียวกัน [ตารางใน parse.ts](https://github.com/anomalyco/opencode/blob/e03b5874f523583855c8cf654c5b736a7e7df108/packages/core/src/shell/parse.ts#L30-L145) กำหนดความยาวของคำสั่งที่เสนอให้จำสิทธิ์ ความเสี่ยงยังขึ้นกับ flags และปลายทาง ใน V2 ใช้ `permissions`, `shell`, `subagent` อ่านได้ทั้ง [ภาษาไทย](https://opencode.ai/th/docs/permissions/) และ [English](https://opencode.ai/docs/permissions/)
+**ตรวจคำสั่งย่อยแยกกัน** สิทธิ์ของการอ่านด้วย docker ps ไม่ครอบคลุมการเปลี่ยนค่าใน docker compose
 
 ## ขอบเขตของ Waja / Current controls
 
@@ -93,7 +93,7 @@
 5. **รักษาความต่อเนื่อง** เมื่อต้องย่อบริบท ให้เก็บเป้าหมาย หมายเลขงานที่ยังรอ ข้อห้ามเดิม หลักฐานที่ตรวจแล้ว และงานถัดไป เมื่อแบ่งงานให้ subagent ควรจำกัดสิทธิ์ตามงานย่อยและส่งผลกลับพร้อมสถานะออกของโปรแกรม
 6. **จบอย่างตรวจสอบได้** ตรวจไฟล์หรือผลลัพธ์ตามเป้าหมาย แยกงานสำเร็จ งานที่วัดได้บางส่วน และข้อจำกัดที่เหลือ หากส่วนบังคับขาดสิทธิ์ ให้รายงานจุดที่หยุดแทนการรอคำตอบโดยไม่มีกำหนด
 
-OpenCode ใช้ [งานเบื้องหลังและการแจ้งผล](https://opencode.ai/docs/tools/#shell) สำหรับ shell ปกติ เวลาเริ่มต้นของการรอด้านหน้าคือ 2 นาที คำสั่งที่ยังทำงานอาจถูกย้ายไปเบื้องหลัง [Code Mode และ automation มีเงื่อนไขต่างกัน](https://github.com/anomalyco/opencode/blob/e03b5874f523583855c8cf654c5b736a7e7df108/packages/core/src/tool/plugin/shell.ts#L590-L606) มี [การเตรียมสรุปบริบทล่วงหน้า](https://opencode.ai/docs/compaction/) และ [เพดานจำนวนขั้นตอน](https://opencode.ai/docs/agents/#steps) เป็นแนวทางสำหรับควบคุมงบระหว่างงานยาว
+Waja ติดตามงาน Terminal เบื้องหลังด้วยหมายเลข session และรหัสงาน [ดูการทำงาน](../crates/ext/src/background.rs)
 
 ## คำสั่งหลายภาษา / Multilingual prompts
 

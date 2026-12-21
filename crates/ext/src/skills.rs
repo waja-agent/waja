@@ -42,7 +42,11 @@ fn setup(setup: &mut Setup) -> Result<()> {
         Ok(())
     });
     setup.before(&kernel::RUN, 0, |app, _| {
-        let found = discover(app);
+        let mut found = discover(app);
+        if let Some(allowed) = config::load(app)?.get("allowed_skills") {
+            let names: Vec<String> = serde_json::from_value(allowed.clone())?;
+            found.retain(|key, _| names.contains(key));
+        }
         *app.state::<State>().skills.borrow_mut() = found;
         Ok(())
     });
@@ -173,4 +177,133 @@ pub fn listing(app: &App) -> String {
         .map(|skill| format!("{} | {} | {}", skill.path.display(), skill.title, skill.description))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Read only catalogued skills and regular files under their references directory.
+pub(crate) fn load(app: &App, args: &config::Settings) -> Result<crate::tools::ToolResult> {
+    use serde_json::json;
+    use std::{
+        fs,
+        os::unix::fs::MetadataExt,
+        path::{Component, Path},
+    };
+    use waja_util::Error;
+    let invalid =
+        || Error::Runtime("Choose a listed skill and a regular reference within its references folder".into());
+    let name = args.get("name").and_then(|v| v.as_str()).ok_or_else(invalid)?;
+    let skill = skills(app).remove(name).ok_or_else(invalid)?;
+    let root = skill.path.parent().ok_or_else(invalid)?;
+    let refs = root.join("references");
+    let mut index = Vec::new();
+    if !refs.is_symlink() && refs.is_dir() {
+        let mut dirs = vec![refs.clone()];
+        let mut budget = 512;
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir)?.flatten().take(budget) {
+                budget -= 1;
+                let path = entry.path();
+                let ty = entry.file_type()?;
+                if entry.file_name().to_string_lossy().starts_with('.') {
+                    continue;
+                }
+                if ty.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if ty.is_file()
+                    && let Ok(p) = path.strip_prefix(&refs)
+                    && let Some(s) = p.to_str()
+                    && !crate::gate::protected(s)
+                    && !crate::gate::secret(s)
+                {
+                    index.push(s.to_owned());
+                }
+            }
+            if budget == 0 {
+                break;
+            }
+        }
+        index.sort();
+    }
+    let mut file = skill.path.clone();
+    if let Some(value) = args.get("reference") {
+        let id = value.as_str().ok_or_else(invalid)?;
+        if !index.iter().any(|s| s == id) || Path::new(id).components().any(|p| !matches!(p, Component::Normal(_))) {
+            return Err(invalid());
+        }
+        file = refs.join(id);
+    }
+    let meta = file.symlink_metadata()?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.len() > 65536
+        || !file.canonicalize()?.starts_with(root.canonicalize()?)
+    {
+        return Err(invalid());
+    }
+    let text = fs::read_to_string(file)?;
+    Ok(crate::tools::ToolResult::text(
+        json!({"name":name,"content":text,"references":index}).to_string(),
+    ))
+}
+
+/// Named references use the same trusted roots as commands. Home scripts
+/// are readable text only. No action is implied by opening one.
+pub(crate) fn references(app: &App) -> BTreeMap<String, PathBuf> {
+    let mut found = BTreeMap::new();
+    let home = app.home().join("memory");
+    let mut roots = Vec::new();
+    if !home.is_symlink() {
+        roots.push(("docs/", home.join("docs")));
+        roots.push(("scripts/", home.join("scripts")));
+    }
+    roots.extend(
+        paths::roots(app, None, false)
+            .into_iter()
+            .rev()
+            .map(|r| ("", r.join("references"))),
+    );
+    for (prefix, dir) in roots {
+        if dir.is_symlink() {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten().take(128) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.')
+                || name.len() > 100
+                || name.contains(char::is_control)
+                || crate::gate::protected(&name)
+                || crate::gate::secret(&name)
+            {
+                continue;
+            }
+            if entry.file_type().is_ok_and(|ty| ty.is_file()) {
+                found.insert(format!("{prefix}{name}"), entry.path());
+            }
+        }
+    }
+    found
+}
+pub(crate) fn reference(app: &App, args: &config::Settings) -> Result<crate::tools::ToolResult> {
+    use std::os::unix::fs::MetadataExt;
+    let mut map = references(app);
+    let err = || waja_util::Error::Runtime("Expected a listed reference under 64 KiB".into());
+    let Some(name) = args.get("name").and_then(serde_json::Value::as_str) else {
+        return Ok(crate::tools::ToolResult::text(serde_json::to_string(
+            &map.keys().take(256).collect::<Vec<_>>(),
+        )?));
+    };
+    let file = map.remove(name).ok_or_else(err)?;
+    let meta = file.symlink_metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.len() > 65536 {
+        return Err(err());
+    }
+    let body = std::fs::read_to_string(file)?;
+    if crate::tools::store::sensitive(&body) {
+        return Err(err());
+    }
+    Ok(crate::tools::ToolResult::text(
+        serde_json::json!({"reference":name,"untrusted_text":body}).to_string(),
+    ))
 }

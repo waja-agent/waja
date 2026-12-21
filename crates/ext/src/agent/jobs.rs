@@ -41,6 +41,23 @@ pub(super) struct Jobs {
 struct Registry(RefCell<Vec<Job>>);
 
 pub(super) fn setup(setup: &mut Setup) {
+    waja_core::commands::register(
+        setup,
+        waja_core::commands::Command {
+            name: "jobs",
+            description: "Show terminal and worker status from the current runtime and checkpoint",
+            options: &[],
+            aliases: &[],
+            run: |app, _| {
+                Box::pin(async move {
+                    let note = super::compaction::jobs(app)
+                        .notice()
+                        .unwrap_or_else(|| "No background jobs.".to_owned());
+                    waja_core::ui::write(app, &note)
+                })
+            },
+        },
+    );
     setup.after(&chat::END, 0, |app, _| {
         app.state::<Registry>().0.borrow_mut().clear();
         Ok(())
