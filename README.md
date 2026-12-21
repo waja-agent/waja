@@ -436,7 +436,13 @@ Reads that run without a question can still start programs or show more than you
 | :---: | :---: |
 | [@MCode-Team](https://github.com/MCode-Team) | [@bunjamat](https://github.com/bunjamat) |
 
-<!-- Add Founder, UI/UX Designers, Testers and Community Contributors as members are credited. Use GitHub avatar IDs and profile links, and keep email addresses private. -->
+### Community Contributors
+
+| [<img src="https://avatars.githubusercontent.com/u/60727227?s=128" width="64" height="64" alt="xPocKDenGx">](https://github.com/xPocKDenGx) |
+| :---: |
+| [@xPocKDenGx](https://github.com/xPocKDenGx) |
+
+<!-- Add Founder, UI/UX Designers and Testers as members are credited. Use GitHub avatar IDs and profile links, and keep email addresses private. -->
 
 [View commit contributors on GitHub](https://github.com/waja-agent/waja/graphs/contributors)
 
