@@ -167,6 +167,21 @@ pub const SCENES: &[Scene] = &[
         scenes::new(s);
         s.voice.available = true;
     }),
+    ("window-voice", |s| {
+        scenes::new(s);
+        s.voice.available = true;
+        s.voice.ready = true;
+        s.control(super::voice::Control::Listen);
+        if let Some(meter) = &mut s.voice.meter {
+            meter.live = true;
+            meter.partial = "ช่วยสรุปรายงาน sales ของเดือนนี้".into();
+            for level in [
+                0.02, 0.24, 0.5, 0.07, 0., 0., 0.2, 0.14, 0., 0.05, 0.24, 0.36, 0.03, 0.01, 0.,
+            ] {
+                meter.push(level, 0.);
+            }
+        }
+    }),
     ("window-picker", scenes::picker),
     ("window-full-access", scenes::full_access),
     ("window-full-access-360", scenes::full_access),

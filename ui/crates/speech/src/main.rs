@@ -40,10 +40,35 @@ fn recognizer(dir: &str, whisper: bool) -> Result<OfflineRecognizer, Failure> {
     OfflineRecognizer::create(&cfg).ok_or("model")
 }
 
-fn decode(dir: &str, whisper: bool, pieces: Receiver<Vec<f32>>) -> Result<String, Failure> {
+// Only complete VAD segments contribute to the sent text. Interim snapshots
+// overlap, so each replaces the unfinished suffix without consuming audio.
+enum Piece {
+    Preview(Vec<f32>, Instant),
+    Segment(Vec<f32>),
+}
+
+const PREVIEW_INTERVAL: Duration = Duration::from_millis(700);
+
+fn transcript(text: &mut String, piece: &str, preview: bool) -> String {
+    let separator = if text.is_empty() || piece.is_empty() { "" } else { " " };
+    if preview {
+        format!("{text}{separator}{piece}")
+    } else {
+        text.push_str(separator);
+        text.push_str(piece);
+        text.clone()
+    }
+}
+
+fn decode(dir: &str, whisper: bool, pieces: Receiver<Piece>) -> Result<String, Failure> {
     let model = recognizer(dir, whisper)?;
     let mut text = String::new();
-    for samples in pieces {
+    for input in pieces {
+        let (samples, preview) = match input {
+            Piece::Preview(_, at) if at.elapsed() >= PREVIEW_INTERVAL => continue,
+            Piece::Preview(samples, _) => (samples, true),
+            Piece::Segment(samples) => (samples, false),
+        };
         let start = Instant::now();
         let piece = decode_segment(&samples, |audio| {
             let stream = model.create_stream();
@@ -54,12 +79,9 @@ fn decode(dir: &str, whisper: bool, pieces: Receiver<Vec<f32>>) -> Result<String
             model.decode(&stream);
             stream.get_result().map(|r| r.text).unwrap_or_default()
         });
-        if !piece.is_empty() {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-            text.push_str(&piece);
-            report(json!({"partial": text, "decode_ms": start.elapsed().as_millis()}));
+        if !preview || !piece.is_empty() {
+            let partial = transcript(&mut text, &piece, preview);
+            report(json!({"partial": partial, "decode_ms": start.elapsed().as_millis()}));
         }
     }
     Ok(text)
@@ -69,8 +91,10 @@ struct Detector {
     vad: VoiceActivityDetector,
     windows: Windows,
     convert: Option<LinearResampler>,
-    pieces: SyncSender<Vec<f32>>,
+    pieces: SyncSender<Piece>,
     history: History,
+    speech_start: Option<usize>,
+    last_preview: Instant,
 }
 
 // Silero sometimes declares speech after a quiet initial syllable. Keep a
@@ -89,6 +113,15 @@ impl History {
         self.recent.drain(..self.recent.len().saturating_sub(10 * SAMPLE_RATE));
     }
 
+    fn snapshot(&self, start: usize) -> Vec<f32> {
+        let oldest = self.count - self.recent.len();
+        self.recent
+            .iter()
+            .skip(start.max(self.used).saturating_sub(oldest))
+            .copied()
+            .collect()
+    }
+
     fn piece(&mut self, start: usize, audio: &[f32]) -> Vec<f32> {
         let oldest = self.count - self.recent.len();
         let from = start.saturating_sub(SAMPLE_RATE / 2).max(self.used).max(oldest);
@@ -104,7 +137,7 @@ impl History {
 }
 
 impl Detector {
-    fn new(dir: &str, rate: i32, pieces: SyncSender<Vec<f32>>) -> Result<Self, Failure> {
+    fn new(dir: &str, rate: i32, pieces: SyncSender<Piece>) -> Result<Self, Failure> {
         let mut cfg = VadModelConfig::default();
         cfg.silero_vad.model = Some(format!("{dir}/silero_vad.int8.onnx"));
         cfg.silero_vad.threshold = 0.5;
@@ -125,6 +158,8 @@ impl Detector {
             convert,
             pieces,
             history: History::default(),
+            speech_start: None,
+            last_preview: Instant::now(),
         })
     }
 
@@ -145,8 +180,24 @@ impl Detector {
         let active = self.vad.detected() || !self.vad.is_empty();
         while let Some(segment) = self.vad.front() {
             let piece = self.history.piece(segment.start().max(0) as usize, segment.samples());
-            self.pieces.try_send(piece).map_err(|_| "decode")?;
+            self.speech_start = None;
+            self.last_preview = Instant::now();
+            self.pieces.try_send(Piece::Segment(piece)).map_err(|_| "decode")?;
             self.vad.pop();
+        }
+        if !last && self.vad.detected() {
+            // Include the detector's look-back. The final segment uses the
+            // exact VAD boundaries regardless of how many previews ran.
+            let start = *self
+                .speech_start
+                .get_or_insert_with(|| self.history.count.saturating_sub(SAMPLE_RATE));
+            if self.last_preview.elapsed() >= PREVIEW_INTERVAL {
+                self.last_preview = Instant::now();
+                // Snapshots are disposable. Never block microphone capture on inference.
+                let _ = self
+                    .pieces
+                    .try_send(Piece::Preview(self.history.snapshot(start), self.last_preview));
+            }
         }
         Ok(active)
     }
@@ -180,7 +231,7 @@ impl StreamHealth {
     }
 }
 
-fn microphone(dir: &str, pause: u64, pieces: SyncSender<Vec<f32>>, controls: Receiver<String>) -> Result<(), Failure> {
+fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiver<String>) -> Result<(), Failure> {
     let mut tapped = false;
     for cmd in controls.try_iter() {
         if cmd != "tap" {
@@ -340,6 +391,27 @@ mod tests {
         assert_eq!(health.check(at(1400), Xrun), Err("audio"));
         assert_eq!(health.check(at(1600), PermissionDenied), Err("mic"));
         assert_eq!(health.check(at(1700), StreamInvalidated), Err("audio"));
+    }
+
+    #[test]
+    fn overlapping_previews_never_change_the_sent_text() {
+        let mut text = String::new();
+        assert_eq!(transcript(&mut text, "Hello", false), "Hello");
+        assert_eq!(transcript(&mut text, "วา", true), "Hello วา");
+        assert_eq!(transcript(&mut text, "วาจา", true), "Hello วาจา");
+        assert_eq!(text, "Hello");
+        assert_eq!(transcript(&mut text, "วาจาครับ", false), "Hello วาจาครับ");
+        assert_eq!(text, "Hello วาจาครับ");
+    }
+
+    #[test]
+    fn snapshots_skip_committed_audio_and_leave_the_final_cut_intact() {
+        let mut history = History::default();
+        history.append(&[0.1, 0.2, 0.3]);
+        history.piece(0, &[0.1]);
+        assert_eq!(history.snapshot(0), vec![0.2, 0.3]);
+        assert_eq!(history.snapshot(2), vec![0.3]);
+        assert_eq!(history.piece(2, &[0.3]), vec![0.2, 0.3]);
     }
 
     #[test]

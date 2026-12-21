@@ -180,7 +180,6 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
                 .pb(8.)
                 .px(4.)
                 .child(parts::mark(on, 28.).a11y_hidden())
-                .children(s.voice.available.then(|| super::voice::settings_button(on)))
                 .child(el().grow(1.))
                 .child(settings),
         )

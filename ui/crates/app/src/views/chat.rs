@@ -544,6 +544,15 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
                 s.back_to_field(tx);
             })
     });
+    if let Some(meter) = &s.voice.meter {
+        let compact = (high < LOW || works) && width >= 510.;
+        let field = col()
+            .w_full()
+            .gap(4.)
+            .children(composer::menu(s, on, high))
+            .child(super::voice::recording(s, on, meter, compact, width, stop));
+        return foot(field, None);
+    }
     let send = (!empty || stop.is_none()).then(|| {
         parts::button(on, Kind::First, lang.text(words::SEND))
             .small()
@@ -573,7 +582,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .child(super::permissions::button(s, on, true))
             .child(super::picker::button(s, on, width.min(420.)))
             .child(area.key(FIELD).grow(1.).w(0.))
-            .children(s.voice.available.then(|| super::voice::start(s, on, width < 570.)))
+            .children(s.voice.available.then(|| super::voice::start(s, on)))
             .children(send)
             .children(stop);
         let field = col()
@@ -596,7 +605,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .child(super::permissions::button(s, on, width < 640.))
         .child(super::picker::button(s, on, width))
         .child(el().grow(1.))
-        .children(s.voice.available.then(|| super::voice::start(s, on, width < 570.)))
+        .children(s.voice.available.then(|| super::voice::start(s, on)))
         .children(send)
         .children(stop);
     let field = col()

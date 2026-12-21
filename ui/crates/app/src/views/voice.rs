@@ -87,15 +87,17 @@ impl Meter {
         self.bars[31] = level.clamp(0.0, 1.0).sqrt();
         self.quiet = quiet.clamp(0.0, 1.0);
     }
-    pub fn view(&self, on: &Ground) -> El {
+    fn status(&self, on: &Ground) -> &'static str {
         let lang = on.lang;
-        let status = if self.finishing {
+        if self.finishing {
             lang.text("กำลังถอดเสียง…")
         } else if self.live {
             lang.text("กำลังฟัง · พูดจบแล้วส่งอัตโนมัติ")
         } else {
             lang.text("กำลังเปิดไมค์…")
-        };
+        }
+    }
+    pub fn view(&self, on: &Ground) -> El {
         let wave = row().gap(3.0).h(38.0).items_center().children(
             self.bars
                 .iter()
@@ -105,7 +107,7 @@ impl Meter {
             .gap(5.0)
             .w_full()
             .items_center()
-            .child(strong(status, on.ink))
+            .child(strong(self.status(on), on.ink))
             .child(wave)
             .child(
                 row()
@@ -258,17 +260,6 @@ pub(super) fn inline(s: &Screen, on: &Ground) -> Option<El> {
     if !v.available {
         return None;
     }
-    if let Some(meter) = &v.meter {
-        return Some(
-            col()
-                .key("voice-wave")
-                .w_full()
-                .items_center()
-                .gap(4.)
-                .child(meter.view(on))
-                .child(button(on, lang.text("ยกเลิก"), Control::Cancel)),
-        );
-    }
     if v.error.is_none() && (!v.offer_download || v.ready) {
         return None;
     }
@@ -308,18 +299,76 @@ pub(super) fn inline(s: &Screen, on: &Ground) -> Option<El> {
     )
 }
 
-pub fn start(s: &Screen, on: &Ground, compact: bool) -> El {
+/// A live preview is separate from the editable draft and its attachments.
+pub(super) fn recording(s: &Screen, on: &Ground, meter: &Meter, compact: bool, width: f32, stop: Option<El>) -> El {
     let lang = on.lang;
-    if let Some(meter) = &s.voice.meter {
-        return parts::button(on, Kind::First, lang.text("หยุดและส่ง"))
-            .small()
-            .round(&parts::icons::MIC)
-            .off(meter.finishing)
-            .on_press(|s: &mut Screen| s.control(Control::Finish))
-            .build()
-            .key("voice");
+    let preview = if meter.partial.is_empty() || s.voice.target != s.shell.shown() {
+        meter.status(on)
+    } else {
+        &meter.partial
+    };
+    // Keep the newest words in view during long dictation, including Thai without spaces.
+    let limit =
+        ((width.min(704.) - if compact { 230. } else { 70. }).max(60.) / 10.) as usize * if compact { 1 } else { 2 };
+    let visible = preview.char_indices().rev().nth(limit).map_or_else(
+        || preview.to_owned(),
+        |(at, ch)| format!("…{}", &preview[at + ch.len_utf8()..]),
+    );
+    let transcript = rune::rich(visible.clone(), vec![rune::Span::new(0, visible.len()).italic()])
+        .key("voice-preview")
+        .role("status")
+        .label(visible)
+        .color(on.mute)
+        .font(look::TEXT)
+        .wrap_anywhere();
+    let cancel = parts::button(on, Kind::Plain, lang.text("ยกเลิก"))
+        .small()
+        .round(&parts::icons::CLOSE)
+        .on_press(|s: &mut Screen| s.control(Control::Cancel))
+        .build();
+    let send = parts::button(on, Kind::First, lang.text("หยุดและส่ง"))
+        .small()
+        .round(&parts::icons::SEND)
+        .off(meter.finishing)
+        .on_press(|s: &mut Screen| s.control(Control::Finish))
+        .build()
+        .radius(7.);
+    let mut field = col()
+        .w_full()
+        .px(10.)
+        .py(7.)
+        .gap(5.)
+        .radius(11.)
+        .fill(on.paper)
+        .border(1., on.edge);
+    let mut bar = row().w_full().items_center().gap(6.).child(super::composer::add(s, on));
+    if compact {
+        bar = bar.child(transcript.grow(1.).w(0.));
+    } else {
+        field = field.child(transcript.w_full().px(6.).pt(3.));
     }
-    let button = parts::button(
+    let bars = if compact { 5 } else { meter.bars.len() };
+    let wave = row().key("voice-wave").h(28.).items_center().a11y_hidden().children(
+        meter.bars[meter.bars.len() - bars..].iter().map(|level| {
+            let tick = |h| el().grow(1.).center().child(el().w(2.).h(h).radius(1.).fill(on.mute));
+            row()
+                .grow(1.)
+                .items_center()
+                .child(tick(2. + 20. * level))
+                .children((!compact && width >= 600.).then(|| tick(2.)))
+        }),
+    );
+    let wave = if compact {
+        wave.w(26.)
+    } else {
+        row().grow(1.).w(0.).justify_end().child(wave.w_full().max_w(490.))
+    };
+    field.child(bar.child(wave).child(cancel).child(send).children(stop))
+}
+
+pub fn start(s: &Screen, on: &Ground) -> El {
+    let lang = on.lang;
+    parts::button(
         on,
         Kind::Plain,
         if s.voice.review() {
@@ -328,14 +377,11 @@ pub fn start(s: &Screen, on: &Ground, compact: bool) -> El {
             lang.text("พูด")
         },
     )
-    .small();
-    if compact {
-        button.round(&super::parts::icons::MIC)
-    } else {
-        button.icon(&super::parts::icons::MIC)
-    }
+    .small()
+    .round(&parts::icons::MIC)
     .on_press(|s: &mut Screen| s.control(Control::Listen))
     .build()
+    .fill(on.paper)
     .key("voice")
 }
 fn button(on: &Ground, name: impl Into<String>, action: Control) -> El {

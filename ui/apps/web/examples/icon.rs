@@ -1,23 +1,17 @@
-//! The icon of the app: the mark of Waja on a plain ground, as the program draws it.
-//! `cargo run -p waja-web --example icon -- --snap icon.png --size 1024x1024 --scale 1`
+//! Generate the full-bleed macOS app icon. The system supplies the outer mask.
+//! `cargo run -p waja-web --example icon --features tooling -- --snap apps/desktop/icon.png --size 1024x1024 --scale 1`
 
-use rune::{AppSpec, Cx, El, col, el};
+use rune::{AppSpec, Cx, El, el};
 use waja_app::look;
 use waja_app::views::parts;
 
-/// The plate is this much of the picture, so that the margin around it is as large as the one of the
-/// icons the system makes.
-const PLATE: f32 = 824.0;
-
 fn view(_: &(), _: &mut Cx<()>) -> El {
     let on = look::theme(false).window;
-    let plate = col()
-        .size(PLATE, PLATE)
+    el().w_full()
+        .h_full()
         .center()
-        .radius(PLATE * 0.225)
-        .fill(on.field)
-        .child(parts::mark(&on, 460.0));
-    el().w_full().h_full().center().child(plate)
+        .fill(on.paper)
+        .child(parts::mark(&on, 552.0))
 }
 
 fn main() {

@@ -3000,10 +3000,25 @@ fn voice_sends_once_on_final_transcript_and_preserves_the_composer() {
         let [x, y, width, height] = w.rt.find_by_role("textbox", words::MESSAGE).unwrap().rect;
         w.rt.drop_files(vec!["/tmp/draft.txt".into()], Some((x + width / 2., y + height / 2.)));
         w.settle();
+        assert!(!w.says_it("เสียงพูด"));
+        assert!(!w.texts().iter().any(|line| line == "พูด"));
         w.button("พูด");
         assert!(!w.rt.state.voice.open);
-        assert!(w.rt.find_by_role("textbox", words::MESSAGE).is_ok());
+        w.rt.update(|s, _| {
+            let meter = s.voice.meter.as_mut().unwrap();
+            meter.live = true;
+            meter.push(0.6, 0.);
+            meter.partial = "เปิด Sheet".into();
+        });
+        w.settle();
+        assert!(w.says_it("เปิด Sheet"));
+        assert!(w.did().is_empty());
+        w.rt.update(|s, _| s.voice.meter.as_mut().unwrap().partial = "เปิด Google Sheets".into());
+        w.settle();
+        assert!(w.says_it("เปิด Google Sheets") && !w.says_it("เปิด Sheet"));
         w.button("ยกเลิก");
+        assert!(!w.says_it("เปิด Google Sheets"));
+        assert!(w.rt.find_by_role("textbox", words::MESSAGE).is_ok());
         assert!(!w.rt.state.voice.active());
         w.button("พูด");
         assert!(w.rt.state.voice.active());
