@@ -173,6 +173,11 @@ pub(crate) fn commands(app: &App) -> Result<BTreeMap<String, (String, String)>> 
     Ok(out)
 }
 
+pub(super) fn pooled(app: &App, args: &Settings) -> Result<bool> {
+    let cfg = registry(app)?;
+    let server = required(args, "server")?;
+    Ok(rpc::pool_host::enabled(app) && rpc::shareable(&cfg["mcp"][server]))
+}
 pub(super) async fn mcp(app: &App, args: Settings) -> Result<ToolResult> {
     let server = required(&args, "server")?;
     let method = required(&args, "method")?;

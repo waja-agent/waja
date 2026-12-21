@@ -82,3 +82,30 @@ pub fn start_mcp_host(program: &Path, home: &Path) -> Result<()> {
     });
     Ok(())
 }
+
+/// The request is delivered over an inherited pipe, never argv or a file.
+/// Closing the CLI does not signal the worker. Its lifetime is bounded by
+/// its job receipt, and an explicit cancellation removes that receipt.
+pub async fn run_job(program: &Path, home: &Path, cwd: &Path, request: &[u8]) -> Result<()> {
+    let mut child = Command::new(program)
+        .arg("--job-call")
+        .process_group(0)
+        .current_dir(cwd)
+        .env_clear()
+        .env("WAJA_HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut input = child.stdin.take().expect("piped input");
+    let reaper = tokio::task::spawn_local(async move { child.wait().await });
+    input.write_all(request).await?;
+    drop(input);
+    let status = reaper
+        .await
+        .map_err(|_| Error::Runtime("Job worker stopped".into()))??;
+    if !status.success() {
+        return Err(Error::Runtime("Job worker stopped before delivering a result".into()));
+    }
+    Ok(())
+}

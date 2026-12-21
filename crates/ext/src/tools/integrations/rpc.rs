@@ -669,7 +669,7 @@ pub(super) async fn invoke(app: &App, server: &str, method: &str, params: Value)
     }
 }
 
-fn shareable(s: &Value) -> bool {
+pub(super) fn shareable(s: &Value) -> bool {
     (s["protocol"] == "auto" || s["protocol"] == MODERN || (s["type"] == "local" && s["protocol"].is_null()))
         && s.get("identity").is_none()
         && s["transport"] != "sse"

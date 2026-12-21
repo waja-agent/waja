@@ -2,7 +2,7 @@
 // whether to deliver a receipt or dispatch a request through the tool gate.
 globalThis.__waja = (() => {
   const {Runtime,Host} = Psychoscript
-  let session, program, snapshot, suspended, durable, result, failure
+  let session, snapshot, result, failure, current, save
   const pending = new Map()
   function describe(payload,id) {
     const {tool,args} = JSON.parse(payload)
@@ -49,63 +49,75 @@ globalThis.__waja = (() => {
     return r
   }
   function failed(error) {failure=String(error)}
-  async function run() {
+  async function run(program) {
     const r=check(await program.run())
-    if (r.ok==="suspended") return
-    result={value:r.value,logs:r.logs ?? []}
-    if(snapshot) {
-      try { snapshot=JSON.stringify(await session.save()) }
-      catch { snapshot="" }
-    }
+    if (r.ok!=="suspended") result={value:r.value,logs:r.logs ?? []}
   }
-  function resume(state) {
-    ;({session,program}=runtime.resume(state))
-    run().catch(failed)
+
+  // Reattach every suspended cell to the same heap. A durable host wait
+  // merely registers its existing key. Rust dispatches only the current
+  // cell's requests, and returns answers tagged with those exact keys.
+  function restore(state,cell) {
+    const restored=runtime.resume(state)
+    session=restored.session
+    let found=false
+    for(const {runId,program} of restored.programs) {
+      if(runId===current) {
+        found=true
+        run(program).catch(failed)
+      } else if(cell.active.includes(runId)) {
+        program.run().catch(failed)
+      } else {
+        // A cancelled job or a foreground client that has gone away.
+        const controller=new AbortController()
+        controller.abort()
+        program.run({signal:controller.signal}).catch(()=>{})
+      }
+    }
+    return found
   }
   async function start(cell,prelude) {
-    durable=cell.durable
-    snapshot=cell.snapshot
-    result=failure=suspended=undefined
-    if(cell.suspended) return resume(JSON.parse(cell.suspended))
+    current=cell.runId
+    save=cell.snapshot
+    result=failure=snapshot=undefined
+    pending.clear()
+    replies.clear()
+    for (const [id,pair] of cell.answers ?? []) {
+      if (!id.startsWith(current+":")) throw Error("Foreign host answer")
+      replies.set(id,pair)
+    }
+    const state=cell.state && JSON.parse(cell.state)
+    if(state?.header?.session?.suspended) {
+      if(restore(state,cell)) return
+    } else if(state) session=runtime.restore(state)
+    if(cell.resuming) throw Error("The requested REPL continuation is missing")
     if(!session) {
-      if(cell.state) session=runtime.restore(JSON.parse(cell.state))
-      else {
-        session=runtime.session()
-        check(await session.eval(prelude))
-        if(cell.baseline) check(await session.eval("Object.assign(globalThis,__data);void 0",{bindings:{__data:cell.baseline}}))
-      }
+      session=runtime.session()
+      check(await session.eval(prelude))
+      if(cell.baseline) check(await session.eval("Object.assign(globalThis,__data);void 0",{bindings:{__data:cell.baseline}}))
     }
     const {id,catalog,servers,inputs}=cell
     check(await session.eval("__wajaBind(__cell);void 0",{bindings:{__cell:{id,catalog,servers,inputs}}}))
-    program=session.program(cell.code)
-    return run()
+    return run(session.program(cell.code,{runId:current,bindings:{inputs}}))
+  }
+  async function checkpoint(){
+    if(failure) return
+    if(replies.size) throw Error("Unmatched host answers")
+    if(pending.size) {
+      const paused=await session.suspend()
+      snapshot=JSON.stringify(paused.state)
+      session=undefined
+    } else if(result && save) {
+      snapshot=JSON.stringify(await session.save())
+    }
   }
   return {
     init(cell,prelude) {start(cell,prelude).catch(failed)},
-    checkpoint() {
-      if (durable && pending.size && !result && !failure)
-        program.suspend().then(r=>{suspended=r.state}).catch(failed)
-    },
-    state() {return suspended ? JSON.stringify(suspended) : (snapshot || "")},
-    settle(answers) {
-      const calls=Array.from(pending.values())
-      pending.clear()
-      if(suspended) {
-        calls.forEach(({request},i)=>replies.set(request.id,answers[i]))
-        const state=suspended
-        suspended=undefined
-        resume(state)
-      } else {
-        calls.forEach(({resolve,reject},i)=>{
-          const [ok,data]=answers[i]
-          if(ok)resolve(data)
-          else reject(Error(data))
-        })
-      }
-    },
+    checkpoint() {checkpoint().catch(failed)},
+    state() {return snapshot ?? ""},
     poll() {
-      return JSON.stringify({done:!!result,...result,failure,
-        requests:Array.from(pending.values(),p=>p.request)})
+      const requests=Array.from(pending.values(),p=>p.request).filter(r=>r.id.startsWith(current+":"))
+      return JSON.stringify({done:!!result,...result,failure,requests})
     }
   }
 })()

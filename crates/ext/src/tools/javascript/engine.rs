@@ -6,7 +6,7 @@ use std::{cell::Cell, sync::mpsc};
 use tokio::sync::{mpsc as events, oneshot};
 
 pub(super) enum Event {
-    Calls(Vec<Value>, Option<String>, oneshot::Sender<Vec<Value>>),
+    Metadata(Vec<Value>, oneshot::Sender<Vec<Value>>),
     Done(std::result::Result<(Value, String), String>),
 }
 type Sender = events::UnboundedSender<Event>;
@@ -40,7 +40,7 @@ impl Engine {
                     }
                 };
                 for cell in rx {
-                    let res = engine.run(&cell, &tx).map_err(|e| e.to_string());
+                    let res = engine.run(&cell).map_err(|e| e.to_string());
                     if tx.send(Event::Done(res)).is_err() {
                         break;
                     }
@@ -53,9 +53,9 @@ impl Engine {
     }
 }
 
-fn request(tx: &Sender, calls: Vec<Value>, state: Option<String>) -> Result<Vec<Value>> {
+fn request(tx: &Sender, calls: Vec<Value>) -> Result<Vec<Value>> {
     let (out, rx) = oneshot::channel();
-    tx.send(Event::Calls(calls, state, out)).map_err(|_| err("Cancelled"))?;
+    tx.send(Event::Metadata(calls, out)).map_err(|_| err("Cancelled"))?;
     rx.blocking_recv().map_err(|_| err("Cancelled"))
 }
 
@@ -86,7 +86,7 @@ impl Interpreter {
                 }
                 let reply = serde_json::from_str(&s)
                     .ok()
-                    .and_then(|call| request(&tx, vec![call], None).ok())
+                    .and_then(|call| request(&tx, vec![call]).ok())
                     .and_then(|mut replies| replies.pop())
                     .unwrap_or_else(|| json!([false, "Interrupted"]));
                 budget.set(Instant::now() + Duration::from_secs(2));
@@ -108,7 +108,7 @@ impl Interpreter {
         })?;
         Ok(Self { ctx, deadline })
     }
-    fn run(&self, cell: &Value, tx: &Sender) -> Result<(Value, String)> {
+    fn run(&self, cell: &Value) -> Result<(Value, String)> {
         self.deadline.set(Instant::now() + Duration::from_secs(2));
         // The complete envelope is data even when loaded from a saved chat.
         self.ctx.with(|cx| -> Result<()> {
@@ -120,42 +120,18 @@ impl Interpreter {
             .catch(&cx)
             .map_err(err)
         })?;
-        loop {
-            let mut output = self.poll()?;
-            if let Some(failure) = output["failure"].as_str() {
-                return Err(err(failure));
-            }
-            let requests = output["requests"].take();
-            let requests = requests.as_array().ok_or_else(|| err("Invalid tool queue"))?;
-            if output["done"] == true {
-                if !requests.is_empty() {
-                    return Err(err("await all tool calls before returning"));
-                }
-                let snapshot = if cell["snapshot"] == true {
-                    self.state()?
-                } else {
-                    String::new()
-                };
-                return Ok((output, snapshot));
-            }
-            if requests.is_empty() {
-                return Err(err("Unresolved promise"));
-            }
-            let state = if cell["durable"] == true {
-                Some(self.state()?)
-            } else {
-                None
-            };
-            let answers = request(tx, requests.clone(), state)?;
-            self.deadline.set(Instant::now() + Duration::from_secs(2));
-            self.ctx.with(|cx| -> Result<()> {
-                let settle: rquickjs::Function = cx.eval("__waja.settle").map_err(err)?;
-                settle
-                    .call::<_, ()>((cx.json_parse(serde_json::to_string(&answers)?).map_err(err)?,))
-                    .catch(&cx)
-                    .map_err(err)
-            })?;
+        let output = self.poll()?;
+        if let Some(failure) = output["failure"].as_str() {
+            return Err(err(failure));
         }
+        let requests = output["requests"].as_array().ok_or_else(|| err("Invalid tool queue"))?;
+        if output["done"] == true && !requests.is_empty() {
+            return Err(err("Await all tool calls before returning"));
+        }
+        if output["done"] != true && requests.is_empty() {
+            return Err(err("Unresolved promise"));
+        }
+        Ok((output, self.state()?))
     }
     fn state(&self) -> Result<String> {
         self.ctx

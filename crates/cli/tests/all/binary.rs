@@ -2407,3 +2407,46 @@ fn mcp_pool_coalesces_clients_isolates_credentials_and_disconnects() {
     assert_ne!(pids[5], pids[0]);
     check(call("disconnect", "one"));
 }
+
+#[test]
+fn external_job_accepts_only_the_approved_request_once() {
+    use std::fs;
+    let machine = Machine::new();
+    let dir = machine.home().join("chats/abc/code-jobs");
+    fs::create_dir_all(&dir).unwrap();
+    let job = "123456789abcdef0";
+    let key = "a".repeat(64);
+    fs::write(dir.join(job), "{}").unwrap();
+    let path = dir.join(format!("{job}.{key}"));
+    let request = serde_json::json!({
+        "nonce":"first",
+        "receipt":{"job":job,"chat":"abc","key":key,"tool":"terminal"},
+        "args":{"command":"printf x >> count; printf done"},
+        "cwd":machine.root(), "user_home":machine.root(),
+        "env":[["HOME",machine.root()],["PATH","/usr/bin:/bin"]],"started":[]
+    })
+    .to_string();
+    let run = |input: &str| {
+        let mut child = machine
+            .waja(&os(&["--job-call"]))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        finish(child)
+    };
+    let ticket = serde_json::json!({"Prepared":waja_util::hash::sha256_hex(request.as_bytes())});
+    fs::write(&path, ticket.to_string()).unwrap();
+    assert!(!run(&request.replace("first", "stale")).status.success());
+    assert!(!run(&request.replace("done", "changed")).status.success());
+    assert!(!machine.root().join("count").exists());
+    let out = run(&request);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let result = fs::read_to_string(&path).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(value["Answer"][0], true, "{result}");
+    assert!(value["Answer"][1].as_str().unwrap().contains("done"));
+    assert!(!run(&request).status.success());
+    assert_eq!(fs::read_to_string(&path).unwrap(), result);
+    assert_eq!(fs::read_to_string(machine.root().join("count")).unwrap(), "x");
+}

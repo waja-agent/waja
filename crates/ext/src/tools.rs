@@ -18,6 +18,7 @@ pub(crate) mod integrations;
 pub use integrations::{McpPool, pool_host};
 mod javascript;
 pub(crate) use javascript::code_jobs;
+pub use javascript::worker as job_worker;
 mod mailbox;
 pub(crate) mod memory;
 mod repair;
@@ -560,6 +561,9 @@ async fn invoke_tool(app: &App, name: String, args: Settings) -> Result<ToolResu
     let tools = list_tools(app)?;
     match tools.iter().find(|tool| tool.name == name) {
         Some(tool) => {
+            if let Some(result) = job_worker::dispatch(app, &name, &args).await? {
+                return Ok(result);
+            }
             javascript::receipt::starting(app, &name)?;
             (tool.run)(app, args).await
         }

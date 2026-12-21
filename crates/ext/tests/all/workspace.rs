@@ -1933,3 +1933,146 @@ fn javascript_background_uses_and_publishes_the_saved_repl() {
         assert_eq!(call(app, "execute", json!({"code":"computed+1"})).await, "43");
     });
 }
+
+fn hold_reads(setup: &mut waja_core::hooks::Setup) -> waja_util::Result<()> {
+    setup.before_async(&tools::INVOKE, 0, |app, call| {
+        Box::pin(async move {
+            if call.args.0 == "read" {
+                let name = call.args.1["path"].as_str().unwrap();
+                fs::write(app.cwd().join(format!("{name}.waiting")), "")?;
+                while !app.cwd().join(format!("{name}.ready")).exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            }
+            Ok(())
+        })
+    });
+    Ok(())
+}
+#[test]
+fn javascript_concurrent_cells_share_one_heap_across_await_and_restart() {
+    for (restart, cancel) in [(false, false), (true, false), (true, true)] {
+        let t = start(vec![], json!({"code_mode":{"full":true}}), Some(hold_reads));
+        let app = &t.app;
+        chat::new(app, "").unwrap();
+        chat::save(app).unwrap();
+        let id = chat::open_id(app).unwrap();
+        let cwd = app.cwd();
+        let jobs = run(async {
+            let init = "let n=0; const add=()=>++n; const history=[]; const info={a:0,b:0};n";
+            assert_eq!(call(app, "execute", json!({"code":init})).await, "0");
+            let mut jobs = vec![];
+            for name in ["a", "b"] {
+                fs::write(cwd.join(name), name.to_uppercase()).unwrap();
+                let code = format!(
+                    "const {name}=await Bun.file(inputs.name).text(); history.push({name}+inputs.name); info.{name}=add();info.{name}"
+                );
+                let raw = call(
+                    app,
+                    "execute",
+                    json!({"code":code,"background":true,"inputs":{"name":name}}),
+                )
+                .await;
+                let job: Value = serde_json::from_str(&raw).unwrap();
+                jobs.push(job["id"].clone());
+                tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                    while !cwd.join(format!("{name}.waiting")).exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+            assert_eq!(
+                call(app, "execute", json!({"code":"history.push('mid');add()"})).await,
+                "1"
+            );
+            let reset = call(app, "execute", json!({"code":"0","reset":true})).await;
+            assert!(reset.contains("cancel active jobs"), "{reset}");
+            if restart {
+                chat::end(app).unwrap();
+            } else {
+                for (i, name) in [(1, "b"), (0, "a")] {
+                    fs::write(cwd.join(format!("{name}.ready")), "").unwrap();
+                    assert_eq!(call(app, "wait", json!({"id":jobs[i]})).await, (3 - i).to_string());
+                }
+            }
+            jobs
+        });
+        let t = crate::support::again(t, &TABLE, &[], vec![]);
+        chat::load(&t.app, &id, false).unwrap();
+        run(async {
+            if cancel {
+                assert_eq!(
+                    call(&t.app, "wait", json!({"id":jobs[0],"cancel":true})).await,
+                    "Cancelled"
+                );
+                fs::write(cwd.join("b.ready"), "").unwrap();
+                assert_eq!(call(&t.app, "wait", json!({"id":jobs[1]})).await, "2");
+                let code = "[b,n,history,info.a,info.b]";
+                assert_eq!(
+                    call(&t.app, "execute", json!({"code":code})).await,
+                    r#"["B",2,["mid","Bb"],0,2]"#
+                );
+                assert_eq!(
+                    call(&t.app, "execute", json!({"code":"typeof b","reset":true})).await,
+                    r#""undefined""#
+                );
+                return;
+            }
+            if restart {
+                for n in ["a", "b"] {
+                    fs::write(cwd.join(format!("{n}.ready")), "").unwrap();
+                }
+                for i in [1, 0] {
+                    assert_eq!(call(&t.app, "wait", json!({"id":jobs[i]})).await, (3 - i).to_string());
+                }
+            }
+            let code = "[a,b,n,history,info.a,info.b]";
+            let final_state = call(&t.app, "execute", json!({"code":code})).await;
+            assert_eq!(final_state, r#"["A","B",3,["mid","Bb","Aa"],3,2]"#);
+        });
+    }
+}
+
+#[test]
+fn javascript_two_clients_serialize_slices_but_share_progress_during_io() {
+    let t = start(vec![], json!({"code_mode":{"full":true}}), Some(hold_reads));
+    let a = &t.app;
+    chat::new(a, "").unwrap();
+    chat::save(a).unwrap();
+    let b = beside(&t, &TABLE, &[]);
+    chat::load(&b, &chat::open_id(a).unwrap(), false).unwrap();
+    fs::write(a.cwd().join("seed"), "42").unwrap();
+    run(async {
+        let init = "let count=0; const inc=()=>++count; count";
+        assert_eq!(call(a, "execute", json!({"code":init})).await, "0");
+        let (one, two) = tokio::join!(
+            call(a, "execute", json!({"code":"inc()"})),
+            call(&b, "execute", json!({"code":"inc()"}))
+        );
+        assert!(
+            matches!((one.as_str(), two.as_str()), ("1", "2") | ("2", "1")),
+            "{one}, {two}"
+        );
+        let delayed = call(
+            a,
+            "execute",
+            json!({"code":"const v=await Bun.file('seed').text(); [v,inc()]"}),
+        );
+        let other = async {
+            while !a.cwd().join("seed.waiting").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(call(&b, "execute", json!({"code":"inc()"})).await, "3");
+            fs::write(a.cwd().join("seed.ready"), "").unwrap();
+        };
+        let (value, ()) = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            tokio::join!(delayed, other)
+        })
+        .await
+        .unwrap();
+        assert_eq!(value, r#"["42",4]"#);
+        assert_eq!(call(&b, "execute", json!({"code":"count"})).await, "4");
+    });
+}

@@ -19,7 +19,7 @@ pub(super) struct Environment(pub RefCell<Option<Headers>>);
 pub fn enable(app: &App) {
     app.state::<Enabled>().0.set(true)
 }
-pub(super) fn enabled(app: &App) -> bool {
+pub(in crate::tools::integrations) fn enabled(app: &App) -> bool {
     app.state::<Enabled>().0.get()
 }
 

@@ -295,6 +295,29 @@ fn create(app: &App) -> Result<Session> {
     })
 }
 
+/// Only a self-contained command may be moved to its own job process.
+/// Existing PTYs, interactive input and explicit PTY lifecycle calls stay local.
+pub(crate) fn standalone(app: &App, args: &Settings) -> bool {
+    !string(args, "command").is_empty()
+        && string(args, "input").is_empty()
+        && !flag(args, "background")
+        && !flag(args, "reset")
+        && number(args).is_ok_and(|n| !app.state::<State>().sessions.borrow().contains_key(&n))
+}
+
+pub(crate) async fn job_command(app: &App, args: Settings) -> Result<ToolResult> {
+    if !standalone(app, &args) {
+        return Err(Error::Runtime("Expected a standalone shell command".into()));
+    }
+    let timers = Timers {
+        first: 600.0,
+        between: 600.0,
+        total: 600.0,
+        dialog: 600.0,
+    };
+    set_times(app, timers, timers);
+    terminal(app, args).await
+}
 async fn terminal(app: &App, args: Settings) -> Result<ToolResult> {
     let number = number(&args)?;
     let reset = flag(&args, "reset");

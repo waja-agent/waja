@@ -105,14 +105,20 @@ async fn run(process: Process) -> i32 {
         clock: Rc::new(time::now_unix),
         interrupts: Some(interrupts),
     };
-    if boot.argv == ["--mcp-pool-host"] {
+    if boot.argv == ["--mcp-pool-host"] || boot.argv == ["--job-call"] {
+        let external = boot.argv == ["--job-call"];
         let app = App::new(boot);
         let transport = match ReqwestTransport::new() {
             Ok(transport) => transport,
             Err(error) => return failed(&Error::Runtime(error.to_string())),
         };
         llm::set_transport(&app, Rc::new(transport));
-        return match waja_ext::tools::pool_host::serve(&app).await {
+        let result = if external {
+            waja_ext::tools::job_worker::serve(&app).await
+        } else {
+            waja_ext::tools::pool_host::serve(&app).await
+        };
+        return match result {
             Ok(()) => 0,
             Err(error) => failed(&error),
         };
@@ -121,6 +127,7 @@ async fn run(process: Process) -> i32 {
         Ok(app) => app,
         Err(error) => return failed(&error),
     };
+    waja_ext::tools::job_worker::enable(&app);
     if app.env("WAJA_MCP_POOL").as_deref() != Some("0") {
         waja_ext::tools::pool_host::enable(&app);
     }

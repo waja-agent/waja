@@ -13,6 +13,7 @@ pub(in crate::tools) struct Receipt {
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 enum Mark {
+    Prepared(String),
     Started,
     File(String),
     Answer(Value),
@@ -23,7 +24,7 @@ pub(in crate::tools) fn current() -> Option<Receipt> {
 }
 
 impl Receipt {
-    fn path(&self, app: &App) -> Result<PathBuf> {
+    pub(super) fn path(&self, app: &App) -> Result<PathBuf> {
         let folder = chat::folder(app, &self.chat)?;
         let dir = folder.join("code-jobs");
         if !jobs::valid(&self.job)
@@ -43,21 +44,34 @@ impl Receipt {
         Ok(path)
     }
     pub(in crate::tools) fn claim(&self, app: &App) -> Result<FileLock> {
+        self.claim_for(app, None)
+    }
+    pub(super) fn running(&self, app: &App) -> bool {
+        self.path(app)
+            .and_then(|path| load::<Mark>(&path))
+            .is_ok_and(|m| matches!(m, Mark::Started))
+    }
+    pub(super) fn prepare(&self, app: &App, request: &str) -> Result<()> {
+        persist(&self.path(app)?, &Mark::Prepared(revision(request)))
+    }
+    pub(super) fn claim_for(&self, app: &App, request: Option<&str>) -> Result<FileLock> {
         let path = self.path(app)?;
         let lock = path.with_added_extension("lock");
         if lock.is_symlink() {
             return Err(err("Invalid receipt lock"));
         }
-        let guard = FileLock::try_exclusive(&lock)?.ok_or_else(|| err("MCP call already active"))?;
-        if !matches!(load::<Mark>(&path)?, Mark::Started) {
-            return Err(err("MCP call already delivered"));
+        let guard = FileLock::try_exclusive(&lock)?.ok_or_else(|| err("External call already active"))?;
+        match (request, load::<Mark>(&path)?) {
+            (Some(payload), Mark::Prepared(hash)) if revision(payload) == hash => persist(&path, &Mark::Started)?,
+            (None, Mark::Started) => {}
+            _ => return Err(err("Unrecognized or already delivered call")),
         }
         Ok(guard)
     }
     pub(in crate::tools) fn deliver(&self, app: &App, value: Value) -> Result<()> {
         persist(&self.path(app)?, &Mark::Answer(value))
     }
-    async fn recover(&self, app: &App) -> Result<Option<Value>> {
+    pub(super) async fn recover(&self, app: &App) -> Result<Option<Value>> {
         let path = self.path(app)?;
         if !path.try_exists()? {
             return Ok(None);
@@ -65,22 +79,28 @@ impl Receipt {
         let lock = path.with_added_extension("lock");
         let cancel = kernel::cancel(app);
         let deadline = Instant::now() + Duration::from_secs(600);
-        while lock.try_exists()? {
+        let _guard = loop {
             if lock.is_symlink() {
                 return Err(err("Unsafe receipt lock"));
             }
-            if FileLock::try_exclusive(&lock)?.is_some() {
-                break;
+            if let Some(guard) = FileLock::try_exclusive(&lock)? {
+                break guard;
             }
             if Instant::now() >= deadline {
-                return Err(err("MCP call still active, wait again"));
+                return Err(err("External call still active, wait again"));
             }
             tokio::select! {
                 _=cancel.cancelled()=>return Err(Error::Interrupted{partial:None}),
                 _=tokio::time::sleep(Duration::from_millis(50))=>{}
             }
-        }
+        };
         match load(&path)? {
+            Mark::Prepared(_) => {
+                // No worker consumed this ticket. Revoke it under the same
+                // lock used to claim it; a fresh dispatch still needs approval.
+                std::fs::remove_file(path)?;
+                Ok(None)
+            }
             Mark::Answer(v) => Ok(Some(v)),
             Mark::File(id) => Ok(Some(json!([true, crate::tools::snapshot::confirmed(app, &id)?]))),
             Mark::Started => Err(err(
