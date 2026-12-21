@@ -2,6 +2,8 @@
 
 Waja is a Rust coding agent for the terminal and Mac desktop. A model can run commands in a real shell and read the results. Waja ports the a0lite agent's kernel and its extension hooks.
 
+[Contributors](#contributors)
+
 ## Status
 
 The [kernel](docs/p1-results.md) and [Mac app](docs/m1-results.md) have run real tasks with LiteLLM. The browser build uses sample data. The Mac app supports [on-device English and Thai dictation](docs/m2-speech.md) and sends the transcript automatically when you finish speaking.
@@ -425,6 +427,16 @@ Reads that run without a question can still start programs or show more than you
 - The `body` setting of a model is not used yet.
 - You cannot set the reasoning level. The default of the model is used.
 - External plugins do not run yet, and there is no socket for `--session=`.
+
+## Contributors
+
+| Core Developers | Community Contributors |
+| :---: | :---: |
+| [<img src="https://avatars.githubusercontent.com/u/11708283?s=128" width="64" height="64" alt="MCode-Team">](https://github.com/MCode-Team)<br>[@MCode-Team](https://github.com/MCode-Team) | [<img src="https://avatars.githubusercontent.com/u/23166477?s=128" width="64" height="64" alt="bunjamat">](https://github.com/bunjamat)<br>[@bunjamat](https://github.com/bunjamat) |
+
+<!-- Add Founder, UI/UX Designers and Testers as members are credited. Use GitHub avatar IDs and profile links, and keep email addresses private. -->
+
+[View commit contributors on GitHub](https://github.com/waja-agent/waja/graphs/contributors)
 
 ## Origin and licence
 
