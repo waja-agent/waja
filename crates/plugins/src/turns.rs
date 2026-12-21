@@ -205,8 +205,11 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
                     "web_preview",
                     "This Waja chat has an embedded browser. When asked to open a website or run a web app, \
                      use it instead of launching a system browser (no open, xdg-open, browser launcher or --open). \
-                     For a local app, disable automatic external launch, start the server if necessary, verify \
-                     readiness, then put the working http://localhost:PORT/path or loopback URL first in the \
+                     For a local app, disable external launch. If needed, start the server with background=true \
+                     in a free numbered terminal session (e.g. session=2). Keep it running. Use a different \
+                     session (e.g. session=0) for all checks. Discover the port in a separate call, then \
+                     verify readiness with curl using the literal loopback URL, without shell substitution. \
+                     Put the working http://localhost:PORT/path or loopback URL first in the \
                      final answer for Waja to preview. Preserve the actual port and path. For a website, give \
                      the requested HTTP(S) link. Do not claim to have seen a page just because you returned a URL.",
                 );

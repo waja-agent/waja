@@ -727,6 +727,25 @@ fn two_turns_in_one_program() {
 }
 
 #[test]
+fn desktop_preview_instructions_keep_the_server_session_free_of_probes() {
+    for enabled in [false, true] {
+        let t = wired(vec![chat_text("done")]);
+        t.app.set_env("WAJA_APP_BROWSER", enabled.then_some("1"));
+        front(&t, async |wire| wire.turn("รันเว็บ localhost").await);
+        let requests = t.model.requests();
+        let system = requests[0].body.as_ref().unwrap()["messages"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert_eq!(system.contains("<web_preview>"), enabled);
+        if enabled {
+            assert!(system.contains("background=true"));
+            assert!(system.contains("different session"));
+            assert!(system.contains("literal loopback URL"));
+        }
+    }
+}
+
+#[test]
 fn public_progress_precedes_the_batch_and_is_not_a_command() {
     let t = wired(vec![
         chat_tool_calls(&[
