@@ -857,7 +857,7 @@ fn remote_catalog_and_search_use_the_selected_service_and_check_rpc_identity() {
     let t = start(
         vec![],
         json!({
-            "mcp":{"public":{"url":"https://example.test/mcp","allowed_tools":["find"],"prompts":{"research":"get-info"}}},
+            "mcp":{"public":{"url":"https://example.test/mcp","pool":false,"allowed_tools":["find"],"prompts":{"research":"get-info"}}},
             "websearch":{"default":"index","providers":{"index":{"type":"mcp","server":"public","tool":"find"}}}
         }),
         None,
@@ -1081,4 +1081,448 @@ fn older_provider_ids_keep_the_original_service_and_secrets() {
     assert_eq!(p.title, "Waja Go");
     assert_eq!(waja_core::config::resolve(&t.app, &p.key), "legacy-fixture");
     assert_eq!(p.url, "https://opencode.ai/inference/go/openai/v1");
+}
+
+#[test]
+fn javascript_repl_roundtrips_tools_values_and_constraints() {
+    let t = start(vec![], json!({}), None);
+    let app = &t.app;
+    fs::write(app.cwd().join("meta.json"), r#"{"n":21}"#).unwrap();
+    run(async {
+        let a = call(
+            app,
+            "execute",
+            json!({"code":"var state = await Bun.file('meta.json').json(); state.n + 1"}),
+        )
+        .await;
+        assert_eq!(a, "22");
+        let b=call(app,"execute",json!({"code":"return {total: state.n * 2}","schema":{"type":"object","properties":{"total":{"const":42}}}})).await;
+        assert_eq!(b, r#"{"total":42}"#);
+        let pair=call(app,"execute",json!({"code":"const values=await Promise.all([tools.read({path:'meta.json',format:'json'}),Bun.file('meta.json').json()]); values.map(v=>v.n)"})).await;
+        assert_eq!(pair, "[21,21]");
+        let no = call(
+            app,
+            "execute",
+            json!({"code":"[typeof process, typeof require, typeof tools.execute, typeof state]","reset":true}),
+        )
+        .await;
+        assert_eq!(no, r#"["undefined","undefined","undefined","undefined"]"#);
+        let denied = call(app, "execute", json!({"code":"await Bun.file('../secret').text()"})).await;
+        assert!(denied.starts_with("Error:"), "{denied}");
+    });
+}
+
+#[test]
+fn structured_output_retries_without_publishing_malformed_candidates() {
+    let t = start(
+        vec![
+            chat_text(r#"{"n":1}"#),
+            chat_tool_calls(&[("final", "StructuredOutput", r#"{"n":4}"#)]),
+        ],
+        json!({}),
+        None,
+    );
+    run(async {
+        waja_core::commands::run(&t.app,r#"/structured {"type":"object","required":["n"],"properties":{"n":{"type":"integer","multipleOf":2}}} return an even number"#).await.unwrap();
+        let messages = agent::messages(&t.app);
+        let rows = messages.borrow();
+        assert_eq!(rows.last().unwrap()["content"], r#"{"n":4}"#);
+        assert!(!rows.iter().any(|r| r["content"] == r#"{"n":1}"#));
+        assert_eq!(t.model.requests().len(), 2);
+    })
+}
+
+#[test]
+fn schema_composition_local_refs_and_offline_resolution() {
+    let t = start(vec![], json!({}), None);
+    let schema = json!({"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{"code":{"type":"string","pattern":"^[A-Z]{2}$"}},"properties":{"list":{"type":"array","minItems":2,"uniqueItems":true,"items":{"$ref":"#/$defs/code"}}},"allOf":[{"required":["list"]}],"unevaluatedProperties":false});
+    run(async {
+        for (code, ok) in [
+            ("return {list:['AA','BC']}", true),
+            ("return {list:['AA','AA']}", false),
+            ("return {list:['AA','bb']}", false),
+            ("return {list:['AA','BC'],bad:1}", false),
+        ] {
+            let result = call(&t.app, "execute", json!({"code":code,"schema":schema})).await;
+            assert_eq!(!result.starts_with("Error:"), ok, "{result}");
+        }
+        let out = call(
+            &t.app,
+            "execute",
+            json!({"code":"return 1","schema":{"$ref":"file:///etc/hosts"}}),
+        )
+        .await;
+        assert!(out.starts_with("Error:"), "{out}");
+    })
+}
+
+#[test]
+fn javascript_jobs_are_isolated_and_collected_once() {
+    let t = start(vec![chat_text("ok")], json!({"code_mode":{"full":true}}), None);
+    let app = &t.app;
+    fs::write(app.cwd().join("test.txt"), "read only").unwrap();
+    run(async {
+        answer(app, "hello").await;
+        let body = t.model.requests()[0].body.clone().unwrap();
+        assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(body["tools"][0]["function"]["name"], "execute");
+        let task = call(
+            app,
+            "execute",
+            json!({"code":"[typeof tools.write,await Bun.file('test.txt').text()]","background":true}),
+        )
+        .await;
+        let job: Value = serde_json::from_str(&task).unwrap_or_else(|_| panic!("{task}"));
+        let out = call(app, "wait", json!({"id":job["id"]})).await;
+        assert_eq!(out, r#"["undefined","read only"]"#);
+        assert!(call(app, "wait", json!({"id":job["id"]})).await.starts_with("Error:"));
+        let answer = call(app, "execute", json!({"code":"return 2+3","timeout":1000})).await;
+        assert_eq!(answer, "5");
+    });
+}
+
+#[test]
+fn local_mcp_discovers_reuses_and_restricts_tools() {
+    let script = r#"while IFS= read -r line; do
+        case "$line" in
+          *server/discover*) printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}';;
+          *tools/list*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"demo","inputSchema":{"type":"object","required":["q"]},"outputSchema":{"type":"object","required":["n"]}},{"name":"private"}]}}';;
+          *tools/call*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"structuredContent":{"n":42}}}';;
+        esac
+    done"#;
+    let t = start(
+        vec![],
+        json!({"mcp":{"servers":{"local":{"type":"local","command":["/bin/sh","-c",script],"allowed_tools":["demo"],"timeout":{"startup":2000,"execution":2000}}}}}),
+        None,
+    );
+    run(async {
+        let list = call(&t.app, "mcp", json!({"server":"local","method":"tools/list"})).await;
+        assert!(list.contains("demo") && !list.contains("private"), "{list}");
+        let denied = call(
+            &t.app,
+            "mcp",
+            json!({"server":"local","method":"tools/call","name":"private"}),
+        )
+        .await;
+        assert!(denied.starts_with("Error:"));
+        let a = call(
+            &t.app,
+            "execute",
+            json!({"code":"(await tools.local.demo({q:'test'})).structuredContent.n"}),
+        )
+        .await;
+        assert_eq!(a, "42");
+        let rejected = call(
+            &t.app,
+            "mcp",
+            json!({"server":"local","method":"tools/call","name":"demo"}),
+        )
+        .await;
+        assert!(rejected.contains("schema"), "{rejected}");
+    })
+}
+
+#[test]
+fn legacy_mcp_uses_server_version_and_reconnects_without_replaying_mutations() {
+    use std::rc::Rc;
+    use waja_ai_replay::{CassetteTransport, Reply, script};
+    let t = start(
+        vec![],
+        json!({"mcp":{"demo":{"url":"https://example.test/mcp","headers":{"X-Project":"$DEMO_PROJECT"}}}}),
+        None,
+    );
+    t.app.set_env("DEMO_PROJECT", Some("demo-project"));
+    let reply = |status, body: Value| Reply {
+        status,
+        body: body.to_string(),
+        headers: Default::default(),
+        cut: None,
+    };
+    let init = reply(
+        200,
+        json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{}}}}),
+    );
+    let server = Rc::new(CassetteTransport::new(script(
+        "POST",
+        "https://example.test/mcp",
+        vec![
+            init.clone(),
+            reply(202, Value::Null),
+            reply(404, Value::Null),
+            init,
+            reply(202, Value::Null),
+            reply(200, json!({"jsonrpc":"2.0","id":2,"result":{"tools":[]}})),
+        ],
+    )));
+    waja_ext::llm::set_transport(&t.app, server.clone());
+    run(async {
+        let a = call(
+            &t.app,
+            "mcp",
+            json!({"server":"demo","method":"tools/call","name":"change"}),
+        )
+        .await;
+        assert!(a.starts_with("Error:"), "{a}");
+        assert_eq!(server.requests().len(), 3);
+        let b = call(&t.app, "mcp", json!({"server":"demo","method":"tools/list"})).await;
+        assert_eq!(b, r#"{"tools":[]}"#);
+        let sent = server.requests();
+        assert_eq!(sent[2].headers["mcp-protocol-version"], "2025-03-26");
+        assert_eq!(sent[2].headers["x-project"], "demo-project");
+    });
+}
+
+#[test]
+fn javascript_blocks_are_literal_and_limits_stop_stale_programs() {
+    let t = start(vec![], json!({}), None);
+    run(async {
+        let result = call(
+            &t.app,
+            "execute",
+            json!({"code":"// @input: demo <<'END'\nthrow Error('never run')\nEND\ninputs.demo"}),
+        )
+        .await;
+        assert_eq!(result, r#""throw Error('never run')""#);
+        let error = call(
+            &t.app,
+            "execute",
+            json!({"code":"// @input: demo <<'END'\nthrow Error('never run')"}),
+        )
+        .await;
+        assert!(error.contains("Unterminated"));
+        let error = call(
+            &t.app,
+            "execute",
+            json!({"code":"await fetch('https://example.invalid/path')"}),
+        )
+        .await;
+        assert!(error.contains("not enabled"), "{error}");
+        let result = call(
+            &t.app,
+            "execute",
+            json!({"code":"var saved=41; function next(){return saved+1}; next()"}),
+        )
+        .await;
+        assert_eq!(result, "42");
+        let result = call(&t.app, "execute", json!({"code":"next()"})).await;
+        assert_eq!(result, "42");
+        chat::end(&t.app).unwrap();
+        let result = call(&t.app, "execute", json!({"code":"[typeof next,typeof saved]"})).await;
+        assert_eq!(result, r#"["undefined","undefined"]"#);
+        let err = call(&t.app, "execute", json!({"code":"for (;;) {}"})).await;
+        assert!(err.starts_with("Error:"), "{err}");
+        assert_eq!(call(&t.app, "execute", json!({"code":"6*7"})).await, "42");
+    })
+}
+
+#[test]
+fn draft_keywords_validate_before_mutation_and_structured_retries_are_bounded() {
+    let t = start(vec![chat_text("bad"), chat_text("still malformed")], json!({}), None);
+    run(async {
+        for (schema, good, bad) in [
+            (
+                json!({"$schema":"http://json-schema.org/draft-04/schema#","type":"integer","minimum":0,"exclusiveMinimum":true}),
+                "1",
+                "0",
+            ),
+            (
+                json!({"$schema":"http://json-schema.org/draft-06/schema#","contains":{"const":2}}),
+                "[1,2]",
+                "[1]",
+            ),
+            (
+                json!({"$schema":"http://json-schema.org/draft-07/schema#","if":{"type":"string"},"then":{"format":"email"}}),
+                "'a@example.org'",
+                "'bad'",
+            ),
+            (
+                json!({"$schema":"https://json-schema.org/draft/2019-09/schema","dependentRequired":{"a":["b"]}}),
+                "({a:1,b:2})",
+                "({a:1})",
+            ),
+            (
+                json!({"prefixItems":[{"type":"integer"}],"items":false,"minItems":1}),
+                "[1]",
+                "[1,2]",
+            ),
+            (json!({"oneOf":[{"multipleOf":3},{"multipleOf":5}]}), "9", "15"),
+        ] {
+            for (code, pass) in [(good, true), (bad, false)] {
+                let result = call(&t.app, "execute", json!({"code":code,"schema":schema})).await;
+                assert_eq!(!result.starts_with("Error:"), pass, "{schema} {code} {result}");
+            }
+        }
+        fs::write(t.app.cwd().join("data.json"), r#"{"amount":23}"#).unwrap();
+        let bad=call(&t.app,"execute",json!({
+            "steps":[{"as":"data","tool":"read","format":"json","args":{"path":"data.json"}},{"as":"write","tool":"write","args":{"path":"should-not-exist","content":"error"}}],
+            "output":{"value":{"$ref":"data","path":["amount"]}},
+            "schema":{"$defs":{"amount":{"multipleOf":10}},"properties":{"value":{"$ref":"#/$defs/amount"}}}
+        })).await;
+        assert!(
+            bad.contains("schema") && !t.app.cwd().join("should-not-exist").exists(),
+            "{bad}"
+        );
+        let bad = waja_core::commands::run(
+            &t.app,
+            r#"/structured {"type":"json_schema","schema":{"type":"object"},"retryCount":1} return data"#,
+        )
+        .await;
+        assert!(bad.unwrap_err().to_string().contains("StructuredOutputError"));
+        assert_eq!(t.model.requests().len(), 2);
+    })
+}
+
+#[test]
+fn schema_dialects_and_bundled_resources_are_local_to_each_program() {
+    let t = start(vec![], json!({}), None);
+    run(async {
+        let ref_uri = "https://schemas.example.test/item";
+        let mut args = json!({"code":"return 12","schema":{"$ref":ref_uri},"externalSchemas":{(ref_uri):{"type":"integer","minimum":10}}});
+        assert_eq!(call(&t.app, "execute", args.clone()).await, "12");
+        args["code"] = json!("return 1");
+        assert!(call(&t.app, "execute", args.clone()).await.contains("schema"));
+        args.as_object_mut().unwrap().remove("externalSchemas");
+        assert!(call(&t.app, "execute", args).await.contains("Invalid JSON schema"));
+        let custom = "https://schemas.example.test/annotation";
+        let args = json!({"code":"return 4","schemaDraft":"2020-12","schema":{"$schema":custom,"minimum":8},
+            "externalSchemas":{(custom):{"$id":custom,"$schema":"https://json-schema.org/draft/2020-12/schema",
+               "$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true}}}});
+        assert_eq!(call(&t.app, "execute", args).await, "4");
+    });
+}
+#[test]
+fn mcp_legacy_sse_keeps_the_endpoint_same_origin_and_decodes_chunked_events() {
+    use std::rc::Rc;
+    use waja_ai_replay::{CassetteTransport, Reply, script};
+    let make = |data: &str| Reply {
+        status: 200,
+        body: data.to_string(),
+        headers: [("content-type".to_owned(), "text/event-stream".to_owned())].into(),
+        cut: None,
+    };
+    for valid in [true, false] {
+        let url = "https://service.test/sse";
+        let t = start(
+            vec![],
+            json!({"mcp":{"docs":{"url":url,"transport":"sse","key":"$TEST_KEY"}}}),
+            None,
+        );
+        t.app.set_env("TEST_KEY", Some("only-sent-to-service-test"));
+        let target = if valid {
+            "/messages?id=fixture"
+        } else {
+            "https://different.test/messages"
+        };
+        let data = format!(
+            "event: endpoint\r\ndata: {target}\r\n\r\ndata: {}\n\ndata: {}\r\n\r\n",
+            json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"resources":{}}}}),
+            json!({"jsonrpc":"2.0","id":2,"result":{"resources":[{"name":"เอกสาร"}]}})
+        );
+        let mut c = script("GET", url, vec![make(&data)]);
+        if valid {
+            c.interactions
+                .extend(script("POST", "https://service.test/messages?id=fixture", vec![make(""); 3]).interactions);
+        }
+        let server = Rc::new(CassetteTransport::new(c).chunked(1));
+        waja_ext::llm::set_transport(&t.app, server.clone());
+        let a = run(call(&t.app, "mcp", json!({"server":"docs","method":"resources/list"})));
+        assert_eq!(a.contains("เอกสาร"), valid, "{a}");
+        assert_eq!(server.requests().len(), if valid { 4 } else { 1 });
+        server.assert_exhausted();
+    }
+}
+
+#[test]
+fn javascript_checkpoints_are_data_only_chat_scoped_and_resettable() {
+    let t = start(vec![], json!({"code_mode":{"snapshots":true}}), None);
+    let app = &t.app;
+    chat::new(app, "").unwrap();
+    chat::save(app).unwrap();
+    let id = chat::open_id(app).unwrap();
+    let first = run(call(
+        app,
+        "execute",
+        json!({"code":"var sample = {n:21}; var cycle = {}; cycle.self = cycle; function twice(x){return 2*x}; twice(sample.n)"}),
+    ));
+    assert_eq!(first, "42");
+    let dir = chat::folder(app, "").unwrap().join("repl");
+    let path = fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved, json!({"sample":{"n":21}}));
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    let t = crate::support::again(t, &TABLE, &[], vec![]);
+    chat::load(&t.app, &id, false).unwrap();
+    let second = run(call(
+        &t.app,
+        "execute",
+        json!({"code":"[sample.n, typeof twice, typeof cycle]"}),
+    ));
+    assert_eq!(second, r#"[21,"undefined","undefined"]"#);
+    let reset = run(call(&t.app, "execute", json!({"code":"typeof sample","reset":true})));
+    assert_eq!(reset, r#""undefined""#);
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved, json!({}));
+}
+
+#[test]
+fn javascript_search_follows_mcp_cursors_with_the_same_connection() {
+    use std::rc::Rc;
+    use waja_ai_replay::{CassetteTransport, Reply, script};
+    let t = start(
+        vec![],
+        json!({"mcp":{"demo":{"url":"https://example.test/mcp","headers":{"X-Version":"1","Authorization":"Bearer test-only-value"}}}}),
+        None,
+    );
+    let reply = |id, data: Value| Reply {
+        status: if id == 0 { 202 } else { 200 },
+        body: json!({"jsonrpc":"2.0","id":id,"result":data}).to_string(),
+        headers: Default::default(),
+        cut: None,
+    };
+    let server = Rc::new(CassetteTransport::new(script(
+        "POST",
+        "https://example.test/mcp",
+        vec![
+            reply(1, json!({"protocolVersion":"2025-03-26","capabilities":{"tools":{}}})),
+            reply(0, Value::Null),
+            reply(2, json!({"tools":[{"name":"first"}],"nextCursor":"cursor1"})),
+            reply(
+                3,
+                json!({"tools":[{"name":"second","inputSchema":{"type":"object","required":["q"]}}]}),
+            ),
+            reply(4, json!({"content":[{"type":"text","text":"test-only-value"}]})),
+        ],
+    )));
+    waja_ext::llm::set_transport(&t.app, server.clone());
+    run(async {
+        let result = call(
+            &t.app,
+            "execute",
+            json!({"code":"(await search({namespace:'demo',query:'second'})).map(t=>t.name)"}),
+        )
+        .await;
+        assert_eq!(result, r#"["second"]"#);
+        assert_eq!(
+            server.requests()[3].body.as_ref().unwrap()["params"]["cursor"],
+            "cursor1"
+        );
+        let bad = call(
+            &t.app,
+            "mcp",
+            json!({"server":"demo","method":"tools/call","name":"second"}),
+        )
+        .await;
+        assert!(bad.contains("schema"), "{bad}");
+        let echoed = call(
+            &t.app,
+            "mcp",
+            json!({"server":"demo","method":"tools/call","name":"second","arguments":{"q":"sample"}}),
+        )
+        .await;
+        assert!(
+            echoed.contains("echoed credentials") && !echoed.contains("test-only-value"),
+            "{echoed}"
+        );
+        assert_eq!(server.requests().len(), 5);
+    })
 }

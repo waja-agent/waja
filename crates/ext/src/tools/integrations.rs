@@ -13,7 +13,10 @@ use waja_core::{
 };
 use waja_util::{Error, Result};
 
-const VERSION: &str = "2025-11-25";
+mod oauth;
+mod rpc;
+use rpc::invoke;
+pub(super) use rpc::setup;
 const LIMIT: usize = 2 * 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(30);
 fn err(msg: &str) -> Error {
@@ -21,7 +24,23 @@ fn err(msg: &str) -> Error {
 }
 fn registry(app: &App) -> Result<Value> {
     let path = paths::personal(app, None).join("config.json");
-    Ok(Value::Object(config::read(&path)?))
+    let mut cfg = Value::Object(config::read(&path)?);
+    if let Some(mut servers) = cfg["mcp"]["servers"].as_object().cloned() {
+        for spec in servers.values_mut().filter(|s| s.is_object()) {
+            if let Some(t) = cfg["mcp"]["timeout"].as_object() {
+                let mut timeout = t.clone();
+                if let Some(own) = spec["timeout"].as_object() {
+                    timeout.extend(own.clone())
+                }
+                spec["timeout"] = json!(timeout);
+            }
+            if spec.get("protocol").is_none() {
+                spec["protocol"] = json!("auto")
+            }
+        }
+        cfg["mcp"] = Value::Object(servers);
+    }
+    Ok(cfg)
 }
 fn endpoint(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
@@ -50,8 +69,14 @@ fn servers<'a>(app: &App, cfg: &'a Value) -> BTreeMap<String, &'a Value> {
         .filter(|(n, s)| {
             roles::valid_name(n)
                 && s["enabled"] != false
-                && s["url"].as_str().is_some_and(endpoint)
-                && key(app, s).is_some()
+                && s["disabled"] != true
+                && if s["type"] == "local" {
+                    s["command"]
+                        .as_array()
+                        .is_some_and(|v| !v.is_empty() && v.iter().all(Value::is_string))
+                } else {
+                    s["url"].as_str().is_some_and(endpoint) && key(app, s).is_some()
+                }
         })
         .map(|(n, s)| (n.clone(), s))
         .collect()
@@ -146,171 +171,18 @@ pub(crate) fn commands(app: &App) -> Result<BTreeMap<String, (String, String)>> 
     Ok(out)
 }
 
-async fn request(
-    app: &App,
-    url: &str,
-    token: &str,
-    session: Option<&str>,
-    body: Value,
-) -> Result<(Value, Option<String>)> {
-    let id = body.get("id").cloned();
-    let rpc = body.get("jsonrpc").is_some();
-    let mut headers = vec![
-        ("Content-Type".into(), "application/json".into()),
-        ("Accept".into(), "application/json, text/event-stream".into()),
-        ("User-Agent".into(), format!("waja/{}", app.version())),
-    ];
-    if !token.is_empty() {
-        headers.push(("Authorization".into(), format!("Bearer {token}")));
-    }
-    if rpc && body["method"] != "initialize" {
-        headers.push(("MCP-Protocol-Version".into(), VERSION.into()));
-    }
-    if let Some(s) = session {
-        headers.push(("Mcp-Session-Id".into(), s.to_owned()));
-    }
-    let req = HttpRequest {
-        method: "POST",
-        url: url.to_owned(),
-        headers,
-        body: Some(serde_json::to_vec(&body)?),
-        timeout: WAIT,
-    };
-    let cancel = kernel::cancel(app);
-    let send = async {
-        let mut response = llm::transport(app)?
-            .send(req)
-            .await
-            .map_err(|_| err("Service connection failed"))?;
-        if !(200..300).contains(&response.status) {
-            return Err(err(&format!("Service returned HTTP {}", response.status)));
-        }
-        let header = |name: &str| {
-            response
-                .headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v.clone())
-        };
-        let sid = header("mcp-session-id").filter(|s| s.len() < 1024 && s.bytes().all(|b| b.is_ascii_graphic()));
-        if rpc && id.is_none() {
-            return Ok((Value::Null, sid));
-        }
-        let stream = header("content-type").is_some_and(|h| h.to_ascii_lowercase().starts_with("text/event-stream"));
-        let mut bytes = Vec::new();
-        let mut total = 0;
-        while let Some(chunk) = response.body.next().await {
-            let data = chunk.map_err(|_| err("Incomplete service response"))?;
-            total += data.len();
-            if total > LIMIT {
-                return Err(err("Service response exceeds 2 MiB"));
-            }
-            bytes.extend_from_slice(&data);
-            if stream {
-                while let Some(end) = bytes
-                    .windows(2)
-                    .position(|b| b == b"\n\n")
-                    .map(|i| i + 2)
-                    .into_iter()
-                    .chain(bytes.windows(4).position(|b| b == b"\r\n\r\n").map(|i| i + 4))
-                    .min()
-                {
-                    let event = bytes.drain(..end).collect::<Vec<_>>();
-                    let raw = String::from_utf8_lossy(&event)
-                        .lines()
-                        .filter_map(|l| l.strip_prefix("data:"))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if let Ok(item) = serde_json::from_str::<Value>(&raw)
-                        && item.get("id") == id.as_ref()
-                    {
-                        return Ok((item, sid));
-                    }
-                }
-            }
-        }
-        let value = serde_json::from_slice(&bytes).map_err(|_| err("Expected JSON service result"))?;
-        Ok((value, sid))
-    };
-    tokio::select! {
-        _=cancel.cancelled()=>Err(Error::Interrupted{partial:None}),
-        r=tokio::time::timeout(WAIT,send)=>r.map_err(|_|err("Service timed out"))?
-    }
-}
-
-fn result(v: Value, id: u64) -> Result<Value> {
-    if v["jsonrpc"] != "2.0"
-        || v["id"] != id
-        || v.get("error").is_some()
-        || v.get("result").is_none()
-        || v["result"]["isError"] == true
-    {
-        return Err(err("MCP operation failed or returned a mismatched response"));
-    }
-    Ok(v["result"].clone())
-}
-async fn invoke(app: &App, server: &str, method: &str, params: Value) -> Result<Value> {
-    let cfg = registry(app)?;
-    let s = servers(app, &cfg)
-        .remove(server)
-        .ok_or_else(|| err("MCP server unavailable"))?;
-    if let Some(rules) = s.get("allowed_tools")
-        && method == "tools/call"
-        && !rules.as_array().is_some_and(|a| a.contains(&params["name"]))
-    {
-        return Err(err("MCP tool outside the configured allowlist"));
-    }
-    let url = s["url"].as_str().unwrap();
-    let token = key(app, s).ok_or_else(|| err("MCP credentials unavailable"))?;
-    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"waja","version":app.version()}}});
-    let (v, sid) = request(app, url, &token, None, init).await?;
-    let data = result(v, 1)?;
-    if data["protocolVersion"] != VERSION {
-        return Err(err("Unsupported MCP protocol version"));
-    }
-    let capability = method.split('/').next().unwrap_or_default();
-    if !data["capabilities"][capability].is_object() {
-        return Err(err("Server did not advertise this MCP capability"));
-    }
-    request(
-        app,
-        url,
-        &token,
-        sid.as_deref(),
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-    )
-    .await?;
-    let (v, _) = request(
-        app,
-        url,
-        &token,
-        sid.as_deref(),
-        json!({"jsonrpc":"2.0","id":2,"method":method,"params":params}),
-    )
-    .await?;
-    let mut out = result(v, 2)?;
-    if method == "tools/list"
-        && let Some(allowed) = s["allowed_tools"].as_array()
-        && let Some(items) = out["tools"].as_array_mut()
-    {
-        items.retain(|t| allowed.contains(&t["name"]));
-    }
-    if !token.is_empty() && out.to_string().contains(&token) {
-        return Err(err("Service echoed credentials"));
-    }
-    Ok(out)
-}
 pub(super) async fn mcp(app: &App, args: Settings) -> Result<ToolResult> {
     let server = required(&args, "server")?;
     let method = required(&args, "method")?;
     let params = match method {
-        "tools/list" | "prompts/list" | "resources/list" => {
+        "tools/list" | "prompts/list" | "resources/list" | "resources/templates/list" | "skills/list" | "ping" => {
             args.get("cursor").map_or_else(|| json!({}), |v| json!({"cursor":v}))
         }
         "tools/call" | "prompts/get" => {
             json!({"name":required(&args,"name")?,"arguments":args.get("arguments").cloned().unwrap_or(json!({}))})
         }
         "resources/read" => json!({"uri":required(&args,"uri")?}),
+        "skills/get" => json!({"uri":required(&args,"uri")?}),
         _ => return Err(err("Unknown MCP method")),
     };
     Ok(ToolResult::text(invoke(app, server, method, params).await?.to_string()))
@@ -371,12 +243,18 @@ pub(super) async fn search(app: &App, args: Settings) -> Result<ToolResult> {
         .await?
     } else {
         let token = key(app, engine).ok_or_else(|| err("Missing search key"))?;
-        let (value, _) = request(
+        let value = rpc::http_json(
             app,
-            "https://api.tavily.com/search",
-            &token,
-            None,
-            json!({"query":q,"max_results":limit}),
+            HttpRequest {
+                method: "POST",
+                url: "https://api.tavily.com/search".into(),
+                headers: vec![
+                    ("Content-Type".into(), "application/json".into()),
+                    ("Authorization".into(), format!("Bearer {token}")),
+                ],
+                body: Some(json!({"query":q,"max_results":limit}).to_string().into_bytes()),
+                timeout: WAIT,
+            },
         )
         .await?;
         let rows = value["results"]
@@ -392,4 +270,97 @@ pub(super) async fn search(app: &App, args: Settings) -> Result<ToolResult> {
     Ok(ToolResult::text(
         json!({"provider":name,"untrusted_results":value}).to_string(),
     ))
+}
+
+pub(super) fn names(app: &App) -> Result<Vec<String>> {
+    Ok(servers(app, &registry(app)?)
+        .into_iter()
+        .filter_map(|(n, s)| (s["codemode"] != false).then_some(n))
+        .collect())
+}
+pub(super) async fn fetch(app: &App, args: Settings) -> Result<ToolResult> {
+    let url = required(&args, "url")?;
+    if !endpoint(url) {
+        return Err(err("Only HTTPS or loopback URLs are allowed"));
+    }
+    let dest = reqwest::Url::parse(url).map_err(|_| err("Invalid URL"))?;
+    let cfg = registry(app)?;
+    let origin = dest.origin().ascii_serialization();
+    if !cfg["code_mode"]["fetch_origins"]
+        .as_array()
+        .is_some_and(|a| a.contains(&json!(origin)))
+    {
+        return Err(err("URL origin not enabled in personal code_mode.fetch_origins"));
+    }
+    let method = args
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET")
+        .to_uppercase();
+    let method = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
+        .into_iter()
+        .find(|m| *m == method)
+        .ok_or_else(|| err("Unsupported method"))?;
+    let headers = custom_headers(app, args.get("headers"), false)?;
+    let req = HttpRequest {
+        method,
+        url: url.into(),
+        headers,
+        body: args.get("body").and_then(Value::as_str).map(|s| s.as_bytes().to_vec()),
+        timeout: WAIT,
+    };
+    let cancel = kernel::cancel(app);
+    let send = async {
+        let mut response = llm::transport(app)?.send(req).await.map_err(|_| err("Fetch failed"))?;
+        let mut bytes = Vec::new();
+        while let Some(part) = response.body.next().await {
+            bytes.extend_from_slice(&part.map_err(|_| err("Fetch failed"))?);
+            if bytes.len() > LIMIT {
+                return Err(err("Fetch result too large"));
+            }
+        }
+        let text = String::from_utf8(bytes).map_err(|_| err("Expected UTF-8 body"))?;
+        Ok(ToolResult::text(
+            json!({"status":response.status,"body":text}).to_string(),
+        ))
+    };
+    tokio::select! {
+        _=cancel.cancelled()=>Err(Error::Interrupted{partial:None}),
+        r=tokio::time::timeout(WAIT,send)=>r.map_err(|_|err("Fetch timed out"))?
+    }
+}
+
+fn custom_headers(app: &App, spec: Option<&Value>, resolve: bool) -> Result<Vec<(String, String)>> {
+    let mut headers = Vec::new();
+    if let Some(section) = spec {
+        for (name, value) in section.as_object().ok_or_else(|| err("Expected headers object"))? {
+            let value = value.as_str().ok_or_else(|| err("Expected header string"))?;
+            let value = if resolve {
+                config::resolve(app, value)
+            } else {
+                value.to_owned()
+            };
+            let lower = name.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "host"
+                    | "connection"
+                    | "content-length"
+                    | "transfer-encoding"
+                    | "upgrade"
+                    | "proxy-authorization"
+                    | "mcp-session-id"
+                    | "mcp-protocol-version"
+            ) || !resolve && matches!(lower.as_str(), "authorization" | "cookie")
+                || name.is_empty()
+                || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                || value.is_empty()
+                || value.chars().any(char::is_control)
+            {
+                return Err(err("Invalid or unavailable header"));
+            }
+            headers.push((name.clone(), value))
+        }
+    }
+    Ok(headers)
 }

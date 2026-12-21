@@ -217,11 +217,28 @@ pub(super) struct Budget {
 
 impl Budget {
     pub(super) async fn new(app: &App, tools: &mut Vec<Value>) -> Self {
+        let settings = config::load(app).unwrap_or_default();
         let current = llm::current(app).ok();
         if let Some((provider, model)) = &current {
             super::profile::prepare_tools(app, &provider.name, model, tools);
+            if settings.get("code_mode").is_some_and(|v| v["full"] == true)
+                && tools.iter().any(|t| t["function"]["name"] == "execute")
+            {
+                let inventory = tools
+                    .iter()
+                    .filter_map(|t| t["function"]["name"].as_str())
+                    .filter(|name| !matches!(*name, "execute" | "wait"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                tools.retain(|t| matches!(t["function"]["name"].as_str(), Some("execute" | "wait")));
+                if let Some(execute) = tools.iter_mut().find(|t| t["function"]["name"] == "execute") {
+                    execute["function"]["description"] = json!(format!(
+                        "{}\nFull Code Mode. Available in JavaScript via tools.<name>: {inventory}. Use await search({{query:'name'}}) for signatures and search({{namespace:'server'}}) for an MCP catalog.",
+                        execute["function"]["description"].as_str().unwrap_or_default()
+                    ));
+                }
+            }
         }
-        let settings = config::load(app).unwrap_or_default();
         let percent = current
             .as_ref()
             .and_then(|(p, _)| p.extras.get("compact_at"))

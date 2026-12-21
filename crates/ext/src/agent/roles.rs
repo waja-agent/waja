@@ -24,6 +24,9 @@ tokio::task_local! {static ACTIVE: Role;}
 pub fn read_only() -> bool {
     ACTIVE.try_with(|r| r.readers).unwrap_or(false)
 }
+pub(crate) fn scoped() -> bool {
+    ACTIVE.try_with(|_| ()).is_ok()
+}
 pub(crate) fn reviewing() -> bool {
     ACTIVE.try_with(|r| r.name == "review").unwrap_or(false)
 }
@@ -191,6 +194,7 @@ pub(super) fn setup(setup: &mut Setup) {
             ("summary", "Summarize without compacting"),
             ("compact", "Compact the current context"),
             ("role", "Run a named role"),
+            ("structured", "Return validated JSON: /structured <schema> <task>"),
             ("prompts", "List project and MCP commands"),
         ];
         for (name, description) in builtins {
@@ -245,6 +249,25 @@ fn run(app: &App, args: String) -> futures_util::future::LocalBoxFuture<'_, Resu
         let name = commands::INVOKED.with(Clone::clone);
         match name.as_str() {
             "compact" => return super::compaction::manual(app).await,
+            "structured" => {
+                let mut stream = serde_json::Deserializer::from_str(&args).into_iter::<Value>();
+                let spec = stream
+                    .next()
+                    .transpose()?
+                    .ok_or_else(|| Error::Runtime("Supply a JSON schema and task".into()))?;
+                let prompt = args[stream.byte_offset()..].trim();
+                if prompt.is_empty() {
+                    return Err(Error::Runtime("Supply a task after the schema".into()));
+                }
+                let format = if spec["type"] == "json_schema" {
+                    spec
+                } else {
+                    json!({"type":"json_schema","schema":spec})
+                };
+                return super::structured::FORMAT
+                    .scope(format, kernel::message(app, prompt))
+                    .await;
+            }
             "prompts" => {
                 if !args.is_empty() {
                     tools::integrations::discover(app, &args).await?;

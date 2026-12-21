@@ -97,6 +97,10 @@ impl Worker {
         }
     }
 
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     pub fn attach(&self, chat_id: &str) {
         self.update(|job| job.chat_id = Some(chat_id.to_owned()));
     }

@@ -15,10 +15,11 @@ use waja_protocol::StepState as Outcome;
 mod execute;
 mod files;
 pub(crate) mod integrations;
+mod javascript;
 mod mailbox;
 pub(crate) mod memory;
 mod repair;
-mod schema;
+pub(crate) mod schema;
 mod sessions;
 mod snapshot;
 pub(crate) use execute::EXECUTE_STEP;
@@ -164,6 +165,8 @@ fn setup(setup: &mut Setup) -> Result<()> {
     store::setup(setup);
     memory::setup(setup);
     execute::setup(setup);
+    javascript::setup(setup);
+    integrations::setup(setup);
     snapshot::setup(setup);
     mailbox::setup(setup);
     setup.after(&LIST_TOOLS, 1, |app, call| {
@@ -171,12 +174,13 @@ fn setup(setup: &mut Setup) -> Result<()> {
             let worker = crate::chat::meta(app).contains_key("parent_chat");
             for tool in BUILTINS.iter() {
                 if !match tool.name.as_str() {
-                    "llm" => EXECUTE_STEP.try_with(|_| ()).is_ok(),
+                    "llm" | "fetch" => EXECUTE_STEP.try_with(|_| ()).is_ok(),
                     "review_diff" => crate::agent::roles::reviewing(),
                     "skill" => !crate::skills::skills(app).is_empty(),
                     "reference" => !worker && !crate::skills::references(app).is_empty(),
                     "mcp" | "websearch" => !worker && integrations::available(app, &tool.name)?,
                     "session" => !worker && mailbox::enabled(app)?,
+                    "wait" => javascript::pending(app),
                     _ => true,
                 } {
                     continue;
@@ -191,6 +195,10 @@ fn setup(setup: &mut Setup) -> Result<()> {
                 }
                 if !list.iter().any(|t| t.name == tool.name) {
                     let mut entry = tool.clone();
+                    if entry.name == "execute" {
+                        entry.parameters["oneOf"] =
+                            json!([{"required":["steps"]},{"required":["code"]},{"required":["script"]}]);
+                    }
                     if matches!(entry.name.as_str(), "websearch" | "mcp") {
                         integrations::describe(app, &mut entry)?;
                     }
@@ -332,9 +340,16 @@ fn builtins() -> Vec<Tool> {
             |app, args| Box::pin(async move { crate::skills::load(app, &args) }),
         ),
         tool(
+            "fetch",
+            "Fetch a URL from an explicitly allowed HTTPS origin.",
+            json!({"url":s,"method":s,"headers":{"type":"object"},"body":s}),
+            &["url"],
+            |app, args| Box::pin(integrations::fetch(app, args)),
+        ),
+        tool(
             "llm",
             "Return a JSON transformation without tools.",
-            json!({"prompt":s}),
+            json!({"prompt":s,"schema":{}}),
             &["prompt"],
             |app, args| Box::pin(execute::generate(app, args)),
         ),
@@ -355,7 +370,7 @@ fn builtins() -> Vec<Tool> {
         tool(
             "mcp",
             "MCP client. List tools, prompts or resources before selecting a name or resource URI. Supply arguments as an object.",
-            json!({"server":s,"method":{"type":"string","enum":["tools/list","tools/call","resources/list","resources/read","prompts/list","prompts/get"]},"name":s,"uri":s,"cursor":s,"arguments":{"type":"object"}}),
+            json!({"server":s,"method":{"type":"string","enum":["tools/list","tools/call","resources/list","resources/templates/list","resources/read","prompts/list","prompts/get","skills/list","skills/get","ping"]},"name":s,"uri":s,"cursor":s,"arguments":{"type":"object"}}),
             &["server", "method"],
             |app, args| Box::pin(integrations::mcp(app, args)),
         ),
@@ -367,10 +382,17 @@ fn builtins() -> Vec<Tool> {
             |app, args| Box::pin(integrations::search(app, args)),
         ),
         tool(
+            "wait",
+            "Collect a background JavaScript result by id. Set cancel to stop it.",
+            json!({"id":s,"cancel":{"type":"boolean"}}),
+            &["id"],
+            |app, args| Box::pin(javascript::wait(app, args)),
+        ),
+        tool(
             "execute",
-            "Run 1-8 ordered named steps, each gated. Allowed tools: read, glob, grep, write, edit, patch, read_output, terminal. Stops on failure. Default result is text. Set step format=json for read or lines for glob/grep. Use {\"$ref\":\"stepName\",\"path\":[\"items\",0],\"type\":\"string\"} for a prior result in a non-terminal argument. Path and type are optional. For typed output omit return, e.g. \"output\":{\"count\":{\"$ref\":\"cfg\",\"path\":[\"total\"],\"type\":\"integer\"}}. Use return only to include raw step results. Optional schema validates a step or final output. Use llm with args.prompt, format=json and a schema for a tool-free transformation, or delegate if available. save_as retains a small result in this chat process. Use load with saved names as prior references.",
-            json!({"schema":{"type":"object"},"save_as":s,"load":{"type":"array","items":s},"steps":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"as":s,"tool":s,"schema":{"type":"object"},"format":{"type":"string","enum":["text","json","lines"]},"args":{"type":"object"}},"required":["as","tool","args"],"additionalProperties":false}},"return":{"type":"array","items":s},"output":{"type":"object","additionalProperties":{"type":"object","properties":{"$ref":s,"path":{"type":"array","items":{"type":["string","integer"]}},"type":s},"required":["$ref"],"additionalProperties":false}}}),
-            &["steps"],
+            "Choose one of code (plain JavaScript) or steps. For JavaScript: await tools.read({path:'data.json',format:'json'}), search({query}) or tools[server][name](args). Use return or a last expression. Bun.file, Bun.write, Bun.Glob and approved fetch use Waja permissions. REPL state lasts until reset or chat end. For isolated read-only JS jobs use background:true or timeout in ms, then wait({id}). For steps: run 1-8 ordered named steps, each gated. Allowed tools: read, glob, grep, write, edit, patch, read_output, terminal. Stops on failure. Default result is text. Set step format=json for read or lines for glob/grep. Use {\"$ref\":\"stepName\",\"path\":[\"items\",0],\"type\":\"string\"} for a prior result in a non-terminal argument. Path and type are optional. For typed output omit return, e.g. \"output\":{\"count\":{\"$ref\":\"cfg\",\"path\":[\"total\"],\"type\":\"integer\"}}. Use return only to include raw step results. Optional schema validates a step or final output. Use llm with args.prompt, format=json and a schema for a tool-free transformation, or delegate if available. save_as retains a small result in this chat process. Use load with saved names as prior references.",
+            json!({"code":s,"script":s,"schemaDraft":s,"externalSchemas":{"type":"object"},"validateFormats":{"type":"boolean"},"background":{"type":"boolean"},"timeout":n,"inputs":{"type":"object"},"reset":{"type":"boolean"},"schema":{},"save_as":s,"load":{"type":"array","items":s},"steps":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"as":s,"tool":s,"schema":{"description":"JSON schema for this step, object or boolean"},"format":{"type":"string","enum":["text","json","lines"]},"args":{"type":"object"}},"required":["as","tool","args"],"additionalProperties":false}},"return":{"type":"array","items":s},"output":{"type":"object","additionalProperties":{"type":"object","properties":{"$ref":s,"path":{"type":"array","items":{"type":["string","integer"]}},"type":s},"required":["$ref"],"additionalProperties":false}}}),
+            &[],
             |app, args| Box::pin(execute::run(app, args)),
         ),
     ]

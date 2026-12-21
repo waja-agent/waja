@@ -9,6 +9,7 @@ pub mod goal;
 pub mod jobs;
 pub(crate) mod profile;
 pub mod roles;
+mod structured;
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -498,6 +499,7 @@ async fn join_inputs(app: &App, calls: bool) -> Result<bool> {
 async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
     let mut cuts = 0;
     let mut retry_overflow = false;
+    let mut format = structured::Format::current(app)?;
     loop {
         if goal.is_some() {
             goal::Goal::check(app)?;
@@ -509,7 +511,10 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             return Err(error);
         }
         let mut budget = compaction::Budget::new(app, &mut schemas).await;
-        let guidance = budget.guidance(app, &schemas)?;
+        let mut guidance = budget.guidance(app, &schemas)?;
+        if let Some(format) = &format {
+            format.prepare(&mut schemas, &mut guidance);
+        }
         let reminder = goal.as_ref().map(|g| g.reminder(app)).transpose()?;
         budget.reserve(guidance.len() + reminder.as_ref().map_or(0, String::len));
         let reduced = budget.prepare(app, retry_overflow).await?;
@@ -521,7 +526,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         let failure = Failure::default();
         // A goal may reject a draft or need another round. Never stream a
         // candidate as though it were the verified final answer.
-        let sink: TextSink = if goal.is_some() {
+        let sink: TextSink = if goal.is_some() || format.is_some() {
             Rc::new(|_| {})
         } else {
             let (app, said, failure) = (app.rc(), said.clone(), failure.clone());
@@ -537,7 +542,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             None => asked,
         };
         let arrived = std::mem::take(&mut *said.borrow_mut());
-        let answer = match asked {
+        let mut answer = match asked {
             Ok(answer) => answer,
             Err(error)
                 if !reduced
@@ -567,10 +572,15 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         let usage = llm::usage(app);
         budget.observe(app, &usage);
         count(app, usage)?;
-        let calls = match answer.get("tool_calls") {
+        let mut calls = match answer.get("tool_calls") {
             Some(Value::Array(calls)) => calls.clone(),
             _ => Vec::new(),
         };
+        if let Some(format) = &mut format
+            && !format.accept(&mut answer, &mut calls)?
+        {
+            continue;
+        }
         if let Some(goal) = &mut goal {
             goal::Goal::check(app)?;
             if calls.is_empty() {

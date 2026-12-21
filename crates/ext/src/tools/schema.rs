@@ -1,103 +1,88 @@
-//! Bounded JSON Schema subset. Unknown constraints fail before the program runs.
+//! Offline JSON Schema. No network or file resolver is linked into the validator.
+use jsonschema::{PatternOptions, Validator};
 use serde_json::Value;
 use waja_util::{Error, Result};
-fn invalid() -> Error {
-    Error::Runtime("Invalid or unsupported result schema".into())
+
+struct Bundled(Value);
+
+impl jsonschema::Retrieve for Bundled {
+    fn retrieve(
+        &self,
+        uri: &jsonschema::Uri<String>,
+    ) -> std::result::Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+        self.0
+            .get(uri.as_str())
+            .cloned()
+            .ok_or_else(|| "Reference not bundled".into())
+    }
+}
+
+pub(crate) fn compile(schema: &Value) -> Result<Validator> {
+    configured(schema, &Value::Null)
+}
+
+pub(crate) fn configured(schema: &Value, options: &Value) -> Result<Validator> {
+    if schema.to_string().len() > 256 * 1024 {
+        return Err(Error::Runtime("JSON schema exceeds 256 KiB".into()));
+    }
+    let mut builder = jsonschema::options();
+    // A document's own meta-schema can select a different vocabulary from
+    // its parent draft. A default dialect must not override that choice.
+    if let Some(version) = options.get("schemaDraft")
+        && schema.get("$schema").is_none()
+    {
+        use jsonschema::Draft;
+        builder = builder.with_draft(match version.as_str() {
+            Some("4" | "draft-04") => Draft::Draft4,
+            Some("6" | "draft-06") => Draft::Draft6,
+            Some("7" | "draft-07") => Draft::Draft7,
+            Some("2019" | "2019-09") => Draft::Draft201909,
+            Some("2020" | "2020-12") => Draft::Draft202012,
+            _ => return Err(Error::Runtime("Unknown schemaDraft".into())),
+        });
+    }
+    if let Some(flag) = options.get("validateFormats") {
+        builder = builder.should_validate_formats(
+            flag.as_bool()
+                .ok_or_else(|| Error::Runtime("Expected boolean validateFormats".into()))?,
+        );
+    }
+    if let Some(resources) = options.get("externalSchemas") {
+        if !resources.is_object() || resources.to_string().len() > 1024 * 1024 {
+            return Err(Error::Runtime("Expected a map of schema URIs up to 1 MiB".into()));
+        }
+        builder = builder.with_retriever(Bundled(resources.clone()));
+    }
+    builder
+        .with_pattern_options(
+            PatternOptions::fancy_regex()
+                .backtrack_limit(100_000)
+                .size_limit(2_000_000),
+        )
+        .build(schema)
+        .map_err(|e| {
+            Error::Runtime(format!(
+                "Invalid JSON schema at {}. Use bundled references.",
+                e.instance_path()
+            ))
+        })
+}
+
+pub(crate) fn validate(rule: &Validator, value: &Value) -> Result<()> {
+    // Don't include the rejected value in the diagnostic. It can contain a private tool result.
+    rule.validate(value).map_err(|e| {
+        Error::Runtime(format!(
+            "Result violates JSON schema at {} (rule {})",
+            e.instance_path(),
+            e.schema_path()
+        ))
+    })
 }
 
 pub(super) fn check(schema: &Value, value: Option<&Value>) -> Result<()> {
-    if schema.to_string().len() > 16384 {
-        return Err(invalid());
-    }
-    visit(schema, value, 0)
-}
-fn visit(schema: &Value, value: Option<&Value>, depth: usize) -> Result<()> {
-    if depth > 12 {
-        return Err(invalid());
-    }
-    let fields = schema.as_object().ok_or_else(invalid)?;
-    for (key, rule) in fields {
-        let ok = match key.as_str() {
-            "title" | "description" if rule.is_string() => true,
-            "type" => {
-                let kind = rule.as_str().ok_or_else(invalid)?;
-                if !matches!(
-                    kind,
-                    "object" | "array" | "number" | "integer" | "string" | "boolean" | "null"
-                ) {
-                    return Err(invalid());
-                }
-                value.is_none_or(|v| match kind {
-                    "object" => v.is_object(),
-                    "array" => v.is_array(),
-                    "integer" => v.is_u64() || v.is_i64(),
-                    "number" => v.is_number(),
-                    "boolean" => v.is_boolean(),
-                    "string" => v.is_string(),
-                    _ => v.is_null(),
-                })
-            }
-            "properties" => {
-                for (name, sub) in rule.as_object().ok_or_else(invalid)? {
-                    visit(sub, value.and_then(|v| v.get(name)), depth + 1)?;
-                }
-                true
-            }
-            "required" => {
-                let names = rule.as_array().ok_or_else(invalid)?;
-                if names.iter().any(|n| !n.is_string()) {
-                    return Err(invalid());
-                }
-                value
-                    .and_then(Value::as_object)
-                    .is_none_or(|obj| names.iter().all(|n| obj.contains_key(n.as_str().unwrap())))
-            }
-            "additionalProperties" if rule.is_boolean() => {
-                rule == true
-                    || value
-                        .and_then(Value::as_object)
-                        .is_none_or(|obj| obj.keys().all(|k| schema["properties"].get(k).is_some()))
-            }
-            "enum" if rule.as_array().is_some_and(|a| !a.is_empty()) => {
-                value.is_none_or(|v| rule.as_array().unwrap().contains(v))
-            }
-            "const" => value.is_none_or(|v| v == rule),
-            "items" => {
-                if let Some(items) = value.and_then(Value::as_array) {
-                    for item in items {
-                        visit(rule, Some(item), depth + 1)?
-                    }
-                } else {
-                    visit(rule, None, depth + 1)?
-                }
-                true
-            }
-            "minimum" | "maximum" => {
-                let bound = rule.as_f64().ok_or_else(invalid)?;
-                value
-                    .and_then(Value::as_f64)
-                    .is_none_or(|n| if key == "minimum" { n >= bound } else { n <= bound })
-            }
-            "minItems" | "maxItems" | "minLength" | "maxLength" => {
-                let bound = rule.as_u64().ok_or_else(invalid)?;
-                let len = if key.ends_with("Items") {
-                    value.and_then(Value::as_array).map(Vec::len)
-                } else {
-                    value.and_then(Value::as_str).map(|s| s.chars().count())
-                };
-                len.is_none_or(|n| {
-                    if key.starts_with("min") {
-                        n as u64 >= bound
-                    } else {
-                        n as u64 <= bound
-                    }
-                })
-            }
-            _ => return Err(invalid()),
-        };
-        if !ok {
-            return Err(Error::Runtime(format!("Result violates schema constraint {key}")));
-        }
+    let validator = compile(schema)?;
+    if let Some(value) = value {
+        validate(&validator, value)?;
     }
     Ok(())
 }

@@ -519,7 +519,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     let assessment = if tool != "terminal" && tools::native(app, tool)? {
         match tool.as_str() {
             // A Code Mode envelope has no authority. Its children are gated individually.
-            "execute" => return Ok(()),
+            "execute" | "wait" => return Ok(()),
             // Only the built-ins may use their own note and snapshot checks directly in Auto.
             "memory" | "revert" if automatic => return Ok(()),
             "skill" | "reference" | "review_diff" if approve == Approve::Changes => None,

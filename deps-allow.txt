@@ -10,3 +10,5 @@ unicode-width
 regex-lite
 sha2
 getrandom
+jsonschema
+rquickjs

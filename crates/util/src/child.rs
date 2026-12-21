@@ -3,7 +3,7 @@ use crate::{Error, Result};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdout, Command};
 
 pub struct Pipe {
@@ -32,6 +32,16 @@ impl Pipe {
         input.write_all(line.as_bytes()).await?;
         input.write_all(b"\n").await?;
         Ok(())
+    }
+
+    /// For dedicated JSON-RPC pipes. Discard the pipe after an incomplete or oversized frame.
+    pub async fn frame(&mut self, limit: usize) -> Result<String> {
+        let mut text = String::new();
+        self.lines.get_mut().take(limit as u64 + 1).read_line(&mut text).await?;
+        if text.len() > limit || !text.ends_with('\n') {
+            return Err(Error::Runtime("Invalid or incomplete subprocess frame".into()));
+        }
+        Ok(text)
     }
 
     pub async fn read(&mut self) -> Result<String> {

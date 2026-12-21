@@ -132,13 +132,29 @@ fn resolve(spec: &Value, results: &Settings) -> Result<Value> {
     Ok(result.clone())
 }
 
-pub(super) async fn run(app: &App, args: Settings) -> Result<ToolResult> {
+pub(super) async fn run(app: &App, mut args: Settings) -> Result<ToolResult> {
+    if args.contains_key("code") || args.contains_key("script") {
+        return super::javascript::run(app, args).await;
+    }
+    let mut options = json!({});
+    for key in ["externalSchemas", "validateFormats", "schemaDraft"] {
+        if let Some(v) = args.remove(key) {
+            options[key] = v
+        }
+    }
+    let check = |rule: &Value, value: Option<&Value>| -> Result<()> {
+        let compiled = super::schema::configured(rule, &options)?;
+        if let Some(v) = value {
+            super::schema::validate(&compiled, v)?
+        }
+        Ok(())
+    };
     let mut program: Program = serde_json::from_value(Value::Object(args))?;
     if !(1..=8).contains(&program.steps.len()) {
         return Err(invalid());
     }
     if let Some(schema) = &program.schema {
-        super::schema::check(schema, None)?;
+        check(schema, None)?;
     }
     let mut names = HashSet::new();
     let mut results = Settings::new();
@@ -175,7 +191,7 @@ pub(super) async fn run(app: &App, args: Settings) -> Result<ToolResult> {
             step.schema = Some(schema);
         }
         if let Some(schema) = &step.schema {
-            super::schema::check(schema, None)?;
+            check(schema, None)?;
         }
         if step.tool == "llm" && (step.schema.is_none() || step.format != Format::Json) {
             return Err(invalid());
@@ -268,16 +284,32 @@ pub(super) async fn run(app: &App, args: Settings) -> Result<ToolResult> {
             Format::Lines => json!(text.lines().collect::<Vec<_>>()),
         };
         if let Some(schema) = &step.schema {
-            super::schema::check(schema, Some(&value))?;
+            check(schema, Some(&value))?;
         }
         let name = step.name;
         results.insert(name.clone(), value);
+        // Keep the root in scope for local refs and cross-property constraints.
+        if let (Some(output), Some(schema)) = (&program.output, &program.schema)
+            && program.returns.is_none()
+            && output
+                .values()
+                .all(|v| reference(v).is_some_and(|k| results.contains_key(k)))
+        {
+            let projected = output
+                .iter()
+                .map(|(k, v)| Ok((k.clone(), resolve(v, &results)?)))
+                .collect::<Result<Settings>>()?;
+            check(schema, Some(&Value::Object(projected)))?;
+        }
         // Validate projections at their source before any later side effects.
         if let Some(output) = &program.output {
             for (field, spec) in output.iter().filter(|(_, v)| reference(v) == Some(&name)) {
                 let projected = resolve(spec, &results)?;
-                if let Some(rule) = program.schema.as_ref().and_then(|v| v["properties"].get(field)) {
-                    super::schema::check(rule, Some(&projected))?;
+                if let Some(schema) = &program.schema
+                    && let Some(rule) = schema["properties"].get(field)
+                    && !rule.to_string().contains("$ref")
+                {
+                    check(rule, Some(&projected))?;
                 }
             }
         }
@@ -300,7 +332,7 @@ pub(super) async fn run(app: &App, args: Settings) -> Result<ToolResult> {
         }
     }
     if let Some(schema) = &program.schema {
-        super::schema::check(schema, Some(&final_value))?;
+        check(schema, Some(&final_value))?;
     }
     let text = final_value.to_string();
     if let Some(name) = program.save_as {

@@ -25,6 +25,8 @@ codegen-units = 1
 strip = true
 
 [workspace.dependencies]
+jsonschema = { version = "0.67.0", default-features = false, features = ["idna"] }
+rquickjs = "0.15.0"
 futures-util = "0.3.34"
 getrandom = "0.4.4"
 libc = "0.2"

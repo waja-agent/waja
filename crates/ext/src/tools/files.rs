@@ -97,6 +97,13 @@ pub(super) fn read(app: &App, args: &Settings) -> Result<ToolResult> {
     let text = existing(&path)?;
     let json = match args.get("format").and_then(Value::as_str) {
         None | Some("text") => false,
+        Some("raw")
+            if super::EXECUTE_STEP
+                .try_with(|s| s["name"] == "javascript")
+                .unwrap_or(false) =>
+        {
+            true
+        }
         Some("json") if !args.contains_key("offset") && !args.contains_key("limit") => {
             serde_json::from_str::<Value>(&text)?;
             true
