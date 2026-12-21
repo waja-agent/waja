@@ -306,7 +306,7 @@ Denying a prompt also refuses identical retries in that task, including simultan
 
 For inline Python edits, Waja recognizes a standalone, quoted here-document run from the project root, optionally preceded by `cd` to that root. It checks literal filenames in `open()` calls and a small set of text operations. Auto submits each recognized edit to the classifier and can also check a single quoted `python3 -c` text edit. Run verification in a separate call. Full access covers both forms of recognized local text edits, whether selected before sending or confirmed during an Auto task. In Manual and Accept edits, the first matching here-document requires a decision. Select **Allow for this task** on that card to include subsequent matching here-documents in the same task. Ordinary task approvals alone do not grant this access. Always ask, custom shell rules, ambiguous scripts and protected operations keep their separate checks. Only approve scripts you trust. Python runs with your account’s permissions.
 
-Interactive Auto asks for one-time approval when a model saves or forgets a memory or restores a snapshot. The card shows the note scope or the files to restore and remove. Listing notes or snapshots remains read-only. Plan, Don’t ask and unattended Auto refuse those changes without opening a card.
+Auto runs the built-in `memory` and `revert` tools directly, including with **Run without prompts**. Saving or forgetting project and global notes and restoring a snapshot require no approval or model permission check. Waja still checks the workspace and refuses to overwrite later file changes. **Always ask** takes precedence. Manual requests one-time approval for changes. Plan and Don’t ask refuse changes.
 
 #### Commands that need a separate decision
 

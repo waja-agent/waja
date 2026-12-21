@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 use waja_protocol::Permissions;
 
 fn manual(app: &App) {
@@ -199,7 +200,77 @@ fn concurrent_duplicates_wait_for_the_refusal_without_delaying_other_questions()
 }
 
 #[test]
-fn interactive_auto_asks_once_per_memory_change_or_restore_and_honors_refusals() {
+fn auto_runs_native_memory_and_revert_without_asking_or_classifying() {
+    for unattended in [false, true] {
+        let t = begin(vec![], Some(answering));
+        let app = &t.app;
+        run(async {
+            let path = app.cwd().join("draft.txt");
+            fs::write(&path, "before").unwrap();
+            let edited = tools::invoke(
+                app,
+                "edit",
+                object(json!({"path":"draft.txt","old_text":"before","new_text":"after"})),
+            )
+            .await
+            .unwrap();
+            let id = edited.text.split_once("Snapshot ").unwrap().1;
+            gate::configure(
+                app,
+                Permissions::read(&json!({"defaultMode":"auto","permissions":{"denyInsteadOfPrompting":unattended}})),
+            );
+            for scope in ["project", "global"] {
+                let memory = |action: &str| {
+                    tools::invoke(
+                        app,
+                        "memory",
+                        object(json!({"action":action,"scope":scope,"key":"color","value":"jade"})),
+                    )
+                };
+                assert_eq!(memory("set").await.unwrap().ok, Some(true));
+                assert!(memory("list").await.unwrap().text.contains("jade"));
+                assert_eq!(memory("forget").await.unwrap().ok, Some(true));
+                assert!(!memory("list").await.unwrap().text.contains("jade"));
+            }
+            assert!(
+                tools::invoke(app, "revert", Settings::new())
+                    .await
+                    .unwrap()
+                    .text
+                    .contains(id)
+            );
+            let restore = || tools::invoke(app, "revert", object(json!({"id":id})));
+            assert_eq!(restore().await.unwrap().ok, Some(true));
+            assert_eq!(fs::read_to_string(&path).unwrap(), "before");
+            fs::write(&path, "user change").unwrap();
+            assert!(matches!(restore().await, Err(Error::Runtime(m)) if m.contains("Refusing")));
+            assert_eq!(fs::read_to_string(&path).unwrap(), "user change");
+            assert!(asked(&t).is_empty());
+            assert!(t.model.requests().is_empty());
+        });
+    }
+}
+
+#[test]
+fn auto_does_not_grant_extensions_that_replace_memory_or_revert() {
+    fn replacements(setup: &mut Setup) -> Result<()> {
+        tools::register(setup, |_| Ok(tool("memory", browse)));
+        tools::register(setup, |_| Ok(tool("revert", browse)));
+        answering(setup)
+    }
+
+    let t = begin(vec![], Some(replacements));
+    gate::configure(&t.app, Permissions::default());
+    run(async {
+        for name in ["memory", "revert"] {
+            let result = tools::invoke(&t.app, name, Settings::new()).await.unwrap();
+            assert!(matches!(result.prevented, Some(tools::Prevention::Skipped)));
+        }
+    });
+}
+
+#[test]
+fn manual_asks_once_per_memory_change_or_restore_and_honors_refusals() {
     let t = begin(vec![], Some(answering));
     let app = &t.app;
     run(async {
@@ -207,7 +278,7 @@ fn interactive_auto_asks_once_per_memory_change_or_restore_and_honors_refusals()
             .await
             .unwrap();
         let id = created.text.split_once("Snapshot ").unwrap().1;
-        gate::configure(app, Permissions::read(&json!({"defaultMode":"auto"})));
+        manual(app);
         answers(&t, &[Allow::Turn, Allow::No, Allow::Once]);
         let memory = |action: &str| {
             tools::invoke(
@@ -245,9 +316,9 @@ fn interactive_auto_asks_once_per_memory_change_or_restore_and_honors_refusals()
 }
 
 #[test]
-fn unattended_and_read_only_modes_never_prompt_for_notes_or_restore_files() {
+fn restricted_modes_never_prompt_for_notes_or_restore_files() {
     for policy in [
-        json!({"defaultMode":"auto","permissions":{"denyInsteadOfPrompting":true}}),
+        json!({"defaultMode":"auto","permissions":{"alwaysAsk":true,"denyInsteadOfPrompting":true}}),
         json!({"defaultMode":"dontAsk"}),
         json!({"defaultMode":"plan"}),
     ] {

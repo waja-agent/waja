@@ -296,7 +296,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             if !p.always_ask {
                 let policy = match p.mode {
                     _ if p.unrestricted() => "The user authorized unattended commands and file access in this profile, including outside the project. Complete the requested work without asking for approval. This does not authorize unrelated actions. Respect OS protections and report actual errors. An inspection is read-only unless the user requests changes.",
-                    PermissionMode::Auto => "Auto checks each call against the task. If a step is blocked or skipped, it did not run. Continue with permitted work without asking for a mode change.",
+                    PermissionMode::Auto => "Auto runs requested memory changes and snapshot restores directly. Use memory and revert without asking for confirmation. If a step is blocked or skipped, it did not run. Continue with permitted work without asking for a mode change.",
                     PermissionMode::Bypass => "Full access covers ordinary work in scope. Prefer read-only tools for inspection. Avoid unrelated external paths, sensitive data, destructive changes and opaque scripts. Do not ask the user to approve routine work.",
                     PermissionMode::Manual => "Use known local reads first. Present only necessary changes through the permission system.",
                     PermissionMode::AcceptEdits => "Use simple local edits with literal paths inside working folders. Keep unrelated operations separate.",
@@ -496,10 +496,16 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     if unrestricted {
         return Ok(());
     }
-    // A Code Mode envelope has no authority. Its children are gated individually.
+    let automatic = permissions
+        .as_ref()
+        .is_some_and(|p| p.mode == PermissionMode::Auto && !p.always_ask)
+        && !required;
     let assessment = if tool != "terminal" && tools::native(app, tool)? {
         match tool.as_str() {
+            // A Code Mode envelope has no authority. Its children are gated individually.
             "execute" => return Ok(()),
+            // Only the built-ins may use their own note and snapshot checks directly in Auto.
+            "memory" | "revert" if automatic => return Ok(()),
             "memory" if args.get("action").and_then(|v| v.as_str()) != Some("list") => Some(Reason::Critical),
             "revert" if args.contains_key("id") => Some(Reason::Critical),
             "patch"
@@ -578,14 +584,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     if permissions.is_none() && state.allowed.get() && !matches!(reason, Reason::Secret | Reason::Critical) {
         return Ok(());
     }
-    // Changing persistent notes and restoring a snapshot need a one-call decision.
-    // In interactive Auto use the normal permission card, never the model classifier.
     let review = reason == Reason::Critical && matches!(tool.as_str(), "memory" | "revert");
-    let automatic = permissions
-        .as_ref()
-        .is_some_and(|p| p.mode == PermissionMode::Auto && !p.always_ask)
-        && !required
-        && !review;
     let active_mode = || {
         if automatic && !state.turn_access.get() {
             "Auto"
