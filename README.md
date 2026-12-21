@@ -46,7 +46,9 @@ ui/scripts/bundle.sh
 open ui/target/Waja.app
 ```
 
-The build generates the icons for Waja and Waja Control from [Waja.svg](ui/apps/desktop/icons/Waja.svg) on a white background. To use [Waja-transparent.svg](ui/apps/desktop/icons/Waja-transparent.svg), run `WAJA_ICON_BACKGROUND=transparent ui/scripts/bundle.sh`. The same setting works with `ui/scripts/dmg.sh`.
+Build the app icons with Xcode 26 or later. The screens, menu bar and [Icon Composer project](ui/icons/icon.icon) share [Mark.svg](ui/icons/icon.icon/Assets/Mark.svg). macOS selects the icon appearance for Waja and Waja Control. The bundle includes a static ICNS for older systems. Set `WAJA_ICON_BACKGROUND=transparent` when running `ui/scripts/bundle.sh` or `ui/scripts/dmg.sh` to give that fallback a transparent background.
+
+After editing the mark, run `ui/scripts/export-icons.sh` to refresh [Waja.svg](ui/apps/desktop/icons/Waja.svg) and [Waja-transparent.svg](ui/apps/desktop/icons/Waja-transparent.svg). Both follow the browser’s light or dark colour scheme.
 
 To package the app in a compressed disk image, run `ui/scripts/dmg.sh` from the repository root. It builds a separate copy, verifies the image and writes the DMG and its SHA-256 checksum to `ui/target/release/`. Packaging uses Python 3 to collect dependency notices.
 
@@ -273,7 +275,7 @@ The demo plays a sample conversation locally. It cannot run commands or connect 
 cd ui
 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked -p waja-web --target wasm32-unknown-unknown
 wasm-bindgen --target web --out-dir target/web --out-name app target/wasm32-unknown-unknown/debug/waja_web.wasm
-cp apps/web/index.html target/web/
+cp apps/web/index.html apps/desktop/icons/Waja.svg target/web/
 python3 -m http.server 8080 --bind 127.0.0.1 --directory target/web
 ```
 

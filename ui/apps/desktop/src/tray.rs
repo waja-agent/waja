@@ -42,49 +42,9 @@ pub(crate) fn local_menu(lang: waja_app::language::Language) -> Vec<TrayItem> {
     ]
 }
 
-/// The same sign as `parts::mark` in the window: something said, with the letter cut out of it. How many
-/// pixels a side has, two for each point, and their colours.
+/// A 16-point template at Retina resolution. macOS supplies the menu bar colour.
 pub fn sign() -> (usize, Vec<u8>) {
-    const SIDE: usize = 36;
-    /// How finely an edge is drawn.
-    const FINE: usize = 4;
-    let letter = letter();
-    let mut pixels = Vec::with_capacity(SIDE * SIDE * 4);
-    for pixel in 0..SIDE * SIDE {
-        let inked = (0..FINE * FINE).filter(|part| {
-            let at = |pixel: usize, part: usize| {
-                (pixel as f32 + (part as f32 + 0.5) / FINE as f32) * 24.0 / SIDE as f32 // as wide as the drawing
-            };
-            let (x, y) = (at(pixel % SIDE, part % FINE), at(pixel / SIDE, part / FINE));
-            said(x, y) && !letter.iter().any(|(a, b)| (x - a).hypot(y - b) < 1.3)
-        });
-        pixels.extend([0, 0, 0, (inked.count() * 255 / (FINE * FINE)) as u8]);
-    }
-    (SIDE, pixels)
-}
-
-/// A circle that has a corner at its lower left, with a little room around it.
-fn said(x: f32, y: f32) -> bool {
-    let (x, y) = (12.0 - x, y - 12.0);
-    let corner = (0.0..10.5).contains(&x) && (0.0..10.5).contains(&y);
-    x.hypot(y) < 10.5 || (corner && (x < 7.5 || y < 7.5 || (x - 7.5).hypot(y - 7.5) < 3.0))
-}
-
-/// Points along the middle of the line of the letter, as `parts::mark` draws it.
-fn letter() -> Vec<(f32, f32)> {
-    let curves = [
-        [(7.4, 9.0), (8.2, 7.1), (9.9, 6.0), (12.0, 6.0)],
-        [(12.0, 6.0), (15.1, 6.0), (17.0, 8.4), (17.0, 12.0)],
-        [(17.0, 12.0), (17.0, 15.6), (15.1, 18.0), (12.0, 18.0)],
-        [(12.0, 18.0), (11.7, 18.0), (11.3, 18.0), (11.0, 18.0)],
-    ];
-    let points = curves
-        .iter()
-        .flat_map(|curve| (0..=16).map(move |n| (curve, n as f32 / 16.0)));
-    let along = |[a, b, c, d]: [f32; 4], t: f32| {
-        let s = 1.0 - t;
-        a * s * s * s + 3.0 * b * s * s * t + 3.0 * c * s * t * t + d * t * t * t
-    };
-    let points = points.map(|(curve, t)| (along(curve.map(|p| p.0), t), along(curve.map(|p| p.1), t)));
-    points.collect()
+    let (side, _, pixels) = rune::image::svg_rgba(waja_app::views::parts::MARK.body.as_bytes(), 32)
+        .expect("the embedded Waja mark must be a valid SVG");
+    (side as usize, pixels)
 }

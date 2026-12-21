@@ -1,0 +1,22 @@
+{
+  "fill-specializations" : [
+    { "value" : { "solid" : "extended-srgb:1.00000,1.00000,1.00000,1.00000" } },
+    { "appearance" : "dark", "value" : { "solid" : "extended-srgb:0.06275,0.06275,0.06275,1.00000" } }
+  ],
+  "groups" : [{
+    "layers" : [{
+      "image-name" : "Mark.svg",
+      "position" : { "scale" : 0.6875, "translation-in-points" : [0, 0] },
+      "name" : "Waja",
+      "glass" : false,
+      "fill-specializations" : [
+        { "value" : { "solid" : "extended-srgb:0.10588,0.08235,0.12549,1.00000" } },
+        { "appearance" : "dark", "value" : { "solid" : "extended-srgb:0.89412,0.89412,0.89412,1.00000" } }
+      ]
+    }],
+    "shadow" : { "kind" : "neutral", "opacity" : 0 },
+    "specular" : false,
+    "translucency" : { "enabled" : false, "value" : 0 }
+  }],
+  "supported-platforms" : { "squares" : ["macOS"] }
+}

@@ -4,6 +4,7 @@
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleExecutable</key><string>Waja</string>
 <key>CFBundleIconFile</key><string>icon</string>
+<key>CFBundleIconName</key><string>icon</string>
 <key>CFBundleIdentifier</key><string>app.waja.mac</string>
 <key>CFBundleName</key><string>Waja</string>
 <key>CFBundlePackageType</key><string>APPL</string>

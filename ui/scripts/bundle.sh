@@ -16,9 +16,9 @@ if [ "$#" -gt 0 ]; then
     fi
 fi
 sign="${WAJA_SIGN:--}"
-case "${WAJA_ICON_BACKGROUND:-white}" in
-    white) icon=apps/desktop/icons/Waja.svg ;;
-    transparent) icon=apps/desktop/icons/Waja-transparent.svg ;;
+background="${WAJA_ICON_BACKGROUND:-white}"
+case "$background" in
+    white|transparent) ;;
     *) echo "WAJA_ICON_BACKGROUND must be white or transparent" >&2; exit 1 ;;
 esac
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
@@ -34,14 +34,20 @@ cargo build --locked --release -p waja-speech --target-dir target
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# Render the SVG at each macOS icon size. Keep all rasters in the temporary iconset.
-icons="$work/icon.iconset"
-mkdir "$icons"
-for size in 16 32 128 256 512; do
-    sips -s format png -z "$size" "$size" "$icon" --out "$icons/icon_${size}x${size}.png" >/dev/null
-    sips -s format png -z "$((size * 2))" "$((size * 2))" "$icon" --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$icons" -o "$work/icon.icns"
+# Icon Composer supplies the light and dark vector layers and a legacy ICNS.
+xcrun actool icons/icon.icon --compile "$work" --platform macosx --minimum-deployment-target 15.0 \
+    --app-icon icon --output-partial-info-plist "$work/icon.plist" --output-format human-readable-text
+if [ "$background" = transparent ]; then
+    # Only the legacy ICNS permits a transparent plate. The system owns the modern one.
+    scripts/export-icons.sh "$work"
+    icons="$work/icon.iconset"
+    mkdir "$icons"
+    for size in 16 32 128 256 512; do
+        sips -s format png -z "$size" "$size" "$work/Waja-transparent.svg" --out "$icons/icon_${size}x${size}.png" >/dev/null
+        sips -s format png -z "$((size * 2))" "$((size * 2))" "$work/Waja-transparent.svg" --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$icons" -o "$work/icon.icns"
+fi
 
 xcrun swiftc -whole-module-optimization -parse-as-library -target arm64-apple-macos15.0 -swift-version 5 -warnings-as-errors -O \
     apps/desktop/Control/*.swift -o "$work/waja-control"
@@ -52,7 +58,7 @@ sed "s/@VERSION@/$version/g" apps/desktop/Info.plist >"$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 control="$app/Contents/Helpers/Waja Control.app"
 mkdir -p "$control/Contents/MacOS" "$control/Contents/Resources"
-cp "$work/icon.icns" "$control/Contents/Resources/icon.icns"
+cp "$work/icon.icns" "$work/Assets.car" "$control/Contents/Resources/"
 sed "s/@VERSION@/$version/g" apps/desktop/Control/Info.plist >"$control/Contents/Info.plist"
 plutil -lint "$control/Contents/Info.plist" >/dev/null
 mkdir -p "$app/Contents/Resources/th.lproj" "$control/Contents/Resources/th.lproj"
@@ -62,7 +68,7 @@ cp "$work/waja-control" "$control/Contents/MacOS/"
 cp target/release/waja-speech "$app/Contents/Helpers/waja-speech"
 cp target/release/Waja "$app/Contents/MacOS/Waja"
 cp "$root/target/release/waja" "$app/Contents/Helpers/waja"
-cp "$work/icon.icns" "$app/Contents/Resources/icon.icns"
+cp "$work/icon.icns" "$work/Assets.car" "$app/Contents/Resources/"
 licenses="$app/Contents/Resources/Licenses"
 mkdir -p "$licenses"
 cp "$root/LICENSE" "$licenses/Waja.txt"

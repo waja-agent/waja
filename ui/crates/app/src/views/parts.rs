@@ -256,22 +256,12 @@ impl Button<'_> {
     }
 }
 
-/// The sign of Waja, where it has to be seen who works: ว as in วาจา, in the shape of something
-/// said. Agents get a letter, a shape and a colour of their own later.
+/// The same cutout is used by Icon Composer, the menu bar and every screen.
+pub static MARK: Icon = Icon::svg("waja-mark", include_str!("../../../../icons/icon.icon/Assets/Mark.svg"));
+
+/// ว as in วาจา. The ground shows through the letter in either theme.
 pub fn mark(on: &Ground, size: f32) -> El {
-    static LETTER: Icon = Icon {
-        name: "waja-mark",
-        view: 24.0,
-        body: r#"<path d="M7.400 9C8.200 7.100 9.900 6 12 6c3.100 0 5 2.400 5 6s-1.900 6-5 6h-1" fill="none" stroke="currentColor" stroke-width="2.600" stroke-linecap="round"/>"#,
-    };
-    let round = size / 2.0;
-    el().role("image")
-        .label(words::TITLE)
-        .size(size, size)
-        .center()
-        .corners([round, round, round, size * 0.14])
-        .fill(on.ink)
-        .child(rune::icon(&LETTER, size).color(on.paper).a11y_hidden())
+    rune::icon(&MARK, size).color(on.ink).role("image").label(words::TITLE)
 }
 
 /// A card; its ground is [`look::Look::panel`], or [`look::Look::asking`] if it waits for the user.
