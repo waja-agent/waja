@@ -11,7 +11,7 @@ fn view(_: &(), _: &mut Cx<()>) -> El {
         .h_full()
         .center()
         .fill(on.paper)
-        .child(parts::mark(&on, 552.0))
+        .child(parts::mark(&on, 704.0))
 }
 
 fn main() {
