@@ -255,7 +255,6 @@ impl Language {
             words::MESSAGE => "Message",
             words::MESSAGE_HINT => "Message Waja",
             words::MESSAGE_HINT_BUSY => "Add a follow-up",
-            words::SEND_KEYS => "Enter to send, Shift+Enter for a new line",
             words::LOOK_AGAIN => "Refresh",
             words::OLD_SETTINGS => "A running program is keeping this chat on its previous settings.",
             words::RENEW => "Apply settings",

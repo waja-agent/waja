@@ -368,7 +368,6 @@ pub const LINK_NOT_OPENED: &str = "เปิดลิงก์นี้ไม่
 pub const MESSAGE: &str = "ข้อความ";
 pub const MESSAGE_HINT: &str = "พิมพ์ถึง Waja";
 pub const MESSAGE_HINT_BUSY: &str = "บอกเพิ่มได้ระหว่างที่ทำอยู่";
-pub const SEND_KEYS: &str = "Enter ส่ง, Shift+Enter ขึ้นบรรทัดใหม่";
 pub const LOOK_AGAIN: &str = "ดูอีกครั้ง";
 pub const OLD_SETTINGS: &str = "แชทนี้ยังใช้การตั้งค่าเดิม เพราะมีโปรแกรมที่เปิดไว้รันอยู่";
 pub const RENEW: &str = "ใช้ค่าใหม่";

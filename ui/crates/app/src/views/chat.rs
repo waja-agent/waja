@@ -471,7 +471,7 @@ fn most_lines(high: f32) -> usize {
 fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) -> El {
     let lang = look.window.lang;
     let on = &look.window;
-    let foot = |what: El, below: Option<String>| {
+    let foot = |what: El, status: Option<String>| {
         col()
             .key("write")
             .w_full()
@@ -479,23 +479,20 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .pt(10.0)
             .pb(10.0)
             .gap(4.0)
+            .children(status.map(|says| lines(says, on.mute).w_full().px(10.0)))
             .child(what)
-            .child(
-                el().w_full()
-                    .min_h(21.0)
-                    .px(18.0)
-                    .children(below.map(|says| lines(says, on.mute))),
-            )
     };
     if let Some((chat, closed)) = chat.and_then(|chat| Some((chat, s.shell.closed(chat.slot)?))) {
         return foot(shut(&look.panel, chat.slot, closed), None);
     }
     let works = chat.is_some_and(Chat::works);
-    let footer = match chat.filter(|c| c.works()) {
-        Some(c) if c.turn_access_pending() => lang.text(words::ASKS_UPDATING).into(),
-        Some(_) => super::permissions::mode_notice(s, on).unwrap_or_else(|| lang.text(words::QUEUES).into()),
-        None => lang.text(words::SEND_KEYS).into(),
-    };
+    let status = chat.filter(|c| c.works()).map(|c| {
+        if c.turn_access_pending() {
+            lang.text(words::ASKS_UPDATING).into()
+        } else {
+            super::permissions::mode_notice(s, on).unwrap_or_else(|| lang.text(words::QUEUES).into())
+        }
+    });
     let hint = if works {
         lang.text(words::MESSAGE_HINT_BUSY)
     } else {
@@ -587,7 +584,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .children(super::voice::inline(s, on))
             .children(follow_up)
             .child(field);
-        return foot(field, Some(footer));
+        return foot(field, status);
     }
     // The mic, Send and Stop can all be present beside the pickers.
     let tight = width < 400. && s.voice.available && send.is_some() && stop.is_some();
@@ -617,7 +614,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .children(follow_up)
         .child(area.key(FIELD).w_full())
         .child(bar);
-    foot(field, Some(footer))
+    foot(field, status)
 }
 
 /// Where the field would be, why there is none.

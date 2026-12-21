@@ -1364,6 +1364,26 @@ fn a_chat_that_is_picked_with_the_pointer_can_be_typed_to_at_once() {
 }
 
 #[test]
+fn the_composer_has_no_instruction_or_reserved_space_below_it() {
+    let mut w = Window::new(WIDE, vec![]);
+    let check = |w: &Window, send: &str, hint: &str| {
+        assert!(!w.says_it(hint));
+        let write = panel_rect(w, "write");
+        let button = w.rt.find_by_role("button", send).unwrap().rect;
+        assert!(write[1] + write[3] - button[1] - button[3] < 25.);
+    };
+    check(&w, words::SEND, "Enter ส่ง, Shift+Enter ขึ้นบรรทัดใหม่");
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.settle();
+    check(&w, "Send", "Enter to send, Shift+Enter for a new line");
+
+    let (w, _) = Window::working();
+    let status = w.place(words::QUEUES);
+    let field = w.rt.find_by_role("textbox", words::MESSAGE).unwrap().rect;
+    assert!(status[1] + status[3] <= field[1]);
+}
+
+#[test]
 fn a_waiting_message_looks_different_until_it_is_read() {
     let (mut w, slot) = Window::working();
     assert!(!w.says_it(words::QUEUED));
