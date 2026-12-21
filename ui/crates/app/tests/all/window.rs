@@ -4360,3 +4360,87 @@ fn full_access_only_keeps_auto_separate_in_the_chat_menu() {
     assert!(w.has_button("Full access"));
     assert!(!w.rt.state.shell.settings().allow_all_full_access);
 }
+
+#[test]
+fn sidebar_preview_and_mixed_pins_leave_the_current_draft_alone() {
+    let mut w = Window::new(
+        WIDE,
+        vec![
+            item("a", "First", "/work/Alpha", false),
+            item("b", "Second", "/other/Alpha", false),
+        ],
+    );
+    w.types("keep this draft");
+    let hover = |w: &mut Window| {
+        let [x, y, _, _] = w.place("Second");
+        w.rt.pointer_move(x + 5., y + 6.);
+        w.settle();
+    };
+    hover(&mut w);
+    assert!(
+        w.place("/other/Alpha")[0] >= 236.,
+        "preview to the right of the sidebar"
+    );
+    let [x, y, _, _] = w.rt.find_by_role("button", "ปักหมุดแชท · Second").unwrap().rect;
+    w.rt.pointer_move(x + 16., y + 16.);
+    w.settle();
+    w.rt.click("pin-chat-b");
+    w.settle();
+    assert!(w.place("Second")[1] < w.place("โปรเจกต์")[1]);
+    w.rt.click("pin-project-/work/Alpha");
+    w.settle();
+    assert!(w.place("ปักหมุดไว้")[1] < w.place("Alpha")[1]);
+    assert!(w.place("Alpha")[1] < w.place("Second")[1]);
+    assert_eq!(w.rt.state.shell.draft(None), "keep this draft");
+    hover(&mut w);
+    w.rt.click("pin-chat-b");
+    w.settle();
+    w.rt.click("pin-project-/work/Alpha");
+    w.settle();
+    assert!(!w.says_it("ปักหมุดไว้"));
+    assert!(w.place("First")[1] < w.place("Second")[1]);
+}
+
+#[test]
+fn sidebar_project_options_sort_filter_and_collapse() {
+    let mut w = Window::new(
+        WIDE,
+        vec![
+            item("a", "Zebra", "/work/Alpha", false),
+            item("b", "Apple", "/work/Alpha", true),
+        ],
+    );
+    w.button("ตัวเลือกโปรเจกต์");
+    w.press("menuitem", "เรียงแชทตาม");
+    w.press("menuitemradio", words::NAME);
+    assert!(w.place("Apple")[1] < w.place("Zebra")[1]);
+    w.button("ตัวเลือกโปรเจกต์");
+    w.press("menuitem", "กรองตาม");
+    w.press("menuitemradio", words::IN_TERMINAL);
+    assert!(w.says_it("Apple") && !w.says_it("Zebra"));
+    w.button("ตัวเลือกโปรเจกต์");
+    w.press("menuitem", "พับทุกโปรเจกต์");
+    assert!(!w.says_it("Apple"));
+    w.button("ตัวเลือกโปรเจกต์");
+    w.press("menuitem", "ขยายทุกโปรเจกต์");
+    assert!(w.says_it("Apple"));
+}
+
+#[test]
+fn sidebar_close_requires_confirmation_and_chat_menu_can_pin() {
+    let mut w = Window::new(WIDE, vec![item("a", "One", FOLDER, false)]);
+    w.saved("a", &["user x"]);
+    let [x, y, _, _] = w.rt.find_by_role("option", "One").unwrap().rect;
+    w.rt.pointer_move(x + 32., y + 13.);
+    w.settle();
+    w.rt.click("delete-chat-a");
+    w.settle();
+    assert!(w.says_it(words::DELETE_MEANS));
+    w.key(Key::Escape);
+    w.settle();
+    assert!(w.did().is_empty());
+    choose(&mut w, "ปักหมุดแชท");
+    assert!(w.says_it("ปักหมุดไว้"));
+    choose(&mut w, "เลิกปักหมุดแชท");
+    assert!(!w.says_it("ปักหมุดไว้"));
+}

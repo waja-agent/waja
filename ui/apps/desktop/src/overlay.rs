@@ -293,6 +293,7 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
     let app = app
         .with_state(
             Screen::new(shell, home, Some(Box::new(glass)))
+                .with_pins(kept.pins)
                 .desktop(cfg!(target_os = "macos"))
                 .with_browser(
                     cfg!(target_os = "macos")
@@ -503,6 +504,11 @@ pub(crate) fn heard(app: &AppHandle<Screen>, generation: u64, event: serde_json:
 }
 
 impl Host for Glass {
+    fn save_pins(&mut self, pins: &[String]) {
+        self.kept.pins = pins.to_vec();
+        self.keep();
+    }
+
     fn visible_time(&self) -> Option<f64> {
         self.app.is_visible().then(|| self.time())
     }

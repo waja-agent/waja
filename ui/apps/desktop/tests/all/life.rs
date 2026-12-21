@@ -278,6 +278,7 @@ fn the_window_comes_where_it_was_or_in_the_middle_of_the_screen_of_the_island() 
 
 fn kept(folder: &str) -> Kept {
     Kept {
+        pins: vec![],
         settings: Settings {
             language: waja_app::language::Language::Thai,
             folder: folder.into(),
@@ -315,6 +316,7 @@ fn settings_come_back_as_they_were_kept() {
     let path = folder.file("Application Support/Waja/settings.json");
     let mut kept = kept(work.to_str().unwrap());
     kept.settings.compact_at = Some(72);
+    kept.pins = vec!["chat-abc".into(), "project-/work/รายงาน".into()];
     keep::write(&path, &kept).unwrap();
     assert_eq!(keep::read(&path, "/home/me/Waja"), kept);
     let mode = |path: &PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
@@ -746,6 +748,10 @@ fn app(folder: &Folder, window: Option<[f64; 4]>) -> rune::App<waja_app::Screen>
         window,
         ..settings.into()
     };
+    app_with_settings(folder, kept)
+}
+
+fn app_with_settings(folder: &Folder, kept: Kept) -> rune::App<waja_app::Screen> {
     let app = overlay::app(kept, "/waja".into(), "/home/me".into(), clock());
     let files = Files {
         settings: folder.file("settings.json"),
@@ -1068,4 +1074,29 @@ fn run_without_prompts_round_trips_separately_from_a_required_policy() {
         keep::write(&path, &prefs).unwrap();
         assert_eq!(keep::read(&path, "/test"), prefs);
     }
+}
+
+#[test]
+fn sidebar_pin_survives_an_app_restart_and_can_be_removed() {
+    let folder = Folder::new();
+    let settings = folder.file("settings.json");
+    let toggle = json!([
+        {"t": 1.0, "shortcut":"alt+space"},
+        {"t": 2.0, "window":ISLAND, "type":"tap", "key":"open-app"},
+        {"t": 4.0, "window":WINDOW, "type":"tap", "key":"pin-project-/work/app"},
+    ]);
+    let pinned = play(WINDOW, app(&folder, None), &toggle, 5.);
+    assert!(pinned.words.contains(&"ปักหมุดไว้".into()), "{:?}", pinned.keys);
+    let saved = keep::read(&settings, "/home/me/Waja");
+    assert_eq!(saved.pins, ["project-/work/app"]);
+    let reopened = play(WINDOW, app_with_settings(&folder, saved), &toggle, 3.8);
+    assert!(reopened.words.contains(&"ปักหมุดไว้".into()));
+    let removed = play(
+        WINDOW,
+        app_with_settings(&folder, keep::read(&settings, "/home/me/Waja")),
+        &toggle,
+        5.,
+    );
+    assert!(!removed.words.contains(&"ปักหมุดไว้".into()));
+    assert!(keep::read(&settings, "/home/me/Waja").pins.is_empty());
 }

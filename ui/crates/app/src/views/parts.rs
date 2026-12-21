@@ -39,6 +39,11 @@ pub mod icons {
         SPLIT "split" r#"<rect x="2.5" y="4" width="19" height="16" rx="4"/><path d="M15 4v16"/>"#;
         MIC "mic" r#"<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>"#;
         WORLD "world" r#"<circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M3 8h18M3 16h18"/>"#;
+        PIN "pin" r#"<path d="m14 3 7 7m-6-6-6 5-4 1 9 9 1-4 5-6M9.5 14.5 3 21"/>"#;
+        UNPIN "unpin" r#"<path d="m14 3 7 7m-6-6-3 2.5M20 9l-2.5 3M8 9l-3 1 9 9 1-4M9.5 14.5 3 21M3 3l18 18"/>"#;
+        SORT "sort" r#"<path d="M7 4v16m-4-4 4 4 4-4M17 20V4m-4 4 4-4 4 4"/>"#;
+        FILTER "filter" r#"<path d="M3 4h18v3l-7 7v7l-4-2v-5L3 7z"/>"#;
+        COLLAPSE "collapse" r#"<path d="m4 20 6-6m-5 0h5v5M20 4l-6 6m5 0h-5V5"/>"#;
         CHAT "chat" r#"<path d="M4 5h16v11H9l-5 4z"/>"#;
         /// What waits for the user.
         NEEDS "needs" r#"<path d="M12 3a6 6 0 0 1 6 6c0 5 2 7 2 7H4s2-2 2-7a6 6 0 0 1 6-6zM10 20h4"/>"#;

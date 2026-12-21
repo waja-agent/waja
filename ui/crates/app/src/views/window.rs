@@ -52,7 +52,7 @@ pub struct Screen {
     /// Keep replies separate from chat drafts and discard them when the question closes.
     pub(super) decisions: BTreeMap<(Slot, u64), super::choice::Draft>,
     pub(super) folded_projects: BTreeSet<String>,
-    pub(super) flat_chats: bool,
+    pub(super) sidebar: side::Sidebar,
     /// Completed activity logs are collapsed independently of the underlying commands.
     pub(super) open_activity: BTreeSet<(Slot, u64)>,
     pub(super) elapsed: Option<u64>,
@@ -86,6 +86,7 @@ pub struct Screen {
 /// The program around the screens. What happens goes to it; it tells the shell, and does what the
 /// shell asks for.
 pub trait Host: Any {
+    fn save_pins(&mut self, _pins: &[String]) {}
     fn on(&mut self, shell: &mut Shell, event: Event, tx: &mut Tx);
 
     /// Seconds on the same monotonic clock as shell events, while visible.
@@ -166,6 +167,11 @@ pub const SCENES: &[Scene] = &[
     ("window-new", |s| {
         scenes::new(s);
         s.voice.available = true;
+    }),
+    ("window-pinned", |s| {
+        scenes::new(s);
+        s.sidebar.pins = vec!["chat-c2".into(), "project-/Users/me/Waja".into(), "chat-c4".into()];
+        s.sidebar.hover = Some("chat-c1".into());
     }),
     ("window-voice", |s| {
         scenes::new(s);
@@ -290,6 +296,11 @@ pub fn picture_size(scene: &str) -> (f32, f32) {
 }
 
 impl Screen {
+    pub fn with_pins(mut self, pins: Vec<String>) -> Self {
+        self.sidebar.pins = pins;
+        self
+    }
+
     /// `home` is the folder that is written as `~`.
     pub fn new(shell: Shell, home: String, host: Option<Box<dyn Host>>) -> Screen {
         let mut look = Looks::default();
@@ -309,7 +320,7 @@ impl Screen {
             at_end: true,
             decisions: BTreeMap::new(),
             folded_projects: BTreeSet::new(),
-            flat_chats: false,
+            sidebar: side::Sidebar::default(),
             open_activity: BTreeSet::new(),
             inspect: Default::default(),
             elapsed: None,
@@ -415,6 +426,7 @@ impl Screen {
         if self.shell.page() != page || self.shell.shown() != shown {
             self.studio.composer = None;
             self.studio.dropping = false;
+            self.sidebar.menu = None;
             self.menu = None; // what it hangs on may be gone
         }
         // the chat in use goes to the top of the list, and the list goes with it
@@ -519,6 +531,7 @@ impl Screen {
         }
         let asks = self.sure_button();
         let lies_over = matches!(self.studio.composer, Some(super::composer::Menu::Models(_)))
+            || self.sidebar.menu.is_some()
             || self.open_menu().is_some()
             || asks.is_some()
             || !tx.window_visible();
@@ -719,6 +732,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     };
     let mut over = vec![];
     super::picker::overlay(s, on, &mut over);
+    side::overlay(s, on, narrow, &mut over);
     sure::menu(s, on, &mut over);
     sure::dialog(s, on, &mut over);
     let all = still::hears::<Screen>(all);

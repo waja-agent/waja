@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use rune::{Color, Current, El, GrowthSpec, Icon, PointerPress, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::ScrollBar;
+use rune_kit::{MenuEntry, MenuItem, Placement, ScrollBar};
 
 use super::chat::FIELD;
 use super::parts::{self, Kind, icons, small, strong};
@@ -72,63 +72,6 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
             .on_press(|s: &mut Screen| s.studio.hide_side = true)
             .build()
     });
-    let projects = row()
-        .w_full()
-        .items_center()
-        .pt(6.)
-        .pl(10.)
-        .child(
-            small(
-                lang.text(if s.flat_chats {
-                    words::CHATS
-                } else {
-                    "โปรเจกต์"
-                }),
-                on.mute,
-            )
-            .grow(1.),
-        )
-        .child(
-            parts::button(on, Kind::Plain, lang.text(words::CHAT))
-                .small()
-                .round(&icons::CHAT)
-                .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Chat), tx))
-                .build()
-                .key(words::CHAT),
-        )
-        .child(
-            parts::button(on, Kind::Plain, lang.text("แชทในโฟลเดอร์ใหม่"))
-                .small()
-                .round(&icons::NEW)
-                .on_press(move |_: &mut Screen, tx: &mut Tx| {
-                    super::chat::folder_dialog(lang, tx, |s, path, tx| {
-                        s.act(
-                            Action::NewChat {
-                                from: From::Window,
-                                cwd: Some(path),
-                            },
-                            tx,
-                        )
-                    });
-                })
-                .build(),
-        )
-        .child(
-            parts::button(
-                on,
-                Kind::Plain,
-                lang.text(if s.flat_chats {
-                    "รวมแชทตามโปรเจกต์"
-                } else {
-                    "เรียงแชทตามเวลาล่าสุด"
-                }),
-            )
-            .small()
-            .round(&icons::SET_UP)
-            .on_press(|s: &mut Screen| s.flat_chats = !s.flat_chats)
-            .build()
-            .key("group-chats"),
-        );
     let waits = card::pending_count(&s.shell);
     let settings = parts::button(on, Kind::Plain, lang.text(words::SET_UP))
         .small()
@@ -170,7 +113,6 @@ pub fn side(s: &Screen, look: &Look, dark: bool) -> El {
             .key(words::NEEDS_YOU)
             .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Needs), tx)),
         )
-        .child(projects)
         .child(list(s, on, dark))
         .child(
             row()
@@ -320,10 +262,203 @@ fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_
     }
 }
 
+#[derive(Default)]
+pub(super) struct Sidebar {
+    /// Ordered by the last pin, never by chat title or short folder name.
+    pub pins: Vec<String>,
+    pub menu: Option<Options>,
+    pub hover: Option<String>,
+    flat: bool,
+    by_title: bool,
+    filter: Option<Does>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Options {
+    Main,
+    Sort,
+    Filter,
+}
+
+impl Screen {
+    pub(super) fn toggle_pin(&mut self, key: &str) {
+        let pins = &mut self.sidebar.pins;
+        if pins.iter().any(|pin| pin == key) {
+            pins.retain(|pin| pin != key);
+        } else {
+            pins.insert(0, key.to_owned());
+        }
+        self.sidebar.hover = None;
+        if let Some(host) = &mut self.host {
+            host.save_pins(pins);
+        }
+    }
+}
+
+const OPTIONS: &str = "project-options";
+
+fn projects(s: &Screen, on: &Ground) -> El {
+    let lang = on.lang;
+    let flat = s.sidebar.flat;
+    let options = parts::button(on, Kind::Plain, lang.text("ตัวเลือกโปรเจกต์"))
+        .small()
+        .round(&icons::SET_UP)
+        .on_press(|s: &mut Screen| s.sidebar.menu = Some(Options::Main))
+        .build();
+    row()
+        .w_full()
+        .items_center()
+        .h(38.)
+        .child(
+            row()
+                .key("group-chats")
+                .role("button")
+                .label(lang.text(if flat { words::CHATS } else { "โปรเจกต์" }))
+                .help(lang.text(if flat {
+                    "รวมแชทตามโปรเจกต์"
+                } else {
+                    "เรียงแชทตามเวลาล่าสุด"
+                }))
+                .focusable(true)
+                .tab_always(true)
+                .focus_group_item(false)
+                .grow(1.)
+                .h(32.)
+                .pl(6.)
+                .gap(4.)
+                .items_center()
+                .radius(6.)
+                .hover_fill(on.touched(on.paper))
+                .on_press(|s: &mut Screen| s.sidebar.flat = !s.sidebar.flat)
+                .child(small(lang.text(if flat { words::CHATS } else { "โปรเจกต์" }), on.mute))
+                .child(rune::icon(&icons::UNFOLDED, 14.).color(on.mute).a11y_hidden()),
+        )
+        .child(
+            parts::button(on, Kind::Plain, lang.text(words::CHAT))
+                .small()
+                .round(&icons::CHAT)
+                .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::Page(Page::Chat), tx))
+                .build()
+                .key(words::CHAT)
+                .tab_always(true)
+                .focus_group_item(false),
+        )
+        .child(
+            rune_kit::Menu::new(OPTIONS)
+                .open(s.sidebar.menu.is_some())
+                .trigger(options.tab_always(true).focus_group_item(false))
+                .build_trigger(&on.kit),
+        )
+        .child(
+            parts::button(on, Kind::Plain, lang.text("แชทในโฟลเดอร์ใหม่"))
+                .small()
+                .round(&icons::NEW)
+                .on_press(move |_: &mut Screen, tx: &mut Tx| {
+                    super::chat::folder_dialog(lang, tx, |s, path, tx| {
+                        s.act(
+                            Action::NewChat {
+                                from: From::Window,
+                                cwd: Some(path),
+                            },
+                            tx,
+                        )
+                    });
+                })
+                .build()
+                .tab_always(true)
+                .focus_group_item(false),
+        )
+}
+
+fn options(s: &Screen, on: &Ground, open: Options, over: &mut Vec<El>) {
+    let lang = on.lang;
+    let submenu = |label, icon, which, items: Vec<MenuEntry>| {
+        MenuItem::new(lang.text(label))
+            .icon(icon)
+            .submenu(items, open == which)
+            .on_submenu(move |s: &mut Screen, show| {
+                if show {
+                    s.sidebar.menu = Some(which);
+                } else if s.sidebar.menu == Some(which) {
+                    s.sidebar.menu = Some(Options::Main);
+                }
+            })
+    };
+    let sort = [("ล่าสุดก่อน", false), (words::NAME, true)]
+        .into_iter()
+        .map(|(label, by_title)| {
+            MenuEntry::Item(Box::new(
+                MenuItem::new(lang.text(label))
+                    .radio(s.sidebar.by_title == by_title)
+                    .on_select(move |s: &mut Screen| {
+                        s.sidebar.by_title = by_title;
+                        s.sidebar.menu = None;
+                    }),
+            ))
+        })
+        .collect();
+    let filter = [
+        (words::ALL_CHATS, None),
+        (words::WORKS, Some(Does::Works)),
+        (words::NEEDS_YOU, Some(Does::Waits)),
+        (words::IN_TERMINAL, Some(Does::InTerminal)),
+    ]
+    .into_iter()
+    .map(|(label, filter)| {
+        MenuEntry::Item(Box::new(
+            MenuItem::new(lang.text(label))
+                .radio(s.sidebar.filter == filter)
+                .on_select(move |s: &mut Screen| {
+                    s.sidebar.filter = filter;
+                    s.sidebar.menu = None;
+                }),
+        ))
+    })
+    .collect();
+    let mut menu = rune_kit::Menu::new(OPTIONS)
+        .open(true)
+        .label(lang.text("ตัวเลือกโปรเจกต์"))
+        .placement(Placement::BottomStart)
+        .min_width(208.)
+        .on_close(|s: &mut Screen| s.sidebar.menu = None)
+        .item(submenu("เรียงแชทตาม", &icons::SORT, Options::Sort, sort))
+        .item(submenu("กรองตาม", &icons::FILTER, Options::Filter, filter));
+    if !s.sidebar.flat {
+        let paths: Vec<_> = entries(s)
+            .into_iter()
+            .filter_map(|r| match r {
+                ListRow::Project { path, .. } => Some(path),
+                _ => None,
+            })
+            .collect();
+        let collapse = paths.iter().any(|path| !s.folded_projects.contains(path));
+        menu = menu.separator().item(
+            MenuItem::new(lang.text(if collapse {
+                "พับทุกโปรเจกต์"
+            } else {
+                "ขยายทุกโปรเจกต์"
+            }))
+            .icon(&icons::COLLAPSE)
+            .on_select(move |s: &mut Screen| {
+                if collapse {
+                    s.folded_projects.extend(paths.iter().cloned());
+                } else {
+                    s.folded_projects.clear();
+                }
+                s.sidebar.menu = None;
+            }),
+        );
+    }
+    menu.build_overlay(&on.kit, over);
+}
+
 // ---- the chats ----
 
 /// A row of the list: a chat that `waja` has kept, or one that only the app has.
 enum ListRow {
+    Pinned,
+    Projects,
+    Shortcut { key: String, path: String, target: Target },
     Project { key: String, path: String },
     Chat(Entry),
 }
@@ -331,13 +466,17 @@ enum ListRow {
 impl ListRow {
     fn key(&self) -> &str {
         match self {
-            Self::Project { key, .. } => key,
+            Self::Pinned => "pinned",
+            Self::Projects => "projects",
+            Self::Shortcut { key, .. } | Self::Project { key, .. } => key,
             Self::Chat(entry) => &entry.key,
         }
     }
 }
 
 struct Entry {
+    pinned: bool,
+    path: String,
     key: String,
     /// What `waja` calls it.
     id: Option<String>,
@@ -376,6 +515,8 @@ fn entries(s: &Screen) -> Vec<ListRow> {
         (
             chat.cwd.as_str(),
             Entry {
+                pinned: false,
+                path: String::new(),
                 key: format!("new-{}", chat.slot),
                 id: chat.id.clone(),
                 slot: Some(chat.slot),
@@ -399,6 +540,8 @@ fn entries(s: &Screen) -> Vec<ListRow> {
         (
             item.cwd.as_str(),
             Entry {
+                pinned: false,
+                path: String::new(),
                 key: format!("chat-{}", item.id),
                 id: Some(item.id.clone()),
                 slot: None,
@@ -412,32 +555,96 @@ fn entries(s: &Screen) -> Vec<ListRow> {
             },
         )
     });
-    let all = new.chain(kept);
-    if s.flat_chats {
-        return all.map(|(_, entry)| ListRow::Chat(entry)).collect();
-    }
-    // The first chat encountered determines its project's place in recency order.
-    // Keep the full path as identity even when two projects have the same name.
-    let mut groups = Vec::new();
+    let pins: BTreeMap<_, _> = s
+        .sidebar
+        .pins
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (k.as_str(), i))
+        .collect();
+    let mut pinned = BTreeMap::new();
+    let mut groups: Vec<Vec<ListRow>> = Vec::new();
     let mut index = BTreeMap::new();
-    for (folder, entry) in all {
+    for (folder, mut entry) in new.chain(kept) {
+        if let Some(filter) = s.sidebar.filter
+            && entry.does != Some(filter)
+        {
+            continue;
+        }
         let path = if folder.is_empty() {
             s.shell.settings().folder.as_str()
         } else {
             folder
         };
-        let idx = *index.entry(path).or_insert_with(|| {
-            groups.push(vec![ListRow::Project {
-                key: format!("project-{path}"),
-                path: path.to_owned(),
-            }]);
+        entry.path = path.to_owned();
+        let folder_key = format!("project-{path}");
+        let group_path = if s.sidebar.flat { "" } else { path };
+        let idx = *index.entry(group_path).or_insert_with(|| {
+            let mut group = vec![];
+            if !s.sidebar.flat {
+                group.push(ListRow::Project {
+                    key: folder_key.clone(),
+                    path: path.to_owned(),
+                });
+            }
+            groups.push(group);
             groups.len() - 1
         });
-        if !s.folded_projects.contains(path) {
+        if let Some(rank) = pins.get(folder_key.as_str()) {
+            pinned.entry(*rank).or_insert_with(|| ListRow::Shortcut {
+                key: format!("shortcut-{path}"),
+                path: path.to_owned(),
+                target: entry.target(),
+            });
+        }
+        if let Some(rank) = entry.id.as_ref().and_then(|id| pins.get(format!("chat-{id}").as_str())) {
+            entry.pinned = true;
+            pinned.insert(*rank, ListRow::Chat(entry));
+        } else if s.sidebar.flat || !s.folded_projects.contains(path) {
             groups[idx].push(ListRow::Chat(entry));
         }
     }
-    groups.into_iter().flatten().collect()
+    let mut rows = Vec::new();
+    if !pinned.is_empty() {
+        rows.push(ListRow::Pinned);
+        rows.extend(pinned.into_values());
+    }
+    rows.push(ListRow::Projects);
+    for mut group in groups {
+        if s.sidebar.by_title {
+            group.sort_by_cached_key(|r| match r {
+                ListRow::Chat(entry) => Some(entry.title.to_lowercase()),
+                _ => None,
+            });
+        }
+        rows.extend(group);
+    }
+    rows
+}
+
+#[derive(Clone)]
+enum Target {
+    Show(Slot),
+    Pick(String),
+}
+
+impl Entry {
+    fn target(&self) -> Target {
+        match self.slot {
+            Some(slot) => Target::Show(slot),
+            None => Target::Pick(self.id.clone().expect("saved chat")),
+        }
+    }
+}
+impl Target {
+    fn open(&self, s: &mut Screen, tx: &mut Tx) {
+        s.lists = false;
+        let action = match self {
+            Self::Show(slot) => Action::Show { slot: *slot },
+            Self::Pick(id) => Action::Pick { chat: id.clone() },
+        };
+        s.act(action, tx);
+    }
 }
 
 /// Recency rank and stable key of the shown chat, to notice a reorder without rebuilding groups.
@@ -478,6 +685,13 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
                 let look = s.look.of(dark);
                 let on = if is_panel { &look.panel } else { &look.window };
                 match &entries[n] {
+                    ListRow::Pinned => row()
+                        .h(38.)
+                        .pl(6.)
+                        .items_center()
+                        .child(small(lang.text("ปักหมุดไว้"), on.mute)),
+                    ListRow::Projects => projects(s, on),
+                    ListRow::Shortcut { path, target, .. } => shortcut(s, on, path, target),
                     ListRow::Project { path, .. } => project(s, on, path),
                     ListRow::Chat(entry) => chat(s, on, entry, surface),
                 }
@@ -505,25 +719,128 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
     col().w_full().grow(1.0).min_h(0.0).children(note).child(scroll)
 }
 
-fn project(s: &Screen, on: &Ground, path: &str) -> El {
-    let default_project = path == s.shell.settings().folder || path.is_empty();
-    let name = if default_project {
+fn project_name<'a>(s: &Screen, on: &Ground, path: &'a str) -> &'a str {
+    if path.is_empty() || path == s.shell.settings().folder {
         on.lang.text("โปรเจกต์เริ่มต้น")
     } else {
         path.trim_end_matches('/')
             .rsplit('/')
             .next()
-            .filter(|name| !name.is_empty())
+            .filter(|v| !v.is_empty())
             .unwrap_or(path)
+    }
+}
+
+fn action_button(on: &Ground, key: String, label: String, icon: &'static Icon) -> El {
+    el().key(key)
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .focusable(true)
+        .tab_always(true)
+        .focus_group_item(false)
+        .size(32., 32.)
+        .radius(6.)
+        .center()
+        .hover_fill(on.touched(on.paper))
+        .press_fill(on.pressed(on.paper))
+        .child(rune::icon(icon, 16.).color(on.mute).a11y_hidden())
+}
+
+fn pin(on: &Ground, key: String, title: &str, pinned: bool) -> El {
+    let action = on.lang.text(match (key.starts_with("project-"), pinned) {
+        (true, true) => "เลิกปักหมุดโปรเจกต์",
+        (true, false) => "ปักหมุดโปรเจกต์",
+        (false, true) => "เลิกปักหมุดแชท",
+        (false, false) => "ปักหมุดแชท",
+    });
+    action_button(
+        on,
+        format!("pin-{key}"),
+        format!("{action} · {title}"),
+        if pinned { &icons::UNPIN } else { &icons::PIN },
+    )
+    .on_press(move |s: &mut Screen| s.toggle_pin(&key))
+}
+
+fn shortcut(s: &Screen, on: &Ground, path: &str, target: &Target) -> El {
+    let name = project_name(s, on, path);
+    let target = target.clone();
+    row()
+        .w_full()
+        .h(32.)
+        .items_center()
+        .hover_group()
+        .child(
+            row()
+                .role("button")
+                .label(name.to_owned())
+                .focusable(true)
+                .tab_always(true)
+                .focus_group_item(false)
+                .grow(1.)
+                .w(0.)
+                .h(32.)
+                .radius(6.)
+                .px(6.)
+                .items_center()
+                .gap(8.)
+                .help(parts::honest(&card::tilde(path, &s.home)))
+                .hover_fill(on.touched(on.paper))
+                .child(rune::icon(&icons::FOLDER, 16.).color(on.ink).a11y_hidden())
+                .child(small(name.to_owned(), on.ink).grow(1.).w(0.).truncate())
+                .on_press(move |s: &mut Screen, tx: &mut Tx| target.open(s, tx)),
+        )
+        .child(pin(on, format!("project-{path}"), name, true).group_opacity(0., 1.))
+}
+
+pub(super) fn overlay(s: &Screen, on: &Ground, narrow: bool, over: &mut Vec<El>) {
+    if s.voice.open
+        || (if narrow {
+            !s.lists || s.shell.page() != Page::Chat
+        } else {
+            s.studio.collapsed(s)
+        })
+    {
+        return;
+    }
+    if let Some(menu) = s.sidebar.menu {
+        options(s, on, menu, over);
+        return;
+    }
+    if narrow || s.menu.is_some() || s.sure.is_some() || s.naming.is_some() {
+        return;
+    }
+    let Some(key) = &s.sidebar.hover else {
+        return;
     };
-    let letter = if default_project {
-        "D".into()
-    } else {
-        name.chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_default()
+    let Some(ListRow::Chat(entry)) = entries(s).into_iter().find(|r| r.key() == key) else {
+        return;
     };
+    let name = project_name(s, on, &entry.path);
+    let path = parts::honest(&card::tilde(&entry.path, &s.home));
+    over.push(
+        col()
+            .key("chat-preview")
+            .anchored(key.clone(), rune::Side::Right, rune::Align::Start, 6.)
+            .w(264.)
+            .padding(12.)
+            .gap(5.)
+            .radius(8.)
+            .fill(on.paper)
+            .border(1., on.line)
+            .shadow(5., 16., Color::BLACK.alpha(0.16))
+            .a11y_hidden()
+            .child(small(name.to_owned(), on.mute).truncate())
+            .child(strong(entry.title, on.ink).truncate())
+            .child(small(path, on.mute).truncate_head()),
+    );
+}
+
+fn project(s: &Screen, on: &Ground, path: &str) -> El {
+    let name = project_name(s, on, path);
+    let key = format!("project-{path}");
+    let pinned = s.sidebar.pins.contains(&key);
     let folder = path.to_string();
     let closed = s.folded_projects.contains(path);
     let toggle = row()
@@ -547,15 +864,7 @@ fn project(s: &Screen, on: &Ground, path: &str) -> El {
                 s.folded_projects.insert(folder.clone());
             }
         })
-        .child(
-            el().size(17., 17.)
-                .radius(4.)
-                .border(1., on.line)
-                .fill(on.field)
-                .center()
-                .a11y_hidden()
-                .child(small(letter, on.ink).font(look::strong(look::SMALL)).a11y_hidden()),
-        )
+        .child(rune::icon(&icons::FOLDER, 16.).color(on.mute).a11y_hidden())
         .child(small(name.to_owned(), on.mute).truncate().grow(1.).w(0.))
         .children(closed.then(|| rune::icon(&icons::FOLD, 14.).color(on.mute)));
     let cwd = path.to_owned();
@@ -583,7 +892,9 @@ fn project(s: &Screen, on: &Ground, path: &str) -> El {
         .h(38.)
         .pt(6.)
         .items_center()
+        .hover_group()
         .child(toggle)
+        .children((!pinned).then(|| pin(on, key, name, false).group_opacity(0., 1.)))
         .child(new_chat)
 }
 
@@ -604,44 +915,41 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry, surface: Color) -> El {
             look::toward(on.mute, on.ink, 0.15)
         })
         .truncate()
-        .help_when_truncated(parts::loose(&entry.title))
         .w_full();
-    let (id, slot) = (entry.id.clone(), entry.slot);
-    let indent = (!s.flat_chats).then(|| row().w(18.).h(32.).center().child(el().w(1.).h_full().fill(on.line)));
+    let target = entry.target();
+    let hover = s.sidebar.hover.as_ref() == Some(&entry.key);
+    let indent = (!entry.pinned && !s.sidebar.flat)
+        .then(|| row().w(18.).h(32.).center().child(el().w(1.).h_full().fill(on.line)));
     let mut chat = row()
         .role("option")
         .focus_selected(entry.is_shown)
-        .w_full()
+        .grow(1.)
+        .w(0.)
         .h(32.)
-        .pr(4.)
         .items_center()
         .focusable(true)
-        .on_press(move |s: &mut Screen, tx: &mut Tx| {
-            s.lists = false;
-            let action = match (slot, &id) {
-                (Some(slot), _) => Action::Show { slot },
-                (None, Some(chat)) => Action::Pick { chat: chat.clone() },
-                (None, None) => return,
-            };
-            s.act(action, tx);
-        })
+        .on_press(move |s: &mut Screen, tx: &mut Tx| target.open(s, tx))
         .children(indent)
         .child(
             row()
                 .grow(1.)
                 .w(0.)
-                .h(28.)
-                .px(8.)
+                .h(29.)
+                .px(7.)
                 .items_center()
-                .gap(5.)
+                .gap(7.)
                 .radius(6.)
-                .fill(ground)
-                .hover_fill(on.touched(ground))
+                .fill(if hover { on.touched(ground) } else { ground })
                 .press_fill(on.pressed(ground))
+                .children(
+                    entry
+                        .pinned
+                        .then(|| rune::icon(&icons::CHAT, 16.).color(on.ink).a11y_hidden()),
+                )
                 .child(title.grow(1.).w(0.))
                 .children(entry.does.map(|does| sign(on, does, &entry.title)))
                 .children(
-                    (entry.is_shown && entry.does.is_none())
+                    (!hover && entry.is_shown && entry.does.is_none())
                         .then(|| rune::icon(&icons::GRID, 14.).color(on.mute).a11y_hidden()),
                 ),
         );
@@ -661,7 +969,43 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry, surface: Color) -> El {
             s.opens_menu(id.clone(), Place::List, Some(at));
         });
     }
-    chat
+    let key = entry.key.clone();
+    let mounted = key.clone();
+    let mut line = row()
+        .w_full()
+        .h(32.)
+        .items_center()
+        .on_hover_change(move |s: &mut Screen, over: bool, _: &mut Tx| {
+            if over {
+                s.sidebar.hover = Some(key.clone());
+            } else if s.sidebar.hover.as_ref() == Some(&key) {
+                s.sidebar.hover = None;
+            }
+        })
+        .on_unmount(move |s: &mut Screen, _: &mut Tx| {
+            if s.sidebar.hover.as_ref() == Some(&mounted) {
+                s.sidebar.hover = None;
+            }
+        })
+        .child(chat);
+    if hover && let Some(id) = entry.id.clone() {
+        line = line.child(pin(on, format!("chat-{id}"), &entry.title, entry.pinned));
+        if !entry.pinned {
+            line = line.child(
+                action_button(
+                    on,
+                    format!("delete-chat-{id}"),
+                    format!("{} · {}", on.lang.text(words::DELETE), entry.title),
+                    &icons::CLOSE,
+                )
+                .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                    s.opens_menu(id.clone(), Place::List, None);
+                    s.ask_before_deleting(tx);
+                }),
+            );
+        }
+    }
+    line
 }
 
 /// What a chat does, in a word with its mark. The colour never says it alone.

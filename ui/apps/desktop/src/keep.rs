@@ -20,6 +20,7 @@ const LOOK: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kept {
+    pub pins: Vec<String>,
     pub settings: Settings,
     /// The names of providers and the places that their keys were given for.
     pub places: Places,
@@ -30,6 +31,7 @@ pub struct Kept {
 impl From<Settings> for Kept {
     fn from(settings: Settings) -> Kept {
         Kept {
+            pins: vec![],
             settings,
             places: Places::new(),
             window: None,
@@ -73,6 +75,13 @@ pub fn read(path: &Path, folder: &str) -> Kept {
     normalize_grants(&mut settings);
     Kept {
         settings,
+        pins: all["pins"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
         places: places.collect(),
         window: match sides {
             [Some(x), Some(y), Some(width), Some(height)] => Some([x, y, width, height]),
@@ -116,6 +125,9 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     all.as_object_mut()
         .unwrap()
         .extend(permissions.json().as_object().unwrap().clone());
+    if !kept.pins.is_empty() {
+        all["pins"] = json!(kept.pins);
+    }
     if !kept.places.is_empty() {
         all["places"] = json!(kept.places);
     }

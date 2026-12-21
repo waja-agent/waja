@@ -219,7 +219,7 @@ impl Screen {
         });
     }
 
-    fn ask_before_deleting(&mut self, tx: &mut Tx) {
+    pub(super) fn ask_before_deleting(&mut self, tx: &mut Tx) {
         if let Some(Menu { id, .. }) = self.menu.take() {
             self.asks_soon(Sure::Delete { id }, tx);
         }
@@ -308,6 +308,16 @@ pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             item(lang.text(words::RENAME), &icons::RENAME)
                 .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.begin_naming(tx)),
         );
+    let key = format!("chat-{}", menu.id);
+    let label = if s.sidebar.pins.contains(&key) {
+        "เลิกปักหมุดแชท"
+    } else {
+        "ปักหมุดแชท"
+    };
+    all = all.item(item(lang.text(label), &icons::PIN).on_select(move |s: &mut Screen| {
+        s.menu = None;
+        s.toggle_pin(&key);
+    }));
     if let Some(at) = &menu.at {
         all = all.at(at.x, at.y);
     }
