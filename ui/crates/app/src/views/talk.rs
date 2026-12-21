@@ -1,6 +1,7 @@
 //! What was said and done in a chat, as rows. Only those that are seen are drawn.
 
 mod activity;
+mod media;
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -244,12 +245,25 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
     let on = &look.window;
     Some(match &line.row {
         Row::User(n) => match chat.items.get(*n)? {
-            Item::User { id, text, state, .. } => user(on, chat.slot, *id, text, *state),
+            Item::User {
+                id,
+                text,
+                state,
+                compose,
+            } => user(s, on, chat.slot, *id, text, *state, &compose.files),
             _ => return None,
         },
         Row::Answer(n) => match chat.items.get(*n)? {
             Item::Assistant { text, whole } => {
-                let answer = answer(on, &line.key, &shallow(text, deepest), !whole && chat.works());
+                let answer = answer(
+                    s,
+                    chat,
+                    chat.items.number(*n),
+                    on,
+                    &line.key,
+                    &shallow(text, deepest),
+                    !whole && chat.works(),
+                );
                 let number = chat.items.number(*n);
                 if let Some(stats) = chat.items.usage.get(&number) {
                     col()
@@ -278,12 +292,20 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
             let Item::Assistant { text, .. } = chat.items.get(*n)? else {
                 return None;
             };
-            row().w_full().pl(3.).gap(11.).child(el().w(1.).fill(on.line)).child(
-                el().grow(1.)
-                    .w(0.)
-                    .py(5.)
-                    .child(answer(on, &line.key, &shallow(text, deepest), false)),
-            )
+            row()
+                .w_full()
+                .pl(3.)
+                .gap(11.)
+                .child(el().w(1.).fill(on.line))
+                .child(el().grow(1.).w(0.).py(5.).child(answer(
+                    s,
+                    chat,
+                    chat.items.number(*n),
+                    on,
+                    &line.key,
+                    &shallow(text, deepest),
+                    false,
+                )))
         }
         Row::Compacted { manual } => compaction(on, false, *manual),
         Row::Working if chat.compacting && matches!(chat.work, Work::Busy { waiting: None, .. }) => {
@@ -433,7 +455,8 @@ fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>) -> El {
 
 // ---- what was said ----
 
-fn user(on: &Ground, slot: Slot, id: u64, says: &str, state: Sent) -> El {
+fn user(s: &Screen, on: &Ground, slot: Slot, id: u64, says: &str, state: Sent, files: &[String]) -> El {
+    let (says, attachments) = media::attachments(s, on, says, files);
     let lang = on.lang;
     let ink = match state {
         Sent::Queued => on.mute,
@@ -481,15 +504,18 @@ fn user(on: &Ground, slot: Slot, id: u64, says: &str, state: Sent) -> El {
         .max_w_frac(0.72)
         .gap(4.0)
         .items_end()
-        .child(bubble)
+        .children(attachments)
+        .children((!says.is_empty()).then_some(bubble))
         .children(below);
     row().w_full().justify_end().child(said)
 }
 
-/// An answer in markdown. A model wrote it, so nothing of it does anything by itself: pictures are
-/// words, HTML is text, and a link is opened only by a press, after it was seen where it leads.
-fn answer(on: &Ground, key: &str, says: &str, comes: bool) -> El {
-    memo(key.to_string(), (says, comes, on.ink, rune::text::font_epoch()), || {
+/// Resolve project assets locally. Remote images never trigger a background request.
+fn answer(s: &Screen, chat: &Chat, number: u64, on: &Ground, key: &str, says: &str, comes: bool) -> El {
+    let assets = media::assets(s, on, &chat.cwd, says);
+    let gallery = media::gallery(s, on, chat, number, &assets);
+    let native = s.studio.embedded;
+    let render = || {
         let says = Markdown::new(says)
             .key("said")
             .streaming(comes)
@@ -503,13 +529,47 @@ fn answer(on: &Ground, key: &str, says: &str, comes: bool) -> El {
             .missing_image(MissingImage::AltText)
             .tasks_read_only()
             .link_targets(link::opens)
-            .link_help(|url| Some(link::tip(url)))
+            .link_help(move |url| (!native || url.starts_with("mailto:")).then(|| link::tip(url)))
+            .on_link_hover(|s: &mut Screen, url, _, _| {
+                if let Some(host) = &mut s.host {
+                    host.hover_link(
+                        url.filter(|u| link::opens(u) && (u.starts_with("https://") || u.starts_with("http://"))),
+                    );
+                }
+            })
+            .on_link_hover_key(0)
             .link_help_key(0)
             .link_menu(false)
             .on_link_tx(|s: &mut Screen, url, tx| s.open_link(url, tx))
             .render(&on.markdown);
         col().w_full().max_w(ANSWER - 24.).child(says)
-    })
+    };
+    let content = memo(
+        key.to_string(),
+        (says, comes, native, on.ink, rune::text::font_epoch()),
+        render,
+    );
+    if assets.pictures.is_empty() && assets.cards.is_empty() {
+        return content;
+    }
+    let single = if let [(path, image)] = assets.pictures.as_slice() {
+        Some(media::tile(
+            image.clone(),
+            path.clone(),
+            Some(chat.cwd.clone()),
+            (288., 162.),
+            rune::SurfaceFit::Fit,
+        ))
+    } else {
+        None
+    };
+    col()
+        .w_full()
+        .gap(12.)
+        .child(content)
+        .children(single)
+        .children(gallery)
+        .children(assets.cards)
 }
 
 // ---- what was done ----

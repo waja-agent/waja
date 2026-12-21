@@ -42,6 +42,7 @@ const WAKE: WakeKey = WakeKey::new(1);
 
 /// The desk, and the way to the screen.
 struct Glass {
+    images: rune::ImageCache,
     browser: Option<std::fs::File>,
     tray: Option<rune::Tray>,
     audio: Option<Audio>,
@@ -303,7 +304,11 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
             }
         });
     }
+    let wake = handle.clone();
     let glass = Glass {
+        images: rune::ImageCache::new(Arc::new(move || {
+            wake.update(|_, _| {});
+        })),
         browser,
         tray: None,
         audio,
@@ -543,7 +548,23 @@ impl Glass {
     }
 }
 
+mod media;
 impl Host for Glass {
+    fn hover_link(&mut self, url: Option<&str>) {
+        self.browser_message(&format!("hover {}", url.unwrap_or_default()));
+    }
+    fn document(&self, path: &str, root: &str) -> bool {
+        media::file(path, Some(root), false).is_some()
+    }
+    fn thumbnail(&self, path: &str, root: Option<&str>) -> Option<rune::Image> {
+        let path = media::file(path, root, true)?;
+        Some(self.images.file_scaled(path, 460., 2.))
+    }
+    fn preview_file(&self, path: &str, root: Option<&str>) {
+        if let Some(path) = media::file(path, root, false) {
+            media::preview(path);
+        }
+    }
     fn browser_theme(&mut self, dark: Option<bool>) {
         self.browser_message(match dark {
             Some(true) => "dark",

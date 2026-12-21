@@ -9,6 +9,14 @@
 @implementation RuneNativeViewContainer
 @end
 
+static void clickTabButton(NSButton *button) {
+    NSPoint center = [button convertPoint:NSMakePoint(NSMidX(button.bounds),NSMidY(button.bounds)) toView:nil];
+    for (NSNumber *type in @[@(NSEventTypeLeftMouseDown),@(NSEventTypeLeftMouseUp)]) {
+        NSEvent *event = [NSEvent mouseEventWithType:type.unsignedIntegerValue location:center modifierFlags:0 timestamp:0
+            windowNumber:button.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+        [NSApp sendEvent:event];
+    }
+}
 static BOOL checkShortcuts(NSWindow *window) {
     __block BOOL passed = YES;
     NSEventModifierFlags cmd = NSEventModifierFlagCommand;
@@ -165,6 +173,24 @@ int main(int argc, char **argv) {
         until(^BOOL { return [address.stringValue hasSuffix:@"two.html"]; }, @"forward");
         [[pane valueForKey:@"reload"] performClick:nil];
         [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.0]];
+        NSArray *tabs = [pane valueForKey:@"tabs"];
+        id first = tabs.firstObject;
+        until(^BOOL {return [first valueForKey:@"thumbnail"] != nil;}, @"page thumbnail");
+        clickTabButton([pane valueForKey:@"add"]);
+        NSCAssert(tabs.count==2 && page.hidden && ![[pane valueForKey:@"home"] isHidden], @"New tab");
+        NSString *bare = [home substringFromIndex:7];
+        visit(bare);
+        until(^BOOL { return [address.stringValue isEqual:home] && ![[pane valueForKey:@"page"] isHidden]; }, @"bare localhost");
+        NSCAssert([pane valueForKey:@"page"]!=page,@"Distinct tab surfaces");
+        NSArray *fresh = action(writer,reader,@"read",0,@"");
+        NSCAssert([fresh[2] containsString:@"Waja browser test"],@"New tab control");
+        clickTabButton([first valueForKey:@"button"]);
+        NSCAssert([pane valueForKey:@"page"]==page && !page.hidden && [address.stringValue hasSuffix:@"two.html"],@"Restore first tab");
+        clickTabButton([first valueForKey:@"close"]);
+        NSCAssert(tabs.count==1 && [address.stringValue isEqual:home],@"Close one");
+        clickTabButton([tabs.firstObject valueForKey:@"close"]);
+        NSCAssert(tabs.count==1 && !address.stringValue.length && ![[pane valueForKey:@"home"] isHidden],@"Last tab resets");
+        NSLog(@"PASS new tab, switch, close, reset");
         [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationWillTerminateNotification object:NSApp];
         return 0;
     }

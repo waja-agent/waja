@@ -177,6 +177,33 @@ impl Screen {
     }
 
     pub fn browser_reply(&mut self, ticket: u64, ok: bool, text: String, tx: &mut rune::Tx) {
+        // Ticket zero is reserved for the native toolbar, never an agent request.
+        if ticket == 0 {
+            if !ok || !super::in_chat(self) || self.voice.open || self.lists {
+                return;
+            }
+            if let Some(url) = text.strip_prefix("open ").filter(|url| valid(url)) {
+                self.preview(url);
+            } else if self.studio.panel == Some(Tab::Browser) {
+                match text.as_str() {
+                    "fold" => self.fold_panel(),
+                    "expand" => self.studio.panes.full = !self.studio.panes.full,
+                    "files" => self.select_panel(Tab::Files),
+                    _ => {
+                        if let Some(url) = text.strip_prefix("ask ").filter(|url| valid(url)) {
+                            self.studio.panes.full = false;
+                            let prompt = if self.shell.settings().language.english() {
+                                "About this page"
+                            } else {
+                                "เกี่ยวกับหน้าเว็บนี้"
+                            };
+                            self.insert(&format!("{prompt} {url} "), tx);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         if let Some((n, slot, id)) = self.studio.panes.active
             && n == ticket
         {

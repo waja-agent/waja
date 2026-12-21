@@ -394,7 +394,16 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
             .items_center()
             .radius(7.)
             .fill(on.field)
-            .child(parts::icon(if image { &icons::PHOTO } else { &icons::ATTACH }, on.mute))
+            .child(
+                if image && let Some(img) = s.host.as_ref().and_then(|host| host.thumbnail(path, None)) {
+                    el().w(28.)
+                        .h(28.)
+                        .radius(5.)
+                        .pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
+                } else {
+                    parts::icon(if image { &icons::PHOTO } else { &icons::ATTACH }, on.mute)
+                },
+            )
             .child(
                 small(parts::honest(name), on.ink)
                     .w(0.)

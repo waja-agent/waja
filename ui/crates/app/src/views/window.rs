@@ -33,7 +33,7 @@ pub(super) const NARROW: f32 = 820.0;
 pub struct Screen {
     pub(super) studio: super::studio::Studio,
     pub(super) inspect: super::context::Inspect,
-    native_title: bool,
+    pub(super) native_title: bool,
     pub voice: super::voice::Voice,
     pub shell: Shell,
     /// `look.of(cx.system_dark())` is the one to draw with.
@@ -87,6 +87,14 @@ pub struct Screen {
 /// The program around the screens. What happens goes to it; it tells the shell, and does what the
 /// shell asks for.
 pub trait Host: Any {
+    fn hover_link(&mut self, _url: Option<&str>) {}
+    fn document(&self, _path: &str, _root: &str) -> bool {
+        false
+    }
+    fn thumbnail(&self, _path: &str, _root: Option<&str>) -> Option<rune::Image> {
+        None
+    }
+    fn preview_file(&self, _path: &str, _root: Option<&str>) {}
     fn browser_theme(&mut self, _dark: Option<bool>) {}
     fn browser_command(&mut self, _ticket: u64, _message: &FromWaja) -> bool {
         false
@@ -726,8 +734,10 @@ pub fn window(s: &Screen, cx: &mut Cx<Screen>) -> El {
         .fill(look.window.paper)
         .children(
             (s.native_title
-                && (s.voice.open || s.unfit.is_some() || super::panel::sidebar_width(s, cx.window_size().0) == 0.))
-                .then(|| row().w_full().h(48.0).window_drag()),
+                && (s.voice.open
+                    || s.unfit.is_some()
+                    || (super::panel::sidebar_width(s, cx.window_size().0) == 0. && !super::panel::native_browser(s))))
+            .then(|| row().w_full().h(48.0).window_drag()),
         )
         .child(page.grow(1.0).h(0.0))
 }
@@ -764,7 +774,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
         let page = col().key("page").grow(1.0).child(page);
         let all = if narrow {
             col()
-                .children((!s.studio.panes.full).then(|| side::top(s, look)))
+                .children((!s.studio.panes.full && !super::panel::native_browser(s)).then(|| side::top(s, look)))
                 .child(page.w_full().min_h(0.0))
         } else {
             row()

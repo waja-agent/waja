@@ -3,22 +3,23 @@
 static __weak WajaBrowser *controlledPane;
 static cef_registration_t *registration;
 static NSNumber *ticket;
+static BOOL openingTab, needsRead;
 static int serial, awaiting;
 static void (^completion)(NSDictionary *);
 
 static void finishControl(BOOL ok, NSString *text) {
     if (!ticket) return;
-    NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:@[ticket,@(ok),text] options:0 error:nil] mutableCopy];
-    [line appendBytes:"\n" length:1];
+    reply(@[ticket,@(ok),text]);
     completion = nil;
     ticket = nil;
+    openingTab = NO;
     awaiting = 0;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
-        [replies.fileHandleForWriting writeData:line];
-    });
 }
 static void detachControl(void) {
-    finishControl(NO,@"Browser closed.");
+    // An "open" can arrive just before Rune dispatches the paired URL.
+    // Keep that request alive while detaching the previous tab's observer.
+    if (!openingTab) finishControl(NO,@"Browser tab changed. Read the visible page again.");
+    needsRead = YES;
     DROP(registration);
     registration = NULL;
     controlledPane = nil;
@@ -82,6 +83,7 @@ static void evaluateControl(NSNumber *request, NSNumber *world, NSDictionary *ar
             later(request,@{@"action":@"read"},550);
         } else {
             NSData *data = [NSJSONSerialization dataWithJSONObject:value options:0 error:nil];
+            needsRead = NO;
             finishControl(YES,[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
         }
     });
@@ -95,6 +97,11 @@ static void runControl(NSNumber *request, NSDictionary *args) {
     cef_browser_t *browser = controlledPane.visibleBrowser;
     if (!browser || pendingURL || browser->is_loading(browser)) {
         later(request,args,100);
+        return;
+    }
+    openingTab = NO;
+    if (needsRead && ![args[@"action"] isEqual:@"read"]) {
+        finishControl(NO,@"Active tab changed. Read the visible page first.");
         return;
     }
     devMethod(@"Page.getFrameTree",@{},^(NSDictionary *result){
@@ -118,6 +125,7 @@ static void control(NSArray *packet) {
     finishControl(NO,@"Replaced by another request.");
     ticket = request;
     BOOL open = [args[@"action"] isEqual:@"open"];
+    openingTab = open;
     later(request,open ? @{@"action":@"read"} : args, open ? 450 : 50);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12*NSEC_PER_SEC),dispatch_get_main_queue(),^{
         if (ticket == request) finishControl(NO,@"Browser not ready. Check for a system dialog or a loading page. Stop here and report this to the user. Do not retry or use terminal.");

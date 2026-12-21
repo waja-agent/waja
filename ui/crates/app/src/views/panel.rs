@@ -162,6 +162,10 @@ fn handle(on: &Ground, left: bool, width: f32, max: f32) -> El {
         })
 }
 
+pub(super) fn native_browser(s: &Screen) -> bool {
+    in_chat(s) && !s.lists && s.native_title && s.studio.panel == Some(Tab::Browser) && s.studio.web.is_some()
+}
+
 pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool) -> El {
     let left = sidebar_width(s, size.0);
     let width = size.0 - if left > 0. { left + HANDLE } else { 0. };
@@ -184,13 +188,19 @@ pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool) -> El {
         s.studio.panes.right.unwrap_or(default).clamp(RIGHT_MIN, max)
     };
     let chat = (width > split).then(|| {
-        col().grow(1.).w(0.).h_full().child(chat::page(
-            s,
-            look,
-            look.window.kit.dark,
-            (width - split - if shared { HANDLE } else { 0. }, size.1),
-            narrow,
-        ))
+        let top = if left == 0. && native_browser(s) { 48. } else { 0. };
+        col()
+            .grow(1.)
+            .w(0.)
+            .h_full()
+            .children((top > 0.).then(|| row().w_full().h(top).window_drag()))
+            .child(chat::page(
+                s,
+                look,
+                look.window.kit.dark,
+                (width - split - if shared { HANDLE } else { 0. }, size.1 - top),
+                narrow,
+            ))
     });
     row()
         .w_full()
@@ -215,6 +225,9 @@ pub(super) fn expand(s: &Screen, on: &Ground) -> El {
 }
 
 fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
+    if native_browser(s) {
+        return col().w(width).h_full().child(browser(s, on));
+    }
     if tab == Tab::Context {
         return super::context::pane(s, on, width);
     }
@@ -256,7 +269,7 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
         .px(12.)
         .pb(12.)
         .gap(10.)
-        .children((!s.studio.panes.full && !s.studio.collapsed(s)).then(|| row().h(48.).w_full().window_drag()))
+        .pt(6.)
         .child(tabs)
         .child(
             col()
