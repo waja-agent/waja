@@ -251,7 +251,12 @@ import AppKit
     @MainActor static func snapshot(_ panel: NSPanel, to path: String) throws {
         let view = panel.contentView!
         view.layoutSubtreeIfNeeded()
-        let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        // Exercise the same small seat labels on standard and Retina displays.
+        let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * 2),
+            pixelsHigh: Int(view.bounds.height * 2), bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        bitmap.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
     }

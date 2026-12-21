@@ -1374,7 +1374,7 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "waja-ai"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures-util",
  "reqwest",
@@ -1385,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "waja-ai-replay"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures-util",
  "serde",
@@ -1397,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "waja-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
  "tokio",
@@ -1413,7 +1413,7 @@ dependencies = [
 
 [[package]]
 name = "waja-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures-util",
  "serde_json",
@@ -1423,7 +1423,7 @@ dependencies = [
 
 [[package]]
 name = "waja-ext"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures-util",
  "regex-lite",
@@ -1440,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "waja-plugins"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures-util",
  "serde_json",
@@ -1455,14 +1455,14 @@ dependencies = [
 
 [[package]]
 name = "waja-protocol"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "waja-pty"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "regex-lite",
  "rustix",
@@ -1472,7 +1472,7 @@ dependencies = [
 
 [[package]]
 name = "waja-util"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures-util",
  "getrandom 0.4.4",

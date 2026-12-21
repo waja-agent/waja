@@ -35,7 +35,7 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && ca
 
 ## Mac app
 
-Download the macOS arm64 DMG and its SHA256SUMS file from [GitHub Releases](https://github.com/waja-agent/waja/releases/latest). Verify the download with `shasum -a 256 -c SHA256SUMS` in the download folder. Open the image and drag Waja into Applications. The v0.2.0 build is ad hoc signed and has no Apple notarization. macOS may prevent it from opening.
+Download the macOS arm64 DMG and its SHA256SUMS file from [GitHub Releases](https://github.com/waja-agent/waja/releases/latest). Verify the download with `shasum -a 256 -c SHA256SUMS` in the download folder. Open the image and drag Waja into Applications. The v0.2.1 build is ad hoc signed and has no Apple notarization. macOS may prevent it from opening.
 
 Build on Apple silicon with macOS 15 or later. The app includes `waja`, `waja-speech` and Waja Control. Run the script from the repository root with the app closed.
 
