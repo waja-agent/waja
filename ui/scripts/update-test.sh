@@ -14,7 +14,7 @@ fixture() {
 }
 fixture "$work" 0.2.0
 fixture "$work/volume" 0.2.1
-hdiutil create -quiet -srcfolder "$work/volume" -volname "Waja test" -fs HFS+ -format UDZO "$work/test.dmg"
+hdiutil create -quiet -srcfolder "$work/volume" -volname "Waja test" -fs HFS+ -format ULMO "$work/test.dmg"
 xcrun swiftc -parse-as-library -swift-version 5 -warnings-as-errors \
     apps/desktop/Updater/{ExitMonitor,Package}.swift apps/desktop/tests/Updater.swift -o "$work/test"
 digest="$(shasum -a 256 "$work/test.dmg" | cut -d' ' -f1)"

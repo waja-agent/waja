@@ -56,7 +56,9 @@ Build the app icons with Xcode 26 or later. The screens, menu bar and [Icon Comp
 
 After editing the mark, run `ui/scripts/export-icons.sh` to refresh [Waja.svg](ui/apps/desktop/icons/Waja.svg) and [Waja-transparent.svg](ui/apps/desktop/icons/Waja-transparent.svg). Both follow the browser’s light or dark colour scheme.
 
-To package the app in a compressed disk image, run `ui/scripts/dmg.sh` from the repository root. It builds a separate copy, verifies the image and writes the DMG and its SHA-256 checksum to `ui/target/release/`. Packaging uses Python 3 to collect dependency notices.
+Both macOS packaging scripts optimize the bundled Rust executables for size (`opt-level = "s"`) and include English and Thai Chromium interface resources, including their regional variants. The cached Chromium distribution keeps all languages.
+
+To package the app in a ULMO-compressed disk image, run `ui/scripts/dmg.sh` from the repository root. It builds a separate copy, verifies the image and writes the DMG and its SHA-256 checksum to `ui/target/release/`. Packaging uses Python 3 to collect dependency notices.
 
 The script uses an ad-hoc signature by default. Set `WAJA_SIGN` to a local signing identity to sign the app and its helpers with the hardened runtime. The app and CLI share the same Waja home. The [Rune](https://github.com/anomalyco/rune) interface runs a separate `waja --isolated pipe 2` process per active chat. The app leaves `SSH_AUTH_SOCK` out of its environment, so the shell cannot use keys from your SSH agent.
 

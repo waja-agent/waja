@@ -24,6 +24,8 @@ esac
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
 [ -n "$version" ] || { echo "no version in ui/Cargo.toml" >&2; exit 1; }
 
+# Optimize the three bundled Rust executables for size without changing standalone builds.
+export CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}"
 (cd "$root" && cargo build --locked --release -p waja-cli)
 SHERPA_ONNX_LIB_DIR="$(scripts/speech-native.sh)"
 export SHERPA_ONNX_LIB_DIR

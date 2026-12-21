@@ -12,6 +12,20 @@ name="Chromium Embedded Framework.framework"
 framework="$frameworks/$name"
 mkdir -p "$framework/Versions" "$app/Contents/Resources/CEF"
 cp -R "$root/Release/$name" "$framework/Versions/A"
+# Trim only the staged copy, before signing. Keep regional and gender variants.
+resources="$framework/Versions/A/Resources"
+for lang in en th; do
+    if [ ! -s "$resources/$lang.lproj/locale.pak" ]; then
+        echo "Missing CEF language pack: $lang" >&2
+        exit 1
+    fi
+done
+for locale in "$resources"/*.lproj; do
+    case "${locale##*/}" in
+        en.lproj|en_*.lproj|th.lproj|th_*.lproj) ;;
+        *) rm -rf "$locale" ;;
+    esac
+done
 cp apps/desktop/BrowserControl.js "$app/Contents/Resources/"
 cp "$root/LICENSE.txt" "$root/CREDITS.html" "$app/Contents/Resources/CEF/"
 (

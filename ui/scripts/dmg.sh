@@ -14,7 +14,7 @@ version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.pl
 image="Waja-v$version-macos-arm64.dmg"
 ln -s /Applications "$work/volume/Applications"
 hdiutil create -srcfolder "$work/volume" -volname "Waja $version" \
-    -fs HFS+ -format UDZO "$work/$image"
+    -fs HFS+ -format ULMO "$work/$image"
 if [ "${WAJA_SIGN:--}" != "-" ]; then
     codesign --sign "$WAJA_SIGN" "$work/$image"
 fi
