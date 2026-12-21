@@ -4,6 +4,9 @@
 //! The key is in the field while it is typed, and nowhere else in the app. The button takes it out,
 //! and so does whatever else happens to the field.
 
+mod preferences;
+pub(super) use preferences::{appearance, escape, overlay};
+
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -41,6 +44,7 @@ const LIST: f32 = 264.0;
 /// pressed.
 #[derive(Debug, Default)]
 pub struct SetUp {
+    nav: preferences::Navigation,
     /// The step that the user has unfolded. Without it, it is the one that is missing.
     pub(super) open: Option<Step>,
     /// The provider that is marked in the list, by its name.
@@ -80,6 +84,13 @@ struct Address {
 }
 
 impl SetUp {
+    pub(super) fn edit(&mut self, step: Option<Step>) {
+        self.open = step;
+        if let Some(step) = step {
+            self.nav.follow(step);
+        }
+    }
+
     /// Another step is unfolded. A key that was not sent does not stay.
     fn turn(&mut self, open: Option<Step>) {
         self.open = open;
@@ -170,6 +181,9 @@ impl Screen {
         let now = self.stage();
         if before.page == Page::Setup && now.step != before.step {
             self.set_up.turn(self.set_up.open);
+            if let Some(step) = now.step {
+                self.set_up.nav.follow(step);
+            }
             self.lead(now.step, tx);
         }
         if let Some(wrong) = now.wrong.filter(|wrong| before.wrong.as_ref() != Some(wrong)) {
@@ -195,6 +209,7 @@ impl Screen {
     /// Looks whether another page is shown.
     fn leaves_setup(&mut self) {
         if self.shell.page() != Page::Setup {
+            self.set_up.nav = Default::default();
             self.set_up.turn(None);
         }
     }
@@ -214,7 +229,10 @@ impl Screen {
     pub(super) fn unfold(&mut self, step: Option<Step>, tx: &mut Tx) {
         self.set_up.by_keys = tx.by_keys();
         self.set_up.done();
-        self.set_up.open = step;
+        self.set_up.edit(step);
+        if !self.shell.leads() {
+            tx.scroll_to_y("setup", 0.);
+        }
         self.lead(self.step(), tx);
     }
 
@@ -427,12 +445,10 @@ pub fn page(s: &Screen, dark: bool, width: f32, narrow: bool) -> El {
     let lang = s.shell.settings().language;
     let on = &s.look.of(dark).window;
     let d = Draw { s, on, dark, narrow };
-    let leads = s.shell.leads();
-    let title = if leads {
-        lang.text(words::FIRST_USE)
-    } else {
-        lang.text(words::SET_UP)
-    };
+    if !s.shell.leads() {
+        return preferences::page(s, on, width);
+    }
+    let title = lang.text(words::FIRST_USE);
     let head = col()
         .w_full()
         .pb(18.0)
@@ -453,20 +469,14 @@ pub fn page(s: &Screen, dark: bool, width: f32, narrow: bool) -> El {
                 )
                 .child(super::updates::settings(s, on)),
         )
-        .children(leads.then(|| lines(lang.text(words::FIRST_USE_MEANS), on.mute)));
+        .child(lines(lang.text(words::FIRST_USE_MEANS), on.mute));
     let mut all = col().w_full().max_w(WIDE).child(head).child(language_picker(on));
-    if !leads {
-        all = all.child(col().w_full().pb(14.).child(super::context::threshold(s, on, width)));
-    }
     if let Some(why) = s.shell.unknown() {
         all = all.child(el().w_full().pb(16.0).child(d.failed("note-setup", why, None)));
     }
     match s.shell.setup() {
         Some(setup) => {
             all = all.children(d.steps(setup));
-            if !leads {
-                all = all.child(d.asks()).children(d.shortcut());
-            }
         }
         None => {
             if s.shell.unknown().is_none() {
@@ -576,11 +586,16 @@ impl Draw<'_> {
             } else {
                 button
             };
-            button
+            let action = button
                 .off(s.shell.changing().is_some())
                 .on_press(move |s: &mut Screen, tx: &mut Tx| s.unfold(Some(step), tx))
                 .build()
-                .key(format!("{key}-change"))
+                .key(format!("{key}-change"));
+            if !self.narrow && !s.shell.leads() {
+                action.radius(6.).fill(on.paper).border(1., on.line)
+            } else {
+                action
+            }
         });
         let head = row()
             .key("head")
@@ -618,14 +633,12 @@ impl Draw<'_> {
     }
 
     fn part(&self, key: &'static str, name: &str) -> El {
-        col()
-            .key(key)
-            .role("group")
-            .label(name)
-            .w_full()
-            .py(14.0)
-            .gap(12.0)
-            .border_sides([1.0, 0.0, 0.0, 0.0], self.on.line)
+        let part = col().key(key).role("group").label(name).w_full().py(14.0).gap(12.0);
+        if self.s.shell.leads() {
+            part.border_sides([1.0, 0.0, 0.0, 0.0], self.on.line)
+        } else {
+            part.min_h(76.).justify_center()
+        }
     }
 
     fn mark(&self, n: usize, is_open: bool, is_done: bool) -> El {
@@ -1240,6 +1253,7 @@ impl Draw<'_> {
         let field = TextInput::new(&s.set_up.search)
             .label(search)
             .placeholder(search)
+            .leading_icon(&icons::SEARCH)
             .width(None)
             .on_edit(|s: &mut Screen| &mut s.set_up.search);
         let field = parts::field(on, field).key(SEARCH);
@@ -1273,7 +1287,7 @@ impl Draw<'_> {
         let list = col()
             .key("choices-view")
             .w_full()
-            .max_h(LIST)
+            .max_h(if s.shell.leads() || self.narrow { LIST } else { 396. })
             .py(4.0)
             .pl(4.0)
             .pr(14.0) // where the bar is
@@ -1310,7 +1324,11 @@ impl Choice {
         let about = (!self.about.is_empty()).then(|| lines(&self.about, on.mute).a11y_hidden());
         let note = (!self.note.is_empty()).then(|| small(self.note, on.ink).a11y_hidden());
         let id = self.id.clone();
-        let ground = if is_marked { on.pressed(on.paper) } else { on.paper };
+        let ground = if is_marked {
+            look::toward(on.paper, on.selection(), 0.12)
+        } else {
+            on.paper
+        };
         row()
             .role("option")
             .label(name)
@@ -1330,6 +1348,6 @@ impl Choice {
             .on_press(move |s: &mut Screen, tx: &mut Tx| press(s, &id, tx))
             .child(col().grow(1.0).w(0.0).child(says).children(about))
             .children(note)
-            .children(is_marked.then(|| parts::icon(&icons::DONE, on.ink)))
+            .children(is_marked.then(|| parts::icon(&icons::DONE, on.selection())))
     }
 }

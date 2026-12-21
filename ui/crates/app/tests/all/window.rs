@@ -1793,7 +1793,7 @@ fn what_cannot_be_done_yet_has_no_button() {
     w.button(words::SET_UP);
     assert_eq!(w.rt.state.shell.page(), Page::Setup);
     assert!(w.says_it(words::WORK_FOLDER));
-    w.button(words::CHAT);
+    w.button("กลับไปที่แอป");
     assert!(w.rt.find("message").is_some());
     let w = Window::with(WIDE, NO_MODEL, vec![]);
     assert!(w.says_it(words::MODEL_MEANS), "it opens by itself, at what is missing");
@@ -3670,7 +3670,10 @@ fn changing_language_updates_existing_views_and_keeps_the_draft() {
         let mut w = Window::new(size, vec![]);
         w.types("แชทใหม่");
         w.act(Action::Page(Page::Setup));
-        w.rt.click("language-en");
+        w.rt.click("settings-language");
+        w.settle();
+        assert!(w.has("menuitemradio", "ไทย"));
+        w.press("menuitemradio", "English");
         w.settle();
         assert_eq!(w.rt.state.shell.settings().language, Language::English);
         assert!(
@@ -3678,13 +3681,15 @@ fn changing_language_updates_existing_views_and_keeps_the_draft() {
                 .iter()
                 .any(|e| matches!(e,Effect::Keep(settings) if settings.language==Language::English))
         );
-        assert!(w.rt.find_by_role("radio", "ไทย").is_ok());
+        assert!(w.says_it("English"));
         w.act(Action::Page(Page::Chat));
         assert_eq!(w.rt.state.shell.draft(None), "แชทใหม่");
         assert!(w.rt.find_by_role("textbox", "Message").is_ok());
         assert!(w.has_button("Build mode · Agents"));
         w.act(Action::Page(Page::Setup));
-        w.rt.click("language-th");
+        w.rt.click("settings-language");
+        w.settle();
+        w.press("menuitemradio", "ไทย");
         w.settle();
         assert_eq!(w.rt.state.shell.settings().language, Language::Thai);
         w.act(Action::Page(Page::Chat));
@@ -3711,6 +3716,7 @@ fn required_approvals_remain_visible_when_the_underlying_mode_changes() {
     assert!(w.has_button(words::ASKS_EVERY));
     w.act(Action::Page(Page::Setup));
     w.settle();
+    w.button("สิทธิ์การทำงาน");
     assert!(w.says_it(words::ASKS_REQUIRED));
     assert!(!w.has("radio", words::ASKS_CHANGES));
     assert!(!w.has("radio", words::ASKS_ALL));
@@ -3734,6 +3740,7 @@ fn all_commands_setting_is_unavailable_under_explicit_restrictions() {
         w.answer(call(&effects, "query chats"), Ok(&chats(vec![])));
         w.act(Action::Page(Page::Setup));
         w.settle();
+        w.button("สิทธิ์การทำงาน");
         assert!(w.says_it(words::ASKS_FROM_NOW));
         assert!(!w.has("radio", words::ASKS_ALL));
     }

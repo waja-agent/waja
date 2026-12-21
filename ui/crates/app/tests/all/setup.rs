@@ -1120,7 +1120,7 @@ fn the_models_are_those_of_the_provider_that_is_set() {
         let mut w = Window::set_up(WIDE, SETUP);
         w.models(Ok(MODELS));
         assert!(w.says_it(&words::models_told(2)));
-        w.button(words::CHAT);
+        w.button("กลับไปที่แอป");
         w.did();
         w.button(words::SET_UP);
         w.tells(SETUP);
@@ -1296,6 +1296,129 @@ fn the_island_says_that_a_folder_is_missing() {
 // ---- the settings ----
 
 #[test]
+fn settings_navigation_filters_categories_and_keeps_the_chat_draft() {
+    for size in [WIDE, (360., 780.)] {
+        let mut w = Window::new(size, vec![item("a", "Chat", "/work/Alpha", false)]);
+        w.types("draft");
+        w.act(Action::Page(Page::Setup));
+        w.tells(SETUP);
+        assert!(w.rt.find("side").is_none());
+        w.rt.click("layout-list");
+        w.settle();
+        if size.0 < 720. {
+            w.rt.click("settings-menu");
+            w.settle();
+        }
+        w.type_into("settings-search", "theme");
+        assert!(!w.has_button("โมเดล"));
+        w.button("รูปลักษณ์");
+        w.press("switch", "ลายพื้นหลัง");
+        assert!(!w.rt.find_by_role("switch", "ลายพื้นหลัง").unwrap().item_selected);
+        w.rt.click("settings-color");
+        w.settle();
+        w.press("menuitemradio", "มืด");
+        assert!(w.says_it("มืด"));
+        w.key(Key::Escape);
+        w.settle();
+        assert_eq!(w.rt.state.shell.page(), Page::Chat);
+        assert_eq!(w.rt.state.shell.draft(None), "draft");
+        assert!(!w.says_it("Alpha"));
+    }
+}
+
+#[test]
+fn settings_pages_fit_both_languages_and_narrow_windows() {
+    use waja_app::language::Language;
+    for (size, language) in [
+        (WIDE, Language::English),
+        ((360., 780.), Language::Thai),
+        ((720., 480.), Language::English),
+    ] {
+        let mut w = Window::set_up(size, SETUP);
+        w.rt.update(|s, _| {
+            *s = std::mem::take(s).with_browser(true);
+            s.voice.available = true;
+        });
+        w.act(Action::SetLanguage(language));
+        w.models(Ok(MODELS));
+        w.settle();
+        for section in [
+            "shortcuts",
+            "providers",
+            "models",
+            "tools",
+            "projects",
+            "worktrees",
+            "permissions",
+            "browser",
+            "about",
+            "appearance",
+            "preferences",
+        ] {
+            if size.0 < 720. {
+                w.rt.click("settings-menu");
+                w.settle();
+            }
+            let key = format!("settings-{section}");
+            w.rt.update(|_, tx| tx.scroll_into_view(key.clone()));
+            w.settle();
+            w.rt.click(&key);
+            w.settle();
+            assert!(w.rt.find("setup").is_some());
+            assert!(
+                w.rt.overflow_warnings().is_empty(),
+                "{section} {size:?} {:?}",
+                w.rt.overflow_warnings()
+            );
+            let issues =
+                w.rt.a11y_audit_with(&rune::A11yAuditOptions::all().min_target_size(32.).allow_key("input"));
+            assert!(issues.is_empty(), "{section} {size:?} {issues:?}");
+        }
+    }
+}
+
+#[test]
+fn settings_project_search_and_pin_use_the_actual_chat_folder() {
+    let mut w = Window::new(
+        WIDE,
+        vec![
+            item("a", "Chat", "/work/Alpha", false),
+            item("b", "Other", "/work/Beta", false),
+        ],
+    );
+    w.act(Action::Page(Page::Setup));
+    w.tells(SETUP);
+    w.button("โปรเจกต์");
+    w.type_into("project-search", "alp");
+    assert!(w.says_it("Alpha") && !w.says_it("Beta"));
+    w.rt.click("pin-project-/work/Alpha");
+    w.settle();
+    w.button("กลับไปที่แอป");
+    assert!(w.says_it("ปักหมุดไว้"));
+}
+
+#[test]
+fn settings_connect_waits_for_confirmation_and_forgets_unsent_keys() {
+    let mut w = Window::set_up(WIDE, SETUP);
+    w.did();
+    w.rt.click("settings-providers");
+    w.settle();
+    w.rt.click("connect-ollama");
+    w.settle();
+    assert!(w.has_button(&words::use_provider("Ollama")));
+    assert!(w.did().is_empty());
+    w.button(words::CHANGE_KEY);
+    w.type_into("key", SECRET);
+    w.rt.click("settings-projects");
+    w.settle();
+    w.rt.click("settings-providers");
+    w.settle();
+    w.button(words::CHANGE_KEY);
+    assert!(w.key_is_empty());
+    assert!(w.did().is_empty());
+}
+
+#[test]
 fn the_settings_show_what_is_set() {
     let mut w = Window::set_up(WIDE, SETUP);
     for text in [
@@ -1330,6 +1453,7 @@ fn the_settings_show_what_is_set() {
 fn when_waja_asks_counts_for_the_next_chats() {
     let mut w = Window::set_up(WIDE, SETUP);
     w.did();
+    w.button("สิทธิ์การทำงาน");
     assert!(w.says_it(words::ASKS_FROM_NOW));
     let is_on = |w: &Window, name: &str| w.rt.find_by_role("radio", name).unwrap().item_selected;
     assert!(is_on(&w, words::ASKS_CHANGES) && !is_on(&w, words::ASKS_EVERY));
@@ -1342,7 +1466,7 @@ fn when_waja_asks_counts_for_the_next_chats() {
     assert!(is_on(&w, words::ASKS_EVERY) && !is_on(&w, words::ASKS_CHANGES));
     w.press("radio", words::ASKS_EVERY);
     assert!(w.did().is_empty(), "nothing has changed");
-    w.button(words::CHAT);
+    w.button("กลับไปที่แอป");
     w.types("hello");
     w.key(Key::Enter);
     assert!(brief(&w.did()).contains(&format!("open new in {FOLDER} every")));
@@ -1364,7 +1488,8 @@ fn when_waja_asks_counts_for_the_next_chats() {
 #[test]
 fn the_settings_say_whether_the_shortcut_works() {
     let mut w = Window::set_up(WIDE, SETUP);
-    assert!(!w.says_it(words::SHORTCUT), "there is none on a web page");
+    w.button(words::SHORTCUT);
+    assert!(!w.has("group", words::SHORTCUT), "no global shortcut on a web page");
     w.rt.update(|s, _| s.shortcut = Some(Ok(())));
     w.settle();
     assert!(w.says_it(words::SHORTCUT_WORKS));
@@ -1594,6 +1719,8 @@ fn run_without_prompts_is_a_bilingual_alternative_to_always_ask() {
         let mut w = Window::set_up(WIDE, SETUP);
         w.act(Action::SetLanguage(language));
         w.settle();
+        w.rt.click("settings-permissions");
+        w.settle();
         w.did();
         let quiet = language.text(words::ASKS_QUIET);
         let every = language.text(words::ASKS_EVERY);
@@ -1623,6 +1750,8 @@ fn all_commands_requires_one_deliberate_confirmation_in_both_languages() {
     ] {
         let mut w = Window::set_up(WIDE, SETUP);
         w.act(Action::SetLanguage(language));
+        w.settle();
+        w.rt.click("settings-permissions");
         w.settle();
         w.did();
         let all = language.text(words::ASKS_ALL);
@@ -1662,6 +1791,8 @@ fn all_commands_requires_one_deliberate_confirmation_in_both_languages() {
         assert!(w.chat().unrestricted());
         w.act(Action::Page(Page::Setup));
         w.tells(SETUP);
+        w.rt.click("settings-permissions");
+        w.settle();
         w.rt.click(regular);
         w.settle();
         assert!(selected(&w, regular) && !selected(&w, all));

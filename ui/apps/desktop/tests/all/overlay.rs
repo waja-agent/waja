@@ -275,6 +275,8 @@ fn a_window_that_closes_takes_the_key_along() {
     script.push(in_window(6.5, json!({ "type": "tap", "key": "step-key-change" })));
     let end = run(WINDOW, opens(), &json!(script), 7.5);
     assert_eq!(save(&end)["disabled"], json!(true), "{:?}", end.words);
+    script.push(in_window(7.5, json!({ "type": "tap", "key": "settings-shortcuts" })));
+    let end = run(WINDOW, opens(), &json!(script), 8.0);
     assert!(
         end.words.iter().any(|text| text == words::SHORTCUT_WORKS),
         "{:?}",

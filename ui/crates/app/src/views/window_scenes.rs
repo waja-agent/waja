@@ -682,7 +682,7 @@ pub fn settings_failed(s: &mut Screen) {
 pub fn key_moves(s: &mut Screen) {
     let p = set_up(s, Done::Folder, Some(Ok(MODELS)));
     let url = "https://llm.example.com/v1";
-    p.s.set_up.open = Some(Step::Provider);
+    p.s.set_up.edit(Some(Step::Provider));
     p.s.address().replace_text(url);
     p.s.set_up.moves = Some(Moves {
         name: "litellm".into(),
@@ -696,7 +696,7 @@ pub fn key_moves(s: &mut Screen) {
 /// One thing is changed, and the rest stays.
 pub fn settings_key(s: &mut Screen) {
     let p = set_up(s, Done::Folder, Some(Ok(MODELS)));
-    p.s.set_up.open = Some(Step::Key);
+    p.s.set_up.edit(Some(Step::Key));
 }
 
 pub fn context(s: &mut Screen) {

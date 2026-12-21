@@ -10,7 +10,7 @@ use rune_kit::{ScrollBar, TextArea};
 use waja_protocol::Hint;
 
 pub const KEYS: [&str; 3] = ["alt+space", "alt+shift+space", "ctrl+alt+space"];
-const LABELS: [&str; 3] = ["⌥ Space", "⌥ ⇧ Space", "⌃ ⌥ Space"];
+pub(super) const LABELS: [&str; 3] = ["⌥ Space", "⌥ ⇧ Space", "⌃ ⌥ Space"];
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Model {

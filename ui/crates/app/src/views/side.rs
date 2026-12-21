@@ -102,7 +102,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool, width: f32) -> El {
         .child(go(lang.text("เอเจนต์"), &icons::BOT, View::Agents))
         .child(go("Swarm Dashboard", &super::dashboard::ICON, View::Dashboard))
         .child(go(lang.text("เครื่องมือ"), &icons::GRID, View::Abilities))
-        .child(go(lang.text("รูปลักษณ์"), &icons::PALETTE, View::Design))
+        .child(entry(on, lang.text("รูปลักษณ์"), &icons::PALETTE, 0, false, false).on_press(super::setup::appearance))
         .child(
             entry(
                 on,
@@ -293,7 +293,7 @@ impl Screen {
         self.save_sidebar();
     }
 
-    fn save_sidebar(&mut self) {
+    pub(super) fn save_sidebar(&mut self) {
         if let Some(host) = &mut self.host {
             host.save_sidebar(&self.sidebar.order);
         }
@@ -625,7 +625,10 @@ fn all_entries(s: &Screen, filtered: bool) -> Vec<ListRow> {
     }
     // A folder whose last chat moved out is still a destination for a return drag.
     if !filtered || s.sidebar.filter.is_none() {
-        for path in &s.sidebar.order.empty_projects {
+        let default = &s.shell.settings().folder;
+        let empty = &s.sidebar.order.empty_projects;
+        let pinned_default = !empty.contains(default) && pins.contains_key(format!("project-{default}").as_str());
+        for path in empty.iter().chain(pinned_default.then_some(default)) {
             let key = format!("project-{path}");
             if !s.sidebar.order.flat && !index.contains_key(path.as_str()) {
                 groups.push(vec![ListRow::Project {
@@ -753,7 +756,7 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
     col().w_full().grow(1.0).min_h(0.0).children(note).child(scroll)
 }
 
-fn project_name<'a>(s: &Screen, on: &Ground, path: &'a str) -> &'a str {
+pub(super) fn project_name<'a>(s: &Screen, on: &Ground, path: &'a str) -> &'a str {
     if path.is_empty() || path == s.shell.settings().folder {
         on.lang.text("โปรเจกต์เริ่มต้น")
     } else {
@@ -781,7 +784,7 @@ fn action_button(on: &Ground, key: String, label: String, icon: &'static Icon) -
         .child(rune::icon(icon, 16.).color(on.mute).a11y_hidden())
 }
 
-fn pin(on: &Ground, key: String, title: &str, pinned: bool) -> El {
+pub(super) fn pin(on: &Ground, key: String, title: &str, pinned: bool) -> El {
     let action = on.lang.text(match (key.starts_with("project-"), pinned) {
         (true, true) => "เลิกปักหมุดโปรเจกต์",
         (true, false) => "ปักหมุดโปรเจกต์",

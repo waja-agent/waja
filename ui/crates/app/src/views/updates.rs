@@ -82,7 +82,7 @@ pub(super) struct Updates {
     checking: bool,
     failed: bool,
     latest: Option<Release>,
-    open: bool,
+    pub(super) open: bool,
     notes: bool,
 }
 

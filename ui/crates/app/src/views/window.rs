@@ -621,7 +621,7 @@ impl Screen {
             return;
         }
         self.told = None;
-        if !self.preview(url) {
+        if self.studio.external_links || !self.preview(url) {
             self.act(Action::OpenLink { url: url.into() }, tx);
         }
     }
@@ -751,6 +751,7 @@ pub fn window(s: &Screen, cx: &mut Cx<Screen>) -> El {
         .children(
             (s.native_title
                 && (s.voice.open
+                    || (s.shell.page() == Page::Setup && !s.shell.leads())
                     || s.unfit.is_some()
                     || (super::panel::sidebar_width(s, cx.window_size().0) == 0. && !super::panel::native_browser(s))))
             .then(|| row().w_full().h(48.0).window_drag()),
@@ -768,6 +769,8 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     let on = &look.window;
     let all = if s.voice.open {
         super::voice::page(s, on)
+    } else if s.shell.page() == Page::Setup && !s.shell.leads() {
+        setup::page(s, on.kit.dark, cx.window_size().0, narrow)
     } else {
         let dark = look.window.kit.dark;
         let size = cx.window_size();
@@ -801,6 +804,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
         all.w_full().h_full()
     };
     let mut over = vec![];
+    setup::overlay(s, on, &mut over);
     super::picker::overlay(s, on, &mut over);
     side::overlay(s, on, narrow, &mut over);
     sure::menu(s, on, &mut over);
@@ -845,6 +849,9 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if event.key == rune::Key::Escape && s.studio.composer.take().is_some() {
         s.back_to_field(tx);
+        return true;
+    }
+    if event.key == rune::Key::Escape && setup::escape(s, tx) {
         return true;
     }
     if event.key == rune::Key::Escape && s.studio.panes.full {

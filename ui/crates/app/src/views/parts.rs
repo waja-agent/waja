@@ -32,6 +32,12 @@ pub mod icons {
     }
 
     icons! {
+        BACK "back" r#"<path d="M20 12H4m7-7-7 7 7 7"/>"#;
+        SEARCH "search" r#"<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>"#;
+        INFO "info" r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 17v-6h-2m2-4v.3"/>"#;
+        CHIP "chip" r#"<rect x="5" y="5" width="14" height="14" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/>"#;
+        SPARK "spark" r#"<path d="M12 2Q12 12 22 12Q12 12 12 22Q12 12 2 12Q12 12 12 2Z"/>"#;
+        SHIFT "shift" r#"<path d="M12 3 3 13h5v7h8v-7h5Z"/>"#;
         COMPACT "compact" r#"<path d="M5 5v11a3 3 0 0 0 3 3h2M19 19V8a3 3 0 0 0-3-3h-2M9 10h6M9 14h4"/><circle cx="5" cy="4" r="1.1"/><circle cx="19" cy="20" r="1.1"/>"#;
         BOT "bot" r#"<rect x="4" y="7" width="16" height="13" rx="4"/><path d="M2 12v4M22 12v4M12 4v3M9 12v1M15 12v1M10 16h4"/><circle cx="12" cy="3" r="1.5"/>"#;
         GRID "grid" r#"<rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="6" rx="2"/><rect x="14" y="13" width="7" height="8" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/>"#;

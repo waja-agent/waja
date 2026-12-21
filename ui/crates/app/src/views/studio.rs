@@ -17,7 +17,6 @@ use rune_kit::{ScrollBar, TextInput};
 pub enum View {
     Agents,
     Abilities,
-    Design,
     Team,
     Dashboard,
 }
@@ -69,10 +68,18 @@ pub struct Studio {
     members: Vec<usize>,
     swarm: SwarmOptions,
     pub embedded: bool,
+    pub external_links: bool,
     pub web: Option<rune::NativeView>,
     featured: usize,
 }
 impl Studio {
+    pub(super) fn is_favorite(&self, id: usize) -> bool {
+        self.saved.contains(&id)
+    }
+    pub(super) fn toggle_favorite(&mut self, id: usize) {
+        toggle(&mut self.saved, id)
+    }
+
     pub(super) fn preset(&mut self, ids: &[usize]) {
         self.members = ids.to_vec();
     }
@@ -340,6 +347,23 @@ fn setting(on: &Ground, wide: bool, name: &str, controls: El) -> El {
     }
 }
 
+pub(super) fn worktrees(s: &Screen, on: &Ground) -> (El, El) {
+    let lang = on.lang;
+    let opts = &s.studio.swarm;
+    let trees = row().gap(6.).flex_wrap().children(
+        [lang.text("แยกเมื่อมี Git"), lang.text("บังคับแยก"), lang.text("ใช้ร่วมกัน")]
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| choice(on, label, opts.tree == i, move |o| o.tree = i)),
+    );
+    let note = match opts.tree {
+        0 => lang.text("แยกจาก HEAD เฉพาะไฟล์ที่ commit แล้ว ถ้าไม่มี Git จะใช้โฟลเดอร์เดียวกันทีละตัว"),
+        1 => lang.text("ต้องมี Git และ commit แล้ว แยกจาก HEAD เก็บงานที่แก้ไขไว้ให้ตรวจเอง"),
+        _ => lang.text("ทุกตัวใช้โฟลเดอร์เดียวกัน งานที่ทำพร้อมกันอาจแก้ไฟล์ทับกัน"),
+    };
+    (trees, lines(note, if opts.tree == 2 { on.bad } else { on.mute }))
+}
+
 fn team(s: &Screen, on: &Ground, width: f32) -> El {
     let lang = on.lang;
     let members = &s.studio.members;
@@ -448,21 +472,11 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
         };
         choice(on, &label, opts.budget == n, move |o| o.budget = n)
     }));
-    let trees = row().gap(6.).children(
-        [lang.text("แยกเมื่อมี Git"), lang.text("บังคับแยก"), lang.text("ใช้ร่วมกัน")]
-            .into_iter()
-            .enumerate()
-            .map(|(i, label)| choice(on, label, opts.tree == i, move |o| o.tree = i)),
-    );
+    let (trees, note) = worktrees(s, on);
     let details = match opts.mode {
         0 => lang.text("หัวหน้าทีมแบ่งงานตามความซับซ้อน ใช้บทบาทเดิมได้หลายตัว"),
         1 => lang.text("เริ่มหนึ่งงานต่อบทบาทที่เลือก แล้วมอบหมายงานเพิ่มได้"),
         _ => lang.text("เริ่มตามลำดับที่เลือก ทำงานครั้งละหนึ่งตัวทุกชั้น"),
-    };
-    let note = match opts.tree {
-        0 => lang.text("แยกจาก HEAD เฉพาะไฟล์ที่ commit แล้ว ถ้าไม่มี Git จะใช้โฟลเดอร์เดียวกันทีละตัว"),
-        1 => lang.text("ต้องมี Git และ commit แล้ว แยกจาก HEAD เก็บงานที่แก้ไขไว้ให้ตรวจเอง"),
-        _ => lang.text("ทุกตัวใช้โฟลเดอร์เดียวกัน งานที่ทำพร้อมกันอาจแก้ไฟล์ทับกัน"),
     };
     let panel = col()
         .w_full()
@@ -477,7 +491,7 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
         .child(setting(on, wide, lang.text("ความลึกของ Sub-Agent"), depth))
         .child(setting(on, wide, lang.text("งบงานรวมทุกชั้นต่อข้อความ"), budget))
         .child(setting(on, wide, "Git Worktree", trees))
-        .child(lines(note, if opts.tree == 2 { on.bad } else { on.mute }));
+        .child(note);
     col()
         .w_full()
         .max_w(700.)
@@ -665,7 +679,7 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
             .filter(|&i| {
                 let (name, desc, _) = TASKS[i];
                 let (name, desc) = (lang.text(name), lang.text(desc));
-                (!state.favorites || state.saved.contains(&i))
+                (!state.favorites || state.is_favorite(i))
                     && (name.to_lowercase().contains(&query.to_lowercase())
                         || desc.to_lowercase().contains(&query.to_lowercase()))
             })
@@ -680,7 +694,7 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
             let buttons = pair.iter().map(|&i| {
                 let (name, desc, icon) = TASKS[i];
                 let (name, desc) = (lang.text(name), lang.text(desc));
-                let save = state.saved.contains(&i);
+                let save = state.is_favorite(i);
                 let use_it = row()
                     .grow(1.)
                     .w(0.)
@@ -726,7 +740,7 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
                     )
                     .small()
                     .round(if save { &icons::DONE } else { &icons::NEW })
-                    .on_press(move |s: &mut Screen| toggle(&mut s.studio.saved, i))
+                    .on_press(move |s: &mut Screen| s.studio.toggle_favorite(i))
                     .build(),
                 )
             });
@@ -742,63 +756,11 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
     content.children((!found).then(|| lines(lang.text("ไม่พบเครื่องมือ"), on.mute)))
 }
 
-fn design(s: &Screen, on: &Ground) -> El {
-    let lang = on.lang;
-    let choose = |dark, name| {
-        parts::button(
-            on,
-            if s.studio.dark == dark {
-                Kind::First
-            } else {
-                Kind::Plain
-            },
-            name,
-        )
-        .small()
-        .on_press(move |s: &mut Screen| s.set_appearance(dark))
-        .build()
-    };
-    col()
-        .w_full()
-        .gap(18.)
-        .items_start()
-        .child(heading(on, lang.text("รูปลักษณ์")))
-        .child(lines(lang.text("เลือกธีมและพื้นหลังสำหรับหน้าต่างนี้"), on.mute))
-        .child(
-            row()
-                .gap(6.)
-                .child(choose(Some(true), lang.text("มืด")))
-                .child(choose(Some(false), lang.text("สว่าง")))
-                .child(choose(None, lang.text("ตามระบบ"))),
-        )
-        .child(
-            parts::button(
-                on,
-                Kind::Plain,
-                if s.studio.plain {
-                    lang.text("แสดงลายพื้นหลัง")
-                } else {
-                    lang.text("ซ่อนลายพื้นหลัง")
-                },
-            )
-            .small()
-            .on_press(|s: &mut Screen| s.studio.plain = !s.studio.plain)
-            .build(),
-        )
-        .child(
-            parts::button(on, Kind::First, lang.text("กลับไปแชท"))
-                .small()
-                .on_press(|s: &mut Screen| s.studio.page = None)
-                .build(),
-        )
-}
-
 pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El {
     let pad = if width < super::window::NARROW { 16. } else { 32. };
     let wide = width - if width < super::window::NARROW { 0. } else { side::WIDE } - 2. * pad;
     let body = match view {
         View::Dashboard => return super::dashboard::page(s, on, wide + 2. * pad, height),
-        View::Design => design(s, on),
         View::Agents => agents(on, wide),
         View::Abilities => abilities(s, on, wide),
         View::Team => team(s, on, wide),

@@ -90,6 +90,10 @@ pub struct Ground {
 }
 
 impl Ground {
+    pub(crate) fn selection(&self) -> Color {
+        Color::srgb(if self.kit.dark { 0x6176ff } else { 0x405aff })
+    }
+
     /// A command returned usable results with gaps.
     pub(crate) fn partial(&self) -> Color {
         Color::srgb(if self.kit.dark { 0x91caff } else { 0x155a91 })
