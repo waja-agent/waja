@@ -27,8 +27,17 @@ enum Mark {
     Answer(Value),
 }
 tokio::task_local! {
-    static ACTIVE:Receipt;
+    // A mismatched receipt cannot be replaced by polling again inside
+    // the same model turn. A subsequent user turn can check again.
+    pub(crate) static REJECTED:std::cell::RefCell<std::collections::BTreeSet<String>>;
+    pub(super) static ACTIVE:Receipt;
+    pub(crate) static IN_FLIGHT:Rc<std::cell::Cell<bool>>;
     static DISCONNECTED:std::cell::Cell<bool>;
+}
+/// A server error reply or a local validation failure is conclusive.
+/// Only an exchange that started and failed to return can need a lookup.
+pub(crate) fn pending(value: bool) {
+    let _ = IN_FLIGHT.try_with(|flag| flag.set(value));
 }
 pub(crate) fn disconnected() {
     let _ = DISCONNECTED.try_with(|flag| flag.set(true));
@@ -149,7 +158,7 @@ impl Receipt {
                     return Ok(None);
                 }
                 Err(err(format!(
-                    "Interrupted {} has no confirmed result. Nothing was repeated. Wait again for independent confirmation or verify externally, then use /jobs resolve {} {} <verified JSON result> or cancel.",
+                    "Interrupted {} has no confirmed result. Nothing was repeated. Report this pending job and stop. Do not retry this turn. A later request can check again. Only after external verification use /jobs resolve {} {} <verified JSON result> or cancel.",
                     self.tool,
                     self.job,
                     &self.key[..16]

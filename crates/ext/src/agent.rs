@@ -398,9 +398,8 @@ pub async fn turn(app: &App, text: &str) -> Result<()> {
             work(app, move |app| {
                 let goal = goal::Goal::begin(app, &text, from);
                 Box::pin(async move {
-                    tools::FILE_TURN
-                        .scope(waja_util::id::random_hex(12), respond(app, goal?))
-                        .await
+                    let response = tools::receipt::REJECTED.scope(Default::default(), respond(app, goal?));
+                    tools::FILE_TURN.scope(waja_util::id::random_hex(12), response).await
                 })
             })
             .await

@@ -70,8 +70,31 @@ pub fn start_mcp_host(program: &Path, home: &Path) -> Result<()> {
     start_service(program, home, home, &["--mcp-pool-host"])
 }
 
-pub fn start_terminal_host(program: &Path, home: &Path, cwd: &Path, scope: &str) -> Result<()> {
-    start_service(program, home, cwd, &["--terminal-host", scope])
+/// A monitor and the PTY process have separate lifetimes. Send bootstrap
+/// information through a private pipe, never environment or argv.
+pub async fn terminal_service(
+    program: &Path,
+    home: &Path,
+    cwd: &Path,
+    role: &str,
+    scope: &str,
+    data: &[u8],
+) -> Result<Child> {
+    let mut child = Command::new(program)
+        .args([role, scope])
+        .current_dir(cwd)
+        .process_group(0)
+        .env_clear()
+        .env("WAJA_HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(false)
+        .spawn()?;
+    let mut input = child.stdin.take().expect("piped input");
+    input.write_all(data).await?;
+    input.write_all(b"\n").await?;
+    Ok(child)
 }
 
 fn start_service(program: &Path, home: &Path, cwd: &Path, args: &[&str]) -> Result<()> {

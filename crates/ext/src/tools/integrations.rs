@@ -181,7 +181,7 @@ pub(super) fn pooled(app: &App, args: &Settings) -> Result<bool> {
 pub(super) async fn mcp(app: &App, args: Settings) -> Result<ToolResult> {
     let server = required(&args, "server")?;
     let method = required(&args, "method")?;
-    let params = match method {
+    let mut params = match method {
         "tools/list" | "prompts/list" | "resources/list" | "resources/templates/list" | "skills/list" | "ping" => {
             args.get("cursor").map_or_else(|| json!({}), |v| json!({"cursor":v}))
         }
@@ -192,6 +192,11 @@ pub(super) async fn mcp(app: &App, args: Settings) -> Result<ToolResult> {
         "skills/get" => json!({"uri":required(&args,"uri")?}),
         _ => return Err(err("Unknown MCP method")),
     };
+    if method == "tools/call"
+        && let Some(call) = super::receipt::current().filter(|c| c.tool == "mcp" && c.has_lookup(app))
+    {
+        params["_meta"] = json!({"waja.dev/callId":call.operation_id()});
+    }
     Ok(ToolResult::text(invoke(app, server, method, params).await?.to_string()))
 }
 pub(crate) async fn prompt(app: &App, name: &str, args: &str) -> Result<String> {
@@ -318,7 +323,17 @@ pub(super) async fn fetch(app: &App, args: Settings) -> Result<ToolResult> {
     };
     let cancel = kernel::cancel(app);
     let send = async {
-        let mut response = llm::transport(app)?.send(req).await.map_err(|_| err("Fetch failed"))?;
+        let transport = llm::transport(app)?;
+        super::receipt::pending(true);
+        let mut response = transport.send(req).await.map_err(|_| err("Fetch failed"))?;
+        if let Some(call) = super::receipt::current()
+            && let Some((_, url)) = response.headers.iter().find(|(k, _)| {
+                k.eq_ignore_ascii_case("operation-location")
+                    || (response.status == 202 && k.eq_ignore_ascii_case("location"))
+            })
+        {
+            call.location(app, &dest, url)?;
+        }
         let mut bytes = Vec::new();
         while let Some(part) = response.body.next().await {
             bytes.extend_from_slice(&part.map_err(|_| err("Fetch failed"))?);
@@ -326,6 +341,7 @@ pub(super) async fn fetch(app: &App, args: Settings) -> Result<ToolResult> {
                 return Err(err("Fetch result too large"));
             }
         }
+        super::receipt::pending(false);
         let text = String::from_utf8(bytes).map_err(|_| err("Expected UTF-8 body"))?;
         Ok(ToolResult::text(
             json!({"status":response.status,"body":text}).to_string(),

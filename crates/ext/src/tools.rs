@@ -215,6 +215,12 @@ fn setup(setup: &mut Setup) -> Result<()> {
                         entry.description.push_str(&format!(" Use wait to resume interrupted jobs. Pending IDs in this chat include {}.", pending.join(", ")));
                     }
                     if entry.name == "execute" {
+                        if !worker && integrations::available(app,"mcp")? {
+                            let names=integrations::names(app)?;
+                            if !names.is_empty(){
+                                entry.description.push_str(&format!(" In JavaScript these MCP servers are available via tools[server][name](args): {}.",names.join(", ")));
+                            }
+                        }
                         entry.parameters["oneOf"] =
                             json!([{"required":["steps"]},{"required":["code"]},{"required":["script"]}]);
                     }
@@ -402,14 +408,14 @@ fn builtins() -> Vec<Tool> {
         ),
         tool(
             "wait",
-            "Collect a background JavaScript result by id. Set cancel to stop it.",
+            "Collect a background JavaScript result by id. A successful wait returns the final result and consumes the job. Report that result immediately. Set cancel to stop it.",
             json!({"id":s,"cancel":{"type":"boolean"}}),
             &["id"],
             |app, args| Box::pin(javascript::wait(app, args)),
         ),
         tool(
             "execute",
-            "Choose one of code (JavaScript) or steps. For JavaScript: await tools.read({path:'data.json',format:'json'}), search({query}) or tools[server][name](args). Use return or a last expression. Bun.file, Bun.write, Bun.Glob and approved fetch use Waja permissions. Use globalThis or top-level declarations for REPL state. With snapshots enabled the VM restores bindings across restarts. Use reset:true to clear them. For JS jobs use background:true or timeout in ms, then wait({id}). In full mode the same permission checks apply in background. For steps: run 1-8 ordered named steps, each gated. Allowed tools: read, glob, grep, write, edit, patch, read_output, terminal. Stops on failure. Default result is text. Set step format=json for read or lines for glob/grep. Use {\"$ref\":\"stepName\",\"path\":[\"items\",0],\"type\":\"string\"} for a prior result in a non-terminal argument. Path and type are optional. For typed output omit return, e.g. \"output\":{\"count\":{\"$ref\":\"cfg\",\"path\":[\"total\"],\"type\":\"integer\"}}. Use return only to include raw step results. Optional schema validates a step or final output. Use llm with args.prompt, format=json and a schema for a tool-free transformation, or delegate if available. save_as retains a small result in this chat process. Use load with saved names as prior references.",
+            "Choose one of code (JavaScript) or steps. For JavaScript: await tools.read({path:'data.json',format:'json'}), search({query}) or tools[server][name](args). Use return or a last expression. Bun.file, Bun.write, Bun.Glob and approved fetch use Waja permissions. Use globalThis or top-level declarations for REPL state. With snapshots enabled the VM restores bindings across restarts. Use reset:true to clear them. For JS jobs use background:true or timeout in ms. Collect a running job once with the separate wait tool and its id. wait is not a JavaScript function. A successful wait is final. In full mode the same permission checks apply in background. For steps: run 1-8 ordered named steps, each gated. Allowed tools: read, glob, grep, write, edit, patch, read_output, terminal. Stops on failure. Default result is text. Set step format=json for read or lines for glob/grep. Use {\"$ref\":\"stepName\",\"path\":[\"items\",0],\"type\":\"string\"} for a prior result in a non-terminal argument. Path and type are optional. For typed output omit return, e.g. \"output\":{\"count\":{\"$ref\":\"cfg\",\"path\":[\"total\"],\"type\":\"integer\"}}. Use return only to include raw step results. Optional schema validates a step or final output. Use llm with args.prompt, format=json and a schema for a tool-free transformation, or delegate if available. save_as retains a small result in this chat process. Use load with saved names as prior references.",
             json!({"code":s,"script":s,"schemaDraft":s,"externalSchemas":{"type":"object"},"validateFormats":{"type":"boolean"},"background":{"type":"boolean"},"timeout":n,"inputs":{"type":"object"},"reset":{"type":"boolean"},"schema":{},"save_as":s,"load":{"type":"array","items":s},"steps":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"as":s,"tool":s,"schema":{"description":"JSON schema for this step, object or boolean"},"format":{"type":"string","enum":["text","json","lines"]},"args":{"type":"object"}},"required":["as","tool","args"],"additionalProperties":false}},"return":{"type":"array","items":s},"output":{"type":"object","additionalProperties":{"type":"object","properties":{"$ref":s,"path":{"type":"array","items":{"type":["string","integer"]}},"type":s},"required":["$ref"],"additionalProperties":false}}}),
             &[],
             |app, args| Box::pin(execute::run(app, args)),

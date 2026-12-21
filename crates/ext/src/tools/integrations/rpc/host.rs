@@ -247,11 +247,14 @@ impl Service {
             token: &token,
         };
         let _claim = receipt.as_ref().map(|r| r.claim(&app)).transpose()?;
-        let reply = dispatch(dest, &method, params, true).await;
+        let outstanding = Rc::new(Cell::new(false));
+        let reply = receipt::IN_FLIGHT
+            .scope(outstanding.clone(), dispatch(dest, &method, params, true))
+            .await;
         if let Some(receipt) = receipt {
             match &reply {
                 Ok(Some(v)) => receipt.deliver(&app, json!([true, v]))?,
-                Err(_) if receipt.has_lookup(&app) => {}
+                Err(_) if outstanding.get() && receipt.has_lookup(&app) => {}
                 Err(e) => receipt.deliver(&app, json!([false, e.to_string()]))?,
                 Ok(None) => {}
             }

@@ -289,7 +289,11 @@ impl Transport {
     ) -> Result<Value> {
         let id = msg["id"].clone();
         if version == MODERN {
+            let call_id = msg["params"]["_meta"]["waja.dev/callId"].as_str().map(str::to_owned);
             msg["params"]["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":MODERN,"io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/skills":{}}},"io.modelcontextprotocol/clientInfo":{"name":"waja","version":app.version()}});
+            if let Some(id) = call_id {
+                msg["params"]["_meta"]["waja.dev/callId"] = json!(id);
+            }
         }
         match self {
             Self::Local(pipe) => {
@@ -546,6 +550,9 @@ impl Connection {
         );
         let msg_first_page = params.get("cursor").is_none();
         let msg = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        if method == "tools/call" {
+            crate::tools::receipt::pending(true);
+        }
         let reply = tokio::time::timeout(
             wait,
             self.transport
@@ -553,6 +560,12 @@ impl Connection {
         )
         .await
         .map_err(|_| err("MCP request timed out"))??;
+        if method == "tools/call"
+            && reply["id"] == id
+            && (reply.get("result").is_some() || reply.get("error").is_some())
+        {
+            crate::tools::receipt::pending(false);
+        }
         let mut data = result(reply, id)?;
         let raw = data.to_string();
         if headers.iter().any(|(key, value)| {

@@ -2451,6 +2451,19 @@ fn external_job_accepts_only_the_approved_request_once() {
     assert_eq!(fs::read_to_string(machine.root().join("count")).unwrap(), "x");
 }
 
+fn terminal_monitor(session: &str) -> u32 {
+    // Only signal a verified parent of the Bash started by this fixture.
+    let ps = |pid: &str, field: &str| {
+        let out = Command::new("ps").args(["-p", pid, "-o", field]).output().unwrap();
+        assert!(out.status.success());
+        text(&out.stdout).trim().to_owned()
+    };
+    assert!(ps(session, "command=").contains("--pty-session"));
+    let monitor = ps(session, "ppid=");
+    assert!(ps(&monitor, "command=").contains("--terminal-host"));
+    monitor.parse().unwrap()
+}
+
 #[test]
 fn saved_interactive_terminal_keeps_the_original_shell_after_client_death() {
     use serde_json::json;
@@ -2495,6 +2508,7 @@ fn saved_interactive_terminal_keeps_the_original_shell_after_client_death() {
     fs::write(
         machine.root().join("ask.sh"),
         r#"echo $$ >> started
+echo $PPID > session_pid
 keep=pear
 read -r -p 'Tag? ' answer
 echo "$$ $keep $answer" > result
@@ -2508,6 +2522,7 @@ echo "$$ $keep $answer" > result
     first.child.kill().unwrap();
     first.child.wait().unwrap();
     fs::remove_file(machine.root().join("ask.sh")).unwrap();
+    kill(terminal_monitor(&written(&machine.root().join("session_pid"))), "-KILL");
     assert!(alive(&pid));
     let mut second = Front::start(&machine, &["--isolated", "resume", &id, "pipe", "2", "approve=manual"]);
     assert_eq!(session_id(second.next()), id);
@@ -2579,6 +2594,7 @@ printf ready
     fs::write(
         root.join("sub/probe.sh"),
         r#"printf '%s\n' "$$" > ../second
+printf '%s\n' "$PPID" > ../session_pid
 printf '%s/%s/%s\n' "$keep" "$(/usr/bin/printenv TEST_SAMPLE)" "$API_TOKEN" > ../result
 "#,
     )
@@ -2599,11 +2615,7 @@ printf '%s/%s/%s\n' "$keep" "$(/usr/bin/printenv TEST_SAMPLE)" "$API_TOKEN" > ..
     assert!(saved.contains("TEST_SAMPLE") && !saved.contains("not_for_storage"));
     first.child.kill().unwrap();
     first.child.wait().unwrap();
-    let check = Command::new("ps")
-        .args(["-p", owner, "-o", "command="])
-        .output()
-        .unwrap();
-    assert!(text(&check.stdout).contains("--terminal-host"));
+    kill(terminal_monitor(owner), "-KILL");
     kill(owner.parse().unwrap(), "-KILL");
     fs::remove_file(root.join("setup.sh")).unwrap();
     // Simulate a crash between the intent record and the next prompt.
@@ -2621,6 +2633,26 @@ printf '%s/%s/%s\n' "$keep" "$(/usr/bin/printenv TEST_SAMPLE)" "$API_TOKEN" > ..
     assert_ne!(written(&root.join("second")), pid);
     assert_eq!(fs::read_to_string(root.join("started")).unwrap().lines().count(), 1);
     assert!(!root.join("sub/injected").exists());
+    // With the monitor still alive, a lost Bash and then a lost PTY
+    // process must each be replaced without any client request.
+    let session_pid = written(&root.join("session_pid"));
+    terminal_monitor(&session_pid);
+    for victim in [written(&root.join("second")), session_pid] {
+        let read = || serde_json::from_slice::<serde_json::Value>(&fs::read(&status).unwrap()).unwrap();
+        let before = read();
+        kill(victim.parse().unwrap(), "-KILL");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let after = read();
+            if after["generation"] != before["generation"] {
+                assert_eq!(after["image"]["vars"]["TEST_SAMPLE"], json!([true, "pear"]));
+                assert_eq!(after["image"]["cwd"], before["image"]["cwd"]);
+                break;
+            }
+            assert!(Instant::now() < deadline, "shell was not restored");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
     second.send(r#"{"command":{"id":2,"line":"terminals kill 12"}}"#);
     loop {
         if let FromWaja::Reply { code, output, .. } = second.next().expect("kill reply") {

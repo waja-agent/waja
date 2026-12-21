@@ -2,9 +2,11 @@
 //! session number. Only the CLI makes permission decisions. Every call is
 //! pinned to the session generation and foreground directory it approved.
 use super::*;
+mod supervisor;
 use crate::tools::{ipc, receipt::Receipt};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
+pub use supervisor::serve;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -32,6 +34,8 @@ pub(crate) struct Status {
     pub since: i64,
     pub folder: Option<PathBuf>,
     generation: String,
+    #[serde(default)]
+    watch: String,
     policy: String,
     #[serde(default)]
     image: Option<checkpoint::Image>,
@@ -103,7 +107,7 @@ impl Address {
         ipc::check(&self.dir)?;
         Ok(FileLock::try_exclusive(&self.dir)?.is_none())
     }
-    async fn connect(&self, app: &App, start: bool) -> Result<UnixStream> {
+    async fn connect(&self, app: &App, start: Option<(&str, i64)>) -> Result<UnixStream> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut launched = false;
         loop {
@@ -114,13 +118,13 @@ impl Address {
                     return Ok(s);
                 }
             }
-            if !start {
+            let Some((chat, n)) = start else {
                 return Err(error(
                     "Terminal owner stopped. Check the last result with a session-only wait.",
                 ));
-            }
+            };
             if !launched {
-                waja_util::child::start_terminal_host(app.program(), app.home(), &app.cwd(), &self.key)?;
+                supervisor::launch(app, &self.key, chat, n).await?;
                 launched = true;
             }
             if Instant::now() > deadline {
@@ -296,7 +300,10 @@ async fn send(app: &App, args: Settings, action: Action) -> Result<Option<ToolRe
         return Err(error("There is no interactive command to answer"));
     }
     let mut stream = addr
-        .connect(app, (prior.is_none() || reset || restore) && action == Action::Call)
+        .connect(
+            app,
+            ((prior.is_none() || reset || restore) && action == Action::Call).then_some((chat.as_str(), n)),
+        )
         .await?;
     let receipt = tools::receipt::current().filter(|r| r.tool == "terminal" && action == Action::Call);
     let request = Request {
@@ -333,13 +340,58 @@ async fn send(app: &App, args: Settings, action: Action) -> Result<Option<ToolRe
     Ok(response.map_err(Error::Runtime)?.map(Into::into))
 }
 
+fn replace_env(app: &App, env: Vec<(String, String)>) {
+    for (key, _) in app.envs() {
+        app.set_env(&key, None)
+    }
+    for (key, value) in env {
+        app.set_env(&key, Some(&value))
+    }
+}
 struct Owner {
     addr: Address,
     state: Status,
     unclaimed: Option<Reply>,
     retired: bool,
+    restored: bool,
 }
 impl Owner {
+    fn shell_died(&self, app: &App) -> bool {
+        app.state::<State>()
+            .sessions
+            .borrow()
+            .get(&self.state.number)
+            .is_some_and(|s| s.shell.exited().is_some_and(|code| code < 0))
+    }
+    async fn restore_prompt(&mut self, app: &App) -> Result<()> {
+        let image = self
+            .state
+            .image
+            .clone()
+            .ok_or_else(|| error("Missing shell checkpoint"))?;
+        image.check()?;
+        let n = self.state.number;
+        if let Some(s) = app.state::<State>().sessions.borrow_mut().remove(&n) {
+            s.shell.close()
+        }
+        app.state::<checkpoint::Launch>().restore.replace(Some(image));
+        if let Some(digest) = self.state.pending_command.take() {
+            self.state.interrupted = Some(digest)
+        }
+        // Starting Bash is the only action here. A dead foreground read
+        // cannot be answered with input intended for the old process.
+        let prompt = terminal(app, settings(n), true).await?;
+        if prompt.ok != Some(true) {
+            return Err(error("Unable to restore the Bash prompt"));
+        }
+        self.restored = true;
+        self.state.generation = random_hex(16);
+        self.state.running = false;
+        self.state.background = false;
+        self.state.waiting = false;
+        self.publish(app, true)?;
+        self.save(self.state.clone())
+    }
     fn stopped(&self) -> bool {
         let path = self.addr.dir.join("stop");
         path.is_file() && !path.is_symlink() && fs::read_to_string(path).is_ok_and(|s| s == self.state.generation)
@@ -452,12 +504,12 @@ impl Owner {
             }
         }
         if reset || (session.is_none() && !req.env.is_empty()) {
-            for (key, _) in app.envs() {
-                app.set_env(&key, None)
+            if reset && !fresh && app.envs() != req.env {
+                // A monitor with a superseded environment cannot restart
+                // this generation. A future client supplies the new one.
+                self.state.watch.clear();
             }
-            for (key, v) in req.env {
-                app.set_env(&key, Some(&v))
-            }
+            replace_env(app, req.env);
         }
         if reset {
             self.unclaimed = None;
@@ -484,7 +536,7 @@ impl Owner {
         };
         set_times(app, if receipt.is_some() { run } else { RUN }, wait);
         let command = string(&req.args, "command");
-        let recovered_wait = session.is_none() && !reset && req.generation.is_some() && command.is_empty();
+        let recovered_wait = self.restored && !reset && command.is_empty();
         if reset {
             self.state.interrupted = None;
             self.state.pending_command = None;
@@ -500,6 +552,7 @@ impl Owner {
             next.pending_command = Some(digest);
             self.save(next)?;
         }
+        self.restored = false;
         let work = async {
             let work = terminal(app, req.args, true);
             if let Some(r) = receipt {
@@ -558,6 +611,7 @@ impl Owner {
         }
         if reply.ok.is_some()
             && !self.state.running
+            && !self.shell_died(app)
             && self.state.pending_command.is_some()
             && !self.retired
             && self.addr.status.is_file()
@@ -636,6 +690,7 @@ async fn handle(app: &App, key: &str, stream: &mut UnixStream, owner: &mut Optio
             pending_command: None,
             interrupted,
             generation: random_hex(16),
+            watch: app.state::<supervisor::Watch>().0.borrow().clone(),
             policy: req.policy.clone(),
         };
         *owner = Some(Owner {
@@ -643,6 +698,7 @@ async fn handle(app: &App, key: &str, stream: &mut UnixStream, owner: &mut Optio
             state,
             unclaimed: None,
             retired: false,
+            restored: !reset && req.generation.is_some(),
         });
     }
     let current = owner.as_mut().unwrap();
@@ -653,6 +709,11 @@ async fn handle(app: &App, key: &str, stream: &mut UnixStream, owner: &mut Optio
     // must leave the next client looking at this owner's generation.
     if fresh {
         current.save(current.state.clone())?;
+    } else if !reset && current.shell_died(app) {
+        current.restore_prompt(app).await?;
+        return Err(error(
+            "Bash stopped. The last prompt has been restored. Check the current session before continuing.",
+        ));
     } else {
         current.publish(app, true)?;
     }
@@ -679,7 +740,9 @@ async fn handle(app: &App, key: &str, stream: &mut UnixStream, owner: &mut Optio
 }
 
 /// Private CLI entry point. Shell environment and input arrive over the socket.
-pub async fn serve(app: &App, key: &str) -> Result<()> {
+pub async fn session(app: &App, key: &str) -> Result<()> {
+    let boot: supervisor::Boot = supervisor::read(app).await?;
+    app.state::<supervisor::Watch>().0.replace(boot.id.clone());
     app.state::<checkpoint::Launch>().active.set(true);
     let dir = socket_dir(key)?;
     tools::store::private(&dir)?;
@@ -691,8 +754,15 @@ pub async fn serve(app: &App, key: &str) -> Result<()> {
     if socket.try_exists()? {
         fs::remove_file(&socket)?
     }
+    let mut owner = if let Some(scope) = boot.resume {
+        let Some(owner) = supervisor::resume(app, key, scope, &boot.id).await? else {
+            return Ok(());
+        };
+        Some(owner)
+    } else {
+        None
+    };
     let listener = UnixListener::bind(&socket)?;
-    let mut owner: Option<Owner> = None;
     let mut idle = Instant::now();
     let mut ticks = tokio::time::interval(Duration::from_millis(200));
     let mut killed = false;
@@ -702,7 +772,11 @@ pub async fn serve(app: &App, key: &str) -> Result<()> {
                 if let Some(s)=&mut owner{
                     if s.stopped(){killed=true;break}
                     if !s.addr.status.is_file()||idle.elapsed()>Duration::from_secs(1800){break}
-                    s.publish(app,true)?;
+                    if s.shell_died(app){
+                        s.restore_prompt(app).await?;
+                    } else {
+                        s.publish(app,true)?;
+                    }
                 }else if idle.elapsed()>Duration::from_secs(5){break}
             }
             accepted=listener.accept()=>{

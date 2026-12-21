@@ -155,8 +155,10 @@ pub async fn serve(root: &App) -> Result<()> {
     if receipt.tool == "fetch" {
         receipt.prepare_fetch(&app, &mut args)?;
     }
+    let outstanding = Rc::new(Cell::new(false));
     let work = async {
-        let future = run(&app, &receipt.tool, args);
+        let call = receipt::ACTIVE.scope(receipt.clone(), run(&app, &receipt.tool, args));
+        let future = receipt::IN_FLIGHT.scope(outstanding.clone(), call);
         if receipt.tool == "terminal" {
             terminal::JOB_INFO.scope(receipt.shell_evidence(&app)?, future).await
         } else {
@@ -178,7 +180,7 @@ pub async fn serve(root: &App) -> Result<()> {
     if receipt.running(&app) {
         // Failure to receive a reply is not a negative acknowledgement
         // from the remote service. Leave Started for the independent lookup.
-        if result.is_err() && receipt.has_lookup(&app) {
+        if result.is_err() && outstanding.get() && receipt.has_lookup(&app) {
             return Err(err("External result unavailable. Check the saved job with wait."));
         }
         let value = match result {

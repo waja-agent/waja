@@ -2159,6 +2159,15 @@ fn javascript_interrupted_terminal_uses_confirmed_or_verified_output_once() {
 
 #[test]
 fn javascript_lost_post_checks_the_bound_service_before_resuming() {
+    interrupted_post(false)
+}
+
+#[test]
+fn javascript_lost_post_discovers_the_receipt_path_on_the_same_origin() {
+    interrupted_post(true)
+}
+
+fn interrupted_post(discover: bool) {
     use std::rc::Rc;
     use waja_ai_replay::{CassetteTransport, Reply, script};
     fn intercept(setup: &mut waja_core::hooks::Setup) -> waja_util::Result<()> {
@@ -2177,11 +2186,11 @@ fn javascript_lost_post_checks_the_bound_service_before_resuming() {
         });
         Ok(())
     }
-    let t = start(
-        vec![],
-        json!({"code_mode":{"full":true,"fetch_origins":["https://api.test"],"recovery_paths":{"https://api.test":"/receipt/{id}"}}}),
-        Some(intercept),
-    );
+    let mut config = json!({"code_mode":{"full":true,"fetch_origins":["https://api.test"]}});
+    if !discover {
+        config["code_mode"]["recovery_paths"] = json!({"https://api.test":"/receipt/{id}"});
+    }
+    let t = start(vec![], config, Some(intercept));
     chat::new(&t.app, "").unwrap();
     chat::save(&t.app).unwrap();
     let chat_id = chat::open_id(&t.app).unwrap();
@@ -2214,11 +2223,20 @@ fn javascript_lost_post_checks_the_bound_service_before_resuming() {
         headers: Default::default(),
         cut: None,
     };
-    let server = Rc::new(CassetteTransport::new(script(
-        "GET",
-        &format!("https://api.test/receipt/{id}"),
-        vec![reply(202, &id), reply(200, "wrong"), reply(200, &id)],
-    )));
+    let mut cassette = script("GET", "", vec![]);
+    for response in [reply(202, &id), reply(200, "wrong"), reply(200, &id)] {
+        if discover {
+            let mut manifest = reply(200, "");
+            manifest.body = json!({"version":1,"recovery_path":"/receipt/{id}"}).to_string();
+            cassette
+                .interactions
+                .extend(script("GET", "https://api.test/.well-known/waja-recovery", vec![manifest]).interactions);
+        }
+        cassette
+            .interactions
+            .extend(script("GET", &format!("https://api.test/receipt/{id}"), vec![response]).interactions);
+    }
+    let server = Rc::new(CassetteTransport::new(cassette));
     waja_ext::llm::set_transport(&t.app, server.clone());
     let binding = receipt.with_added_extension("lookup");
     let original = fs::read(&binding).unwrap();
@@ -2233,6 +2251,6 @@ fn javascript_lost_post_checks_the_bound_service_before_resuming() {
         assert!(receipt.is_file());
     }
     assert_eq!(wait(), r#""done""#);
-    assert_eq!(server.requests().len(), 3);
+    assert_eq!(server.requests().len(), if discover { 6 } else { 3 });
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
 }

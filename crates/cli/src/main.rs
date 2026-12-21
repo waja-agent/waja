@@ -105,6 +105,13 @@ async fn run(process: Process) -> i32 {
         clock: Rc::new(time::now_unix),
         interrupts: Some(interrupts),
     };
+    if matches!(boot.argv.as_slice(),[arg,_] if arg=="--pty-session") {
+        let scope = boot.argv[1].clone();
+        return match waja_ext::terminal::host::session(&App::new(boot), &scope).await {
+            Ok(()) => 0,
+            Err(error) => failed(&error),
+        };
+    }
     if matches!(boot.argv.as_slice(),[arg,_] if arg=="--terminal-host") {
         let scope = boot.argv[1].clone();
         return match waja_ext::terminal::host::serve(&App::new(boot), &scope).await {
