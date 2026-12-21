@@ -430,11 +430,13 @@ Reads that run without a question can still start programs or show more than you
 
 ## Contributors
 
-| Core Developers | Community Contributors |
-| :---: | :---: |
-| [<img src="https://avatars.githubusercontent.com/u/11708283?s=128" width="64" height="64" alt="MCode-Team">](https://github.com/MCode-Team)<br>[@MCode-Team](https://github.com/MCode-Team) | [<img src="https://avatars.githubusercontent.com/u/23166477?s=128" width="64" height="64" alt="bunjamat">](https://github.com/bunjamat)<br>[@bunjamat](https://github.com/bunjamat) |
+### Core Developers
 
-<!-- Add Founder, UI/UX Designers and Testers as members are credited. Use GitHub avatar IDs and profile links, and keep email addresses private. -->
+| [<img src="https://avatars.githubusercontent.com/u/11708283?s=128" width="64" height="64" alt="MCode-Team">](https://github.com/MCode-Team) | [<img src="https://avatars.githubusercontent.com/u/23166477?s=128" width="64" height="64" alt="bunjamat">](https://github.com/bunjamat) |
+| :---: | :---: |
+| [@MCode-Team](https://github.com/MCode-Team) | [@bunjamat](https://github.com/bunjamat) |
+
+<!-- Add Founder, UI/UX Designers, Testers and Community Contributors as members are credited. Use GitHub avatar IDs and profile links, and keep email addresses private. -->
 
 [View commit contributors on GitHub](https://github.com/waja-agent/waja/graphs/contributors)
 
