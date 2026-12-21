@@ -50,6 +50,7 @@ fn begin(s: &mut Screen, chats: Vec<ChatItem>) -> Play<'_> {
         compact_at: None,
         every: false,
         without_prompts: false,
+        allow_all_full_access: false,
         permissions: Default::default(),
         made: true,
     };
@@ -576,6 +577,7 @@ fn set_up<'a>(s: &'a mut Screen, done: Done, models: Option<Result<&str, &str>>)
         compact_at: None,
         every: false,
         without_prompts: false,
+        allow_all_full_access: false,
         permissions: Default::default(),
         made: done >= Done::Folder,
     };

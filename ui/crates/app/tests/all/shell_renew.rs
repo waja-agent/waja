@@ -893,3 +893,45 @@ fn run_without_prompts_cannot_override_required_approvals_or_grant_access() {
     assert_eq!(d.chat(slot).turn_access_target(), None);
     assert!(d.act(Action::ConfirmFullAccess { slot, generation: 1 }).is_empty());
 }
+
+#[test]
+fn full_access_only_preserves_quiet_auto_and_freezes_each_queued_grant() {
+    let mut d = Drive::new();
+    d.act(Action::RunWithoutPrompts);
+    let slot = with_access(&mut d, "a1", Mode::Build);
+    d.act(Action::SetPermission(PermissionMode::Bypass));
+    d.act(Action::AllowAllCommands);
+    assert!(d.shell.settings().allow_all_full_access);
+    assert!(d.shell.settings().without_prompts);
+    assert!(!d.shell.settings().permissions.allow_all_commands);
+    for mode in PermissionMode::ALL {
+        assert_eq!(d.shell.settings().all_for(mode), mode == PermissionMode::Bypass);
+    }
+    let sequence = [
+        (PermissionMode::Bypass, "full"),
+        (PermissionMode::Auto, "auto"),
+        (PermissionMode::Bypass, "full again"),
+    ];
+    for (mode, text) in sequence {
+        d.act(Action::SetPermission(mode));
+        assert!(d.send(From::Window, text).is_empty());
+    }
+    d.act(Action::RunWithoutPrompts);
+    assert!(!d.shell.settings().allow_all_full_access);
+    for (mode, _) in sequence {
+        let effects = d.says(slot, DONE);
+        assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
+        let effects = d.gone(slot, None);
+        let Effect::Open { open, .. } = &effects[0] else {
+            panic!()
+        };
+        assert_eq!(open.permissions.mode, mode);
+        assert_eq!(open.permissions.unrestricted(), mode == PermissionMode::Bypass);
+        assert_eq!(open.permissions.deny_prompts, mode == PermissionMode::Auto);
+        assert_eq!(
+            open.permissions.argument().contains("allowAllCommands"),
+            mode == PermissionMode::Bypass
+        );
+        d.says(slot, TURN);
+    }
+}

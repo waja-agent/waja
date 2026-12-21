@@ -391,6 +391,7 @@ impl App<'_> {
             compact_at: None,
             every: false,
             without_prompts: false,
+            allow_all_full_access: false,
             permissions: Default::default(),
             made: true,
         };
@@ -634,6 +635,7 @@ impl Whole {
             compact_at: None,
             every: false,
             without_prompts: false,
+            allow_all_full_access: false,
             permissions: Default::default(),
             made: false,
         };

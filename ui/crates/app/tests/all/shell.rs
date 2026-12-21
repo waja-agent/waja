@@ -525,6 +525,7 @@ fn asking_before_every_step_is_told_to_the_program() {
         compact_at: None,
         every: true,
         without_prompts: false,
+        allow_all_full_access: false,
         permissions: Default::default(),
         made: true,
     };
@@ -716,6 +717,7 @@ fn quotes_in_the_place_of_waja_are_written_too() {
         compact_at: None,
         every: false,
         without_prompts: false,
+        allow_all_full_access: false,
         permissions: Default::default(),
         made: true,
     };

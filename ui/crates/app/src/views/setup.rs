@@ -1070,7 +1070,7 @@ impl Draw<'_> {
         let settings = self.s.shell.settings();
         let every = settings.every;
         let locked = self.s.shell.every_locked();
-        let all = settings.permissions.can_allow_all_commands() && settings.permissions.allow_all_commands;
+        let all = settings.all_for(settings.permissions.mode);
         let choice = |name: &'static str, means: &'static str, is_on: bool, press: fn(&mut Screen, &mut Tx)| {
             let dot = is_on.then(|| el().size(10.0, 10.0).radius(5.0).fill(on.ink));
             let (line, edge) = if is_on { (2.0, on.ink) } else { (1.0, on.edge) };
@@ -1131,18 +1131,19 @@ impl Draw<'_> {
             .child(choice(
                 lang.text(words::ASKS_QUIET),
                 lang.text(words::ASKS_QUIET_MEANS),
-                !every && settings.without_prompts,
+                !every && settings.without_prompts && !all,
                 |s, tx| s.act(Action::RunWithoutPrompts, tx),
             ))
             .children(settings.permissions.can_allow_all_commands().then(|| {
                 choice(
                     lang.text(words::ASKS_ALL),
-                    lang.text(words::ASKS_ALL_MEANS),
+                    lang.text(super::permissions::all_scope(settings.permissions.mode)),
                     all,
                     |s, _| {
-                        if !s.shell.settings().permissions.allow_all_commands {
+                        let mode = s.shell.settings().permissions.mode;
+                        if !s.shell.settings().all_for(mode) {
                             s.studio.composer = None;
-                            s.sure = Some(super::sure::Sure::AllowAllCommands);
+                            s.sure = Some(super::sure::Sure::AllowAllCommands(mode));
                         }
                     },
                 )

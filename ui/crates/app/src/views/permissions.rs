@@ -16,6 +16,14 @@ use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::ScrollBar;
 use waja_protocol::PermissionMode as Mode;
 
+pub(super) fn all_scope(mode: Mode) -> &'static str {
+    if mode == Mode::Bypass {
+        words::ASKS_FULL_ONLY
+    } else {
+        words::ASKS_ALL_MEANS
+    }
+}
+
 fn description(mode: Mode, on: &Ground, all: bool) -> (&'static str, &'static str) {
     let en = on.lang.english();
     match mode {
@@ -115,7 +123,7 @@ fn indicator(on: &Ground, mode: Mode, every: bool, all: bool) -> Indicator {
 fn selected(s: &Screen, on: &Ground) -> Indicator {
     let settings = s.shell.settings();
     let p = &settings.permissions;
-    indicator(on, p.mode, settings.every || p.always_ask, p.unrestricted())
+    indicator(on, p.mode, settings.every || p.always_ask, settings.all_for(p.mode))
 }
 
 fn active(s: &Screen, on: &Ground, slot: Slot) -> Indicator {
@@ -155,7 +163,7 @@ pub(super) struct Target {
 
 pub(super) fn target(s: &Screen) -> Option<Target> {
     let p = &s.shell.settings().permissions;
-    if s.shell.page() != Page::Chat || p.always_ask || p.allow_all_commands {
+    if s.shell.page() != Page::Chat || p.always_ask || s.shell.settings().all_for(Mode::Bypass) {
         return None;
     }
     let slot = s.shell.shown()?;
@@ -203,7 +211,8 @@ pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
 pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
     let en = on.lang.english();
     let settings = s.shell.settings();
-    let all = settings.permissions.allow_all_commands && settings.permissions.can_allow_all_commands();
+    let selected_mode = settings.permissions.mode;
+    let all = settings.all_for(selected_mode);
 
     let current = target(s);
     let active = task(s, on).map(|t| t.label);
@@ -245,7 +254,17 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
         if !settings.permissions.enabled(mode) {
             continue;
         }
+        let all = settings.all_for(mode);
         let (name, detail) = description(mode, on, all);
+        let detail = if all && settings.allow_all_full_access {
+            if en {
+                "All commands and files in Full access only."
+            } else {
+                "ทุกคำสั่งและทุกไฟล์เฉพาะ Full access"
+            }
+        } else {
+            detail
+        };
         let selected = settings.permissions.mode == mode && !settings.every;
         let scope = match active {
             Some(task) if task != future && name == task => Some(on.lang.text(words::THIS_TASK)),
@@ -301,7 +320,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
                 .w_full()
                 .role("menuitemcheckbox")
                 .label(label)
-                .description(on.lang.text(words::ASKS_ALL_MEANS))
+                .description(on.lang.text(all_scope(selected_mode)))
                 .checked(all)
                 .focusable(true)
                 .tab_always(true)
@@ -319,7 +338,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
                     if all {
                         s.act(Action::SetEvery { every: false }, tx);
                     } else {
-                        s.sure = Some(Sure::AllowAllCommands);
+                        s.sure = Some(Sure::AllowAllCommands(selected_mode));
                     }
                 }),
         );
@@ -334,7 +353,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
 /// cancellation and guarded confirmation in the same way as other decisions.
 pub(super) fn warning(on: &Ground, title: &str, actions: El, sure: &Sure) -> El {
     let en = on.lang.english();
-    let all = matches!(sure, Sure::AllowAllCommands);
+    let all = matches!(sure, Sure::AllowAllCommands(_));
     let section = |icon: &'static Icon, tint, name: &str, detail: &str| {
         row()
             .w_full()
@@ -352,8 +371,8 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El, sure: &Sure) -> El 
     };
     let rule = || el().w_full().h(1.).fill(on.line);
     let blue = Color::srgb(if on.kit.dark { 0x63bcff } else { 0x0065aa });
-    let intro = if all {
-        on.lang.text(words::ASKS_ALL_MEANS)
+    let intro = if let Sure::AllowAllCommands(mode) = sure {
+        on.lang.text(all_scope(*mode))
     } else if en {
         "Once you confirm, Waja can run routine commands, use the internet and edit files without asking again."
     } else {
@@ -445,7 +464,7 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El, sure: &Sure) -> El 
         .child(lines(risk, on.mute))
         .child(lines(
             on.lang.text(match sure {
-                Sure::AllowAllCommands => words::ASKS_ALL_SCOPE,
+                Sure::AllowAllCommands(_) => words::ASKS_ALL_SCOPE,
                 Sure::FullAccess(Some(_)) => words::ASKS_LIVE,
                 _ => words::ASKS_FROM_NOW,
             }),

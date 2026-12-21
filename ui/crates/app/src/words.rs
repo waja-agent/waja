@@ -269,6 +269,8 @@ pub const ASKS_QUIET_MEANS: &str = "ใช้สิทธิ์ตามโห�
 pub const ASKS_ALL: &str = "อนุญาตทุกคำสั่งและทุกไฟล์";
 pub const ASKS_ALL_MEANS: &str =
     "เฉพาะ Auto และ Full access เท่านั้น เอเจนต์รันคำสั่ง อ่าน เขียน และลบไฟล์ได้ทุกที่ที่ระบบอนุญาตโดยไม่ถาม";
+pub const ASKS_FULL_ONLY: &str =
+    "เฉพาะ Full access เท่านั้น เอเจนต์รันคำสั่ง อ่าน เขียน และลบไฟล์ได้ทุกที่ที่ระบบอนุญาตโดยไม่ถาม สิทธิ์ของ Auto จะไม่เปลี่ยน";
 pub const ASKS_ALL_TITLE: &str = "อนุญาตทุกคำสั่งและทุกไฟล์ไหม";
 pub const ASKS_ALL_SCOPE: &str = "ใช้กับข้อความใหม่ในทุกแชทและเอเจนต์ย่อยจนกว่าจะปิด งานที่กำลังทำและที่เข้าคิวไว้แล้วจะใช้สิทธิ์เดิม";
 pub const ASKS_ALL_CONFIRM: &str = "อนุญาตทั้งหมด";

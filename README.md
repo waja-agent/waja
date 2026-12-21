@@ -155,7 +155,9 @@ Existing **พร้อมกัน** and **ทีละคน** drafts with no 
 
 #### Allow all commands and files
 
-Open **Auto** or **Full access** in chat, select **Allow all commands and files** and confirm **Allow all** once. You can also enable it in **Settings → Permissions**. The chat shows **Auto · All** or **Full access · All** with a warning icon. In either mode Waja runs commands without permission prompts, automatic approval checks or interactive questions. The choice persists for new messages in every chat and their workers. Running and queued tasks keep their original permissions. Other modes keep their own rules. Uncheck the option in chat or choose **Use selected mode** in Settings to turn this off for future messages.
+To grant access **only in Full access**, select **Full access** in chat, then **Allow all commands and files** and confirm **Allow all**. The picker shows **Full access · All**. Returning to Auto restores its previous checks. The desktop app remembers this choice after a restart, including when **Run without prompts** is selected for other modes.
+
+Enabling the option from **Auto** grants it to **both Auto and Full access**. You can also choose the mode and enable the option in **Settings → Permissions**. Waja runs commands and accesses files without permission prompts, automatic approval checks or interactive questions in the granted modes. The choice applies to new messages in all chats and their workers. Running and queued tasks keep their original permissions. Uncheck the option in the granted mode to turn it off.
 
 **Risk of data loss or disclosure.** The agent and its workers can run arbitrary programs, send data and read, overwrite or delete any file your account can access, including outside the project. Only enable this in an isolated environment you trust. System permissions, command failures, cancellation and separate Waja Control confirmations still apply. The agent continues to report partial disk measurements and real command failures.
 

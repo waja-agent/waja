@@ -180,6 +180,9 @@ impl Language {
             words::ASKS_ALL_MEANS => {
                 "In Auto and Full access only, agents can run any command and read, write or delete any file your system allows without asking."
             }
+            words::ASKS_FULL_ONLY => {
+                "In Full access only, agents can run any command and read, write or delete any file your system allows without asking. Auto keeps its current permissions."
+            }
             words::ASKS_ALL_TITLE => "Allow all commands and files?",
             words::ASKS_ALL_SCOPE => {
                 "Applies to new messages in all chats and their subagents until you turn it off. Running and queued tasks keep their permissions."

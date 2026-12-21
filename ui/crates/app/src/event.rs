@@ -197,7 +197,7 @@ pub enum Action {
     },
     /// Reject actions that would need approval for messages sent from now on.
     RunWithoutPrompts,
-    /// The user explicitly confirmed unrestricted Auto and Full access for new messages.
+    /// The user confirmed the displayed scope for new messages. In Full access it is limited to that mode.
     AllowAllCommands,
     /// Opens an address that stands in a text, if it is one of those that are opened.
     OpenLink {

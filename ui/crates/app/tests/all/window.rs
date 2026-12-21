@@ -129,6 +129,7 @@ impl Window {
             compact_at: None,
             every: false,
             without_prompts: false,
+            allow_all_full_access: false,
             permissions: Default::default(),
             made,
         };
@@ -4146,3 +4147,28 @@ fn failed_or_stopped_compaction_does_not_claim_success() {
 
 #[path = "window_live.rs"]
 mod live;
+
+#[test]
+fn full_access_only_keeps_auto_separate_in_the_chat_menu() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("draft");
+    w.act(Action::RunWithoutPrompts);
+    w.act(Action::SetPermission(waja_protocol::PermissionMode::Bypass));
+    w.settle();
+    w.button("Full access");
+    w.press("menuitemcheckbox", words::ASKS_ALL);
+    assert!(w.says_it(words::ASKS_FULL_ONLY));
+    w.wait(0.5);
+    w.button(words::ASKS_ALL_CONFIRM);
+    w.button("Full access · ทุกสิทธิ์");
+    assert!(!w.has_button("Auto · ทุกสิทธิ์"));
+    w.button("Auto");
+    assert!(w.has_button("Auto"));
+    w.button("Auto");
+    w.button("Full access · ทุกสิทธิ์");
+    assert!(w.has_button("Full access · ทุกสิทธิ์"));
+    w.button("Full access · ทุกสิทธิ์");
+    w.press("menuitemcheckbox", words::ASKS_ALL);
+    assert!(w.has_button("Full access"));
+    assert!(!w.rt.state.shell.settings().allow_all_full_access);
+}

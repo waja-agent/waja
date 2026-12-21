@@ -284,6 +284,7 @@ fn kept(folder: &str) -> Kept {
             compact_at: None,
             every: true,
             without_prompts: false,
+            allow_all_full_access: false,
             permissions: Default::default(),
             made: true,
         },
@@ -299,6 +300,7 @@ fn defaults() -> Kept {
         compact_at: None,
         every: false,
         without_prompts: false,
+        allow_all_full_access: false,
         permissions: Default::default(),
         made: false,
     };
@@ -493,6 +495,7 @@ impl Real {
             compact_at: None,
             every: false,
             without_prompts: false,
+            allow_all_full_access: false,
             permissions: Default::default(),
             made: true,
         };
@@ -609,6 +612,7 @@ fn the_log_holds_kinds_and_times_only() {
         compact_at: None,
         every: false,
         without_prompts: false,
+        allow_all_full_access: false,
         permissions: Default::default(),
         made: true,
     };
@@ -734,6 +738,7 @@ fn app(folder: &Folder, window: Option<[f64; 4]>) -> rune::App<waja_app::Screen>
         compact_at: None,
         every: false,
         without_prompts: false,
+        allow_all_full_access: false,
         permissions: Default::default(),
         made: true,
     };
@@ -977,6 +982,9 @@ fn unrestricted_profile_survives_restart_but_conflicting_prompt_preferences_do_n
     prefs.settings.permissions.allow_all_commands = true;
     keep::write(&path, &prefs).unwrap();
     assert_eq!(keep::read(&path, "/test"), prefs);
+    let legacy: Value = serde_json::from_str(&folder.read("permissions.json")).unwrap();
+    assert!(legacy.get("allowAllFullAccess").is_none());
+    assert_eq!(legacy["permissions"]["allowAllCommands"], true);
     for every in [false, true] {
         prefs.settings.every = every;
         prefs.settings.without_prompts = !every;
@@ -984,6 +992,69 @@ fn unrestricted_profile_survives_restart_but_conflicting_prompt_preferences_do_n
         let saved = keep::read(&path, "/test");
         assert!(!saved.settings.permissions.allow_all_commands);
     }
+}
+
+#[test]
+fn full_access_only_survives_restarts_and_mode_changes_without_a_shared_grant() {
+    use waja_app::shell::Effect;
+    use waja_protocol::PermissionMode::{Auto, Bypass};
+    for quiet in [false, true] {
+        let folder = Folder::new();
+        let path = folder.file("permissions.json");
+        let mut prefs = keep::read(&path, "/test");
+        prefs.settings.allow_all_full_access = true;
+        prefs.settings.without_prompts = quiet;
+        for mode in [Bypass, Auto, Bypass] {
+            let mut shell = Shell::new(prefs.settings, "waja".into());
+            let effects = shell.on(Event::User(Action::SetPermission(mode)), 0.);
+            let [Effect::Keep(settings)] = effects.as_slice() else {
+                panic!("mode change did not save settings")
+            };
+            prefs.settings = settings.clone();
+            keep::write(&path, &prefs).unwrap();
+            let saved: Value = serde_json::from_str(&folder.read("permissions.json")).unwrap();
+            assert_eq!(saved["allowAllFullAccess"], true);
+            assert!(saved["permissions"].get("allowAllCommands").is_none());
+            prefs = keep::read(&path, "/test");
+            assert_eq!(prefs.settings.permissions.mode, mode);
+            assert!(prefs.settings.allow_all_full_access);
+            assert!(!prefs.settings.permissions.allow_all_commands);
+            assert_eq!(prefs.settings.without_prompts, quiet);
+        }
+    }
+}
+
+#[test]
+fn full_access_only_requires_explicit_consent_and_respects_restrictions() {
+    let folder = Folder::new();
+    let path = folder.file("permissions.json");
+    for mut input in [
+        json!({"allowAllFullAccess": "true"}),
+        json!({"allowAllFullAccess": 1}),
+        json!({"every": true}),
+        json!({"permissions": {"disableBypassPermissionsMode": "disable"}}),
+        json!({"permissions": {"alwaysAsk": true}}),
+        json!({"permissions": {"denyInsteadOfPrompting": true}}),
+        json!({"permissions": {"rules": [{"action":"shell","resource":"*","effect":"deny"}]}}),
+    ] {
+        if input.get("allowAllFullAccess").is_none() {
+            input["allowAllFullAccess"] = json!(true);
+            input["permissions"]["allowAllCommands"] = json!(true);
+        }
+        std::fs::write(&path, input.to_string()).unwrap();
+        let prefs = keep::read(&path, "/test");
+        assert!(!prefs.settings.allow_all_full_access, "{input}");
+        assert!(!prefs.settings.permissions.allow_all_commands, "{input}");
+        keep::write(&path, &prefs).unwrap();
+        let saved: Value = serde_json::from_str(&folder.read("permissions.json")).unwrap();
+        assert!(saved.get("allowAllFullAccess").is_none());
+    }
+
+    let mixed = json!({"allowAllFullAccess": true, "permissions": {"allowAllCommands": true}});
+    std::fs::write(&path, mixed.to_string()).unwrap();
+    let prefs = keep::read(&path, "/test");
+    assert!(prefs.settings.allow_all_full_access);
+    assert!(!prefs.settings.permissions.allow_all_commands);
 }
 
 #[test]

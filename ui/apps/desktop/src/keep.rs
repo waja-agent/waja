@@ -37,6 +37,15 @@ impl From<Settings> for Kept {
     }
 }
 
+// Keep the narrow grant out of the shared wire flag, even for an older app
+// reading this file. Other modes can still skip steps that need approval.
+fn normalize_grants(settings: &mut Settings) {
+    settings.allow_all_full_access &= !settings.every && settings.permissions.can_allow_all_commands();
+    if settings.every || settings.without_prompts || settings.allow_all_full_access {
+        settings.permissions.allow_all_commands = false;
+    }
+}
+
 /// What stands in the file. What cannot be read there is as at the first start, with `folder`, and the
 /// file stays as it is. What is not known there does not matter.
 pub fn read(path: &Path, folder: &str) -> Kept {
@@ -47,24 +56,23 @@ pub fn read(path: &Path, folder: &str) -> Kept {
     let places = all["places"].as_object().into_iter().flatten();
     let places = places.filter_map(|(name, place)| Some((name.clone(), place.as_str()?.to_string())));
     let sides = ["x", "y", "width", "height"].map(|side| all["window"][side].as_f64());
-    let mut permissions = waja_protocol::Permissions::read(&all);
-    if all["every"] == true || all["withoutPrompts"] == true {
-        permissions.allow_all_commands = false;
-    }
-    Kept {
-        settings: Settings {
-            language: if all["language"] == "th" {
-                Language::Thai
-            } else {
-                Language::English
-            },
-            folder: own.unwrap_or(folder).into(),
-            compact_at: waja_protocol::Compose::percent(&all["compactAt"]),
-            every: all["every"] == true,
-            without_prompts: all["withoutPrompts"] == true,
-            permissions,
-            made,
+    let mut settings = Settings {
+        language: if all["language"] == "th" {
+            Language::Thai
+        } else {
+            Language::English
         },
+        folder: own.unwrap_or(folder).into(),
+        compact_at: waja_protocol::Compose::percent(&all["compactAt"]),
+        every: all["every"] == true,
+        without_prompts: all["withoutPrompts"] == true,
+        allow_all_full_access: all["allowAllFullAccess"] == true,
+        permissions: waja_protocol::Permissions::read(&all),
+        made,
+    };
+    normalize_grants(&mut settings);
+    Kept {
+        settings,
         places: places.collect(),
         window: match sides {
             [Some(x), Some(y), Some(width), Some(height)] => Some([x, y, width, height]),
@@ -83,18 +91,24 @@ fn is_there(folder: &str) -> bool {
 
 /// Puts it into the file, whole or not at all. Only the user can read it.
 pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
+    let mut settings = kept.settings.clone();
+    normalize_grants(&mut settings);
     let Settings {
         folder,
         every,
         without_prompts,
+        allow_all_full_access,
         permissions,
         compact_at,
         made,
         language,
-    } = &kept.settings;
+    } = settings;
     let mut all = json!({ "language":language.code(), "folder": folder, "every": every, "made": made });
-    if *without_prompts {
+    if without_prompts {
         all["withoutPrompts"] = json!(true);
+    }
+    if allow_all_full_access {
+        all["allowAllFullAccess"] = json!(true);
     }
     if let Some(percent) = compact_at {
         all["compactAt"] = json!(percent);

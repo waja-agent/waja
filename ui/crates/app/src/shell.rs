@@ -40,6 +40,8 @@ pub struct Settings {
     pub every: bool,
     /// User preference, distinct from a required permissions.denyInsteadOfPrompting policy.
     pub without_prompts: bool,
+    /// Desktop preference. Unlike the shared opt-in, this never grants Auto access.
+    pub allow_all_full_access: bool,
     /// User-selected percentage. None uses the core default or configuration.
     pub compact_at: Option<u8>,
     pub permissions: waja_protocol::Permissions,
@@ -48,8 +50,25 @@ pub struct Settings {
 }
 
 impl Settings {
-    fn deny_prompts(&self) -> bool {
-        self.permissions.deny_prompts || (self.without_prompts && !self.every && !self.permissions.always_ask)
+    pub fn all_for(&self, mode: PermissionMode) -> bool {
+        !self.every
+            && self.permissions.can_allow_all_commands()
+            && self.permissions.enabled(mode)
+            && if self.allow_all_full_access {
+                mode == PermissionMode::Bypass
+            } else {
+                self.permissions.allow_all_commands
+                    && !self.without_prompts
+                    && matches!(mode, PermissionMode::Auto | PermissionMode::Bypass)
+            }
+    }
+
+    /// Only the resolved grant crosses the pipe. Queued messages capture it at submission.
+    fn apply_mode(&self, policy: &mut waja_protocol::Permissions) {
+        policy.mode = self.permissions.mode;
+        policy.allow_all_commands = self.all_for(policy.mode);
+        policy.deny_prompts = self.permissions.deny_prompts
+            || (self.without_prompts && !policy.allow_all_commands && !self.every && !self.permissions.always_ask);
     }
 }
 
@@ -457,7 +476,7 @@ impl Shell {
             next: self.next,
             effects: vec![],
         };
-        way.permissions.deny_prompts = self.settings.deny_prompts();
+        self.settings.apply_mode(&mut way.permissions);
         match event {
             Event::Started => {
                 self.ask(Question::Setup, &mut way);
@@ -482,9 +501,7 @@ impl Shell {
         if let Some((id, since)) = self.wanted.take() {
             self.pick(id, since, &mut way);
         }
-        way.permissions.mode = self.settings.permissions.mode;
-        way.permissions.allow_all_commands = self.settings.permissions.allow_all_commands;
-        way.permissions.deny_prompts = self.settings.deny_prompts();
+        self.settings.apply_mode(&mut way.permissions);
         way.every = self.settings.every;
         let mut asks = vec![];
         let unsure = self.is_unsure();
@@ -692,12 +709,18 @@ impl Shell {
             }
             Action::SetLanguage(language) => self.settings.language = language,
             Action::SetEvery { every } => {
-                if (self.settings.every != every
+                let reset_full = self.settings.allow_all_full_access
+                    && (every || self.settings.permissions.mode == PermissionMode::Bypass);
+                if (reset_full
+                    || self.settings.every != every
                     || self.settings.without_prompts
                     || self.settings.permissions.allow_all_commands)
                     && self.can_change_prompts(every)
                 {
                     self.settings.permissions.allow_all_commands = false;
+                    if reset_full {
+                        self.settings.allow_all_full_access = false;
+                    }
                     self.settings.without_prompts = false;
                     self.pending_access = None;
                     self.settings.every = every;
@@ -707,7 +730,12 @@ impl Shell {
                 }
             }
             Action::RunWithoutPrompts => {
-                if !self.settings.without_prompts && self.can_change_prompts(false) {
+                if (!self.settings.without_prompts || self.settings.all_for(self.settings.permissions.mode))
+                    && self.can_change_prompts(false)
+                {
+                    if self.settings.permissions.mode == PermissionMode::Bypass {
+                        self.settings.allow_all_full_access = false;
+                    }
                     self.pending_access = None;
                     self.settings.every = false;
                     self.settings.permissions.allow_all_commands = false;
@@ -718,8 +746,13 @@ impl Shell {
                 if self.can_change_prompts(false) && self.settings.permissions.can_allow_all_commands() {
                     self.pending_access = None;
                     self.settings.every = false;
-                    self.settings.without_prompts = false;
-                    self.settings.permissions.allow_all_commands = true;
+                    // Keep the user's quiet preference for other modes when only Full access is granted.
+                    let full_only = self.settings.permissions.mode == PermissionMode::Bypass;
+                    self.settings.allow_all_full_access = full_only;
+                    self.settings.permissions.allow_all_commands = !full_only;
+                    if !full_only {
+                        self.settings.without_prompts = false;
+                    }
                 }
             }
             Action::ConfirmFullAccess { slot, generation } => {
@@ -727,7 +760,7 @@ impl Shell {
                     && self.shown == Some(slot)
                     && !self.permissions_locked()
                     && self.settings.permissions.enabled(PermissionMode::Bypass)
-                    && !self.settings.permissions.allow_all_commands
+                    && !self.settings.all_for(PermissionMode::Bypass)
                     && !self.settings.permissions.always_ask
                     && let Some(chat) = self.chat_mut(slot)
                     && let Some(id) = chat.confirm_access(generation, way)
