@@ -1,26 +1,9 @@
-// Data only. The host rechecks every name and argument outside this realm.
-(() => {
-  const pending = new Map()
-  const NativeDate = Date
-  let queue = [], seq = 0, done = false, value, failure, logs = []
-  const send = (tool, args = {}) => new Promise((resolve, reject) => {
-    const id = ++seq
-    queue.push({id, tool, args})
-    pending.set(id, {resolve, reject})
-  })
-  const print = (...items) => logs.push(items.map(x => typeof x === "string" ? x : JSON.stringify(x)).join(" "))
-  const tools = Object.create(null)
-  const remote = server => new Proxy(Object.create(null), {
-    get: (_, name) => args => send("mcp", {server, method:"tools/call", name, arguments:args ?? {}})
-  })
-  // Synchronous calls park only this interpreter thread. The host owns I/O.
-  const exchange = globalThis.__wajaSync
-  delete globalThis.__wajaSync
-  const sync = (tool,args) => {
-    const [ok,data] = JSON.parse(exchange(JSON.stringify({tool,args})))
-    if (!ok) throw Error(data)
-    return data
-  }
+// Runs *inside* the guest VM. The outer runtime rechecks every host call.
+const require=undefined
+const __wajaBind = (() => {
+  const send = (tool, args = {}) => __dispatch(JSON.stringify({tool,args}))
+  const sync = (tool, args) => __metadata(JSON.stringify({tool,args}))
+  const print = (...items) => console.log(...items)
   const check = (opts,keys) => {
     for (const k of Object.keys(opts ?? {})) if (!keys.includes(k)) throw TypeError("Unsupported option: "+k)
   }
@@ -28,24 +11,9 @@
     if (data instanceof Uint8Array) return data
     if (data instanceof ArrayBuffer) return new Uint8Array(data)
     if (typeof data !== "string") throw TypeError("Expected text, bytes or a file")
-    const utf8 = unescape(encodeURIComponent(data.toWellFormed?.() ?? data))
-    return Uint8Array.from(utf8,c=>c.charCodeAt(0))
+    return new TextEncoder().encode(data)
   }
-  function decode(bytes) {
-    let text = ""
-    for (let i=0;i<bytes.length;) {
-      const a=bytes[i++]
-      if (a<128) {text+=String.fromCharCode(a); continue}
-      let count=a>=194 && a<=223 ? 1 : a>=224 && a<=239 ? 2 : a>=240 && a<=244 ? 3 : 0
-      let code=a & (127>>(count+1)), min=a===224?160:a===240?144:128, max=a===237?159:a===244?143:191
-      if (!count) {text+="\ufffd"; continue}
-      while (count && bytes[i]>=min && bytes[i]<=max) {
-        code=(code<<6)|(bytes[i++]&63); count--; min=128; max=191
-      }
-      text+=count?"\ufffd":String.fromCodePoint(code)
-    }
-    return text.startsWith("\ufeff")?text.slice(1):text
-  }
+  const decode = bytes => new TextDecoder().decode(bytes)
   const hex = Array.from({length:256},(_,i)=>i.toString(16).padStart(2,"0"))
   const encodeHex = bytes => {
     let s=""
@@ -176,101 +144,45 @@
       return new RegExp(re+"$").test(name)
     }
   }
-  // Checkpoint plain values only. Never persist host functions, accessors or source code.
-  const reserved = new Set([...Object.getOwnPropertyNames(globalThis), "__waja", "__wajaProgram",
-    "sessionID","inputs","tools","search","print","console","Bun","fetch","__proto__"])
-  const api = {
-    restore(data) {
-      for (const [name, value] of Object.entries(data)) {
-        if (!reserved.has(name)) Object.defineProperty(globalThis, name,
-          {value,writable:true,configurable:true,enumerable:true})
+  return ({id, catalog, servers, inputs:data}) => {
+    const tools=Object.create(null)
+    for (const item of catalog) {
+      tools[item.name] = args => {
+        const keys = item.parameters?.required ?? []
+        if (typeof args === "string" && keys.length === 1) args = {[keys[0]]: args}
+        return send(item.name, args)
       }
-    },
-    snapshot() {
-      const out = Object.create(null)
-      for (const name of Object.keys(globalThis)) {
-        if (reserved.has(name)) continue
-        const v = Object.getOwnPropertyDescriptor(globalThis, name)?.value
-        if (v === undefined || typeof v === "function") continue
-        try {
-          const text = JSON.stringify(v, (_, item) => {
-            if (typeof item === "function" || typeof item === "undefined" || typeof item === "symbol"
-              || (typeof item === "number" && !Number.isFinite(item))
-              || (item && typeof item === "object" && !Array.isArray(item)
-                && ![Object.prototype,null].includes(Object.getPrototypeOf(item)))) throw Error()
-            return item
-          })
-          out[name] = JSON.parse(text)
-        } catch { /* unsupported or cyclic value remains in the live interpreter */ }
-      }
-      return JSON.stringify(out)
-    },
-    init({id, catalog, servers, inputs:data, baseline, now, seed}) {
-      if (baseline) api.restore(baseline)
-      seq=0
-      let n=parseInt(seed,16) || 1
-      Math.random=()=>{n^=n<<13; n^=n>>>17; n^=n<<5; return (n>>>0)/4294967296}
-      globalThis.Date=new Proxy(NativeDate,{
-        construct: (ctor,args)=>Reflect.construct(ctor,args.length?args:[now]),
-        apply: ()=>new NativeDate(now).toString(),
-        get:(ctor,key)=>key==="now"?()=>now:Reflect.get(ctor,key)
-      })
-      queue = []; done = false; value = undefined; failure = undefined; logs = []; pending.clear()
-      for (const k of Object.keys(tools)) delete tools[k]
-      for (const item of catalog) {
-        tools[item.name] = args => {
-          const keys = item.parameters?.required ?? []
-          if (typeof args === "string" && keys.length === 1) args = {[keys[0]]: args}
-          return send(item.name, args)
-        }
-      }
-      if (tools.terminal) tools.shell = args => tools.terminal(typeof args === "string" ? {command:args} : args)
-      if (tools.mcp) for (const name of servers) {
-        const ns = remote(name)
-        if (!Object.hasOwn(tools, name)) tools[name] = ns
-        if (!(name in tools.mcp)) tools.mcp[name] = ns
-      }
-      const search = async (opts = {}) => {
-        const q = String(typeof opts === "string" ? opts : opts.query ?? "").toLowerCase()
-        const matches = t => JSON.stringify(t).toLowerCase().includes(q)
-        if (!opts.namespace) return catalog.filter(matches)
-        if (!servers.includes(opts.namespace)) return []
-        const results = [], seen = new Set()
-        let cursor
-        do {
-          const page = await send("mcp",{server:opts.namespace,method:"tools/list",cursor})
-          results.push(...page.tools.filter(matches))
-          cursor = page.nextCursor
-          if (cursor && (typeof cursor !== "string" || seen.has(cursor) || seen.size >= 7))
-            throw Error("Unexpected or excessive MCP catalog pagination")
-          seen.add(cursor)
-        } while (cursor)
-        return results
-      }
-      Object.assign(globalThis, {sessionID:id,inputs:data,tools,search,print,
-        console:{log:print,info:print,warn:print,error:print},
-        Bun:{file,write:put,Glob},
-        fetch: async (url, opts={}) => {
-          const res=await send("fetch",{url,method:opts.method ?? "GET",body:handles.has(opts.body)?await opts.body.text():opts.body,headers:opts.headers})
-          return {...res,ok:res.status>=200 && res.status<300,text:async()=>res.body,json:async()=>JSON.parse(res.body),bytes:async()=>toBytes(res.body),arrayBuffer:async()=>toBytes(res.body).buffer}
-        }
-      })
-    },
-    track(p, expression) {
-      p.then(v => { value = expression ? v?.value : v; done = true },
-             e => { failure=String(e); done = true })
-    },
-    settle(id, ok, result) {
-      const promise = pending.get(id)
-      if (!promise) throw new Error("Invalid pending tool")
-      pending.delete(id)
-      if (ok) promise.resolve(result)
-      else promise.reject(new Error(result))
-    },
-    poll() {
-      const requests = queue; queue = []
-      return JSON.stringify({done,value,failure,logs,requests})
     }
+    if (tools.terminal) tools.shell = args => tools.terminal(typeof args === "string" ? {command:args} : args)
+    if (tools.mcp) for (const name of servers) {
+      const ns = __mcp[name]
+      if (!Object.hasOwn(tools, name)) tools[name] = ns
+      if (!(name in tools.mcp)) tools.mcp[name] = ns
+    }
+    const search = async (opts = {}) => {
+      const q = String(typeof opts === "string" ? opts : opts.query ?? "").toLowerCase()
+      const matches = t => JSON.stringify(t).toLowerCase().includes(q)
+      if (!opts.namespace) return catalog.filter(matches)
+      if (!servers.includes(opts.namespace)) return []
+      const results = [], seen = new Set()
+      let cursor
+      do {
+        const page = await send("mcp",{server:opts.namespace,method:"tools/list",cursor})
+        results.push(...page.tools.filter(matches))
+        cursor = page.nextCursor
+        if (cursor && (typeof cursor !== "string" || seen.has(cursor) || seen.size >= 7))
+          throw Error("Unexpected or excessive MCP catalog pagination")
+        seen.add(cursor)
+      } while (cursor)
+      return results
+    }
+    Object.assign(globalThis, {sessionID:id,inputs:data,tools,search,print,
+      Bun:{file,write:put,Glob},
+      fetch: async (url, opts={}) => {
+        const res=await send("fetch",{url,method:opts.method ?? "GET",body:handles.has(opts.body)?await opts.body.text():opts.body,headers:opts.headers})
+        return {...res,ok:res.status>=200 && res.status<300,text:async()=>res.body,json:async()=>JSON.parse(res.body),bytes:async()=>toBytes(res.body),arrayBuffer:async()=>toBytes(res.body).buffer}
+      }
+    })
   }
-  Object.defineProperty(globalThis, "__waja", {value:Object.freeze(api)})
 })()
+void 0

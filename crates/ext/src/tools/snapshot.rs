@@ -199,6 +199,7 @@ fn commit(app: &App, changes: Vec<Change<Image>>, turn: Option<String>) -> Resul
     } else {
         None
     };
+    super::javascript::receipt::file(app, &id)?;
     for (i, change) in changes.iter().enumerate() {
         if let Err(e) = replace(app, &change.path, &change.before, &change.after) {
             let mut failed = false;
@@ -220,6 +221,24 @@ fn commit(app: &App, changes: Vec<Change<Image>>, turn: Option<String>) -> Resul
     for change in &changes {
         reads.remove(&change.path);
     }
+    Ok(ToolResult::text(summary(snapshot, &id)))
+}
+
+pub(super) fn confirmed(app: &App, id: &str) -> Result<String> {
+    let root = app.cwd().canonicalize()?;
+    let snapshot = load(app, id, &root)?;
+    if snapshot.turn != FILE_TURN.try_with(Clone::clone).ok() {
+        return Err(invalid());
+    }
+    for entry in &snapshot.files {
+        let path = root.join(&entry.path);
+        if files::resolve(app, &path)? != path || digest(&current(&path)?) != entry.digest {
+            return Err(conflict(&path));
+        }
+    }
+    Ok(summary(snapshot, id))
+}
+fn summary(snapshot: Snapshot, id: &str) -> String {
     let names = snapshot
         .files
         .iter()
@@ -227,7 +246,7 @@ fn commit(app: &App, changes: Vec<Change<Image>>, turn: Option<String>) -> Resul
         .collect::<Vec<_>>()
         .join(", ");
     let turn = snapshot.turn.map(|t| format!("Turn {t}\n")).unwrap_or_default();
-    Ok(ToolResult::text(format!("Updated {names}\n{turn}Snapshot {id}")))
+    format!("Updated {names}\n{turn}Snapshot {id}")
 }
 
 fn load(app: &App, id: &str, root: &Path) -> Result<Snapshot> {

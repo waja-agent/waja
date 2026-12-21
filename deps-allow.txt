@@ -12,3 +12,6 @@ sha2
 getrandom
 jsonschema
 rquickjs
+# Embedded JS runtime, exact versions in crates/ext/vendor/codemode/package-lock.json
+psychoscript
+acorn

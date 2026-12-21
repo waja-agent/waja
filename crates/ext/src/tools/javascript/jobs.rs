@@ -28,7 +28,7 @@ struct Saved {
 }
 
 pub(super) struct Journal {
-    path: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
     initial: Saved,
     pub full: bool,
     pub prior: Option<Record>,
@@ -42,7 +42,7 @@ impl Journal {
             )
             .await
     }
-    pub fn before(&self, app: &App, record: &Record, calls: &[Value]) -> Result<()> {
+    pub fn before(&self, app: &App, record: &Record, checkpoint: bool) -> Result<()> {
         if self.initial.chat != chat::open_id(app)
             || self.initial.workspace != workspace(app)
             || self.initial.policy != gate::argument(app)
@@ -50,16 +50,13 @@ impl Journal {
         {
             return Err(err("Workspace or policy changed during job"));
         }
-        let external = calls
-            .iter()
-            .any(|r| !matches!(r["tool"].as_str(), Some("read" | "glob" | "grep" | "read_output")));
-        self.save(record, external)
-    }
-    pub fn save(&self, record: &Record, external: bool) -> Result<()> {
-        if let Some(path) = &self.path {
+        // A synchronous metadata read has no suspension point. Keep the
+        // previous continuation until the next async host boundary.
+        if let Some(path) = &self.path
+            && checkpoint
+        {
             let mut data = serde_json::to_value(&self.initial)?;
             data["prior"] = serde_json::to_value(record)?;
-            data["in_flight"] = json!(external);
             persist(path, &data)?;
         }
         Ok(())
@@ -72,7 +69,7 @@ pub(super) fn clear(app: &App) {
 fn directory(app: &App) -> Result<PathBuf> {
     store::directory(app, "code-jobs")
 }
-fn valid(id: &str) -> bool {
+pub(super) fn valid(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|c| c.is_ascii_hexdigit())
 }
 fn disk_jobs(app: &App) -> Vec<String> {
@@ -88,8 +85,15 @@ fn disk_jobs(app: &App) -> Vec<String> {
         .take(8)
         .collect()
 }
-pub(in crate::tools) fn pending(app: &App) -> bool {
-    !app.state::<Jobs>().0.borrow().is_empty() || !disk_jobs(app).is_empty()
+pub(crate) fn code_jobs(app: &App) -> Vec<String> {
+    if agent::roles::scoped() {
+        return vec![];
+    }
+    let mut ids = disk_jobs(app);
+    ids.extend(app.state::<Jobs>().0.borrow().keys().cloned());
+    ids.sort();
+    ids.dedup();
+    ids
 }
 fn lease(path: &Path) -> Result<FileLock> {
     let lock = path.with_extension("lock");
@@ -105,9 +109,10 @@ async fn collect(app: &App, id: &str, job: Rc<Job>) -> Result<ToolResult> {
         if let Some(result) = job.result.borrow_mut().take() {
             app.state::<Jobs>().0.borrow_mut().remove(id);
             if let Some(path) = &job.disk
+                && !matches!(result, Err(Error::Interrupted { .. }))
                 && path.try_exists()?
             {
-                std::fs::remove_file(path)?;
+                receipt::discard(path)?;
             }
             return result;
         }
@@ -126,6 +131,9 @@ pub(in crate::tools) async fn wait(app: &App, args: Settings) -> Result<ToolResu
     if !valid(id) {
         return Err(err("Unknown Code Mode job"));
     }
+    if agent::roles::scoped() || gate::planning(app) {
+        return Err(err("Return to Build in the original session to collect this job"));
+    }
     let cancel = args.get("cancel") == Some(&Value::Bool(true));
     let entry = app.state::<Jobs>().0.borrow().get(id).cloned();
     if let Some(entry) = entry {
@@ -134,7 +142,7 @@ pub(in crate::tools) async fn wait(app: &App, args: Settings) -> Result<ToolResu
         }
         return collect(app, id, entry).await;
     }
-    if !disk_jobs(app).iter().any(|item| item == id) || agent::roles::scoped() {
+    if !disk_jobs(app).iter().any(|item| item == id) {
         return Err(err("Unknown Code Mode job"));
     }
     let path = directory(app)?.join(id);
@@ -148,14 +156,14 @@ pub(in crate::tools) async fn wait(app: &App, args: Settings) -> Result<ToolResu
         return Err(err("Resume from the original workspace and permission policy"));
     }
     if cancel {
-        std::fs::remove_file(&path)?;
+        receipt::discard(&path)?;
         return Ok(ToolResult::text("Cancelled"));
     }
     if let Some(done) = saved.result {
-        std::fs::remove_file(&path)?;
+        receipt::discard(&path)?;
         return done.map(ToolResult::text).map_err(err);
     }
-    if saved.in_flight {
+    if saved.in_flight || saved.prior.as_ref().is_some_and(|r| r.suspended.is_none()) {
         return Err(err(
             "An interrupted tool may have changed state. Check its outcome and cancel this job.",
         ));
@@ -171,7 +179,9 @@ pub(in crate::tools) async fn wait(app: &App, args: Settings) -> Result<ToolResu
         initial: saved,
     };
     let done = journal.execute(app, args).await;
-    std::fs::remove_file(path)?;
+    if done.is_ok() {
+        receipt::discard(&path)?;
+    }
     done
 }
 fn full(app: &App) -> Result<bool> {
@@ -240,11 +250,13 @@ pub(in crate::tools) async fn run(app: &App, mut args: Settings) -> Result<ToolR
                 _=task.stop.cancelled()=>Err(err("Cancelled")),
                 r=journal.execute(&owned,args)=>r
             };
-            if let Some(path) = &task.disk {
+            if let Some(path) = &task.disk
+                && !matches!(result, Err(Error::Interrupted { .. }))
+            {
                 let mut saved = journal.initial;
                 saved.result = Some(result.as_ref().map(|v| v.text.clone()).map_err(ToString::to_string));
                 if persist(path, &saved).is_err() {
-                    let _ = std::fs::remove_file(path);
+                    let _ = receipt::discard(path);
                 }
             }
             worker.finish(result.is_ok());

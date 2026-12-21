@@ -1446,26 +1446,30 @@ fn javascript_checkpoints_restore_functions_and_cycles_and_are_resettable() {
     let first = run(call(
         app,
         "execute",
-        json!({"code":"var sample = {n:21}; var cycle = {}; cycle.self = cycle; function twice(x){return 2*x}; twice(sample.n)"}),
+        json!({"code":"var sample = {n:21}; var cycle = new Map(); cycle.set('self',cycle); function twice(x){return 2*x}; twice(sample.n)"}),
     ));
     assert_eq!(first, "42");
-    let dir = chat::folder(app, "").unwrap().join("repl");
+    let dir = chat::folder(app, "").unwrap().join("repl-vm");
     let path = fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved, json!({"sample":{"n":21}}));
+    let vm: Value = serde_json::from_str(saved.as_str().unwrap()).unwrap();
+    assert!(vm["header"]["build"].is_string());
+    assert!(vm["header"]["session"].is_object());
     assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     let t = crate::support::again(t, &TABLE, &[], vec![]);
     chat::load(&t.app, &id, false).unwrap();
     let second = run(call(
         &t.app,
         "execute",
-        json!({"code":"[sample.n, typeof twice, typeof cycle]"}),
+        json!({"code":"[twice(sample.n), typeof twice, cycle.get('self')===cycle]"}),
     ));
-    assert_eq!(second, r#"[21,"function","object"]"#);
+    assert_eq!(second, r#"[42,"function",true]"#);
     let reset = run(call(&t.app, "execute", json!({"code":"typeof sample","reset":true})));
     assert_eq!(reset, r#""undefined""#);
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved, json!({}));
+    assert!(!saved.as_str().unwrap().contains("twice"));
+    let circular = run(call(&t.app, "execute", json!({"code":"let a={};a.self=a;42"})));
+    assert!(circular.contains("circular value"), "{circular}");
 }
 
 #[test]
@@ -1611,6 +1615,7 @@ fn javascript_full_background_writes_and_wait_survives_a_restart() {
             loop {
                 let data: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
                 if !data["result"].is_null() {
+                    assert!(data["result"]["Err"].is_null(), "{}", data["result"]);
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -1815,4 +1820,116 @@ fn javascript_warm_state_never_leaks_between_projects_or_chats() {
             r#""undefined""#
         );
     })
+}
+
+#[test]
+fn javascript_vm_restores_closures_random_values_and_web_objects() {
+    let t = start(vec![], json!({"code_mode":{"snapshots":true}}), None);
+    let app = &t.app;
+    chat::new(app, "").unwrap();
+    chat::save(app).unwrap();
+    let id = chat::open_id(app).unwrap();
+    let code = r#"const captured=crypto.randomUUID()
+        let x=3; const before=()=>x
+        const link=new URL("/search","https://example.org")
+        link.searchParams.set("words","one two")
+        const headers=new Headers({"X-Shape":"circle"})
+        const show=()=>[captured,before(),link.href,headers.get("x-shape"),atob(btoa("abc"))]
+        show()"#;
+    let initial = run(call(app, "execute", json!({"code":code})));
+    assert!(
+        initial.contains(r#",3,"https://example.org/search?words=one+two","circle","abc"]"#),
+        "{initial}"
+    );
+    let t = crate::support::again(t, &TABLE, &[], vec![]);
+    chat::load(&t.app, &id, false).unwrap();
+    let out = run(call(&t.app, "execute", json!({"code":"let x=9; show()"})));
+    assert_eq!(out, initial);
+    assert_eq!(run(call(&t.app, "execute", json!({"code":"[x,before()]"}))), "[9,3]");
+}
+
+#[test]
+fn javascript_pending_parallel_batch_confirms_write_after_crash_without_overwriting_edits() {
+    fn pause_after_write(setup: &mut waja_core::hooks::Setup) -> waja_util::Result<()> {
+        setup.after_async(&tools::INVOKE, 0, |app, call| {
+            Box::pin(async move {
+                if call.args.0 == "write" {
+                    fs::write(app.cwd().join("reached"), "yes")?;
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            })
+        });
+        Ok(())
+    }
+    for conflict in [false, true] {
+        let t = start(vec![], json!({"code_mode":{"full":true}}), Some(pause_after_write));
+        let app = &t.app;
+        chat::new(app, "").unwrap();
+        chat::save(app).unwrap();
+        let id = chat::open_id(app).unwrap();
+        let seed = app.cwd().join("seed.txt");
+        let dest = app.cwd().join("once.txt");
+        fs::write(&seed, "kept").unwrap();
+        let job = run(async {
+            let code = "const both=await Promise.all([Bun.file('seed.txt').text(),Bun.write('once.txt','hello')]); return both";
+            let text = call(app, "execute", json!({"code":code,"background":true})).await;
+            let job: Value = serde_json::from_str(&text).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                while !app.cwd().join("reached").exists() {
+                    tokio::task::yield_now().await
+                }
+            })
+            .await
+            .unwrap();
+            chat::end(app).unwrap();
+            job
+        });
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "hello");
+        fs::remove_file(seed).unwrap();
+        if conflict {
+            fs::write(&dest, "later").unwrap()
+        }
+        let t = crate::support::again(t, &TABLE, &[], vec![]);
+        chat::load(&t.app, &id, false).unwrap();
+        let result = run(call(&t.app, "wait", json!({"id":job["id"]})));
+        if conflict {
+            assert!(result.contains("changed"), "{result}");
+            assert_eq!(fs::read_to_string(&dest).unwrap(), "later");
+            assert_eq!(
+                run(call(&t.app, "wait", json!({"id":job["id"],"cancel":true}))),
+                "Cancelled"
+            );
+        } else {
+            assert_eq!(result, r#"["kept",5]"#);
+        }
+        let folder = chat::folder(&t.app, "").unwrap();
+        assert_eq!(fs::read_dir(folder.join("snapshots")).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(folder.join("code-jobs")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn javascript_background_uses_and_publishes_the_saved_repl() {
+    let t = start(vec![], json!({"code_mode":{"full":true}}), None);
+    let app = &t.app;
+    chat::new(app, "").unwrap();
+    chat::save(app).unwrap();
+    fs::write(app.cwd().join("item.txt"), "2").unwrap();
+    run(async {
+        assert_eq!(
+            call(
+                app,
+                "execute",
+                json!({"code":"let start=40;const next=x=>start+x;start"})
+            )
+            .await,
+            "40"
+        );
+        let code = "const computed=next(Number(await Bun.file('item.txt').text()));computed";
+        let job: Value =
+            serde_json::from_str(&call(app, "execute", json!({"code":code,"background":true})).await).unwrap();
+        assert_eq!(call(app, "wait", json!({"id":job["id"]})).await, "42");
+        assert_eq!(call(app, "execute", json!({"code":"computed+1"})).await, "43");
+    });
 }

@@ -15,8 +15,9 @@ use waja_protocol::StepState as Outcome;
 mod execute;
 mod files;
 pub(crate) mod integrations;
-pub use integrations::McpPool;
+pub use integrations::{McpPool, pool_host};
 mod javascript;
+pub(crate) use javascript::code_jobs;
 mod mailbox;
 pub(crate) mod memory;
 mod repair;
@@ -173,6 +174,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
     setup.after(&LIST_TOOLS, 1, |app, call| {
         if let Some(list) = call.result.as_mut() {
             let worker = crate::chat::meta(app).contains_key("parent_chat");
+            let pending=code_jobs(app);
             for tool in BUILTINS.iter() {
                 if !match tool.name.as_str() {
                     "llm" | "fetch" => EXECUTE_STEP.try_with(|_| ()).is_ok(),
@@ -181,7 +183,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
                     "reference" => !worker && !crate::skills::references(app).is_empty(),
                     "mcp" | "websearch" => !worker && integrations::available(app, &tool.name)?,
                     "session" => !worker && mailbox::enabled(app)?,
-                    "wait" => javascript::pending(app),
+                    "wait" => !pending.is_empty(),
                     _ => true,
                 } {
                     continue;
@@ -205,6 +207,9 @@ fn setup(setup: &mut Setup) -> Result<()> {
                         if let Value::Object(properties)=fields{
                             entry.parameters["properties"].as_object_mut().unwrap().extend(properties);
                         }
+                    }
+                    if entry.name == "wait" {
+                        entry.description.push_str(&format!(" Use wait to resume interrupted jobs. Pending IDs in this chat include {}.", pending.join(", ")));
                     }
                     if entry.name == "execute" {
                         entry.parameters["oneOf"] =
@@ -401,7 +406,7 @@ fn builtins() -> Vec<Tool> {
         ),
         tool(
             "execute",
-            "Choose one of code (plain JavaScript) or steps. For JavaScript: await tools.read({path:'data.json',format:'json'}), search({query}) or tools[server][name](args). Use return or a last expression. Bun.file, Bun.write, Bun.Glob and approved fetch use Waja permissions. Use globalThis or top-level declarations for REPL state. For JS jobs use background:true or timeout in ms, then wait({id}). In full mode the same permission checks apply in background. For steps: run 1-8 ordered named steps, each gated. Allowed tools: read, glob, grep, write, edit, patch, read_output, terminal. Stops on failure. Default result is text. Set step format=json for read or lines for glob/grep. Use {\"$ref\":\"stepName\",\"path\":[\"items\",0],\"type\":\"string\"} for a prior result in a non-terminal argument. Path and type are optional. For typed output omit return, e.g. \"output\":{\"count\":{\"$ref\":\"cfg\",\"path\":[\"total\"],\"type\":\"integer\"}}. Use return only to include raw step results. Optional schema validates a step or final output. Use llm with args.prompt, format=json and a schema for a tool-free transformation, or delegate if available. save_as retains a small result in this chat process. Use load with saved names as prior references.",
+            "Choose one of code (JavaScript) or steps. For JavaScript: await tools.read({path:'data.json',format:'json'}), search({query}) or tools[server][name](args). Use return or a last expression. Bun.file, Bun.write, Bun.Glob and approved fetch use Waja permissions. Use globalThis or top-level declarations for REPL state. With snapshots enabled the VM restores bindings across restarts. Use reset:true to clear them. For JS jobs use background:true or timeout in ms, then wait({id}). In full mode the same permission checks apply in background. For steps: run 1-8 ordered named steps, each gated. Allowed tools: read, glob, grep, write, edit, patch, read_output, terminal. Stops on failure. Default result is text. Set step format=json for read or lines for glob/grep. Use {\"$ref\":\"stepName\",\"path\":[\"items\",0],\"type\":\"string\"} for a prior result in a non-terminal argument. Path and type are optional. For typed output omit return, e.g. \"output\":{\"count\":{\"$ref\":\"cfg\",\"path\":[\"total\"],\"type\":\"integer\"}}. Use return only to include raw step results. Optional schema validates a step or final output. Use llm with args.prompt, format=json and a schema for a tool-free transformation, or delegate if available. save_as retains a small result in this chat process. Use load with saved names as prior references.",
             json!({"code":s,"script":s,"schemaDraft":s,"externalSchemas":{"type":"object"},"validateFormats":{"type":"boolean"},"background":{"type":"boolean"},"timeout":n,"inputs":{"type":"object"},"reset":{"type":"boolean"},"schema":{},"save_as":s,"load":{"type":"array","items":s},"steps":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"object","properties":{"as":s,"tool":s,"schema":{"description":"JSON schema for this step, object or boolean"},"format":{"type":"string","enum":["text","json","lines"]},"args":{"type":"object"}},"required":["as","tool","args"],"additionalProperties":false}},"return":{"type":"array","items":s},"output":{"type":"object","additionalProperties":{"type":"object","properties":{"$ref":s,"path":{"type":"array","items":{"type":["string","integer"]}},"type":s},"required":["$ref"],"additionalProperties":false}}}),
             &[],
             |app, args| Box::pin(execute::run(app, args)),
@@ -554,7 +559,10 @@ pub async fn invoke(app: &App, name: &str, args: Settings) -> Result<ToolResult>
 async fn invoke_tool(app: &App, name: String, args: Settings) -> Result<ToolResult> {
     let tools = list_tools(app)?;
     match tools.iter().find(|tool| tool.name == name) {
-        Some(tool) => (tool.run)(app, args).await,
+        Some(tool) => {
+            javascript::receipt::starting(app, &name)?;
+            (tool.run)(app, args).await
+        }
         None => Err(unknown(&name, &tools)),
     }
 }

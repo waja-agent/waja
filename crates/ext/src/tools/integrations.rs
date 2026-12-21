@@ -15,7 +15,7 @@ use waja_util::{Error, Result};
 
 mod modern;
 mod oauth;
-pub use rpc::McpPool;
+pub use rpc::{McpPool, pool_host};
 mod rpc;
 use rpc::invoke;
 pub(super) use rpc::setup;

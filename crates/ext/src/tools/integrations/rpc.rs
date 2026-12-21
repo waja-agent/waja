@@ -8,6 +8,8 @@ use waja_ai::{Body, HttpResponse};
 use waja_core::{commands, hooks::Setup, ui};
 use waja_util::{child::Pipe, hash::sha256_hex};
 
+pub mod host;
+pub use host as pool_host;
 const LEGACY: &str = "2025-11-25";
 const MODERN: &str = "2026-07-28";
 type Headers = Vec<(String, String)>;
@@ -202,6 +204,9 @@ async fn event_reply(events: &mut Events, id: &Value, notices: &mut Vec<String>)
 }
 
 fn env(app: &App, s: &Value) -> Result<Vec<(String, String)>> {
+    if let Some(values) = app.state::<host::Environment>().0.borrow().as_ref() {
+        return Ok(values.clone());
+    }
     let mut env = app
         .started_env()
         .into_iter()
@@ -396,7 +401,14 @@ fn result(v: Value, id: u64) -> Result<Value> {
     }
     Ok(v["result"].clone())
 }
-async fn connect(app: &App, s: &Value, headers: Headers, fingerprint: String) -> Result<Connection> {
+async fn connect(
+    app: &App,
+    s: &Value,
+    headers: Headers,
+    fingerprint: String,
+    shared_only: bool,
+    private_legacy: bool,
+) -> Result<Option<Connection>> {
     let protocol = s["protocol"]
         .as_str()
         .unwrap_or(if s["type"] == "local" { "auto" } else { "legacy" });
@@ -412,7 +424,7 @@ async fn connect(app: &App, s: &Value, headers: Headers, fingerprint: String) ->
     if sse && protocol == MODERN {
         return Err(err("2026-07-28 requires Streamable HTTP or stdio"));
     }
-    if protocol != "legacy" && !sse {
+    if !private_legacy && protocol != "legacy" && !sse {
         let probe = json!({"jsonrpc":"2.0","id":0,"method":"server/discover","params":{}});
         let response = tokio::time::timeout(
             wait.min(Duration::from_secs(3)),
@@ -439,6 +451,9 @@ async fn connect(app: &App, s: &Value, headers: Headers, fingerprint: String) ->
                 transport = Transport::open(app, s, headers.clone(), false).await?;
             }
         }
+    }
+    if version.is_empty() && shared_only {
+        return Ok(None);
     }
     if version.is_empty() {
         let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":LEGACY,"capabilities":{"roots":{"listChanged":false},"extensions":{"io.modelcontextprotocol/skills":{}}},"clientInfo":{"name":"waja","version":app.version()}}});
@@ -472,7 +487,7 @@ async fn connect(app: &App, s: &Value, headers: Headers, fingerprint: String) ->
             )
             .await?;
     }
-    Ok(Connection {
+    Ok(Some(Connection {
         fingerprint,
         transport,
         version,
@@ -481,7 +496,7 @@ async fn connect(app: &App, s: &Value, headers: Headers, fingerprint: String) ->
         notices,
         schemas: BTreeMap::new(),
         rejected: Default::default(),
-    })
+    }))
 }
 
 fn slot(app: &App, server: &str) -> Slot {
@@ -637,91 +652,125 @@ pub(super) async fn invoke(app: &App, server: &str, method: &str, params: Value)
         if !token.is_empty() {
             headers.push(("Authorization".into(), format!("Bearer {token}")))
         }
-        let stamp = pool_key(app, s, &headers)?;
-        let share = s["protocol"] != "legacy"
-            && s.get("identity").is_none()
-            && s["transport"] != "sse"
-            && s.get("pool").and_then(Value::as_bool).unwrap_or(s["type"] == "remote");
-        let hub = app.state::<Hub>();
-        let local_key = format!("{}:{}", server, app.cwd().display());
-        let private = slot(app, &local_key);
-        let private_open = private
-            .try_lock()
-            .is_ok_and(|g| g.as_ref().is_some_and(|c| c.fingerprint == stamp));
-        let target = if share && !private_open {
-            hub.1.borrow().acquire(&stamp)
-        } else {
-            private.clone()
-        };
-        hub.0.borrow_mut().insert(server.into(), target.clone());
-        let mut guard = target.lock().await;
-        let initial = guard.take().filter(|c| c.fingerprint == stamp);
-        let mut conn = match initial {
-            Some(existing) => existing,
-            None => tokio::time::timeout(timeout(s, "startup"), connect(app, s, headers.clone(), stamp))
-                .await
-                .map_err(|_| err("MCP startup timed out"))??,
-        };
-        if conn.version != MODERN && !Rc::ptr_eq(&target, &private) {
-            drop(guard);
-            guard = private.lock().await;
-            hub.0.borrow_mut().insert(server.into(), private.clone());
-        }
-        let capability = method.split('/').next().unwrap_or_default();
-        let skills =
-            capability == "skills" && conn.capabilities["extensions"]["io.modelcontextprotocol/skills"].is_object();
-        if method != "ping" && !skills && !conn.capabilities[capability].is_object() {
-            *guard = Some(conn);
-            return Err(err("Server did not advertise this MCP capability"));
-        }
-        let name = params["name"].as_str().unwrap_or_default().to_string();
-        let target_info = Destination {
+        let target = Destination {
             app,
             server,
             config: s,
             headers: &headers,
             token: &token,
         };
-        let http_modern = conn.version == MODERN && s["type"] != "local";
-        if method == "tools/call" && http_modern {
-            conn.describe(&target_info, &name).await?;
-        }
-        if method == "tools/call"
-            && let Some(rule) = conn.schemas.get(&name).and_then(|v| v.get("inputSchema"))
-            && let Err(error) = schema::check(rule, Some(&params["arguments"]))
-        {
-            *guard = Some(conn);
-            return Err(error);
-        }
-
-        let mut param_headers = vec![];
-        if method == "tools/call" && http_modern {
-            if conn.rejected.contains(&name) {
-                *guard = Some(conn);
-                return Err(err("Invalid MCP parameter header annotation"));
-            }
-            if let Some(spec) = conn.schemas.get(&name) {
-                param_headers = modern::parameters(&spec["inputSchema"], &params["arguments"])?;
-            }
-        }
-        let data = conn.request(&target_info, method, params, param_headers).await?;
-        if method == "tools/call"
-            && let Some(rule) = conn.schemas.get(&name).and_then(|v| v.get("outputSchema"))
-        {
-            let output = data
-                .get("structuredContent")
-                .ok_or_else(|| err("MCP structured output missing"))?;
-            schema::check(rule, Some(output))?;
-        }
-        if s["pool"] != false {
-            *guard = Some(conn)
-        }
-        Ok(data)
+        dispatch(target, method, params, false)
+            .await?
+            .ok_or_else(|| err("Unexpected legacy handoff"))
     };
     tokio::select! {
         _=cancel.cancelled()=>Err(Error::Interrupted{partial:None}),
         out=work=>out,
     }
+}
+
+fn shareable(s: &Value) -> bool {
+    (s["protocol"] == "auto" || s["protocol"] == MODERN || (s["type"] == "local" && s["protocol"].is_null()))
+        && s.get("identity").is_none()
+        && s["transport"] != "sse"
+        && s.get("pool").and_then(Value::as_bool).unwrap_or(s["type"] == "remote")
+}
+async fn dispatch(
+    target_info: Destination<'_>,
+    method: &str,
+    params: Value,
+    shared_only: bool,
+) -> Result<Option<Value>> {
+    let Destination {
+        app,
+        server,
+        config: s,
+        headers,
+        ..
+    } = target_info;
+    let stamp = pool_key(app, s, headers)?;
+    let share = shareable(s);
+    let hub = app.state::<Hub>();
+    let local_key = format!("{}:{}", server, app.cwd().display());
+    let private = slot(app, &local_key);
+    let private_open = private
+        .try_lock()
+        .is_ok_and(|g| g.as_ref().is_some_and(|c| c.fingerprint == stamp));
+    let private_legacy = share && !private_open && !shared_only && host::enabled(app);
+    if private_legacy && let Some(result) = host::forward(&target_info, method, &params, &stamp).await? {
+        return Ok(Some(result));
+    }
+    let target = if share && !private_open && !private_legacy {
+        hub.1.borrow().acquire(&stamp)
+    } else {
+        private.clone()
+    };
+    hub.0.borrow_mut().insert(server.into(), target.clone());
+    let mut guard = target.lock().await;
+    let initial = guard.take().filter(|c| c.fingerprint == stamp);
+    let mut conn = match initial {
+        Some(existing) => existing,
+        None => {
+            let Some(conn) = tokio::time::timeout(
+                timeout(s, "startup"),
+                connect(app, s, headers.clone(), stamp, shared_only, private_legacy),
+            )
+            .await
+            .map_err(|_| err("MCP startup timed out"))??
+            else {
+                return Ok(None);
+            };
+            conn
+        }
+    };
+    if conn.version != MODERN && !Rc::ptr_eq(&target, &private) {
+        drop(guard);
+        guard = private.lock().await;
+        hub.0.borrow_mut().insert(server.into(), private.clone());
+    }
+    let capability = method.split('/').next().unwrap_or_default();
+    let skills =
+        capability == "skills" && conn.capabilities["extensions"]["io.modelcontextprotocol/skills"].is_object();
+    if method != "ping" && !skills && !conn.capabilities[capability].is_object() {
+        *guard = Some(conn);
+        return Err(err("Server did not advertise this MCP capability"));
+    }
+    let name = params["name"].as_str().unwrap_or_default().to_string();
+    let http_modern = conn.version == MODERN && s["type"] != "local";
+    if method == "tools/call" && http_modern {
+        conn.describe(&target_info, &name).await?;
+    }
+    if method == "tools/call"
+        && let Some(rule) = conn.schemas.get(&name).and_then(|v| v.get("inputSchema"))
+        && let Err(error) = schema::check(rule, Some(&params["arguments"]))
+    {
+        *guard = Some(conn);
+        return Err(error);
+    }
+
+    let mut param_headers = vec![];
+    if method == "tools/call" && http_modern {
+        if conn.rejected.contains(&name) {
+            *guard = Some(conn);
+            return Err(err("Invalid MCP parameter header annotation"));
+        }
+        if let Some(spec) = conn.schemas.get(&name) {
+            param_headers = modern::parameters(&spec["inputSchema"], &params["arguments"])?;
+        }
+    }
+    let data = conn.request(&target_info, method, params, param_headers).await?;
+    if method == "tools/call"
+        && let Some(rule) = conn.schemas.get(&name).and_then(|v| v.get("outputSchema"))
+    {
+        let output = data
+            .get("structuredContent")
+            .ok_or_else(|| err("MCP structured output missing"))?;
+        schema::check(rule, Some(output))?;
+    }
+    if s["pool"] != false {
+        *guard = Some(conn)
+    }
+    Ok(Some(data))
 }
 pub(crate) fn setup(setup: &mut Setup) {
     setup.after(&chat::END, 2, |app, _| {
@@ -752,6 +801,11 @@ pub(crate) fn setup(setup: &mut Setup) {
                                     .as_ref()
                                     .map_or("idle".into(), |v| format!("connected {}", v.version)),
                             };
+                            let status = if status == "idle" && host::enabled(app) {
+                                host::manage(app, n, false).await?.unwrap_or(status)
+                            } else {
+                                status
+                            };
                             lines.push(format!("{n} {status}"));
                         }
                         return ui::write(app, &lines.join("\n"));
@@ -762,6 +816,9 @@ pub(crate) fn setup(setup: &mut Setup) {
                             invoke(app, name, "ping", json!({})).await?;
                         }
                         "disconnect" | "auth" | "logout" => {
+                            if host::enabled(app) {
+                                host::manage(app, name, true).await?;
+                            }
                             detach(app, name);
                             detach(app, &format!("{}:{}", name, app.cwd().display()));
                             app.state::<Catalog>().0.borrow_mut().remove(name);

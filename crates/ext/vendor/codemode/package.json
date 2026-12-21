@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "acorn": "8.16.0",
+    "psychoscript": "0.20.0"
+  }
+}

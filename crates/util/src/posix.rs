@@ -58,6 +58,11 @@ pub fn read_stdin_line() -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// The owner of the private runtime directory and both local socket peers.
+pub fn effective_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

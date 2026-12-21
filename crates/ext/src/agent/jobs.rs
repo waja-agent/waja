@@ -149,6 +149,27 @@ impl Jobs {
             }
         }
         let mut workers = app.state::<Registry>().0.borrow().clone();
+        // Job files are authoritative across CLI restarts. Do not mark a
+        // collectible continuation inactive just because its worker exited.
+        for id in crate::tools::code_jobs(app) {
+            if let Some(job) = workers.iter_mut().find(|j| j.id == id) {
+                if job.status != Status::Running {
+                    job.status = Status::ResultPending
+                }
+            } else {
+                workers.insert(
+                    0,
+                    Job {
+                        id,
+                        status: Status::ResultPending,
+                        session: None,
+                        chat_id: None,
+                        role: Some("code_mode".into()),
+                    },
+                );
+            }
+        }
+        workers.truncate(LIMIT);
         if let Some(old) = previous {
             // Session numbers are reusable. Never revive a shell or worker
             // based on an old summary or a matching terminal number.
@@ -183,7 +204,7 @@ impl Jobs {
             }
         }
         Some(format!(
-            "[system] Current job status supersedes the summary. Only running jobs remain active. Result-pending terminals report automatically. Never wait for or restart inactive jobs. No longer active does not imply success. Up to 20 per group.\n{}",
+            "[system] Current job status supersedes the summary. Only running jobs remain active. Result-pending terminals report automatically. Use wait with the existing id to resume or collect a result-pending code_mode worker. Never wait for or restart inactive jobs. No longer active does not imply success. Up to 20 per group.\n{}",
             view
         ))
     }

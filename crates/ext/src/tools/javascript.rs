@@ -4,9 +4,11 @@ use super::{ToolResult, execute::EXECUTE_STEP, integrations, run_recorded, schem
 use crate::{agent, chat, llm};
 mod engine;
 mod jobs;
+pub(super) mod receipt;
 use engine::{Engine, Event};
 use jobs::Journal;
-pub(super) use jobs::{pending, run, wait};
+pub(crate) use jobs::code_jobs;
+pub(super) use jobs::{run, wait};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -28,24 +30,26 @@ struct Repl(tokio::sync::Mutex<Option<Machine>>);
 struct Machine {
     engine: Engine,
     owner: (Option<String>, String),
-    history: Vec<Record>,
-    data_only: bool,
+    revision: Option<String>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
 struct Record {
     cell: Value,
-    // Match complete batches, including arguments. Reconstitution cannot
-    // dispatch a tool, even if the runtime or the saved source has changed.
+    #[serde(default)]
+    revision: Option<String>,
+    // Completed reads provide provenance to the permission classifier.
+    #[serde(default)]
+    waiting: Vec<Value>,
     batches: Vec<(Vec<Value>, Vec<Value>)>,
     #[serde(default)]
-    completed: Option<String>,
+    suspended: Option<String>,
 }
 
-const HISTORY_LIMIT: usize = 8 * 1024 * 1024;
+const CHECKPOINT_LIMIT: usize = 8 * 1024 * 1024;
 fn persist(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let text = serde_json::to_string(value)?;
-    if text.len() > HISTORY_LIMIT || store::sensitive(&text) {
+    if text.len() > CHECKPOINT_LIMIT || store::sensitive(&text) {
         return Err(err("Checkpoint too large or contains sensitive data"));
     }
     waja_util::fs::write_atomic(path, text.as_bytes())?;
@@ -53,10 +57,20 @@ fn persist(path: &Path, value: &impl serde::Serialize) -> Result<()> {
 }
 fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let m = std::fs::symlink_metadata(path)?;
-    if !m.is_file() || m.len() > HISTORY_LIMIT as u64 {
+    if !m.is_file() || m.len() > CHECKPOINT_LIMIT as u64 {
         return Err(err("Invalid REPL checkpoint"));
     }
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
+fn revision(state: &str) -> String {
+    waja_util::hash::sha256_hex(state.as_bytes())
+}
+fn read_vm(path: &Path) -> Result<Option<String>> {
+    if path.try_exists()? {
+        Ok(Some(load(path)?))
+    } else {
+        Ok(None)
+    }
 }
 fn snapshots(app: &App) -> Result<bool> {
     if !chat::saved(app) {
@@ -81,11 +95,12 @@ impl Machine {
         servers: &[String],
         job: Option<&Journal>,
     ) -> Result<(Value, String)> {
-        self.engine.start(&record.cell)?;
-        let replay = record.completed.is_some();
+        let mut cell = record.cell.clone();
+        cell["suspended"] = json!(record.suspended);
+        self.engine.start(&cell)?;
         let cancel = kernel::cancel(app);
-        let mut index = 0;
-        let mut remaining = 64usize;
+        let mut waiting = std::mem::take(&mut record.waiting);
+        let mut remaining = 64usize.saturating_sub(record.batches.iter().map(|(q, _)| q.len()).sum());
         loop {
             let event = tokio::select! {
                 _=cancel.cancelled()=>return Err(Error::Interrupted{partial:None}),
@@ -93,48 +108,39 @@ impl Machine {
             };
             match event {
                 Event::Done(done) => {
-                    let (result, snapshot) = done.map_err(err)?;
-                    let digest = waja_util::hash::sha256_hex(&serde_json::to_vec(&result)?);
-                    if index != record.batches.len() || record.completed.as_ref().is_some_and(|d| d != &digest) {
-                        return Err(err("Incompatible REPL state. Use reset:true"));
-                    }
-                    record.completed = Some(digest);
-                    return Ok((result, snapshot));
+                    return done.map_err(err);
                 }
-                Event::Calls(requests, reply) => {
+                Event::Calls(requests, state, reply) => {
                     remaining = remaining
                         .checked_sub(requests.len())
                         .ok_or_else(|| err("More than 64 tool calls"))?;
-                    let answers = if let Some((expected, answers)) = record.batches.get(index) {
-                        if *expected != requests || answers.len() != requests.len() {
-                            return Err(err("REPL history mismatch. Use reset:true"));
+                    if !waiting.is_empty() {
+                        if waiting != requests {
+                            return Err(err("Suspended tool calls do not match the journal"));
                         }
-                        answers.clone()
-                    } else {
-                        if replay {
-                            return Err(err("Unexpected tool during restoration. Use reset:true"));
+                        waiting.clear()
+                    }
+                    let checkpoint = state.is_some();
+                    if let Some(state) = state {
+                        if state.is_empty() {
+                            return Err(err("Unable to suspend job"));
                         }
-                        if let Some(journal) = job {
-                            journal.before(app, record, &requests)?;
-                        }
-                        let outcomes = futures_util::future::join_all(
-                            requests.iter().map(|r| child(app, r, tools, servers, record)),
-                        )
-                        .await;
-                        let answers: Vec<_> = outcomes
-                            .into_iter()
-                            .map(|outcome| match outcome {
-                                Ok(v) => json!([true, v]),
-                                Err(e) => json!([false, e.to_string()]),
-                            })
-                            .collect();
-                        record.batches.push((requests, answers.clone()));
-                        if let Some(journal) = job {
-                            journal.save(record, false)?
-                        }
-                        answers
-                    };
-                    index += 1;
+                        record.suspended = Some(state);
+                        // The suspended VM already owns its bindings and source.
+                        record.cell["state"] = Value::Null;
+                        record.cell["baseline"] = Value::Null;
+                        record.waiting = requests.clone();
+                    }
+                    if let Some(journal) = job {
+                        journal.before(app, record, checkpoint)?
+                    }
+                    let answers = futures_util::future::try_join_all(
+                        requests
+                            .iter()
+                            .map(|r| receipt::call(app, r, tools, servers, record, job)),
+                    )
+                    .await?;
+                    record.batches.push((requests, answers.clone()));
                     reply.send(answers).map_err(|_| err("Interpreter stopped"))?;
                 }
             }
@@ -313,60 +319,62 @@ async fn program(app: &App, mut args: Settings, job: Option<&Journal>) -> Result
         vec![]
     };
 
-    let checkpoint = slot.is_some() && snapshots(app)?;
+    let checkpoint = persistent && snapshots(app)?;
     let key = workspace(app);
     let paths = if checkpoint {
         Some((
             store::artifact(app, "repl", &key)?,
-            store::artifact(app, "repl-cells", &key)?,
+            store::artifact(app, "repl-vm", &key)?,
         ))
     } else {
         None
     };
+    // Background cells run from the last committed state. Never hold a
+    // process lock over an await, and never overwrite a newer foreground cell.
     let mut baseline = Value::Null;
-    let owner = (chat::open_id(app), key.clone());
-    let previous = slot
-        .as_mut()
-        .and_then(|s| s.take())
-        .filter(|js| !reset && js.owner == owner);
-    let mut js = if let Some(js) = previous {
-        js
-    } else {
-        let mut machine = Machine {
-            engine: Engine::new()?,
-            owner,
-            history: vec![],
-            data_only: false,
-        };
-        if let Some((data, path)) = &paths {
-            if reset {
-                for p in [path, data] {
-                    if p.try_exists()? {
-                        std::fs::remove_file(p)?
-                    }
+    let mut saved = None::<String>;
+    let prior = job.and_then(|j| j.prior.clone());
+    if let Some((data, path)) = &paths
+        && prior.is_none()
+    {
+        let _lease = waja_util::FileLock::exclusive(path.parent().unwrap())?;
+        if reset {
+            let legacy = store::artifact(app, "repl-cells", &key)?;
+            for p in [path, data, &legacy] {
+                if p.try_exists()? {
+                    std::fs::remove_file(p)?
                 }
-            } else if path.try_exists()? {
-                let mut history: Vec<Record> = load(path)?;
-                if history.len() > 128 {
-                    return Err(err("Invalid REPL history"));
-                }
-                for prior in &mut history {
-                    if prior.completed.is_none() {
-                        return Err(err("Incomplete REPL checkpoint"));
-                    }
-                    machine.execute(app, prior, &[], &[], None).await?;
-                }
-                machine.history = history;
-            } else if data.try_exists()? {
+            }
+        } else {
+            saved = read_vm(path)?;
+            if saved.is_none() && data.try_exists()? {
                 baseline = load(data)?;
             }
         }
-        machine
+    }
+    if !baseline.is_null() {
+        waja_core::ui::write(
+            app,
+            "Imported legacy JSON variables. Recreate functions in this interpreter.",
+        )?;
+    }
+    let base = saved.as_deref().map(revision);
+    let owner = (chat::open_id(app), key);
+    let mut js = match slot.as_mut().and_then(|s| s.take()) {
+        Some(js) if !reset && js.owner == owner && js.revision == base => {
+            saved = None;
+            js
+        }
+        _ => Machine {
+            engine: Engine::new()?,
+            owner,
+            revision: base.clone(),
+        },
     };
-    let mut record = job.and_then(|j| j.prior.clone()).unwrap_or_else(|| Record {
+    let mut record = prior.unwrap_or_else(|| Record {
+        revision:base,
         cell: json!({"id":chat::open_id(app),"catalog":catalog,"servers":servers,"inputs":inputs,
-            "code":code,"snapshot":checkpoint,"baseline":baseline,"now":app.now()*1000,
-            "seed":waja_util::id::random_hex(4)}),
+            "code":code,"snapshot":checkpoint,"baseline":baseline,"state":saved,"durable":job.is_some_and(|j| j.path.is_some())}),
         ..Default::default()
     });
     let (result, snapshot) = js.execute(app, &mut record, &catalog, &servers, job).await?;
@@ -379,31 +387,26 @@ async fn program(app: &App, mut args: Settings, job: Option<&Journal>) -> Result
     } else {
         value.clone()
     };
-    if let Some(mut state) = slot {
-        if let Some((data, path)) = &paths {
-            if !js.data_only {
-                js.history.push(record);
-            }
-            if !js.data_only && (js.history.len() > 128 || persist(path, &js.history).is_err()) {
-                // Later programs depend on discarded cells. Do not silently
-                // persist a partial history that cannot be reconstructed.
-                js.data_only = true;
-                let _ = std::fs::remove_file(path);
-                js.history.clear();
-                waja_core::ui::write(
-                    app,
-                    "Full REPL history unavailable. Use reset:true to start a fresh checkpoint.",
-                )?;
-            }
-            if snapshot.len() > 256 * 1024
-                || store::sensitive(&snapshot)
-                || waja_util::fs::write_atomic(data, snapshot.as_bytes())
-                    .and_then(|_| waja_util::fs::set_private(data))
-                    .is_err()
-            {
+    if let Some((data, path)) = &paths {
+        let notice = {
+            let _lease = waja_util::FileLock::exclusive(path.parent().unwrap())?;
+            if read_vm(path)?.as_deref().map(revision) != record.revision {
+                // A later cell won the race. The result remains collectible.
+                slot = None;
+                Some("Another program updated this REPL. Its state was kept. This result is still available.")
+            } else if snapshot.is_empty() || persist(path, &snapshot).is_err() {
+                Some("REPL checkpoint unavailable. The previous saved state was kept.")
+            } else {
+                js.revision = Some(revision(&snapshot));
                 let _ = std::fs::remove_file(data);
+                None
             }
+        };
+        if let Some(message) = notice {
+            waja_core::ui::write(app, message)?;
         }
+    }
+    if let Some(mut state) = slot {
         *state = Some(js);
     }
     Ok(ToolResult::text(output.to_string()))

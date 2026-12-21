@@ -2356,3 +2356,54 @@ fn strict_messages_dispatch_scoped_prompts_and_leave_admin_commands_literal() {
     assert!(sent[2].get("tools").is_none_or(|t| t.as_array().unwrap().is_empty()));
     assert!(sent[3]["messages"].to_string().contains("/exit"));
 }
+
+#[test]
+fn mcp_pool_coalesces_clients_isolates_credentials_and_disconnects() {
+    let user = Machine::new();
+    let config = user.home().join("config/.waja");
+    std::fs::create_dir_all(&config).unwrap();
+    let script = r#"
+        test -z "$UNRELATED_SECRET" || exit 2
+        while IFS= read -r line; do
+            echo "$$" >> events
+            id=$(echo "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
+            case "$line" in
+                *server/discover*) result='{"supportedVersions":["2026-07-28"],"capabilities":{},"serverInfo":{"name":"unit","version":"1"}}';;
+                *ping*) result='{}';;
+                *) exit 3;;
+            esac
+            printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+        done"#;
+    let spec = serde_json::json!({"type":"local","pool":true,"command":["/bin/sh","-c",script],
+        "environment":{"TEST":"$SELECTOR"},"timeout":3000,"protocol":"2026-07-28"});
+    let cfg = serde_json::json!({"mcp":{"servers":{"alpha":spec}}});
+    std::fs::write(config.join("config.json"), cfg.to_string()).unwrap();
+    let call = |command: &'static str, key: &str| {
+        user.waja(&os(&["mcp", command, "alpha"]))
+            .env("SELECTOR", key)
+            .env("UNRELATED_SECRET", "fixture")
+            .spawn()
+            .unwrap()
+    };
+    let check = |child| {
+        let out = finish(child);
+        assert!(out.status.success(), "{} {}", text(&out.stderr), text(&out.stdout));
+        text(&out.stdout)
+    };
+    let first = call("connect", "one");
+    let second = call("connect", "one");
+    check(first);
+    check(second);
+    let status = check(call("list", "one"));
+    assert!(status.contains("connected 2026-07-28 (shared)"), "{status}");
+    check(call("connect", "two"));
+    check(call("disconnect", "one"));
+    check(call("connect", "one"));
+    let log = std::fs::read_to_string(user.root().join("events")).unwrap();
+    let pids = log.lines().collect::<Vec<_>>();
+    assert_eq!(pids.len(), 7, "{log}");
+    assert_eq!(pids[0..3], [pids[0]; 3]);
+    assert_ne!(pids[3], pids[0]);
+    assert_ne!(pids[5], pids[0]);
+    check(call("disconnect", "one"));
+}

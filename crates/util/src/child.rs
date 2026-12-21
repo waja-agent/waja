@@ -63,3 +63,22 @@ impl Pipe {
         Ok(())
     }
 }
+
+/// Start a home-scoped service independently of this terminal and its signals.
+/// Reap it if this client outlives it. No client credentials are inherited.
+pub fn start_mcp_host(program: &Path, home: &Path) -> Result<()> {
+    let mut child = Command::new(program)
+        .arg("--mcp-pool-host")
+        .current_dir(home)
+        .process_group(0)
+        .env_clear()
+        .env("WAJA_HOME", home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    tokio::task::spawn_local(async move {
+        let _ = child.wait().await;
+    });
+    Ok(())
+}
