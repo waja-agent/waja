@@ -139,7 +139,35 @@ The [mode menu](ui/shots/window-modes-light.png) next to **+** also opens the te
 
 - **Build** uses the usual tools and approvals. This is the default.
 - **Plan** asks for a plan and limits tools to team delegation. Workers inherit the same restriction.
-- **Goal** asks the agent to define success, implement, verify and address gaps during the request. It stops when the turn ends.
+- **Goal** checks a proposed final answer against the objective, visible conversation and tool results. The same model reviews it in a separate request with no tools. Only the accepted answer or a pause reason is published. Each review adds model usage, recorded as `review`. The team leader owns the goal. Workers retain their own existing reviews.
+
+### Goal verification
+
+Choose **Goal** for the request, or run `/goal <objective>` in a terminal session. The reviewer may accept the result, identify a missing step, report a blocker, pause or wait for a specific background terminal. Waja checks that the terminal exists. Every new action goes through the usual permissions. The model can still misjudge evidence, especially if a long result was clipped or the necessary information is in an image. The reviewer sees text, not binary attachments.
+
+A goal pauses after three consecutive reviews without progress, at 50 verification rounds or after waiting 30 minutes for a background job. A malformed verdict gets one retry. An attempted tool call from the reviewer cannot run. Stop interrupts the current turn. New requests during a goal get their own turn and invalidate the previous goal's pending verdict. A saved chat retains one unfinished goal. Opening it does not resume work automatically. Starting another goal replaces the previous one.
+
+In a terminal session use `/goal` to see the current goal, `/goal pause` to interrupt it, `/goal resume` to continue with a fresh review budget or `/goal clear` to forget it. In desktop chat use Stop, then send `/goal resume` in **Build** to resume the last unfinished goal. Existing tool approvals for a previous turn do not carry over.
+
+### Model prompts and handoffs
+
+Waja adds guidance for the selected model to the outgoing system message. Switching models in one chat changes the guidance for that request only. The base prompt, project instructions and permission rules stay in effect. Models with no match keep the base prompt. A custom `prompts/system.md` disables automatic selection. You can explicitly map a deployment in `config.json`, including when using a custom prompt. A provider/model key takes precedence over the model ID alone.
+
+```json
+{
+  "model_profiles": {
+    "litellm/my-coding-deployment": "gpt-6.2",
+    "local-assistant": "local",
+    "deployment-with-custom-instructions": "none"
+  }
+}
+```
+
+[Profiles](assets/prompts/models) include `gpt`, `gpt-6.2`, `gpt-astra`, `gpt-astra-6.3`, `anthropic`, `kimi`, `meta`, `meta-ember`, `trinity`, `gemini`, `qwen` and `local`. Muse Ember gets both Meta files. Override a profile in `prompts/models/<profile>.md` under a trusted config root. Use `none` to disable guidance for one model.
+
+Manual and automatic compaction use the [handoff template](assets/prompts/compaction.md). The summary covers the objective, requirements, decisions, completed, active and blocked work, next actions, files and important context. Keep the headings in order when customizing it. Waja retries a malformed handoff once, then fails without overwriting the earlier checkpoint. Running background terminal IDs come from Waja when it builds the next request. Older saved summaries remain readable.
+
+The [goal prompts](assets/prompts/goal), model routing and handoff format adapt OpenCode's [goal plugin](https://github.com/anomalyco/opencode/blob/622abd710d350b5180817f44bcb9618d4a52ed0b/packages/core/src/plugin/goal.ts), [model prompts](https://github.com/anomalyco/opencode/blob/622abd710d350b5180817f44bcb9618d4a52ed0b/packages/core/src/plugin/optimize.ts) and [compaction](https://github.com/anomalyco/opencode/blob/622abd710d350b5180817f44bcb9618d4a52ed0b/packages/core/src/session/compaction.ts) for Waja.
 
 The [model picker](ui/shots/window-picker-light.png) lists models from the configured provider. Choose a model for the current chat without changing the saved default. **More models** includes additional models and setup. Workers inherit the selection. Queued messages with different model settings start separate turns.
 

@@ -109,6 +109,8 @@ pub(super) fn counted(app: &App, counts: &Settings) {
             reasoning: details("completion_tokens_details", "reasoning_tokens"),
             kind: if waja_ext::agent::compaction::SUMMARIZING.try_with(|_| ()).is_ok() {
                 "compaction"
+            } else if waja_ext::agent::goal::REVIEWING.try_with(|_| ()).is_ok() {
+                "review"
             } else if llm::APPROVAL.try_with(|_| ()).is_ok() {
                 "approval"
             } else {

@@ -52,6 +52,8 @@ struct Told {
     message: Option<Message>,
     /// How many messages at the front of the queue were handed to it and have not entered yet.
     joining: usize,
+    /// Requests already waiting behind this turn cannot interrupt it.
+    queued_at_start: usize,
 }
 
 /// A message on its way to the model. It is known again by its text, as a hook may have the content
@@ -66,7 +68,15 @@ pub(crate) struct Message {
     ids: Vec<u64>,
 }
 
+fn is_goal(mode: Mode, text: &str) -> bool {
+    mode == Mode::Goal || (mode == Mode::Build && text == "/goal resume")
+}
+
 impl Message {
+    fn joins(&self, options: &Compose) -> bool {
+        self.options == *options && !is_goal(self.options.mode, &self.text)
+    }
+
     pub(crate) async fn new(text: String, hints: &[Hint], mut compose: Compose) -> Result<Message> {
         let words: Vec<String> = hints
             .iter()
@@ -89,12 +99,9 @@ impl Message {
             );
         }
         let instruction = match mode {
-            Mode::Build => None,
+            Mode::Build | Mode::Goal => None,
             Mode::Plan => Some(
                 "Plan mode for this request. Provide a concrete plan, constraints, risks and verification steps. Do not execute changes. Ask for missing information if needed.",
-            ),
-            Mode::Goal => Some(
-                "Goal mode for this request. Define measurable success criteria, work towards them, verify results, and correct gaps before finishing. Report evidence or concrete blockers. Respect scope and approvals.",
             ),
         };
         if let Some(text) = instruction {
@@ -359,7 +366,19 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             if manual {
                 agent::work(app, |app| Box::pin(agent::compaction::manual(app))).await
             } else {
-                next.run(app, call).await
+                let front = agent::goal::Front {
+                    // Swarm already reviews workers. Only the leader owns the goal.
+                    enabled: !chat::meta(app).contains_key("parent_chat") && is_goal(options(app).mode, &call.args),
+                    queued: |app| {
+                        let state = app.state::<State>();
+                        state
+                            .told
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|turn| state.queue.borrow().len() > turn.queued_at_start)
+                    },
+                };
+                agent::goal::FRONT.scope(front, next.run(app, call)).await
             }
         })
     });
@@ -408,7 +427,11 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             && !kernel::cancel(app).is_cancelled()
             && let Some(texts) = &mut call.result
         {
-            texts.extend(joining(app));
+            // A new request during a goal invalidates its review. Leave it
+            // queued for a fresh turn with its own objective and permissions.
+            if !agent::goal::active(app) {
+                texts.extend(joining(app));
+            }
         }
         Ok(())
     });
@@ -547,7 +570,10 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
         // Do not combine a plan with a later request to implement it.
         let left: Vec<_> = {
             let mut queue = state.queue.borrow_mut();
-            let count = queue.iter().take_while(|m| m.options == queue[0].options).count();
+            // Each goal has one objective and a separate review budget.
+            let count = queue.first().map_or(0, |first| {
+                queue.iter().take_while(|m| m.joins(&first.options)).count().max(1)
+            });
             queue.drain(..count).collect()
         };
         if waiting(app) {
@@ -593,6 +619,7 @@ fn began(app: &App) {
         turn: turn.clone(),
         message: start.message,
         joining: 0,
+        queued_at_start: state.queue.borrow().len(),
     });
     next_request(app);
     tell(app, || FromWaja::Turn { why: start.why });
@@ -615,7 +642,7 @@ fn joining(app: &App) -> Vec<String> {
         return Vec::new(); // queued requests need their own permissions
     }
     let queue = state.queue.borrow();
-    told.joining = queue.iter().take_while(|m| m.options == told.options).count();
+    told.joining = queue.iter().take_while(|m| m.joins(&told.options)).count();
     queue
         .iter()
         .take(told.joining)

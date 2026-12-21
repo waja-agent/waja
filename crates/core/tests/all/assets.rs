@@ -22,7 +22,7 @@ fn assets_are_written_once() {
 
 #[test]
 fn assets_name_no_other_product() {
-    assert_eq!(FILES.len(), 8);
+    assert_eq!(FILES.len(), 25);
     for (path, text) in FILES {
         let lower = text.to_lowercase();
         for word in ["agent zero", "a0lite", "a0 lite"] {
@@ -52,8 +52,8 @@ fn assets_name_no_other_product() {
 #[test]
 fn a_change_of_the_assets_raises_the_version() {
     const PINNED: (&str, &str) = (
-        "0.2.2",
-        "22d2c537b95972a0463cc8c96693b52e73be4dedbfa758bec3ee08046d5772df",
+        "0.2.3",
+        "109705aba61b5457fa9e2e8cade04a29166b88dff5465ef5eb56277a410b985e",
     );
     let mut all = Vec::new();
     for (path, text) in FILES {

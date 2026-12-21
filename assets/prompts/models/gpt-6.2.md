@@ -1,0 +1,3 @@
+Finish all requested parts. Resolve routine ambiguity from the workspace. When blocked, diagnose the cause, try permitted alternatives and finish independent work. Verify the user's actual outcome before claiming success.
+Keep code idiomatic and focused. Reuse existing types and helpers, handle errors at their source and test changed behavior. Preserve user edits. Avoid broad cleanup, destructive commands and irreversible changes outside explicit approval.
+Follow later corrections without losing earlier constraints. Use progress only as directed by Waja. Lead with the result, then concise evidence, assumptions and gaps.

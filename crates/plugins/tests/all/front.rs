@@ -2569,6 +2569,35 @@ fn a_message_while_it_works_joins_the_next_step() {
 }
 
 #[test]
+fn queued_goal_resume_has_its_own_turn_and_later_build_does_not_cancel_it() {
+    let t = wired(vec![
+        chat_tool_calls(&[("c1", "hold", "{}")]),
+        chat_text("resumed"),
+        chat_text(r#"{"verdict":"done","reason":"confirmed"}"#),
+        chat_text("later"),
+    ]);
+    front(&t, async |wire| {
+        let mut request = message(1, "original goal", &[]);
+        if let ToWaja::Message { compose, .. } = &mut request {
+            compose.mode = waja_protocol::Mode::Goal;
+        }
+        wire.say(&request);
+        wire.running("hold").await;
+        wire.queue(2, "/goal resume", &[]).await;
+        wire.queue(3, "ordinary build", &[]).await;
+        wire.go.cancel();
+        wire.ends(3).await;
+    });
+    let sent = t.app.state::<Wire>().sent();
+    assert_eq!(reads(&sent), [2, 3]);
+    assert!(sent.contains(&error("Goal paused for a new request")));
+    assert!(at(&sent, &read(2)) < at(&sent, &FromWaja::Assistant { text: "resumed".into() }));
+    assert!(at(&sent, &FromWaja::Assistant { text: "resumed".into() }) < at(&sent, &read(3)));
+    assert!(sent.contains(&FromWaja::Assistant { text: "later".into() }));
+    t.model.assert_exhausted();
+}
+
+#[test]
 fn messages_left_over_make_one_turn() {
     let t = wired(vec![chat_text("a"), chat_text("b")]);
     front(&t, async |wire| {

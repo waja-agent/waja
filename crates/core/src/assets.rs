@@ -8,10 +8,12 @@ use waja_util::id::random_hex;
 use crate::App;
 use crate::paths::root;
 
+pub const SYSTEM: &str = include_str!("../../../assets/prompts/system.md");
+
 /// Relative path (forward slashes) and content of every installed file.
 pub const FILES: &[(&str, &str)] = &[
     ("config.json", include_str!("../../../assets/config.json")),
-    ("prompts/system.md", include_str!("../../../assets/prompts/system.md")),
+    ("prompts/system.md", SYSTEM),
     ("prompts/context.md", include_str!("../../../assets/prompts/context.md")),
     ("prompts/cwd.md", include_str!("../../../assets/prompts/cwd.md")),
     ("prompts/date.md", include_str!("../../../assets/prompts/date.md")),
@@ -20,6 +22,74 @@ pub const FILES: &[(&str, &str)] = &[
     (
         "prompts/terminal.md",
         include_str!("../../../assets/prompts/terminal.md"),
+    ),
+    (
+        "prompts/models/gpt.md",
+        include_str!("../../../assets/prompts/models/gpt.md"),
+    ),
+    (
+        "prompts/models/gpt-6.2.md",
+        include_str!("../../../assets/prompts/models/gpt-6.2.md"),
+    ),
+    (
+        "prompts/models/gpt-astra.md",
+        include_str!("../../../assets/prompts/models/gpt-astra.md"),
+    ),
+    (
+        "prompts/models/gpt-astra-6.3.md",
+        include_str!("../../../assets/prompts/models/gpt-astra-6.3.md"),
+    ),
+    (
+        "prompts/models/anthropic.md",
+        include_str!("../../../assets/prompts/models/anthropic.md"),
+    ),
+    (
+        "prompts/models/kimi.md",
+        include_str!("../../../assets/prompts/models/kimi.md"),
+    ),
+    (
+        "prompts/models/meta.md",
+        include_str!("../../../assets/prompts/models/meta.md"),
+    ),
+    (
+        "prompts/models/meta-ember.md",
+        include_str!("../../../assets/prompts/models/meta-ember.md"),
+    ),
+    (
+        "prompts/models/trinity.md",
+        include_str!("../../../assets/prompts/models/trinity.md"),
+    ),
+    (
+        "prompts/models/gemini.md",
+        include_str!("../../../assets/prompts/models/gemini.md"),
+    ),
+    (
+        "prompts/models/qwen.md",
+        include_str!("../../../assets/prompts/models/qwen.md"),
+    ),
+    (
+        "prompts/models/local.md",
+        include_str!("../../../assets/prompts/models/local.md"),
+    ),
+    (
+        "prompts/goal/kickoff.md",
+        include_str!("../../../assets/prompts/goal/kickoff.md"),
+    ),
+    (
+        "prompts/goal/reminder.md",
+        include_str!("../../../assets/prompts/goal/reminder.md"),
+    ),
+    (
+        "prompts/goal/continuation.md",
+        include_str!("../../../assets/prompts/goal/continuation.md"),
+    ),
+    (
+        "prompts/goal/judge.md",
+        include_str!("../../../assets/prompts/goal/judge.md"),
+    ),
+    (
+        "prompts/compaction.md",
+        include_str!("../../../assets/prompts/compaction.md"),
     ),
 ];
 

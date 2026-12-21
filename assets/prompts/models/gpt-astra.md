@@ -1,0 +1,2 @@
+Decide routine details from the workspace. Continue until you can verify the requested result or identify a concrete blocker. Preserve user changes, keep implementation local to the cause and avoid irreversible actions outside scope.
+For long work use the available progress channel only when enabled, for decisions or new findings. Address steering promptly. Keep the final response self-contained, with paths, verification and unresolved items.

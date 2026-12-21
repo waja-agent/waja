@@ -421,6 +421,51 @@ fn background_terminal_returns_at_once_and_tells_the_agent_when_it_ends() {
     chat::end(app).unwrap();
 }
 
+#[test]
+fn goal_wait_uses_a_real_background_terminal_and_consumes_the_result_once() {
+    fn release_after_review(setup: &mut Setup) -> Result<()> {
+        setup.after(&waja_ext::agent::STATE, 0, |app, call| {
+            if call.args == "Waiting for a goal result" {
+                std::fs::write(app.cwd().join("release"), "go")?;
+            }
+            Ok(())
+        });
+        Ok(())
+    }
+    let replies = vec![
+        chat_tool_calls(&[(
+            "c1",
+            "terminal",
+            r#"{"command":"while [ ! -f release ]; do sleep 0.05; done; echo complete","session":4,"background":true}"#,
+        )]),
+        chat_text("provisional"),
+        chat_text(r#"{"verdict":"wait","session":4,"reason":"need output"}"#),
+        chat_text("verified"),
+        chat_text(r#"{"verdict":"done","reason":"the terminal reported complete"}"#),
+    ];
+    let t = begin(replies, Some(release_after_review));
+    run(async {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            waja_core::commands::run(&t.app, "/goal check job"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let all = conversation(&t.app);
+        assert_eq!(all.last().unwrap()["content"], "verified");
+        assert_eq!(
+            all.iter()
+                .filter(|m| m["content"] == "[system] Background session 4 has finished\ncomplete")
+                .count(),
+            1
+        );
+        assert!(terminal::background(&t.app).is_empty());
+    });
+    chat::end(&t.app).unwrap();
+    t.model.assert_exhausted();
+}
+
 /// A background command ends during a turn and between turns.
 #[test]
 fn a_background_session_tells_the_agent_during_a_turn_and_between_turns() {

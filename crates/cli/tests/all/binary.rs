@@ -1197,7 +1197,11 @@ fn swarm_rejected_leaf_blocks_a_required_chain_even_when_parent_claims_success()
 fn composer_delivers_files_and_modes_with_no_plan_tools() {
     use serde_json::json;
     let machine = Machine::new();
-    let (url, requests) = model(waja_ai_replay::chat_text("the plan").body);
+    let (url, requests) = scripted(
+        ["the plan", "ok", VERIFIED, "ok"]
+            .map(|s| waja_ai_replay::chat_text(s).body)
+            .into(),
+    );
     configure(&machine, &url);
     let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=all"]));
     command
@@ -1227,7 +1231,7 @@ fn composer_delivers_files_and_modes_with_no_plan_tools() {
     assert!(matches!(front.next(), Some(FromWaja::Bad { id: Some(4), .. })));
     assert_eq!(front.close().0, Some(0));
     let all: Vec<_> = requests.try_iter().collect();
-    assert_eq!(all.len(), 3);
+    assert_eq!(all.len(), 4);
     assert_eq!(all[0]["model"], "m2");
     assert_eq!(all[0]["reasoning_effort"], "high");
     assert_eq!(all[0]["service_tier"], "priority");
@@ -1251,10 +1255,18 @@ fn composer_delivers_files_and_modes_with_no_plan_tools() {
             .to_string()
             .contains("Goal mode")
     );
+    assert!(all[2]["tools"].as_array().is_none_or(Vec::is_empty));
+    assert!(
+        all[2]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Evaluate the current Waja goal")
+    );
     assert_eq!(
-        all[2]["messages"].as_array().unwrap().last().unwrap()["content"],
+        all[3]["messages"].as_array().unwrap().last().unwrap()["content"],
         "next"
     );
+    assert!(!all[3]["messages"].to_string().contains("Goal mode"));
 }
 
 #[test]
@@ -1684,6 +1696,175 @@ fn stop_closes_a_choice_and_rejects_a_late_reply() {
     assert_eq!(requests.try_iter().count(), 1);
 }
 
+const VERIFIED: &str = r#"{"verdict":"done","reason":"The response meets the requested format."}"#;
+
+const CONTINUE_GOAL: &str =
+    r#"{"verdict":"continue","reason":"missing check","next_step":"inspect the working directory"}"#;
+
+#[test]
+fn goal_rejects_a_draft_then_checks_real_tool_evidence_and_only_publishes_the_answer() {
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    let machine = Machine::new();
+    let (url, requests) = scripted(vec![
+        chat_text("HIDDEN draft").body,
+        chat_text(CONTINUE_GOAL).body,
+        chat_tool_calls(&[("pwd", "terminal", r#"{"command":"pwd"}"#)]).body,
+        chat_text("directory checked").body,
+        chat_text(VERIFIED).body,
+    ]);
+    configure(&machine, &url);
+    let (mut front, id) = compact_front(&machine, None);
+    front.send(r#"{"message":{"id":1,"text":"check pwd","mode":"goal","model":"gpt-6.2-astra"}}"#);
+    let mut events = Vec::new();
+    loop {
+        match front.next().unwrap() {
+            FromWaja::Usage(u) => events.push(u["waja"]["kind"].as_str().unwrap().to_string()),
+            FromWaja::Assistant { text } => events.push(text),
+            FromWaja::Done {} => break,
+            FromWaja::Turn { .. } | FromWaja::Step(_) => {}
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+    assert_eq!(
+        events,
+        ["chat", "review", "chat", "chat", "review", "directory checked"]
+    );
+    assert_eq!(front.close().0, Some(0));
+    let sent: Vec<_> = requests.try_iter().collect();
+    assert_eq!(sent.len(), 5);
+    assert!(sent.iter().all(|q| q["model"] == "gpt-6.2-astra"));
+    assert!(
+        sent[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Keep code idiomatic")
+    );
+    for i in [1, 4] {
+        assert!(sent[i]["tools"].as_array().is_none_or(Vec::is_empty));
+        assert!(!sent[i]["messages"].to_string().contains("model_guidance"));
+    }
+    assert!(sent[1]["messages"].to_string().contains("HIDDEN draft"));
+    assert!(
+        sent[2]["messages"]
+            .to_string()
+            .contains("inspect the working directory")
+    );
+    assert!(
+        sent[4]["messages"]
+            .to_string()
+            .contains(machine.root().to_str().unwrap())
+    );
+    let dir = machine.home().join("chats").join(id);
+    let saved = std::fs::read_to_string(dir.join("messages.jsonl")).unwrap();
+    assert!(saved.contains("directory checked"));
+    assert!(!saved.contains("HIDDEN") && !saved.contains("missing check") && !saved.contains("model_guidance"));
+    assert!(
+        !std::fs::read_to_string(dir.join("meta.json"))
+            .unwrap()
+            .contains("pending_goal")
+    );
+}
+
+#[test]
+fn goal_limits_no_progress_and_rejects_broken_verdicts_and_tool_calls() {
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    for (reviews, reason) in [
+        (vec![chat_text("no").body, chat_text("bad").body], "No usable verdict"),
+        (
+            vec![chat_tool_calls(&[("bad", "terminal", r#"{"command":"touch forbidden"}"#)]).body],
+            "No usable verdict",
+        ),
+        (
+            vec![chat_text(r#"{"verdict":"blocked","reason":"needs a choice"}"#).body],
+            "needs a choice",
+        ),
+        (
+            vec![chat_text(r#"{"verdict":"paused","reason":"stop requested"}"#).body],
+            "stop requested",
+        ),
+        (
+            vec![chat_text(r#"{"verdict":"wait","session":9,"reason":"unknown"}"#).body; 2],
+            "No usable verdict",
+        ),
+        (
+            vec![
+                chat_text(CONTINUE_GOAL).body,
+                chat_text("HIDDEN 2").body,
+                chat_text(CONTINUE_GOAL).body,
+                chat_text("HIDDEN 3").body,
+                chat_text(CONTINUE_GOAL).body,
+            ],
+            "No progress",
+        ),
+    ] {
+        let machine = Machine::new();
+        let mut replies = vec![chat_text("HIDDEN").body];
+        replies.extend(reviews);
+        let expected = replies.len();
+        let (url, requests) = scripted(replies);
+        configure(&machine, &url);
+        let (mut front, id) = compact_front(&machine, None);
+        front.send(r#"{"message":{"id":1,"text":"task","mode":"goal"}}"#);
+        let seen = compact_result(&mut front);
+        assert!(seen.last().unwrap().contains(reason), "{seen:?}");
+        assert_eq!(seen.len(), expected + 1);
+        assert_eq!(front.close().0, Some(0));
+        assert_eq!(requests.try_iter().count(), expected);
+        assert!(!machine.root().join("forbidden").exists());
+        let meta = std::fs::read_to_string(machine.home().join("chats").join(id).join("meta.json")).unwrap();
+        assert!(meta.contains("pending_goal"));
+    }
+}
+
+#[test]
+fn model_profiles_follow_per_message_overrides_and_custom_prompts() {
+    for custom in [false, true] {
+        let machine = Machine::new();
+        let (url, requests) = model(waja_ai_replay::chat_text("ok").body);
+        configure(&machine, &url);
+        let dir = machine.home().join("config/.waja");
+        let path = dir.join("config.json");
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        v["model_profiles"] = serde_json::json!({"alias":"gpt","custom/alias":"kimi","gpt-disabled":"none"});
+        std::fs::write(path, v.to_string()).unwrap();
+        if custom {
+            std::fs::create_dir_all(dir.join("prompts")).unwrap();
+            std::fs::write(dir.join("prompts/system.md"), "Custom system for tests").unwrap();
+        }
+        let (mut front, _) = compact_front(&machine, None);
+        for (i, model) in [
+            "gpt-6.3-astra",
+            "claude-sonnet",
+            "muse-ember",
+            "alias",
+            "unknown",
+            "gpt-disabled",
+        ]
+        .iter()
+        .enumerate()
+        {
+            front.send(&serde_json::json!({"message":{"id":i+1,"text":"go","model":model}}).to_string());
+            assert_eq!(compact_result(&mut front), ["chat", "ok"]);
+        }
+        assert_eq!(front.close().0, Some(0));
+        let sent: Vec<_> = requests.try_iter().collect();
+        let system = |i: usize| sent[i]["messages"][0]["content"].as_str().unwrap();
+        assert_eq!(system(0).contains("thoughtful collaborator"), !custom);
+        assert_eq!(system(1).contains("comment density"), !custom);
+        assert!(!system(1).contains("thoughtful collaborator"));
+        assert_eq!(system(2).contains("requests for advice"), !custom);
+        assert_eq!(system(2).contains("Give factual answers"), !custom);
+        assert!(system(3).contains("short checks"));
+        assert!(!system(4).contains("model_guidance") && !system(5).contains("model_guidance"));
+    }
+}
+
+fn handoff(note: &str) -> String {
+    format!(
+        "## Objective\n{note}\n## Requirements\n- none\n## Decisions\n- none\n## Work State\n### Completed\n- saved\n### Active\n- none\n### Blocked\n- none\n## Next Move\n- verify\n## Relevant Files\n- none\n## Important Context\n- none"
+    )
+}
+
 fn compact_front(machine: &Machine, resume: Option<&str>) -> (Front, String) {
     let mut command = machine.waja(&os(&["--isolated"]));
     if let Some(id) = resume {
@@ -1735,10 +1916,107 @@ fn compact_result(front: &mut Front) -> Vec<String> {
 }
 
 #[test]
+fn compaction_retries_missing_sections_and_preserves_the_last_good_checkpoint() {
+    let machine = Machine::new();
+    let (url, requests) = scripted(
+        [
+            "one",
+            "HIDDEN malformed",
+            &handoff("HIDDEN retained"),
+            "two",
+            "HIDDEN bad",
+            "HIDDEN still bad",
+        ]
+        .map(|s| waja_ai_replay::chat_text(s).body)
+        .into(),
+    );
+    configure(&machine, &url);
+    let (mut front, id) = compact_front(&machine, None);
+    let first = "previous work ".repeat(250);
+    assert_eq!(compact_turn(&mut front, 1, &first, 64000), ["chat", "one"]);
+    let compact = r#"{"compact":{"context_window":64000}}"#;
+    front.send(compact);
+    assert_eq!(
+        compact_result(&mut front),
+        ["running", "compaction", "compaction", "completed"]
+    );
+    let path = machine.home().join("chats").join(id).join("context-summary.json");
+    let prior = std::fs::read(&path).unwrap();
+    assert_eq!(
+        compact_turn(&mut front, 2, &"new work ".repeat(330), 64000),
+        ["chat", "two"]
+    );
+    front.send(compact);
+    assert_eq!(
+        compact_result(&mut front),
+        ["running", "compaction", "compaction", "failed", "error"]
+    );
+    assert_eq!(std::fs::read(path).unwrap(), prior);
+    assert_eq!(front.close().0, Some(0));
+    let sent: Vec<_> = requests.try_iter().collect();
+    assert!(
+        sent[1]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("## Next Move")
+    );
+    assert!(
+        sent[2]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("missed the template")
+    );
+    assert!(
+        sent[4]["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("HIDDEN retained")
+    );
+}
+
+#[test]
+fn goal_resume_after_restart_requires_an_explicit_request() {
+    let machine = Machine::new();
+    let (url, requests) = scripted(
+        [
+            "HIDDEN",
+            r#"{"verdict":"blocked","reason":"missing input"}"#,
+            "ordinary reply",
+            "verified reply",
+            VERIFIED,
+        ]
+        .map(|s| waja_ai_replay::chat_text(s).body)
+        .into(),
+    );
+    configure(&machine, &url);
+    let (mut front, id) = compact_front(&machine, None);
+    front.send(r#"{"message":{"id":1,"text":"original objective","mode":"goal"}}"#);
+    assert!(compact_result(&mut front).last().unwrap().contains("missing input"));
+    assert_eq!(front.close().0, Some(0));
+    let (mut front, _) = compact_front(&machine, Some(&id));
+    assert_eq!(
+        compact_turn(&mut front, 2, "new evidence", 64000),
+        ["chat", "ordinary reply"]
+    );
+    assert_eq!(
+        compact_turn(&mut front, 3, "/goal resume", 64000),
+        ["chat", "review", "verified reply"]
+    );
+    assert_eq!(front.close().0, Some(0));
+    let sent: Vec<_> = requests.try_iter().collect();
+    assert_eq!(sent.len(), 5);
+    let body = sent[4]["messages"][1]["content"].as_str().unwrap();
+    assert!(body.contains("original objective") && body.contains("new evidence"));
+    assert!(!body.contains("HIDDEN"));
+    let meta = std::fs::read_to_string(machine.home().join("chats").join(id).join("meta.json")).unwrap();
+    assert!(!meta.contains("pending_goal"));
+}
+
+#[test]
 fn compaction_keeps_the_transcript_while_resuming_with_a_short_prompt() {
     let machine = Machine::new();
     let (url, requests) = scripted(
-        ["ack", "HIDDEN: code orchid", "orchid", "again"]
+        ["ack", &handoff("HIDDEN: code orchid"), "orchid", "again"]
             .map(|t| waja_ai_replay::chat_text(t).body)
             .into(),
     );
@@ -1819,7 +2097,7 @@ fn manual_compaction_is_an_independent_request_and_keeps_usage_on_resume() {
     use waja_protocol::{Item, Why};
     let machine = Machine::new();
     let (url, requests) = scripted(
-        ["ack", "HIDDEN: code 123", "123"]
+        ["ack", &handoff("HIDDEN: code 123"), "123"]
             .map(|t| waja_ai_replay::chat_text(t).body)
             .into(),
     );
@@ -1872,7 +2150,7 @@ fn compaction_threshold_can_change_in_the_same_session() {
     let (url, requests) = scripted(vec![
         measured.clone(),
         measured,
-        waja_ai_replay::chat_text("HIDDEN: note").body,
+        waja_ai_replay::chat_text(&handoff("HIDDEN: note")).body,
         waja_ai_replay::chat_text("done").body,
     ]);
     configure(&machine, &url);

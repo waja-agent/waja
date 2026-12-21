@@ -5,6 +5,8 @@
 //! the work on it is nested are state of the `App`.
 
 pub mod compaction;
+pub mod goal;
+mod profile;
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -79,6 +81,7 @@ struct State {
 }
 
 fn setup(setup: &mut Setup) -> Result<()> {
+    goal::setup(setup);
     core_commands::register(
         setup,
         Command {
@@ -375,6 +378,7 @@ pub async fn turn(app: &App, text: &str) -> Result<()> {
             } else {
                 renew(app)?;
             }
+            let from = messages(app).borrow().len();
             if !text.is_empty() || waiting(app) {
                 // `/continue` says nothing
                 let said = if text.is_empty() {
@@ -384,7 +388,11 @@ pub async fn turn(app: &App, text: &str) -> Result<()> {
                 };
                 keep(app, message("user", take(app, said)))?;
             }
-            work(app, |app| Box::pin(respond(app))).await
+            work(app, move |app| {
+                let goal = goal::Goal::begin(app, &text, from);
+                Box::pin(async move { respond(app, goal?).await })
+            })
+            .await
         })
     })
     .await
@@ -440,26 +448,75 @@ impl Failure {
     }
 }
 
+/// Utility calls have their own system message, no tools, no stream to the
+/// user and no writes to messages.jsonl. Count every attempt separately.
+async fn private_call(app: &App, instructions: &str, input: &str) -> Result<Option<String>> {
+    if kernel::cancel(app).is_cancelled() {
+        return Err(Error::Interrupted { partial: None });
+    }
+    let request = vec![message("system", json!(instructions)), message("user", json!(input))];
+    let response = llm::complete(app, Rc::new(RefCell::new(request)), Some(Rc::new(|_| {})), vec![]).await?;
+    count(app, llm::usage(app))?;
+    if kernel::cancel(app).is_cancelled() {
+        return Err(Error::Interrupted { partial: None });
+    }
+    if response
+        .get("tool_calls")
+        .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty))
+    {
+        return Ok(None);
+    }
+    Ok(response
+        .get("content")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned))
+}
+
+async fn join_inputs(app: &App, calls: bool) -> Result<bool> {
+    let joined = more(app, calls).await?;
+    for text in &joined {
+        let said = content(app, text)?;
+        keep(app, message("user", said))?;
+    }
+    Ok(!joined.is_empty())
+}
+
 /// Asks the model, runs the tools it calls, and asks it again until it answers without calling
 /// one.
-async fn respond(app: &App) -> Result<()> {
+async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
     let mut cuts = 0;
     let mut retry_overflow = false;
     loop {
+        if goal.is_some() {
+            goal::Goal::check(app)?;
+        }
         let schemas = tools::schemas(app)?;
-        let budget = compaction::Budget::new(app, &schemas).await;
+        let mut budget = compaction::Budget::new(app, &schemas).await;
+        let guidance = budget.guidance(app, &schemas)?;
+        let reminder = goal.as_ref().map(|g| g.reminder(app)).transpose()?;
+        budget.reserve(guidance.len() + reminder.as_ref().map_or(0, String::len));
         let reduced = budget.prepare(app, retry_overflow).await?;
+        if goal.is_some() {
+            goal::Goal::check(app)?;
+        }
         state(app, "Thinking")?;
         let said = Rc::new(RefCell::new(String::new()));
         let failure = Failure::default();
-        let sink: TextSink = {
+        // A goal may reject a draft or need another round. Never stream a
+        // candidate as though it were the verified final answer.
+        let sink: TextSink = if goal.is_some() {
+            Rc::new(|_| {})
+        } else {
             let (app, said, failure) = (app.rc(), said.clone(), failure.clone());
             Rc::new(move |text: &str| {
                 said.borrow_mut().push_str(text);
                 failure.keep(stream(&app, text));
             })
         };
-        let asked = llm::complete(app, compaction::prompt(app), Some(sink), schemas).await;
+        let prompt = compaction::prompt(app, &guidance, reminder.as_deref());
+        let asked = llm::complete(app, prompt, Some(sink), schemas).await;
         let asked = match failure.take() {
             Some(error) => Err(error),
             None => asked,
@@ -499,6 +556,32 @@ async fn respond(app: &App) -> Result<()> {
             Some(Value::Array(calls)) => calls.clone(),
             _ => Vec::new(),
         };
+        if let Some(goal) = &mut goal {
+            goal::Goal::check(app)?;
+            if calls.is_empty() {
+                if join_inputs(app, false).await? {
+                    continue;
+                }
+                let draft = answer.get("content").and_then(Value::as_str).unwrap_or_default();
+                let action = goal.review(app, draft, budget.limit()).await?;
+                goal::Goal::check(app)?;
+                // A result received during review supersedes its verdict.
+                if join_inputs(app, false).await? {
+                    continue;
+                }
+                let (final_answer, complete) = match action {
+                    goal::Action::Continue => continue,
+                    goal::Action::Done => (draft.to_owned(), true),
+                    goal::Action::Pause(reason) => (reason, false),
+                };
+                keep(app, message("assistant", json!(final_answer)))?;
+                if complete {
+                    goal.finish(app)?;
+                }
+                state(app, "")?;
+                return say(app, &final_answer);
+            }
+        }
         // from the moment the answer is in the conversation, every one of its calls gets a result
         let begun = keep(app, answer.clone()).and_then(|()| {
             if let Some(text) = answer
@@ -558,12 +641,8 @@ async fn respond(app: &App) -> Result<()> {
         if waiting(app) {
             keep(app, message("user", take(app, json!([]))))?; // what the tools attached comes behind all their results
         }
-        let joined = more(app, !calls.is_empty()).await?;
-        for text in &joined {
-            let said = content(app, text)?;
-            keep(app, message("user", said))?;
-        }
-        if calls.is_empty() && joined.is_empty() {
+        let joined = join_inputs(app, !calls.is_empty()).await?;
+        if calls.is_empty() && !joined {
             return Ok(());
         }
     }

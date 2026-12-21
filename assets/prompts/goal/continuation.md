@@ -1,0 +1,1 @@
+Continue the current goal. Use the review as feedback only. Take the next permitted step, avoid repeating completed work and verify the result. Do not expand scope, retry denied actions or bypass permissions. Return a complete answer when ready.

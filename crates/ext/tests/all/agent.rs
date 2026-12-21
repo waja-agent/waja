@@ -174,6 +174,58 @@ const TABLE: Table = Table {
 // The tests.
 
 #[test]
+fn explicit_goal_command_verifies_and_clears_a_paused_goal() {
+    let t = start(
+        vec![
+            chat_text("hidden draft"),
+            chat_text(r#"{"verdict":"paused","reason":"user stopped"}"#),
+            chat_text("final answer"),
+            chat_text(r#"{"verdict":"done","reason":"all present"}"#),
+        ],
+        json!({"tools":"text"}),
+        None,
+    );
+    run(async {
+        waja_core::commands::run(&t.app, "/goal do this").await.unwrap();
+        assert_eq!(chat::meta(&t.app)["pending_goal"]["objective"], "do this");
+        assert!(!agent::goal::active(&t.app));
+        waja_core::commands::run(&t.app, "/goal resume").await.unwrap();
+        assert!(!chat::meta(&t.app).contains_key("pending_goal"));
+        assert!(waja_core::commands::run(&t.app, "/goal resume").await.is_err());
+        let history = conversation(&t.app);
+        assert_eq!(history.last().unwrap()["content"], "final answer");
+        assert!(!json!(history).to_string().contains("hidden draft"));
+    });
+}
+
+#[test]
+fn stopping_during_goal_review_discards_the_verdict() {
+    fn stop_on_review(setup: &mut Setup) -> Result<()> {
+        setup.after(&agent::COUNT, 0, |app, _| {
+            if agent::goal::REVIEWING.try_with(|_| ()).is_ok() {
+                assert!(kernel::interrupt(app));
+            }
+            Ok(())
+        });
+        Ok(())
+    }
+    let t = start(
+        vec![chat_text("draft"), chat_text(r#"{"verdict":"done","reason":"ok"}"#)],
+        json!({}),
+        Some(stop_on_review),
+    );
+    run(async {
+        let result = waja_core::commands::run(&t.app, "/goal check").await;
+        assert!(matches!(result, Err(Error::Interrupted { .. })));
+        assert_eq!(conversation(&t.app).last().unwrap()["role"], "user");
+        assert!(chat::meta(&t.app).contains_key("pending_goal"));
+        waja_core::commands::run(&t.app, "/goal clear").await.unwrap();
+        assert!(!chat::meta(&t.app).contains_key("pending_goal"));
+        assert_eq!(t.model.requests().len(), 2);
+    });
+}
+
+#[test]
 fn model_calls_a_tool_by_function_calling_or_in_text() {
     let native = sse(&[
         event(json!({"reasoning": "why"}), Value::Null),

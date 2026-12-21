@@ -66,6 +66,20 @@ fn tools_go_into_the_system_prompt_and_results_become_user_text() {
 }
 
 #[test]
+fn text_tools_keep_user_instructions_and_drop_binary_and_hidden_parts() {
+    let world = World::new();
+    let app = app(&world);
+    let user = message(json!({"role":"user","content":[
+        {"type":"text","text":"ตรวจสอบ"},
+        {"type":"image_url","image_url":{"url":"binary"}},
+        {"type":"reasoning","text":"hidden"},
+        {"type":"text","text":"Plan mode"}
+    ]}));
+    let plain = tooltext::write(&app, &[user], &[shout()]).unwrap();
+    assert_eq!(text(&plain[1]), "ตรวจสอบ\n\nPlan mode");
+}
+
+#[test]
 fn neighbours_of_one_role_are_merged_but_not_the_assistants() {
     let world = World::new();
     let app = app(&world);

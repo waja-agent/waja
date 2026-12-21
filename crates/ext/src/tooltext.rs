@@ -85,11 +85,18 @@ pub fn write(app: &App, messages: &[Message], tools: &[Value]) -> Result<Vec<Mes
     let mut plain = vec![plain_message("system", "")];
     for message in messages {
         let mut role = message.get("role").and_then(Value::as_str).unwrap_or_default();
-        let mut content = message
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        // User instructions, mode changes and attachments can arrive as text
+        // parts. Keep them in text mode without serializing binary data.
+        let mut content = match message.get("content") {
+            Some(Value::Array(parts)) => parts
+                .iter()
+                .filter(|p| p["type"] == "text")
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            Some(Value::String(text)) => text.clone(),
+            _ => String::new(),
+        };
         let calls = message.get("tool_calls").and_then(Value::as_array);
         content.extend(calls.into_iter().flatten().map(call_text));
         let response;

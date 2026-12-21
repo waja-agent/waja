@@ -303,8 +303,8 @@ impl Language {
             "วางแผนอย่างเดียว ไม่รันคำสั่งหรือแก้ไฟล์" => {
                 "Plan only, without running commands or editing files"
             }
-            "กำหนดเกณฑ์ความสำเร็จ ลงมือทำและตรวจผล" => {
-                "Set success criteria, act and verify the result"
+            "ลงมือทำและเรียกโมเดลเพิ่มเพื่อตรวจผล" => {
+                "Act and verify with additional model calls"
             }
             "ทีมเอเจนต์" => "Agent team",
             "เลือกเอเจนต์หรือทีมที่บันทึกไว้" => {

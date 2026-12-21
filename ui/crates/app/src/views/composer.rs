@@ -281,11 +281,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
             for (i, (mode, desc, icon)) in [
                 (Mode::Build, lang.text("ลงมือทำตามคำขอและสิทธิ์ที่อนุมัติ"), &icons::TERMINAL),
                 (Mode::Plan, lang.text("วางแผนอย่างเดียว ไม่รันคำสั่งหรือแก้ไฟล์"), &icons::LIST),
-                (
-                    Mode::Goal,
-                    lang.text("กำหนดเกณฑ์ความสำเร็จ ลงมือทำและตรวจผล"),
-                    &icons::GOAL,
-                ),
+                (Mode::Goal, lang.text("ลงมือทำและเรียกโมเดลเพิ่มเพื่อตรวจผล"), &icons::GOAL),
             ]
             .into_iter()
             .enumerate()
