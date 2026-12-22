@@ -82,7 +82,36 @@ docker run --rm --init --platform linux/arm64 --user 1000:1000 \
   rust:1.100.1 sh -c 'mkdir -p /tmp/home && cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked'
 ```
 
-Result: 1073 passed, 0 failed, 3 ignored (they need `WAJA_LIVE=1`), the same as on macOS arm64. The run found two faults that only show on Linux, both fixed: saved shells hung on Debian and Ubuntu, and disk checks with GNU `find` and `du` named omissions and sizes that were not real. Linux x86_64 and the `ui/` workspace: not run.
+Result: 1073 passed, 0 failed, 3 ignored (they need `WAJA_LIVE=1`), the same as on macOS arm64. The run found two faults that only show on Linux, both fixed: saved shells hung on Debian and Ubuntu, and disk checks with GNU `find` and `du` named omissions and sizes that were not real. This was the tree of `617afe9`; the whole gate has not been repeated there since.
+
+### Linux x86_64, 2026-12-22
+
+The same image for `linux/amd64`, in Docker Desktop on an Apple M4 with 2 processors for the machine of Docker. Rosetta translates the programs, so this is no real x86_64 computer. Another container was building at the same time.
+
+`cargo fmt --check`, `cargo clippy` and the build pass. The tests: 1051 passed, 22 failed, 3 ignored.
+
+- 21 of the 22 were too slow and not wrong: 20 tests of JavaScript in Code Mode, which has 2 seconds for each stretch, and `gate::a_long_text_is_judged_in_no_time`, which has 5 seconds and took 8.8. With no other work in Docker all 21 passed, twice in a row.
+- `shell::an_interrupt_reaches_a_shell_inside_the_shell` showed a real fault, on aarch64 too: on a busy machine a Ctrl+C for a shell inside the shell could leave the outer one in front, and the next command went to the wrong shell. Fixed in `42d18e7`. The test failed in 8 of 9 runs on aarch64 before that, and in none of 27 after it (18 on aarch64, 9 on x86_64).
+
+The whole suite has not been repeated on x86_64 since.
+
+### The `ui/` workspace on Linux aarch64, 2026-12-22
+
+`cargo fmt --check`, `cargo clippy`, the build and `cargo check -p waja-web --target wasm32-unknown-unknown` pass. The tests: 731 passed, 17 failed, 2 ignored.
+
+- 15 tests of `life::` and `overlay::` found no graphics adapter. They pass with Mesa, which draws with the processor. The tests of `path::`, `real::`, `life::` and `overlay::`, 60 in all, then took 26 minutes.
+- `parts::letters_that_take_no_room_do_not_pile_up_either` showed a real fault: Linux draws the same box for each letter that no font has, so commands with different letters looked the same. Fixed in `6ae73f9`.
+- `real::a_thai_name_of_a_file_is_not_lost` showed another one: programs got `en_US.UTF-8`, which many Linux systems do not have. Fixed in `69da58e`.
+
+The groups with these tests pass since then. The whole suite has not been repeated, and the gate of `ui/` has not been run on Linux x86_64.
+
+On macOS the gate of `ui/` passed (748 passed, 0 failed, 2 ignored) with an earlier form of the fix in `6ae73f9`. With the final form it was stopped before its end, at 464 passed and 1 failed: `window::an_answer_that_is_nested_for_ever_stops_nothing`, which limits the time of a layout, on a machine with a load of 80 to 100. Whether the load was the reason has not been checked.
+
+What `ui/` needs in the image `rust:1.100.1`:
+
+- To build: `libasound2-dev cmake clang lld`. On aarch64 GNU `ld` needed more than 15 minutes and 3 GB for one link of `waja-web`; with `lld` in its place all links took 64 seconds. On x86_64 Rust uses `lld` by itself. With 4 GB of memory, link one at a time (`CARGO_BUILD_JOBS=1`).
+- To run the tests: `libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libfontconfig1 libfreetype6 fontconfig`, for graphics `mesa-vulkan-drivers libvulkan1`, and for the letters `fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji`. Without a CJK font two tests of `parts::` fail.
+- A copy of the repository that can be written to, with `cargo build -p waja-cli` done in it: the tests look for `target/debug/waja` there.
 
 ## Criteria of "P1 is done" (spec section 8)
 

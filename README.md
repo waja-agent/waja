@@ -19,7 +19,8 @@ Verified:
 Open:
 
 - `anthropic` and `gemini` are written from the official documentation and tested offline against it. They have not been run against the live API.
-- Linux x86_64 has not been run.
+- Linux x86_64 has only been run in emulation (Rosetta on a Mac), and the whole gate has not passed there in one run: 1051 tests passed and 22 failed. Of these, 21 pass when nothing else runs beside them, and one showed a fault that is fixed now.
+- The gate of `ui/` has not passed on Linux in one run. On aarch64 the 17 tests that failed pass since the fixes and with the packages they need. On x86_64 it has not been run. See `docs/p1-results.md`.
 
 ## Build
 
@@ -27,7 +28,7 @@ Open:
 cargo build --release -p waja-cli
 ```
 
-The binary is `target/release/waja`. The toolchain is pinned to Rust 1.100.1 by `rust-toolchain.toml`. Supported: macOS arm64, Linux x86_64 (not yet run, see Status) and aarch64. There is no Windows support.
+The binary is `target/release/waja`. The toolchain is pinned to Rust 1.100.1 by `rust-toolchain.toml`. Supported: macOS arm64, Linux x86_64 (only run in emulation so far, see Status) and aarch64. There is no Windows support.
 
 Before a commit:
 
