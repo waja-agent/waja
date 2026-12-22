@@ -71,6 +71,19 @@ Result: `uname -m` = `aarch64`, `rustc 1.100.1 (20ddd0171 2026-11-25)`. No test 
 
 Doc tests: 0 in every crate. 523 tests in all. Linux x86_64: not run.
 
+### Run again on 2026-12-22
+
+The whole gate, with the image of the pinned toolchain, `rust:1.100.1` (560 MB), so rustup installs only `rustfmt` and `clippy`. `--init` is needed: without a process that collects ended programs they stay as zombies, and the tests that wait for a program to end fail.
+
+```bash
+docker run --rm --init --platform linux/arm64 --user 1000:1000 \
+  -v "$PWD":/w:ro -w /w \
+  -e HOME=/tmp/home -e CARGO_TARGET_DIR=/tmp/target \
+  rust:1.100.1 sh -c 'mkdir -p /tmp/home && cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked'
+```
+
+Result: 1073 passed, 0 failed, 3 ignored (they need `WAJA_LIVE=1`), the same as on macOS arm64. The run found two faults that only show on Linux, both fixed: saved shells hung on Debian and Ubuntu, and disk checks with GNU `find` and `du` named omissions and sizes that were not real. Linux x86_64 and the `ui/` workspace: not run.
+
 ## Criteria of "P1 is done" (spec section 8)
 
 1. **A turn with several tool calls runs end to end offline: met.** `a_turn_with_several_tool_calls_runs_end_to_end_and_resumes` (`crates/cli/tests/all/e2e.rs`) passes.

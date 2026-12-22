@@ -14,7 +14,7 @@ Verified:
 - A turn with several tool calls runs end to end and resumes, in an offline test (`a_turn_with_several_tool_calls_runs_end_to_end_and_resumes`).
 - The `anthropic` and `gemini` providers pass their offline tests.
 - Release build, macOS arm64: 5.9 MB binary, about 8.5 MB peak memory and about 6 ms per start for `waja help` (the first start after a build took 0.52 s).
-- The P1 suite passed on Linux aarch64 in a container with Rust 1.100.1. The desktop voice feature was tested on macOS arm64.
+- The gate passes on Linux aarch64 in a container with Rust 1.100.1 (see `docs/p1-results.md`). The desktop voice feature was tested on macOS arm64.
 
 Open:
 
