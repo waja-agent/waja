@@ -4,7 +4,7 @@ use regex_lite::Regex;
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{Mode, OFlags};
 use rustix::io::{Errno, FdFlags};
-use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid};
 use rustix::pty::OpenptFlags;
 use rustix::termios::{LocalModes, OptionalActions, Winsize};
 use std::cell::{Cell, RefCell};
@@ -64,7 +64,8 @@ const STEADY: Duration = Duration::from_millis(10);
 /// How long it takes, as a rule, until what a shell has started is in front.
 const SETTLE: Duration = Duration::from_millis(20);
 const STEP: Duration = Duration::from_millis(2);
-/// How long an interrupted script is watched for a program that had not begun.
+/// How long an interrupted script is watched for a program that had not begun, and at most how long a
+/// shell is waited for until it has stopped.
 const WATCH: Duration = Duration::from_millis(250);
 
 const SCRIPT: &str = "waja-script.sh";
@@ -202,6 +203,9 @@ impl Shell {
         } else {
             // a shell around it is held first and let go last, or it would take it for a stopped job
             self.signal(kill_process, Signal::STOP);
+            if self.asking() != self.pid {
+                self.held();
+            }
             self.signal_inner(kill_process, Signal::STOP);
             std::thread::sleep(SETTLE);
             let sent = self.ctrl_c();
@@ -219,6 +223,16 @@ impl Shell {
             self.absorb();
         }
         Ok(())
+    }
+
+    /// Waits until the shell has stopped. On a busy machine that takes a while after the signal, and
+    /// until then it still notices what happens to a shell inside it.
+    fn held(&self) {
+        let options = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let began = Instant::now();
+        while began.elapsed() < WATCH && matches!(waitid(WaitId::Pid(self.pid), options), Ok(None)) {
+            std::thread::sleep(STEP);
+        }
     }
 
     /// Ctrl+C in the terminal, which its front hears, and the same for the process group of the shell
