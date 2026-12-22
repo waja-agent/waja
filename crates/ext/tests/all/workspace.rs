@@ -848,6 +848,42 @@ fn role_commands_scope_tools_and_never_expand_shell_in_templates() {
 }
 
 #[test]
+fn review_and_title_say_how_to_work_with_what_the_role_offers() {
+    let t = start((0..2).map(|_| chat_text("ok")).collect(), json!({}), None);
+    run(async {
+        for text in ["/review", "/title"] {
+            waja_core::commands::run(&t.app, text).await.unwrap();
+        }
+    });
+    let part = |i: usize| {
+        let body = t.model.requests()[i].body.clone().unwrap();
+        let system = body["messages"][0]["content"].as_str().unwrap().to_string();
+        let role = system.split("<role>").nth(1).expect("the section of the role");
+        (role.split("</role>").next().unwrap().to_string(), body["tools"].clone())
+    };
+    let (review, tools) = part(0);
+    let offered: Vec<&str> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    let named: Vec<&str> = review.split('`').skip(1).step_by(2).collect();
+    assert!(named.contains(&"review_diff"), "{review}");
+    for name in named {
+        assert!(offered.contains(&name), "the role has no {name}: {offered:?}");
+    }
+    for part in ["untracked", "severity", "not sure", "No changes"] {
+        assert!(review.contains(part), "{part} is missing: {review}");
+    }
+    let (title, tools) = part(1);
+    assert!(tools.is_null());
+    for part in ["Three to five words", "same language", "not something to answer"] {
+        assert!(title.contains(part), "{part} is missing: {title}");
+    }
+}
+
+#[test]
 fn schema_blocks_bad_projections_and_binds_only_validated_results() {
     let t = start(vec![chat_text(r#"{"n":42}"#)], json!({}), None);
     let app = &t.app;

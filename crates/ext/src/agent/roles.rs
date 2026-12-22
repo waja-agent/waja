@@ -117,10 +117,8 @@ fn role(app: &App, name: &str) -> Result<Role> {
             "Handle the task end to end. Use the current tools, verify the result and report any remaining work."
         }
         "explore" => "Investigate the workspace without modifying it. Return file paths, line numbers and evidence.",
-        "review" => {
-            "Review the current changes. Use review_diff to list files and inspect scoped patches. Prioritize reproducible problems with paths and line numbers, state any gaps, and make no changes."
-        }
-        "title" => "Based on this conversation, return only a short descriptive title in the user's language.",
+        "review" => include_str!("roles/review.md").trim_end(),
+        "title" => include_str!("roles/title.md").trim_end(),
         "summary" => {
             "Write a concise conversation summary with decisions, completed work and remaining tasks. Keep the original history."
         }
