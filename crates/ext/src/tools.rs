@@ -632,8 +632,10 @@ async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<Str
         }
     };
     let repaired = matches!(&result, Ok((_, true)));
+    let mut preview = None;
     let (text, ok) = match result {
-        Ok((result, _)) => {
+        Ok((mut result, _)) => {
+            preview = result.extras.remove("output_preview");
             step.unsuccessful.set(match result.prevented {
                 Some(Prevention::Skipped) => Outcome::Skipped,
                 Some(Prevention::Blocked) => Outcome::Blocked,
@@ -659,7 +661,7 @@ async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<Str
     let mut text = if bytes {
         format!("Read {} bytes", text.len() / 2)
     } else {
-        store::display(app, text)
+        store::display_with_preview(app, text, preview.as_ref().and_then(Value::as_str))
     };
     if repaired && self::step().is_none() {
         let notice = format!(

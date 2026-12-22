@@ -2688,6 +2688,59 @@ fn auto_skips_protected_commands_without_waiting_or_running_part_of_a_pipeline()
 }
 
 #[test]
+fn auto_lists_all_mcp_pages_without_prompting_or_classifying() {
+    use waja_protocol::{PermissionMode, Permissions};
+    let script = r#"while IFS= read -r line; do
+        case "$line" in
+          *server/discover*) printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}';;
+          *tools/list*'"cursor":"second"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"last"}]}}';;
+          *tools/list*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"first"}],"nextCursor":"second"}}';;
+          *) exit 1;;
+        esac
+    done"#;
+    let t = start(
+        vec![],
+        json!({"mcp":{"servers":{"docs":{"type":"local","command":["/bin/sh","-c",script]}}}}),
+        Some(answering),
+    );
+    let app = &t.app;
+    let auto = Permissions {
+        mode: PermissionMode::Auto,
+        ..Default::default()
+    };
+    gate::configure(app, auto.clone());
+    run(async {
+        let code = "return (await search({namespace:'docs'})).map(t=>t.name)";
+        let reply = tools::run(
+            app,
+            json!({"function":{"name":"execute","arguments":json!({"code":code}).to_string()}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply, r#"["first","last"]"#);
+        assert!(asked(&t).is_empty());
+        assert!(t.model.requests().is_empty());
+
+        // With no user task the classifier cannot approve a real invocation.
+        let call = object(json!({"server":"docs","method":"tools/call","name":"first"}));
+        let refused = tools::invoke(app, "mcp", call).await.unwrap();
+        assert!(refused.prevented.is_some());
+
+        gate::configure(
+            app,
+            Permissions {
+                always_ask: true,
+                ..auto
+            },
+        );
+        let list = object(json!({"server":"docs","method":"tools/list"}));
+        let refused = tools::invoke(app, "mcp", list).await.unwrap();
+        assert_eq!(refused.ok, Some(false));
+        assert_eq!(asked(&t).len(), 1);
+    });
+}
+
+#[test]
 fn auto_env_status_reports_presence_only_for_one_exact_name() {
     use waja_protocol::Permissions;
     let t = begin(vec![], Some(answering));

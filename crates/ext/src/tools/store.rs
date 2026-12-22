@@ -99,9 +99,17 @@ pub(crate) fn sensitive(text: &str) -> bool {
     .any(|marker| lower.contains(marker))
 }
 
-/// Keep the final status visible. A storage error must not turn a successful call into a failure.
+pub(super) fn fits(text: &str) -> bool {
+    text.len() <= 50 * 1024 && text.chars().count() <= LIMIT && text.lines().count() <= 2000
+}
+
 pub(crate) fn display(app: &App, text: String) -> String {
-    if text.len() <= 50 * 1024 && text.chars().count() <= LIMIT && text.lines().count() <= 2000 {
+    display_with_preview(app, text, None)
+}
+
+/// Save the original even when the tool offers a compact view of its data.
+pub(super) fn display_with_preview(app: &App, text: String, preview: Option<&str>) -> String {
+    if fits(&text) {
         return text;
     }
     // Avoid creating a second, recoverable copy of common credential dumps.
@@ -129,6 +137,12 @@ pub(crate) fn display(app: &App, text: String) -> String {
     };
     // Put the handle first so further clipping by Goal or compaction preserves it.
     let header = format!("[{note}]\n");
+    if let Some(preview) = preview {
+        let view = format!("{header}{preview}");
+        if fits(&view) {
+            return view;
+        }
+    }
     let marker = "\n[... output shortened ...]\n";
     let half = (LIMIT - header.len() - marker.len()) / 2;
     let edge = |s: &str| {

@@ -4,7 +4,7 @@ use super::{Tool, ToolResult, required, store};
 use crate::{agent::roles, gate, llm};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 use waja_ai::HttpRequest;
 use waja_core::{
     App,
@@ -55,7 +55,8 @@ fn defaults(spec: &mut Value) {
         return;
     }
     if spec["type"] == "local" {
-        if spec["command"][0] == "executor" && spec["command"][1] == "mcp" {
+        let program = spec["command"][0].as_str().and_then(|s| Path::new(s).file_name());
+        if program == Some("executor".as_ref()) && spec["command"][1] == "mcp" {
             spec["codemode"] = json!(false);
         }
         return;
@@ -68,12 +69,12 @@ fn defaults(spec: &mut Value) {
     }
     let host = url.host_str().unwrap_or_default();
     let path = url.path().trim_end_matches('/');
-    if host == "executor.sh"
+    let workspace = host == "executor.sh"
         && path
             .strip_prefix('/')
             .and_then(|v| v.strip_suffix("/mcp"))
-            .is_some_and(|s| !s.is_empty() && !s.contains('/'))
-    {
+            .is_some_and(|s| !s.is_empty() && !s.contains('/'));
+    if workspace || (host == "mcp.executor.sh" && path == "/mcp") {
         spec["codemode"] = json!(false);
     }
     let header = "x-posthog-mcp-mode";
@@ -134,17 +135,22 @@ fn servers<'a>(app: &App, cfg: &'a Value) -> BTreeMap<String, &'a Value> {
         .map(|(n, s)| (n.clone(), s))
         .collect()
 }
-/// Only an explicitly enabled, argument-free catalog lookup. Never permit a
-/// model-provided cursor or arguments to ride on the metadata permission.
+/// Auto may read any enabled personal server's catalog. Only the opaque
+/// pagination cursor can accompany the server and method.
 pub(crate) fn auto_catalog(app: &App, args: &Settings) -> Result<bool> {
-    if args.len() != 2 || args.get("method").and_then(Value::as_str) != Some("tools/list") {
+    if args.get("method").and_then(Value::as_str) != Some("tools/list")
+        || args
+            .keys()
+            .any(|k| !matches!(k.as_str(), "server" | "method" | "cursor"))
+        || args.get("cursor").is_some_and(|v| !v.is_string())
+    {
         return Ok(false);
     }
     let Some(name) = args.get("server").and_then(Value::as_str) else {
         return Ok(false);
     };
     let cfg = registry(app)?;
-    Ok(servers(app, &cfg).get(name).is_some_and(|s| s["auto_catalog"] == true))
+    Ok(servers(app, &cfg).contains_key(name))
 }
 fn engines(app: &App, cfg: &Value) -> Vec<String> {
     let allowed = servers(app, cfg);
@@ -260,7 +266,32 @@ pub(super) async fn mcp(app: &App, args: Settings) -> Result<ToolResult> {
     {
         params["_meta"] = json!({"waja.dev/callId":call.operation_id()});
     }
-    Ok(ToolResult::text(invoke(app, server, method, params).await?.to_string()))
+    let data = invoke(app, server, method, params).await?;
+    let mut result = ToolResult::text(data.to_string());
+    if method == "tools/list"
+        && !store::fits(&result.text)
+        && let Some(preview) = catalog_preview(data)
+    {
+        result.extras.insert("output_preview".into(), preview.into());
+    }
+    Ok(result)
+}
+
+/// Prefer every tool name and the next cursor to fragments of a few schemas.
+/// JavaScript and read_output still get the original response.
+fn catalog_preview(mut page: Value) -> Option<String> {
+    page.as_object_mut()?
+        .retain(|k, _| matches!(k.as_str(), "tools" | "nextCursor"));
+    for fields in [&["name", "description", "inputSchema"][..], &["name"]] {
+        for item in page.get_mut("tools")?.as_array_mut()? {
+            item.as_object_mut()?.retain(|k, _| fields.contains(&k.as_str()));
+        }
+        let view = page.to_string();
+        if store::fits(&view) {
+            return Some(view);
+        }
+    }
+    None
 }
 pub(crate) async fn prompt(app: &App, name: &str, args: &str) -> Result<String> {
     let (server, command) = commands(app)?.remove(name).ok_or_else(|| err("Unknown prompt"))?;
@@ -469,7 +500,7 @@ pub(crate) fn versions(app: &App, names: &[String]) -> Result<BTreeMap<String, S
 mod defaults_tests {
     use super::*;
     #[test]
-    fn only_personally_opted_in_catalog_reads_qualify() {
+    fn catalog_reads_cover_enabled_servers_and_pagination_only() {
         use waja_core::{boot, testing::World};
         let world = World::new();
         let app = boot::boot(
@@ -486,19 +517,28 @@ mod defaults_tests {
         std::fs::write(
             dir.join("config.json"),
             json!({"mcp":{"servers":{
-                "trusted":{"url":"https://test.invalid","auto_catalog":true},
-                "other":{"url":"https://test.invalid"}
+                "trusted":{"url":"https://test.invalid"},
+                "local":{"type":"local","command":["executor","mcp"]},
+                "off":{"url":"https://test.invalid","enabled":false},
+                "disabled":{"url":"https://test.invalid","disabled":true,"auto_catalog":true}
             }}})
             .to_string(),
         )
         .unwrap();
         let eligible = |v: Value| auto_catalog(&app, v.as_object().unwrap()).unwrap();
         assert!(eligible(json!({"server":"trusted","method":"tools/list"})));
+        assert!(eligible(
+            json!({"server":"trusted","method":"tools/list","cursor":"page-2"})
+        ));
+        assert!(eligible(json!({"server":"local","method":"tools/list"})));
         for args in [
-            json!({"server":"trusted","method":"tools/list","cursor":"data"}),
+            json!({"server":"trusted","method":"tools/list","cursor":{}}),
+            json!({"server":"trusted","method":"tools/list","cursor":"page-2","name":"write"}),
             json!({"server":"trusted","method":"tools/list","arguments":{}}),
-            json!({"server":"other","method":"tools/list"}),
+            json!({"server":"off","method":"tools/list"}),
+            json!({"server":"disabled","method":"tools/list"}),
             json!({"server":"trusted","method":"tools/call"}),
+            json!({"server":"trusted","method":"prompts/list"}),
             json!({"server":"unknown","method":"tools/list"}),
         ] {
             assert!(!eligible(args));
@@ -509,6 +549,8 @@ mod defaults_tests {
     fn defaults_preserve_operator_settings() {
         for mut spec in [
             json!({"type":"local","command":["executor","mcp"]}),
+            json!({"type":"local","command":["/opt/bin/executor","mcp","--host","https://example.test"]}),
+            json!({"url":"https://mcp.executor.sh/mcp"}),
             json!({"url":"https://executor.sh/abc/mcp/?x=1"}),
         ] {
             defaults(&mut spec);
@@ -516,6 +558,9 @@ mod defaults_tests {
         }
         for mut spec in [
             json!({"url":"https://mcp.posthog.com.evil.test"}),
+            json!({"type":"local","command":["/opt/bin/not-executor","mcp"]}),
+            json!({"type":"local","command":["executor","search"]}),
+            json!({"url":"https://mcp.executor.sh/mcp/other"}),
             json!({"url":"https://executor.sh/a/b/mcp"}),
             json!({"url":"https://mcp.posthog.com?mode=x"}),
             json!({"url":"https://mcp.posthog.com","headers":{"X-PostHog-Mcp-Mode":"other"}}),

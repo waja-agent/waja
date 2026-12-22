@@ -92,6 +92,38 @@ fn litellm_keeps_alias_and_receives_the_qwen4_profile() {
 }
 
 #[test]
+fn direct_mcp_catalog_keeps_names_cursor_and_original_output() {
+    let script = r#"while IFS= read -r line; do
+        case "$line" in
+          *server/discover*) printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}';;
+          *tools/list*) printf '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"first","description":"%021000d"},{"name":"middle","description":"retained in full output"},{"name":"last","description":"%021000d"}],"nextCursor":"next"}}\n' 1 2;;
+        esac
+    done"#;
+    let t = start(
+        vec![],
+        json!({"mcp":{"servers":{"docs":{"type":"local","command":["/bin/sh","-c",script],"codemode":false}}}}),
+        None,
+    );
+    run(async {
+        let list = call(&t.app, "mcp", json!({"server":"docs","method":"tools/list"})).await;
+        let (header, preview) = list.split_once('\n').unwrap();
+        let id = &header.strip_prefix("[read_output id=").unwrap()[..24];
+        let page: Value = serde_json::from_str(preview).unwrap();
+        assert_eq!(
+            page,
+            json!({"tools":[{"name":"first"},{"name":"middle"},{"name":"last"}],"nextCursor":"next"})
+        );
+        let raw = call(
+            &t.app,
+            "read_output",
+            json!({"id":id,"query":"retained in full output"}),
+        )
+        .await;
+        assert!(raw.contains("retained in full output"));
+    });
+}
+
+#[test]
 fn only_trusted_nested_rules_reach_the_next_model_call_once() {
     let t = start(
         vec![
