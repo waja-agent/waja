@@ -118,3 +118,72 @@ fn agilis_harness_live_media_and_catalog() {
         );
     });
 }
+
+/// Replies cut at a low output limit are continued, and a summary comes behind the cached request.
+/// Prints counts only: never the key, the address, the alias or a text of the model.
+#[test]
+#[ignore = "requires WAJA_LIVE=1, WAJA_LIVE_URL, WAJA_LIVE_MODEL and LITELLM_API_KEY"]
+fn cut_replies_and_summaries_live() {
+    use std::io::Write;
+    let say = |line: std::fmt::Arguments| _ = writeln!(std::io::stdout(), "{line}");
+    assert_eq!(std::env::var("WAJA_LIVE").as_deref(), Ok("1"));
+    let get = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let (url, model, key) = (get("WAJA_LIVE_URL"), get("WAJA_LIVE_MODEL"), get("LITELLM_API_KEY"));
+    let provider = |body: Value| json!({"provider":"litellm","model":model,"providers":{"litellm":{"url":url,"key":"$LITELLM_API_KEY","body":body}}});
+    let open = |config: Value| {
+        let t = start(vec![], config, None);
+        t.app.set_env("LITELLM_API_KEY", Some(&key));
+        llm::set_transport(&t.app, Rc::new(ReqwestTransport::new().unwrap()));
+        chat::new(&t.app, "").unwrap();
+        chat::save(&t.app).unwrap();
+        t
+    };
+    let replies = |t: &T| -> Vec<String> {
+        let rows = agent::messages(&t.app);
+        let rows = rows.borrow();
+        rows.iter()
+            .filter(|row| row["role"] == "assistant")
+            .map(|row| row["content"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+
+    let t = open(provider(json!({"max_tokens": 600})));
+    let task = "Do not use tools. Write the numbers from 1 to 400 as digits, separated by spaces, and nothing else.";
+    let ended = run(agent::turn(&t.app, task));
+    let said = replies(&t);
+    say(format_args!(
+        "cut reply: {} replies, turn ended well: {}",
+        said.len(),
+        ended.is_ok()
+    ));
+    assert!(said.len() > 1, "the first reply was cut, so there must be another one");
+    if ended.is_ok() {
+        assert!(said.concat().contains("400"), "the last reply does not reach the end");
+    }
+
+    let t = open(provider(json!({})));
+    run(async {
+        let long = format!(
+            "Remember these words, answer only READY and use no tools. {}",
+            "orchid river stone ".repeat(1500)
+        );
+        agent::turn(&t.app, &long).await.unwrap();
+        agent::turn(&t.app, "Answer only READY again.").await.unwrap();
+        let cached = llm::usage(&t.app)["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .unwrap_or_default();
+        commands::run(&t.app, "/compact").await.unwrap();
+        let usage = llm::usage(&t.app);
+        say(format_args!(
+            "cached tokens: {cached} of the last reply, {} of {} of the summary",
+            usage["prompt_tokens_details"]["cached_tokens"], usage["prompt_tokens"]
+        ));
+        assert!(chat::folder(&t.app, "").unwrap().join("context-summary.json").is_file());
+        if cached > 0 {
+            assert!(
+                usage["prompt_tokens_details"]["cached_tokens"].as_u64() > Some(0),
+                "the summary missed the cache"
+            );
+        }
+    });
+}
