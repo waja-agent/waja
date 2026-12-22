@@ -181,14 +181,13 @@ impl Capture {
             .replace("@FRAME@", &quoted(&dir.path().join("frame").to_string_lossy()));
         init.push_str(&hook);
         write_atomic(&startup, init.as_bytes())?;
-        spawn.argv = vec![
-            "bash".into(),
-            "--noprofile".into(),
-            "--rcfile".into(),
-            startup.to_string_lossy().into_owned(),
-            "--noediting".into(),
-            "-i".into(),
-        ];
+        // Not with --rcfile: the bash of Debian and Ubuntu reads /etc/bash.bashrc ahead of that
+        // file, which replaces the prompt that Waja waits for.
+        spawn.argv = ["bash", "--noprofile", "--norc", "--noediting", "-i"]
+            .map(String::from)
+            .to_vec();
+        let source = format!("builtin source {}", quoted(&startup.to_string_lossy()));
+        spawn.env.push(("PROMPT_COMMAND".into(), source));
         Ok(Some(Self {
             dir,
             inherited,

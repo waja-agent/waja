@@ -30,3 +30,5 @@ __waja_frame() (
 )
 builtin unset PROMPT_COMMAND
 PROMPT_COMMAND=__waja_frame
+# This file itself runs ahead of the first prompt, which needs its data too.
+__waja_frame
