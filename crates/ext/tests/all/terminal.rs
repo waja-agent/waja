@@ -289,7 +289,8 @@ fn waiting_after_a_silent_command_finishes_delivers_its_status_once() {
             assert!(!terminal::can_wait(app));
             terminal::set_times(app, brief, SHORT);
             let marker = format!("พร้อม ready {number}");
-            let command = format!("while [ ! -f '{marker}' ]; do sleep 0.05; done; {finish}");
+            // no program is started: on a busy Mac bash now and then prints "child setpgid" when it does
+            let command = format!("until [ -f '{marker}' ]; do :; done; {finish}");
             let (notice, state) = call(&t, json!({"session": number, "command": command})).await;
             assert_eq!(state, None, "{notice}");
             assert!(terminal::can_wait(app));
