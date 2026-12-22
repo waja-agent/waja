@@ -14,6 +14,7 @@ use waja_core::hooks::{AsyncPoint, Extras, Plugin, Point, Setup};
 use waja_protocol::StepState as Outcome;
 mod execute;
 mod files;
+mod format;
 pub(crate) mod integrations;
 pub use integrations::{McpPool, pool_host};
 pub(crate) mod ipc;
@@ -299,21 +300,21 @@ fn builtins() -> Vec<Tool> {
             "Create a workspace file or replace a file read earlier in this chat. Returns a snapshot id.",
             json!({"path":s,"content":s}),
             &["path", "content"],
-            |app, args| Box::pin(async move { files::write(app, &args, false) }),
+            |app, args| Box::pin(async move { files::write(app, &args, false).await }),
         ),
         tool(
             "edit",
             "Replace unique exact text, or all occurrences with replace_all. Returns a snapshot id.",
             json!({"path":s,"old_text":s,"new_text":s,"replace_all":{"type":"boolean"}}),
             &["path", "old_text", "new_text"],
-            |app, args| Box::pin(async move { files::write(app, &args, true) }),
+            |app, args| Box::pin(async move { files::write(app, &args, true).await }),
         ),
         tool(
             "patch",
             "Apply *** Begin Patch through *** End Patch. Use *** Add File: path (+lines), *** Update File: path (@@ hunks with space context, -old, +new), or *** Delete File: path. One snapshot.",
             json!({"patch":s}),
             &["patch"],
-            |app, args| Box::pin(async move { files::patch(app, required(&args, "patch")?) }),
+            |app, args| Box::pin(async move { files::patch(app, required(&args, "patch")?).await }),
         ),
         tool(
             "revert",

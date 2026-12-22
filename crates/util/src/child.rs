@@ -64,6 +64,65 @@ impl Pipe {
     }
 }
 
+/// What became of a [`filter`].
+pub struct Filtered {
+    pub ok: bool,
+    /// How it ended, in words.
+    pub status: String,
+    pub text: Vec<u8>,
+    /// The beginning of what it wrote to its standard error.
+    pub errors: String,
+}
+
+/// Gives a program a text on its standard input and takes what it makes of it, up to one byte
+/// more than `limit`. The program is killed when the caller stops waiting.
+pub async fn filter(
+    command: &[String],
+    cwd: &Path,
+    env: Vec<(String, String)>,
+    input: &str,
+    limit: usize,
+) -> Result<Filtered> {
+    let (program, args) = command.split_first().expect("a program");
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    // each block owns its pipe and closes it at its end; a program may stop reading early
+    let feed = async move {
+        let _ = stdin.write_all(input.as_bytes()).await;
+    };
+    let take = async move {
+        let mut text = Vec::new();
+        stdout.take(limit as u64 + 1).read_to_end(&mut text).await.map(|_| text)
+    };
+    let complain = async move {
+        let mut text = Vec::new();
+        let mut stderr = stderr;
+        let _ = (&mut stderr).take(600).read_to_end(&mut text).await;
+        // the rest is read as well: a program that cannot write its warnings fails
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        String::from_utf8_lossy(&text).into_owned()
+    };
+    let ((), text, errors) = tokio::join!(feed, take, complain);
+    let status = child.wait().await?;
+    Ok(Filtered {
+        ok: status.success(),
+        status: status.to_string(),
+        text: text?,
+        errors,
+    })
+}
+
 /// Start a home-scoped service independently of this terminal and its signals.
 /// Reap it if this client outlives it. No client credentials are inherited.
 pub fn start_mcp_host(program: &Path, home: &Path) -> Result<()> {

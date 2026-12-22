@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    ToolResult, required,
+    ToolResult, format, required,
     snapshot::{self, Change},
     store,
 };
@@ -174,7 +174,9 @@ pub(super) fn read(app: &App, args: &Settings) -> Result<ToolResult> {
     Ok(ToolResult::text(if json { text } else { output.join("\n") }))
 }
 
-pub(super) fn write(app: &App, args: &Settings, edit: bool) -> Result<ToolResult> {
+pub(super) async fn write(app: &App, args: &Settings, edit: bool) -> Result<ToolResult> {
+    let turn = app.state::<format::Turn>();
+    let _turn = turn.0.lock().await;
     let path = resolve(app, Path::new(required(args, "path")?))?;
     if !edit
         && super::javascript::inside()
@@ -208,7 +210,7 @@ pub(super) fn write(app: &App, args: &Settings, edit: bool) -> Result<ToolResult
         }
         required(args, "content")?.to_owned()
     };
-    snapshot::apply(
+    apply(
         app,
         vec![Change {
             path,
@@ -216,6 +218,34 @@ pub(super) fn write(app: &App, args: &Settings, edit: bool) -> Result<ToolResult
             after: Some(after),
         }],
     )
+    .await
+}
+
+/// Writes the texts as the formatters leave them. A change that a formatter takes back is none.
+async fn apply(app: &App, changes: Vec<Change>) -> Result<ToolResult> {
+    let mut kept = Vec::new();
+    let mut told = Vec::new();
+    for mut change in changes {
+        if let Some(text) = change.after.take_if(|text| change.before.as_ref() != Some(text)) {
+            check(&text)?;
+            let (text, notes) = format::shape(app, &change.path, text).await?;
+            told.extend(notes);
+            if change.before.as_ref() == Some(&text) {
+                continue;
+            }
+            change.after = Some(text);
+        }
+        kept.push(change);
+    }
+    if kept.is_empty() && !told.is_empty() {
+        told.push("Unchanged: formatted, the text is what the file already holds".into());
+        return Ok(ToolResult::text(told.join("\n")));
+    }
+    let mut result = snapshot::apply(app, kept)?;
+    if !told.is_empty() {
+        result.text = format!("{}\n{}", told.join("\n"), result.text);
+    }
+    Ok(result)
 }
 
 fn bun_write(app: &App, path: PathBuf, args: &Settings, op: &str) -> Result<ToolResult> {
@@ -503,7 +533,9 @@ fn update(text: &str, body: &[&str]) -> Result<String> {
     Ok(changed)
 }
 
-pub(super) fn patch(app: &App, patch: &str) -> Result<ToolResult> {
+pub(super) async fn patch(app: &App, patch: &str) -> Result<ToolResult> {
+    let turn = app.state::<format::Turn>();
+    let _turn = turn.0.lock().await;
     check(patch)?;
     let mut lines = patch.lines();
     if lines.next() != Some("*** Begin Patch") || lines.next_back() != Some("*** End Patch") {
@@ -537,7 +569,7 @@ pub(super) fn patch(app: &App, patch: &str) -> Result<ToolResult> {
         };
         changes.push(Change { path, before, after });
     }
-    snapshot::apply(app, changes)
+    apply(app, changes).await
 }
 
 pub(super) async fn review(app: &App, args: Settings) -> Result<ToolResult> {

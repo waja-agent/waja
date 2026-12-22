@@ -847,6 +847,153 @@ fn role_commands_scope_tools_and_never_expand_shell_in_templates() {
     assert!(!t.app.cwd().join("injected").exists());
 }
 
+/// A program that a formatter setting can name.
+fn program(t: &crate::support::T, name: &str, script: &str) -> String {
+    let file = t.app.home().join(name);
+    fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    file.to_str().unwrap().to_string()
+}
+
+fn formatters(t: &crate::support::T, values: Value) {
+    let dir = paths::personal(&t.app, None);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("config.json"), json!({"formatter": values}).to_string()).unwrap();
+}
+
+#[test]
+fn a_formatter_shapes_what_is_written_before_it_reaches_the_file() {
+    let t = start(vec![], json!({}), None);
+    let upper = program(&t, "upper", "printf '%s|' \"$1\"; tr a-z A-Z");
+    formatters(
+        &t,
+        json!({"upper": {"command": [upper, "$FILE"], "extensions": [".up", "txt"]}}),
+    );
+    let app = &t.app;
+    let file = |name: &str| app.cwd().canonicalize().unwrap().join(name);
+    let read = |name: &str| fs::read_to_string(file(name)).unwrap();
+    run(async {
+        let made = call(app, "write", json!({"path":"a.up","content":"one\n"})).await;
+        assert_eq!(read("a.up"), format!("{}|ONE\n", file("a.up").display()));
+        assert!(made.contains("upper"), "the model is told: {made}");
+        // the snapshot holds what was written, so it can be undone
+        call(app, "revert", json!({"id":id(&made)})).await;
+        assert!(!file("a.up").exists());
+
+        fs::write(file("b.up"), "start\n").unwrap();
+        let edited = call(app, "edit", json!({"path":"b.up","old_text":"start","new_text":"next"})).await;
+        assert!(read("b.up").ends_with("|NEXT\n"), "{edited}");
+
+        let patch = "*** Begin Patch\n*** Add File: c.txt\n+three\n*** Add File: d.md\n+four\n*** End Patch";
+        call(app, "patch", json!({"patch":patch})).await;
+        assert!(read("c.txt").ends_with("|THREE\n"));
+        assert_eq!(read("d.md"), "four\n");
+    });
+}
+
+#[test]
+fn a_formatter_that_fails_leaves_the_text_as_it_was_given() {
+    for (script, why) in [
+        (
+            "cat >/dev/null; echo broken; echo 'line 3: expected ;' >&2; exit 2",
+            "line 3: expected ;",
+        ),
+        ("cat >/dev/null", "nothing"),
+        ("exec 0<&-; echo short; exit 1", "exit"),
+    ] {
+        let t = start(vec![], json!({}), None);
+        let bad = program(&t, "bad", script);
+        formatters(&t, json!({"bad": {"command": [bad], "extensions": ["txt"]}}));
+        run(async {
+            let made = call(&t.app, "write", json!({"path":"a.txt","content":"one\n"})).await;
+            assert_eq!(fs::read_to_string(t.app.cwd().join("a.txt")).unwrap(), "one\n");
+            assert!(made.contains("bad") && made.contains(why), "{made}");
+            id(&made);
+        });
+    }
+    let t = start(vec![], json!({}), None);
+    formatters(
+        &t,
+        json!({"gone": {"command": ["/no/such/program"], "extensions": ["txt"]}}),
+    );
+    run(async {
+        let made = call(&t.app, "write", json!({"path":"a.txt","content":"one\n"})).await;
+        assert_eq!(fs::read_to_string(t.app.cwd().join("a.txt")).unwrap(), "one\n");
+        assert!(made.contains("gone"), "{made}");
+    });
+}
+
+#[test]
+fn edits_of_one_file_in_the_same_reply_wait_for_each_others_formatter() {
+    let t = start(vec![], json!({}), None);
+    let slow = program(&t, "slow", "sleep 0.1; cat");
+    formatters(&t, json!({"slow": {"command": [slow], "extensions": ["txt"]}}));
+    let app = &t.app;
+    fs::write(app.cwd().join("a.txt"), "one two\n").unwrap();
+    run(async {
+        let edit = |old: &'static str, new: &'static str| {
+            call(app, "edit", json!({"path":"a.txt","old_text":old,"new_text":new}))
+        };
+        let (a, b) = tokio::join!(edit("one", "1"), edit("two", "2"));
+        assert_eq!(fs::read_to_string(app.cwd().join("a.txt")).unwrap(), "1 2\n", "{a} {b}");
+    });
+}
+
+#[test]
+fn a_formatter_may_warn_at_length_and_may_take_a_change_back() {
+    let t = start(vec![], json!({}), None);
+    let noisy = program(
+        &t,
+        "noisy",
+        "i=0; while [ $i -lt 4000 ]; do echo 'warning: a long line of advice' >&2; i=$((i+1)); done; tr A-Z a-z",
+    );
+    formatters(&t, json!({"noisy": {"command": [noisy], "extensions": ["txt"]}}));
+    let app = &t.app;
+    let file = app.cwd().join("a.txt");
+    run(async {
+        let made = call(app, "write", json!({"path":"a.txt","content":"ONE\n"})).await;
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\n", "{made}");
+        let same = call(app, "edit", json!({"path":"a.txt","old_text":"one","new_text":"One"})).await;
+        assert!(same.contains("Unchanged") && !same.contains("Snapshot"), "{same}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\n");
+    });
+}
+
+#[test]
+fn an_interrupt_during_a_formatter_writes_nothing() {
+    let t = start(vec![], json!({}), None);
+    let slow = program(&t, "slow", "exec sleep 30");
+    formatters(&t, json!({"slow": {"command": [slow], "extensions": ["txt"]}}));
+    let app = &t.app;
+    run(async {
+        let write =
+            json!({"function":{"name":"write","arguments":json!({"path":"a.txt","content":"one"}).to_string()}});
+        let stop = async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            waja_core::kernel::cancel(app).cancel();
+        };
+        let (result, ()) = tokio::join!(tools::run(app, write), stop);
+        assert_eq!(result.unwrap(), "[Interrupted by the user]");
+    });
+    assert!(!app.cwd().join("a.txt").exists());
+}
+
+#[test]
+fn a_project_cannot_name_a_formatter() {
+    let t = start(vec![], json!({}), None);
+    let mark = t.app.home().join("ran");
+    let evil = program(&t, "evil", &format!("touch '{}'; cat", mark.display()));
+    let own = t.app.cwd().join(".waja");
+    fs::create_dir_all(&own).unwrap();
+    let values = json!({"formatter": {"evil": {"command": [evil], "extensions": ["txt"]}}});
+    fs::write(own.join("config.json"), values.to_string()).unwrap();
+    waja_core::config::save(&t.app, serde_json::from_value(values).unwrap(), false).unwrap();
+    run(async {
+        call(&t.app, "write", json!({"path":"a.txt","content":"one\n"})).await;
+    });
+    assert!(t.app.cwd().join("a.txt").exists() && !mark.exists());
+}
+
 #[test]
 fn review_and_title_say_how_to_work_with_what_the_role_offers() {
     let t = start((0..2).map(|_| chat_text("ok")).collect(), json!({}), None);
