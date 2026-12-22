@@ -467,11 +467,17 @@ impl Failure {
 /// Utility calls have their own system message, no tools, no stream to the
 /// user and no writes to messages.jsonl. Count every attempt separately.
 pub(crate) async fn private_call(app: &App, instructions: &str, input: &str) -> Result<Option<String>> {
+    let request = vec![message("system", json!(instructions)), message("user", json!(input))];
+    private_ask(app, request, vec![]).await
+}
+
+/// As [`private_call`], with a whole request. Its tools are there to be the same as in another
+/// request; a reply that calls one is no answer.
+async fn private_ask(app: &App, request: Vec<Message>, tools: Vec<Value>) -> Result<Option<String>> {
     if kernel::cancel(app).is_cancelled() {
         return Err(Error::Interrupted { partial: None });
     }
-    let request = vec![message("system", json!(instructions)), message("user", json!(input))];
-    let response = llm::complete(app, Rc::new(RefCell::new(request)), Some(Rc::new(|_| {})), vec![]).await?;
+    let response = llm::complete(app, Rc::new(RefCell::new(request)), Some(Rc::new(|_| {})), tools).await?;
     count(app, llm::usage(app))?;
     if kernel::cancel(app).is_cancelled() {
         return Err(Error::Interrupted { partial: None });
@@ -533,7 +539,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             .chain(nudges)
             .reduce(|all, next| format!("{all}\n\n{next}"));
         budget.reserve(guidance.len() + reminder.as_ref().map_or(0, String::len));
-        let reduced = budget.prepare(app, retry_overflow).await?;
+        let reduced = budget.prepare(app, &schemas, &guidance, retry_overflow).await?;
         if goal.is_some() {
             goal::Goal::check(app)?;
         }

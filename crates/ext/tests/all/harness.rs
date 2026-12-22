@@ -1,7 +1,7 @@
 use crate::support::{self, start};
 use serde_json::{Value, json};
 use std::{fs, rc::Rc};
-use waja_ai_replay::{CassetteTransport, Reply, chat_text, script, sse, status};
+use waja_ai_replay::{CassetteTransport, Reply, chat_text, chat_tool_calls, script, sse, status};
 use waja_core::{commands, config, testing::run};
 use waja_ext::{agent, chat, llm};
 
@@ -99,6 +99,102 @@ fn a_background_draft_cut_at_the_output_limit_is_not_used() {
         let last = sent[3].body.as_ref().unwrap()["messages"].to_string();
         assert!(last.contains("### Completed") && !last.contains("half a fa"), "{last}");
     });
+}
+
+/// A reply whose provider had this much of the request in its cache.
+fn answered(text: &str, prompt: u64, cached: u64) -> Reply {
+    sse(&[
+        json!({"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]}),
+        json!({"choices": [], "usage": {"prompt_tokens": prompt, "completion_tokens": 5,
+            "prompt_tokens_details": {"cached_tokens": cached}}}),
+    ])
+}
+
+/// The messages and the tools of a request.
+fn asked(model: &CassetteTransport, index: usize) -> (Vec<Value>, Value) {
+    let body = model.requests()[index].body.clone().unwrap();
+    (body["messages"].as_array().unwrap().clone(), body["tools"].clone())
+}
+
+/// A chat with one long exchange that the provider answered, and then `/compact`.
+fn compacted(replies: Vec<Reply>) -> (support::T, String) {
+    let t = start(replies, json!({"context_window": 64000}), None);
+    run(async {
+        chat::new(&t.app, "").unwrap();
+        chat::save(&t.app).unwrap();
+        agent::turn(&t.app, &"original request ".repeat(400)).await.unwrap();
+        commands::run(&t.app, "/compact").await.unwrap();
+    });
+    let file = chat::folder(&t.app, "").unwrap().join("context-summary.json");
+    let saved = fs::read_to_string(file).unwrap();
+    (t, saved)
+}
+
+#[test]
+fn a_summary_goes_behind_the_request_that_the_provider_has_cached() {
+    let (t, saved) = compacted(vec![answered("ok", 3000, 2500), chat_text(SUMMARY)]);
+    assert!(saved.contains("## Important Context"));
+    assert_eq!(t.model.requests().len(), 2);
+    let ((before, tools), (now, same)) = (asked(&t.model, 0), asked(&t.model, 1));
+    assert_eq!(now[..before.len()], before[..]);
+    assert!(tools.is_array() && tools == same);
+    assert_eq!(now.len(), before.len() + 2);
+    assert_eq!(now[before.len()]["content"], "ok");
+    let last = now.last().unwrap();
+    assert_eq!(last["role"], "user");
+    assert!(
+        last["content"].as_str().unwrap().contains("## Relevant Files"),
+        "{last}"
+    );
+}
+
+#[test]
+fn a_provider_that_caches_nothing_gets_the_shorter_text_to_summarize() {
+    let (t, _) = compacted(vec![answered("ok", 3000, 0), chat_text(SUMMARY)]);
+    let (now, tools) = asked(&t.model, 1);
+    assert_eq!((now.len(), tools), (2, Value::Null));
+}
+
+#[test]
+fn a_cached_request_that_brings_no_summary_falls_back_to_the_text() {
+    for wrong in [
+        chat_tool_calls(&[("c1", "read", "{}")]),
+        chat_text("I went on with the task"),
+        cut_summary(),
+        status(400, "no"),
+    ] {
+        let (t, saved) = compacted(vec![answered("ok", 3000, 2500), wrong, chat_text(SUMMARY)]);
+        assert!(saved.contains("## Important Context") && !saved.contains("half a fa"));
+        assert_eq!(t.model.requests().len(), 3);
+        assert_eq!(asked(&t.model, 2).1, Value::Null);
+    }
+}
+
+#[test]
+fn an_automatic_summary_reuses_the_cache_and_leaves_out_what_stays() {
+    let t = start(
+        vec![answered("ok", 7000, 6500), chat_text(SUMMARY), chat_text("done")],
+        json!({"context_window": 9600, "code_mode": {"full": true}}),
+        None,
+    );
+    run(async {
+        let app = &t.app;
+        chat::new(app, "").unwrap();
+        chat::save(app).unwrap();
+        history(app);
+        agent::turn(app, "one").await.unwrap();
+        agent::turn(app, &format!("latest instruction {}", "xyz ".repeat(1300)))
+            .await
+            .unwrap();
+    });
+    assert_eq!(t.model.requests().len(), 3);
+    let ((before, tools), (now, same)) = (asked(&t.model, 0), asked(&t.model, 1));
+    let shared = now.len() - 1;
+    assert!(shared > 1 && now[..shared] == before[..shared], "{shared}");
+    assert_eq!(tools, same);
+    assert!(!json!(now).to_string().contains("latest instruction"));
+    let after = json!(asked(&t.model, 2).0).to_string();
+    assert!(after.contains("latest instruction") && !after.contains("old evidence"));
 }
 
 #[test]

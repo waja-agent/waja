@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,7 +16,7 @@ use waja_util::{Error, Result};
 
 use super::{catalog, jobs::Jobs};
 use super::{message, messages, role, sections, state, system_prompt};
-use crate::{chat, llm};
+use crate::{chat, llm, tools};
 
 const FILE: &str = "context-summary.json";
 const FALLBACK: u64 = 32_768;
@@ -25,6 +25,8 @@ const END: &str = "Context automatically compacted";
 const MANUAL_END: &str = "Context compacted";
 const UNCHANGED: &str = "Nothing to compact";
 const FAILED: &str = "Context compaction failed";
+/// How long a provider keeps what it cached of a request, at least.
+const CACHED: Duration = Duration::from_secs(5 * 60);
 
 pub fn status(s: &str) -> Option<Compaction> {
     match s {
@@ -80,6 +82,22 @@ struct Meter {
     messages: usize,
     tokens: u64,
     catalog: u64,
+    /// Whether the provider took a part of the request from its cache, and when it answered.
+    cached: bool,
+    at: Instant,
+}
+
+impl Meter {
+    fn warm(&self) -> bool {
+        self.cached && self.at.elapsed() < CACHED
+    }
+}
+
+/// The request of the next step up to where a summary ends. The provider has most of it in its
+/// cache, so a summary asked for behind it costs less than one of the same text sent anew.
+struct Replay {
+    rows: Vec<Message>,
+    tools: Vec<Value>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -176,6 +194,13 @@ impl Checkpoint {
 
 pub(super) fn jobs(app: &App) -> Jobs {
     Jobs::current(app, active(app).as_ref().map(|c| &c.jobs))
+}
+
+/// The provider and the model that have the last request in their cache.
+fn warm(app: &App) -> Option<(String, String)> {
+    let memory = app.state::<Memory>();
+    let meter = memory.meter.borrow();
+    meter.as_ref().filter(|m| m.warm()).map(|m| m.identity.clone())
 }
 
 /// Only the provider view gets per-request guidance, never the transcript
@@ -389,11 +414,17 @@ impl Budget {
 
     pub(super) fn observe(&self, app: &App, usage: &config::Settings) {
         let input = usage.get("prompt_tokens").and_then(Value::as_u64).filter(|n| *n > 0);
-        app.state::<Memory>().meter.replace(input.map(|tokens| Meter {
-            identity: self.identity.clone(),
-            catalog: self.catalog,
-            tokens,
-            messages: messages(app).borrow().len(),
+        app.state::<Memory>().meter.replace(input.map(|tokens| {
+            Meter {
+                identity: self.identity.clone(),
+                catalog: self.catalog,
+                tokens,
+                cached: usage
+                    .get("prompt_tokens_details")
+                    .is_some_and(|d| d["cached_tokens"].as_u64().unwrap_or_default() > 0),
+                at: Instant::now(),
+                messages: messages(app).borrow().len(),
+            }
         }));
     }
 
@@ -503,7 +534,14 @@ impl Budget {
 
     /// Only a draft is produced in the background. The foreground is the sole
     /// writer of checkpoint files and always refreshes jobs and instructions.
-    fn precompute(&self, app: &App, previous: Option<&Checkpoint>, used: u64) -> Result<()> {
+    fn precompute(
+        &self,
+        app: &App,
+        tools: &[Value],
+        guidance: &str,
+        previous: Option<&Checkpoint>,
+        used: u64,
+    ) -> Result<()> {
         let memory = app.state::<Memory>();
         if !self.near_limit(used.saturating_add(used / 4)) || memory.failures.get() >= 2 {
             return Ok(());
@@ -523,6 +561,7 @@ impl Budget {
             )
         };
         let instructions = config::prompt(app, "compaction")?;
+        let replay = self.replay(app, tools, guidance, previous, cut);
         let (mut tx, receiver) = tokio::sync::oneshot::channel();
         memory.pending.replace(Some(Draft {
             identity: self.identity.clone(),
@@ -541,7 +580,12 @@ impl Budget {
                 }
                 let work = llm::BACKGROUND.scope(
                     Default::default(),
-                    SUMMARIZING.scope((), draft(&owner, &instructions, &input)),
+                    SUMMARIZING.scope((), async {
+                        if let Some(text) = redraft(&owner, &instructions, replay).await? {
+                            return Ok(Some((text, true)));
+                        }
+                        draft(&owner, &instructions, &input).await
+                    }),
                 );
                 tokio::select! {
                     biased;
@@ -557,7 +601,41 @@ impl Budget {
         Ok(())
     }
 
-    pub(super) async fn prepare(&self, app: &App, forced: bool) -> Result<bool> {
+    /// Nothing when the provider is not known to have the request in its cache, or when a summary
+    /// would not fit behind it.
+    fn replay(
+        &self,
+        app: &App,
+        tools: &[Value],
+        guidance: &str,
+        previous: Option<&Checkpoint>,
+        cut: usize,
+    ) -> Option<Replay> {
+        let all = messages(app);
+        let kept = all.borrow().len() - cut;
+        if !warm(app).is_some_and(|identity| identity == self.identity) {
+            return None;
+        }
+        let rows = all.borrow();
+        let sent = self
+            .used(app, &rows, previous)
+            .saturating_sub(rows[cut..].iter().map(size).sum());
+        drop(rows);
+        if sent.saturating_add(self.limit / 10) > self.limit {
+            return None;
+        }
+        let mut rows = prompt(app, tools, guidance);
+        rows.truncate(rows.len().checked_sub(kept)?);
+        catalog::project(app, self.snapshot.as_ref(), &self.identity, &mut rows, true);
+        super::media::filter(&mut rows, &self.caps);
+        Some(Replay {
+            rows,
+            tools: tools.to_vec(),
+        })
+    }
+
+    /// `tools` and `guidance` are those of the request that comes next.
+    pub(super) async fn prepare(&self, app: &App, tools: &[Value], guidance: &str, forced: bool) -> Result<bool> {
         let memory = app.state::<Memory>();
         // Rebuild current system instructions after a resume, never from a model summary.
         if let Some(mut c) = active(app).filter(|c| c.system.is_empty()) {
@@ -613,22 +691,31 @@ impl Budget {
         }
         if !near {
             if background {
-                let _ = self.precompute(app, saved.as_deref(), used);
+                let _ = self.precompute(app, tools, guidance, saved.as_deref(), used);
             }
             return Ok(false);
         }
         let Some(cut) = self.cut(&all.borrow(), from, forced) else {
             return Ok(false);
         };
-        self.run(app, saved.as_deref(), cut, false).await
+        // a request that was too long would be so again
+        let replay = (!forced).then(|| self.replay(app, tools, guidance, saved.as_deref(), cut));
+        self.run(app, saved.as_deref(), cut, false, replay.flatten()).await
     }
 
-    async fn run(&self, app: &App, previous: Option<&Checkpoint>, cut: usize, manual: bool) -> Result<bool> {
+    async fn run(
+        &self,
+        app: &App,
+        previous: Option<&Checkpoint>,
+        cut: usize,
+        manual: bool,
+        replay: Option<Replay>,
+    ) -> Result<bool> {
         if kernel::cancel(app).is_cancelled() {
             return Err(Error::Interrupted { partial: None });
         }
         state(app, START)?;
-        let result = self.summarize(app, previous, cut, manual).await;
+        let result = self.summarize(app, previous, cut, manual, replay).await;
         state(
             app,
             match result {
@@ -641,11 +728,21 @@ impl Budget {
         result
     }
 
-    async fn summarize(&self, app: &App, previous: Option<&Checkpoint>, cut: usize, manual: bool) -> Result<bool> {
+    async fn summarize(
+        &self,
+        app: &App,
+        previous: Option<&Checkpoint>,
+        cut: usize,
+        manual: bool,
+        replay: Option<Replay>,
+    ) -> Result<bool> {
         let all = messages(app);
         let from = previous.map_or(1, |c| c.cut);
         let input = log_text(&all.borrow()[from..cut], previous, self.limit);
         let mut instructions = config::prompt(app, "compaction")?;
+        if let Some(summary) = SUMMARIZING.scope((), redraft(app, &instructions, replay)).await? {
+            return self.commit(app, previous, cut, manual, summary);
+        }
         let mut summary = String::new();
         for attempt in 0..2 {
             let response = SUMMARIZING.scope((), draft(app, &instructions, &input)).await?;
@@ -745,8 +842,31 @@ pub async fn manual(app: &App) -> Result<()> {
     let Some(cut) = end else {
         return state(app, UNCHANGED);
     };
-    let budget = Budget::new(app, &mut Vec::new()).await;
-    budget.run(app, saved.as_deref(), cut, true).await.map(|_| ())
+    // only a request that goes out again needs them
+    let mut tools = if warm(app).is_some() {
+        tools::schemas(app)?
+    } else {
+        Vec::new()
+    };
+    let budget = Budget::new(app, &mut tools).await;
+    let guidance = budget.guidance(app, &tools)?;
+    let replay = budget.replay(app, &tools, &guidance, saved.as_deref(), cut);
+    budget.run(app, saved.as_deref(), cut, true, replay).await.map(|_| ())
+}
+
+/// A whole summary asked for behind a request that the provider has cached. Nothing when it did not
+/// come of it: the text of the conversation is sent then.
+async fn redraft(app: &App, instructions: &str, replay: Option<Replay>) -> Result<Option<String>> {
+    let Some(Replay { mut rows, tools }) = replay else {
+        return Ok(None);
+    };
+    let ask = format!("[system] The conversation above is the one to summarize. Do not go on with it.\n{instructions}");
+    rows.push(message("user", json!(ask)));
+    match super::private_ask(app, rows, tools).await {
+        Ok(text) => Ok(text.filter(|text| structured(text) && !llm::truncated(app))),
+        Err(Error::Runtime(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// A summary by the model, and whether it is whole: every heading is there and the provider did
@@ -870,6 +990,20 @@ mod tests {
             snapshot: None,
             hidden: vec![],
         }
+    }
+
+    #[test]
+    fn a_cached_request_counts_only_while_the_provider_keeps_it() {
+        let meter = |cached, age| Meter {
+            identity: Default::default(),
+            messages: 0,
+            tokens: 0,
+            catalog: 0,
+            cached,
+            at: Instant::now().checked_sub(Duration::from_secs(age)).unwrap(),
+        };
+        assert!(meter(true, 0).warm() && meter(true, 290).warm());
+        assert!(!meter(true, 301).warm() && !meter(false, 0).warm());
     }
 
     #[test]
