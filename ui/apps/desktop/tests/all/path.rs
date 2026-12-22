@@ -47,8 +47,13 @@ fn the_programs_of_the_app_get_a_language_and_no_secret() {
         assert!(language.next().is_none(), "and only one");
         value
     };
-    assert_eq!(language(&[("HOME", "/home/me")]), "en_US.UTF-8");
-    assert_eq!(language(&[("LANG", "")]), "en_US.UTF-8");
+    let own = if cfg!(target_os = "macos") {
+        "en_US.UTF-8"
+    } else {
+        "C.UTF-8"
+    };
+    assert_eq!(language(&[("HOME", "/home/me")]), own);
+    assert_eq!(language(&[("LANG", "")]), own);
     assert_eq!(
         language(&[("LANG", "th_TH.UTF-8")]),
         "th_TH.UTF-8",

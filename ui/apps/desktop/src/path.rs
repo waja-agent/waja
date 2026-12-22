@@ -36,8 +36,12 @@ pub fn program(app: &Path, named: Option<PathBuf>) -> PathBuf {
 /// What a program of the app gets of the environment, beside `PATH`. The rest may hold secrets.
 const NAMES: [&str; 7] = ["HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "WAJA_HOME"];
 /// The language of programs when the app has none, as when it was started from Finder. Without one they
-/// know no letters but the English ones.
-const LANGUAGE: &str = "en_US.UTF-8";
+/// know no letters but the English ones. Every Mac has the first; a Linux may have none but the second.
+const LANGUAGE: &str = if cfg!(target_os = "macos") {
+    "en_US.UTF-8"
+} else {
+    "C.UTF-8"
+};
 
 /// The environment of the programs of the app, as far as `of` tells it, but for `PATH`.
 pub fn children(of: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
