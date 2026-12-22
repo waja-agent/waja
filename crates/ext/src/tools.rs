@@ -28,6 +28,7 @@ mod repair;
 pub(crate) mod schema;
 mod sessions;
 mod snapshot;
+pub(crate) mod todo;
 pub(crate) use execute::EXECUTE_STEP;
 pub(crate) use snapshot::{FILE_TURN, describe_revert};
 pub(crate) mod store;
@@ -188,6 +189,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
                     "mcp" | "websearch" => !worker && integrations::available(app, &tool.name)?,
                     "session" => !worker && mailbox::enabled(app)?,
                     "wait" => !pending.is_empty(),
+                    "todo" => todo::enabled(app)?,
                     _ => true,
                 } {
                     continue;
@@ -245,6 +247,10 @@ fn setup(setup: &mut Setup) -> Result<()> {
             "session_search" => "query",
             "session_read" => "chat_id",
             "patch" | "execute" => "",
+            "todo" => {
+                call.result = todo::title(args).or(Some(name.clone()));
+                return Ok(());
+            }
             _ => return Ok(()),
         };
         let detail = args.get(key).and_then(Value::as_str).unwrap_or("");
@@ -385,6 +391,13 @@ fn builtins() -> Vec<Tool> {
             json!({"path":s,"staged":{"type":"boolean"}}),
             &[],
             |app, args| Box::pin(files::review(app, args)),
+        ),
+        tool(
+            "todo",
+            "Show the user your plan for this task. Send the whole list each time, it replaces the last one. An empty list clears it.",
+            json!({"items":{"type":"array","maxItems":50,"items":{"type":"object","properties":{"text":{"type":"string","description":"The step in a few words"},"status":{"type":"string","enum":["pending","in_progress","completed","cancelled"]}},"required":["text","status"],"additionalProperties":false}}}),
+            &["items"],
+            |app, args| Box::pin(async move { todo::run(app, &args) }),
         ),
         tool(
             "session",

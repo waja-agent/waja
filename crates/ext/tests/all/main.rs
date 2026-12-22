@@ -17,6 +17,7 @@ mod skills;
 mod steer;
 mod support;
 mod terminal;
+mod todo;
 mod tools;
 mod tooltext;
 mod tree;

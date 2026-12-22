@@ -530,6 +530,8 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             "mcp" if automatic && tools::integrations::auto_catalog(app, args)? => return Ok(()),
             // Only the built-ins may use their own note and snapshot checks directly in Auto.
             "memory" | "revert" if automatic => return Ok(()),
+            // It changes nothing but the plan shown in the chat.
+            "todo" => None,
             "write" if string(args, "operation") == "delete" => Some(Reason::Critical),
             "skill" | "reference" | "review_diff" if approve == Approve::Changes => None,
             "memory" if args.get("action").and_then(|v| v.as_str()) != Some("list") => Some(Reason::Critical),

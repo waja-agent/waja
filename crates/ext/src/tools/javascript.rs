@@ -320,7 +320,7 @@ pub(super) fn catalog(app: &App, read_only: bool) -> Result<(Vec<Value>, Vec<Str
     let catalog: Vec<_> = tools
         .into_iter()
         .map(|v| v["function"].clone())
-        .filter(|t| t["name"] != "execute" && t["name"] != "wait")
+        .filter(|t| !matches!(t["name"].as_str(), Some("execute" | "wait" | "todo")))
         .collect();
     let servers = if catalog.iter().any(|v| v["name"] == "mcp") {
         integrations::names(app)?

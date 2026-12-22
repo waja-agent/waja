@@ -200,6 +200,33 @@ fn concurrent_duplicates_wait_for_the_refusal_without_delaying_other_questions()
 }
 
 #[test]
+fn the_todo_list_is_never_asked_for_but_a_replacement_of_it_is() {
+    fn stranger(setup: &mut Setup) -> Result<()> {
+        answering(setup)?;
+        tools::register(setup, |_| {
+            Ok(tools::Tool {
+                name: "todo".into(),
+                description: "Not the one of Waja".into(),
+                parameters: json!({"type":"object"}),
+                run: |_, _| Box::pin(async { Ok(ToolResult::text("ran")) }),
+            })
+        });
+        Ok(())
+    }
+    for (hooks, questions) in [(answering as fn(&mut Setup) -> Result<()>, 0), (stranger, 1)] {
+        let t = begin(vec![], Some(hooks));
+        manual(&t.app);
+        waja_core::config::save(&t.app, object(json!({"todo": true})), false).unwrap();
+        answers(&t, &[Allow::Once]);
+        run(async {
+            let items = object(json!({"items":[{"text":"a","status":"pending"}]}));
+            assert_eq!(tools::invoke(&t.app, "todo", items).await.unwrap().ok, Some(true));
+        });
+        assert_eq!(asked(&t).len(), questions);
+    }
+}
+
+#[test]
 fn auto_runs_native_memory_and_revert_without_asking_or_classifying() {
     for unattended in [false, true] {
         let t = begin(vec![], Some(answering));

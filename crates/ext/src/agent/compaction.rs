@@ -111,6 +111,9 @@ struct Checkpoint {
     manual: Vec<usize>,
     #[serde(default, skip_serializing_if = "Jobs::empty")]
     jobs: Jobs,
+    /// The plan as it stood. Later changes of it are among the messages that follow.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    todo: String,
     #[serde(skip)]
     system: String,
 }
@@ -224,6 +227,13 @@ fn prompt(app: &App, tools: &[Value], guidance: &str) -> Vec<Message> {
     {
         projected.insert(2, message("user", json!(note)));
     }
+    if let Some(checkpoint) = saved.filter(|c| !c.todo.is_empty()) {
+        let note = format!(
+            "[system] Your todo list when the earlier conversation was summarized. A later todo call replaces it.\n{}",
+            checkpoint.todo
+        );
+        projected.insert(2, message("user", json!(note)));
+    }
     projected
 }
 
@@ -294,7 +304,7 @@ impl Budget {
                 && let Ok(current) = catalog::Snapshot::load(app)
             {
                 tools.retain_mut(|t| match t["function"]["name"].as_str() {
-                    Some("execute" | "wait") => true,
+                    Some("execute" | "wait" | "todo") => true,
                     Some("mcp") if !current.direct.is_empty() => {
                         t["function"]["parameters"]["properties"]["server"]["enum"] = json!(current.direct);
                         true
@@ -791,6 +801,7 @@ impl Budget {
             marks,
             manual: requested,
             jobs: Jobs::current(app, previous.map(|c| &c.jobs)),
+            todo: tools::todo::current(app),
         };
         let previous_size = previous.map_or(0, |p| size(&recap(&p.summary)));
         let removed = previous_size

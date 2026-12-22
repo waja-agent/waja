@@ -350,6 +350,9 @@ pub(super) fn tool_guidance(app: &App, tools: &[Value]) -> String {
     if has("memory") && has("revert") && crate::gate::auto_notes(app) {
         text.push_str("\nUse memory and revert without asking for confirmation for requested changes. Preview a whole turn before restoring it.");
     }
+    if has("todo") {
+        text.push_str("\nUse todo for a task of 3 or more steps, for several tasks at once, or when asked for a plan. Skip it for a single simple step or a question. Set a step to in_progress when you start it and to completed as soon as it is really done. Call it only when the list changes, together with the next step's call.");
+    }
     if has("terminal") {
         text.push_str(
             "\nRun independent terminal calls in distinct sessions. If a session number was requested, pass that exact integer in session, including for background commands. Check each result before dependent work.",
