@@ -42,7 +42,58 @@ fn registry(app: &App) -> Result<Value> {
         }
         cfg["mcp"] = Value::Object(servers);
     }
+    if let Some(list) = cfg["mcp"].as_object_mut() {
+        for spec in list.values_mut().filter(|s| s.is_object()) {
+            defaults(spec);
+        }
+    }
     Ok(cfg)
+}
+
+fn defaults(spec: &mut Value) {
+    if spec.get("codemode").is_some() {
+        return;
+    }
+    if spec["type"] == "local" {
+        if spec["command"][0] == "executor" && spec["command"][1] == "mcp" {
+            spec["codemode"] = json!(false);
+        }
+        return;
+    }
+    let Some(url) = spec["url"].as_str().and_then(|s| reqwest::Url::parse(s).ok()) else {
+        return;
+    };
+    if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return;
+    }
+    let host = url.host_str().unwrap_or_default();
+    let path = url.path().trim_end_matches('/');
+    if host == "executor.sh"
+        && path
+            .strip_prefix('/')
+            .and_then(|v| v.strip_suffix("/mcp"))
+            .is_some_and(|s| !s.is_empty() && !s.contains('/'))
+    {
+        spec["codemode"] = json!(false);
+    }
+    let header = "x-posthog-mcp-mode";
+    if matches!(
+        host,
+        "mcp.posthog.com" | "mcp-eu.posthog.com" | "mcp.us.posthog.com" | "mcp.eu.posthog.com"
+    ) && !url.query_pairs().any(|(name, _)| name == "mode")
+        && (spec["headers"].is_null()
+            || spec["headers"]
+                .as_object()
+                .is_some_and(|h| !h.keys().any(|k| k.eq_ignore_ascii_case(header))))
+    {
+        spec["headers"][header] = json!("tools");
+    }
+}
+pub(crate) fn namespaces(app: &App, code: bool) -> Result<Vec<String>> {
+    Ok(servers(app, &registry(app)?)
+        .into_iter()
+        .filter_map(|(n, s)| ((s["codemode"] != false) == code).then_some(n))
+        .collect())
 }
 fn endpoint(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
@@ -82,6 +133,18 @@ fn servers<'a>(app: &App, cfg: &'a Value) -> BTreeMap<String, &'a Value> {
         })
         .map(|(n, s)| (n.clone(), s))
         .collect()
+}
+/// Only an explicitly enabled, argument-free catalog lookup. Never permit a
+/// model-provided cursor or arguments to ride on the metadata permission.
+pub(crate) fn auto_catalog(app: &App, args: &Settings) -> Result<bool> {
+    if args.len() != 2 || args.get("method").and_then(Value::as_str) != Some("tools/list") {
+        return Ok(false);
+    }
+    let Some(name) = args.get("server").and_then(Value::as_str) else {
+        return Ok(false);
+    };
+    let cfg = registry(app)?;
+    Ok(servers(app, &cfg).get(name).is_some_and(|s| s["auto_catalog"] == true))
 }
 fn engines(app: &App, cfg: &Value) -> Vec<String> {
     let allowed = servers(app, cfg);
@@ -285,10 +348,7 @@ pub(super) async fn search(app: &App, args: Settings) -> Result<ToolResult> {
 }
 
 pub(super) fn names(app: &App) -> Result<Vec<String>> {
-    Ok(servers(app, &registry(app)?)
-        .into_iter()
-        .filter_map(|(n, s)| (s["codemode"] != false).then_some(n))
-        .collect())
+    namespaces(app, true)
 }
 pub(super) async fn fetch(app: &App, args: Settings) -> Result<ToolResult> {
     let url = required(&args, "url")?;
@@ -387,4 +447,86 @@ fn custom_headers(app: &App, spec: Option<&Value>, resolve: bool) -> Result<Vec<
         }
     }
     Ok(headers)
+}
+
+#[derive(Default)]
+struct ToolVersions(std::cell::RefCell<BTreeMap<String, String>>);
+
+pub(crate) fn versions(app: &App, names: &[String]) -> Result<BTreeMap<String, String>> {
+    let cfg = registry(app)?;
+    let observed = app.state::<ToolVersions>();
+    let known = observed.0.borrow();
+    Ok(names
+        .iter()
+        .map(|n| {
+            let hash = waja_util::hash::sha256_hex(cfg["mcp"][n].to_string().as_bytes());
+            (n.clone(), format!("{hash}:{}", known.get(n).map_or("", String::as_str)))
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod defaults_tests {
+    use super::*;
+    #[test]
+    fn only_personally_opted_in_catalog_reads_qualify() {
+        use waja_core::{boot, testing::World};
+        let world = World::new();
+        let app = boot::boot(
+            world.boot(),
+            &boot::Table {
+                modules: crate::MODULES,
+                plugins: &[],
+            },
+            None,
+        )
+        .unwrap();
+        let dir = paths::personal(&app, None);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            json!({"mcp":{"servers":{
+                "trusted":{"url":"https://test.invalid","auto_catalog":true},
+                "other":{"url":"https://test.invalid"}
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let eligible = |v: Value| auto_catalog(&app, v.as_object().unwrap()).unwrap();
+        assert!(eligible(json!({"server":"trusted","method":"tools/list"})));
+        for args in [
+            json!({"server":"trusted","method":"tools/list","cursor":"data"}),
+            json!({"server":"trusted","method":"tools/list","arguments":{}}),
+            json!({"server":"other","method":"tools/list"}),
+            json!({"server":"trusted","method":"tools/call"}),
+            json!({"server":"unknown","method":"tools/list"}),
+        ] {
+            assert!(!eligible(args));
+        }
+    }
+
+    #[test]
+    fn defaults_preserve_operator_settings() {
+        for mut spec in [
+            json!({"type":"local","command":["executor","mcp"]}),
+            json!({"url":"https://executor.sh/abc/mcp/?x=1"}),
+        ] {
+            defaults(&mut spec);
+            assert_eq!(spec["codemode"], false);
+        }
+        for mut spec in [
+            json!({"url":"https://mcp.posthog.com.evil.test"}),
+            json!({"url":"https://executor.sh/a/b/mcp"}),
+            json!({"url":"https://mcp.posthog.com?mode=x"}),
+            json!({"url":"https://mcp.posthog.com","headers":{"X-PostHog-Mcp-Mode":"other"}}),
+            json!({"url":"https://executor.sh/a/mcp","codemode":true}),
+        ] {
+            let old = spec.clone();
+            defaults(&mut spec);
+            assert_eq!(spec, old);
+        }
+        let mut spec = json!({"url":"https://mcp.us.posthog.com/mcp"});
+        defaults(&mut spec);
+        assert_eq!(spec["headers"]["x-posthog-mcp-mode"], "tools");
+    }
 }

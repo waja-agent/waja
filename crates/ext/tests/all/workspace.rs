@@ -36,8 +36,22 @@ fn litellm_keeps_alias_and_receives_the_qwen4_profile() {
         }),
         None,
     );
+    let mut cassette = waja_ai_replay::script(
+        "GET",
+        "http://model.test/v1/model/info",
+        vec![waja_ai_replay::status(
+            200,
+            r#"{"data":[{"model_name":"agilis-1","model_info":{"supports_vision":true,"supports_function_calling":true}}]}"#,
+        )],
+    );
+    cassette
+        .interactions
+        .extend(waja_ai_replay::script("POST", crate::support::URL, vec![chat_text("ok")]).interactions);
+    let transport = std::rc::Rc::new(waja_ai_replay::CassetteTransport::new(cassette));
+    waja_ext::llm::set_transport(&t.app, transport.clone());
     run(answer(&t.app, "hello"));
-    let body = t.model.requests()[0].body.clone().unwrap();
+    transport.assert_exhausted();
+    let body = transport.requests()[1].body.clone().unwrap();
     assert_eq!(body["model"], "agilis-1");
     let terminal = body["tools"]
         .as_array()

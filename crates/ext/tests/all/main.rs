@@ -4,6 +4,7 @@ mod commands;
 mod context;
 mod cwd;
 mod gate;
+mod harness;
 mod header;
 mod input;
 mod litellm;

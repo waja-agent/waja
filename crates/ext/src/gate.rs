@@ -527,6 +527,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         match tool.as_str() {
             // A Code Mode envelope has no authority. Its children are gated individually.
             "execute" | "wait" => return Ok(()),
+            "mcp" if automatic && tools::integrations::auto_catalog(app, args)? => return Ok(()),
             // Only the built-ins may use their own note and snapshot checks directly in Auto.
             "memory" | "revert" if automatic => return Ok(()),
             "write" if string(args, "operation") == "delete" => Some(Reason::Critical),

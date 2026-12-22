@@ -675,3 +675,7 @@ async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<Str
     outcome.set(step.outcome());
     Ok(text)
 }
+
+pub(crate) fn script_catalog(app: &App) -> Result<(Vec<Value>, Vec<String>)> {
+    javascript::catalog(app, false)
+}

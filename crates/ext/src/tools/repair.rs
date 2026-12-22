@@ -50,6 +50,11 @@ pub(super) fn arguments(tool: &Tool, raw: &Value) -> Result<(Settings, bool)> {
     // (such as progress on delegate) can legitimately be absent at runtime.
     let native = super::builtin(tool);
     if !native && tool.name != "terminal" {
+        let mut input = Value::Object(args);
+        changed |= nested(&mut input, &tool.parameters);
+        let Value::Object(args) = input else {
+            return Err(Error::Runtime("Expected an argument object".into()));
+        };
         return Ok((args, changed));
     }
     let properties = &tool.parameters["properties"];
@@ -69,21 +74,8 @@ pub(super) fn arguments(tool: &Tool, raw: &Value) -> Result<(Settings, bool)> {
                 tool.name
             )));
         }
+        changed |= descend(&mut value, spec, &tool.parameters, 0);
         if let Some(kind) = spec["type"].as_str() {
-            if kind == "boolean"
-                && let Some(s) = value.as_str()
-                && let Ok(flag) = s.trim().to_ascii_lowercase().parse::<bool>()
-            {
-                value = flag.into();
-                changed = true;
-            }
-            if matches!(kind, "integer" | "array" | "object")
-                && let Some(s) = value.as_str()
-                && let Ok(v) = serde_json::from_str(s.trim())
-            {
-                value = v;
-                changed = true;
-            }
             let valid = match kind {
                 "string" => value.is_string(),
                 "integer" => value.is_i64(),
@@ -144,4 +136,118 @@ pub(super) fn arguments(tool: &Tool, raw: &Value) -> Result<(Settings, bool)> {
         ));
     }
     Ok((output, changed))
+}
+
+/// Repair only a single, determinate type. Validation remains the caller's
+/// responsibility. Never resolve external references or guess a union branch.
+pub(crate) fn nested(value: &mut Value, rule: &Value) -> bool {
+    descend(value, rule, rule, 0)
+}
+fn descend(v: &mut Value, spec: &Value, root: &Value, depth: u8) -> bool {
+    if depth > 6 || v.is_null() {
+        return false;
+    }
+    if let Some(r) = spec["$ref"].as_str() {
+        return r
+            .strip_prefix('#')
+            .filter(|p| p.starts_with('/'))
+            .and_then(|p| root.pointer(p))
+            .is_some_and(|s| descend(v, s, root, depth + 1));
+    }
+    if spec.get("allOf").is_some() {
+        return false;
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(branches) = spec[key].as_array() {
+            let mut choices = branches.iter().filter(|b| b["type"] != "null");
+            let Some(one) = choices.next() else { return false };
+            return choices.next().is_none() && descend(v, one, root, depth + 1);
+        }
+    }
+    let kind = if let Some(types) = spec["type"].as_array() {
+        let mut choices = types.iter().filter(|t| **t != "null");
+        let first = choices.next().and_then(Value::as_str);
+        if choices.next().is_some() {
+            return false;
+        }
+        first
+    } else {
+        spec["type"].as_str()
+    };
+    let mut changed = false;
+    if let Some(s) = v.as_str() {
+        let parsed = match kind {
+            Some("boolean") => s.trim().to_ascii_lowercase().parse::<bool>().ok().map(Value::Bool),
+            Some("integer" | "number" | "object" | "array") => {
+                serde_json::from_str::<Value>(s.trim()).ok().filter(|p| match kind {
+                    Some("integer") => p.is_i64() || p.is_u64(),
+                    Some("number") => p.is_number(),
+                    Some("array") => p.is_array(),
+                    _ => p.is_object(),
+                })
+            }
+            _ => None,
+        };
+        if let Some(parsed) = parsed {
+            *v = parsed;
+            changed = true;
+        }
+    }
+    match v {
+        Value::Object(map) => {
+            for (k, child) in map {
+                let rule = spec["properties"].get(k).or_else(|| {
+                    spec.get("additionalProperties")
+                        .filter(|v| v.is_object() && spec.get("patternProperties").is_none())
+                });
+                if let Some(rule) = rule {
+                    changed |= descend(child, rule, root, depth + 1);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for (i, child) in items.iter_mut().enumerate() {
+                let rule = spec["prefixItems"].get(i).or_else(|| {
+                    if spec["items"].is_array() {
+                        spec["items"].get(i).or_else(|| spec.get("additionalItems"))
+                    } else {
+                        spec.get("items")
+                    }
+                });
+                if let Some(rule) = rule {
+                    changed |= descend(child, rule, root, depth + 1);
+                }
+            }
+        }
+        _ => (),
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn nested_arrays_local_refs_and_maps() {
+        let schema = json!({"$defs":{"line":{"type":"array","prefixItems":[{"type":"integer"},{"type":"boolean"}]}},
+            "type":"object","additionalProperties":{"$ref":"#/$defs/line"}});
+        let mut v = json!({"a":"[\"1\",\"false\"]","b":["2","TRUE"]});
+        assert!(nested(&mut v, &schema));
+        assert_eq!(v, json!({"a":[1,false],"b":[2,true]}));
+        assert!(!nested(&mut v, &schema));
+        crate::tools::schema::check(&schema, Some(&v)).unwrap();
+    }
+    #[test]
+    fn ambiguous_or_recursive_rules_do_not_guess() {
+        for rule in [
+            json!({"oneOf":[{"type":"integer"},{"type":"boolean"}]}),
+            json!({"$defs":{"v":{"$ref":"#/$defs/v"}},"$ref":"#/$defs/v"}),
+            json!({"type":["string","integer"]}),
+        ] {
+            let mut v = json!("1");
+            assert!(!nested(&mut v, &rule));
+            assert_eq!(v, "1");
+        }
+    }
 }

@@ -4,9 +4,12 @@
 //! resumed chat goes on where it stopped. The conversation, what waits to join it and how deep
 //! the work on it is nested are state of the `App`.
 
+mod catalog;
 pub mod compaction;
 pub mod goal;
+mod inspect;
 pub mod jobs;
+mod media;
 pub(crate) mod profile;
 pub mod roles;
 mod structured;
@@ -86,6 +89,7 @@ struct State {
 }
 
 fn setup(setup: &mut Setup) -> Result<()> {
+    inspect::setup(setup);
     goal::setup(setup);
     jobs::setup(setup);
     roles::setup(setup);
@@ -534,7 +538,8 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
                 failure.keep(stream(&app, text));
             })
         };
-        let prompt = compaction::prompt(app, &schemas, &guidance, reminder.as_deref());
+        let (prompt, omitted) = budget.project(app, &schemas, &guidance, reminder.as_deref(), false);
+        inspect::remember(app, &budget, &prompt, &schemas, omitted);
         let asked = llm::complete(app, prompt, Some(sink), schemas).await;
         let asked = match failure.take() {
             Some(error) => Err(error),

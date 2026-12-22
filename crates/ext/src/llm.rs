@@ -22,6 +22,7 @@ use waja_util::id::random_fraction;
 use waja_util::{Error, Result};
 
 pub use crate::secrets::Secrets;
+pub(crate) mod discovery;
 use crate::tooltext::{self, Visible};
 
 /// Seconds since the first failure, and seconds between tries from then on.
@@ -186,13 +187,25 @@ struct State {
     presets: RefCell<Settings>,
     /// (provider, model) pairs that turned function calling down.
     without_tools: RefCell<BTreeSet<(String, String)>>,
-    /// Token counts the provider reported with the last reply.
+    windows: RefCell<BTreeMap<String, u64>>,
+}
+
+// A speculative summary may be decoding while the foreground reply arrives.
+// Retry state and accounting must follow the request that produced them.
+#[derive(Default)]
+pub(crate) struct ResponseState {
     usage: RefCell<Settings>,
     observation: RefCell<Option<Observation>>,
-    windows: RefCell<BTreeMap<String, u64>>,
-    /// Of the last request, when it failed with an HTTP status.
     status: Cell<Option<u16>>,
     retry_after: Cell<Option<Duration>>,
+}
+tokio::task_local! {
+    pub(crate) static BACKGROUND:Rc<ResponseState>;
+}
+fn response_state(app: &App) -> Rc<ResponseState> {
+    BACKGROUND
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| app.state::<ResponseState>())
 }
 
 impl Default for State {
@@ -203,11 +216,7 @@ impl Default for State {
             apis: RefCell::new(BTreeMap::from([("chat".to_string(), chat)])),
             presets: RefCell::default(),
             without_tools: RefCell::default(),
-            usage: RefCell::default(),
-            observation: RefCell::default(),
             windows: RefCell::default(),
-            status: Cell::default(),
-            retry_after: Cell::default(),
         }
     }
 }
@@ -357,7 +366,7 @@ pub async fn fetch(app: &App, provider: &Provider, path: &str, body: Option<Valu
         path: path.to_string(),
         body,
     };
-    let state = app.state::<State>();
+    let state = response_state(app);
     state.status.set(None);
     state.retry_after.set(None);
     let response = FETCH.call(app, args, |app, args| Box::pin(send(app, args))).await?;
@@ -366,7 +375,7 @@ pub async fn fetch(app: &App, provider: &Provider, path: &str, body: Option<Valu
 
 async fn send(app: &App, args: Fetch) -> Result<Option<HttpResponse>> {
     let Fetch { provider, path, body } = args;
-    let state = app.state::<State>();
+    let state = response_state(app);
     let mut headers = vec![
         ("Content-Type".to_string(), "application/json".to_string()),
         ("User-Agent".to_string(), format!("waja/{}", app.version())),
@@ -472,6 +481,9 @@ pub async fn models(app: &App, provider: &Provider) -> Result<Vec<String>> {
     MODELS
         .call(app, provider.clone(), |app, provider| {
             Box::pin(async move {
+                if discovery::enabled(&provider) {
+                    return discovery::refresh(app, &provider).await;
+                }
                 let response = fetch(app, &provider, "/models", None).await?;
                 let list = json(app, &provider, response).await?;
                 let Some(data) = list.get("data").and_then(Value::as_array) else {
@@ -526,7 +538,7 @@ pub struct Observation {
     pub messages: Messages,
 }
 pub fn take_observation(app: &App) -> Option<Observation> {
-    app.state::<State>().observation.take()
+    response_state(app).observation.take()
 }
 
 /// The first error of callbacks that cannot return one, to be raised when the work is done.
@@ -556,8 +568,8 @@ pub async fn stream(
     protocol: &dyn Protocol,
     max_tokens: Option<u64>,
 ) -> Result<Message> {
-    app.state::<State>().usage.borrow_mut().clear();
-    app.state::<State>().observation.take();
+    response_state(app).usage.borrow_mut().clear();
+    response_state(app).observation.take();
     let messages = exchange.messages.borrow().clone();
     let provider = &exchange.provider;
     let request = Request {
@@ -613,7 +625,7 @@ pub async fn stream(
         .flatten()
         .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
         .collect();
-    *app.state::<State>().observation.borrow_mut() = Some(Observation {
+    *response_state(app).observation.borrow_mut() = Some(Observation {
         ms,
         decode_ms,
         provider: provider.name.clone(),
@@ -623,7 +635,7 @@ pub async fn stream(
         catalog: exchange.tools.iter().map(|t| t.to_string().len() as u64).sum(),
         messages: exchange.messages.clone(),
     });
-    *app.state::<State>().usage.borrow_mut() = finished.usage;
+    *response_state(app).usage.borrow_mut() = finished.usage;
     Ok(finished.message)
 }
 
@@ -670,12 +682,12 @@ fn chat(app: &App, exchange: Exchange) -> LocalBoxFuture<'_, Result<Message>> {
 
 /// Token counts the provider reported with the last reply; empty when it reported none.
 pub fn usage(app: &App) -> Settings {
-    app.state::<State>().usage.borrow().clone()
+    response_state(app).usage.borrow().clone()
 }
 
 /// The status of the last request, when it failed with one.
 pub fn last_status(app: &App) -> Option<u16> {
-    app.state::<State>().status.get()
+    response_state(app).status.get()
 }
 
 /// A piece of a tool call arrived. Nothing here: whoever shows what the model does hooks it.
@@ -703,7 +715,7 @@ pub fn pace(app: &App, tries: u32, since: Duration) -> Duration {
         .find(|(after, _)| since.as_secs() >= *after)
         .copied()
         .unwrap_or(WAITS[0]);
-    let asked = app.state::<State>().retry_after.get().unwrap_or_default();
+    let asked = response_state(app).retry_after.get().unwrap_or_default();
     let wait = Duration::from_secs(every).max(asked);
     wait.mul_f64(0.9 + 0.2 * random_fraction())
 }
@@ -724,6 +736,9 @@ async fn patient(app: &App, api: Api, mut exchange: Exchange) -> Result<Message>
             Err(error @ (Error::Unavailable(_) | Error::Io(_))) if !arrived.get() => error,
             done => return done,
         };
+        if BACKGROUND.try_with(|_| ()).is_ok() {
+            return Err(error);
+        }
         tries += 1;
         if tries == 2 {
             waiting(app, &error)?;
@@ -755,6 +770,8 @@ pub async fn complete(app: &App, messages: Messages, on_text: Option<TextSink>, 
 
 async fn answer(app: &App, args: Complete) -> Result<Message> {
     let (mut provider, model) = current(app)?;
+    let caps = discovery::cached(app, &provider, &model);
+    caps.adapt(&mut provider);
     if provider.api == "chat"
         && matches!(provider.name.as_str(), "openai" | "azure")
         && crate::agent::profile::supports_verbosity(&model)
@@ -780,7 +797,8 @@ async fn answer(app: &App, args: Complete) -> Result<Message> {
         })
     });
     let pair = (provider.name.clone(), model.clone());
-    let as_text = config::load(app)?.get("tools").and_then(Value::as_str) == Some("text")
+    let as_text = caps.tools == Some(false) && !args.tools.is_empty()
+        || config::load(app)?.get("tools").and_then(Value::as_str) == Some("text")
         || state.without_tools.borrow().contains(&pair);
     if !as_text {
         let exchange = Exchange {
@@ -790,7 +808,7 @@ async fn answer(app: &App, args: Complete) -> Result<Message> {
             tools: args.tools.clone(),
             on_text: on_text.clone(),
         };
-        state.status.set(None); // what an earlier request was answered is not this one's
+        response_state(app).status.set(None); // what an earlier request was answered is not this one's
         match patient(app, api, exchange).await {
             // only a refusal over HTTP: an error of Waja's own may name a tool as well
             Err(Error::Runtime(why))

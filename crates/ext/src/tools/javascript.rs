@@ -98,10 +98,14 @@ pub(super) fn setup(setup: &mut Setup) {
 pub(super) fn inside() -> bool {
     EXECUTE_STEP.try_with(|s| s["name"] == "javascript").unwrap_or(false)
 }
-// Only the JS caller sees full file data. Keep UI transcripts bounded.
+// Parse bounded structured results before presentation truncation. A recovery
+// marker is not JSON. Keep the normal UI and credential protections intact.
 tokio::task_local! {static CAPTURE: std::cell::RefCell<Option<String>>;}
 pub(super) fn capture(tool: &str, text: &str) {
-    if matches!(tool, "read" | "glob") && text.len() <= 2 * 1024 * 1024 {
+    if text.len() <= 2 * 1024 * 1024
+        && (matches!(tool, "read" | "glob")
+            || matches!(tool, "mcp" | "llm" | "fetch" | "websearch" | "session") && !store::sensitive(text))
+    {
         let _ = CAPTURE.try_with(|v| v.replace(Some(text.to_string())));
     }
 }
@@ -227,24 +231,7 @@ async fn program(app: &App, mut args: Settings, job: Option<&Journal>) -> Result
     }
     let settings = waja_core::config::load(app)?;
     let persistent = settings.get("code_mode").is_none_or(|v| v["repl"] != false);
-    let mut tools = EXECUTE_STEP.sync_scope(json!({"name":"javascript"}), || super::schemas(app))?;
-    if let Ok((provider, model)) = llm::current(app) {
-        agent::profile::prepare_tools(app, &provider.name, &model, &mut tools)
-    }
-    if job.is_some_and(|j| !j.full) {
-        tools.retain(|t| matches!(t["function"]["name"].as_str(), Some("read" | "glob" | "grep")))
-    }
-    let catalog: Vec<_> = tools
-        .into_iter()
-        .map(|v| v["function"].clone())
-        .filter(|t| t["name"] != "execute" && t["name"] != "wait")
-        .collect();
-    let servers = if catalog.iter().any(|v| v["name"] == "mcp") {
-        integrations::names(app)?
-    } else {
-        vec![]
-    };
-
+    let (catalog, servers) = catalog(app, job.is_some_and(|j| !j.full))?;
     let mut record = job.and_then(|j| j.prior.clone()).unwrap_or_else(|| Record {
         cell: json!({"id":chat::open_id(app),"catalog":catalog,"servers":servers,"inputs":inputs,
             "code":code,"reset":reset}),
@@ -320,4 +307,33 @@ fn input_blocks(code: &str, inputs: &mut Settings) -> Result<String> {
         program.push('\n');
     }
     Ok(program)
+}
+
+pub(super) fn catalog(app: &App, read_only: bool) -> Result<(Vec<Value>, Vec<String>)> {
+    let mut tools = EXECUTE_STEP.sync_scope(json!({"name":"javascript"}), || super::schemas(app))?;
+    if let Ok((provider, model)) = llm::current(app) {
+        agent::profile::prepare_tools(app, &provider.name, &model, &mut tools)
+    }
+    if read_only {
+        tools.retain(|t| matches!(t["function"]["name"].as_str(), Some("read" | "glob" | "grep")))
+    }
+    let catalog: Vec<_> = tools
+        .into_iter()
+        .map(|v| v["function"].clone())
+        .filter(|t| t["name"] != "execute" && t["name"] != "wait")
+        .collect();
+    let servers = if catalog.iter().any(|v| v["name"] == "mcp") {
+        integrations::names(app)?
+    } else {
+        vec![]
+    };
+
+    let mut catalog = catalog;
+    if let Some(mcp) = catalog.iter_mut().find(|v| v["name"] == "mcp") {
+        mcp["parameters"]["properties"]["server"]["enum"] = json!(servers);
+    }
+    if servers.is_empty() {
+        catalog.retain(|v| v["name"] != "mcp");
+    }
+    Ok((catalog, servers))
 }

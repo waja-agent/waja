@@ -4,5 +4,6 @@ mod support;
 
 mod binary;
 mod e2e;
+mod harness;
 mod structure;
 mod table;

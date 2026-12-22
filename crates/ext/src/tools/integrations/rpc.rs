@@ -566,6 +566,34 @@ impl Connection {
         {
             crate::tools::receipt::pending(false);
         }
+        // Some stateless servers advertise discovery but omit legacy ping.
+        // A matching method-not-found permits only another read-only probe.
+        if method == "ping"
+            && self.version == MODERN
+            && reply["jsonrpc"] == "2.0"
+            && reply["id"] == id
+            && reply["error"]["code"] == -32601
+            && reply.get("result").is_none()
+        {
+            let id = self.next;
+            self.next += 1;
+            let probe = json!({"jsonrpc":"2.0","id":id,"method":"server/discover","params":{}});
+            let discovered = tokio::time::timeout(
+                wait,
+                self.transport
+                    .exchange(app, MODERN, probe, &mut self.notices, wait, vec![]),
+            )
+            .await
+            .map_err(|_| err("MCP discovery timed out"))??;
+            let data = result(discovered, id)?;
+            if data["supportedVersions"]
+                .as_array()
+                .is_some_and(|v| v.contains(&json!(MODERN)))
+            {
+                return Ok(json!({}));
+            }
+            return Err(err("Incompatible MCP protocol"));
+        }
         let mut data = result(reply, id)?;
         let raw = data.to_string();
         if headers.iter().any(|(key, value)| {
@@ -588,7 +616,8 @@ impl Connection {
         for kind in self.notices.drain(..) {
             if kind == "notifications/tools/list_changed" {
                 self.schemas.clear();
-                self.rejected.clear()
+                self.rejected.clear();
+                app.state::<ToolVersions>().0.borrow_mut().remove(server);
             }
             if kind == "notifications/prompts/list_changed" {
                 app.state::<Catalog>().0.borrow_mut().remove(server);
@@ -672,9 +701,22 @@ pub(super) async fn invoke(app: &App, server: &str, method: &str, params: Value)
             headers: &headers,
             token: &token,
         };
-        dispatch(target, method, params, false)
+        let first_page = params.get("cursor").is_none();
+        let data = dispatch(target, method, params, false)
             .await?
-            .ok_or_else(|| err("Unexpected legacy handoff"))
+            .ok_or_else(|| err("Unexpected legacy handoff"))?;
+        // Record what this client actually saw, including replies forwarded
+        // by a different process. Exclude transient cursors and request IDs.
+        if method == "tools/list"
+            && let Some(items) = data["tools"].as_array()
+        {
+            let versions = app.state::<ToolVersions>();
+            let mut known = versions.0.borrow_mut();
+            let previous = if first_page { None } else { known.get(server) };
+            let digest = sha256_hex(&serde_json::to_vec(&(previous, items))?);
+            known.insert(server.to_owned(), digest);
+        }
+        Ok(data)
     };
     tokio::select! {
         _=cancel.cancelled()=>Err(Error::Interrupted{partial:None}),
@@ -691,7 +733,7 @@ pub(super) fn shareable(s: &Value) -> bool {
 async fn dispatch(
     target_info: Destination<'_>,
     method: &str,
-    params: Value,
+    mut params: Value,
     shared_only: bool,
 ) -> Result<Option<Value>> {
     let Destination {
@@ -755,10 +797,12 @@ async fn dispatch(
     }
     if method == "tools/call"
         && let Some(rule) = conn.schemas.get(&name).and_then(|v| v.get("inputSchema"))
-        && let Err(error) = schema::check(rule, Some(&params["arguments"]))
     {
-        *guard = Some(conn);
-        return Err(error);
+        super::super::repair::nested(&mut params["arguments"], rule);
+        if let Err(error) = schema::check(rule, Some(&params["arguments"])) {
+            *guard = Some(conn);
+            return Err(error);
+        }
     }
 
     let mut param_headers = vec![];
@@ -789,6 +833,7 @@ pub(crate) fn setup(setup: &mut Setup) {
     setup.after(&chat::END, 2, |app, _| {
         app.state::<Hub>().0.borrow_mut().clear();
         app.state::<Catalog>().0.borrow_mut().clear();
+        app.state::<ToolVersions>().0.borrow_mut().clear();
         Ok(())
     });
     commands::register(
