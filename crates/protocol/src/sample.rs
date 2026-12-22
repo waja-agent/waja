@@ -44,7 +44,7 @@ impl Sample {
     }
     pub fn read(v: &Value) -> Option<Self> {
         let kind = v["kind"].as_str()?;
-        if !matches!(kind, "chat" | "review" | "approval" | "compaction") {
+        if !matches!(kind, "chat" | "review" | "approval" | "compaction" | "warming") {
             return None;
         }
         let input = v["input"].as_u64();

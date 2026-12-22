@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,8 +25,8 @@ const END: &str = "Context automatically compacted";
 const MANUAL_END: &str = "Context compacted";
 const UNCHANGED: &str = "Nothing to compact";
 const FAILED: &str = "Context compaction failed";
-/// How long a provider keeps what it cached of a request, at least.
-const CACHED: Duration = Duration::from_secs(5 * 60);
+/// How many seconds a provider keeps what it cached of a request, at least.
+const CACHED: i64 = 5 * 60;
 
 pub fn status(s: &str) -> Option<Compaction> {
     match s {
@@ -82,14 +82,17 @@ struct Meter {
     messages: usize,
     tokens: u64,
     catalog: u64,
-    /// Whether the provider took a part of the request from its cache, and when it answered.
+    /// Whether the provider took a part of the request from its cache, and when it answered in
+    /// Unix seconds: they also pass while the machine sleeps.
     cached: bool,
-    at: Instant,
+    at: i64,
+    /// The [`shape`] of the request.
+    shape: String,
 }
 
 impl Meter {
-    fn warm(&self) -> bool {
-        self.cached && self.at.elapsed() < CACHED
+    fn warm(&self, now: i64) -> bool {
+        self.cached && now - self.at < CACHED
     }
 }
 
@@ -199,11 +202,48 @@ pub(super) fn jobs(app: &App) -> Jobs {
     Jobs::current(app, active(app).as_ref().map(|c| &c.jobs))
 }
 
-/// The provider and the model that have the last request in their cache.
-fn warm(app: &App) -> Option<(String, String)> {
+/// What stands ahead of the conversation in a request. A role has tools and guidance of its own.
+pub(super) fn shape(tools: &[Value], guidance: &str) -> String {
+    sha256_hex(format!("{}\n{guidance}", Value::from(tools)).as_bytes())
+}
+
+/// Whether the provider still has the last request in its cache, and it is one that fits.
+fn warm(app: &App, fits: impl Fn(&Meter) -> bool) -> bool {
     let memory = app.state::<Memory>();
     let meter = memory.meter.borrow();
-    meter.as_ref().filter(|m| m.warm()).map(|m| m.identity.clone())
+    meter.as_ref().is_some_and(|m| m.warm(app.now()) && fits(m))
+}
+
+/// Sends the request of the next step ahead of its time with another question behind it, so the
+/// provider keeps it in its cache. Whether most of it was still there.
+pub(super) async fn again(app: &App, ask: &str) -> Result<bool> {
+    let mut tools = tools::schemas(app)?;
+    let budget = Budget::new(app, &mut tools).await;
+    let guidance = budget.guidance(app, &tools)?;
+    let all = messages(app).borrow().len();
+    let Some(Replay { mut rows, tools }) = budget.replay(app, &tools, &guidance, active(app).as_deref(), all) else {
+        return Ok(false);
+    };
+    rows.push(message("user", json!(ask)));
+    super::private_ask(app, rows, tools).await?;
+    let usage = llm::usage(app);
+    let sent = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or_default();
+    let found = from_cache(&usage);
+    if found == 0 || found < sent / 2 {
+        return Ok(false);
+    }
+    if let Some(meter) = app.state::<Memory>().meter.borrow_mut().as_mut() {
+        meter.at = app.now();
+    }
+    Ok(true)
+}
+
+/// The tokens of a request that the provider took from its cache.
+fn from_cache(usage: &config::Settings) -> u64 {
+    usage
+        .get("prompt_tokens_details")
+        .and_then(|details| details["cached_tokens"].as_u64())
+        .unwrap_or_default()
 }
 
 /// Only the provider view gets per-request guidance, never the transcript
@@ -422,19 +462,17 @@ impl Budget {
         (Rc::new(RefCell::new(rows)), omitted)
     }
 
-    pub(super) fn observe(&self, app: &App, usage: &config::Settings) {
+    /// `shape` is the [`shape`] of the request that was answered.
+    pub(super) fn observe(&self, app: &App, shape: String, usage: &config::Settings) {
         let input = usage.get("prompt_tokens").and_then(Value::as_u64).filter(|n| *n > 0);
-        app.state::<Memory>().meter.replace(input.map(|tokens| {
-            Meter {
-                identity: self.identity.clone(),
-                catalog: self.catalog,
-                tokens,
-                cached: usage
-                    .get("prompt_tokens_details")
-                    .is_some_and(|d| d["cached_tokens"].as_u64().unwrap_or_default() > 0),
-                at: Instant::now(),
-                messages: messages(app).borrow().len(),
-            }
+        app.state::<Memory>().meter.replace(input.map(|tokens| Meter {
+            identity: self.identity.clone(),
+            catalog: self.catalog,
+            tokens,
+            cached: from_cache(usage) > 0,
+            at: app.now(),
+            shape: shape.clone(),
+            messages: messages(app).borrow().len(),
         }));
     }
 
@@ -623,7 +661,9 @@ impl Budget {
     ) -> Option<Replay> {
         let all = messages(app);
         let kept = all.borrow().len() - cut;
-        if !warm(app).is_some_and(|identity| identity == self.identity) {
+        if !warm(app, |last| {
+            last.identity == self.identity && last.shape == shape(tools, guidance)
+        }) {
             return None;
         }
         let rows = all.borrow();
@@ -854,7 +894,7 @@ pub async fn manual(app: &App) -> Result<()> {
         return state(app, UNCHANGED);
     };
     // only a request that goes out again needs them
-    let mut tools = if warm(app).is_some() {
+    let mut tools = if warm(app, |_| true) {
         tools::schemas(app)?
     } else {
         Vec::new()
@@ -1005,16 +1045,17 @@ mod tests {
 
     #[test]
     fn a_cached_request_counts_only_while_the_provider_keeps_it() {
-        let meter = |cached, age| Meter {
+        let meter = |cached, age: i64| Meter {
             identity: Default::default(),
             messages: 0,
             tokens: 0,
             catalog: 0,
             cached,
-            at: Instant::now().checked_sub(Duration::from_secs(age)).unwrap(),
+            at: 1000 - age,
+            shape: String::new(),
         };
-        assert!(meter(true, 0).warm() && meter(true, 290).warm());
-        assert!(!meter(true, 301).warm() && !meter(false, 0).warm());
+        assert!(meter(true, 0).warm(1000) && meter(true, 290).warm(1000));
+        assert!(!meter(true, 301).warm(1000) && !meter(false, 0).warm(1000));
     }
 
     #[test]

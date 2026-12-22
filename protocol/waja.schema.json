@@ -30,7 +30,7 @@
       "description":"One completed model stream. Input includes cache, output includes reasoning. Missing counters mean unreported. Tools are names only. Parts are relative byte weights for the prompt estimate. Worker numbers are supervisor step IDs local to this turn.",
       "properties":{
         "provider":{"type":"string"}, "model":{"type":"string"}, "effort":{"type":"string"},
-        "kind":{"enum":["chat","review","approval","compaction"]},
+        "kind":{"enum":["chat","review","approval","compaction","warming"]},
         "ms":{"type":"integer"}, "decode_ms":{"type":"integer"},
         "input":{"type":"integer"}, "output":{"type":"integer"},
         "cached":{"type":"integer"}, "reasoning":{"type":"integer"},

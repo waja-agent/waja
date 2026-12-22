@@ -111,6 +111,8 @@ pub(super) fn counted(app: &App, counts: &Settings) {
                 "compaction"
             } else if waja_ext::agent::goal::REVIEWING.try_with(|_| ()).is_ok() {
                 "review"
+            } else if waja_ext::agent::warming::WARMING.try_with(|_| ()).is_ok() {
+                "warming"
             } else if llm::APPROVAL.try_with(|_| ()).is_ok() {
                 "approval"
             } else {

@@ -232,6 +232,7 @@ fn raw_line(on: &Ground, s: &Sample, index: usize) -> El {
     let label = match s.kind.as_str() {
         "compaction" => tr(on, "Context summary", "สรุปบริบท"),
         "approval" => tr(on, "Permission check", "ตรวจสิทธิ์"),
+        "warming" => tr(on, "Cache kept warm", "ต่ออายุ cache"),
         "review" => tr(on, "Review", "ตรวจคำตอบ"),
         _ if s.tools.is_empty() => tr(on, "Reply", "ตอบกลับ"),
         _ => tr(on, "Tool request", "ขอใช้เครื่องมือ"),

@@ -15,6 +15,7 @@ pub mod roles;
 mod steps;
 mod structured;
 mod unfinished;
+pub mod warming;
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -95,6 +96,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
     goal::setup(setup);
     jobs::setup(setup);
     roles::setup(setup);
+    warming::setup(setup);
     core_commands::register(
         setup,
         Command {
@@ -559,6 +561,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         };
         let (prompt, omitted) = budget.project(app, &schemas, &guidance, reminder.as_deref(), false);
         inspect::remember(app, &budget, &prompt, &schemas, omitted);
+        let shape = compaction::shape(&schemas, &guidance);
         let asked = llm::complete(app, prompt, Some(sink), schemas).await;
         let asked = match failure.take() {
             Some(error) => Err(error),
@@ -595,7 +598,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         steps.take();
         let usage = llm::usage(app);
         let truncated = llm::truncated(app);
-        budget.observe(app, &usage);
+        budget.observe(app, shape, &usage);
         count(app, usage)?;
         let mut calls = match answer.get("tool_calls") {
             Some(Value::Array(calls)) => calls.clone(),
