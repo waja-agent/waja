@@ -105,7 +105,7 @@ The whole suite has not been repeated on x86_64 since.
 
 The groups with these tests pass since then. The whole suite has not been repeated, and the gate of `ui/` has not been run on Linux x86_64.
 
-On macOS the gate of `ui/` passed (748 passed, 0 failed, 2 ignored) with an earlier form of the fix in `6ae73f9`. With the final form it was stopped before its end, at 464 passed and 1 failed: `window::an_answer_that_is_nested_for_ever_stops_nothing`, which limits the time of a layout, on a machine with a load of 80 to 100. Whether the load was the reason has not been checked.
+On macOS the gate of `ui/` passed (748 passed, 0 failed, 2 ignored) with an earlier form of the fix in `6ae73f9`. With the final form it was stopped before its end, at 464 passed and 1 failed: `window::an_answer_that_is_nested_for_ever_stops_nothing`, which limits the time of a layout, on a machine with a load of 80 to 100. Run alone on `cf11bf7` with a load of 3.5 it passes (once, 6.25 s for the whole test), so the load was probably the reason; the message of the failure was not kept. The whole gate has not been repeated.
 
 What `ui/` needs in the image `rust:1.100.1`:
 
