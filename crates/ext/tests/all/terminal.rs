@@ -432,11 +432,12 @@ fn goal_wait_uses_a_real_background_terminal_and_consumes_the_result_once() {
         });
         Ok(())
     }
+    // The loop starts no program: on a busy Mac bash now and then prints "child setpgid" when it does.
     let replies = vec![
         chat_tool_calls(&[(
             "c1",
             "terminal",
-            r#"{"command":"while [ ! -f release ]; do sleep 0.05; done; echo complete","session":4,"background":true}"#,
+            r#"{"command":"until [ -f release ]; do :; done; echo complete","session":4,"background":true}"#,
         )]),
         chat_text("provisional"),
         chat_text(r#"{"verdict":"wait","session":4,"reason":"need output"}"#),
@@ -458,7 +459,8 @@ fn goal_wait_uses_a_real_background_terminal_and_consumes_the_result_once() {
             all.iter()
                 .filter(|m| m["content"] == "[system] Background session 4 has finished\ncomplete")
                 .count(),
-            1
+            1,
+            "{all:?}"
         );
         assert!(terminal::background(&t.app).is_empty());
     });
