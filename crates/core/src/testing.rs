@@ -23,6 +23,8 @@ pub struct World {
     pub err: Buffer,
     pub input: Lines,
     pub interrupt: Interrupter,
+    /// Unix seconds. It stands still unless a test sets it.
+    pub clock: Rc<Cell<i64>>,
 }
 
 impl Default for World {
@@ -41,6 +43,7 @@ impl World {
             err: Buffer::default(),
             input: Lines::default(),
             interrupt: Interrupter::default(),
+            clock: Rc::new(Cell::new(1_800_000_000)),
         };
         for path in [world.root().join("home/.waja"), world.root().join("work")] {
             std::fs::create_dir_all(&path).expect("make a test directory");
@@ -55,6 +58,7 @@ impl World {
 
     pub fn boot(&self) -> Boot {
         let root = self.root();
+        let clock = self.clock.clone();
         Boot {
             home: root.join("home/.waja"),
             user_home: root.join("home"),
@@ -66,7 +70,7 @@ impl World {
             stdin: Rc::new(self.input.clone()),
             stdout: Rc::new(self.out.clone()),
             stderr: Rc::new(self.err.clone()),
-            clock: Rc::new(|| 1_800_000_000),
+            clock: Rc::new(move || clock.get()),
             interrupts: Some(self.interrupt.stream()),
         }
     }

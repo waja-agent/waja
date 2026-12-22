@@ -13,6 +13,7 @@ pub mod input;
 pub mod llm;
 pub mod model;
 pub mod progress;
+pub mod schedule;
 mod secrets;
 pub mod session;
 pub mod skills;
@@ -44,6 +45,7 @@ pub static MODULES: &[Plugin] = &[
     terminal::PLUGIN,
     statusline::PLUGIN,
     background::PLUGIN,
+    schedule::PLUGIN,
     cwd::PLUGIN,
     model::PLUGIN,
     steer::PLUGIN,

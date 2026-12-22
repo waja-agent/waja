@@ -12,6 +12,7 @@ mod llm;
 mod model;
 mod progress;
 mod project_access;
+mod schedule;
 mod session;
 mod skills;
 mod steer;

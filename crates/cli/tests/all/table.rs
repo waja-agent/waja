@@ -22,6 +22,7 @@ fn the_registration_order_is_pinned() {
             "terminal",
             "statusline",
             "background",
+            "schedule",
             "cwd",
             "model",
             "steer",
