@@ -401,7 +401,8 @@ fn what_may_draw_nothing_is_shown_as_its_code_too() {
 }
 
 /// Letters that came to Unicode lately, or are used by few: where no font has them they would be a
-/// gap, and `rm?-rf` would read `rm -rf`. Which ones that are depends on the computer.
+/// gap, and `rm?-rf` would read `rm -rf`. On Linux all of them would be the same box. Which ones that
+/// are depends on the computer.
 #[test]
 fn a_letter_that_no_font_has_is_shown_as_its_code() {
     let letters = [
@@ -416,9 +417,11 @@ fn a_letter_that_no_font_has_is_shown_as_its_code() {
         assert!(c.is_alphanumeric(), "{c:?}");
         let found = read(&command(&format!("rm{c}-rf")));
         let _fonts = rune::text::with_fonts(look::FONTS, look::FAMILIES);
-        let shown = match rune::text::ink(&c.to_string(), look::CODE) {
-            Some(_) => c.to_string(),
-            None => c.escape_default().to_string(),
+        let size = |c: char| rune::text::ink(&c.to_string(), look::CODE).map(|ink| [ink.bounds[2], ink.bounds[3]]);
+        let shown = match size(c) {
+            // the last code of Unicode is never a letter, so what looks like it is the box
+            Some(drawn) if Some(drawn) != size('\u{10ffff}') => c.to_string(),
+            _ => c.escape_default().to_string(),
         };
         assert!(found.contains(&format!("rm{shown}-rf")), "{found:?}");
     }

@@ -465,6 +465,7 @@ fn looked_at(command: &str) -> (String, Vec<(usize, usize)>, usize) {
     // What stands right before, a letter with its marks, and how many more it can have.
     let mut before = String::new();
     let mut room = 0;
+    let mut a_box = None;
     for c in command.chars() {
         if matches!(c, '\n' | ' '..='~') {
             shown.push(c);
@@ -479,11 +480,18 @@ fn looked_at(command: &str) -> (String, Vec<(usize, usize)>, usize) {
         }
         let with = format!("{before}{c}");
         let mark = looks && before != "\n" && wide(&with) - wide(&before) < 0.5;
+        let alone = c.to_string();
         let drawn = looks
             && if mark {
-                room > 0 && differ(shape(&before), shape(&with))
+                room > 0 && {
+                    let drawn = shape(&with);
+                    differ(shape(&before), drawn) && differ(boxed(&before), drawn)
+                }
             } else {
-                !is_mark(c) && shape(c.encode_utf8(&mut [0; 4])).is_some()
+                !is_mark(c) && {
+                    let drawn = shape(&alone);
+                    drawn.is_some() && differ(*a_box.get_or_insert_with(|| boxed("")), drawn)
+                }
             };
         if !drawn {
             let start = shown.len();
@@ -496,7 +504,7 @@ fn looked_at(command: &str) -> (String, Vec<(usize, usize)>, usize) {
         if mark {
             (before, room) = (with, room - 1);
         } else {
-            (before, room) = (c.to_string(), MARKS);
+            (before, room) = (alone, MARKS);
         }
     }
     (shown, codes, measured.len())
@@ -520,6 +528,16 @@ fn shape(text: &str) -> Option<[f32; 4]> {
     let ink = rune::text::ink(text, look::CODE)?;
     let [x, y, w, h] = ink.bounds;
     Some([w, h, ink.mass[0] - x, ink.mass[1] - y])
+}
+
+/// No font has this one: Unicode promises that it never becomes a letter.
+const NO_LETTER: &str = "\u{10ffff}";
+
+/// What is drawn for a letter that no font has, behind `before`. On Linux that is a box, the same one
+/// for all of them, so nobody could tell them apart. A vowel of India behind a Latin letter is one too,
+/// also if a font has it. A Mac draws nothing.
+fn boxed(before: &str) -> Option<[f32; 4]> {
+    shape(&format!("{before}{NO_LETTER}"))
 }
 
 /// Ink is measured to an eighth of a point, so less than a quarter is none.
