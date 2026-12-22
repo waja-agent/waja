@@ -1,4 +1,4 @@
-//! The working directory: in the system prompt, and `/cwd` to move the session.
+//! The working directory and what surrounds it: in the system prompt, and `/cwd` to move the session.
 
 use futures_util::future::LocalBoxFuture;
 use waja_core::commands::{self, Command};
@@ -17,6 +17,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         let text = config::prompt(app, "cwd")?.replace("{cwd}", &app.cwd().display().to_string());
         if let Some(sections) = call.result.as_mut() {
             agent::put(sections, "cwd", &text);
+            agent::put(sections, "environment", &environment(app));
         }
         Ok(())
     });
@@ -42,6 +43,25 @@ fn setup(setup: &mut Setup) -> Result<()> {
         },
     );
     Ok(())
+}
+
+/// What a model would otherwise ask the shell for, or guess.
+fn environment(app: &App) -> String {
+    let system = if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
+    let machine = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let cwd = app.cwd();
+    // a worktree has a file of that name
+    let root = cwd.ancestors().find(|dir| dir.join(".git").exists());
+    let root = root.map_or_else(|| "none".to_string(), |dir| dir.display().to_string());
+    let temporary = app.env("TMPDIR").filter(|dir| !dir.is_empty());
+    let temporary = temporary.unwrap_or_else(|| "/tmp".to_string());
+    format!(
+        "Platform: {system} {machine}\nGit repository: {root}\nTemporary files go outside the project, in {temporary}"
+    )
 }
 
 fn cwd_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {

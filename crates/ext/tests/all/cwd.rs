@@ -4,7 +4,7 @@ use serde_json::json;
 use waja_ai_replay::chat_text;
 use waja_core::kernel::{self, Outcome};
 use waja_core::testing::run;
-use waja_core::{commands, paths};
+use waja_core::{App, commands, paths};
 use waja_ext::statusline;
 use waja_ext::{agent, chat};
 use waja_util::time::local_time;
@@ -139,6 +139,36 @@ fn the_cwd_section_names_the_directory() {
     );
 }
 
+fn environment(app: &App) -> String {
+    let sections = agent::sections(app).unwrap();
+    let found = sections.into_iter().find(|(name, _)| name == "environment");
+    found.expect("an environment section").1
+}
+
+#[test]
+fn the_environment_section_names_the_platform_the_repository_and_the_temporary_folder() {
+    let t = start(Vec::new(), json!({}), None);
+    let app = &t.app;
+    let cwd = go(app, "work/project/deep");
+    app.set_env("TMPDIR", Some("/var/some/tmp/"));
+    let system = if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
+    let said = environment(app);
+    assert!(said.starts_with(&format!("Platform: {system} ")), "{said}");
+    assert!(said.contains("\nGit repository: none\n"), "{said}");
+    assert!(said.contains(" /var/some/tmp/"), "{said}");
+
+    // a worktree has a file of that name
+    let root = cwd.parent().unwrap();
+    std::fs::write(root.join(".git"), "gitdir: elsewhere").unwrap();
+    app.set_env("TMPDIR", None);
+    let said = environment(app);
+    assert!(
+        said.contains(&format!("\nGit repository: {}\n", root.display())),
+        "{said}"
+    );
+    assert!(said.contains(" /tmp"), "{said}");
+}
+
 #[test]
 fn the_system_prompt_holds_the_sections_in_order() {
     let t = start(vec![chat_text("ok")], json!({}), None);
@@ -157,7 +187,7 @@ fn the_system_prompt_holds_the_sections_in_order() {
         .into_iter()
         .map(|(name, _)| name)
         .collect();
-    assert_eq!(names, ["cwd", "context", "skills", "date"]);
+    assert_eq!(names, ["cwd", "environment", "context", "skills", "date"]);
     chat::new(app, "").unwrap();
     assert_eq!(run(answer(app, "go")), Outcome::Done);
     let body = t.model.requests()[0].body.clone().expect("a body");

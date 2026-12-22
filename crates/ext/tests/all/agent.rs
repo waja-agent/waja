@@ -1150,9 +1150,10 @@ fn restart_keeps_the_old_file_and_note_tells_the_model() {
     let content = sent.last().unwrap()["content"].as_array().unwrap().clone();
     assert_eq!(content[0], json!({"type": "text", "text": "go"}));
     let told: Vec<&str> = content[1..].iter().map(|part| part["text"].as_str().unwrap()).collect();
-    assert_eq!(told.len(), 2, "{told:?}");
-    assert!(told[0].starts_with(&CHANGED.replace("{name}", "cwd")));
-    assert!(told[1].starts_with(&CHANGED.replace("{name}", "date")));
+    assert_eq!(told.len(), 3, "{told:?}");
+    for (told, name) in told.iter().zip(["cwd", "environment", "date"]) {
+        assert!(told.starts_with(&CHANGED.replace("{name}", name)), "{told}");
+    }
 }
 
 #[test]

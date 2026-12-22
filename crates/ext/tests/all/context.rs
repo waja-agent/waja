@@ -224,7 +224,7 @@ fn a_chat_is_told_when_its_context_or_directory_changes() {
     names.sort();
     assert_eq!(
         names,
-        ["context", "cwd", "date"],
+        ["context", "cwd", "date", "environment"],
         "the chat notes what its system prompt holds"
     );
 
