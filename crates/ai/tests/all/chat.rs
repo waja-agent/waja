@@ -454,3 +454,18 @@ fn cache_marks_a_message_once_and_leaves_an_array_and_empty_content_alone() {
     let wire = Chat.encode(&keeping("a", &none, &body, &[], "cache_control")).unwrap();
     assert!(wire["messages"][0].get("content").is_none());
 }
+
+#[tokio::test]
+async fn a_reply_that_ends_at_the_output_limit_is_told_apart() {
+    for (reason, truncated) in [("length", true), ("stop", false), ("tool_calls", false)] {
+        let events = [
+            json!({"choices": [{"index": 0, "delta": {"content": "so far"}, "finish_reason": null}]}),
+            json!({"choices": [{"index": 0, "finish_reason": reason}]}), // some leave the delta out
+            json!({"choices": [], "usage": {"total_tokens": 3}}),
+        ];
+        let text: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+        let done = run(lines(&text)).await.0.unwrap();
+        assert_eq!(done.truncated, truncated, "{reason}");
+        assert_eq!(done.message["content"], "so far");
+    }
+}

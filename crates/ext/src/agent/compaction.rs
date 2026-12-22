@@ -541,13 +541,13 @@ impl Budget {
                 }
                 let work = llm::BACKGROUND.scope(
                     Default::default(),
-                    SUMMARIZING.scope((), super::private_call(&owner, &instructions, &input)),
+                    SUMMARIZING.scope((), draft(&owner, &instructions, &input)),
                 );
                 tokio::select! {
                     biased;
                     () = tx.closed() => {},
                     result = tokio::time::timeout(Duration::from_secs(90), work) => {
-                        if let Ok(Ok(Some(text))) = result && structured(&text) {
+                        if let Ok(Ok(Some((text, true)))) = result {
                             let _ = tx.send(text);
                         }
                     }
@@ -648,16 +648,14 @@ impl Budget {
         let mut instructions = config::prompt(app, "compaction")?;
         let mut summary = String::new();
         for attempt in 0..2 {
-            let response = SUMMARIZING
-                .scope((), super::private_call(app, &instructions, &input))
-                .await?;
-            let Some(text) = response else { break };
-            if structured(&text) {
+            let response = SUMMARIZING.scope((), draft(app, &instructions, &input)).await?;
+            let Some((text, usable)) = response else { break };
+            if usable {
                 summary = text;
                 break;
             }
             if attempt == 0 {
-                instructions.push_str("\nThe last summary missed the template. Include every heading exactly once in the given order, with content. No tools.");
+                instructions.push_str("\nThe last summary missed the template or was too long and got cut off. Include every heading exactly once in the given order, with content. No tools.");
             }
         }
         if summary.is_empty() {
@@ -749,6 +747,16 @@ pub async fn manual(app: &App) -> Result<()> {
     };
     let budget = Budget::new(app, &mut Vec::new()).await;
     budget.run(app, saved.as_deref(), cut, true).await.map(|_| ())
+}
+
+/// A summary by the model, and whether it is whole: every heading is there and the provider did
+/// not cut it off.
+async fn draft(app: &App, instructions: &str, input: &str) -> Result<Option<(String, bool)>> {
+    let text = super::private_call(app, instructions, input).await?;
+    Ok(text.map(|text| {
+        let usable = structured(&text) && !llm::truncated(app);
+        (text, usable)
+    }))
 }
 
 fn structured(text: &str) -> bool {

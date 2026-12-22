@@ -200,6 +200,7 @@ struct AnthropicDecoder {
     blocks: Vec<Collected>,
     /// The counts the API gave: `input_tokens`, `output_tokens` and the two of the cache.
     counted: Map<String, Value>,
+    truncated: bool,
 }
 
 impl AnthropicDecoder {
@@ -209,6 +210,7 @@ impl AnthropicDecoder {
             content: String::new(),
             blocks: Vec::new(),
             counted: Map::new(),
+            truncated: false,
         }
     }
 
@@ -338,8 +340,10 @@ impl Decoder for AnthropicDecoder {
         if object.get("type").and_then(Value::as_str) == Some("error") {
             return Err(self.failure(object.get("error").unwrap_or(&Value::Null)));
         }
-        if delta.and_then(|d| d.get("stop_reason")).and_then(Value::as_str) == Some("refusal") {
-            return Err(self.rejected("the model declined to answer"));
+        match delta.and_then(|d| d.get("stop_reason")).and_then(Value::as_str) {
+            Some("refusal") => return Err(self.rejected("the model declined to answer")),
+            Some("max_tokens" | "model_context_window_exceeded") => self.truncated = true,
+            _ => {}
         }
         self.count(object.get("message").and_then(|message| message.get("usage")));
         self.count(object.get("usage"));
@@ -365,10 +369,16 @@ impl Decoder for AnthropicDecoder {
         message.insert("content".into(), json!(self.content));
         let mut calls = Vec::new();
         let mut came = Vec::new();
-        for found in &self.blocks {
+        for (index, found) in self.blocks.iter().enumerate() {
             let mut block = found.block.clone();
             if kind_of(&block) == "tool_use" {
-                let arguments = if found.input.is_empty() { "{}" } else { &found.input };
+                // the last call of a reply that was cut may have lost its input: that stays visible
+                let lost = self.truncated && index + 1 == self.blocks.len();
+                let arguments = if found.input.is_empty() && !lost {
+                    "{}"
+                } else {
+                    &found.input
+                };
                 calls.push(json!({
                     "id": block.get("id").cloned().unwrap_or_else(|| json!("")),
                     "type": "function",
@@ -400,6 +410,7 @@ impl Decoder for AnthropicDecoder {
         Ok(Finished {
             message,
             usage: self.usage(),
+            truncated: self.truncated,
         })
     }
 }

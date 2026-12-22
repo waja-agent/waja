@@ -196,6 +196,7 @@ struct State {
 pub(crate) struct ResponseState {
     usage: RefCell<Settings>,
     observation: RefCell<Option<Observation>>,
+    truncated: Cell<bool>,
     status: Cell<Option<u16>>,
     retry_after: Cell<Option<Duration>>,
 }
@@ -406,11 +407,15 @@ async fn send(app: &App, args: Fetch) -> Result<Option<HttpResponse>> {
     };
     let response = match sent {
         Ok(response) => response,
-        Err(error) if error.kind == waja_ai::LlmErrorKind::Unavailable => {
+        Err(error) if error.kind == waja_ai::LlmErrorKind::Interrupted => return Err(error.into()),
+        Err(error) => {
             let (name, url, why) = (&provider.name, secrets.address(), secrets.told(&error.message));
-            return Err(Error::Unavailable(format!("{name} cannot be reached at {url}: {why}")));
+            let said = format!("{name} cannot be reached at {url}: {why}");
+            return Err(match error.kind {
+                waja_ai::LlmErrorKind::Unavailable => Error::Unavailable(said),
+                _ => Error::Runtime(said), // the next try would fail the same way
+            });
         }
-        Err(error) => return Err(secrets.error(error.into())),
     };
     if response.status < 300 {
         return Ok(Some(response)); // a redirect is not followed: it is an answer like a refusal
@@ -570,6 +575,7 @@ pub async fn stream(
 ) -> Result<Message> {
     response_state(app).usage.borrow_mut().clear();
     response_state(app).observation.take();
+    response_state(app).truncated.set(false);
     let messages = exchange.messages.borrow().clone();
     let provider = &exchange.provider;
     let request = Request {
@@ -636,6 +642,7 @@ pub async fn stream(
         messages: exchange.messages.clone(),
     });
     *response_state(app).usage.borrow_mut() = finished.usage;
+    response_state(app).truncated.set(finished.truncated);
     Ok(finished.message)
 }
 
@@ -683,6 +690,11 @@ fn chat(app: &App, exchange: Exchange) -> LocalBoxFuture<'_, Result<Message>> {
 /// Token counts the provider reported with the last reply; empty when it reported none.
 pub fn usage(app: &App) -> Settings {
     response_state(app).usage.borrow().clone()
+}
+
+/// Whether the provider ended the last reply at a token limit, before the model was done.
+pub fn truncated(app: &App) -> bool {
+    response_state(app).truncated.get()
 }
 
 /// The status of the last request, when it failed with one.

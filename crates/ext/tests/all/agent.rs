@@ -410,6 +410,239 @@ fn a_reply_cut_by_the_network_is_asked_again_three_times() {
     );
 }
 
+/// A reply of this text that the provider ends at the output limit.
+fn cut_off(text: &str) -> Reply {
+    sse(&[
+        event(json!({"content": text}), Value::Null),
+        event(json!({}), json!("length")),
+    ])
+}
+
+/// A call of `shout` that the provider ends at the output limit, in the middle of its arguments.
+fn call_cut_off(id: &str) -> Reply {
+    let function = json!({"name": "shout", "arguments": "{\"text\": \"h"});
+    sse(&[
+        event(
+            json!({"tool_calls": [{"index": 0, "id": id, "type": "function", "function": function}]}),
+            Value::Null,
+        ),
+        event(json!({}), json!("length")),
+    ])
+}
+
+/// What the assistant said in the conversation, without its calls.
+fn replies_kept(app: &App) -> Vec<String> {
+    conversation(app)
+        .iter()
+        .filter(|m| m["role"] == "assistant")
+        .map(|m| m["content"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// The last message of a request: its role and its text.
+fn last_sent(t: &T, index: usize) -> (String, String) {
+    let sent = request(t, index)["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    let text = |key: &str| sent[key].as_str().unwrap_or_default().to_string();
+    (text("role"), text("content"))
+}
+
+#[test]
+fn a_reply_cut_at_the_output_limit_goes_on_where_it_stopped() {
+    let t = start(
+        vec![cut_off("first half"), chat_text("second half")],
+        json!({}),
+        Some(with_shout),
+    );
+    assert_eq!(run(answer(&t.app, "go")), Outcome::Done);
+    assert_eq!(replies_kept(&t.app), ["first half", "second half"]);
+    let (role, text) = last_sent(&t, 1);
+    assert_eq!(role, "user");
+    assert!(text.contains("output token limit"), "{text}");
+    let sent = request(&t, 1)["messages"].to_string();
+    assert!(sent.contains("first half"), "{sent}");
+    let kept = json!(conversation(&t.app)).to_string();
+    assert!(
+        !kept.contains("output token limit"),
+        "the user did not say that: {kept}"
+    );
+}
+
+#[test]
+fn a_reply_cut_at_the_output_limit_three_times_in_a_row_fails() {
+    let replies = vec![cut_off("one"), cut_off("two"), cut_off("three"), chat_text("four")];
+    let t = start(replies, json!({}), Some(with_shout));
+    let outcome = run(answer(&t.app, "go"));
+    assert!(
+        matches!(&outcome, Outcome::Failed(why) if why.to_string().contains("output limit")),
+        "{outcome:?}"
+    );
+    assert_eq!(t.model.requests().len(), 3);
+    assert_eq!(replies_kept(&t.app), ["one", "two", "three"]);
+}
+
+#[test]
+fn calls_cut_at_the_output_limit_three_times_in_a_row_fail_and_each_has_a_result() {
+    let replies = vec![
+        call_cut_off("c1"),
+        call_cut_off("c2"),
+        call_cut_off("c3"),
+        chat_text("four"),
+    ];
+    let t = start(replies, json!({}), Some(with_shout));
+    let outcome = run(answer(&t.app, "go"));
+    assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+    assert_eq!(t.model.requests().len(), 3);
+    let (role, text) = last_sent(&t, 1);
+    assert_eq!(role, "user");
+    assert!(text.contains("output token limit"), "{text}");
+    assert!(unanswered(&conversation(&t.app)).is_empty());
+}
+
+/// Runs of the tool `mark`, which needs no arguments.
+#[derive(Default)]
+struct Marks(Cell<u32>);
+
+fn mark_run(app: &App, _: Settings) -> LocalBoxFuture<'_, Result<ToolResult>> {
+    app.state::<Marks>().0.set(app.state::<Marks>().0.get() + 1);
+    Box::pin(async { Ok(ToolResult::text("marked")) })
+}
+
+fn with_mark(setup: &mut Setup) -> Result<()> {
+    tools::register(setup, |_| Ok(tool("mark", mark_run)));
+    Ok(())
+}
+
+#[test]
+fn a_call_cut_before_its_arguments_does_not_run_and_the_whole_ones_before_it_do() {
+    let call = |index: u32, id: &str| {
+        let function = json!({"name": "mark", "arguments": ""});
+        json!({"index": index, "id": id, "type": "function", "function": function})
+    };
+    let calls = event(json!({"tool_calls": [call(0, "c1"), call(1, "c2")]}), Value::Null);
+    let cut = sse(&[calls.clone(), event(json!({}), json!("length"))]);
+    let whole = sse(&[calls, event(json!({}), json!("tool_calls"))]);
+    for (reply, runs) in [(cut, 1), (whole, 2)] {
+        let t = start(vec![reply, chat_text("ok")], json!({}), Some(with_mark));
+        assert_eq!(run(answer(&t.app, "go")), Outcome::Done);
+        assert_eq!(t.app.state::<Marks>().0.get(), runs);
+        let results: Vec<String> = conversation(&t.app)
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .map(|m| m["content"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(results[0], "marked");
+        assert_eq!(results[1].starts_with("Error:"), runs == 1, "{results:?}");
+    }
+}
+
+#[test]
+fn a_whole_step_between_replies_that_were_cut_starts_the_count_again() {
+    let replies = vec![
+        cut_off("one"),
+        cut_off("two"),
+        chat_tool_calls(&[("c1", "shout", r#"{"text": "hi"}"#)]),
+        cut_off("three"),
+        cut_off("four"),
+        chat_text("five"),
+    ];
+    let t = start(replies, json!({}), Some(with_shout));
+    assert_eq!(run(answer(&t.app, "go")), Outcome::Done);
+    assert_eq!(t.model.requests().len(), 6);
+    let (role, text) = last_sent(&t, 3);
+    assert_eq!(
+        (role.as_str(), text.as_str()),
+        ("tool", "HI"),
+        "no reminder after a whole step"
+    );
+}
+
+/// Messages of the user that wait to join the turn.
+#[derive(Default)]
+struct Steering(RefCell<Vec<String>>);
+
+/// `shout`, and one waiting message at a time joins behind a step.
+fn with_steering(setup: &mut Setup) -> Result<()> {
+    with_shout(setup)?;
+    setup.after_async(&agent::MORE, 0, |app, call| {
+        Box::pin(async move {
+            if let (Some(text), Some(more)) = (app.state::<Steering>().0.borrow_mut().pop(), call.result.as_mut()) {
+                more.push(text);
+            }
+            Ok(())
+        })
+    });
+    Ok(())
+}
+
+#[test]
+fn a_message_that_joins_starts_the_count_of_cut_replies_again() {
+    let replies = vec![
+        cut_off("one"),
+        cut_off("two"),
+        cut_off("three"),
+        cut_off("four"),
+        chat_text("five"),
+    ];
+    let t = start(replies, json!({}), Some(with_steering));
+    *t.app.state::<Steering>().0.borrow_mut() = vec!["b".into(), "a".into()];
+    assert_eq!(run(answer(&t.app, "go")), Outcome::Done);
+    assert_eq!(t.model.requests().len(), 5);
+    assert_eq!(last_sent(&t, 1), ("user".into(), "a".into()));
+}
+
+#[test]
+fn an_empty_reply_is_asked_for_again_and_leaves_nothing_behind() {
+    let thought = sse(&[
+        event(json!({"reasoning": "hm"}), Value::Null),
+        event(json!({"content": "\n"}), json!("stop")),
+    ]);
+    let t = start(vec![thought, chat_text("here")], json!({}), Some(with_shout));
+    assert_eq!(run(answer(&t.app, "go")), Outcome::Done);
+    assert_eq!(replies_kept(&t.app), ["here"]);
+    let (role, text) = last_sent(&t, 1);
+    assert_eq!(role, "user");
+    assert!(text.contains("no visible"), "{text}");
+}
+
+#[test]
+fn an_empty_reply_three_times_in_a_row_fails() {
+    let replies = vec![chat_text(""), chat_text(""), chat_text(""), chat_text("four")];
+    let t = start(replies, json!({}), Some(with_shout));
+    let outcome = run(answer(&t.app, "go"));
+    assert!(
+        matches!(&outcome, Outcome::Failed(why) if why.to_string().contains("empty")),
+        "{outcome:?}"
+    );
+    assert_eq!(t.model.requests().len(), 3);
+    assert!(replies_kept(&t.app).is_empty());
+}
+
+#[test]
+fn a_draft_of_a_goal_cut_at_the_output_limit_is_not_reviewed() {
+    let t = start(
+        vec![
+            cut_off("half a draft"),
+            chat_text("whole answer"),
+            chat_text(r#"{"verdict":"done","reason":"all present"}"#),
+        ],
+        json!({}),
+        None,
+    );
+    run(async {
+        waja_core::commands::run(&t.app, "/goal do this").await.unwrap();
+    });
+    assert_eq!(t.model.requests().len(), 3);
+    assert_eq!(replies_kept(&t.app), ["whole answer"]);
+    let (role, text) = last_sent(&t, 1);
+    assert_eq!(role, "user");
+    assert!(text.contains("discarded"), "{text}");
+}
+
 #[test]
 fn an_interrupt_keeps_what_was_said_and_closes_every_call() {
     let calls = chat_tool_calls(&[("c1", "wait", "{}"), ("c2", "shout", r#"{"text": "hi"}"#)]);

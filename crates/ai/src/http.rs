@@ -33,7 +33,18 @@ fn configured() -> reqwest::ClientBuilder {
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::none())
 }
 
+/// What TLS says of a certificate it does not accept. The error of the request does not repeat it.
+fn certificate(e: &reqwest::Error) -> Option<String> {
+    let first = std::error::Error::source(e);
+    std::iter::successors(first, |link| link.source())
+        .map(ToString::to_string)
+        .find(|said| said.starts_with("invalid peer certificate"))
+}
+
 fn map_error(e: reqwest::Error) -> LlmError {
+    if let Some(why) = certificate(&e) {
+        return LlmError::new(LlmErrorKind::Rejected, why); // the next try would get the same one
+    }
     let kind = if e.is_builder() {
         LlmErrorKind::Rejected
     } else {
@@ -169,5 +180,80 @@ mod tests {
             Err(error) if error.kind() == ErrorKind::WouldBlock => {}
             other => panic!("the redirect was followed: {other:?}"),
         }
+    }
+
+    /// A server on loopback that shows a self-signed certificate. It has no key for it: a client
+    /// looks at the certificate before the signature, so the first flight of TLS 1.2 is enough.
+    fn untrusted_server() -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        fn message(kind: u8, body: &[u8]) -> Vec<u8> {
+            let size = (body.len() as u32).to_be_bytes();
+            [&[kind], &size[1..], body].concat()
+        }
+        const CERTIFICATE: &[u8] = include_bytes!("../tests/fixtures/self_signed.der");
+        // version, random, no session, ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, no compression
+        let hello = [&[3, 3][..], &[7; 32], &[0, 0xc0, 0x2b, 0]].concat();
+        let certificate = message(0, CERTIFICATE)[1..].to_vec(); // behind its length, as the list is
+        let certificates = message(0, &certificate)[1..].to_vec();
+        // the curve x25519, a point, and a signature that is none
+        let key = [&[3, 0, 0x1d, 32][..], &[9; 32], &[4, 3, 0, 2, 0, 0]].concat();
+        let flight = [
+            message(2, &hello),
+            message(11, &certificates),
+            message(12, &key),
+            message(14, &[]),
+        ]
+        .concat();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut buffer = [0u8; 4096];
+            assert!(stream.read(&mut buffer).unwrap() > 0, "the client says hello");
+            let size = (flight.len() as u16).to_be_bytes();
+            stream.write_all(&[&[22, 3, 3][..], &size, &flight].concat()).unwrap();
+            while stream.read(&mut buffer).is_ok_and(|n| n > 0) {} // its alert
+        });
+        (url, server)
+    }
+
+    #[tokio::test]
+    async fn a_certificate_that_is_not_trusted_is_refused_for_good_and_named() {
+        let (url, server) = untrusted_server();
+        let request = HttpRequest {
+            method: "GET",
+            url,
+            headers: Vec::new(),
+            body: None,
+            timeout: Duration::from_secs(5),
+        };
+        let transport = ReqwestTransport::with(configured().no_proxy()).unwrap();
+        let error = transport.send(request).await.err().expect("no answer");
+        server.join().unwrap();
+        assert!(
+            error.message.starts_with("invalid peer certificate: "),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.kind, LlmErrorKind::Rejected);
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_may_be_tried_again() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let request = HttpRequest {
+            method: "GET",
+            url: format!("https://{closed}/v1"),
+            headers: Vec::new(),
+            body: None,
+            timeout: Duration::from_secs(5),
+        };
+        let transport = ReqwestTransport::with(configured().no_proxy()).unwrap();
+        let error = transport.send(request).await.err().expect("no answer");
+        assert_eq!(error.kind, LlmErrorKind::Unavailable);
     }
 }

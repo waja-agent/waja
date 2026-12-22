@@ -1,7 +1,7 @@
 use crate::support::{self, start};
 use serde_json::{Value, json};
 use std::{fs, rc::Rc};
-use waja_ai_replay::{CassetteTransport, chat_text, script, status};
+use waja_ai_replay::{CassetteTransport, Reply, chat_text, script, sse, status};
 use waja_core::{commands, config, testing::run};
 use waja_ext::{agent, chat, llm};
 
@@ -49,6 +49,55 @@ fn background_draft_is_private_until_pressure_and_does_not_replace_new_work() {
         commands::run(app, "inspect last").await.unwrap();
         let report: Value = serde_json::from_str(&t.world.out.text()).unwrap();
         assert_eq!(report["summary_draft"]["reused"], 1);
+    });
+}
+
+/// A summary with every heading that the provider ended at the output limit, in its last section.
+fn cut_summary() -> Reply {
+    sse(&[
+        json!({"choices": [{"index": 0, "delta": {"content": format!("{SUMMARY} and half a fa")}, "finish_reason": null}]}),
+        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}),
+    ])
+}
+
+#[test]
+fn a_summary_cut_at_the_output_limit_is_asked_for_again() {
+    let t = start(vec![cut_summary(), chat_text(SUMMARY)], json!({}), None);
+    run(async {
+        let app = &t.app;
+        chat::new(app, "").unwrap();
+        chat::save(app).unwrap();
+        history(app);
+        commands::run(app, "/compact").await.unwrap();
+        assert_eq!(t.model.requests().len(), 2);
+        let file = chat::folder(app, "").unwrap().join("context-summary.json");
+        let saved = fs::read_to_string(file).unwrap();
+        assert!(saved.contains("## Important Context") && !saved.contains("half a fa"));
+    });
+}
+
+#[test]
+fn a_background_draft_cut_at_the_output_limit_is_not_used() {
+    let t = start(
+        vec![chat_text("ok"), cut_summary(), chat_text(SUMMARY), chat_text("done")],
+        json!({"background_compaction":true,"context_window":9600,"code_mode":{"full":true}}),
+        None,
+    );
+    run(async {
+        let app = &t.app;
+        chat::new(app, "").unwrap();
+        chat::save(app).unwrap();
+        history(app);
+        agent::turn(app, "one").await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(t.model.requests().len(), 2);
+        agent::turn(app, &format!("latest instruction {}", "xyz ".repeat(1300)))
+            .await
+            .unwrap();
+        let sent = t.model.requests();
+        assert_eq!(sent.len(), 4);
+        let last = sent[3].body.as_ref().unwrap()["messages"].to_string();
+        assert!(last.contains("### Completed") && !last.contains("half a fa"), "{last}");
     });
 }
 

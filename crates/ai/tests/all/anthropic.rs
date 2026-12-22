@@ -569,3 +569,31 @@ fn turns_without_blocks_and_system_messages_are_left_out() {
         json!([{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}])
     );
 }
+
+#[tokio::test]
+async fn a_reply_that_ends_at_the_output_limit_is_told_apart() {
+    for (reason, truncated) in [
+        ("max_tokens", true),
+        ("model_context_window_exceeded", true),
+        ("end_turn", false),
+        ("tool_use", false),
+    ] {
+        let [begin, text] = text_block("so far");
+        let end = json!({"type": "message_delta", "delta": {"stop_reason": reason}, "usage": {"output_tokens": 2}});
+        let done = decoded(&[start(json!({"input_tokens": 1})), begin, text, end]).await;
+        assert_eq!(done.truncated, truncated, "{reason}");
+        assert_eq!(done.message["content"], "so far");
+    }
+}
+
+#[tokio::test]
+async fn a_call_cut_before_its_input_is_not_taken_for_one_without_arguments() {
+    let call = |index: u64, id: &str| block(index, json!({"type": "tool_use", "id": id, "name": "t", "input": {}}));
+    for (reason, last) in [("max_tokens", ""), ("tool_use", "{}")] {
+        let end = json!({"type": "message_delta", "delta": {"stop_reason": reason}});
+        let done = decoded(&[call(0, "a"), call(1, "b"), end]).await;
+        let calls = &done.message["tool_calls"];
+        assert_eq!(calls[0]["function"]["arguments"], "{}", "{reason}");
+        assert_eq!(calls[1]["function"]["arguments"], last, "{reason}");
+    }
+}

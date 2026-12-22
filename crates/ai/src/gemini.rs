@@ -245,6 +245,7 @@ struct GeminiDecoder {
     counted: Option<Value>,
     /// The last reason a candidate stopped for that is no normal end.
     stopped: Option<String>,
+    truncated: bool,
 }
 
 impl GeminiDecoder {
@@ -257,6 +258,7 @@ impl GeminiDecoder {
             parts: Vec::new(),
             counted: None,
             stopped: None,
+            truncated: false,
         }
     }
 
@@ -405,10 +407,10 @@ impl Decoder for GeminiDecoder {
                     self.piece(piece, &mut events);
                 }
             }
-            if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str)
-                && !matches!(reason, "STOP" | "MAX_TOKENS" | "")
-            {
-                self.stopped = Some(reason.to_string());
+            match candidate.get("finishReason").and_then(Value::as_str) {
+                None | Some("STOP" | "") => {}
+                Some("MAX_TOKENS") => self.truncated = true,
+                Some(reason) => self.stopped = Some(reason.to_string()),
             }
         }
         Ok(events)
@@ -451,6 +453,7 @@ impl Decoder for GeminiDecoder {
         Ok(Finished {
             message,
             usage: self.usage(),
+            truncated: self.truncated,
         })
     }
 }

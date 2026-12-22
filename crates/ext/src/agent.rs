@@ -13,6 +13,7 @@ mod media;
 pub(crate) mod profile;
 pub mod roles;
 mod structured;
+mod unfinished;
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -502,6 +503,7 @@ async fn join_inputs(app: &App, calls: bool) -> Result<bool> {
 async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
     let mut cuts = 0;
     let mut retry_overflow = false;
+    let mut unfinished = unfinished::Row::default();
     let mut format = structured::Format::current(app)?;
     loop {
         if goal.is_some() {
@@ -519,6 +521,10 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             format.prepare(&mut schemas, &mut guidance);
         }
         let reminder = goal.as_ref().map(|g| g.reminder(app)).transpose()?;
+        let reminder = match (reminder, unfinished.nudge()) {
+            (Some(reminder), Some(nudge)) => Some(format!("{reminder}\n\n{nudge}")),
+            (reminder, nudge) => reminder.or(nudge.map(str::to_owned)),
+        };
         budget.reserve(guidance.len() + reminder.as_ref().map_or(0, String::len));
         let reduced = budget.prepare(app, retry_overflow).await?;
         if goal.is_some() {
@@ -574,6 +580,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         cuts = 0;
         retry_overflow = false;
         let usage = llm::usage(app);
+        let truncated = llm::truncated(app);
         budget.observe(app, &usage);
         count(app, usage)?;
         let mut calls = match answer.get("tool_calls") {
@@ -583,6 +590,20 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         if let Some(format) = &mut format
             && !format.accept(&mut answer, &mut calls)?
         {
+            continue;
+        }
+        // a result that was found valid is whole, whatever the provider says of its end
+        let truncated = truncated && !(format.is_some() && calls.is_empty());
+        unfinished.observe(&answer, &calls, truncated, goal.is_some());
+        if unfinished.dropped() {
+            if goal.is_some() {
+                goal::Goal::check(app)?;
+            }
+            if join_inputs(app, false).await? {
+                unfinished = unfinished::Row::default();
+            } else if let Some(error) = unfinished.failure() {
+                return Err(error);
+            }
             continue;
         }
         if let Some(goal) = &mut goal {
@@ -633,7 +654,8 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             return Err(error);
         }
         // all at the same time in this task, each to its end: every call keeps a result, in the order asked
-        let results = join_all(calls.iter().map(|call| tools::run_recorded(app, call.clone()))).await;
+        let runnable = unfinished.runnable(&calls);
+        let results = join_all(runnable.into_iter().map(|call| tools::run_recorded(app, call))).await;
         let mut exit = None;
         let mut unkept = None;
         let mut states = Vec::with_capacity(calls.len());
@@ -671,7 +693,11 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             keep(app, message("user", take(app, json!([]))))?; // what the tools attached comes behind all their results
         }
         let joined = join_inputs(app, !calls.is_empty()).await?;
-        if calls.is_empty() && !joined {
+        if joined {
+            unfinished = unfinished::Row::default();
+        } else if let Some(error) = unfinished.failure() {
+            return Err(error);
+        } else if calls.is_empty() && unfinished.nudge().is_none() {
             return Ok(());
         }
     }

@@ -773,3 +773,13 @@ fn an_odd_conversation_gives_a_request_or_an_error_and_never_a_panic() {
     assert_eq!(e.kind, LlmErrorKind::Rejected);
     assert_eq!(e.message, "p: a tool call has no function");
 }
+
+#[tokio::test]
+async fn a_reply_that_ends_at_the_output_limit_is_told_apart() {
+    for (reason, truncated) in [("MAX_TOKENS", true), ("STOP", false)] {
+        let end = json!({"candidates": [{"finishReason": reason}]});
+        let done = decoded(&[parts(json!([{"text": "so far"}])), end]).await;
+        assert_eq!(done.truncated, truncated, "{reason}");
+        assert_eq!(done.message["content"], "so far");
+    }
+}

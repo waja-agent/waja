@@ -108,6 +108,7 @@ struct ChatDecoder {
     /// The fields to keep, and what has come of them so far.
     keep: Vec<String>,
     kept: Map<String, Value>,
+    truncated: bool,
 }
 
 /// Adds a piece of a kept field: lists join, strings join, any other value replaces.
@@ -152,6 +153,7 @@ impl ChatDecoder {
             usage: Map::new(),
             keep: keep.to_vec(),
             kept: Map::new(),
+            truncated: false,
         }
     }
 
@@ -246,6 +248,7 @@ impl Decoder for ChatDecoder {
         let mut events = Vec::new();
         let choices = event.get("choices").and_then(Value::as_array);
         for choice in choices.into_iter().flatten() {
+            self.truncated |= choice.get("finish_reason").and_then(Value::as_str) == Some("length");
             let Some(delta) = choice.get("delta").and_then(Value::as_object) else {
                 continue;
             };
@@ -314,6 +317,7 @@ impl Decoder for ChatDecoder {
         Ok(Finished {
             message,
             usage: self.usage.clone(),
+            truncated: self.truncated,
         })
     }
 }

@@ -690,6 +690,33 @@ fn a_provider_that_cannot_be_reached_is_named_without_the_password_of_its_addres
     }
 }
 
+/// A network that shows a certificate nobody trusts, and how often it was asked.
+#[derive(Default)]
+struct Untrusted(Cell<u32>);
+
+impl Transport for Untrusted {
+    fn send(&self, _: HttpRequest) -> LocalBoxFuture<'_, std::result::Result<HttpResponse, LlmError>> {
+        self.0.set(self.0.get() + 1);
+        let why = "invalid peer certificate: UnknownIssuer";
+        Box::pin(async move { Err(LlmError::new(waja_ai::LlmErrorKind::Rejected, why)) })
+    }
+}
+
+#[test]
+fn a_certificate_that_is_not_trusted_ends_the_request_and_names_the_provider() {
+    let t = start(Vec::new(), json!({}), None);
+    let network = Rc::new(Untrusted::default());
+    llm::set_transport(&t.app, network.clone());
+    match run(llm::complete(&t.app, hello(), Some(collect().0), Vec::new())) {
+        Err(Error::Runtime(why)) => assert_eq!(
+            why,
+            "test cannot be reached at http://model.test/v1: invalid peer certificate: UnknownIssuer"
+        ),
+        other => panic!("expected an error for good, got {:?}", other.map(|_| ())),
+    }
+    assert_eq!(network.0.get(), 1);
+}
+
 const KEY: &str = "sk-SECRETKEY12345";
 
 /// Waja whose provider has [`KEY`] for its key and another secret in a header.

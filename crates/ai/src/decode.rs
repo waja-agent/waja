@@ -26,6 +26,8 @@ pub struct Finished {
     pub message: Message,
     /// Chat-completions style token counts; empty when the provider reports none.
     pub usage: Map<String, Value>,
+    /// Whether the provider ended the reply at a token limit, before the model was done.
+    pub truncated: bool,
 }
 
 pub struct Request<'a> {
