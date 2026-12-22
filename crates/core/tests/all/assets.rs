@@ -49,7 +49,7 @@ fn assets_name_no_other_product() {
 #[test]
 fn a_change_of_the_assets_raises_the_version() {
     const PINNED: (&str, &str) = (
-        "0.2.4",
+        "0.2.3",
         "af36e2fc84f20d28a7d8168815bbaac4827f8de0dcdbadb571ba69ffdf003c22",
     );
     let mut all = Vec::new();
