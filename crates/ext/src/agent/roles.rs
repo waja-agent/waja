@@ -18,6 +18,7 @@ struct Role {
     readers: bool,
     offline: bool,
     allow: Option<Vec<String>>,
+    steps: Option<u64>,
 }
 tokio::task_local! {static ACTIVE: Role;}
 
@@ -29,6 +30,11 @@ pub(crate) fn scoped() -> bool {
 }
 pub(crate) fn reviewing() -> bool {
     ACTIVE.try_with(|r| r.name == "review").unwrap_or(false)
+}
+
+/// The limit of steps the running role sets for itself.
+pub(super) fn steps() -> Option<u64> {
+    ACTIVE.try_with(|r| r.steps).ok().flatten()
 }
 
 pub(super) fn instruction() -> String {
@@ -102,6 +108,7 @@ fn role(app: &App, name: &str) -> Result<Role> {
         readers: false,
         offline: false,
         allow: None,
+        steps: None,
     };
     let prompt = match name {
         "plan" => super::PLAN_INSTRUCTION,
@@ -128,6 +135,7 @@ fn role(app: &App, name: &str) -> Result<Role> {
                 .ok_or_else(|| Error::Runtime("A role requires prompt".into()))?
                 .into();
             role.readers = spec["read_only"] != false;
+            role.steps = super::steps::limit(spec.get("steps"))?;
             if let Some(tools) = spec.get("tools") {
                 role.allow = Some(serde_json::from_value(tools.clone())?);
             }

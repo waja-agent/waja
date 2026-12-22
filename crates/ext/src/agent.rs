@@ -12,6 +12,7 @@ pub mod jobs;
 mod media;
 pub(crate) mod profile;
 pub mod roles;
+mod steps;
 mod structured;
 mod unfinished;
 
@@ -505,7 +506,11 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
     let mut retry_overflow = false;
     let mut unfinished = unfinished::Row::default();
     let mut format = structured::Format::current(app)?;
+    let mut steps = steps::Steps::current(app)?;
     loop {
+        if let Some(error) = steps.spent() {
+            return Err(error);
+        }
         if goal.is_some() {
             goal::Goal::check(app)?;
         }
@@ -521,10 +526,12 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             format.prepare(&mut schemas, &mut guidance);
         }
         let reminder = goal.as_ref().map(|g| g.reminder(app)).transpose()?;
-        let reminder = match (reminder, unfinished.nudge()) {
-            (Some(reminder), Some(nudge)) => Some(format!("{reminder}\n\n{nudge}")),
-            (reminder, nudge) => reminder.or(nudge.map(str::to_owned)),
-        };
+        let nudges = [unfinished.nudge(), steps.nudge(format.is_some())];
+        let nudges = nudges.into_iter().flatten().map(str::to_owned);
+        let reminder = reminder
+            .into_iter()
+            .chain(nudges)
+            .reduce(|all, next| format!("{all}\n\n{next}"));
         budget.reserve(guidance.len() + reminder.as_ref().map_or(0, String::len));
         let reduced = budget.prepare(app, retry_overflow).await?;
         if goal.is_some() {
@@ -579,6 +586,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         };
         cuts = 0;
         retry_overflow = false;
+        steps.take();
         let usage = llm::usage(app);
         let truncated = llm::truncated(app);
         budget.observe(app, &usage);
@@ -601,6 +609,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             }
             if join_inputs(app, false).await? {
                 unfinished = unfinished::Row::default();
+                steps.restart();
             } else if let Some(error) = unfinished.failure() {
                 return Err(error);
             }
@@ -610,6 +619,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             goal::Goal::check(app)?;
             if calls.is_empty() {
                 if join_inputs(app, false).await? {
+                    steps.restart();
                     continue;
                 }
                 let draft = answer.get("content").and_then(Value::as_str).unwrap_or_default();
@@ -617,6 +627,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
                 goal::Goal::check(app)?;
                 // A result received during review supersedes its verdict.
                 if join_inputs(app, false).await? {
+                    steps.restart();
                     continue;
                 }
                 let (final_answer, complete) = match action {
@@ -632,6 +643,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
                 return say(app, &final_answer);
             }
         }
+        let refusal = steps.refusal();
         // from the moment the answer is in the conversation, every one of its calls gets a result
         let begun = keep(app, answer.clone()).and_then(|()| {
             if let Some(text) = answer
@@ -642,7 +654,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
                 say(app, text)?;
             }
             state(app, "")?;
-            tools::group(app, calls.len())
+            tools::group(app, if refusal.is_some() { 0 } else { calls.len() })
         });
         if let Err(error) = begun {
             if holds(app, &calls) {
@@ -654,8 +666,13 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
             return Err(error);
         }
         // all at the same time in this task, each to its end: every call keeps a result, in the order asked
-        let runnable = unfinished.runnable(&calls);
-        let results = join_all(runnable.into_iter().map(|call| tools::run_recorded(app, call))).await;
+        let results = match refusal {
+            Some(text) => calls.iter().map(|_| (Ok(text.clone()), StepState::Skipped)).collect(),
+            None => {
+                let runnable = unfinished.runnable(&calls);
+                join_all(runnable.into_iter().map(|call| tools::run_recorded(app, call))).await
+            }
+        };
         let mut exit = None;
         let mut unkept = None;
         let mut states = Vec::with_capacity(calls.len());
@@ -695,6 +712,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         let joined = join_inputs(app, !calls.is_empty()).await?;
         if joined {
             unfinished = unfinished::Row::default();
+            steps.restart();
         } else if let Some(error) = unfinished.failure() {
             return Err(error);
         } else if calls.is_empty() && unfinished.nudge().is_none() {

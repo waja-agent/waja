@@ -595,6 +595,132 @@ fn a_message_that_joins_starts_the_count_of_cut_replies_again() {
     assert_eq!(last_sent(&t, 1), ("user".into(), "a".into()));
 }
 
+/// One whole call of `shout`.
+fn shouting(id: &str) -> Reply {
+    chat_tool_calls(&[(id, "shout", r#"{"text": "hi"}"#)])
+}
+
+#[test]
+fn the_last_step_of_a_limited_turn_asks_for_a_report_and_offers_the_same_tools() {
+    let t = start(
+        vec![shouting("c1"), chat_text("what I did")],
+        json!({"steps": 2}),
+        Some(with_shout),
+    );
+    assert_eq!(run(answer(&t.app, "go")), Outcome::Done);
+    assert_eq!(last_sent(&t, 0), ("user".into(), "go".into()));
+    let (role, text) = last_sent(&t, 1);
+    assert_eq!(role, "user");
+    assert!(text.contains("last step"), "{text}");
+    assert_eq!(request(&t, 1)["tools"], request(&t, 0)["tools"]);
+    assert!(!json!(conversation(&t.app)).to_string().contains("last step"));
+}
+
+#[test]
+fn a_call_in_the_last_step_does_not_run_and_the_turn_says_why_it_stopped() {
+    let t = start(
+        vec![shouting("c1"), shouting("c2"), chat_text("more")],
+        json!({"steps": 2}),
+        Some(with_tools),
+    );
+    let outcome = run(answer(&t.app, "go"));
+    assert!(
+        matches!(&outcome, Outcome::Failed(why) if why.contains("limit of 2 steps")),
+        "{outcome:?}"
+    );
+    assert_eq!(t.model.requests().len(), 2);
+    assert_eq!(t.app.state::<Steps>().begun.get(), 1);
+    let all = conversation(&t.app);
+    assert!(unanswered(&all).is_empty());
+    let last = all.last().unwrap()["content"].as_str().unwrap();
+    assert!(
+        last.starts_with("Error:") && last.contains("limit of 2 steps"),
+        "{last}"
+    );
+}
+
+#[test]
+fn a_turn_without_a_limit_is_never_told_of_a_last_step() {
+    let mut replies: Vec<Reply> = (0..12).map(|n| shouting(&format!("c{n}"))).collect();
+    replies.push(chat_text("ok"));
+    let t = start(replies, json!({}), Some(with_shout));
+    assert_eq!(run(answer(&t.app, "go")), Outcome::Done);
+    assert_eq!(t.model.requests().len(), 13);
+    assert!((0..13).all(|n| !request(&t, n)["messages"].to_string().contains("last step")));
+}
+
+#[test]
+fn a_message_that_joins_starts_the_count_of_steps_again() {
+    let t = start(
+        vec![chat_text("one"), chat_text("two")],
+        json!({"steps": 1}),
+        Some(with_steering),
+    );
+    *t.app.state::<Steering>().0.borrow_mut() = vec!["a".into()];
+    assert_eq!(run(answer(&t.app, "go")), Outcome::Done);
+    assert_eq!(replies_kept(&t.app), ["one", "two"]);
+}
+
+#[test]
+fn a_reply_cut_in_the_last_step_ends_the_turn_at_the_limit() {
+    let t = start(
+        vec![cut_off("half"), chat_text("rest")],
+        json!({"steps": 1}),
+        Some(with_shout),
+    );
+    let outcome = run(answer(&t.app, "go"));
+    assert!(
+        matches!(&outcome, Outcome::Failed(why) if why.contains("limit of 1 step")),
+        "{outcome:?}"
+    );
+    assert_eq!(t.model.requests().len(), 1);
+}
+
+#[test]
+fn a_limit_of_steps_that_is_no_whole_number_is_refused_before_a_request() {
+    for wrong in [json!(0), json!(-1), json!("5"), json!(1.5)] {
+        let t = start(vec![chat_text("ok")], json!({"steps": wrong}), Some(with_shout));
+        let outcome = run(answer(&t.app, "go"));
+        assert!(
+            matches!(&outcome, Outcome::Failed(why) if why.contains("steps must be")),
+            "{outcome:?}"
+        );
+        assert!(t.model.requests().is_empty());
+    }
+}
+
+#[test]
+fn a_role_has_its_own_limit_of_steps() {
+    let config = json!({"steps": 9, "roles": {"brief": {"prompt": "be brief", "steps": 1}}});
+    let t = start(vec![chat_text("ok"), chat_text("ok")], config, Some(with_shout));
+    run(async {
+        waja_core::commands::run(&t.app, "/role brief look").await.unwrap();
+        waja_core::commands::run(&t.app, "/build go").await.unwrap();
+    });
+    assert!(last_sent(&t, 0).1.contains("last step"));
+    assert!(!last_sent(&t, 1).1.contains("last step"));
+}
+
+#[test]
+fn a_goal_that_reaches_the_limit_of_steps_stays_to_be_resumed() {
+    let t = start(
+        vec![
+            chat_text("draft"),
+            chat_text(r#"{"verdict":"continue","reason":"tests missing","next_step":"run them"}"#),
+        ],
+        json!({"steps": 1}),
+        None,
+    );
+    run(async {
+        let failed = waja_core::commands::run(&t.app, "/goal do this").await;
+        assert!(failed.is_err_and(|e| e.to_string().contains("limit of 1 step")));
+        t.world.out.take();
+        waja_core::commands::run(&t.app, "/goal").await.unwrap();
+    });
+    assert!(t.world.out.text().contains("do this"));
+    assert_eq!(t.model.requests().len(), 2);
+}
+
 #[test]
 fn an_empty_reply_is_asked_for_again_and_leaves_nothing_behind() {
     let thought = sse(&[
