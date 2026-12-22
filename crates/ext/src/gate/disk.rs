@@ -142,6 +142,9 @@ fn measure(program: &str, args: &[Word]) -> Option<(String, &'static str)> {
     if operands.is_empty() {
         return Some((cmd, kind));
     }
+    if program == "du" {
+        cmd.replace_range(..program.len(), "sizes");
+    }
     // Do not let a filename become a flag, or let an empty glob cause
     // du to fall back to scanning the working directory.
     let paths = operands.join(" ");

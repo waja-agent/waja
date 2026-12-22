@@ -10,7 +10,8 @@ search_roots() {
     local n=$1 root code status=0
     shift
     for root in "${@:1:n}"; do
-        find -P "$root" "${@:n+1}"
+        # GNU find warns about the order of its options when a terminal is its input.
+        find -P "$root" "${@:n+1}" </dev/null
         code=$?
         if ((code == 141)); then
             # head has closed its input. Retain an earlier root's error.
@@ -22,6 +23,33 @@ search_roots() {
     return "$status"
 }
 
+# du [options] -- [paths], without the directories that cannot be read. GNU du
+# gives those a row with the size of the bare directory, BSD du gives none.
+sizes() {
+    local path code status=0
+    local -a options=() paths=()
+    while [[ $1 != -- ]]; do
+        options+=("$1")
+        shift
+    done
+    shift
+    for path in "$@"; do
+        if [[ -d $path && ! -L $path && ! -r $path ]]; then
+            echo 'du: Permission denied' >&2
+            status=1
+        else
+            paths+=("$path")
+        fi
+    done
+    # Without a path du would measure the working directory.
+    if ((${#paths[@]} == 0)); then return "$status"; fi
+    du "${options[@]}" -- "${paths[@]}"
+    code=$?
+    # When head has closed its input, retain an earlier error.
+    if ((code && !(code == 141 && status))); then status=$code; fi
+    return "$status"
+}
+
 # Size only actual matches. Preserve spaces, quotes and leading dashes,
 # keep argument lists bounded, and never invoke du with an empty list.
 measure_matches() {
@@ -29,14 +57,14 @@ measure_matches() {
     while IFS= read -r -d '' path; do
         set -- "$@" "$path"
         if (( $# == 32 )); then
-            du -sh -- "$@"
+            sizes -sh -- "$@"
             code=$?
             if ((code == 141)); then return 141; fi
             if ((code)); then status=$code; fi
             set --
         fi
     done
-    if (( $# )); then du -sh -- "$@" || status=$?; fi
+    if (( $# )); then sizes -sh -- "$@" || status=$?; fi
     return "$status"
 }
 
