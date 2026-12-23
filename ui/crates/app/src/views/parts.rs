@@ -44,7 +44,9 @@ pub fn plate(on: &Ground, live: bool, name: &'static str, glyph: &'static Icon) 
             shade(-1.0, 2.0, 0.0, black(0.06), true),
         ]
     };
-    let glyph = rune::icon(glyph, 16.0).color(ink.alpha(part)).a11y_hidden();
+    // the glyph is mixed with the field behind the button, so that it stays darker than a pale one
+    let ink = look::over(on.paper, ink, part);
+    let glyph = rune::icon(glyph, 16.0).color(ink).a11y_hidden();
     let plate = el()
         .role("button")
         .label(name)

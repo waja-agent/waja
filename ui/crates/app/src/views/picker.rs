@@ -82,7 +82,7 @@ pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
         .min_w(0.)
         .items_center()
         .children(from.into_iter().flatten())
-        .child(line(name(model).to_string(), on.mute).shrink().truncate_fade())
+        .child(line(name(model).to_string(), on.ink).shrink().truncate_fade())
         .children(options.fast.then(|| el().size(6., 6.).ml(6.).radius(3.).fill(on.good)));
     let button = composer::trigger(on, open, words)
         .label(format!("{} · {}", name(model), lang.text(words::CHANGE_MODEL)))

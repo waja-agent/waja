@@ -5,8 +5,9 @@
 //! `opencode-ui` crate: the colours of its standard theme, its styles of type and its Markdown.
 
 use rune::color::{srgb_decode, srgb_encode};
+use rune::text::FaceWeights;
 use rune::tok::TextStyle;
-use rune::{Color, Cx, El, HelpLook, Shadow};
+use rune::{Color, Cx, El, FontSmoothing, HelpLook, Shadow};
 use rune_kit::syntax::{Syntax, SyntaxTheme};
 use rune_kit::{
     ButtonMetrics, BySize, DialogMetrics, FieldMetrics, IconButtonMetrics, Kit, MarkdownStyle, MenuMetrics,
@@ -28,6 +29,36 @@ pub const FONTS: &[&[u8]] = &[
 pub const FAMILIES: (&str, &str) = ("Inter", "OpenMono");
 /// The same for a page on the web, which has no fonts but those that it brings along.
 pub const WEB_FAMILIES: (&str, &str) = ("Inter, Anuphan", "OpenMono, Anuphan");
+/// Which weights each face of the code is for. Without this Rune would make its regular face a little
+/// bolder to meet a weight between the two.
+pub const FACES: &[FaceWeights] = &[
+    FaceWeights {
+        family: FAMILIES.1,
+        weight: 400.0,
+        range: (100.0, 599.0),
+    },
+    FaceWeights {
+        family: FAMILIES.1,
+        weight: 700.0,
+        range: (600.0, 900.0),
+    },
+];
+
+/// Tells Rune which face is for which weight, and that no short word stands alone in the last line of a
+/// paragraph. It has to be told before the first text is laid out.
+pub fn letters() {
+    rune::text::set_face_weights(FACES);
+    rune::text::set_pretty_wrap(true);
+}
+
+/// How the edges of letters are drawn: as everywhere, but on a Mac without what makes them heavier
+/// there, as opencode's desktop app does.
+pub fn smoothing() -> FontSmoothing {
+    match FontSmoothing::default() {
+        FontSmoothing::On => FontSmoothing::Off,
+        other => other,
+    }
+}
 
 // The sizes of type. What is read in many lines has lines of about one and a half times the height of
 // its letters, which leaves room for the vowels and tone marks of Thai above and below.

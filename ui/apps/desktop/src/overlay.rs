@@ -153,11 +153,11 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         poll: Some(poll),
         ..window::spec()
     };
-    let app = App::new(spec);
+    let app = App::new(spec).font_smoothing(waja_app::look::smoothing());
     #[cfg(target_os = "macos")]
     let app = app
         .standard_menus()
-        .titlebar(rune::Titlebar::new(48.0).traffic_lights(16.0, 18.0));
+        .titlebar(rune::Titlebar::new(48.0).traffic_lights(20.0, 25.0));
     let mut app = app
         .windowless()
         .accessory()

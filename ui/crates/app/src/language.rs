@@ -629,7 +629,7 @@ impl Language {
             "กลับไปแชท" => "Back to chat",
             "กำลังรอเชลล์" => "Waiting for shell",
             "ย้ายไปที่พื้นหลัง" => "Move to background",
-            "กำลังมอบงานให้ทีม" => "Delegating to team",
+            "กำลังรอเอเจนต์ย่อย" => "Waiting for subagents",
             "กำลังใช้เครื่องมือ" => "Using tools",
             "ดู workflow" => "View workflow",
             "ทำงานเบื้องหลัง" => "Run in background",

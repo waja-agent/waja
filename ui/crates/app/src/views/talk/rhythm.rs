@@ -18,18 +18,24 @@ const JOINED: f32 = 4.0;
 const IN_WORDS: f32 = 2.7;
 const IN_LINE: f32 = 6.0;
 
-/// The buttons below an answer, how high they are and how far below its words.
+/// The buttons below an answer: how high they are, how far below its words, and how far below code that
+/// ends it, whose own button they would seem to be.
 pub(super) const FOOT: f32 = 20.0;
-const TO_FOOT: f32 = 8.0;
-/// The same from the edge of the words' row.
-pub(super) const ABOVE_FOOT: f32 = TO_FOOT - IN_WORDS;
+pub(super) const TO_FOOT: f32 = 8.0;
+pub(super) const TO_FOOT_OF_CODE: f32 = 24.0;
+/// The buttons below what the user said take the room up to the next row, but for that in a line.
+pub(super) const SAID_FOOT: f32 = L - IN_LINE;
+
+/// What stays free below the last row, where the way to the end of the conversation can stand.
+pub(super) const END: f32 = 54.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     /// What the user said, in its bubble. The last one of some that are `joined` has room for its
     /// buttons below it, which is all the room there is to the next row.
     User { joined: bool, foot: bool },
-    /// An answer, and whether its buttons are below it.
+    /// An answer, and whether its buttons are below it. They end the turn, so all of the room to what
+    /// the user says next is below them.
     Words { foot: bool },
     /// A line about what was done.
     Line,
@@ -52,8 +58,8 @@ impl Kind {
 
     fn below(self) -> f32 {
         match self {
-            Kind::User { foot: true, .. } => L,
-            Kind::Words { foot: true } => TO_FOOT + FOOT,
+            Kind::User { foot: true, .. } => SAID_FOOT,
+            Kind::Words { foot: true } => 0.0,
             _ => self.above(),
         }
     }
@@ -74,6 +80,16 @@ pub(super) fn gap(before: Option<Kind>, row: Kind, opened: bool) -> f32 {
         _ => M,
     };
     (room - before.below() - row.above()).max(0.0)
+}
+
+/// The room below the last row, besides [`END`]: the buttons of an answer are as far from the field as
+/// its words would be from more words, and a line that tells what goes on stands closer to it.
+pub(super) fn end(last: Kind) -> f32 {
+    match last {
+        Kind::Words { foot: true } => 14.0,
+        Kind::Line => 3.0,
+        _ => 0.0,
+    }
 }
 
 #[cfg(test)]
@@ -112,13 +128,17 @@ mod tests {
     }
 
     #[test]
-    fn buttons_take_none_of_the_room_below_them() {
+    fn the_buttons_of_a_message_stand_in_the_room_below_it() {
         let said = Kind::User {
             joined: false,
             foot: true,
         };
-        assert_eq!(gap(Some(said), WORDS, false), 0.0);
-        let answered = gap(Some(Kind::Words { foot: true }), USER, false);
-        assert_eq!(answered + FOOT + TO_FOOT, L);
+        assert_eq!(SAID_FOOT + gap(Some(said), Kind::Line, false) + IN_LINE, L);
+        assert_eq!(SAID_FOOT + gap(Some(said), WORDS, false) + IN_WORDS, L);
+    }
+
+    #[test]
+    fn the_buttons_of_an_answer_have_all_the_room_below_them() {
+        assert_eq!(gap(Some(Kind::Words { foot: true }), USER, false), L);
     }
 }

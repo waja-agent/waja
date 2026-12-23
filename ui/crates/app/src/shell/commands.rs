@@ -422,6 +422,15 @@ impl Shell {
                 } else {
                     self.leads |= first;
                 }
+                // the field for a message shows what the provider is called
+                let named = |setup: &Setup| self.providers.iter().any(|item| item.name == setup.provider);
+                let nameless = self
+                    .setup
+                    .as_ref()
+                    .is_some_and(|setup| !setup.provider.is_empty() && !named(setup));
+                if first && nameless && !self.calls.asks(Question::Providers) {
+                    self.ask(Question::Providers, way);
+                }
                 let asks = self.models.is_none() && !self.calls.asks(Question::Models);
                 if can_ask && self.page == Page::Setup && asks {
                     self.ask(Question::Models, way);

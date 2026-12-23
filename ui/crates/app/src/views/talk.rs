@@ -17,7 +17,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{
-    El, GrowthSpec, Link, LinkPaint, LiveRegion, ScrollSpec, SelectionChange, Span, Tx, col, el, memo, row, text,
+    El, GrowthSpec, Link, LinkPaint, LiveRegion, ScrollSpec, SelectionChange, Span, Transition, Tx, col, el, memo, row,
+    text,
 };
 use rune_kit::markdown::{Block, Dialect, parse_cached_with};
 use rune_kit::{Markdown, MissingImage, ScrollBar};
@@ -217,6 +218,9 @@ fn kind(chat: &Chat, row: &Row) -> rhythm::Kind {
     }
 }
 
+/// So far the buttons of an answer stand out of its column, for the first picture to be in line with the
+/// words.
+const HANGS: f32 = 2.0;
 /// The last words of a conversation fade into the field instead of being cut by it.
 const FADE: f32 = 20.0;
 
@@ -237,12 +241,19 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
             let look = s.look.of(dark);
             let chat = s.shell.chat(slot);
             let what = chat.and_then(|chat| draw(s, chat, look, &lines[n], column, touch));
-            let gap = chat.map_or(0., |chat| {
+            let (gap, end, hangs) = chat.map_or((0., 0., 0.), |chat| {
                 let before = n.checked_sub(1).map(|n| &lines[n].row);
                 let opened = matches!(before, Some(Row::Steps { open: true, .. }));
-                rhythm::gap(before.map(|row| kind(chat, row)), kind(chat, &lines[n].row), opened)
+                let own = kind(chat, &lines[n].row);
+                let end = if n + 1 == lines.len() { rhythm::end(own) } else { 0. };
+                let hangs = if own == (rhythm::Kind::Words { foot: true }) {
+                    HANGS
+                } else {
+                    0.
+                };
+                (rhythm::gap(before.map(|row| kind(chat, row)), own, opened), end, hangs)
             });
-            el().w_full().px(room).pt(gap).children(what)
+            el().w_full().px(room - hangs).pt(gap).pb(end).children(what)
         },
     );
     let key = log(slot);
@@ -256,7 +267,7 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
         .w_full()
         .h_full()
         .pt(16.0)
-        .pb(FADE)
+        .pb(rhythm::END)
         .scroll(ScrollSpec { stick_bottom: true })
         .drawn_rect_into(&s.view)
         .on_at_bottom_if(|s: &mut Screen, at_end| std::mem::replace(&mut s.at_end, at_end) != at_end)
@@ -326,14 +337,20 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
             };
             let number = chat.items.number(*n);
             let comes = !whole && chat.works();
-            let says = answer(s, chat, number, on, &line.key, &shallow(text, deepest), comes);
+            let says = answer(s, chat, number, on, &line.key, &shallow(text, deepest), comes, wide);
             if closes(chat, *n) {
                 let later = &chat.items[*n + 1..];
                 let last = !later
                     .iter()
                     .any(|item| matches!(item, Item::User { state: Sent::Read, .. }));
                 let foot = super::context::footer(s, on, chat, number, text, last, touch);
-                let foot = foot.h(rhythm::FOOT).mt(rhythm::ABOVE_FOOT);
+                let far = if ends_with_code(text) {
+                    rhythm::TO_FOOT_OF_CODE
+                } else {
+                    rhythm::TO_FOOT
+                };
+                let foot = foot.h(rhythm::FOOT).mt(far);
+                let says = el().w_full().px(HANGS).child(says);
                 col().w_full().hover_group().child(says).child(foot)
             } else {
                 says
@@ -425,6 +442,8 @@ fn compaction(on: &Ground, running: bool, manual: bool, wide: f32, still: bool) 
 fn working(chat: &Chat, on: &Ground, wide: f32, still: bool) -> El {
     /// For the button.
     const BEHIND: f32 = 180.0;
+    /// So many seconds something goes on before the button comes, so that it does not for what is short.
+    const PATIENCE: f32 = 1.0;
     let lang = on.lang;
     let slot = chat.slot;
     let waits = matches!(&chat.work, Work::Busy { waiting: Some(_), .. });
@@ -434,6 +453,17 @@ fn working(chat: &Chat, on: &Ground, wide: f32, still: bool) -> El {
     let busy = matches!(&chat.work, Work::Busy { .. });
     let team = pending + running > 0;
     let asks = card::waits(chat);
+    let runs = chat.items.iter().enumerate().rev().find_map(|(n, item)| match item {
+        Item::Step {
+            state: StepState::Running,
+            tool,
+            ..
+        } => Some((chat.items.number(n), tool.as_str())),
+        _ => None,
+    });
+    let shell = matches!(runs, Some((_, "terminal")));
+    let others = matches!(runs, Some((_, "delegate" | "delegate_many")));
+    let quiet = matches!(&chat.work, Work::Busy { now, .. } if now.trim().is_empty());
     let status = if busy && asks {
         let what = if chat.choice.is_some() {
             words::WAITS_ANSWER
@@ -449,34 +479,25 @@ fn working(chat: &Chat, on: &Ground, wide: f32, still: bool) -> El {
         } else {
             format!("กำลังทำงาน {running} ตัว  ·  รอ {pending} ตัว")
         }
+    } else if shell {
+        lang.text("กำลังรอเชลล์").into()
+    } else if others {
+        lang.text("กำลังรอเอเจนต์ย่อย").into()
+    } else if runs.is_some() || quiet {
+        lang.text(words::WORKS).into()
     } else {
-        chat.items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                Item::Step {
-                    state: StepState::Running,
-                    tool,
-                    ..
-                } => Some(
-                    match tool.as_str() {
-                        "terminal" => lang.text("กำลังรอเชลล์"),
-                        "delegate" | "delegate_many" => lang.text("กำลังมอบงานให้ทีม"),
-                        _ => lang.text(words::WORKS),
-                    }
-                    .to_string(),
-                ),
-                _ => None,
-            })
-            .unwrap_or_else(|| card::doing(lang, chat))
+        card::doing(lang, chat)
     };
     let label = if team {
         lang.text("ดู workflow")
     } else {
         lang.text("ย้ายไปที่พื้นหลัง")
     };
-    let action = (busy && !asks).then(|| {
+    let action = (busy && !asks && (team || shell || others)).then(|| {
         row()
+            .key(format!("behind-{}", runs.map_or(0, |(number, _)| number)))
+            .transition(Transition::opacity())
+            .enter_delay(PATIENCE)
             .role("button")
             .label(label)
             .focusable(true)
@@ -540,6 +561,12 @@ fn has_markdown(says: &str) -> bool {
         _ => true,
     };
     says.len() <= MOST_MARKDOWN && parse_cached_with(says, plain).iter().any(more)
+}
+
+/// Whether the last thing in an answer is code.
+fn ends_with_code(says: &str) -> bool {
+    says.trim_end().ends_with("```")
+        && matches!(parse_cached_with(says, Dialect::new()).last(), Some(Block::Code { .. }))
 }
 
 /// Whether a message has parts that take the whole width, such as a list or code.
@@ -677,7 +704,7 @@ fn user(
                     .group_opacity(if touch { 1.0 } else { 0.0 }, 1.0)
             });
             row()
-                .h(rhythm::L)
+                .h(rhythm::SAID_FOOT)
                 .items_center()
                 .hover_group_shared(group)
                 .children(copy)
@@ -745,14 +772,16 @@ pub(super) fn written(says: &str, comes: bool, native: bool) -> Markdown {
 }
 
 /// Resolve project assets locally. Remote images never trigger a background request.
-fn answer(s: &Screen, chat: &Chat, number: u64, on: &Ground, key: &str, says: &str, comes: bool) -> El {
+#[allow(clippy::too_many_arguments)]
+fn answer(s: &Screen, chat: &Chat, number: u64, on: &Ground, key: &str, says: &str, comes: bool, wide: f32) -> El {
     let assets = media::assets(s, on, &chat.cwd, says);
     let gallery = media::gallery(s, on, chat, number, &assets);
     let native = s.studio.embedded;
     let content = memo(
         key.to_string(),
-        (says, comes, native, on.ink, rune::text::font_epoch()),
-        || said(says, comes, native, &on.markdown),
+        (says, comes, native, on.ink, wide.to_bits(), rune::text::font_epoch()),
+        // it has to know how wide it is, for a table to break the lines of its cells and fit
+        || said(says, comes, native, &on.markdown.clone().text_width(wide.min(ANSWER))),
     );
     if assets.pictures.is_empty() && assets.cards.is_empty() {
         return content;

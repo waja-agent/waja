@@ -33,7 +33,7 @@ const BESIDE: f32 = 12.0;
 const WRITE: f32 = 720.0 + 2.0 * BESIDE;
 
 /// The same in a new chat, which has nothing but the field.
-const BEGIN: f32 = 880.0;
+const BEGIN: f32 = 880.0 + 2.0 * BESIDE;
 
 /// How much of the height is above the name of the app in a new chat, and how high its head is.
 const ABOVE: f32 = 0.25375;
@@ -75,10 +75,11 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), (narrow, touc
     // a long note scrolls, and earlier where there is less room
     let note = |key, says: &str| parts::why(on, key, says, room).max_h(if size.1 < LOW { 44.0 } else { 84.0 });
     let foot = chat.map(|chat| foot(s, chat, look, room, note));
+    let place = place(s, on, chat, size.0);
     let page = col()
         .w_full()
         .h_full()
-        .child(head(s, on, chat, narrow, size.0, inset))
+        .child(head(s, on, chat, (narrow, centered && place.is_some()), size.0, inset))
         .children(super::studio::roles(s, on, chat, size.0));
     let page = composer::drop_zone(page);
     let write = match chat.and_then(|chat| dock(s, look, chat, size.1)) {
@@ -98,16 +99,16 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), (narrow, touc
         let begin = col()
             .w_full()
             .max_w(BEGIN)
-            .px(24. - BESIDE)
             .child(name)
             .child(el().h(32. - 8.))
             .children(foot)
             .children(note)
             .child(write)
-            .children(place(s, on, chat));
+            .children(place);
         let welcome = col()
             .w_full()
             .items_center()
+            .px(24. - BESIDE)
             .pt((ABOVE * size.1 - HEAD).max(0.))
             .pb(16.)
             .child(begin);
@@ -142,8 +143,11 @@ fn dock(s: &Screen, look: &Look, chat: &Chat, high: f32) -> Option<El> {
     Some(dock::stands(what))
 }
 
-/// Below the field of a new chat: the project that it works in. It can still be another one.
-fn place(s: &Screen, on: &Ground, chat: Option<&Chat>) -> Option<El> {
+/// Below the field of a new chat: the project that it works in, and where that is. It can still be
+/// another one. The page is so `wide`.
+fn place(s: &Screen, on: &Ground, chat: Option<&Chat>, wide: f32) -> Option<El> {
+    /// Below this width the page has no room for the folder.
+    const FOLDER_FROM: f32 = 560.0;
     let lang = on.lang;
     let slot = chat.map(|chat| chat.slot);
     let folder = folder_of(s, chat);
@@ -164,7 +168,20 @@ fn place(s: &Screen, on: &Ground, chat: Option<&Chat>) -> Option<El> {
             .max_w(320.)
             .pl(6.)
             .on_press(move |_: &mut Screen, tx: &mut Tx| choose_folder(lang, slot, tx));
-        row().w_full().px(BESIDE + 8.).pt(4.).child(choose)
+        let folder = (wide > FOLDER_FROM).then(|| {
+            let folder = line(parts::honest(folder), on.faint).truncate_head();
+            row().grow(1.).min_w(0.).justify_end().child(folder)
+        });
+        // it stands 10 points below the field, which has room of its own there
+        row()
+            .w_full()
+            .pl(BESIDE + 8.)
+            .pr(BESIDE + 12.)
+            .mt(10. - BESIDE)
+            .gap(12.)
+            .items_center()
+            .child(choose)
+            .children(folder)
     })
 }
 
@@ -215,12 +232,15 @@ fn crumb(s: &Screen, on: &Ground, folder: &str) -> El {
     })
 }
 
-fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32, inset: f32) -> El {
+/// `empty` tells that the page has nothing but the field, with the project below it: then nothing of
+/// that is told here.
+fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, (narrow, empty): (bool, bool), width: f32, inset: f32) -> El {
     let lang = on.lang;
     let id = chat.and_then(|chat| chat.id.clone());
     let naming = s.naming.as_ref().filter(|naming| naming.is(&id, Place::Head));
     let title = match naming {
         Some(naming) => sure::name_field(on, naming).grow(1.0).w(0.0),
+        None if empty => row().grow(1.0),
         None => {
             let title = chat.map_or_else(|| lang.text(words::NEW_CHAT).into(), |chat| card::title(lang, chat));
             let title = text(&title)

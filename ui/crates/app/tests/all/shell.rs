@@ -435,6 +435,20 @@ fn a_folder_behind_a_link_is_the_one_that_waja_names() {
     );
 }
 
+/// The field for a message shows it, so it does not wait for the page of the setup.
+#[test]
+fn the_name_of_the_provider_is_asked_for_once() {
+    let mut d = Drive::new();
+    let effects = d.on(Event::Started);
+    let effects = d.answer(call(&effects, "query setup"), Ok(SETUP));
+    assert_eq!(brief(&effects), ["query providers"]);
+    let providers = r#"{"providers":[{"name":"litellm","title":"LiteLLM","description":"","url":"","key":"missing","ask_url":true}]}"#;
+    d.answer(call(&effects, "query providers"), Ok(providers));
+    let effects = d.act(Action::Page(Page::Setup));
+    let effects = d.answer(call(&effects, "query setup"), Ok(SETUP));
+    assert!(!brief(&effects).contains(&"query providers".to_string()));
+}
+
 #[test]
 fn the_setup_opens_at_what_is_missing() {
     let mut d = Drive::new();

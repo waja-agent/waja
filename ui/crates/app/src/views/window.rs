@@ -999,6 +999,7 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The program of the window, for the desktop and the web to run.
 pub fn spec() -> AppSpec<Screen> {
+    look::letters();
     AppSpec {
         min_size: Some(SMALLEST),
         scenes: SCENES,

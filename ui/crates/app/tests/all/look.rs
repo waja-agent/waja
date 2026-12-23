@@ -251,6 +251,42 @@ fn code_has_one_width_and_thai_behind_it() {
     );
 }
 
+/// On a Mac, Rune would make letters heavier than opencode's desktop app has them.
+#[test]
+fn letters_are_as_light_as_in_opencode() {
+    assert_ne!(look::smoothing(), rune::FontSmoothing::On);
+    let _ = window::spec();
+    assert!(rune::text::pretty_wrap(), "no short word stands alone in the last line");
+    let faces = look::FACES.iter().map(|face| (face.family, face.weight, face.range));
+    let code = |weight: f32| {
+        let mut faces = faces.clone().filter(|(family, ..)| *family == look::FAMILIES.1);
+        faces
+            .find(|(_, _, (from, to))| (*from..=*to).contains(&weight))
+            .map(|(_, face, _)| face)
+    };
+    assert_eq!(code(look::CODE.weight), Some(400.0), "drawn as the font has it");
+    assert_eq!(code(look::strong(look::CODE).weight), Some(700.0));
+}
+
+/// Code in an answer has the colours of what its words are, as in opencode's desktop app.
+#[test]
+fn code_of_the_common_languages_has_colours() {
+    for language in [
+        "rust",
+        "python",
+        "javascript",
+        "typescript",
+        "json",
+        "sql",
+        "go",
+        "html",
+        "css",
+        "yaml",
+    ] {
+        assert!(rune_kit::syntax::known(language), "{language}");
+    }
+}
+
 fn runtime(scene: fn(&mut Screen), dark: bool, size: (f32, f32)) -> Runtime<Screen> {
     let mut screen = Screen::default();
     scene(&mut screen);

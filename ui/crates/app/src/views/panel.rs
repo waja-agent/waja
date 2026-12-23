@@ -26,7 +26,7 @@ const HANDLE: f32 = 8.;
 /// Between a sheet and the edge of the window.
 pub(super) const SHELL: f32 = 8.;
 /// What the buttons of the window take at the start of a sheet on macOS.
-const LIGHTS: f32 = 68.;
+const LIGHTS: f32 = 70.;
 const LEFT_MIN: f32 = 216.;
 const CHAT_MIN: f32 = 400.;
 const RIGHT_MIN: f32 = 360.;

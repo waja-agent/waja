@@ -1207,6 +1207,10 @@ fn one_shell_output_folds_without_affecting_another_command() {
 #[test]
 fn working_in_the_background_keeps_the_draft_and_task() {
     let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"make all"}}"#,
+    );
     w.types("ตรวจอีกครั้ง");
     w.button("ย้ายไปที่พื้นหลัง");
     assert_ne!(w.shown(), slot);
@@ -1860,7 +1864,7 @@ fn stopped_commands_keep_their_output_and_offer_to_continue() {
 #[test]
 fn what_works_can_be_stopped() {
     let (mut w, slot) = Window::working();
-    assert!(w.says_it(words::THINKS));
+    assert!(w.says_it(words::WORKS));
     w.says(
         slot,
         r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"make all"}}"#,
@@ -5912,4 +5916,188 @@ fn pairing_invite_can_be_copied_refreshed_and_revoked_with_escape() {
         assert_eq!(*w.replies.borrow(), ["start 1", "stop 2"]);
         assert_eq!(w.rt.state.shell.page(), Page::Setup);
     }
+}
+
+// ---- the places that things have in opencode's desktop app ----
+
+const LARGE: (f32, f32) = (1320.0, 900.0);
+
+impl Window {
+    /// Where the thing with this key is.
+    fn at(&self, key: &str) -> [f32; 4] {
+        let found = self.all().into_iter().find(|e| e.key.as_deref() == Some(key));
+        found.unwrap_or_else(|| panic!("no {key}")).rect
+    }
+
+    /// The box in which the user writes, without the room around it.
+    fn field(&self) -> [f32; 4] {
+        let [x, y, w, h] = self.at("write");
+        [x + 12.0, y + 8.0, w - 24.0, h - 20.0]
+    }
+}
+
+fn below([_, y, _, h]: [f32; 4]) -> f32 {
+    y + h
+}
+
+/// A chat that is higher than the window, so that its end stands above the field.
+fn high_chat(last: &str) -> Window {
+    let mut w = Window::new(LARGE, vec![item("a1", "One", FOLDER, false)]);
+    let mut lines: Vec<String> = (0..40).map(|n| format!("user q{n}\nsaid a{n}")).collect();
+    lines.push(format!("user last\nsaid {last}"));
+    let lines: Vec<&str> = lines.iter().flat_map(|both| both.split('\n')).collect();
+    w.saved("a1", &lines);
+    w
+}
+
+#[track_caller]
+fn about(is: f32, wanted: f32) {
+    assert!((is - wanted).abs() < 0.6, "{is} and not {wanted}");
+}
+
+/// What a bubble has above and below its words, and the room above the ink of a line.
+const IN_BUBBLE: f32 = 8.0;
+const IN_WORDS: f32 = 2.7;
+
+#[test]
+fn what_was_said_has_the_rhythm_of_opencode() {
+    let mut w = Window::new(LARGE, vec![item("a1", "One", FOLDER, false)]);
+    w.saved(
+        "a1",
+        &["user first question", "said first answer", "user second", "said last"],
+    );
+    let (question, answer) = (w.place("first question"), w.place("first answer"));
+    about(answer[1] + IN_WORDS - (below(question) + IN_BUBBLE), 32.0);
+    let copy = w.at("copy-answer-1");
+    about(copy[1] - below(answer), 8.0);
+    about(answer[0] - copy[0], 2.0);
+    about(w.place("second")[1] - IN_BUBBLE - below(copy), 32.0);
+}
+
+#[test]
+fn the_end_of_a_conversation_stands_clear_of_the_field() {
+    let w = high_chat("done");
+    let copy = w
+        .all()
+        .into_iter()
+        .filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("copy-answer")));
+    let copy = copy.map(|e| e.rect).max_by(|a, b| a[1].total_cmp(&b[1])).unwrap();
+    about(w.field()[1] - below(copy), 76.0);
+}
+
+#[test]
+fn what_goes_on_stands_a_little_nearer_to_the_field() {
+    let mut w = high_chat("done");
+    w.types("more");
+    w.key(Key::Enter);
+    w.settle();
+    about(w.field()[1] - below(w.place(words::STARTS)), 71.0);
+}
+
+/// Its button would look as if it were for the code alone.
+#[test]
+fn an_answer_that_ends_with_code_has_its_button_further_down() {
+    let mut w = Window::new(LARGE, vec![item("a1", "One", FOLDER, false)]);
+    w.saved("a1", &["user q", "said see\n```rust\nlet x = 1;\n```"]);
+    let said = w
+        .all()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("said"))
+        .unwrap()
+        .rect;
+    about(w.at("copy-answer-1")[1] - below(said), 24.0);
+}
+
+#[test]
+fn a_wide_table_fits_into_the_conversation() {
+    let mut w = Window::new(LARGE, vec![item("a1", "One", FOLDER, false)]);
+    let long = "beans that were roasted on the day before they were sold ".repeat(4);
+    let table = format!("said | What | Why |\n|---|---|\n| {long} | {long}end |");
+    w.saved("a1", &["user first question", &table]);
+    let [x, _, wide, _] = w.at("said");
+    let cells = w
+        .all()
+        .into_iter()
+        .filter(|e| e.text.as_ref().is_some_and(|text| text.contains("beans")));
+    let cells: Vec<[f32; 4]> = cells.map(|e| e.rect).collect();
+    assert_eq!(cells.len(), 2);
+    for [left, _, w, _] in cells {
+        assert!(left >= x && left + w <= x + wide, "{left} {w} in {x} {wide}");
+    }
+}
+
+#[test]
+fn a_new_chat_has_its_field_where_opencode_has_it() {
+    let w = Window::new(LARGE, vec![]);
+    let [x, y, wide, high] = w.field();
+    about(wide, 880.0);
+    let name = w.chooser().unwrap();
+    about(name.rect[1] - (y + high), 10.0);
+    // the folder stands at the end of the same line, and nothing says its name a second time
+    let folder = w.place(FOLDER);
+    about(folder[1] + folder[3] / 2.0, name.rect[1] + name.rect[3] / 2.0);
+    about(folder[0] + folder[2], x + wide - 12.0);
+    assert!(
+        !w.has("heading", words::NEW_CHAT),
+        "the page is empty but for the field"
+    );
+}
+
+#[test]
+fn the_menu_begins_where_that_of_opencode_does() {
+    let w = Window::new(LARGE, vec![]);
+    about(w.at("new-chat")[1], 58.0);
+    let hide = w.rt.find_by_role("button", "ซ่อนแถบซ้าย").unwrap().rect;
+    about(hide[1] + hide[3] / 2.0, 32.0);
+}
+
+#[test]
+fn the_model_stands_out_from_its_provider() {
+    let w = Window::new(LARGE, vec![]);
+    let ink = |text: &str| {
+        let found = w.all().into_iter().find(|e| e.text.as_deref() == Some(text));
+        found.and_then(|e| e.text_color).unwrap_or_else(|| panic!("no {text}"))
+    };
+    let on = waja_app::look::Looks::default();
+    let on = &on.of(false).window;
+    assert_eq!((ink("litellm"), ink("gpt-5")), (on.faint, on.ink));
+}
+
+/// The arrow on the pale button is as solid as on the other.
+#[test]
+fn the_arrow_can_be_seen_while_there_is_nothing_to_send() {
+    let w = Window::new(LARGE, vec![]);
+    let send = w.rt.find_by_role("button", words::SEND).unwrap().rect;
+    let within = |[x, y, ..]: [f32; 4]| x > send[0] && x < send[0] + send[2] && y > send[1] && y < below(send);
+    let arrow = w
+        .all()
+        .into_iter()
+        .find(|e| e.role == "icon" && within(e.rect))
+        .unwrap();
+    assert_eq!(arrow.text_color.unwrap().a, 1.0);
+}
+
+/// While something else goes on there is nothing to be moved.
+#[test]
+fn only_what_can_take_long_can_go_on_in_the_background() {
+    let (mut w, slot) = Window::working();
+    assert!(w.says_it(words::WORKS) && !w.says_it(words::THINKS));
+    assert!(!w.has_button("ย้ายไปที่พื้นหลัง"));
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"read","text":"a.txt"}}"#,
+    );
+    assert!(!w.has_button("ย้ายไปที่พื้นหลัง"));
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"ok"}}
+        {"step":{"id":2,"state":"running","tool":"terminal","text":"make"}}"#,
+    );
+    assert!(w.says_it("กำลังรอเชลล์") && w.has_button("ย้ายไปที่พื้นหลัง"));
+    w.says(
+        slot,
+        r#"{"step":{"id":2,"state":"ok"}}
+        {"step":{"id":3,"state":"running","tool":"delegate","text":"look"}}"#,
+    );
+    assert!(w.says_it("กำลังรอเอเจนต์ย่อย") && w.has_button("ย้ายไปที่พื้นหลัง"));
 }

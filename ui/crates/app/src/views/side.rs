@@ -29,6 +29,8 @@ pub(super) const WIDE: f32 = 240.0;
 pub(super) const ROW: f32 = 28.0;
 const TALL: f32 = 32.0;
 const GAP: f32 = 3.0;
+/// Above the menu, as above the sheet beside it.
+const ABOVE: f32 = 8.0;
 /// How large a button at the end of a row is.
 const SLOT: f32 = 20.0;
 
@@ -94,6 +96,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool, width: f32) -> El {
         .label(lang.text(words::MENU))
         .w(width)
         .h_full()
+        .pt(ABOVE)
         .pl(11.)
         .pr(3.)
         .gap(GAP)
