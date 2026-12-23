@@ -1037,6 +1037,107 @@ fn calls_that_a_script_repeats_are_one_line_that_counts_them() {
     );
 }
 
+/// The steps of a turn that wrote a file, read one, and changed two, the first of them twice.
+const CHANGES: &str = r#"
+    {"step":{"id":1,"state":"running","tool":"write","text":"write notes.txt"}}
+    {"step":{"id":1,"state":"ok","took":0.1,"output":"Saved","diff":"--- /dev/null\n+++ b/notes.txt\n@@ -0,0 +1,2 @@\n+first note\n+second note\n"}}
+    {"step":{"id":2,"state":"running","tool":"read","text":"read src/main.rs"}}
+    {"step":{"id":2,"state":"ok","took":0.1,"output":"1: fn main() {}"}}
+    {"step":{"id":3,"state":"running","tool":"edit","text":"edit src/main.rs"}}
+    {"step":{"id":3,"state":"ok","took":0.1,"output":"Saved","diff":"--- a/src/main.rs\n+++ b/src/main.rs\n@@ -8,3 +8,4 @@\n fn main() {\n-\tlet total = 1;\n+\tlet total = 2;\n+\tshow(total);\n }\n"}}
+    {"step":{"id":4,"state":"running","tool":"patch","text":"patch"}}
+    {"step":{"id":4,"state":"ok","took":0.1,"output":"Saved","diff":"--- a/old.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -20 +21 @@\n-// the end\n+// the very end\n"}}
+    {"step":{"id":5,"state":"running","tool":"edit","text":"edit src/lib.rs"}}
+    {"step":{"id":5,"state":"failed","took":0.1,"output":"old_text is not there"}}"#;
+
+#[test]
+fn steps_that_change_files_are_a_card_with_a_row_for_each_file() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, CHANGES);
+    w.says(slot, &answer("changed"));
+    w.says(slot, DONE);
+    let group = w.activity_button("tools-");
+    w.button(&group);
+    let rows = |w: &Window| -> Vec<String> {
+        let rows = w.all().into_iter().filter(|e| e.role == "button" && !e.exiting);
+        let of = |key: &Option<String>| key.as_ref().is_some_and(|key| key.starts_with("file-"));
+        rows.filter(|e| of(&e.key)).filter_map(|e| e.accessible_name).collect()
+    };
+    let main = "src/main.rs +3 -2";
+    assert_eq!(rows(&w), ["notes.txt สร้าง", main, "old.txt ลบ"], "{:?}", w.texts());
+    // what did not change a file is a line, and so is what went wrong
+    assert!(w.has_button("อ่าน src/main.rs เสร็จ") && w.has_button("แก้ไข src/lib.rs ล้มเหลว"));
+    // the rows of one card share their edge, and those of another stand apart
+    let area = |name: &str| w.all().into_iter().find(|e| e.accessible_name.as_deref() == Some(name));
+    let [first, second, third] = ["notes.txt สร้าง", main, "old.txt ลบ"].map(|name| area(name).unwrap().rect);
+    assert_eq!((second[3], third[1]), (32.0, second[1] + 31.0));
+    assert!(second[1] > first[1] + 60.0);
+
+    // only the row that is pressed opens
+    assert!(!w.says_it("show(total);") && !w.says_it("first note"));
+    w.button(main);
+    for line in [
+        "  let total = 1;",
+        "  let total = 2;",
+        "  show(total);",
+        "// the very end",
+    ] {
+        assert!(w.says_it(line), "{line}: {:?}", w.texts());
+    }
+    assert!(!w.says_it("first note") && !w.says_it("gone"));
+    // the numbers are those of the file as it is now, and for what went as it was
+    let (gone, came) = (w.place("  let total = 1;"), w.place("  show(total);"));
+    let number = |w: &Window, line: [f32; 4]| {
+        let of = |e: &&rune::runtime::ElementInfo| (e.rect[1] - line[1]).abs() < 1.0 && e.rect[0] < line[0];
+        let text = |e: rune::runtime::ElementInfo| e.text.filter(|text| text.parse::<u32>().is_ok());
+        w.all().into_iter().filter(|e| of(&e)).find_map(text)
+    };
+    assert_eq!(number(&w, gone).as_deref(), Some("9"));
+    assert_eq!(number(&w, came).as_deref(), Some("10"));
+    assert_eq!(came[1] - gone[1], 48.0, "a line is 24 points high");
+    w.button(main);
+    assert!(!w.says_it("  show(total);"));
+}
+
+#[test]
+fn a_card_of_a_saved_chat_opens_too() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.act(Action::Pick { chat: "a1".into() });
+    let effects = w.did();
+    let patch = "--- a/plan.md\n+++ b/plan.md\n@@ -1 +1 @@\n-one\n+two\n";
+    let edit = serde_json::json!({"tool":"edit","text":"edit plan.md","state":"ok","output":"Saved","diff":patch});
+    let script = serde_json::json!({"tool":"execute","text":"execute","state":"ok","output":"1","calls":[edit]});
+    let history = serde_json::json!({"chat":{"id":"a1","title":"One","cwd":FOLDER,"items":[
+        {"user":{"text":"Change the plan"}}, {"step":edit}, {"step":script}, {"assistant":{"text":"Ready"}}
+    ]}});
+    w.answer(call(&effects, "query chat a1"), Ok(&history.to_string()));
+    w.settle();
+    w.button(&w.activity_button("tools-"));
+    // what a script changed stands in the same card
+    w.button("plan.md +2 -2");
+    let twos = w.texts().iter().filter(|text| *text == "two").count();
+    assert_eq!(twos, 2, "{:?}", w.texts());
+}
+
+#[test]
+fn a_long_change_draws_only_the_lines_that_are_seen() {
+    let (mut w, slot) = Window::working();
+    let lines: String = (1..=3000).map(|n| format!("+line {n}\n")).collect();
+    let patch = format!("--- /dev/null\n+++ b/long.txt\n@@ -0,0 +1,3000 @@\n{lines}");
+    let end = serde_json::json!({"step":{"id":1,"state":"ok","took":0.1,"output":"Saved","diff":patch}});
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"write","text":"write long.txt"}}"#,
+    );
+    w.says(slot, &end.to_string());
+    w.says(slot, &answer("written"));
+    w.says(slot, DONE);
+    w.button(&w.activity_button("tools-"));
+    w.button("long.txt สร้าง");
+    let drawn = w.texts().iter().filter(|text| text.starts_with("line ")).count();
+    assert!((10..200).contains(&drawn), "{drawn}");
+}
+
 #[test]
 fn a_repeated_call_that_was_stopped_stands_as_the_one_before_it() {
     let (mut w, slot) = Window::working();

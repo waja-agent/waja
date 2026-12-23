@@ -2,7 +2,7 @@
 
 use rune::{Color, Cx, El, Env, Key, KeyEvent, Mods, Runtime, TextEdit, col, el};
 use waja_app::look::{self, Ground, Look};
-use waja_app::views::parts::{self, Kind, State, icons};
+use waja_app::views::parts::{self, Kind, State, file_icons, icons};
 
 type Part = fn(&Bench) -> El;
 
@@ -219,6 +219,19 @@ fn icons_have_one_width_of_line_and_names_of_their_own() {
         }
         assert!(!icon.body.contains("<text"), "{}", icon.name);
     }
+}
+
+#[test]
+fn a_file_has_the_badge_of_its_name_or_of_its_end() {
+    let of = |path| file_icons::of(path).name;
+    assert_eq!(of("src/main.rs"), of("Cargo.toml"));
+    assert_eq!(of("docker/Dockerfile"), of("web.dockerfile"));
+    assert_eq!(of("types/index.d.ts"), of("INDEX.D.TS"));
+    assert_ne!(of("types/index.d.ts"), of("index.ts"));
+    assert_ne!(of("README.md"), of("plan.md"));
+    // a folder says nothing about the file in it
+    assert_eq!(of("site.rs/notes"), of("notes"));
+    assert_eq!(of("notes"), of("ธันวา.ไม่รู้จัก"));
 }
 
 fn a_command(b: &Bench) -> El {

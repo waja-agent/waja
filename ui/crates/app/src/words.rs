@@ -123,6 +123,9 @@ pub const STEP_BLOCKED: &str = "ถูกบล็อก";
 pub const STEP_STOPPED: &str = "หยุดแล้ว";
 pub const STEP_FAILED: &str = "ล้มเหลว";
 pub const STEP_OPEN: &str = "ทำต่ออยู่เบื้องหลัง";
+/// What became of a file.
+pub const CREATED: &str = "สร้าง";
+pub const DELETED: &str = "ลบ";
 pub const STOP: &str = "หยุด";
 pub const TELL_MORE: &str = "บอกเพิ่ม";
 pub const TYPE_MORE: &str = "พิมพ์ต่อ";

@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::ops::Deref;
+use std::sync::Arc;
 
+use rune_kit::diff::{self, FileDiff};
 use waja_protocol::{self as protocol, StepState};
 
 use crate::event::Way;
@@ -48,6 +50,8 @@ pub enum Item {
         calls: usize,
         /// It calls the same tool in the same way as the call of its script before it.
         again: bool,
+        /// What it did to files, one after the other, once it has ended and if that is known.
+        changes: Arc<[FileDiff]>,
     },
 }
 
@@ -369,18 +373,24 @@ impl Items {
                     calls: 0,
                     // without its script, nothing tells which call it repeats
                     again: step.again && script.is_some(),
+                    changes: Arc::default(),
                 });
                 return true;
             }
             (
                 ended,
                 Some(Item::Step {
-                    state, took, output, ..
+                    state,
+                    took,
+                    output,
+                    changes,
+                    ..
                 }),
             ) => {
                 *state = ended;
                 *took = step.took;
                 *output = step.output.unwrap_or_default();
+                *changes = files(&step.diff.unwrap_or_default());
             }
             _ => {} // the end of nothing
         }
@@ -613,6 +623,7 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             text,
             output,
             state,
+            diff,
             ..
         } => kept_step(protocol::Call {
             tool,
@@ -620,7 +631,7 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             output,
             state,
             again: false,
-            diff: String::new(),
+            diff,
         }),
     }
 }
@@ -635,5 +646,11 @@ fn kept_step(step: protocol::Call) -> Item {
         output: step.output,
         calls: 0,
         again: step.again,
+        changes: files(&step.diff),
     }
+}
+
+/// The files that a patch is about.
+fn files(patch: &str) -> Arc<[FileDiff]> {
+    diff::parse(patch).into()
 }

@@ -110,6 +110,8 @@ impl Language {
             words::STEP_STOPPED => "Stopped",
             words::STEP_FAILED => "Failed",
             words::STEP_OPEN => "Running in background",
+            words::CREATED => "Created",
+            words::DELETED => "Deleted",
             words::STOP => "Stop",
             words::TELL_MORE => "Add instructions",
             words::TYPE_MORE => "Follow up",

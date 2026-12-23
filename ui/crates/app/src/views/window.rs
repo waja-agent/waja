@@ -104,6 +104,8 @@ pub struct Screen {
     pub(super) unfolded: BTreeSet<(Slot, u64)>,
     /// Individual disclosures inside an expanded group, keyed by stable item number.
     pub(super) open_steps: BTreeSet<(Slot, u64)>,
+    /// The files whose changes are shown, each by its path and the first step of its card.
+    pub(super) open_files: BTreeSet<(Slot, u64, String)>,
     /// The long messages of the user that are shown to their end.
     pub(super) open_prompts: BTreeSet<(Slot, u64)>,
     /// Whether the row of the shown chat can be seen in the list.
@@ -318,6 +320,7 @@ pub const SCENES: &[Scene] = &[
     ("window-link", scenes::link),
     ("window-steps", scenes::steps),
     ("window-works", scenes::works),
+    ("window-edits", scenes::edits),
     ("window-thinks", scenes::thinks),
     ("window-progress", |s| scenes::timeline(s, false, true)),
     ("window-recap", |s| scenes::timeline(s, true, false)),
@@ -427,6 +430,7 @@ impl Screen {
             narrow: Cell::new(false),
             unfolded: BTreeSet::new(),
             open_steps: BTreeSet::new(),
+            open_files: BTreeSet::new(),
             open_prompts: BTreeSet::new(),
             row_is_seen: false,
             lists: false,
@@ -579,6 +583,7 @@ impl Screen {
                 .is_some_and(|q| q.id == *id)
         });
         self.open_steps.retain(|(slot, _)| shell.chat(*slot).is_some());
+        self.open_files.retain(|(slot, ..)| shell.chat(*slot).is_some());
         self.open_prompts.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.unfolded.retain(|(slot, _)| shell.chat(*slot).is_some());
         if let Some((slot, news, failed)) = from
@@ -698,7 +703,7 @@ impl Screen {
     #[doc(hidden)]
     pub fn remembers(&self) -> (usize, usize) {
         (
-            self.unfolded.len() + self.open_steps.len() + self.open_prompts.len(),
+            self.unfolded.len() + self.open_steps.len() + self.open_files.len() + self.open_prompts.len(),
             self.still.count(),
         )
     }

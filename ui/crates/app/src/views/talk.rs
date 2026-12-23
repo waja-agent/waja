@@ -4,6 +4,8 @@
 //! Anomaly).
 
 mod activity;
+mod diff;
+mod files;
 mod label;
 mod media;
 mod question;
@@ -17,8 +19,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{
-    El, GrowthSpec, Link, LinkPaint, LiveRegion, ScrollSpec, SelectionChange, Span, Transition, Tx, col, el, memo, row,
-    text,
+    El, GrowthSpec, Link, LinkPaint, LiveRegion, ScrollSpec, SelectionChange, Span, Spring, Transition, Tx, col, el,
+    memo, row, text,
 };
 use rune_kit::markdown::{Block, Dialect, parse_cached_with};
 use rune_kit::{Markdown, MissingImage, ScrollBar};
@@ -84,6 +86,11 @@ enum Row {
         n: usize,
         first: Option<u64>,
     },
+    /// What some steps that follow each other in the open group of `first` did to files.
+    Files {
+        steps: Rc<[usize]>,
+        first: u64,
+    },
     /// What the model thought, in the open group of `first`, or by itself.
     Thought {
         n: usize,
@@ -118,12 +125,20 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
                 open,
             };
             add(format!("steps-{number}"), group);
-            for i in steps.filter(|i| open && !script::is_hidden(items, *i)) {
-                let (first, number) = (Some(number), items.number(i));
-                match &items[i] {
-                    Item::Thought { text, .. } if text.trim().is_empty() => {}
-                    Item::Thought { .. } => add(format!("inner-{number}"), Row::Thought { n: i, first }),
-                    _ => add(format!("step-{number}"), Row::Step { n: i, first }),
+            let empty = |item: &Item| matches!(item, Item::Thought { text, .. } if text.trim().is_empty());
+            let inside: Vec<usize> = steps
+                .filter(|i| open && !script::is_hidden(items, *i) && !empty(&items[*i]))
+                .collect();
+            for run in inside.chunk_by(|a, b| files::is_change(&items[*a]) && files::is_change(&items[*b])) {
+                let (n, key) = (run[0], items.number(run[0]));
+                let first = Some(number);
+                match &items[n] {
+                    item if files::is_change(item) => {
+                        let (steps, first) = (run.into(), number);
+                        add(format!("files-{key}"), Row::Files { steps, first });
+                    }
+                    Item::Thought { .. } => add(format!("inner-{key}"), Row::Thought { n, first }),
+                    _ => add(format!("step-{key}"), Row::Step { n, first }),
                 }
             }
             continue;
@@ -211,7 +226,7 @@ fn kind(chat: &Chat, row: &Row) -> rhythm::Kind {
         },
         Row::Answer(n) => Kind::Words { foot: closes(chat, *n) },
         Row::Steps { .. } | Row::Step { first: None, .. } | Row::Thought { first: None, .. } => Kind::Line,
-        Row::Step { .. } | Row::Thought { .. } => Kind::Inside,
+        Row::Step { .. } | Row::Thought { .. } | Row::Files { .. } => Kind::Inside,
         Row::Working if !chat.compacting => Kind::Line,
         Row::Working | Row::Compacted { .. } => Kind::Event,
         Row::Trust | Row::End => Kind::Card,
@@ -221,6 +236,8 @@ fn kind(chat: &Chat, row: &Row) -> rhythm::Kind {
 /// So far the buttons of an answer stand out of its column, for the first picture to be in line with the
 /// words.
 const HANGS: f32 = 2.0;
+/// How what a press opens grows and shuts, however high it is.
+const FOLD: Spring = Spring::new(0.2, 0.0);
 /// The last words of a conversation fade into the field instead of being cut by it.
 const FADE: f32 = 20.0;
 
@@ -253,7 +270,13 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
                 };
                 (rhythm::gap(before.map(|row| kind(chat, row)), own, opened), end, hangs)
             });
-            el().w_full().px(room - hangs).pt(gap).pb(end).children(what)
+            let row = el().w_full().px(room - hangs).pt(gap).pb(end).children(what);
+            match lines[n].row {
+                Row::Steps { .. } | Row::Step { .. } | Row::Files { .. } | Row::Thought { .. } => {
+                    row.fold_glide(FOLD).fold_feather(0.0)
+                }
+                _ => row,
+            }
         },
     );
     let key = log(slot);
@@ -364,6 +387,7 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
             Some(question) => question,
             None => step(s, on, &line.key, chat, *n, *first, touch)?,
         },
+        Row::Files { steps, first } => inside(on, *first, files::card(s, on, chat, steps)?),
         Row::Thought { n, first } => {
             let how = thought::How {
                 inner: *first,

@@ -364,6 +364,65 @@ pub fn works(s: &mut Screen) {
     p.act(Action::Type { slot, text });
 }
 
+/// What was done to files: one that is new, one with two changes that is open, and one that is gone.
+pub fn edits(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("แก้ sales.py ให้ใช้ sum() แล้วเขียนรายงาน");
+    let steps = [
+        ("read", "read sales.py", ""),
+        (
+            "write",
+            "write รายงาน/ธันวา.md",
+            "--- /dev/null\n+++ b/รายงาน/ธันวา.md\n@@ -0,0 +1,2 @@\n+# ยอดขายธันวา\n+412,000 บาท\n",
+        ),
+        ("edit", "edit src/sales.py", EDITS),
+        (
+            "terminal",
+            "rm src/old.csv",
+            "--- a/src/old.csv\n+++ /dev/null\n@@ -1 +0,0 @@\n-สาขา,ยอด\n",
+        ),
+        ("terminal", "python3 src/sales.py", ""),
+    ];
+    for (id, (tool, text, diff)) in (1..).zip(steps) {
+        let diff = diff.replace('"', "\\\"").replace('\n', "\\n");
+        p.says(&format!(
+            r#"{{"step":{{"id":{id},"state":"running","tool":"{tool}","text":"{text}"}}}}
+            {{"step":{{"id":{id},"state":"ok","took":0.1,"output":"412000","diff":"{diff}"}}}}"#
+        ));
+    }
+    p.says(
+        r#"{"assistant":{"text":"แก้แล้ว ยอดรวมยังเป็น 412,000 บาทเท่าเดิม"}}
+           {"done":{}}"#,
+    );
+    let chat = p.s.shell.chat(p.slot).unwrap();
+    let step = |n: u64| {
+        let is_step = |item: &Item| matches!(item, Item::Step { id, .. } if *id == n);
+        chat.items.iter().position(is_step).map(|at| chat.items.number(at))
+    };
+    p.s.unfolded.extend(step(1).map(|number| (p.slot, number)));
+    p.s.open_files
+        .extend(step(2).map(|number| (p.slot, number, "src/sales.py".to_string())));
+}
+
+const EDITS: &str = "\
+--- a/src/sales.py
++++ b/src/sales.py
+@@ -3,2 +3,2 @@
+-def total(path):
++def total(path, month=12):
+     \"\"\"รวมยอดขายของทุกสาขา\"\"\"
+@@ -21,8 +21,5 @@
+ def main():
+-    amount = 0
+-    for row in total(\"ธันวา.csv\"):
+-        amount += int(row[\"ยอด\"])
+-    print(amount)
++    print(sum(int(row[\"ยอด\"]) for row in total(\"ธันวา.csv\")))
+ 
+ if __name__ == \"__main__\":
+     main()
+";
+
 /// What the model thought: before it said something, between two steps, and now.
 pub fn thinks(s: &mut Screen) {
     let mut p = play(s);

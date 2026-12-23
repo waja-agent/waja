@@ -11,6 +11,7 @@ pub use rune_kit::State;
 use crate::look::{self, Ground, radius};
 use crate::words;
 
+pub mod file_icons;
 pub mod icons;
 
 /// The button that sends a message, or stops the work on one: a little plate with light on its upper
@@ -692,6 +693,12 @@ fn is_mark(c: char) -> bool {
 /// might have it.
 pub(crate) fn known(c: char) -> bool {
     !blank(c) && (is_mark(c) || !has_code(c) && (c.is_alphanumeric() || sign(c)))
+}
+
+/// Whether nobody would see a character in code, or see something else than what is there: what has no
+/// shape, turns its neighbours around, or is a space that is none. A tab is one of these.
+pub(crate) fn unseen(c: char) -> bool {
+    !matches!(c, ' '..='~') && (blank(c) || has_code(c) && !is_mark(c))
 }
 
 /// The marks that are no letters: accents, the tone marks of Thai and Lao, the voice marks of

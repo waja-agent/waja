@@ -124,6 +124,13 @@ pub const CODE: TextStyle = TextStyle::new(13.0, PLAIN).mono().lh(20.0);
 /// Commands and what programs say.
 pub const TOOL: TextStyle = TextStyle::new(13.0, PLAIN).mono().lh(20.0).tracking(-0.04);
 
+/// The lines of a file that changed.
+pub const LINES_OF_CODE: TextStyle = CODE.lh(24.0);
+/// The path of a file, a word about what became of it, and how many lines came and went.
+pub const PATH: TextStyle = UI.lh(19.5);
+pub const CHANGE: TextStyle = TextStyle::new(13.0, MEDIUM).lh(19.5).tracking(-0.04);
+pub const COUNTS: TextStyle = TextStyle::new(14.0, 400.0).mono().lh(21.0);
+
 /// Of what is read in more than one line.
 pub const SIZES: &[(&str, TextStyle)] = &[
     ("title", TITLE),
@@ -181,6 +188,19 @@ pub(crate) fn over(ground: Color, top: Color, part: f32) -> Color {
         b: mix(ground.b, top.b),
         a: 1.0,
     }
+}
+
+/// How a line is drawn that came to a file or went from it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Changed {
+    pub ground: Color,
+    /// The bar at its edge, and its number.
+    pub bar: Color,
+    /// Behind the words in it that differ, and their ink.
+    pub words: Color,
+    pub ink: Color,
+    /// A word about a whole file.
+    pub mark: Color,
 }
 
 /// A ground and everything that is drawn on it. A part takes the ground it stands on, so the same
@@ -288,6 +308,55 @@ impl Ground {
 
     pub(crate) fn press(&self) -> Color {
         self.shade().alpha(if self.kit.dark { 0.102 } else { 0.078 })
+    }
+
+    /// Under the pointer where that only hints that something opens.
+    pub(crate) fn hardly(&self) -> Color {
+        let whole = self.hover();
+        whole.alpha(whole.a / 2.0)
+    }
+
+    /// Behind code, that under the pointer, and where some of its lines are left out.
+    pub(crate) fn code(&self) -> Color {
+        self.either(0xfcfcfc, 0x151515)
+    }
+
+    pub(crate) fn over_code(&self) -> Color {
+        self.either(0xf3f3f3, 0x262626)
+    }
+
+    pub(crate) fn between(&self) -> Color {
+        self.either(0xf6f6f6, 0x1e1e1e)
+    }
+
+    /// A line of code that `came`, or one that went.
+    pub(crate) fn changed(&self, came: bool) -> Changed {
+        let (line, word) = if self.kit.dark { (0.1, 0.4) } else { (0.05, 0.2) };
+        let [below, bright, bar, ink, mark] = if came {
+            [
+                self.either(0x49c970, 0x198b43),
+                self.either(0x49c970, 0x49c970),
+                self.either(0x1d783c, 0x96e3a6),
+                self.either(0x14361d, 0xfafafa),
+                self.either(0x167517, 0xc4ffc0),
+            ]
+        } else {
+            [
+                self.either(0xf1484f, 0xf1484f),
+                self.either(0xf1484f, 0xf1484f),
+                self.either(0xb82d35, 0xf17471),
+                self.either(0x461516, 0xfafafa),
+                self.either(0xfa3012, 0xec2f14),
+            ]
+        };
+        let ground = over(self.code(), below, line);
+        Changed {
+            ground,
+            bar,
+            words: over(ground, bright, word),
+            ink,
+            mark,
+        }
     }
 
     /// The heads of the lists beside the chat.
@@ -786,10 +855,10 @@ fn markdown(on: &Ground) -> MarkdownStyle {
         .inline_code_bg(on.ink.alpha(0.08))
         .inline_code_font(1.0, MEDIUM)
         .inline_code_pad(4.0)
-        .code_block(on.either(0xfcfcfc, 0x151515), on.border())
+        .code_block(on.code(), on.border())
         .code_block_text(on.weak())
         .plain_code_text(on.mute)
-        .shell_code(on.either(0xfcfcfc, 0x151515), on.soft_border(), on.ink)
+        .shell_code(on.code(), on.soft_border(), on.ink)
         .quote(on.border(), 0.5, 8.0, on.mute)
         .rule(on.soft_border())
         .rule_margin(20.0, 20.0)

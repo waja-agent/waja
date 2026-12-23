@@ -366,6 +366,7 @@ mod tests {
             output: String::new(),
             calls: 0,
             again: false,
+            changes: std::sync::Arc::default(),
         }
     }
 
