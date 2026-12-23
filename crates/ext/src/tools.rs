@@ -718,6 +718,23 @@ async fn attempt(app: &App, call: &Value, step: &mut Option<Step>) -> Result<(To
     Ok((result, repaired))
 }
 
+/// The words and the tool of a call that did not begin. Where there is such a tool, the user is to see
+/// what it was to do, as far as the arguments tell it.
+fn refused(app: &App, function: &Value) -> (String, String) {
+    let name = function["name"].as_str().unwrap_or_default();
+    let tools = list_tools(app).unwrap_or_default();
+    let Ok(tool) = repair::find(&tools, name) else {
+        return (if name.is_empty() { "?" } else { name }.into(), String::new());
+    };
+    let args = match &function["arguments"] {
+        Value::String(raw) => serde_json::from_str(raw).unwrap_or_default(),
+        Value::Object(args) => args.clone(),
+        _ => Settings::new(),
+    };
+    let text = title(app, &tool.name, &args).unwrap_or_else(|_| tool.name.clone());
+    (text, tool.name.clone())
+}
+
 async fn run_call(app: &App, call: Value, ended: &RefCell<Option<Step>>) -> Result<String> {
     let mut step = None;
     let result = attempt(app, &call, &mut step).await;
@@ -727,8 +744,8 @@ async fn run_call(app: &App, call: Value, ended: &RefCell<Option<Step>>) -> Resu
     let step = match step {
         Some(step) => step,
         None => {
-            let name = call["function"]["name"].as_str().unwrap_or_default();
-            start(app, if name.is_empty() { "?" } else { name }, "")?
+            let (text, tool) = refused(app, &call["function"]);
+            start(app, &text, &tool)?
         }
     };
     let repaired = matches!(&result, Ok((_, true)));

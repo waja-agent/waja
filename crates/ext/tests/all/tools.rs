@@ -212,7 +212,7 @@ fn an_unknown_tool_and_broken_arguments_are_answered_not_raised() {
         assert!(result.starts_with("Error:"), "got {result}");
         let log = t.app.state::<Log>();
         assert_eq!(log.started.borrow().len(), 3);
-        assert_eq!(log.started.borrow()[1], ("shout".to_string(), String::new()));
+        assert_eq!(log.started.borrow()[1], ("shout".to_string(), "shout".to_string()));
         assert!(log.ended.borrow().iter().all(|(ok, _)| *ok == Some(false)));
 
         let result = tools::run(&t.app, call("shout", "")).await.unwrap();
@@ -231,6 +231,26 @@ fn a_call_that_works_is_a_step_with_its_output() {
         let log = t.app.state::<Log>();
         assert_eq!(*log.started.borrow(), vec![("hé\nyo".to_string(), "shout".to_string())]);
         assert_eq!(*log.ended.borrow(), vec![(Some(true), "HÉ\nYO".to_string())]);
+    });
+}
+
+/// The user sees what was to be done with which file, though nothing of it ran.
+#[test]
+fn a_call_with_wrong_arguments_is_still_a_call_of_its_tool() {
+    let t = start(vec![], json!({}), Some(setup_shout));
+    let wrong = r#"{"path":"a.txt","content":"b","cwd":"/tmp"}"#;
+    run_paused(async {
+        for (name, arguments, wanted) in [
+            ("write", wrong, ("write a.txt", "write")),
+            ("write_file", wrong, ("write a.txt", "write")),
+            ("write", "no json", ("write", "write")),
+            ("nothing", "{}", ("nothing", "")),
+        ] {
+            let said = tools::run(&t.app, call(name, arguments)).await.unwrap();
+            assert!(said.starts_with("Error: "), "{said}");
+            let started = t.app.state::<Log>().started.borrow_mut().pop().unwrap();
+            assert_eq!((started.0.as_str(), started.1.as_str()), wanted);
+        }
     });
 }
 
