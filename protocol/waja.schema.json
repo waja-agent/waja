@@ -16,13 +16,22 @@
         "reply":{"type":"string"},"error":{"type":"string"}
       }
     },
+    "question": {
+      "type":"object", "required":["question","multiple","options"],
+      "properties":{
+        "question":{"type":"string"}, "multiple":{"type":"boolean"},
+        "options":{"type":"array","items":{"type":"object","required":["label","description","recommended"],
+          "properties":{"label":{"type":"string"},"description":{"type":"string"},"recommended":{"type":"boolean"}}}}
+      }
+    },
     "choice": {
-      "description":"A question from the lead agent. A selection never approves tool use.",
+      "description":"A question from the lead agent. A selection never approves tool use. When it asks several things at once the others are in more, in their order. A client that does not know more answers the first, and the rest is asked again.",
       "type":"object", "required":["id","question","multiple","options"],
       "properties":{
         "id":{"type":"integer"}, "question":{"type":"string"}, "multiple":{"type":"boolean"},
         "options":{"type":"array","items":{"type":"object","required":["label","description","recommended"],
-          "properties":{"label":{"type":"string"},"description":{"type":"string"},"recommended":{"type":"boolean"}}}}
+          "properties":{"label":{"type":"string"},"description":{"type":"string"},"recommended":{"type":"boolean"}}}},
+        "more":{"type":"array","items":{"$ref":"#/$defs/question"}}
       }
     },
     "sample": {
@@ -226,8 +235,10 @@
         }}},
         { "required": ["choose"], "properties":{"choose":{
           "type":"object","required":["id","selected","text","skip"],
-          "description":"One-based option numbers and/or a custom answer. Skip dismisses without a selection.",
-          "properties":{"id":{"type":"integer"},"selected":{"type":"array","items":{"type":"integer"}},"text":{"type":"string"},"skip":{"type":"boolean"}}
+          "description":"One-based option numbers and/or a custom answer. Skip dismisses without a selection. The answers to the questions in more of the choice are in more, in their order. With them, skip leaves only its own question unanswered.",
+          "properties":{"id":{"type":"integer"},"selected":{"type":"array","items":{"type":"integer"}},"text":{"type":"string"},"skip":{"type":"boolean"},
+            "more":{"type":"array","items":{"type":"object","required":["selected","text","skip"],
+              "properties":{"selected":{"type":"array","items":{"type":"integer"}},"text":{"type":"string"},"skip":{"type":"boolean"}}}}}
         }} },
         { "required": ["turn_access"], "properties": { "turn_access": {
           "description": "With the turn_access feature, grant or revoke Full access for the current Auto task after explicit user confirmation. Generation counts turn and read events since session, starting at zero. Reply with the same id and code 0 acknowledges the change. Never changes other tasks or answers a pending prompt.",

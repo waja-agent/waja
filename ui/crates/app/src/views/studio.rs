@@ -639,7 +639,7 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
                                 .build(),
                         )
                         .child(
-                            parts::button(on, Kind::Plain, lang.text("ถัดไป"))
+                            parts::button(on, Kind::Plain, lang.text(crate::words::NEXT))
                                 .small()
                                 .round(&icons::FOLD)
                                 .on_press(|s: &mut Screen| s.studio.featured = (s.studio.featured + 1) % TASKS.len())

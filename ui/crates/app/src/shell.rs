@@ -646,9 +646,13 @@ impl Shell {
                     chat.browser_result(id, ok, text, way);
                 }
             }
-            Action::Choose { slot, question, reply } => {
+            Action::Choose {
+                slot,
+                question,
+                replies,
+            } => {
                 if let Some(chat) = self.chat_mut(slot) {
-                    chat.choose(question, reply, way);
+                    chat.choose(question, replies, way);
                 }
             }
             Action::Answer { slot, ask, allow } => {

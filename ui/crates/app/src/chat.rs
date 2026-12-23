@@ -43,7 +43,8 @@ pub enum From {
 pub(crate) struct PendingChoice {
     pub id: u64,
     pub wire: u64,
-    pub prompt: waja_protocol::Choice,
+    /// What is asked at once, in this order. There is one at least.
+    pub prompts: Vec<waja_protocol::Choice>,
     pub sent: bool,
 }
 
@@ -536,18 +537,23 @@ impl Chat {
         }
     }
 
-    pub(crate) fn choose(&mut self, number: u64, reply: waja_protocol::Selection, way: &mut Way) {
+    /// Sends the answers to what is asked, in the same order. One that is skipped alone skips all of it.
+    pub(crate) fn choose(&mut self, number: u64, replies: Vec<waja_protocol::Selection>, way: &mut Way) {
         if matches!(self.work, Work::Busy { .. })
             && !self.program.is_closing()
             && let Some(q) = &mut self.choice
             && q.id == number
             && !q.sent
-            && q.prompt.valid(&reply)
+            && waja_protocol::Choice::answered(&q.prompts, &replies)
         {
             q.sent = true;
             let id = q.wire;
             self.turns_to(way.now);
-            self.send(ToWaja::Choose { id, reply }, permission(way), way);
+            let mut replies = replies.into_iter();
+            if let Some(reply) = replies.next() {
+                let more = replies.collect();
+                self.send(ToWaja::Choose { id, reply, more }, permission(way), way);
+            }
         }
     }
 
@@ -879,13 +885,13 @@ impl Chat {
                 }
             }
             FromWaja::Browser { id, .. } => self.browser = Some(id),
-            FromWaja::Choice { id, prompt } => {
+            FromWaja::Choice { id, prompt, more } => {
                 if matches!(self.work, Work::Busy { .. }) {
                     self.answers(way.now);
                     self.choice = Some(PendingChoice {
                         id: way.number(),
                         wire: id,
-                        prompt,
+                        prompts: [prompt].into_iter().chain(more).collect(),
                         sent: false,
                     });
                 }

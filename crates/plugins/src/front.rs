@@ -283,7 +283,7 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             crate::browser::reply(app, id, ok, text);
             Ok(())
         }
-        ToWaja::Choose { id, reply } => questions::choose(app, id, reply),
+        ToWaja::Choose { id, reply, more } => questions::choose(app, id, [reply].into_iter().chain(more).collect()),
         ToWaja::Answer { id, allow } => questions::answer(app, id, allow),
         ToWaja::TurnAccess {
             id,

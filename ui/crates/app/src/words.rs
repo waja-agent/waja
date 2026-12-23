@@ -72,6 +72,10 @@ pub const SKIP_QUESTION: &str = "ข้ามคำถาม";
 pub const QUESTIONS: &str = "คำถาม";
 pub const QUESTION_SKIPPED: &str = "ละทิ้งคำถามแล้ว";
 pub const NO_ANSWER: &str = "(ไม่มีคำตอบ)";
+/// From one of several questions to the others.
+pub const NEXT: &str = "ถัดไป";
+pub const QUESTION_BEFORE: &str = "คำถามก่อนหน้า";
+pub const QUESTION_AFTER: &str = "คำถามถัดไป";
 pub const FOLD_QUESTION: &str = "ย่อคำถาม";
 pub const UNFOLD_QUESTION: &str = "คืนค่าคำถาม";
 pub const ANSWER_FIRST: &str = "ตอบคำถามนี้ก่อนไปต่อ";
@@ -371,6 +375,13 @@ pub fn commands(count: usize) -> String {
 /// How many questions were answered.
 pub fn answered_questions(count: usize) -> String {
     format!("ตอบแล้ว {count} ข้อ")
+}
+/// One of several questions, by its number.
+pub fn question_number(n: usize) -> String {
+    format!("คำถาม {n}")
+}
+pub fn question_of(n: usize, all: usize) -> String {
+    format!("{n} จาก {all} คำถาม")
 }
 pub fn first_lines(shown: usize, all: usize) -> String {
     format!("แสดง {shown} บรรทัดแรก จาก {all} บรรทัด")

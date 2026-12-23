@@ -82,7 +82,7 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), (narrow, touc
         .child(head(s, on, chat, (narrow, centered && place.is_some()), size.0, inset))
         .children(super::studio::roles(s, on, chat, size.0));
     let page = composer::drop_zone(page);
-    let write = match chat.and_then(|chat| dock(s, look, chat, size.1)) {
+    let write = match chat.and_then(|chat| dock(s, look, chat, size)) {
         // nobody is recorded without seeing it
         Some(dock) if s.voice.meter.is_some() => col().w_full().child(dock).child(field(s, look, chat, size.1, size.0)),
         Some(dock) => dock,
@@ -131,13 +131,13 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), (narrow, touc
 }
 
 /// What the user has to decide, in the place of the field. It comes before a message.
-fn dock(s: &Screen, look: &Look, chat: &Chat, high: f32) -> Option<El> {
+fn dock(s: &Screen, look: &Look, chat: &Chat, (wide, high): (f32, f32)) -> Option<El> {
     if s.shell.closed(chat.slot).is_some() {
         return None;
     }
     let high = high - HEAD;
     let what = match &chat.choice {
-        Some(q) => choice::panel(s, look, chat.slot, q, high),
+        Some(q) => choice::panel(s, look, chat.slot, q, (wide.min(WRITE) - 2.0 * BESIDE, high)),
         None => dock::of(s, look, chat, high)?,
     };
     Some(dock::stands(what))

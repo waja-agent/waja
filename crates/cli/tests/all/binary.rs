@@ -1594,7 +1594,7 @@ fn interactive_question_waits_for_a_valid_answer_without_granting_permission() {
     let mut closed = false;
     loop {
         match front.next().unwrap() {
-            FromWaja::Choice { id, prompt } => {
+            FromWaja::Choice { id, prompt, .. } => {
                 assert!(prompt.multiple && prompt.options[1].recommended);
                 assert_eq!(requests.try_iter().count(), 1);
                 for selected in [vec![0], vec![2, 2], vec![4]] {
@@ -1651,7 +1651,7 @@ fn a_second_question_waits_for_the_first() {
     let (mut asked, mut open) = (vec![], None);
     loop {
         match front.next().unwrap() {
-            FromWaja::Choice { id, prompt } => {
+            FromWaja::Choice { id, prompt, .. } => {
                 assert_eq!(open.replace(id), None, "one question at a time");
                 let selected = [1 + asked.len() as u64 % 2];
                 asked.push(prompt.question);
@@ -1674,6 +1674,88 @@ fn a_second_question_waits_for_the_first() {
         .collect();
     let picked = |label: &str| json!({"selected":[label],"text":""}).to_string();
     assert_eq!(results, [picked("A"), picked("B"), picked("A")]);
+}
+
+const QUESTIONS: &str = r#"{"questions":[
+    {"question":"Which file?","options":[{"label":"Markdown"},{"label":"PDF"}]},
+    {"question":"What goes in?","multiple":true,"options":[{"label":"Chart"},{"label":"Table"},{"label":"Summary"}]},
+    {"question":"For whom?","options":[{"label":"Team"},{"label":"Boss"}]}]}"#;
+
+/// Asks [`QUESTIONS`] and answers with `replies`, one after the other. What was asked each time, and
+/// what the model got.
+fn asked_at_once(replies: &[&str]) -> (Vec<Vec<String>>, String) {
+    let machine = Machine::new();
+    let (url, requests) = scripted(vec![
+        waja_ai_replay::chat_tool_calls(&[("q", "ask_user", QUESTIONS)]).body,
+        waja_ai_replay::chat_text("ok").body,
+    ]);
+    configure(&machine, &url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=all"]));
+    command
+        .current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(r#"{"message":{"id":1,"questions":true,"text":"ask me"}}"#);
+    let (mut asked, mut replies) = (vec![], replies.iter());
+    loop {
+        match front.next().unwrap() {
+            FromWaja::Step(step) => {
+                if let Some(text) = step.text {
+                    assert_eq!(text, "Which file?");
+                }
+            }
+            FromWaja::Choice { id, prompt, more } => {
+                asked.push([prompt].into_iter().chain(more).map(|q| q.question).collect());
+                front.send(&replies.next().unwrap().replace("ID", &id.to_string()));
+            }
+            FromWaja::Error { text } => panic!("{text}"),
+            FromWaja::Bad { text, .. } => panic!("{text}"),
+            FromWaja::Done {} => break,
+            _ => {}
+        }
+    }
+    assert_eq!(front.close().0, Some(0));
+    requests.try_recv().unwrap();
+    let after = requests.try_recv().unwrap();
+    let result = after["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+    (asked, result.as_str().unwrap().to_string())
+}
+
+#[test]
+fn several_questions_are_asked_and_answered_at_once() {
+    use serde_json::{Value, json};
+    let all = ["Which file?", "What goes in?", "For whom?"];
+    let (asked, result) = asked_at_once(&[
+        r#"{"choose":{"id":ID,"selected":[2],"text":"","skip":false,"more":[{"selected":[1,3],"text":"and a map","skip":false},{"selected":[],"text":"","skip":true}]}}"#,
+    ]);
+    assert_eq!(asked, [all]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result).unwrap(),
+        json!([
+            {"question":"Which file?","selected":["PDF"],"text":""},
+            {"question":"What goes in?","selected":["Chart","Summary"],"text":"and a map"},
+            {"question":"For whom?","selected":[],"text":""}
+        ])
+    );
+}
+
+/// It answers the first question each time, and dismisses the last.
+#[test]
+fn a_front_end_that_knows_one_question_gets_them_one_by_one() {
+    let first = r#"{"choose":{"id":ID,"selected":[1],"text":"","skip":false}}"#;
+    let skips = r#"{"choose":{"id":ID,"selected":[],"text":"","skip":true}}"#;
+    let (asked, result) = asked_at_once(&[first, first, skips]);
+    let all = ["Which file?", "What goes in?", "For whom?"];
+    assert_eq!(asked, [&all[..], &all[1..], &all[2..]]);
+    assert!(
+        result.contains(r#""selected":["Markdown"]"#) && result.contains(r#""selected":["Chart"]"#),
+        "{result}"
+    );
+    let (asked, result) = asked_at_once(&[skips]);
+    assert_eq!(asked.len(), 1);
+    assert!(result.starts_with("User skipped the question"), "{result}");
 }
 
 /// The turn is stopped while one question is open and another waits.
@@ -1742,7 +1824,7 @@ fn a_wrong_question_is_told_what_is_wrong_and_how_one_looks() {
     for part in [
         "question is missing",
         "options[1] must be an object with a label",
-        r#"{"question":"#,
+        r#"{"questions":[{"question":"#,
         r#"{"label":"#,
     ] {
         assert!(said.contains(part), "{part}: {said}");

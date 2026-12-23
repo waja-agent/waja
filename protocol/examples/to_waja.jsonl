@@ -9,6 +9,8 @@
 {"message":{"id":3,"text":"Help me choose","questions":true}}
 {"browser_result":{"id":1,"ok":true,"text":"Welcome to the demo"}}
 {"choose":{"id":4,"selected":[1,2],"text":"Use UTF-8","skip":false}}
+{"choose":{"id":5,"selected":[1],"text":"","skip":false,"more":[{"selected":[1,2],"text":"","skip":false}]}}
+{"choose":{"id":6,"selected":[],"text":"","skip":true,"more":[{"selected":[2],"text":"","skip":false}]}}
 {"message":{"id":27,"text":"continue the task","context_window":32768}}
 {"compact":{"model":"m1","context_window":64000}}
 {"message":{"compact_at":75,"id":5,"text":"continue the report"}}

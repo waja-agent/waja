@@ -4853,7 +4853,7 @@ fn chosen(w: &mut Window) -> Vec<waja_protocol::Selection> {
         .into_iter()
         .filter_map(|effect| match effect {
             Effect::Send {
-                message: ToWaja::Choose { id: 8, reply },
+                message: ToWaja::Choose { id: 8, reply, .. },
                 ..
             } => Some(reply),
             _ => None,
@@ -5216,6 +5216,178 @@ fn a_question_can_be_folded_and_says_what_is_missing() {
     w.rt.click("choice-send");
     w.settle();
     assert_eq!(chosen(&mut w), picks(&[2], ""));
+}
+
+// ---- several questions at once ----
+
+const SEVERAL: &str = r#"{"choice":{"id":9,"question":"ไฟล์แบบไหน","multiple":false,"options":[{"label":"Markdown"},{"label":"PDF"}],"more":[
+    {"question":"ใส่อะไรบ้าง","multiple":true,"options":[{"label":"กราฟ"},{"label":"ตาราง"},{"label":"สรุป"}]},
+    {"question":"ส่งให้ใคร","multiple":false,"options":[{"label":"ทีม"},{"label":"หัวหน้า"}]}]}}"#;
+
+fn several() -> (Window, Slot) {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &SEVERAL.replace('\n', ""));
+    (w, slot)
+}
+
+/// What went out for the questions with this number, the answers in the order of the questions.
+fn all_chosen(w: &mut Window, question: u64) -> Vec<Vec<waja_protocol::Selection>> {
+    let sent = w.did().into_iter().filter_map(|effect| match effect {
+        Effect::Send {
+            message: ToWaja::Choose { id, reply, more },
+            ..
+        } if id == question => Some([reply].into_iter().chain(more).collect()),
+        _ => None,
+    });
+    sent.collect()
+}
+
+fn unanswered() -> waja_protocol::Selection {
+    waja_protocol::Selection {
+        skip: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn several_questions_are_answered_one_after_the_other_and_sent_at_once() {
+    let (mut w, _) = several();
+    let next = words::NEXT;
+    assert!(w.says_it("ไฟล์แบบไหน") && !w.says_it("ใส่อะไรบ้าง"));
+    assert!(w.has_button(next) && !w.has_button(words::SEND));
+    // the only answer is seen for a moment, and then the next question comes
+    w.rt.click("choice-option-2");
+    w.settle();
+    assert!(w.says_it("ใส่อะไรบ้าง") && !w.says_it("ไฟล์แบบไหน"), "{:?}", w.texts());
+    assert!(w.focused().contains("choices-"), "{}", w.focused());
+    w.rt.click("choice-option-1");
+    w.rt.click("choice-option-3");
+    w.rt.click("choice-input");
+    w.types_anywhere("แผนที่");
+    w.button(next);
+    assert!(w.says_it("ส่งให้ใคร") && !w.says_it("แผนที่"));
+    assert!(w.has_button(words::SEND) && !w.has_button(next));
+    assert!(all_chosen(&mut w, 9).is_empty());
+    // one of several may stay without an answer
+    w.button(words::SEND);
+    let sent = [picks(&[2], ""), picks(&[1, 3], "แผนที่"), vec![unanswered()]].concat();
+    assert_eq!(all_chosen(&mut w, 9), [sent]);
+}
+
+#[test]
+fn a_mark_for_each_question_leads_back_to_it_with_its_answer() {
+    let (mut w, _) = several();
+    let mark = words::question_number;
+    for n in 1..=3 {
+        assert!(w.has_button(&mark(n)), "{n}");
+    }
+    w.rt.click("choice-option-1");
+    w.settle();
+    w.button(&mark(3));
+    assert!(w.says_it("ส่งให้ใคร"));
+    w.rt.click("choice-input");
+    w.types_anywhere("ลูกค้า");
+    // back with the keys, from the field and from the list
+    crate::clipboard::chord(&mut w.rt, '[');
+    w.settle();
+    assert!(w.says_it("ใส่อะไรบ้าง") && w.focused().contains("choices-"));
+    crate::clipboard::chord(&mut w.rt, '[');
+    w.settle();
+    assert!(w.says_it("ไฟล์แบบไหน"));
+    let picked = w.rt.find_all_by_role("option", "Markdown");
+    assert_eq!(picked.len(), 1);
+    crate::clipboard::chord(&mut w.rt, '[');
+    w.settle();
+    assert!(w.says_it("ไฟล์แบบไหน"), "there is none before the first");
+    // what was typed is there again, and the keyboard is with it
+    w.button(&mark(3));
+    assert!(w.focused().contains("choice-input"), "{}", w.focused());
+    w.key(Key::Enter);
+    let sent = [picks(&[1], ""), vec![unanswered()], picks(&[], "ลูกค้า")].concat();
+    assert_eq!(all_chosen(&mut w, 9), [sent]);
+}
+
+#[test]
+fn several_questions_are_skipped_together_and_fold_with_the_keyboard() {
+    let (mut w, slot) = several();
+    w.rt.click("choice-option-1");
+    w.settle();
+    // a press beside the question folds it: the marks stand where the button is
+    let [x, y, _, h] = w.place("ใส่อะไรบ้าง");
+    w.rt.pointer_down(x - 5.0, y + h / 2.0);
+    w.rt.pointer_up(x - 5.0, y + h / 2.0);
+    w.settle();
+    assert!(w.says_it("ใส่อะไรบ้าง") && !w.says_it("ตาราง"));
+    w.button(&words::question_number(3));
+    assert!(w.says_it("ส่งให้ใคร") && !w.says_it("หัวหน้า"), "it stays folded");
+    w.button(words::UNFOLD_QUESTION);
+    assert!(w.says_it("หัวหน้า"));
+    // the keyboard reaches the button behind the marks
+    let back = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    for place in [
+        "choice-skip",
+        "choice-mark-3",
+        "choice-mark-2",
+        "choice-mark-1",
+        "choice-fold",
+    ] {
+        w.key_with(Key::Tab, back);
+        assert!(w.focused().contains(place), "{place}: {}", w.focused());
+    }
+    w.key(Key::Enter);
+    w.settle();
+    assert!(!w.says_it("หัวหน้า"));
+    w.key(Key::Escape);
+    assert_eq!(all_chosen(&mut w, 9), [vec![unanswered()]]);
+    w.says(slot, r#"{"chosen":{"id":9}}"#);
+    assert!(field_has_keys(&w));
+}
+
+/// More questions than marks have room for.
+#[test]
+fn many_questions_have_a_counter_instead_of_marks() {
+    let question = |n| format!(r#"{{"question":"ข้อที่ {n}","options":[{{"label":"A"}},{{"label":"B"}}]}}"#);
+    let more: Vec<String> = (2..=9).map(question).collect();
+    let first = question(1).replacen('{', r#"{"id":9,"#, 1);
+    let first = first.strip_suffix('}').unwrap();
+    let (mut w, slot) = Window::working();
+    w.says(slot, &format!(r#"{{"choice":{first},"more":[{}]}}}}"#, more.join(",")));
+    assert!(w.says_it("1 / 9") && !w.has_button(&words::question_number(1)));
+    w.button(words::QUESTION_AFTER);
+    assert!(w.says_it("ข้อที่ 2") && w.says_it("2 / 9"));
+    w.button(words::QUESTION_BEFORE);
+    assert!(w.says_it("ข้อที่ 1") && w.says_it("1 / 9"));
+}
+
+#[test]
+fn several_answers_stand_below_each_other_each_under_its_question() {
+    let (mut w, slot) = Window::working();
+    let output = r#"[{"question":"ส่งออกแบบไหน","selected":["PDF"],"text":""},{"question":"ใส่อะไรบ้าง","selected":["กราฟ","ตาราง"],"text":"แผนที่"},{"question":"ส่งให้ใคร","selected":[],"text":""}]"#;
+    w.says(slot, &asked(2, "ok", output));
+    assert!(w.has_button(&format!("{} {}", words::QUESTIONS, words::answered_questions(3))));
+    let order = [
+        "ส่งออกแบบไหน",
+        "PDF",
+        "ใส่อะไรบ้าง",
+        "กราฟ, ตาราง, แผนที่",
+        "ส่งให้ใคร",
+        words::NO_ANSWER,
+    ];
+    let tops: Vec<f32> = order.iter().map(|text| w.place(text)[1]).collect();
+    assert!(tops.is_sorted_by(|a, b| a < b), "{tops:?}");
+}
+
+#[test]
+fn the_page_of_what_waits_shows_all_that_is_asked_at_once() {
+    let (mut w, _) = several();
+    w.button(&words::needs(1));
+    for question in ["ไฟล์แบบไหน", "ใส่อะไรบ้าง", "ส่งให้ใคร"]
+    {
+        assert!(w.says_it(question), "{question}");
+    }
 }
 
 #[test]

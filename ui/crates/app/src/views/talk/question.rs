@@ -1,5 +1,5 @@
 //! A question of the model in the conversation. While it is open the panel in place of the field asks it,
-//! and nothing of it stands here. Answered, it is a line of its own that starts open, with the question
+//! and nothing of it stands here. Answered, it is a line of its own that starts open, with each question
 //! above its answer. Skipped, it is a quiet word at the right.
 //!
 //! Adapted from the questions of opencode's desktop app (MIT, Copyright (c) 2026 Anomaly).
@@ -29,7 +29,7 @@ pub(super) fn is_open(item: &Item) -> bool {
 pub(super) fn line(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, touch: bool) -> Option<El> {
     let item = chat.items.get(index).filter(|item| is_question(item))?;
     let Item::Step {
-        text: asked,
+        text: first,
         state: StepState::Ok,
         output,
         ..
@@ -38,8 +38,8 @@ pub(super) fn line(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize
         return None;
     };
     let lang = on.lang;
-    let (chosen, wrote) = match Reply::read(output)? {
-        Reply::Answered { selected, text } => (selected, text),
+    let answers = match Reply::read(output)? {
+        Reply::Answered(answers) => answers,
         Reply::Skipped => {
             let word = parts::line(lang.text(words::QUESTION_SKIPPED), on.faint);
             return Some(row().w_full().h(HIGH).items_center().justify_end().child(word));
@@ -49,13 +49,13 @@ pub(super) fn line(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize
     // it starts open: what is kept is that the user folded it
     let open = !s.open_steps.contains(&id);
     let version = (
-        (asked, output),
+        (first, output),
         (id, open, touch),
         ([on.ink, on.mute], lang, rune::text::font_epoch()),
     );
     Some(memo(key.to_string(), version, || {
         let title = lang.text(words::QUESTIONS);
-        let many = lang.answered_questions(1);
+        let many = lang.answered_questions(answers.len());
         let head = row()
             .role("button")
             .label(format!("{title} {many}"))
@@ -86,21 +86,22 @@ pub(super) fn line(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize
                 .selection_color(on.kit.selection())
         };
         let body = open.then(|| {
-            // what the user wrote stands behind what the user chose
-            let wrote = Some(&wrote).filter(|wrote| !wrote.is_empty());
-            let answers: Vec<&str> = chosen.iter().chain(wrote).map(String::as_str).collect();
-            let answer = match answers.is_empty() {
-                true => lang.text(words::NO_ANSWER).to_string(),
-                false => answers.join(", "),
-            };
-            col()
-                .w_full()
-                .pl(12.0)
-                .pt(8.0)
-                .pb(4.0)
-                .gap(2.0)
-                .child(says(asked.clone(), on.mute))
-                .child(says(answer, on.ink))
+            let answers = answers.iter().map(|answer| {
+                let asked = Some(&answer.question).filter(|asked| !asked.is_empty());
+                // what the user wrote stands behind what the user chose
+                let wrote = Some(&answer.text).filter(|wrote| !wrote.is_empty());
+                let given: Vec<&str> = answer.selected.iter().chain(wrote).map(String::as_str).collect();
+                let given = match given.is_empty() {
+                    true => lang.text(words::NO_ANSWER).to_string(),
+                    false => given.join(", "),
+                };
+                col()
+                    .w_full()
+                    .gap(2.0)
+                    .child(says(asked.unwrap_or(first).clone(), on.mute))
+                    .child(says(given, on.ink))
+            });
+            col().w_full().pl(12.0).pt(8.0).pb(4.0).gap(12.0).children(answers)
         });
         col().w_full().child(head).children(body)
     }))

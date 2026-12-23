@@ -107,6 +107,8 @@
 {"browser":{"id":1,"action":"read","target":0,"text":""}}
 {"choice":{"id":4,"question":"Which formats?","multiple":true,"options":[{"label":"CSV","description":"For a spreadsheet","recommended":true},{"label":"JSON","description":"For an app","recommended":false}]}}
 {"chosen":{"id":4}}
+{"choice":{"id":5,"question":"Which file?","multiple":false,"options":[{"label":"Markdown","description":"","recommended":true},{"label":"PDF","description":"To print","recommended":false}],"more":[{"question":"What goes in?","multiple":true,"options":[{"label":"Chart","description":"","recommended":false},{"label":"Table","description":"","recommended":false}]}]}}
+{"chosen":{"id":5}}
 {"compaction":{"state":"running"}}
 {"compaction":{"state":"completed"}}
 {"compaction":{"state":"failed"}}

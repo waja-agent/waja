@@ -29,13 +29,14 @@ pub fn page(s: &Screen, look: &Look, (width, high): (f32, f32)) -> El {
         .iter()
         .filter_map(|chat| {
             let q = chat.choice.as_ref().filter(|q| !q.sent)?;
+            let asks = q.prompts.iter();
             Some(
                 col()
                     .key(format!("decision-{}", q.id))
                     .w_full()
                     .items_start()
                     .child(chat_link(on, chat))
-                    .child(lines(&q.prompt.question, on.ink).wrap_anywhere()),
+                    .children(asks.map(|prompt| lines(&prompt.question, on.ink).wrap_anywhere())),
             )
         })
         .collect::<Vec<_>>();

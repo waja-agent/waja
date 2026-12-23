@@ -11,7 +11,7 @@ pub use permissions::{Effect as PermissionEffect, PermissionMode, Permissions, S
 mod choice;
 mod query;
 mod sample;
-pub use choice::{Choice, OptionItem, Reply, Selection};
+pub use choice::{Answer, Choice, OptionItem, Reply, Selection};
 pub use sample::Sample;
 
 pub use query::*;
@@ -54,6 +54,8 @@ pub enum FromWaja {
     Choice {
         id: u64,
         prompt: Choice,
+        /// What is asked with it, in this order.
+        more: Vec<Choice>,
     },
     Chosen {
         id: u64,
@@ -241,6 +243,8 @@ pub enum ToWaja {
     Choose {
         id: u64,
         reply: Selection,
+        /// The answers to what was asked with it, in the same order.
+        more: Vec<Selection>,
     },
     Answer {
         id: u64,
@@ -601,6 +605,7 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
         "choice" => FromWaja::Choice {
             id: number(kind, o, "id")?,
             prompt: Choice::read(o)?,
+            more: choice::more(kind, o, Choice::read)?,
         },
         "chosen" => FromWaja::Chosen {
             id: number(kind, o, "id")?,
@@ -702,6 +707,7 @@ pub fn decode_to(line: &str) -> Result<ToWaja, String> {
         "choose" => ToWaja::Choose {
             id: number(kind, o, "id")?,
             reply: Selection::read(o)?,
+            more: choice::more(kind, o, Selection::read)?,
         },
         "answer" => ToWaja::Answer {
             id: number(kind, o, "id")?,
@@ -857,7 +863,12 @@ pub fn encode_from(message: &FromWaja) -> String {
             put(&mut o, "text", text.as_str());
             "browser"
         }
-        FromWaja::Choice { id, prompt } => return prompt.value(*id).to_string(),
+        FromWaja::Choice { id, prompt, more } => {
+            put(&mut o, "id", *id);
+            prompt.write(&mut o);
+            choice::put_more(&mut o, more, Choice::write);
+            "choice"
+        }
         FromWaja::Chosen { id } => {
             put(&mut o, "id", *id);
             "chosen"
@@ -980,11 +991,10 @@ pub fn encode_to(message: &ToWaja) -> String {
             put(&mut o, "text", text.as_str());
             "browser_result"
         }
-        ToWaja::Choose { id, reply } => {
+        ToWaja::Choose { id, reply, more } => {
             put(&mut o, "id", *id);
-            put(&mut o, "selected", reply.selected.clone());
-            put(&mut o, "text", reply.text.as_str());
-            put(&mut o, "skip", reply.skip);
+            reply.write(&mut o);
+            choice::put_more(&mut o, more, Selection::write);
             "choose"
         }
         ToWaja::Answer { id, allow } => {

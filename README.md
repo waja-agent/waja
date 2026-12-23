@@ -74,7 +74,7 @@ Waja starts in English. Choose **English** or **ไทย** under **Settings →
 
 The sidebar groups chats by working folder. Click **+** beside a project name to start a **New chat in project** without moving any existing draft. Click the name itself to collapse or expand the group. Hover over a project to see its path. Use the sliders beside **Projects** to switch between folders and a single list of recent chats.
 
-When the lead agent needs a decision it can use `ask_user` in the chat window. Click an option or press its number while outside the answer field. Some questions allow multiple selections. You can type a separate answer or add details to your selection. Press **Send** to continue, or **×** to skip the question. Your chat draft stays separate. To return to a pending question, open **Needs attention** and select the chat.
+When the lead agent needs a decision it can use `ask_user` in the chat window. Click an option or press its number while outside the answer field. Some questions allow multiple selections. You can type a separate answer or add details to your selection. Press **Send** to continue, or **×** to skip the question. When it asks several things at once, a mark for each stands beside the question. Press **Next** or a mark to go from one to another. The answers are sent together at the end. Your chat draft stays separate. To return to a pending question, open **Needs attention** and select the chat.
 
 A recommendation is never selected automatically. Answering a question grants no tool permissions. The agent cannot open a choice card in `dontAsk` mode or when prompts are disabled.
 

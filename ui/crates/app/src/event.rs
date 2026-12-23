@@ -136,7 +136,8 @@ pub enum Action {
     Choose {
         slot: Slot,
         question: u64,
-        reply: waja_protocol::Selection,
+        /// One for each question that was asked at once, or only one that skips all.
+        replies: Vec<waja_protocol::Selection>,
     },
     Answer {
         slot: Slot,

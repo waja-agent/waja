@@ -908,3 +908,15 @@ pub fn choices(s: &mut Screen) {
     );
     p.says(r#"{"choice":{"id":7,"question":"ต้องการส่งออกรายงานเป็นไฟล์แบบไหนบ้าง","multiple":true,"options":[{"label":"PDF","description":"รักษาหน้ากระดาษและกราฟ เหมาะสำหรับแชร์ให้ทีม","recommended":true},{"label":"Excel","description":"แยกข้อมูลตามสาขา พร้อมสูตรสำหรับวิเคราะห์ต่อ","recommended":true},{"label":"CSV","description":"ตารางข้อมูลสำหรับนำเข้าเครื่องมืออื่น"},{"label":"JSON","description":"ข้อมูลแบบมีโครงสร้างสำหรับเชื่อมกับแอป"},{"label":"รูปภาพ PNG","description":"นำกราฟไปวางในสไลด์ได้ทันที"}]}}"#);
 }
+
+/// Three questions at once, after three that were answered.
+pub fn questions(s: &mut Screen) {
+    let mut p = begin(s, vec![kept("c1", "สรุปยอดขายประจำเดือน", FOLDER, false)]);
+    p.turn("อยากทำรายงานยอดขาย ถามก่อนได้เลย");
+    p.says(
+        r#"{"step":{"id":1,"state":"running","tool":"ask_user","text":"ใช้ยอดขายของเดือนไหน"}}
+           {"step":{"id":1,"state":"ok","took":9.1,"output":"[{\"question\":\"ใช้ยอดขายของเดือนไหน\",\"selected\":[\"ธันวาคม\"],\"text\":\"\"},{\"question\":\"เทียบกับอะไรบ้าง\",\"selected\":[\"เดือนก่อน\",\"เป้าหมาย\"],\"text\":\"ปีที่แล้ว\"},{\"question\":\"แยกตามอะไร\",\"selected\":[],\"text\":\"\"}]"}}
+           {"step":{"id":2,"state":"running","tool":"ask_user","text":"อยากได้ไฟล์แบบไหน"}}"#,
+    );
+    p.says(r#"{"choice":{"id":7,"question":"อยากได้ไฟล์แบบไหน","multiple":false,"options":[{"label":"Markdown","description":"อ่านและแก้ต่อได้ในโปรแกรมใดก็ได้","recommended":true},{"label":"CSV","description":"เปิดในตารางคำนวณเพื่อคิดเลขต่อ"},{"label":"PDF","description":"หน้าตาคงที่ เหมาะสำหรับส่งต่อ"}],"more":[{"question":"ใส่อะไรในรายงานบ้าง","multiple":true,"options":[{"label":"กราฟ"},{"label":"ตาราง"},{"label":"สรุปย่อ"}]},{"question":"ส่งให้ใคร","options":[{"label":"ทีม"},{"label":"หัวหน้า"}]}]}}"#);
+}

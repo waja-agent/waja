@@ -102,6 +102,9 @@ impl Language {
             words::QUESTIONS => "Questions",
             words::QUESTION_SKIPPED => "Questions dismissed",
             words::NO_ANSWER => "(no answer)",
+            words::NEXT => "Next",
+            words::QUESTION_BEFORE => "Previous question",
+            words::QUESTION_AFTER => "Next question",
             words::UPDATES => "Updates",
             words::STEP_DONE => "Done",
             words::STEP_PARTIAL => "Partial",
@@ -612,7 +615,6 @@ impl Language {
             "เรียงแชทตามเวลาล่าสุด" => "Show recent chats",
             "โปรเจกต์เริ่มต้น" => "Default Project",
             "แนะนำ" => "Recommended",
-            "ถัดไป" => "Next",
             "ค้นหาเครื่องมือ" => "Search tools",
             "รายการโปรด" => "Favorites",
             "พัฒนาโปรแกรม" => "Development",
@@ -851,6 +853,20 @@ impl Language {
             format!("{count} answered")
         } else {
             words::answered_questions(count)
+        }
+    }
+    pub fn question_number(self, n: usize) -> String {
+        if self.english() {
+            format!("Question {n}")
+        } else {
+            words::question_number(n)
+        }
+    }
+    pub fn question_of(self, n: usize, all: usize) -> String {
+        if self.english() {
+            format!("{n} of {all} questions")
+        } else {
+            words::question_of(n, all)
         }
     }
     pub fn first_lines(self, shown: usize, all: usize) -> String {

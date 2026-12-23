@@ -325,6 +325,7 @@ pub const SCENES: &[Scene] = &[
     ("window-progress", |s| scenes::timeline(s, false, true)),
     ("window-recap", |s| scenes::timeline(s, true, false)),
     ("window-choices", scenes::choices),
+    ("window-questions", scenes::questions),
     ("window-compacting", scenes::compacting),
     ("window-compacted", scenes::compacted),
     ("window-context", scenes::context),
@@ -594,7 +595,7 @@ impl Screen {
         // whoever opens a chat with the keyboard may be on the way to the next one
         let slot = self.shell.shown();
         let choice = slot.and_then(|slot| self.shell.chat(slot)?.choice.as_ref());
-        let chose = choice.map(|q| (q.id, q.prompt.question.clone()));
+        let chose = choice.map(|q| (q.id, q.prompts[0].question.clone()));
         let on_page = self.shell.page() == Page::Chat && self.studio.page.is_none();
         // what takes the place of the field takes the keyboard from it, and from what stood there before
         let there = tx.focused().is_none() || tx.focus_within(dock::PLACE);
@@ -728,7 +729,7 @@ impl Screen {
     pub(super) fn back_to_field(&self, tx: &mut Tx) {
         let chat = self.shell.shown().and_then(|slot| self.shell.chat(slot));
         if let Some(q) = chat.and_then(|chat| chat.choice.as_ref()) {
-            tx.focus_when_shown(super::choice::list(q.id), false);
+            super::choice::takes_keys(self, (chat.map_or(0, |chat| chat.slot), q.id), tx);
         } else if self.asked().is_some() {
             tx.focus_when_shown(dock::CARD, false);
         } else {

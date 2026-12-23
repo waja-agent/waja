@@ -17,10 +17,10 @@ use waja_protocol::{Choice, Selection};
 
 struct Pending {
     id: u64,
-    prompt: Choice,
-    send: oneshot::Sender<Selection>,
+    prompts: Vec<Choice>,
+    send: oneshot::Sender<Vec<Selection>>,
 }
-use waja_protocol::{Allow, Ask, FromWaja, Reason, Reply};
+use waja_protocol::{Allow, Answer, Ask, FromWaja, Reason, Reply};
 use waja_util::{Error, Result};
 
 use crate::front::{LAST, serving, tell};
@@ -85,7 +85,7 @@ pub(crate) fn setup(setup: &mut Setup) {
                                 .as_ref()
                                 .map(|p| p.id)
                                 .ok_or_else(|| Error::Runtime("No pending choice".into()))?;
-                            choose(app, id, selection(&args))
+                            choose(app, id, vec![selection(&args)])
                         })
                     },
                 },
@@ -95,7 +95,10 @@ pub(crate) fn setup(setup: &mut Setup) {
     });
     setup.after(&tools::TITLE, 0, |_, call| {
         if call.args.0 == "ask_user"
-            && let Some(Value::String(q)) = call.args.1.get("question")
+            && let args = &call.args.1
+            && let Some(Value::String(q)) = args
+                .get("questions")
+                .map_or(args.get("question"), |all| all.get(0)?.get("question"))
         {
             call.result = Some(q.clone());
         }
@@ -204,7 +207,8 @@ fn finish(app: &App, id: u64) -> Option<Pending> {
     Some(pending)
 }
 
-pub(crate) fn choose(app: &App, id: u64, reply: Selection) -> Result<()> {
+/// The front end answers what is asked, or only the first of it.
+pub(crate) fn choose(app: &App, id: u64, replies: Vec<Selection>) -> Result<()> {
     if kernel::cancel(app).is_cancelled() {
         close_all(app);
     }
@@ -213,20 +217,20 @@ pub(crate) fn choose(app: &App, id: u64, reply: Selection) -> Result<()> {
         .decision
         .borrow()
         .as_ref()
-        .is_some_and(|q| q.id == id && q.prompt.valid(&reply));
+        .is_some_and(|q| q.id == id && Choice::answered(&q.prompts, &replies));
     if !valid {
         return Err(Error::Runtime(format!(
             "No matching question or invalid selection for {id}"
         )));
     }
     if let Some(pending) = finish(app, id) {
-        let _ = pending.send.send(reply);
+        let _ = pending.send.send(replies);
     }
     Ok(())
 }
 
 /// How the arguments look, for a model that wrote others.
-const LOOKS: &str = r#"{"question":"…","multiple":false,"options":[{"label":"…","description":"…","recommended":false},{"label":"…","description":"…","recommended":false}]}"#;
+const LOOKS: &str = r#"{"questions":[{"question":"…","multiple":false,"options":[{"label":"…","description":"…","recommended":false},{"label":"…","description":"…","recommended":false}]}]}"#;
 
 pub(crate) fn tool() -> Tool {
     Tool {
@@ -235,23 +239,26 @@ pub(crate) fn tool() -> Tool {
             "Ask only for a choice the user requested or a material decision you cannot infer. ",
             "Choose reasonable defaults for reversible details. Do not repeat a question. Offer 2–9 distinct options with short descriptions in the user's ",
             "language. The UI adds labels for recommended and multiple automatically. ",
-            "Set multiple for independent choices. Ask one question alone, then wait for the reply. ",
+            "Set multiple for independent choices. Put all you need to know now in one call, as 1–9 questions, then wait for the replies. ",
             "Never request secrets or tool permissions. Answer straightforward requests directly."
         )
         .into(),
         parameters: json!({
-            "type":"object","additionalProperties":false,"required":["question","multiple","options"],
-            "properties":{
-                "question":{"type":"string","maxLength":500},
-                "multiple":{"type":"boolean"},
-                "options":{"type":"array","minItems":2,"maxItems":9,"items":{
-                    "type":"object","additionalProperties":false,
-                    "required":["label","description","recommended"],
-                    "properties":{"label":{"type":"string","maxLength":128},
-                                  "description":{"type":"string","maxLength":400},
-                                  "recommended":{"type":"boolean"}}
-                }}
-            }
+            "type":"object","additionalProperties":false,"required":["questions"],
+            "properties":{"questions":{"type":"array","minItems":1,"maxItems":9,"items":{
+                "type":"object","additionalProperties":false,"required":["question","multiple","options"],
+                "properties":{
+                    "question":{"type":"string","maxLength":500},
+                    "multiple":{"type":"boolean"},
+                    "options":{"type":"array","minItems":2,"maxItems":9,"items":{
+                        "type":"object","additionalProperties":false,
+                        "required":["label","description","recommended"],
+                        "properties":{"label":{"type":"string","maxLength":128},
+                                      "description":{"type":"string","maxLength":400},
+                                      "recommended":{"type":"boolean"}}
+                    }}
+                }
+            }}}
         }),
         run: |app, args| Box::pin(decide(app, args)),
     }
@@ -276,8 +283,36 @@ fn selection(args: &str) -> Selection {
     result
 }
 async fn decide(app: &App, args: waja_core::config::Settings) -> Result<ToolResult> {
-    let prompt =
-        Choice::read(&args).map_err(|wrong| Error::Runtime(format!("{wrong}. A question looks like {LOOKS}")))?;
+    let prompts =
+        Choice::read_all(&args).map_err(|wrong| Error::Runtime(format!("{wrong}. A call looks like {LOOKS}")))?;
+    // who is asked may answer only the first of them: the rest is asked again
+    let mut replies: Vec<Selection> = Vec::new();
+    while replies.len() < prompts.len() {
+        let given = ask_user(app, &prompts[replies.len()..]).await?;
+        let over = given.iter().all(|reply| reply.skip);
+        replies.extend(given);
+        if over {
+            break;
+        }
+    }
+    if replies.iter().all(|reply| reply.skip) {
+        return Ok(ToolResult::text(Reply::Skipped.output()));
+    }
+    replies.resize(prompts.len(), Selection::default());
+    let answers = prompts.into_iter().zip(replies).map(|(prompt, reply)| Answer {
+        selected: reply
+            .selected
+            .iter()
+            .map(|&i| prompt.options[i as usize - 1].label.clone())
+            .collect(),
+        text: reply.text.trim().into(),
+        question: prompt.question,
+    });
+    Ok(ToolResult::text(Reply::Answered(answers.collect()).output()))
+}
+
+/// Asks the user and waits. The answers belong to the first of the questions, and to one at least.
+async fn ask_user(app: &App, prompts: &[Choice]) -> Result<Vec<Selection>> {
     let state = app.state::<State>();
     let terminal = terminal_form(app);
     let stop = kernel::cancel(app);
@@ -300,10 +335,11 @@ async fn decide(app: &App, args: waja_core::config::Settings) -> Result<ToolResu
     let (send, receive) = oneshot::channel();
     state.decision.replace(Some(Pending {
         id,
-        prompt: prompt.clone(),
+        prompts: prompts.to_vec(),
         send,
     }));
     let _waiting = Waiting(app.rc(), id);
+    let prompt = &prompts[0];
     if terminal {
         let mut lines = vec![prompt.question.clone()];
         for (i, option) in prompt.options.iter().enumerate() {
@@ -315,21 +351,11 @@ async fn decide(app: &App, args: waja_core::config::Settings) -> Result<ToolResu
     tell(app, || FromWaja::Choice {
         id,
         prompt: prompt.clone(),
+        more: prompts[1..].to_vec(),
     });
-    let reply = tokio::select! {
+    tokio::select! {
         biased;
-        ()=stop.cancelled()=>return Err(Error::Interrupted{partial:None}),
-        r=receive=>r.map_err(|_|Error::Interrupted{partial:None})?
-    };
-    if reply.skip {
-        return Ok(ToolResult::text(Reply::Skipped.output()));
+        ()=stop.cancelled()=>Err(Error::Interrupted{partial:None}),
+        r=receive=>r.map_err(|_|Error::Interrupted{partial:None})
     }
-    let selected = reply.selected.iter();
-    let answered = Reply::Answered {
-        selected: selected
-            .map(|&i| prompt.options[i as usize - 1].label.clone())
-            .collect(),
-        text: reply.text.trim().into(),
-    };
-    Ok(ToolResult::text(answered.output()))
 }
