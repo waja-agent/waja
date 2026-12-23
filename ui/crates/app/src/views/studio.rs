@@ -758,7 +758,12 @@ fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
 
 pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El {
     let pad = if width < super::window::NARROW { 16. } else { 32. };
-    let wide = width - if width < super::window::NARROW { 0. } else { side::WIDE } - 2. * pad;
+    let beside = if width < super::window::NARROW {
+        0.
+    } else {
+        side::WIDE + 2. * super::panel::SHELL
+    };
+    let wide = width - beside - 2. * pad;
     let body = match view {
         View::Dashboard => return super::dashboard::page(s, on, wide + 2. * pad, height),
         View::Agents => agents(on, wide),

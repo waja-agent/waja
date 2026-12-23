@@ -79,14 +79,14 @@ pub(super) fn thought(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: us
         let took = took.map(|took| if open { took } else { format!("· {took}") });
         let head = row()
             .max_w_full()
-            .min_h(32.)
+            .min_h(28.)
             .role("button")
             .label(told)
             .expanded(open)
             .focusable(true)
             .hover_group()
             .radius(look::radius::CONTROL)
-            .gap(6.)
+            .gap(5.)
             .items_center()
             .on_press(move |s: &mut Screen| {
                 if !s.open_steps.remove(&id) {
@@ -95,7 +95,7 @@ pub(super) fn thought(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: us
             })
             .child(word)
             .children(about.map(|about| small(about, on.mute).shrink().truncate()))
-            .children(took.map(|took| small(took, on.mute)))
+            .children(took.map(|took| small(took, on.faint)))
             .child(arrow(on, open, how.touch));
         let body = open.then(|| said(&shallow(text, how.deep), live, native, &on.thought()));
         if how.inner {

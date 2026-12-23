@@ -1,7 +1,7 @@
 //! Activity stays in transcript order. A disclosure never replaces the underlying
 //! command or its output, and a status comes from tool events, not model prose.
 use super::label::{self, Label};
-use super::{Chat, El, Ground, Item, Screen, Slot, StepState, el, icons, look, row, shimmer, small, waits};
+use super::{Chat, El, Ground, Item, Screen, Slot, StepState, el, look, parts, row, shimmer, small, waits};
 use crate::{chat::Items, words};
 
 // A terminal can return control to the model many times during one command.
@@ -73,10 +73,10 @@ fn head(label: El, open: bool) -> El {
         .expanded(open)
         .focusable(true)
         .hover_group()
-        .min_h(32.)
+        .min_h(28.)
         .max_w_full()
         .items_center()
-        .gap(8.)
+        .gap(4.)
         .radius(look::radius::CONTROL)
         .child(label)
 }
@@ -84,10 +84,7 @@ fn head(label: El, open: bool) -> El {
 /// It comes with the pointer or the keyboard, and stays while the line is open. Where neither can rest
 /// on the line, as on a phone, it is always there.
 pub(super) fn arrow(on: &Ground, open: bool, touch: bool) -> El {
-    rune::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, 12.)
-        .color(on.mute)
-        .group_opacity(if open || touch { 1. } else { 0. }, 1.)
-        .a11y_hidden()
+    parts::arrow(on, open).group_opacity(if open || touch { 1. } else { 0. }, 1.)
 }
 
 pub(super) fn summary(

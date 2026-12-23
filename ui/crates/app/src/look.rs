@@ -17,8 +17,11 @@ pub const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/OpenMono-Italic.ttf"),
     include_bytes!("../assets/Anuphan.ttf"),
 ];
-/// The families for words and for code. Neither has Thai, so Anuphan stands behind both.
-pub const FAMILIES: (&str, &str) = ("Inter, Anuphan", "OpenMono, Anuphan");
+/// The families for words and for code. Neither has Thai, which comes from the system then, as in
+/// opencode's desktop app. Where the system has none, Rune finds Anuphan among [`FONTS`].
+pub const FAMILIES: (&str, &str) = ("Inter", "OpenMono");
+/// The same for a page on the web, which has no fonts but those that it brings along.
+pub const WEB_FAMILIES: (&str, &str) = ("Inter, Anuphan", "OpenMono, Anuphan");
 
 // The sizes of type. A line is about one and a half times as high as its letters, which leaves room
 // for the vowels and tone marks of Thai above and below.
@@ -29,13 +32,13 @@ const PLAIN: f32 = 440.0;
 /// Times, numbers, what explains something else.
 pub const SMALL: TextStyle = TextStyle::new(13.0, PLAIN).lh(21.0).tracking(-0.04);
 /// Everything that is read.
-pub const TEXT: TextStyle = TextStyle::new(14.0, PLAIN).lh(22.0);
+pub const TEXT: TextStyle = TextStyle::new(14.0, PLAIN).lh(22.5);
 /// The question or the answer on the island, the name of a card.
-pub const HEAD: TextStyle = TextStyle::new(17.0, 600.0).lh(26.0);
+pub const HEAD: TextStyle = TextStyle::new(17.0, 600.0).lh(28.0);
 /// The name of a page.
 pub const TITLE: TextStyle = TextStyle::new(23.0, 600.0).lh(36.0);
 /// Commands, paths and what programs say.
-pub const CODE: TextStyle = TextStyle::new(13.0, PLAIN).mono().lh(20.0);
+pub const CODE: TextStyle = TextStyle::new(13.0, PLAIN).mono().lh(21.0);
 
 pub const SIZES: &[(&str, TextStyle)] = &[
     ("title", TITLE),
@@ -48,6 +51,11 @@ pub const SIZES: &[(&str, TextStyle)] = &[
 /// The same size, for what matters more than its neighbours.
 pub const fn strong(style: TextStyle) -> TextStyle {
     TextStyle { weight: 600.0, ..style }
+}
+
+/// The same size, for a name in a row of controls.
+pub(crate) const fn medium(style: TextStyle) -> TextStyle {
+    TextStyle { weight: 530.0, ..style }
 }
 
 /// How round the corners are.
@@ -76,6 +84,8 @@ pub struct Ground {
     pub ink: Color,
     /// Words that matter less.
     pub mute: Color,
+    /// Words that matter least, on the paper only: how long something took, what an empty field says.
+    pub faint: Color,
     /// What lies on the ground and holds something: a field, a command, a message.
     pub field: Color,
     /// Between two things. It never says anything by itself.
@@ -147,13 +157,13 @@ impl Ground {
             .on_focus(true)
     }
 
-    /// The ground of something under the pointer, and of something pressed.
+    /// The ground of something under the pointer, and of something pressed or chosen.
     pub(crate) fn touched(&self, ground: Color) -> Color {
-        toward(ground, self.ink, 0.05)
+        toward(ground, self.ink, if self.kit.dark { 0.06 } else { 0.04 })
     }
 
     pub(crate) fn pressed(&self, ground: Color) -> Color {
-        toward(ground, self.ink, 0.09)
+        toward(ground, self.ink, if self.kit.dark { 0.1 } else { 0.08 })
     }
 
     /// For a row of controls: its words weigh no more than those around them, and its icons are as
@@ -184,7 +194,7 @@ impl Ground {
 
     /// Behind what the user said.
     pub(crate) fn said(&self) -> Color {
-        toward(self.paper, self.ink, if self.kit.dark { 0.14 } else { 0.055 })
+        toward(self.paper, self.ink, if self.kit.dark { 0.13 } else { 0.055 })
     }
 
     /// Behind a word about how something went, in the colour of that word.
@@ -192,17 +202,28 @@ impl Ground {
         toward(self.paper, colour, 0.08)
     }
 
-    /// What lies over the conversation, or right below it, a little higher than the paper. The two
-    /// shadows are those of opencode's desktop app.
+    /// What lies a little higher than its ground: a sheet of the window, the field, a card. The two
+    /// shadows and the thin ring are those of opencode's desktop app.
     pub(crate) fn raised(&self, what: El) -> El {
-        let (far, near) = if self.kit.dark { (0.3, 0.3) } else { (0.04, 0.08) };
-        what.shadow(2.0, 4.0, Color::BLACK.alpha(far)).box_shadow(Shadow {
-            y: 1.0,
-            blur: 2.0,
-            spread: if self.kit.dark { 0.0 } else { -1.0 },
-            color: Color::BLACK.alpha(near),
-            ..Shadow::default()
-        })
+        let dark = self.kit.dark;
+        let (far, near, ring) = if dark {
+            (0.3, 0.3, Color::WHITE.alpha(0.16))
+        } else {
+            (0.04, 0.08, Color::BLACK.alpha(0.12))
+        };
+        what.shadow(2.0, 4.0, Color::BLACK.alpha(far))
+            .box_shadow(Shadow {
+                y: 1.0,
+                blur: 2.0,
+                spread: if dark { 0.0 } else { -1.0 },
+                color: Color::BLACK.alpha(near),
+                ..Shadow::default()
+            })
+            .box_shadow(Shadow {
+                spread: 0.5,
+                color: ring,
+                ..Shadow::default()
+            })
     }
 }
 
@@ -212,6 +233,7 @@ struct Colours {
     paper: u32,
     ink: u32,
     mute: u32,
+    faint: u32,
     field: u32,
     line: u32,
     edge: u32,
@@ -226,31 +248,36 @@ struct Colours {
 const WAIT: u32 = 0xffc53d;
 const ON_WAIT: u32 = 0x241a00;
 
+// The greys are those of opencode's desktop app. Lines are its lines on the paper of the window, and
+// an edge is as soft as one can be that is seen at once.
+
 const LIGHT: Colours = Colours {
     paper: 0xffffff,
-    ink: 0x1b1520,
-    mute: 0x665d6b,
-    field: 0xf6f1f5,
-    line: 0xe8e1e8,
-    edge: 0x918994,
+    ink: 0x161616,
+    mute: 0x5c5c5c,
+    faint: 0x737373,
+    field: 0xfafafa,
+    line: 0xe6e6e6,
+    edge: 0x8f8f8f,
     voice: 0xc2185b,
-    good: 0x2c7a30,
-    bad: 0xb3261e,
-    button: 0xf6f1f5,
+    good: 0x167a3b,
+    bad: 0xb82d35,
+    button: 0xf2f2f2,
     button_line: None,
 };
 
 const DARK: Colours = Colours {
-    paper: 0x101010,
-    ink: 0xe4e4e4,
-    mute: 0xababab,
-    field: 0x1e1e1e,
-    line: 0x343434,
-    edge: 0x696969,
+    paper: 0x161616,
+    ink: 0xfafafa,
+    mute: 0xaeaeae,
+    faint: 0x808080,
+    field: 0x242424,
+    line: 0x2d2d2d,
+    edge: 0x6f6f6f,
     voice: 0xff6aa3,
-    good: 0x45dcb0,
+    good: 0x6bd586,
     bad: 0xff8a80,
-    button: 0x252525,
+    button: 0x2e2e2e,
     button_line: None,
 };
 
@@ -274,7 +301,7 @@ const ISLAND: Colours = Colours {
 };
 
 impl Colours {
-    /// What lies on the window: the menu at its side, a card.
+    /// A card that lies on the window.
     const fn panel(self) -> Colours {
         Colours {
             paper: self.field,
@@ -304,6 +331,7 @@ impl Colours {
             paper: c(self.paper),
             ink: c(self.ink),
             mute: c(self.mute),
+            faint: c(self.faint),
             field: c(self.field),
             line: c(self.line),
             edge: c(self.edge),
@@ -323,15 +351,21 @@ impl Colours {
     }
 }
 
-/// The heights of what can be pressed. Our own buttons have two: 44, and 36 in a row.
+/// The heights of what can be pressed. Our own buttons have three: 44, 36 in a row, and 28 in a row
+/// of controls, as in opencode's desktop app.
 fn by_size<T>(of: impl Fn(f32) -> T) -> BySize<T> {
     BySize {
-        mini: of(32.0),
-        small: of(32.0),
+        mini: of(28.0),
+        small: of(28.0),
         regular: of(36.0),
         large: of(44.0),
         extra_large: of(44.0),
     }
+}
+
+/// How round a button is that is so high.
+fn corner(height: f32) -> f32 {
+    if height > 40.0 { 8.0 } else { radius::CONTROL }
 }
 
 /// Rune's parts in our colours, our type and our measures.
@@ -400,16 +434,16 @@ fn kit(on: &Ground) -> Kit {
         lg: radius::FIELD,
         xl: radius::CARD,
     };
-    // Nothing to press is lower than 32 points, whatever size one of Rune's parts asks for.
+    // Nothing to press is lower than 28 points, whatever size one of Rune's parts asks for.
     kit.metrics.button = Some(by_size(|height| ButtonMetrics {
         height,
-        padding_x: if height > 40.0 { 18.0 } else { 14.0 },
-        radius: height / 2.0,
+        padding_x: if height > 40.0 { 18.0 } else { 12.0 },
+        radius: corner(height),
         icon: ICON,
     }));
     kit.metrics.icon_button = Some(by_size(|size| IconButtonMetrics {
         size,
-        radius: size / 2.0,
+        radius: corner(size),
         icon: ICON,
     }));
     kit.metrics.field = Some(FieldMetrics {
@@ -459,24 +493,65 @@ pub const ENTRY: f32 = 24.0;
 /// What a model writes. Colours mean something here, so code has none.
 fn markdown(on: &Ground) -> MarkdownStyle {
     let style = MarkdownStyle::from_kit(&on.kit).heading_font(1, HEAD);
-    (2..=6)
+    let style = (2..=6)
         .fold(style, |style, level| style.heading_font(level, strong(TEXT)))
         .body_font(TEXT)
         .heading_color(on.ink)
         .strong_weight(600.0)
-        .code_block(on.field, on.line)
+        .inline_code_bg(toward(on.paper, on.ink, 0.07))
+        .code_block(toward(on.paper, on.field, if on.kit.dark { 0.0 } else { 0.6 }), on.line)
         .code_block_font(CODE)
-        .code_block_radius(radius::FIELD)
+        .code_block_radius(radius::CONTROL)
         .syntax_highlight(false)
-        .list(ENTRY, 4.0)
+        .rule_margin(20.0, 20.0)
+        .list(ENTRY, 8.0);
+    table(on, style)
+}
+
+/// A table fills the width of the words: a tray that holds the heads, and in it a sheet with the rows.
+fn table(on: &Ground, style: MarkdownStyle) -> MarkdownStyle {
+    let dark = on.kit.dark;
+    let ring = |colour: Color| Shadow {
+        spread: 0.5,
+        color: colour,
+        ..Shadow::default()
+    };
+    let sheet = [
+        Shadow {
+            y: 1.0,
+            blur: 3.0,
+            color: Color::BLACK.alpha(if dark { 0.34 } else { 0.06 }),
+            ..Shadow::default()
+        },
+        ring(on.ink.alpha(if dark { 0.13 } else { 0.11 })),
+    ];
+    let around = if dark { Color::TRANSPARENT } else { on.ink.alpha(0.04) };
+    style
+        .table_frame(on.field, around, 3.0)
+        .table_body(on.paper, 3.0, &sheet)
+        .table_rules(on.line)
+        .table_header_text(on.mute)
+        .table_header_weight(520.0)
+        .table_header_pad(12.0, 5.5)
+        .table_cell_padding(12.0, 7.5)
+        .table_font(SMALL)
+        .table_tabular_figures(true)
+        .table_full_width(true)
+        .table_row_hover(None)
+        .table_margin(16.0, 16.0)
 }
 
 /// All the grounds for a light or a dark system.
 #[derive(Clone, Debug)]
 pub struct Look {
     pub window: Ground,
-    /// The menu at the side, a card.
+    /// What the sheets of the window lie on, with the menu at its side.
+    pub side: Ground,
+    /// A card on the window.
     pub panel: Ground,
+    /// The box in which the user writes. In the dark it is lighter than its sheet, as little is seen
+    /// of a shadow there.
+    pub write: Ground,
     /// A card that waits for the user.
     pub asking: Ground,
     /// The same in both.
@@ -484,31 +559,80 @@ pub struct Look {
 }
 
 pub fn theme(dark: bool) -> Look {
-    let (window, asking) = if dark {
-        (DARK, DARK.asking(0x3a2f12, 0x2a210b, 0x54461f, 0x817875))
+    let (window, side, asking) = if dark {
+        (
+            DARK,
+            Colours {
+                paper: 0x080808,
+                field: 0x161616,
+                mute: 0x808080,
+                line: 0x212121,
+                edge: 0x656565,
+                button: 0x161616,
+                ..DARK
+            },
+            Colours {
+                bad: 0xff9c93,
+                ..DARK.asking(0x3a2f12, 0x2a210b, 0x54461f, 0x817875)
+            },
+        )
     } else {
-        (LIGHT, LIGHT.asking(0xfff3d1, 0xffffff, 0xeedfb0, 0x918994))
+        (
+            LIGHT,
+            Colours {
+                mute: 0x737373,
+                ..LIGHT.panel()
+            },
+            LIGHT.asking(0xfff3d1, 0xffffff, 0xeedfb0, 0x918994),
+        )
     };
+    let panel = if dark {
+        Colours {
+            line: 0x3a3a3a,
+            button: 0x2e2e2e,
+            faint: 0x929292,
+            ..window.panel()
+        }
+    } else {
+        window.panel()
+    };
+    let write = if dark { panel } else { window };
     Look {
         window: window.ground(dark),
-        panel: if dark {
-            Colours {
-                paper: 0x292929,
-                edge: 0x737373,
-                ..window.panel()
-            }
-        } else {
-            window.panel()
-        }
-        .ground(dark),
+        side: side.ground(dark),
+        panel: panel.ground(dark),
+        write: write.ground(dark),
         asking: asking.ground(dark),
         island: island(),
     }
 }
 
-/// The field on the island is as round as its corners, with a round button at its end.
+/// The field on the island is as round as its corners, with a round button at its end, and so are all
+/// of its buttons.
 fn island() -> Ground {
     let mut on = ISLAND.ground(true);
+    if let Some(all) = &mut on.kit.metrics.button {
+        for one in [
+            &mut all.mini,
+            &mut all.small,
+            &mut all.regular,
+            &mut all.large,
+            &mut all.extra_large,
+        ] {
+            one.radius = one.height / 2.0;
+        }
+    }
+    if let Some(all) = &mut on.kit.metrics.icon_button {
+        for one in [
+            &mut all.mini,
+            &mut all.small,
+            &mut all.regular,
+            &mut all.large,
+            &mut all.extra_large,
+        ] {
+            one.radius = one.size / 2.0;
+        }
+    }
     on.kit.metrics.field = Some(FieldMetrics {
         height: 52.0,
         large_height: 52.0,
@@ -521,18 +645,19 @@ fn island() -> Ground {
 }
 
 /// Both looks, made once. Only a view knows whether the system is dark, and it can become so at any
-/// time, so the view takes the one of the moment.
+/// time, so the view takes the one of the moment. They are large, so they are not kept in what holds
+/// them, which would have to be moved with them.
 #[derive(Clone, Debug)]
 pub struct Looks {
-    light: Look,
-    dark: Look,
+    light: Box<Look>,
+    dark: Box<Look>,
 }
 
 impl Default for Looks {
     fn default() -> Looks {
         Looks {
-            light: theme(false),
-            dark: theme(true),
+            light: Box::new(theme(false)),
+            dark: Box::new(theme(true)),
         }
     }
 }
@@ -541,7 +666,9 @@ impl Looks {
     pub fn set_language(&mut self, language: crate::language::Language) {
         for look in [&mut self.light, &mut self.dark] {
             look.window.lang = language;
+            look.side.lang = language;
             look.panel.lang = language;
+            look.write.lang = language;
             look.asking.lang = language;
             look.island.lang = language;
         }

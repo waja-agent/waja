@@ -216,7 +216,7 @@ pub(super) fn footer(on: &Ground, slot: Slot, number: u64, answer: &str, stats: 
                 .key(format!("usage-{number}"))
                 .role("button")
                 .focusable(true)
-                .min_h(32.)
+                .min_h(28.)
                 .shrink()
                 .items_center()
                 .radius(7.)
@@ -467,7 +467,7 @@ pub(super) fn pane(s: &Screen, on: &Ground, width: f32) -> El {
                 .fill(on.button)
                 .radius(7.)
                 .px(10.)
-                .h(32.)
+                .h(28.)
                 .child(parts::icon(&icons::METER, on.mute))
                 .child(strong(name, on.ink)),
         )

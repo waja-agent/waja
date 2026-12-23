@@ -870,6 +870,59 @@ fn a_step_that_went_well_says_so_only_when_it_is_open() {
 }
 
 #[test]
+fn a_long_command_leaves_the_name_of_its_tool_whole() {
+    for size in [WIDE, (360.0, 780.0)] {
+        for state in ["ok", "failed", "running"] {
+            let width = |command: &str| {
+                let (mut w, slot) = Window::working();
+                w.rt.set_viewport(size, 2.0);
+                let step = serde_json::json!({"step":{"id":1,"state":"running","tool":"terminal","text":command}});
+                w.says(slot, &step.to_string());
+                if state != "running" {
+                    w.says(
+                        slot,
+                        &serde_json::json!({"step":{"id":1,"state":state,"output":""}}).to_string(),
+                    );
+                }
+                if !w.texts().iter().any(|text| text == "Shell") {
+                    w.unfold(1);
+                }
+                w.place("Shell")[2]
+            };
+            let (short, long) = (width("ls"), width(&"cd /a/long/folder && ".repeat(20)));
+            assert!((short - long).abs() < 0.5, "{size:?} {state}: {long} of {short}");
+        }
+    }
+}
+
+/// What a tool does is told with its name in front, as a terminal shows it. A row has the name already.
+#[test]
+fn a_step_tells_the_name_of_its_tool_once() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"write","text":"write a.py"}}
+        {"step":{"id":1,"state":"failed","output":"no"}}
+        {"step":{"id":2,"state":"running","tool":"execute","text":"execute"}}
+        {"step":{"id":2,"state":"failed","output":"no"}}
+        {"step":{"id":3,"state":"running","tool":"read","text":"reader.rs"}}
+        {"step":{"id":3,"state":"failed","output":"no"}}
+        {"step":{"id":4,"state":"running","tool":"terminal","text":"terminal --version"}}
+        {"step":{"id":4,"state":"failed","output":"no"}}"#,
+    );
+    let group = w.activity_button("tools-");
+    w.button(&group);
+    let count = |w: &Window, word: &str| w.texts().iter().filter(|text| *text == word).count();
+    assert_eq!((count(&w, "write"), count(&w, "a.py")), (1, 1), "{:?}", w.texts());
+    assert_eq!(count(&w, "execute"), 1, "{:?}", w.texts());
+    assert_eq!((count(&w, "read"), count(&w, "reader.rs")), (1, 1), "{:?}", w.texts());
+    assert_eq!(count(&w, "terminal --version"), 1, "a command is told as it is");
+    for name in ["write a.py", "execute", "read reader.rs", "Shell terminal --version"] {
+        assert!(w.has_button(&format!("{name} {}", words::STEP_FAILED)), "{name}");
+    }
+}
+
+#[test]
 fn a_long_message_is_folded_until_somebody_wants_to_read_it() {
     let said = |text: &str| {
         let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
@@ -1298,9 +1351,13 @@ fn an_answer_that_is_nested_for_ever_stops_nothing() {
         );
         let deep = w.all().iter().map(|e| e.path.matches('/').count()).max().unwrap();
         assert!(deep < before + 110, "{name}: {deep} instead of {before}");
+        // From here on a wider window takes no deeper ones, so the words stay as they are. Otherwise
+        // this would measure how long one paragraph of 40 000 signs takes to read.
+        w.rt.set_viewport((949.0, 700.0), 2.0);
+        w.frame();
         let begins = std::time::Instant::now();
         for n in 0..10 {
-            w.rt.set_viewport((900.0 + n as f32, 700.0), 2.0);
+            w.rt.set_viewport((950.0 + n as f32, 700.0), 2.0);
             w.frame();
         }
         let took = begins.elapsed().as_secs_f64();
@@ -5137,9 +5194,9 @@ fn drag_panel(w: &mut Window, key: &str, dx: f32) {
 fn browser_dividers_clamp_collapse_and_restore_without_touching_the_draft() {
     let mut w = Window::new((1400., 800.), vec![]);
     w.types("draft");
-    assert_eq!(panel_rect(&w, "side")[2], 236.);
+    assert_eq!(panel_rect(&w, "side")[2], 240.);
     drag_panel(&mut w, "resize-sidebar", 60.);
-    assert_eq!(panel_rect(&w, "side")[2], 296.);
+    assert_eq!(panel_rect(&w, "side")[2], 300.);
     drag_panel(&mut w, "resize-sidebar", -100.);
     assert_eq!(panel_rect(&w, "side")[2], 216.);
     w.button("ไฟล์และเบราว์เซอร์");
@@ -5241,7 +5298,9 @@ fn browser_fits_small_windows_and_reopens_the_folded_tab() {
         w.button("ไฟล์และเบราว์เซอร์");
         w.button("เบราว์เซอร์");
         let rect = panel_rect(&w, "right-pane");
-        assert!(rect[2] >= 360. && (rect[0] + rect[2] - width).abs() < 1.);
+        // a sheet beside the chat, or the whole narrow window
+        let edge = if width >= 900. { 8. } else { 0. };
+        assert!(rect[2] >= 360. && (rect[0] + rect[2] - (width - edge)).abs() < 1.);
         if width >= 900. {
             drag_panel(&mut w, "resize-panel", rect[2] - 110.);
             w.button("ไฟล์และเบราว์เซอร์");

@@ -350,7 +350,8 @@ pub fn painted_fields<S: 'static>(rt: &Runtime<S>) -> Vec<Field> {
 fn every_scene_can_be_read_and_pressed() {
     // "input" is the line of words in one of Rune's fields; what is pressed is the field around it,
     // which has a test of its own.
-    let options = A11yAuditOptions::all().min_target_size(32.0).allow_key("input");
+    // A row of controls is as high as in opencode's desktop app. The least that WCAG 2.2 asks for is 24.
+    let options = A11yAuditOptions::all().min_target_size(28.0).allow_key("input");
     each_picture(|name, rt| {
         let issues = rt.a11y_audit_with(&options);
         assert!(issues.is_empty(), "{name}: {issues:#?}");

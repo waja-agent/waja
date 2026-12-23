@@ -12,9 +12,9 @@ const M: f32 = 20.0;
 const L: f32 = 32.0;
 
 /// How far the letters stand from the edge of their row: in a line of an answer, and in a line that
-/// can be pressed, which is 32 points high.
+/// can be pressed, which is 28 points high.
 const IN_WORDS: f32 = 2.5;
-const IN_LINE: f32 = 8.0;
+const IN_LINE: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {

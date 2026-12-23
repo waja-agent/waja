@@ -348,7 +348,11 @@ pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
 pub fn name_field(on: &Ground, naming: &Naming) -> El {
     let lang = on.lang;
     let input = TextInput::new(&naming.edit)
-        .height(if naming.place == Place::List { 30. } else { 44. })
+        .height(if naming.place == Place::List {
+            super::side::ROW
+        } else {
+            44.
+        })
         .label(lang.text(words::NAME))
         .placeholder(lang.text(words::NAME))
         .width(None)
@@ -456,14 +460,11 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let does_it = if full { does_it.icon(&icons::WARNING) } else { does_it }
         .on_press(move |s: &mut Screen, tx: &mut Tx| s.do_it(key, tx))
         .build();
-    let (cancel, does_it) = if full {
+    let does_it = if full {
         let red = look::toward(on.paper, on.bad, 0.14);
-        (
-            cancel.radius(20.),
-            does_it.radius(20.).fill(red).hover_fill(on.touched(red)),
-        )
+        does_it.fill(red).hover_fill(on.touched(red))
     } else {
-        (cancel, does_it)
+        does_it
     };
     let actions = row()
         .w_full()

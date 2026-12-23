@@ -1372,7 +1372,7 @@ fn settings_pages_fit_both_languages_and_narrow_windows() {
                 w.rt.overflow_warnings()
             );
             let issues =
-                w.rt.a11y_audit_with(&rune::A11yAuditOptions::all().min_target_size(32.).allow_key("input"));
+                w.rt.a11y_audit_with(&rune::A11yAuditOptions::all().min_target_size(28.).allow_key("input"));
             assert!(issues.is_empty(), "{section} {size:?} {issues:?}");
         }
     }

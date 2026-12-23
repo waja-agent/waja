@@ -821,19 +821,24 @@ pub fn window(s: &Screen, cx: &mut Cx<Screen>) -> El {
             desk
         }
     };
+    let wide = cx.window_size().0;
+    let alone = s.voice.open || (s.shell.page() == Page::Setup && !s.shell.leads()) || s.unfit.is_some();
+    let headless = super::panel::sidebar_width(s, wide) == 0.
+        && !super::panel::native_browser(s)
+        && !super::panel::head_at_edge(s, wide);
     col()
         .key("window")
         .w_full()
         .h_full()
         .fill(look.window.paper)
-        .children(
-            (s.native_title
-                && (s.voice.open
-                    || (s.shell.page() == Page::Setup && !s.shell.leads())
-                    || s.unfit.is_some()
-                    || (super::panel::sidebar_width(s, cx.window_size().0) == 0. && !super::panel::native_browser(s))))
-            .then(|| row().w_full().h(48.0).window_drag()),
-        )
+        .children((s.native_title && (alone || headless)).then(|| {
+            let title = row().w_full().h(48.0).window_drag();
+            if alone || wide < NARROW {
+                title
+            } else {
+                title.fill(look.side.paper)
+            }
+        }))
         .child(page.grow(1.0).h(0.0).min_h(0.0))
 }
 
@@ -856,7 +861,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
             Page::Chat if narrow && s.lists => side::lists(s, look, dark),
             Page::Chat if let Some(view) = s.studio.page => {
                 let top = if !narrow {
-                    0.
+                    2. * super::panel::SHELL
                 } else if s.native_title {
                     108.
                 } else {
@@ -874,10 +879,17 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
                 .children((!s.studio.panes.full && !super::panel::native_browser(s)).then(|| side::top(s, look)))
                 .child(page.w_full().min_h(0.0))
         } else {
-            row()
-                .children((sidebar > 0.).then(|| side::side(s, look, dark, sidebar)))
-                .children(super::panel::left_handle(s, on, size.0, sidebar))
-                .child(page.w(0.0).h_full())
+            let left = (sidebar > 0.).then(|| side::side(s, look, dark, sidebar));
+            let handle = super::panel::left_handle(s, &look.side, size.0, sidebar);
+            // the pages other than the chat are one sheet each
+            let page = if matches!(s.shell.page(), Page::Chat) && s.studio.page.is_none() {
+                page.w(0.0).h_full()
+            } else {
+                let shell = super::panel::SHELL;
+                let page = super::panel::sheet(on, page).grow(1.).w(0.).h_full();
+                row().grow(1.).w(0.).h_full().padding(shell).child(page)
+            };
+            row().fill(look.side.paper).children(left).children(handle).child(page)
         };
         all.w_full().h_full()
     };

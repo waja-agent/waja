@@ -99,7 +99,7 @@ pub(super) fn add(s: &Screen, on: &Ground) -> El {
         .on_press(|s: &mut Screen| toggle(s, Menu::Add))
         .build()
         .expanded(open)
-        .fill(if open { on.field } else { on.paper })
+        .fill(if open { on.pressed(on.paper) } else { on.paper })
 }
 
 fn short(mode: Mode) -> &'static str {
@@ -133,7 +133,7 @@ pub(super) fn mode(s: &Screen, on: &Ground, compact: bool) -> El {
         .expanded(s.studio.composer == Some(Menu::Mode))
         .focusable(true)
         .tab_always(true)
-        .h(32.)
+        .h(28.)
         .px(8.)
         .gap(4.)
         .items_center()
@@ -142,12 +142,12 @@ pub(super) fn mode(s: &Screen, on: &Ground, compact: bool) -> El {
         .press_fill(on.pressed(on.paper))
         .on_press(|s: &mut Screen| toggle(s, Menu::Mode))
         .children((!compact && team).then(|| parts::icon(&icons::BOT, on.mute)))
-        .child(small(if compact { name.to_owned() } else { label }, on.ink))
+        .child(small(if compact { name.to_owned() } else { label }, on.mute))
         .child(rune::icon(&icons::UNFOLDED, 12.).color(on.mute))
 }
 
 fn entry(on: &Ground, title: &str, detail: &str, glyph: &'static Icon, i: usize, selected: bool) -> El {
-    let fill = if selected { on.field } else { on.paper };
+    let fill = if selected { on.pressed(on.paper) } else { on.paper };
     row()
         .role("button")
         .label(title.to_string())
@@ -159,7 +159,7 @@ fn entry(on: &Ground, title: &str, detail: &str, glyph: &'static Icon, i: usize,
         .h(37.)
         .px(8.)
         .gap(10.)
-        .radius(7.)
+        .radius(crate::look::radius::CONTROL)
         .fill(fill)
         .hover_fill(on.touched(fill))
         .press_fill(on.pressed(fill))
@@ -459,7 +459,7 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
                     .px(3.)
                     .child(
                         el().size(32., 38.)
-                            .radius(7.)
+                            .radius(crate::look::radius::CONTROL)
                             .fill(on.paper)
                             .center()
                             .child(parts::icon(if image { &icons::PHOTO } else { &icons::ATTACH }, on.mute)),

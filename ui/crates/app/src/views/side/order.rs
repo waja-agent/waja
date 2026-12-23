@@ -307,7 +307,7 @@ pub(super) fn trailing_space() -> El {
         })
 }
 
-pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], n: usize) -> El {
+pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], n: usize, high: f32) -> El {
     let sidebar = &s.sidebar;
     let project_drag = sidebar.drag.as_ref().is_some_and(|d| d.item.group == Group::Projects);
     let child = matches!(entries[n], ListRow::Chat(_));
@@ -334,9 +334,9 @@ pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], 
                 };
                 row = rune::row()
                     .w_full()
-                    .h(38.)
+                    .h(high)
                     .items_center()
-                    .pl(6.)
+                    .pl(8.)
                     .radius(6.)
                     .fill(on.touched(on.paper))
                     .child(small(on.lang.text(label), on.ink));
@@ -362,14 +362,9 @@ pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], 
         if dest.key.is_empty() || (!project_drag && dest.group == Group::Projects) {
             row = row.radius(6.).fill(on.pressed(on.paper));
         } else if !project_drag || dest.group == Group::Pins || (if *after { !next_chat } else { !child }) {
-            let height = if matches!(entries[n], ListRow::Project { .. }) {
-                38.
-            } else {
-                32.
-            };
             row = row.child(
                 el().key("sidebar-insertion")
-                    .absolute(0., if *after { height - 2. } else { 0. })
+                    .absolute(0., if *after { high - 2. } else { 0. })
                     .w_full()
                     .h(2.)
                     .radius(1.)

@@ -31,6 +31,7 @@ pub fn spec() -> AppSpec<Screen> {
         init: screen,
         view,
         poll: Some(poll),
+        families: waja_app::look::WEB_FAMILIES,
         ..window::spec() // with its letters, and the keys it hears
     }
 }

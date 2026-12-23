@@ -62,7 +62,7 @@ pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
     let model = current(s);
     let options = &s.shell.composer().inference;
     let open = matches!(s.studio.composer, Some(Menu::Models(_)));
-    let fill = if open { on.field } else { on.paper };
+    let fill = if open { on.pressed(on.paper) } else { on.paper };
     let button = row()
         .role("button")
         .label(format!("{} · {}", name(model), lang.text(words::CHANGE_MODEL)))
@@ -75,7 +75,7 @@ pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
         .expanded(open)
         .focusable(true)
         .tab_always(true)
-        .h(32.)
+        .h(28.)
         .min_w(45.)
         .max_w((width - 365.).clamp(72., 210.))
         .px(8.)
@@ -94,7 +94,7 @@ pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
             }
         })
         .child(
-            small(name(model).to_string(), on.ink)
+            small(name(model).to_string(), on.mute)
                 .truncate_middle()
                 .help_when_truncated(model.to_string()),
         )

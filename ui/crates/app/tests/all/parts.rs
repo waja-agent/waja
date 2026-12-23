@@ -183,7 +183,7 @@ fn every_button_is_high_enough_and_has_a_name() {
                 .find_by_role("button", &name)
                 .unwrap_or_else(|e| panic!("{name}: {e:?}"));
             let [_, _, w, h] = button.rect;
-            assert!(w >= 32.0 && h >= 32.0, "{name} is {w} x {h}");
+            assert!(w >= 28.0 && h >= 28.0, "{name} is {w} x {h}");
             seen += 1;
         }
     }
@@ -425,6 +425,22 @@ fn a_letter_that_no_font_has_is_shown_as_its_code() {
         };
         assert!(found.contains(&format!("rm{shown}-rf")), "{found:?}");
     }
+}
+
+/// Which Thai font there is depends on the computer, and the ink of a vowel can be as large as the box
+/// that stands for a letter no font has.
+#[test]
+fn thai_is_shown_as_it_is_written() {
+    let _fonts = rune::text::with_fonts(look::FONTS, look::FAMILIES);
+    let letters: Vec<char> = ('ก'..='๛').filter(|c| c.is_alphanumeric()).collect();
+    for a in ['ก', 'จ', 'น', 'ร', 'อ', 'า', 'เ'] {
+        for b in &letters {
+            let text = format!("{a}{b}");
+            assert_eq!(waja_app::views::parts::honest(&text), text);
+        }
+    }
+    let words = waja_app::words::THINKS;
+    assert_eq!(waja_app::views::parts::honest(words), words);
 }
 
 /// Vowels of India are letters and no marks for Unicode, but they take no room behind a Latin letter

@@ -21,7 +21,12 @@ pub enum Tab {
 
 mod preview;
 
-const HANDLE: f32 = 10.;
+/// Between the sheets of the window. It can be dragged, and shows itself with the pointer only.
+const HANDLE: f32 = 8.;
+/// Between a sheet and the edge of the window.
+pub(super) const SHELL: f32 = 8.;
+/// What the buttons of the window take at the start of a sheet on macOS.
+const LIGHTS: f32 = 68.;
 const LEFT_MIN: f32 = 216.;
 const CHAT_MIN: f32 = 400.;
 const RIGHT_MIN: f32 = 360.;
@@ -92,7 +97,7 @@ fn left_max(s: &Screen, width: f32) -> f32 {
     } else {
         0.
     };
-    (width - CHAT_MIN - HANDLE - reserve).min(420.)
+    (width - CHAT_MIN - HANDLE - SHELL - reserve).min(420.)
 }
 
 pub(super) fn sidebar_width(s: &Screen, width: f32) -> f32 {
@@ -130,8 +135,8 @@ fn handle(on: &Ground, left: bool, width: f32, max: f32) -> El {
         .hit()
         .cursor(rune::Cursor::ResizeEw)
         .label(on.lang.text(label))
-        .hover_fill(on.touched(on.paper))
-        .child(el().w(3.).h(38.).radius(1.5).fill(on.line))
+        .hover_group()
+        .child(el().w(2.).h(38.).radius(1.).fill(on.edge).group_opacity(0., 1.))
         .on_drag(move |s: &mut Screen, d, _| {
             let panes = &mut s.studio.panes;
             if d.phase == Phase::Down {
@@ -166,9 +171,34 @@ pub(super) fn native_browser(s: &Screen) -> bool {
     in_chat(s) && !s.lists && s.native_title && s.studio.panel == Some(Tab::Browser) && s.studio.web.is_some()
 }
 
-pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool, touch: bool) -> El {
-    let left = sidebar_width(s, size.0);
-    let width = size.0 - if left > 0. { left + HANDLE } else { 0. };
+/// The page as a sheet of the window: a little higher than what it lies on, with round corners.
+pub(super) fn sheet(on: &Ground, page: El) -> El {
+    on.raised(page.fill(on.paper).radius(crate::look::radius::ROW))
+}
+
+/// How a window that is so wide is shared out between its sheets.
+struct Shares {
+    tab: Option<Tab>,
+    /// Before the first sheet, at the edges, and all sheets together.
+    before: f32,
+    shell: f32,
+    width: f32,
+    /// The panel, and the most it can have. `shared` if the chat stands beside it.
+    split: f32,
+    max: f32,
+    shared: bool,
+}
+
+fn shares(s: &Screen, wide: f32) -> Shares {
+    let left = sidebar_width(s, wide);
+    // on a narrow window the page is all there is, and so is a panel that has the whole window
+    let shell = if wide < super::window::NARROW || s.studio.panes.full {
+        0.
+    } else {
+        SHELL
+    };
+    let before = if left > 0. { left + HANDLE } else { shell };
+    let width = wide - before - shell;
     let tab = s
         .studio
         .panel
@@ -187,34 +217,61 @@ pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool, touch: bo
         };
         s.studio.panes.right.unwrap_or(default).clamp(RIGHT_MIN, max)
     };
+    Shares {
+        tab,
+        before,
+        shell,
+        width,
+        split,
+        max,
+        shared,
+    }
+}
+
+/// Whether the head of the chat is where macOS has the buttons of the window.
+pub(super) fn head_at_edge(s: &Screen, wide: f32) -> bool {
+    let shares = shares(s, wide);
+    s.native_title
+        && in_chat(s)
+        && wide >= super::window::NARROW
+        && sidebar_width(s, wide) == 0.
+        && shares.width > shares.split
+}
+
+pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool, touch: bool) -> El {
+    let on = &look.window;
+    let Shares {
+        tab,
+        before,
+        shell,
+        width,
+        split,
+        max,
+        shared,
+    } = shares(s, size.0);
+    let laid = |page: El| if shell == 0. { page } else { sheet(on, page) };
     let chat = (width > split).then(|| {
-        let top = if left == 0. && native_browser(s) { 48. } else { 0. };
-        col()
-            .grow(1.)
-            .w(0.)
-            .h_full()
-            .children((top > 0.).then(|| row().key("chat-title-inset").w_full().h(top).window_drag()))
-            .child(
-                chat::page(
-                    s,
-                    look,
-                    look.window.kit.dark,
-                    (width - split - if shared { HANDLE } else { 0. }, size.1 - top),
-                    narrow,
-                    touch,
-                )
-                .key("chat-pane")
-                .grow(1.)
-                .h(0.)
-                .min_h(0.),
-            )
+        let wide = width - split - if shared { HANDLE } else { 0. };
+        let page = chat::page(
+            s,
+            look,
+            on.kit.dark,
+            (wide, size.1 - 2. * shell),
+            (narrow, touch),
+            if head_at_edge(s, size.0) { LIGHTS } else { 0. },
+        );
+        laid(page.key("chat-pane")).grow(1.).w(0.).h_full()
     });
+    let pane = tab.map(|t| laid(pane(s, on, t, split)).w(split).h_full().key("right-pane"));
     row()
         .w_full()
         .h_full()
+        .py(shell)
+        .pr(shell)
+        .pl(if sidebar_width(s, size.0) > 0. { 0. } else { before })
         .children(chat)
-        .children(shared.then(|| handle(&look.window, false, split, max)))
-        .children(tab.map(|t| pane(s, &look.window, t, split).key("right-pane")))
+        .children(shared.then(|| handle(&look.side, false, split, max)))
+        .children(pane)
 }
 
 pub(super) fn expand(s: &Screen, on: &Ground) -> El {
@@ -224,7 +281,7 @@ pub(super) fn expand(s: &Screen, on: &Ground) -> El {
         ("ขยายเต็มหน้าต่าง", &icons::GROW)
     };
     parts::button(on, Kind::Plain, on.lang.text(label))
-        .small()
+        .ghost()
         .round(icon)
         .on_press(|s: &mut Screen| s.studio.panes.full = !s.studio.panes.full)
         .build()
@@ -240,13 +297,18 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
     }
     let lang = on.lang;
     let select = |t, name, icon| {
-        parts::button(on, if t == tab { Kind::First } else { Kind::Plain }, name)
-            .small()
+        let button = parts::button(on, Kind::Plain, name)
+            .ghost()
             .icon(icon)
             .on_press(move |s: &mut Screen| {
                 s.select_panel(t);
             })
-            .build()
+            .build();
+        if t == tab {
+            button.fill(on.pressed(on.paper))
+        } else {
+            button
+        }
     };
     let tabs = row()
         .w_full()
@@ -258,7 +320,7 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
         .child(expand(s, on))
         .child(
             parts::button(on, Kind::Plain, lang.text("ปิดแผง"))
-                .small()
+                .ghost()
                 .round(&icons::CLOSE)
                 .on_press(|s: &mut Screen| {
                     s.close_panel();
@@ -273,17 +335,17 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
     col()
         .w(width)
         .h_full()
-        .px(12.)
-        .pb(12.)
+        .px(10.)
+        .pb(10.)
         .gap(10.)
-        .pt(6.)
+        .pt(10.)
         .child(tabs)
         .child(
             col()
                 .w_full()
                 .grow(1.)
                 .min_h(0.)
-                .radius(16.)
+                .radius(crate::look::radius::CONTROL)
                 .fill(on.field)
                 .border(1., on.line)
                 .padding(14.)
@@ -386,7 +448,17 @@ fn browser(s: &Screen, on: &Ground) -> El {
         return el().w_full().h_full().fill(on.paper);
     }
     if let Some(view) = &s.studio.web {
-        return el().key("web-content").w_full().h_full().native_view(view);
+        let round = if s.studio.panes.full {
+            0.
+        } else {
+            crate::look::radius::ROW
+        };
+        return el()
+            .key("web-content")
+            .w_full()
+            .h_full()
+            .radius(round)
+            .native_view(view);
     }
     let url = s.studio.address.text.trim();
     let field = TextInput::new(&s.studio.address)

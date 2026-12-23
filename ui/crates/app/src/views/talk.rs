@@ -245,7 +245,7 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
             .role("button")
             .label(lang.text(words::TO_END))
             .focusable(true)
-            .size(32., 32.)
+            .size(28., 28.)
             .radius(8.)
             .border(1., on.line)
             .fill(on.paper)
@@ -373,7 +373,7 @@ fn inside(on: &Ground, what: El) -> El {
         .pl(2.)
         .gap(11.)
         .child(el().w(1.).fill(on.line))
-        .child(el().grow(1.).w(0.).child(what))
+        .child(el().grow(1.).w(0.).pt(4.).child(what))
 }
 
 fn compaction(on: &Ground, running: bool, manual: bool) -> El {
@@ -466,7 +466,7 @@ fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>, wide: f32, still: boo
             .label(label)
             .focusable(true)
             .tab_always(true)
-            .h(32.)
+            .h(28.)
             .px(8.)
             .gap(6.)
             .items_center()
@@ -508,7 +508,7 @@ fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>, wide: f32, still: boo
         .w_full()
         .gap(10.)
         .items_center()
-        .min_h(32.)
+        .min_h(28.)
         .children(doing)
         .children(duration)
         .children(action)
@@ -567,7 +567,7 @@ fn user(s: &Screen, on: &Ground, chat: &Chat, index: usize, wide: f32) -> Option
                 .role("button")
                 .expanded(open)
                 .focusable(true)
-                .h(32.)
+                .h(28.)
                 .gap(4.)
                 .items_center()
                 .on_press(move |s: &mut Screen| {
@@ -686,6 +686,17 @@ fn waits(chat: &Chat, step: &Item) -> bool {
     matches!(step, Item::Step { id, state: StepState::Running, .. } if card::asks_for(chat, *id))
 }
 
+/// What a tool does, as its row tells it. In a terminal the name of the tool stands in front of that, and
+/// a row has it already. A command of the shell is left as it is.
+fn without_name<'a>(tool: &str, text: &'a str) -> &'a str {
+    match text.strip_prefix(tool) {
+        Some(rest) if tool != "terminal" && !tool.is_empty() && (rest.is_empty() || rest.starts_with(' ')) => {
+            rest.trim_start()
+        }
+        _ => text,
+    }
+}
+
 fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, touch: bool) -> Option<El> {
     const NAME: f32 = 200.0;
     let lang = on.lang;
@@ -756,13 +767,13 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, touch: bo
             "" => lang.text("เครื่องมือ").into(),
             _ => parts::honest(&tool.chars().take(60).collect::<String>()),
         };
-        let first = text.lines().next().unwrap_or_default();
+        let first = without_name(tool, text.lines().next().unwrap_or_default());
         let first = parts::honest(&first.chars().take(120).collect::<String>());
         let told = [Some(name.as_str()), Some(&first), Some(how), took.as_deref()];
         let told: Vec<&str> = told.into_iter().flatten().filter(|part| !part.is_empty()).collect();
         let head = row()
             .max_w_full()
-            .min_h(32.)
+            .min_h(28.)
             .role("button")
             .label(told.join(" "))
             .expanded(open)
@@ -776,14 +787,22 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, touch: bo
                     s.open_steps.insert(id);
                 }
             })
-            .child(if *state == StepState::Running && !waits {
-                shimmer::words(on, name, look::SMALL, NAME, still).max_w(NAME)
-            } else {
-                small(name, on.mute).truncate().max_w(NAME)
+            .child({
+                // a long command is cut, not the name before it
+                let wide = rune::text::measure(&name, &[], look::SMALL, None).0.ceil().min(NAME);
+                let name = if *state == StepState::Running && !waits {
+                    shimmer::words(on, name, look::SMALL, NAME, still)
+                } else {
+                    small(name, on.mute).truncate()
+                };
+                name.min_w(wide).max_w(NAME)
             })
-            .children((!open).then(|| rune::text(first).font(look::CODE).color(on.ink).shrink().truncate()))
+            .children(
+                (!open && !first.is_empty())
+                    .then(|| rune::text(first).font(look::CODE).color(on.ink).shrink().truncate()),
+            )
             .children(mark)
-            .children(took.map(|took| small(took, on.mute)))
+            .children(took.map(|took| small(took, on.faint)))
             .child(activity::arrow(on, open, touch));
         let mut body = col().w_full().gap(4.).items_start().child(head);
         if open {

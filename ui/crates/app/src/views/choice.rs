@@ -185,7 +185,7 @@ pub(super) fn panel(s: &Screen, on: &Ground, slot: Slot, q: &PendingChoice, heig
             .radius(8.)
             .border(1., if selected { on.ink } else { on.edge })
             .children(selected.then(|| el().size(9., 9.).radius(5.).fill(on.ink)));
-        let colour = if selected { on.field } else { on.paper };
+        let colour = if selected { on.pressed(on.paper) } else { on.paper };
         let option = row()
             .key(format!("choice-option-{n}"))
             .role("button")

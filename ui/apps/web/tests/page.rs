@@ -78,5 +78,5 @@ fn a_chat_plays_the_sample_and_nothing_waits_for_ever() {
 #[test]
 fn the_page_brings_its_letters_along() {
     assert_eq!(spec().fonts.len(), waja_app::look::FONTS.len());
-    assert_eq!(spec().families, waja_app::look::FAMILIES);
+    assert_eq!(spec().families, waja_app::look::WEB_FAMILIES);
 }

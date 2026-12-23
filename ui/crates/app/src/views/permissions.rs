@@ -387,7 +387,7 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El, sure: &Sure) -> El 
         .w_full()
         .px(16.)
         .py(3.)
-        .radius(16.)
+        .radius(look::radius::ROW)
         .fill(look::toward(on.paper, on.ink, if on.kit.dark { 0.17 } else { 0.064 }))
         .child(section(
             &icons::FOLDER,

@@ -96,6 +96,58 @@ pub mod icons {
     }
 }
 
+/// The triangle of what opens and folds. It is filled, so it has a drawing of its own. Both are those
+/// of opencode's desktop app (MIT, Copyright (c) 2026 Anomaly).
+static OPENED: Icon = Icon {
+    name: "waja-opened",
+    view: 16.0,
+    body: r#"<path d="M5.37624 6.75194C5.18184 6.41861 5.42224 6 5.80814 6H10.1921C10.578 6 10.8184 6.41861 10.624 6.75194L8.43203 10.5096C8.23909 10.8404 7.76119 10.8404 7.56825 10.5096L5.37624 6.75194Z" fill="currentColor"/>"#,
+};
+static FOLDED: Icon = Icon {
+    name: "waja-folded",
+    view: 16.0,
+    body: r#"<path d="M6.75194 10.62376C6.41861 10.81816 6 10.57776 6 10.19186V5.8079C6 5.422 6.41861 5.1816 6.75194 5.376L10.5096 7.56797C10.8404 7.76091 10.8404 8.23881 10.5096 8.43175L6.75194 10.62376Z" fill="currentColor"/>"#,
+};
+
+/// The button that sends a message, or stops the work on one: a little plate with light on its upper
+/// edge, and pale while it is not `live`, as in opencode's desktop app.
+pub fn plate(on: &Ground, live: bool, name: &'static str, glyph: El) -> El {
+    let dark = on.kit.dark;
+    let fill = if dark {
+        on.ink
+    } else {
+        look::toward(on.ink, on.paper, 0.06)
+    };
+    let part = if live { 1.0 } else { 0.4 };
+    let shade = if dark { 0.4 } else { 0.2 };
+    let plate = el()
+        .role("button")
+        .label(name)
+        .size(28.0, 28.0)
+        .center()
+        .radius(radius::CONTROL)
+        .fill(look::toward(on.paper, fill, part))
+        .gradient(Color::WHITE.alpha(0.2 * part), Color::WHITE.alpha(0.0))
+        .shadow(1.0, 1.5, Color::BLACK.alpha(shade * part))
+        .child(glyph.color(on.paper).a11y_hidden());
+    if !live {
+        return plate.disabled(true);
+    }
+    plate
+        .help(name)
+        .focusable(true)
+        .tab_always(true)
+        .hover_fill(look::toward(fill, on.paper, 0.14))
+        .press_fill(look::toward(fill, on.paper, 0.24))
+}
+
+/// What stands behind the words of a line that can be opened.
+pub fn arrow(on: &Ground, open: bool) -> El {
+    rune::icon(if open { &OPENED } else { &FOLDED }, 16.0)
+        .color(on.mute)
+        .a11y_hidden()
+}
+
 pub fn small(words: impl IntoTextStr, colour: Color) -> El {
     text(words).font(look::SMALL).color(colour)
 }
@@ -267,6 +319,9 @@ impl Button<'_> {
         let on = self.on;
         let mut skin = self.kind.skin(on, self.state == State::Disabled);
         skin.ring = None;
+        if self.kind == Kind::Plain && self.state != State::Disabled {
+            (skin.ink, skin.icon) = (on.mute, on.mute);
+        }
         (skin.fill, skin.hover, skin.pressed) = (on.paper, on.touched(on.paper), on.pressed(on.paper));
         let icon_alone = self.round;
         let button = self.with(&on.controls(), skin).radius(radius::CONTROL);
@@ -526,7 +581,10 @@ fn looked_at(command: &str) -> (String, Vec<(usize, usize)>, usize) {
                     drawn.is_some() && differ(*a_box.get_or_insert_with(|| boxed("")), drawn)
                 }
             }
-            && (!mark && !leans(c) || differ(shape(&format!("{before}{NO_MARK}")), shape(&with)));
+            && (!mark && !leans(c) || {
+                let a_box = format!("{before}{NO_MARK}");
+                differ(shape(&a_box), shape(&with)) || (wide(&a_box) - wide(&with)).abs() >= 0.25
+            });
         if !drawn {
             let start = shown.len();
             shown.extend(c.escape_default());

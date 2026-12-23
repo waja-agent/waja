@@ -21,8 +21,9 @@ use crate::words;
 /// The field for a message.
 pub const FIELD: &str = "message";
 
-/// How wide the field gets with the room beside it, so that its box is as wide as the conversation.
-const WRITE: f32 = talk::ANSWER + 32.0;
+/// How wide the field gets with the room beside it, so that its box is a little wider than the words of
+/// the conversation on both sides.
+const WRITE: f32 = talk::ANSWER + 48.0;
 
 /// Below this height the conversation needs the room of everything else.
 const LOW: f32 = 640.0;
@@ -33,7 +34,8 @@ pub fn log(slot: Slot) -> String {
 }
 
 /// `touch` tells that no pointer can rest on anything, as on a phone.
-pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool, touch: bool) -> El {
+/// `inset` is what the buttons of the window take of its head.
+pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), (narrow, touch): (bool, bool), inset: f32) -> El {
     let lang = look.window.lang;
     let on = &look.window;
     let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
@@ -61,7 +63,7 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), narrow: bool,
         .w_full()
         .h_full()
         .children((empty && !s.studio.plain && !narrow).then(|| super::art::wallpaper(on, size, empty)))
-        .child(head(s, on, chat, narrow, size.0))
+        .child(head(s, on, chat, narrow, size.0, inset))
         .children(super::studio::roles(s, on, chat, size.0));
     let page = composer::drop_zone(page);
     let write = if let Some((c, q)) = chat.and_then(|c| Some((c, c.choice.as_ref()?))) {
@@ -184,7 +186,7 @@ fn crumb(s: &Screen, on: &Ground, folder: &str, blank: bool) -> El {
     })
 }
 
-fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32) -> El {
+fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32, inset: f32) -> El {
     let lang = on.lang;
     let id = chat.and_then(|chat| chat.id.clone());
     let naming = s.naming.as_ref().filter(|naming| naming.is(&id, Place::Head));
@@ -195,7 +197,11 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32) 
             let title = text(&title)
                 .key("title")
                 .role("heading")
-                .font(look::strong(if narrow { look::TEXT } else { look::SMALL }))
+                .font(if narrow {
+                    look::strong(look::TEXT)
+                } else {
+                    look::medium(look::SMALL)
+                })
                 .color(on.ink)
                 .truncate_middle();
             let folder = folder_of(s, chat);
@@ -203,13 +209,19 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32) 
                 let folder = folder_line(s, on, folder);
                 col().grow(1.0).w(0.0).child(title).child(folder)
             } else {
+                let way = (!folder.is_empty()).then(|| {
+                    let folder = crumb(s, on, folder, chat.is_none_or(Chat::is_blank));
+                    [
+                        folder.max_w((width * 0.3).min(240.0)),
+                        small("/", on.mute).a11y_hidden(),
+                    ]
+                });
                 row()
                     .grow(1.0)
                     .w(0.0)
                     .items_center()
-                    .gap(8.0)
-                    .child(crumb(s, on, folder, chat.is_none_or(Chat::is_blank)).max_w((width * 0.3).min(240.0)))
-                    .child(small("/", on.mute).a11y_hidden())
+                    .gap(6.0)
+                    .children(way.into_iter().flatten())
                     .child(title.shrink())
             }
         }
@@ -245,7 +257,8 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32) 
         .key("head")
         .w_full()
         .min_h(48.0)
-        .px(if narrow { 12.0 } else { 16.0 })
+        .pl(if narrow { 12.0 } else { 16.0 + inset })
+        .pr(if narrow { 12.0 } else { 10.0 })
         .py(if narrow { 8.0 } else { 4.0 })
         .gap(if narrow { 4.0 } else { 8.0 })
         .items_center()
@@ -503,14 +516,14 @@ fn most_lines(high: f32) -> usize {
 
 fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) -> El {
     let lang = look.window.lang;
-    let on = &look.window;
+    let on = &look.write;
     let foot = |what: El, status: Option<String>| {
         col()
             .key("write")
             .w_full()
-            .px(16.0)
-            .pt(10.0)
-            .pb(10.0)
+            .px(12.0)
+            .pt(8.0)
+            .pb(12.0)
             .gap(4.0)
             .children(status.map(|says| lines(says, on.mute).w_full().px(10.0)))
             .child(what)
@@ -555,31 +568,30 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             })
             .build(&kit)
         } else {
-            area.build(&on.kit)
+            let mut kit = on.kit.clone();
+            kit.c.text_faint = on.faint;
+            area.build(&kit)
         };
         (area, edit.focused, edit.text.trim().is_empty())
     });
     let empty = empty && s.shell.composer().files.is_empty();
     let edge = if focused {
-        look::toward(on.line, on.edge, 0.14)
+        look::toward(on.line, on.edge, 0.28)
     } else {
         on.line
     };
-    let frame = on.raised(col().w_full().radius(look::radius::ROW).fill(on.paper).border(1., edge));
+    let frame = on.raised(
+        col()
+            .w_full()
+            .radius(look::radius::ROW)
+            .fill(on.paper)
+            .border(0.5, edge),
+    );
     let stop = chat.filter(|chat| matches!(chat.work, Work::Busy { .. })).map(|chat| {
         let slot = chat.slot;
-        el().key("stop-work")
-            .role("button")
-            .label(lang.text(words::STOP))
-            .focusable(true)
-            .tab_always(true)
-            .size(32., 32.)
-            .center()
-            .radius(look::radius::CONTROL)
-            .fill(on.ink)
-            .hover_fill(look::toward(on.ink, on.paper, 0.14))
-            .press_fill(look::toward(on.ink, on.paper, 0.22))
-            .child(el().size(11., 11.).radius(1.).fill(on.paper))
+        let glyph = el().size(10., 10.).radius(1.5).fill(on.paper);
+        parts::plate(on, true, lang.text(words::STOP), glyph)
+            .key("stop-work")
             .on_press(move |s: &mut Screen, tx: &mut Tx| {
                 s.act(Action::Stop { slot }, tx);
                 s.back_to_field(tx);
@@ -595,16 +607,11 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         return foot(field, None);
     }
     let send = (!empty || stop.is_none()).then(|| {
-        parts::button(on, Kind::First, lang.text(words::SEND))
-            .low()
-            .round(&icons::SEND)
-            .off(empty)
-            .on_press(|s: &mut Screen, tx: &mut Tx| {
-                s.send(tx);
-                s.back_to_field(tx);
-            })
-            .build()
-            .radius(look::radius::CONTROL)
+        let glyph = rune::icon(&icons::SEND, 16.);
+        parts::plate(on, !empty, lang.text(words::SEND), glyph).on_press(|s: &mut Screen, tx: &mut Tx| {
+            s.send(tx);
+            s.back_to_field(tx);
+        })
     });
     if high < LOW && width >= 520. {
         let field = row()
@@ -635,7 +642,9 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
     let tight = width < 400. && s.voice.available && send.is_some() && stop.is_some();
     let bar = row()
         .w_full()
-        .gap(if tight { 2. } else { 4. })
+        .h(44.)
+        .px(if tight { 6. } else { 8. })
+        .gap(2.)
         .items_center()
         .child(composer::add(s, on))
         .child(composer::mode(s, on, width < 540.))
@@ -645,14 +654,18 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         .children(s.voice.available.then(|| super::voice::start(s, on)))
         .children(send)
         .children(stop);
+    let above = [
+        composer::menu(s, on, high),
+        composer::tray(s, on),
+        super::voice::inline(s, on),
+    ];
+    let above = above.iter().any(Option::is_some).then(|| {
+        let above = above.into_iter().flatten();
+        col().w_full().px(8.).pt(8.).gap(4.).children(above)
+    });
     let field = frame
-        .px(if tight { 6. } else { 8. })
-        .py(8.)
-        .gap(4.)
-        .children(composer::menu(s, on, high))
-        .children(composer::tray(s, on))
-        .children(super::voice::inline(s, on))
-        .child(area.key(FIELD).w_full())
+        .children(above)
+        .child(col().w_full().pl(6.).pr(2.).pt(6.).child(area.key(FIELD).w_full()))
         .child(bar);
     foot(field, status)
 }
@@ -680,7 +693,7 @@ fn shut(on: &Ground, slot: Slot, closed: Closed) -> El {
         .py(8.0)
         .gap(10.0)
         .items_center()
-        .radius(26.0)
+        .radius(look::radius::ROW)
         .fill(on.paper)
         .child(parts::icon(icon, on.mute))
         .child(text(says).font(look::TEXT).color(on.ink).wrap().grow(1.0).w(0.0))
