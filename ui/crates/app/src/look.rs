@@ -83,6 +83,11 @@ pub const KEY: TextStyle = TextStyle::new(10.0, MEDIUM)
     .lh(10.0)
     .tracking(0.05)
     .features("\"tnum\", \"lnum\"");
+/// How often a call was repeated, on a tag.
+pub const TIMES: TextStyle = TextStyle::new(11.0, MEDIUM)
+    .mono()
+    .lh(11.0)
+    .features("\"tnum\", \"lnum\"");
 /// Code in an answer.
 pub const CODE: TextStyle = TextStyle::new(13.0, PLAIN).mono().lh(20.0);
 /// Commands and what programs say.

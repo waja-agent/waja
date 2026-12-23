@@ -1001,6 +1001,129 @@ fn a_script_that_called_many_tools_is_one_line_that_counts_them() {
     assert!(!w.says_it("2.rs") && !w.says_it("ls"));
 }
 
+/// As [`ran`], by the script 1, in the same way as the call before it.
+fn ran_again(id: u64, tool: &str, text: &str, state: &str) -> String {
+    ran(id, tool, text, state, Some(1)).replacen("\"parent\":1", "\"parent\":1,\"again\":true", 1)
+}
+
+#[test]
+fn calls_that_a_script_repeats_are_one_line_that_counts_them() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &ran(1, "execute", "execute", "running", None));
+    w.says(slot, &ran(2, "terminal", "ls", "running", Some(1)));
+    w.unfold(1);
+    assert!(!w.says_it("×"), "one is not counted");
+    w.says(slot, &ran_again(3, "terminal", "ls", "running"));
+    w.says(slot, &ran_again(4, "terminal", "ls", "running"));
+    assert_eq!(w.activity_button("tools-"), "เรียกใช้ 1 คำสั่ง");
+    let threes = |w: &Window| w.texts().iter().filter(|text| *text == "×3").count();
+    assert_eq!(threes(&w), 1, "{:?}", w.texts());
+    let row = |how: &str| format!("เชลล์ ls {how} ×3");
+    // it goes on while one of them does, and then stands as the last of them does
+    w.says(slot, &format!("{}\n{}", ended(2, "ok"), ended(4, "failed")));
+    assert!(w.has_button(&row(words::STEP_RUNS)), "{:?}", w.texts());
+    w.says(slot, &ended(3, "ok"));
+    assert!(w.has_button(&row(words::STEP_FAILED)), "{:?}", w.texts());
+    w.button(&row(words::STEP_FAILED));
+    assert!(w.says_it("out 4") && !w.says_it("out 2"), "{:?}", w.texts());
+    // another call in between begins anew
+    w.says(slot, &ran(5, "read", "read a.rs", "ok", Some(1)));
+    w.says(slot, &ran(6, "terminal", "ls", "ok", Some(1)));
+    assert_eq!(threes(&w), 1);
+    assert!(
+        w.has_button(&format!("เชลล์ ls {}", words::STEP_DONE)),
+        "{:?}",
+        w.texts()
+    );
+}
+
+#[test]
+fn a_repeated_call_that_was_stopped_stands_as_the_one_before_it() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &ran(1, "execute", "execute", "running", None));
+    w.says(slot, &ran(2, "terminal", "ls", "ok", Some(1)));
+    w.says(slot, &ran_again(3, "terminal", "ls", "stopped"));
+    w.unfold(1);
+    assert!(
+        w.has_button(&format!("เชลล์ ls {} ×2", words::STEP_DONE)),
+        "{:?}",
+        w.texts()
+    );
+}
+
+#[test]
+fn a_repeated_call_of_a_script_that_nobody_knows_is_not_lost() {
+    let (mut w, slot) = Window::working();
+    // the script goes on in the background, and its line is over
+    w.says(slot, &ran(1, "execute", "execute", "open", None));
+    w.says(slot, &ran(2, "terminal", "ls", "ok", Some(1)));
+    w.says(slot, &ran_again(3, "terminal", "ls", "ok"));
+    assert_eq!(w.activity_button("tools-"), "เรียกใช้ 3 คำสั่ง");
+}
+
+#[test]
+fn a_script_that_repeats_one_call_many_times_stays_open() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &ran(1, "execute", "execute", "running", None));
+    w.says(slot, &ran(2, "read", "read a.rs", "ok", Some(1)));
+    for id in 3..=61 {
+        w.says(slot, &ran_again(id, "read", "read a.rs", "ok"));
+    }
+    w.says(slot, &ended(1, "ok"));
+    assert_eq!(w.activity_button("tools-"), "อ่าน 1 ไฟล์");
+    w.unfold(1);
+    assert!(
+        w.has_button(&format!("อ่าน a.rs {} ×60", words::STEP_DONE)),
+        "{:?}",
+        w.texts()
+    );
+    assert!(!w.says_it("สคริปต์"));
+}
+
+#[test]
+fn a_script_of_many_calls_counts_the_repeated_ones_too() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &ran(1, "execute", "execute", "running", None));
+    for id in 2..=12 {
+        w.says(slot, &ran(id, "read", &format!("read {id}.rs"), "ok", Some(1)));
+    }
+    w.says(slot, &ran_again(13, "read", "read 12.rs", "ok"));
+    w.says(slot, &ran(14, "search_tools", "search_tools grep", "ok", Some(1)));
+    w.says(slot, &ended(1, "ok"));
+    w.unfold(1);
+    let row = format!("สคริปต์ อ่าน 12 ครั้ง, ค้นหา 1 ครั้ง {}", words::STEP_DONE);
+    assert!(w.has_button(&row), "{:?}", w.texts());
+}
+
+#[test]
+fn what_a_script_looked_for_among_the_tools_stands_in_place_of_the_script() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &ran(1, "execute", "execute", "running", None));
+    w.says(slot, &ran(2, "search_tools", "search_tools grep", "ok", Some(1)));
+    w.says(slot, &ran(3, "load_tools", "load_tools linear", "running", Some(1)));
+    // how the tools of the server are asked for is no work of its own
+    w.says(slot, &ran(4, "mcp", "linear tools/list", "ok", Some(3)));
+    w.says(slot, &ran(5, "mcp", "linear tools/list next", "ok", Some(3)));
+    w.says(slot, &format!("{}\n{}", ended(3, "ok"), ended(1, "ok")));
+    assert_eq!(w.activity_button("tools-"), "สำรวจ ค้นหา 2 ครั้ง");
+    w.button("สำรวจ ค้นหา 2 ครั้ง");
+    for row in ["ค้นหาเครื่องมือแล้ว grep", "โหลดเครื่องมือ linear แล้ว"]
+    {
+        assert!(
+            w.has_button(&format!("{row} {}", words::STEP_DONE)),
+            "{row}: {:?}",
+            w.texts()
+        );
+    }
+    assert!(!w.says_it("สคริปต์") && !w.says_it("tools/list"), "{:?}", w.texts());
+    let english = waja_app::language::Language::English;
+    w.act(Action::SetLanguage(english));
+    for row in ["Searched tools grep", "Loaded linear tools"] {
+        let row = format!("{row} {}", english.text(words::STEP_DONE));
+        assert!(w.has_button(&row), "{row}: {:?}", w.texts());
+    }
+}
+
 #[test]
 fn a_saved_script_is_shown_as_it_was_when_it_ran() {
     use serde_json::json;
@@ -1010,12 +1133,20 @@ fn a_saved_script_is_shown_as_it_was_when_it_ran() {
     let read = json!({"tool":"read","text":"read a.rs","state":"ok","output":"1: a"});
     let question = json!({"tool":"ask_user","text":"Which?","state":"ok","output":r#"{"selected":["PDF"],"text":""}"#});
     let script = |calls| json!({"step":{"tool":"execute","text":"execute","state":"ok","output":"1","calls":calls}});
-    let entries =
-        json!([{"user":{"text":"go"}}, script(vec![read]), script(vec![question]), {"assistant":{"text":"done"}}]);
+    let mut again = read.clone();
+    again["again"] = true.into();
+    let reads = script(vec![read, again]);
+    let entries = json!([{"user":{"text":"go"}}, reads, script(vec![question]), {"assistant":{"text":"done"}}]);
     let history = json!({"chat":{"id":"a1","title":"One","cwd":FOLDER,"items":entries}});
     w.answer(call(&effects, "query chat a1"), Ok(&history.to_string()));
     w.settle();
     assert_eq!(w.activity_button("tools-"), "อ่าน 1 ไฟล์");
+    w.unfold(1);
+    assert!(
+        w.has_button(&format!("อ่าน a.rs {} ×2", words::STEP_DONE)),
+        "{:?}",
+        w.texts()
+    );
     assert!(w.says_it("Which?") && w.says_it("PDF") && w.says_it("done"));
 }
 

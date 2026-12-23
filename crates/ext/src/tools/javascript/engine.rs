@@ -84,12 +84,18 @@ impl Interpreter {
                 if s.len() > 65536 {
                     return r#"[false,"Synchronous request too large"]"#.into();
                 }
-                let reply = serde_json::from_str(&s)
-                    .ok()
+                let call: Option<Value> = serde_json::from_str(&s).ok();
+                let search = call.as_ref().is_some_and(session::is_search);
+                let asked = Instant::now();
+                let reply = call
                     .and_then(|call| request(&tx, vec![call]).ok())
                     .and_then(|mut replies| replies.pop())
                     .unwrap_or_else(|| json!([false, "Interrupted"]));
-                budget.set(Instant::now() + Duration::from_secs(2));
+                // searches are not counted as calls are, so a program gets back only the time it waited
+                budget.set(match search {
+                    true => budget.get() + asked.elapsed(),
+                    false => Instant::now() + Duration::from_secs(2),
+                });
                 reply.to_string()
             })
             .map_err(err)?;

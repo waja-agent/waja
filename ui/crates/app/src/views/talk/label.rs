@@ -99,16 +99,19 @@ impl Label {
             if !part.verb.is_empty() {
                 line = line.child(word(part.verb, on.mute).pr(BESIDE));
             }
-            for (k, thing) in part.things().enumerate().take(left) {
-                let thing = word(thing, on.ink);
+            let shown = part.things().count().min(left);
+            for (k, thing) in part.things().enumerate().take(shown) {
+                // the comma belongs to the word before it, also for who has the words read out
+                let comma = if k + 1 < shown { ", " } else { "" };
+                let thing = word(&format!("{thing}{comma}"), on.ink);
                 let thing = if cut {
                     thing.shrink().min_w(0.0).truncate_fade_width(FADE)
                 } else {
                     thing
                 };
-                line = line.children((k > 0).then(|| word(", ", on.ink))).child(thing);
+                line = line.child(thing);
             }
-            left = left.saturating_sub(part.things().count());
+            left -= shown;
         }
         let more = self.things() - fits;
         if more > 0 {
@@ -185,7 +188,7 @@ impl<'a> Counts<'a> {
                 "terminal" if *state == StepState::Open && !foreground(output) => n.shells += 1,
                 "terminal" | "execute" => n.commands += 1,
                 "read" => add(&mut n.read, given(tool, text).unwrap_or(text)),
-                "glob" | "grep" | "session_search" => n.searches += 1,
+                "glob" | "grep" | "session_search" | script::SEARCH | script::LOAD => n.searches += 1,
                 "websearch" => n.web_searches += 1,
                 "fetch" => n.pages += 1,
                 _ => add(&mut n.used, super::tool_name(lang, tool)),
@@ -227,7 +230,7 @@ pub(super) fn calls<'a>(lang: Language, calls: impl Iterator<Item = &'a Item>) -
         all += 1;
         match tool.as_str() {
             "read" => reads += 1,
-            "glob" | "grep" => searches += 1,
+            "glob" | "grep" | script::SEARCH | script::LOAD => searches += 1,
             "terminal" => commands += 1,
             "llm" => models += 1,
             "delegate" | "delegate_many" => agents += 1,
@@ -362,6 +365,7 @@ mod tests {
             took: None,
             output: String::new(),
             calls: 0,
+            again: false,
         }
     }
 

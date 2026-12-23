@@ -159,8 +159,22 @@ const __wajaBind = (() => {
       if (!Object.hasOwn(tools, name)) tools[name] = ns
       if (!(name in tools.mcp)) tools.mcp[name] = ns
     }
+    // The host only hears of a search, to show it. Whatever becomes of that, the search goes on.
+    const tell = args => {
+      try { return sync("search",args) } catch { return null }
+    }
     const search = async (opts = {}) => {
-      const q = String(typeof opts === "string" ? opts : opts.query ?? "").toLowerCase()
+      const query = String(typeof opts === "string" ? opts : opts.query ?? "")
+      const id = tell({query,namespace:opts.namespace})
+      let found
+      try {
+        found = await look(query.toLowerCase(),opts)
+        return found
+      } finally {
+        if (id) tell({id,found:found?.map(t => t.name).join("\n").slice(0,8000)})
+      }
+    }
+    const look = async (q, opts) => {
       const matches = t => JSON.stringify(t).toLowerCase().includes(q)
       if (!opts.namespace) return catalog.filter(matches)
       if (!servers.includes(opts.namespace)) return []

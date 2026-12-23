@@ -799,6 +799,7 @@ fn begun(step: &tools::StepState) -> FromWaja {
         took: None,
         output: None,
         parent: step.parent,
+        again: step.again,
     })
 }
 
@@ -811,5 +812,6 @@ fn finished(step: &tools::StepState) -> FromWaja {
         took: step.took.get().map(|took| took.as_secs_f64()),
         output: Some(shorten(&step.output.borrow(), tools::LIMIT)),
         parent: None,
+        again: false,
     })
 }

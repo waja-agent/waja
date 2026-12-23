@@ -101,6 +101,10 @@ pub struct StepState {
     pub tool: String,
     /// The step of the script that made the call; `None` for a call of the model itself.
     pub parent: Option<u64>,
+    /// It calls the same tool in the same way as the call of the script before it.
+    pub again: bool,
+    /// The mark of what a script gave the tool, by which [`StepState::again`] is told.
+    given: Option<String>,
     /// What a script called, in the order in which the calls began, at most [`CALLS`].
     calls: RefCell<Vec<Step>>,
     pub ok: Cell<Option<bool>>,
@@ -150,6 +154,7 @@ impl StepState {
                     .unwrap_or_else(|| call.tool.clone()),
                 output: shown(&output),
                 state: call.outcome(),
+                again: call.again,
             }
         };
         self.calls.borrow().iter().map(kept).collect()
@@ -160,6 +165,9 @@ impl StepState {
 const CALLS: usize = 1000;
 /// The tool that runs a script.
 const SCRIPT: &str = "execute";
+/// What a script does among the tools themselves: it looks for some, or takes in those of a server.
+const SEARCH: &str = "search_tools";
+const LOAD: &str = "load_tools";
 
 pub type Step = Rc<StepState>;
 
@@ -568,10 +576,35 @@ pub fn flat(text: &str) -> String {
         .collect()
 }
 
+/// A mark of what a script gave a tool. The functions of Bun and `fetch` that a script has call a tool in
+/// ways of their own, often more than once for the same file, so only what is done to what counts there.
+fn mark(tool: &str, args: &Settings) -> String {
+    let is = |key: &str, all: &[&str]| args.get(key).and_then(Value::as_str).is_some_and(|v| all.contains(&v));
+    let counts: &[&str] = match tool {
+        "read" if is("format", &["stat", "bytes"]) => &["path"],
+        "write" if is("operation", &["put", "append"]) => &["path"],
+        "fetch" => &["url", "method"],
+        _ => &[],
+    };
+    let told: Vec<(&String, &Value)> = args
+        .iter()
+        .filter(|(key, _)| counts.is_empty() || counts.contains(&key.as_str()))
+        .collect();
+    waja_util::hash::sha256_hex(json!([tool, told]).to_string().as_bytes())
+}
+
 /// A step of that tool begins. Its text is one line ([`flat`]).
 pub fn start(app: &App, text: &str, tool: &str) -> Result<Step> {
-    let script = step().filter(|step| step.tool == SCRIPT);
+    begin(app, text, tool, None)
+}
+
+/// As [`start`], with what the tool was given.
+fn begin(app: &App, text: &str, tool: &str, args: Option<&Settings>) -> Result<Step> {
+    let script = step().filter(|step| matches!(step.tool.as_str(), SCRIPT | LOAD));
     let parent = script.as_ref().map(|script| script.id);
+    let given = script.as_ref().and(args).map(|args| mark(tool, args));
+    let before = script.as_ref().and_then(|script| script.calls.borrow().last().cloned());
+    let again = given.is_some() && before.is_some_and(|before| before.given == given);
     let made = START.call(app, (text.to_string(), tool.to_string()), |app, (text, tool)| {
         let count = app.state::<Count>();
         count.0.set(count.0.get() + 1);
@@ -580,6 +613,8 @@ pub fn start(app: &App, text: &str, tool: &str) -> Result<Step> {
             text: flat(&text),
             tool,
             parent,
+            again,
+            given: given.clone(),
             calls: RefCell::default(),
             ok: Cell::new(None),
             unsuccessful: Cell::new(Outcome::Failed),
@@ -677,7 +712,7 @@ async fn attempt(app: &App, call: &Value, step: &mut Option<Step>) -> Result<(To
     let repaired = changed || name != tool.name;
     let name = &tool.name;
     let text = title(app, name, &args)?;
-    let started = start(app, &text, name)?;
+    let started = begin(app, &text, name, Some(&args))?;
     *step = Some(started.clone());
     let result = CURRENT.scope(started, invoke(app, name, args)).await?;
     Ok((result, repaired))

@@ -134,7 +134,8 @@ fn unknown_fields_kinds_and_values_are_passed_over() {
             text: None,
             took: None,
             output: None,
-            parent: None
+            parent: None,
+            again: false
         }))
     );
     assert!(decode_to(r#"{"hologram":{}}"#).is_err());
@@ -220,6 +221,7 @@ fn none_is_not_written_and_empty_hints_are_not_written() {
         took: None,
         output: None,
         parent: None,
+        again: false,
     });
     assert_eq!(encode_from(&step), r#"{"step":{"id":1,"state":"running"}}"#);
     let message = ToWaja::Message {
@@ -250,7 +252,9 @@ fn what_a_script_called_is_told_with_the_script() {
     let Ok(FromWaja::Step(step)) = decode_from(begun) else {
         panic!("{begun}")
     };
-    assert_eq!(step.parent, Some(1));
+    assert_eq!((step.parent, step.again), (Some(1), false));
+    let same = begun.replace("\"parent\":1", "\"parent\":1,\"again\":true");
+    assert!(matches!(decode_from(&same), Ok(FromWaja::Step(step)) if step.again));
     let call = r#"{"tool":"read","text":"read a","output":"1: a","state":"ok"}"#;
     let chat = |calls: &str| {
         let step = format!(r#"{{"tool":"execute","text":"execute","output":"1"{calls}}}"#);
@@ -268,8 +272,14 @@ fn what_a_script_called_is_told_with_the_script() {
         text: "read a".into(),
         output: "1: a".into(),
         state: StepState::Ok,
+        again: false,
     };
-    assert_eq!(chat(&format!(r#","calls":[{call}]"#)), [read]);
+    let same = call.replace("\"state\"", "\"again\":true,\"state\"");
+    let again = Call {
+        again: true,
+        ..read.clone()
+    };
+    assert_eq!(chat(&format!(r#","calls":[{call},{same}]"#)), [read, again]);
     assert_eq!(chat(""), [], "an older one has none");
 }
 

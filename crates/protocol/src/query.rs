@@ -81,6 +81,8 @@ pub struct Call {
     pub text: String,
     pub output: String,
     pub state: StepState,
+    /// It calls the same tool in the same way as the call before it.
+    pub again: bool,
 }
 
 impl Call {
@@ -92,11 +94,16 @@ impl Call {
             text: text(kind, o, "text")?,
             output: text(kind, o, "output")?,
             state: kept_state(o),
+            again: o.get("again").and_then(Value::as_bool) == Some(true),
         })
     }
 
     pub fn value(&self) -> Value {
-        kept_step(&self.tool, &self.text, &self.output, self.state)
+        let mut body = kept_step(&self.tool, &self.text, &self.output, self.state);
+        if self.again {
+            body["again"] = true.into();
+        }
+        body
     }
 }
 

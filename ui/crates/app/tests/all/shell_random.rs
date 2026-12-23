@@ -821,6 +821,7 @@ impl Program {
                 took: None,
                 output: Some("out".into()),
                 parent: None,
+                again: false,
             }));
         }
     }
@@ -891,6 +892,7 @@ impl Program {
                     took: None,
                     output: None,
                     parent: None,
+                    again: false,
                 }));
             }
             _ => {

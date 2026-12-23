@@ -800,6 +800,8 @@ fn known(lang: crate::language::Language, tool: &str) -> Option<&'static str> {
         "websearch" => ("Search web", "ค้นหาเว็บ"),
         "browser" => ("Browser", "เบราว์เซอร์"),
         "skill" => ("Skill", "ทักษะ"),
+        script::SEARCH => ("Searched tools", "ค้นหาเครื่องมือแล้ว"),
+        script::LOAD => ("Loaded", "โหลดเครื่องมือ"),
         "delegate" | "delegate_many" => ("Agent", "เอเจนต์"),
         "ask_user" => ("Questions", words::QUESTIONS),
         "" => ("Tool", "เครื่องมือ"),
@@ -811,6 +813,29 @@ fn known(lang: crate::language::Language, tool: &str) -> Option<&'static str> {
 fn tool_name(lang: crate::language::Language, tool: &str) -> String {
     let own = || parts::honest(&tool.chars().take(60).collect::<String>());
     known(lang, tool).map_or_else(own, str::to_string)
+}
+
+/// How often a call was made, on a tag. Its ink stands in the middle, not its line.
+fn times(on: &Ground, says: &str) -> El {
+    let (wide, high) = rune::text::measure(says, &[], look::TIMES, None);
+    let centre = rune::text::ink(says, look::TIMES).map(|ink| ink.centre());
+    let half = |shift: f32| (shift * 2.0).round() / 2.0;
+    let [right, down] = centre.map_or([0.0; 2], |[x, y]| [half(wide / 2.0 - x), half(high / 2.0 - y)]);
+    row()
+        .h(20.)
+        .px(5.)
+        .center()
+        .radius(look::radius::SMALL)
+        .fill(on.tag(false))
+        .role("status")
+        .label(says.to_string())
+        .child(
+            text(says.to_string())
+                .font(look::TIMES)
+                .color(on.mute)
+                .offset(right, down)
+                .a11y_hidden(),
+        )
 }
 
 /// What a tool does, as its row tells it. In a terminal the name of the tool stands in front of that, and
@@ -833,31 +858,27 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
     let number = chat.items.number(index);
     let id = (chat.slot, number);
     let open = s.open_steps.contains(&id);
-    let Item::Step {
-        tool,
-        text,
-        state,
-        took,
-        output,
-        ..
-    } = item
-    else {
+    let (count, state, last) = script::joined(&chat.items, index);
+    let (Item::Step { tool, text, .. }, Item::Step { took, output, .. }) = (item, last) else {
         return None;
     };
     let (text, less_text) = beginning(on.lang, text);
     let (output, less) = beginning(on.lang, output);
     let less = less_text.or(less);
     let colours = [on.ink, on.mute, on.field, on.bad];
-    let waits = waits(chat, item);
+    let waits = std::iter::once(item)
+        .chain(chat.items.repeats(index))
+        .any(|item| waits(chat, item));
+    let repeated = (count > 1).then(|| format!("×{count}"));
     let counts = script::counts(lang, &chat.items, index);
     let copies = ["ran", "printed"].map(|part| format!("copy-{part}-{number}"));
     let copied = [&copies[0], &copies[1]].map(|key| s.copied.has(key));
     let version = (
-        (text, &counts),
+        (text, &counts, count),
         output,
         &less,
         tool,
-        (*state as u8, waits, id, open, touch, still, group, copied),
+        (state as u8, waits, id, open, touch, still, group, copied),
         took.map(f64::to_bits),
         colours,
     );
@@ -880,7 +901,7 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
         // of the conversation tells that. The rest is seen at once.
         let quiet = matches!(state, StepState::Ok | StepState::Running);
         let tag = (!quiet).then(|| {
-            let bad = *state == StepState::Failed;
+            let bad = state == StepState::Failed;
             row()
                 .h(20.)
                 .px(5.)
@@ -909,10 +930,24 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
         };
         let file = matches!(tool.as_str(), "read" | "edit" | "write" | "patch");
         let about = if file { label::file_name(&first) } else { &first };
-        let told = [Some(name.as_str()), Some(&first), Some(how), took.as_deref()];
+        // the tools of a server are taken in, so its name stands among the words for that
+        let load = tool == script::LOAD;
+        let behind = load.then(|| if lang.english() { "tools" } else { "แล้ว" });
+        let told = [
+            Some(name.as_str()),
+            Some(&first),
+            behind,
+            Some(how),
+            took.as_deref(),
+            repeated.as_deref(),
+        ];
         let told: Vec<&str> = told.into_iter().flatten().filter(|part| !part.is_empty()).collect();
         // an open one has its command below
+        let runs = state == StepState::Running;
         let subtitle = (!about.is_empty() && !(open && shell)).then(|| {
+            if load && runs {
+                return shimmer::words(on, about.to_string(), look::UI, NAME, still);
+            }
             let font = if shell { look::TOOL } else { look::UI };
             let quiet = matches!(tool.as_str(), "glob" | "grep");
             rune::text(about)
@@ -931,7 +966,11 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
             .focusable(true)
             .hover_group()
             .radius(look::radius::SMALL)
-            .gap(if shell { 6. } else { 8. })
+            .gap(if shell || load || tool == script::SEARCH {
+                6.
+            } else {
+                8.
+            })
             .items_center()
             .on_press(move |s: &mut Screen| {
                 if !s.open_steps.remove(&id) {
@@ -941,7 +980,7 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
             .child({
                 // a long command is cut, not the name before it
                 let wide = rune::text::measure(&name, &[], look::UI, None).0.ceil().min(NAME);
-                let name = if *state == StepState::Running {
+                let name = if runs && !load {
                     shimmer::words(on, name, look::UI, NAME, still)
                 } else {
                     line(name, on.mute).truncate()
@@ -949,7 +988,9 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
                 name.min_w(wide).max_w(NAME)
             })
             .children(subtitle)
+            .children(behind.map(|behind| line(behind, on.mute).ml(-2.)))
             .children(tag)
+            .children(repeated.as_deref().map(|says| times(on, says)))
             .child(activity::arrow(on, open, touch));
         let mut body = col().w_full().items_start().child(head);
         if open {

@@ -34,7 +34,8 @@ globalThis.__waja = (() => {
       __dispatch:dispatch(s=>s),
       __metadata:Host.fn(([s])=>{
         const request=describe(s,null)
-        if(!["read","glob"].includes(request.tool)) throw Error("Only metadata reads are synchronous")
+        // a search is only told, so that it can be shown
+        if(!["read","glob","search"].includes(request.tool)) throw Error("Only metadata reads are synchronous")
         return answer(JSON.parse(__wajaSync(JSON.stringify(request))))
       }),
       __mcp:Host.namespace({

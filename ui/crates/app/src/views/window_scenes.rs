@@ -249,7 +249,7 @@ pub fn steps(s: &mut Screen) {
     let mut p = play(s);
     p.turn("ทำกราฟยอดขายเดือนธันวา");
     p.says(STEPS);
-    // a script with more calls than stand in the conversation, and one with a single call
+    // a script with more calls than stand in the conversation, and one with few, of which one is repeated
     p.says(r#"{"step":{"id":50,"state":"running","tool":"execute","text":"execute"}}"#);
     for id in 51..63 {
         let (tool, text) = if id < 61 {
@@ -267,6 +267,12 @@ pub fn steps(s: &mut Screen) {
            {"step":{"id":70,"state":"running","tool":"execute","text":"execute"}}
            {"step":{"id":71,"state":"running","tool":"read","text":"read เป้าหมาย.csv","parent":70}}
            {"step":{"id":71,"state":"ok","took":0.1,"output":"400,000"}}
+           {"step":{"id":72,"state":"running","tool":"read","text":"read เป้าหมาย.csv","parent":70,"again":true}}
+           {"step":{"id":72,"state":"ok","took":0.1,"output":"400,000"}}
+           {"step":{"id":73,"state":"running","tool":"search_tools","text":"search_tools chart","parent":70}}
+           {"step":{"id":73,"state":"ok","took":0.0,"output":"plot"}}
+           {"step":{"id":74,"state":"running","tool":"load_tools","text":"load_tools sheets","parent":70}}
+           {"step":{"id":74,"state":"ok","took":0.3,"output":"read_range"}}
            {"step":{"id":70,"state":"ok","took":0.2,"output":"400000"}}"#,
     );
     p.says(

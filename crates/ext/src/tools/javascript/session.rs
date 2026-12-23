@@ -3,6 +3,7 @@
 //! Release the interpreter before doing I/O, then resume the current heap,
 //! even if other cells have changed it while this caller was waiting.
 use super::*;
+use crate::tools::{CURRENT, LOAD, SEARCH, Step, begin, finish};
 use std::{cell::RefCell, collections::BTreeSet};
 use tokio::sync::Mutex;
 use waja_util::FileLock;
@@ -92,8 +93,72 @@ fn run_ids(snapshot: &str) -> Result<Vec<String>> {
     Ok(serde_json::from_str::<Snapshot>(snapshot)?.header.session.ids)
 }
 
+/// Whether a program tells of a search for tools, which is no call of one.
+pub(super) fn is_search(call: &Value) -> bool {
+    call["tool"] == "search"
+}
+
+/// What a program looks for among the tools. It does that by itself, so its searches are only told as steps,
+/// and at most as many as it may make calls.
+struct Searches<'a> {
+    app: &'a App,
+    told: usize,
+    /// Those that go on, with the server whose tools one takes in.
+    open: Vec<(Step, Option<String>)>,
+}
+impl Searches<'_> {
+    /// A search begins, and has the number of its step for an answer, or ends.
+    fn tell(&mut self, args: &Value) -> Result<Value> {
+        if let Some(id) = args["id"].as_u64() {
+            if let Some(at) = self.open.iter().position(|(step, _)| step.id == id) {
+                let (step, _) = self.open.remove(at);
+                let found = args["found"].as_str();
+                *step.output.borrow_mut() = found.unwrap_or_default().into();
+                finish(self.app, &step, Some(found.is_some()))?;
+            }
+            return Ok(Value::Null);
+        }
+        if self.told == CALLS {
+            return Ok(Value::Null);
+        }
+        self.told += 1;
+        let server = args["namespace"].as_str().filter(|name| !name.is_empty());
+        let (tool, what) = match server {
+            Some(server) => (LOAD, server),
+            None => (SEARCH, args["query"].as_str().unwrap_or_default()),
+        };
+        let text: String = format!("{tool} {what}").chars().take(200).collect();
+        let step = begin(self.app, &text, tool, args.as_object())?;
+        let id = step.id.into();
+        self.open.push((step, server.map(str::to_owned)));
+        Ok(id)
+    }
+
+    /// The search that asks a server for its tools with this call.
+    fn asks(&self, call: &Value) -> Option<Step> {
+        let server = (call["tool"] == "mcp" && call["args"]["method"] == "tools/list")
+            .then(|| call["args"]["server"].as_str())
+            .flatten()?;
+        let of = |(_, name): &&(Step, Option<String>)| name.as_deref() == Some(server);
+        self.open.iter().find(of).map(|(step, _)| step.clone())
+    }
+}
+impl Drop for Searches<'_> {
+    /// The program is over, so nothing looks for tools any longer.
+    fn drop(&mut self) {
+        for (step, _) in self.open.drain(..) {
+            step.mark_stopped();
+            let _ = finish(self.app, &step, Some(false));
+        }
+    }
+}
+
+/// How many calls one program may make.
+const CALLS: usize = 64;
+
 struct Cell<'a> {
     app: &'a App,
+    searches: Searches<'a>,
     journal: Option<&'a Journal>,
     record: &'a mut Record,
     tools: Vec<Value>,
@@ -109,11 +174,16 @@ impl Cell<'_> {
         if let Some(job) = self.journal {
             job.before(self.app, self.record, false)?;
         }
-        let answers = futures_util::future::try_join_all(
-            calls
-                .iter()
-                .map(|r| receipt::call(self.app, r, &self.tools, &self.servers, self.record, self.journal)),
-        )
+        let answers = futures_util::future::try_join_all(calls.iter().map(|r| {
+            let search = self.searches.asks(r);
+            let call = receipt::call(self.app, r, &self.tools, &self.servers, self.record, self.journal);
+            async move {
+                match search {
+                    Some(step) => CURRENT.scope(step, call).await,
+                    None => call.await,
+                }
+            }
+        }))
         .await?;
         self.record.batches.push((calls, answers.clone()));
         Ok(answers)
@@ -128,7 +198,10 @@ impl Cell<'_> {
             } {
                 Event::Done(out) => return out.map_err(err),
                 Event::Metadata(calls, reply) => {
-                    let answers = self.calls(calls).await?;
+                    let answers = match calls.as_slice() {
+                        [call] if is_search(call) => vec![json!([true, self.searches.tell(&call["args"])?])],
+                        _ => self.calls(calls).await?,
+                    };
                     reply.send(answers).map_err(|_| err("Interpreter stopped"))?;
                 }
             }
@@ -179,9 +252,14 @@ impl Repl {
         }
         let _active = Active(self, run_id.clone());
         record.cell["runId"] = json!(run_id);
-        let remaining = 64usize.saturating_sub(record.batches.iter().map(|(q, _)| q.len()).sum());
+        let remaining = CALLS.saturating_sub(record.batches.iter().map(|(q, _)| q.len()).sum());
         let mut task = Cell {
             app,
+            searches: Searches {
+                app,
+                told: 0,
+                open: vec![],
+            },
             journal,
             remaining,
             tools: serde_json::from_value(record.cell["catalog"].clone())?,

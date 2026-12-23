@@ -43,8 +43,11 @@ pub enum Item {
         /// How many seconds it took, once it has ended and if that is known.
         took: Option<f64>,
         output: String,
-        /// How often it called a tool, if it is a script. Its calls are steps behind it.
+        /// How often it called a tool, if it is a script. Its calls are steps behind it, and what only
+        /// repeats the one before it does not count.
         calls: usize,
+        /// It calls the same tool in the same way as the call of its script before it.
+        again: bool,
     },
 }
 
@@ -122,10 +125,21 @@ impl Items {
         self.all.get(at)
     }
 
+    /// The calls behind the one at `index` that only repeat it.
+    pub(crate) fn repeats(&self, index: usize) -> impl Iterator<Item = &Item> {
+        let script = self.script_number(index);
+        let later = self.scripts.range(self.numbers[index] + 1..);
+        later
+            .take_while(move |_| script.is_some())
+            .filter(move |(_, of)| Some(**of) == script)
+            .filter_map(|(call, _)| self.all.get(self.numbers.binary_search(call).ok()?))
+            .take_while(|item| matches!(item, Item::Step { again: true, .. }))
+    }
+
     /// The next item is a call of the script at `script`.
-    fn is_called_by(&mut self, script: usize) {
+    fn is_called_by(&mut self, script: usize, again: bool) {
         if let Some(Item::Step { calls, .. }) = self.all.get_mut(script) {
-            *calls += 1;
+            *calls += usize::from(!again);
             self.scripts.insert(self.next, self.numbers[script]);
         }
     }
@@ -341,8 +355,9 @@ impl Items {
             (StepState::Unknown, _) | (StepState::Running, Some(_)) => {}
             (StepState::Running, None) => {
                 let runs = |item: &Item| matches!(item, Item::Step { id, state: StepState::Running, .. } if Some(*id) == step.parent);
-                if let Some(script) = self.all.iter().rposition(runs) {
-                    self.is_called_by(script);
+                let script = self.all.iter().rposition(runs);
+                if let Some(script) = script {
+                    self.is_called_by(script, step.again);
                 }
                 self.push(Item::Step {
                     id: step.id,
@@ -352,6 +367,8 @@ impl Items {
                     took: None,
                     output: String::new(),
                     calls: 0,
+                    // without its script, nothing tells which call it repeats
+                    again: step.again && script.is_some(),
                 });
                 return true;
             }
@@ -501,7 +518,7 @@ impl Items {
             self.push(kept(item, way));
             let script = self.all.len() - 1;
             for call in calls {
-                self.is_called_by(script);
+                self.is_called_by(script, call.again);
                 self.push(kept_step(call));
             }
             if elapsed.is_some() || !self.live.is_empty() {
@@ -602,6 +619,7 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             text,
             output,
             state,
+            again: false,
         }),
     }
 }
@@ -615,5 +633,6 @@ fn kept_step(step: protocol::Call) -> Item {
         took: None,
         output: step.output,
         calls: 0,
+        again: step.again,
     }
 }

@@ -160,6 +160,7 @@ impl Chat {
                 took: None,
                 output: Some(output.into()),
                 parent: None,
+                again: false,
             }));
         }
         self.tell(if stopped {

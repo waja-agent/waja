@@ -434,6 +434,8 @@ During a turn, `{"compaction":{"state":"running"}}` starts a transient chat stat
 
 A tool that a script calls in Code Mode is a `step` of its own. When it begins, `parent` is the `id` of the step of the script, so a front end can show the calls in place of the script. A saved transcript has them in `calls` of the `step` of the script, in the order in which they began. Chats from before this have none.
 
+`again: true` marks a call that is the same as the one that the script made just before it, as in a loop. A front end can show those as one line with a count. What a script looks for with `search()` is told as a step too: `search_tools` with the words, or `load_tools` with the server whose tools it takes in. The requests to that server have this step as their `parent`.
+
 The optional `usage.waja` object describes one model stream. Worker IDs and parent IDs refer to supervisor steps within the turn. A saved answer carries these records in `assistant.samples` alongside `worked_ms`. The measurements contain no prompt text, tool arguments or results. Clients can use the optional `windows` map next to `models` in the models query to resolve a context limit.
 
 ```bash

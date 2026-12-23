@@ -801,6 +801,8 @@ fn what_a_script_called_is_told_live_and_from_the_saved_chat() {
     let inside: Vec<_> = steps.iter().filter(|step| step.parent == Some(script.id)).collect();
     assert_eq!(inside.len(), 3);
     assert!(inside.iter().all(|step| step.tool.as_deref() == Some("echo")));
+    let again: Vec<bool> = inside.iter().map(|step| step.again).collect();
+    assert_eq!(again, [false, true, false], "the same twice, then another");
     assert_eq!(steps.len(), 5, "the call beside the script is not inside it: {steps:?}");
 
     let id = chat::meta(&turn)["id"].as_str().unwrap().to_string();
@@ -824,7 +826,7 @@ fn what_a_script_called_is_told_live_and_from_the_saved_chat() {
         ("echo", "echo"),
         "no key is kept"
     );
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.iter().map(|call| call.again).collect::<Vec<_>>(), [false, true]);
     for call in calls {
         assert_eq!(
             (call.tool.as_str(), call.text.as_str(), call.state),

@@ -6,9 +6,10 @@ use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use waja_ai_replay::{chat_text, chat_tool_calls};
+use waja_core::hooks::Setup;
 use waja_core::{App, boot::Table, paths, testing::run};
 use waja_ext::{agent, chat, gate, tools};
-use waja_protocol::{PermissionMode, Permissions};
+use waja_protocol::{PermissionMode, Permissions, StepState};
 
 const TABLE: Table = Table {
     modules: waja_ext::MODULES,
@@ -1701,6 +1702,128 @@ fn javascript_checkpoints_restore_functions_and_cycles_and_are_resettable() {
     assert!(circular.contains("circular value"), "{circular}");
 }
 
+/// The steps of a test, in the order in which they began.
+#[derive(Default)]
+struct Steps(std::cell::RefCell<Vec<tools::Step>>);
+
+fn log_steps(setup: &mut Setup) -> waja_util::Result<()> {
+    setup.after(&tools::START, 0, |app, call| {
+        let step = call.result.clone().flatten();
+        app.state::<Steps>().0.borrow_mut().extend(step);
+        Ok(())
+    });
+    Ok(())
+}
+
+/// How a step is told: the text, which one it belongs to, counted from 0, whether it repeats the one before
+/// it, and how it ended.
+type Told = (String, Option<usize>, bool, StepState);
+
+/// What a script does as `code`, and the steps that it is told by.
+fn steps_of(app: &App, code: &str) -> (String, Vec<Told>) {
+    let result = run(call(app, "execute", json!({"code": code})));
+    let steps = app.state::<Steps>().0.take();
+    let place = |id: u64| steps.iter().position(|step| step.id == id);
+    let told = |step: &tools::Step| {
+        let parent = step.parent.and_then(place);
+        (step.text.clone(), parent, step.again, step.outcome())
+    };
+    (result, steps.iter().map(told).collect())
+}
+
+fn told(text: &str, parent: usize, again: bool) -> Told {
+    (text.into(), Some(parent), again, StepState::Ok)
+}
+
+#[test]
+fn a_call_that_repeats_the_one_before_it_is_told_as_such() {
+    let t = start(vec![], json!({}), Some(log_steps));
+    fs::write(t.app.cwd().join("a.txt"), "one").unwrap();
+    // a file of Bun asks for one thing in more than one call
+    let code = "const f=Bun.file('a.txt'); await f.exists(); await f.text(); await tools.read({path:'a.txt'});
+        await tools.read({path:'a.txt',offset:1}); await tools.read({path:'a.txt',offset:1});
+        await Bun.write('b.txt','1'); await Bun.write('b.txt','2');
+        await tools.read({path:'a.txt',offset:1}); return 1";
+    let (result, steps) = steps_of(&t.app, code);
+    assert_eq!(result, "1");
+    let calls = [
+        ("read a.txt", false),
+        ("read a.txt", true),
+        ("read a.txt", true),
+        ("read a.txt", false),
+        ("read a.txt", true),
+        ("write b.txt", false),
+        ("write b.txt", true),
+        ("read a.txt", false),
+    ];
+    assert_eq!(steps[1..], calls.map(|(text, again)| told(text, 0, again)));
+    assert!(steps[0].1.is_none() && !steps[0].2);
+    // the next script begins anew
+    let (_, steps) = steps_of(&t.app, "await tools.read({path:'a.txt',offset:1}); return 1");
+    assert_eq!(steps[1..], [told("read a.txt", 0, false)]);
+}
+
+#[test]
+fn what_a_script_looks_for_among_the_tools_is_told() {
+    let t = start(vec![], json!({}), Some(log_steps));
+    let code = "const found=await search({query:'Grep'}); await search('Grep'); await search();
+        await search({namespace:'nobody'}); return found.map(t=>t.name).includes('grep')";
+    let log = t.app.state::<Steps>();
+    let result = run(call(&t.app, "execute", json!({"code": code})));
+    assert_eq!(result, "true");
+    let output = log.0.borrow()[1].output.borrow().clone();
+    assert!(output.lines().any(|name| name == "grep"), "{output}");
+    log.0.take();
+
+    let (_, steps) = steps_of(&t.app, code);
+    assert_eq!(
+        steps[1..],
+        [
+            told("search_tools Grep", 0, false),
+            told("search_tools Grep", 0, true),
+            told("search_tools", 0, false),
+            told("load_tools nobody", 0, false),
+        ]
+    );
+}
+
+#[test]
+fn many_searches_neither_stop_a_script_nor_fill_the_chat() {
+    let t = start(vec![], json!({}), Some(log_steps));
+    // servers that nobody has are looked up at once, so this takes no time to speak of
+    let code = "for(let i=0;i<100;i++) await search({namespace:'s'+i}); return 1";
+    let (result, steps) = steps_of(&t.app, code);
+    assert_eq!((result.as_str(), steps.len()), ("1", 1 + 64));
+}
+
+#[test]
+fn a_search_that_fails_or_never_ends_is_told_so() {
+    let t = start(
+        vec![],
+        json!({"mcp":{"servers":{"docs":{"type":"local","command":["/bin/sh","-c","exit 1"]}}}}),
+        Some(log_steps),
+    );
+    let code = "try { await search({namespace:'docs'}) } catch { return 'no' }";
+    let (result, steps) = steps_of(&t.app, code);
+    assert_eq!(result, r#""no""#);
+    let ended: Vec<_> = steps[1..]
+        .iter()
+        .map(|step| (step.0.as_str(), step.1, step.3))
+        .collect();
+    let (page, search) = (ended[1], ended[0]);
+    assert_eq!(search, ("load_tools docs", Some(0), StepState::Failed));
+    assert_eq!(
+        (page.1, page.2),
+        (Some(1), StepState::Failed),
+        "the page belongs to the search"
+    );
+    assert_eq!(ended.len(), 2);
+
+    let code = "__metadata(JSON.stringify({tool:'search',args:{query:'a'}})); return 1";
+    let (_, steps) = steps_of(&t.app, code);
+    assert_eq!(steps[1].3, StepState::Stopped);
+}
+
 #[test]
 fn javascript_search_follows_mcp_cursors_with_the_same_connection() {
     use std::rc::Rc;
@@ -1708,7 +1831,7 @@ fn javascript_search_follows_mcp_cursors_with_the_same_connection() {
     let t = start(
         vec![],
         json!({"mcp":{"demo":{"url":"https://example.test/mcp","headers":{"X-Version":"1","Authorization":"Bearer test-only-value"}}}}),
-        None,
+        Some(log_steps),
     );
     let reply = |id, data: Value| Reply {
         status: if id == 0 { 202 } else { 200 },
@@ -1739,6 +1862,17 @@ fn javascript_search_follows_mcp_cursors_with_the_same_connection() {
         )
         .await;
         assert_eq!(result, r#"["second"]"#);
+        let steps = t.app.state::<Steps>().0.take();
+        let [script, search, pages @ ..] = steps.as_slice() else {
+            panic!("no search")
+        };
+        assert_eq!(
+            (search.text.as_str(), search.parent),
+            ("load_tools demo", Some(script.id))
+        );
+        assert_eq!(search.output.borrow().as_str(), "second");
+        assert_eq!(pages.len(), 2);
+        assert!(pages.iter().all(|page| page.parent == Some(search.id)));
         assert_eq!(
             server.requests()[3].body.as_ref().unwrap()["params"]["cursor"],
             "cursor1"

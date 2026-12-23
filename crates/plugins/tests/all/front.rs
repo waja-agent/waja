@@ -1103,7 +1103,10 @@ fn the_examples_are_what_this_program_sends() {
                 assert!(std::mem::take(&mut in_turn) && going.is_empty(), "{line}");
             }
             FromWaja::Step(step) if step.state == StepState::Running => {
-                assert!(tools.contains(step.tool.as_ref().unwrap()), "{line}");
+                let tool = step.tool.as_ref().unwrap();
+                // a script looks for tools by a function, which is no tool of the model
+                let searches = step.parent.is_some() && matches!(tool.as_str(), "search_tools" | "load_tools");
+                assert!(tools.contains(tool) || searches, "{line}");
                 assert!(step.text.is_some() && step.took.is_none() && step.output.is_none());
                 going.push((step.id, false));
             }

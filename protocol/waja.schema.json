@@ -129,7 +129,8 @@
             "text": { "type": "string" },
             "took": { "type": "number" },
             "output": { "type": "string" },
-            "parent": { "type": "integer", "description": "On a step that begins: the step of the script that called this tool. A call of the model itself has none." } } } } },
+            "parent": { "type": "integer", "description": "On a step that begins: the step of the script that called this tool. A call of the model itself has none. What a script looks for among the tools is told the same way: search_tools for words, and load_tools for the tools of one server, whose own calls have that step as their parent." },
+            "again": { "type": "boolean", "description": "On a step that begins, beside parent: it calls the same tool in the same way as the call that the script began before it. A front end can show such calls as one that is counted." } } } } },
         { "required": ["agent"], "properties": { "agent": {
           "description": "Supervisor progress for an admitted worker. id and parent refer to leader step IDs in this turn. A missing parent means the leader. The start phase includes the assignment. The matching terminal step carries duration, final status and report.",
           "type": "object", "required": ["id", "depth", "limit", "phase"],
@@ -276,7 +277,8 @@
                   "state": { "$ref": "#/$defs/step_state" },
                   "tool": { "type": "string" },
                   "text": { "type": "string" },
-                  "output": { "type": "string" } } } } } } } }
+                  "output": { "type": "string" },
+                  "again": { "type": "boolean", "description": "It calls the same tool in the same way as the one before it." } } } } } } } }
       ]
     },
     "query": {
