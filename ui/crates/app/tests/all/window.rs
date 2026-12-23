@@ -13,7 +13,7 @@ use waja_app::views::chat;
 use waja_app::views::unfit::Unfit;
 use waja_app::views::window::{self, Host};
 use waja_app::{SCENES, Screen, words};
-use waja_protocol::{ChatItem, FromWaja, ToWaja, decode_from};
+use waja_protocol::{self as protocol, ChatItem, FromWaja, Query, ToWaja, Transcript, decode_from, encode_query};
 
 use crate::drive::{
     DONE, FOLDER, NO_MODEL, NOTHING, OK, SERVER, SETUP, TURN, WAJA, brief, call, chats, item, kept, opened, session,
@@ -1006,6 +1006,52 @@ fn ran_again(id: u64, tool: &str, text: &str, state: &str) -> String {
     ran(id, tool, text, state, Some(1)).replacen("\"parent\":1", "\"parent\":1,\"again\":true", 1)
 }
 
+/// The code says more than that it failed.
+#[test]
+fn a_command_that_failed_tells_its_exit_code() {
+    let (mut w, slot) = Window::working();
+    let failed = |id: u64, tool: &str, text: &str, output: &str| {
+        let began = ran(id, tool, text, "running", None);
+        let output = serde_json::Value::from(output);
+        format!(
+            r#"{began}{}{{"step":{{"id":{id},"state":"failed","output":{output}}}}}"#,
+            "\n"
+        )
+    };
+    w.says(slot, &failed(1, "terminal", "make", "no rule\n[exit code 2]"));
+    w.says(slot, &failed(2, "terminal", "false", "[exit code 1]"));
+    w.says(slot, &failed(3, "terminal", "vi", "[exit code 3]\nnot at its end"));
+    w.says(slot, &failed(4, "fetch", "a page", "it says [exit code 4]"));
+    w.says(slot, &answer("Done."));
+    w.says(slot, DONE);
+    let group = w.activity_button("tools-");
+    w.button(&group);
+    w.settle();
+    for name in [
+        "เชลล์ make ออกด้วยรหัส 2",
+        "เชลล์ false ออกด้วยรหัส 1",
+        "เชลล์ vi ล้มเหลว",
+        "ดึงข้อมูล a page ล้มเหลว",
+    ] {
+        assert!(w.has_button(name), "{name}: {:?}", w.texts());
+    }
+    // below each other at the end of the line, however long the command is
+    let end = |[x, _, wide, _]: [f32; 4]| x + wide;
+    let row = w.rt.find_by_role("button", "เชลล์ make ออกด้วยรหัส 2").unwrap().rect;
+    for code in ["ออกด้วยรหัส 2", "ออกด้วยรหัส 1"] {
+        let left = end(row) - end(w.place(code));
+        assert!((left - 27.0).abs() < 1.0, "{code}: {left} before the end of {row:?}");
+    }
+    assert!(row[2] > 600.0, "{row:?}");
+    w.button("เชลล์ make ออกด้วยรหัส 2");
+    w.settle();
+    assert_eq!(
+        end(w.place("ออกด้วยรหัส 2")),
+        end(w.place("ออกด้วยรหัส 1")),
+        "also once it is open"
+    );
+}
+
 #[test]
 fn calls_that_a_script_repeats_are_one_line_that_counts_them() {
     let (mut w, slot) = Window::working();
@@ -1451,6 +1497,25 @@ fn it_follows_its_end_until_the_user_scrolls_up() {
     assert!(!w.has_button(words::TO_END));
 }
 
+/// Who has only gone up a little sees the end, or nearly.
+#[test]
+fn the_button_to_the_end_comes_once_that_is_far() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &answer(&long_answer()));
+    w.says(slot, DONE);
+    let (_, max) = w.scrolled();
+    let high = f64::from(WIDE.1);
+    assert!(max > high + 200.0, "{max}");
+    w.wheel(400.0);
+    let (offset, _) = w.scrolled();
+    assert!(max - offset > 100.0 && max - offset < high, "{offset} of {max}");
+    assert!(!w.has_button(words::TO_END));
+    w.wheel(800.0);
+    let (offset, _) = w.scrolled();
+    assert!(max - offset > high, "{offset} of {max}");
+    assert!(w.has_button(words::TO_END));
+}
+
 /// Who marks something at the end of a conversation that goes on keeps it under the pointer.
 #[test]
 fn what_is_marked_does_not_move() {
@@ -1477,7 +1542,7 @@ fn another_chat_begins_at_its_end() {
     let slot = w.begin("a1");
     w.says(slot, &answer(&long_answer()));
     w.says(slot, DONE);
-    w.wheel(400.0);
+    w.wheel(1200.0);
     assert!(w.has_button(words::TO_END));
     let chat = "b2".to_string();
     w.rt.update(move |s, tx| s.on(Event::User(Action::Pick { chat }), tx));
@@ -3265,7 +3330,7 @@ fn the_question_for_trust_moves_nothing_that_is_read() {
     w.says(slot, &answer(&long_answer()));
     w.act(Action::Show { slot });
     let effects = w.did();
-    w.wheel(400.0);
+    w.wheel(1200.0);
     let seen = |w: &Window| -> Vec<(Option<String>, [f32; 4])> {
         let lines = w
             .all()
@@ -3533,6 +3598,51 @@ fn a_thought_has_a_line_that_opens_it() {
     w.button("ความคิด Look at the files");
     w.settle();
     assert!(w.says_it("There may be") && w.says_it("Two files."));
+}
+
+/// Not of a short one, as that says nothing. Once it is open there is room for that too.
+#[test]
+fn a_thought_tells_how_long_it_took() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    let thought = |text: &str, took| protocol::Item::Thought {
+        text: text.into(),
+        took,
+    };
+    let said = |text: &str| protocol::Item::Assistant {
+        text: text.into(),
+        samples: vec![],
+        worked_ms: None,
+    };
+    let chat = encode_query(&Query::Chat(Transcript {
+        id: "a1".into(),
+        title: "One".into(),
+        cwd: FOLDER.into(),
+        items: vec![
+            thought("no heading", Some(12.4)),
+            said("first"),
+            thought("**Look at it**\n\nclosely", Some(61.0)),
+            said("second"),
+            thought("**A short one**\n\nwords", Some(3.2)),
+            said("third"),
+            thought("nobody knows", None),
+            said("fourth"),
+        ],
+    }));
+    w.act(Action::Pick { chat: "a1".into() });
+    let effects = w.did();
+    w.answer(call(&effects, "query chat a1"), Ok(&chat));
+    w.settle();
+    let times = |w: &Window| -> Vec<String> {
+        let texts = w.texts().into_iter();
+        texts.filter(|text| text.ends_with("วินาที")).collect()
+    };
+    assert_eq!(times(&w), ["12 วินาที", "· 1 นาที 1 วินาที"]);
+    assert!(w.has_button("ความคิด Look at it 1 นาที 1 วินาที"), "{:?}", w.texts());
+    w.button("ความคิด 12 วินาที");
+    w.button("ความคิด Look at it 1 นาที 1 วินาที");
+    w.button("ความคิด A short one");
+    w.settle();
+    assert_eq!(times(&w), ["12 วินาที", "1 นาที 1 วินาที", "3 วินาที"]);
 }
 
 /// A thought between two steps is part of what was done, and never of what the group says of itself.
@@ -4836,8 +4946,12 @@ fn usage_context_replays_separate_answers_without_extrapolating_missing_counters
       {"user":{"text":"one"}},{"assistant":{"text":"first","worked_ms":2100,"samples":[{"provider":"p","model":"model1","ms":1000,"decode_ms":500,"kind":"chat","input":120,"output":20}]}},
       {"user":{"text":"two"}},{"assistant":{"text":"second","worked_ms":1800,"samples":[{"provider":"p","model":"model2","ms":1100,"decode_ms":700,"kind":"chat"}]}}]}}"#));
     w.settle();
-    for txt in ["model1", "40.0 tok/s", "model2", "— tok/s"] {
+    // in whole seconds, and without a speed that is not known
+    for txt in ["model1", "40.0 tok/s", "model2", "2 วินาที"] {
         assert!(w.says_it(txt), "{:?}", w.texts());
+    }
+    for txt in ["2.1 วินาที", "1.8 วินาที", "— tok/s"] {
+        assert!(!w.says_it(txt), "{:?}", w.texts());
     }
     let first = w.activity_button("usage-1");
     w.button(&first);

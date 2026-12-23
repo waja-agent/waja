@@ -6,6 +6,7 @@
 
 pub(crate) mod accounting;
 mod files;
+pub(crate) mod thoughts;
 
 use std::cell::{Cell, RefCell};
 
@@ -45,6 +46,7 @@ struct Told {
     started: tokio::time::Instant,
     used_tools: bool,
     samples: Vec<waja_protocol::Sample>,
+    thoughts: thoughts::Thoughts,
     options: Compose,
     turn: Turn,
     /// The message it was started with, until it enters the conversation. If it never does, it goes
@@ -452,6 +454,8 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
     // What the model thinks has a message of its own, so no front end takes it for an answer.
     setup.after(&agent::THINK, 0, |app, call| {
         if call.error.is_none() {
+            let reply = agent::messages(app).borrow().len() + 1;
+            thinks(app, |thoughts, now| thoughts.piece(reply, now));
             tell(app, || FromWaja::Thinking {
                 text: call.args.clone(),
             });
@@ -460,6 +464,7 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
     });
     setup.after(&agent::STREAM, 0, |app, call| {
         if call.error.is_none() {
+            thinks(app, thoughts::Thoughts::over);
             tell(app, || FromWaja::Delta {
                 text: call.args.clone(),
             });
@@ -475,6 +480,7 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
         Ok(())
     });
     setup.after(&agent::COUNT, 0, |app, call| {
+        thinks(app, thoughts::Thoughts::whole);
         if call.error.is_none() && serving(app) {
             accounting::counted(app, &call.args);
         }
@@ -482,6 +488,7 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
     });
     setup.after(&llm::WAITING, 0, |app, call| {
         if call.error.is_none() {
+            thinks(app, |thoughts, _| thoughts.void());
             tell(app, || FromWaja::Waiting {
                 text: call.args.clone(),
             });
@@ -506,6 +513,13 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
         Ok(())
     });
     Ok(())
+}
+
+/// What is known of the thoughts of the turn that runs changes now.
+fn thinks(app: &App, change: impl FnOnce(&mut thoughts::Thoughts, tokio::time::Instant)) {
+    if let Some(told) = app.state::<State>().told.borrow_mut().as_mut() {
+        change(&mut told.thoughts, tokio::time::Instant::now());
+    }
 }
 
 /// Starts a turn and does not wait for its end.
@@ -630,6 +644,7 @@ fn began(app: &App) {
         started: tokio::time::Instant::now(),
         used_tools: false,
         samples: vec![],
+        thoughts: Default::default(),
         options: start.message.as_ref().map(|m| m.options.clone()).unwrap_or_default(),
         turn: turn.clone(),
         message: start.message,
@@ -737,6 +752,21 @@ fn remember_time(app: &App, ms: u64, samples: &[waja_protocol::Sample]) {
     let _ = chat::update(app, "work_times", Some(times));
 }
 
+/// Also of a turn that failed: its steps are kept as well.
+fn remember_thoughts(app: &App, thoughts: &thoughts::Thoughts) {
+    let mut meta = chat::meta(app);
+    if meta.contains_key("parent_chat") || !chat::saved(app) {
+        return;
+    }
+    let mut times = meta
+        .remove("work_times")
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if thoughts.keep(&agent::messages(app).borrow(), &mut times) {
+        let _ = chat::update(app, "work_times", Some(times));
+    }
+}
+
 /// Tells how the turn told of last ended, if it has; only once, whoever comes first.
 pub(crate) fn ended(app: &App) {
     let state = app.state::<State>();
@@ -747,7 +777,7 @@ pub(crate) fn ended(app: &App) {
     let told = state.told.take();
     gate::forget(app);
     if matches!(outcome, Outcome::Done)
-        && let Some(told) = told.filter(|turn| turn.used_tools || !turn.samples.is_empty())
+        && let Some(told) = told.as_ref().filter(|turn| turn.used_tools || !turn.samples.is_empty())
         && chat::saved(app)
     {
         if told.manual_compaction {
@@ -767,6 +797,9 @@ pub(crate) fn ended(app: &App) {
         } else {
             remember_time(app, told.started.elapsed().as_millis() as u64, &told.samples);
         }
+    }
+    if let Some(told) = told {
+        remember_thoughts(app, &told.thoughts);
     }
     if let Outcome::Failed(text) = &outcome {
         // the line a terminal session writes for it; the front end is told, also when this fails

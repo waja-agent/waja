@@ -267,7 +267,9 @@
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["thought"], "properties": { "thought": {
           "description": "What the model thought before the assistant or the step behind it, where the provider told it.",
-          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+          "type": "object", "required": ["text"], "properties": {
+            "text": { "type": "string" },
+            "took": { "type": "number", "description": "How many seconds it took, when recorded." } } } } },
         { "required": ["assistant"], "properties": { "assistant": {
           "type": "object", "required": ["text"], "properties": {
             "text": { "type": "string" },

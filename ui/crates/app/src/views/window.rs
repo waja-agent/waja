@@ -90,6 +90,8 @@ pub struct Screen {
     pub(super) image_preview: Option<super::image_preview::Preview>,
     /// Whether the end of the conversation is seen.
     pub(super) at_end: bool,
+    /// Whether the end of the conversation is so far away that a button leads there.
+    pub(super) far: bool,
     /// Keep replies separate from chat drafts and discard them when the question closes.
     pub(super) decisions: BTreeMap<(Slot, u64), super::choice::Draft>,
     pub(super) folded_projects: BTreeSet<String>,
@@ -422,6 +424,7 @@ impl Screen {
             image_zoom: rune_kit::ImageZoom::new(),
             image_preview: None,
             at_end: true,
+            far: false,
             decisions: BTreeMap::new(),
             folded_projects: BTreeSet::new(),
             sidebar: side::Sidebar::default(),

@@ -35,6 +35,8 @@ const WRITE: f32 = 720.0 + 2.0 * BESIDE;
 /// The same in a new chat, which has nothing but the field.
 const BEGIN: f32 = 880.0 + 2.0 * BESIDE;
 
+/// The key of a chat with its head and its field.
+pub(super) const PANE: &str = "chat-pane";
 /// How much of the height is above the name of the app in a new chat, and how high its head is.
 const ABOVE: f32 = 0.25375;
 const HEAD: f32 = 48.0;
@@ -281,7 +283,7 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, (narrow, empty): (bool, bo
     let mark = (!narrow && s.studio.hide_side).then(|| {
         parts::button(on, Kind::Plain, lang.text("แสดงแถบซ้าย"))
             .ghost()
-            .round(&icons::SIDEBAR)
+            .round(&icons::LEFT_CLOSED)
             .on_press(|s: &mut Screen| s.studio.hide_side = false)
             .build()
     });

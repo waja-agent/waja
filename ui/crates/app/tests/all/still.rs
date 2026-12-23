@@ -31,6 +31,12 @@ fn ask(id: u64, command: &str) -> String {
 
 /// A chat with a question that stands there, below `n` others in the list.
 fn asked_below(size: (f32, f32), n: usize) -> (Window, u64) {
+    // so much was said that the end of the conversation is at the end of what is seen
+    asked_after(size, n, 20)
+}
+
+/// The same, with so many paragraphs before it.
+fn asked_after(size: (f32, f32), n: usize, said: usize) -> (Window, u64) {
     let others = (0..n).map(|n| item(&format!("b{n}"), &format!("Other {n}"), FOLDER, false));
     let items = others.chain([item("a1", "Waits", FOLDER, false)]).collect();
     let mut w = Window::new(size, items);
@@ -38,8 +44,7 @@ fn asked_below(size: (f32, f32), n: usize) -> (Window, u64) {
         w.saved("b0", &["user y", "said z"]);
     }
     let slot = w.begin("a1");
-    // so much was said that the end of the conversation is at the end of what is seen
-    let said = vec!["a line"; 20].join("\\n\\n");
+    let said = vec!["a line"; said].join("\\n\\n");
     w.says(slot, &format!(r#"{{"assistant":{{"text":"{said}"}}}}"#));
     w.says(slot, &ask(4, "rm a"));
     w.wait(1.0);
@@ -551,8 +556,8 @@ fn a_folder_can_be_trusted_while_an_answer_comes() {
 fn the_way_to_the_end_lies_over_no_answer() {
     let mut partly = 0;
     for size in SIZES {
-        for lines in [10.0, 20.0, 40.0, 60.0, 80.0, 120.0] {
-            let (mut w, _) = asked(size);
+        for lines in [420.0, 800.0, 1200.0, 9000.0] {
+            let (mut w, _) = asked_after(size, 1, 80);
             w.wheel(lines);
             let Ok(way) = w.rt.find_by_role("button", words::TO_END) else {
                 continue;

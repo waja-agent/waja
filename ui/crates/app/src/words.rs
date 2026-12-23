@@ -386,11 +386,20 @@ pub fn question_of(n: usize, all: usize) -> String {
 pub fn first_lines(shown: usize, all: usize) -> String {
     format!("แสดง {shown} บรรทัดแรก จาก {all} บรรทัด")
 }
+/// How a command ended that failed.
+pub fn exited(code: u32) -> String {
+    format!("ออกด้วยรหัส {code}")
+}
 /// How long a step took.
 pub fn took(seconds: f64) -> String {
-    let whole = seconds.clamp(0.0, 1e9) as u64;
-    match (whole / 3600, whole / 60 % 60, whole % 60) {
-        (0, 0, 0..10) => format!("{:.1} วินาที", seconds.max(0.0)),
+    match seconds.clamp(0.0, 1e9) as u64 {
+        0..10 => format!("{:.1} วินาที", seconds.max(0.0)),
+        whole => lasted(whole),
+    }
+}
+/// How long the model thought.
+pub fn lasted(seconds: u64) -> String {
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
         (0, 0, seconds) => format!("{seconds} วินาที"),
         (0, minutes, seconds) => format!("{minutes} {MINUTES} {seconds} วินาที"),
         (hours, minutes, _) => format!("{hours} {HOURS} {minutes} {MINUTES}"),

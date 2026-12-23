@@ -226,8 +226,10 @@ pub(super) fn footer(s: &Screen, on: &Ground, chat: &Chat, number: u64, answer: 
     let Some(newest) = lead.clone().next_back() else {
         return line;
     };
-    let took = stats.seconds.map(|s| on.lang.took(s));
-    let facts: Vec<String> = [Some(model(newest).to_string()), took, Some(Totals::of(lead).speed())]
+    let took = stats.seconds.map(|s| on.lang.lasted(s.clamp(0., 1e9).round() as u64));
+    let all = Totals::of(lead);
+    let speed = (all.decode > 0 && all.generated > 0).then(|| all.speed());
+    let facts: Vec<String> = [Some(model(newest).to_string()), took, speed]
         .into_iter()
         .flatten()
         .collect();

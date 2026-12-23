@@ -15,6 +15,7 @@ use waja_protocol::{ChatItem, FolderItem, Item, KeyState, ProviderItem, Query, S
 use waja_util::{Error, Result};
 
 use crate::front;
+use crate::turns::thoughts;
 
 mod follow_up;
 mod steer;
@@ -212,11 +213,11 @@ fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
                 }
             }
             "assistant" => {
-                let thought = message
-                    .get("_extras")
-                    .and_then(|extras| extras["llm.reasoning"].as_str());
-                if let Some(text) = thought.filter(|text| !text.is_empty()) {
-                    found.push(Item::Thought { text: text.to_string() });
+                if let Some(text) = thoughts::text(message) {
+                    found.push(Item::Thought {
+                        text: text.to_string(),
+                        took: thoughts::took(times, at, text),
+                    });
                 }
                 let said = message.get("content").and_then(Value::as_str).unwrap_or_default();
                 if !said.is_empty() {

@@ -10,7 +10,7 @@ use super::{Chat, Ground, Item, Screen, inside, look, parts, said, shallow, shim
 use crate::words;
 
 /// From so many seconds on the line tells how long it took, also while it is folded.
-const LONG: f64 = 10.0;
+const LONG: u64 = 10;
 /// The room between the parts of the line.
 const BESIDE: f32 = 6.0;
 /// The most characters of a heading.
@@ -70,8 +70,10 @@ pub(super) fn thought(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: us
         let word = lang.text(if live { words::THINKING } else { words::THOUGHT });
         let about = heading(text).filter(|_| !open);
         let took = took
-            .filter(|took| *took >= if open { 1.0 } else { LONG })
-            .map(|took| lang.took(took));
+            .filter(|took| *took >= 1.0)
+            .map(|took| took.min(1e9).round() as u64)
+            .filter(|took| open || *took >= LONG)
+            .map(|took| lang.lasted(took));
         let told = [Some(word), about.as_deref(), took.as_deref()];
         let told = told.into_iter().flatten().collect::<Vec<&str>>().join(" ");
         let word = if live {
@@ -79,9 +81,9 @@ pub(super) fn thought(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: us
         } else {
             parts::line(word, on.mute)
         };
-        let took = took.map(|took| match open {
-            true => parts::line(took, on.mute),
-            false => parts::line(format!("· {took}"), on.faint),
+        let took = took.map(|took| match about {
+            None => parts::line(took, on.mute),
+            Some(_) => parts::line(format!("· {took}"), on.faint),
         });
         let about = about.map(|about| parts::line(about, on.mute).shrink().min_w(0.0).truncate_fade());
         let head = row()

@@ -19,8 +19,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{
-    El, GrowthSpec, Link, LinkPaint, LiveRegion, ScrollSpec, SelectionChange, Span, Spring, Transition, Tx, col, el,
-    memo, row, text,
+    El, GrowthSpec, Link, LinkPaint, LiveRegion, ScrollSpec, SelectionChange, Span, Spring, SpringPair, Transition, Tx,
+    col, el, memo, row, text,
 };
 use rune_kit::markdown::{Block, Dialect, parse_cached_with};
 use rune_kit::{Markdown, MissingImage, ScrollBar};
@@ -240,6 +240,8 @@ const HANGS: f32 = 2.0;
 const FOLD: Spring = Spring::new(0.2, 0.0);
 /// The last words of a conversation fade into the field instead of being cut by it.
 const FADE: f32 = 20.0;
+/// How far above the end a button leads there, at least. It is never less than the height of the chat.
+const FAR: f32 = 400.0;
 
 /// `touch` tells that no pointer can rest on anything, so nothing may wait for one.
 pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), touch: bool) -> El {
@@ -294,6 +296,9 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
         .scroll(ScrollSpec { stick_bottom: true })
         .drawn_rect_into(&s.view)
         .on_at_bottom_if(|s: &mut Screen, at_end| std::mem::replace(&mut s.at_end, at_end) != at_end)
+        .on_far_from_bottom_if(FAR, Some(chat::PANE), |s: &mut Screen, far| {
+            std::mem::replace(&mut s.far, far) != far
+        })
         // what they mark stays under the pointer, whatever comes
         .on_selection_change(move |_: &mut Screen, change: &SelectionChange, tx: &mut Tx| {
             if change.started() {
@@ -302,7 +307,7 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
             tx.live_only();
         })
         .child(rows);
-    let to_end = (!s.at_end).then(|| {
+    let to_end = s.far.then(|| {
         let button = el()
             .role("button")
             .label(lang.text(words::TO_END))
@@ -321,9 +326,10 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
     // it lies over what is read, and never over an answer: that would look as if it took a press
     let answers = !chat.asks.is_empty() || chat::asks_for_trust(chat);
     let (below, over): (Vec<El>, Vec<El>) = to_end.into_iter().partition(|_| answers);
-    let over = over
-        .into_iter()
-        .map(|way| way.pin(Some(0.0), None, Some(0.0), Some(10.0)));
+    let over = over.into_iter().map(|way| {
+        way.pin(Some(0.0), None, Some(0.0), Some(10.0))
+            .transition(leads(s.reduced.get()))
+    });
     let seen = el().w_full().grow(1.0).min_h(0.0);
     let fade = (!answers).then(|| {
         el().h(FADE)
@@ -341,6 +347,16 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
                 .children(over),
         )
         .children(below.into_iter().map(|way| way.w_full().py(8.0)))
+}
+
+/// How the button to the end comes, and how it goes.
+fn leads(still: bool) -> Transition {
+    if still {
+        return Transition::none();
+    }
+    let enter = Transition::offset(0.0, 4.0).combined(Transition::opacity());
+    Transition::asymmetric(enter, Transition::opacity())
+        .springs(SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.11, 0.0)))
 }
 
 /// How many lists and quotes may lie in one another, so that there is room for words in the innermost one.
@@ -950,6 +966,9 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
             StepState::Open => lang.text(words::STEP_OPEN),
             StepState::Unknown => lang.text(words::STEP_UNKNOWN),
         };
+        let code = exit_code(output).filter(|_| shell && state == StepState::Failed);
+        let exited = code.map(|code| lang.exited(code));
+        let how = exited.as_deref().unwrap_or(how);
         // What went well or goes on says nothing of itself, also while it waits for the user: the last line
         // of the conversation tells that. The rest is seen at once.
         let quiet = matches!(state, StepState::Ok | StepState::Running);
@@ -962,7 +981,7 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
                 .radius(look::radius::SMALL)
                 .fill(on.tag(bad))
                 .child(
-                    rune::text(how)
+                    rune::text(how.to_string())
                         .font(look::TAG)
                         .color(if bad { on.bad } else { on.mute }),
                 )
@@ -1010,8 +1029,13 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
                 .min_w(0.0)
                 .truncate_fade()
         });
-        let head = row()
-            .max_w_full()
+        // how commands ended stands below each other, at the end of the line
+        let subtitle = match shell {
+            true => Some(row().w(0.0).grow(1.0).items_center().children(subtitle)),
+            false => subtitle,
+        };
+        let head = if shell { row().w_full() } else { row().max_w_full() };
+        let head = head
             .h(28.)
             .role("button")
             .label(told.join(" "))
@@ -1074,6 +1098,12 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
         }
     });
     Some(step)
+}
+
+/// The code that a command ended with. It is told in the last line of what the command printed.
+fn exit_code(output: &str) -> Option<u32> {
+    let last = output.trim_end().lines().last()?;
+    last.strip_prefix("[exit code ")?.strip_suffix(']')?.parse().ok()
 }
 
 /// What is shown of a command or of what it printed, and a word when that is not all.

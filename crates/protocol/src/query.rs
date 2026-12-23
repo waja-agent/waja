@@ -57,6 +57,8 @@ pub enum Item {
     /// What the model thought before what follows, where the provider tells it.
     Thought {
         text: String,
+        /// How many seconds it took, if that was kept.
+        took: Option<f64>,
     },
     Assistant {
         text: String,
@@ -234,6 +236,7 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
         },
         "thought" => Item::Thought {
             text: text(kind, o, "text")?,
+            took: o.get("took").and_then(Value::as_f64),
         },
         "assistant" => Item::Assistant {
             text: text(kind, o, "text")?,
@@ -365,7 +368,11 @@ fn item_value(item: &Item) -> Value {
             ("compacted", body)
         }
         Item::User { text } => ("user", row(&[("text", text.as_str().into())])),
-        Item::Thought { text } => ("thought", row(&[("text", text.as_str().into())])),
+        Item::Thought { text, took } => {
+            let mut fields = vec![("text", text.as_str().into())];
+            fields.extend(took.map(|took| ("took", took.into())));
+            ("thought", row(&fields))
+        }
         Item::Assistant {
             text,
             worked_ms,

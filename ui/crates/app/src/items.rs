@@ -612,10 +612,10 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             text,
             state: Sent::Read,
         },
-        protocol::Item::Thought { text } => Item::Thought {
+        protocol::Item::Thought { text, took } => Item::Thought {
             text,
             live: false,
-            took: None,
+            took,
         },
         protocol::Item::Assistant { text, .. } => Item::Assistant { text, whole: true },
         protocol::Item::Step {

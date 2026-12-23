@@ -79,7 +79,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool, width: f32) -> El {
     let collapse = home.then(|| {
         parts::button(on, Kind::Plain, lang.text("ซ่อนแถบซ้าย"))
             .ghost()
-            .round(&icons::SIDEBAR)
+            .round(&icons::LEFT_OPEN)
             .on_press(|s: &mut Screen| s.studio.hide_side = true)
             .build()
     });

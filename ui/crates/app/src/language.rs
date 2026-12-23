@@ -918,14 +918,32 @@ impl Language {
         }
         self.text(label).into()
     }
+    /// How a command ended that failed.
+    pub fn exited(self, code: u32) -> String {
+        if self.english() {
+            format!("Exit {code}")
+        } else {
+            words::exited(code)
+        }
+    }
+
     pub fn took(self, seconds: f64) -> String {
         if !self.english() {
             return words::took(seconds);
         }
-        let n = seconds.clamp(0., 1e9) as u64;
-        match n {
+        match seconds.clamp(0., 1e9) as u64 {
             0..10 => format!("{:.1}s", seconds.max(0.)),
-            10..60 => format!("{n}s"),
+            whole => self.lasted(whole),
+        }
+    }
+
+    /// The same in whole seconds.
+    pub fn lasted(self, n: u64) -> String {
+        if !self.english() {
+            return words::lasted(n);
+        }
+        match n {
+            0..60 => format!("{n}s"),
             60..3600 => format!("{}m {}s", n / 60, n % 60),
             _ => format!("{}h {}m", n / 3600, n / 60 % 60),
         }

@@ -260,7 +260,7 @@ pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool, touch: bo
             (narrow, touch),
             if head_at_edge(s, size.0) { LIGHTS } else { 0. },
         );
-        laid(page.key("chat-pane")).grow(1.).w(0.).h_full()
+        laid(page.key(chat::PANE)).grow(1.).w(0.).h_full()
     });
     let pane = tab.map(|t| laid(pane(s, on, t, split)).w(split).h_full().key("right-pane"));
     row()

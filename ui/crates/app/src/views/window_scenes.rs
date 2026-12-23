@@ -164,7 +164,7 @@ const STEPS: &str = r#"
 {"step":{"id":1,"state":"running","tool":"terminal","text":"ls -la ~/Waja/ยอดขาย"}}
 {"step":{"id":1,"state":"ok","took":0.11,"output":"total 16\n-rw-r--r--  1 me  staff  2210 Dec 18 09:41 ธันวา.csv\n-rw-r--r--  1 me  staff  2154 Nov 30 18:02 พฤศจิกา.csv"}}
 {"step":{"id":2,"state":"running","tool":"terminal","text":"python3 graph.py --month 12"}}
-{"step":{"id":2,"state":"failed","took":2.4,"output":"Traceback (most recent call last):\n  File \"graph.py\", line 1, in <module>\n    import matplotlib\nModuleNotFoundError: No module named 'matplotlib'"}}
+{"step":{"id":2,"state":"failed","took":2.4,"output":"Traceback (most recent call last):\n  File \"graph.py\", line 1, in <module>\n    import matplotlib\nModuleNotFoundError: No module named 'matplotlib'\n[exit code 1]"}}
 {"step":{"id":3,"state":"running","tool":"terminal","text":"python3 -m http.server 8000"}}
 {"step":{"id":3,"state":"open","output":"[Running in the background] Serving HTTP on :: port 8000"}}
 "#;

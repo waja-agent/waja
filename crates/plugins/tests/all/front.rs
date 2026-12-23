@@ -1732,6 +1732,24 @@ fn what_the_model_thinks_is_told_apart_from_its_answer() {
     t.model.assert_exhausted();
 }
 
+/// It is no part of the message, as that goes back to the model.
+#[test]
+fn how_long_the_model_thought_is_kept_beside_the_chat() {
+    let t = wired(vec![thoughtful("hello"), chat_text("no thought"), thoughtful("again")]);
+    front(&t, async |wire| {
+        for text in ["one", "two", "three"] {
+            wire.turn(text).await;
+        }
+    });
+    let messages = agent::messages(&t.app);
+    let messages = messages.borrow();
+    let times = &chat::meta(&t.app)["work_times"];
+    let kept = |back: usize| times[(messages.len() - back).to_string()]["thought"]["ms"].is_u64();
+    assert_eq!([4, 2, 0].map(kept), [true, false, true], "{times}");
+    assert!(!serde_json::to_string(&*messages).unwrap().contains("\"ms\""));
+    t.model.assert_exhausted();
+}
+
 #[test]
 fn a_thought_that_breaks_off_is_void_and_thought_again() {
     let mut broken = thoughtful("hello");

@@ -395,15 +395,25 @@ fn a_thought_stands_before_what_it_led_to() {
         user("and now?"),
         thinking(assistant("still there"), ""),
     ];
-    save_chat(&world, "thoughts", json!({}), &["check"], Some(&all), 1_700_000_000);
-    let thought = |text: &str| Item::Thought { text: text.into() };
+    // only of the very thought that was timed
+    let of = |text: &str| waja_util::hash::sha256_hex(text.as_bytes())[..12].to_string();
+    let times = json!({
+        "2": {"thought": {"ms": 3200, "of": of("Where am I?")}},
+        "4": {"thought": {"ms": 9000, "of": of("Another one.")}},
+    });
+    let meta = json!({"work_times": times});
+    save_chat(&world, "thoughts", meta, &["check"], Some(&all), 1_700_000_000);
+    let thought = |text: &str, took| Item::Thought {
+        text: text.into(),
+        took,
+    };
     assert_eq!(
         items(&query(&world, "chat thoughts")),
         [
             said_user("check"),
-            thought("Where am I?"),
+            thought("Where am I?", Some(3.2)),
             step("terminal", "pwd", "/work"),
-            thought("That is it."),
+            thought("That is it.", None),
             said_assistant("in /work"),
             said_user("and now?"),
             said_assistant("still there"),

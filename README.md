@@ -438,6 +438,8 @@ A tool that a script calls in Code Mode is a `step` of its own. When it begins, 
 
 The optional `usage.waja` object describes one model stream. Worker IDs and parent IDs refer to supervisor steps within the turn. A saved answer carries these records in `assistant.samples` alongside `worked_ms`. The measurements contain no prompt text, tool arguments or results. Clients can use the optional `windows` map next to `models` in the models query to resolve a context limit.
 
+A saved `thought` tells in `took` how many seconds the model thought. The time is kept beside the messages, so the model never gets it. Chats from before this have none.
+
 ```bash
 waja --isolated pipe 2 approve=changes          # a new chat
 waja --isolated resume <id> pipe 2 approve=changes   # go on with a saved chat
