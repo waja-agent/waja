@@ -1,7 +1,7 @@
 //! Activity stays in transcript order. A disclosure never replaces the underlying
 //! command or its output, and a status comes from tool events, not model prose.
 use super::label::{self, Label};
-use super::{Chat, El, Ground, Item, Screen, Slot, StepState, el, icons, look, row, small, waits};
+use super::{Chat, El, Ground, Item, Screen, Slot, StepState, el, icons, look, row, shimmer, small, waits};
 use crate::{chat::Items, words};
 
 // A terminal can return control to the model many times during one command.
@@ -34,12 +34,8 @@ pub(super) fn group_end(items: &Items, start: usize, limit: usize) -> usize {
         }
         match &items[n] {
             Item::Step { .. } => commands += usize::from(!poll(&items[n])),
-            Item::Assistant { whole: true, .. }
-                if n + 1 < limit
-                    && matches!(items[n + 1], Item::Step { .. })
-                    && !items.usage.contains_key(&items.number(n))
-                    && items.activity(items.number(n + 1)).is_none()
-                    && (commands < BATCH || poll(&items[n + 1])) => {}
+            Item::Thought { .. } | Item::Assistant { whole: true, .. } if leads(items, n, limit, commands >= BATCH) => {
+            }
             _ => break,
         }
         n += 1;
@@ -47,8 +43,31 @@ pub(super) fn group_end(items: &Items, start: usize, limit: usize) -> usize {
     n
 }
 
+/// Whether what stands at `n`, a thought or an update, leads to another step of the group. A thought
+/// belongs to what follows it: to a step, or to the update before one.
+fn leads(items: &Items, n: usize, limit: usize, full: bool) -> bool {
+    let after = |n: usize| (n..limit).find(|n| !matches!(items[*n], Item::Thought { .. }));
+    let alone = |n: usize| items.activity(items.number(n)).is_some();
+    let Some(said) = after(n) else { return false };
+    if (n + 1..=said).any(alone) {
+        return false;
+    }
+    match &items[said] {
+        Item::Step { .. } => true,
+        Item::Assistant { whole: true, .. } => {
+            !items.usage.contains_key(&items.number(said))
+                && after(said + 1).is_some_and(|step| {
+                    matches!(items[step], Item::Step { .. })
+                        && !(said + 1..=step).any(alone)
+                        && (!full || poll(&items[step]))
+                })
+        }
+        _ => false,
+    }
+}
+
 /// The line that opens and folds what is below it. [`arrow`] comes at its end.
-fn head(on: &Ground, label: &Label, open: bool) -> El {
+fn head(label: El, open: bool) -> El {
     row()
         .role("button")
         .expanded(open)
@@ -59,7 +78,7 @@ fn head(on: &Ground, label: &Label, open: bool) -> El {
         .items_center()
         .gap(8.)
         .radius(look::radius::CONTROL)
-        .child(label.draw(on))
+        .child(label)
 }
 
 /// It comes with the pointer or the keyboard, and stays while the line is open. Where neither can rest
@@ -86,7 +105,7 @@ pub(super) fn summary(
         (true, None) => "Work details".into(),
         (false, None) => "รายละเอียดการทำงาน".into(),
     };
-    let button = head(on, &Label::counted(label), open)
+    let button = head(Label::counted(label).draw(on), open)
         .key(format!("work-{}", id.1))
         .on_press(move |s: &mut Screen| {
             if !s.open_activity.remove(&id) {
@@ -138,7 +157,17 @@ fn outcomes(mut button: El, on: &Ground, items: &[Item], open: bool) -> El {
     button
 }
 
-pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: bool, touch: bool) -> El {
+/// `light` tells how much room the light has that goes over the line while something runs, or `None`
+/// where nothing may move.
+pub(super) fn fold(
+    on: &Ground,
+    chat: &Chat,
+    first: u64,
+    steps: &[Item],
+    open: bool,
+    touch: bool,
+    light: Option<f32>,
+) -> El {
     let id = (chat.slot, first);
     let running = steps.iter().any(|step| {
         matches!(
@@ -151,7 +180,12 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
     });
     // one of them can wait for the user while another goes on
     let both = running && steps.iter().any(|step| waits(chat, step));
-    let button = head(on, &label::group(on.lang, chat, steps), open)
+    let label = label::group(on.lang, chat, steps);
+    let mut words = label.draw(on);
+    if running && let Some(room) = light {
+        words = shimmer::over(words, &label.text, look::SMALL, on.ink, room, false);
+    }
+    let button = head(words, open)
         .key(format!("tools-{first}"))
         .on_press(move |s: &mut Screen| {
             if !s.unfolded.remove(&id) {

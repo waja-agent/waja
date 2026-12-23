@@ -860,7 +860,8 @@ impl Program {
             return;
         }
         let mut say = |message| self.out.push_back(message);
-        match dice.roll(8) {
+        match dice.roll(9) {
+            8 => say(FromWaja::Thinking { text: "hm ".into() }),
             0..=2 => {
                 turn.piece += "la ";
                 say(FromWaja::Delta { text: "la ".into() });

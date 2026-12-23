@@ -8,25 +8,34 @@ use rune_kit::{
     PaletteFocus, PaletteSeed, PopupRowMetrics, Radius, ScrollBarStyle, StateColors, TextAreaMetrics,
 };
 
-/// The font of all words, in the program itself, so that the desktop and the web look alike.
-pub const FONTS: &[&[u8]] = &[include_bytes!("../assets/Anuphan.ttf")];
-/// The families for words and for code. Code is set in the monospaced font of the system, or in the
-/// one that comes with Rune on the web; neither has Thai, so ours stands behind it.
-pub const FAMILIES: (&str, &str) = ("Anuphan", "ui-monospace, IBM Plex Mono, Anuphan");
+/// The fonts of all words, in the program itself, so that the desktop and the web look alike. Inter and
+/// OpenMono are those of opencode's desktop app. Each has its license beside it in `assets/`.
+pub const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/InterVariable.ttf"),
+    include_bytes!("../assets/OpenMono-Regular.ttf"),
+    include_bytes!("../assets/OpenMono-Bold.ttf"),
+    include_bytes!("../assets/OpenMono-Italic.ttf"),
+    include_bytes!("../assets/Anuphan.ttf"),
+];
+/// The families for words and for code. Neither has Thai, so Anuphan stands behind both.
+pub const FAMILIES: (&str, &str) = ("Inter, Anuphan", "OpenMono, Anuphan");
 
 // The sizes of type. A line is about one and a half times as high as its letters, which leaves room
 // for the vowels and tone marks of Thai above and below.
 
+/// A little more than regular, as opencode sets them.
+const PLAIN: f32 = 440.0;
+
 /// Times, numbers, what explains something else.
-pub const SMALL: TextStyle = TextStyle::new(13.0, 400.0).lh(21.0);
+pub const SMALL: TextStyle = TextStyle::new(13.0, PLAIN).lh(21.0).tracking(-0.04);
 /// Everything that is read.
-pub const TEXT: TextStyle = TextStyle::new(14.0, 400.0).lh(22.0);
+pub const TEXT: TextStyle = TextStyle::new(14.0, PLAIN).lh(22.0);
 /// The question or the answer on the island, the name of a card.
 pub const HEAD: TextStyle = TextStyle::new(17.0, 600.0).lh(26.0);
 /// The name of a page.
 pub const TITLE: TextStyle = TextStyle::new(23.0, 600.0).lh(36.0);
 /// Commands, paths and what programs say.
-pub const CODE: TextStyle = TextStyle::new(13.0, 400.0).mono().lh(20.0);
+pub const CODE: TextStyle = TextStyle::new(13.0, PLAIN).mono().lh(20.0);
 
 pub const SIZES: &[(&str, TextStyle)] = &[
     ("title", TITLE),
@@ -159,6 +168,18 @@ impl Ground {
             all.small.icon = 16.0;
         }
         kit
+    }
+
+    /// What the model writes while it thinks: smaller than an answer, and muted as a whole.
+    pub(crate) fn thought(&self) -> MarkdownStyle {
+        let style = (1..=6).fold(self.markdown.clone(), |style, level| {
+            style.heading_font(level, strong(SMALL))
+        });
+        style
+            .body_font(SMALL)
+            .text(self.mute)
+            .heading_color(self.mute)
+            .strong_color(self.mute)
     }
 
     /// Behind what the user said.

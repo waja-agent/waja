@@ -2,6 +2,7 @@
 //! [`Action`]; the shell decides, and the window shows what it says then.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -96,6 +97,8 @@ pub struct Screen {
     /// Completed activity logs are collapsed independently of the underlying commands.
     pub(super) open_activity: BTreeSet<(Slot, u64)>,
     pub(super) elapsed: Option<u64>,
+    /// Whether the system asks for less motion.
+    pub(super) reduced: Cell<bool>,
     /// The steps that are unfolded: each group by its chat and the number of its first step.
     pub(super) unfolded: BTreeSet<(Slot, u64)>,
     /// Individual disclosures inside an expanded group, keyed by stable item number.
@@ -310,6 +313,7 @@ pub const SCENES: &[Scene] = &[
     ("window-link", scenes::link),
     ("window-steps", scenes::steps),
     ("window-works", scenes::works),
+    ("window-thinks", scenes::thinks),
     ("window-progress", |s| scenes::timeline(s, false, true)),
     ("window-recap", |s| scenes::timeline(s, true, false)),
     ("window-choices", scenes::choices),
@@ -415,6 +419,7 @@ impl Screen {
             open_activity: BTreeSet::new(),
             inspect: Default::default(),
             elapsed: None,
+            reduced: Cell::new(false),
             unfolded: BTreeSet::new(),
             open_steps: BTreeSet::new(),
             open_prompts: BTreeSet::new(),
@@ -802,6 +807,7 @@ impl Screen {
 pub fn window(s: &Screen, cx: &mut Cx<Screen>) -> El {
     let look = s.look.of(s.studio.dark.unwrap_or(cx.system_dark()));
     look.window.begin(cx);
+    s.reduced.set(cx.is_reduced_motion());
     let page = match &s.picture {
         Picture::None => match &s.unfit {
             Some(unfit) => unfit::page(unfit, &look.window, cx),

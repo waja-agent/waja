@@ -94,13 +94,15 @@ pub type Messages = Rc<RefCell<Vec<Message>>>;
 /// Takes the pieces of a reply as they arrive.
 pub type TextSink = Rc<dyn Fn(&str)>;
 
-/// A request for the current model. `messages` and `tools` are plain JSON; `on_text` stays in the
-/// process.
+/// A request for the current model. `messages` and `tools` are plain JSON; `on_text` and `on_thought`
+/// stay in the process.
 #[derive(Clone)]
 pub struct Complete {
     pub messages: Messages,
     pub tools: Vec<Value>,
     pub on_text: Option<TextSink>,
+    /// Takes the pieces of what the model thinks. Without it nobody is told.
+    pub on_thought: Option<TextSink>,
 }
 
 /// A request to a provider; with a body it is a `POST`.
@@ -119,6 +121,7 @@ pub struct Exchange {
     pub messages: Messages,
     pub tools: Vec<Value>,
     pub on_text: TextSink,
+    pub on_thought: TextSink,
 }
 
 /// Talks to a provider of one kind: the assistant's message for an exchange.
@@ -566,7 +569,8 @@ impl Failure {
 }
 
 /// An exchange in a protocol: the request encoded, sent, and the streamed reply decoded. Text goes
-/// to `on_text` as it arrives, every piece of a tool call to [`calling`]; the usage is kept.
+/// to `on_text` as it arrives and thoughts to `on_thought`, every piece of a tool call to [`calling`];
+/// the usage is kept.
 pub async fn stream(
     app: &App,
     exchange: &Exchange,
@@ -600,7 +604,10 @@ pub async fn stream(
         match event {
             StreamEvent::TextDelta(text) => (exchange.on_text)(text),
             StreamEvent::ToolCallDelta => failure.keep(calling(app)),
-            StreamEvent::ReasoningDelta(_) => thought = true,
+            StreamEvent::ReasoningDelta(text) => {
+                thought = true;
+                (exchange.on_thought)(text);
+            }
         }
     };
     let cancel = kernel::cancel(app);
@@ -733,7 +740,8 @@ pub fn pace(app: &App, tries: u32, since: Duration) -> Duration {
 }
 
 /// `api`, tried again while the provider is unavailable: at once, then at the pace of [`WAITS`],
-/// without an end. Once a piece of the reply has arrived the failure is the caller's.
+/// without an end. Once a piece of the reply has arrived the failure is the caller's. A thought is no
+/// piece of it: it is thought again, so what was told of the first one is void at once ([`waiting`]).
 async fn patient(app: &App, api: Api, mut exchange: Exchange) -> Result<Message> {
     let began = Instant::now();
     let arrived = Rc::new(Cell::new(false));
@@ -741,6 +749,12 @@ async fn patient(app: &App, api: Api, mut exchange: Exchange) -> Result<Message>
     exchange.on_text = Rc::new(move |text| {
         seen.set(true);
         on_text(text);
+    });
+    let thought = Rc::new(Cell::new(false));
+    let (seen, on_thought) = (thought.clone(), exchange.on_thought.clone());
+    exchange.on_thought = Rc::new(move |text| {
+        seen.set(true);
+        on_thought(text);
     });
     let mut tries = 0;
     loop {
@@ -752,7 +766,7 @@ async fn patient(app: &App, api: Api, mut exchange: Exchange) -> Result<Message>
             return Err(error);
         }
         tries += 1;
-        if tries == 2 {
+        if thought.take() || tries == 2 {
             waiting(app, &error)?;
         }
         let wait = pace(app, tries, began.elapsed());
@@ -776,7 +790,13 @@ pub async fn complete(app: &App, messages: Messages, on_text: Option<TextSink>, 
         messages,
         tools,
         on_text,
+        on_thought: None,
     };
+    complete_with(app, args).await
+}
+
+/// The same, for who also wants to know what the model thinks.
+pub async fn complete_with(app: &App, args: Complete) -> Result<Message> {
     COMPLETE.call(app, args, |app, args| Box::pin(answer(app, args))).await
 }
 
@@ -808,6 +828,7 @@ async fn answer(app: &App, args: Complete) -> Result<Message> {
             failure.keep(ui::write_with(&app, piece));
         })
     });
+    let on_thought = args.on_thought.unwrap_or_else(|| Rc::new(|_| {}));
     let pair = (provider.name.clone(), model.clone());
     let as_text = caps.tools == Some(false) && !args.tools.is_empty()
         || config::load(app)?.get("tools").and_then(Value::as_str) == Some("text")
@@ -819,6 +840,7 @@ async fn answer(app: &App, args: Complete) -> Result<Message> {
             messages: args.messages.clone(),
             tools: args.tools.clone(),
             on_text: on_text.clone(),
+            on_thought: on_thought.clone(),
         };
         response_state(app).status.set(None); // what an earlier request was answered is not this one's
         match patient(app, api, exchange).await {
@@ -851,6 +873,7 @@ async fn answer(app: &App, args: Complete) -> Result<Message> {
         messages: Rc::new(RefCell::new(plain)),
         tools: Vec::new(),
         on_text: receive,
+        on_thought,
     };
     let reply = patient(app, api, exchange).await?;
     failure.check()?;

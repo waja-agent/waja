@@ -103,3 +103,10 @@
 {"turn":{"why":"compact"}}
 {"compaction":{"state":"unchanged"}}
 {"done":{}}
+{"turn":{"why":"message"}}
+{"thinking":{"text":"**Look at the folder**\n\nThe user wants"}}
+{"thinking":{"text":" the newest file."}}
+{"delta":{"text":"notes.txt"}}
+{"usage":{}}
+{"assistant":{"text":"notes.txt"}}
+{"done":{}}

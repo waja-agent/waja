@@ -112,6 +112,9 @@
         { "required": ["turn"], "properties": { "turn": {
           "type": "object", "required": ["why"],
           "properties": { "why": { "$ref": "#/$defs/why" } } } } },
+        { "required": ["thinking"], "properties": { "thinking": {
+          "description": "A piece of what the model thinks before it answers or calls a tool, where the provider tells it. It is never part of an answer. The thought is over when anything else of the turn comes.",
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["delta"], "properties": { "delta": {
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["assistant"], "properties": { "assistant": {
@@ -182,7 +185,7 @@
           "description": "A model context summary is being prepared. Completed means the new context is ready. Failed leaves the previous context intact.",
           "type":"object","required":["state"],"properties":{"state":{"enum":["running","completed","failed","unchanged"]}} } } },
         { "required": ["waiting"], "properties": { "waiting": {
-          "description": "The provider cannot be reached or is overloaded; text says why. Waja goes on trying until the provider answers or the turn is stopped. The next delta, assistant, usage, step, done or error means that the waiting is over. Every delta that came before waiting with no usage behind it belongs to a reply that broke off: it is void, with the assistant that repeats it, and the reply comes again from its start.",
+          "description": "The provider cannot be reached or is overloaded; text says why. Waja goes on trying until the provider answers or the turn is stopped. The next delta, assistant, usage, step, done or error means that the waiting is over. Every thinking and delta that came before waiting with no usage behind it belongs to a reply that broke off: it is void, with the assistant that repeats it, and the reply comes again from its start.",
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["reply"], "properties": { "reply": {
           "type": "object", "required": ["id", "output", "code"],
@@ -247,6 +250,9 @@
         { "required": ["compacted"], "properties": { "compacted": { "type": "object", "description":"A context summary was saved here. The transcript remains complete.",
           "properties":{"manual":{"type":"boolean"},"samples":{"type":"array","items":{"$ref":"#/$defs/sample"}}} } } },
         { "required": ["user"], "properties": { "user": {
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+        { "required": ["thought"], "properties": { "thought": {
+          "description": "What the model thought before the assistant or the step behind it, where the provider told it.",
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["assistant"], "properties": { "assistant": {
           "type": "object", "required": ["text"], "properties": {

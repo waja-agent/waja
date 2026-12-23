@@ -834,12 +834,16 @@ impl Chat {
                 return new;
             }
             FromWaja::Turn { why } => self.begin(why, way),
+            FromWaja::Thinking { text } => {
+                self.model_has_it();
+                self.items.think(&text, way.now);
+            }
             FromWaja::Delta { text } => {
-                self.answers();
+                self.answers(way.now);
                 self.items.piece(&text);
             }
             FromWaja::Assistant { text } => {
-                self.answers();
+                self.answers(way.now);
                 if self.reading {
                     self.read_back = Some(text.clone());
                 }
@@ -853,7 +857,7 @@ impl Chat {
                         return false;
                     }
                 }
-                self.answers();
+                self.answers(way.now);
                 self.items.count();
             }
             FromWaja::Agent(event) => {
@@ -865,7 +869,7 @@ impl Chat {
                 // A spoken task reads back only the final answer.
                 self.read_back = None;
                 self.swarm.finish(&step, way.now);
-                self.answers();
+                self.answers(way.now);
                 self.left |= step.state == StepState::Open;
                 let begins = self.items.step(step);
                 let running = self.items.running().unwrap_or_default();
@@ -877,7 +881,7 @@ impl Chat {
             FromWaja::Browser { id, .. } => self.browser = Some(id),
             FromWaja::Choice { id, prompt } => {
                 if matches!(self.work, Work::Busy { .. }) {
-                    self.answers();
+                    self.answers(way.now);
                     self.choice = Some(PendingChoice {
                         id: way.number(),
                         wire: id,
@@ -890,7 +894,7 @@ impl Chat {
                 self.choice.take_if(|q| q.wire == id);
             }
             FromWaja::Ask(what) => {
-                self.answers();
+                self.answers(way.now);
                 self.asks.push(Ask {
                     id: way.number(),
                     what,
@@ -902,7 +906,7 @@ impl Chat {
             FromWaja::Compaction(status) => {
                 use protocol::Compaction;
                 if matches!(self.work, Work::Busy { .. }) && status != Compaction::Unknown {
-                    self.answers();
+                    self.answers(way.now);
                     if status == Compaction::Completed {
                         self.items.compacted(self.manual_compaction);
                     } else if status == Compaction::Unchanged {
@@ -912,7 +916,7 @@ impl Chat {
                 }
             }
             FromWaja::Waiting { text } => {
-                self.answers();
+                self.answers(way.now);
                 self.items.take_back();
                 if let Work::Busy { waiting, .. } = &mut self.work {
                     *waiting = Some(text);
@@ -1033,7 +1037,7 @@ impl Chat {
         self.choice = None;
         self.compacting = false;
         self.manual_compaction = false;
-        self.items.rest(interrupted);
+        self.items.rest(interrupted, now);
     }
 
     /// The user ends the turn that runs. One that has ended before stays.
@@ -1041,8 +1045,14 @@ impl Chat {
         self.turn.take_if(|turn| turn.ended.is_none());
     }
 
+    /// The model said or did something, so it thinks no more.
+    fn answers(&mut self, now: f64) {
+        self.model_has_it();
+        self.items.thought_ends(now);
+    }
+
     /// The model was asked: it has what the turn took. And the provider is not waited for.
-    fn answers(&mut self) {
+    fn model_has_it(&mut self) {
         self.past.settles();
         if let Work::Busy { waiting, .. } = &mut self.work {
             *waiting = None;
@@ -1125,7 +1135,12 @@ impl Chat {
             let last = told.items.last();
             self.broken = matches!(
                 last,
-                Some(protocol::Item::User { .. } | protocol::Item::Step { .. } | protocol::Item::Compacted)
+                Some(
+                    protocol::Item::User { .. }
+                        | protocol::Item::Thought { .. }
+                        | protocol::Item::Step { .. }
+                        | protocol::Item::Compacted
+                )
             );
             let waiting = self.waiting.iter().filter_map(|p| match &p.message {
                 ToWaja::Message { id, .. } => Some(*id),

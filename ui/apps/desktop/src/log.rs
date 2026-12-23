@@ -62,7 +62,7 @@ fn incoming(what: &Incoming) -> Option<&'static str> {
         return Some("incoming gone");
     };
     Some(match message {
-        FromWaja::Delta { .. } => return None,
+        FromWaja::Thinking { .. } | FromWaja::Delta { .. } => return None,
         FromWaja::Session { .. } => "incoming session",
         FromWaja::Turn { .. } => "incoming turn",
         FromWaja::Assistant { .. } => "incoming assistant",

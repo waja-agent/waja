@@ -376,6 +376,40 @@ fn progress_and_elapsed_time_replay_once_without_relabeling_tool_calls() {
 }
 
 #[test]
+fn a_thought_stands_before_what_it_led_to() {
+    let world = World::new();
+    let thinking = |mut message: Value, thought: &str| {
+        message["_extras"] = json!({"llm.reasoning": thought});
+        message
+    };
+    let all = [
+        user("check"),
+        thinking(
+            calling("", &[("a", "terminal", json!({"command":"pwd"}))]),
+            "Where am I?",
+        ),
+        result("a", "/work"),
+        thinking(assistant("in /work"), "That is it."),
+        user("and now?"),
+        thinking(assistant("still there"), ""),
+    ];
+    save_chat(&world, "thoughts", json!({}), &["check"], Some(&all), 1_700_000_000);
+    let thought = |text: &str| Item::Thought { text: text.into() };
+    assert_eq!(
+        items(&query(&world, "chat thoughts")),
+        [
+            said_user("check"),
+            thought("Where am I?"),
+            step("terminal", "pwd", "/work"),
+            thought("That is it."),
+            said_assistant("in /work"),
+            said_user("and now?"),
+            said_assistant("still there"),
+        ]
+    );
+}
+
+#[test]
 fn terminal_waits_keep_their_results_without_repeating_progress() {
     let world = World::new();
     let messages = [

@@ -449,6 +449,15 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
         }
         Ok(())
     });
+    // What the model thinks has a message of its own, so no front end takes it for an answer.
+    setup.after(&agent::THINK, 0, |app, call| {
+        if call.error.is_none() {
+            tell(app, || FromWaja::Thinking {
+                text: call.args.clone(),
+            });
+        }
+        Ok(())
+    });
     setup.after(&agent::STREAM, 0, |app, call| {
         if call.error.is_none() {
             tell(app, || FromWaja::Delta {

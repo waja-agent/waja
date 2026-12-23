@@ -2600,6 +2600,8 @@ fn nothing_is_cut_at_360_points() {
                 let scrolls = all
                     .iter()
                     .any(|o| o.scroll_axes[0] && e.path.starts_with(&format!("{}/", o.path)));
+                // the light comes from beside its words, and is cut to them
+                let scrolls = scrolls || e.path.contains("/light/");
                 assert!(
                     x >= -0.5 && x + w <= width + 0.5 || scrolls || w == 0.0,
                     "{name} at {width}: {} {:?} {:?}",
@@ -3099,6 +3101,79 @@ fn a_folder_that_is_chosen_too_late_changes_nothing() {
         assert!(w.did().is_empty());
         assert!(w.says_it(words::FOLDER_TOO_LATE), "{there}: {:?}", w.texts());
     }
+}
+
+const THOUGHT: &str = r#"{"thinking":{"text":"**Look at the files**\n\nThere may be *two*."}}"#;
+
+#[test]
+fn a_thought_has_a_line_that_opens_it() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, THOUGHT);
+    assert!(w.has_button("กำลังคิด Look at the files"), "{:?}", w.texts());
+    assert!(!w.says_it("There may be"), "it is folded");
+    assert!(!w.says_it(words::THINKS), "one line says that it thinks");
+    w.button("กำลังคิด Look at the files");
+    w.settle();
+    assert!(w.says_it("There may be"), "it can be read while it comes");
+    w.button("กำลังคิด");
+    w.settle();
+    w.says(slot, &answer("Two files."));
+    assert!(w.has_button("คิดแล้ว Look at the files"), "{:?}", w.texts());
+    assert!(!w.says_it("กำลังคิด"));
+    w.says(slot, DONE);
+    w.button("คิดแล้ว Look at the files");
+    w.settle();
+    assert!(w.says_it("There may be") && w.says_it("Two files."));
+}
+
+/// A thought between two steps is part of what was done, and never of what the group says of itself.
+#[test]
+fn a_thought_between_steps_goes_into_their_group() {
+    let (mut w, slot) = Window::working();
+    let step = |id: u64| {
+        format!(
+            "{{\"step\":{{\"id\":{id},\"state\":\"running\",\"tool\":\"terminal\",\"text\":\"./go {id}\"}}}}\n\
+             {{\"step\":{{\"id\":{id},\"state\":\"ok\",\"output\":\"\"}}}}"
+        )
+    };
+    w.says(slot, &step(1));
+    w.says(slot, THOUGHT);
+    assert!(w.has_button("กำลังคิด Look at the files"), "the latest one stands alone");
+    w.says(slot, &step(2));
+    assert!(!w.has_button("คิดแล้ว Look at the files"), "{:?}", w.texts());
+    w.unfold(2);
+    w.settle();
+    assert!(w.has_button("คิดแล้ว Look at the files"), "{:?}", w.texts());
+    w.button("คิดแล้ว Look at the files");
+    w.settle();
+    assert!(w.says_it("There may be"));
+}
+
+/// The light goes over the words only while something is done, and never where less motion is wanted.
+#[test]
+fn words_are_in_the_light_while_it_works() {
+    let lights = |w: &Window| w.all().iter().filter(|e| e.key.as_deref() == Some("light")).count();
+    let (mut w, slot) = Window::working();
+    w.settle();
+    assert_eq!(lights(&w), 1, "the line at the end");
+    w.says(slot, THOUGHT);
+    assert_eq!(lights(&w), 1, "the thought in its place");
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"./go"}}"#,
+    );
+    assert_eq!(lights(&w), 2, "the group and the line at the end");
+    w.rt.set_system_reduced_motion(true);
+    w.settle();
+    assert_eq!(lights(&w), 0);
+    w.rt.set_system_reduced_motion(false);
+    w.settle();
+    assert_eq!(lights(&w), 2);
+    w.says(slot, r#"{"step":{"id":1,"state":"ok","output":""}}"#);
+    w.says(slot, &answer("Done."));
+    w.says(slot, DONE);
+    assert_eq!(lights(&w), 0);
+    assert!(w.rt.rests(), "nothing moves once it is done");
 }
 
 /// Whatever is shown: when nobody does anything the window asks for no frame and no wake, so it costs

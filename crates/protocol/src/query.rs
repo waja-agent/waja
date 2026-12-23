@@ -54,6 +54,10 @@ pub enum Item {
     User {
         text: String,
     },
+    /// What the model thought before what follows, where the provider tells it.
+    Thought {
+        text: String,
+    },
     Assistant {
         text: String,
         worked_ms: Option<u64>,
@@ -107,7 +111,7 @@ pub struct FolderItem {
 }
 
 const KINDS: &[&str] = &["chats", "chat", "models", "providers", "setup", "folder", "ok"];
-const ITEM_KINDS: &[&str] = &["user", "assistant", "step", "compacted"];
+const ITEM_KINDS: &[&str] = &["user", "thought", "assistant", "step", "compacted"];
 
 // ---- reading ----
 
@@ -169,6 +173,9 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
         },
         "compacted" => Item::Compacted,
         "user" => Item::User {
+            text: text(kind, o, "text")?,
+        },
+        "thought" => Item::Thought {
             text: text(kind, o, "text")?,
         },
         "assistant" => Item::Assistant {
@@ -299,6 +306,7 @@ fn item_value(item: &Item) -> Value {
             ("compacted", body)
         }
         Item::User { text } => ("user", row(&[("text", text.as_str().into())])),
+        Item::Thought { text } => ("thought", row(&[("text", text.as_str().into())])),
         Item::Assistant {
             text,
             worked_ms,

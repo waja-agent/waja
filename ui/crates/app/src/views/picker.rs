@@ -77,7 +77,7 @@ pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
         .tab_always(true)
         .h(32.)
         .min_w(45.)
-        .max_w((width - 365.).clamp(64., 210.))
+        .max_w((width - 365.).clamp(72., 210.))
         .px(8.)
         .gap(4.)
         .radius(crate::look::radius::CONTROL)

@@ -525,7 +525,8 @@ fn looked_at(command: &str) -> (String, Vec<(usize, usize)>, usize) {
                     let drawn = shape(&alone);
                     drawn.is_some() && differ(*a_box.get_or_insert_with(|| boxed("")), drawn)
                 }
-            };
+            }
+            && (!mark && !leans(c) || differ(shape(&format!("{before}{NO_MARK}")), shape(&with)));
         if !drawn {
             let start = shown.len();
             shown.extend(c.escape_default());
@@ -565,6 +566,17 @@ fn shape(text: &str) -> Option<[f32; 4]> {
 
 /// No font has this one: Unicode promises that it never becomes a letter.
 const NO_LETTER: &str = "\u{10ffff}";
+
+/// A number of the Mende script, which stands on the letter before it. No font has it together with a
+/// letter of another script, so there it is a box on that letter. So is every other mark or vowel that
+/// the font of the letter lacks, and then nobody could tell them apart.
+const NO_MARK: char = '\u{1e8d0}';
+
+/// The scripts of India and of what lies around it, Thai too: only they have vowels that are letters for
+/// Unicode, take room, and still belong to the letter before them.
+fn leans(c: char) -> bool {
+    matches!(c, '\u{900}'..='\u{109f}' | '\u{1700}'..='\u{1cff}' | '\u{a800}'..='\u{abff}' | '\u{11000}'..='\u{16fff}')
+}
 
 /// What is drawn for a letter that no font has, behind `before`. On Linux that is a box, the same one
 /// for all of them, so nobody could tell them apart. A vowel of India behind a Latin letter is one too,

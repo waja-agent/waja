@@ -61,6 +61,7 @@ pub const KEEP: Point<Message, ()> = Point::new("extensions.agent.keep");
 pub const RESTART: Point<Vec<Message>, ()> = Point::new("extensions.agent.restart");
 pub const STATE: Point<String, ()> = Point::new("extensions.agent.state");
 pub const STREAM: Point<String, ()> = Point::new("extensions.agent.stream");
+pub const THINK: Point<String, ()> = Point::new("extensions.agent.think");
 pub const SAY: Point<String, ()> = Point::new("extensions.agent.say");
 pub const COUNT: Point<Settings, ()> = Point::new("extensions.agent.count");
 pub const MORE: AsyncPoint<bool, Vec<String>> = AsyncPoint::new("extensions.agent.more");
@@ -372,6 +373,11 @@ pub fn stream(app: &App, text: &str) -> Result<()> {
     STREAM.call(app, text.to_string(), |_, _| Ok(()))
 }
 
+/// A piece of what the model thinks arrived.
+pub fn think(app: &App, text: &str) -> Result<()> {
+    THINK.call(app, text.to_string(), |_, _| Ok(()))
+}
+
 /// A reply of the model is over: its text, or of one that broke off what came of it.
 pub fn say(app: &App, text: &str) -> Result<()> {
     SAY.call(app, text.to_string(), |_, _| Ok(()))
@@ -559,10 +565,21 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
                 failure.keep(stream(&app, text));
             })
         };
+        // A thought is told as one, also that of a goal: nobody takes it for the answer.
+        let thoughts: TextSink = {
+            let (app, failure) = (app.rc(), failure.clone());
+            Rc::new(move |text: &str| failure.keep(think(&app, text)))
+        };
         let (prompt, omitted) = budget.project(app, &schemas, &guidance, reminder.as_deref(), false);
         inspect::remember(app, &budget, &prompt, &schemas, omitted);
         let shape = compaction::shape(&schemas, &guidance);
-        let asked = llm::complete(app, prompt, Some(sink), schemas).await;
+        let asked = llm::Complete {
+            messages: prompt,
+            tools: schemas,
+            on_text: Some(sink),
+            on_thought: Some(thoughts),
+        };
+        let asked = llm::complete_with(app, asked).await;
         let asked = match failure.take() {
             Some(error) => Err(error),
             None => asked,

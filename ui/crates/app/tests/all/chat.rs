@@ -15,6 +15,10 @@ fn list(d: &Drive, slot: Slot) -> Vec<String> {
         Item::ManualCompacted => "manually compacted".into(),
         Item::Compacted => "compacted".into(),
         Item::User { text, .. } => format!("user {text}"),
+        Item::Thought { text, live, took } => match took {
+            Some(took) if !live => format!("thought {text} {took}"),
+            _ => format!("{} {text}", if *live { "thinks" } else { "thought" }),
+        },
         Item::Assistant { text, whole: true } => format!("whole {text}"),
         Item::Assistant { text, whole: false } => format!("piece {text}"),
         Item::Step {
@@ -174,6 +178,58 @@ fn waiting_takes_back_the_unfinished_piece() {
     }
     d.says(slot, DONE);
     assert_eq!(d.chat(slot).work, Work::Idle);
+}
+
+#[test]
+fn a_thought_is_over_when_something_else_comes() {
+    let mut d = Drive::new();
+    let slot = d.working("a1");
+    d.now = 100.0;
+    d.says(slot, r#"{"thinking":{"text":"The "}}"#);
+    d.says(slot, r#"{"thinking":{"text":"folder"}}"#);
+    assert_eq!(list(&d, slot)[1..], ["thinks The folder"]);
+    assert!(d.chat(slot).items.thinks());
+    d.now = 112.0;
+    d.says(slot, r#"{"delta":{"text":"It"}}"#);
+    assert_eq!(list(&d, slot)[1..], ["thought The folder 12", "piece It"]);
+    assert!(!d.chat(slot).items.thinks());
+    d.says(slot, r#"{"usage":{}}"#);
+    d.says(slot, r#"{"assistant":{"text":"It is"}}"#);
+    // what it thinks for the next reply is another thought
+    d.says(slot, r#"{"thinking":{"text":"And"}}"#);
+    d.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"ls"}}"#,
+    );
+    let wanted = [
+        "thought The folder 12",
+        "whole It is",
+        "thought And 0",
+        "terminal 1 Running ls:",
+    ];
+    assert_eq!(list(&d, slot)[1..], wanted);
+    d.says(slot, r#"{"step":{"id":1,"state":"ok","output":"a"}}"#);
+    // the end of the turn ends a thought too
+    d.says(slot, r#"{"thinking":{"text":"So"}}"#);
+    d.says(slot, r#"{"error":{"text":"Interrupted"}}"#);
+    assert_eq!(list(&d, slot).last().unwrap(), "thought So 0");
+}
+
+#[test]
+fn a_thought_that_broke_off_is_taken_back() {
+    let mut d = Drive::new();
+    let slot = d.working("a1");
+    d.says(slot, r#"{"thinking":{"text":"first"}}"#);
+    d.says(slot, r#"{"usage":{}}"#);
+    // the first one was counted, the second was not
+    d.says(slot, r#"{"thinking":{"text":"second"}}"#);
+    d.says(slot, r#"{"delta":{"text":"so"}}"#);
+    d.send(From::Window, "hurry");
+    d.says(slot, r#"{"waiting":{"text":"busy"}}"#);
+    assert_eq!(list(&d, slot)[1..], ["thought first 0", "user hurry"]);
+    d.says(slot, r#"{"thinking":{"text":"again"}}"#);
+    assert_eq!(list(&d, slot)[1..], ["thought first 0", "user hurry", "thinks again"]);
+    assert!(matches!(&d.chat(slot).work, Work::Busy { waiting: None, .. }));
 }
 
 #[test]

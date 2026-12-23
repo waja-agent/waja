@@ -79,6 +79,8 @@ licenses="$app/Contents/Resources/Licenses"
 mkdir -p "$licenses"
 cp "$root/LICENSE" "$licenses/Waja.txt"
 cp crates/app/assets/OFL.txt "$licenses/Anuphan.txt"
+cp crates/app/assets/Inter-OFL.txt "$licenses/Inter.txt"
+cp crates/app/assets/OpenMono-OFL.txt "$licenses/OpenMono.txt"
 cp crates/speech/THIRD-PARTY-NOTICES.txt "$licenses/Speech.txt"
 python3 scripts/notices.py "$licenses/Rust.txt"
 

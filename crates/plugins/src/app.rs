@@ -212,6 +212,12 @@ fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
                 }
             }
             "assistant" => {
+                let thought = message
+                    .get("_extras")
+                    .and_then(|extras| extras["llm.reasoning"].as_str());
+                if let Some(text) = thought.filter(|text| !text.is_empty()) {
+                    found.push(Item::Thought { text: text.to_string() });
+                }
                 let said = message.get("content").and_then(Value::as_str).unwrap_or_default();
                 if !said.is_empty() {
                     let stats = times

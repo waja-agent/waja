@@ -4,6 +4,8 @@ mod activity;
 mod label;
 mod media;
 mod rhythm;
+mod shimmer;
+mod thought;
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -65,6 +67,11 @@ enum Row {
     },
     Note(usize),
     Step(usize),
+    /// What the model thought, by itself or in an open group of steps.
+    Thought {
+        n: usize,
+        inner: bool,
+    },
     Working,
     /// Whether to use the files of a project.
     Trust,
@@ -115,6 +122,11 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
             ),
             Item::User { .. } => add(format!("user-{number}"), Row::User(n)),
             Item::Assistant { .. } => add(format!("answer-{number}"), Row::Answer(n)),
+            Item::Thought { text, live, .. } => {
+                if *live || !text.trim().is_empty() {
+                    add(format!("thought-{number}"), Row::Thought { n, inner: false });
+                }
+            }
             Item::Step { .. } => {
                 let limit = if n < activity_end { activity_end } else { items.len() };
                 let steps = n..activity::group_end(items, n, limit);
@@ -129,10 +141,11 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
                 if open {
                     for i in steps {
                         let number = items.number(i);
-                        if matches!(&items[i], Item::Step { .. }) {
-                            add(format!("step-{number}"), Row::Step(i));
-                        } else {
-                            add(format!("note-{number}"), Row::Note(i));
+                        match &items[i] {
+                            Item::Step { .. } => add(format!("step-{number}"), Row::Step(i)),
+                            Item::Thought { text, .. } if text.trim().is_empty() => {}
+                            Item::Thought { .. } => add(format!("inner-{number}"), Row::Thought { n: i, inner: true }),
+                            _ => add(format!("note-{number}"), Row::Note(i)),
                         }
                     }
                 }
@@ -168,8 +181,8 @@ fn kind(chat: &Chat, row: &Row) -> rhythm::Kind {
         Row::Answer(n) => Kind::Words {
             used: chat.items.usage.contains_key(&chat.items.number(*n)),
         },
-        Row::Activity { .. } | Row::Steps { .. } => Kind::Line,
-        Row::Note(_) | Row::Step(_) => Kind::Inside,
+        Row::Activity { .. } | Row::Steps { .. } | Row::Thought { inner: false, .. } => Kind::Line,
+        Row::Note(_) | Row::Step(_) | Row::Thought { inner: true, .. } => Kind::Inside,
         Row::Working if !chat.compacting => Kind::Line,
         Row::Working | Row::Compacted { .. } => Kind::Event,
         Row::Trust | Row::Question(_) | Row::End => Kind::Card,
@@ -277,6 +290,7 @@ fn deepest(wide: f32) -> usize {
 fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: bool) -> Option<El> {
     let deepest = deepest(wide);
     let on = &look.window;
+    let still = s.reduced.get();
     Some(match &line.row {
         Row::User(n) => user(s, on, chat, *n, wide)?,
         Row::Answer(n) => match chat.items.get(*n)? {
@@ -314,9 +328,21 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
         }
         Row::Steps { steps, first, open } => {
             let steps = chat.items.get(steps.clone())?;
-            activity::fold(on, chat, *first, steps, *open, touch)
+            // the arrow stands behind it
+            let light = (!still).then_some(wide - 20.0);
+            activity::fold(on, chat, *first, steps, *open, touch, light)
         }
         Row::Step(n) => step(s, on, &line.key, chat, *n, touch)?,
+        Row::Thought { n, inner } => {
+            let how = thought::How {
+                inner: *inner,
+                wide,
+                deep: deepest,
+                touch,
+                still,
+            };
+            thought::thought(s, on, &line.key, chat, *n, how)?
+        }
         Row::Note(n) => {
             let Item::Assistant { text, .. } = chat.items.get(*n)? else {
                 return None;
@@ -329,7 +355,7 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
         Row::Working if chat.compacting && matches!(chat.work, Work::Busy { waiting: None, .. }) => {
             compaction(on, true, false)
         }
-        Row::Working => working(chat, on, s.elapsed),
+        Row::Working => working(chat, on, s.elapsed, wide, still),
         Row::Trust => chat::trust(s, look, chat),
         Row::Question(ask) => asks(
             s,
@@ -387,7 +413,11 @@ fn compaction(on: &Ground, running: bool, manual: bool) -> El {
         )
 }
 
-fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>) -> El {
+/// What it does now, for how long, and the way to something else meanwhile. A thought says so itself, in
+/// the line above.
+fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>, wide: f32, still: bool) -> El {
+    /// For the time and the button.
+    const BEHIND: f32 = 230.0;
     let lang = on.lang;
     let slot = chat.slot;
     let waits = matches!(&chat.work, Work::Busy { waiting: Some(_), .. });
@@ -463,16 +493,23 @@ fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>) -> El {
             .child(small(label, on.mute))
             .child(rune::icon(if team { &super::dashboard::ICON } else { &icons::GROW }, 14.).color(on.mute))
     });
-    let doing = small(parts::honest(&status.chars().take(400).collect::<String>()), on.mute).shrink();
+    let status = parts::honest(&status.chars().take(400).collect::<String>());
+    let asks = card::waits(chat);
+    let doing = if waits {
+        small(status, on.mute).shrink().max_lines(3)
+    } else {
+        shimmer::words(on, status, look::SMALL, wide - BEHIND, still || asks)
+    };
+    let doing = (waits || asks || team || !chat.items.thinks()).then_some(doing);
     let duration = elapsed
-        .filter(|secs| *secs >= 1 && !waits && !card::waits(chat))
+        .filter(|secs| *secs >= 1 && !waits && !asks)
         .map(|secs| small(format!("{}:{:02}", secs / 60, secs % 60), on.mute));
     row()
         .w_full()
         .gap(10.)
         .items_center()
         .min_h(32.)
-        .child(if waits { doing.max_lines(3) } else { doing.truncate() })
+        .children(doing)
         .children(duration)
         .children(action)
 }
@@ -576,44 +613,47 @@ fn user(s: &Screen, on: &Ground, chat: &Chat, index: usize, wide: f32) -> Option
     Some(row().w_full().justify_end().child(said))
 }
 
+/// What the model wrote, while it `comes` or whole. An app that is `native` shows by itself where a link
+/// leads.
+fn said(says: &str, comes: bool, native: bool, style: &rune_kit::MarkdownStyle) -> El {
+    let says = Markdown::new(says)
+        .key("said")
+        .streaming(comes)
+        .streaming_motion(false)
+        .windowed(true)
+        .selectable(true)
+        .wrap_anywhere(true)
+        .wrap_code(true)
+        .scroll_wide(true)
+        .html_as_text(true)
+        .missing_image(MissingImage::AltText)
+        .tasks_read_only()
+        .link_targets(link::opens)
+        .link_help(move |url| (!native || url.starts_with("mailto:")).then(|| link::tip(url)))
+        .on_link_hover(|s: &mut Screen, url, _, _| {
+            if let Some(host) = &mut s.host {
+                host.hover_link(
+                    url.filter(|u| link::opens(u) && (u.starts_with("https://") || u.starts_with("http://"))),
+                );
+            }
+        })
+        .on_link_hover_key(0)
+        .link_help_key(0)
+        .link_menu(false)
+        .on_link_tx(|s: &mut Screen, url, tx| s.open_link(url, tx))
+        .render(style);
+    col().w_full().max_w(ANSWER).child(says)
+}
+
 /// Resolve project assets locally. Remote images never trigger a background request.
 fn answer(s: &Screen, chat: &Chat, number: u64, on: &Ground, key: &str, says: &str, comes: bool) -> El {
     let assets = media::assets(s, on, &chat.cwd, says);
     let gallery = media::gallery(s, on, chat, number, &assets);
     let native = s.studio.embedded;
-    let render = || {
-        let says = Markdown::new(says)
-            .key("said")
-            .streaming(comes)
-            .streaming_motion(false)
-            .windowed(true)
-            .selectable(true)
-            .wrap_anywhere(true)
-            .wrap_code(true)
-            .scroll_wide(true)
-            .html_as_text(true)
-            .missing_image(MissingImage::AltText)
-            .tasks_read_only()
-            .link_targets(link::opens)
-            .link_help(move |url| (!native || url.starts_with("mailto:")).then(|| link::tip(url)))
-            .on_link_hover(|s: &mut Screen, url, _, _| {
-                if let Some(host) = &mut s.host {
-                    host.hover_link(
-                        url.filter(|u| link::opens(u) && (u.starts_with("https://") || u.starts_with("http://"))),
-                    );
-                }
-            })
-            .on_link_hover_key(0)
-            .link_help_key(0)
-            .link_menu(false)
-            .on_link_tx(|s: &mut Screen, url, tx| s.open_link(url, tx))
-            .render(&on.markdown);
-        col().w_full().max_w(ANSWER).child(says)
-    };
     let content = memo(
         key.to_string(),
         (says, comes, native, on.ink, rune::text::font_epoch()),
-        render,
+        || said(says, comes, native, &on.markdown),
     );
     if assets.pictures.is_empty() && assets.cards.is_empty() {
         return content;
@@ -647,7 +687,9 @@ fn waits(chat: &Chat, step: &Item) -> bool {
 }
 
 fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, touch: bool) -> Option<El> {
+    const NAME: f32 = 200.0;
     let lang = on.lang;
+    let still = s.reduced.get();
     let item = chat.items.get(index)?;
     let id = (chat.slot, chat.items.number(index));
     let open = s.open_steps.contains(&id);
@@ -672,7 +714,7 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, touch: bo
         output,
         &less,
         tool,
-        (*state as u8, waits, id, open, touch),
+        (*state as u8, waits, id, open, touch, still),
         took.map(f64::to_bits),
         colours,
     );
@@ -734,7 +776,11 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, touch: bo
                     s.open_steps.insert(id);
                 }
             })
-            .child(small(name, on.mute).truncate().max_w(200.))
+            .child(if *state == StepState::Running && !waits {
+                shimmer::words(on, name, look::SMALL, NAME, still).max_w(NAME)
+            } else {
+                small(name, on.mute).truncate().max_w(NAME)
+            })
             .children((!open).then(|| rune::text(first).font(look::CODE).color(on.ink).shrink().truncate()))
             .children(mark)
             .children(took.map(|took| small(took, on.mute)))

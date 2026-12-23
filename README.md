@@ -113,6 +113,8 @@ Run `ui/scripts/control-test.sh` on Apple silicon for the offline controller tes
 
 During multistep tasks the chat groups [live commands](ui/shots/window-progress-dark.png) into expandable rows. The initial update stays visible. During longer runs the next update after eight commands can start a new group. Waiting for a shell result does not count as another command. Expand the row to read intervening notes, commands, output and status.
 
+A [**Thought**](ui/shots/window-thinks-dark.png) row shows where the model reasoned before it answered or used a tool, with the latest heading of that reasoning beside it. Click it to read the text. It appears only when the provider sends its reasoning. Waja saves that text with the chat, as it did before, and never puts it into an answer, the log or a paired phone. The words of whatever is running shimmer until it ends. Turn on **Reduce Motion** in macOS to keep them still.
+
 **Stop** marks interrupted steps as **Stopped** and keeps any output already received. **Continue** resumes the conversation. A command that returned an error still shows **Failed**.
 
 When the agent finishes, [**Worked for …**](ui/shots/window-recap-dark.png) folds the activity above the final answer. Click it to [review the steps](ui/shots/window-log-dark.png). If you scrolled up to read, the activity stays open. Older conversations without timing data show **Work details**.

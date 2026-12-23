@@ -17,6 +17,9 @@ pub const TITLE_EMPTY: &str = "ชื่อแชทว่างไม่ได�
 // What works, and how long.
 pub const STARTS: &str = "กำลังเริ่ม";
 pub const THINKS: &str = "รอคำตอบจากโมเดล";
+/// While the model tells what it thinks, and once it has.
+pub const THINKING: &str = "กำลังคิด";
+pub const THOUGHT: &str = "คิดแล้ว";
 pub const STOPS: &str = "กำลังหยุด";
 /// In front of the reason that `waja` gives.
 pub const PROVIDER_WAITS: &str = "กำลังลองติดต่อผู้ให้บริการใหม่:";

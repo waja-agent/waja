@@ -35,6 +35,8 @@ impl Language {
             words::TITLE_EMPTY => "Enter a chat title",
             words::STARTS => "Starting",
             words::THINKS => "Waiting for the model",
+            words::THINKING => "Thinking",
+            words::THOUGHT => "Thought",
             words::STOPS => "Stopping",
             words::PROVIDER_WAITS => "Reconnecting to provider",
             words::NEEDS_YOU => "Needs attention",

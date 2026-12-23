@@ -10,7 +10,7 @@ use futures_util::future::LocalBoxFuture;
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, timeout};
 use waja_ai::Transport;
-use waja_ai_replay::{CassetteTransport, Reply, chat_text, chat_tool_calls, script, status};
+use waja_ai_replay::{CassetteTransport, Reply, chat_text, chat_tool_calls, script, sse, status};
 use waja_core::app::Source;
 use waja_core::boot::Table;
 use waja_core::commands::{self, Command};
@@ -1694,6 +1694,52 @@ fn a_reply_that_breaks_off_comes_again_from_its_start() {
         [user("go"), ("assistant".into(), json!("so far so good")), user("on")],
         "the part is not in the conversation"
     );
+    t.model.assert_exhausted();
+}
+
+/// A reply that the model thought about in two pieces.
+fn thoughtful(text: &str) -> Reply {
+    let piece = |delta: Value, end: Value| json!({"choices": [{"index": 0, "delta": delta, "finish_reason": end}]});
+    sse(&[
+        piece(json!({"reasoning_content": "The user "}), Value::Null),
+        piece(json!({"reasoning_content": "greets"}), Value::Null),
+        piece(json!({"content": text}), json!("stop")),
+    ])
+}
+
+fn thinks(text: &str) -> FromWaja {
+    FromWaja::Thinking { text: text.into() }
+}
+
+#[test]
+fn what_the_model_thinks_is_told_apart_from_its_answer() {
+    let t = wired(vec![thoughtful("hello")]);
+    front(&t, async |wire| wire.turn("hi").await);
+    let sent = t.app.state::<Wire>().sent();
+    let wanted = [
+        turn(Why::Message),
+        thinks("The user "),
+        thinks("greets"),
+        FromWaja::Delta { text: "hello".into() },
+        FromWaja::Usage(Map::new()),
+        FromWaja::Assistant { text: "hello".into() },
+        FromWaja::Done {},
+    ];
+    assert_eq!(sent[1..], wanted);
+    t.model.assert_exhausted();
+}
+
+#[test]
+fn a_thought_that_breaks_off_is_void_and_thought_again() {
+    let mut broken = thoughtful("hello");
+    broken.cut = Some(broken.body.find("\n\n").unwrap() + 2);
+    let t = wired(vec![broken, thoughtful("hello")]);
+    front(&t, async |wire| wire.turn("hi").await);
+    let sent = t.app.state::<Wire>().sent();
+    assert_eq!(sent[2], thinks("The user "));
+    assert!(matches!(sent[3], FromWaja::Waiting { .. }), "{sent:#?}");
+    assert_eq!(sent[4..6], [thinks("The user "), thinks("greets")]);
+    assert_eq!(sent.last(), Some(&FromWaja::Done {}));
     t.model.assert_exhausted();
 }
 

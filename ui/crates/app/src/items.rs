@@ -25,6 +25,14 @@ pub enum Item {
         text: String,
         whole: bool,
     },
+    /// What it thought before it said something or used a tool.
+    Thought {
+        text: String,
+        /// Whether it still goes on.
+        live: bool,
+        /// How many seconds it took, if that is known.
+        took: Option<f64>,
+    },
     /// A step with the number its program gave it; 0 for one from before the app had the chat.
     /// Older chats may lack a recorded outcome.
     Step {
@@ -57,6 +65,9 @@ pub struct Items {
     /// The number of the next one.
     next: u64,
     reply: Reply,
+    /// The number of the thought that the reply began with, until the reply is counted, and when it
+    /// began.
+    thought: Option<(u64, f64)>,
     /// First possible item of the current turn, independent of queued input.
     start: u64,
     /// First stable item number to number of rows before the final answer and elapsed time.
@@ -167,6 +178,44 @@ impl Items {
         }
     }
 
+    /// A piece of a thought came. A reply has one thought here, also if it is told in parts.
+    pub(crate) fn think(&mut self, more: &str, now: f64) {
+        let number = self.thought.map(|(number, _)| number);
+        let at = number.and_then(|number| self.numbers.binary_search(&number).ok());
+        if let Some(Item::Thought { text, live, .. }) = at.and_then(|at| self.all.get_mut(at)) {
+            if !std::mem::replace(live, true) {
+                text.push_str(BETWEEN);
+            }
+            text.push_str(more);
+            return;
+        }
+        self.thought = Some((self.next, now));
+        self.push(Item::Thought {
+            text: more.to_string(),
+            live: true,
+            took: None,
+        });
+    }
+
+    /// Something else came, so the thought is over.
+    pub(crate) fn thought_ends(&mut self, now: f64) {
+        let Some((number, began)) = self.thought else { return };
+        let at = self.numbers.binary_search(&number).ok();
+        if let Some(Item::Thought { live, took, .. }) = at.and_then(|at| self.all.get_mut(at))
+            && std::mem::take(live)
+        {
+            *took = Some((now - began).max(0.0));
+        }
+    }
+
+    /// Whether the model thinks, and says so in a line of its own.
+    pub fn thinks(&self) -> bool {
+        let at = self
+            .thought
+            .and_then(|(number, _)| self.numbers.binary_search(&number).ok());
+        at.is_some_and(|at| matches!(self.all[at], Item::Thought { live: true, .. }))
+    }
+
     /// A piece of a reply came.
     pub(crate) fn piece(&mut self, more: &str) {
         let same = self.reply == Reply::Loose;
@@ -194,6 +243,7 @@ impl Items {
 
     /// The provider counted the reply, so it is one.
     pub(crate) fn count(&mut self) {
+        self.thought = None;
         if self.reply == Reply::Loose {
             self.reply = Reply::Counted;
         }
@@ -207,6 +257,11 @@ impl Items {
             self.remove(at);
         }
         self.reply = Reply::None;
+        if let Some((number, _)) = self.thought.take()
+            && let Ok(at) = self.numbers.binary_search(&number)
+        {
+            self.remove(at);
+        }
     }
 
     pub(crate) fn compacted(&mut self, manual: bool) {
@@ -216,6 +271,7 @@ impl Items {
 
     pub(crate) fn begin_turn(&mut self) {
         self.live.clear();
+        self.thought = None;
         self.start = self.next;
     }
 
@@ -227,10 +283,11 @@ impl Items {
         let Some(last) = self.all.iter().rposition(|item| {
             !matches!(
                 item,
-                Item::User {
-                    state: Sent::Queued | Sent::Lost,
-                    ..
-                }
+                Item::Thought { .. }
+                    | Item::User {
+                        state: Sent::Queued | Sent::Lost,
+                        ..
+                    }
             )
         }) else {
             return;
@@ -257,7 +314,7 @@ impl Items {
             match &self.all[first - 1] {
                 Item::User { .. } | Item::Compacted | Item::ManualCompacted => break,
                 Item::Step { .. } => tools = true,
-                Item::Assistant { .. } => {}
+                Item::Assistant { .. } | Item::Thought { .. } => {}
             }
             first -= 1;
         }
@@ -280,6 +337,7 @@ impl Items {
     /// it runs, and none runs beyond its turn, so it cannot be taken for one of another program.
     pub(crate) fn step(&mut self, step: protocol::Step) -> bool {
         self.reply = Reply::None;
+        self.thought = None;
         let this =
             |item: &&mut Item| matches!(item, Item::Step { id, state: StepState::Running, .. } if *id == step.id);
         match (step.state, self.all.iter_mut().rev().find(this)) {
@@ -324,8 +382,10 @@ impl Items {
 
     /// Only an acknowledged interruption can stop unfinished steps. A lost
     /// connection leaves their outcomes unknown. Explicit results always win.
-    pub(crate) fn rest(&mut self, interrupted: bool) {
+    pub(crate) fn rest(&mut self, interrupted: bool, now: f64) {
         self.reply = Reply::None;
+        self.thought_ends(now);
+        self.thought = None;
         for item in &mut self.all {
             if let Item::Step { state, .. } = item
                 && *state == StepState::Running
@@ -513,6 +573,11 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             compose: Default::default(),
             text,
             state: Sent::Read,
+        },
+        protocol::Item::Thought { text } => Item::Thought {
+            text,
+            live: false,
+            took: None,
         },
         protocol::Item::Assistant { text, .. } => Item::Assistant { text, whole: true },
         protocol::Item::Step {

@@ -340,6 +340,35 @@ pub fn works(s: &mut Screen) {
     p.act(Action::Type { slot, text });
 }
 
+/// What the model thought: before it said something, between two steps, and now.
+pub fn thinks(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ทำกราฟยอดขายเดือนธันวา แล้วเทียบกับเดือนก่อน");
+    p.says(r#"{"thinking":{"text":"**ดูว่ามีไฟล์อะไรบ้าง**\n\nผู้ใช้อยากได้กราฟของเดือนธันวาเทียบกับเดือนก่อน ต้องรู้ก่อนว่าแต่ละเดือนเก็บไว้ที่ไหน\n\n- ไฟล์น่าจะอยู่ในโฟลเดอร์ `ยอดขาย`\n- เดือนก่อนคือพฤศจิกา"}}"#);
+    let said = r#"{"assistant":{"text":"จะดูก่อนว่ามีไฟล์ของเดือนไหนบ้าง"}}"#;
+    if let Ok(message) = decode_from(said) {
+        let what = Incoming::Message(message);
+        p.s.shell.on(Event::Incoming { slot: p.slot, what }, 14.);
+    }
+    p.says(
+        r#"{"usage":{}}
+           {"step":{"id":1,"state":"running","tool":"terminal","text":"ls ~/Waja/ยอดขาย"}}
+           {"step":{"id":1,"state":"ok","took":0.1,"output":"พฤศจิกา.csv\nธันวา.csv"}}
+           {"thinking":{"text":"**Compare the two files**\n\nBoth months have a file."}}
+           {"usage":{}}
+           {"step":{"id":2,"state":"running","tool":"terminal","text":"python3 sales.py --month 12"}}
+           {"step":{"id":2,"state":"ok","took":0.7,"output":"412,000"}}
+           {"thinking":{"text":"**รวมยอดของแต่ละสาขา**\n\nมีครบทั้งสองเดือนแล้ว"}}"#,
+    );
+    let chat = p.s.shell.chat(p.slot).unwrap();
+    let thought = |item: &Item| matches!(item, Item::Thought { .. });
+    let step = |item: &Item| matches!(item, Item::Step { id: 1, .. });
+    let number = |at: Option<usize>| at.map(|at| (p.slot, chat.items.number(at)));
+    p.s.open_steps.extend(number(chat.items.iter().position(thought)));
+    p.s.unfolded.extend(number(chat.items.iter().position(step)));
+    p.s.elapsed = Some(21);
+}
+
 pub fn full_access(s: &mut Screen) {
     let mut p = play(s);
     p.turn("ทำกราฟยอดขายเดือนธันวา");

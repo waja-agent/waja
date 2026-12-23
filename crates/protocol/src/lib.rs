@@ -31,6 +31,11 @@ pub enum FromWaja {
     Turn {
         why: Why,
     },
+    /// A piece of what the model thinks before it answers or calls a tool. It is never part of an
+    /// answer. The thought is over when anything else of the turn comes.
+    Thinking {
+        text: String,
+    },
     Delta {
         text: String,
     },
@@ -75,8 +80,9 @@ pub enum FromWaja {
     },
     /// The provider cannot be reached or is overloaded, and why. Waja goes on trying until it answers
     /// or the turn is stopped; what comes next of the turn means that the waiting is over. Every
-    /// `delta` that came before it with no `usage` behind it belongs to a reply that broke off: it is
-    /// void, with the `assistant` that repeats it, and the reply comes again from its start.
+    /// `thinking` and `delta` that came before it with no `usage` behind it belongs to a reply that
+    /// broke off: it is void, with the `assistant` that repeats it, and the reply comes again from its
+    /// start.
     Waiting {
         text: String,
     },
@@ -378,6 +384,7 @@ pub enum Allow {
 const FROM_KINDS: &[&str] = &[
     "session",
     "turn",
+    "thinking",
     "delta",
     "assistant",
     "step",
@@ -547,6 +554,9 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
         }
         "turn" => FromWaja::Turn {
             why: why(word(kind, o, "why")?),
+        },
+        "thinking" => FromWaja::Thinking {
+            text: text(kind, o, "text")?,
         },
         "delta" => FromWaja::Delta {
             text: text(kind, o, "text")?,
@@ -789,6 +799,10 @@ pub fn encode_from(message: &FromWaja) -> String {
         FromWaja::Turn { why } => {
             put(&mut o, "why", why_word(*why));
             "turn"
+        }
+        FromWaja::Thinking { text } => {
+            put(&mut o, "text", text.as_str());
+            "thinking"
         }
         FromWaja::Delta { text } => {
             put(&mut o, "text", text.as_str());

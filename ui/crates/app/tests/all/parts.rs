@@ -438,6 +438,16 @@ fn letters_that_take_no_room_do_not_pile_up_either() {
     assert!(shown.ends_with("\\u{e33}"), "{shown}");
     let found = read(&command("a\u{93e}a"));
     assert!(found.iter().any(|t| t == "a\\u{93e}a"), "{found:?}");
+    // A font may draw a box for them instead, and then it is the same one for all.
+    for c in ['\u{903}', '\u{940}', '\u{9be}', '\u{ac0}', '\u{bbe}'] {
+        for before in ['a', 'ก'] {
+            let found = read(&command(&format!("{before}{c}")));
+            let shown = format!("{before}{}", c.escape_default());
+            assert!(found.contains(&shown), "{found:?}");
+        }
+    }
+    let found = read(&command("\u{915}\u{93e}"));
+    assert!(found.iter().any(|t| t == "\u{915}\u{93e}"), "{found:?}");
 }
 
 /// Each of those that Unicode lets a program leave out, all in one command.
