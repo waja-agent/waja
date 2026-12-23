@@ -49,7 +49,6 @@ fn begin(s: &mut Screen, chats: Vec<ChatItem>) -> Play<'_> {
         folder: FOLDER.into(),
         compact_at: None,
         every: false,
-        without_prompts: false,
         allow_all_full_access: false,
         permissions: Default::default(),
         made: true,
@@ -404,6 +403,36 @@ pub fn edits(s: &mut Screen) {
         .extend(step(2).map(|number| (p.slot, number, "src/sales.py".to_string())));
 }
 
+/// A file that an answer named, beside the chat.
+pub fn file(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("sales.py คิดยอดรวมยังไง");
+    p.says(
+        r#"{"assistant":{"text":"`src/sales.py:4` อ่านทุกแถวของไฟล์ แล้วบวกคอลัมน์ยอดเข้าด้วยกัน"}}
+           {"done":{}}"#,
+    );
+    let path = format!("{FOLDER}/src/sales.py");
+    p.s.shows_text(&path, PROGRAM);
+}
+
+const PROGRAM: &str = "\
+import csv
+
+def total(path, month=12):
+    \"\"\"รวมยอดขายของทุกสาขา\"\"\"
+    with open(path, encoding=\"utf-8\") as file:
+        for row in csv.DictReader(file):
+            if int(row[\"เดือน\"]) == month:
+                yield row
+
+def main():
+    # แถวที่ไม่มียอดทำให้โปรแกรมหยุด
+    print(sum(int(row[\"ยอด\"]) for row in total(\"ธันวา.csv\")))
+
+if __name__ == \"__main__\":
+    main()
+";
+
 const EDITS: &str = "\
 --- a/src/sales.py
 +++ b/src/sales.py
@@ -687,7 +716,6 @@ fn set_up<'a>(s: &'a mut Screen, done: Done, models: Option<Result<&str, &str>>)
         folder: FOLDER.into(),
         compact_at: None,
         every: false,
-        without_prompts: false,
         allow_all_full_access: false,
         permissions: Default::default(),
         made: done >= Done::Folder,

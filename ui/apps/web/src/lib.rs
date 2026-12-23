@@ -43,7 +43,6 @@ pub fn screen() -> Screen {
         folder: format!("{HOME}/Waja"),
         compact_at: None,
         every: false,
-        without_prompts: false,
         allow_all_full_access: false,
         permissions: Default::default(),
         made: true, // there is no folder to make

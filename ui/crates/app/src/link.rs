@@ -9,9 +9,50 @@ use crate::views::parts;
 const LONGEST: usize = 2000;
 /// The longest name of a place. No name of a server may be longer.
 const LONGEST_PLACE: usize = 253;
+/// What stands before the path of a file, and before a name that several files have. Only Waja makes such
+/// an address, of what it has found.
+const FILE: &str = "waja-file:";
+const FILES: &str = "waja-files:";
 /// How many characters are shown behind the name of the place, at the beginning and at the end.
 const BEGINNING: usize = 100;
 const END: usize = 40;
+
+/// What a link inside the app leads to, with the line that was named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inside<'a> {
+    /// The file or folder at this whole path.
+    File(&'a str, Option<u32>),
+    /// One of the files of the project that have this name.
+    Named(&'a str, Option<u32>),
+}
+
+impl<'a> Inside<'a> {
+    /// The address of it. [`opens`] refuses it, so that no answer can write one.
+    pub fn address(self) -> String {
+        let (kind, name, line) = match self {
+            Inside::File(path, line) => (FILE, path, line),
+            Inside::Named(name, line) => (FILES, name, line),
+        };
+        let line = line.map(|line| line.to_string()).unwrap_or_default();
+        format!("{kind}{line}:{name}")
+    }
+
+    /// What an address of [`Inside::address`] leads to.
+    pub fn of(url: &'a str) -> Option<Inside<'a>> {
+        let one = url.strip_prefix(FILE);
+        let (line, name) = one.or_else(|| url.strip_prefix(FILES))?.split_once(':')?;
+        let line = line.parse().ok();
+        Some(match one {
+            Some(_) => Inside::File(name, line),
+            None => Inside::Named(name, line),
+        })
+    }
+
+    pub fn name(self) -> &'a str {
+        let (Inside::File(name, _) | Inside::Named(name, _)) = self;
+        name
+    }
+}
 
 /// Whether an address can be opened: one of the web or of mail. One that names a user before its
 /// place is refused, since `https://bank.com@evil.com` leads to `evil.com`. So is one that Rune would
@@ -69,6 +110,9 @@ fn is_server(place: &str) -> bool {
 /// where the link leads, and must not be looked for in a long address. Rune breaks a line only where a
 /// word may end, so there are such places everywhere.
 pub fn tip(url: &str) -> String {
+    if let Some(inside) = Inside::of(url) {
+        return parts::loose(&shown(inside.name()));
+    }
     let (start, end) = place(url).map_or((0, 0), |(_, place)| (place.start, place.end));
     let (place, address) = (coded(&url[start..end]), shown(url));
     let begins = url[..start].len() + place.len();

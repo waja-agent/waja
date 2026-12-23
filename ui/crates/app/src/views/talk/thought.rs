@@ -6,7 +6,7 @@
 use rune::{El, col, memo, row};
 
 use super::activity::arrow;
-use super::{Chat, Ground, Item, Screen, inside, look, parts, said, shallow, shimmer, thread};
+use super::{Chat, Ground, Item, Screen, inside, look, parts, said, shallow, shimmer, thread, written};
 use crate::words;
 
 /// From so many seconds on the line tells how long it took, also while it is folded.
@@ -105,7 +105,7 @@ pub(super) fn thought(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: us
             .children(about.map(|about| about.ml(BESIDE)))
             .children(took.map(|took| took.ml(BESIDE)))
             .child(arrow(on, open, how.touch).ml(BESIDE));
-        let body = open.then(|| said(&shallow(text, how.deep), live, native, &on.thought()));
+        let body = open.then(|| said(written(&shallow(text, how.deep), live, native), &on.thought()));
         if let Some(group) = how.inner {
             let body = body.map(|body| body.pt(8.).pb(6.));
             return inside(on, group, col().w_full().items_start().child(head).children(body));

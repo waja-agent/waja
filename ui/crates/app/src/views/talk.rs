@@ -4,10 +4,11 @@
 //! Anomaly).
 
 mod activity;
-mod diff;
+pub(super) mod diff;
 mod files;
 mod label;
 mod media;
+mod paths;
 mod question;
 mod rhythm;
 mod script;
@@ -776,13 +777,12 @@ fn user(
     Some(row().w_full().justify_end().child(said))
 }
 
-/// What the model wrote, while it `comes` or whole. An app that is `native` shows by itself where a link
-/// leads.
-fn said(says: &str, comes: bool, native: bool, style: &rune_kit::MarkdownStyle) -> El {
-    let says = written(says, comes, native).render(style);
-    col().w_full().max_w(ANSWER).child(says)
+/// What the model wrote, no wider than it can be read.
+fn said(says: Markdown, style: &rune_kit::MarkdownStyle) -> El {
+    col().w_full().max_w(ANSWER).child(says.render(style))
 }
 
+/// Markdown while it `comes` or whole. An app that is `native` shows by itself where a link leads.
 pub(super) fn written(says: &str, comes: bool, native: bool) -> Markdown {
     Markdown::new(says)
         .key("said")
@@ -797,7 +797,10 @@ pub(super) fn written(says: &str, comes: bool, native: bool) -> Markdown {
         .missing_image(MissingImage::AltText)
         .tasks_read_only()
         .link_targets(link::opens)
-        .link_help(move |url| (!native || url.starts_with("mailto:")).then(|| link::tip(url)))
+        .link_help(move |url| {
+            let own = native && !url.starts_with("mailto:") && link::Inside::of(url).is_none();
+            (!own).then(|| link::tip(url))
+        })
         .on_link_hover(|s: &mut Screen, url, _, _| {
             if let Some(host) = &mut s.host {
                 host.hover_link(
@@ -819,9 +822,24 @@ fn answer(s: &Screen, chat: &Chat, number: u64, on: &Ground, key: &str, says: &s
     let native = s.studio.embedded;
     let content = memo(
         key.to_string(),
-        (says, comes, native, on.ink, wide.to_bits(), rune::text::font_epoch()),
-        // it has to know how wide it is, for a table to break the lines of its cells and fit
-        || said(says, comes, native, &on.markdown.clone().text_width(wide.min(ANSWER))),
+        (
+            says,
+            comes,
+            native,
+            on.ink,
+            wide.to_bits(),
+            rune::text::font_epoch(),
+            &chat.cwd,
+            s.names_known,
+        ),
+        || {
+            let mut markdown = written(says, comes, native);
+            if !comes {
+                markdown = paths::linked(markdown, s, on, &chat.cwd, says);
+            }
+            // it has to know how wide it is, for a table to break the lines of its cells and fit
+            said(markdown, &on.markdown.clone().text_width(wide.min(ANSWER)))
+        },
     );
     if assets.pictures.is_empty() && assets.cards.is_empty() {
         return content;

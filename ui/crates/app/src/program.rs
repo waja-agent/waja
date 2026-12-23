@@ -237,6 +237,11 @@ impl Program {
         matches!(self, Program::Open(run) | Program::Closing(run, _) if !run.names.is_empty())
     }
 
+    /// Whether somebody gave the chat a name that is not confirmed yet, also one that waits for the end.
+    pub fn gets_name(&self) -> bool {
+        self.is_naming() || matches!(self, Program::Closing(_, after) if after.name.is_some())
+    }
+
     // ---- its beginning and its end ----
 
     /// Sends a message. Without a program one is opened as `open` says. One that closes takes

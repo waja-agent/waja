@@ -260,6 +260,11 @@ impl Ground {
         self.either(0x3250df, 0x7698fd)
     }
 
+    /// A file in an answer that a press shows.
+    pub(crate) fn path(&self) -> Color {
+        self.either(0x2c47c8, 0xc3d4fd)
+    }
+
     /// Completed permission decisions need contrast on both light and dark chat backgrounds.
     pub(crate) fn blocked(&self) -> Color {
         self.either(0x885408, 0xf2cf76)

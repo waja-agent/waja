@@ -293,22 +293,9 @@ pub const FOLDER_NOT_MADE: &str = "สร้างโฟลเดอร์ไม
 pub const FOLDER_NOT_WRITTEN: &str = "สร้างไฟล์ในโฟลเดอร์นี้ไม่ได้";
 
 pub const ASKS: &str = "การขออนุญาต";
-pub const ASKS_CHANGES: &str = "ใช้โหมดสิทธิ์ที่เลือก";
-pub const ASKS_CHANGES_MEANS: &str = "ตรวจตามโหมดที่เลือกไว้ด้านบน";
 pub const ASKS_EVERY: &str = "ถามทุกคำสั่ง";
-pub const ASKS_QUIET: &str = "ทำงานโดยไม่ถาม";
-pub const ASKS_QUIET_MEANS: &str = "ใช้สิทธิ์ตามโหมดที่เลือก ปฏิเสธขั้นตอนที่ต้องขออนุญาต แล้วทำงานส่วนอื่นต่อ";
-pub const ASKS_ALL: &str = "อนุญาตทุกคำสั่งและทุกไฟล์";
-pub const ASKS_ALL_MEANS: &str =
-    "เฉพาะ Auto และ Full access เท่านั้น เอเจนต์รันคำสั่ง อ่าน เขียน และลบไฟล์ได้ทุกที่ที่ระบบอนุญาตโดยไม่ถาม";
-pub const ASKS_FULL_ONLY: &str =
-    "เฉพาะ Full access เท่านั้น เอเจนต์รันคำสั่ง อ่าน เขียน และลบไฟล์ได้ทุกที่ที่ระบบอนุญาตโดยไม่ถาม สิทธิ์ของ Auto จะไม่เปลี่ยน";
-pub const ASKS_ALL_TITLE: &str = "อนุญาตทุกคำสั่งและทุกไฟล์ไหม";
-pub const ASKS_ALL_SCOPE: &str = "ใช้กับข้อความใหม่ในทุกแชทและเอเจนต์ย่อยจนกว่าจะปิด งานที่กำลังทำและที่เข้าคิวไว้แล้วจะใช้สิทธิ์เดิม";
-pub const ASKS_ALL_CONFIRM: &str = "อนุญาตทั้งหมด";
 pub const ASKS_QUIET_REQUIRED: &str = "การตั้งค่า permissions.denyInsteadOfPrompting กำหนดให้ปฏิเสธขั้นตอนที่ต้องขออนุญาต";
 pub const ASKS_REQUIRED: &str = "การตั้งค่า permissions.alwaysAsk กำหนดให้ถามก่อนรันคำสั่ง แม้เลือก Auto";
-pub const ASKS_EVERY_MEANS: &str = "ถามคุณก่อน แม้แต่คำสั่งที่แค่อ่าน";
 pub const ASKS_LIVE: &str = "Full access จะใช้กับงานนี้และข้อความใหม่ในทุกแชท งานอื่นที่กำลังทำอยู่จะใช้สิทธิ์เดิม";
 pub const ASKS_REVOKE: &str = "งานนี้ใช้ Full access หากเลือกโหมดอื่น งานนี้จะกลับไปใช้ Auto และข้อความใหม่จะใช้โหมดที่เลือก";
 pub const ASKS_UPDATING: &str = "กำลังเปลี่ยนสิทธิ์ของงานนี้…";

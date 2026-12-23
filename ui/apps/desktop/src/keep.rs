@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use waja_app::language::Language;
 use waja_app::shell::{Places, Settings};
 use waja_app::views::window::{ChatSort, SidebarOrder};
+use waja_protocol::PermissionMode;
 
 use crate::screen::Frame;
 
@@ -43,12 +44,24 @@ impl From<Settings> for Kept {
     }
 }
 
-// Keep the narrow grant out of the shared wire flag, even for an older app
-// reading this file. Other modes can still skip steps that need approval.
-fn normalize_grants(settings: &mut Settings) {
-    settings.allow_all_full_access &= !settings.every && settings.permissions.can_allow_all_commands();
-    if settings.every || settings.without_prompts || settings.allow_all_full_access {
-        settings.permissions.allow_all_commands = false;
+// Four modes are left to choose from, so what an earlier version kept becomes one of them. `quiet` was
+// its choice to refuse what had to be asked for. The grant stays out of the shared wire flag, even for an
+// older app reading this file.
+fn normalize_grants(settings: &mut Settings, quiet: bool) {
+    let p = &mut settings.permissions;
+    let free = !settings.every && p.can_allow_all_commands();
+    // Everything was allowed in Auto too: that is Full access now.
+    let both = std::mem::take(&mut p.allow_all_commands) && free && !quiet;
+    settings.allow_all_full_access = free && (settings.allow_all_full_access || both);
+    p.mode = match p.mode {
+        PermissionMode::Auto if both => PermissionMode::Bypass,
+        // Full access once left some steps to be asked for. The user has to agree anew to what it covers now.
+        PermissionMode::Bypass if free && !settings.allow_all_full_access => PermissionMode::Auto,
+        PermissionMode::Plan | PermissionMode::DontAsk => PermissionMode::Manual,
+        mode => mode,
+    };
+    if !p.enabled(p.mode) {
+        p.mode = PermissionMode::Manual;
     }
 }
 
@@ -71,12 +84,11 @@ pub fn read(path: &Path, folder: &str) -> Kept {
         folder: own.unwrap_or(folder).into(),
         compact_at: waja_protocol::Compose::percent(&all["compactAt"]),
         every: all["every"] == true,
-        without_prompts: all["withoutPrompts"] == true,
         allow_all_full_access: all["allowAllFullAccess"] == true,
         permissions: waja_protocol::Permissions::read(&all),
         made,
     };
-    normalize_grants(&mut settings);
+    normalize_grants(&mut settings, all["withoutPrompts"] == true);
     let order = &all["sidebarOrder"];
     let strings = |v: &Value| {
         v.as_array()
@@ -126,11 +138,10 @@ fn is_there(folder: &str) -> bool {
 /// Puts it into the file, whole or not at all. Only the user can read it.
 pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     let mut settings = kept.settings.clone();
-    normalize_grants(&mut settings);
+    normalize_grants(&mut settings, false);
     let Settings {
         folder,
         every,
-        without_prompts,
         allow_all_full_access,
         permissions,
         compact_at,
@@ -140,9 +151,6 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     let mut all = json!({ "language":language.code(), "folder": folder, "every": every, "made": made });
     if let Some(dark) = kept.dark {
         all["dark"] = json!(dark);
-    }
-    if without_prompts {
-        all["withoutPrompts"] = json!(true);
     }
     if allow_all_full_access {
         all["allowAllFullAccess"] = json!(true);

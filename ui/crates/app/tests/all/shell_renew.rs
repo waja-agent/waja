@@ -779,57 +779,55 @@ fn quitting_waits_for_what_changes_something() {
 }
 
 #[test]
-fn unrestricted_access_is_bound_to_the_message_not_the_latest_setting() {
-    for mode in [PermissionMode::Auto, PermissionMode::Bypass] {
-        let mut d = Drive::new();
-        d.act(Action::SetPermission(mode));
-        let slot = with_access(&mut d, "a1", Mode::Build);
+fn full_access_is_bound_to_the_message_not_the_latest_setting() {
+    let mut d = Drive::new();
+    let slot = with_access(&mut d, "a1", Mode::Build);
+    let sequence = [
+        (PermissionMode::Bypass, "full"),
+        (PermissionMode::Auto, "ordinary"),
+        (PermissionMode::Bypass, "full again"),
+    ];
+    for (mode, text) in sequence {
+        assert_eq!(brief(&d.act(Action::SetPermission(mode))), ["keep"]);
         assert!(!d.chat(slot).unrestricted());
-        assert_eq!(brief(&d.act(Action::AllowAllCommands)), ["keep"]);
-        assert!(!d.chat(slot).unrestricted());
-        assert!(d.send(From::Window, "unrestricted").is_empty());
-        assert_eq!(brief(&d.act(Action::SetEvery { every: false })), ["keep"]);
-        assert!(d.send(From::Window, "ordinary").is_empty());
-        for (text, all) in [("unrestricted", true), ("ordinary", false)] {
-            let effects = d.says(slot, DONE);
-            assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
-            let effects = d.gone(slot, None);
-            assert_eq!(
-                brief(&effects),
-                [format!("open a1 in {FOLDER}"), format!("message {text}")]
-            );
-            let Effect::Open { open, .. } = &effects[0] else {
-                panic!()
-            };
-            assert_eq!(open.permissions.mode, mode);
-            assert_eq!(open.permissions.unrestricted(), all);
-            assert_eq!(open.permissions.argument().contains("allowAllCommands"), all);
-            d.says(slot, TURN);
-            assert_eq!(d.chat(slot).unrestricted(), all);
-        }
+        assert!(d.send(From::Window, text).is_empty());
+    }
+    d.act(Action::SetPermission(PermissionMode::Manual));
+    for (mode, text) in sequence {
+        let all = mode == PermissionMode::Bypass;
+        let effects = d.says(slot, DONE);
+        assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
+        let effects = d.gone(slot, None);
+        assert_eq!(
+            brief(&effects),
+            [format!("open a1 in {FOLDER}"), format!("message {text}")]
+        );
+        let Effect::Open { open, .. } = &effects[0] else {
+            panic!()
+        };
+        assert_eq!(open.permissions.mode, mode);
+        assert_eq!(open.permissions.unrestricted(), all);
+        assert_eq!(open.permissions.argument().contains("allowAllCommands"), all);
+        d.says(slot, TURN);
+        assert_eq!(d.chat(slot).unrestricted(), all);
     }
 }
 
 #[test]
-fn all_commands_does_not_upgrade_restricted_modes_or_override_required_policies() {
+fn full_access_covers_everything_unless_a_policy_holds_it_back() {
     let mut d = Drive::new();
-    d.act(Action::RunWithoutPrompts);
-    d.act(Action::AllowAllCommands);
-    assert!(!d.shell.settings().without_prompts);
     for mode in PermissionMode::ALL {
         d.act(Action::SetPermission(mode));
-        let p = &d.shell.settings().permissions;
-        assert!(p.allow_all_commands);
-        assert_eq!(
-            p.unrestricted(),
-            matches!(mode, PermissionMode::Auto | PermissionMode::Bypass)
-        );
+        let s = d.shell.settings();
+        assert_eq!(s.permissions.mode, mode);
+        for other in PermissionMode::ALL {
+            // agreed to once, it covers no other mode
+            let all = s.allow_all_full_access && other == PermissionMode::Bypass;
+            assert_eq!(s.all_for(other), all, "{mode:?} {other:?}");
+        }
+        assert_eq!(s.all_for(mode), mode == PermissionMode::Bypass);
+        assert!(!s.permissions.allow_all_commands, "it is told with a message only");
     }
-    d.act(Action::RunWithoutPrompts);
-    assert!(!d.shell.settings().permissions.allow_all_commands);
-    d.act(Action::AllowAllCommands);
-    d.act(Action::SetEvery { every: true });
-    assert!(!d.shell.settings().permissions.allow_all_commands);
 
     for opt in [
         serde_json::json!({"alwaysAsk":true}),
@@ -841,97 +839,52 @@ fn all_commands_does_not_upgrade_restricted_modes_or_override_required_policies(
         let mut s = d.shell.settings().clone();
         s.permissions = waja_protocol::Permissions::read(&serde_json::json!({"permissions":opt}));
         d.shell = waja_app::shell::Shell::new(s, crate::drive::WAJA.into());
-        assert!(d.act(Action::AllowAllCommands).is_empty());
-        assert!(!d.shell.settings().permissions.allow_all_commands);
+        d.act(Action::SetPermission(PermissionMode::Bypass));
+        assert!(!d.shell.settings().all_for(PermissionMode::Bypass), "{opt}");
     }
 }
 
 #[test]
-fn run_without_prompts_only_changes_future_messages_and_keeps_queued_choices() {
+fn a_mode_takes_the_place_of_the_old_wish_to_be_always_asked() {
+    let mut d = Drive::new();
+    let mut s = d.shell.settings().clone();
+    s.every = true;
+    d.shell = waja_app::shell::Shell::new(s, crate::drive::WAJA.into());
+    assert!(!d.shell.settings().all_for(PermissionMode::Bypass));
+    let effects = d.act(Action::SetPermission(PermissionMode::Auto));
+    assert!(matches!(&effects[..], [Effect::Keep(s)] if !s.every && s.permissions.mode == PermissionMode::Auto));
+}
+
+#[test]
+fn a_name_from_the_model_is_taken_only_while_the_chat_has_none() {
+    let title = |slot, title: &str| Action::Title {
+        slot,
+        title: title.into(),
+    };
+    let rename = || Action::Rename {
+        chat: "a1".into(),
+        title: "Mine".into(),
+    };
     let mut d = Drive::new();
     let slot = d.working("a1");
-    assert_eq!(brief(&d.act(Action::RunWithoutPrompts)), ["keep"]);
-    assert!(d.send(From::Window, "ทำต่อ").is_empty());
-    assert_eq!(brief(&d.act(Action::SetEvery { every: false })), ["keep"]);
-    assert!(d.send(From::Window, "next").is_empty());
-    for (text, quiet) in [("ทำต่อ", true), ("next", false)] {
-        let effects = d.says(slot, DONE);
-        assert_eq!(brief(&effects), ["query chats", "command terminals"]);
-        assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
-        let effects = d.gone(slot, None);
-        assert_eq!(
-            brief(&effects),
-            [format!("open a1 in {FOLDER}"), format!("message {text}")]
-        );
-        let Effect::Open { open, .. } = &effects[0] else {
-            panic!()
-        };
-        assert_eq!(open.permissions.mode, PermissionMode::Auto);
-        assert!(!open.every);
-        assert_eq!(open.permissions.deny_prompts, quiet);
-        assert_eq!(open.permissions.argument().contains("denyInsteadOfPrompting"), quiet);
-        d.says(slot, TURN);
+    for bad in ["", "  ", "two\nlines", &"ก".repeat(81)] {
+        assert!(d.act(title(slot, bad)).is_empty(), "{bad:?}");
     }
-}
+    command(&d.act(title(slot, " รายงานยอดขาย ")), "chat rename a1 รายงานยอดขาย");
 
-#[test]
-fn run_without_prompts_cannot_override_required_approvals_or_grant_access() {
-    for always in [false, true] {
-        let mut d = Drive::new();
-        let mut s = d.shell.settings().clone();
-        s.permissions.always_ask = always;
-        s.permissions.deny_prompts = !always;
-        d.shell = waja_app::shell::Shell::new(s, crate::drive::WAJA.into());
-        assert!(d.act(Action::RunWithoutPrompts).is_empty());
-        assert!(d.act(Action::SetEvery { every: !always }).is_empty());
-        assert_eq!(d.shell.settings().permissions.deny_prompts, !always);
-        assert_eq!(d.shell.settings().permissions.always_ask, always);
-    }
+    // the user gave one, which the program has not confirmed yet
     let mut d = Drive::new();
-    d.act(Action::RunWithoutPrompts);
-    let slot = with_access(&mut d, "a1", Mode::Build);
-    assert_eq!(d.chat(slot).turn_access_target(), None);
-    assert!(d.act(Action::ConfirmFullAccess { slot, generation: 1 }).is_empty());
-}
+    let slot = d.working("a1");
+    command(&d.act(rename()), "chat rename a1 Mine");
+    assert!(d.act(title(slot, "Another")).is_empty());
 
-#[test]
-fn full_access_only_preserves_quiet_auto_and_freezes_each_queued_grant() {
+    // the same while the program ends, and once it is gone
     let mut d = Drive::new();
-    d.act(Action::RunWithoutPrompts);
-    let slot = with_access(&mut d, "a1", Mode::Build);
-    d.act(Action::SetPermission(PermissionMode::Bypass));
-    d.act(Action::AllowAllCommands);
-    assert!(d.shell.settings().allow_all_full_access);
-    assert!(d.shell.settings().without_prompts);
-    assert!(!d.shell.settings().permissions.allow_all_commands);
-    for mode in PermissionMode::ALL {
-        assert_eq!(d.shell.settings().all_for(mode), mode == PermissionMode::Bypass);
-    }
-    let sequence = [
-        (PermissionMode::Bypass, "full"),
-        (PermissionMode::Auto, "auto"),
-        (PermissionMode::Bypass, "full again"),
-    ];
-    for (mode, text) in sequence {
-        d.act(Action::SetPermission(mode));
-        assert!(d.send(From::Window, text).is_empty());
-    }
-    d.act(Action::RunWithoutPrompts);
-    assert!(!d.shell.settings().allow_all_full_access);
-    for (mode, _) in sequence {
-        let effects = d.says(slot, DONE);
-        assert_eq!(brief(&d.says(slot, &reply(&effects, "terminals", NOTHING))), ["close"]);
-        let effects = d.gone(slot, None);
-        let Effect::Open { open, .. } = &effects[0] else {
-            panic!()
-        };
-        assert_eq!(open.permissions.mode, mode);
-        assert_eq!(open.permissions.unrestricted(), mode == PermissionMode::Bypass);
-        assert_eq!(open.permissions.deny_prompts, mode == PermissionMode::Auto);
-        assert_eq!(
-            open.permissions.argument().contains("allowAllCommands"),
-            mode == PermissionMode::Bypass
-        );
-        d.says(slot, TURN);
-    }
+    let slot = d.rested("a1");
+    let asked = d.wait(600.0);
+    assert_eq!(brief(&d.says(slot, &reply(&asked, "terminals", NOTHING))), ["close"]);
+    d.act(rename());
+    assert!(d.act(title(slot, "Another")).is_empty());
+    assert_eq!(brief(&d.gone(slot, None)), ["rename a1 Mine"]);
+    assert!(d.act(title(slot, "Another")).is_empty());
 }

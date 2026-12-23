@@ -49,6 +49,19 @@ pub(super) fn preview(path: PathBuf) {
     });
 }
 
+/// Shows a file in the folder it is in. The file itself is not opened, as it may be a program.
+pub(super) fn reveal(path: PathBuf) -> bool {
+    let shows = move || {
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).output();
+        #[cfg(not(target_os = "macos"))]
+        let _ = std::process::Command::new("xdg-open")
+            .arg(path.parent().unwrap_or(&path))
+            .output();
+    };
+    std::thread::Builder::new().spawn(shows).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

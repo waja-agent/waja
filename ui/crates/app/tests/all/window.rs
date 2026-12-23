@@ -35,9 +35,34 @@ struct Fake {
     tried: Rc<Cell<usize>>,
     predict: Rc<Cell<bool>>,
     images: rune::ImageCache,
+    /// The files there are, by their whole paths.
+    files: Rc<RefCell<Vec<String>>>,
+    /// The first messages that were to be named.
+    titles: Rc<RefCell<Vec<String>>>,
 }
 
 impl Host for Fake {
+    fn title(&mut self, _slot: Slot, _cwd: &str, user: &str) {
+        self.titles.borrow_mut().push(user.to_owned());
+    }
+    fn file(&self, path: &str) -> Option<String> {
+        self.files.borrow().iter().find(|file| *file == path).cloned()
+    }
+    fn named(&self, root: &str, name: &str) -> Vec<String> {
+        let files = self.files.borrow();
+        let same = files.iter().filter(|file| file.starts_with(root));
+        same.filter(|file| file.ends_with(&format!("/{name}")))
+            .cloned()
+            .collect()
+    }
+    fn read_file(&self, path: &str) -> bool {
+        self.replies.borrow_mut().push(format!("read {path}"));
+        true
+    }
+    fn reveal(&self, path: &str) -> bool {
+        self.replies.borrow_mut().push(format!("reveal {path}"));
+        true
+    }
     fn follow_up(&mut self, _slot: Slot, _number: u64, _cwd: &str, user: &str, answer: &str) -> bool {
         if !self.predict.get() {
             return false;
@@ -131,6 +156,8 @@ pub struct Window {
     runs: Rc<Cell<&'static str>>,
     tried: Rc<Cell<usize>>,
     predict: Rc<Cell<bool>>,
+    files: Rc<RefCell<Vec<String>>>,
+    titles: Rc<RefCell<Vec<String>>>,
     now: Rc<Cell<f64>>,
     /// The question for the models that was asked last.
     asks_models: Option<u64>,
@@ -173,6 +200,7 @@ impl Window {
         let now = Rc::new(Cell::new(1000.0));
         let replies = Rc::default();
         let predict = Rc::new(Cell::new(false));
+        let (files, titles) = (Rc::default(), Rc::default());
         let host = Fake {
             replies: Rc::clone(&replies),
             now: Rc::clone(&now),
@@ -180,6 +208,8 @@ impl Window {
             runs: Rc::clone(&runs),
             tried: Rc::clone(&tried),
             predict: Rc::clone(&predict),
+            files: Rc::clone(&files),
+            titles: Rc::clone(&titles),
             images: rune::ImageCache::new(std::sync::Arc::new(|| {})),
         };
         let settings = Settings {
@@ -187,7 +217,6 @@ impl Window {
             folder: FOLDER.into(),
             compact_at: None,
             every: false,
-            without_prompts: false,
             allow_all_full_access: false,
             permissions: Default::default(),
             made,
@@ -205,6 +234,8 @@ impl Window {
             runs,
             tried,
             predict,
+            files,
+            titles,
             now,
             asks_models: None,
             seen: vec![],
@@ -434,16 +465,6 @@ impl Window {
     }
 
     /// Presses the last line in the list of permissions, which may have to be scrolled to.
-    fn all_commands(&mut self) {
-        self.reveal("all-commands");
-        self.press("menuitemcheckbox", words::ASKS_ALL);
-    }
-
-    pub fn reveal(&mut self, key: &'static str) {
-        self.rt.update(move |_, tx| tx.scroll_into_view(key));
-        self.settle();
-    }
-
     /// The control that chooses the folder of a new chat, by the name of the folder it has now.
     fn chooser(&self) -> Option<ElementInfo> {
         self.all().into_iter().find(|e| {
@@ -1645,6 +1666,123 @@ fn where_a_link_leads_is_seen_before() {
     assert_eq!(w.announced(), [words::link_goes("https://evil.example/a")]);
     w.told_to_press("link", "https://bank.example");
     assert_eq!(brief(&w.did()), ["link https://evil.example/a"]);
+}
+
+/// A chat of the project with these files whose finished answer is `says`.
+fn answered(files: &[&str], says: &str) -> (Window, Slot) {
+    let (mut w, slot) = Window::working();
+    *w.files.borrow_mut() = files.iter().map(|file| (*file).to_owned()).collect();
+    w.says(slot, &answer(says));
+    w.says(slot, DONE);
+    w.replies.borrow_mut().clear();
+    w.did();
+    (w, slot)
+}
+
+#[test]
+fn a_file_that_an_answer_names_is_a_link_once_the_answer_is_whole() {
+    let (mut w, slot) = Window::working();
+    *w.files.borrow_mut() = [
+        "/home/me/Waja/src/chat.rs",
+        "/home/me/Waja/src/talk.rs",
+        "/home/me/Waja/tests/talk.rs",
+        "/etc/hosts",
+    ]
+    .map(String::from)
+    .to_vec();
+    let says = "see `src/chat.rs`, `chat.rs:12`, `talk.rs`, `/etc/hosts`, `gone.rs`, `../hosts` and `cargo test`";
+    let piece = serde_json::json!({"delta": {"text": says}});
+    w.says(slot, &piece.to_string());
+    assert!(
+        w.says_it("src/chat.rs") && !w.has("link", "src/chat.rs"),
+        "more may come"
+    );
+    w.says(slot, &answer(says));
+    w.says(slot, DONE);
+    for name in ["src/chat.rs", "chat.rs:12", "talk.rs", "/etc/hosts"] {
+        assert!(w.has("link", name), "{name}");
+    }
+    for name in ["gone.rs", "../hosts", "cargo test"] {
+        assert!(!w.has("link", name), "{name}");
+    }
+    // the host has looked through the project meanwhile
+    w.files.borrow_mut().push("/home/me/Waja/gone.rs".into());
+    w.rt.update(|s, _| s.files_known());
+    w.settle();
+    assert!(w.has("link", "gone.rs"));
+}
+
+#[test]
+fn no_answer_can_write_a_link_to_a_file_itself() {
+    let says = "[one](waja-file::/etc/hosts), [two](waja-files::hosts) and `gone.rs`";
+    let (w, _) = answered(&["/etc/hosts"], says);
+    for name in ["one", "two"] {
+        assert!(!w.has("link", name), "{name}");
+    }
+}
+
+#[test]
+fn a_press_on_the_name_of_a_file_shows_it_beside_the_chat() {
+    let path = "/home/me/Waja/src/chat.rs";
+    let (mut w, _) = answered(&[path], "see `chat.rs:180`");
+    w.press("link", "chat.rs:180");
+    assert_eq!(*w.replies.borrow(), [format!("read {path}")]);
+    assert!(w.did().is_empty(), "no program is opened for it");
+    assert!(w.says_it("กำลังอ่านไฟล์…"));
+    // what comes for another file changes nothing
+    w.rt.update(|s, tx| s.file_read("/etc/hosts", Ok("other".into()), tx));
+    assert!(w.says_it("กำลังอ่านไฟล์…"));
+    let text: String = (1..=300).map(|n| format!("let line_{n} = {n};\n")).collect();
+    w.rt.update(move |s, tx| s.file_read(path, Ok(text), tx));
+    w.settle();
+    assert!(
+        w.says_it("line_180"),
+        "the line that was named is seen: {:?}",
+        w.texts()
+    );
+    assert!(!w.says_it("line_1 "), "and the first is far above");
+    w.button("แสดงในโฟลเดอร์");
+    assert_eq!(w.replies.borrow().last().unwrap(), &format!("reveal {path}"));
+    w.button("กลับไปที่รายการไฟล์");
+    assert!(!w.says_it("line_180"));
+}
+
+#[test]
+fn a_file_that_cannot_be_shown_says_why() {
+    use window::Unread;
+    let path = "/home/me/Waja/a.bin";
+    for (text, says) in [
+        (Err(Unread::Gone), "ไม่พบไฟล์นี้แล้ว หรือเปิดอ่านไม่ได้"),
+        (Err(Unread::TooLong), "ไฟล์นี้ใหญ่เกินกว่าจะแสดงที่นี่"),
+        (Err(Unread::NotText), "ไฟล์นี้ไม่ใช่ข้อความ จึงแสดงที่นี่ไม่ได้"),
+        (Ok(String::new()), "ไฟล์นี้ว่างเปล่า"),
+    ] {
+        let (mut w, _) = answered(&[path], "see `a.bin`");
+        w.press("link", "a.bin");
+        w.rt.update(move |s, tx| s.file_read(path, text, tx));
+        w.settle();
+        assert!(w.says_it(says), "{says}");
+    }
+}
+
+#[test]
+fn a_name_that_several_files_have_lets_the_user_choose() {
+    let files = ["/home/me/Waja/src/talk.rs", "/home/me/Waja/tests/talk.rs"];
+    let (mut w, _) = answered(&files, "see `talk.rs`");
+    w.press("link", "talk.rs");
+    assert!(w.replies.borrow().is_empty(), "nothing is read before");
+    assert!(w.has_button("~/Waja/src/talk.rs"));
+    w.button("~/Waja/tests/talk.rs");
+    assert_eq!(*w.replies.borrow(), ["read /home/me/Waja/tests/talk.rs"]);
+}
+
+#[test]
+fn a_file_that_is_gone_when_its_link_is_pressed_is_told() {
+    let (mut w, _) = answered(&["/home/me/Waja/a.rs"], "see `a.rs`");
+    w.files.borrow_mut().clear();
+    w.press("link", "a.rs");
+    assert!(w.replies.borrow().is_empty());
+    assert!(w.says_it(words::LINK_NOT_OPENED));
 }
 
 /// However long the name of the place is, its end is seen. Rune breaks no line inside a word.
@@ -4426,6 +4564,38 @@ fn composer_previews_images_inside_the_window_and_removes_only_the_chosen_file()
 }
 
 #[test]
+fn a_new_chat_is_named_once_by_its_first_message() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("หาเพลง EDM 2027");
+    w.key(Key::Enter);
+    let slot = w.shown();
+    assert!(w.titles.borrow().is_empty(), "it has no id yet");
+    w.says(slot, &session("a1"));
+    w.says(slot, TURN);
+    assert_eq!(*w.titles.borrow(), ["หาเพลง EDM 2027"]);
+    w.did();
+    w.rt.update(move |s, tx| s.title_received(slot, "เพลง EDM ปี 2027".into(), tx));
+    w.settle();
+    assert_eq!(brief(&w.did()), ["command chat rename a1 เพลง EDM ปี 2027"]);
+    w.says(slot, DONE);
+    w.types("อีกเพลง");
+    w.key(Key::Enter);
+    w.says(slot, TURN);
+    assert_eq!(w.titles.borrow().len(), 1, "only once");
+}
+
+#[test]
+fn a_command_does_not_name_a_chat() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.types("/help");
+    w.key(Key::Enter);
+    let slot = w.shown();
+    w.says(slot, &session("a1"));
+    w.says(slot, TURN);
+    assert!(w.titles.borrow().is_empty());
+}
+
+#[test]
 fn follow_up_is_contextual_and_tab_accepts_it_without_sending() {
     let mut w = Window::new(WIDE, vec![]);
     w.predict.set(true);
@@ -4615,82 +4785,56 @@ fn required_approvals_remain_visible_when_the_underlying_mode_changes() {
     w.settle();
     w.button("สิทธิ์การทำงาน");
     assert!(w.says_it(words::ASKS_REQUIRED));
-    assert!(!w.has("radio", words::ASKS_CHANGES));
-    assert!(!w.has("radio", words::ASKS_ALL));
 }
 
 #[test]
-fn all_commands_setting_is_unavailable_under_explicit_restrictions() {
-    use serde_json::json;
-    for policy in [
-        json!({"disableBypassPermissionsMode":"disable"}),
-        json!({"denyInsteadOfPrompting":true}),
-        json!({"rules":[{"action":"shell","resource":"sh *","effect":"ask"}]}),
-    ] {
-        let mut w = Window::new(WIDE, vec![]);
-        let mut settings = w.rt.state.shell.settings().clone();
-        settings.permissions = waja_protocol::Permissions::read(&json!({"permissions":policy}));
-        w.rt.update(|s, _| s.shell = Shell::new(settings, WAJA.into()));
-        w.on(Event::Started);
-        let effects = w.did();
-        w.answer(call(&effects, "query setup"), Ok(SETUP));
-        w.answer(call(&effects, "query chats"), Ok(&chats(vec![])));
-        w.act(Action::Page(Page::Setup));
-        w.settle();
-        w.button("สิทธิ์การทำงาน");
-        assert!(w.says_it(words::ASKS_FROM_NOW));
-        assert!(!w.has("radio", words::ASKS_ALL));
-    }
-}
-
-#[test]
-fn all_commands_keeps_the_active_task_visible_in_compact_chat() {
+fn full_access_keeps_the_active_task_visible_in_compact_chat() {
+    use waja_protocol::PermissionMode;
     for size in [(360., 780.), (760., 390.), (900., 800.)] {
         let mut w = Window::new(size, vec![]);
         w.rt.update(|s, _| s.voice.available = true);
         let slot = w.begin("a1");
-        w.act(Action::AllowAllCommands);
+        w.act(Action::SetPermission(PermissionMode::Bypass));
         w.settle();
         assert!(w.has_button("Auto") && !w.chat().unrestricted());
-        assert!(w.says_it("งานนี้ใช้ Auto · ข้อความใหม่ใช้ Auto · ทุกสิทธิ์"));
+        assert!(w.says_it("งานนี้ใช้ Auto · ข้อความใหม่ใช้ Full access"));
         w.says(slot, DONE);
-        w.act(Action::SetPermission(waja_protocol::PermissionMode::Bypass));
         w.begin("b2");
         w.types("draft");
         w.settle();
-        assert!(w.chat().unrestricted());
-        assert!(w.has_button("Full access · ทุกสิทธิ์"));
-        assert!(
-            w.rt.overflow_warnings().is_empty(),
-            "{size:?}: {:?}",
-            w.rt.overflow_warnings()
-        );
-        w.button("Full access · ทุกสิทธิ์");
-        assert!(w.has_button("Auto · ทุกสิทธิ์"));
-        assert!(
-            w.rt.overflow_warnings().is_empty(),
-            "{size:?}: {:?}",
-            w.rt.overflow_warnings()
-        );
+        assert!(w.chat().unrestricted() && w.has_button("Full access"));
+        let fits = |w: &Window| {
+            let warnings = w.rt.overflow_warnings();
+            assert!(warnings.is_empty(), "{size:?}: {warnings:?}");
+        };
+        fits(&w);
+        w.button("Full access");
+        assert!(w.has_button("Auto"));
+        fits(&w);
     }
 }
 
 #[test]
-fn chat_can_enable_all_commands_once_and_restore_standard_checks() {
+fn the_chat_offers_four_modes_and_goes_back_from_full_access_at_once() {
+    use waja_protocol::PermissionMode;
     let mut w = Window::new(WIDE, vec![]);
     w.types("draft");
     w.button("Auto");
-    w.all_commands();
-    assert!(!w.rt.state.shell.settings().permissions.unrestricted());
+    for mode in ["Manual", "Accept edits", "Auto", "Full access"] {
+        assert!(w.has_button(mode), "{mode}");
+    }
+    for gone in ["Plan", "Don’t ask"] {
+        assert!(!w.has_button(gone), "{gone}");
+    }
+    w.button("Full access");
+    assert!(!w.rt.state.shell.settings().all_for(PermissionMode::Bypass));
     w.wait(0.5);
-    w.button(words::ASKS_ALL_CONFIRM);
-    w.button("Auto · ทุกสิทธิ์");
-    w.button("Full access · ทุกสิทธิ์");
-    assert!(w.rt.state.shell.settings().permissions.unrestricted());
-    w.button("Full access · ทุกสิทธิ์");
-    w.all_commands();
-    assert!(!w.rt.state.shell.settings().permissions.allow_all_commands);
-    assert!(w.has_button("Full access"));
+    w.button("ยืนยัน");
+    assert!(w.rt.state.shell.settings().all_for(PermissionMode::Bypass));
+    w.button("Full access");
+    w.button("Auto");
+    assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Auto);
+    assert!(!w.has_button("ยืนยัน"));
     assert_eq!(w.rt.state.shell.draft(None), "draft");
 }
 
@@ -5600,31 +5744,6 @@ fn failed_or_stopped_compaction_does_not_claim_success() {
 
 #[path = "window_live.rs"]
 mod live;
-
-#[test]
-fn full_access_only_keeps_auto_separate_in_the_chat_menu() {
-    let mut w = Window::new(WIDE, vec![]);
-    w.types("draft");
-    w.act(Action::RunWithoutPrompts);
-    w.act(Action::SetPermission(waja_protocol::PermissionMode::Bypass));
-    w.settle();
-    w.button("Full access");
-    w.press("menuitemcheckbox", words::ASKS_ALL);
-    assert!(w.says_it(words::ASKS_FULL_ONLY));
-    w.wait(0.5);
-    w.button(words::ASKS_ALL_CONFIRM);
-    w.button("Full access · ทุกสิทธิ์");
-    assert!(!w.has_button("Auto · ทุกสิทธิ์"));
-    w.button("Auto");
-    assert!(w.has_button("Auto"));
-    w.button("Auto");
-    w.button("Full access · ทุกสิทธิ์");
-    assert!(w.has_button("Full access · ทุกสิทธิ์"));
-    w.button("Full access · ทุกสิทธิ์");
-    w.press("menuitemcheckbox", words::ASKS_ALL);
-    assert!(w.has_button("Full access"));
-    assert!(!w.rt.state.shell.settings().allow_all_full_access);
-}
 
 fn hover_without_popup(w: &mut Window, (x, y): (f32, f32)) {
     w.rt.pointer_move(x, y);

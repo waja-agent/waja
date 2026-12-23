@@ -23,6 +23,7 @@ pub mod still;
 mod studio;
 mod sure;
 mod talk;
+mod title;
 pub mod unfit;
 pub mod updates;
 pub mod voice;

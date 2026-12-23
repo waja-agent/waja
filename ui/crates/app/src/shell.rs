@@ -38,9 +38,7 @@ pub struct Settings {
     pub folder: String,
     /// Whether `waja` asks before every step, not only before one that may change something.
     pub every: bool,
-    /// User preference, distinct from a required permissions.denyInsteadOfPrompting policy.
-    pub without_prompts: bool,
-    /// Desktop preference. Unlike the shared opt-in, this never grants Auto access.
+    /// Whether the user agreed that Full access covers every command and file. It never grants Auto anything.
     pub allow_all_full_access: bool,
     /// User-selected percentage. None uses the core default or configuration.
     pub compact_at: Option<u8>,
@@ -51,24 +49,28 @@ pub struct Settings {
 
 impl Settings {
     pub fn all_for(&self, mode: PermissionMode) -> bool {
-        !self.every
+        mode == PermissionMode::Bypass
+            && self.allow_all_full_access
+            && !self.every
             && self.permissions.can_allow_all_commands()
             && self.permissions.enabled(mode)
-            && if self.allow_all_full_access {
-                mode == PermissionMode::Bypass
-            } else {
-                self.permissions.allow_all_commands
-                    && !self.without_prompts
-                    && matches!(mode, PermissionMode::Auto | PermissionMode::Bypass)
-            }
+    }
+
+    /// The user chose one of the modes. It takes the place of every other choice about asking, and Full
+    /// access covers everything that no rule of the settings holds back.
+    fn choose(&mut self, mode: PermissionMode) {
+        self.every = false;
+        self.permissions.mode = mode;
+        if mode == PermissionMode::Bypass {
+            self.allow_all_full_access = self.permissions.can_allow_all_commands();
+        }
     }
 
     /// Only the resolved grant crosses the pipe. Queued messages capture it at submission.
     fn apply_mode(&self, policy: &mut waja_protocol::Permissions) {
         policy.mode = self.permissions.mode;
         policy.allow_all_commands = self.all_for(policy.mode);
-        policy.deny_prompts = self.permissions.deny_prompts
-            || (self.without_prompts && !policy.allow_all_commands && !self.every && !self.permissions.always_ask);
+        policy.deny_prompts = self.permissions.deny_prompts;
     }
 }
 
@@ -207,24 +209,6 @@ impl Shell {
     /// New messages can use a different mode while an earlier turn finishes.
     pub fn permissions_locked(&self) -> bool {
         self.ends()
-    }
-
-    /// The legacy ask-before-every-call switch only changes between jobs.
-    pub fn every_locked(&self) -> bool {
-        self.ends()
-            || self
-                .chats
-                .iter()
-                .any(|c| c.works() || c.leaves_open() || !c.asks.is_empty())
-    }
-
-    /// A managed prompt policy takes precedence. The legacy Always ask setting
-    /// can only be changed between jobs.
-    fn can_change_prompts(&self, every: bool) -> bool {
-        !self.permissions_locked()
-            && !self.settings.permissions.always_ask
-            && !self.settings.permissions.deny_prompts
-            && (!(every || self.settings.every) || !self.every_locked())
     }
 
     /// The chats that were begun or shown since the app is there.
@@ -555,8 +539,7 @@ impl Shell {
             Incoming::Message(message) => {
                 if let Some((id, granted)) = chat.access_reply(&message) {
                     if self.pending_access.take_if(|pending| *pending == id).is_some() && granted {
-                        self.settings.every = false;
-                        self.settings.permissions.mode = PermissionMode::Bypass;
+                        self.settings.choose(PermissionMode::Bypass);
                     }
                 } else if chat.hear(message, way) {
                     self.unite(slot, way);
@@ -684,6 +667,7 @@ impl Shell {
                 }
             }
             Action::Rename { chat, title } => self.rename(chat, title, way),
+            Action::Title { slot, title } => self.title(slot, title, way),
             Action::Move { chat, folder } => self.move_chat(chat, folder),
             Action::Delete { chat } => self.delete(chat, way),
             Action::Look { slot } => {
@@ -737,59 +721,11 @@ impl Shell {
                 way.effects.push(Effect::MakeFolder { path });
             }
             Action::SetLanguage(language) => self.settings.language = language,
-            Action::SetEvery { every } => {
-                let reset_full = self.settings.allow_all_full_access
-                    && (every || self.settings.permissions.mode == PermissionMode::Bypass);
-                if (reset_full
-                    || self.settings.every != every
-                    || self.settings.without_prompts
-                    || self.settings.permissions.allow_all_commands)
-                    && self.can_change_prompts(every)
-                {
-                    self.settings.permissions.allow_all_commands = false;
-                    if reset_full {
-                        self.settings.allow_all_full_access = false;
-                    }
-                    self.settings.without_prompts = false;
-                    self.pending_access = None;
-                    self.settings.every = every;
-                    if every && self.settings.permissions.mode == waja_protocol::PermissionMode::Bypass {
-                        self.settings.permissions.mode = waja_protocol::PermissionMode::Manual;
-                    }
-                }
-            }
-            Action::RunWithoutPrompts => {
-                if (!self.settings.without_prompts || self.settings.all_for(self.settings.permissions.mode))
-                    && self.can_change_prompts(false)
-                {
-                    if self.settings.permissions.mode == PermissionMode::Bypass {
-                        self.settings.allow_all_full_access = false;
-                    }
-                    self.pending_access = None;
-                    self.settings.every = false;
-                    self.settings.permissions.allow_all_commands = false;
-                    self.settings.without_prompts = true;
-                }
-            }
-            Action::AllowAllCommands => {
-                if self.can_change_prompts(false) && self.settings.permissions.can_allow_all_commands() {
-                    self.pending_access = None;
-                    self.settings.every = false;
-                    // Keep the user's quiet preference for other modes when only Full access is granted.
-                    let full_only = self.settings.permissions.mode == PermissionMode::Bypass;
-                    self.settings.allow_all_full_access = full_only;
-                    self.settings.permissions.allow_all_commands = !full_only;
-                    if !full_only {
-                        self.settings.without_prompts = false;
-                    }
-                }
-            }
             Action::ConfirmFullAccess { slot, generation } => {
                 if self.page == Page::Chat
                     && self.shown == Some(slot)
                     && !self.permissions_locked()
                     && self.settings.permissions.enabled(PermissionMode::Bypass)
-                    && !self.settings.all_for(PermissionMode::Bypass)
                     && !self.settings.permissions.always_ask
                     && let Some(chat) = self.chat_mut(slot)
                     && let Some(id) = chat.confirm_access(generation, way)
@@ -810,8 +746,7 @@ impl Shell {
                     {
                         chat.revoke_access(way);
                     }
-                    self.settings.every = false;
-                    self.settings.permissions.mode = mode;
+                    self.settings.choose(mode);
                 }
             }
             Action::OpenLink { url } => {
@@ -1061,6 +996,28 @@ impl Shell {
             return;
         }
         self.name(id, title, way);
+    }
+
+    /// Gives a chat the name that the model has found, unless it has one of its own by now. Nobody asked
+    /// for it, so nothing is said when it does not do.
+    fn title(&mut self, slot: Slot, title: String, way: &mut Way) {
+        let title = title.trim();
+        if title.is_empty() || title.contains(char::is_control) || title.chars().count() > TITLE {
+            return;
+        }
+        let unnamed = self.chat(slot).filter(|chat| chat.is_unnamed());
+        let Some(id) = unnamed.and_then(|chat| chat.id.clone()) else {
+            return;
+        };
+        if self.moving(&id) || self.calls.deletes(&id) || self.calls.renames(&id) {
+            return;
+        }
+        if let Some(chat) = self.chat_mut(slot)
+            && (chat.closes_for(Then::Delete) || chat.rename(title, way))
+        {
+            return;
+        }
+        self.name(id, title.into(), way);
     }
 
     /// Names a chat that has no program. It gets none until that is done.

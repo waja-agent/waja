@@ -1096,86 +1096,6 @@ impl Draw<'_> {
         let lang = self.on.lang;
         let on = self.on;
         let settings = self.s.shell.settings();
-        let every = settings.every;
-        let locked = self.s.shell.every_locked();
-        let all = settings.all_for(settings.permissions.mode);
-        let choice = |name: &'static str, means: &'static str, is_on: bool, press: fn(&mut Screen, &mut Tx)| {
-            let dot = is_on.then(|| el().size(10.0, 10.0).radius(5.0).fill(on.ink));
-            let (line, edge) = if is_on { (2.0, on.ink) } else { (1.0, on.edge) };
-            row()
-                .key(name)
-                .role("radio")
-                .label(name)
-                .description(means)
-                .checked(is_on)
-                .focus_selected(is_on)
-                .w_full()
-                .min_h(44.0)
-                .px(10.0)
-                .py(6.0)
-                .gap(12.0)
-                .items_center()
-                .radius(radius::ROW)
-                .fill(on.paper)
-                .hover_fill(on.touched(on.paper))
-                .press_fill(on.pressed(on.paper))
-                .focusable(true)
-                .tab_always(true)
-                .on_press(press)
-                .child(
-                    el().size(20.0, 20.0)
-                        .radius(10.0)
-                        .center()
-                        .border(line, edge)
-                        .children(dot),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .w(0.0)
-                        .child(text(name).font(look::TEXT).color(on.ink).wrap().w_full())
-                        .child(lines(means, on.mute).a11y_hidden()),
-                )
-        };
-        let choices = col()
-            .role("radiogroup")
-            .label(lang.text(words::ASKS))
-            .w_full()
-            .focus_group()
-            .child(choice(
-                lang.text(words::ASKS_CHANGES),
-                lang.text(words::ASKS_CHANGES_MEANS),
-                !every && !settings.without_prompts && !all,
-                |s, tx| s.act(Action::SetEvery { every: false }, tx),
-            ))
-            .children((!locked).then(|| {
-                choice(
-                    lang.text(words::ASKS_EVERY),
-                    lang.text(words::ASKS_EVERY_MEANS),
-                    every,
-                    |s, tx| s.act(Action::SetEvery { every: true }, tx),
-                )
-            }))
-            .child(choice(
-                lang.text(words::ASKS_QUIET),
-                lang.text(words::ASKS_QUIET_MEANS),
-                !every && settings.without_prompts && !all,
-                |s, tx| s.act(Action::RunWithoutPrompts, tx),
-            ))
-            .children(settings.permissions.can_allow_all_commands().then(|| {
-                choice(
-                    lang.text(words::ASKS_ALL),
-                    lang.text(super::permissions::all_scope(settings.permissions.mode)),
-                    all,
-                    |s, _| {
-                        let mode = s.shell.settings().permissions.mode;
-                        if !s.shell.settings().all_for(mode) {
-                            s.studio.composer = None;
-                            s.sure = Some(super::sure::Sure::AllowAllCommands(mode));
-                        }
-                    },
-                )
-            }));
         self.part("asks", lang.text(words::ASKS))
             .child(
                 text(lang.text(words::ASKS))
@@ -1195,7 +1115,7 @@ impl Draw<'_> {
             } else if settings.permissions.deny_prompts {
                 Some(lines(lang.text(words::ASKS_QUIET_REQUIRED), on.mute))
             } else {
-                (!self.s.shell.permissions_locked() && !(every && locked)).then_some(choices)
+                None
             })
             .child(lines(lang.text(words::ASKS_FROM_NOW), on.mute))
     }

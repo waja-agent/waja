@@ -300,7 +300,6 @@ fn kept(folder: &str) -> Kept {
             folder: folder.into(),
             compact_at: None,
             every: true,
-            without_prompts: false,
             allow_all_full_access: false,
             permissions: Default::default(),
             made: true,
@@ -316,7 +315,6 @@ fn defaults() -> Kept {
         folder: "/home/me/Waja".into(),
         compact_at: None,
         every: false,
-        without_prompts: false,
         allow_all_full_access: false,
         permissions: Default::default(),
         made: false,
@@ -525,7 +523,6 @@ impl Real {
             folder: folder.0.display().to_string(),
             compact_at: None,
             every: false,
-            without_prompts: false,
             allow_all_full_access: false,
             permissions: Default::default(),
             made: true,
@@ -642,7 +639,6 @@ fn the_log_holds_kinds_and_times_only() {
         folder: "/home/ความลับ".into(),
         compact_at: None,
         every: false,
-        without_prompts: false,
         allow_all_full_access: false,
         permissions: Default::default(),
         made: true,
@@ -768,7 +764,6 @@ fn app(folder: &Folder, window: Option<[f64; 4]>) -> rune::App<waja_app::Screen>
         folder: "/home/me/Waja".into(),
         compact_at: None,
         every: false,
-        without_prompts: false,
         allow_all_full_access: false,
         permissions: Default::default(),
         made: true,
@@ -1057,23 +1052,47 @@ fn permission_settings_persist_with_admin_restrictions() {
 }
 
 #[test]
-fn unrestricted_profile_survives_restart_but_conflicting_prompt_preferences_do_not_grant_it() {
+fn what_an_earlier_version_kept_becomes_one_of_the_four_modes() {
+    use waja_protocol::PermissionMode::{AcceptEdits, Auto, Bypass, Manual};
     let folder = Folder::new();
     let path = folder.file("permissions.json");
-    let mut prefs = keep::read(&path, "/test");
-    assert!(!prefs.settings.permissions.unrestricted());
-    prefs.settings.permissions.allow_all_commands = true;
-    keep::write(&path, &prefs).unwrap();
-    assert_eq!(keep::read(&path, "/test"), prefs);
-    let legacy: Value = serde_json::from_str(&folder.read("permissions.json")).unwrap();
-    assert!(legacy.get("allowAllFullAccess").is_none());
-    assert_eq!(legacy["permissions"]["allowAllCommands"], true);
-    for every in [false, true] {
-        prefs.settings.every = every;
-        prefs.settings.without_prompts = !every;
+    let all = json!({"allowAllCommands": true});
+    for (kept, mode, grant) in [
+        (json!({}), Auto, false),
+        (json!({"defaultMode": "acceptEdits"}), AcceptEdits, false),
+        (json!({"defaultMode": "plan"}), Manual, false),
+        (json!({"defaultMode": "dontAsk"}), Manual, false),
+        (json!({"defaultMode": "auto", "withoutPrompts": true}), Auto, false),
+        // everything was allowed in Auto too
+        (json!({"defaultMode": "auto", "permissions": all}), Bypass, true),
+        (
+            json!({"defaultMode": "auto", "permissions": all, "withoutPrompts": true}),
+            Auto,
+            false,
+        ),
+        // Full access that still asked covers more now, so the user has to agree anew
+        (json!({"defaultMode": "bypassPermissions"}), Auto, false),
+        (
+            json!({"defaultMode": "bypassPermissions", "allowAllFullAccess": true}),
+            Bypass,
+            true,
+        ),
+        (
+            json!({"defaultMode": "bypassPermissions", "allowAllFullAccess": true, "withoutPrompts": true}),
+            Bypass,
+            true,
+        ),
+    ] {
+        std::fs::write(&path, kept.to_string()).unwrap();
+        let prefs = keep::read(&path, "/test");
+        assert_eq!(prefs.settings.permissions.mode, mode, "{kept}");
+        assert_eq!(prefs.settings.all_for(Bypass), grant, "{kept}");
+        assert!(!prefs.settings.permissions.allow_all_commands, "{kept}");
+        assert!(!prefs.settings.permissions.deny_prompts, "{kept}");
         keep::write(&path, &prefs).unwrap();
-        let saved = keep::read(&path, "/test");
-        assert!(!saved.settings.permissions.allow_all_commands);
+        assert_eq!(keep::read(&path, "/test"), prefs, "{kept}");
+        let saved: Value = serde_json::from_str(&folder.read("permissions.json")).unwrap();
+        assert!(saved.get("withoutPrompts").is_none(), "{kept}");
     }
 }
 
@@ -1081,29 +1100,24 @@ fn unrestricted_profile_survives_restart_but_conflicting_prompt_preferences_do_n
 fn full_access_only_survives_restarts_and_mode_changes_without_a_shared_grant() {
     use waja_app::shell::Effect;
     use waja_protocol::PermissionMode::{Auto, Bypass};
-    for quiet in [false, true] {
-        let folder = Folder::new();
-        let path = folder.file("permissions.json");
-        let mut prefs = keep::read(&path, "/test");
-        prefs.settings.allow_all_full_access = true;
-        prefs.settings.without_prompts = quiet;
-        for mode in [Bypass, Auto, Bypass] {
-            let mut shell = Shell::new(prefs.settings, "waja".into());
-            let effects = shell.on(Event::User(Action::SetPermission(mode)), 0.);
-            let [Effect::Keep(settings)] = effects.as_slice() else {
-                panic!("mode change did not save settings")
-            };
-            prefs.settings = settings.clone();
-            keep::write(&path, &prefs).unwrap();
-            let saved: Value = serde_json::from_str(&folder.read("permissions.json")).unwrap();
-            assert_eq!(saved["allowAllFullAccess"], true);
-            assert!(saved["permissions"].get("allowAllCommands").is_none());
-            prefs = keep::read(&path, "/test");
-            assert_eq!(prefs.settings.permissions.mode, mode);
-            assert!(prefs.settings.allow_all_full_access);
-            assert!(!prefs.settings.permissions.allow_all_commands);
-            assert_eq!(prefs.settings.without_prompts, quiet);
-        }
+    let folder = Folder::new();
+    let path = folder.file("permissions.json");
+    let mut prefs = keep::read(&path, "/test");
+    for mode in [Bypass, Auto, Bypass] {
+        let mut shell = Shell::new(prefs.settings, "waja".into());
+        let effects = shell.on(Event::User(Action::SetPermission(mode)), 0.);
+        let [Effect::Keep(settings)] = effects.as_slice() else {
+            panic!("mode change did not save settings")
+        };
+        prefs.settings = settings.clone();
+        keep::write(&path, &prefs).unwrap();
+        let saved: Value = serde_json::from_str(&folder.read("permissions.json")).unwrap();
+        assert_eq!(saved["allowAllFullAccess"], true);
+        assert!(saved["permissions"].get("allowAllCommands").is_none());
+        prefs = keep::read(&path, "/test");
+        assert_eq!(prefs.settings.permissions.mode, mode);
+        assert!(prefs.settings.allow_all_full_access);
+        assert!(!prefs.settings.permissions.allow_all_commands);
     }
 }
 
@@ -1138,19 +1152,6 @@ fn full_access_only_requires_explicit_consent_and_respects_restrictions() {
     let prefs = keep::read(&path, "/test");
     assert!(prefs.settings.allow_all_full_access);
     assert!(!prefs.settings.permissions.allow_all_commands);
-}
-
-#[test]
-fn run_without_prompts_round_trips_separately_from_a_required_policy() {
-    let folder = Folder::new();
-    let path = folder.file("preferences.json");
-    let mut prefs = keep::read(&path, "/test");
-    assert!(!prefs.settings.without_prompts && !prefs.settings.permissions.deny_prompts);
-    for enabled in [true, false] {
-        prefs.settings.without_prompts = enabled;
-        keep::write(&path, &prefs).unwrap();
-        assert_eq!(keep::read(&path, "/test"), prefs);
-    }
 }
 
 #[test]

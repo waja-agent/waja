@@ -141,6 +141,11 @@ impl Calls {
             .any(|asked| matches!(asked, Asked::Move { chat, .. } if chat == id))
     }
 
+    pub fn renames(&self, id: &str) -> bool {
+        let renames = |asked: &Asked| matches!(asked, Asked::Rename { chat } if chat == id);
+        self.0.values().any(renames)
+    }
+
     pub fn deletes(&self, id: &str) -> bool {
         let deletes = |asked: &Asked| matches!(asked, Asked::Delete { chat } if chat == id);
         self.0.values().any(deletes)

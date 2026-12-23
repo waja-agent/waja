@@ -112,7 +112,6 @@ impl Bench {
             folder: "/home/me/Waja".into(),
             compact_at: None,
             every: false,
-            without_prompts: false,
             allow_all_full_access: false,
             permissions: Default::default(),
             made: true,
@@ -656,9 +655,10 @@ fn each_effect_is_carried_out() {
 #[test]
 fn other_settings_are_kept() {
     let mut b = Bench::started();
-    b.act(Action::SetEvery { every: true });
-    assert_eq!(b.did(), ["keep /home/me/Waja true"]);
-    b.act(Action::SetEvery { every: true });
+    let manual = || Action::SetPermission(waja_protocol::PermissionMode::Manual);
+    b.act(manual());
+    assert_eq!(b.did(), ["keep /home/me/Waja false"]);
+    b.act(manual());
     assert!(b.did().is_empty(), "they are the same");
 }
 

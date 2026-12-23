@@ -10,6 +10,7 @@ use rune::{AppSpec, Cx, El, KeyEvent, Live, LiveRegion, TextEdit, Tx, col, row};
 use waja_protocol::FromWaja;
 
 use super::island::{IslandScreen, Shown};
+pub use super::panel::viewer::Unread;
 use super::setup::SetUp;
 pub use super::side::order::{ChatSort, SidebarOrder};
 use super::still::{self, Knows, Place, Still};
@@ -86,6 +87,9 @@ pub struct Screen {
     pub home: String,
     pub(super) field: Field,
     pub(super) follow_ups: super::follow_up::FollowUps,
+    pub(super) titles: super::title::Titles,
+    /// How often the host came to know more files by their names.
+    pub(super) names_known: u64,
     pub(super) image_zoom: rune_kit::ImageZoom,
     pub(super) image_preview: Option<super::image_preview::Preview>,
     /// Whether the end of the conversation is seen.
@@ -153,6 +157,23 @@ pub trait Host: Any {
     fn document(&self, _path: &str, _root: &str) -> bool {
         false
     }
+    /// Where the file or folder at this whole path is really, if it is there.
+    fn file(&self, _path: &str) -> Option<String> {
+        None
+    }
+    /// Where the files of the folder `root` are that `name` may stand for, as far as it is known. The host
+    /// calls [`Screen::files_known`] once it knows more.
+    fn named(&self, _root: &str, _name: &str) -> Vec<String> {
+        vec![]
+    }
+    /// Reads the file at this whole path, which comes back with [`Screen::file_read`]. False if it is a folder.
+    fn read_file(&self, _path: &str) -> bool {
+        false
+    }
+    /// Shows it in the folder it is in. False if it is gone.
+    fn reveal(&self, _path: &str) -> bool {
+        false
+    }
     fn thumbnail(&self, _path: &str, _root: Option<&str>) -> Option<rune::Image> {
         None
     }
@@ -165,6 +186,8 @@ pub trait Host: Any {
     fn follow_up(&mut self, _slot: Slot, _number: u64, _cwd: &str, _user: &str, _answer: &str) -> bool {
         false
     }
+    /// Asks the model for a name of the chat. It comes back with [`Screen::title_received`], or never.
+    fn title(&mut self, _slot: Slot, _cwd: &str, _user: &str) {}
     fn preview_file(&self, _path: &str, _root: Option<&str>) {}
     fn appearance(&self) -> Option<bool> {
         None
@@ -218,7 +241,6 @@ impl Default for Screen {
             folder: String::new(),
             compact_at: None,
             every: false,
-            without_prompts: false,
             allow_all_full_access: false,
             permissions: Default::default(),
             made: false,
@@ -323,6 +345,7 @@ pub const SCENES: &[Scene] = &[
     ("window-steps", scenes::steps),
     ("window-works", scenes::works),
     ("window-edits", scenes::edits),
+    ("window-file", scenes::file),
     ("window-thinks", scenes::thinks),
     ("window-progress", |s| scenes::timeline(s, false, true)),
     ("window-recap", |s| scenes::timeline(s, true, false)),
@@ -421,6 +444,8 @@ impl Screen {
             home,
             field: Field::default(),
             follow_ups: Default::default(),
+            titles: Default::default(),
+            names_known: 0,
             image_zoom: rune_kit::ImageZoom::new(),
             image_preview: None,
             at_end: true,
@@ -719,10 +744,21 @@ impl Screen {
         let heard = tx.press_point().is_none() && !tx.by_keys();
         if heard && self.told.as_deref() != Some(url) {
             self.told = Some(url.into());
-            tx.announce(lang.link_goes(&link::shown(url)), LiveRegion::Assertive);
+            let goes = link::shown(link::Inside::of(url).map_or(url, link::Inside::name));
+            tx.announce(lang.link_goes(&goes), LiveRegion::Assertive);
             return;
         }
         self.told = None;
+        if let Some(inside) = link::Inside::of(url) {
+            let shown = match inside {
+                link::Inside::File(path, line) => self.open_file(path, line),
+                link::Inside::Named(name, line) => self.open_named(name, line),
+            };
+            if !shown {
+                self.link_not_opened();
+            }
+            return;
+        }
         if self.studio.external_links || !self.preview(url) {
             self.act(Action::OpenLink { url: url.into() }, tx);
         }
@@ -952,6 +988,7 @@ pub fn poll(s: &mut Screen, now: f64, tx: &mut Tx) -> bool {
     }
     let changed = s.copied.poll(tx) | super::choice::poll(s, tx);
     s.request_follow_up();
+    s.request_titles();
     let zoom = s.image_preview.is_some() && s.image_zoom.poll(now, tx);
     s.poll_updates(tx) || changed || zoom
 }

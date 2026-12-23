@@ -1450,38 +1450,32 @@ fn the_settings_show_what_is_set() {
 
 #[test]
 fn when_waja_asks_counts_for_the_next_chats() {
+    use waja_protocol::PermissionMode;
     let mut w = Window::set_up(WIDE, SETUP);
     w.did();
     w.button("สิทธิ์การทำงาน");
     assert!(w.says_it(words::ASKS_FROM_NOW));
-    let is_on = |w: &Window, name: &str| w.rt.find_by_role("radio", name).unwrap().item_selected;
-    assert!(is_on(&w, words::ASKS_CHANGES) && !is_on(&w, words::ASKS_EVERY));
-    w.press("radio", words::ASKS_EVERY);
+    w.button("Auto");
+    w.button("Manual");
     let effects = w.did();
-    let [Effect::Keep(settings)] = &effects[..] else {
-        panic!("{:?}", brief(&effects))
-    };
-    assert!(settings.every);
-    assert!(is_on(&w, words::ASKS_EVERY) && !is_on(&w, words::ASKS_CHANGES));
-    w.press("radio", words::ASKS_EVERY);
-    assert!(w.did().is_empty(), "nothing has changed");
+    assert!(matches!(&effects[..], [Effect::Keep(s)] if s.permissions.mode == PermissionMode::Manual));
     w.button("กลับไปที่แอป");
     w.types("hello");
     w.key(Key::Enter);
-    assert!(brief(&w.did()).contains(&format!("open new in {FOLDER} every")));
+    let effects = w.did();
+    let open = effects.iter().find_map(|effect| match effect {
+        Effect::Open { open, .. } => Some(open),
+        _ => None,
+    });
+    assert_eq!(open.unwrap().permissions.mode, PermissionMode::Manual);
     // a program that runs goes on as it was started
     let mut d = Drive::new();
     let slot = d.working("a1");
-    assert!(d.shell.every_locked());
     assert!(!d.shell.permissions_locked());
-    assert!(d.act(Action::SetEvery { every: true }).is_empty());
-    let mode = waja_protocol::PermissionMode::Bypass;
+    let mode = PermissionMode::Bypass;
     let effects = d.act(Action::SetPermission(mode));
     assert!(matches!(&effects[..], [Effect::Keep(settings)] if settings.permissions.mode == mode));
-    assert_eq!(
-        d.chat(slot).active_permission(),
-        Some((waja_protocol::PermissionMode::Auto, false))
-    );
+    assert_eq!(d.chat(slot).active_permission(), Some((PermissionMode::Auto, false)));
 }
 
 #[test]
@@ -1712,8 +1706,9 @@ fn clipboard_setup_accepts_paste_but_never_copies_the_secret() {
 }
 
 #[test]
-fn run_without_prompts_is_a_bilingual_alternative_to_always_ask() {
+fn the_settings_offer_the_four_modes_in_both_languages() {
     use waja_app::language::Language;
+    use waja_protocol::PermissionMode as Mode;
     for language in [Language::Thai, Language::English] {
         let mut w = Window::set_up(WIDE, SETUP);
         w.act(Action::SetLanguage(language));
@@ -1721,86 +1716,47 @@ fn run_without_prompts_is_a_bilingual_alternative_to_always_ask() {
         w.rt.click("settings-permissions");
         w.settle();
         w.did();
-        let quiet = language.text(words::ASKS_QUIET);
-        let every = language.text(words::ASKS_EVERY);
-        let regular = language.text(words::ASKS_CHANGES);
-        let selected = |w: &Window, name: &str| w.rt.find_by_role("radio", name).unwrap().item_selected;
-        assert!(selected(&w, regular) && !selected(&w, quiet));
-        w.press("radio", quiet);
-        assert!(matches!(w.did().as_slice(), [Effect::Keep(settings)] if settings.without_prompts && !settings.every));
-        assert!(selected(&w, quiet) && !selected(&w, regular));
-        w.press("radio", quiet);
-        assert!(w.did().is_empty());
-        w.press("radio", every);
-        assert!(matches!(w.did().as_slice(), [Effect::Keep(settings)] if !settings.without_prompts && settings.every));
-        assert!(selected(&w, every) && !selected(&w, quiet));
-        w.press("radio", quiet);
-        w.press("radio", regular);
-        assert!(selected(&w, regular) && !selected(&w, quiet) && !selected(&w, every));
+        assert!(
+            w.rt.find_all_by_role("radio", "").is_empty(),
+            "the modes are all there is"
+        );
+        w.button("Auto");
+        for gone in ["Plan", "Don’t ask"] {
+            assert!(!w.has_button(gone), "{gone}");
+        }
+        assert!(w.has_button("Accept edits") && w.has_button("Full access"));
+        w.button("Manual");
+        assert!(matches!(w.did().as_slice(), [Effect::Keep(s)] if s.permissions.mode == Mode::Manual));
     }
 }
 
 #[test]
-fn all_commands_requires_one_deliberate_confirmation_in_both_languages() {
+fn full_access_requires_one_deliberate_confirmation_in_both_languages() {
     use waja_app::language::Language;
-    for (language, auto, full) in [
-        (Language::Thai, "Auto · ทุกสิทธิ์", "Full access · ทุกสิทธิ์"),
-        (Language::English, "Auto · All", "Full access · All"),
-    ] {
+    use waja_protocol::PermissionMode as Mode;
+    for language in [Language::Thai, Language::English] {
+        let (cancel, confirm) = if language.english() {
+            ("Cancel", "Confirm")
+        } else {
+            ("ยกเลิก", "ยืนยัน")
+        };
         let mut w = Window::set_up(WIDE, SETUP);
         w.act(Action::SetLanguage(language));
         w.settle();
         w.rt.click("settings-permissions");
         w.settle();
         w.did();
-        let all = language.text(words::ASKS_ALL);
-        let confirm = language.text(words::ASKS_ALL_CONFIRM);
-        let regular = language.text(words::ASKS_CHANGES);
-        let selected = |w: &Window, name: &str| w.rt.find_by_role("radio", name).unwrap().item_selected;
-        assert!(selected(&w, regular) && !selected(&w, all));
-        w.rt.update(move |_, tx| tx.scroll_into_view(all));
-        w.settle();
-        w.press("radio", all);
-        assert!(w.says_it(language.text(words::ASKS_ALL_TITLE)));
-        assert!(w.says_it(language.text(words::ASKS_ALL_SCOPE)));
-        assert!(w.has_button(confirm) && w.did().is_empty());
-        w.key(Key::Enter); // Cancel has initial focus.
-        w.settle();
-        assert!(!w.has_button(confirm) && selected(&w, regular) && !selected(&w, all));
-        w.press("radio", all);
-        w.button(confirm);
-        assert!(matches!(w.did().as_slice(), [Effect::Keep(settings)] if settings.permissions.unrestricted()));
-        assert!(selected(&w, all) && !selected(&w, regular));
-        w.press("radio", all);
-        assert!(!w.has_button(confirm) && w.did().is_empty());
-
+        for refuse in [true, false] {
+            w.button("Auto");
+            w.button("Full access");
+            assert!(w.has_button(confirm) && w.did().is_empty());
+            w.wait(0.5);
+            w.button(if refuse { cancel } else { confirm });
+        }
+        assert!(matches!(w.did().as_slice(), [Effect::Keep(s)] if s.all_for(Mode::Bypass)));
         w.act(Action::Page(Page::Chat));
         w.settle();
-        w.button(auto);
-        w.button(full);
-        assert!(w.has_button(full) && w.rt.state.shell.settings().permissions.unrestricted());
-        w.button(full);
-        w.button("Manual");
-        assert!(!w.rt.state.shell.settings().permissions.unrestricted());
-        w.button("Manual");
-        let means = w.rt.find_by_role("button", auto).unwrap().description;
-        assert_eq!(means.as_deref(), Some(language.text(words::ASKS_ALL_MEANS)));
-        w.button(auto);
-        assert!(w.rt.state.shell.settings().permissions.unrestricted());
-        let slot = w.begin("a1");
-        assert!(w.chat().unrestricted());
-        w.act(Action::Page(Page::Setup));
-        w.tells(SETUP);
-        w.rt.click("settings-permissions");
-        w.settle();
-        w.rt.click(regular);
-        w.settle();
-        assert!(selected(&w, regular) && !selected(&w, all));
-        assert!(!w.rt.state.shell.settings().permissions.allow_all_commands);
-        w.act(Action::Page(Page::Chat));
-        w.settle();
-        assert!(w.has_button(auto) && w.chat().unrestricted());
-        w.says(slot, DONE);
-        assert!(w.has_button("Auto") && !w.has_button(auto));
+        w.begin("a1");
+        assert!(w.chat().unrestricted() && w.has_button("Full access"));
     }
 }

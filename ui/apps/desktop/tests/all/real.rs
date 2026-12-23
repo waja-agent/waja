@@ -307,7 +307,7 @@ fn a_thai_name_of_a_file_is_not_lost() {
 }
 
 #[test]
-fn auto_blocks_a_secret_and_finishes_the_turn_without_an_approval_card() {
+fn auto_asks_about_a_secret_and_goes_on_when_the_user_refuses() {
     let machine = Machine::new();
     std::fs::write(machine.folder.file("work/.env"), "TEST=private_marker").unwrap();
     std::fs::write(machine.folder.file("work/report.txt"), "public_marker").unwrap();
@@ -324,9 +324,16 @@ fn auto_blocks_a_secret_and_finishes_the_turn_without_an_approval_card() {
         waja_protocol::PermissionMode::Auto
     );
     app.send("Check the report.");
-    app.until("a final answer without approval", |app| {
+    app.until("the question about the secret", |app| !app.chat().asks.is_empty());
+    let (slot, ask) = (app.chat().slot, app.chat().asks[0].id);
+    app.act(Action::Answer {
+        slot,
+        ask,
+        allow: Allow::No,
+    });
+    app.until("a final answer without another question", |app| {
         let chat = app.chat();
-        assert!(chat.asks.is_empty());
+        assert!(chat.asks.iter().all(|asked| asked.id == ask));
         !chat.works() && matches!(chat.items.last(), Some(Item::Assistant { text, whole: true }) if text == "finished")
     });
     let steps: Vec<_> = app
@@ -340,7 +347,7 @@ fn auto_blocks_a_secret_and_finishes_the_turn_without_an_approval_card() {
         .collect();
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0].0, &StepState::Blocked);
-    assert!(steps[0].1.contains("Auto") && !steps[0].1.contains("private_marker"));
+    assert!(!steps[0].1.contains("private_marker"));
     assert_eq!(steps[1].0, &StepState::Ok);
     assert!(steps[1].1.contains("public_marker"));
 }
@@ -410,7 +417,6 @@ impl App<'_> {
             folder: machine.work(),
             compact_at: None,
             every: false,
-            without_prompts: false,
             allow_all_full_access: false,
             permissions: Default::default(),
             made: true,
@@ -699,7 +705,6 @@ impl Whole {
             folder: format!("{home}/Waja"),
             compact_at: None,
             every: false,
-            without_prompts: false,
             allow_all_full_access: false,
             permissions: Default::default(),
             made: false,

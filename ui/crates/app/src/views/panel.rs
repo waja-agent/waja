@@ -20,6 +20,7 @@ pub enum Tab {
 }
 
 mod preview;
+pub mod viewer;
 
 /// Between the sheets of the window. It can be dragged, and shows itself with the pointer only.
 const HANDLE: f32 = 8.;
@@ -83,6 +84,7 @@ impl Screen {
     pub(super) fn close_panel(&mut self) {
         self.fold_panel();
         self.studio.panes.folded = None;
+        self.studio.open = None;
         self.studio.web = None;
     }
 }
@@ -329,9 +331,13 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
         );
     let body = match tab {
         Tab::Context => unreachable!(),
-        Tab::Files => files(s, on),
+        Tab::Files => match &s.studio.open {
+            Some(open) => viewer::view(s, on, open),
+            None => files(s, on),
+        },
         Tab::Browser => browser(s, on),
     };
+    let shows_file = tab == Tab::Files && s.studio.open.is_some();
     col()
         .w(width)
         .h_full()
@@ -346,9 +352,9 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
                 .grow(1.)
                 .min_h(0.)
                 .radius(crate::look::radius::CONTROL)
-                .fill(on.field)
+                .fill(if shows_file { on.code() } else { on.field })
                 .border(1., on.line)
-                .padding(14.)
+                .padding(if shows_file { 1. } else { 14. }) // the lines stay off the border
                 .child(body),
         )
 }

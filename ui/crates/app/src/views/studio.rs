@@ -60,6 +60,8 @@ pub struct Studio {
     pub(super) panes: panel::Panes,
     pub dark: Option<bool>,
     pub files: Vec<String>,
+    /// The file that is shown in the panel.
+    pub(super) open: Option<panel::viewer::Open>,
     pub address: TextEdit,
     search: TextEdit,
     saved: Vec<usize>,

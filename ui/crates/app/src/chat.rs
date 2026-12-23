@@ -29,6 +29,8 @@ const NOTHING_RUNS: &str = "No running terminals";
 const ELSEWHERE: &str = "open in another session";
 /// What it says of a chat that somebody took away. It keeps one before it tells its id.
 const NO_CHAT: &str = "No chat with the id";
+/// How many characters of a message `waja` takes for the name of a chat that has none.
+const FIRST_LINE: usize = 200;
 /// How it tells of a turn that was stopped.
 const INTERRUPTED: &str = "Interrupted";
 
@@ -66,6 +68,8 @@ struct TurnAccess {
     grant: Option<u64>,
     revoke: Option<u64>,
     full: bool,
+    /// Whether no rule of the settings holds it back, so that it covers everything.
+    all: bool,
 }
 
 #[derive(Debug)]
@@ -262,6 +266,7 @@ impl Chat {
         let mut policy = self.program.active_permission()?;
         if self.has_turn_access() {
             policy.mode = protocol::PermissionMode::Bypass;
+            policy.unrestricted = self.access.as_ref().is_some_and(|a| a.all);
         }
         Some(policy)
     }
@@ -306,6 +311,7 @@ impl Chat {
             grant: Some(id),
             revoke: None,
             full: false,
+            all: !way.every && way.permissions.can_allow_all_commands(),
         });
         self.send(
             ToWaja::TurnAccess {
@@ -576,6 +582,25 @@ impl Chat {
             self.turns_to(way.now);
             self.program.command(self.slot, "stop".into(), way);
         }
+    }
+
+    /// Whether it is still called by what the user wrote: `waja` calls a chat that nobody named by the
+    /// first line of its last message.
+    pub(crate) fn is_unnamed(&self) -> bool {
+        if self.program.gets_name() {
+            return false;
+        }
+        let title = self.title.trim();
+        let begins = |text: &str| {
+            let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            line.chars().take(FIRST_LINE).collect::<String>().trim() == title
+        };
+        title.is_empty()
+            || self
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::User { text, .. } if begins(text)))
     }
 
     /// Names it through its program, or once that is gone. False when it has none.

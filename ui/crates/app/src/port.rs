@@ -129,4 +129,9 @@ pub trait Port: Send + Sync {
     fn follow_up(&self, _cwd: &str, _user: &str, _answer: &str, _done: Done) -> bool {
         false
     }
+
+    /// A short name for a chat from its first message, as stateless as [`Port::follow_up`].
+    fn title(&self, _cwd: &str, _user: &str, _done: Done) -> bool {
+        false
+    }
 }

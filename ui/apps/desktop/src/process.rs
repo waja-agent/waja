@@ -105,20 +105,16 @@ impl Port for Processes {
     }
 
     fn follow_up(&self, cwd: &str, user: &str, answer: &str, done: Done) -> bool {
-        let processes = self.clone();
-        let cwd = cwd.to_owned();
-        let input = serde_json::json!({"user": user, "answer": answer}).to_string();
-        spawn(move || {
-            let result = processes.run_command(
-                &["query", "follow-up"],
-                Some(&input),
-                &cwd,
-                false,
-                Duration::from_secs(25),
-            );
-            done(result);
-        })
-        .is_ok()
+        self.predict(
+            "follow-up",
+            &serde_json::json!({"user": user, "answer": answer}),
+            cwd,
+            done,
+        )
+    }
+
+    fn title(&self, cwd: &str, user: &str, done: Done) -> bool {
+        self.predict("title", &serde_json::json!({"user": user}), cwd, done)
     }
 }
 
@@ -126,6 +122,18 @@ impl Processes {
     pub fn new(program: PathBuf, env: Vec<(String, String)>) -> Processes {
         let changes = Arc::default();
         Processes { program, env, changes }
+    }
+
+    /// Asks the model something small in a process of its own, which knows no chat and has no tools.
+    fn predict(&self, what: &'static str, input: &serde_json::Value, cwd: &str, done: Done) -> bool {
+        let processes = self.clone();
+        let cwd = cwd.to_owned();
+        let input = input.to_string();
+        spawn(move || {
+            let result = processes.run_command(&["query", what], Some(&input), &cwd, false, Duration::from_secs(25));
+            done(result);
+        })
+        .is_ok()
     }
 
     fn work(&self, (call, cwd, done): Work) {

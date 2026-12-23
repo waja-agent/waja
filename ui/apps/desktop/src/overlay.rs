@@ -45,6 +45,7 @@ struct Glass {
     pairing: Option<pairing::Service>,
     awake: Option<pairing::ChildGuard>,
     images: rune::ImageCache,
+    names: files::Index,
     browser: Option<std::fs::File>,
     tray: Option<rune::Tray>,
     audio: Option<Audio>,
@@ -307,6 +308,7 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         pair_port: None,
         pairing: None,
         awake: None,
+        names: files::Index::default(),
         images: rune::ImageCache::new(Arc::new(move || {
             wake.update(|_, _| {});
         })),
@@ -565,6 +567,7 @@ impl Glass {
     }
 }
 
+mod files;
 mod media;
 mod pairing;
 mod updates;
@@ -610,6 +613,27 @@ impl Host for Glass {
     fn document(&self, path: &str, root: &str) -> bool {
         media::file(path, Some(root), false).is_some()
     }
+    fn file(&self, path: &str) -> Option<String> {
+        std::fs::canonicalize(path).ok()?.into_os_string().into_string().ok()
+    }
+    fn named(&self, root: &str, name: &str) -> Vec<String> {
+        let app = self.app.clone();
+        self.names.named(root, name, move || app.update(|s, _| s.files_known()))
+    }
+    fn read_file(&self, path: &str) -> bool {
+        let (app, path) = (self.app.clone(), path.to_owned());
+        if std::path::Path::new(&path).is_dir() {
+            return false;
+        }
+        let reads = move || {
+            let text = files::text(path.as_ref());
+            app.update(move |s, tx| s.file_read(&path, text, tx));
+        };
+        std::thread::Builder::new().spawn(reads).is_ok()
+    }
+    fn reveal(&self, path: &str) -> bool {
+        self.file(path).is_some_and(|path| media::reveal(path.into()))
+    }
     fn thumbnail(&self, path: &str, root: Option<&str>) -> Option<rune::Image> {
         let path = media::file(path, root, true)?;
         Some(self.images.file_scaled(path, 460., 2.))
@@ -636,6 +660,23 @@ impl Host for Glass {
                 app.update(move |s, _| s.follow_up_received(slot, number, suggestion));
             }),
         )
+    }
+    fn title(&mut self, slot: waja_app::chat::Slot, cwd: &str, user: &str) {
+        let Some(port) = &self.pair_port else { return };
+        let app = self.app.clone();
+        port.title(
+            cwd,
+            user,
+            Box::new(move |result| {
+                let title = result
+                    .ok()
+                    .and_then(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+                    .and_then(|value| value["title"].as_str().map(str::to_owned));
+                if let Some(title) = title {
+                    app.update(move |s, tx| s.title_received(slot, title, tx));
+                }
+            }),
+        );
     }
     fn preview_file(&self, path: &str, root: Option<&str>) {
         if let Some(path) = media::file(path, root, false) {

@@ -82,7 +82,6 @@ fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End
         folder: "/home/me/Waja".into(),
         compact_at: None,
         every: false,
-        without_prompts: false,
         allow_all_full_access: false,
         permissions: Default::default(),
         made: true,

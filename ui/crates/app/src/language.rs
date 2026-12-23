@@ -193,28 +193,11 @@ impl Language {
             words::FOLDER_NOT_MADE => "Couldn’t create the folder",
             words::FOLDER_NOT_WRITTEN => "Couldn’t write to this folder",
             words::ASKS => "Permissions",
-            words::ASKS_CHANGES => "Use selected mode",
-            words::ASKS_CHANGES_MEANS => "Apply the permission mode selected above.",
             words::ASKS_EVERY => "Always ask",
-            words::ASKS_QUIET => "Run without prompts",
-            words::ASKS_QUIET_MEANS => "Keep the selected mode. Deny steps that need approval and continue other work.",
-            words::ASKS_ALL => "Allow all commands and files",
-            words::ASKS_ALL_MEANS => {
-                "In Auto and Full access only, agents can run any command and read, write or delete any file your system allows without asking."
-            }
-            words::ASKS_FULL_ONLY => {
-                "In Full access only, agents can run any command and read, write or delete any file your system allows without asking. Auto keeps its current permissions."
-            }
-            words::ASKS_ALL_TITLE => "Allow all commands and files?",
-            words::ASKS_ALL_SCOPE => {
-                "Applies to new messages in all chats and their subagents until you turn it off. Running and queued tasks keep their permissions."
-            }
-            words::ASKS_ALL_CONFIRM => "Allow all",
             words::ASKS_QUIET_REQUIRED => {
                 "The permissions.denyInsteadOfPrompting setting denies steps that need approval."
             }
             words::ASKS_REQUIRED => "The permissions.alwaysAsk setting requires approval even in Auto.",
-            words::ASKS_EVERY_MEANS => "Ask before every command, including read-only commands.",
             words::ASKS_LIVE => {
                 "Full access applies to this task and new messages in all chats. Other running tasks keep their permissions."
             }
@@ -426,6 +409,22 @@ impl Language {
             "ปรับความกว้างแผงขวา" => "Resize panel",
             "ปิดแผง" => "Close panel",
             "เลือกไฟล์" => "Choose files",
+            "กลับไปที่รายการไฟล์" => "Back to files",
+            "แสดงในโฟลเดอร์" => "Show in folder",
+            "กำลังอ่านไฟล์…" => "Reading the file…",
+            "ไฟล์นี้ว่างเปล่า" => "This file is empty",
+            "ไม่พบไฟล์นี้แล้ว หรือเปิดอ่านไม่ได้" => {
+                "This file is gone or cannot be read"
+            }
+            "ไฟล์นี้ใหญ่เกินกว่าจะแสดงที่นี่" => {
+                "This file is too large to show here"
+            }
+            "ไฟล์นี้ไม่ใช่ข้อความ จึงแสดงที่นี่ไม่ได้" => {
+                "This file is not text, so it cannot be shown here"
+            }
+            "มีหลายไฟล์ที่ใช้ชื่อนี้ เลือกไฟล์ที่จะดู" => {
+                "Several files have this name. Choose one to view."
+            }
             "เอาออกจากรายการ" => "Remove from list",
             "เลือกชื่อไฟล์เพื่อใส่พาธในข้อความก่อนส่ง" => {
                 "Choose a file to add its path to the message."

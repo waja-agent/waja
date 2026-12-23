@@ -31,7 +31,7 @@ const MOST: usize = 64;
 
 /// The change `of` a file. All of a `new` one came, so nothing of it is marked. `round` is how round its
 /// lower corners are.
-pub(super) fn lines(on: &Ground, key: String, of: (Arc<[FileDiff]>, usize), new: bool, round: f32) -> El {
+pub(in crate::views) fn lines(on: &Ground, key: String, of: (Arc<[FileDiff]>, usize), new: bool, round: f32) -> El {
     let lines = Lines::new(on, of, new, round);
     let count = lines.rows.len();
     let all = col()
@@ -41,7 +41,7 @@ pub(super) fn lines(on: &Ground, key: String, of: (Arc<[FileDiff]>, usize), new:
         .fill(on.code())
         .corners([0.0, 0.0, round, round]);
     if count <= MOST {
-        return all.children((0..count).map(|n| lines.row(n)));
+        return all.children((0..count).map(|n| lines.row(n).key(n.to_string())));
     }
     all.growth(GrowthSpec::default()).virtual_rows(
         count,
