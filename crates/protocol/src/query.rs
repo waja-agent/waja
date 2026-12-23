@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::{Object, Sample, StepState, field, parse, text};
+use crate::{Object, Sample, StepState, field, parse, some_text, text};
 
 /// One answer of `waja query` or of a command that changes something.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +71,8 @@ pub enum Item {
         state: StepState,
         /// What it called, if it is a script.
         calls: Vec<Call>,
+        /// What it did to files, as a patch. It is empty when nothing is known of that.
+        diff: String,
     },
 }
 
@@ -83,6 +85,8 @@ pub struct Call {
     pub state: StepState,
     /// It calls the same tool in the same way as the call before it.
     pub again: bool,
+    /// What it did to files, as a patch. It is empty when nothing is known of that.
+    pub diff: String,
 }
 
 impl Call {
@@ -95,6 +99,7 @@ impl Call {
             output: text(kind, o, "output")?,
             state: kept_state(o),
             again: o.get("again").and_then(Value::as_bool) == Some(true),
+            diff: some_text(kind, o, "diff")?.unwrap_or_default(),
         })
     }
 
@@ -102,6 +107,9 @@ impl Call {
         let mut body = kept_step(&self.tool, &self.text, &self.output, self.state);
         if self.again {
             body["again"] = true.into();
+        }
+        if !self.diff.is_empty() {
+            body["diff"] = self.diff.as_str().into();
         }
         body
     }
@@ -241,6 +249,7 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
                 Some(calls) => array(kind, calls)?.iter().map(Call::read).collect::<Result<_, _>>()?,
                 None => vec![],
             },
+            diff: some_text(kind, o, "diff")?.unwrap_or_default(),
         },
     }))
 }
@@ -377,8 +386,12 @@ fn item_value(item: &Item) -> Value {
             output,
             state,
             calls,
+            diff,
         } => {
             let mut body = kept_step(tool, text, output, *state);
+            if !diff.is_empty() {
+                body["diff"] = diff.as_str().into();
+            }
             if !calls.is_empty() {
                 body["calls"] = calls.iter().map(Call::value).collect::<Vec<_>>().into();
             }

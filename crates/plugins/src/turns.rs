@@ -800,6 +800,7 @@ fn begun(step: &tools::StepState) -> FromWaja {
         output: None,
         parent: step.parent,
         again: step.again,
+        diff: None,
     })
 }
 
@@ -813,5 +814,6 @@ fn finished(step: &tools::StepState) -> FromWaja {
         output: Some(shorten(&step.output.borrow(), tools::LIMIT)),
         parent: None,
         again: false,
+        diff: Some(step.diff.borrow().clone()).filter(|diff| !diff.is_empty()),
     })
 }

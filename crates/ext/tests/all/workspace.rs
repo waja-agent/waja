@@ -3,6 +3,7 @@ use crate::{
     support::{beside, start},
 };
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use waja_ai_replay::{chat_text, chat_tool_calls};
@@ -655,6 +656,41 @@ fn auto_checks_the_resolved_write_and_its_json_source_independently() {
                 .contains("resolved_arguments")
         );
     }
+}
+
+#[test]
+fn a_step_knows_what_it_did_to_every_file() {
+    #[derive(Default)]
+    struct Told(RefCell<String>);
+    let watch = |setup: &mut Setup| {
+        setup.after(&tools::FINISH, 0, |app, call| {
+            app.state::<Told>().0.replace(call.args.0.diff.borrow().clone());
+            Ok(())
+        });
+        Ok(())
+    };
+    let t = start(vec![], json!({}), Some(watch));
+    let app = &t.app;
+    let diff = async |name: &str, args: Value| {
+        call(app, name, args).await;
+        app.state::<Told>().0.take()
+    };
+    run(async {
+        fs::create_dir(app.cwd().join("src")).unwrap();
+        fs::write(app.cwd().join("src/old"), "1\n2\n").unwrap();
+        let patch = "*** Begin Patch\n*** Add File: new\n+x\n*** Update File: src/old\n@@\n 1\n-2\n+two\n*** End Patch";
+        assert_eq!(
+            diff("patch", json!({"patch": patch})).await,
+            "--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+x\n--- a/src/old\n+++ b/src/old\n@@ -1,2 +1,2 @@\n 1\n-2\n+two\n"
+        );
+        let long = "a line that is not short\n".repeat(tools::LIMIT);
+        assert_eq!(
+            diff("write", json!({"path": "long", "content": long})).await,
+            "",
+            "it is too long to be told"
+        );
+        assert_eq!(diff("read", json!({"path": "new"})).await, "");
+    });
 }
 
 #[test]

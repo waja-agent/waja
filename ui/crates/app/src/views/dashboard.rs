@@ -116,6 +116,7 @@ fn example() -> Run {
                     took: Some(4.7),
                     parent: None,
                     again: false,
+                    diff: None,
                     output: Some(
                         if failed {
                             "ไม่พบข้อมูลสาขาที่ระบุ"

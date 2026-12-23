@@ -1,4 +1,5 @@
 mod cancel;
+mod diff;
 mod fs;
 mod hash;
 mod id;

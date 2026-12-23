@@ -704,6 +704,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
                     let recorded = step.map_or(Recorded::from(StepState::Unknown), |step| Recorded {
                         state: step.outcome(),
                         calls: step.kept_calls(),
+                        diff: step.diff.take(),
                     });
                     (ran, recorded)
                 }))
@@ -765,11 +766,17 @@ const STEPS: &str = "step-states.jsonl";
 pub struct Recorded {
     pub state: StepState,
     pub calls: Vec<Call>,
+    /// What it did to files, as a patch.
+    pub diff: String,
 }
 
 impl From<StepState> for Recorded {
     fn from(state: StepState) -> Self {
-        Self { state, calls: vec![] }
+        Self {
+            state,
+            calls: vec![],
+            diff: String::new(),
+        }
     }
 }
 
@@ -787,6 +794,9 @@ fn record_steps(app: &App, states: &[Recorded]) -> Result<()> {
     if states.iter().any(|step| !step.calls.is_empty()) {
         let calls = |step: &Recorded| step.calls.iter().map(Call::value).collect::<Vec<_>>();
         line["calls"] = states.iter().map(calls).collect::<Vec<_>>().into();
+    }
+    if states.iter().any(|step| !step.diff.is_empty()) {
+        line["diffs"] = states.iter().map(|step| step.diff.as_str()).collect::<Vec<_>>().into();
     }
     append_line(&chat::folder(app, "")?.join(STEPS), &line.to_string())
 }
@@ -808,6 +818,9 @@ pub fn recorded(file: &Path, all: &[Message]) -> Vec<Recorded> {
         /// What the script of each step called.
         #[serde(default)]
         calls: Vec<Vec<Value>>,
+        /// What each step did to files.
+        #[serde(default)]
+        diffs: Vec<String>,
     }
 
     let mut states = vec![Recorded::from(StepState::Unknown); all.len()];
@@ -843,6 +856,7 @@ pub fn recorded(file: &Path, all: &[Message]) -> Vec<Recorded> {
             states[batch.at + 1 + offset] = Recorded {
                 state: if legacy_stop { StepState::Stopped } else { state },
                 calls: calls.filter_map(|call| Call::read(call).ok()).collect(),
+                diff: batch.diffs.get(offset).cloned().unwrap_or_default(),
             };
         }
     }

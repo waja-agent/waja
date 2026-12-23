@@ -276,6 +276,8 @@ pub struct Step {
     pub parent: Option<u64>,
     /// When it begins: it calls the same tool in the same way as the call of the script before it.
     pub again: bool,
+    /// When it has ended: what it did to files, as a patch.
+    pub diff: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -577,6 +579,7 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
             output: some_text(kind, o, "output")?,
             parent: some_number(kind, o, "parent")?,
             again: some(o, "again", Value::as_bool, "a boolean", kind)?.unwrap_or(false),
+            diff: some_text(kind, o, "diff")?,
         }),
         "agent" => FromWaja::Agent(Agent {
             id: number(kind, o, "id")?,
@@ -827,6 +830,7 @@ pub fn encode_from(message: &FromWaja) -> String {
             put_some(&mut o, "output", &s.output);
             put_some(&mut o, "parent", &s.parent);
             put_some(&mut o, "again", &s.again.then_some(true));
+            put_some(&mut o, "diff", &s.diff);
             "step"
         }
         FromWaja::Agent(a) => {

@@ -1,5 +1,5 @@
 use crate::schema::{check, load, protocol_dir};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use waja_protocol::*;
 
@@ -135,7 +135,8 @@ fn unknown_fields_kinds_and_values_are_passed_over() {
             took: None,
             output: None,
             parent: None,
-            again: false
+            again: false,
+            diff: None,
         }))
     );
     assert!(decode_to(r#"{"hologram":{}}"#).is_err());
@@ -222,6 +223,7 @@ fn none_is_not_written_and_empty_hints_are_not_written() {
         output: None,
         parent: None,
         again: false,
+        diff: None,
     });
     assert_eq!(encode_from(&step), r#"{"step":{"id":1,"state":"running"}}"#);
     let message = ToWaja::Message {
@@ -273,6 +275,7 @@ fn what_a_script_called_is_told_with_the_script() {
         output: "1: a".into(),
         state: StepState::Ok,
         again: false,
+        diff: String::new(),
     };
     let same = call.replace("\"state\"", "\"again\":true,\"state\"");
     let again = Call {
@@ -281,6 +284,35 @@ fn what_a_script_called_is_told_with_the_script() {
     };
     assert_eq!(chat(&format!(r#","calls":[{call},{same}]"#)), [read, again]);
     assert_eq!(chat(""), [], "an older one has none");
+}
+
+#[test]
+fn what_a_step_did_to_files_is_told_with_it() {
+    let patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
+    let told = json!(patch).to_string();
+    let ended = format!(r#"{{"step":{{"id":2,"state":"ok","output":"Updated x","diff":{told}}}}}"#);
+    let Ok(FromWaja::Step(step)) = decode_from(&ended) else {
+        panic!("{ended}")
+    };
+    assert_eq!(step.diff.as_deref(), Some(patch));
+    assert_eq!(encode_from(&FromWaja::Step(step)), ended);
+    let edit = format!(r#"{{"tool":"edit","text":"edit x","output":"Updated x","diff":{told}}}"#);
+    let script = format!(r#"{{"tool":"execute","text":"execute","output":"","calls":[{edit}]}}"#);
+    let line =
+        format!(r#"{{"chat":{{"id":"a","title":"t","cwd":"/","items":[{{"step":{edit}}},{{"step":{script}}}]}}}}"#);
+    let Ok(Query::Chat(transcript)) = decode_query(&line) else {
+        panic!("{line}")
+    };
+    match transcript.items.as_slice() {
+        [Item::Step { diff, .. }, Item::Step { diff: none, calls, .. }] => {
+            assert_eq!(
+                (diff.as_str(), none.as_str(), calls[0].diff.as_str()),
+                (patch, "", patch)
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(encode_query(&Query::Chat(transcript)), line);
 }
 
 #[test]
@@ -303,7 +335,8 @@ fn an_answer_is_read_into_its_types() {
                     tool: "terminal".into(),
                     text: "ls".into(),
                     output: String::new(),
-                    calls: vec![]
+                    calls: vec![],
+                    diff: String::new()
                 },
                 Item::Assistant {
                     text: "ok".into(),

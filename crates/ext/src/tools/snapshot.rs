@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 use waja_core::{App, commands, config::Settings, hooks::Setup, kernel, ui};
 use waja_util::{Error, Result, fs::write_atomic, hash::sha256_hex, id::random_hex};
 
+/// Where a result has the patch of what it did to files, for who sees the step and not for the model.
+pub(super) const DIFF: &str = "diff";
+/// The most bytes of such a patch. A longer one is not told.
+const TOLD: usize = 100_000;
+
 tokio::task_local! {
     /// One ID across all model steps, parallel tools and execute children.
     pub(crate) static FILE_TURN: String;
@@ -180,6 +185,7 @@ fn commit(app: &App, changes: Vec<Change<Image>>, turn: Option<String>) -> Resul
     }
     let id = random_hex(12);
     let path = store::artifact(app, "snapshots", &id)?;
+    let told = patch(&changes, |path| path.strip_prefix(&root).unwrap_or(path));
     let snapshot = Snapshot { root, files, turn };
     write_atomic(&path, &serde_json::to_vec(&snapshot)?)?;
     let index = if let Some(turn) = &snapshot.turn {
@@ -221,7 +227,21 @@ fn commit(app: &App, changes: Vec<Change<Image>>, turn: Option<String>) -> Resul
     for change in &changes {
         reads.remove(&change.path);
     }
-    Ok(ToolResult::text(summary(snapshot, &id)))
+    let mut result = ToolResult::text(summary(snapshot, &id));
+    if told.len() <= TOLD && !store::sensitive(&told) {
+        result.extras.insert(DIFF.into(), told.into());
+    }
+    Ok(result)
+}
+
+/// What the changes did, as a patch. `name` is how a file is called there.
+fn patch<'a>(changes: &'a [Change<Image>], name: impl Fn(&'a Path) -> &'a Path) -> String {
+    let text = |image: &'a Option<Image>| image.as_ref().map(Image::preview);
+    let of = |change: &'a Change<Image>| {
+        let name = name(&change.path).to_string_lossy();
+        waja_util::diff::patch(&name, text(&change.before), text(&change.after))
+    };
+    changes.iter().map(of).collect()
 }
 
 pub(super) fn confirmed(app: &App, id: &str) -> Result<String> {
@@ -317,50 +337,10 @@ fn target(app: &App, args: &Settings, root: &Path) -> Result<Snapshot> {
 }
 
 fn preview(changes: &[Change<Image>]) -> String {
-    let mut diff = String::from("Preview only. Native file changes, excluding shell and chat history.\n");
-    for change in changes {
-        let name = change.path.display().to_string();
-        let old = change
-            .before
-            .as_ref()
-            .map_or("", Image::preview)
-            .split_inclusive('\n')
-            .collect::<Vec<_>>();
-        let new = change
-            .after
-            .as_ref()
-            .map_or("", Image::preview)
-            .split_inclusive('\n')
-            .collect::<Vec<_>>();
-        let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-        let end = old[start..]
-            .iter()
-            .rev()
-            .zip(new[start..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let a = &old[start..old.len() - end];
-        let b = &new[start..new.len() - end];
-        diff.push_str(&format!(
-            "--- {}\n+++ {}\n@@ -{},{} +{},{} @@\n",
-            if change.before.is_some() { &name } else { "/dev/null" },
-            if change.after.is_some() { &name } else { "/dev/null" },
-            start + usize::from(!a.is_empty()),
-            a.len(),
-            start + usize::from(!b.is_empty()),
-            b.len()
-        ));
-        for (mark, lines) in [('-', a), ('+', b)] {
-            for line in lines {
-                diff.push(mark);
-                diff.push_str(line);
-                if !line.ends_with('\n') {
-                    diff.push_str("\n\\ No newline at end of file\n");
-                }
-            }
-        }
-    }
-    diff
+    format!(
+        "Preview only. Native file changes, excluding shell and chat history.\n{}",
+        patch(changes, |path| path)
+    )
 }
 
 pub(super) fn revert(app: &App, args: &Settings) -> Result<ToolResult> {

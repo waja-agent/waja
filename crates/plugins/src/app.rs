@@ -297,6 +297,7 @@ fn step(app: &App, call: &Value, output: &str, ended: agent::Recorded) -> Item {
         text,
         output: output.to_string(),
         calls: ended.calls,
+        diff: ended.diff,
     }
 }
 

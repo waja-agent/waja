@@ -207,6 +207,7 @@ fn ended_step(tool: &str, text: &str, output: &str, state: StepState) -> Item {
         text: text.into(),
         output: output.into(),
         calls: vec![],
+        diff: String::new(),
     }
 }
 
@@ -760,6 +761,69 @@ fn follow_up_query_uses_one_tool_free_model_request_and_creates_no_chat() {
     let context: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(context, input);
     assert_eq!(query(&world, "chats").answer(), Query::Chats(vec![]));
+}
+
+#[test]
+fn what_a_step_did_to_files_is_told_live_and_from_the_saved_chat() {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"provider": "test", "model": "m", "providers": {"test": {"url": "http://model.test/v1", "key": "k"}}}),
+    );
+    let (turn, _) = launch(&world, &["--isolated", "pipe", "2"], None, &[], None);
+    let code = "await tools.edit({path: 'a.txt', old_text: 'b', new_text: 'c'}); return 'edited'";
+    let script = json!({"code": code}).to_string();
+    let call = |id: &'static str, name: &'static str, args: &str| chat_tool_calls(&[(id, name, args)]);
+    let model = Rc::new(CassetteTransport::new(self::script(
+        "POST",
+        "http://model.test/v1/chat/completions",
+        vec![
+            call("a", "write", r#"{"path":"a.txt","content":"a\n"}"#),
+            call("b", "edit", r#"{"path":"a.txt","old_text":"a","new_text":"b"}"#),
+            call("c", "execute", &script),
+            call("d", "write", r#"{"path":"key.txt","content":"api_key=sk-1"}"#),
+            call("e", "edit", r#"{"path":"a.txt","old_text":"not there","new_text":"x"}"#),
+            chat_text("done"),
+        ],
+    )));
+    llm::set_transport(&turn, model.clone() as Rc<dyn Transport>);
+    let sent = run_front_turn(&world, &turn, "go");
+    let changed = |from: &str, to: &str| format!("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-{from}\n+{to}\n");
+    let new = "--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+a\n".to_string();
+    let live: Vec<Option<String>> = sent
+        .into_iter()
+        .filter_map(|event| match event {
+            FromWaja::Step(step) if step.state != StepState::Running => Some(step.diff),
+            _ => None,
+        })
+        .collect();
+    let edited = [Some(new.clone()), Some(changed("a", "b")), Some(changed("b", "c"))];
+    assert_eq!(live[..3], edited, "of the script, its call has it");
+    assert_eq!(
+        live[3..],
+        [None, None, None],
+        "the script, what looks like a key, what went wrong"
+    );
+
+    let id = chat::meta(&turn)["id"].as_str().unwrap().to_string();
+    let kept: Vec<_> = items(&ask(&world, &["query", "chat", &id]))
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Step { diff, calls, .. } => Some((diff, calls.into_iter().map(|call| call.diff).collect::<Vec<_>>())),
+            _ => None,
+        })
+        .collect();
+    let none = || (String::new(), vec![]);
+    assert_eq!(
+        kept,
+        [
+            (new, vec![]),
+            (changed("a", "b"), vec![]),
+            (String::new(), vec![changed("b", "c")]),
+            none(),
+            none()
+        ]
+    );
 }
 
 #[test]

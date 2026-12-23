@@ -130,7 +130,8 @@
             "took": { "type": "number" },
             "output": { "type": "string" },
             "parent": { "type": "integer", "description": "On a step that begins: the step of the script that called this tool. A call of the model itself has none. What a script looks for among the tools is told the same way: search_tools for words, and load_tools for the tools of one server, whose own calls have that step as their parent." },
-            "again": { "type": "boolean", "description": "On a step that begins, beside parent: it calls the same tool in the same way as the call that the script began before it. A front end can show such calls as one that is counted." } } } } },
+            "again": { "type": "boolean", "description": "On a step that begins, beside parent: it calls the same tool in the same way as the call that the script began before it. A front end can show such calls as one that is counted." },
+            "diff": { "type": "string", "description": "On a step that has ended: what it did to files, as a patch such as git diff tells. The paths behind --- and +++ are those from the folder of the chat, and /dev/null stands for a file that was not there or is gone. It is missing when the step changed no file, when the patch would be too long, and when it holds what looks like a key." } } } } },
         { "required": ["agent"], "properties": { "agent": {
           "description": "Supervisor progress for an admitted worker. id and parent refer to leader step IDs in this turn. A missing parent means the leader. The start phase includes the assignment. The matching terminal step carries duration, final status and report.",
           "type": "object", "required": ["id", "depth", "limit", "phase"],
@@ -269,6 +270,7 @@
             "tool": { "type": "string" },
             "text": { "type": "string" },
             "output": { "type": "string" },
+            "diff": { "type": "string", "description": "What the step did to files, as a live step tells it." },
             "calls": {
               "description": "What the script of this step called, in the order in which the calls began. A script that called nothing has none, and so has a step from before calls were recorded. Where they are long, the later ones are told without text and output.",
               "type": "array",
@@ -278,7 +280,8 @@
                   "tool": { "type": "string" },
                   "text": { "type": "string" },
                   "output": { "type": "string" },
-                  "again": { "type": "boolean", "description": "It calls the same tool in the same way as the one before it." } } } } } } } }
+                  "again": { "type": "boolean", "description": "It calls the same tool in the same way as the one before it." },
+                  "diff": { "type": "string", "description": "What the call did to files, as a live step tells it." } } } } } } } }
       ]
     },
     "query": {

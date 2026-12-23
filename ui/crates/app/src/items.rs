@@ -620,6 +620,7 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             output,
             state,
             again: false,
+            diff: String::new(),
         }),
     }
 }

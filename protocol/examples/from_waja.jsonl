@@ -101,6 +101,8 @@
 {"step":{"id":9,"state":"running","tool":"search_tools","text":"search_tools notes","parent":6}}
 {"step":{"id":9,"state":"ok","took":0.0,"output":"read\ngrep"}}
 {"step":{"id":6,"state":"ok","took":0.2,"output":"1"}}
+{"step":{"id":10,"state":"running","tool":"edit","text":"edit notes.txt"}}
+{"step":{"id":10,"state":"ok","took":0.01,"output":"Updated notes.txt","diff":"--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-ok\n+done\n"}}
 {"done":{}}
 {"browser":{"id":1,"action":"read","target":0,"text":""}}
 {"choice":{"id":4,"question":"Which formats?","multiple":true,"options":[{"label":"CSV","description":"For a spreadsheet","recommended":true},{"label":"JSON","description":"For an app","recommended":false}]}}

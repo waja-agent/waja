@@ -115,6 +115,9 @@ pub struct StepState {
     pub took: Cell<Option<Duration>>,
     /// What the tool returned, once it ended.
     pub output: RefCell<String>,
+    /// What it did to files, as a patch, once it ended. It is empty when it changed none, and when that is
+    /// not to be told.
+    pub diff: RefCell<String>,
     /// Free space for extensions.
     pub extras: RefCell<Extras>,
 }
@@ -139,8 +142,8 @@ impl StepState {
     pub(crate) fn kept_calls(&self) -> Vec<Call> {
         let mut room = 10 * LIMIT;
         let kept = |call: &Step| {
-            let output = call.output.borrow();
-            let long = call.text.len() + output.len();
+            let (output, diff) = (call.output.borrow(), call.diff.borrow());
+            let long = call.text.len() + output.len() + diff.len();
             let whole = long <= room;
             room = room.saturating_sub(long);
             let shown = |text: &str| match whole && !store::sensitive(text) {
@@ -155,6 +158,7 @@ impl StepState {
                 output: shown(&output),
                 state: call.outcome(),
                 again: call.again,
+                diff: shown(&diff),
             }
         };
         self.calls.borrow().iter().map(kept).collect()
@@ -621,6 +625,7 @@ fn begin(app: &App, text: &str, tool: &str, args: Option<&Settings>) -> Result<S
             began: Instant::now(),
             took: Cell::new(None),
             output: RefCell::new(String::new()),
+            diff: RefCell::default(),
             extras: RefCell::new(Extras::new()),
         })))
     })?;
@@ -753,6 +758,9 @@ async fn run_call(app: &App, call: Value, ended: &RefCell<Option<Step>>) -> Resu
     let (text, ok) = match result {
         Ok((mut result, _)) => {
             preview = result.extras.remove("output_preview");
+            if let Some(Value::String(diff)) = result.extras.remove(snapshot::DIFF) {
+                step.diff.replace(diff);
+            }
             step.unsuccessful.set(match result.prevented {
                 Some(Prevention::Skipped) => Outcome::Skipped,
                 Some(Prevention::Blocked) => Outcome::Blocked,
