@@ -206,6 +206,7 @@ fn ended_step(tool: &str, text: &str, output: &str, state: StepState) -> Item {
         tool: tool.into(),
         text: text.into(),
         output: output.into(),
+        calls: vec![],
     }
 }
 
@@ -759,6 +760,78 @@ fn follow_up_query_uses_one_tool_free_model_request_and_creates_no_chat() {
     let context: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(context, input);
     assert_eq!(query(&world, "chats").answer(), Query::Chats(vec![]));
+}
+
+#[test]
+fn what_a_script_called_is_told_live_and_from_the_saved_chat() {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"provider": "test", "model": "m", "providers": {"test": {"url": "http://model.test/v1", "key": "k"}}}),
+    );
+    let (turn, _) = launch(&world, &["--isolated", "pipe", "2"], None, &[], Some(with_echo));
+    let code = "await tools.echo({say: 'success'}); await tools.echo({say: 'success'}); \
+                return (await tools.echo({say: 'api_key=sk-1'})).length";
+    let script = json!({"code": code});
+    let model = Rc::new(CassetteTransport::new(self::script(
+        "POST",
+        "http://model.test/v1/chat/completions",
+        vec![
+            chat_tool_calls(&[
+                ("a", "execute", &script.to_string()),
+                ("b", "echo", r#"{"say":"skipped"}"#),
+            ]),
+            chat_text("done"),
+        ],
+    )));
+    llm::set_transport(&turn, model.clone() as Rc<dyn Transport>);
+    let sent = run_front_turn(&world, &turn, "go");
+    let steps: Vec<_> = sent
+        .into_iter()
+        .filter_map(|event| match event {
+            FromWaja::Step(step) if step.state == StepState::Running => Some(step),
+            _ => None,
+        })
+        .collect();
+    let script = steps
+        .iter()
+        .find(|step| step.tool.as_deref() == Some("execute"))
+        .unwrap();
+    assert_eq!(script.parent, None);
+    let inside: Vec<_> = steps.iter().filter(|step| step.parent == Some(script.id)).collect();
+    assert_eq!(inside.len(), 3);
+    assert!(inside.iter().all(|step| step.tool.as_deref() == Some("echo")));
+    assert_eq!(steps.len(), 5, "the call beside the script is not inside it: {steps:?}");
+
+    let id = chat::meta(&turn)["id"].as_str().unwrap().to_string();
+    let kept: Vec<_> = items(&ask(&world, &["query", "chat", &id]))
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Step { tool, calls, .. } => Some((tool, calls)),
+            _ => None,
+        })
+        .collect();
+    let [(script, calls), (beside, none)] = kept.as_slice() else {
+        panic!("{kept:?}")
+    };
+    assert_eq!((script.as_str(), beside.as_str()), ("execute", "echo"));
+    assert!(none.is_empty());
+    let [calls @ .., secret] = calls.as_slice() else {
+        panic!("{calls:?}")
+    };
+    assert_eq!(
+        (secret.tool.as_str(), secret.text.as_str()),
+        ("echo", "echo"),
+        "no key is kept"
+    );
+    assert_eq!(calls.len(), 2);
+    for call in calls {
+        assert_eq!(
+            (call.tool.as_str(), call.text.as_str(), call.state),
+            ("echo", "success", StepState::Ok)
+        );
+        assert!(!call.output.is_empty());
+    }
 }
 
 #[test]

@@ -820,6 +820,7 @@ impl Program {
                 text: None,
                 took: None,
                 output: Some("out".into()),
+                parent: None,
             }));
         }
     }
@@ -889,6 +890,7 @@ impl Program {
                     text: Some("ls".into()),
                     took: None,
                     output: None,
+                    parent: None,
                 }));
             }
             _ => {

@@ -93,6 +93,10 @@
 {"ask":{"id":5,"step":5,"tool":"terminal","args":{"command":"python3 - <<'PY'\nopen('notes.txt','w').write('ok')\nPY"},"cwd":"/work/app","reason":"project_script"}}
 {"asked":{"id":5,"allow":"turn"}}
 {"step":{"id":5,"state":"ok","took":0.1,"output":""}}
+{"step":{"id":6,"state":"running","tool":"execute","text":"execute"}}
+{"step":{"id":7,"state":"running","tool":"read","text":"read notes.txt","parent":6}}
+{"step":{"id":7,"state":"ok","took":0.01,"output":"1: ok"}}
+{"step":{"id":6,"state":"ok","took":0.2,"output":"1"}}
 {"done":{}}
 {"browser":{"id":1,"action":"read","target":0,"text":""}}
 {"choice":{"id":4,"question":"Which formats?","multiple":true,"options":[{"label":"CSV","description":"For a spreadsheet","recommended":true},{"label":"JSON","description":"For an app","recommended":false}]}}

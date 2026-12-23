@@ -8,6 +8,7 @@ mod label;
 mod media;
 mod question;
 mod rhythm;
+mod script;
 mod shimmer;
 mod thought;
 
@@ -116,7 +117,7 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
                 open,
             };
             add(format!("steps-{number}"), group);
-            for i in steps.filter(|_| open) {
+            for i in steps.filter(|i| open && !script::is_hidden(items, *i)) {
                 let (first, number) = (Some(number), items.number(i));
                 match &items[i] {
                     Item::Thought { text, .. } if text.trim().is_empty() => {}
@@ -150,7 +151,7 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
                     add(format!("thought-{number}"), Row::Thought { n, first: None });
                 }
             }
-            item if question::is_open(item) => {}
+            item if question::is_open(item) || script::is_hidden(items, n) => {}
             Item::Step { .. } => add(format!("step-{number}"), Row::Step { n, first: None }),
         }
         n += 1;
@@ -339,8 +340,8 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
             }
         }
         Row::Steps { steps, first, open } => {
-            let steps = chat.items.get(steps.clone())?;
-            activity::fold(on, chat, *first, steps, *open, touch, wide)
+            chat.items.get(steps.clone())?;
+            activity::fold(on, chat, *first, steps.clone(), *open, touch, wide)
         }
         Row::Step { n, first } => match question::line(s, on, &line.key, chat, *n, touch) {
             Some(question) => question,
@@ -788,7 +789,7 @@ fn waits(chat: &Chat, step: &Item) -> bool {
 fn known(lang: crate::language::Language, tool: &str) -> Option<&'static str> {
     let (english, thai) = match tool {
         "terminal" => ("Shell", "เชลล์"),
-        "execute" => ("Execute", "เรียกใช้"),
+        script::TOOL => ("Script", "สคริปต์"),
         "read" => ("Read", "อ่าน"),
         "edit" => ("Edit", "แก้ไข"),
         "write" => ("Write", "เขียน"),
@@ -848,10 +849,11 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
     let less = less_text.or(less);
     let colours = [on.ink, on.mute, on.field, on.bad];
     let waits = waits(chat, item);
+    let counts = script::counts(lang, &chat.items, index);
     let copies = ["ran", "printed"].map(|part| format!("copy-{part}-{number}"));
     let copied = [&copies[0], &copies[1]].map(|key| s.copied.has(key));
     let version = (
-        text,
+        (text, &counts),
         output,
         &less,
         tool,
@@ -901,7 +903,10 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
             None => format!("เรียกใช้ `{own}`"),
         };
         let first = without_name(tool, text.lines().next().unwrap_or_default());
-        let first = parts::honest(&first.chars().take(120).collect::<String>());
+        let first = match &counts {
+            Some(counts) => counts.clone(),
+            None => parts::honest(&first.chars().take(120).collect::<String>()),
+        };
         let file = matches!(tool.as_str(), "read" | "edit" | "write" | "patch");
         let about = if file { label::file_name(&first) } else { &first };
         let told = [Some(name.as_str()), Some(&first), Some(how), took.as_deref()];

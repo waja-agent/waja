@@ -133,7 +133,8 @@ fn unknown_fields_kinds_and_values_are_passed_over() {
             tool: None,
             text: None,
             took: None,
-            output: None
+            output: None,
+            parent: None
         }))
     );
     assert!(decode_to(r#"{"hologram":{}}"#).is_err());
@@ -218,6 +219,7 @@ fn none_is_not_written_and_empty_hints_are_not_written() {
         text: None,
         took: None,
         output: None,
+        parent: None,
     });
     assert_eq!(encode_from(&step), r#"{"step":{"id":1,"state":"running"}}"#);
     let message = ToWaja::Message {
@@ -243,6 +245,35 @@ fn every_answer_example_is_read_and_written_back_the_same() {
 }
 
 #[test]
+fn what_a_script_called_is_told_with_the_script() {
+    let begun = r#"{"step":{"id":2,"state":"running","tool":"read","text":"read a","parent":1}}"#;
+    let Ok(FromWaja::Step(step)) = decode_from(begun) else {
+        panic!("{begun}")
+    };
+    assert_eq!(step.parent, Some(1));
+    let call = r#"{"tool":"read","text":"read a","output":"1: a","state":"ok"}"#;
+    let chat = |calls: &str| {
+        let step = format!(r#"{{"tool":"execute","text":"execute","output":"1"{calls}}}"#);
+        let line = format!(r#"{{"chat":{{"id":"a","title":"t","cwd":"/","items":[{{"step":{step}}}]}}}}"#);
+        match decode_query(&line) {
+            Ok(Query::Chat(transcript)) => match transcript.items.as_slice() {
+                [Item::Step { calls, .. }] => calls.clone(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    };
+    let read = Call {
+        tool: "read".into(),
+        text: "read a".into(),
+        output: "1: a".into(),
+        state: StepState::Ok,
+    };
+    assert_eq!(chat(&format!(r#","calls":[{call}]"#)), [read]);
+    assert_eq!(chat(""), [], "an older one has none");
+}
+
+#[test]
 fn an_answer_is_read_into_its_types() {
     let chat = r#"{"chat":{"id":"a1","title":"t","cwd":"/w","items":[
         {"user":{"text":"hi"}},{"hologram":{"x":1}},
@@ -261,7 +292,8 @@ fn an_answer_is_read_into_its_types() {
                     state: StepState::Unknown,
                     tool: "terminal".into(),
                     text: "ls".into(),
-                    output: String::new()
+                    output: String::new(),
+                    calls: vec![]
                 },
                 Item::Assistant {
                     text: "ok".into(),

@@ -222,6 +222,9 @@ pub(crate) fn choose(app: &App, id: u64, reply: Selection) -> Result<()> {
     Ok(())
 }
 
+/// How the arguments look, for a model that wrote others.
+const LOOKS: &str = r#"{"question":"…","multiple":false,"options":[{"label":"…","description":"…","recommended":false},{"label":"…","description":"…","recommended":false}]}"#;
+
 pub(crate) fn tool() -> Tool {
     Tool {
         name: "ask_user".into(),
@@ -270,7 +273,8 @@ fn selection(args: &str) -> Selection {
     result
 }
 async fn decide(app: &App, args: waja_core::config::Settings) -> Result<ToolResult> {
-    let prompt = Choice::read(&args).map_err(Error::Runtime)?;
+    let prompt =
+        Choice::read(&args).map_err(|wrong| Error::Runtime(format!("{wrong}. A question looks like {LOOKS}")))?;
     let state = app.state::<State>();
     let terminal = terminal_form(app);
     if (!terminal && !serving(app)) || state.over.get() || !gate::can_prompt(app) || state.decision.borrow().is_some() {

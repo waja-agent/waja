@@ -4,10 +4,12 @@
 //!
 //! Adapted from the labels of opencode's desktop app (MIT, Copyright (c) 2026 Anomaly).
 
+use std::ops::Range;
+
 use rune::{El, row, text};
 
 use super::activity::{foreground, poll};
-use super::{Chat, Ground, Item, StepState, look, waits};
+use super::{Chat, Ground, Item, StepState, look, script, waits};
 use crate::{language::Language, words};
 
 /// The room beside a dot, and between a verb and what it was done to.
@@ -139,18 +141,20 @@ struct Counts<'a> {
     web_searches: usize,
     pages: usize,
     shells: usize,
+    /// Scripts that went wrong, whose calls are counted themselves.
+    scripts: usize,
 }
 
 impl<'a> Counts<'a> {
     /// `waits` tells of a step whether it still waits for the user.
-    fn of(lang: Language, steps: &'a [Item], waits: impl Fn(&Item) -> bool) -> Counts<'a> {
+    fn of(lang: Language, steps: &[&'a Item], waits: impl Fn(&Item) -> bool) -> Counts<'a> {
         fn add<T: PartialEq>(to: &mut Vec<T>, what: T) {
             if !to.contains(&what) {
                 to.push(what);
             }
         }
         let mut n = Counts::default();
-        for step in steps.iter().filter(|step| !poll(step)) {
+        for step in steps.iter().copied().filter(|step| !poll(step)) {
             let Item::Step {
                 tool,
                 text,
@@ -161,6 +165,10 @@ impl<'a> Counts<'a> {
             else {
                 continue;
             };
+            if script::tells_of_its_calls(step) {
+                n.scripts += 1;
+                continue;
+            }
             // nothing of these was done
             if matches!(state, StepState::Blocked | StepState::Skipped) {
                 continue;
@@ -197,11 +205,56 @@ fn count(lang: Language, n: usize, one: &str, more: &str, thai: [&str; 2]) -> St
 }
 
 /// What stands on the head of a group.
-pub(super) fn group(lang: Language, chat: &Chat, steps: &[Item]) -> Label {
-    of(lang, steps, |step| waits(chat, step))
+pub(super) fn group(lang: Language, chat: &Chat, steps: Range<usize>) -> Label {
+    let shown = steps.filter(|n| !script::is_hidden(&chat.items, *n));
+    let steps: Vec<&Item> = shown.map(|n| &chat.items[n]).collect();
+    of(lang, &steps, |step| waits(chat, step))
 }
 
-fn of(lang: Language, steps: &[Item], waits: impl Fn(&Item) -> bool) -> Label {
+/// How much a script called.
+pub(super) fn calls<'a>(lang: Language, calls: impl Iterator<Item = &'a Item>) -> String {
+    let [
+        mut all,
+        mut reads,
+        mut searches,
+        mut commands,
+        mut models,
+        mut agents,
+        mut edits,
+    ] = [0; 7];
+    for call in calls {
+        let Item::Step { tool, .. } = call else { continue };
+        all += 1;
+        match tool.as_str() {
+            "read" => reads += 1,
+            "glob" | "grep" => searches += 1,
+            "terminal" => commands += 1,
+            "llm" => models += 1,
+            "delegate" | "delegate_many" => agents += 1,
+            "write" | "edit" | "patch" => edits += 1,
+            _ => {}
+        }
+    }
+    let told = [
+        (reads, "read", "reads", ["อ่าน ", "ครั้ง"]),
+        (searches, "search", "searches", ["ค้นหา ", "ครั้ง"]),
+        (commands, "command", "commands", ["", "คำสั่ง"]),
+        (models, "model call", "model calls", ["เรียกใช้โมเดล ", "ครั้ง"]),
+        (agents, "subagent", "subagents", ["เอเจนต์ย่อย ", "ตัว"]),
+        (edits, "edited file", "edited files", ["ไฟล์ที่แก้ไข ", "ไฟล์"]),
+    ];
+    let told: Vec<String> = told
+        .into_iter()
+        .filter(|(n, ..)| *n > 0)
+        .map(|(n, one, more, thai)| count(lang, n, one, more, thai))
+        .collect();
+    match told.is_empty() {
+        true => count(lang, all, "call", "calls", ["เรียก ", "ครั้ง"]),
+        false => told.join(", "),
+    }
+}
+
+fn of(lang: Language, steps: &[&Item], waits: impl Fn(&Item) -> bool) -> Label {
     let n = Counts::of(lang, steps, waits);
     let mut parts = Vec::new();
     let mut add = |verb: &str, things: Vec<String>| {
@@ -256,6 +309,15 @@ fn of(lang: Language, steps: &[Item], waits: impl Fn(&Item) -> bool) -> Label {
             vec![count(lang, n.shells, "shell", "shells", ["เชลล์ ", "ตัว"])],
         );
     }
+    if parts.is_empty() && n.scripts > 0 {
+        let things = vec![lang.commands(n.scripts)];
+        let verb = if lang.english() {
+            "Ran"
+        } else {
+            "เรียกใช้"
+        };
+        parts.push(Part { verb, things });
+    }
     if !parts.is_empty() {
         return Label { parts };
     }
@@ -270,7 +332,7 @@ fn of(lang: Language, steps: &[Item], waits: impl Fn(&Item) -> bool) -> Label {
     }
     // thoughts that came one after the other count as one
     let thought = |step: &Item| matches!(step, Item::Thought { text, .. } if !text.trim().is_empty());
-    let first = |n: usize| thought(&steps[n]) && !(n > 0 && thought(&steps[n - 1]));
+    let first = |n: usize| thought(steps[n]) && !(n > 0 && thought(steps[n - 1]));
     match (0..steps.len()).filter(|n| first(*n)).count() {
         0 => Label {
             parts: vec![Part {
@@ -299,11 +361,43 @@ mod tests {
             state,
             took: None,
             output: String::new(),
+            calls: 0,
         }
     }
 
+    fn label(lang: Language, steps: &[Item], waits: impl Fn(&Item) -> bool) -> Label {
+        of(lang, &steps.iter().collect::<Vec<_>>(), waits)
+    }
+
     fn says(lang: Language, steps: &[Item]) -> String {
-        of(lang, steps, |_| false).text()
+        label(lang, steps, |_| false).text()
+    }
+
+    #[test]
+    fn a_script_that_went_wrong_counts_only_when_nothing_else_does() {
+        let mut script = step("execute", "execute", StepState::Failed);
+        if let Item::Step { calls, .. } = &mut script {
+            *calls = 1;
+        }
+        let read = step("read", "read a.rs", StepState::Ok);
+        assert_eq!(says(Language::English, std::slice::from_ref(&script)), "Ran 1 command");
+        assert_eq!(says(Language::English, &[script, read]), "Read 1 file");
+    }
+
+    #[test]
+    fn the_calls_of_a_script_are_counted_by_what_they_are() {
+        let steps = [("read", 2), ("grep", 1), ("llm", 1), ("edit", 1), ("mcp", 3)];
+        let steps: Vec<Item> = steps
+            .into_iter()
+            .flat_map(|(tool, times)| vec![step(tool, tool, StepState::Ok); times])
+            .collect();
+        let told = |lang, steps: &[Item]| calls(lang, steps.iter());
+        assert_eq!(
+            told(Language::English, &steps),
+            "2 reads, 1 search, 1 model call, 1 edited file"
+        );
+        assert_eq!(told(Language::English, &steps[5..]), "3 calls");
+        assert_eq!(told(Language::Thai, &steps[..3]), "อ่าน 2 ครั้ง, ค้นหา 1 ครั้ง");
     }
 
     #[test]
@@ -374,7 +468,7 @@ mod tests {
     #[test]
     fn a_command_that_waits_for_the_user_has_not_run() {
         let waiting = step("terminal", "rm a", StepState::Running);
-        let of = |steps: &[Item]| of(Language::English, steps, |step| *step == waiting).text();
+        let of = |steps: &[Item]| label(Language::English, steps, |step| *step == waiting).text();
         assert_eq!(of(std::slice::from_ref(&waiting)), "Updates");
         let ran = step("terminal", "ls", StepState::Ok);
         assert_eq!(of(&[ran, waiting.clone()]), "Ran 1 command");
@@ -387,7 +481,7 @@ mod tests {
             step("terminal", "ls", StepState::Ok),
             step("read", "read a.rs", StepState::Ok),
         ];
-        let label = of(Language::English, &steps, |_| false);
+        let label = label(Language::English, &steps, |_| false);
         // however wide the letters are, more room never tells less
         let mut told: Vec<_> = (0..1000).map(|room| label.fits(room as f32)).collect();
         told.dedup();

@@ -159,6 +159,7 @@ impl Chat {
                 text: None,
                 took: None,
                 output: Some(output.into()),
+                parent: None,
             }));
         }
         self.tell(if stopped {

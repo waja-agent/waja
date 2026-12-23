@@ -915,10 +915,108 @@ fn a_step_tells_the_name_of_its_tool_once() {
     assert_eq!(count(&w, "write"), 0, "{:?}", w.texts());
     assert_eq!((count(&w, "read"), count(&w, "reader.rs")), (0, 1), "{:?}", w.texts());
     assert_eq!(count(&w, "terminal --version"), 1, "a command is told as it is");
-    for name in ["เขียน a.py", "เรียกใช้", "อ่าน reader.rs", "เชลล์ terminal --version"]
+    for name in ["เขียน a.py", "สคริปต์", "อ่าน reader.rs", "เชลล์ terminal --version"]
     {
         assert!(w.has_button(&format!("{name} {}", words::STEP_FAILED)), "{name}");
     }
+}
+
+/// The lines of a step that begins and ends, as a script called it when `parent` is told.
+fn ran(id: u64, tool: &str, text: &str, state: &str, parent: Option<u64>) -> String {
+    let parent = parent.map_or(String::new(), |parent| format!(r#","parent":{parent}"#));
+    let begins = format!(r#"{{"step":{{"id":{id},"state":"running","tool":"{tool}","text":"{text}"{parent}}}}}"#);
+    if state == "running" {
+        return begins;
+    }
+    format!("{begins}\n{}", ended(id, state))
+}
+
+fn ended(id: u64, state: &str) -> String {
+    format!(r#"{{"step":{{"id":{id},"state":"{state}","output":"out {id}"}}}}"#)
+}
+
+#[test]
+fn what_a_script_called_stands_in_place_of_the_script() {
+    let (mut w, slot) = Window::working();
+    let head = |w: &Window| w.activity_button("tools-");
+    w.says(slot, &ran(1, "execute", "execute", "running", None));
+    assert_eq!(head(&w), "เรียกใช้ 1 คำสั่ง", "nothing is known of it yet");
+    w.says(slot, &ran(2, "read", "read a.rs", "ok", Some(1)));
+    w.says(slot, &ran(3, "terminal", "ls", "ok", Some(1)));
+    assert_eq!(head(&w), "เรียกใช้ 1 คำสั่ง · อ่าน 1 ไฟล์", "the script is no command more");
+    w.button(&head(&w));
+    let row = |w: &Window, name: &str| w.has_button(&format!("{name} {}", words::STEP_DONE));
+    w.says(slot, &ended(1, "ok"));
+    assert!(row(&w, "อ่าน a.rs") && row(&w, "เชลล์ ls"), "{:?}", w.texts());
+    assert!(!w.says_it("สคริปต์"), "{:?}", w.texts());
+}
+
+#[test]
+fn a_script_that_failed_is_told_ahead_of_what_it_called() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &ran(1, "execute", "execute", "running", None));
+    w.says(slot, &ran(2, "read", "read a.rs", "ok", Some(1)));
+    w.says(slot, &ended(1, "failed"));
+    assert_eq!(w.activity_button("tools-"), "อ่าน 1 ไฟล์", "it is no work of its own");
+    w.unfold(1);
+    assert!(
+        w.has_button(&format!("สคริปต์ {}", words::STEP_FAILED)),
+        "{:?}",
+        w.texts()
+    );
+    assert!(w.place("สคริปต์")[1] < w.place("a.rs")[1]);
+}
+
+#[test]
+fn a_question_of_a_script_stands_without_the_script() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &ran(1, "execute", "execute", "running", None));
+    let question = asked(2, "ok", r#"{"selected":["PDF"],"text":""}"#);
+    w.says(slot, &question.replacen("\"text\"", "\"parent\":1,\"text\"", 1));
+    w.says(slot, &ended(1, "ok"));
+    assert!(w.says_it("ส่งออกแบบไหน") && w.says_it("PDF"));
+    let heads = |key: &String| key.starts_with("tools-");
+    assert!(
+        !w.all().iter().any(|e| e.key.as_ref().is_some_and(heads)),
+        "{:?}",
+        w.texts()
+    );
+}
+
+#[test]
+fn a_script_that_called_many_tools_is_one_line_that_counts_them() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &ran(1, "execute", "execute", "running", None));
+    for id in 2..=11 {
+        w.says(slot, &ran(id, "read", &format!("read {id}.rs"), "ok", Some(1)));
+    }
+    assert_eq!(w.activity_button("tools-"), "อ่าน 10 ไฟล์");
+    w.says(slot, &ran(12, "grep", "grep main", "ok", Some(1)));
+    w.says(slot, &ran(13, "terminal", "ls", "ok", Some(1)));
+    w.says(slot, &ended(1, "ok"));
+    assert_eq!(w.activity_button("tools-"), "เรียกใช้ 1 คำสั่ง");
+    w.unfold(1);
+    let row = format!("สคริปต์ อ่าน 10 ครั้ง, ค้นหา 1 ครั้ง, 1 คำสั่ง {}", words::STEP_DONE);
+    assert!(w.has_button(&row), "{:?}", w.texts());
+    assert!(!w.says_it("2.rs") && !w.says_it("ls"));
+}
+
+#[test]
+fn a_saved_script_is_shown_as_it_was_when_it_ran() {
+    use serde_json::json;
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.act(Action::Pick { chat: "a1".into() });
+    let effects = w.did();
+    let read = json!({"tool":"read","text":"read a.rs","state":"ok","output":"1: a"});
+    let question = json!({"tool":"ask_user","text":"Which?","state":"ok","output":r#"{"selected":["PDF"],"text":""}"#});
+    let script = |calls| json!({"step":{"tool":"execute","text":"execute","state":"ok","output":"1","calls":calls}});
+    let entries =
+        json!([{"user":{"text":"go"}}, script(vec![read]), script(vec![question]), {"assistant":{"text":"done"}}]);
+    let history = json!({"chat":{"id":"a1","title":"One","cwd":FOLDER,"items":entries}});
+    w.answer(call(&effects, "query chat a1"), Ok(&history.to_string()));
+    w.settle();
+    assert_eq!(w.activity_button("tools-"), "อ่าน 1 ไฟล์");
+    assert!(w.says_it("Which?") && w.says_it("PDF") && w.says_it("done"));
 }
 
 #[test]

@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use super::{Chat, El, Ground, Item, Screen, el, label, look, parts, question, row};
+use super::{Chat, El, Ground, Item, Screen, el, label, look, parts, question, row, script};
 use crate::chat::Items;
 
 // A terminal can return control to the model many times during one command.
@@ -32,15 +32,16 @@ pub(super) fn is_agent(item: &Item) -> bool {
 
 /// The steps from `start` on that stand together, with the thoughts between them. What the model says
 /// or asks ends a group. The thoughts that a turn ends on while it `works` stand by themselves, as the model may
-/// still be at the last one; and a run of thoughts alone is no group.
+/// still be at the last one; and a run of thoughts alone is no group. A group may hold steps that are
+/// hidden, but never those alone.
 pub(super) fn group(items: &Items, start: usize, works: bool) -> Option<Range<usize>> {
     let of = |item: &Item| matches!(item, Item::Thought { .. }) || is_step(item);
+    let shown = |n: usize| is_step(&items[n]) && !script::is_hidden(items, n);
     let mut end = start + items[start..].iter().take_while(|item| of(item)).count();
     if works && end == items.len() {
-        let thoughts = items[start..end].iter().rev().take_while(|item| !is_step(item)).count();
-        end -= thoughts;
+        end -= (start..end).rev().take_while(|n| !shown(*n)).count();
     }
-    items[start..end].iter().any(is_step).then_some(start..end)
+    (start..end).any(shown).then_some(start..end)
 }
 
 fn is_step(item: &Item) -> bool {
@@ -61,7 +62,15 @@ pub(super) fn arrow(on: &Ground, open: bool, touch: bool) -> El {
 const ARROW: f32 = 4.0 + 2.0 + 16.0;
 
 /// `wide` is how wide the conversation is.
-pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: bool, touch: bool, wide: f32) -> El {
+pub(super) fn fold(
+    on: &Ground,
+    chat: &Chat,
+    first: u64,
+    steps: Range<usize>,
+    open: bool,
+    touch: bool,
+    wide: f32,
+) -> El {
     let id = (chat.slot, first);
     let label = label::group(on.lang, chat, steps);
     row()

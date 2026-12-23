@@ -249,6 +249,26 @@ pub fn steps(s: &mut Screen) {
     let mut p = play(s);
     p.turn("ทำกราฟยอดขายเดือนธันวา");
     p.says(STEPS);
+    // a script with more calls than stand in the conversation, and one with a single call
+    p.says(r#"{"step":{"id":50,"state":"running","tool":"execute","text":"execute"}}"#);
+    for id in 51..63 {
+        let (tool, text) = if id < 61 {
+            ("read", "read สาขา.csv")
+        } else {
+            ("grep", "grep บางนา")
+        };
+        p.says(&format!(
+            r#"{{"step":{{"id":{id},"state":"running","tool":"{tool}","text":"{text}","parent":50}}}}
+            {{"step":{{"id":{id},"state":"ok","took":0.1,"output":""}}}}"#
+        ));
+    }
+    p.says(
+        r#"{"step":{"id":50,"state":"ok","took":1.4,"output":"12"}}
+           {"step":{"id":70,"state":"running","tool":"execute","text":"execute"}}
+           {"step":{"id":71,"state":"running","tool":"read","text":"read เป้าหมาย.csv","parent":70}}
+           {"step":{"id":71,"state":"ok","took":0.1,"output":"400,000"}}
+           {"step":{"id":70,"state":"ok","took":0.2,"output":"400000"}}"#,
+    );
     p.says(
         r#"{"assistant":{"text":"เปิดหน้ากราฟไว้ที่พอร์ต 8000 แล้ว แต่ยังวาดไม่ได้ เพราะเครื่องนี้ไม่มี matplotlib"}}
            {"done":{}}"#,

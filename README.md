@@ -432,6 +432,8 @@ A message may include a positive integer `context_window` for the selected model
 
 During a turn, `{"compaction":{"state":"running"}}` starts a transient chat status. Replace it on `completed` and clear it on `unchanged`, `failed`, interruption or error. A saved transcript includes `{"compacted":{}}` for automatic summaries. A manual summary includes `manual: true` and any usage samples on its own marker. Summary contents stay out of the event stream. Count `usage.waja.kind = "compaction"` in session totals and keep it separate from the lead input gauge.
 
+A tool that a script calls in Code Mode is a `step` of its own. When it begins, `parent` is the `id` of the step of the script, so a front end can show the calls in place of the script. A saved transcript has them in `calls` of the `step` of the script, in the order in which they began. Chats from before this have none.
+
 The optional `usage.waja` object describes one model stream. Worker IDs and parent IDs refer to supervisor steps within the turn. A saved answer carries these records in `assistant.samples` alongside `worked_ms`. The measurements contain no prompt text, tool arguments or results. Clients can use the optional `windows` map next to `models` in the models query to resolve a context limit.
 
 ```bash

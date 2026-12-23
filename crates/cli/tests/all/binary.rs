@@ -1625,6 +1625,47 @@ fn interactive_question_waits_for_a_valid_answer_without_granting_permission() {
 }
 
 #[test]
+fn a_wrong_question_is_told_what_is_wrong_and_how_one_looks() {
+    let machine = Machine::new();
+    let args = r#"{"prompt":"Which?","options":["Table","Chart"]}"#;
+    let (url, requests) = scripted(vec![
+        waja_ai_replay::chat_tool_calls(&[("q", "ask_user", args)]).body,
+        waja_ai_replay::chat_text("ok").body,
+    ]);
+    configure(&machine, &url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=auto"]));
+    command
+        .current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(r#"{"message":{"id":1,"questions":true,"text":"ask me"}}"#);
+    loop {
+        match front.next().unwrap() {
+            FromWaja::Done {} => break,
+            FromWaja::Error { text } => panic!("{text}"),
+            _ => {}
+        }
+    }
+    assert_eq!(front.close().0, Some(0));
+    requests.try_recv().unwrap();
+    let after = requests.try_recv().unwrap();
+    let said = after["messages"].as_array().unwrap().last().unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for part in [
+        "question is missing",
+        "options[1] must be an object with a label",
+        r#"{"question":"#,
+        r#"{"label":"#,
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+}
+
+#[test]
 fn choice_tool_respects_the_client_and_unattended_permissions() {
     for (policy, opt_in, available) in [
         ("approve=auto", false, false),

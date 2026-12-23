@@ -128,7 +128,8 @@
             "tool": { "type": "string" },
             "text": { "type": "string" },
             "took": { "type": "number" },
-            "output": { "type": "string" } } } } },
+            "output": { "type": "string" },
+            "parent": { "type": "integer", "description": "On a step that begins: the step of the script that called this tool. A call of the model itself has none." } } } } },
         { "required": ["agent"], "properties": { "agent": {
           "description": "Supervisor progress for an admitted worker. id and parent refer to leader step IDs in this turn. A missing parent means the leader. The start phase includes the assignment. The matching terminal step carries duration, final status and report.",
           "type": "object", "required": ["id", "depth", "limit", "phase"],
@@ -266,7 +267,16 @@
             "state": { "$ref": "#/$defs/step_state", "description": "Recorded outcome, if known." },
             "tool": { "type": "string" },
             "text": { "type": "string" },
-            "output": { "type": "string" } } } } }
+            "output": { "type": "string" },
+            "calls": {
+              "description": "What the script of this step called, in the order in which the calls began. A script that called nothing has none, and so has a step from before calls were recorded. Where they are long, the later ones are told without text and output.",
+              "type": "array",
+              "items": { "type": "object", "required": ["tool", "text", "output"],
+                "properties": {
+                  "state": { "$ref": "#/$defs/step_state" },
+                  "tool": { "type": "string" },
+                  "text": { "type": "string" },
+                  "output": { "type": "string" } } } } } } } }
       ]
     },
     "query": {

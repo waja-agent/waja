@@ -869,6 +869,7 @@ fn work_that_was_broken_off_can_be_gone_on_with_after_a_start() {
         text: "sleep 60".into(),
         state: protocol::StepState::Unknown,
         output: String::new(),
+        calls: vec![],
     };
     for (items, broken) in [
         (vec![user("go")], true),

@@ -21,41 +21,80 @@ pub struct Selection {
     pub skip: bool,
 }
 
-fn field(v: &Value, max: usize) -> Result<String, String> {
-    v.as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.chars().count() <= max && !s.contains(char::is_control))
-        .map(str::to_owned)
-        .ok_or_else(|| "Expected a short, non-empty single line".into())
+/// Reads the parts of a question, and keeps what is wrong with each by its name: whoever wrote it can
+/// put all of it right at once.
+#[derive(Default)]
+struct Reader {
+    wrong: Vec<String>,
 }
-fn flag(v: Option<&Value>) -> Result<bool, String> {
-    v.map_or(Ok(false), |f| f.as_bool().ok_or_else(|| "Expected a boolean".into()))
+impl Reader {
+    /// One line of text. A text that `may_be_empty` may also be missing.
+    fn line(&mut self, name: &str, value: Option<&Value>, most: usize, may_be_empty: bool) -> String {
+        let says = match value {
+            None if may_be_empty => return String::new(),
+            None => "is missing".into(),
+            Some(value) => match value.as_str().map(str::trim) {
+                None => "must be a string".into(),
+                Some("") if may_be_empty => return String::new(),
+                Some(line) if (1..=most).contains(&line.chars().count()) && !line.contains(char::is_control) => {
+                    return line.to_owned();
+                }
+                Some(_) => format!("must be one line of 1 to {most} characters"),
+            },
+        };
+        self.wrong.push(format!("{name} {says}"));
+        String::new()
+    }
+
+    /// It is false when it is missing.
+    fn flag(&mut self, name: &str, value: Option<&Value>) -> bool {
+        let flag = value.map_or(Some(false), Value::as_bool);
+        if flag.is_none() {
+            self.wrong.push(format!("{name} must be true or false"));
+        }
+        flag.unwrap_or_default()
+    }
+
+    fn option(&mut self, n: usize, value: &Value, before: &[OptionItem]) -> Option<OptionItem> {
+        let name = format!("options[{n}]");
+        let Some(option) = value.as_object() else {
+            self.wrong.push(format!("{name} must be an object with a label"));
+            return None;
+        };
+        let part = |part| (format!("{name}.{part}"), option.get(part));
+        let (called, label) = part("label");
+        let label = self.line(&called, label, 128, false);
+        if !label.is_empty() && before.iter().any(|option| option.label == label) {
+            self.wrong.push(format!("{called} is there already"));
+        }
+        let (called, description) = part("description");
+        let description = self.line(&called, description, 400, true);
+        let (called, recommended) = part("recommended");
+        let recommended = self.flag(&called, recommended);
+        Some(OptionItem {
+            label,
+            description,
+            recommended,
+        })
+    }
 }
 impl Choice {
+    /// The error names everything that is wrong.
     pub fn read(o: &Object) -> Result<Self, String> {
-        let question = field(o.get("question").unwrap_or(&Value::Null), 500)?;
-        let multiple = flag(o.get("multiple"))?;
-        let raw = o
-            .get("options")
-            .and_then(Value::as_array)
-            .filter(|a| (2..=9).contains(&a.len()))
-            .ok_or("Offer 2 to 9 choices")?;
-        let mut options = Vec::<OptionItem>::new();
-        for item in raw {
-            let label = field(&item["label"], 128)?;
-            if options.iter().any(|x| x.label == label) {
-                return Err("Use distinct options".into());
+        let mut reader = Reader::default();
+        let question = reader.line("question", o.get("question"), 500, false);
+        let multiple = reader.flag("multiple", o.get("multiple"));
+        let mut options = Vec::new();
+        match o.get("options").and_then(Value::as_array) {
+            Some(given) if (2..=9).contains(&given.len()) => {
+                for (n, option) in given.iter().enumerate() {
+                    options.extend(reader.option(n, option, &options));
+                }
             }
-            let description = match item.get("description") {
-                None => String::new(),
-                Some(v) if v == "" => String::new(),
-                Some(v) => field(v, 400)?,
-            };
-            options.push(OptionItem {
-                label,
-                description,
-                recommended: flag(item.get("recommended"))?,
-            });
+            _ => reader.wrong.push("options must be a list of 2 to 9 choices".into()),
+        }
+        if !reader.wrong.is_empty() {
+            return Err(reader.wrong.join("; "));
         }
         Ok(Choice {
             question,
@@ -146,7 +185,40 @@ impl Reply {
 
 #[cfg(test)]
 mod tests {
-    use super::Reply;
+    use super::{Choice, Reply};
+    use serde_json::{Value, json};
+
+    fn wrong(question: Value) -> String {
+        Choice::read(question.as_object().unwrap()).unwrap_err()
+    }
+
+    #[test]
+    fn everything_that_is_wrong_with_a_question_is_told_at_once_by_its_name() {
+        let named_wrong = json!({"prompt": "Which?", "options": ["table", "chart"]});
+        assert_eq!(
+            wrong(named_wrong),
+            "question is missing; options[0] must be an object with a label; options[1] must be an object with a label"
+        );
+        let two_lines =
+            json!({"question": "a\nb", "multiple": "no", "options": [{"label": 1}, {"label": "b", "description": 2}]});
+        assert_eq!(
+            wrong(two_lines),
+            "question must be one line of 1 to 500 characters; multiple must be true or false; \
+             options[0].label must be a string; options[1].description must be a string"
+        );
+    }
+
+    #[test]
+    fn a_question_needs_two_to_nine_different_options() {
+        assert_eq!(
+            wrong(json!({"question": "q"})),
+            "options must be a list of 2 to 9 choices"
+        );
+        let one = json!({"question": "q", "options": [{"label": "a"}]});
+        assert_eq!(wrong(one), "options must be a list of 2 to 9 choices");
+        let same = json!({"question": "q", "options": [{"label": "a"}, {"label": "a"}]});
+        assert_eq!(wrong(same), "options[1].label is there already");
+    }
 
     #[test]
     fn a_reply_is_read_as_it_was_given() {

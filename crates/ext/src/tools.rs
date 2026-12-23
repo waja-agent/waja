@@ -11,7 +11,7 @@ use tokio::time::Instant;
 use waja_core::App;
 use waja_core::config::Settings;
 use waja_core::hooks::{AsyncPoint, Extras, Plugin, Point, Setup};
-use waja_protocol::StepState as Outcome;
+use waja_protocol::{Call, StepState as Outcome};
 mod execute;
 mod files;
 mod format;
@@ -99,6 +99,10 @@ pub struct StepState {
     pub text: String,
     /// The name of the tool whose call it is.
     pub tool: String,
+    /// The step of the script that made the call; `None` for a call of the model itself.
+    pub parent: Option<u64>,
+    /// What a script called, in the order in which the calls began, at most [`CALLS`].
+    calls: RefCell<Vec<Step>>,
     pub ok: Cell<Option<bool>>,
     /// More precise status for a FINISH hook with Some(false).
     unsuccessful: Cell<Outcome>,
@@ -125,7 +129,37 @@ impl StepState {
             None => Outcome::Open,
         }
     }
+
+    /// What a script called, to be kept with the chat. Behind the first long outputs only the names of
+    /// the tools are kept, and never what looks like a key.
+    pub(crate) fn kept_calls(&self) -> Vec<Call> {
+        let mut room = 10 * LIMIT;
+        let kept = |call: &Step| {
+            let output = call.output.borrow();
+            let long = call.text.len() + output.len();
+            let whole = long <= room;
+            room = room.saturating_sub(long);
+            let shown = |text: &str| match whole && !store::sensitive(text) {
+                true => text.to_owned(),
+                false => String::new(),
+            };
+            Call {
+                tool: call.tool.clone(),
+                text: Some(shown(&call.text))
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or_else(|| call.tool.clone()),
+                output: shown(&output),
+                state: call.outcome(),
+            }
+        };
+        self.calls.borrow().iter().map(kept).collect()
+    }
 }
+
+/// How many calls of one script are kept.
+const CALLS: usize = 1000;
+/// The tool that runs a script.
+const SCRIPT: &str = "execute";
 
 pub type Step = Rc<StepState>;
 
@@ -536,6 +570,8 @@ pub fn flat(text: &str) -> String {
 
 /// A step of that tool begins. Its text is one line ([`flat`]).
 pub fn start(app: &App, text: &str, tool: &str) -> Result<Step> {
+    let script = step().filter(|step| step.tool == SCRIPT);
+    let parent = script.as_ref().map(|script| script.id);
     let made = START.call(app, (text.to_string(), tool.to_string()), |app, (text, tool)| {
         let count = app.state::<Count>();
         count.0.set(count.0.get() + 1);
@@ -543,6 +579,8 @@ pub fn start(app: &App, text: &str, tool: &str) -> Result<Step> {
             id: count.0.get(),
             text: flat(&text),
             tool,
+            parent,
+            calls: RefCell::default(),
             ok: Cell::new(None),
             unsuccessful: Cell::new(Outcome::Failed),
             began: Instant::now(),
@@ -551,7 +589,14 @@ pub fn start(app: &App, text: &str, tool: &str) -> Result<Step> {
             extras: RefCell::new(Extras::new()),
         })))
     })?;
-    made.ok_or_else(|| Error::Runtime("A step was not started".into()))
+    let made = made.ok_or_else(|| Error::Runtime("A step was not started".into()))?;
+    if let Some(script) = script {
+        let mut calls = script.calls.borrow_mut();
+        if calls.len() < CALLS {
+            calls.push(made.clone());
+        }
+    }
+    Ok(made)
 }
 
 /// A step ended, well or not; with `None` it is left going on.
@@ -607,14 +652,20 @@ pub async fn run(app: &App, call: Value) -> Result<String> {
     run_recorded(app, call).await.0
 }
 
-/// Keep the RUN hook's string contract. Each parallel call owns its outcome,
+/// Keep the RUN hook's string contract. Each parallel call owns its step,
 /// even if call IDs repeat or the calls finish in a different order.
-pub(crate) async fn run_recorded(app: &App, call: Value) -> (Result<String>, Outcome) {
-    let outcome = Cell::new(Outcome::Unknown);
+/// There is none if the call did not come to its end here.
+pub(crate) async fn run_step(app: &App, call: Value) -> (Result<String>, Option<Step>) {
+    let ended = RefCell::new(None);
     let result = RUN
-        .call(app, call, |app, call| Box::pin(run_call(app, call, &outcome)))
+        .call(app, call, |app, call| Box::pin(run_call(app, call, &ended)))
         .await;
-    (result, outcome.get())
+    (result, ended.into_inner())
+}
+
+pub(crate) async fn run_recorded(app: &App, call: Value) -> (Result<String>, Outcome) {
+    let (result, step) = run_step(app, call).await;
+    (result, step.map_or(Outcome::Unknown, |step| step.outcome()))
 }
 
 async fn attempt(app: &App, call: &Value, step: &mut Option<Step>) -> Result<(ToolResult, bool)> {
@@ -632,7 +683,7 @@ async fn attempt(app: &App, call: &Value, step: &mut Option<Step>) -> Result<(To
     Ok((result, repaired))
 }
 
-async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<String> {
+async fn run_call(app: &App, call: Value, ended: &RefCell<Option<Step>>) -> Result<String> {
     let mut step = None;
     let result = attempt(app, &call, &mut step).await;
     if let Err(error @ Error::Exit(_)) = result {
@@ -688,7 +739,7 @@ async fn run_call(app: &App, call: Value, outcome: &Cell<Outcome>) -> Result<Str
     }
     *step.output.borrow_mut() = text.clone();
     finish(app, &step, ok)?;
-    outcome.set(step.outcome());
+    ended.replace(Some(step));
     Ok(text)
 }
 

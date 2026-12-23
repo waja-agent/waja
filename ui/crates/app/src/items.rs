@@ -43,6 +43,8 @@ pub enum Item {
         /// How many seconds it took, once it has ended and if that is known.
         took: Option<f64>,
         output: String,
+        /// How often it called a tool, if it is a script. Its calls are steps behind it.
+        calls: usize,
     },
 }
 
@@ -73,6 +75,8 @@ pub struct Items {
     /// Keyed by the final answer, never by the most recent progress message.
     pub(crate) usage: BTreeMap<u64, Measurements>,
     pub(crate) live: Vec<protocol::Sample>,
+    /// The number of the script, by the number of the step that it called.
+    scripts: BTreeMap<u64, u64>,
 }
 #[derive(Debug, Default)]
 pub(crate) struct Measurements {
@@ -105,6 +109,25 @@ impl Items {
     /// other one of the chat ever gets it.
     pub fn number(&self, index: usize) -> u64 {
         self.numbers[index]
+    }
+
+    /// The number of the script that made the call at `index`.
+    pub(crate) fn script_number(&self, index: usize) -> Option<u64> {
+        self.scripts.get(&self.numbers[index]).copied()
+    }
+
+    /// The script that made the call at `index`.
+    pub(crate) fn script(&self, index: usize) -> Option<&Item> {
+        let at = self.numbers.binary_search(&self.script_number(index)?).ok()?;
+        self.all.get(at)
+    }
+
+    /// The next item is a call of the script at `script`.
+    fn is_called_by(&mut self, script: usize) {
+        if let Some(Item::Step { calls, .. }) = self.all.get_mut(script) {
+            *calls += 1;
+            self.scripts.insert(self.next, self.numbers[script]);
+        }
     }
 
     fn push(&mut self, item: Item) {
@@ -317,6 +340,10 @@ impl Items {
         match (step.state, self.all.iter_mut().rev().find(this)) {
             (StepState::Unknown, _) | (StepState::Running, Some(_)) => {}
             (StepState::Running, None) => {
+                let runs = |item: &Item| matches!(item, Item::Step { id, state: StepState::Running, .. } if Some(*id) == step.parent);
+                if let Some(script) = self.all.iter().rposition(runs) {
+                    self.is_called_by(script);
+                }
                 self.push(Item::Step {
                     id: step.id,
                     tool: step.tool.unwrap_or_default(),
@@ -324,6 +351,7 @@ impl Items {
                     state: StepState::Running,
                     took: None,
                     output: String::new(),
+                    calls: 0,
                 });
                 return true;
             }
@@ -441,6 +469,7 @@ impl Items {
             |item: &Item| read(item).is_some_and(|text| !told.iter().filter_map(said).any(|all| holds(all, text)));
         let here = std::mem::take(&mut self.all);
         self.numbers.clear();
+        self.scripts.clear();
         let (end, rest): (Vec<Item>, Vec<Item>) = here.into_iter().partition(stays);
         let rest: Vec<Item> = rest.into_iter().filter(gone).collect();
         self.usage.clear();
@@ -465,7 +494,16 @@ impl Items {
                 }
                 _ => None,
             };
+            let calls = match &mut item {
+                protocol::Item::Step { calls, .. } => std::mem::take(calls),
+                _ => vec![],
+            };
             self.push(kept(item, way));
+            let script = self.all.len() - 1;
+            for call in calls {
+                self.is_called_by(script);
+                self.push(kept_step(call));
+            }
             if elapsed.is_some() || !self.live.is_empty() {
                 self.finish_turn(elapsed.map(|ms| ms as f64 / 1000.));
             }
@@ -558,13 +596,24 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             text,
             output,
             state,
-        } => Item::Step {
-            id: 0,
-            state: historical_state(state, &tool, &output),
+            ..
+        } => kept_step(protocol::Call {
             tool,
             text,
-            took: None,
             output,
-        },
+            state,
+        }),
+    }
+}
+
+fn kept_step(step: protocol::Call) -> Item {
+    Item::Step {
+        id: 0,
+        state: historical_state(step.state, &step.tool, &step.output),
+        tool: step.tool,
+        text: step.text,
+        took: None,
+        output: step.output,
+        calls: 0,
     }
 }

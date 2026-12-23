@@ -69,7 +69,49 @@ pub enum Item {
         output: String,
         /// Older transcripts omit the outcome.
         state: StepState,
+        /// What it called, if it is a script.
+        calls: Vec<Call>,
     },
+}
+
+/// A call that a script made, once it has ended.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub tool: String,
+    pub text: String,
+    pub output: String,
+    pub state: StepState,
+}
+
+impl Call {
+    pub fn read(value: &Value) -> Result<Self, String> {
+        let kind = "calls";
+        let o = object(kind, value)?;
+        Ok(Self {
+            tool: text(kind, o, "tool")?,
+            text: text(kind, o, "text")?,
+            output: text(kind, o, "output")?,
+            state: kept_state(o),
+        })
+    }
+
+    pub fn value(&self) -> Value {
+        kept_step(&self.tool, &self.text, &self.output, self.state)
+    }
+}
+
+fn kept_state(o: &Object) -> StepState {
+    o.get("state")
+        .and_then(Value::as_str)
+        .map_or(StepState::Unknown, StepState::parse)
+}
+
+fn kept_step(tool: &str, text: &str, output: &str, state: StepState) -> Value {
+    let mut body = row(&[("tool", tool.into()), ("text", text.into()), ("output", output.into())]);
+    if state != StepState::Unknown {
+        body["state"] = state.code().into();
+    }
+    body
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -187,10 +229,11 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
             tool: text(kind, o, "tool")?,
             text: text(kind, o, "text")?,
             output: text(kind, o, "output")?,
-            state: o
-                .get("state")
-                .and_then(Value::as_str)
-                .map_or(StepState::Unknown, StepState::parse),
+            state: kept_state(o),
+            calls: match o.get("calls") {
+                Some(calls) => array(kind, calls)?.iter().map(Call::read).collect::<Result<_, _>>()?,
+                None => vec![],
+            },
         },
     }))
 }
@@ -326,14 +369,11 @@ fn item_value(item: &Item) -> Value {
             text,
             output,
             state,
+            calls,
         } => {
-            let mut body = row(&[
-                ("tool", tool.as_str().into()),
-                ("text", text.as_str().into()),
-                ("output", output.as_str().into()),
-            ]);
-            if *state != StepState::Unknown {
-                body["state"] = state.code().into();
+            let mut body = kept_step(tool, text, output, *state);
+            if !calls.is_empty() {
+                body["calls"] = calls.iter().map(Call::value).collect::<Vec<_>>().into();
             }
             ("step", body)
         }

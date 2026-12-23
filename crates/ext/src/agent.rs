@@ -32,7 +32,7 @@ use waja_core::commands::{self as core_commands, Command};
 use waja_core::config::{self, Settings};
 use waja_core::hooks::{AsyncPoint, Plugin, Point, Setup};
 use waja_core::{App, kernel, ui};
-use waja_protocol::StepState;
+use waja_protocol::{Call, StepState};
 use waja_util::fs::{append_line, write_atomic};
 use waja_util::hash::sha256_hex;
 use waja_util::{Error, Result};
@@ -693,17 +693,28 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         }
         // all at the same time in this task, each to its end: every call keeps a result, in the order asked
         let results = match refusal {
-            Some(text) => calls.iter().map(|_| (Ok(text.clone()), StepState::Skipped)).collect(),
+            Some(text) => calls
+                .iter()
+                .map(|_| (Ok(text.clone()), Recorded::from(StepState::Skipped)))
+                .collect(),
             None => {
                 let runnable = unfinished.runnable(&calls);
-                join_all(runnable.into_iter().map(|call| tools::run_recorded(app, call))).await
+                join_all(runnable.into_iter().map(|call| async move {
+                    let (ran, step) = tools::run_step(app, call).await;
+                    let recorded = step.map_or(Recorded::from(StepState::Unknown), |step| Recorded {
+                        state: step.outcome(),
+                        calls: step.kept_calls(),
+                    });
+                    (ran, recorded)
+                }))
+                .await
             }
         };
         let mut exit = None;
         let mut unkept = None;
-        let mut states = Vec::with_capacity(calls.len());
-        for (call, (ran, outcome)) in calls.iter().zip(results) {
-            states.push(outcome.code());
+        let mut steps_ended = Vec::with_capacity(calls.len());
+        for (call, (ran, recorded)) in calls.iter().zip(results) {
+            steps_ended.push(recorded);
             let kept = match ran {
                 Ok(text) => text,
                 Err(Error::Interrupted { .. }) => tools::INTERRUPTED.to_string(),
@@ -725,9 +736,9 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
         if let Some(error) = unkept {
             return Err(error);
         }
-        if !states.is_empty() && chat::saved(app) {
+        if !steps_ended.is_empty() && chat::saved(app) {
             // Display metadata must never interrupt an otherwise successful turn.
-            let _ = record_steps(app, &states);
+            let _ = record_steps(app, &steps_ended);
         }
         if kernel::cancel(app).is_cancelled() {
             return Err(Error::Interrupted { partial: None });
@@ -749,21 +760,44 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
 
 const STEPS: &str = "step-states.jsonl";
 
+/// How the step of a call ended, and what it called if it was a script. The conversation has neither.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recorded {
+    pub state: StepState,
+    pub calls: Vec<Call>,
+}
+
+impl From<StepState> for Recorded {
+    fn from(state: StepState) -> Self {
+        Self { state, calls: vec![] }
+    }
+}
+
 /// Keep outcomes out of provider messages. IDs can repeat even in one response,
 /// so bind a batch to the saved assistant call list and its ordered tool replies.
-fn record_steps(app: &App, states: &[&str]) -> Result<()> {
+fn record_steps(app: &App, states: &[Recorded]) -> Result<()> {
     let all = messages(app);
     let all = all.borrow();
     let Some(at) = all.len().checked_sub(states.len() + 1) else {
         return Ok(());
     };
     let hash = sha256_hex(&serde_json::to_vec(&all[at..])?);
-    let line = json!({"version":1, "at":at, "hash":hash, "states":states});
+    let codes: Vec<&str> = states.iter().map(|step| step.state.code()).collect();
+    let mut line = json!({"version":1, "at":at, "hash":hash, "states":codes});
+    if states.iter().any(|step| !step.calls.is_empty()) {
+        let calls = |step: &Recorded| step.calls.iter().map(Call::value).collect::<Vec<_>>();
+        line["calls"] = states.iter().map(calls).collect::<Vec<_>>().into();
+    }
     append_line(&chat::folder(app, "")?.join(STEPS), &line.to_string())
 }
 
 /// One state per message, with Unknown for legacy, replaced or incomplete batches.
 pub fn step_states(file: &Path, all: &[Message]) -> Vec<StepState> {
+    recorded(file, all).into_iter().map(|step| step.state).collect()
+}
+
+/// What was recorded of each message.
+pub fn recorded(file: &Path, all: &[Message]) -> Vec<Recorded> {
     #[derive(serde::Deserialize)]
     struct Batch {
         #[serde(default)]
@@ -771,9 +805,12 @@ pub fn step_states(file: &Path, all: &[Message]) -> Vec<StepState> {
         at: usize,
         hash: String,
         states: Vec<String>,
+        /// What the script of each step called.
+        #[serde(default)]
+        calls: Vec<Vec<Value>>,
     }
 
-    let mut states = vec![StepState::Unknown; all.len()];
+    let mut states = vec![Recorded::from(StepState::Unknown); all.len()];
     let Ok(log) = fs::read_to_string(file.with_file_name(STEPS)) else {
         return states;
     };
@@ -802,7 +839,11 @@ pub fn step_states(file: &Path, all: &[Message]) -> Vec<StepState> {
                     .get("content")
                     .and_then(Value::as_str)
                     .is_some_and(|s| s.rsplit('\n').next() == Some(tools::INTERRUPTED));
-            states[batch.at + 1 + offset] = if legacy_stop { StepState::Stopped } else { state };
+            let calls = batch.calls.get(offset).into_iter().flatten();
+            states[batch.at + 1 + offset] = Recorded {
+                state: if legacy_stop { StepState::Stopped } else { state },
+                calls: calls.filter_map(|call| Call::read(call).ok()).collect(),
+            };
         }
     }
     states
