@@ -75,15 +75,16 @@ pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
         .expanded(open)
         .focusable(true)
         .tab_always(true)
-        .h(34.)
+        .h(32.)
         .min_w(45.)
         .max_w((width - 365.).clamp(64., 210.))
-        .px(6.)
+        .px(8.)
         .gap(4.)
-        .radius(8.)
+        .radius(crate::look::radius::CONTROL)
         .items_center()
         .fill(fill)
-        .hover_fill(on.touched(on.field))
+        .hover_fill(on.touched(on.paper))
+        .press_fill(on.pressed(on.paper))
         .on_press(|s: &mut Screen, tx: &mut Tx| {
             if matches!(s.studio.composer, Some(Menu::Models(_))) {
                 s.studio.composer = None;
@@ -98,7 +99,7 @@ pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
                 .help_when_truncated(model.to_string()),
         )
         .children((width >= 480. && options.effort.is_some()).then(|| small(effort(s), on.mute).a11y_hidden()))
-        .child(rune::icon(&icons::UNFOLDED, 14.).color(on.mute))
+        .child(rune::icon(&icons::UNFOLDED, 12.).color(on.mute))
         .children(options.fast.then(|| el().size(6., 6.).radius(3.).fill(on.good)));
     rune_kit::Menu::new(KEY).trigger(button).build_trigger(&on.kit)
 }

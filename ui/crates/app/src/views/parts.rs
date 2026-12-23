@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use rune::{Color, Direction, El, Icon, IntoPressHandler, IntoTextStr, ScrollSpec, Span, col, el, rich, text};
-use rune_kit::{ButtonSkin, ControlSize, IconButton, ScrollBar, TextInput};
+use rune_kit::{ButtonSkin, ControlSize, IconButton, Kit, ScrollBar, TextInput};
 
 pub use rune_kit::State;
 
@@ -179,6 +179,7 @@ pub fn button(on: &Ground, kind: Kind, name: impl Into<String>) -> Button<'_> {
         name: name.into(),
         icon: None,
         round: false,
+        ghost: false,
         size: ControlSize::Large,
         state: State::Rest,
         press: None,
@@ -191,6 +192,7 @@ pub struct Button<'a> {
     name: String,
     icon: Option<&'static Icon>,
     round: bool,
+    ghost: bool,
     size: ControlSize,
     state: State,
     press: Option<rune::TxHandler>,
@@ -212,6 +214,19 @@ impl Button<'_> {
     /// 36 points high instead of 44, for a row or a place beside other words.
     pub fn small(mut self) -> Self {
         self.size = ControlSize::Regular;
+        self
+    }
+
+    /// 32 points high, the least that can be pressed, for a row of controls.
+    pub fn low(mut self) -> Self {
+        self.size = ControlSize::Small;
+        self
+    }
+
+    /// One of a row of controls: 32 points high, hardly round, and without a ground until it is
+    /// touched.
+    pub fn ghost(mut self) -> Self {
+        (self.ghost, self.size) = (true, ControlSize::Small);
         self
     }
 
@@ -240,7 +255,25 @@ impl Button<'_> {
     }
 
     fn drawn(self) -> El {
+        if self.ghost {
+            return self.on_paper();
+        }
         let skin = self.kind.skin(self.on, self.state == State::Disabled);
+        let kit = &self.on.kit;
+        self.with(kit, skin)
+    }
+
+    fn on_paper(self) -> El {
+        let on = self.on;
+        let mut skin = self.kind.skin(on, self.state == State::Disabled);
+        skin.ring = None;
+        (skin.fill, skin.hover, skin.pressed) = (on.paper, on.touched(on.paper), on.pressed(on.paper));
+        let icon_alone = self.round;
+        let button = self.with(&on.controls(), skin).radius(radius::CONTROL);
+        if icon_alone { button } else { button.px(8.0).gap(5.0) }
+    }
+
+    fn with(self, kit: &Kit, skin: ButtonSkin) -> El {
         if let (true, Some(icon)) = (self.round, self.icon) {
             let mut button = IconButton::new(icon)
                 .help(self.name)
@@ -250,7 +283,7 @@ impl Button<'_> {
             if let Some(press) = self.press {
                 button = button.on_press(press);
             }
-            return button.build(&self.on.kit);
+            return button.build(kit);
         }
         let mut button = rune_kit::Button::new(self.name)
             .skin(skin)
@@ -262,7 +295,7 @@ impl Button<'_> {
         if let Some(press) = self.press {
             button = button.on_press(press);
         }
-        button.build(&self.on.kit)
+        button.build(kit)
     }
 }
 
@@ -381,8 +414,8 @@ fn whole_command(on: &Ground, key: &str, command: &str) -> El {
 }
 
 /// The highest a step gets before it scrolls, and about as many lines are seen of it then.
-const STEP: f32 = 300.0;
-const STEP_LINES: usize = 13;
+const STEP: f32 = 240.0;
+const STEP_LINES: usize = 10;
 
 /// What a step ran and below it what that printed, as honestly as a command. Whoever draws it keeps it,
 /// as it takes time.
@@ -394,17 +427,17 @@ pub fn step_text(on: &Ground, key: &str, command: &str, output: &str) -> El {
         col()
             .w_full()
             .fill(look::toward(on.paper, on.ink, 0.022))
-            .corners([0., 0., 7., 7.])
+            .corners([0., 0., radius::CONTROL - 1., radius::CONTROL - 1.])
             .child(el().w_full().h(1.0).fill(on.line))
-            .child(col().w_full().px(12.).py(9.).child(coded(on, output, on.mute)))
+            .child(col().w_full().px(12.).py(10.).child(coded(on, output, on.mute)))
     });
     let mut text = col()
         .key(key)
         .w_full()
-        .radius(8.)
+        .radius(radius::CONTROL)
         .fill(on.paper)
         .border(1., on.line)
-        .child(col().w_full().px(12.).py(9.).child(coded(on, command, on.ink)))
+        .child(col().w_full().px(12.).py(10.).child(coded(on, command, on.ink)))
         .children(printed);
     if !long {
         return text;

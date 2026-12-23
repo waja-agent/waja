@@ -166,7 +166,7 @@ pub(super) fn native_browser(s: &Screen) -> bool {
     in_chat(s) && !s.lists && s.native_title && s.studio.panel == Some(Tab::Browser) && s.studio.web.is_some()
 }
 
-pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool) -> El {
+pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool, touch: bool) -> El {
     let left = sidebar_width(s, size.0);
     let width = size.0 - if left > 0. { left + HANDLE } else { 0. };
     let tab = s
@@ -201,6 +201,7 @@ pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool) -> El {
                     look.window.kit.dark,
                     (width - split - if shared { HANDLE } else { 0. }, size.1 - top),
                     narrow,
+                    touch,
                 )
                 .key("chat-pane")
                 .grow(1.)

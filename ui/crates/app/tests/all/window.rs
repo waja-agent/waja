@@ -545,12 +545,8 @@ fn a_conversation_is_shown_in_order() {
     );
     let places = ["first question", "first answer", "second", "last"].map(|text| w.place(text)[1]);
     assert!(places.is_sorted(), "{places:?}");
-    let right = |w: &Window, text: &str| {
-        let [x, _, wide, _] = w.place(text);
-        x + wide
-    };
     assert!(
-        right(&w, "first question") > right(&w, "first answer"),
+        w.place("first question")[0] > w.place("first answer")[0],
         "what the user said stands at the right"
     );
 }
@@ -835,6 +831,62 @@ fn disk_checks_show_the_shell_commands_that_ran() {
     w.settle();
     w.button("Ran 2 commands");
     assert!(w.says_it("Shell") && w.says_it("df -h /") && w.says_it("du -sh ."));
+}
+
+#[test]
+fn different_tools_are_told_side_by_side() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"read","text":"a.rs"}}
+        {"step":{"id":1,"state":"ok","output":"1 fn main"}}
+        {"step":{"id":2,"state":"running","tool":"edit","text":"a.rs old new"}}
+        {"step":{"id":2,"state":"ok","output":"snapshot 1"}}
+        {"step":{"id":3,"state":"running","tool":"terminal","text":"cargo test"}}"#,
+    );
+    assert!(w.has_button("Made 1 edit · Running 1 command · Read 1 file"));
+    w.says(slot, r#"{"step":{"id":3,"state":"ok","output":"passed"}}"#);
+    assert!(w.has_button("Made 1 edit · Ran 1 command · Read 1 file"));
+}
+
+#[test]
+fn a_step_that_went_well_says_so_only_when_it_is_open() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"first"}}
+        {"step":{"id":1,"state":"ok","took":3.0,"output":"one"}}
+        {"step":{"id":2,"state":"running","tool":"terminal","text":"second"}}
+        {"step":{"id":2,"state":"failed","took":4.0,"output":"two"}}"#,
+    );
+    w.unfold(2);
+    let says = |w: &Window, word: &str| w.texts().iter().any(|text| text == word);
+    assert!(says(&w, words::STEP_FAILED) && !says(&w, words::STEP_DONE));
+    assert!(!says(&w, &words::took(3.0)) && !says(&w, &words::took(4.0)));
+    assert!(w.has_button(&format!("Shell first {}", words::STEP_DONE)), "it is told");
+    w.reveal_command("first");
+    assert!(says(&w, words::STEP_DONE) && says(&w, &words::took(3.0)));
+}
+
+#[test]
+fn a_long_message_is_folded_until_somebody_wants_to_read_it() {
+    let said = |text: &str| {
+        let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+        w.saved("a1", &[&format!("user {text}"), "said yes"]);
+        w
+    };
+    let long = |lines: usize| vec!["a line"; lines].join("\n");
+    assert!(!said(&long(12)).has_button("อ่านต่อ"), "that many are shown");
+    let mut w = said(&long(13));
+    let height = |w: &Window| w.place(&long(13))[3];
+    let folded = height(&w);
+    w.button("อ่านต่อ");
+    assert!(height(&w) > 1.5 * folded, "{} and {folded}", height(&w));
+    w.button("ย่อ");
+    assert_eq!(height(&w), folded);
+    // one line can be as long
+    assert!(said("word ".repeat(400).trim()).has_button("อ่านต่อ"));
 }
 
 #[test]
@@ -1775,8 +1827,8 @@ fn a_question_that_has_moved_takes_no_press_at_once() {
     let (mut w, slot) = Window::working();
     w.says(slot, ASK);
     w.wait(1.0);
-    // something above it goes, so it comes to lie elsewhere
-    w.rt.set_viewport((1140.0, 600.0), 2.0);
+    // there is less room above the field, so it comes to lie elsewhere
+    w.rt.set_viewport((1140.0, 500.0), 2.0);
     w.frame();
     w.frame();
     w.click("button", words::ALLOW_ONCE);
@@ -2342,7 +2394,8 @@ fn a_new_chat_chooses_its_folder_until_its_first_message() {
     w.settle();
     assert!(brief(&w.did()).contains(&"open new in /home/me/other".to_string()));
     assert!(!w.has_button(words::CHOOSE_FOLDER));
-    assert!(w.says_it("~/other"), "it is still shown");
+    assert!(w.texts().iter().any(|text| text == "other"), "it is still shown");
+    assert!(w.has("group", "~/other"), "and the whole of it is told");
     // one that `waja` has kept has its folder, also when nothing was said there
     let mut w = Window::new(WIDE, vec![item("a1", "", FOLDER, false)]);
     w.saved("a1", &[]);

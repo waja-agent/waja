@@ -2,7 +2,7 @@
 //! from them. No view names a colour by its value.
 
 use rune::tok::TextStyle;
-use rune::{Color, Cx, HelpLook, Shadow};
+use rune::{Color, Cx, El, HelpLook, Shadow};
 use rune_kit::{
     ButtonMetrics, BySize, DialogMetrics, FieldMetrics, IconButtonMetrics, Kit, MarkdownStyle, MenuMetrics,
     PaletteFocus, PaletteSeed, PopupRowMetrics, Radius, ScrollBarStyle, StateColors, TextAreaMetrics,
@@ -43,6 +43,8 @@ pub const fn strong(style: TextStyle) -> TextStyle {
 
 /// How round the corners are.
 pub mod radius {
+    /// What can be pressed in a row of controls.
+    pub const CONTROL: f32 = 6.0;
     /// A row that can be chosen, a menu.
     pub const ROW: f32 = 10.0;
     /// A field, a command.
@@ -143,6 +145,43 @@ impl Ground {
 
     pub(crate) fn pressed(&self, ground: Color) -> Color {
         toward(ground, self.ink, 0.09)
+    }
+
+    /// For a row of controls: its words weigh no more than those around them, and its icons are as
+    /// high as its words.
+    pub(crate) fn controls(&self) -> Kit {
+        let mut kit = self.kit.clone();
+        (kit.ty.ui_medium, kit.ty.small_medium) = (SMALL, SMALL);
+        if let Some(all) = &mut kit.metrics.button {
+            all.small.icon = 16.0;
+        }
+        if let Some(all) = &mut kit.metrics.icon_button {
+            all.small.icon = 16.0;
+        }
+        kit
+    }
+
+    /// Behind what the user said.
+    pub(crate) fn said(&self) -> Color {
+        toward(self.paper, self.ink, if self.kit.dark { 0.14 } else { 0.055 })
+    }
+
+    /// Behind a word about how something went, in the colour of that word.
+    pub(crate) fn tag(&self, colour: Color) -> Color {
+        toward(self.paper, colour, 0.08)
+    }
+
+    /// What lies over the conversation, or right below it, a little higher than the paper. The two
+    /// shadows are those of opencode's desktop app.
+    pub(crate) fn raised(&self, what: El) -> El {
+        let (far, near) = if self.kit.dark { (0.3, 0.3) } else { (0.04, 0.08) };
+        what.shadow(2.0, 4.0, Color::BLACK.alpha(far)).box_shadow(Shadow {
+            y: 1.0,
+            blur: 2.0,
+            spread: if self.kit.dark { 0.0 } else { -1.0 },
+            color: Color::BLACK.alpha(near),
+            ..Shadow::default()
+        })
     }
 }
 

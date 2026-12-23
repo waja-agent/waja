@@ -616,6 +616,8 @@ impl Language {
             "กำลังใช้เครื่องมือ" => "Using tools",
             "ดู workflow" => "View workflow",
             "ทำงานเบื้องหลัง" => "Run in background",
+            "อ่านต่อ" => "Read more",
+            "ย่อ" => "Show less",
             "กำลังถอดเสียง…" => "Transcribing…",
             "กำลังฟัง · พูดจบแล้วส่งอัตโนมัติ" => {
                 "Listening · Sends when you finish"

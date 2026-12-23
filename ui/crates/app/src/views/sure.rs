@@ -289,7 +289,7 @@ pub fn menu_button(on: &Ground, id: &str) -> El {
     let lang = on.lang;
     let id = id.to_string();
     let button = parts::button(on, Kind::Plain, lang.text(words::CHAT_MENU))
-        .small()
+        .ghost()
         .round(&icons::MORE)
         .on_press(move |s: &mut Screen| s.opens_menu(id.clone(), Place::Head, None))
         .build();
@@ -303,7 +303,12 @@ pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let mut all = rune_kit::Menu::new(MENU)
         .label(lang.text(words::CHAT_MENU))
         .open(true)
-        .placement(Placement::BottomEnd)
+        // its button stands after the title, so there is room at the right of it
+        .placement(if menu.place == Place::Head {
+            Placement::BottomStart
+        } else {
+            Placement::BottomEnd
+        })
         .min_width(220.0)
         .on_close(|s: &mut Screen| s.menu = None)
         .item(

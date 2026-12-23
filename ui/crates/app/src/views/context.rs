@@ -167,7 +167,7 @@ pub(super) fn indicator(s: &Screen, on: &Ground, chat: &Chat, narrow: bool) -> O
     };
     let help = tr(on, "Context and token usage", "บริบทและการใช้โทเคน");
     let active = visible(s);
-    let b = parts::button(on, Kind::Plain, if narrow { help.to_owned() } else { used }).small();
+    let b = parts::button(on, Kind::Plain, if narrow { help.to_owned() } else { used }).ghost();
     Some(
         if narrow {
             b.round(&icons::METER)

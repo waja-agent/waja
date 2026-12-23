@@ -355,7 +355,7 @@ pub fn start(s: &Screen, on: &Ground) -> El {
             lang.text("พูด")
         },
     )
-    .small()
+    .ghost()
     .round(&parts::icons::MIC)
     .on_press(|s: &mut Screen| s.control(Control::Listen))
     .build()

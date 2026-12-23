@@ -1,12 +1,13 @@
 //! Activity stays in transcript order. A disclosure never replaces the underlying
 //! command or its output, and a status comes from tool events, not model prose.
-use super::{Chat, El, Ground, Item, Screen, Slot, StepState, el, icons, look, row, small, text, waits};
-use crate::{chat::Items, language::Language, words};
+use super::label::{self, Label};
+use super::{Chat, El, Ground, Item, Screen, Slot, StepState, el, icons, look, row, small, waits};
+use crate::{chat::Items, words};
 
 // A terminal can return control to the model many times during one command.
 // Only recognise the terminal's own titles and trailers. This affects the
 // summary, never the recorded result or the details of a call.
-fn poll(item: &Item) -> bool {
+pub(super) fn poll(item: &Item) -> bool {
     matches!(item, Item::Step { tool, text, output, .. }
         if tool == "terminal" && (text.strip_prefix("Waiting for session ").is_some_and(|id| id.parse::<i64>().is_ok())
             || output.ends_with("\n[Waited for the previous command. It was not started again.]")))
@@ -46,27 +47,38 @@ pub(super) fn group_end(items: &Items, start: usize, limit: usize) -> usize {
     n
 }
 
-fn disclosure(on: &Ground, label: String, open: bool) -> El {
+/// The line that opens and folds what is below it. [`arrow`] comes at its end.
+fn head(on: &Ground, label: &Label, open: bool) -> El {
     row()
         .role("button")
         .expanded(open)
         .focusable(true)
+        .hover_group()
         .min_h(32.)
         .max_w_full()
         .items_center()
-        .gap(7.)
-        .radius(look::radius::ROW)
-        .hover_fill(on.touched(on.paper))
-        .press_fill(on.pressed(on.paper))
-        .child(text(label).font(look::TEXT).color(on.mute).shrink().truncate())
-        .child(
-            rune::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, 12.)
-                .color(on.mute)
-                .a11y_hidden(),
-        )
+        .gap(8.)
+        .radius(look::radius::CONTROL)
+        .child(label.draw(on))
 }
 
-pub(super) fn summary(on: &Ground, id: (Slot, u64), items: &[Item], seconds: Option<f64>, open: bool) -> El {
+/// It comes with the pointer or the keyboard, and stays while the line is open. Where neither can rest
+/// on the line, as on a phone, it is always there.
+pub(super) fn arrow(on: &Ground, open: bool, touch: bool) -> El {
+    rune::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, 12.)
+        .color(on.mute)
+        .group_opacity(if open || touch { 1. } else { 0. }, 1.)
+        .a11y_hidden()
+}
+
+pub(super) fn summary(
+    on: &Ground,
+    id: (Slot, u64),
+    items: &[Item],
+    seconds: Option<f64>,
+    open: bool,
+    touch: bool,
+) -> El {
     let lang = on.lang;
     let label = match (lang.english(), seconds) {
         (true, Some(s)) => format!("Worked for {}", lang.took(s)),
@@ -74,14 +86,15 @@ pub(super) fn summary(on: &Ground, id: (Slot, u64), items: &[Item], seconds: Opt
         (true, None) => "Work details".into(),
         (false, None) => "รายละเอียดการทำงาน".into(),
     };
-    let button = disclosure(on, label, open)
+    let button = head(on, &Label::counted(label), open)
         .key(format!("work-{}", id.1))
         .on_press(move |s: &mut Screen| {
             if !s.open_activity.remove(&id) {
                 s.open_activity.insert(id);
             }
         });
-    el().w_full().items_start().child(outcomes(button, on, items, open))
+    let button = outcomes(button, on, items, open).child(arrow(on, open, touch));
+    el().w_full().items_start().child(button)
 }
 
 // Show counts only on the folded level. When expanded, the children explain
@@ -125,54 +138,8 @@ fn outcomes(mut button: El, on: &Ground, items: &[Item], open: bool) -> El {
     button
 }
 
-// Describe only a simple, recognisable command. Do not echo arbitrary shell
-// text, flags, secrets or tool output into the collapsed timeline.
-fn operation(command: &str, lang: Language, running: bool) -> Option<String> {
-    if command.len() > 512 || command.contains(['|', '&', ';', '\n', '>', '<', '$', '`']) {
-        return None;
-    }
-    let mut parts = command.split_whitespace();
-    let program = parts.next()?.rsplit('/').next()?;
-    let second = parts.next().unwrap_or_default();
-    let (active, finished, thai) = match (program, second) {
-        ("cat" | "head" | "tail" | "less", _) => ("Reading files", "Read files", "อ่านไฟล์"),
-        ("rg" | "grep" | "find" | "fd", _) => ("Searching files", "Searched files", "ค้นหาไฟล์"),
-        ("pwd" | "ls" | "tree", _) => ("Inspecting folder", "Inspected folder", "ตรวจโฟลเดอร์"),
-        ("git", "status") => ("Checking Git status", "Checked Git status", "ตรวจสถานะ Git"),
-        ("git", "diff") => ("Reviewing changes", "Reviewed changes", "ตรวจการเปลี่ยนแปลง"),
-        ("cargo" | "npm" | "pnpm" | "go" | "yarn", "test") | ("pytest", _) => ("Running tests", "Ran tests", "ทดสอบ"),
-        ("cargo" | "go" | "yarn" | "pnpm", "build") | ("make" | "xcodebuild", _) => {
-            ("Building project", "Built project", "บิลด์โปรเจกต์")
-        }
-        ("cargo", "check" | "clippy" | "fmt") => ("Checking Rust project", "Checked Rust project", "ตรวจโปรเจกต์ Rust"),
-        _ => return None,
-    };
-    let label = match (lang.english(), running) {
-        (true, true) => active.to_owned(),
-        (true, false) => finished.to_owned(),
-        (false, true) => format!("กำลัง{thai}"),
-        (false, false) => format!("{thai}แล้ว"),
-    };
-    if matches!(program, "cat" | "head" | "tail")
-        && parts.next().is_none()
-        && second.len() <= 80
-        && second.starts_with(char::is_alphanumeric)
-        && second.chars().all(|c| c.is_alphanumeric() || "._-".contains(c))
-    {
-        return Some(match (lang.english(), running) {
-            (true, true) => format!("Reading {second}"),
-            (true, false) => format!("Read {second}"),
-            (false, true) => format!("กำลังอ่าน {second}"),
-            (false, false) => format!("อ่าน {second} แล้ว"),
-        });
-    }
-    Some(label)
-}
-
-pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: bool) -> El {
-    let lang = on.lang;
+pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: bool, touch: bool) -> El {
     let id = (chat.slot, first);
-    let waiting = steps.iter().any(|step| waits(chat, step));
     let running = steps.iter().any(|step| {
         matches!(
             step,
@@ -182,130 +149,16 @@ pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: b
             }
         ) && !waits(chat, step)
     });
-    let tools = steps.iter().filter_map(|item| match item {
-        Item::Step { tool, .. } => Some(tool.as_str()),
-        _ => None,
-    });
-    let browser = tools.clone().all(|tool| tool == "browser");
-    let shell = tools.clone().all(|tool| tool == "terminal");
-    let team = tools.clone().all(|tool| matches!(tool, "delegate" | "delegate_many"));
-    let count = tools.count() - steps.iter().filter(|item| poll(item)).count();
-    let unconfirmed = steps.iter().any(|step| {
-        matches!(
-            step,
-            Item::Step {
-                state: StepState::Skipped | StepState::Blocked | StepState::Stopped | StepState::Unknown,
-                ..
-            }
-        )
-    });
-    let label = if waiting {
-        lang.text(words::STEP_WAITS).into()
-    } else if count == 0 {
-        match (lang.english(), running) {
-            (true, true) => "Waiting for shell",
-            (true, false) => "Shell status",
-            (false, true) => "รอผลจาก Shell",
-            (false, false) => "สถานะ Shell",
-        }
-        .into()
-    } else if browser {
-        // A browser call can finish in a single frame. Keep its title until
-        // the next activity arrives, without relabelling historical groups.
-        let title = steps.iter().rev().find_map(|step| match step {
-            Item::Step {
-                text,
-                state: StepState::Running,
-                ..
-            } if !text.is_empty() => Some(text),
-            Item::Step {
-                text,
-                state: StepState::Ok,
-                ..
-            } if chat.works() && !text.is_empty() && chat.items.last().is_some_and(|last| std::ptr::eq(last, step)) => {
-                Some(text)
-            }
-            _ => None,
-        });
-        if let Some(title) = title {
-            format!("{} · {title}", lang.text("เบราว์เซอร์"))
-        } else {
-            format!("{} · {}", lang.text("เบราว์เซอร์"), lang.steps(count))
-        }
-    } else if team {
-        match (lang.english(), running) {
-            (true, true) => "Delegating to agents",
-            (true, false) => "Agent tasks",
-            (false, true) => "กำลังมอบงานให้ทีม",
-            (false, false) => "งานของทีมเอเจนต์",
-        }
-        .into()
-    } else if shell {
-        let detail = match steps {
-            [
-                Item::Step {
-                    text,
-                    state: StepState::Running | StepState::Ok,
-                    ..
-                },
-            ] => operation(text, lang, running),
-            _ => None,
-        };
-        detail.unwrap_or_else(|| match (lang.english(), running) {
-            (true, _) if unconfirmed && count == 1 => "1 command".into(),
-            (true, _) if unconfirmed => format!("{count} commands"),
-            (false, _) if unconfirmed => format!("{count} คำสั่ง"),
-            (true, true) if count == 1 => "Running 1 command".into(),
-            (true, true) => format!("Running {count} commands"),
-            (false, true) => format!("กำลังรัน {count} คำสั่ง"),
-            _ => lang.commands(count),
-        })
-    } else if unconfirmed && !lang.english() {
-        format!("{count} ขั้นตอน")
-    } else {
-        lang.steps(count)
-    };
-    let icon = if waiting {
-        &icons::SHIELD
-    } else if browser {
-        &icons::WORLD
-    } else if team {
-        &icons::BOT
-    } else if shell {
-        &icons::RUN
-    } else {
-        &icons::GRID
-    };
-    let button = row()
+    // one of them can wait for the user while another goes on
+    let both = running && steps.iter().any(|step| waits(chat, step));
+    let button = head(on, &label::group(on.lang, chat, steps), open)
         .key(format!("tools-{first}"))
-        .role("button")
-        .expanded(open)
-        .focusable(true)
-        .min_h(32.)
-        .max_w_full()
-        .items_center()
-        .gap(8.)
-        .radius(look::radius::ROW)
-        .hover_fill(on.touched(on.paper))
-        .press_fill(on.pressed(on.paper))
         .on_press(move |s: &mut Screen| {
             if !s.unfolded.remove(&id) {
                 s.unfolded.insert(id);
             }
         })
-        .child(rune::icon(icon, 16.).color(on.mute).a11y_hidden())
-        .child(
-            text(label)
-                .font(look::TEXT)
-                .color(if waiting { on.ink } else { on.mute })
-                .shrink()
-                .truncate(),
-        )
-        .children((waiting && running).then(|| small(lang.text(words::STEP_RUNS), on.mute)))
-        .child(
-            rune::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, 12.)
-                .color(on.mute)
-                .a11y_hidden(),
-        );
-    el().w_full().items_start().child(outcomes(button, on, steps, open))
+        .children(both.then(|| small(on.lang.text(words::STEP_RUNS), on.mute)));
+    let button = outcomes(button, on, steps, open).child(arrow(on, open, touch));
+    el().w_full().items_start().child(button)
 }

@@ -1,13 +1,15 @@
 //! What was said and done in a chat, as rows. Only those that are seen are drawn.
 
 mod activity;
+mod label;
 mod media;
+mod rhythm;
 
 use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{Color, El, GrowthSpec, LiveRegion, ScrollSpec, SelectionChange, Tx, col, el, memo, row, text};
+use rune::{El, GrowthSpec, LiveRegion, ScrollSpec, SelectionChange, Tx, col, el, memo, row, text};
 use rune_kit::{Markdown, MissingImage, ScrollBar};
 use waja_protocol::{Allow, StepState};
 
@@ -24,10 +26,16 @@ use crate::nested::shallow;
 use crate::shell::Action;
 use crate::words;
 
-/// How wide an answer gets.
-const ANSWER: f32 = 736.0;
+/// How wide the conversation gets. The field below it is as wide.
+pub(super) const ANSWER: f32 = 696.0;
 /// How wide a question gets.
 pub const QUESTION: f32 = 520.0;
+/// How much of that a message of the user may take, and the room at both sides of its words.
+const SAID: f32 = 0.82;
+const BESIDE: f32 = 12.0;
+/// A message of more lines than this is folded, and so many of them are seen then.
+const LONG: usize = 12;
+const FOLDED: usize = 8;
 /// How much is shown of what a step ran, and of what it printed.
 const LINES: usize = 200;
 const CHARACTERS: usize = 10_000;
@@ -152,12 +160,32 @@ pub(super) fn margin(width: f32) -> f32 {
     side_room(width).max((width - ANSWER) / 2.)
 }
 
-pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) -> El {
+/// Which place a row has in the rhythm of the conversation.
+fn kind(chat: &Chat, row: &Row) -> rhythm::Kind {
+    use rhythm::Kind;
+    match row {
+        Row::User(_) => Kind::User,
+        Row::Answer(n) => Kind::Words {
+            used: chat.items.usage.contains_key(&chat.items.number(*n)),
+        },
+        Row::Activity { .. } | Row::Steps { .. } => Kind::Line,
+        Row::Note(_) | Row::Step(_) => Kind::Inside,
+        Row::Working if !chat.compacting => Kind::Line,
+        Row::Working | Row::Compacted { .. } => Kind::Event,
+        Row::Trust | Row::Question(_) | Row::End => Kind::Card,
+    }
+}
+
+/// The last words of a conversation fade into the field instead of being cut by it.
+const FADE: f32 = 20.0;
+
+/// `touch` tells that no pointer can rest on anything, so nothing may wait for one.
+pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), touch: bool) -> El {
     let lang = on.lang;
     let slot = chat.slot;
     let wide = size.0;
     let room = margin(wide);
-    let deepest = deepest((wide - 2.0 * room).min(ANSWER));
+    let column = (wide - 2.0 * room).min(ANSWER);
     let lines: Rc<[Line]> = lines(s, chat).into();
     let keys = Rc::clone(&lines);
     let rows = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
@@ -166,22 +194,14 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
         move |_: &Screen, n| Cow::Owned(keys[n].key.clone()),
         move |s: &Screen, n| {
             let look = s.look.of(dark);
-            let what = s
-                .shell
-                .chat(slot)
-                .and_then(|chat| draw(s, chat, look, &lines[n], deepest));
-            let gap = match lines[n].row {
-                Row::Step(_) | Row::Note(_) | Row::Steps { open: true, .. } => 0.,
-                Row::Steps { open: false, .. }
-                    if matches!(lines.get(n + 1).map(|line| &line.row), Some(Row::Steps { .. })) =>
-                {
-                    5.
-                }
-                Row::User(_) => 24.,
-                Row::Activity { .. } | Row::Steps { .. } => 10.,
-                _ => 15.,
-            };
-            el().w_full().px(room).pb(gap).children(what)
+            let chat = s.shell.chat(slot);
+            let what = chat.and_then(|chat| draw(s, chat, look, &lines[n], column, touch));
+            let gap = chat.map_or(0., |chat| {
+                let before = n.checked_sub(1).map(|n| &lines[n].row);
+                let opened = matches!(before, Some(Row::Steps { open: true, .. }));
+                rhythm::gap(before.map(|row| kind(chat, row)), kind(chat, &lines[n].row), opened)
+            });
+            el().w_full().px(room).pt(gap).children(what)
         },
     );
     let key = log(slot);
@@ -194,7 +214,8 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
         .label(lang.text(words::TALK))
         .w_full()
         .h_full()
-        .pt(22.0)
+        .pt(20.0)
+        .pb(FADE)
         .scroll(ScrollSpec { stick_bottom: true })
         .drawn_rect_into(&s.view)
         .on_at_bottom_if(|s: &mut Screen, at_end| std::mem::replace(&mut s.at_end, at_end) != at_end)
@@ -211,28 +232,40 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32)) 
             .role("button")
             .label(lang.text(words::TO_END))
             .focusable(true)
-            .size(34., 34.)
-            .radius(17.)
+            .size(32., 32.)
+            .radius(8.)
             .border(1., on.line)
             .fill(on.paper)
             .hover_fill(on.touched(on.paper))
+            .press_fill(on.pressed(on.paper))
             .center()
             .on_press(move |_: &mut Screen, tx: &mut Tx| tx.scroll_to_bottom(log(slot)))
-            .child(parts::icon(&icons::DOWN, on.ink));
+            .child(rune::icon(&icons::DOWN, 16.).color(on.ink).a11y_hidden());
+        let button = on.raised(button);
         row().key("to-end").justify_center().child(button)
     });
     // it lies over what is read, and never over an answer: that would look as if it took a press
-    let (below, over): (Vec<El>, Vec<El>) = to_end
-        .into_iter()
-        .partition(|_| !chat.asks.is_empty() || chat::asks_for_trust(chat));
+    let answers = !chat.asks.is_empty() || chat::asks_for_trust(chat);
+    let (below, over): (Vec<El>, Vec<El>) = to_end.into_iter().partition(|_| answers);
     let over = over
         .into_iter()
-        .map(|way| way.pin(Some(0.0), None, Some(0.0), Some(8.0)));
+        .map(|way| way.pin(Some(0.0), None, Some(0.0), Some(10.0)));
     let seen = el().w_full().grow(1.0).min_h(0.0);
+    let fade = (!answers).then(|| {
+        el().h(FADE)
+            .gradient(on.paper.alpha(0.0), on.paper)
+            .inert()
+            .a11y_hidden()
+            .pin(Some(0.0), None, Some(0.0), Some(0.0))
+    });
     col()
         .w_full()
         .h_full()
-        .child(seen.child(scroll.scroll_bar_styled(on.bar())).children(over))
+        .child(
+            seen.child(scroll.scroll_bar_styled(on.bar()))
+                .children(fade)
+                .children(over),
+        )
         .children(below.into_iter().map(|way| way.w_full().py(8.0)))
 }
 
@@ -241,18 +274,11 @@ fn deepest(wide: f32) -> usize {
     (((wide - WORDS) / look::ENTRY) as usize).clamp(4, DEEPEST)
 }
 
-fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Option<El> {
+fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: bool) -> Option<El> {
+    let deepest = deepest(wide);
     let on = &look.window;
     Some(match &line.row {
-        Row::User(n) => match chat.items.get(*n)? {
-            Item::User {
-                id,
-                text,
-                state,
-                compose,
-            } => user(s, on, chat.slot, *id, text, *state, &compose.files),
-            _ => return None,
-        },
+        Row::User(n) => user(s, on, chat, *n, wide)?,
         Row::Answer(n) => match chat.items.get(*n)? {
             Item::Assistant { text, whole } => {
                 let answer = answer(
@@ -282,30 +308,22 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
             range,
             seconds,
             open,
-        } => activity::summary(on, (chat.slot, *first), chat.items.get(range.clone())?, *seconds, *open),
+        } => {
+            let items = chat.items.get(range.clone())?;
+            activity::summary(on, (chat.slot, *first), items, *seconds, *open, touch)
+        }
         Row::Steps { steps, first, open } => {
             let steps = chat.items.get(steps.clone())?;
-            activity::fold(on, chat, *first, steps, *open)
+            activity::fold(on, chat, *first, steps, *open, touch)
         }
-        Row::Step(n) => step(s, on, &line.key, chat, *n)?,
+        Row::Step(n) => step(s, on, &line.key, chat, *n, touch)?,
         Row::Note(n) => {
             let Item::Assistant { text, .. } = chat.items.get(*n)? else {
                 return None;
             };
-            row()
-                .w_full()
-                .pl(3.)
-                .gap(11.)
-                .child(el().w(1.).fill(on.line))
-                .child(el().grow(1.).w(0.).py(5.).child(answer(
-                    s,
-                    chat,
-                    chat.items.number(*n),
-                    on,
-                    &line.key,
-                    &shallow(text, deepest),
-                    false,
-                )))
+            let number = chat.items.number(*n);
+            let says = answer(s, chat, number, on, &line.key, &shallow(text, deepest), false);
+            inside(on, says.py(5.))
         }
         Row::Compacted { manual } => compaction(on, false, *manual),
         Row::Working if chat.compacting && matches!(chat.work, Work::Busy { waiting: None, .. }) => {
@@ -320,6 +338,16 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, deepest: usize) -> Op
         ),
         Row::End => end(look, chat)?,
     })
+}
+
+/// What belongs to an open group: a thread at its side, and the words a little further in.
+fn inside(on: &Ground, what: El) -> El {
+    row()
+        .w_full()
+        .pl(2.)
+        .gap(11.)
+        .child(el().w(1.).fill(on.line))
+        .child(el().grow(1.).w(0.).child(what))
 }
 
 fn compaction(on: &Ground, running: bool, manual: bool) -> El {
@@ -435,10 +463,7 @@ fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>) -> El {
             .child(small(label, on.mute))
             .child(rune::icon(if team { &super::dashboard::ICON } else { &icons::GROW }, 14.).color(on.mute))
     });
-    let doing = text(parts::honest(&status.chars().take(400).collect::<String>()))
-        .font(look::TEXT)
-        .color(on.mute)
-        .shrink();
+    let doing = small(parts::honest(&status.chars().take(400).collect::<String>()), on.mute).shrink();
     let duration = elapsed
         .filter(|secs| *secs >= 1 && !waits && !card::waits(chat))
         .map(|secs| small(format!("{}:{:02}", secs / 60, secs % 60), on.mute));
@@ -446,8 +471,7 @@ fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>) -> El {
         .w_full()
         .gap(10.)
         .items_center()
-        .min_h(36.)
-        .child(parts::icon(&icons::RUNNING, on.mute))
+        .min_h(32.)
         .child(if waits { doing.max_lines(3) } else { doing.truncate() })
         .children(duration)
         .children(action)
@@ -455,18 +479,39 @@ fn working(chat: &Chat, on: &Ground, elapsed: Option<u64>) -> El {
 
 // ---- what was said ----
 
-fn user(s: &Screen, on: &Ground, slot: Slot, id: u64, says: &str, state: Sent, files: &[String]) -> El {
-    let (says, attachments) = media::attachments(s, on, says, files);
+/// Whether a message has more than [`LONG`] lines where one is so `wide`. That many fit into the
+/// characters that are measured, so a very long one takes no longer than others.
+fn is_long(says: &str, wide: f32) -> bool {
+    const MEASURED: usize = 4000;
+    let end = says.char_indices().nth(MEASURED).map_or(says.len(), |(at, _)| at);
+    let most = LONG as f32 * look::TEXT.line_px();
+    says.lines().nth(LONG).is_some() || rune::text::measure(&says[..end], &[], look::TEXT, Some(wide)).1 > most + 1.0
+}
+
+/// `wide` is how wide the conversation is.
+fn user(s: &Screen, on: &Ground, chat: &Chat, index: usize, wide: f32) -> Option<El> {
+    let Item::User {
+        id,
+        text: says,
+        state,
+        compose,
+    } = chat.items.get(index)?
+    else {
+        return None;
+    };
+    let (slot, id, state) = (chat.slot, *id, *state);
+    let (says, attachments) = media::attachments(s, on, says, &compose.files);
     let lang = on.lang;
     let ink = match state {
         Sent::Queued => on.mute,
         Sent::Read => on.ink,
         Sent::Lost => on.ink,
     };
-    let words = text(says)
-        .font(look::TEXT)
-        .color(ink)
-        .wrap()
+    let key = (slot, chat.items.number(index));
+    let (long, open) = (is_long(says, wide * SAID - 2. * BESIDE), s.open_prompts.contains(&key));
+    let words = text(says).font(look::TEXT).color(ink).wrap();
+    let words = if long && !open { words.max_lines(FOLDED) } else { words };
+    let words = words
         .wrap_anywhere()
         .selectable(true)
         .selection_color(if state == Sent::Read {
@@ -474,10 +519,31 @@ fn user(s: &Screen, on: &Ground, slot: Slot, id: u64, says: &str, state: Sent, f
         } else {
             on.kit.selection()
         });
-    let bubble = col().max_w_full().px(16.0).py(9.0).radius(20.0).child(words);
+    let bubble = col()
+        .max_w_full()
+        .px(BESIDE)
+        .py(8.0)
+        .radius(look::radius::ROW)
+        .child(words)
+        .children(long.then(|| {
+            row()
+                .role("button")
+                .expanded(open)
+                .focusable(true)
+                .h(32.)
+                .gap(4.)
+                .items_center()
+                .on_press(move |s: &mut Screen| {
+                    if !s.open_prompts.remove(&key) {
+                        s.open_prompts.insert(key);
+                    }
+                })
+                .child(small(lang.text(if open { "ย่อ" } else { "อ่านต่อ" }), on.mute))
+                .child(activity::arrow(on, true, true))
+        }));
     let bubble = match state {
         Sent::Queued => bubble.border(1.0, on.mute).border_dash(4.0, 4.0),
-        Sent::Read => bubble.fill(look::toward(on.paper, on.ink, 0.16)),
+        Sent::Read => bubble.fill(on.said()),
         Sent::Lost => bubble.border(1.0, on.bad),
     };
     let below = match state {
@@ -501,13 +567,13 @@ fn user(s: &Screen, on: &Ground, slot: Slot, id: u64, says: &str, state: Sent, f
         }
     };
     let said = col()
-        .max_w_frac(0.72)
+        .max_w_frac(SAID)
         .gap(4.0)
         .items_end()
         .children(attachments)
         .children((!says.is_empty()).then_some(bubble))
         .children(below);
-    row().w_full().justify_end().child(said)
+    Some(row().w_full().justify_end().child(said))
 }
 
 /// Resolve project assets locally. Remote images never trigger a background request.
@@ -542,7 +608,7 @@ fn answer(s: &Screen, chat: &Chat, number: u64, on: &Ground, key: &str, says: &s
             .link_menu(false)
             .on_link_tx(|s: &mut Screen, url, tx| s.open_link(url, tx))
             .render(&on.markdown);
-        col().w_full().max_w(ANSWER - 24.).child(says)
+        col().w_full().max_w(ANSWER).child(says)
     };
     let content = memo(
         key.to_string(),
@@ -580,7 +646,7 @@ fn waits(chat: &Chat, step: &Item) -> bool {
     matches!(step, Item::Step { id, state: StepState::Running, .. } if card::asks_for(chat, *id))
 }
 
-fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option<El> {
+fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, touch: bool) -> Option<El> {
     let lang = on.lang;
     let item = chat.items.get(index)?;
     let id = (chat.slot, chat.items.number(index));
@@ -599,53 +665,68 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
     let (text, less_text) = beginning(on.lang, text);
     let (output, less) = beginning(on.lang, output);
     let less = less_text.or(less);
-    let colours = [on.ink, on.mute, on.field, on.bad, on.good, on.partial(), on.blocked()];
+    let colours = [on.ink, on.mute, on.field, on.bad, on.partial(), on.blocked()];
     let waits = waits(chat, item);
     let version = (
         text,
         output,
         &less,
         tool,
-        (*state as u8, waits, id, open),
+        (*state as u8, waits, id, open, touch),
         took.map(f64::to_bits),
         colours,
     );
     let step = memo(key.to_string(), (version, lang, rune::text::font_epoch()), || {
-        let dot = |colour: Color| el().size(8.0, 8.0).radius(4.0).fill(colour);
-        let (mark, how) = match state {
-            StepState::Ok => (parts::icon(&icons::DONE, on.good), lang.text(words::STEP_DONE)),
-            StepState::Partial => (
-                parts::icon(&icons::PARTIAL, on.partial()),
-                lang.text(words::STEP_PARTIAL),
-            ),
-            StepState::Skipped => (parts::icon(&icons::SKIPPED, on.mute), lang.text(words::STEP_SKIPPED)),
-            StepState::Blocked => (
-                parts::icon(&icons::BLOCKED, on.blocked()),
-                lang.text(words::STEP_BLOCKED),
-            ),
-            StepState::Stopped => (parts::icon(&icons::STOP, on.mute), lang.text(words::STEP_STOPPED)),
-            StepState::Failed => (parts::icon(&icons::CLOSE, on.bad), lang.text(words::STEP_FAILED)),
-            StepState::Running if waits => (dot(on.wait), lang.text(words::STEP_WAITS)),
-            StepState::Running => (dot(on.ink), lang.text(words::STEP_RUNS)),
-            StepState::Open if tool == "terminal" && activity::foreground(output) => {
-                (dot(on.mute), lang.text("รอผลจาก Shell"))
-            }
-            StepState::Open => (dot(on.ink), lang.text(words::STEP_OPEN)),
-            StepState::Unknown => (dot(on.mute), lang.text(words::STEP_UNKNOWN)),
+        let how = match state {
+            StepState::Ok => lang.text(words::STEP_DONE),
+            StepState::Partial => lang.text(words::STEP_PARTIAL),
+            StepState::Skipped => lang.text(words::STEP_SKIPPED),
+            StepState::Blocked => lang.text(words::STEP_BLOCKED),
+            StepState::Stopped => lang.text(words::STEP_STOPPED),
+            StepState::Failed => lang.text(words::STEP_FAILED),
+            StepState::Running if waits => lang.text(words::STEP_WAITS),
+            StepState::Running => lang.text(words::STEP_RUNS),
+            StepState::Open if tool == "terminal" && activity::foreground(output) => lang.text("รอผลจาก Shell"),
+            StepState::Open => lang.text(words::STEP_OPEN),
+            StepState::Unknown => lang.text(words::STEP_UNKNOWN),
         };
+        // What went well says nothing of itself until it is opened. The rest is seen at once.
+        let mark = match state {
+            StepState::Ok => open.then(|| small(how, on.mute)),
+            StepState::Running if !waits => Some(small(how, on.mute)),
+            _ => {
+                let colour = match state {
+                    StepState::Partial => on.partial(),
+                    StepState::Failed => on.bad,
+                    StepState::Blocked => on.blocked(),
+                    StepState::Running => on.ink,
+                    _ => on.mute,
+                };
+                let tag = row().px(6.).radius(4.).fill(on.tag(colour));
+                Some(tag.child(small(how, colour)))
+            }
+        };
+        let took = took
+            .filter(|_| open && !matches!(state, StepState::Blocked | StepState::Skipped))
+            .map(|took| lang.took(took));
         let name = match tool.as_str() {
             "terminal" => "Shell".into(),
             "" => lang.text("เครื่องมือ").into(),
             _ => parts::honest(&tool.chars().take(60).collect::<String>()),
         };
-        let mut says = row()
-            .w_full()
+        let first = text.lines().next().unwrap_or_default();
+        let first = parts::honest(&first.chars().take(120).collect::<String>());
+        let told = [Some(name.as_str()), Some(&first), Some(how), took.as_deref()];
+        let told: Vec<&str> = told.into_iter().flatten().filter(|part| !part.is_empty()).collect();
+        let head = row()
+            .max_w_full()
             .min_h(32.)
             .role("button")
+            .label(told.join(" "))
             .expanded(open)
             .focusable(true)
-            .radius(6.)
-            .hover_fill(on.touched(on.paper))
+            .hover_group()
+            .radius(look::radius::CONTROL)
             .gap(6.)
             .items_center()
             .on_press(move |s: &mut Screen| {
@@ -653,52 +734,20 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize) -> Option
                     s.open_steps.insert(id);
                 }
             })
-            .child(small(name, on.mute).truncate().shrink())
-            .children((!open).then(|| {
-                let first = text
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(120)
-                    .collect::<String>();
-                rune::text(parts::honest(&first))
-                    .font(look::CODE)
-                    .color(on.ink)
-                    .grow(1.)
-                    .w(0.)
-                    .truncate()
-            }))
-            .children(open.then(|| el().grow(1.)))
-            .child(el().size(look::ICON, look::ICON).center().child(mark))
-            .child(small(
-                how,
-                match state {
-                    StepState::Partial => on.partial(),
-                    StepState::Failed => on.bad,
-                    StepState::Blocked => on.blocked(),
-                    _ => on.mute,
-                },
-            ));
-        if let Some(took) = took
-            && !matches!(state, StepState::Blocked | StepState::Skipped)
-        {
-            says = says.child(small(lang.took(*took), on.mute));
-        }
-        says = says.child(rune::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, 13.).color(on.mute));
-        let mut body = col().grow(1.).w(0.).gap(6.).pb(9.).child(says);
+            .child(small(name, on.mute).truncate().max_w(200.))
+            .children((!open).then(|| rune::text(first).font(look::CODE).color(on.ink).shrink().truncate()))
+            .children(mark)
+            .children(took.map(|took| small(took, on.mute)))
+            .child(activity::arrow(on, open, touch));
+        let mut body = col().w_full().gap(4.).items_start().child(head);
         if open {
+            let less = less.as_ref().map(|less| many(less, on.mute));
             body = body
+                .pb(8.)
                 .child(parts::step_text(on, "text", text, output))
-                .children(less.as_ref().map(|less| many(less, on.mute)));
+                .children(less);
         }
-        row()
-            .w_full()
-            .max_w(ANSWER)
-            .pl(3.)
-            .gap(11.)
-            .child(el().w(1.).fill(on.line))
-            .child(body)
+        inside(on, body)
     });
     Some(step)
 }

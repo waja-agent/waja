@@ -194,7 +194,7 @@ pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
             .and_then(|slot| s.shell.chat(slot))
             .is_some_and(|c| c.turn_access_pending());
     let b = parts::button(on, kind, label)
-        .small()
+        .ghost()
         .off(s.shell.permissions_locked() || pending);
     let b = if compact { b.round(icon) } else { b.icon(icon) };
     let button = b

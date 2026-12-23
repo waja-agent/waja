@@ -94,7 +94,7 @@ pub(super) fn add(s: &Screen, on: &Ground) -> El {
     let lang = on.lang;
     let open = s.studio.composer == Some(Menu::Add);
     parts::button(on, Kind::Plain, lang.text("เพิ่มเครื่องมือ"))
-        .small()
+        .ghost()
         .round(if open { &icons::CLOSE } else { &icons::NEW })
         .on_press(|s: &mut Screen| toggle(s, Menu::Add))
         .build()
@@ -134,15 +134,16 @@ pub(super) fn mode(s: &Screen, on: &Ground, compact: bool) -> El {
         .focusable(true)
         .tab_always(true)
         .h(32.)
-        .px(5.)
+        .px(8.)
         .gap(4.)
         .items_center()
-        .radius(7.)
+        .radius(crate::look::radius::CONTROL)
         .hover_fill(on.touched(on.paper))
+        .press_fill(on.pressed(on.paper))
         .on_press(|s: &mut Screen| toggle(s, Menu::Mode))
         .children((!compact && team).then(|| parts::icon(&icons::BOT, on.mute)))
-        .child(strong(if compact { name.to_owned() } else { label }, on.ink))
-        .child(rune::icon(&icons::UNFOLDED, 14.).color(on.mute))
+        .child(small(if compact { name.to_owned() } else { label }, on.ink))
+        .child(rune::icon(&icons::UNFOLDED, 12.).color(on.mute))
 }
 
 fn entry(on: &Ground, title: &str, detail: &str, glyph: &'static Icon, i: usize, selected: bool) -> El {

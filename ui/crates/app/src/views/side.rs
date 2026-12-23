@@ -174,11 +174,11 @@ pub fn lists(s: &Screen, look: &Look, dark: bool) -> El {
 /// Begins a chat for the user to type in.
 pub fn new(on: &Ground, round: bool) -> El {
     let lang = on.lang;
-    let button = parts::button(on, Kind::Plain, lang.text(words::NEW_CHAT)).small();
+    let button = parts::button(on, Kind::Plain, lang.text(words::NEW_CHAT));
     let button = if round {
-        button.round(&icons::NEW)
+        button.ghost().round(&icons::NEW)
     } else {
-        button.icon(&icons::NEW)
+        button.small().icon(&icons::NEW)
     };
     let begin = |s: &mut Screen, tx: &mut Tx| {
         s.lists = false;

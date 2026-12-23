@@ -100,6 +100,8 @@ pub struct Screen {
     pub(super) unfolded: BTreeSet<(Slot, u64)>,
     /// Individual disclosures inside an expanded group, keyed by stable item number.
     pub(super) open_steps: BTreeSet<(Slot, u64)>,
+    /// The long messages of the user that are shown to their end.
+    pub(super) open_prompts: BTreeSet<(Slot, u64)>,
     /// Whether the row of the shown chat can be seen in the list.
     pub(super) row_is_seen: bool,
     /// Whether a narrow window shows the list of chats in place of the chat.
@@ -415,6 +417,7 @@ impl Screen {
             elapsed: None,
             unfolded: BTreeSet::new(),
             open_steps: BTreeSet::new(),
+            open_prompts: BTreeSet::new(),
             row_is_seen: false,
             lists: false,
             menu: None,
@@ -576,6 +579,7 @@ impl Screen {
         });
         self.open_activity.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.open_steps.retain(|(slot, _)| shell.chat(*slot).is_some());
+        self.open_prompts.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.unfolded.retain(|(slot, _)| shell.chat(*slot).is_some());
         if let Some((slot, news, failed)) = from
             && let Some(says) = self.news(slot, news, failed)
@@ -673,7 +677,7 @@ impl Screen {
     #[doc(hidden)]
     pub fn remembers(&self) -> (usize, usize) {
         (
-            self.open_activity.len() + self.unfolded.len() + self.open_steps.len(),
+            self.open_activity.len() + self.unfolded.len() + self.open_steps.len() + self.open_prompts.len(),
             self.still.count(),
         )
     }
@@ -854,7 +858,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
                 };
                 super::studio::page(s, on, view, size.0, size.1 - top)
             }
-            Page::Chat => super::panel::layout(s, look, size, narrow),
+            Page::Chat => super::panel::layout(s, look, size, narrow, cx.hover_none()),
             Page::Needs => needs::page(s, look, size.0),
             Page::Setup => setup::page(s, dark, size.0, narrow),
         };
