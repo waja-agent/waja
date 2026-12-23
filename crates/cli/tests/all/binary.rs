@@ -1624,6 +1624,90 @@ fn interactive_question_waits_for_a_valid_answer_without_granting_permission() {
     );
 }
 
+/// A model can ask two things in one step: the second waits until the first is answered.
+#[test]
+fn a_second_question_waits_for_the_first() {
+    use serde_json::json;
+    let machine = Machine::new();
+    let ask = |what: &str| format!(r#"{{"question":"{what}","options":[{{"label":"A"}},{{"label":"B"}}]}}"#);
+    let (url, requests) = scripted(vec![
+        waja_ai_replay::chat_tool_calls(&[
+            ("q1", "ask_user", &ask("one")),
+            ("q2", "ask_user", &ask("two")),
+            ("q3", "ask_user", &ask("three")),
+        ])
+        .body,
+        waja_ai_replay::chat_text("ok").body,
+    ]);
+    configure(&machine, &url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=all"]));
+    command
+        .current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(r#"{"message":{"id":1,"questions":true,"text":"ask me"}}"#);
+    let (mut asked, mut open) = (vec![], None);
+    loop {
+        match front.next().unwrap() {
+            FromWaja::Choice { id, prompt } => {
+                assert_eq!(open.replace(id), None, "one question at a time");
+                let selected = [1 + asked.len() as u64 % 2];
+                asked.push(prompt.question);
+                front.send(&json!({"choose":{"id":id,"selected":selected,"text":"","skip":false}}).to_string());
+            }
+            FromWaja::Chosen { id } => assert_eq!(open.take(), Some(id)),
+            FromWaja::Error { text } => panic!("{text}"),
+            FromWaja::Done {} => break,
+            _ => {}
+        }
+    }
+    assert_eq!(asked, ["one", "two", "three"]);
+    assert_eq!(front.close().0, Some(0));
+    requests.try_recv().unwrap();
+    let after = requests.try_recv().unwrap();
+    let results = after["messages"].as_array().unwrap().iter();
+    let results: Vec<&str> = results
+        .filter(|message| message["role"] == "tool")
+        .map(|message| message["content"].as_str().unwrap())
+        .collect();
+    let picked = |label: &str| json!({"selected":[label],"text":""}).to_string();
+    assert_eq!(results, [picked("A"), picked("B"), picked("A")]);
+}
+
+/// The turn is stopped while one question is open and another waits.
+#[test]
+fn a_question_that_waits_ends_with_its_turn() {
+    let machine = Machine::new();
+    let ask = r#"{"question":"which","options":[{"label":"A"},{"label":"B"}]}"#;
+    let (url, _requests) = scripted(vec![
+        waja_ai_replay::chat_tool_calls(&[("q1", "ask_user", ask), ("q2", "ask_user", ask)]).body,
+    ]);
+    configure(&machine, &url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=all"]));
+    command
+        .current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(r#"{"message":{"id":1,"questions":true,"text":"ask me"}}"#);
+    let mut asked = 0;
+    loop {
+        match front.next().unwrap() {
+            FromWaja::Choice { .. } => {
+                asked += 1;
+                front.send(r#"{"command":{"id":2,"line":"stop"}}"#);
+            }
+            FromWaja::Error { .. } | FromWaja::Done {} => break,
+            _ => {}
+        }
+    }
+    assert_eq!(asked, 1);
+    assert_eq!(front.close().0, Some(0));
+}
+
 #[test]
 fn a_wrong_question_is_told_what_is_wrong_and_how_one_looks() {
     let machine = Machine::new();

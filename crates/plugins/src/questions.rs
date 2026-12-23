@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use waja_core::hooks::Setup;
 use waja_core::{App, kernel};
 use waja_ext::{
@@ -30,6 +30,8 @@ struct State {
     /// The number of the last question. It outlives the front end: no number is used twice.
     last: Cell<u64>,
     decision: RefCell<Option<Pending>>,
+    /// Tells the calls that wait for the user that the question before them is closed.
+    closed: Notify,
     /// The questions that are open, by number, with the way to the call that waits.
     open: RefCell<BTreeMap<u64, oneshot::Sender<Allow>>>,
     /// Whether serving ends: nobody is asked any more.
@@ -197,6 +199,7 @@ pub(crate) fn end(app: &App) {
 
 fn finish(app: &App, id: u64) -> Option<Pending> {
     let pending = app.state::<State>().decision.borrow_mut().take_if(|q| q.id == id)?;
+    app.state::<State>().closed.notify_waiters();
     tell(app, || FromWaja::Chosen { id });
     Some(pending)
 }
@@ -277,8 +280,20 @@ async fn decide(app: &App, args: waja_core::config::Settings) -> Result<ToolResu
         Choice::read(&args).map_err(|wrong| Error::Runtime(format!("{wrong}. A question looks like {LOOKS}")))?;
     let state = app.state::<State>();
     let terminal = terminal_form(app);
-    if (!terminal && !serving(app)) || state.over.get() || !gate::can_prompt(app) || state.decision.borrow().is_some() {
-        return Err(Error::Runtime("Cannot open another question now".into()));
+    let stop = kernel::cancel(app);
+    loop {
+        if (!terminal && !serving(app)) || state.over.get() || !gate::can_prompt(app) {
+            return Err(Error::Runtime("Nobody can be asked now".into()));
+        }
+        if state.decision.borrow().is_none() {
+            break;
+        }
+        // a model can ask several things in one step, and the user answers them one after the other
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => return Err(Error::Interrupted { partial: None }),
+            () = state.closed.notified() => {}
+        }
     }
     let id = state.last.get() + 1;
     state.last.set(id);
@@ -301,7 +316,6 @@ async fn decide(app: &App, args: waja_core::config::Settings) -> Result<ToolResu
         id,
         prompt: prompt.clone(),
     });
-    let stop = kernel::cancel(app);
     let reply = tokio::select! {
         biased;
         ()=stop.cancelled()=>return Err(Error::Interrupted{partial:None}),
