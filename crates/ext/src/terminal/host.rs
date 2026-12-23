@@ -46,6 +46,12 @@ pub(crate) struct Status {
 }
 
 impl Status {
+    /// Nothing runs here, and no result or interrupted command is left to tell of.
+    fn idle(&self) -> bool {
+        !(self.running || self.background || self.waiting)
+            && self.pending_command.is_none()
+            && self.interrupted.is_none()
+    }
     pub(super) fn checkpoint_label(&self) -> &'static str {
         if self.image.is_none() {
             "reset required"
@@ -185,6 +191,9 @@ struct Request {
     receipt: Option<Receipt>,
     nonce: String,
     action: Action,
+    /// The reset replaces the idle shell of another permission mode, in its folder.
+    #[serde(default)]
+    renew: bool,
 }
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 enum Action {
@@ -268,18 +277,31 @@ pub(super) async fn kill(app: &App, n: i64) -> Result<()> {
     .await
     .map_err(|_| error("Terminal shutdown timed out"))?
 }
-async fn send(app: &App, args: Settings, action: Action) -> Result<Option<ToolResult>> {
+async fn send(app: &App, mut args: Settings, action: Action) -> Result<Option<ToolResult>> {
     let chat = chat::open_id(app).ok_or_else(|| error("No open chat"))?;
     let n = number(&args)?;
     let addr = Address::new(app, &chat, n)?;
     let prior = addr.read()?;
-    let reset = flag(&args, "reset");
     let policy = policy(app);
-    if prior.as_ref().is_some_and(|s| s.policy != policy) && !reset {
-        return Err(error("Use the original permission policy or reset this terminal"));
+    // Aliases and functions that another mode let through would change what a
+    // command judged by this one does. An idle shell is replaced in its folder,
+    // and a program that still runs there is left alone.
+    let renew = !flag(&args, "reset") && prior.as_ref().is_some_and(|s| s.policy != policy);
+    if renew {
+        let command =
+            action == Action::Call && !string(&args, "command").is_empty() && string(&args, "input").is_empty();
+        if !command || !prior.as_ref().is_some_and(Status::idle) {
+            return Err(error(&format!(
+                "Session {n} belongs to another permission mode. Use another session number, or reset it to end what it runs."
+            )));
+        }
+        args.insert("reset".into(), json!(true));
     }
+    let reset = flag(&args, "reset");
     let restore = prior.is_some() && !reset && !addr.live()?;
-    let folder = if reset || prior.is_none() {
+    let folder = if renew {
+        self::folder(app, n).map(|p| p.canonicalize()).transpose()?
+    } else if reset || prior.is_none() {
         Some(app.cwd().canonicalize()?)
     } else if restore {
         let image = prior
@@ -320,6 +342,7 @@ async fn send(app: &App, args: Settings, action: Action) -> Result<Option<ToolRe
         receipt: receipt.clone(),
         nonce: random_hex(16),
         action,
+        renew,
     };
     let cancel = kernel::cancel(app);
     if cancel.is_cancelled() && action == Action::Call {
@@ -515,8 +538,12 @@ impl Owner {
             self.unclaimed = None;
             self.state.generation = random_hex(16);
             self.state.policy = req.policy;
-            self.state.image = Some(checkpoint::Image::empty(app.cwd())?);
-            app.state::<checkpoint::Launch>().restore.take();
+            let folder = req.folder.filter(|_| req.renew).unwrap_or_else(|| app.cwd());
+            let image = checkpoint::Image::empty(folder)?;
+            app.state::<checkpoint::Launch>()
+                .restore
+                .replace(req.renew.then(|| image.clone()));
+            self.state.image = Some(image);
         }
         let run = Timers {
             first: 600.0,
@@ -598,6 +625,12 @@ impl Owner {
         }));
         if recovered_wait && reply.ok != Some(false) {
             reply.text = "[Restored a new shell from the last saved prompt. The previous process ended. No commands were replayed.]".into();
+        }
+        if req.renew {
+            reply.text = format!(
+                "[The permission mode changed, so this ran in a new shell in the same folder. Variables set before are gone.]\n{}",
+                reply.text
+            );
         }
         if !self.retired && self.addr.status.is_file() {
             self.publish(app, true)?;

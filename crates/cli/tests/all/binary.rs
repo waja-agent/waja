@@ -2758,6 +2758,110 @@ echo "$$ $keep $answer" > result
     assert_eq!(second.close().0, Some(0));
 }
 
+/// A chat whose shell is used under Manual first, and by the next client under Full access.
+/// `calls` are the arguments of the terminal calls, one turn each: the first one is allowed by hand,
+/// the others may not ask. Gives what the model got back for each of the others.
+fn terminal_across_modes(machine: &Machine, calls: &[serde_json::Value]) -> (Front, Vec<String>) {
+    use serde_json::json;
+    let replies = calls
+        .iter()
+        .enumerate()
+        .flat_map(|(i, args)| {
+            let id = format!("c{i}");
+            [
+                waja_ai_replay::chat_tool_calls(&[(&id, "terminal", &args.to_string())]).body,
+                waja_ai_replay::chat_text("ready").body,
+            ]
+        })
+        .collect();
+    let (url, requests) = scripted(replies);
+    configure(machine, &url);
+    let cfg = machine.home().join("config/.waja/config.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&cfg).unwrap()).unwrap();
+    config["providers"]["custom"]["key"] = json!("test");
+    config["code_mode"] = json!({"full":true});
+    std::fs::write(cfg, config.to_string()).unwrap();
+    let turn = |front: &mut Front, by_hand: bool| {
+        front.send(MESSAGE);
+        loop {
+            match front.next().expect("client should answer") {
+                FromWaja::Ask(a) if by_hand => front.send(&json!({"answer":{"id":a.id,"allow":"once"}}).to_string()),
+                FromWaja::Ask(a) => panic!("Full access asked for {}", a.tool),
+                FromWaja::Done {} => break,
+                FromWaja::Error { text } | FromWaja::Waiting { text } => panic!("{text}"),
+                _ => {}
+            }
+        }
+    };
+    let mut first = Front::start(machine, &["--isolated", "pipe", "2", "approve=manual"]);
+    let id = session_id(first.next());
+    turn(&mut first, true);
+    assert_eq!(first.close().0, Some(0));
+    let full = r#"permissions={"defaultMode":"bypassPermissions","permissions":{"allowAllCommands":true}}"#;
+    let mut second = Front::start(machine, &["--isolated", "resume", &id, "pipe", "2", full]);
+    assert_eq!(session_id(second.next()), id);
+    for _ in &calls[1..] {
+        turn(&mut second, false);
+    }
+    let sent: Vec<_> = requests.try_iter().collect();
+    let results = (1..calls.len())
+        .map(|i| {
+            let messages = sent[2 * i + 1]["messages"].as_array().unwrap();
+            let result = messages.iter().rfind(|m| m["role"] == "tool").unwrap();
+            result["content"].to_string()
+        })
+        .collect();
+    (second, results)
+}
+
+#[test]
+fn a_shell_of_another_permission_mode_is_replaced_in_its_folder() {
+    use serde_json::json;
+    let machine = Machine::new();
+    let root = machine.root();
+    let (front, results) = terminal_across_modes(
+        &machine,
+        &[
+            json!({"command":"mkdir sub; cd sub; keep=pear; greet() { echo old; }; echo $$ > ../first"}),
+            json!({"command":"echo $$ > ../second; pwd > ../folder; echo \"[$keep]\" > ../kept; greet || echo gone > ../greet"}),
+            json!({"command":"echo $$ > ../third"}),
+        ],
+    );
+    let read = |name: &str| written(&root.join(name));
+    assert_ne!(read("second"), read("first"));
+    assert!(!alive(&read("first")));
+    assert_eq!(PathBuf::from(read("folder")), root.join("sub").canonicalize().unwrap());
+    // What another mode ran may not change what a command of this one does.
+    assert_eq!(read("kept"), "[]");
+    assert_eq!(read("greet"), "gone");
+    assert!(results[0].contains("new shell in the same folder"), "{}", results[0]);
+    // From then on it is a shell of this mode.
+    assert_eq!(read("third"), read("second"));
+    assert!(!results[1].contains("new shell"), "{}", results[1]);
+    assert_eq!(front.close().0, Some(0));
+}
+
+#[test]
+fn a_program_of_another_permission_mode_goes_on_and_the_model_is_told() {
+    use serde_json::json;
+    let machine = Machine::new();
+    let root = machine.root();
+    let (front, results) = terminal_across_modes(
+        &machine,
+        &[
+            json!({"command":"echo $$ > first; read -r -p 'Tag? ' answer"}),
+            json!({"command":"touch wrong"}),
+            json!({"command":"touch right","session":1}),
+        ],
+    );
+    assert!(alive(&written(&root.join("first"))));
+    assert!(!root.join("wrong").exists());
+    assert!(root.join("right").exists());
+    assert!(results[0].contains("Use another session number"), "{}", results[0]);
+    assert_eq!(front.close().0, Some(0));
+    kill(written(&root.join("first")).parse().unwrap(), "-KILL");
+}
+
 #[test]
 fn saved_interactive_terminal_restores_only_prompt_data_after_owner_loss() {
     use serde_json::json;
