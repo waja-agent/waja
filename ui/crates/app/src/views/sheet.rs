@@ -4,6 +4,7 @@
 use rune::{Color, El, TextEdit, col, el, row, text};
 use rune_kit::{Markdown, TextInput};
 
+use super::dock::{self, Fill};
 use super::parts::{self, Button, Kind, State, icons};
 use crate::look::{self, Ground, Look, radius};
 use crate::words::sheet as say;
@@ -17,7 +18,7 @@ pub fn view(look: &Look) -> El {
     let left = col()
         .w(392.0)
         .h_full()
-        .gap(24.0)
+        .gap(12.0)
         .child(sizes(on))
         .child(colours(look))
         .child(a_card(&look.panel));
@@ -48,7 +49,7 @@ pub fn view(look: &Look) -> El {
         .w_full()
         .gap(24.0)
         .items_start()
-        .child(question(&look.asking))
+        .child(question(&look.write))
         .child(
             col()
                 .grow(1.0)
@@ -77,7 +78,7 @@ fn says(words: &str, colour: Color) -> El {
 
 /// Every size, with the letters that need the most room.
 fn sizes(on: &Ground) -> El {
-    let mut all = col().w_full().gap(4.0).child(small(say::TYPE, on.mute));
+    let mut all = col().w_full().gap(1.0).child(small(say::TYPE, on.mute));
     for (name, style) in look::SIZES {
         all = all.child(
             row()
@@ -100,7 +101,7 @@ fn colours(look: &Look) -> El {
             swatches(&look.panel, say::PANEL),
         ))
         .child(pair(
-            swatches(&look.asking, say::ASKING),
+            swatches(&look.write, say::ASKING),
             swatches(&look.island, say::ISLAND),
         ))
 }
@@ -227,22 +228,21 @@ fn others(on: &Ground) -> El {
         .child(line([44.0, 32.0, 20.0].map(|size| parts::mark(on, size)).into()))
 }
 
-/// The card of a question, as the window shows it.
+/// The buttons of what stands in the place of the field, on its ground.
 fn question(on: &Ground) -> El {
-    parts::card(on)
+    let card = col()
         .w(400.0)
-        .child(
-            row().gap(10.0).items_center().child(parts::mark(on, 32.0)).child(
-                col()
-                    .child(text(say::ASKS).font(look::strong(look::TEXT)).color(on.ink))
-                    .child(small(say::WHY, on.mute)),
-            ),
-        )
-        .child(parts::command_text(on, "short", SHORT))
-        .child(
-            row()
-                .gap(8.0)
-                .child(parts::button(on, Kind::First, say::ALLOW).small().build())
-                .child(parts::button(on, Kind::Plain, say::REFUSE).small().build()),
-        )
+        .padding(12.0)
+        .gap(10.0)
+        .radius(radius::ROW)
+        .fill(on.paper)
+        .child(small(say::WHY, on.mute))
+        .child(parts::told(on, "short".into(), SHORT, true));
+    let buttons = |live| {
+        row()
+            .gap(8.0)
+            .child(dock::button(on, Fill::Neutral, say::REFUSE, live))
+            .child(dock::button(on, Fill::Submit, say::ALLOW, live))
+    };
+    on.raised(card.child(row().gap(8.0).child(buttons(true)).child(buttons(false))))
 }

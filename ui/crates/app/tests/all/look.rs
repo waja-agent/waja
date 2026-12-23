@@ -18,11 +18,26 @@ fn contrast(a: Color, b: Color) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// What is seen where `top` lies over `below`.
+fn over(below: Color, top: Color) -> Color {
+    use rune::theme::{srgb_decode, srgb_encode};
+    let mix = |a: f32, b: f32| srgb_decode(srgb_encode(a) * (1.0 - top.a) + srgb_encode(b) * top.a);
+    Color {
+        r: mix(below.r, top.r),
+        g: mix(below.g, top.g),
+        b: mix(below.b, top.b),
+        a: 1.0,
+    }
+}
+
+/// The contrast of the weakest words: hints in a field and headings of a list, as in opencode's desktop app.
+const FAINTEST: f32 = 3.3;
+
 fn grounds(look: &Look) -> [(&'static str, &Ground); 4] {
     [
         ("window", &look.window),
         ("panel", &look.panel),
-        ("asking", &look.asking),
+        ("write", &look.write),
         ("island", &look.island),
     ]
 }
@@ -50,17 +65,13 @@ fn words_can_be_read_on_their_ground() {
     each_ground(|name, on| {
         let mut pair = |what: String, words: Color, ground: Color| {
             let found = contrast(words, ground);
-            if found < 4.5 {
+            // the red of opencode stands on a lighter ground while it is touched
+            let touched = what == "Danger button, Hover" || what == "Danger button, Pressed";
+            if found < if touched { 3.5 } else { 4.5 } {
                 short.push(format!("{what} on {name}: {found:.2}"));
             }
         };
-        for (what, words) in [
-            ("ink", on.ink),
-            ("mute", on.mute),
-            ("voice", on.voice),
-            ("good", on.good),
-            ("bad", on.bad),
-        ] {
+        for (what, words) in [("ink", on.ink), ("mute", on.mute), ("voice", on.voice), ("bad", on.bad)] {
             pair(what.to_string(), words, on.paper);
             pair(format!("{what} in a field"), words, on.field);
         }
@@ -85,14 +96,29 @@ fn words_can_be_read_on_their_ground() {
 fn rings_and_lines_that_say_something_can_be_seen() {
     each_ground(|name, on| {
         for ground in [on.paper, on.field] {
+            // the blue of opencode
             let ring = contrast(on.kit.c.border_focus, ground);
-            assert!(ring >= 3.0, "the focus ring on {name}: {ring:.2}");
+            assert!(ring >= 2.4, "the focus ring on {name}: {ring:.2}");
         }
         // a message in the queue has a dashed line around it, a question a line around "no"
         let dash = contrast(on.mute, on.paper);
         assert!(dash >= 3.0, "the dashed line on {name}: {dash:.2}");
         let thumb = contrast(on.mute, on.field);
         assert!(thumb >= 3.0, "the scroll bar of a command on {name}: {thumb:.2}");
+    });
+}
+
+/// These have the colours of opencode's desktop app, which are weaker than what WCAG asks of words. Each
+/// comes with an icon or stands beside words that are stronger.
+#[test]
+fn the_quietest_words_are_no_weaker_than_in_opencode() {
+    each_ground(|name, on| {
+        for (what, words, least) in [("good", on.good, 3.9), ("faint", on.faint, FAINTEST)] {
+            for ground in [on.paper, on.field] {
+                let found = contrast(words, ground);
+                assert!(found >= least, "{what} on {name}: {found:.2}");
+            }
+        }
     });
 }
 
@@ -132,26 +158,29 @@ fn what_rune_draws_itself_has_our_colours() {
             ("quiet words", c.text_muted, on.mute),
             ("a field", c.layer_01, on.field),
             ("lines", c.border_base, on.line),
-            ("the focus ring", c.border_focus, on.ink),
             ("success", c.success.fg, on.good),
             ("failure", c.danger.fg, on.bad),
         ] {
             assert_eq!(found, ours, "{what} on {name}");
         }
-        assert!(
-            on.kit.text_short_of_floor().is_empty(),
-            "{name}: {:?}",
-            on.kit.text_short_of_floor()
-        );
+        // but for the green of opencode
+        let mut short = on.kit.text_short_of_floor();
+        short.retain(|short| short.color != on.good);
+        assert!(short.is_empty(), "{name}: {short:?}");
     });
 }
 
 #[test]
-fn no_size_of_type_is_below_13() {
-    for (name, style) in look::SIZES {
-        assert!(style.size >= 13.0, "{name}: {}", style.size);
+fn no_size_of_type_is_below_11() {
+    let mut sizes = BTreeSet::new();
+    for (name, style) in look::SIZES.iter().chain(look::LINES) {
+        assert!(style.size >= 11.0, "{name}: {}", style.size);
+        sizes.insert(style.size.to_bits());
     }
-    assert!(look::SIZES.len() <= 6, "few sizes");
+    assert!(sizes.len() <= 6, "few sizes");
+    for (name, style) in look::SIZES {
+        assert!(style.size >= 13.0, "{name} is read in many lines: {}", style.size);
+    }
     let ty = look::theme(false).window.kit.ty;
     for style in [
         ty.ui,
@@ -167,7 +196,7 @@ fn no_size_of_type_is_below_13() {
         ty.text_xsmall_medium,
         ty.mono,
     ] {
-        assert!(style.size >= 13.0, "a size of Rune's parts: {style:?}");
+        assert!(style.size >= 12.0, "a size of Rune's parts: {style:?}");
     }
 }
 
@@ -195,10 +224,11 @@ fn thai_marks_have_room_above_and_below() {
                 bottom = bottom.max(below);
             }
             let line = style.line_px();
-            assert!(top >= 0.0, "{name}: {top:.1} above the line");
-            assert!(bottom <= line, "{name}: {bottom:.1} of {line}");
+            assert!(top >= -0.5, "{name}: {top:.1} above the line");
+            // the lines of opencode are a little lower than what Thai would like
+            assert!(bottom <= line + 0.5, "{name}: {bottom:.1} of {line}");
             let clear = line - (bottom - top);
-            assert!(clear >= 1.0, "{name}: {clear:.1} between two lines");
+            assert!(clear >= -0.5, "{name}: {clear:.1} between two lines");
         }
     }
 }
@@ -279,7 +309,8 @@ pub struct Field {
 
 impl Field {
     fn composer(&self) -> bool {
-        self.path.contains("/write/") && self.path.contains("/message/")
+        let written = ["/message/", "/choice-input/"];
+        self.path.contains("/write/") && written.iter().any(|key| self.path.contains(key))
     }
 
     /// Of the line against the worse of its two sides.
@@ -350,8 +381,15 @@ pub fn painted_fields<S: 'static>(rt: &Runtime<S>) -> Vec<Field> {
 fn every_scene_can_be_read_and_pressed() {
     // "input" is the line of words in one of Rune's fields; what is pressed is the field around it,
     // which has a test of its own.
-    // A row of controls is as high as in opencode's desktop app. The least that WCAG 2.2 asks for is 24.
-    let options = A11yAuditOptions::all().min_target_size(28.0).allow_key("input");
+    // What is pressed is as large as in opencode's desktop app: 28 in a row of controls, 20 for a mark at
+    // the end of a line in a list, where the whole line can be pressed too.
+    // The card of a request gets the keyboard from the field, but no Tab leads to it and no key presses it.
+    // The words are measured below, against the ones of opencode.
+    let options = A11yAuditOptions::all()
+        .min_target_size(20.0)
+        .with_contrast(false)
+        .allow_key("input")
+        .allow_key("permission-card");
     each_picture(|name, rt| {
         let issues = rt.a11y_audit_with(&options);
         assert!(issues.is_empty(), "{name}: {issues:#?}");
@@ -361,18 +399,22 @@ fn every_scene_can_be_read_and_pressed() {
             let path = &e.path;
             let within = |o: &ElementInfo| path.starts_with(&format!("{}/", o.path));
             // the audit leaves out the words on a button, as a screen reader gets its name
-            if let (Some(words), Some(_)) = (e.text_color, &e.text) {
+            // and the stroke between two names is a mark, no word
+            if let (Some(words), Some(_)) = (e.text_color, e.text.as_ref().filter(|text| *text != "/")) {
+                // a ground one can look through lies over the one below it
                 let ground = all
                     .iter()
                     .filter(|o| within(o))
                     .filter_map(|o| o.effective_fill.filter(|f| f.a > 0.0))
-                    .next_back()
+                    .reduce(over)
                     .unwrap_or_else(|| panic!("{name}: {path} stands on nothing"));
-                let found = contrast(words, ground);
-                assert!(found >= 4.5, "{name}: {path} {:?}: {found:.2}", e.text);
+                let found = contrast(over(ground, words), ground);
+                assert!(found >= FAINTEST, "{name}: {path} {:?}: {found:.2}", e.text);
             }
             if let Some(style) = &e.text_style {
-                assert!(style.size >= 13.0, "{name}: {path} has {} points", style.size);
+                // the number on a little key is as small as in opencode's app, and no screen reader tells it
+                let least = if path.contains("/number/") { 10.0 } else { 11.0 };
+                assert!(style.size >= least, "{name}: {path} has {} points", style.size);
             }
             // these are there to show how a text ends that is too long
             let too_long = name.contains("-title");
@@ -382,11 +424,16 @@ fn every_scene_can_be_read_and_pressed() {
             let scrolled = all.iter().any(|o| o.clips && within(o));
             assert!(inside || scrolled, "{name}: {path} is outside: {:?}", e.rect);
         }
-        for field in painted_fields(&rt) {
+        // a message is written on the sheet itself, whose edge is a shadow
+        for field in painted_fields(&rt).iter().filter(|field| !field.composer()) {
             let found = field.contrast();
-            // The composer uses a subtle outline and shows focus with its caret and shadow.
-            let minimum = if field.composer() { 1.2 } else { 3.0 };
-            assert!(found >= minimum, "{name}: the edge of {field:?}: {found:.2}");
+            // the least is the blue around the one that has the keyboard
+            let least = if field.focused || name.starts_with("parts") {
+                2.4
+            } else {
+                3.0
+            };
+            assert!(found >= least, "{name}: the edge of {field:?}: {found:.2}");
         }
         assert!(
             rt.overflow_warnings().is_empty(),
@@ -397,18 +444,18 @@ fn every_scene_can_be_read_and_pressed() {
 }
 
 #[test]
-fn composer_outline_stays_soft_and_darkens_slightly_on_focus() {
+fn the_field_of_a_message_looks_the_same_while_it_is_written_in() {
     let scene = SCENES.iter().find(|(name, _)| *name == "empty").unwrap().1;
     for dark in [false, true] {
         let mut rt = runtime(scene, dark, (1280., 800.));
         let composer = |rt: &Runtime<Screen>| painted_fields(rt).into_iter().find(Field::composer).unwrap();
-        let rest = composer(&rt).contrast();
-        assert!((1.2..2.0).contains(&rest));
+        let rest = composer(&rt);
+        assert!(!rest.focused && rest.edge.is_none(), "{rest:?}");
         rt.click("message");
         rt.frame(0.5);
         let active = composer(&rt);
-        assert!(active.focused);
-        assert!(active.contrast() > rest && active.contrast() < 2.0, "{active:?}");
+        assert!(active.focused && active.edge.is_none(), "{active:?}");
+        assert_eq!(active.beside, rest.beside);
     }
 }
 

@@ -76,7 +76,7 @@ fn space() -> Key {
     Key::Text(" ".to_string())
 }
 
-const NAME: &str = "อนุญาตครั้งนี้";
+const NAME: &str = "อนุญาตครั้งเดียว";
 
 fn a_button(b: &Bench) -> El {
     parts::button(&b.look.window, Kind::First, NAME)
@@ -129,13 +129,14 @@ fn rings(rt: &Runtime<Bench>, key: &str, ring: Color) -> usize {
 fn the_ring_is_there_for_the_keyboard_only() {
     // the last two stand on the island in a light window: their ring is that of the island
     let Look { window, island, .. } = look::theme(false);
+    let [own, black] = [&window, &island].map(|on| on.kit.c.border_focus);
     let parts: [(&str, Color, Part); 4] = [
-        ("button", window.ink, a_button),
-        ("command", window.ink, a_command),
-        ("button", island.ink, |b| {
+        ("button", own, a_button),
+        ("command", own, a_command),
+        ("button", black, |b| {
             parts::button(&b.look.island, Kind::Plain, NAME).build().key("button")
         }),
-        ("command", island.ink, |b| {
+        ("command", black, |b| {
             parts::command_text(&b.look.island, "command", "ls")
         }),
     ];
@@ -195,7 +196,7 @@ fn every_button_is_high_enough_and_has_a_name() {
 fn the_states_of_a_button_look_different() {
     for dark in [false, true] {
         let look = look::theme(dark);
-        for on in [&look.window, &look.panel, &look.asking, &look.island] {
+        for on in [&look.window, &look.panel, &look.write, &look.island] {
             for kind in Kind::ALL {
                 let [rest, pressed, off] = [State::Rest, State::Pressed, State::Disabled].map(|s| kind.colours(on, s));
                 assert_ne!(rest.1, pressed.1, "{kind:?}");
@@ -210,9 +211,12 @@ fn icons_have_one_width_of_line_and_names_of_their_own() {
     let mut names = std::collections::BTreeSet::new();
     for icon in icons::ALL {
         assert!(names.insert(icon.name), "two icons are called {}", icon.name);
-        assert_eq!(icon.view, 24.0, "{}", icon.name);
-        assert_eq!(icon.body.matches("stroke-width=\"1.8\"").count(), 1, "{}", icon.name);
-        assert_eq!(icon.body.matches("stroke-width").count(), 1, "{}", icon.name);
+        assert!([16.0, 20.0, 24.0].contains(&icon.view), "{}", icon.name);
+        // ours are drawn on 24 with a line as wide as those of opencode, which are drawn on 16 and 20
+        if icon.view == 24.0 {
+            assert_eq!(icon.body.matches("stroke-width=\"1.5\"").count(), 1, "{}", icon.name);
+            assert_eq!(icon.body.matches("stroke-width").count(), 1, "{}", icon.name);
+        }
         assert!(!icon.body.contains("<text"), "{}", icon.name);
     }
 }
@@ -636,7 +640,7 @@ fn a_field_has_an_edge_on_every_ground() {
     let parts: [(&str, Part); 4] = [
         ("window", |b| a_field_on(b, &b.look.window)),
         ("panel", |b| a_field_on(b, &b.look.panel)),
-        ("asking", |b| a_field_on(b, &b.look.asking)),
+        ("write", |b| a_field_on(b, &b.look.write)),
         ("island", |b| a_field_on(b, &b.look.island)),
     ];
     for dark in [false, true] {
@@ -674,7 +678,7 @@ fn a_field_is_high_enough_and_takes_what_is_typed() {
 }
 
 fn a_card(b: &Bench) -> El {
-    parts::card(&b.look.asking)
+    parts::card(&b.look.panel)
         .key("card")
         .w(300.0)
         .child(el().key("inside").w_full().h(10.0))
@@ -688,7 +692,7 @@ fn a_card_has_its_ground_and_room_inside() {
         .into_iter()
         .find(|e| e.key.as_deref() == Some("card"))
         .unwrap();
-    assert_eq!(card.fill, look::theme(false).asking.paper);
+    assert_eq!(card.fill, look::theme(false).panel.paper);
     let inside = rt.presented("inside").unwrap().0;
     assert!(inside[0] - card.rect[0] >= 12.0 && inside[1] - card.rect[1] >= 12.0);
 }

@@ -1,22 +1,30 @@
 //! Draft controls shared by the centered and conversation composers.
+//!
+//! The controls and their menus are adapted from the composer of opencode's desktop app (MIT, Copyright
+//! (c) 2026 Anomaly).
 use super::{
-    art,
-    parts::{self, Kind, icons, small, strong},
+    parts::{self, icons, line, strong},
     studio::{TASKS, View},
     window::Screen,
 };
-use crate::{look::Ground, shell::Action};
-use rune::{El, FileDialogOptions, Icon, ScrollSpec, Tx, col, el, row};
-use rune_kit::ScrollBar;
+use crate::{
+    look::{self, Ground},
+    shell::Action,
+};
+use rune::{El, FileDialogOptions, Tx, col, el, row};
+use rune_kit::{MenuItem, Placement};
 use std::path::PathBuf;
 use waja_protocol::{Compose, Mode};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Menu {
     Models(Option<super::picker::Sub>),
+    Efforts,
     Permissions,
     Add,
     Mode,
+    /// The other ways to say yes to the request with this number.
+    Allow(u64),
 }
 
 pub(super) const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
@@ -90,16 +98,78 @@ pub(super) fn toggle(s: &mut Screen, menu: Menu) {
     s.studio.composer = (s.studio.composer != Some(menu)).then_some(menu);
 }
 
-pub(super) fn add(s: &Screen, on: &Ground) -> El {
-    let lang = on.lang;
-    let open = s.studio.composer == Some(Menu::Add);
-    parts::button(on, Kind::Plain, lang.text("เพิ่มเครื่องมือ"))
-        .ghost()
-        .round(if open { &icons::CLOSE } else { &icons::NEW })
-        .on_press(|s: &mut Screen| toggle(s, Menu::Add))
-        .build()
+const ADD: &str = "composer-add";
+const MODES: &str = "composer-modes";
+
+/// How a control looks while its list is open, and under the pointer while it is not.
+fn felt(on: &Ground, open: bool, control: El) -> El {
+    let control = control
+        .role("button")
         .expanded(open)
-        .fill(if open { on.pressed(on.paper) } else { on.paper })
+        .focusable(true)
+        .tab_always(true)
+        .h(28.)
+        .radius(look::radius::CONTROL)
+        .focus_ring(2.0, -2.0, on.focus());
+    if open {
+        control.fill(on.press())
+    } else {
+        control.hover(on.hover()).press(on.press())
+    }
+}
+
+/// A control in the row below the field that opens a list: quiet words, and an arrow after them.
+pub(super) fn trigger(on: &Ground, open: bool, words: El) -> El {
+    let ink = if open { on.icon() } else { on.icon_mute() };
+    let control = row()
+        .pl(11.)
+        .pr(7.)
+        .gap(4.)
+        .items_center()
+        .child(words)
+        .child(rune::icon(&icons::UNFOLDED, 16.).color(ink).a11y_hidden());
+    felt(on, open, control)
+}
+
+/// One that is an icon alone.
+pub(super) fn round(on: &Ground, open: bool, icon: &'static rune::Icon) -> El {
+    let ink = if open { on.icon() } else { on.icon_mute() };
+    let control = el()
+        .w(28.)
+        .center()
+        .child(rune::icon(icon, 16.).color(ink).a11y_hidden());
+    felt(on, open, control)
+}
+
+/// The slash between two names, with this much before its ink and after it.
+pub(super) fn slash(on: &Ground, before: f32, after: f32) -> El {
+    rune::text("/")
+        .font(look::SLASH)
+        .color(on.icon_faint())
+        .ml(before)
+        .mr(after)
+        .a11y_hidden()
+}
+
+/// The list of a control, right above it.
+pub(super) fn list(key: &'static str) -> rune_kit::Menu {
+    rune_kit::Menu::new(key)
+        .open(true)
+        .placement(Placement::TopStart)
+        .gutter(4.)
+        .min_width(160.)
+        .on_close(|s: &mut Screen| s.studio.composer = None)
+}
+
+pub(super) fn add(s: &Screen, on: &Ground) -> El {
+    let open = s.studio.composer == Some(Menu::Add);
+    let name = on.lang.text("เพิ่มเครื่องมือ");
+    let button = round(on, open, &icons::NEW)
+        .label(name)
+        .mr(2.)
+        .on_press(|s: &mut Screen| toggle(s, Menu::Add));
+    let button = if open { button } else { button.help(name).help_above() };
+    rune_kit::Menu::new(ADD).trigger(button).build_trigger(&on.kit)
 }
 
 fn short(mode: Mode) -> &'static str {
@@ -123,59 +193,18 @@ pub(super) fn mode(s: &Screen, on: &Ground, compact: bool) -> El {
     } else {
         name.into()
     };
-    row()
-        .role("button")
+    let open = s.studio.composer == Some(Menu::Mode);
+    let button = trigger(on, open, line(if compact { name.to_owned() } else { label }, on.mute))
         .label(if lang.english() {
             format!("{name} mode · Agents")
         } else {
             format!("{name} mode · ทีมเอเจนต์")
         })
-        .expanded(s.studio.composer == Some(Menu::Mode))
-        .focusable(true)
-        .tab_always(true)
-        .h(28.)
-        .px(8.)
-        .gap(4.)
-        .items_center()
-        .radius(crate::look::radius::CONTROL)
-        .hover_fill(on.touched(on.paper))
-        .press_fill(on.pressed(on.paper))
-        .on_press(|s: &mut Screen| toggle(s, Menu::Mode))
-        .children((!compact && team).then(|| parts::icon(&icons::BOT, on.mute)))
-        .child(small(if compact { name.to_owned() } else { label }, on.mute))
-        .child(rune::icon(&icons::UNFOLDED, 12.).color(on.mute))
+        .on_press(|s: &mut Screen| toggle(s, Menu::Mode));
+    rune_kit::Menu::new(MODES).trigger(button).build_trigger(&on.kit)
 }
 
-fn entry(on: &Ground, title: &str, detail: &str, glyph: &'static Icon, i: usize, selected: bool) -> El {
-    let fill = if selected { on.pressed(on.paper) } else { on.paper };
-    row()
-        .role("button")
-        .label(title.to_string())
-        .description(detail.to_string())
-        .focusable(true)
-        .tab_always(true)
-        .items_center()
-        .w_full()
-        .h(37.)
-        .px(8.)
-        .gap(10.)
-        .radius(crate::look::radius::CONTROL)
-        .fill(fill)
-        .hover_fill(on.touched(fill))
-        .press_fill(on.pressed(fill))
-        .child(art::badge(i, glyph, 22.))
-        .child(strong(title.to_string(), on.ink))
-        .child(
-            small(detail.to_string(), on.mute)
-                .w(0.)
-                .grow(1.)
-                .truncate()
-                .a11y_hidden(),
-        )
-        .children(selected.then(|| parts::icon(&icons::DONE, on.good)))
-}
-
-fn compact_action(s: &Screen, on: &Ground) -> El {
+fn compact_action(s: &Screen, on: &Ground) -> MenuItem {
     let slot = s.shell.shown();
     let enabled = slot.is_some_and(|id| s.shell.can_compact(id));
     let detail = if enabled {
@@ -185,182 +214,131 @@ fn compact_action(s: &Screen, on: &Ground) -> El {
     } else {
         "ใช้เมื่อแชทมีคำตอบแล้ว"
     };
-    let detail = on.lang.text(detail);
-    row()
-        .w_full()
-        .items_center()
-        .min_h(37.)
-        .gap(9.)
-        .child(
-            parts::button(on, Kind::Plain, on.lang.text("ย่อบริบท"))
-                .small()
-                .icon(&icons::COMPACT)
-                .off(!enabled)
-                .on_press(move |s: &mut Screen, tx: &mut Tx| {
-                    if let Some(slot) = slot.filter(|&id| s.shell.shown() == Some(id) && s.shell.can_compact(id)) {
-                        s.studio.composer = None;
-                        s.act(Action::Compact { slot }, tx);
-                        s.back_to_field(tx);
-                    }
-                })
-                .build()
-                .key("compact-context")
-                .description(detail),
-        )
-        .child(small(detail, on.mute).w(0.).grow(1.).truncate().a11y_hidden())
+    MenuItem::new(on.lang.text("ย่อบริบท"))
+        .key("compact-context")
+        .icon(&icons::COMPACT)
+        .help(on.lang.text(detail))
+        .aria_disabled(!enabled)
+        .on_select_tx(move |s: &mut Screen, tx: &mut Tx| {
+            if let Some(slot) = slot.filter(|&id| s.shell.shown() == Some(id) && s.shell.can_compact(id)) {
+                s.studio.composer = None;
+                s.act(Action::Compact { slot }, tx);
+                s.back_to_field(tx);
+            }
+        })
 }
 
-pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> Option<El> {
-    let lang = on.lang;
-    let menu = s.studio.composer?;
-    let mut list = col()
-        .key("composer-menu")
-        .w_full()
-        .gap(2.)
-        .pr(4.)
-        .max_h(((high - 406.) / 39.).floor().clamp(3., 7.) * 39. + 1.)
-        .scroll(ScrollSpec::default());
-    match menu {
-        Menu::Models(_) => return None,
-        Menu::Permissions => return Some(super::permissions::menu(s, on, high)),
-        Menu::Add => {
-            list = list
-                .child(compact_action(s, on))
-                .child(el().h(1.).w_full().fill(on.line))
-                .child(
-                    entry(
-                        on,
-                        lang.text("แนบรูปภาพ"),
-                        "PNG, JPEG, WebP, GIF",
-                        &icons::PHOTO,
-                        1,
-                        false,
-                    )
-                    .on_press(|s: &mut Screen, tx: &mut Tx| pick(s, true, tx)),
-                )
-                .child(
-                    entry(
-                        on,
-                        lang.text("แนบไฟล์"),
-                        lang.text("ส่งข้อความในไฟล์ หรืออ้างอิงไฟล์ไบนารีด้วยพาธ"),
-                        &icons::ATTACH,
-                        0,
-                        false,
-                    )
-                    .on_press(|s: &mut Screen, tx: &mut Tx| pick(s, false, tx)),
-                )
-                .child(
-                    entry(
-                        on,
-                        lang.text("เครื่องมือทั้งหมด"),
-                        lang.text("เลือกเครื่องมือและรายการโปรด"),
-                        &icons::GRID,
-                        3,
-                        false,
-                    )
-                    .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Abilities, tx)),
-                )
-                .child(el().h(1.).w_full().fill(on.line));
-            for (i, (name, desc, icon)) in TASKS.into_iter().enumerate() {
-                let (name, desc) = (lang.text(name), lang.text(desc));
-                list = list.child(entry(on, name, desc, icon, i, false).on_press(
-                    move |s: &mut Screen, tx: &mut Tx| {
-                        s.studio.composer = None;
-                        s.insert(
-                            &if lang.english() {
-                                desc.to_string()
-                            } else {
-                                format!("ช่วย{desc}")
-                            },
-                            tx,
-                        );
-                    },
-                ));
-            }
-        }
-        Menu::Mode => {
-            for (i, (mode, desc, icon)) in [
-                (Mode::Build, lang.text("ลงมือทำตามคำขอและสิทธิ์ที่อนุมัติ"), &icons::TERMINAL),
-                (Mode::Plan, lang.text("วางแผนอย่างเดียว ไม่รันคำสั่งหรือแก้ไฟล์"), &icons::LIST),
-                (Mode::Goal, lang.text("ลงมือทำและเรียกโมเดลเพิ่มเพื่อตรวจผล"), &icons::GOAL),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                list = list.child(
-                    entry(
-                        on,
-                        &format!("{} mode", short(mode)),
-                        desc,
-                        icon,
-                        i,
-                        s.shell.composer().mode == mode,
-                    )
-                    .on_press(move |s: &mut Screen, tx: &mut Tx| {
-                        let slot = s.shell.shown();
-                        let mut options = s.shell.composer().clone();
-                        options.mode = mode;
-                        s.studio.composer = None;
-                        s.act(Action::Compose { slot, options }, tx);
-                        s.back_to_field(tx);
-                    }),
-                );
-            }
-            list = list
-                .child(el().h(1.).w_full().fill(on.line))
-                .child(
-                    entry(
-                        on,
-                        lang.text("ทีมเอเจนต์"),
-                        lang.text("เลือกเอเจนต์หรือทีมที่บันทึกไว้"),
-                        &icons::BOT,
-                        4,
-                        false,
-                    )
-                    .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Agents, tx)),
-                )
-                .child(
-                    entry(
-                        on,
-                        lang.text("ตั้งค่า Swarm"),
-                        lang.text("เลือกสมาชิก จำนวนและความลึก"),
-                        &super::dashboard::ICON,
-                        5,
-                        false,
-                    )
-                    .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Team, tx)),
-                );
-            if super::studio::team_header(s.shell.draft(s.shell.shown())).is_some() {
-                list = list.child(
-                    entry(
-                        on,
-                        lang.text("ใช้ Waja คนเดียว"),
-                        lang.text("ยกเลิกทีมและเก็บข้อความไว้"),
-                        &icons::CHAT,
-                        6,
-                        false,
-                    )
-                    .on_press(|s: &mut Screen, tx: &mut Tx| {
-                        let slot = s.shell.shown();
-                        let text = s.shell.draft(slot).split_once('\n').map_or("", |(_, t)| t).to_owned();
-                        s.studio.composer = None;
-                        s.act(Action::Type { slot, text }, tx);
-                        s.back_to_field(tx);
-                    }),
-                );
-            }
-        }
+/// The list of what can be added to a message, or of how Waja works on it.
+pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
+    match s.studio.composer {
+        Some(Menu::Add) => additions(s, on).build_overlay(&on.kit, over),
+        Some(Menu::Mode) => modes(s, on).build_overlay(&on.kit, over),
+        Some(Menu::Models(_) | Menu::Efforts) => super::picker::overlay(s, on, over),
+        Some(Menu::Permissions) => super::permissions::overlay(s, on, over),
+        Some(Menu::Allow(ask)) => super::dock::overlay(s, on, ask, over),
+        None => {}
     }
-    Some(
-        col()
-            .w_full()
-            .gap(6.)
-            .child(list.scroll_bar_styled(on.bar()))
-            .child(el().h(1.).w_full().fill(on.line)),
-    )
+}
+
+fn additions(s: &Screen, on: &Ground) -> rune_kit::Menu {
+    let lang = on.lang;
+    let mut menu = list(ADD)
+        .label(lang.text("เพิ่มเครื่องมือ"))
+        .item(
+            MenuItem::new(lang.text("แนบไฟล์"))
+                .icon(&icons::ATTACH)
+                .help(lang.text("ส่งข้อความในไฟล์ หรืออ้างอิงไฟล์ไบนารีด้วยพาธ"))
+                .on_select_tx(|s: &mut Screen, tx: &mut Tx| pick(s, false, tx)),
+        )
+        .item(
+            MenuItem::new(lang.text("แนบรูปภาพ"))
+                .icon(&icons::PHOTO)
+                .help("PNG, JPEG, WebP, GIF")
+                .on_select_tx(|s: &mut Screen, tx: &mut Tx| pick(s, true, tx)),
+        )
+        .item(
+            MenuItem::new(lang.text("เครื่องมือทั้งหมด"))
+                .icon(&icons::GRID)
+                .help(lang.text("เลือกเครื่องมือและรายการโปรด"))
+                .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.visit(View::Abilities, tx)),
+        )
+        .separator()
+        .item(compact_action(s, on))
+        .separator();
+    for (name, desc, icon) in TASKS {
+        let (name, desc) = (lang.text(name), lang.text(desc));
+        let task = move |s: &mut Screen, tx: &mut Tx| {
+            s.studio.composer = None;
+            s.insert(
+                &if lang.english() {
+                    desc.to_string()
+                } else {
+                    format!("ช่วย{desc}")
+                },
+                tx,
+            );
+        };
+        menu = menu.item(MenuItem::new(name).icon(icon).help(desc).on_select_tx(task));
+    }
+    menu
+}
+
+fn modes(s: &Screen, on: &Ground) -> rune_kit::Menu {
+    let lang = on.lang;
+    let mut menu = list(MODES).label(lang.text("ทีมเอเจนต์"));
+    for (mode, desc) in [
+        (Mode::Build, lang.text("ลงมือทำตามคำขอและสิทธิ์ที่อนุมัติ")),
+        (Mode::Plan, lang.text("วางแผนอย่างเดียว ไม่รันคำสั่งหรือแก้ไฟล์")),
+        (Mode::Goal, lang.text("ลงมือทำและเรียกโมเดลเพิ่มเพื่อตรวจผล")),
+    ] {
+        let choose = move |s: &mut Screen, tx: &mut Tx| {
+            let slot = s.shell.shown();
+            let mut options = s.shell.composer().clone();
+            options.mode = mode;
+            s.studio.composer = None;
+            s.act(Action::Compose { slot, options }, tx);
+            s.back_to_field(tx);
+        };
+        menu = menu.item(
+            MenuItem::new(short(mode))
+                .a11y_label(format!("{} mode", short(mode)))
+                .help(desc)
+                .checked(s.shell.composer().mode == mode)
+                .on_select_tx(choose),
+        );
+    }
+    menu = menu
+        .separator()
+        .item(
+            MenuItem::new(lang.text("ทีมเอเจนต์"))
+                .help(lang.text("เลือกเอเจนต์หรือทีมที่บันทึกไว้"))
+                .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.visit(View::Agents, tx)),
+        )
+        .item(
+            MenuItem::new(lang.text("ตั้งค่า Swarm"))
+                .help(lang.text("เลือกสมาชิก จำนวนและความลึก"))
+                .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.visit(View::Team, tx)),
+        );
+    if super::studio::team_header(s.shell.draft(s.shell.shown())).is_some() {
+        let alone = |s: &mut Screen, tx: &mut Tx| {
+            let slot = s.shell.shown();
+            let text = s.shell.draft(slot).split_once('\n').map_or("", |(_, t)| t).to_owned();
+            s.studio.composer = None;
+            s.act(Action::Type { slot, text }, tx);
+            s.back_to_field(tx);
+        };
+        menu = menu.item(
+            MenuItem::new(lang.text("ใช้ Waja คนเดียว"))
+                .help(lang.text("ยกเลิกทีมและเก็บข้อความไว้"))
+                .on_select_tx(alone),
+        );
+    }
+    menu
 }
 
 pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
+    const PICTURE: (f32, f32) = (78., 52.);
+    const CARD: f32 = 160.;
     let lang = on.lang;
     if s.studio.dropping {
         return Some(
@@ -368,7 +346,7 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
                 .w_full()
                 .h(40.)
                 .center()
-                .radius(8.)
+                .radius(look::radius::CONTROL)
                 .fill(on.field)
                 .child(strong(lang.text("วางเพื่อแนบไฟล์หรือรูปภาพ"), on.good)),
         );
@@ -400,12 +378,21 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
             );
             s.back_to_field(tx);
         };
-        if let Some(img) = image.then(|| s.host.as_ref()?.thumbnail(path, None)).flatten() {
+        let ring = |what: El| {
+            what.box_shadow(rune::Shadow {
+                spread: 0.5,
+                color: on.border(),
+                inset: true,
+                ..rune::Shadow::default()
+            })
+        };
+        let thumbnail = image.then(|| s.host.as_ref()?.thumbnail(path, None)).flatten();
+        let (wide, body) = if let Some(img) = thumbnail {
             let preview = path.clone();
             let pictures = pictures.clone();
             let picture = el()
-                .size(64., 64.)
-                .radius(10.)
+                .size(PICTURE.0, PICTURE.1)
+                .radius(look::radius::CONTROL)
                 .pixels_fit(img.pixels(), rune::SurfaceFit::Fill)
                 .role("button")
                 .label(if lang.english() {
@@ -416,77 +403,69 @@ pub(super) fn tray(s: &Screen, on: &Ground) -> Option<El> {
                 .focusable(true)
                 .tab_always(true)
                 .on_press(move |s: &mut Screen| s.show_image(&preview, None, pictures.clone()));
-            // Keep the entire hit target inside the scrolling tray, above the photo.
-            let close = el()
-                .absolute(46., 0.)
-                .size(32., 32.)
-                .role("button")
-                .label(label)
-                .focusable(true)
-                .tab_always(true)
-                .center()
+            (PICTURE.0, ring(picture))
+        } else {
+            let kind = extension
+                .as_deref()
+                .filter(|ext| !ext.is_empty() && ext.len() <= 12)
+                .map(str::to_ascii_uppercase)
+                .unwrap_or_else(|| lang.text("ไฟล์").to_owned());
+            let name = rune::text(parts::honest(name))
+                .font(look::medium(look::CARD))
+                .color(on.ink)
+                .truncate_fade()
+                .w_full();
+            let glyph = if image { &icons::PHOTO } else { &icons::ATTACH };
+            let kind = row()
+                .w_full()
+                .min_h(16.)
+                .gap(4.)
+                .items_center()
+                .child(rune::icon(glyph, 12.).color(on.mute).a11y_hidden())
                 .child(
-                    el().size(22., 22.)
-                        .radius(11.)
-                        .fill(on.paper)
-                        .border(1., on.line)
-                        .center()
-                        .child(rune::icon(&icons::CLOSE, 14.).color(on.ink).a11y_hidden()),
-                )
-                .on_press(remove_file);
-            return el().size(78., 78.).pt(14.).child(picture).child(close);
-        }
-        let kind = extension
-            .as_deref()
-            .filter(|ext| !ext.is_empty() && ext.len() <= 12)
-            .map(str::to_ascii_uppercase)
-            .unwrap_or_else(|| lang.text("ไฟล์").to_owned());
-        row()
-            .w(208.)
-            .h(92.)
-            .padding(5.)
-            .gap(6.)
-            .items_center()
-            .radius(10.)
-            .border(1., on.line)
-            .fill(on.field)
+                    rune::text(kind)
+                        .font(look::CARD)
+                        .color(on.mute)
+                        .truncate_fade()
+                        .shrink(),
+                );
+            let card = col()
+                .w(CARD)
+                .padding(8.)
+                .gap(6.)
+                .radius(look::radius::CONTROL)
+                .fill(on.hover())
+                .child(name)
+                .child(kind);
+            (CARD, ring(card))
+        };
+        // the mark on its corner is small, and what can be pressed around it is not
+        let close = el()
+            .absolute(wide - 18., -10.)
+            .size(28., 28.)
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .tab_always(true)
+            .center()
             .child(
-                row()
-                    .grow(1.)
-                    .w(0.)
-                    .gap(7.)
-                    .items_center()
-                    .px(3.)
-                    .child(
-                        el().size(32., 38.)
-                            .radius(crate::look::radius::CONTROL)
-                            .fill(on.paper)
-                            .center()
-                            .child(parts::icon(if image { &icons::PHOTO } else { &icons::ATTACH }, on.mute)),
-                    )
-                    .child(
-                        col()
-                            .grow(1.)
-                            .w(0.)
-                            .gap(4.)
-                            .child(small(parts::honest(name), on.ink).w_full().truncate_middle())
-                            .child(small(kind, on.mute).w_full().truncate()),
-                    ),
+                el().size(16., 16.)
+                    .radius(8.)
+                    .fill(on.icon_mute())
+                    .outline(1.0, 0.0, on.paper)
+                    .center()
+                    .child(rune::icon(&icons::CLOSE, 12.).color(on.paper).a11y_hidden()),
             )
-            .child(
-                parts::button(on, Kind::Plain, label)
-                    .small()
-                    .round(&icons::CLOSE)
-                    .on_press(remove_file)
-                    .build(),
-            )
+            .on_press(remove_file);
+        el().w(wide).hover_group().child(body).child(close)
     });
+    // the marks stand out of their cards, so the tray has room for them within its scroller
     Some(
         row()
             .key("attachments")
             .w_full()
             .max_w_full()
             .scroll_x()
-            .child(row().gap(7.).items_center().children(cards)),
+            .child(row().pt(10.).pr(10.).gap(8.).children(cards)),
     )
 }

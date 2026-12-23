@@ -17,17 +17,24 @@ pub const TITLE_EMPTY: &str = "ชื่อแชทว่างไม่ได�
 // What works, and how long.
 pub const STARTS: &str = "กำลังเริ่ม";
 pub const THINKS: &str = "รอคำตอบจากโมเดล";
+/// In a chat, below what was done: it goes on when the user has said yes, or has answered.
+pub const WAITS_APPROVAL: &str = "กำลังรอการอนุมัติ";
+pub const WAITS_ANSWER: &str = "กำลังรอคำตอบของคุณ";
 /// While the model tells what it thinks, and once it has.
 pub const THINKING: &str = "กำลังคิด";
-pub const THOUGHT: &str = "คิดแล้ว";
+pub const THOUGHT: &str = "ความคิด";
 pub const STOPS: &str = "กำลังหยุด";
 /// In front of the reason that `waja` gives.
 pub const PROVIDER_WAITS: &str = "กำลังลองติดต่อผู้ให้บริการใหม่:";
 pub const NEEDS_YOU: &str = "รอคุณตอบ";
 pub const HOURS: &str = "ชม.";
-pub const MINUTES: &str = "น.";
+pub const MINUTES: &str = "นาที";
 pub fn works(count: usize) -> String {
     format!("{count} งาน")
+}
+/// Which of the requests is shown: the first one.
+pub fn one_of(count: usize) -> String {
+    format!("1 จาก {count}")
 }
 pub fn waits(count: usize) -> String {
     format!("{count} รอ")
@@ -55,9 +62,16 @@ pub const FOLDER_UNKNOWN: &str = "ไม่รู้ว่าจะรันใ�
 pub const WHY: &str = "เหตุผล";
 pub const ALSO: &str = "หมายเหตุ";
 pub const CHAT: &str = "แชท";
-pub const ALLOW_ONCE: &str = "อนุญาตครั้งนี้";
+pub const ALLOW_ONCE: &str = "อนุญาตครั้งเดียว";
 pub const ALLOW_TURN: &str = "อนุญาตจนจบงานนี้";
-pub const REFUSE: &str = "ไม่อนุญาต";
+pub const REFUSE: &str = "ปฏิเสธ";
+/// The list of the other ways to say yes.
+pub const ALLOW_OTHERS: &str = "ตัวเลือกการอนุญาต";
+pub const SKIP_QUESTION: &str = "ข้ามคำถาม";
+pub const FOLD_QUESTION: &str = "ย่อคำถาม";
+pub const UNFOLD_QUESTION: &str = "คืนค่าคำถาม";
+pub const ANSWER_FIRST: &str = "ตอบคำถามนี้ก่อนไปต่อ";
+pub const ANSWER_TOO_LONG: &str = "พิมพ์ได้สูงสุด 4,000 ตัวอักษร";
 /// How a question is answered with the keyboard, once that is with it.
 pub const TAB_CHOOSES: &str = "กด Tab เพื่อเลือกคำตอบ";
 
@@ -101,7 +115,7 @@ pub const STEP_PARTIAL: &str = "สำเร็จบางส่วน";
 pub const STEP_SKIPPED: &str = "ข้าม";
 pub const STEP_BLOCKED: &str = "ถูกบล็อก";
 pub const STEP_STOPPED: &str = "หยุดแล้ว";
-pub const STEP_FAILED: &str = "ไม่สำเร็จ";
+pub const STEP_FAILED: &str = "ล้มเหลว";
 pub const STEP_OPEN: &str = "ทำต่ออยู่เบื้องหลัง";
 pub const STOP: &str = "หยุด";
 pub const TELL_MORE: &str = "บอกเพิ่ม";
@@ -328,24 +342,25 @@ pub const COPIED: &str = "คัดลอกคำสั่งแล้ว ว�
 pub const TALK: &str = "บทสนทนา";
 pub const EMPTY_ASKS: &str = "วันนี้ให้ช่วยอะไรดี";
 pub const IS_READ: &str = "กำลังอ่านแชท";
-pub const QUEUED: &str = "เข้าคิว จะอ่านในขั้นถัดไป";
+pub const QUEUED: &str = "รอดำเนินการ";
 pub const LOST: &str = "ไม่ได้ส่ง";
 pub const SEND_AGAIN: &str = "ส่งอีกครั้ง";
-pub const TO_END: &str = "ไปท้ายสุด";
+pub const TO_END: &str = "ไปที่ล่าสุด";
+pub const READ_MORE: &str = "อ่านเพิ่มเติม";
+pub const SHOW_LESS: &str = "แสดงน้อยลง";
+pub const COPY: &str = "คัดลอก";
+pub const COPY_SAID: &str = "คัดลอกข้อความ";
+pub const COPY_ANSWER: &str = "คัดลอกคำตอบ";
+pub const COPY_OUTPUT: &str = "คัดลอกเอาต์พุต";
+pub const WAS_COPIED: &str = "คัดลอกแล้ว!";
 /// How a step ended that nobody kept.
 pub const STEP_UNKNOWN: &str = "ไม่มีบันทึกว่าจบอย่างไร";
 pub const ONLY_THE_BEGINNING: &str = "แสดงแค่ส่วนต้น เพราะยาวเกินไป";
 pub fn commands(count: usize) -> String {
-    format!("รัน {count} คำสั่ง")
+    format!("{count} คำสั่ง")
 }
 pub fn steps(count: usize) -> String {
     format!("ทำไป {count} ขั้น")
-}
-pub fn steps_failed(count: usize) -> String {
-    format!("{STEP_FAILED} {count}")
-}
-pub fn steps_open(count: usize) -> String {
-    format!("{STEP_OPEN} {count}")
 }
 pub fn first_lines(shown: usize, all: usize) -> String {
     format!("แสดง {shown} บรรทัดแรก จาก {all} บรรทัด")
@@ -354,9 +369,9 @@ pub fn first_lines(shown: usize, all: usize) -> String {
 pub fn took(seconds: f64) -> String {
     let whole = seconds.clamp(0.0, 1e9) as u64;
     match (whole / 3600, whole / 60 % 60, whole % 60) {
-        (0, 0, 0..10) => format!("{:.1} วิ", seconds.max(0.0)),
-        (0, 0, seconds) => format!("{seconds} วิ"),
-        (0, minutes, seconds) => format!("{minutes} {MINUTES} {seconds} วิ"),
+        (0, 0, 0..10) => format!("{:.1} วินาที", seconds.max(0.0)),
+        (0, 0, seconds) => format!("{seconds} วินาที"),
+        (0, minutes, seconds) => format!("{minutes} {MINUTES} {seconds} วินาที"),
         (hours, minutes, _) => format!("{hours} {HOURS} {minutes} {MINUTES}"),
     }
 }
@@ -369,8 +384,8 @@ pub const LINK_NOT_OPENED: &str = "เปิดลิงก์นี้ไม่
 
 // The field, and what stands around it.
 pub const MESSAGE: &str = "ข้อความ";
-pub const MESSAGE_HINT: &str = "พิมพ์ถึง Waja";
-pub const MESSAGE_HINT_BUSY: &str = "บอกเพิ่มได้ระหว่างที่ทำอยู่";
+pub const MESSAGE_HINT: &str = "ถามอะไรก็ได้…";
+pub const MESSAGE_HINT_BUSY: &str = "เพิ่มข้อความติดตาม…";
 pub const LOOK_AGAIN: &str = "ดูอีกครั้ง";
 pub const OLD_SETTINGS: &str = "แชทนี้ยังใช้การตั้งค่าเดิม เพราะมีโปรแกรมที่เปิดไว้รันอยู่";
 pub const RENEW: &str = "ใช้ค่าใหม่";
@@ -425,7 +440,7 @@ pub mod sheet {
     pub const THAI: &str = "ปั้น น้ำ ผู้ใหญ่ ที่นี่ กตัญญู ฏิ";
     pub const WINDOW: &str = "หน้าต่าง";
     pub const PANEL: &str = "เมนูและการ์ด";
-    pub const ASKING: &str = "การ์ดที่รอคำตอบ";
+    pub const ASKING: &str = "กล่องพิมพ์";
     pub const ISLAND: &str = "เกาะ";
     pub const REST: &str = "ปกติ";
     pub const OVER: &str = "ชี้อยู่";
@@ -445,10 +460,9 @@ pub mod sheet {
     pub const ANSWER: &str = "อนุญาต";
     pub const PLAIN: &str = "หยุด";
     pub const DANGER: &str = "ลบแชท";
-    pub const ASKS: &str = "Waja ขออนุญาต";
     pub const WHY: &str = "จะเปลี่ยนแปลงอะไรบางอย่าง ในโฟลเดอร์ ~/Waja";
-    pub const ALLOW: &str = "อนุญาตครั้งนี้";
-    pub const REFUSE: &str = "ไม่อนุญาต";
+    pub const ALLOW: &str = "อนุญาตครั้งเดียว";
+    pub const REFUSE: &str = "ปฏิเสธ";
     pub const HINT: &str = "http://127.0.0.1:11434";
     pub const FIELD: &str = "ที่อยู่";
     pub const TYPED: &str = "ข้อความ";

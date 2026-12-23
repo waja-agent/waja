@@ -1042,7 +1042,7 @@ impl Body<'_> {
             .scroll(ScrollSpec { stick_bottom: false })
             .scroll_edge_fade(12.0)
             .child(question::says(on, question));
-        let bar = on.bar().thumb(on.mute).thumb_hover(on.ink);
+        let bar = on.firm_bar().thumb(on.mute).thumb_hover(on.ink);
         col()
             .max_h(self.high - self.s.notch.1)
             .gap(12.0)

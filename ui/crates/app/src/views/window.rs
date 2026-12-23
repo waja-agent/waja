@@ -15,7 +15,7 @@ pub use super::side::order::{ChatSort, SidebarOrder};
 use super::still::{self, Knows, Place, Still};
 use super::sure::{Menu, Naming, Sure};
 use super::unfit::{self, Unfit};
-use super::{chat, island_scenes, needs, setup, sheet, side, sure, window_scenes as scenes};
+use super::{chat, dock, island_scenes, needs, setup, sheet, side, sure, window_scenes as scenes};
 use crate::card;
 use crate::chat::{From, Slot};
 use crate::link;
@@ -94,11 +94,12 @@ pub struct Screen {
     pub(super) decisions: BTreeMap<(Slot, u64), super::choice::Draft>,
     pub(super) folded_projects: BTreeSet<String>,
     pub(super) sidebar: side::Sidebar,
-    /// Completed activity logs are collapsed independently of the underlying commands.
-    pub(super) open_activity: BTreeSet<(Slot, u64)>,
-    pub(super) elapsed: Option<u64>,
+    /// The buttons that have just copied something.
+    pub(super) copied: super::copied::Copied,
     /// Whether the system asks for less motion.
     pub(super) reduced: Cell<bool>,
+    /// Whether the window has no room for the list beside the page. Set as it is drawn.
+    pub(super) narrow: Cell<bool>,
     /// The steps that are unfolded: each group by its chat and the number of its first step.
     pub(super) unfolded: BTreeSet<(Slot, u64)>,
     /// Individual disclosures inside an expanded group, keyed by stable item number.
@@ -274,6 +275,10 @@ pub const SCENES: &[Scene] = &[
         }
     }),
     ("window-picker", scenes::picker),
+    ("window-permissions", |s| {
+        scenes::new(s);
+        s.studio.composer = Some(super::composer::Menu::Permissions);
+    }),
     ("window-full-access", scenes::full_access),
     ("window-full-access-360", scenes::full_access),
     ("window-add", |s| {
@@ -416,10 +421,10 @@ impl Screen {
             decisions: BTreeMap::new(),
             folded_projects: BTreeSet::new(),
             sidebar: side::Sidebar::default(),
-            open_activity: BTreeSet::new(),
+            copied: Default::default(),
             inspect: Default::default(),
-            elapsed: None,
             reduced: Cell::new(false),
+            narrow: Cell::new(false),
             unfolded: BTreeSet::new(),
             open_steps: BTreeSet::new(),
             open_prompts: BTreeSet::new(),
@@ -520,13 +525,10 @@ impl Screen {
             self.studio.composer = None;
             self.lists = false;
         }
-        // Finishing a turn must not remove the history someone scrolled up to read.
-        let reading = done
-            .filter(|slot| !self.at_end && self.shell.shown() == Some(*slot))
-            .and_then(|slot| self.shell.chat(slot).map(|c| (slot, c.items.last_activity())));
         let (stage, by_user) = (self.stage(), matches!(event, Event::User(_)));
         let (page, shown, row) = (self.shell.page(), self.shell.shown(), side::shown_row(self));
         let was_choosing = shown.and_then(|slot| self.shell.chat(slot)?.choice.as_ref()).is_some();
+        let was_asked = self.asked();
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
         }
@@ -538,12 +540,6 @@ impl Screen {
         }
         self.finish_move();
         self.look.set_language(self.shell.settings().language);
-        if let Some((slot, previous)) = reading
-            && let Some(first) = self.shell.chat(slot).and_then(|c| c.items.last_activity())
-            && previous != Some(first)
-        {
-            self.open_activity.insert((slot, first));
-        }
         if let Some(slot) = done
             && self.voice.settings.reply
             && !self.voice.active()
@@ -582,7 +578,6 @@ impl Screen {
                 .and_then(|c| c.choice.as_ref())
                 .is_some_and(|q| q.id == *id)
         });
-        self.open_activity.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.open_steps.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.open_prompts.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.unfolded.retain(|(slot, _)| shell.chat(*slot).is_some());
@@ -594,16 +589,35 @@ impl Screen {
         // whoever opens a chat with the keyboard may be on the way to the next one
         let slot = self.shell.shown();
         let choice = slot.and_then(|slot| self.shell.chat(slot)?.choice.as_ref());
-        if let Some(q) = choice
-            && (!was_choosing || shown != slot)
+        let chose = choice.map(|q| (q.id, q.prompt.question.clone()));
+        let on_page = self.shell.page() == Page::Chat && self.studio.page.is_none();
+        // what takes the place of the field takes the keyboard from it, and from what stood there before
+        let there = tx.focused().is_none() || tx.focus_within(dock::PLACE);
+        let free = shows || there;
+        if let (Some(slot), Some((id, question))) = (slot, &chose)
+            && (!was_choosing || shown != Some(slot))
         {
             self.studio.composer = None;
-            tx.announce(q.prompt.question.clone(), LiveRegion::Polite);
+            tx.announce(question.clone(), LiveRegion::Polite);
+            if on_page && free {
+                super::choice::comes(self, (slot, *id), tx);
+            }
         }
-        if self.shell.page() == Page::Chat
-            && self.studio.page.is_none()
-            && choice.is_none()
-            && ((shows && !tx.by_keys()) || (was_choosing && shown == slot))
+        if let Some(super::composer::Menu::Allow(ask)) = self.studio.composer
+            && !card::waiting(&self.shell).iter().any(|(_, one)| one.id == ask)
+        {
+            self.studio.composer = None;
+        }
+        let asked = self.asked();
+        if on_page && asked.is_some() && free && (was_asked != asked || shown != slot) {
+            tx.focus_when_shown(dock::CARD, false);
+        }
+        let opened = shows && !tx.by_keys();
+        let decided = (was_choosing || was_asked.is_some()) && shown == slot && there;
+        if on_page
+            && chose.is_none()
+            && asked.is_none()
+            && (opened || decided)
             && slot.is_none_or(|slot| self.shell.writable(slot))
         {
             tx.focus_when_shown(chat::FIELD, false);
@@ -669,12 +683,14 @@ impl Screen {
             self.still.turns(now);
         }
         let asks = self.sure_button();
-        let lies_over = matches!(self.studio.composer, Some(super::composer::Menu::Models(_)))
-            || self.sidebar.menu.is_some()
+        let lies_over = self.studio.composer.is_some()
+            || self.list_menu().is_some()
             || self.open_menu().is_some()
             || asks.is_some()
             || !tx.window_visible();
-        self.still.look(self.drawn, now, |key| lies_over && asks != Some(key));
+        self.still.look(self.drawn, now, |key| {
+            lies_over && asks != Some(key) && !dock::in_list(key)
+        });
         self.drawn = now;
     }
 
@@ -682,7 +698,7 @@ impl Screen {
     #[doc(hidden)]
     pub fn remembers(&self) -> (usize, usize) {
         (
-            self.open_activity.len() + self.unfolded.len() + self.open_steps.len() + self.open_prompts.len(),
+            self.unfolded.len() + self.open_steps.len() + self.open_prompts.len(),
             self.still.count(),
         )
     }
@@ -705,7 +721,14 @@ impl Screen {
 
     /// Something is done, and what comes next is a message. Only a key shows where the keyboard is.
     pub(super) fn back_to_field(&self, tx: &mut Tx) {
-        tx.focus_when_shown(chat::FIELD, tx.by_keys());
+        let chat = self.shell.shown().and_then(|slot| self.shell.chat(slot));
+        if let Some(q) = chat.and_then(|chat| chat.choice.as_ref()) {
+            tx.focus_when_shown(super::choice::list(q.id), false);
+        } else if self.asked().is_some() {
+            tx.focus_when_shown(dock::CARD, false);
+        } else {
+            tx.focus_when_shown(chat::FIELD, tx.by_keys());
+        }
     }
 
     /// The same on any page, for a button that is seen on several. A click leaves the keyboard where it
@@ -848,6 +871,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     cx.press_on_return();
     cx.help_look(look.window.help(cx.window_size().0));
     let narrow = cx.window_size().0 < NARROW;
+    s.narrow.set(narrow);
     let sidebar = super::panel::sidebar_width(s, cx.window_size().0);
     let on = &look.window;
     let all = if s.voice.open {
@@ -870,7 +894,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
                 super::studio::page(s, on, view, size.0, size.1 - top)
             }
             Page::Chat => super::panel::layout(s, look, size, narrow, cx.hover_none()),
-            Page::Needs => needs::page(s, look, size.0),
+            Page::Needs => needs::page(s, look, size),
             Page::Setup => setup::page(s, dark, size.0, narrow),
         };
         let page = col().key("page").grow(1.0).child(page);
@@ -895,8 +919,8 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     };
     let mut over = vec![];
     setup::overlay(s, on, cx, &mut over);
-    super::picker::overlay(s, on, &mut over);
-    side::overlay(s, on, narrow, &mut over);
+    super::composer::overlay(s, on, &mut over);
+    side::overlay(s, on, &mut over);
     sure::menu(s, on, &mut over);
     super::updates::dialog(s, on, &mut over);
     sure::dialog(s, on, &mut over);
@@ -917,18 +941,7 @@ pub fn poll(s: &mut Screen, now: f64, tx: &mut Tx) -> bool {
     if s.host.is_none() {
         return false;
     }
-    let elapsed = s.shell.shown().and_then(|slot| {
-        if s.shell.page() != Page::Chat || s.studio.page.is_some() || s.voice.open || s.lists {
-            return None;
-        }
-        let crate::chat::Work::Busy { since, .. } = s.shell.chat(slot)?.work else {
-            return None;
-        };
-        let seconds = (s.host.as_ref()?.visible_time()? - since).max(0.);
-        tx.wake_at(tx.clock() + 1. - seconds.fract());
-        Some(seconds as u64)
-    });
-    let changed = std::mem::replace(&mut s.elapsed, elapsed) != elapsed;
+    let changed = s.copied.poll(tx) | super::choice::poll(s, tx);
     s.request_follow_up();
     let zoom = s.image_preview.is_some() && s.image_zoom.poll(now, tx);
     s.poll_updates(tx) || changed || zoom
@@ -966,6 +979,18 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if super::choice::shortcut(s, event, tx) {
+        return true;
+    }
+    // as in opencode's app: the button that stops the work gives way to the one that sends
+    if event.key == rune::Key::Escape
+        && s.shell.page() == Page::Chat
+        && s.studio.page.is_none()
+        && let Some(chat) = s.shell.shown().and_then(|slot| s.shell.chat(slot))
+        && matches!(chat.work, crate::chat::Work::Busy { .. })
+    {
+        let slot = chat.slot;
+        s.act(Action::Stop { slot }, tx);
+        s.back_to_field(tx);
         return true;
     }
     still::stray_key(s, event, tx);

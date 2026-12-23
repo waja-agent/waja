@@ -3,6 +3,7 @@
 mod chart;
 
 use super::{
+    copied::{self, Size},
     panel::Tab,
     parts::{self, Kind, icons, lines, small, strong},
     picker,
@@ -10,9 +11,9 @@ use super::{
 };
 use crate::{
     chat::{Chat, Slot},
-    items::Measurements,
     look::{self, Ground},
     shell::Action,
+    words,
 };
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::ScrollBar;
@@ -136,22 +137,26 @@ impl Totals {
     }
 }
 
-fn meter(on: &Ground, latest: &Sample, limit: Option<u64>) -> El {
+/// How full the context is, as a ring.
+fn meter(on: &Ground, used: Option<u64>, limit: Option<u64>) -> El {
+    // a ring of 14 points with a line of 1.5, drawn at 16
+    const RADIUS: f32 = 6.25 * 16. / 14.;
+    const LINE: f32 = 1.5 * 16. / 14.;
     let arc = |fraction: f32| {
         (0..=48)
             .map(|i| {
                 let a = fraction * std::f32::consts::TAU * i as f32 / 48.;
-                [9. + 7. * a.sin(), 9. - 7. * a.cos()]
+                [8. + RADIUS * a.sin(), 8. - RADIUS * a.cos()]
             })
             .collect::<Vec<_>>()
     };
-    let mut shape = rune::Shape::new().stroke(arc(1.), 2.2, on.edge);
-    if let Some((used, limit)) = latest.input.zip(limit)
+    let mut shape = rune::Shape::new().stroke(arc(1.), LINE, on.fourth());
+    if let Some((used, limit)) = used.zip(limit)
         && used > 0
     {
-        shape = shape.stroke(arc((used as f32 / limit as f32).min(1.)), 2.2, on.ink);
+        shape = shape.stroke(arc((used as f32 / limit as f32).min(1.)), LINE, on.icon());
     }
-    rune::canvas(shape).size(18., 18.).a11y_hidden()
+    rune::canvas(shape).size(16., 16.).a11y_hidden()
 }
 
 pub(super) fn indicator(s: &Screen, on: &Ground, chat: &Chat, narrow: bool) -> Option<El> {
@@ -167,13 +172,24 @@ pub(super) fn indicator(s: &Screen, on: &Ground, chat: &Chat, narrow: bool) -> O
     };
     let help = tr(on, "Context and token usage", "บริบทและการใช้โทเคน");
     let active = visible(s);
-    let b = parts::button(on, Kind::Plain, if narrow { help.to_owned() } else { used }).ghost();
-    Some(
-        if narrow {
-            b.round(&icons::METER)
-        } else {
-            b.icon(&icons::METER)
-        }
+    let compacted = matches!(chat.items.last(), Some(crate::chat::Item::ManualCompacted));
+    let full = latest.and_then(|s| s.input).filter(|_| !compacted);
+    let ring = meter(on, full, latest.and_then(|sample| s.shell.window(sample)));
+    let button = row()
+        .key("usage-context")
+        .role("button")
+        .label(if narrow { help.to_owned() } else { used.clone() })
+        .expanded(active)
+        .focusable(true)
+        .tab_always(true)
+        .h(28.)
+        .px(6.)
+        .gap(8.)
+        .items_center()
+        .radius(look::radius::CONTROL)
+        .hover(on.hover())
+        .press(on.press())
+        .help(help)
         .on_press(move |s: &mut Screen, tx: &mut Tx| {
             if active && s.inspect.answer.is_none() {
                 s.close_panel()
@@ -181,51 +197,61 @@ pub(super) fn indicator(s: &Screen, on: &Ground, chat: &Chat, narrow: bool) -> O
                 open(s, slot, None, tx)
             }
         })
-        .build()
-        .key("usage-context")
-        .help(help),
-    )
+        .child(ring)
+        .children((!narrow).then(|| {
+            text(used)
+                .font(look::SLASH)
+                .color(if on.kit.dark { on.faint } else { on.mute })
+        }));
+    Some(button)
 }
 
-pub(super) fn footer(on: &Ground, slot: Slot, number: u64, answer: &str, stats: &Measurements) -> El {
-    let lead = stats.samples.iter().filter(|s| main(s));
-    let Some(last) = lead.clone().next_back() else {
-        return el();
-    };
-    let t = Totals::of(lead);
-    let duration = stats
-        .seconds
-        .map(|s| format!(" · {}", on.lang.took(s)))
-        .unwrap_or_default();
-    let title = format!("{}{duration} · {}", model(last), t.speed());
+/// The line below an answer: a button that copies it, and what it took. It comes with the pointer; the
+/// button of the `last` answer is always there, and so is everything where nothing can point (`touch`).
+pub(super) fn footer(s: &Screen, on: &Ground, chat: &Chat, number: u64, answer: &str, last: bool, touch: bool) -> El {
+    let slot = chat.slot;
+    let key = format!("copy-answer-{number}");
     let copy = answer.to_owned();
-    row()
-        .w_full()
+    let name = on.lang.text(words::COPY_ANSWER);
+    let seen = |always: bool| if always { 1.0 } else { 0.0 };
+    let copy = copied::button(on, &key, name, s.copied.has(&key), Size::Small, move || copy.clone());
+    let line = row()
         .items_center()
-        .gap(2.)
-        .child(
-            parts::button(on, Kind::Plain, tr(on, "Copy answer", "คัดลอกคำตอบ"))
-                .small()
-                .round(&icons::COPY)
-                .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::CopyText(copy.clone()), tx))
-                .build()
-                .key(format!("copy-answer-{number}")),
-        )
-        .child(
-            row()
-                .key(format!("usage-{number}"))
-                .role("button")
-                .focusable(true)
-                .min_h(28.)
-                .shrink()
-                .items_center()
-                .radius(7.)
-                .px(4.)
-                .hover_fill(on.touched(on.paper))
-                .help(tr(on, "Show usage for this turn", "ดูการใช้งานรอบนี้"))
-                .on_press(move |s: &mut Screen, tx: &mut Tx| open(s, slot, Some(number), tx))
-                .child(small(title, on.mute).wrap().wrap_anywhere().shrink()),
-        )
+        .gap(4.)
+        .child(copy.group_opacity(seen(last || touch), 1.0));
+    let Some(stats) = chat.items.usage.get(&number) else {
+        return line;
+    };
+    let lead = stats.samples.iter().filter(|s| main(s));
+    let Some(newest) = lead.clone().next_back() else {
+        return line;
+    };
+    let took = stats.seconds.map(|s| on.lang.took(s));
+    let facts: Vec<String> = [Some(model(newest).to_string()), took, Some(Totals::of(lead).speed())]
+        .into_iter()
+        .flatten()
+        .collect();
+    let word = |says: &str| text(says.to_string()).font(look::META).color(on.faint);
+    let title = facts.join(" · ");
+    let mut told = row()
+        .key(format!("usage-{number}"))
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .h_full()
+        .shrink()
+        .min_w(0.)
+        .items_center()
+        .gap(4.)
+        .radius(look::radius::SMALL)
+        .help(tr(on, "Show usage for this turn", "ดูการใช้งานรอบนี้"))
+        .help_above()
+        .on_press(move |s: &mut Screen, tx: &mut Tx| open(s, slot, Some(number), tx));
+    for (n, fact) in facts.iter().enumerate() {
+        told = told.children((n > 0).then(|| word("·")));
+        told = told.child(word(fact).shrink().truncate_fade());
+    }
+    line.child(told.group_opacity(seen(touch), 1.0))
 }
 
 fn raw_line(on: &Ground, s: &Sample, index: usize) -> El {
@@ -544,7 +570,7 @@ pub(super) fn pane(s: &Screen, on: &Ground, width: f32) -> El {
                 .w_full()
                 .items_center()
                 .gap(8.)
-                .child(meter(on, latest, limit))
+                .child(meter(on, latest.input, limit))
                 .child(text(heading).font(look::strong(look::TEXT)).color(on.ink))
                 .child(
                     small(format!("{} {}", tr(on, "Cache hit", "อ่านจากแคช"), t.cache()), on.mute)

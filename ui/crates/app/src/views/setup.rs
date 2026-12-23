@@ -1298,7 +1298,7 @@ impl Draw<'_> {
             .radius(radius::CARD)
             .border(1.0, on.line)
             .clip_rounded(radius::CARD)
-            .child(list.scroll_bar_styled(on.bar().track_inset(radius::CARD).always_visible()));
+            .child(list.scroll_bar_styled(on.firm_bar().track_inset(radius::CARD).always_visible()));
         col().key("picker").w_full().gap(10.0).child(field).child(list)
     }
 }

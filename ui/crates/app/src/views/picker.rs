@@ -1,20 +1,21 @@
 //! Model and generation settings for the current chat. The setup page owns provider defaults.
 use super::{
-    composer::Menu,
-    parts::{icons, small},
+    composer::{self, Menu},
+    parts::line,
     window::Screen,
 };
 use crate::{
-    look::Ground,
+    look::{self, Ground},
     shell::{Action, Page, Step},
     words,
 };
 use rune::color::Color;
 use rune::{El, Tx, el, row};
-use rune_kit::{MenuCheckPlacement, MenuEntry, MenuItem, Placement};
+use rune_kit::{MenuEntry, MenuItem};
 use waja_protocol::Inference;
 
 const KEY: &str = "model-picker";
+const EFFORTS: &str = "effort-picker";
 const EFFORT: [(Option<&str>, &str); 5] = [
     (None, "Auto"),
     (Some("low"), "Low"),
@@ -57,14 +58,33 @@ fn effort(s: &Screen) -> &'static str {
         .map_or("Auto", |(_, label)| label)
 }
 
+/// Who the model is from, by the name that the setup shows.
+fn provider(s: &Screen) -> Option<&str> {
+    let id = s.shell.setup()?.provider.as_str();
+    let known = s.shell.providers().iter().find(|provider| provider.name == id);
+    Some(known.map_or(id, |provider| provider.title.as_str())).filter(|name| !name.is_empty())
+}
+
 pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
     let lang = on.lang;
     let model = current(s);
     let options = &s.shell.composer().inference;
     let open = matches!(s.studio.composer, Some(Menu::Models(_)));
-    let fill = if open { on.pressed(on.paper) } else { on.paper };
-    let button = row()
-        .role("button")
+    let from = provider(s).filter(|_| width >= 700.);
+    let from = from.map(|from| {
+        [
+            line(from.to_string(), on.faint).shrink().truncate_fade().a11y_hidden(),
+            composer::slash(on, 5.25, 5.16),
+        ]
+    });
+    let words = row()
+        .shrink()
+        .min_w(0.)
+        .items_center()
+        .children(from.into_iter().flatten())
+        .child(line(name(model).to_string(), on.mute).shrink().truncate_fade())
+        .children(options.fast.then(|| el().size(6., 6.).ml(6.).radius(3.).fill(on.good)));
+    let button = composer::trigger(on, open, words)
         .label(format!("{} · {}", name(model), lang.text(words::CHANGE_MODEL)))
         .description(format!(
             "{} · Effort {} · Fast mode {}",
@@ -72,19 +92,8 @@ pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
             effort(s),
             if options.fast { "on" } else { "off" }
         ))
-        .expanded(open)
-        .focusable(true)
-        .tab_always(true)
-        .h(28.)
         .min_w(45.)
-        .max_w((width - 365.).clamp(72., 210.))
-        .px(8.)
-        .gap(4.)
-        .radius(crate::look::radius::CONTROL)
-        .items_center()
-        .fill(fill)
-        .hover_fill(on.touched(on.paper))
-        .press_fill(on.pressed(on.paper))
+        .max_w((width - 365.).clamp(80., 300.))
         .on_press(|s: &mut Screen, tx: &mut Tx| {
             if matches!(s.studio.composer, Some(Menu::Models(_))) {
                 s.studio.composer = None;
@@ -92,16 +101,32 @@ pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
                 s.studio.composer = Some(Menu::Models(None));
                 s.act(Action::LoadModels, tx);
             }
-        })
-        .child(
-            small(name(model).to_string(), on.mute)
-                .truncate_middle()
-                .help_when_truncated(model.to_string()),
-        )
-        .children((width >= 480. && options.effort.is_some()).then(|| small(effort(s), on.mute).a11y_hidden()))
-        .child(rune::icon(&icons::UNFOLDED, 12.).color(on.mute))
-        .children(options.fast.then(|| el().size(6., 6.).radius(3.).fill(on.good)));
+        });
+    let button = if open {
+        button
+    } else {
+        button.help(model.to_string()).help_above()
+    };
     rune_kit::Menu::new(KEY).trigger(button).build_trigger(&on.kit)
+}
+
+/// How hard the model thinks, as a control of its own once it was chosen.
+pub(super) fn effort_button(s: &Screen, on: &Ground) -> Option<El> {
+    s.shell.composer().inference.effort.as_ref()?;
+    let open = s.studio.composer == Some(Menu::Efforts);
+    let button = composer::trigger(on, open, line(effort(s), on.mute))
+        .label(format!("Effort · {}", effort(s)))
+        .on_press(|s: &mut Screen| composer::toggle(s, Menu::Efforts));
+    Some(rune_kit::Menu::new(EFFORTS).trigger(button).build_trigger(&on.kit))
+}
+
+fn efforts(s: &Screen) -> impl Iterator<Item = MenuItem> {
+    let now = effort(s);
+    EFFORT.into_iter().map(move |(value, label)| {
+        MenuItem::new(label)
+            .checked(label == now)
+            .on_select_tx(move |s: &mut Screen, tx: &mut Tx| change(s, tx, |o| o.effort = value.map(String::from)))
+    })
 }
 
 fn change(s: &mut Screen, tx: &mut Tx, f: impl FnOnce(&mut Inference)) {
@@ -146,13 +171,13 @@ fn submenu(label: &str, sub: Sub, entries: Vec<MenuEntry>, open: Option<Sub>) ->
 fn fast_switch(on: &Ground, fast: bool, blue: Color) -> El {
     let lang = on.lang;
     let track = row()
-        .size(32., 19.)
-        .radius(10.)
+        .size(28., 16.)
+        .radius(8.)
         .items_center()
         .px(2.)
         .fill(if fast { blue } else { on.edge })
         .children(fast.then(|| el().grow(1.)))
-        .child(el().size(15., 15.).radius(8.).fill(Color::WHITE));
+        .child(el().size(12., 12.).radius(6.).fill(Color::WHITE));
     row()
         .role("switch")
         .checked(fast)
@@ -161,35 +186,34 @@ fn fast_switch(on: &Ground, fast: bool, blue: Color) -> El {
         .focusable(true)
         .tab_always(true)
         .w_full()
-        .h(36.)
+        .h(28.)
         .items_center()
-        .px(9.)
-        .radius(7.)
-        .hover_fill(on.field)
+        .pl(12.)
+        .pr(6.)
+        .radius(look::radius::SMALL)
+        .hover(on.hover())
         .on_press(|s: &mut Screen, tx: &mut Tx| change(s, tx, |o| o.fast = !o.fast))
-        .child(small("Enable fast mode", on.ink))
+        .child(line("Enable fast mode", on.ink))
         .child(el().grow(1.))
         .child(track)
 }
 
 pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let lang = on.lang;
-    let Some(Menu::Models(open)) = s.studio.composer else {
-        return;
+    let open = match s.studio.composer {
+        Some(Menu::Models(open)) => open,
+        Some(Menu::Efforts) => {
+            let menu = composer::list(EFFORTS).label("Effort");
+            return efforts(s).fold(menu, rune_kit::Menu::item).build_overlay(&on.kit, over);
+        }
+        _ => return,
     };
     let selected = current(s);
     let blue = Color::srgb(if on.kit.dark { 0x64a9ff } else { 0x1674ed });
-    let mut menu = rune_kit::Menu::new(KEY)
+    let mut menu = composer::list(KEY)
         .label(lang.text(words::CHANGE_MODEL))
-        .open(true)
-        .placement(Placement::TopStart)
         .min_width(222.)
-        .max_width(300.)
-        .padding(7.)
-        .separator_spacing(6., 6.)
-        .check_placement(MenuCheckPlacement::Trailing)
-        .check_color(blue)
-        .on_close(|s: &mut Screen| s.studio.composer = None);
+        .max_width(300.);
     let mut ids = Vec::new();
     if let Some(setup) = s.shell.setup().filter(|v| !v.model.is_empty()) {
         ids.push(setup.model.as_str());
@@ -220,15 +244,7 @@ pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     } else if s.shell.no_models().is_some() {
         menu = menu.group_label(lang.text("โหลดรายชื่อไม่ได้ · ลองใหม่เมื่อเปิด"));
     }
-    let efforts =
-        EFFORT
-            .into_iter()
-            .map(|(value, label)| {
-                MenuEntry::item(MenuItem::new(label).checked(label == effort(s)).on_select_tx(
-                    move |s: &mut Screen, tx: &mut Tx| change(s, tx, |o| o.effort = value.map(String::from)),
-                ))
-            })
-            .collect();
+    let efforts = efforts(s).map(MenuEntry::item).collect();
     let mut rest: Vec<_> = ids
         .iter()
         .skip(4)

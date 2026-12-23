@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use rune::{Color, Direction, El, Icon, IntoPressHandler, IntoTextStr, ScrollSpec, Span, col, el, rich, text};
+use rune::{Color, Direction, El, Icon, IntoPressHandler, IntoTextStr, ScrollSpec, Shadow, Span, col, el, rich, text};
+use rune_kit::syntax::Highlighter;
 use rune_kit::{ButtonSkin, ControlSize, IconButton, Kit, ScrollBar, TextInput};
 
 pub use rune_kit::State;
@@ -10,141 +11,122 @@ pub use rune_kit::State;
 use crate::look::{self, Ground, radius};
 use crate::words;
 
-/// The icons, all drawn with the same line. They come with words, or with a name for who does not
-/// see them.
-pub mod icons {
-    use rune::Icon;
-
-    /// An icon of 24 x 24 from the parts inside its group.
-    macro_rules! icons {
-        ($($(#[$doc:meta])* $id:ident $name:literal $body:literal;)*) => {
-            $($(#[$doc])* pub static $id: Icon = Icon {
-                name: concat!("waja-", $name),
-                view: 24.0,
-                body: concat!(
-                    r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"#,
-                    $body,
-                    "</g>"
-                ),
-            };)*
-            pub static ALL: &[&Icon] = &[$(&$id),*];
-        };
-    }
-
-    icons! {
-        NEXT "next" r#"<path d="M4 12H20m-7-7 7 7-7 7"/>"#;
-        MINUS "minus" r#"<path d="M5 12h14"/>"#;
-        DOWNLOAD "download" r#"<path d="M12 3v12m-5-5 5 5 5-5M4 15v3a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-3"/>"#;
-        BACK "back" r#"<path d="M20 12H4m7-7-7 7 7 7"/>"#;
-        SEARCH "search" r#"<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>"#;
-        INFO "info" r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 17v-6h-2m2-4v.3"/>"#;
-        CHIP "chip" r#"<rect x="5" y="5" width="14" height="14" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/>"#;
-        SPARK "spark" r#"<path d="M12 2Q12 12 22 12Q12 12 12 22Q12 12 2 12Q12 12 12 2Z"/>"#;
-        SHIFT "shift" r#"<path d="M12 3 3 13h5v7h8v-7h5Z"/>"#;
-        COMPACT "compact" r#"<path d="M5 5v11a3 3 0 0 0 3 3h2M19 19V8a3 3 0 0 0-3-3h-2M9 10h6M9 14h4"/><circle cx="5" cy="4" r="1.1"/><circle cx="19" cy="20" r="1.1"/>"#;
-        BOT "bot" r#"<rect x="4" y="7" width="16" height="13" rx="4"/><path d="M2 12v4M22 12v4M12 4v3M9 12v1M15 12v1M10 16h4"/><circle cx="12" cy="3" r="1.5"/>"#;
-        GRID "grid" r#"<rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="6" rx="2"/><rect x="14" y="13" width="7" height="8" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/>"#;
-        PALETTE "palette" r#"<path d="M20 13c4-4-1-11-8-11a10 10 0 0 0 0 20c4 0-2-5 1-7 2-1 5 1 7-2Z"/><circle cx="7" cy="11" r="1"/><circle cx="11" cy="7" r="1"/><circle cx="16" cy="8" r="1"/>"#;
-        SPLIT "split" r#"<rect x="2.5" y="4" width="19" height="16" rx="4"/><path d="M15 4v16"/>"#;
-        MIC "mic" r#"<rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/>"#;
-        DEVICES "devices" r#"<path d="M13 17H2l2-4V4h15v3M4 13h8"/><rect x="15" y="10" width="7" height="11" rx="1"/><path d="M18 18h1"/>"#;
-        WORLD "world" r#"<circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M3 8h18M3 16h18"/>"#;
-        PIN "pin" r#"<path d="m14 3 7 7m-6-6-6 5-4 1 9 9 1-4 5-6M9.5 14.5 3 21"/>"#;
-        UNPIN "unpin" r#"<path d="m14 3 7 7m-6-6-3 2.5M20 9l-2.5 3M8 9l-3 1 9 9 1-4M9.5 14.5 3 21M3 3l18 18"/>"#;
-        SORT "sort" r#"<path d="M7 4v16m-4-4 4 4 4-4M17 20V4m-4 4 4-4 4 4"/>"#;
-        FILTER "filter" r#"<path d="M3 4h18v3l-7 7v7l-4-2v-5L3 7z"/>"#;
-        COLLAPSE "collapse" r#"<path d="m4 20 6-6m-5 0h5v5M20 4l-6 6m5 0h-5V5"/>"#;
-        CHAT "chat" r#"<path d="M4 5h16v11H9l-5 4z"/>"#;
-        /// What waits for the user.
-        NEEDS "needs" r#"<path d="M12 3a6 6 0 0 1 6 6c0 5 2 7 2 7H4s2-2 2-7a6 6 0 0 1 6-6zM10 20h4"/>"#;
-        COPY "copy" r#"<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M5 16H4V4h12v1"/>"#;
-        METER "meter" r#"<circle cx="12" cy="12" r="9" opacity=".48"/><path d="M12 3a9 9 0 0 1 6 2.3"/>"#;
-        PHOTO "photo" r#"<rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="2"/><path d="M4 18l5-5 3 3 4-5 5 6"/>"#;
-        ATTACH "attach" r#"<path d="M20 11l-9 9a6 6 0 0 1-8-9l9-9a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l9-9"/>"#;
-        GOAL "goal" r#"<circle cx="12" cy="12" r="8"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/><circle cx="12" cy="12" r="1"/>"#;
-        NEW "new" r#"<path d="M12 5v14M5 12h14"/>"#;
-        SEND "send" r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#;
-        STOP "stop" r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#;
-        DONE "done" r#"<path d="M4 12.5l5 5L20 6.5"/>"#;
-        PARTIAL "partial" r#"<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/>"#;
-        SKIPPED "skipped" r#"<path d="M5 5l10 7-10 7zM19 5v14"/>"#;
-        BLOCKED "blocked" r#"<path d="M12 2l8 3v6q0 7-8 11Q4 18 4 11V5zM9 11h6"/>"#;
-        CLOSE "close" r#"<path d="M6 6l12 12M18 6L6 18"/>"#;
-        /// From the island to the window.
-        RESTORE "restore" r#"<path d="M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7"/>"#;
-        GROW "grow" r#"<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>"#;
-        /// What is folded.
-        FOLD "fold" r#"<path d="M9 5l7 7-7 7"/>"#;
-        UNFOLDED "unfolded" r#"<path d="M5 9l7 7 7-7"/>"#;
-        FOLDER "folder" r#"<path d="M3 18V6h6l2 3h10v9z"/>"#;
-        AGAIN "again" r#"<path d="M20 11a8 8 0 1 0-2.300 6.300M20 5v6h-6"/>"#;
-        SET_UP "set-up" r#"<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.500"/><circle cx="8" cy="17" r="2.500"/>"#;
-        /// The list of all chats.
-        LIST "list" r#"<path d="M4 6h16M4 12h16M4 18h16"/>"#;
-        /// To the end of a conversation.
-        DOWN "down" r#"<path d="M12 5v14M6 13l6 6 6-6"/>"#;
-        RENAME "rename" r#"<path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/>"#;
-        DELETE "delete" r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>"#;
-        RUN "run" r#"<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 8 3 3-3 3m6 1h4"/>"#;
-        RUNNING "running" r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#;
-        TERMINAL "terminal" r#"<path d="M4 5h16v14H4zM7.500 9.500l3 2.500-3 2.500M13 15h4"/>"#;
-        WARNING "warning" r#"<path d="M10.4 4a1.85 1.85 0 0 1 3.2 0l8 14a1.85 1.85 0 0 1-1.6 2.8H4A1.85 1.85 0 0 1 2.4 18Z M12 9v5m0 3v.2"/>"#;
-        /// What can be read on its way.
-        SHIELD "shield" r#"<path d="M12 2l8 3v6q0 7-8 11Q4 18 4 11V5zM8 11l3 3 5-6"/>"#;
-        OPEN "open" r#"<path d="M6 11h12v9H6zM8 11V8a4 4 0 0 1 7.500-2"/>"#;
-        MORE "more" r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#;
-    }
-}
-
-/// The triangle of what opens and folds. It is filled, so it has a drawing of its own. Both are those
-/// of opencode's desktop app (MIT, Copyright (c) 2026 Anomaly).
-static OPENED: Icon = Icon {
-    name: "waja-opened",
-    view: 16.0,
-    body: r#"<path d="M5.37624 6.75194C5.18184 6.41861 5.42224 6 5.80814 6H10.1921C10.578 6 10.8184 6.41861 10.624 6.75194L8.43203 10.5096C8.23909 10.8404 7.76119 10.8404 7.56825 10.5096L5.37624 6.75194Z" fill="currentColor"/>"#,
-};
-static FOLDED: Icon = Icon {
-    name: "waja-folded",
-    view: 16.0,
-    body: r#"<path d="M6.75194 10.62376C6.41861 10.81816 6 10.57776 6 10.19186V5.8079C6 5.422 6.41861 5.1816 6.75194 5.376L10.5096 7.56797C10.8404 7.76091 10.8404 8.23881 10.5096 8.43175L6.75194 10.62376Z" fill="currentColor"/>"#,
-};
+pub mod icons;
 
 /// The button that sends a message, or stops the work on one: a little plate with light on its upper
 /// edge, and pale while it is not `live`, as in opencode's desktop app.
-pub fn plate(on: &Ground, live: bool, name: &'static str, glyph: El) -> El {
+pub fn plate(on: &Ground, live: bool, name: &'static str, glyph: &'static Icon) -> El {
     let dark = on.kit.dark;
-    let fill = if dark {
-        on.ink
-    } else {
-        look::toward(on.ink, on.paper, 0.06)
-    };
     let part = if live { 1.0 } else { 0.4 };
-    let shade = if dark { 0.4 } else { 0.2 };
+    let black = |a: f32| Color::BLACK.alpha(a * part);
+    let white = |a: f32| Color::WHITE.alpha(a * part);
+    let (fill, ink) = on.plate();
+    let fill = fill.alpha(part);
+    let shade = |y: f32, blur: f32, spread: f32, color: Color, inset: bool| Shadow {
+        y,
+        blur,
+        spread,
+        color,
+        inset,
+        ..Shadow::default()
+    };
+    let shades = if dark {
+        vec![
+            shade(1.0, 2.0, 0.0, black(0.4), false),
+            shade(0.0, 0.0, 0.5, fill, false),
+            shade(-0.5, 0.0, 0.0, white(0.3), false),
+        ]
+    } else {
+        vec![
+            shade(1.0, 1.5, 0.0, black(0.2), false),
+            shade(0.0, 0.0, 0.5, fill, false),
+            shade(1.0, 2.0, 0.0, white(0.14), true),
+            shade(-1.0, 2.0, 0.0, black(0.06), true),
+        ]
+    };
+    let glyph = rune::icon(glyph, 16.0).color(ink.alpha(part)).a11y_hidden();
     let plate = el()
         .role("button")
         .label(name)
         .size(28.0, 28.0)
         .center()
         .radius(radius::CONTROL)
-        .fill(look::toward(on.paper, fill, part))
-        .gradient(Color::WHITE.alpha(0.2 * part), Color::WHITE.alpha(0.0))
-        .shadow(1.0, 1.5, Color::BLACK.alpha(shade * part))
-        .child(glyph.color(on.paper).a11y_hidden());
+        .fill(fill)
+        .gradient(white(if dark { 0.6 } else { 0.2 }), Color::WHITE.alpha(0.0));
+    let plate = shades.into_iter().fold(plate, El::box_shadow).child(glyph);
     if !live {
         return plate.disabled(true);
     }
+    let (hover, press) = if dark {
+        (Color::BLACK.alpha(0.08), Color::BLACK.alpha(0.4))
+    } else {
+        (Color::WHITE.alpha(0.12), Color::WHITE.alpha(0.24))
+    };
     plate
         .help(name)
+        .help_above()
         .focusable(true)
         .tab_always(true)
-        .hover_fill(look::toward(fill, on.paper, 0.14))
-        .press_fill(look::toward(fill, on.paper, 0.24))
+        .hover(hover)
+        .press(press)
+}
+
+/// The letter of a project on a little key, lit from above.
+pub fn badge(on: &Ground, name: &str) -> El {
+    const SIZE: f32 = 16.0;
+    const ROUND: f32 = 4.0;
+    let (white, black) = (|a| Color::WHITE.alpha(a), |a| Color::BLACK.alpha(a));
+    let dark = on.kit.dark;
+    let first = name.chars().find(|c| c.is_alphanumeric());
+    let letter: String = first.map_or_else(|| "·".into(), |c| c.to_uppercase().collect());
+    let light = white(if dark { 0.30 } else { 0.90 });
+    let dome = el().absolute(0.0, 0.0).size(SIZE, SIZE).radius(ROUND).radial_gradient(
+        [0.5, -0.15],
+        [SIZE * 0.95, SIZE * 0.62],
+        [
+            (0.0, light),
+            (0.55, light.alpha(light.a * 0.35)),
+            (1.0, light.alpha(0.0)),
+        ],
+    );
+    let (high, low) = if dark {
+        (white(0.18), white(0.04))
+    } else {
+        (black(0.09), black(0.16))
+    };
+    let rim = el()
+        .absolute(0.0, 0.0)
+        .size(SIZE, SIZE)
+        .radius(ROUND)
+        .border_gradient(0.5, high, low);
+    let tile = el()
+        .size(SIZE, SIZE)
+        .radius(ROUND)
+        .center()
+        .fill(if dark { white(0.07) } else { black(0.045) })
+        .child(
+            text(letter)
+                .font(look::LETTER)
+                .color(if dark { white(0.80) } else { black(0.66) }),
+        )
+        .child(dome)
+        .child(rim)
+        .a11y_hidden();
+    if dark {
+        return tile;
+    }
+    tile.box_shadow(Shadow {
+        y: 0.5,
+        blur: 1.0,
+        color: black(0.08),
+        ..Shadow::default()
+    })
 }
 
 /// What stands behind the words of a line that can be opened.
 pub fn arrow(on: &Ground, open: bool) -> El {
-    rune::icon(if open { &OPENED } else { &FOLDED }, 16.0)
-        .color(on.mute)
+    rune::icon(if open { &icons::OPENED } else { &icons::CLOSED }, 16.0)
+        .color(on.weak())
         .a11y_hidden()
 }
 
@@ -155,6 +137,11 @@ pub fn small(words: impl IntoTextStr, colour: Color) -> El {
 /// The same, as wide as there is room, in as many lines as it needs.
 pub fn lines(words: impl IntoTextStr, colour: Color) -> El {
     small(words, colour).wrap().w_full()
+}
+
+/// One line in a row of controls or in a list.
+pub fn line(words: impl IntoTextStr, colour: Color) -> El {
+    text(words).font(look::UI).color(colour)
 }
 
 pub fn strong(words: impl IntoTextStr, colour: Color) -> El {
@@ -269,13 +256,13 @@ impl Button<'_> {
         self
     }
 
-    /// 32 points high, the least that can be pressed, for a row of controls.
+    /// 28 points high, the least that can be pressed, for a row of controls.
     pub fn low(mut self) -> Self {
         self.size = ControlSize::Small;
         self
     }
 
-    /// One of a row of controls: 32 points high, hardly round, and without a ground until it is
+    /// One of a row of controls: 28 points high, hardly round, and without a ground until it is
     /// touched.
     pub fn ghost(mut self) -> Self {
         (self.ghost, self.size) = (true, ControlSize::Small);
@@ -362,7 +349,7 @@ pub fn mark(on: &Ground, size: f32) -> El {
     rune::icon(&MARK, size).color(on.ink).role("image").label(words::TITLE)
 }
 
-/// A card; its ground is [`look::Look::panel`], or [`look::Look::asking`] if it waits for the user.
+/// A card; its ground is [`look::Look::panel`].
 pub fn card(on: &Ground) -> El {
     col().padding(16.0).gap(12.0).radius(radius::CARD).fill(on.paper)
 }
@@ -422,9 +409,18 @@ pub fn folder_text(on: &Ground, key: &str, folder: &str) -> El {
                 .tab_always(true)
                 .max_h(COMMAND / 2.0)
                 .scroll(ScrollSpec { stick_bottom: false })
-                .scroll_bar_styled(on.bar().always_visible());
+                .scroll_bar_styled(on.firm_bar().always_visible());
         }
         col().key(key).w_full().child(text)
+    })
+}
+
+/// The same without a box and without a bar, for a card that has both. A `command` is in the letters of
+/// code.
+pub fn told(on: &Ground, key: String, says: &str, command: bool) -> El {
+    let colours = [on.ink, on.bad];
+    rune::memo(key, (says, command, colours, rune::text::font_epoch()), || {
+        coded(on, says, on.ink).font(if command { look::TOOL } else { look::SLASH })
     })
 }
 
@@ -435,6 +431,10 @@ fn coded(on: &Ground, text: &str, ink: Color) -> El {
         .into_iter()
         .map(|(start, end)| Span::new(start, end).color(on.bad).bold())
         .collect();
+    honest_text(on, shown, spans, ink)
+}
+
+fn honest_text(on: &Ground, shown: String, spans: Vec<Span>, ink: Color) -> El {
     rich(shown, spans)
         .font(look::CODE)
         .color(ink)
@@ -453,7 +453,7 @@ fn whole_command(on: &Ground, key: &str, command: &str) -> El {
         .label(lang.text(words::COMMAND))
         .focusable(true)
         .tab_always(true)
-        .focus_ring(2.0, 2.0, on.ink)
+        .focus_ring(2.0, 2.0, on.focus())
         .w_full()
         .max_h(COMMAND)
         .px(14.0)
@@ -464,48 +464,72 @@ fn whole_command(on: &Ground, key: &str, command: &str) -> El {
         .scroll_edge_fade(12.0)
         .child(coded(on, command, on.ink));
     // The bar stays, also on a system that hides them: it says that the command goes on.
-    let bar = on.bar().thumb(on.mute).thumb_hover(on.ink).track_inset(radius::FIELD);
+    let bar = on
+        .firm_bar()
+        .thumb(on.mute)
+        .thumb_hover(on.ink)
+        .track_inset(radius::FIELD);
     scroll.scroll_bar_styled(bar.always_visible())
 }
 
-/// The highest a step gets before it scrolls, and about as many lines are seen of it then.
+/// The highest a step gets before it scrolls.
 const STEP: f32 = 240.0;
-const STEP_LINES: usize = 10;
 
-/// What a step ran and below it what that printed, as honestly as a command. Whoever draws it keeps it,
-/// as it takes time.
-pub fn step_text(on: &Ground, key: &str, command: &str, output: &str) -> El {
-    let lang = on.lang;
-    let lines = |text: &str| text.lines().map(|line| 1 + line.len() / 80).sum::<usize>();
-    let long = lines(command) + lines(output) > STEP_LINES;
-    let printed = (!output.trim().is_empty()).then(|| {
+/// What a step ran, below it what that printed, and a button for each to copy it. Both are as honest as
+/// a command. Whoever draws it keeps it, as it takes time. It has no bar, as in opencode's desktop app,
+/// from which it is adapted (MIT, Copyright (c) 2026 Anomaly). `shell` tells that it ran a command.
+pub fn step_text(on: &Ground, key: &str, shell: bool, ran: &str, output: &str, copy: [El; 2]) -> El {
+    let section = |what: El, copy: El| {
         col()
             .w_full()
-            .fill(look::toward(on.paper, on.ink, 0.022))
-            .corners([0., 0., radius::CONTROL - 1., radius::CONTROL - 1.])
-            .child(el().w_full().h(1.0).fill(on.line))
-            .child(col().w_full().px(12.).py(10.).child(coded(on, output, on.mute)))
+            .px(12.0)
+            .py(10.0)
+            .hover_group()
+            .child(what)
+            .child(copy.group_opacity(0.0, 1.0).pin(None, Some(4.0), Some(4.0), None))
+    };
+    let [copy_ran, copy_output] = copy;
+    let first = (!ran.is_empty()).then(|| {
+        let what = if shell {
+            shell_text(on, ran)
+        } else {
+            coded(on, ran, on.ink)
+        };
+        section(what.font(look::TOOL), copy_ran)
     });
-    let mut text = col()
+    let rule = first.is_some();
+    let second = (!output.trim().is_empty()).then(|| {
+        let what = section(coded(on, output, on.mute).font(look::TOOL), copy_output).fill(on.field);
+        let line = rule.then(|| el().w_full().h(0.5).fill(on.border()));
+        col().w_full().children(line).child(what)
+    });
+    col()
         .key(key)
-        .w_full()
-        .radius(radius::CONTROL)
-        .fill(on.paper)
-        .border(1., on.line)
-        .child(col().w_full().px(12.).py(10.).child(coded(on, command, on.ink)))
-        .children(printed);
-    if !long {
-        return text;
-    }
-    text = text
         .role("scrollview")
-        .label(lang.text(words::COMMAND))
+        .label(on.lang.text(words::COMMAND))
         .focusable(true)
-        .tab_always(true)
+        .w_full()
         .max_h(STEP)
+        .radius(radius::CONTROL)
+        .clip_rounded(radius::CONTROL)
+        .fill(on.paper)
+        .border(0.5, on.border())
         .scroll(ScrollSpec { stick_bottom: false })
-        .scroll_edge_fade(12.0);
-    text.scroll_bar_styled(on.bar().track_inset(radius::FIELD).always_visible())
+        .children(first)
+        .children(second)
+}
+
+/// A command of the shell, coloured. The codes of what nobody would see keep their own colour.
+fn shell_text(on: &Ground, command: &str) -> El {
+    let (shown, codes) = plain(command);
+    let words = Highlighter::builtin().highlight(Some("bash"), &shown);
+    let mut spans = look::syntax(on).spans(&words, 0);
+    spans.extend(
+        codes
+            .into_iter()
+            .map(|(start, end)| Span::new(start, end).color(on.bad).bold()),
+    );
+    honest_text(on, shown, spans, on.ink)
 }
 
 /// The command as it can be shown, and where in it a code stands for a character.

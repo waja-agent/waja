@@ -74,7 +74,7 @@ impl Section {
                 icon: &icons::PALETTE,
                 title: ["Appearance", "รูปลักษณ์"],
                 subtitle: ["Choose a color scheme and chat background.", "เลือกธีมและพื้นหลังของหน้าแชท"],
-                keywords: "theme dark light system wallpaper ธีม มืด สว่าง ระบบ ลาย",
+                keywords: "theme dark light system ธีม มืด สว่าง ระบบ",
             },
             Shortcuts => Info {
                 id: "shortcuts",
@@ -811,27 +811,15 @@ impl Draw<'_> {
         let (s, on) = (self.s, self.on);
         self.group(
             "",
-            vec![
-                self.setting(
-                    tr(on, "Color scheme", "ธีมสี"),
-                    tr(
-                        on,
-                        "Match the system or choose a theme for this window.",
-                        "ใช้สีตามระบบหรือเลือกธีมสำหรับหน้าต่างนี้",
-                    ),
-                    Popup::Color.button(s, on),
+            vec![self.setting(
+                tr(on, "Color scheme", "ธีมสี"),
+                tr(
+                    on,
+                    "Match the system or choose a theme for this window.",
+                    "ใช้สีตามระบบหรือเลือกธีมสำหรับหน้าต่างนี้",
                 ),
-                self.toggle(
-                    tr(on, "Background pattern", "ลายพื้นหลัง"),
-                    tr(
-                        on,
-                        "Show a pattern on the wide start screen.",
-                        "แสดงลายพื้นหลังในหน้าเริ่มแชทเมื่อหน้าต่างกว้าง",
-                    ),
-                    !s.studio.plain,
-                    |s| s.studio.plain = !s.studio.plain,
-                ),
-            ],
+                Popup::Color.button(s, on),
+            )],
         )
     }
 

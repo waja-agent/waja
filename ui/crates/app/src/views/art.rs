@@ -1,39 +1,36 @@
-//! Decorative vectors for the workspace. The wallpaper shares one rasterized tile.
+//! Decorative vectors for the workspace.
 use crate::look::Ground;
 use rune::{Color, El, Icon, el, icon};
 
-static TILE: Icon = Icon {
-    name: "waja-sky",
-    view: 240.0,
-    body: r#"<g fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.1">
-    <path d="M19 38l24-16-8 23-6-8 14-15-18 13zM75 18l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM130 7a10 10 0 1 0 12 15q-14 2-12-15ZM186 51l9-15-1 10 6-2-10 16 1-10z"/>
-    <g transform="rotate(-32 106 75)"><circle cx="106" cy="75" r="10"/><ellipse cx="106" cy="75" rx="18" ry="4"/></g>
-    <path d="M13 93q2-6 7-1t7-1M53 61l13 12m-13 1 12-13m-6-2v18M154 70l5 2 4-4-1 6 4 3-5 1-3 5-1-6-5-2zM208 107q-7-5 0-9 3-10 12-5 10-1 8 8 0 6-20 6zM50 127l10-6 10 5-9 6-11-5v11l11 5 9-6v-11m-9 6v11M100 121l5-7m2 10 6-7M138 142q10-4 14-16 1 12 11 15-12 3-13 15-2-10-12-14z"/>
-    <path d="M12 182l12-12m-12 0 12 12m-6-15v18M73 183q-9-1-7-9t10-5q12-1 9 8t-8 6l-5 5zM202 153l-6 11m11-9-6 11m-6-10 13 4m-15 1 13 4M177 208q5 3 10 0t10 0l-4 14q-6-2-10 0t-10 0zm10 0-4 14M34 221l13-5-7 9v-6M102 211l18 10m-12-6 12 6-4-8"/>
-    <circle cx="124" cy="181" r="4"/><circle cx="215" cy="23" r="3"/><circle cx="173" cy="105" r="2"/><circle cx="36" cy="86" r="2"/><circle cx="91" cy="44" r="1"/><circle cx="27" cy="119" r="2"/><circle cx="157" cy="196" r="2"/><circle cx="227" cy="195" r="1.5"/></g>"#,
-};
+/// The name of the app in squares: `#` is a stroke, `+` what it encloses.
+const WORDMARK: [&str; 7] = [
+    "............#.....",
+    "#.#.#.####....####",
+    "#+#+#....#..#....#",
+    "#+#+#.####..#.####",
+    "#+#+#.#++#..#.#++#",
+    "#####.####..#.####",
+    "...........##.....",
+];
 
-pub fn wallpaper(on: &Ground, size: (f32, f32), empty: bool) -> El {
-    let columns = (size.0 / 240.).round().max(1.);
-    let tile = size.0 / columns;
-    let color = if on.kit.dark {
-        Color::srgb(0x58b8c5)
-    } else {
-        Color::srgb(0x396672)
-    };
-    let layer = el()
-        .absolute(0., 0.)
-        .w_full()
-        .h_full()
-        .a11y_hidden()
-        .clip_fade(0., size.1 * 0.4, 0., size.1 * 0.4);
-    layer.children((0..(size.1 / tile).ceil() as usize).flat_map(|y| {
-        (0..columns as usize).map(move |x| {
-            icon(&TILE, tile)
-                .absolute(x as f32 * tile, y as f32 * tile)
-                .color(color.alpha(if empty { 0.16 } else { 0.08 }))
+/// The same so high, over the field of a new chat.
+pub fn wordmark(on: &Ground, high: f32) -> El {
+    let unit = (high / WORDMARK.len() as f32).round().max(4.);
+    let (stroke, inside) = on.wordmark();
+    let cells = WORDMARK.iter().enumerate().flat_map(|(y, line)| {
+        line.char_indices().filter_map(move |(x, cell)| {
+            let colour = match cell {
+                '#' => stroke,
+                '+' => inside,
+                _ => return None,
+            };
+            let cell = el().absolute(x as f32 * unit, y as f32 * unit).size(unit, unit);
+            Some(cell.fill(colour))
         })
-    }))
+    });
+    el().size(WORDMARK[0].len() as f32 * unit, WORDMARK.len() as f32 * unit)
+        .a11y_hidden()
+        .children(cells)
 }
 
 const ACCENTS: [u32; 8] = [

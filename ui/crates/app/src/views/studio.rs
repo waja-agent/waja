@@ -59,7 +59,6 @@ pub struct Studio {
     pub hide_side: bool,
     pub(super) panes: panel::Panes,
     pub dark: Option<bool>,
-    pub plain: bool,
     pub files: Vec<String>,
     pub address: TextEdit,
     search: TextEdit,

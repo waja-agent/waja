@@ -70,8 +70,6 @@ pub struct Items {
     thought: Option<(u64, f64)>,
     /// First possible item of the current turn, independent of queued input.
     start: u64,
-    /// First stable item number to number of rows before the final answer and elapsed time.
-    activities: BTreeMap<u64, (usize, Option<f64>)>,
     /// Keyed by the final answer, never by the most recent progress message.
     pub(crate) usage: BTreeMap<u64, Measurements>,
     pub(crate) live: Vec<protocol::Sample>,
@@ -275,8 +273,8 @@ impl Items {
         self.start = self.next;
     }
 
-    /// Only fold a completed run ending in an answer. In particular never hide a
-    /// user's intervening follow-up, a partial reply or an interrupted command.
+    /// Keeps what a completed run took, with the answer that it ends in. A partial reply or an
+    /// interrupted command has none.
     pub(crate) fn finish_turn(&mut self, seconds: Option<f64>) {
         let start = self.start;
         self.start = self.next;
@@ -305,30 +303,6 @@ impl Items {
                 },
             );
         }
-        if manual {
-            return;
-        }
-        let mut first = last;
-        let mut tools = false;
-        while first > 0 && self.number(first - 1) >= start {
-            match &self.all[first - 1] {
-                Item::User { .. } | Item::Compacted | Item::ManualCompacted => break,
-                Item::Step { .. } => tools = true,
-                Item::Assistant { .. } | Item::Thought { .. } => {}
-            }
-            first -= 1;
-        }
-        if tools {
-            self.activities.insert(self.number(first), (last - first, seconds));
-        }
-    }
-
-    pub(crate) fn last_activity(&self) -> Option<u64> {
-        self.activities.last_key_value().map(|(id, _)| *id)
-    }
-
-    pub(crate) fn activity(&self, number: u64) -> Option<(usize, Option<f64>)> {
-        self.activities.get(&number).copied()
     }
 
     // ---- its steps ----
@@ -469,7 +443,6 @@ impl Items {
         self.numbers.clear();
         let (end, rest): (Vec<Item>, Vec<Item>) = here.into_iter().partition(stays);
         let rest: Vec<Item> = rest.into_iter().filter(gone).collect();
-        self.activities.clear();
         self.usage.clear();
         self.begin_turn();
         for item in rest {

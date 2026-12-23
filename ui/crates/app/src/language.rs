@@ -66,6 +66,14 @@ impl Language {
             words::CHAT => "Chat",
             words::ALLOW_ONCE => "Allow once",
             words::ALLOW_TURN => "Allow for this task",
+            words::WAITS_APPROVAL => "Waiting for approval",
+            words::WAITS_ANSWER => "Waiting for your answer",
+            words::ALLOW_OTHERS => "Approval options",
+            words::SKIP_QUESTION => "Skip question",
+            words::FOLD_QUESTION => "Minimize question",
+            words::UNFOLD_QUESTION => "Restore question",
+            words::ANSWER_FIRST => "Answer this question to continue",
+            words::ANSWER_TOO_LONG => "Use up to 4,000 characters",
             words::REFUSE => "Deny",
             words::TAB_CHOOSES => "Press Tab to select a response",
             words::DONE => "Completed",
@@ -96,6 +104,7 @@ impl Language {
             words::STEP_SKIPPED => "Skipped",
             words::STEP_BLOCKED => "Blocked",
             words::STEP_STOPPED => "Stopped",
+            words::STEP_FAILED => "Failed",
             words::STEP_OPEN => "Running in background",
             words::STOP => "Stop",
             words::TELL_MORE => "Add instructions",
@@ -247,16 +256,23 @@ impl Language {
             words::TALK => "Conversation",
             words::EMPTY_ASKS => "What can I help with?",
             words::IS_READ => "Loading chat",
-            words::QUEUED => "Queued for the next step",
+            words::QUEUED => "Pending",
             words::LOST => "Not sent",
             words::SEND_AGAIN => "Resend",
-            words::TO_END => "Jump to end",
+            words::TO_END => "Jump to latest",
+            words::READ_MORE => "Read more",
+            words::SHOW_LESS => "Show less",
+            words::COPY => "Copy",
+            words::COPY_SAID => "Copy message",
+            words::COPY_ANSWER => "Copy response",
+            words::COPY_OUTPUT => "Copy output",
+            words::WAS_COPIED => "Copied",
             words::STEP_UNKNOWN => "No result recorded",
             words::ONLY_THE_BEGINNING => "Showing the beginning of a long result",
             words::LINK_NOT_OPENED => "Couldn’t open this link",
             words::MESSAGE => "Message",
-            words::MESSAGE_HINT => "Message Waja",
-            words::MESSAGE_HINT_BUSY => "Add a follow-up",
+            words::MESSAGE_HINT => "Ask anything…",
+            words::MESSAGE_HINT_BUSY => "Add follow-up…",
             words::LOOK_AGAIN => "Refresh",
             words::OLD_SETTINGS => "A running program is keeping this chat on its previous settings.",
             words::RENEW => "Apply settings",
@@ -566,8 +582,6 @@ impl Language {
             "เปิดแชทเพื่อเลือกคำตอบ" => {
                 "Open a chat to answer its question."
             }
-            "ข้ามคำถาม" => "Skip question",
-            "เลือกได้หลายข้อ" => "Select all that apply",
             "เลือกแล้ว" => "Selected",
             "คำตอบของคุณ" => "Your answer",
             "พิมพ์คำตอบของคุณ…" => "Type your answer…",
@@ -588,10 +602,6 @@ impl Language {
             "กำลังย่อบริบท" => "Compacting context",
             "อาจใช้เวลาสักครู่" => "This can take a few minutes",
             "ย่อบริบทอัตโนมัติแล้ว" => "Context automatically compacted",
-            "รอคำตอบจากคุณ" => "Waiting for your answer",
-            "พิมพ์ได้สูงสุด 4,000 ตัวอักษร" => {
-                "Answer must be 4,000 characters or fewer"
-            }
             "รวมแชทตามโปรเจกต์" => "Group chats by project",
             "เรียงแชทตามเวลาล่าสุด" => "Show recent chats",
             "โปรเจกต์เริ่มต้น" => "Default Project",
@@ -613,13 +623,12 @@ impl Language {
             "แสดงลายพื้นหลัง" => "Show pattern",
             "ซ่อนลายพื้นหลัง" => "Hide pattern",
             "กลับไปแชท" => "Back to chat",
-            "รอผลจาก Shell" => "Waiting for shell",
+            "กำลังรอเชลล์" => "Waiting for shell",
+            "ย้ายไปที่พื้นหลัง" => "Move to background",
             "กำลังมอบงานให้ทีม" => "Delegating to team",
             "กำลังใช้เครื่องมือ" => "Using tools",
             "ดู workflow" => "View workflow",
             "ทำงานเบื้องหลัง" => "Run in background",
-            "อ่านต่อ" => "Read more",
-            "ย่อ" => "Show less",
             "กำลังถอดเสียง…" => "Transcribing…",
             "กำลังฟัง · พูดจบแล้วส่งอัตโนมัติ" => {
                 "Listening · Sends when you finish"
@@ -729,6 +738,13 @@ impl Language {
             format!("{count} active")
         }
     }
+    pub fn one_of(self, count: usize) -> String {
+        if !self.english() {
+            words::one_of(count)
+        } else {
+            format!("1 of {count}")
+        }
+    }
     pub fn waits(self, count: usize) -> String {
         if !self.english() {
             words::waits(count)
@@ -819,9 +835,9 @@ impl Language {
         if !self.english() {
             words::commands(count)
         } else if count == 1 {
-            "Ran 1 command".into()
+            "1 command".into()
         } else {
-            format!("Ran {count} commands")
+            format!("{count} commands")
         }
     }
     pub fn steps(self, count: usize) -> String {
@@ -831,20 +847,6 @@ impl Language {
             "1 step".into()
         } else {
             format!("{count} steps")
-        }
-    }
-    pub fn steps_failed(self, count: usize) -> String {
-        if !self.english() {
-            words::steps_failed(count)
-        } else {
-            format!("Failed {count}")
-        }
-    }
-    pub fn steps_open(self, count: usize) -> String {
-        if !self.english() {
-            words::steps_open(count)
-        } else {
-            format!("In background {count}")
         }
     }
     pub fn first_lines(self, shown: usize, all: usize) -> String {

@@ -2,7 +2,7 @@
 //! sessions with the new policy. A running Auto task needs its own confirmation.
 use super::{
     composer::{Menu, toggle},
-    parts::{self, Kind, icons, lines, small, strong},
+    parts::{self, Kind, icons, line, lines, small, strong},
     sure::Sure,
     window::Screen,
 };
@@ -135,10 +135,6 @@ fn active(s: &Screen, on: &Ground, slot: Slot) -> Indicator {
     selected(s, on)
 }
 
-pub(super) fn active_label(s: &Screen, on: &Ground, slot: Slot) -> &'static str {
-    active(s, on, slot).label
-}
-
 /// In Settings and between tasks the picker represents the saved default.
 /// During a task it must agree with the mode shown on an approval card.
 fn task(s: &Screen, on: &Ground) -> Option<Indicator> {
@@ -193,22 +189,35 @@ pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
             .shown()
             .and_then(|slot| s.shell.chat(slot))
             .is_some_and(|c| c.turn_access_pending());
-    let b = parts::button(on, kind, label)
-        .ghost()
-        .off(s.shell.permissions_locked() || pending);
-    let b = if compact { b.round(icon) } else { b.icon(icon) };
-    let button = b
-        .on_press(|s: &mut Screen| toggle(s, Menu::Permissions))
-        .build()
-        .key("permissions")
-        .expanded(matches!(s.studio.composer, Some(Menu::Permissions)));
+    let off = s.shell.permissions_locked() || pending;
+    let open = matches!(s.studio.composer, Some(Menu::Permissions));
+    let ink = if kind == Kind::Danger { on.bad } else { on.mute };
+    let button = if compact {
+        super::composer::round(on, open, icon).help(label).help_above()
+    } else {
+        let mark = rune::icon(icon, 16.)
+            .color(if kind == Kind::Danger { on.bad } else { on.icon_mute() })
+            .a11y_hidden();
+        let words = row().items_center().gap(6.).child(mark).child(line(label, ink));
+        super::composer::trigger(on, open, words).pl(8.)
+    };
+    let button = button.label(label);
+    let button = if off {
+        button.disabled(true).opacity(0.4)
+    } else {
+        button.on_press(|s: &mut Screen| toggle(s, Menu::Permissions))
+    };
+    let button = rune_kit::Menu::new(KEY).trigger(button).build_trigger(&on.kit);
     match mode_notice(s, on) {
         Some(notice) => button.description(notice),
         None => button,
     }
 }
 
+/// In a chat each mode is one line of a menu, which tells what the mode means once the pointer rests on
+/// it. In the settings, where there is room, that stands below its name.
 pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
+    let short = s.shell.page() == Page::Chat;
     let en = on.lang.english();
     let settings = s.shell.settings();
     let selected_mode = settings.permissions.mode;
@@ -217,7 +226,7 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
     let current = target(s);
     let active = task(s, on).map(|t| t.label);
     let future = selected(s, on).label;
-    let warning = Color::srgb(0xe36c21);
+    let warning = on.risk();
     let title = if let Some(active) = active {
         on.lang.permission_modes(active, future)
     } else if en {
@@ -225,30 +234,39 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
     } else {
         "ให้ Waja ขออนุญาตอย่างไร".into()
     };
+    let (beside, title) = if short {
+        (12., small(title, on.faint))
+    } else {
+        (8., strong(title, on.ink))
+    };
     let mut list = col()
         .key("permissions-menu")
         .w_full()
-        .gap(3.)
-        .padding(8.)
         .max_h((high - 300.).clamp(128., 424.))
-        .scroll(ScrollSpec::default())
-        .child(strong(title, on.ink).wrap().w_full().px(8.).pt(5.))
-        .child(
-            lines(
-                on.lang.text(if current.is_some() {
-                    words::ASKS_LIVE
-                } else if live_grant(s) {
-                    words::ASKS_REVOKE
-                } else {
-                    words::ASKS_FROM_NOW
-                }),
-                on.mute,
-            )
-            .px(8.)
-            .pb(5.),
-        );
+        .scroll(ScrollSpec::default());
+    if !short {
+        list = list.gap(3.).padding(8.);
+    }
+    let mut list = list.child(title.wrap().w_full().px(beside).pt(5.)).child(
+        lines(
+            on.lang.text(if current.is_some() {
+                words::ASKS_LIVE
+            } else if live_grant(s) {
+                words::ASKS_REVOKE
+            } else {
+                words::ASKS_FROM_NOW
+            }),
+            if short { on.faint } else { on.mute },
+        )
+        .px(beside)
+        .pb(5.),
+    );
     if settings.permissions.always_ask {
-        list = list.child(lines(on.lang.text(crate::words::ASKS_REQUIRED), on.ink).px(8.).py(5.));
+        list = list.child(
+            lines(on.lang.text(crate::words::ASKS_REQUIRED), on.ink)
+                .px(beside)
+                .py(5.),
+        );
     }
     for mode in Mode::ALL {
         if !settings.permissions.enabled(mode) {
@@ -278,28 +296,24 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
         } else {
             on.ink
         };
-        let item = row()
-            .w_full()
+        let words = if short {
+            parts::line(heading, ink).grow(1.).w(0.).truncate_fade()
+        } else {
+            col()
+                .grow(1.)
+                .w(0.)
+                .gap(2.)
+                .child(strong(heading, ink).wrap().w_full())
+                .child(small(detail, on.mute).wrap().w_full())
+        };
+        let item = choice(on, short)
+            .key(name)
             .role("button")
             .label(name)
-            .description(help)
-            .focusable(true)
-            .tab_always(true)
-            .items_center()
-            .px(8.)
-            .py(5.)
-            .radius(7.)
-            .gap(8.)
-            .hover_fill(on.touched(on.paper))
-            .child(
-                col()
-                    .grow(1.)
-                    .w(0.)
-                    .gap(2.)
-                    .child(strong(heading, ink).wrap().w_full())
-                    .child(small(detail, on.mute).wrap().w_full()),
-            )
-            .children(selected.then(|| parts::icon(&icons::DONE, warning)));
+            .description(help.clone())
+            .child(words)
+            .children(selected.then(|| rune::icon(&icons::DONE, 16.).color(on.icon()).a11y_hidden()));
+        let item = if short { item.help(help) } else { item };
         list = list.child(item.on_press(move |s: &mut Screen, tx: &mut Tx| {
             s.studio.composer = None;
             if mode == Mode::Bypass && !all && (!selected || current.is_some()) {
@@ -315,24 +329,16 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
         && matches!(settings.permissions.mode, Mode::Auto | Mode::Bypass)
     {
         let label = on.lang.text(words::ASKS_ALL);
-        list = list.child(el().w_full().h(1.).fill(on.line)).child(
-            row()
-                .w_full()
+        list = list.child(el().w_full().h(1.).my(4.).fill(on.line)).child(
+            choice(on, short)
+                .key("all-commands")
                 .role("menuitemcheckbox")
                 .label(label)
                 .description(on.lang.text(all_scope(selected_mode)))
                 .checked(all)
-                .focusable(true)
-                .tab_always(true)
-                .items_center()
-                .px(8.)
-                .py(8.)
-                .radius(7.)
-                .gap(8.)
-                .hover_fill(on.touched(on.paper))
-                .child(parts::icon(&icons::WARNING, warning))
-                .child(strong(label, warning).wrap().w(0.).grow(1.))
-                .children(all.then(|| parts::icon(&icons::DONE, warning)))
+                .child(rune::icon(&icons::WARNING, 16.).color(warning).a11y_hidden())
+                .child(parts::line(label, warning).wrap().w(0.).grow(1.))
+                .children(all.then(|| rune::icon(&icons::DONE, 16.).color(on.icon()).a11y_hidden()))
                 .on_press(move |s: &mut Screen, tx: &mut Tx| {
                     s.studio.composer = None;
                     if all {
@@ -344,10 +350,38 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
         );
     }
     list.scroll_bar_styled(on.bar())
-        .radius(12.)
-        .fill(on.paper)
-        .border(1., on.edge)
 }
+
+/// One line of the list. In a chat it is as high as in the other menus.
+pub(super) fn choice(on: &Ground, short: bool) -> El {
+    let line = row()
+        .w_full()
+        .focusable(true)
+        .tab_always(true)
+        .items_center()
+        .gap(8.)
+        .hover_fill(on.touched(on.paper));
+    if short {
+        line.h(28.).px(12.).radius(look::radius::SMALL)
+    } else {
+        line.px(8.).py(5.).radius(look::radius::CONTROL)
+    }
+}
+
+/// The same list right above its button, in a chat.
+pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
+    if s.shell.page() != Page::Chat {
+        return;
+    }
+    super::composer::list(KEY)
+        .label(on.lang.text(words::ASKS))
+        .min_width(240.)
+        .max_width(320.)
+        .custom(menu(s, on, 880.))
+        .build_overlay(&on.kit, over);
+}
+
+const KEY: &str = "permissions";
 
 /// The warning describes the existing policy. The modal host handles focus,
 /// cancellation and guarded confirmation in the same way as other decisions.

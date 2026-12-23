@@ -422,8 +422,38 @@ impl Window {
             .into_iter()
             .filter(|e| e.role == "button")
             .filter_map(|e| e.accessible_name)
-            .find(|n| n.starts_with("Shell") && n.contains(command))
+            .find(|n| (n.starts_with("Shell") || n.starts_with("เชลล์")) && n.contains(command))
             .unwrap();
+        self.button(&name);
+    }
+
+    /// Says yes for the whole task, in the list beside the button for once.
+    pub fn allows_all(&mut self) {
+        self.button(words::ALLOW_OTHERS);
+        self.press("menuitem", words::ALLOW_TURN);
+    }
+
+    /// Presses the last line in the list of permissions, which may have to be scrolled to.
+    fn all_commands(&mut self) {
+        self.reveal("all-commands");
+        self.press("menuitemcheckbox", words::ASKS_ALL);
+    }
+
+    pub fn reveal(&mut self, key: &'static str) {
+        self.rt.update(move |_, tx| tx.scroll_into_view(key));
+        self.settle();
+    }
+
+    /// The control that chooses the folder of a new chat, by the name of the folder it has now.
+    fn chooser(&self) -> Option<ElementInfo> {
+        self.all().into_iter().find(|e| {
+            let name = e.accessible_name.as_deref().unwrap_or_default();
+            e.role == "button" && name.ends_with(words::CHOOSE_FOLDER)
+        })
+    }
+
+    fn choose_folder(&mut self) {
+        let name = self.chooser().and_then(|e| e.accessible_name).unwrap();
         self.button(&name);
     }
 
@@ -552,57 +582,49 @@ fn a_conversation_is_shown_in_order() {
 }
 
 #[test]
-fn progress_groups_related_checks_and_preserves_the_final_answer() {
+fn what_the_model_says_stands_between_its_steps() {
     let (mut w, slot) = Window::working();
-    let began = w.now.get();
     w.says(
         slot,
         r#"{"assistant":{"text":"ขอตรวจโฟลเดอร์ก่อน"}}
          {"step":{"id":1,"state":"running","tool":"terminal","text":"ls src"}}"#,
     );
-    assert!(w.says_it("กำลังตรวจโฟลเดอร์") && !w.says_it("ใช้เวลา"));
+    assert!(w.says_it("กำลังรอเชลล์"));
     w.says(
         slot,
         r#"{"step":{"id":1,"state":"ok","output":"a.txt"}}
+        {"step":{"id":2,"state":"running","tool":"terminal","text":"pwd"}}
+        {"step":{"id":2,"state":"ok","output":"here"}}
         {"delta":{"text":"พบไฟล์แล้ว"}}
         {"usage":{}}
         {"assistant":{"text":"พบไฟล์แล้ว"}}
-        {"step":{"id":2,"state":"running","tool":"terminal","text":"cat a.txt"}}"#,
+        {"step":{"id":3,"state":"running","tool":"terminal","text":"cat a.txt"}}"#,
     );
-    assert!(w.says_it("ขอตรวจโฟลเดอร์ก่อน"));
-    assert!(!w.says_it("พบไฟล์แล้ว"));
-    w.button("กำลังรัน 2 คำสั่ง");
-    let positions = ["ขอตรวจโฟลเดอร์ก่อน", "ls src", "พบไฟล์แล้ว", "cat a.txt"].map(|v| w.place(v)[1]);
-    assert!(positions.is_sorted());
-    assert_eq!(w.texts().iter().filter(|s| s.contains("พบไฟล์แล้ว")).count(), 1);
+    let steps = |w: &Window| w.texts().iter().filter(|text| text.contains("คำสั่ง")).count();
+    assert_eq!(steps(&w), 2, "each run of steps has its own line: {:?}", w.texts());
+    w.unfold(2);
+    let positions = ["ขอตรวจโฟลเดอร์ก่อน", "ls src", "pwd", "พบไฟล์แล้ว"].map(|v| w.place(v)[1]);
+    assert!(positions.is_sorted(), "{positions:?}");
+    assert!(!w.says_it("cat a.txt"), "the other one is still folded");
     w.says(
         slot,
-        r#"{"step":{"id":2,"state":"ok","output":"hello"}}
+        r#"{"step":{"id":3,"state":"ok","output":"hello"}}
             {"delta":{"text":"สรุป"}}
             {"usage":{}}
             {"assistant":{"text":"สรุปผลเรียบร้อย"}}"#,
     );
-    assert!(w.says_it("สรุปผลเรียบร้อย") && w.says_it("พบไฟล์แล้ว"));
-    w.button(&words::commands(2));
-    assert!(w.says_it("สรุปผลเรียบร้อย") && !w.says_it("พบไฟล์แล้ว"));
-    w.now.set(began + 1463.);
     w.says(slot, DONE);
-    let label = "ใช้เวลา 24 น. 23 วิ";
-    assert!(
-        w.has_button(label) && !w.says_it("พบไฟล์แล้ว") && w.says_it("สรุปผลเรียบร้อย"),
-        "{:?}",
-        w.texts()
-    );
-    w.button(label);
-    assert!(!w.says_it("พบไฟล์แล้ว") && w.says_it("สรุปผลเรียบร้อย"));
+    for says in ["ขอตรวจโฟลเดอร์ก่อน", "ls src", "พบไฟล์แล้ว", "สรุปผลเรียบร้อย"]
+    {
+        assert_eq!(w.texts().iter().filter(|text| text.contains(says)).count(), 1, "{says}");
+    }
+    assert!(!w.says_it("hello"));
     w.unfold(2);
-    assert!(w.says_it("พบไฟล์แล้ว") && w.says_it("สรุปผลเรียบร้อย") && !w.says_it("hello"));
-    w.button(label);
-    assert!(!w.says_it("พบไฟล์แล้ว") && w.says_it("สรุปผลเรียบร้อย"));
+    assert!(!w.says_it("ls src") && w.says_it("พบไฟล์แล้ว") && w.says_it("สรุปผลเรียบร้อย"));
 }
 
 #[test]
-fn waiting_for_one_shell_command_does_not_inflate_the_count_or_repeat_updates() {
+fn waiting_for_one_shell_command_does_not_inflate_the_count() {
     let (mut w, slot) = Window::working();
     w.act(Action::SetLanguage(waja_app::language::Language::English));
     w.says(
@@ -610,36 +632,29 @@ fn waiting_for_one_shell_command_does_not_inflate_the_count_or_repeat_updates() 
         r#"{"assistant":{"text":"Checking the disk"}}
         {"step":{"id":1,"state":"running","tool":"terminal","text":"df -h /"}}
         {"step":{"id":1,"state":"ok","output":"85GiB"}}
-        {"assistant":{"text":"Next, folder sizes"}}
         {"step":{"id":2,"state":"running","tool":"terminal","text":"du -sh ~"}}
         {"step":{"id":2,"state":"open","output":"[To wait without restarting this command, call terminal with {\"session\":0} only.]"}}
-        {"assistant":{"text":"Still scanning"}}
         {"step":{"id":3,"state":"running","tool":"terminal","text":"Waiting for session 0"}}
         {"step":{"id":3,"state":"open","output":"[To wait without restarting this command, call terminal with {\"session\":0} only.]"}}
         {"step":{"id":4,"state":"running","tool":"terminal","text":"Waiting for session 0"}}"#,
     );
-    assert!(w.has_button("Running 2 commands"), "{:?}", w.texts());
-    assert!(w.says_it("Checking the disk") && !w.says_it("Still scanning"));
+    assert!(w.has_button("Ran 2 commands"), "{:?}", w.texts());
+    assert!(w.says_it("Checking the disk"));
     w.says(
         slot,
         r#"{"step":{"id":4,"state":"partial","output":"52 GiB"}}
     {"delta":{"text":"Summary"}}"#,
     );
-    let badge = w.activity_button("tools-");
-    assert!(
-        badge.contains("Ran 2 commands") && badge.contains("Partial 1"),
-        "{badge}"
-    );
-    assert!(!badge.contains("background"));
-    assert!(w.says_it("Summary") && !w.says_it("Next, folder sizes"));
-    w.button(&badge);
-    assert!(w.says_it("Next, folder sizes") && w.says_it("Still scanning"));
+    let group = w.activity_button("tools-");
+    assert_eq!(group, "Ran 2 commands");
+    assert!(w.says_it("Summary"));
+    w.button(&group);
     w.reveal_command("du -sh ~");
     assert!(w.says_it("Summary"));
 }
 
 #[test]
-fn saved_updates_group_across_waits_but_stop_at_milestones_and_followups() {
+fn saved_steps_are_grouped_between_what_was_said() {
     use serde_json::json;
     let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
     w.act(Action::SetLanguage(waja_app::language::Language::English));
@@ -647,11 +662,9 @@ fn saved_updates_group_across_waits_but_stop_at_milestones_and_followups() {
     let effects = w.did();
     let mut entries = vec![json!({"user":{"text":"Check folder sizes"}})];
     for id in 1..=8 {
-        entries.push(json!({"assistant":{"text":format!("Checking folder {id}")}}));
         entries.push(json!({"step":{"tool":"terminal","text":format!("du -sh {id}"),"state":"ok","output":"4M"}}));
     }
     entries.extend([
-        json!({"assistant":{"text":"Waiting for sizes"}}),
         json!({"step":{"tool":"terminal","text":"Waiting for session 0","state":"partial","output":"6M"}}),
         json!({"assistant":{"text":"Comparing totals"}}),
         json!({"step":{"tool":"terminal","text":"df -h /","state":"stopped","output":"cancelled"}}),
@@ -661,19 +674,17 @@ fn saved_updates_group_across_waits_but_stop_at_milestones_and_followups() {
     let history = json!({"chat":{"id":"a1","title":"One","cwd":FOLDER,"items":entries}});
     w.answer(call(&effects, "query chat a1"), Ok(&history.to_string()));
     w.settle();
-    let first = w.activity_button("tools-");
-    assert!(
-        first.contains("Ran 8 commands") && first.contains("Partial 1"),
-        "{first}"
-    );
-    assert!(w.says_it("Checking folder 1") && w.says_it("Comparing totals"));
-    assert!(!w.says_it("Checking folder 2") && !w.says_it("Waiting for sizes"));
-    assert!(w.says_it("Stopped 1") && !w.says_it("Failed 1"));
-    assert!(w.says_it("Summarize now") && w.says_it("The largest folder is 6M"));
+    assert_eq!(w.activity_button("tools-"), "Ran 8 commands", "a wait is none");
+    for says in ["Comparing totals", "Summarize now", "The largest folder is 6M"] {
+        assert!(w.says_it(says), "{says}");
+    }
+    assert!(w.has_button("Ran 1 command") && !w.says_it("df -h /"));
+    w.button("Ran 1 command");
+    assert!(w.says_it("df -h /") && w.says_it("Stopped") && !w.says_it("Failed"));
 }
 
 #[test]
-fn saved_activity_keeps_its_own_duration_and_never_hides_followups() {
+fn saved_steps_never_hide_what_was_said() {
     let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
     w.act(Action::Pick { chat: "a1".into() });
     let effects = w.did();
@@ -684,13 +695,6 @@ fn saved_activity_keeps_its_own_duration_and_never_hides_followups() {
         {"assistant":{"text":"Second result"}}]}}"#;
     w.answer(call(&effects, "query chat a1"), Ok(history));
     w.settle();
-    assert!(
-        w.has_button("รายละเอียดการทำงาน") && w.has_button("ใช้เวลา 1 น. 23 วิ"),
-        "{:?}",
-        w.texts()
-    );
-    assert!(!w.says_it("Working on one"));
-    w.button("ใช้เวลา 1 น. 23 วิ");
     for line in [
         "First task",
         "Working on one",
@@ -700,7 +704,7 @@ fn saved_activity_keeps_its_own_duration_and_never_hides_followups() {
     ] {
         assert!(w.says_it(line), "{line}");
     }
-    assert!(!w.says_it("there"));
+    assert!(!w.says_it("there") && !w.says_it("ใช้เวลา"), "{:?}", w.texts());
 }
 
 #[test]
@@ -717,26 +721,24 @@ fn steps_fold_and_open() {
     );
     w.says(slot, &answer("it runs"));
     w.says(slot, DONE);
-    assert!(!w.says_it(&words::commands(3)) && w.says_it("it runs"));
-    assert!(w.says_it(&words::steps_failed(1)) && w.says_it(&words::steps_open(1)));
-    w.button(&w.activity_button("work-"));
-    assert!(w.says_it(&words::commands(3)));
-    assert!(!w.says_it("main.rs"), "they are folded");
-    assert!(w.says_it(&words::steps_failed(1)), "that is not hidden");
-    assert!(w.says_it(&words::steps_open(1)));
-    w.unfold(3);
+    assert_eq!(w.activity_button("tools-"), "เรียกใช้ 2 คำสั่ง · เริ่มแล้ว เชลล์ 1 ตัว");
+    assert!(w.says_it("it runs") && !w.says_it("ls src"), "they are folded");
+    w.unfold(2);
     assert!(!w.says_it("main.rs") && !w.says_it("no rule"));
     w.reveal_command("ls src");
     w.reveal_command("make");
     for text in ["ls src", "main.rs\nlib.rs", "make", "no rule", "npm start"] {
         assert!(w.says_it(text), "{text}: {:?}", w.texts());
     }
-    for word in [words::STEP_DONE, words::STEP_FAILED, words::STEP_OPEN] {
+    for word in [words::STEP_FAILED, words::STEP_OPEN] {
         assert!(w.texts().iter().any(|text| text == word), "{word}");
     }
-    assert!(w.says_it(&words::took(0.11)) && w.says_it(&words::took(75.0)));
+    let told = |w: &Window, name: &str| w.has_button(name);
+    let took = [words::took(0.11), words::took(75.0)];
+    assert!(told(&w, &format!("เชลล์ ls src {} {}", words::STEP_DONE, took[0])));
+    assert!(told(&w, &format!("เชลล์ make {} {}", words::STEP_FAILED, took[1])));
     assert!(w.place("ls src")[1] < w.place("it runs")[1], "above the answer");
-    w.unfold(3);
+    w.unfold(2);
     assert!(!w.says_it("main.rs"));
 }
 
@@ -754,34 +756,20 @@ fn permission_outcomes_stay_distinct_and_the_totals_are_not_repeated() {
         {"step":{"id":4,"state":"running","tool":"terminal","text":"du -sh ."}}
         {"step":{"id":4,"state":"partial","took":2.5,"output":"4 MiB accessible"}}"#,
     );
-    for label in ["สำเร็จบางส่วน 1", "ถูกบล็อก 1", "ข้าม 1", "ไม่สำเร็จ 1"]
-    {
-        assert!(w.says_it(label), "{:?}", w.texts());
-    }
-    assert!(!w.says_it("รัน 4 คำสั่ง"));
+    assert_eq!(w.activity_button("tools-"), "เรียกใช้ 2 คำสั่ง", "two of them did not run");
     w.act(Action::SetLanguage(waja_app::language::Language::English));
     w.says(slot, &answer("Finished"));
     w.says(slot, DONE);
-    let totals = ["Partial 1", "Blocked 1", "Skipped 1", "Failed 1"];
-    let summary = w.activity_button("work-");
-    for label in totals {
-        assert!(summary.contains(label), "{summary}");
-    }
-    w.button(&summary);
     let group = w.activity_button("tools-");
-    assert!(group.contains("4 commands") && !group.contains("Ran"), "{group}");
-    for label in totals {
-        assert!(group.contains(label));
-        assert_eq!(w.texts().iter().filter(|v| *v == label).count(), 1);
-    }
+    assert_eq!(group, "Ran 2 commands");
     w.button(&group);
     for label in ["Partial", "Blocked", "Skipped", "Failed"] {
         assert_eq!(w.texts().iter().filter(|v| *v == label).count(), 1, "{:?}", w.texts());
     }
-    assert!(!w.activity_button("tools-").contains("Failed"));
     w.reveal_command("du -sh .");
     assert!(w.says_it("Partial") && w.says_it("4 MiB accessible"));
-    assert!(w.says_it(&waja_app::language::Language::English.took(2.5)));
+    let took = waja_app::language::Language::English.took(2.5);
+    assert!(w.has_button(&format!("Shell du -sh . Partial {took}")));
     w.reveal_command("du -sh ~");
     assert!(w.says_it("Outside allowed folders"));
 }
@@ -810,9 +798,16 @@ fn saved_permission_outcomes_preserve_recorded_states_and_recognize_legacy_denia
     ]}});
     w.answer(call(&effects, "query chat a1"), Ok(&history.to_string()));
     w.settle();
-    let summary = w.activity_button("work-");
-    for label in ["Partial 1", "Blocked 2", "Skipped 2", "Stopped 1", "Failed 1"] {
-        assert!(summary.contains(label), "{summary}");
+    w.button(&w.activity_button("tools-"));
+    for (label, count) in [
+        ("Partial", 1),
+        ("Blocked", 2),
+        ("Skipped", 2),
+        ("Stopped", 1),
+        ("Failed", 1),
+    ] {
+        let found = w.texts().iter().filter(|text| *text == label).count();
+        assert_eq!(found, count, "{label}: {:?}", w.texts());
     }
 }
 
@@ -826,7 +821,7 @@ fn disk_checks_show_the_shell_commands_that_ran() {
         {"step":{"id":2,"state":"running","tool":"terminal","text":"du -sh ."}}
         {"step":{"id":2,"state":"ok","output":"4 MiB"}}"#,
     );
-    assert!(w.has_button("รัน 2 คำสั่ง"));
+    assert!(w.has_button("เรียกใช้ 2 คำสั่ง"));
     w.act(Action::SetLanguage(waja_app::language::Language::English));
     w.settle();
     w.button("Ran 2 commands");
@@ -839,19 +834,19 @@ fn different_tools_are_told_side_by_side() {
     w.act(Action::SetLanguage(waja_app::language::Language::English));
     w.says(
         slot,
-        r#"{"step":{"id":1,"state":"running","tool":"read","text":"a.rs"}}
+        r#"{"step":{"id":1,"state":"running","tool":"read","text":"read a.rs"}}
         {"step":{"id":1,"state":"ok","output":"1 fn main"}}
-        {"step":{"id":2,"state":"running","tool":"edit","text":"a.rs old new"}}
+        {"step":{"id":2,"state":"running","tool":"edit","text":"edit src/a.rs"}}
         {"step":{"id":2,"state":"ok","output":"snapshot 1"}}
         {"step":{"id":3,"state":"running","tool":"terminal","text":"cargo test"}}"#,
     );
-    assert!(w.has_button("Made 1 edit · Running 1 command · Read 1 file"));
+    assert!(w.has_button("Edited a.rs · Ran 1 command · Read 1 file"));
     w.says(slot, r#"{"step":{"id":3,"state":"ok","output":"passed"}}"#);
-    assert!(w.has_button("Made 1 edit · Ran 1 command · Read 1 file"));
+    assert!(w.has_button("Edited a.rs · Ran 1 command · Read 1 file"));
 }
 
 #[test]
-fn a_step_that_went_well_says_so_only_when_it_is_open() {
+fn a_step_that_went_well_says_so_only_to_a_screen_reader() {
     let (mut w, slot) = Window::working();
     w.says(
         slot,
@@ -864,9 +859,11 @@ fn a_step_that_went_well_says_so_only_when_it_is_open() {
     let says = |w: &Window, word: &str| w.texts().iter().any(|text| text == word);
     assert!(says(&w, words::STEP_FAILED) && !says(&w, words::STEP_DONE));
     assert!(!says(&w, &words::took(3.0)) && !says(&w, &words::took(4.0)));
-    assert!(w.has_button(&format!("Shell first {}", words::STEP_DONE)), "it is told");
+    let told = format!("เชลล์ first {}", words::STEP_DONE);
+    assert!(w.has_button(&told), "it is told");
     w.reveal_command("first");
-    assert!(says(&w, words::STEP_DONE) && says(&w, &words::took(3.0)));
+    assert!(!says(&w, words::STEP_DONE) && !says(&w, &words::took(3.0)));
+    assert!(w.has_button(&format!("{told} {}", words::took(3.0))));
 }
 
 #[test]
@@ -884,10 +881,10 @@ fn a_long_command_leaves_the_name_of_its_tool_whole() {
                         &serde_json::json!({"step":{"id":1,"state":state,"output":""}}).to_string(),
                     );
                 }
-                if !w.texts().iter().any(|text| text == "Shell") {
+                if !w.texts().iter().any(|text| text == "เชลล์") {
                     w.unfold(1);
                 }
-                w.place("Shell")[2]
+                w.place("เชลล์")[2]
             };
             let (short, long) = (width("ls"), width(&"cd /a/long/folder && ".repeat(20)));
             assert!((short - long).abs() < 0.5, "{size:?} {state}: {long} of {short}");
@@ -913,11 +910,13 @@ fn a_step_tells_the_name_of_its_tool_once() {
     let group = w.activity_button("tools-");
     w.button(&group);
     let count = |w: &Window, word: &str| w.texts().iter().filter(|text| *text == word).count();
-    assert_eq!((count(&w, "write"), count(&w, "a.py")), (1, 1), "{:?}", w.texts());
-    assert_eq!(count(&w, "execute"), 1, "{:?}", w.texts());
-    assert_eq!((count(&w, "read"), count(&w, "reader.rs")), (1, 1), "{:?}", w.texts());
+    assert_eq!(count(&w, "เขียน"), 1, "{:?}", w.texts());
+    assert_eq!(count(&w, "a.py"), 2, "the group names the file too: {:?}", w.texts());
+    assert_eq!(count(&w, "write"), 0, "{:?}", w.texts());
+    assert_eq!((count(&w, "read"), count(&w, "reader.rs")), (0, 1), "{:?}", w.texts());
     assert_eq!(count(&w, "terminal --version"), 1, "a command is told as it is");
-    for name in ["write a.py", "execute", "read reader.rs", "Shell terminal --version"] {
+    for name in ["เขียน a.py", "เรียกใช้", "อ่าน reader.rs", "เชลล์ terminal --version"]
+    {
         assert!(w.has_button(&format!("{name} {}", words::STEP_FAILED)), "{name}");
     }
 }
@@ -930,16 +929,19 @@ fn a_long_message_is_folded_until_somebody_wants_to_read_it() {
         w
     };
     let long = |lines: usize| vec!["a line"; lines].join("\n");
-    assert!(!said(&long(12)).has_button("อ่านต่อ"), "that many are shown");
+    assert!(!said(&long(12)).has_button(words::READ_MORE), "that many are shown");
     let mut w = said(&long(13));
-    let height = |w: &Window| w.place(&long(13))[3];
+    let height = |w: &Window| {
+        let said = w.all().into_iter().find(|e| e.text.as_deref() == Some(&long(13)));
+        said.unwrap().visible[3]
+    };
     let folded = height(&w);
-    w.button("อ่านต่อ");
+    w.button(words::READ_MORE);
     assert!(height(&w) > 1.5 * folded, "{} and {folded}", height(&w));
-    w.button("ย่อ");
+    w.button(words::SHOW_LESS);
     assert_eq!(height(&w), folded);
     // one line can be as long
-    assert!(said("word ".repeat(400).trim()).has_button("อ่านต่อ"));
+    assert!(said("word ".repeat(400).trim()).has_button(words::READ_MORE));
 }
 
 #[test]
@@ -959,7 +961,7 @@ fn one_shell_output_folds_without_affecting_another_command() {
             .into_iter()
             .filter(|e| e.role == "button")
             .filter_map(|e| e.accessible_name)
-            .find(|name| name.starts_with("Shell") && name.contains(words::STEP_DONE))
+            .find(|name| name.starts_with("เชลล์") && name.contains(words::STEP_DONE))
             .unwrap();
         w.button(&name);
     };
@@ -977,7 +979,7 @@ fn one_shell_output_folds_without_affecting_another_command() {
 fn working_in_the_background_keeps_the_draft_and_task() {
     let (mut w, slot) = Window::working();
     w.types("ตรวจอีกครั้ง");
-    w.button("ทำงานเบื้องหลัง");
+    w.button("ย้ายไปที่พื้นหลัง");
     assert_ne!(w.shown(), slot);
     assert_eq!(w.rt.state.shell.draft(Some(slot)), "ตรวจอีกครั้ง");
     assert!(w.rt.state.shell.chat(slot).unwrap().works());
@@ -986,11 +988,11 @@ fn working_in_the_background_keeps_the_draft_and_task() {
 
 #[test]
 fn a_time_is_told_in_seconds_or_minutes() {
-    assert_eq!(words::took(0.114), "0.1 วิ");
-    assert_eq!(words::took(0.0), "0.0 วิ");
-    assert_eq!(words::took(12.4), "12 วิ");
-    assert_eq!(words::took(75.0), "1 น. 15 วิ");
-    assert_eq!(words::took(7320.0), "2 ชม. 2 น.");
+    assert_eq!(words::took(0.114), "0.1 วินาที");
+    assert_eq!(words::took(0.0), "0.0 วินาที");
+    assert_eq!(words::took(12.4), "12 วินาที");
+    assert_eq!(words::took(75.0), "1 นาที 15 วินาที");
+    assert_eq!(words::took(7320.0), "2 ชม. 2 นาที");
 }
 
 /// What a program prints is not to be trusted, and can be long.
@@ -1074,10 +1076,10 @@ fn long_answer() -> String {
 
 type Lines = [(Option<String>, [f32; 4])];
 
-/// Each line is where it was. The last ones may be gone: the button that leads to the end has their place
-/// as long as there is something to decide, so that it lies over no answer.
+/// Each line is where it was. The last ones may be gone: what is to be decided takes more room than the
+/// field.
 fn stays(now: &Lines, before: &Lines) {
-    assert!(now.len() + 3 > before.len(), "{now:?}");
+    assert!(now.len() > 5, "{now:?}");
     assert_eq!(*now, before[..now.len()], "each line is where it was");
 }
 
@@ -1498,18 +1500,12 @@ fn the_composer_has_no_instruction_or_reserved_space_below_it() {
     w.act(Action::SetLanguage(waja_app::language::Language::English));
     w.settle();
     check(&w, "Send", "Enter to send, Shift+Enter for a new line");
-
-    let (w, _) = Window::working();
-    let status = w.place(words::QUEUES);
-    let field = w.rt.find_by_role("textbox", words::MESSAGE).unwrap().rect;
-    assert!(status[1] + status[3] <= field[1]);
 }
 
 #[test]
 fn a_waiting_message_looks_different_until_it_is_read() {
     let (mut w, slot) = Window::working();
     assert!(!w.says_it(words::QUEUED));
-    assert!(w.says_it(words::QUEUES), "the field says that it will wait");
     w.types("and this");
     w.key(Key::Enter);
     w.settle();
@@ -1584,7 +1580,7 @@ fn inline_project_edit_can_be_approved_for_this_task() {
     w.says(slot,r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"python3"}}
         {"ask":{"id":4,"step":1,"tool":"terminal","args":{"command":"python3 - <<'PY'\nopen('notes.txt','w').write('ok')\nPY"},"cwd":"/home/me/Waja","reason":"project_script"}}"#);
     assert!(w.says_it(words::WHY_SCRIPT));
-    w.button(words::ALLOW_TURN);
+    w.allows_all();
     assert!(w.did().iter().any(|e| matches!(
         e,
         Effect::Send {
@@ -1602,10 +1598,10 @@ fn stopping_hides_pending_approval_controls_but_keeps_the_command_visible() {
     let (mut w, slot) = Window::working();
     w.says(slot, ASK);
     assert!(w.has_button(words::ALLOW_ONCE));
-    w.button(words::STOP);
+    w.key(Key::Escape);
     assert_eq!(brief(&w.did()), ["command stop"]);
     assert!(w.says_it("rm a") && w.says_it(words::STOPS));
-    for label in [words::ALLOW_ONCE, words::ALLOW_TURN, words::REFUSE] {
+    for label in [words::ALLOW_ONCE, words::ALLOW_OTHERS, words::REFUSE] {
         assert!(!w.has_button(label));
     }
 }
@@ -1623,12 +1619,10 @@ fn stopped_commands_keep_their_output_and_offer_to_continue() {
         r#"{"step":{"id":1,"state":"stopped","output":"12 MiB measured","took":2.5}}
            {"error":{"text":"Interrupted"}}"#,
     );
-    assert!(w.says_it("หยุดแล้ว 1") && !w.says_it(words::FAILED));
+    assert!(!w.says_it(words::FAILED));
     w.act(Action::SetLanguage(waja_app::language::Language::English));
     w.settle();
-    let group = w.activity_button("tools-");
-    assert!(group.contains("Stopped 1") && !group.contains("Ran"), "{group}");
-    w.button(&group);
+    w.unfold(1);
     w.reveal_command("du -sh .");
     assert!(w.says_it("12 MiB measured") && w.says_it("Stopped") && !w.says_it("Failed"));
     assert!(w.has_button("Continue"));
@@ -1642,7 +1636,7 @@ fn what_works_can_be_stopped() {
         slot,
         r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"make all"}}"#,
     );
-    assert!(w.says_it("รอผลจาก Shell") && !w.says_it("make all"));
+    assert!(w.says_it("กำลังรอเชลล์") && !w.says_it("make all"));
     w.unfold(1);
     assert!(w.says_it("make all"));
     w.says(slot, r#"{"waiting":{"text":"ollama cannot be reached"}}"#);
@@ -1728,9 +1722,11 @@ fn a_question_is_shown_as_on_the_island() {
     for text in [words::MAY_IT_RUN, "rm a", "~/Waja", words::WHY_CHANGE] {
         assert!(w.says_it(text), "{text}: {:?}", w.texts());
     }
-    for name in [words::ALLOW_ONCE, words::ALLOW_TURN, words::REFUSE] {
+    assert!(w.says_it(words::WAITS_APPROVAL));
+    for name in [words::ALLOW_ONCE, words::ALLOW_OTHERS, words::REFUSE] {
         assert!(w.has_button(name), "{name}");
     }
+    assert!(!w.has("textbox", words::MESSAGE), "it has the place of the field");
     w.button(words::ALLOW_ONCE);
     assert_eq!(brief(&w.did()), ["answer 4 Once"]);
     w.button(words::REFUSE);
@@ -1740,7 +1736,7 @@ fn a_question_is_shown_as_on_the_island() {
     // a secret has no button for the whole turn, and an unknown folder is told as such
     let secret = ASK.replace("change", "secret").replace("/home/me/Waja", "");
     w.says(slot, &secret);
-    assert!(!w.has_button(words::ALLOW_TURN));
+    assert!(w.has_button(words::ALLOW_ONCE) && !w.has_button(words::ALLOW_OTHERS));
     assert!(w.says_it(words::FOLDER_UNKNOWN));
 }
 
@@ -1761,22 +1757,29 @@ fn a_question_is_answered_on_purpose_or_not_at_all() {
                     let what = Incoming::Message(decode_from(line.trim()).unwrap());
                     w.on(Event::Incoming { slot, what });
                 }
+                let role = if name == words::ALLOW_TURN {
+                    w.wait(1.0);
+                    w.click("button", words::ALLOW_OTHERS);
+                    "menuitem"
+                } else {
+                    "button"
+                };
                 w.wait(if late { 1.0 } else { 0.2 });
                 match way {
                     "mouse" => {
-                        let [x, y, wide, h] = w.rt.find_by_role("button", name).unwrap().rect;
+                        let [x, y, wide, h] = w.rt.find_by_role(role, name).unwrap().rect;
                         w.rt.pointer_move(x + wide / 2.0, y + h / 2.0);
                         w.rt.pointer_down(x + wide / 2.0, y + h / 2.0);
                         w.wait(if late { 0.1 } else { 1.0 }); // when it began is what counts
                         w.rt.pointer_up(x + wide / 2.0, y + h / 2.0);
                     }
                     "key" => {
-                        w.rt.focus_by_role("button", name);
+                        w.rt.focus_by_role(role, name);
                         w.key(Key::Enter);
                     }
                     _ => {
                         let click = rune::a11y::Action::Click;
-                        let _ = w.rt.accessibility_action_by_role("button", name, click, None);
+                        let _ = w.rt.accessibility_action_by_role(role, name, click, None);
                     }
                 }
                 w.frame();
@@ -1840,26 +1843,26 @@ fn the_next_question_does_not_get_the_keyboard_of_the_last() {
 /// Nor does one that went away by itself, with the ring still on it.
 #[test]
 fn a_question_that_goes_leaves_the_keyboard_to_nobody() {
-    for button in ["once", "whole-turn", "refuse"] {
-        for goes in [4, 5] {
-            let (mut w, slot) = Window::working();
-            w.says(slot, ASK);
-            w.says(
-                slot,
-                &ASK.replace("\"id\":4", "\"id\":5").replace("\"id\":1,", "\"id\":2,"),
-            );
-            let keys: Vec<String> = w.all().into_iter().filter_map(|e| e.key).collect();
-            let mut keys = keys.into_iter().filter(|key| key.starts_with(&format!("{button}-")));
-            let key = keys.nth(goes - 4).expect("two questions");
-            w.rt.update(move |_, tx| tx.focus(key, true));
-            w.frame();
-            assert!(w.focused().contains(button));
-            w.says(slot, &format!(r#"{{"asked":{{"id":{goes},"allow":"no"}}}}"#));
-            assert_eq!(w.focused(), "", "{button} of {goes}");
-            w.key(Key::Enter);
-            w.key(Key::Text(" ".into()));
-            assert!(w.did().is_empty(), "the other one is not answered");
-        }
+    for button in [words::ALLOW_ONCE, words::ALLOW_OTHERS, words::REFUSE] {
+        let (mut w, slot) = Window::working();
+        w.says(slot, ASK);
+        w.says(
+            slot,
+            &ASK.replace("\"id\":4", "\"id\":5").replace("\"id\":1,", "\"id\":2,"),
+        );
+        assert!(w.says_it(&words::one_of(2)), "one after the other");
+        w.rt.focus_by_role("button", button);
+        w.frame();
+        w.says(slot, r#"{"asked":{"id":4,"allow":"no"}}"#);
+        assert!(!w.says_it(&words::one_of(2)) && w.has_button(button));
+        // on the card itself no key does anything
+        assert!(w.focused().contains("permission-card"), "{button}: {}", w.focused());
+        w.key(Key::Enter);
+        w.key(Key::Text(" ".into()));
+        assert!(w.did().is_empty(), "the other one is not answered");
+        // and with the last one, the field is there again
+        w.says(slot, r#"{"asked":{"id":5,"allow":"no"}}"#);
+        assert!(field_has_keys(&w), "{button}: {}", w.focused());
     }
 }
 
@@ -1953,7 +1956,8 @@ fn the_list_says_what_a_chat_does() {
     };
     let before = needs(&w);
     w.says(slot, ASK);
-    assert_eq!(needs(&w), before + 3, "in the list, on the card and above the field");
+    assert_eq!(needs(&w), before + 1, "in the list");
+    assert!(w.says_it(words::WAITS_APPROVAL), "and in the conversation");
     assert!(w.has("button", &words::needs(1)), "the menu has the number");
 }
 
@@ -2430,19 +2434,20 @@ fn the_way_to_the_terminal_says_first_that_nothing_is_asked_there() {
 #[test]
 fn a_new_chat_chooses_its_folder_until_its_first_message() {
     let mut w = Window::new(WIDE, vec![]);
-    assert!(w.says_it("~/Waja"));
-    w.button(words::CHOOSE_FOLDER);
+    let told = |w: &Window| w.chooser().unwrap().description.unwrap();
+    assert_eq!(told(&w), "~/Waja");
+    w.choose_folder();
     assert!(w.rt.file_dialog().is_some());
     w.rt.resolve_file_dialog(None).unwrap();
     w.settle();
-    assert!(w.says_it("~/Waja"), "they thought better of it");
-    w.button(words::CHOOSE_FOLDER);
+    assert_eq!(told(&w), "~/Waja", "they thought better of it");
+    w.choose_folder();
     w.rt.resolve_file_dialog(Some("/home/me/work".into())).unwrap();
     w.settle();
     assert_eq!(w.chat().cwd, "/home/me/work");
-    assert!(w.says_it("~/work"));
+    assert_eq!(told(&w), "~/work");
     // and another one
-    w.button(words::CHOOSE_FOLDER);
+    w.choose_folder();
     w.rt.resolve_file_dialog(Some("/home/me/other".into())).unwrap();
     w.settle();
     assert_eq!(w.chat().cwd, "/home/me/other");
@@ -2450,13 +2455,13 @@ fn a_new_chat_chooses_its_folder_until_its_first_message() {
     w.key(Key::Enter);
     w.settle();
     assert!(brief(&w.did()).contains(&"open new in /home/me/other".to_string()));
-    assert!(!w.has_button(words::CHOOSE_FOLDER));
+    assert!(w.chooser().is_none());
     assert!(w.texts().iter().any(|text| text == "other"), "it is still shown");
     assert!(w.has("group", "~/other"), "and the whole of it is told");
     // one that `waja` has kept has its folder, also when nothing was said there
     let mut w = Window::new(WIDE, vec![item("a1", "", FOLDER, false)]);
     w.saved("a1", &[]);
-    assert!(w.says_it(words::EMPTY_ASKS) && !w.has_button(words::CHOOSE_FOLDER));
+    assert!(w.chooser().is_none() && w.has("group", "~/Waja"));
 }
 
 #[test]
@@ -2533,6 +2538,16 @@ fn a_folder_is_not_trusted_by_an_early_press() {
 
 #[test]
 fn everything_is_reached_with_the_keyboard() {
+    reached_with_the_keyboard(false, words::MESSAGE, &[words::SEND, words::MESSAGE]);
+    reached_with_the_keyboard(
+        true,
+        words::ALLOW_ONCE,
+        &[words::REFUSE, words::ALLOW_ONCE, words::ALLOW_OTHERS],
+    );
+}
+
+/// `asks` tells whether a request is open. `last` comes after the menu of the chat.
+fn reached_with_the_keyboard(asks: bool, last: &str, more: &[&str]) {
     let items = vec![item("a1", "One", FOLDER, false), item("b2", "Two", FOLDER, false)];
     let mut w = Window::new(WIDE, items);
     let slot = w.begin("c3");
@@ -2542,8 +2557,11 @@ fn everything_is_reached_with_the_keyboard() {
            {"step":{"id":1,"state":"ok","took":1,"output":"a"}}"#,
     );
     w.says(slot, &answer("see [the site](https://example.com)"));
-    w.says(slot, ASK);
     w.types("a text");
+    if asks {
+        w.says(slot, ASK);
+    }
+    w.settle();
     // what can be pressed or typed into, by its name
     let mut wanted = BTreeSet::new();
     for e in w.all() {
@@ -2552,14 +2570,8 @@ fn everything_is_reached_with_the_keyboard() {
             wanted.insert(named(&e));
         }
     }
-    for name in [
-        words::CHAT,
-        words::SEND,
-        words::NEW_CHAT,
-        words::CHAT_MENU,
-        words::ALLOW_TURN,
-    ] {
-        assert!(wanted.contains(name), "{name}: {wanted:?}");
+    for name in [words::CHAT, words::NEW_CHAT, words::CHAT_MENU].iter().chain(more) {
+        assert!(wanted.contains(*name), "{name}: {wanted:?}");
     }
     w.rt.update(|_, tx| tx.blur());
     w.frame();
@@ -2585,7 +2597,7 @@ fn everything_is_reached_with_the_keyboard() {
         at(words::CHAT) < at(words::CHAT_MENU),
         "the menu comes first: {order:?}"
     );
-    assert!(at(words::CHAT_MENU) < at(words::ALLOW_ONCE) && at(words::ALLOW_ONCE) < at(words::MESSAGE));
+    assert!(at(words::CHAT_MENU) < at(last));
     // in the list the arrows go on
     w.rt.focus_by_role("option", "One");
     w.key(Key::Down);
@@ -2861,13 +2873,12 @@ fn a_list_that_is_told_anew_stays_where_it_was() {
 const TWO: &str = r#"{"folder":[{"path":"/home/me/Waja"},{"path":"/home/me/work/a-project"}]}"#;
 
 /// A chat with everything that takes room from the conversation.
-fn crowded(size: (f32, f32)) -> (Window, Slot) {
+fn crowded(size: (f32, f32), asks: bool) -> (Window, Slot) {
     let (mut w, slot) = Window::working();
     w.rt.set_viewport(size, 2.0);
     w.act(Action::Show { slot });
     let effects = w.did();
     w.answer(call(&effects, "query folder"), Ok(TWO));
-    w.says(slot, ASK);
     w.says(
         slot,
         &format!(r#"{{"bad":{{"text":"{}"}}}}"#, "Unknown command and more ".repeat(30)),
@@ -2875,6 +2886,9 @@ fn crowded(size: (f32, f32)) -> (Window, Slot) {
     for _ in 0..12 {
         w.types("a line");
         w.key_with(Key::Enter, shift());
+    }
+    if asks {
+        w.says(slot, ASK);
     }
     w.settle();
     (w, slot)
@@ -2884,24 +2898,23 @@ fn crowded(size: (f32, f32)) -> (Window, Slot) {
 #[test]
 fn a_question_is_in_reach_in_the_smallest_window() {
     for size in [(360.0, 480.0), (720.0, 480.0), (900.0, 480.0), (900.0, 700.0)] {
-        let (mut w, slot) = crowded(size);
         let inside = |[x, y, wide, h]: [f32; 4]| x >= 0.0 && y >= 0.0 && x + wide <= size.0 && y + h <= size.1;
-        let send = w.rt.find_by_role("button", words::SEND).unwrap();
-        assert!(
-            inside(send.rect) && send.visible == send.rect,
-            "{size:?}: {:?}",
-            send.rect
-        );
-        let [_, _, _, high] = w.rt.presented(&chat::log(slot)).unwrap().0;
-        assert!(high >= 120.0, "{size:?}: {high} points are left for the conversation");
-        for name in [words::ALLOW_ONCE, words::ALLOW_TURN, words::REFUSE] {
-            let button = w.rt.find_by_role("button", name).unwrap();
-            let id = button.key.unwrap();
-            w.rt.update(move |_, tx| tx.scroll_into_view(id));
-            w.settle();
+        let in_reach = |w: &Window, name: &str| {
             let button = w.rt.find_by_role("button", name).unwrap();
             assert_eq!(button.visible, button.rect, "{size:?}: {name}");
             assert!(inside(button.rect), "{size:?}: {name} at {:?}", button.rect);
+        };
+        let left = |w: &Window, slot| {
+            let [_, _, _, high] = w.rt.presented(&chat::log(slot)).unwrap().0;
+            assert!(high >= 120.0, "{size:?}: {high} points are left for the conversation");
+        };
+        let (w, slot) = crowded(size, false);
+        in_reach(&w, words::SEND);
+        left(&w, slot);
+        let (mut w, slot) = crowded(size, true);
+        left(&w, slot);
+        for name in [words::ALLOW_ONCE, words::ALLOW_OTHERS, words::REFUSE] {
+            in_reach(&w, name);
         }
         w.click("button", words::REFUSE);
         w.frame();
@@ -3054,9 +3067,11 @@ fn a_step_that_waits_for_permission_does_not_run() {
         w.texts()
     );
     w.button(words::ALLOW_ONCE);
+    let told = |w: &Window, word: &str| w.rt.find_by_role("button", &format!("เชลล์ rm a {word}")).is_ok();
     assert!(
-        says(&w, words::STEP_RUNS) && !says(&w, words::STEP_WAITS),
-        "now it does"
+        told(&w, words::STEP_RUNS) && !says(&w, words::STEP_WAITS),
+        "now it does: {:?}",
+        w.texts()
     );
 }
 
@@ -3069,12 +3084,23 @@ fn a_card_says_which_answer_was_given() {
     ] {
         let (mut w, slot) = Window::working();
         w.says(slot, ASK);
-        w.button(name);
+        if name == words::ALLOW_TURN {
+            w.allows_all();
+        } else {
+            w.button(name);
+        }
         assert_eq!(brief(&w.did()), [format!("answer 4 {wire}")]);
-        assert!(w.says_it(&words::answered(name)), "{:?}", w.texts());
+        let card = |w: &Window| {
+            let mut all = w.all().into_iter();
+            let card = all.find(|e| e.key.as_deref() == Some("permission-card"));
+            card.and_then(|e| e.description).expect("it is there")
+        };
+        assert_eq!(card(&w), words::answered(name));
+        let button = w.rt.find_by_role("button", words::REFUSE).unwrap();
+        assert!(button.disabled, "it takes no second answer");
         // it did not arrive, so it is asked again
         w.says(slot, r#"{"bad":{"id":4,"text":"No question 4 is open"}}"#);
-        assert!(!w.says_it(&words::answered(name)));
+        assert_eq!(card(&w), words::WHY_CHANGE);
     }
 }
 
@@ -3118,7 +3144,7 @@ fn nothing_is_kept_of_what_is_gone() {
     w.unfold(1);
     assert_eq!(
         w.rt.state.remembers(),
-        (1, 3),
+        (1, 2),
         "the unfolded steps, and the buttons of the question"
     );
     w.says(slot, r#"{"asked":{"id":4,"allow":"no"}}"#);
@@ -3145,7 +3171,7 @@ fn a_folder_that_is_chosen_too_late_changes_nothing() {
             });
             w.settle();
         }
-        w.button(words::CHOOSE_FOLDER);
+        w.choose_folder();
         w.types("go");
         w.key(Key::Enter);
         w.settle();
@@ -3175,10 +3201,10 @@ fn a_thought_has_a_line_that_opens_it() {
     w.button("กำลังคิด");
     w.settle();
     w.says(slot, &answer("Two files."));
-    assert!(w.has_button("คิดแล้ว Look at the files"), "{:?}", w.texts());
+    assert!(w.has_button("ความคิด Look at the files"), "{:?}", w.texts());
     assert!(!w.says_it("กำลังคิด"));
     w.says(slot, DONE);
-    w.button("คิดแล้ว Look at the files");
+    w.button("ความคิด Look at the files");
     w.settle();
     assert!(w.says_it("There may be") && w.says_it("Two files."));
 }
@@ -3197,11 +3223,11 @@ fn a_thought_between_steps_goes_into_their_group() {
     w.says(slot, THOUGHT);
     assert!(w.has_button("กำลังคิด Look at the files"), "the latest one stands alone");
     w.says(slot, &step(2));
-    assert!(!w.has_button("คิดแล้ว Look at the files"), "{:?}", w.texts());
+    assert!(!w.has_button("ความคิด Look at the files"), "{:?}", w.texts());
     w.unfold(2);
     w.settle();
-    assert!(w.has_button("คิดแล้ว Look at the files"), "{:?}", w.texts());
-    w.button("คิดแล้ว Look at the files");
+    assert!(w.has_button("ความคิด Look at the files"), "{:?}", w.texts());
+    w.button("ความคิด Look at the files");
     w.settle();
     assert!(w.says_it("There may be"));
 }
@@ -3219,7 +3245,9 @@ fn words_are_in_the_light_while_it_works() {
         slot,
         r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"./go"}}"#,
     );
-    assert_eq!(lights(&w), 2, "the group and the line at the end");
+    assert_eq!(lights(&w), 1, "the line at the end");
+    w.unfold(1);
+    assert_eq!(lights(&w), 2, "and the step");
     w.rt.set_system_reduced_motion(true);
     w.settle();
     assert_eq!(lights(&w), 0);
@@ -3250,9 +3278,8 @@ fn nothing_is_drawn_while_nothing_happens() {
     assert!(w.rt.wake_deadline().is_some(), "the busy indicator needs frames");
     w.rt.set_system_reduced_motion(true);
     rests(&mut w, "a chat that works with reduced motion");
-    w.rt.set_system_reduced_motion(false);
     w.says(slot, ASK);
-    rests(&mut w, "a question");
+    rests(&mut w, "a question with reduced motion");
     let (mut w, slot) = Window::working();
     w.says(slot, &answer(&long_answer()));
     w.says(slot, DONE);
@@ -3629,7 +3656,7 @@ fn dashboard_live_filter_keeps_only_the_matching_branch_and_its_delegators() {
         {"agent":{"id":5,"depth":1,"limit":32,"phase":"start","role":"นักวิจัย","task":"แยก"}}
         {"agent":{"id":5,"depth":1,"limit":32,"phase":"approval"}}"#,
     );
-    assert!(w.says_it("กำลังทำงาน 1 ตัว") && !w.says_it("long prompt"));
+    assert!(w.says_it("กำลังทำงาน 1 ตัว"));
     w.button("ดู workflow");
     w.button("ทำงาน 1");
     assert!(w.has_button("#3  นักวิจัย · จาก Waja · L1"));
@@ -3850,8 +3877,8 @@ fn composer_drop_is_reviewed_before_send_and_mode_is_local_to_chat() {
     let mut w = Window::new(WIDE, vec![]);
     w.types("วิเคราะห์");
     w.button("Build mode · ทีมเอเจนต์");
-    assert!(w.has_button("Goal mode") && w.has_button("ทีมเอเจนต์"));
-    w.button("Plan mode");
+    assert!(w.has("menuitemcheckbox", "Goal mode") && w.has("menuitem", "ทีมเอเจนต์"));
+    w.press("menuitemcheckbox", "Plan mode");
     let [x, y, width, height] = w.rt.find_by_role("textbox", words::MESSAGE).unwrap().rect;
     w.rt.drop_files(
         vec!["/tmp/ภาพ.png".into(), "/tmp/note.txt".into(), "/tmp/ภาพ.png".into()],
@@ -4043,11 +4070,11 @@ fn composer_actions_and_escape_preserve_draft() {
         let mut w = Window::new(size, vec![]);
         w.types("เก็บไว้");
         w.button("เพิ่มเครื่องมือ");
-        assert!(w.has_button("แนบรูปภาพ") && w.has_button("แนบไฟล์"));
+        assert!(w.has("menuitem", "แนบรูปภาพ") && w.has("menuitem", "แนบไฟล์"));
         w.key(Key::Escape);
-        assert!(!w.has_button("แนบไฟล์"));
+        assert!(!w.has("menuitem", "แนบไฟล์"));
         w.button("Build mode · ทีมเอเจนต์");
-        w.button("Goal mode");
+        w.press("menuitemcheckbox", "Goal mode");
         assert!(w.has_button("Goal mode · ทีมเอเจนต์"));
         assert_eq!(w.rt.state.shell.draft(None), "เก็บไว้");
         assert!(w.did().is_empty());
@@ -4217,7 +4244,7 @@ fn chat_can_enable_all_commands_once_and_restore_standard_checks() {
     let mut w = Window::new(WIDE, vec![]);
     w.types("draft");
     w.button("Auto");
-    w.press("menuitemcheckbox", words::ASKS_ALL);
+    w.all_commands();
     assert!(!w.rt.state.shell.settings().permissions.unrestricted());
     w.wait(0.5);
     w.button(words::ASKS_ALL_CONFIRM);
@@ -4225,7 +4252,7 @@ fn chat_can_enable_all_commands_once_and_restore_standard_checks() {
     w.button("Full access · ทุกสิทธิ์");
     assert!(w.rt.state.shell.settings().permissions.unrestricted());
     w.button("Full access · ทุกสิทธิ์");
-    w.press("menuitemcheckbox", words::ASKS_ALL);
+    w.all_commands();
     assert!(!w.rt.state.shell.settings().permissions.allow_all_commands);
     assert!(w.has_button("Full access"));
     assert_eq!(w.rt.state.shell.draft(None), "draft");
@@ -4347,7 +4374,6 @@ fn live_access_dialog_follows_only_the_task_that_opened_it() {
         w.says(slot, &format!(r#"{{"reply":{{"id":{id},"code":0,"output":""}}}}"#));
         assert_eq!(w.chat().active_permission(), Some((PermissionMode::Bypass, false)));
         assert!(w.has_button("Full access"));
-        assert!(w.says_it(words::QUEUES));
         assert!(!w.has_button("ยืนยัน"));
         w.button("Full access");
         assert!(w.says_it("งานนี้และข้อความใหม่ใช้ Full access"));
@@ -4362,7 +4388,6 @@ fn permission_picker_keeps_the_pending_card_in_its_original_mode() {
     w.act(Action::SetLanguage(waja_app::language::Language::English));
     w.act(Action::SetPermission(PermissionMode::Manual));
     let slot = w.begin("a1");
-    w.says(slot, ASK);
     w.types("draft");
     w.button("Manual");
     w.button("Full access");
@@ -4378,7 +4403,9 @@ fn permission_picker_keeps_the_pending_card_in_its_original_mode() {
     assert!(w.says_it("This task uses Manual · New messages use Auto"));
     assert!(w.says_it("Manual"));
     assert_eq!(w.rt.state.shell.settings().permissions.mode, PermissionMode::Auto);
+    w.says(slot, ASK);
     assert_eq!(w.chat().asks[0].answered, None);
+    assert_eq!(w.chat().active_permission(), Some((PermissionMode::Manual, false)));
     assert_eq!(w.rt.state.shell.draft(Some(slot)), "draft");
 }
 
@@ -4389,7 +4416,6 @@ fn permission_picker_separates_a_pending_full_access_task_from_the_new_auto_defa
     w.act(Action::SetLanguage(waja_app::language::Language::English));
     w.act(Action::SetPermission(PermissionMode::Bypass));
     let slot = w.begin("a1");
-    w.says(slot, ASK);
     w.did();
     w.button("Full access");
     w.button("Auto");
@@ -4401,9 +4427,10 @@ fn permission_picker_separates_a_pending_full_access_task_from_the_new_auto_defa
     w.button("Full access");
     assert!(w.says_it("Full access · This task"));
     assert!(w.says_it("Auto · New messages"));
-    assert_eq!(w.chat().asks[0].answered, None);
     assert!(matches!(&w.did()[..], [Effect::Keep(settings)] if settings.permissions.mode == PermissionMode::Auto));
     w.key(Key::Escape);
+    w.says(slot, ASK);
+    assert_eq!(w.chat().asks[0].answered, None);
     w.says(slot, r#"{"asked":{"id":4,"allow":"no"}}"#);
     w.says(slot, DONE);
     assert!(w.has_button("Auto"));
@@ -4513,7 +4540,8 @@ fn choices_are_separate_from_the_composer_and_approval() {
     let (mut w, slot) = Window::working();
     w.types("draft");
     w.says(slot, DECISION);
-    assert!(w.says_it("รอคำตอบจากคุณ"));
+    assert!(w.says_it(words::WAITS_ANSWER));
+    assert!(!w.has("textbox", words::MESSAGE), "it has the place of the field");
     assert!(w.says_it("พร้อมพิมพ์"));
     assert!(!w.has_button(words::ALLOW_ONCE));
     w.key(Key::Text("1".into()));
@@ -4534,7 +4562,7 @@ fn choices_are_separate_from_the_composer_and_approval() {
     );
     w.says(slot, r#"{"chosen":{"id":8}}"#);
     assert_eq!(w.chat().draft, "draft");
-    assert!(!w.says_it("รอคำตอบจากคุณ"));
+    assert!(!w.says_it(words::WAITS_ANSWER) && field_has_keys(&w));
 }
 
 #[test]
@@ -4569,9 +4597,8 @@ fn choices_support_one_option_free_text_and_skipping_without_a_default() {
         w.says(slot, &DECISION.replace("\"multiple\":true", "\"multiple\":false"));
         let mut expected = waja_protocol::Selection::default();
         match step {
+            // a press on the only answer sends it
             0 => {
-                w.rt.click("choice-option-1");
-                w.settle();
                 w.rt.click("choice-option-2");
                 expected.selected = vec![2];
             }
@@ -4583,8 +4610,11 @@ fn choices_support_one_option_free_text_and_skipping_without_a_default() {
             _ => expected.skip = true,
         }
         w.settle();
-        w.rt.click(if expected.skip { "choice-skip" } else { "choice-send" });
-        w.settle();
+        if expected.selected.is_empty() {
+            assert!(chosen(&mut w).is_empty());
+            w.rt.click(if expected.skip { "choice-skip" } else { "choice-send" });
+            w.settle();
+        }
         assert_eq!(chosen(&mut w), vec![expected]);
         w.says(slot, r#"{"chosen":{"id":8}}"#);
     }
@@ -4691,10 +4721,124 @@ fn choices_follow_the_chat_and_disappear_when_the_turn_stops() {
     );
     w.says(slot, r#"{"chosen":{"id":8}}"#);
     w.says(slot, DECISION);
-    w.button(words::STOP);
+    w.act(Action::Stop { slot });
     w.says(slot, DONE);
-    assert!(!w.says_it("รอคำตอบจากคุณ"));
+    assert!(!w.says_it("ส่งออกแบบไหน") && !w.says_it(words::WAITS_ANSWER));
     assert!(chosen(&mut w).is_empty());
+}
+
+fn one() -> String {
+    DECISION.replace("\"multiple\":true", "\"multiple\":false")
+}
+
+fn picks(selected: &[u64], text: &str) -> Vec<waja_protocol::Selection> {
+    vec![waja_protocol::Selection {
+        selected: selected.to_vec(),
+        text: text.into(),
+        skip: false,
+    }]
+}
+
+/// The arrows, Enter and the letters answer a question without a pointer.
+#[test]
+fn choices_are_answered_with_the_keyboard() {
+    // down to the second answer, and Enter sends it
+    let (mut w, slot) = Window::working();
+    w.types("draft");
+    w.says(slot, &one());
+    assert!(w.focused().contains("choices-"), "{}", w.focused());
+    w.key(Key::Down);
+    w.key(Key::Enter);
+    w.settle();
+    assert_eq!(chosen(&mut w), picks(&[2], ""));
+    // a letter goes to the field, and below the last answer is the field too
+    let (mut w, slot) = Window::working();
+    w.says(slot, &one());
+    w.types_anywhere("x");
+    w.types_anywhere("y");
+    assert!(w.focused().contains("choice-input"), "{}", w.focused());
+    w.key(Key::Up);
+    assert!(w.focused().contains("choices-"), "{}", w.focused());
+    w.key(Key::Down);
+    w.key(Key::Enter);
+    w.settle();
+    assert_eq!(chosen(&mut w), picks(&[], "xy"));
+    // with many, Space picks and Enter sends
+    let (mut w, slot) = Window::working();
+    w.says(slot, DECISION);
+    w.key(Key::Text(" ".into()));
+    w.key(Key::End);
+    w.key(Key::Text(" ".into()));
+    assert!(chosen(&mut w).is_empty());
+    w.key(Key::Enter);
+    assert_eq!(chosen(&mut w), picks(&[1, 3], ""));
+    // Escape skips it, and does not stop the work
+    let (mut w, slot) = Window::working();
+    w.says(slot, &one());
+    w.key(Key::Escape);
+    let skipped = waja_protocol::Selection {
+        skip: true,
+        ..Default::default()
+    };
+    assert_eq!(chosen(&mut w), vec![skipped]);
+}
+
+/// What was typed for the chat may still be under way when a question comes.
+#[test]
+fn a_choice_that_has_just_come_takes_no_key() {
+    let (mut w, slot) = Window::working();
+    w.types("draft");
+    let what = Incoming::Message(decode_from(&one()).unwrap());
+    w.on(Event::Incoming { slot, what });
+    w.wait(0.1);
+    w.key(Key::Enter);
+    w.key(Key::Text("1".into()));
+    w.wait(0.4);
+    assert!(chosen(&mut w).is_empty());
+    w.wait(0.5);
+    w.key(Key::Text("1".into()));
+    w.settle();
+    assert_eq!(chosen(&mut w), picks(&[1], ""));
+}
+
+/// A single answer is seen before it goes out, and typing takes it back.
+#[test]
+fn a_single_choice_can_be_taken_back_at_once() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &one());
+    w.rt.click("choice-option-1");
+    w.frame();
+    assert!(chosen(&mut w).is_empty());
+    w.rt.click("choice-input");
+    w.settle();
+    assert!(chosen(&mut w).is_empty());
+    w.types_anywhere("else");
+    w.key(Key::Enter);
+    assert_eq!(chosen(&mut w), picks(&[], "else"));
+}
+
+#[test]
+fn a_question_can_be_folded_and_says_what_is_missing() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, DECISION);
+    w.rt.click("choice-send");
+    w.settle();
+    assert!(w.has("alert", words::ANSWER_FIRST) || w.says_it(words::ANSWER_FIRST));
+    assert!(chosen(&mut w).is_empty());
+    // the button that folds comes with the pointer
+    let [x, y, _, h] = w.place("ส่งออกแบบไหน");
+    w.rt.pointer_move(x + 4.0, y + h / 2.0);
+    w.settle();
+    w.button(words::FOLD_QUESTION);
+    assert!(w.says_it("ส่งออกแบบไหน") && !w.says_it("CSV"));
+    w.button(words::UNFOLD_QUESTION);
+    assert!(w.says_it("CSV") && !w.has_button(words::UNFOLD_QUESTION));
+    w.rt.click("choice-option-2");
+    w.settle();
+    assert!(!w.says_it(words::ANSWER_FIRST));
+    w.rt.click("choice-send");
+    w.settle();
+    assert_eq!(chosen(&mut w), picks(&[2], ""));
 }
 
 #[test]
@@ -4730,7 +4874,7 @@ fn manual_compaction_preserves_the_draft() {
     w.types("เก็บร่าง");
     w.button("เพิ่มเครื่องมือ");
     assert!(!w.has_button("เพิ่มเกณฑ์การย่อบริบท"));
-    w.button("ย่อบริบท");
+    w.press("menuitem", "ย่อบริบท");
     assert!(w.did().iter().any(|e| matches!(
         e,
         Effect::Send {
@@ -4762,7 +4906,7 @@ fn manual_compaction_preserves_the_draft() {
 fn compaction_status_is_replaced_and_stays_in_the_chat() {
     let (mut w, slot) = Window::working();
     w.says(slot, r#"{"compaction":{"state":"running"}}"#);
-    assert!(w.says_it("กำลังย่อบริบท · อาจใช้เวลาสักครู่"));
+    assert!(w.says_it("กำลังย่อบริบท"));
     assert!(!w.says_it("ย่อบริบทอัตโนมัติแล้ว"));
     w.says(
         slot,
@@ -5253,7 +5397,7 @@ fn folding_sidebar_with_native_browser_keeps_composer_above_window_bottom() {
 }
 
 #[test]
-fn google_search_can_start_before_the_answer_and_keeps_the_last_browser_action_visible() {
+fn google_search_can_start_before_the_answer_and_shows_what_it_did() {
     let (mut w, slot) = browser_chat("เปิด Google ค้นหา NASA Mars Facts");
     assert_eq!(*w.replies.borrow(), ["web https://www.google.com/"]);
     w.says(
@@ -5271,9 +5415,9 @@ fn google_search_can_start_before_the_answer_and_keeps_the_last_browser_action_v
         r#"{"step":{"id":1,"state":"running","tool":"browser","text":"อ่านผลค้นหา"}}
     {"step":{"id":1,"state":"ok","output":"NASA"}}"#,
     );
-    assert!(w.says_it("เบราว์เซอร์ · อ่านผลค้นหา"), "{:?}", w.texts());
     w.says(slot, &answer("จบการค้นหา"));
-    assert!(!w.says_it("เบราว์เซอร์ · อ่านผลค้นหา"));
+    w.button("ใช้ เบราว์เซอร์");
+    assert!(w.says_it("อ่านผลค้นหา"), "{:?}", w.texts());
 }
 
 #[test]

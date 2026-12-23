@@ -6,7 +6,7 @@ use rune_kit::ScrollBar;
 
 use super::parts::{self, icons, lines};
 use super::window::Screen;
-use super::{side_room, talk};
+use super::{dock, side_room};
 use crate::card;
 use crate::chat::{Ask, Chat};
 use crate::look::{self, Look};
@@ -16,7 +16,10 @@ use crate::words;
 /// The page itself. It takes the keyboard from a button that goes away.
 pub const PAGE: &str = "needs";
 
-pub fn page(s: &Screen, look: &Look, width: f32) -> El {
+/// How wide a request gets: as wide as in its chat.
+const PROMPT: f32 = 720.0;
+
+pub fn page(s: &Screen, look: &Look, (width, high): (f32, f32)) -> El {
     let lang = look.window.lang;
     let on = &look.window;
     let asked = card::asked(&s.shell);
@@ -43,7 +46,9 @@ pub fn page(s: &Screen, look: &Look, width: f32) -> El {
         count => lang.waits_means(count),
     };
     let nothing = (count == 0).then(|| text(lang.text(words::NOTHING_WAITS)).font(look::HEAD).color(on.ink));
-    let asks = asked.into_iter().filter_map(|(chat, ask)| question(s, look, chat, ask));
+    let asks = asked
+        .into_iter()
+        .filter_map(|(chat, ask)| question(s, look, chat, ask, high));
     let all = col()
         .w_full()
         .px(side_room(width))
@@ -79,7 +84,7 @@ pub fn page(s: &Screen, look: &Look, width: f32) -> El {
 }
 
 /// A question below the name of its chat, which leads there.
-fn question(s: &Screen, look: &Look, chat: &Chat, ask: &Ask) -> Option<El> {
+fn question(s: &Screen, look: &Look, chat: &Chat, ask: &Ask, high: f32) -> Option<El> {
     let on = &look.window;
     let question = card::question(s.shell.settings().language, chat, ask.id, &s.home, false)?;
     Some(
@@ -89,7 +94,7 @@ fn question(s: &Screen, look: &Look, chat: &Chat, ask: &Ask) -> Option<El> {
             .items_start()
             .gap(4.)
             .child(chat_link(on, chat))
-            .child(talk::asks(s, look, &question)),
+            .child(dock::permission(s, look, &question, 1, high, Some(&s.view)).max_w(PROMPT)),
     )
 }
 

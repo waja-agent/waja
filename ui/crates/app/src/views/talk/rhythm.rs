@@ -4,24 +4,33 @@
 //!
 //! Adapted from the timeline of opencode's desktop app (MIT, Copyright (c) 2026 Anomaly).
 
-/// Between two of the same kind.
+/// Between two pieces of an answer, and between messages of the user that do not belong together.
 const S: f32 = 16.0;
-/// Between the words of an answer and what was done.
+/// Between the words of an answer and what was done, and between two lines about that.
 const M: f32 = 20.0;
 /// Around what the user said, and around what happened to the chat itself.
-const L: f32 = 32.0;
+pub(super) const L: f32 = 32.0;
+/// Between messages of the user that came one after the other.
+const JOINED: f32 = 4.0;
 
 /// How far the letters stand from the edge of their row: in a line of an answer, and in a line that
 /// can be pressed, which is 28 points high.
-const IN_WORDS: f32 = 2.5;
+const IN_WORDS: f32 = 2.7;
 const IN_LINE: f32 = 6.0;
+
+/// The buttons below an answer, how high they are and how far below its words.
+pub(super) const FOOT: f32 = 20.0;
+const TO_FOOT: f32 = 8.0;
+/// The same from the edge of the words' row.
+pub(super) const ABOVE_FOOT: f32 = TO_FOOT - IN_WORDS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
-    /// What the user said, in its bubble.
-    User,
-    /// An answer, and whether the line about its use is below it.
-    Words { used: bool },
+    /// What the user said, in its bubble. The last one of some that are `joined` has room for its
+    /// buttons below it, which is all the room there is to the next row.
+    User { joined: bool, foot: bool },
+    /// An answer, and whether its buttons are below it.
+    Words { foot: bool },
     /// A line about what was done.
     Line,
     /// A line inside an open group. The thread at its side goes on to the next one.
@@ -35,15 +44,16 @@ pub(super) enum Kind {
 impl Kind {
     fn above(self) -> f32 {
         match self {
-            Kind::User | Kind::Card => 0.0,
-            Kind::Words { .. } | Kind::Event => IN_WORDS,
-            Kind::Line | Kind::Inside => IN_LINE,
+            Kind::User { .. } | Kind::Card => 0.0,
+            Kind::Words { .. } => IN_WORDS,
+            Kind::Line | Kind::Inside | Kind::Event => IN_LINE,
         }
     }
 
     fn below(self) -> f32 {
         match self {
-            Kind::Words { used: true } => IN_LINE,
+            Kind::User { foot: true, .. } => L,
+            Kind::Words { foot: true } => TO_FOOT + FOOT,
             _ => self.above(),
         }
     }
@@ -54,12 +64,13 @@ impl Kind {
 pub(super) fn gap(before: Option<Kind>, row: Kind, opened: bool) -> f32 {
     let Some(before) = before else { return 0.0 };
     let words = |kind| matches!(kind, Kind::Words { .. });
-    let line = |kind| matches!(kind, Kind::Line | Kind::Inside);
     let room = match (before, row) {
         (Kind::Inside, Kind::Inside) => return 0.0,
         (Kind::Line, Kind::Inside) if opened => return 0.0,
-        (Kind::User | Kind::Event, _) | (_, Kind::User | Kind::Event) => L,
-        (a, b) if words(a) && words(b) || line(a) && line(b) => S,
+        (Kind::User { .. }, Kind::User { joined: true, .. }) => JOINED,
+        (Kind::User { .. }, Kind::User { .. }) => S,
+        (Kind::User { .. } | Kind::Event, _) | (_, Kind::User { .. } | Kind::Event) => L,
+        (a, b) if words(a) && words(b) => S,
         _ => M,
     };
     (room - before.below() - row.above()).max(0.0)
@@ -69,14 +80,19 @@ pub(super) fn gap(before: Option<Kind>, row: Kind, opened: bool) -> f32 {
 mod tests {
     use super::*;
 
+    const USER: Kind = Kind::User {
+        joined: false,
+        foot: false,
+    };
+    const WORDS: Kind = Kind::Words { foot: false };
+
     #[test]
     fn the_room_is_measured_between_what_is_seen() {
-        let words = Kind::Words { used: false };
-        assert_eq!(gap(None, Kind::User, false), 0.0, "the first row has none");
-        assert_eq!(gap(Some(Kind::User), Kind::Line, false) + IN_LINE, L);
-        assert_eq!(gap(Some(words), Kind::Line, false) + IN_WORDS + IN_LINE, M);
-        assert_eq!(gap(Some(Kind::Line), Kind::Line, false) + 2.0 * IN_LINE, S);
-        assert_eq!(gap(Some(words), words, false) + 2.0 * IN_WORDS, S);
+        assert_eq!(gap(None, USER, false), 0.0, "the first row has none");
+        assert_eq!(gap(Some(USER), Kind::Line, false) + IN_LINE, L);
+        assert_eq!(gap(Some(WORDS), Kind::Line, false) + IN_WORDS + IN_LINE, M);
+        assert_eq!(gap(Some(Kind::Line), Kind::Line, false) + 2.0 * IN_LINE, M);
+        assert_eq!(gap(Some(WORDS), WORDS, false) + 2.0 * IN_WORDS, S);
     }
 
     #[test]
@@ -86,8 +102,23 @@ mod tests {
     }
 
     #[test]
-    fn the_line_about_the_use_is_part_of_its_answer() {
-        let used = gap(Some(Kind::Words { used: true }), Kind::User, false);
-        assert_eq!(used + IN_LINE, L);
+    fn messages_that_follow_each_other_stand_close() {
+        let joined = Kind::User {
+            joined: true,
+            foot: true,
+        };
+        assert_eq!(gap(Some(USER), joined, false), JOINED);
+        assert_eq!(gap(Some(USER), USER, false), S);
+    }
+
+    #[test]
+    fn buttons_take_none_of_the_room_below_them() {
+        let said = Kind::User {
+            joined: false,
+            foot: true,
+        };
+        assert_eq!(gap(Some(said), WORDS, false), 0.0);
+        let answered = gap(Some(Kind::Words { foot: true }), USER, false);
+        assert_eq!(answered + FOOT + TO_FOOT, L);
     }
 }

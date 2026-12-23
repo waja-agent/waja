@@ -6,11 +6,13 @@
 use rune::{El, col, memo, row};
 
 use super::activity::arrow;
-use super::{Chat, Ground, Item, Screen, inside, look, parts, said, shallow, shimmer, small};
+use super::{Chat, Ground, Item, Screen, inside, look, parts, said, shallow, shimmer, thread};
 use crate::words;
 
 /// From so many seconds on the line tells how long it took, also while it is folded.
 const LONG: f64 = 10.0;
+/// The room between the parts of the line.
+const BESIDE: f32 = 6.0;
 /// The most characters of a heading.
 const HEADING: usize = 120;
 
@@ -35,12 +37,12 @@ fn heading(thought: &str) -> Option<String> {
     Some(parts::honest(&words.chars().take(HEADING).collect::<String>()))
 }
 
-/// How a thought is drawn: as an `inner` one, which belongs to an open group of steps, how `wide` the
+/// How a thought is drawn: in which open group of steps it stands (`inner`), if in one, how `wide` the
 /// conversation is, how `deep` lists may lie in it, whether no pointer can rest on anything (`touch`),
 /// and whether nothing may move (`still`).
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct How {
-    pub inner: bool,
+    pub inner: Option<u64>,
     pub wide: f32,
     pub deep: usize,
     pub touch: bool,
@@ -52,7 +54,8 @@ pub(super) fn thought(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: us
     let Item::Thought { text, live, took } = chat.items.get(index)? else {
         return None;
     };
-    let id = (chat.slot, chat.items.number(index));
+    let number = chat.items.number(index);
+    let id = (chat.slot, number);
     let live = *live && chat.works();
     let open = s.open_steps.contains(&id);
     let native = s.studio.embedded;
@@ -72,21 +75,24 @@ pub(super) fn thought(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: us
         let told = [Some(word), about.as_deref(), took.as_deref()];
         let told = told.into_iter().flatten().collect::<Vec<&str>>().join(" ");
         let word = if live {
-            shimmer::words(on, word.into(), look::SMALL, how.wide, how.still)
+            shimmer::words(on, word.into(), look::UI, how.wide, how.still)
         } else {
-            small(word, on.mute)
+            parts::line(word, on.mute)
         };
-        let took = took.map(|took| if open { took } else { format!("· {took}") });
+        let took = took.map(|took| match open {
+            true => parts::line(took, on.mute),
+            false => parts::line(format!("· {took}"), on.faint),
+        });
+        let about = about.map(|about| parts::line(about, on.mute).shrink().min_w(0.0).truncate_fade());
         let head = row()
             .max_w_full()
-            .min_h(28.)
+            .h(28.)
             .role("button")
             .label(told)
             .expanded(open)
             .focusable(true)
             .hover_group()
-            .radius(look::radius::CONTROL)
-            .gap(5.)
+            .radius(look::radius::SMALL)
             .items_center()
             .on_press(move |s: &mut Screen| {
                 if !s.open_steps.remove(&id) {
@@ -94,16 +100,21 @@ pub(super) fn thought(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: us
                 }
             })
             .child(word)
-            .children(about.map(|about| small(about, on.mute).shrink().truncate()))
-            .children(took.map(|took| small(took, on.faint)))
-            .child(arrow(on, open, how.touch));
+            .children(about.map(|about| about.ml(BESIDE)))
+            .children(took.map(|took| took.ml(BESIDE)))
+            .child(arrow(on, open, how.touch).ml(BESIDE));
         let body = open.then(|| said(&shallow(text, how.deep), live, native, &on.thought()));
-        if how.inner {
-            let body = body.map(|body| body.pb(8.));
-            return inside(on, col().w_full().items_start().child(head).children(body));
+        if let Some(group) = how.inner {
+            let body = body.map(|body| body.pt(8.).pb(6.));
+            return inside(on, group, col().w_full().items_start().child(head).children(body));
         }
-        let body = body.map(|body| inside(on, body.py(4.)).pb(8.));
-        col().w_full().items_start().child(head).children(body)
+        // the thread at its side begins below the line, and ends with the words
+        let body = body.map(|body| {
+            let body = inside(on, number, body).pt(4.);
+            col().w_full().pb(6.).child(body)
+        });
+        let whole = col().w_full().items_start().child(head).children(body);
+        whole.hover_group_shared(thread(number))
     });
     Some(line)
 }

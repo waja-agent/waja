@@ -19,7 +19,8 @@ const SEEDS: u64 = 16;
 /// How long the page that was there before may still be seen a little, so that a press does not count yet.
 const FADES: f64 = 0.25;
 
-const ANSWERS: [&str; 3] = [words::ALLOW_ONCE, words::ALLOW_TURN, words::REFUSE];
+/// The answers that are seen at once. The one for the whole task lies in a list beside them.
+const ANSWERS: [&str; 2] = [words::ALLOW_ONCE, words::REFUSE];
 
 fn ask(id: u64, command: &str) -> String {
     format!(
@@ -225,33 +226,31 @@ fn visible(w: &Window, role: &str, name: &str) -> Option<[f32; 4]> {
 
 const PAUSES: [f64; 2] = [0.1, 0.3];
 
-/// Both buttons of the dialog, wherever one of them lies over an answer.
+/// The button of a dialog that lies over an answer: on the page of what waits, as the card of a chat is
+/// far below.
 #[test]
 fn a_double_click_on_a_dialog_answers_nothing_below_it() {
     let mut tried = 0;
-    for (width, height) in (480..=780)
-        .step_by(20)
-        .flat_map(|h| [(900.0, h as f32), (360.0, h as f32)])
-    {
-        let (mut w, _) = asked((width, height));
-        let below = places(&w);
-        let opens = |w: &mut Window| {
-            w.button(words::CHAT_MENU);
+    for height in (400..=500).step_by(10) {
+        for pause in PAUSES {
+            let (mut w, _) = asked((820.0, height as f32));
+            w.act(Action::Page(Page::Needs));
+            w.settle();
+            let below = places(&w);
+            let [x, y, wide, h] = visible(&w, "option", "Other 0").expect("it is in the list");
+            w.rt.secondary_down(x + wide / 2.0, y + h / 2.0);
+            w.rt.secondary_up(x + wide / 2.0, y + h / 2.0);
+            w.settle();
             w.press("menuitem", words::DELETE);
-            visible(w, "button", words::CANCEL).expect("it can be pressed")
-        };
-        let cancel = opens(&mut w);
-        w.key(Key::Escape);
-        w.settle();
-        for at in below.into_iter().filter_map(|place| shared(place, cancel)) {
-            for pause in PAUSES {
-                tried += 1;
-                opens(&mut w);
-                double_click_at(&mut w, at, pause);
-                w.settle();
-                assert!(answers(&mut w).is_empty(), "{width} x {height}, {pause}");
-                assert!(!w.says_it(words::DELETE_MEANS));
-            }
+            let button = visible(&w, "button", words::DELETE).expect("it can be pressed");
+            let Some(at) = below.into_iter().find_map(|place| shared(place, button)) else {
+                continue;
+            };
+            tried += 1;
+            double_click_at(&mut w, at, pause);
+            w.settle();
+            assert!(answers(&mut w).is_empty(), "{height}, {pause}");
+            assert!(!w.says_it(words::DELETE_MEANS));
         }
     }
     assert!(tried >= 8, "{tried}");
@@ -282,7 +281,7 @@ fn a_double_click_on_a_waiting_chat_answers_nothing() {
     let mut tried = 0;
     for height in (480..=780).step_by(150) {
         // Sample adjacent rows too. Smaller type changes where a row overlaps an answer.
-        for n in 1..=7 {
+        for n in 1..=10 {
             let (mut w, _) = asked_below((360.0, height as f32), n);
             let below = places(&w);
             // from the chat itself, and from another one
@@ -409,29 +408,23 @@ fn no_press_while_it_moves(size: (f32, f32), moves: fn(&mut Window, u64)) {
 
 #[test]
 fn a_question_that_glides_takes_no_press() {
-    // the field grows, and what stands above it goes up
-    no_press_while_it_moves((900.0, 700.0), |w, _| {
-        w.rt.click("message");
-        w.rt.key(KeyEvent {
-            key: Key::Enter,
-            mods: Mods {
-                shift: true,
-                ..Mods::default()
-            },
-        });
+    // the one above it has its answer, and it goes up to that place
+    no_press_while_it_moves((900.0, 700.0), |w, slot| {
+        tells(w, slot, &ask(5, "rm b"));
+        w.act(Action::Page(Page::Needs));
+        w.settle();
+        tells(w, slot, r#"{"asked":{"id":4,"allow":"no"}}"#);
     });
     // a note comes up below it
     no_press_while_it_moves((900.0, 700.0), |w, slot| {
         tells(w, slot, r#"{"bad":{"text":"Unknown command"}}"#);
     });
     no_press_while_it_moves((900.0, 700.0), |w, _| w.rt.set_viewport((900.0, 640.0), 2.0));
-    no_press_while_it_moves((900.0, 500.0), |w, _| {
+    no_press_while_it_moves((900.0, 300.0), |w, _| {
+        w.act(Action::Page(Page::Needs));
+        w.settle();
         w.rt.pointer_move(600.0, 200.0);
         w.rt.wheel(600.0, 200.0, 2.0);
-    });
-    // and a step that came late above it
-    no_press_while_it_moves((900.0, 500.0), |w, slot| {
-        tells(w, slot, r#"{"assistant":{"text":"one\n\ntwo\n\nthree"}}"#);
     });
 }
 
@@ -454,18 +447,13 @@ fn a_click_that_closes_a_menu_answers_nothing() {
     }
 }
 
-/// The field can give way to a button that stood behind it all the time.
+/// A higher window shows a button that stood below its end all the time.
 #[test]
 fn a_button_that_comes_into_sight_takes_no_press_at_once() {
     for by in [0.2, 0.5] {
-        let (mut w, slot) = asked((900.0, 700.0));
-        // The composer changes height too. Scroll slightly further than the log will grow.
-        let log = waja_app::views::chat::log(slot);
-        let tall = w.rt.presented(&log).unwrap().0[3];
-        w.rt.set_viewport((900.0, 480.0), 2.0);
+        let (mut w, _) = asked((900.0, 250.0));
+        w.act(Action::Page(Page::Needs));
         w.settle();
-        let short = w.rt.presented(&log).unwrap().0[3];
-        w.wheel(tall - short + 10.0);
         let hidden = middle(&w, "button", words::ALLOW_ONCE);
         assert!(hidden.is_none(), "it lies below what is seen: {hidden:?}");
         w.rt.set_viewport((900.0, 700.0), 2.0);
@@ -477,6 +465,28 @@ fn a_button_that_comes_into_sight_takes_no_press_at_once() {
         w.frame();
         assert_eq!(answers(&mut w).len(), usize::from(by > 0.4), "after {by}");
     }
+}
+
+/// The answer for the whole task is in a list beside the other one. It takes no press of the hand that
+/// has just opened the list, and one that is meant.
+#[test]
+fn the_wider_answer_takes_no_press_at_once() {
+    for (by, takes) in [(0.05, false), (0.3, false), (0.8, true)] {
+        let (mut w, _) = asked((900.0, 700.0));
+        w.click("button", words::ALLOW_OTHERS);
+        w.wait(by);
+        let at = middle(&w, "menuitem", words::ALLOW_TURN).expect("it is in the list");
+        click_at(&mut w, at);
+        w.frame();
+        let wanted: &[&str] = if takes { &["answer 4 Turn"] } else { &[] };
+        assert_eq!(answers(&mut w), wanted, "after {by}");
+    }
+    // two presses of Enter: the first one opens the list
+    let (mut w, _) = asked((900.0, 700.0));
+    w.rt.focus_by_role("button", words::ALLOW_OTHERS);
+    w.key(Key::Enter);
+    w.key(Key::Enter);
+    assert!(w.has("menuitem", words::ALLOW_TURN) && answers(&mut w).is_empty());
 }
 
 /// A menu goes with the page that it belongs to, and covers nothing any more.
@@ -491,6 +501,18 @@ fn a_menu_that_is_gone_covers_nothing() {
     w.act(Action::Page(Page::Chat));
     w.settle();
     assert!(!w.has("menuitem", words::DELETE), "nor does it come back with the page");
+}
+
+/// Nor does the menu of a list that has gone, as there is no room for the list any more.
+#[test]
+fn a_menu_goes_with_its_list_when_the_window_gets_narrow() {
+    let (mut w, _) = asked((900.0, 700.0));
+    w.button("ตัวเลือกโปรเจกต์");
+    w.rt.set_viewport((560.0, 700.0), 2.0);
+    w.settle();
+    w.wait(1.0);
+    w.button(words::REFUSE);
+    assert_eq!(answers(&mut w), ["answer 4 No"]);
 }
 
 /// An answer can come above the question for trust, and that stays where it is.

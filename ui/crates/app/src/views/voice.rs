@@ -299,31 +299,24 @@ pub(super) fn recording(s: &Screen, on: &Ground, meter: &Meter, compact: bool, w
         .color(on.mute)
         .font(look::TEXT)
         .wrap_anywhere();
-    let cancel = parts::button(on, Kind::Plain, lang.text("ยกเลิก"))
-        .small()
-        .round(&parts::icons::CLOSE)
-        .on_press(|s: &mut Screen| s.control(Control::Cancel))
-        .build();
-    let send = parts::button(on, Kind::First, lang.text("หยุดและส่ง"))
-        .small()
-        .round(&parts::icons::SEND)
-        .off(meter.finishing)
-        .on_press(|s: &mut Screen| s.control(Control::Finish))
-        .build()
-        .radius(7.);
+    let cancel = super::composer::round(on, false, &parts::icons::CLOSE)
+        .label(lang.text("ยกเลิก"))
+        .on_press(|s: &mut Screen| s.control(Control::Cancel));
+    let send = parts::plate(on, !meter.finishing, lang.text("หยุดและส่ง"), &parts::icons::SEND)
+        .on_press(|s: &mut Screen| s.control(Control::Finish));
     let mut field = col()
         .w_full()
-        .px(10.)
-        .py(7.)
+        .padding(8.)
         .gap(5.)
-        .radius(11.)
-        .fill(on.paper)
-        .border(1., on.edge);
+        .radius(look::radius::ROW)
+        .fill(on.paper);
     let mut bar = row().w_full().items_center().gap(6.).child(super::composer::add(s, on));
     if compact {
         bar = bar.child(transcript.grow(1.).w(0.));
     } else {
-        field = field.child(transcript.w_full().px(6.).pt(3.));
+        // as high as the field for a message
+        let words = transcript.w_full().px(8.).pt(8.);
+        field = field.min_h(super::chat::LEAST).justify_between().child(words);
     }
     let bars = if compact { 5 } else { meter.bars.len() };
     let wave = row().key("voice-wave").h(28.).items_center().a11y_hidden().children(
@@ -345,22 +338,17 @@ pub(super) fn recording(s: &Screen, on: &Ground, meter: &Meter, compact: bool, w
 }
 
 pub fn start(s: &Screen, on: &Ground) -> El {
-    let lang = on.lang;
-    parts::button(
-        on,
-        Kind::Plain,
-        if s.voice.review() {
-            lang.text("ตรวจข้อความ")
-        } else {
-            lang.text("พูด")
-        },
-    )
-    .ghost()
-    .round(&parts::icons::MIC)
-    .on_press(|s: &mut Screen| s.control(Control::Listen))
-    .build()
-    .fill(on.paper)
-    .key("voice")
+    let name = on.lang.text(if s.voice.review() {
+        "ตรวจข้อความ"
+    } else {
+        "พูด"
+    });
+    super::composer::round(on, false, &parts::icons::MIC)
+        .key("voice")
+        .label(name)
+        .help(name)
+        .help_above()
+        .on_press(|s: &mut Screen| s.control(Control::Listen))
 }
 fn button(on: &Ground, name: impl Into<String>, action: Control) -> El {
     parts::button(on, Kind::Plain, name)

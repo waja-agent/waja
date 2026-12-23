@@ -1,8 +1,12 @@
-//! Activity stays in transcript order. A disclosure never replaces the underlying
-//! command or its output, and a status comes from tool events, not model prose.
-use super::label::{self, Label};
-use super::{Chat, El, Ground, Item, Screen, Slot, StepState, el, look, parts, row, shimmer, small, waits};
-use crate::{chat::Items, words};
+//! The line that opens and folds a group of steps. A disclosure never replaces the underlying command or
+//! its output.
+//!
+//! Adapted from the activity of opencode's desktop app (MIT, Copyright (c) 2026 Anomaly).
+
+use std::ops::Range;
+
+use super::{Chat, El, Ground, Item, Screen, el, label, look, parts, row};
+use crate::chat::Items;
 
 // A terminal can return control to the model many times during one command.
 // Only recognise the terminal's own titles and trailers. This affects the
@@ -21,175 +25,63 @@ pub(super) fn foreground(output: &str) -> bool {
     })
 }
 
-/// Leave the introduction and final answer in the chat. Fold an update only
-/// once another tool actually follows it, never while an answer is streaming.
-/// On long jobs let the next real update after a batch stand on its own.
-pub(super) fn group_end(items: &Items, start: usize, limit: usize) -> usize {
-    const BATCH: usize = 8;
-    let mut n = start;
-    let mut commands = 0;
-    while n < limit {
-        if n != start && items.activity(items.number(n)).is_some() {
-            break;
-        }
-        match &items[n] {
-            Item::Step { .. } => commands += usize::from(!poll(&items[n])),
-            Item::Thought { .. } | Item::Assistant { whole: true, .. } if leads(items, n, limit, commands >= BATCH) => {
-            }
-            _ => break,
-        }
-        n += 1;
-    }
-    n
+/// Work that another agent does. It stands by itself, and never in a group.
+pub(super) fn is_agent(item: &Item) -> bool {
+    matches!(item, Item::Step { tool, .. } if tool == "delegate" || tool == "delegate_many")
 }
 
-/// Whether what stands at `n`, a thought or an update, leads to another step of the group. A thought
-/// belongs to what follows it: to a step, or to the update before one.
-fn leads(items: &Items, n: usize, limit: usize, full: bool) -> bool {
-    let after = |n: usize| (n..limit).find(|n| !matches!(items[*n], Item::Thought { .. }));
-    let alone = |n: usize| items.activity(items.number(n)).is_some();
-    let Some(said) = after(n) else { return false };
-    if (n + 1..=said).any(alone) {
-        return false;
+/// The steps from `start` on that stand together, with the thoughts between them. What the model says
+/// ends a group. The thoughts that a turn ends on while it `works` stand by themselves, as the model may
+/// still be at the last one; and a run of thoughts alone is no group.
+pub(super) fn group(items: &Items, start: usize, works: bool) -> Option<Range<usize>> {
+    let of = |item: &Item| matches!(item, Item::Thought { .. }) || is_step(item);
+    let mut end = start + items[start..].iter().take_while(|item| of(item)).count();
+    if works && end == items.len() {
+        let thoughts = items[start..end].iter().rev().take_while(|item| !is_step(item)).count();
+        end -= thoughts;
     }
-    match &items[said] {
-        Item::Step { .. } => true,
-        Item::Assistant { whole: true, .. } => {
-            !items.usage.contains_key(&items.number(said))
-                && after(said + 1).is_some_and(|step| {
-                    matches!(items[step], Item::Step { .. })
-                        && !(said + 1..=step).any(alone)
-                        && (!full || poll(&items[step]))
-                })
-        }
-        _ => false,
-    }
+    items[start..end].iter().any(is_step).then_some(start..end)
 }
 
-/// The line that opens and folds what is below it. [`arrow`] comes at its end.
-fn head(label: El, open: bool) -> El {
-    row()
-        .role("button")
-        .expanded(open)
-        .focusable(true)
-        .hover_group()
-        .min_h(28.)
-        .max_w_full()
-        .items_center()
-        .gap(4.)
-        .radius(look::radius::CONTROL)
-        .child(label)
+fn is_step(item: &Item) -> bool {
+    matches!(item, Item::Step { .. }) && !is_agent(item)
 }
 
 /// It comes with the pointer or the keyboard, and stays while the line is open. Where neither can rest
 /// on the line, as on a phone, it is always there.
 pub(super) fn arrow(on: &Ground, open: bool, touch: bool) -> El {
-    parts::arrow(on, open).group_opacity(if open || touch { 1. } else { 0. }, 1.)
+    el().w(16.0)
+        .h(24.0)
+        .center()
+        .child(parts::arrow(on, open))
+        .group_opacity(if open || touch { 1.0 } else { 0.0 }, 1.0)
 }
 
-pub(super) fn summary(
-    on: &Ground,
-    id: (Slot, u64),
-    items: &[Item],
-    seconds: Option<f64>,
-    open: bool,
-    touch: bool,
-) -> El {
-    let lang = on.lang;
-    let label = match (lang.english(), seconds) {
-        (true, Some(s)) => format!("Worked for {}", lang.took(s)),
-        (false, Some(s)) => format!("ใช้เวลา {}", lang.took(s)),
-        (true, None) => "Work details".into(),
-        (false, None) => "รายละเอียดการทำงาน".into(),
-    };
-    let button = head(Label::counted(label).draw(on), open)
-        .key(format!("work-{}", id.1))
-        .on_press(move |s: &mut Screen| {
-            if !s.open_activity.remove(&id) {
-                s.open_activity.insert(id);
-            }
-        });
-    let button = outcomes(button, on, items, open).child(arrow(on, open, touch));
-    el().w_full().items_start().child(button)
-}
+/// How much of the line its arrow takes.
+const ARROW: f32 = 4.0 + 2.0 + 16.0;
 
-// Show counts only on the folded level. When expanded, the children explain
-// their own outcomes, so a single blocked call never looks like three.
-fn outcomes(mut button: El, on: &Ground, items: &[Item], open: bool) -> El {
-    if open {
-        return button;
-    }
-    let count = |which| {
-        items
-            .iter()
-            .filter(|item| matches!(item, Item::Step {state, ..} if *state == which))
-            .count()
-    };
-    button = button.flex_wrap();
-    for (state, word, colour) in [
-        (StepState::Partial, words::STEP_PARTIAL, on.partial()),
-        (StepState::Skipped, words::STEP_SKIPPED, on.mute),
-        (StepState::Blocked, words::STEP_BLOCKED, on.blocked()),
-        (StepState::Stopped, words::STEP_STOPPED, on.mute),
-    ] {
-        let n = count(state);
-        if n != 0 {
-            button = button.child(small(format!("{} {n}", on.lang.text(word)), colour));
-        }
-    }
-    let failed = count(StepState::Failed);
-    let background = items
-        .iter()
-        .filter(|item| {
-            matches!(item, Item::Step { state: StepState::Open, tool, output, .. }
-            if tool != "terminal" || (!foreground(output) && !poll(item)))
-        })
-        .count();
-    if failed != 0 {
-        button = button.child(small(on.lang.steps_failed(failed), on.bad));
-    }
-    if background != 0 {
-        button = button.child(small(on.lang.steps_open(background), on.mute));
-    }
-    button
-}
-
-/// `light` tells how much room the light has that goes over the line while something runs, or `None`
-/// where nothing may move.
-pub(super) fn fold(
-    on: &Ground,
-    chat: &Chat,
-    first: u64,
-    steps: &[Item],
-    open: bool,
-    touch: bool,
-    light: Option<f32>,
-) -> El {
+/// `wide` is how wide the conversation is.
+pub(super) fn fold(on: &Ground, chat: &Chat, first: u64, steps: &[Item], open: bool, touch: bool, wide: f32) -> El {
     let id = (chat.slot, first);
-    let running = steps.iter().any(|step| {
-        matches!(
-            step,
-            Item::Step {
-                state: StepState::Running,
-                ..
-            }
-        ) && !waits(chat, step)
-    });
-    // one of them can wait for the user while another goes on
-    let both = running && steps.iter().any(|step| waits(chat, step));
     let label = label::group(on.lang, chat, steps);
-    let mut words = label.draw(on);
-    if running && let Some(room) = light {
-        words = shimmer::over(words, &label.text, look::SMALL, on.ink, room, false);
-    }
-    let button = head(words, open)
+    row()
         .key(format!("tools-{first}"))
+        .role("button")
+        .label(label.text())
+        .expanded(open)
+        .focusable(true)
+        .hover_group()
+        .w_full()
+        .min_w(0.0)
+        .h(28.0)
+        .gap(4.0)
+        .items_center()
+        .radius(look::radius::SMALL)
         .on_press(move |s: &mut Screen| {
             if !s.unfolded.remove(&id) {
                 s.unfolded.insert(id);
             }
         })
-        .children(both.then(|| small(on.lang.text(words::STEP_RUNS), on.mute)));
-    let button = outcomes(button, on, steps, open).child(arrow(on, open, touch));
-    el().w_full().items_start().child(button)
+        .child(label.draw(on, wide - ARROW))
+        .child(arrow(on, open, touch).ml(2.0))
 }

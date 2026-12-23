@@ -1,4 +1,7 @@
 //! The menu of the window and the list of the chats.
+//!
+//! The look of its rows is adapted from the sidebar of opencode's desktop app (MIT, Copyright (c) 2026
+//! Anomaly).
 
 pub(super) mod order;
 use order::{ChatSort, Item, SidebarOrder};
@@ -10,7 +13,7 @@ use rune::{Color, Current, El, GrowthSpec, Icon, PointerPress, ScrollSpec, Tx, c
 use rune_kit::{MenuEntry, MenuItem, Placement, ScrollBar};
 
 use super::chat::FIELD;
-use super::parts::{self, Kind, icons, small, strong};
+use super::parts::{self, Kind, icons, line, small, strong};
 use super::sure::{self, Place};
 use super::window::Screen;
 use crate::card;
@@ -26,6 +29,8 @@ pub(super) const WIDE: f32 = 240.0;
 pub(super) const ROW: f32 = 28.0;
 const TALL: f32 = 32.0;
 const GAP: f32 = 3.0;
+/// How large a button at the end of a row is.
+const SLOT: f32 = 20.0;
 
 use super::studio::View;
 
@@ -51,7 +56,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool, width: f32) -> El {
         } else {
             lang.text(words::NEW_CHAT)
         },
-        &icons::RENAME,
+        &icons::WRITE,
         0,
         false,
         false,
@@ -72,7 +77,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool, width: f32) -> El {
     let collapse = home.then(|| {
         parts::button(on, Kind::Plain, lang.text("ซ่อนแถบซ้าย"))
             .ghost()
-            .round(&icons::SPLIT)
+            .round(&icons::SIDEBAR)
             .on_press(|s: &mut Screen| s.studio.hide_side = true)
             .build()
     });
@@ -225,7 +230,7 @@ fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_
     } else if narrow {
         (on.paper, on.ink)
     } else {
-        (on.paper, on.mute)
+        (on.paper, on.faint)
     };
     let number = (count > 0).then(|| {
         el().h(20.0)
@@ -256,8 +261,10 @@ fn entry(on: &Ground, name: &'static str, icon: &'static Icon, count: usize, is_
     let name = text(name)
         .font(if is_here && narrow {
             look::strong(look::SMALL)
-        } else {
+        } else if narrow {
             look::SMALL
+        } else {
+            look::NAV
         })
         .color(ink)
         .group_color(on.ink);
@@ -326,6 +333,7 @@ fn projects(s: &Screen, on: &Ground, high: f32) -> El {
         .w_full()
         .items_center()
         .h(high + GAP)
+        .pr(2.)
         .pb(GAP)
         .child(
             row()
@@ -349,7 +357,7 @@ fn projects(s: &Screen, on: &Ground, high: f32) -> El {
                     s.sidebar.recents_folded = false;
                     s.save_sidebar();
                 })
-                .child(small(lang.text("โปรเจกต์"), on.mute))
+                .child(line(lang.text("โปรเจกต์"), on.heading()).group_color(on.mute))
                 .child(parts::arrow(on, !flat).group_opacity(if flat { 1. } else { 0. }, 1.)),
         )
         .child(
@@ -384,9 +392,9 @@ fn projects(s: &Screen, on: &Ground, high: f32) -> El {
 }
 
 fn working(on: &Ground) -> El {
-    rune_kit::Loader::new()
-        .size(13.)
-        .color(on.mute)
+    rune_kit::Spinner::new()
+        .size(14.)
+        .color(on.icon_mute())
         .build(&on.kit)
         .label(on.lang.text(words::WORKS))
 }
@@ -417,7 +425,7 @@ fn recents(s: &Screen, on: &Ground, busy: bool, high: f32) -> El {
         .hover_group()
         .hover_fill(on.touched(on.paper))
         .on_press(|s: &mut Screen| s.sidebar.recents_folded = !s.sidebar.recents_folded)
-        .child(small(name, on.mute))
+        .child(line(name, on.heading()).group_color(on.mute))
         .child(parts::arrow(on, !closed).group_opacity(if closed { 1. } else { 0. }, 1.))
         .child(el().grow(1.))
         .children((closed && busy).then(|| working(on)))
@@ -783,7 +791,7 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
                         .h(high)
                         .pl(8.)
                         .items_center()
-                        .child(small(lang.text("ปักหมุดไว้"), on.mute)),
+                        .child(line(lang.text("ปักหมุดไว้"), on.heading())),
                     ListRow::Projects => projects(s, on, high),
                     ListRow::Recents(busy) => recents(s, on, *busy, high),
                     ListRow::Shortcut { path, target, .. } => shortcut(s, on, path, target, n, high),
@@ -816,7 +824,8 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(scroll.scroll_bar_styled(on.bar()));
+        // the rows have buttons at the edge, which the bar would cover
+        .child(scroll.scroll_bar_styled(on.bar().scroll_only()));
     col().w_full().grow(1.0).min_h(0.0).children(note).child(scroll)
 }
 
@@ -839,12 +848,12 @@ fn action_button(on: &Ground, key: String, label: String, icon: &'static Icon) -
         .focusable(true)
         .tab_always(true)
         .focus_group_item(false)
-        .size(ROW, ROW)
-        .radius(look::radius::CONTROL)
+        .size(SLOT, SLOT)
+        .radius(look::radius::SMALL)
         .center()
-        .hover_fill(on.touched(on.paper))
-        .press_fill(on.pressed(on.paper))
-        .child(rune::icon(icon, 14.).color(on.mute).a11y_hidden())
+        .hover(on.hover())
+        .press(on.press())
+        .child(rune::icon(icon, 14.).color(on.icon_mute()).a11y_hidden())
 }
 
 pub(super) fn pin(on: &Ground, key: String, title: &str, pinned: bool) -> El {
@@ -867,11 +876,7 @@ fn shortcut(s: &Screen, on: &Ground, path: &str, target: &Target, n: usize, high
     let name = project_name(s, on, path);
     let target = target.clone();
     let item = Item::project(path, true);
-    row()
-        .w_full()
-        .h(high)
-        .items_center()
-        .hover_group()
+    head(on, high)
         .child(
             item.source(
                 n,
@@ -888,11 +893,10 @@ fn shortcut(s: &Screen, on: &Ground, path: &str, target: &Target, n: usize, high
                     .px(8.)
                     .items_center()
                     .gap(8.)
-                    .hover_fill(on.touched(on.paper))
-                    .child(rune::icon(&icons::FOLDER, 16.).color(on.mute).a11y_hidden())
+                    .child(parts::badge(on, name))
                     .child(
-                        small(name.to_owned(), on.mute)
-                            .group_color(on.ink)
+                        line(name.to_owned(), on.heading())
+                            .group_color(on.mute)
                             .grow(1.)
                             .w(0.)
                             .truncate_fade(),
@@ -903,19 +907,35 @@ fn shortcut(s: &Screen, on: &Ground, path: &str, target: &Target, n: usize, high
         .child(pin(on, format!("project-{path}"), name, true).group_opacity(0., 1.))
 }
 
-pub(super) fn overlay(s: &Screen, on: &Ground, narrow: bool, over: &mut Vec<El>) {
-    if s.voice.open
-        || (if narrow {
-            !s.lists || s.shell.page() != Page::Chat
+impl Screen {
+    /// The menu of the list that is open. It goes with the list, as when the window gets narrow: what
+    /// nobody sees covers nothing.
+    pub(super) fn list_menu(&self) -> Option<Options> {
+        let hidden = if self.narrow.get() {
+            !self.lists || self.shell.page() != Page::Chat
         } else {
-            s.studio.collapsed(s)
-        })
-    {
-        return;
+            self.studio.collapsed(self)
+        };
+        self.sidebar.menu.filter(|_| !hidden && !self.voice.open)
     }
-    if let Some(menu) = s.sidebar.menu {
+}
+
+pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
+    if let Some(menu) = s.list_menu() {
         options(s, on, menu, over);
     }
+}
+
+/// The row of a project with the buttons at its end, which come with the pointer.
+fn head(on: &Ground, high: f32) -> El {
+    row()
+        .w_full()
+        .h(high)
+        .pr(4.)
+        .items_center()
+        .radius(look::radius::CONTROL)
+        .hover_group()
+        .hover(on.hover())
 }
 
 fn project(s: &Screen, on: &Ground, path: &str, n: usize, high: f32) -> El {
@@ -940,16 +960,15 @@ fn project(s: &Screen, on: &Ground, path: &str, n: usize, high: f32) -> El {
         .focus_group_item(false)
         .tab_always(true)
         .radius(look::radius::CONTROL)
-        .hover_fill(on.touched(on.paper))
         .on_press(move |s: &mut Screen| {
             if !s.folded_projects.remove(&folder) {
                 s.folded_projects.insert(folder.clone());
             }
         })
-        .child(rune::icon(&icons::FOLDER, 16.).color(on.mute).a11y_hidden())
+        .child(parts::badge(on, name))
         .child(
-            small(name.to_owned(), on.mute)
-                .group_color(on.ink)
+            line(name.to_owned(), on.heading())
+                .group_color(on.mute)
                 .truncate_fade()
                 .shrink(),
         )
@@ -975,14 +994,10 @@ fn project(s: &Screen, on: &Ground, path: &str, n: usize, high: f32) -> El {
         s.act(Action::NewProjectChat { cwd: cwd.clone() }, tx);
         tx.focus_when_shown(FIELD, false);
     });
-    row()
-        .w_full()
-        .h(high)
-        .items_center()
-        .hover_group()
+    head(on, high)
         .child(item.source(n, toggle))
         .children((!pinned).then(|| pin(on, key, name, false).group_opacity(0., 1.)))
-        .child(new_chat)
+        .child(new_chat.group_opacity(0., 1.))
 }
 
 fn chat(s: &Screen, on: &Ground, entry: &Entry, n: usize, high: f32) -> El {
@@ -993,18 +1008,18 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry, n: usize, high: f32) -> El {
             .items_center()
             .child(sure::name_field(on, naming).key("rename-in-place"));
     }
-    let ground = if entry.is_shown { on.pressed(on.paper) } else { on.paper };
     let hover = s.sidebar.drag.is_none() && s.sidebar.hover.as_ref() == Some(&entry.key);
-    let ink = if entry.is_shown || hover {
-        on.ink
-    } else {
-        look::toward(on.mute, on.ink, 0.25)
-    };
-    let title = text(&entry.title).font(look::SMALL).color(ink).truncate_fade().w_full();
+    let ink = if entry.is_shown || hover { on.ink } else { on.mute };
+    let title = line(entry.title.clone(), ink).truncate_fade().w_full();
     let target = entry.target();
     // a thin line leads from the folder down to its chats, below the middle of its icon
-    let indent = (!entry.pinned && !s.sidebar.order.flat)
-        .then(|| el().absolute(15.5, 0.).w(1.).h(high + GAP).fill(on.line).a11y_hidden());
+    let indent = (!entry.pinned && !s.sidebar.order.flat).then(|| {
+        el().absolute(15.5, 0.)
+            .w(1.)
+            .h(high + GAP)
+            .fill(on.border())
+            .a11y_hidden()
+    });
     let inner = if indent.is_some() { 24. } else { 0. };
     let mut chat = row()
         .role("option")
@@ -1026,16 +1041,16 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry, n: usize, high: f32) -> El {
                 .items_center()
                 .gap(8.)
                 .radius(look::radius::CONTROL)
-                .fill(if hover && !entry.is_shown {
-                    on.touched(ground)
-                } else {
-                    ground
+                .fill(match (entry.is_shown, hover) {
+                    (true, _) => on.press(),
+                    (false, true) => on.hover(),
+                    (false, false) => Color::TRANSPARENT,
                 })
-                .press_fill(on.pressed(ground))
+                .press(on.press())
                 .children(
                     entry
                         .pinned
-                        .then(|| rune::icon(&icons::CHAT, 16.).color(on.mute).a11y_hidden()),
+                        .then(|| rune::icon(&icons::CHAT, 16.).color(on.icon_mute()).a11y_hidden()),
                 )
                 .child(title.grow(1.).w(0.))
                 .children(entry.does.map(|does| sign(on, does, &entry.title))),
@@ -1101,7 +1116,7 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry, n: usize, high: f32) -> El {
 /// What a chat does, in a word with its mark. The colour never says it alone.
 fn sign(on: &Ground, does: Does, title: &str) -> El {
     let lang = on.lang;
-    let dot = |colour: Color| el().size(8.0, 8.0).radius(4.0).fill(colour);
+    let dot = |colour: Color| el().size(7.0, 7.0).radius(3.5).fill(colour);
     let (mark, says) = match does {
         Does::Waits => (dot(on.wait), lang.text(words::NEEDS_YOU)),
         Does::Works => return working(on),

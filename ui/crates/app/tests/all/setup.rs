@@ -1312,8 +1312,6 @@ fn settings_navigation_filters_categories_and_keeps_the_chat_draft() {
         w.type_into("settings-search", "theme");
         assert!(!w.has_button("โมเดล"));
         w.button("รูปลักษณ์");
-        w.press("switch", "ลายพื้นหลัง");
-        assert!(!w.rt.find_by_role("switch", "ลายพื้นหลัง").unwrap().item_selected);
         w.rt.click("settings-color");
         w.settle();
         w.press("menuitemradio", "มืด");
@@ -1372,7 +1370,7 @@ fn settings_pages_fit_both_languages_and_narrow_windows() {
                 w.rt.overflow_warnings()
             );
             let issues =
-                w.rt.a11y_audit_with(&rune::A11yAuditOptions::all().min_target_size(28.).allow_key("input"));
+                w.rt.a11y_audit_with(&rune::A11yAuditOptions::all().min_target_size(20.).allow_key("input"));
             assert!(issues.is_empty(), "{section} {size:?} {issues:?}");
         }
     }
@@ -1785,7 +1783,8 @@ fn all_commands_requires_one_deliberate_confirmation_in_both_languages() {
         w.button("Manual");
         assert!(!w.rt.state.shell.settings().permissions.unrestricted());
         w.button("Manual");
-        assert!(w.says_it(language.text(words::ASKS_ALL_MEANS)));
+        let means = w.rt.find_by_role("button", auto).unwrap().description;
+        assert_eq!(means.as_deref(), Some(language.text(words::ASKS_ALL_MEANS)));
         w.button(auto);
         assert!(w.rt.state.shell.settings().permissions.unrestricted());
         let slot = w.begin("a1");

@@ -259,7 +259,6 @@ pub fn steps(s: &mut Screen) {
         let is_step = |item: &Item| matches!(item, Item::Step { id: 1, .. });
         Some(chat.items.number(chat.items.iter().position(is_step)?))
     });
-    p.s.open_activity.extend(last.map(|number| (slot, number)));
     p.s.unfolded.extend(last.map(|number| (slot, number)));
 }
 
@@ -307,10 +306,9 @@ pub fn timeline(s: &mut Screen, done: bool, expanded: bool) {
         );
         if expanded {
             let items = &p.s.shell.chat(p.slot).unwrap().items;
-            p.s.open_activity.insert((p.slot, items.number(1)));
+            let first = items.iter().position(|item| matches!(item, Item::Step { .. }));
+            p.s.unfolded.extend(first.map(|at| (p.slot, items.number(at))));
         }
-    } else {
-        p.s.elapsed = Some(9);
     }
     p.s.voice.available = true;
 }
@@ -366,7 +364,6 @@ pub fn thinks(s: &mut Screen) {
     let number = |at: Option<usize>| at.map(|at| (p.slot, chat.items.number(at)));
     p.s.open_steps.extend(number(chat.items.iter().position(thought)));
     p.s.unfolded.extend(number(chat.items.iter().position(step)));
-    p.s.elapsed = Some(21);
 }
 
 pub fn full_access(s: &mut Screen) {

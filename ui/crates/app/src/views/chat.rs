@@ -1,13 +1,18 @@
 //! The page of one chat: what it is called, what was said and done, what is to be decided, and the
 //! field.
+//!
+//! The head, the field and the page of a new chat are adapted from opencode's desktop app (MIT,
+//! Copyright (c) 2026 Anomaly).
 
 use std::path::PathBuf;
 
 use rune::{Align, El, FileDialogError, FileDialogOptions, ScrollSpec, Tx, col, el, memo, row, text};
 use rune_kit::{ScrollBar, TextArea};
 
+use super::choice;
 use super::composer;
-use super::parts::{self, Kind, icons, lines, small, strong};
+use super::dock;
+use super::parts::{self, Kind, icons, line, lines, small, strong};
 use super::side;
 use super::sure::{self, Place};
 use super::talk;
@@ -21,12 +26,23 @@ use crate::words;
 /// The field for a message.
 pub const FIELD: &str = "message";
 
-/// How wide the field gets with the room beside it, so that its box is a little wider than the words of
-/// the conversation on both sides.
-const WRITE: f32 = talk::ANSWER + 48.0;
+/// What stays free beside the field and below it.
+const BESIDE: f32 = 12.0;
+
+/// How wide the field gets with the room beside it: its box is 720 points wide.
+const WRITE: f32 = 720.0 + 2.0 * BESIDE;
+
+/// The same in a new chat, which has nothing but the field.
+const BEGIN: f32 = 880.0;
+
+/// How much of the height is above the name of the app in a new chat, and how high its head is.
+const ABOVE: f32 = 0.25375;
+const HEAD: f32 = 48.0;
 
 /// Below this height the conversation needs the room of everything else.
 const LOW: f32 = 640.0;
+/// How high the field for a message is with one line in it.
+pub(super) const LEAST: f32 = 89.0;
 
 /// The conversation of a chat.
 pub fn log(slot: Slot) -> String {
@@ -62,52 +78,39 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), (narrow, touc
     let page = col()
         .w_full()
         .h_full()
-        .children((empty && !s.studio.plain && !narrow).then(|| super::art::wallpaper(on, size, empty)))
         .child(head(s, on, chat, narrow, size.0, inset))
         .children(super::studio::roles(s, on, chat, size.0));
     let page = composer::drop_zone(page);
-    let write = if let Some((c, q)) = chat.and_then(|c| Some((c, c.choice.as_ref()?))) {
-        super::choice::panel(s, on, c.slot, q, size.1)
-    } else {
-        field(s, look, chat, size.1, size.0)
+    let write = match chat.and_then(|chat| dock(s, look, chat, size.1)) {
+        // nobody is recorded without seeing it
+        Some(dock) if s.voice.meter.is_some() => col().w_full().child(dock).child(field(s, look, chat, size.1, size.0)),
+        Some(dock) => dock,
+        None => field(s, look, chat, size.1, size.0),
     };
     let note = s.note.as_ref().map(|says| note("note-window", says));
     if centered {
-        let intro = col()
+        let name = row()
+            .role("heading")
+            .label(lang.text(words::EMPTY_ASKS))
             .w_full()
-            .max_w(WRITE)
-            .px(16.)
-            .gap(6.)
-            .child(
-                text(lang.text(words::EMPTY_ASKS))
-                    .role("heading")
-                    .font(look::TITLE)
-                    .color(on.ink),
-            )
-            .child(
-                small(
-                    if s.voice.available {
-                        lang.text("พิมพ์งานที่อยากทำ หรือกดไมค์แล้วพูด จบแล้วส่งอัตโนมัติ")
-                    } else {
-                        lang.text("เริ่มด้วยคำถาม เลือกโปรเจกต์ หรือเลือกบทบาทให้ Waja")
-                    },
-                    on.mute,
-                )
-                .w_full()
-                .wrap(),
-            )
-            .child(options(on, chat, size.0));
-        let welcome = col()
-            .w_full()
-            .min_h_frac(1.)
-            .items_center()
             .justify_center()
-            .gap(6.)
-            .py(16.)
-            .child(intro)
+            .child(super::art::wordmark(on, (0.8 * (size.0 - 48.).min(720.)) * 42. / 234.));
+        let begin = col()
+            .w_full()
+            .max_w(BEGIN)
+            .px(24. - BESIDE)
+            .child(name)
+            .child(el().h(32. - 8.))
             .children(foot)
             .children(note)
-            .child(write.max_w(WRITE));
+            .child(write)
+            .children(place(s, on, chat));
+        let welcome = col()
+            .w_full()
+            .items_center()
+            .pt((ABOVE * size.1 - HEAD).max(0.))
+            .pb(16.)
+            .child(begin);
         return page.child(
             col()
                 .key("nothing")
@@ -126,33 +129,43 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), (narrow, touc
         .child(row().w_full().justify_center().child(write.max_w(WRITE)))
 }
 
-fn options(on: &Ground, chat: Option<&Chat>, width: f32) -> El {
-    let lang = on.lang;
-    let slot = chat.map(|c| c.slot);
-    let mut bar = row().w_full().items_center().gap(8.).pt(6.);
-    if width >= 510. {
-        bar = bar.child(
-            parts::button(on, Kind::Plain, lang.text("เขียนโค้ด"))
-                .small()
-                .icon(&icons::TERMINAL)
-                .on_press(move |s: &mut Screen, tx: &mut Tx| s.insert(lang.text("ช่วยเขียนโค้ดสำหรับ "), tx))
-                .build(),
-        );
+/// What the user has to decide, in the place of the field. It comes before a message.
+fn dock(s: &Screen, look: &Look, chat: &Chat, high: f32) -> Option<El> {
+    if s.shell.closed(chat.slot).is_some() {
+        return None;
     }
-    bar.children(chat.is_none_or(Chat::is_blank).then(|| {
-        parts::button(on, Kind::Plain, lang.text(words::CHOOSE_FOLDER))
-            .small()
-            .icon(&icons::FOLDER)
-            .on_press(move |_: &mut Screen, tx: &mut Tx| choose_folder(lang, slot, tx))
-            .build()
-    }))
-    .child(
-        parts::button(on, Kind::Plain, lang.text("เลือกเอเจนต์"))
-            .small()
-            .icon(&icons::BOT)
-            .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(super::studio::View::Agents, tx))
-            .build(),
-    )
+    let high = high - HEAD;
+    let what = match &chat.choice {
+        Some(q) => choice::panel(s, look, chat.slot, q, high),
+        None => dock::of(s, look, chat, high)?,
+    };
+    Some(dock::stands(what))
+}
+
+/// Below the field of a new chat: the project that it works in. It can still be another one.
+fn place(s: &Screen, on: &Ground, chat: Option<&Chat>) -> Option<El> {
+    let lang = on.lang;
+    let slot = chat.map(|chat| chat.slot);
+    let folder = folder_of(s, chat);
+    let whole = parts::honest(&card::tilde(folder, &s.home));
+    chat.is_none_or(Chat::is_blank).then(|| {
+        let name = parts::honest(side::project_name(s, on, folder));
+        let words = row()
+            .items_center()
+            .gap(6.)
+            .shrink()
+            .min_w(0.)
+            .child(parts::badge(on, &name))
+            .child(line(name.clone(), on.mute).shrink().truncate_fade());
+        let choose = composer::trigger(on, false, words)
+            .label(format!("{name} · {}", lang.text(words::CHOOSE_FOLDER)))
+            .description(whole.clone())
+            .help(whole)
+            .max_w(320.)
+            .pl(6.)
+            .on_press(move |_: &mut Screen, tx: &mut Tx| choose_folder(lang, slot, tx));
+        row().w_full().px(BESIDE + 8.).pt(4.).child(choose)
+    })
 }
 
 fn in_the_middle(what: El) -> El {
@@ -175,14 +188,30 @@ fn folder_line(s: &Screen, on: &Ground, folder: &str) -> El {
     })
 }
 
-/// The folder before the title, by its own name. The whole of it is told to a screen reader, stands in
-/// the panel of the files, and is shown here as long as another one can be chosen.
-fn crumb(s: &Screen, on: &Ground, folder: &str, blank: bool) -> El {
-    memo("folder", (folder, &s.home, on.mute, blank), || {
+/// The project before the title: its badge and its own name. The whole folder is told to a screen reader
+/// and stands in the panel of the files.
+fn crumb(s: &Screen, on: &Ground, folder: &str) -> El {
+    memo("folder", (folder, &s.home, on.mute, &s.shell.settings().folder), || {
         let whole = parts::honest(&card::tilde(folder, &s.home));
-        let name = whole.rsplit('/').find(|name| !name.is_empty() && !blank);
-        let name = small(name.unwrap_or(&whole).to_string(), on.mute).truncate_head();
-        row().role("group").label(whole.clone()).child(name.a11y_hidden())
+        let name = parts::honest(side::project_name(s, on, folder));
+        row()
+            .role("group")
+            .label(whole.clone())
+            .help(whole)
+            .h(28.)
+            .px(6.)
+            .gap(8.)
+            .items_center()
+            .radius(look::radius::CONTROL)
+            .hover_group()
+            .child(parts::badge(on, &name))
+            .child(
+                line(name, on.mute)
+                    .group_color(on.ink)
+                    .shrink()
+                    .truncate_fade()
+                    .a11y_hidden(),
+            )
     })
 }
 
@@ -200,29 +229,25 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32, 
                 .font(if narrow {
                     look::strong(look::TEXT)
                 } else {
-                    look::medium(look::SMALL)
+                    look::medium(look::UI)
                 })
                 .color(on.ink)
-                .truncate_middle();
+                .truncate_fade();
             let folder = folder_of(s, chat);
             if narrow {
                 let folder = folder_line(s, on, folder);
                 col().grow(1.0).w(0.0).child(title).child(folder)
             } else {
                 let way = (!folder.is_empty()).then(|| {
-                    let folder = crumb(s, on, folder, chat.is_none_or(Chat::is_blank));
-                    [
-                        folder.max_w((width * 0.3).min(240.0)),
-                        small("/", on.mute).a11y_hidden(),
-                    ]
+                    let folder = crumb(s, on, folder);
+                    [folder.max_w((width * 0.3).min(240.0)), composer::slash(on, 1.25, 3.16)]
                 });
                 row()
                     .grow(1.0)
                     .w(0.0)
                     .items_center()
-                    .gap(6.0)
                     .children(way.into_iter().flatten())
-                    .child(title.shrink())
+                    .child(title.shrink().px(4.))
             }
         }
     };
@@ -236,7 +261,7 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32, 
     let mark = (!narrow && s.studio.hide_side).then(|| {
         parts::button(on, Kind::Plain, lang.text("แสดงแถบซ้าย"))
             .ghost()
-            .round(&icons::SPLIT)
+            .round(&icons::SIDEBAR)
             .on_press(|s: &mut Screen| s.studio.hide_side = false)
             .build()
     });
@@ -247,7 +272,7 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32, 
     // beside the title where there is room, and at the edge where the thumb is
     let (beside, menu) = if narrow { (None, menu) } else { (menu, None) };
     let title = if beside.is_some() {
-        title.gap(6.0).children(beside)
+        title.gap(2.0).children(beside)
     } else {
         title
     };
@@ -256,8 +281,8 @@ fn head(s: &Screen, on: &Ground, chat: Option<&Chat>, narrow: bool, width: f32, 
     row()
         .key("head")
         .w_full()
-        .min_h(48.0)
-        .pl(if narrow { 12.0 } else { 16.0 + inset })
+        .min_h(HEAD)
+        .pl(if narrow || s.studio.hide_side { 12.0 } else { 10.0 } + if narrow { 0.0 } else { inset })
         .pr(if narrow { 12.0 } else { 10.0 })
         .py(if narrow { 8.0 } else { 4.0 })
         .gap(if narrow { 4.0 } else { 8.0 })
@@ -321,25 +346,23 @@ pub fn asks_for_trust(chat: &Chat) -> bool {
 /// The project folders that nobody has decided on, each for itself. They stand in the conversation, where
 /// a question does, so they take no room from it and move nothing that is read.
 pub fn trust(s: &Screen, look: &Look, chat: &Chat) -> El {
-    let lang = look.window.lang;
-    let on = &look.panel;
+    let on = &look.write;
+    let lang = on.lang;
     let rows = undecided(chat).map(|path| {
         let shown = card::tilde(path, &s.home);
         // neither stands out: to say yes lets the files of the folder run programs
         let button = |on_: bool, name: &'static str, says: String| {
             let key = format!("{name}-{path}");
             let (folder, own) = (path.to_string(), key.clone());
-            let button = parts::button(on, Kind::Plain, name)
-                .small()
-                .on_press(move |s: &mut Screen, tx: &mut Tx| {
+            let button = dock::button(on, dock::Fill::Neutral, name, true).label(says).on_press(
+                move |s: &mut Screen, tx: &mut Tx| {
                     if s.is_meant(&own, tx) {
                         let folder = folder.clone();
                         s.act(Action::Trust { folder, on: on_ }, tx);
                         s.back_to_field(tx);
                     }
-                })
-                .build()
-                .label(says);
+                },
+            );
             s.careful(button, &key, Some(&s.view))
         };
         row()
@@ -355,15 +378,13 @@ pub fn trust(s: &Screen, look: &Look, chat: &Chat) -> El {
             .child(button(true, lang.text(words::TRUST), lang.trust(&shown)))
             .child(button(false, lang.text(words::DISTRUST), lang.distrust(&shown)))
     });
-    parts::card(on)
+    let card = dock::card(on)
         .role("group")
         .label(lang.text(words::TRUST_ASKS))
-        .w_full()
-        .max_w(talk::QUESTION)
-        .gap(10.0)
         .child(strong(lang.text(words::TRUST_ASKS), on.ink))
-        .child(lines(lang.text(words::TRUST_MEANS), on.ink))
-        .children(rows)
+        .child(lines(lang.text(words::TRUST_MEANS), on.mute))
+        .children(rows);
+    on.raised(card)
 }
 
 // ---- a chat in which nothing was said ----
@@ -471,7 +492,7 @@ fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static 
     }
     if chat.copied {
         foot = foot.child(
-            line(room)
+            across(room)
                 .child(parts::icon(&icons::DONE, on.good))
                 .child(wide(lang.text(words::COPIED), on)),
         );
@@ -494,12 +515,12 @@ fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static 
             .w(0.0)
             .child(lines(lang.text(words::OLD_SETTINGS), on.ink))
             .child(lines(lang.text(words::RENEW_ENDS), on.mute));
-        foot = foot.child(line(room).child(says).child(renew));
+        foot = foot.child(across(room).child(says).child(renew));
     }
     foot
 }
 
-fn line(room: f32) -> El {
+fn across(room: f32) -> El {
     row().w_full().px(room).gap(10.0).items_center()
 }
 
@@ -511,7 +532,7 @@ fn wide(words: &'static str, on: &Ground) -> El {
 
 /// How many lines of a message are seen at once. In a low window the conversation needs the room.
 fn most_lines(high: f32) -> usize {
-    (((high - 380.0) / 40.0) as usize).clamp(2, 8)
+    (((high - 380.0) / 40.0) as usize).clamp(2, 7)
 }
 
 fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) -> El {
@@ -519,11 +540,11 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
     let on = &look.write;
     let foot = |what: El, status: Option<String>| {
         col()
-            .key("write")
+            .key(dock::PLACE)
             .w_full()
-            .px(12.0)
+            .px(BESIDE)
             .pt(8.0)
-            .pb(12.0)
+            .pb(BESIDE)
             .gap(4.0)
             .children(status.map(|says| lines(says, on.mute).w_full().px(10.0)))
             .child(what)
@@ -532,11 +553,12 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
         return foot(shut(&look.panel, chat.slot, closed), None);
     }
     let works = chat.is_some_and(Chat::works);
-    let status = chat.filter(|c| c.works()).map(|c| {
+    // that a message waits is told by the hint in the field
+    let status = chat.filter(|c| c.works()).and_then(|c| {
         if c.turn_access_pending() {
-            lang.text(words::ASKS_UPDATING).into()
+            Some(lang.text(words::ASKS_UPDATING).into())
         } else {
-            super::permissions::mode_notice(s, on).unwrap_or_else(|| lang.text(words::QUEUES).into())
+            super::permissions::mode_notice(s, on)
         }
     });
     let suggestion = s.follow_up_text();
@@ -545,7 +567,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
     } else {
         suggestion.unwrap_or_else(|| lang.text(words::MESSAGE_HINT))
     };
-    let (area, focused, empty) = s.typed(|edit| {
+    let (area, empty) = s.typed(|edit| {
         let area = TextArea::new(edit)
             .label(lang.text(words::MESSAGE))
             .placeholder(hint)
@@ -559,38 +581,25 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .on_key_preview(Screen::follow_up_key);
         // The suggestion wraps inside the editor and stays out of its value until Tab.
         let area = if suggestion.is_some() {
-            let mut kit = on.kit.clone();
-            kit.c.text_faint = look::toward(on.paper, on.mute, if kit.dark { 0.58 } else { 0.36 });
             area.description(if lang.english() {
                 "Tab to accept the suggestion, Escape to dismiss"
             } else {
                 "กด Tab เพื่อใช้คำแนะนำ หรือ Esc เพื่อซ่อน"
             })
-            .build(&kit)
         } else {
-            let mut kit = on.kit.clone();
-            kit.c.text_faint = on.faint;
-            area.build(&kit)
+            area
         };
-        (area, edit.focused, edit.text.trim().is_empty())
+        let mut kit = on.kit.clone();
+        kit.metrics.text_area = Some(rune_kit::TextAreaMetrics {
+            style: look::BUBBLE,
+            padding: EDITOR,
+        });
+        (area.build(&kit), edit.text.trim().is_empty())
     });
     let empty = empty && s.shell.composer().files.is_empty();
-    let edge = if focused {
-        look::toward(on.line, on.edge, 0.28)
-    } else {
-        on.line
-    };
-    let frame = on.raised(
-        col()
-            .w_full()
-            .radius(look::radius::ROW)
-            .fill(on.paper)
-            .border(0.5, edge),
-    );
     let stop = chat.filter(|chat| matches!(chat.work, Work::Busy { .. })).map(|chat| {
         let slot = chat.slot;
-        let glyph = el().size(10., 10.).radius(1.5).fill(on.paper);
-        parts::plate(on, true, lang.text(words::STOP), glyph)
+        parts::plate(on, true, lang.text(words::STOP), &icons::STOP)
             .key("stop-work")
             .on_press(move |s: &mut Screen, tx: &mut Tx| {
                 s.act(Action::Stop { slot }, tx);
@@ -599,76 +608,54 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
     });
     if let Some(meter) = &s.voice.meter {
         let compact = (high < LOW || works) && width >= 510.;
-        let field = col()
-            .w_full()
-            .gap(4.)
-            .children(composer::menu(s, on, high))
-            .child(super::voice::recording(s, on, meter, compact, width, stop));
-        return foot(field, None);
+        let recording = super::voice::recording(s, on, meter, compact, width, stop);
+        return foot(on.raised(recording), None);
     }
-    let send = (!empty || stop.is_none()).then(|| {
-        let glyph = rune::icon(&icons::SEND, 16.);
-        parts::plate(on, !empty, lang.text(words::SEND), glyph).on_press(|s: &mut Screen, tx: &mut Tx| {
+    // there is one button: it stops the work until there is something to send
+    let send = match stop {
+        Some(stop) if empty => stop,
+        _ => parts::plate(on, !empty, lang.text(words::SEND), &icons::SEND).on_press(|s: &mut Screen, tx: &mut Tx| {
             s.send(tx);
             s.back_to_field(tx);
-        })
-    });
-    if high < LOW && width >= 520. {
-        let field = row()
-            .key("compact-controls")
-            .w_full()
-            .min_h(52.)
-            .gap(8.)
-            .items_end()
-            .child(composer::add(s, on))
-            .child(composer::mode(s, on, true))
-            .child(super::permissions::button(s, on, true))
-            .child(super::picker::button(s, on, width.min(420.)))
-            .child(area.key(FIELD).grow(1.).w(0.))
-            .children(s.voice.available.then(|| super::voice::start(s, on)))
-            .children(send)
-            .children(stop);
-        let field = frame
-            .gap(4.)
-            .px(7.)
-            .py(4.)
-            .children(composer::menu(s, on, high))
-            .children(composer::tray(s, on))
-            .children(super::voice::inline(s, on))
-            .child(field);
-        return foot(field, status);
-    }
-    // The mic, Send and Stop can all be present beside the pickers.
-    let tight = width < 400. && s.voice.available && send.is_some() && stop.is_some();
+        }),
+    };
     let bar = row()
         .w_full()
         .h(44.)
-        .px(if tight { 6. } else { 8. })
+        .px(8.)
         .gap(2.)
         .items_center()
         .child(composer::add(s, on))
         .child(composer::mode(s, on, width < 540.))
-        .child(super::permissions::button(s, on, width < 640.))
         .child(super::picker::button(s, on, width))
+        .children(super::picker::effort_button(s, on).filter(|_| width >= 480.))
+        .child(super::permissions::button(s, on, width < 640.))
         .child(el().grow(1.))
-        .children(s.voice.available.then(|| super::voice::start(s, on)))
-        .children(send)
-        .children(stop);
-    let above = [
-        composer::menu(s, on, high),
-        composer::tray(s, on),
-        super::voice::inline(s, on),
-    ];
+        .children(s.voice.available.then(|| super::voice::start(s, on).mr(4.)))
+        .child(send);
+    let above = [composer::tray(s, on), super::voice::inline(s, on)];
     let above = above.iter().any(Option::is_some).then(|| {
         let above = above.into_iter().flatten();
-        col().w_full().px(8.).pt(8.).gap(4.).children(above)
+        col().w_full().px(8.).pt(8.).pb(4.).gap(4.).children(above)
     });
-    let field = frame
+    let editor = col()
+        .w_full()
+        .pl(16. - EDITOR)
+        .pr(12. - EDITOR)
+        .pt(16. - EDITOR)
+        .child(area.key(FIELD).w_full());
+    let field = col()
+        .w_full()
+        .radius(look::radius::ROW)
+        .fill(on.paper)
         .children(above)
-        .child(col().w_full().pl(6.).pr(2.).pt(6.).child(area.key(FIELD).w_full()))
+        .child(editor)
         .child(bar);
-    foot(field, status)
+    foot(on.raised(field), status)
 }
+
+/// What Rune's editor has around its words. The rest of the room is around the editor.
+const EDITOR: f32 = 8.0;
 
 /// Where the field would be, why there is none.
 fn shut(on: &Ground, slot: Slot, closed: Closed) -> El {
