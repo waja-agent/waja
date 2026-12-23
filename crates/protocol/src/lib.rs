@@ -11,7 +11,7 @@ pub use permissions::{Effect as PermissionEffect, PermissionMode, Permissions, S
 mod choice;
 mod query;
 mod sample;
-pub use choice::{Choice, OptionItem, Selection};
+pub use choice::{Choice, OptionItem, Reply, Selection};
 pub use sample::Sample;
 
 pub use query::*;

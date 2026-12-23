@@ -6,6 +6,7 @@
 mod activity;
 mod label;
 mod media;
+mod question;
 mod rhythm;
 mod shimmer;
 mod thought;
@@ -149,6 +150,7 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
                     add(format!("thought-{number}"), Row::Thought { n, first: None });
                 }
             }
+            item if question::is_open(item) => {}
             Item::Step { .. } => add(format!("step-{number}"), Row::Step { n, first: None }),
         }
         n += 1;
@@ -340,7 +342,10 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
             let steps = chat.items.get(steps.clone())?;
             activity::fold(on, chat, *first, steps, *open, touch, wide)
         }
-        Row::Step { n, first } => step(s, on, &line.key, chat, *n, *first, touch)?,
+        Row::Step { n, first } => match question::line(s, on, &line.key, chat, *n, touch) {
+            Some(question) => question,
+            None => step(s, on, &line.key, chat, *n, *first, touch)?,
+        },
         Row::Thought { n, first } => {
             let how = thought::How {
                 inner: *first,
@@ -795,6 +800,7 @@ fn known(lang: crate::language::Language, tool: &str) -> Option<&'static str> {
         "browser" => ("Browser", "เบราว์เซอร์"),
         "skill" => ("Skill", "ทักษะ"),
         "delegate" | "delegate_many" => ("Agent", "เอเจนต์"),
+        "ask_user" => ("Questions", words::QUESTIONS),
         "" => ("Tool", "เครื่องมือ"),
         _ => return None,
     };
@@ -868,8 +874,9 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
             StepState::Open => lang.text(words::STEP_OPEN),
             StepState::Unknown => lang.text(words::STEP_UNKNOWN),
         };
-        // What went well or goes on says nothing of itself. The rest is seen at once.
-        let quiet = *state == StepState::Ok || *state == StepState::Running && !waits;
+        // What went well or goes on says nothing of itself, also while it waits for the user: the last line
+        // of the conversation tells that. The rest is seen at once.
+        let quiet = matches!(state, StepState::Ok | StepState::Running);
         let tag = (!quiet).then(|| {
             let bad = *state == StepState::Failed;
             row()
@@ -929,7 +936,7 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
             .child({
                 // a long command is cut, not the name before it
                 let wide = rune::text::measure(&name, &[], look::UI, None).0.ceil().min(NAME);
-                let name = if *state == StepState::Running && !waits {
+                let name = if *state == StepState::Running {
                     shimmer::words(on, name, look::UI, NAME, still)
                 } else {
                     line(name, on.mute).truncate()

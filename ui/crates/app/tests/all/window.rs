@@ -3053,26 +3053,18 @@ fn the_keyboard_goes_back_to_the_field() {
 fn a_step_that_waits_for_permission_does_not_run() {
     let (mut w, slot) = Window::working();
     w.says(slot, ASK);
-    let name = |w: &Window| w.activity_button("tools-");
-    assert!(
-        name(&w).contains(words::STEP_WAITS) && !name(&w).contains(words::STEP_RUNS),
-        "{}",
-        name(&w)
-    );
+    let head = |w: &Window| w.activity_button("tools-");
+    assert_eq!(head(&w), words::UPDATES, "nothing has run");
     w.unfold(1);
+    // only the last line of the conversation says it, and the step to whoever cannot see that
     let says = |w: &Window, word: &str| w.texts().iter().any(|text| text == word);
-    assert!(
-        says(&w, words::STEP_WAITS) && !says(&w, words::STEP_RUNS),
-        "{:?}",
-        w.texts()
-    );
-    w.button(words::ALLOW_ONCE);
+    assert!(says(&w, words::WAITS_APPROVAL), "{:?}", w.texts());
+    assert!(!says(&w, words::STEP_WAITS) && !says(&w, words::STEP_RUNS));
     let told = |w: &Window, word: &str| w.rt.find_by_role("button", &format!("เชลล์ rm a {word}")).is_ok();
-    assert!(
-        told(&w, words::STEP_RUNS) && !says(&w, words::STEP_WAITS),
-        "now it does: {:?}",
-        w.texts()
-    );
+    assert!(told(&w, words::STEP_WAITS));
+    w.button(words::ALLOW_ONCE);
+    assert!(told(&w, words::STEP_RUNS), "now it does: {:?}", w.texts());
+    assert_eq!(head(&w), "เรียกใช้ 1 คำสั่ง");
 }
 
 #[test]
@@ -4563,6 +4555,57 @@ fn choices_are_separate_from_the_composer_and_approval() {
     w.says(slot, r#"{"chosen":{"id":8}}"#);
     assert_eq!(w.chat().draft, "draft");
     assert!(!w.says_it(words::WAITS_ANSWER) && field_has_keys(&w));
+}
+
+/// The call of a question, and what came of it.
+fn asked(id: u64, state: &str, output: &str) -> String {
+    let name = |of: &str| format!(r#"{{"step":{{"id":{id},"state":"{of}""#);
+    let begins = format!(r#"{},"tool":"ask_user","text":"ส่งออกแบบไหน"}}}}"#, name("running"));
+    if state == "running" {
+        return begins;
+    }
+    let output = output.replace('"', "\\\"");
+    format!(r#"{begins}{}{},"output":"{output}"}}}}"#, '\n', name(state))
+}
+
+#[test]
+fn an_answered_question_stands_by_itself_above_its_answer() {
+    let (mut w, slot) = Window::working();
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"ls"}}"#,
+    );
+    w.says(slot, r#"{"step":{"id":1,"state":"ok","output":"a.csv"}}"#);
+    w.says(slot, &asked(2, "running", ""));
+    w.says(slot, DECISION);
+    let head = |w: &Window| w.activity_button("tools-");
+    assert_eq!(head(&w), "เรียกใช้ 1 คำสั่ง", "the question is not among what was done");
+    let question = format!("{} {}", words::QUESTIONS, words::answered_questions(1));
+    assert!(!w.has_button(&question), "the panel asks it");
+    w.says(slot, r#"{"chosen":{"id":8}}"#);
+    w.says(slot, &asked(2, "ok", r#"{"selected":["PDF","CSV"],"text":"2 ชุด"}"#));
+    assert_eq!(head(&w), "เรียกใช้ 1 คำสั่ง");
+    let answer = "PDF, CSV, 2 ชุด";
+    assert!(w.has_button(&question) && w.says_it("ส่งออกแบบไหน"));
+    assert!(w.place("ส่งออกแบบไหน")[1] < w.place(answer)[1]);
+    w.button(&question);
+    assert!(!w.says_it(answer) && !w.says_it("ส่งออกแบบไหน"), "folded");
+    w.button(&question);
+    assert!(w.says_it(answer));
+}
+
+#[test]
+fn a_question_without_an_answer_says_what_became_of_it() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &asked(1, "ok", r#"{"selected":[],"text":""}"#));
+    assert!(w.says_it(words::NO_ANSWER));
+    let skipped = waja_protocol::Reply::Skipped.output();
+    w.says(slot, &asked(2, "ok", &skipped));
+    assert!(w.says_it(words::QUESTION_SKIPPED) && !w.says_it(&skipped));
+    // one that went wrong is told as any other step
+    w.says(slot, &asked(3, "stopped", ""));
+    let told = format!("{} ส่งออกแบบไหน {}", words::QUESTIONS, words::STEP_STOPPED);
+    assert!(w.has_button(&told), "{:?}", w.texts());
 }
 
 #[test]

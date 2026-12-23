@@ -72,6 +72,8 @@ pub const PRESS: TextStyle = TextStyle::new(13.0, MEDIUM)
     .features("\"tnum\"");
 /// A question of the model.
 pub const ASK: TextStyle = TextStyle::new(13.0, MEDIUM).lh(16.0);
+/// The same in the conversation once it is answered, and its answer.
+pub const ANSWERED: TextStyle = UI.lh(20.0);
 /// What an answer to it means.
 pub const MEANS: TextStyle = TextStyle::new(12.0, PLAIN).lh(16.0).tracking(0.05);
 /// How many questions wait.

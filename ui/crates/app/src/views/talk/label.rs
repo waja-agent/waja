@@ -142,7 +142,8 @@ struct Counts<'a> {
 }
 
 impl<'a> Counts<'a> {
-    fn of(lang: Language, steps: &'a [Item]) -> Counts<'a> {
+    /// `waits` tells of a step whether it still waits for the user.
+    fn of(lang: Language, steps: &'a [Item], waits: impl Fn(&Item) -> bool) -> Counts<'a> {
         fn add<T: PartialEq>(to: &mut Vec<T>, what: T) {
             if !to.contains(&what) {
                 to.push(what);
@@ -171,6 +172,8 @@ impl<'a> Counts<'a> {
                         add(&mut n.files, path);
                     }
                 }
+                // it has not begun
+                "terminal" if waits(step) => {}
                 "terminal" if *state == StepState::Open && !foreground(output) => n.shells += 1,
                 "terminal" | "execute" => n.commands += 1,
                 "read" => add(&mut n.read, given(tool, text).unwrap_or(text)),
@@ -195,14 +198,11 @@ fn count(lang: Language, n: usize, one: &str, more: &str, thai: [&str; 2]) -> St
 
 /// What stands on the head of a group.
 pub(super) fn group(lang: Language, chat: &Chat, steps: &[Item]) -> Label {
-    if steps.iter().any(|step| waits(chat, step)) {
-        return Label::one(lang.text(words::STEP_WAITS));
-    }
-    of(lang, steps)
+    of(lang, steps, |step| waits(chat, step))
 }
 
-fn of(lang: Language, steps: &[Item]) -> Label {
-    let n = Counts::of(lang, steps);
+fn of(lang: Language, steps: &[Item], waits: impl Fn(&Item) -> bool) -> Label {
+    let n = Counts::of(lang, steps, waits);
     let mut parts = Vec::new();
     let mut add = |verb: &str, things: Vec<String>| {
         let verb = match (lang.english(), verb) {
@@ -260,20 +260,30 @@ fn of(lang: Language, steps: &[Item]) -> Label {
         return Label { parts };
     }
     // Nothing was done that has a verb: the line says what stands below it.
-    let done = |step: &&Item| matches!(step, Item::Step { .. }) && !poll(step);
-    let of = |only: fn(&str) -> bool| {
-        let own = |step: &&Item| matches!(step, Item::Step { tool, .. } if only(tool));
-        steps.iter().filter(done).filter(own).count()
-    };
-    let (all, shell) = (of(|_| true), of(|tool| tool == "terminal"));
-    match all {
-        0 => Label::one(if lang.english() {
+    let of = |only: fn(&Item) -> bool| steps.iter().filter(|step| only(step)).count();
+    if of(|step| matches!(step, Item::Step { .. }) && !poll(step)) == 0 {
+        return Label::one(if lang.english() {
             "Shell status"
         } else {
             "สถานะเชลล์"
-        }),
-        _ if all == shell => Label::one(lang.commands(all)),
-        _ => Label::one(lang.steps(all)),
+        });
+    }
+    // thoughts that came one after the other count as one
+    let thought = |step: &Item| matches!(step, Item::Thought { text, .. } if !text.trim().is_empty());
+    let first = |n: usize| thought(&steps[n]) && !(n > 0 && thought(&steps[n - 1]));
+    match (0..steps.len()).filter(|n| first(*n)).count() {
+        0 => Label {
+            parts: vec![Part {
+                verb: lang.text(words::UPDATES),
+                things: vec![],
+            }],
+        },
+        n => Label {
+            parts: vec![Part {
+                verb: if lang.english() { "Used" } else { "ใช้" },
+                things: vec![count(lang, n, "Thought", "Thoughts", ["", words::THOUGHT])],
+            }],
+        },
     }
 }
 
@@ -293,7 +303,7 @@ mod tests {
     }
 
     fn says(lang: Language, steps: &[Item]) -> String {
-        of(lang, steps).text()
+        of(lang, steps, |_| false).text()
     }
 
     #[test]
@@ -349,8 +359,25 @@ mod tests {
     fn what_did_not_run_is_not_told_as_done() {
         let blocked = step("terminal", "rm a", StepState::Blocked);
         let skipped = step("write", "write a.rs", StepState::Skipped);
-        assert_eq!(says(Language::English, std::slice::from_ref(&blocked)), "1 command");
-        assert_eq!(says(Language::English, &[blocked, skipped]), Language::English.steps(2));
+        let thought = |text: &str| Item::Thought {
+            text: text.into(),
+            live: false,
+            took: None,
+        };
+        assert_eq!(says(Language::English, std::slice::from_ref(&blocked)), "Updates");
+        assert_eq!(says(Language::Thai, &[blocked.clone(), skipped.clone()]), "การอัปเดต");
+        let steps = [thought("a"), thought("b"), blocked, thought(" "), skipped];
+        assert_eq!(says(Language::English, &steps), "Used 1 Thought");
+        assert_eq!(says(Language::Thai, &steps), "ใช้ 1 ความคิด");
+    }
+
+    #[test]
+    fn a_command_that_waits_for_the_user_has_not_run() {
+        let waiting = step("terminal", "rm a", StepState::Running);
+        let of = |steps: &[Item]| of(Language::English, steps, |step| *step == waiting).text();
+        assert_eq!(of(std::slice::from_ref(&waiting)), "Updates");
+        let ran = step("terminal", "ls", StepState::Ok);
+        assert_eq!(of(&[ran, waiting.clone()]), "Ran 1 command");
     }
 
     #[test]
@@ -360,7 +387,7 @@ mod tests {
             step("terminal", "ls", StepState::Ok),
             step("read", "read a.rs", StepState::Ok),
         ];
-        let label = of(Language::English, &steps);
+        let label = of(Language::English, &steps, |_| false);
         // however wide the letters are, more room never tells less
         let mut told: Vec<_> = (0..1000).map(|room| label.fits(room as f32)).collect();
         told.dedup();

@@ -99,6 +99,10 @@ impl Language {
             words::STEP => "Step",
             words::STEP_RUNS => "Running",
             words::STEP_WAITS => "Awaiting approval",
+            words::QUESTIONS => "Questions",
+            words::QUESTION_SKIPPED => "Questions dismissed",
+            words::NO_ANSWER => "(no answer)",
+            words::UPDATES => "Updates",
             words::STEP_DONE => "Done",
             words::STEP_PARTIAL => "Partial",
             words::STEP_SKIPPED => "Skipped",
@@ -840,13 +844,11 @@ impl Language {
             format!("{count} commands")
         }
     }
-    pub fn steps(self, count: usize) -> String {
-        if !self.english() {
-            words::steps(count)
-        } else if count == 1 {
-            "1 step".into()
+    pub fn answered_questions(self, count: usize) -> String {
+        if self.english() {
+            format!("{count} answered")
         } else {
-            format!("{count} steps")
+            words::answered_questions(count)
         }
     }
     pub fn first_lines(self, shown: usize, all: usize) -> String {

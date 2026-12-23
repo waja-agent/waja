@@ -20,7 +20,7 @@ struct Pending {
     prompt: Choice,
     send: oneshot::Sender<Selection>,
 }
-use waja_protocol::{Allow, Ask, FromWaja, Reason};
+use waja_protocol::{Allow, Ask, FromWaja, Reason, Reply};
 use waja_util::{Error, Result};
 
 use crate::front::{LAST, serving, tell};
@@ -304,16 +304,14 @@ async fn decide(app: &App, args: waja_core::config::Settings) -> Result<ToolResu
         r=receive=>r.map_err(|_|Error::Interrupted{partial:None})?
     };
     if reply.skip {
-        return Ok(ToolResult::text(
-            "User skipped the question. Do not assume consent or repeat it.",
-        ));
+        return Ok(ToolResult::text(Reply::Skipped.output()));
     }
-    let selected = reply
-        .selected
-        .iter()
-        .map(|&i| &prompt.options[i as usize - 1].label)
-        .collect::<Vec<_>>();
-    Ok(ToolResult::text(
-        json!({"selected":selected,"text":reply.text.trim()}).to_string(),
-    ))
+    let selected = reply.selected.iter();
+    let answered = Reply::Answered {
+        selected: selected
+            .map(|&i| prompt.options[i as usize - 1].label.clone())
+            .collect(),
+        text: reply.text.trim().into(),
+    };
+    Ok(ToolResult::text(answered.output()))
 }

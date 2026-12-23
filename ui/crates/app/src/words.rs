@@ -68,6 +68,10 @@ pub const REFUSE: &str = "ปฏิเสธ";
 /// The list of the other ways to say yes.
 pub const ALLOW_OTHERS: &str = "ตัวเลือกการอนุญาต";
 pub const SKIP_QUESTION: &str = "ข้ามคำถาม";
+/// The questions of the model in the conversation.
+pub const QUESTIONS: &str = "คำถาม";
+pub const QUESTION_SKIPPED: &str = "ละทิ้งคำถามแล้ว";
+pub const NO_ANSWER: &str = "(ไม่มีคำตอบ)";
 pub const FOLD_QUESTION: &str = "ย่อคำถาม";
 pub const UNFOLD_QUESTION: &str = "คืนค่าคำถาม";
 pub const ANSWER_FIRST: &str = "ตอบคำถามนี้ก่อนไปต่อ";
@@ -110,6 +114,8 @@ pub const CLICK_TO_TYPE: &str = "คลิกเพื่อพิมพ์";
 pub const STEP: &str = "ขั้นที่";
 pub const STEP_RUNS: &str = "กำลังทำ";
 pub const STEP_WAITS: &str = "รออนุญาต";
+/// The head of steps of which none has run.
+pub const UPDATES: &str = "การอัปเดต";
 pub const STEP_DONE: &str = "เสร็จ";
 pub const STEP_PARTIAL: &str = "สำเร็จบางส่วน";
 pub const STEP_SKIPPED: &str = "ข้าม";
@@ -359,8 +365,9 @@ pub const ONLY_THE_BEGINNING: &str = "แสดงแค่ส่วนต้น
 pub fn commands(count: usize) -> String {
     format!("{count} คำสั่ง")
 }
-pub fn steps(count: usize) -> String {
-    format!("ทำไป {count} ขั้น")
+/// How many questions were answered.
+pub fn answered_questions(count: usize) -> String {
+    format!("ตอบแล้ว {count} ข้อ")
 }
 pub fn first_lines(shown: usize, all: usize) -> String {
     format!("แสดง {shown} บรรทัดแรก จาก {all} บรรทัด")

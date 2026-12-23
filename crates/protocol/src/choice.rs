@@ -106,3 +106,69 @@ impl Selection {
         })
     }
 }
+
+/// What became of a question, as its call gives it back. The model reads it, and a front end can show
+/// it again wherever the output of the call is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// What the user chose, by name, and what the user wrote.
+    Answered { selected: Vec<String>, text: String },
+    /// The user did not want to answer.
+    Skipped,
+}
+impl Reply {
+    const SKIPPED: &str = "User skipped the question. Do not assume consent or repeat it.";
+
+    /// The output of the call.
+    pub fn output(&self) -> String {
+        match self {
+            Self::Answered { selected, text } => json!({"selected":selected,"text":text}).to_string(),
+            Self::Skipped => Self::SKIPPED.into(),
+        }
+    }
+
+    /// Reads that output, if it is one.
+    pub fn read(output: &str) -> Option<Self> {
+        let output = output.trim();
+        if output == Self::SKIPPED {
+            return Some(Self::Skipped);
+        }
+        let reply: Value = serde_json::from_str(output).ok()?;
+        let selected = reply.get("selected")?.as_array()?.iter();
+        Some(Self::Answered {
+            selected: selected
+                .map(|name| name.as_str().map(str::to_owned))
+                .collect::<Option<_>>()?,
+            text: reply.get("text")?.as_str()?.to_owned(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reply;
+
+    #[test]
+    fn a_reply_is_read_as_it_was_given() {
+        let answered = |selected: &[&str], text: &str| Reply::Answered {
+            selected: selected.iter().map(|name| (*name).to_string()).collect(),
+            text: text.into(),
+        };
+        for reply in [
+            answered(&["PDF", "a \"b\""], "2 copies\nสองชุด"),
+            answered(&[], ""),
+            Reply::Skipped,
+        ] {
+            assert_eq!(Reply::read(&reply.output()), Some(reply));
+        }
+        for other in [
+            "",
+            "Error: no",
+            "{}",
+            r#"{"selected":[1],"text":""}"#,
+            r#"{"selected":[]}"#,
+        ] {
+            assert_eq!(Reply::read(other), None, "{other}");
+        }
+    }
+}

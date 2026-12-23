@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use super::{Chat, El, Ground, Item, Screen, el, label, look, parts, row};
+use super::{Chat, El, Ground, Item, Screen, el, label, look, parts, question, row};
 use crate::chat::Items;
 
 // A terminal can return control to the model many times during one command.
@@ -31,7 +31,7 @@ pub(super) fn is_agent(item: &Item) -> bool {
 }
 
 /// The steps from `start` on that stand together, with the thoughts between them. What the model says
-/// ends a group. The thoughts that a turn ends on while it `works` stand by themselves, as the model may
+/// or asks ends a group. The thoughts that a turn ends on while it `works` stand by themselves, as the model may
 /// still be at the last one; and a run of thoughts alone is no group.
 pub(super) fn group(items: &Items, start: usize, works: bool) -> Option<Range<usize>> {
     let of = |item: &Item| matches!(item, Item::Thought { .. }) || is_step(item);
@@ -44,7 +44,7 @@ pub(super) fn group(items: &Items, start: usize, works: bool) -> Option<Range<us
 }
 
 fn is_step(item: &Item) -> bool {
-    matches!(item, Item::Step { .. }) && !is_agent(item)
+    matches!(item, Item::Step { .. }) && !is_agent(item) && !question::is_question(item)
 }
 
 /// It comes with the pointer or the keyboard, and stays while the line is open. Where neither can rest

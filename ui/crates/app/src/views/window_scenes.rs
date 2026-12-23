@@ -816,5 +816,10 @@ pub fn choices(s: &mut Screen) {
         ],
     );
     p.turn("ขอเลือกไฟล์ที่จะส่งออกสำหรับรายงานนี้");
+    p.says(
+        r#"{"step":{"id":1,"state":"running","tool":"ask_user","text":"รายงานนี้ใช้ยอดขายของเดือนไหน"}}
+           {"step":{"id":1,"state":"ok","took":6.2,"output":"{\"selected\":[\"ธันวาคม\"],\"text\":\"\"}"}}
+           {"step":{"id":2,"state":"running","tool":"ask_user","text":"ต้องการส่งออกรายงานเป็นไฟล์แบบไหนบ้าง"}}"#,
+    );
     p.says(r#"{"choice":{"id":7,"question":"ต้องการส่งออกรายงานเป็นไฟล์แบบไหนบ้าง","multiple":true,"options":[{"label":"PDF","description":"รักษาหน้ากระดาษและกราฟ เหมาะสำหรับแชร์ให้ทีม","recommended":true},{"label":"Excel","description":"แยกข้อมูลตามสาขา พร้อมสูตรสำหรับวิเคราะห์ต่อ","recommended":true},{"label":"CSV","description":"ตารางข้อมูลสำหรับนำเข้าเครื่องมืออื่น"},{"label":"JSON","description":"ข้อมูลแบบมีโครงสร้างสำหรับเชื่อมกับแอป"},{"label":"รูปภาพ PNG","description":"นำกราฟไปวางในสไลด์ได้ทันที"}]}}"#);
 }
