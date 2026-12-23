@@ -611,10 +611,12 @@ fn typed_steps_project_json_and_fail_before_a_dependent_write() {
 }
 
 #[test]
-fn auto_checks_the_resolved_write_and_its_json_source_independently() {
+fn auto_judges_only_the_step_of_a_program_that_cannot_be_looked_into() {
+    let command = "sh -c 'cp chosen copied'";
     let program = json!({"steps":[
         {"as":"cfg","tool":"read","format":"json","args":{"path":"meta.json"}},
-        {"as":"save","tool":"write","args":{"path":"chosen","content":{"$ref":"cfg","path":["code"],"type":"string"}}}
+        {"as":"save","tool":"write","args":{"path":"chosen","content":{"$ref":"cfg","path":["code"],"type":"string"}}},
+        {"as":"copy","tool":"terminal","args":{"command":command}}
     ]});
     for (verdict, ok) in [("ALLOW", true), ("ASK", false)] {
         let t = start(
@@ -627,6 +629,7 @@ fn auto_checks_the_resolved_write_and_its_json_source_independently() {
             None,
         );
         let app = &t.app;
+        app.set_env("PATH", Some("/usr/bin:/bin"));
         gate::configure(
             app,
             Permissions {
@@ -635,17 +638,19 @@ fn auto_checks_the_resolved_write_and_its_json_source_independently() {
             },
         );
         fs::write(app.cwd().join("meta.json"), r#"{"code":"jade","unused":"unselected"}"#).unwrap();
-        run(answer(app, "Use execute to write the code from meta.json to chosen"));
-        assert_eq!(app.cwd().join("chosen").is_file(), ok);
+        run(answer(
+            app,
+            "Use execute to write the code from meta.json to chosen and copy it",
+        ));
+        assert_eq!(fs::read_to_string(app.cwd().join("chosen")).unwrap(), "jade");
+        assert_eq!(app.cwd().join("copied").is_file(), ok);
         let requests = t.model.requests();
         let body = requests[1].body.as_ref().unwrap();
         let input = body["messages"][1]["content"].as_str().unwrap();
         let proposal: Value = serde_json::from_str(input).unwrap();
-        assert_eq!(proposal["tool"], "write");
-        assert_eq!(proposal["arguments"]["content"], "jade");
-        let source = &proposal["execute_step"]["resolved_arguments"]["content"];
-        assert_eq!(source["source"]["path"], "meta.json");
-        assert_eq!(source["selection"]["path"], json!(["code"]));
+        assert_eq!(proposal["tool"], "terminal");
+        assert_eq!(proposal["arguments"]["command"], command);
+        assert_eq!(proposal["execute_step"]["name"], "copy");
         assert!(!input.contains("unselected"));
         assert!(
             !requests[2]

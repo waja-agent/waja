@@ -27,6 +27,7 @@ use crate::support::{T, start};
 mod denials;
 mod fallback;
 mod find;
+mod outside;
 mod routine;
 mod split_find;
 mod unrestricted;
@@ -2371,7 +2372,7 @@ fn permission_modes_gate_real_shells_and_inherit_without_grants() {
         (M::Plan, false, 0),
         (M::DontAsk, false, 0),
         (M::Bypass, true, 0),
-        (M::Auto, false, 0),
+        (M::Auto, true, 0),
     ] {
         let t = begin(vec![], Some(answering));
         let p = Permissions {
@@ -2426,9 +2427,12 @@ fn turn_access_requires_auto_and_respects_managed_restrictions() {
 }
 
 #[test]
-fn turn_access_covers_local_edits_until_revoked_forgotten_or_reconfigured() {
+fn turn_access_covers_everything_until_revoked_forgotten_or_reconfigured() {
     let t = begin(vec![], Some(answering));
     let app = &t.app;
+    for name in ["gone", "keep"] {
+        std::fs::write(app.cwd().join(name), "original").unwrap();
+    }
     gate::configure(app, Default::default());
     let inherited = gate::argument(app);
     run(async {
@@ -2437,6 +2441,7 @@ fn turn_access_covers_local_edits_until_revoked_forgotten_or_reconfigured() {
             "touch ordinary",
             "python3 - <<'PY'\nopen('first','w').write('one')\nPY",
             r#"python3 -c "open('second','w').write('two')""#,
+            "rm gone",
         ] {
             assert_eq!(
                 call(app, json!({"command":command})).await.unwrap().ok,
@@ -2445,7 +2450,8 @@ fn turn_access_covers_local_edits_until_revoked_forgotten_or_reconfigured() {
             );
         }
         assert_eq!(gate::argument(app), inherited);
-        assert!(made(&t, "ordinary") && made(&t, "first") && made(&t, "second"));
+        assert!(made(&t, "ordinary") && made(&t, "first") && made(&t, "second") && !made(&t, "gone"));
+        assert!(asked(&t).is_empty());
         for reset in ["revoke", "forget", "configure"] {
             assert!(gate::set_turn_access(app, true));
             match reset {
@@ -2453,13 +2459,12 @@ fn turn_access_covers_local_edits_until_revoked_forgotten_or_reconfigured() {
                 "forget" => gate::forget(app),
                 _ => gate::configure(app, Default::default()),
             }
-            let result = call(app, json!({"command":"touch skipped"})).await.unwrap();
-            assert_eq!(result.ok, Some(false), "{reset}");
-            assert!(result.text.contains("Auto skipped"), "{reset}");
-            assert!(!made(&t, "skipped"));
+            let result = call(app, json!({"command":"rm keep"})).await.unwrap();
+            assert_eq!(result.text, REFUSED, "{reset}");
+            assert!(made(&t, "keep"), "{reset}");
         }
     });
-    assert!(asked(&t).is_empty());
+    assert_eq!(asked(&t), vec![("rm keep".to_string(), Reason::Critical); 3]);
     chat::end(app).unwrap();
 }
 
@@ -2482,9 +2487,6 @@ fn opaque_preview_never_blocks_full_access_or_runs_a_partial_command() {
                 ..Default::default()
             },
         );
-        if mode == PermissionMode::Auto {
-            assert!(gate::set_turn_access(&t.app, true));
-        }
         run(async {
             for command in commands {
                 let result = call(&t.app, json!({"command":command})).await.unwrap();
@@ -2529,36 +2531,30 @@ fn full_access_respects_explicit_review_of_opaque_commands() {
 }
 
 #[test]
-fn turn_access_never_overrides_required_reviews_or_protected_operations() {
+fn turn_access_never_overrides_rules_and_auto_alone_asks_for_protected_operations() {
     use waja_protocol::Permissions;
     let t = begin(vec![], Some(answering));
     let app = &t.app;
     std::fs::write(app.cwd().join("keep"), "original").unwrap();
     gate::configure(app, Default::default());
-    assert!(gate::set_turn_access(app, true));
     run(async {
         for args in [
             json!({"command":"rm keep"}),
             json!({"command":"touch blocked && chmod 600 keep"}),
             json!({"command":"env | grep -i google; touch blocked"}),
             json!({"command":"cat .env"}),
-            json!({"command":"cat ../missing"}),
             json!({"command":"sh -c 'touch blocked'"}),
             json!({"command":"python3 - <<'PY'\nimport os\nos.remove('keep')\nPY"}),
             json!({"input":"touch blocked"}),
         ] {
             let result = call(app, args.clone()).await.unwrap();
-            assert_eq!(result.ok, Some(false), "{args}");
-            assert!(
-                matches!(
-                    result.prevented,
-                    Some(tools::Prevention::Blocked | tools::Prevention::Skipped)
-                ),
-                "{args}"
-            );
-            assert!(result.text.contains("Nothing ran"), "{args}");
+            assert_eq!(result.text, REFUSED, "{args}");
+            assert!(matches!(result.prevented, Some(tools::Prevention::Blocked)), "{args}");
         }
-        assert!(asked(&t).is_empty());
+        let reasons: Vec<Reason> = asked(&t).into_iter().map(|(_, reason)| reason).collect();
+        use Reason::{Critical, Input, Review, Secret};
+        assert_eq!(reasons, [Critical, Critical, Secret, Secret, Review, Review, Input]);
+        t.app.state::<Asked>().questions.borrow_mut().clear();
         let policy = Permissions::read(&json!({"permissions":{"rules":[
             {"action":"shell","resource":"mkdir *","effect":"ask"},
             {"action":"shell","resource":"touch blocked","effect":"deny"}
@@ -2602,13 +2598,13 @@ fn turn_access_wakes_concurrent_classifiers_and_expires_on_new_message() {
     }
 
     let both = chat_tool_calls(&[
-        ("c1", "terminal", r#"{"command":"touch one","session":1}"#),
-        ("c2", "terminal", r#"{"command":"touch two","session":2}"#),
+        ("c1", "terminal", r#"{"command":"sh -c 'touch one'","session":1}"#),
+        ("c2", "terminal", r#"{"command":"sh -c 'touch two'","session":2}"#),
     ]);
     let mut replies = vec![both];
-    replies.extend(runs(&["touch three"]));
+    replies.extend(runs(&["sh -c 'touch three'"]));
     replies.push(chat_text("done"));
-    replies.extend(runs(&["touch four"]));
+    replies.extend(runs(&["sh -c 'touch four'"]));
     replies.extend([chat_text("ASK"), chat_text("done")]);
     let t = begin(replies, Some(setup));
     let app = &t.app;
@@ -2627,16 +2623,16 @@ fn turn_access_wakes_concurrent_classifiers_and_expires_on_new_message() {
         assert_eq!(app.state::<Checks>().0.get(), 3);
         assert!(!made(&t, "four"));
     });
-    assert!(asked(&t).is_empty());
+    assert_eq!(asked(&t), [("sh -c 'touch four'".to_string(), Reason::Review)]);
     chat::end(app).unwrap();
 }
 
 #[test]
-fn permission_classifier_checks_actual_requests_and_requires_exact_allow() {
+fn permission_classifier_checks_opaque_commands_and_requires_exact_allow() {
     for command in [
-        "touch made",
-        "python3 - <<'PY'\nopen('made','w').write('ok')\nPY",
-        r#"python3 -c "open('made','w').write('ok')""#,
+        "sh -c 'touch made'",
+        "python3 - <<'PY'\nimport os\nos.mkdir('made')\nPY",
+        r#"python3 -c "open('made','w').write('$(pwd)')""#,
     ] {
         for (verdict, ok) in [("ALLOW", true), ("ASK", false), ("ALLOW because", false)] {
             let mut replies = runs(&[command]);
@@ -2647,9 +2643,9 @@ fn permission_classifier_checks_actual_requests_and_requires_exact_allow() {
                 assert_eq!(answer(&t.app, "create made").await, Outcome::Done);
             });
             assert_eq!(made(&t, "made"), ok, "{command} {verdict}");
-            assert!(asked(&t).is_empty());
+            assert_eq!(asked(&t).len(), usize::from(!ok), "{command} {verdict}");
             if !ok {
-                assert!(results(&t)[0].as_str().unwrap().contains("Auto"));
+                assert_eq!(results(&t)[0], REFUSED);
             }
             assert!(!conversation(&t.app).iter().any(|msg| msg["content"] == verdict));
             chat::end(&t.app).unwrap();
@@ -2658,7 +2654,7 @@ fn permission_classifier_checks_actual_requests_and_requires_exact_allow() {
 }
 
 #[test]
-fn auto_skips_protected_commands_without_waiting_or_running_part_of_a_pipeline() {
+fn auto_asks_for_protected_commands_and_runs_no_part_of_a_pipeline() {
     let t = begin(vec![], Some(answering));
     gate::configure(&t.app, Default::default());
     std::fs::write(t.app.cwd().join("keep"), "original").unwrap();
@@ -2668,7 +2664,6 @@ fn auto_skips_protected_commands_without_waiting_or_running_part_of_a_pipeline()
             "env | grep -iE 'google|maps|api_key|places' | sed 's/=.*/=<set>/'; touch skipped",
             "cat .env",
             "rm keep",
-            "cat ../outside",
             "sh -c 'touch skipped'",
             r#"python3 -c "open('skipped','w').write('ok')" && echo "extra""#,
             r#"python3 -c "open('skipped','w').write('$(pwd)')""#,
@@ -2676,13 +2671,12 @@ fn auto_skips_protected_commands_without_waiting_or_running_part_of_a_pipeline()
             r#"python3 -c "open('skipped','w').write('ok')" "$HOME""#,
         ] {
             let result = call(&t.app, json!({"command":command})).await.unwrap();
-            assert_eq!(result.ok, Some(false), "{command}");
-            assert!(result.text.contains("Auto"), "{command}: {}", result.text);
-            assert!(!result.text.contains("test-only-sentinel"));
+            assert_eq!(result.text, REFUSED, "{command}");
+            assert_eq!(asked(&t).last().unwrap().0, command);
         }
         assert_eq!(call(&t.app, json!({"command":"pwd"})).await.unwrap().ok, Some(true));
     });
-    assert!(asked(&t).is_empty());
+    assert_eq!(asked(&t).len(), 8);
     assert!(made(&t, "keep") && !made(&t, "skipped"));
     chat::end(&t.app).unwrap();
 }
@@ -2721,10 +2715,11 @@ fn auto_lists_all_mcp_pages_without_prompting_or_classifying() {
         assert!(asked(&t).is_empty());
         assert!(t.model.requests().is_empty());
 
-        // With no user task the classifier cannot approve a real invocation.
+        // With no user task the classifier cannot approve a real invocation, so the user is asked.
         let call = object(json!({"server":"docs","method":"tools/call","name":"first"}));
         let refused = tools::invoke(app, "mcp", call).await.unwrap();
-        assert!(refused.prevented.is_some());
+        assert_eq!(refused.text, REFUSED);
+        assert_eq!(asked(&t).len(), 1);
 
         gate::configure(
             app,
@@ -2736,7 +2731,7 @@ fn auto_lists_all_mcp_pages_without_prompting_or_classifying() {
         let list = object(json!({"server":"docs","method":"tools/list"}));
         let refused = tools::invoke(app, "mcp", list).await.unwrap();
         assert_eq!(refused.ok, Some(false));
-        assert_eq!(asked(&t).len(), 1);
+        assert_eq!(asked(&t).len(), 2);
     });
 }
 
@@ -2788,9 +2783,14 @@ fn auto_env_status_reports_presence_only_for_one_exact_name() {
 }
 
 #[test]
-fn auto_only_interrupts_opaque_commands_for_relevant_ask_rules() {
+fn auto_lets_no_verdict_of_the_model_answer_an_ask_rule() {
     use waja_protocol::Permissions;
-    let t = begin(vec![], Some(answering));
+    let ruled = "git status && sh -c 'touch skipped'";
+    let mut replies = runs(&["sh -c 'touch judged'"]);
+    replies.push(chat_text("ALLOW"));
+    replies.extend(runs(&[ruled]));
+    replies.push(chat_text("done"));
+    let t = begin(replies, Some(answering));
     gate::configure(
         &t.app,
         Permissions::read(&json!({
@@ -2800,17 +2800,11 @@ fn auto_only_interrupts_opaque_commands_for_relevant_ask_rules() {
         })),
     );
     run(async {
-        let result = call(&t.app, json!({"command":"sh -c 'touch skipped'"})).await.unwrap();
-        assert_eq!(result.ok, Some(false));
-        assert!(result.text.contains("Auto skipped"));
-        assert!(asked(&t).is_empty());
-        let result = call(&t.app, json!({"command":"git status && sh -c 'touch skipped'"}))
-            .await
-            .unwrap();
-        assert_eq!(result.text, REFUSED);
-        assert_eq!(asked(&t).len(), 1);
+        assert_eq!(answer(&t.app, "create both").await, Outcome::Done);
     });
-    assert!(!made(&t, "skipped"));
+    assert_eq!(results(&t)[1], REFUSED);
+    assert_eq!(asked(&t), [(ruled.to_string(), Reason::Review)]);
+    assert!(made(&t, "judged") && !made(&t, "skipped"));
     chat::end(&t.app).unwrap();
 }
 
@@ -3115,7 +3109,7 @@ fn local_python_edits_respect_restrictive_modes_and_shell_rules() {
 }
 
 #[test]
-fn auto_runs_storage_checks_in_the_terminal_and_refuses_unrelated_operations() {
+fn auto_runs_storage_checks_in_the_terminal_and_asks_for_what_is_added_to_them() {
     let t = begin(vec![], Some(answering));
     let app = &t.app;
     let home = TempDir::new("waja-home").unwrap();
@@ -3149,14 +3143,10 @@ fn auto_runs_storage_checks_in_the_terminal_and_refuses_unrelated_operations() {
             assert!(r.prevented.is_none() && r.text.contains("Disk check incomplete"));
             assert!(!r.text.contains("file in project"));
         }
-        let result = call(app, json!({"command":"touch side-effect && du -sh ../outside"}))
+        let result = call(app, json!({"command":"rm 'file in project' && du -sh ../outside"}))
             .await
             .unwrap();
-        assert!(
-            matches!(result.prevented, Some(tools::Prevention::Blocked)),
-            "{}",
-            result.text
-        );
+        assert_eq!(result.text, REFUSED);
         if cfg!(target_os = "macos") {
             for command in ["du -ah -d 1 . | sort -hr | head -40", "du -sh -d 1 ~"] {
                 let du = call(app, json!({"command":command})).await.unwrap();
@@ -3170,7 +3160,8 @@ fn auto_runs_storage_checks_in_the_terminal_and_refuses_unrelated_operations() {
         let failure = call(app, json!({"command":"ls nonexistent-local-item"})).await.unwrap();
         assert_eq!(failure.ok, Some(false));
         assert!(failure.prevented.is_none());
-        assert!(asked(&t).is_empty() && !made(&t, "side-effect"));
+        assert_eq!(asked(&t).len(), 1);
+        assert!(made(&t, "file in project"));
     });
     chat::end(app).unwrap();
 }
@@ -3238,7 +3229,7 @@ fn home_storage_follows_each_mode_and_does_not_move_the_shell() {
 }
 
 #[test]
-fn startup_and_live_full_access_use_narrow_probes_and_keep_sensitive_actions_protected() {
+fn auto_and_strict_full_access_use_narrow_probes_and_ask_for_sensitive_actions() {
     use waja_protocol::{PermissionMode as M, Permissions};
 
     for mode in [M::Auto, M::Bypass] {
@@ -3255,9 +3246,7 @@ fn startup_and_live_full_access_use_narrow_probes_and_keep_sensitive_actions_pro
                 ..Default::default()
             },
         );
-        if mode == M::Auto {
-            assert!(gate::set_turn_access(app, true));
-        }
+        let named = if mode == M::Auto { "Auto" } else { "Full access" };
         run(async {
             for command in [
                 HOME_STORAGE,
@@ -3277,7 +3266,7 @@ fn startup_and_live_full_access_use_narrow_probes_and_keep_sensitive_actions_pro
                     r.text
                 );
                 assert!(
-                    r.text.contains("Full access") && r.text.contains("env_status") && !r.text.contains("dummy-marker"),
+                    r.text.contains(named) && r.text.contains("env_status") && !r.text.contains("dummy-marker"),
                     "{command}: {}",
                     r.text
                 );
@@ -3300,7 +3289,7 @@ fn startup_and_live_full_access_use_narrow_probes_and_keep_sensitive_actions_pro
                 assert_eq!(result.ok, Some(false));
             }
         });
-        assert_eq!(asked(&t).len(), if mode == M::Bypass { 5 } else { 0 });
+        assert_eq!(asked(&t).len(), 5, "{mode:?}");
         assert!(made(&t, "keep") && !made(&t, "unwanted"));
         chat::end(app).unwrap();
     }
@@ -3379,6 +3368,6 @@ fn storage_pipeline_rejects_filter_files_redirection_scripts_and_nonstandard_exe
         }
     });
     assert!(!made(&t, "changed"));
-    assert!(asked(&t).is_empty());
+    assert_eq!(asked(&t).len(), 11);
     chat::end(app).unwrap();
 }

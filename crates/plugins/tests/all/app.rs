@@ -774,6 +774,51 @@ fn follow_up_query_uses_one_tool_free_model_request_and_creates_no_chat() {
 }
 
 #[test]
+fn title_query_names_a_message_with_one_tool_free_request_and_creates_no_chat() {
+    let long = "x".repeat(100);
+    for (answer, title) in [
+        ("\n  รายงานยอดขายเดือนธันวาคม\nmore", "รายงานยอดขายเดือนธันวาคม".to_string()),
+        (long.as_str(), format!("{}…", "x".repeat(79))),
+    ] {
+        let world = World::new();
+        configure(
+            &world,
+            json!({"provider": "test", "model": "m", "providers": {"test": {"url": "http://model.test/v1", "key": "k"}}}),
+        );
+        let (app, _) = launch(&world, &["query", "title"], None, &[], None);
+        let model = Rc::new(CassetteTransport::new(script(
+            "POST",
+            "http://model.test/v1/chat/completions",
+            vec![chat_text(answer)],
+        )));
+        llm::set_transport(&app, model.clone() as Rc<dyn Transport>);
+        let input = json!({"user": "ช่วยทำรายงานยอดขายเดือนธันวาคม"});
+        assert_eq!(check(&load(), "title_input", &input), Ok(()));
+        world.input.push(&input.to_string());
+        world.input.close();
+        let said = finish(&world, &app);
+        assert_eq!(said.code, 0, "{}", said.err);
+        let reply: Value = serde_json::from_str(&said.out).unwrap();
+        assert_eq!(reply, json!({"title": title}));
+        assert_eq!(check(&load(), "title_output", &reply), Ok(()));
+        let requests = model.requests();
+        assert_eq!(requests.len(), 1);
+        let body = requests[0].body.as_ref().unwrap();
+        assert!(
+            body.get("tools")
+                .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty))
+        );
+        assert!(
+            body["messages"][1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("ช่วยทำรายงานยอดขาย")
+        );
+        assert_eq!(query(&world, "chats").answer(), Query::Chats(vec![]));
+    }
+}
+
+#[test]
 fn what_a_step_did_to_files_is_told_live_and_from_the_saved_chat() {
     let world = World::new();
     configure(

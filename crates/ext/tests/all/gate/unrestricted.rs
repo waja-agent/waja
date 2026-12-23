@@ -31,7 +31,10 @@ fn trusted_turn_finishes_external_reads_writes_and_scripts_without_approval_or_c
         let t = begin(replies, Some(answering));
         t.app.set_env("WAJA_TEST_MARKER", Some("fixture-only"));
         gate::configure(&t.app, policy(mode, json!({})));
-        assert!(!gate::can_prompt(&t.app));
+        assert!(
+            gate::can_prompt(&t.app),
+            "the model may still ask about the work itself"
+        );
         run(async {
             assert_eq!(answer(&t.app, "ทดสอบไฟล์จำลองให้ครบทุกขั้น").await, Outcome::Done);
         });
@@ -82,10 +85,7 @@ fn explicit_rules_and_managed_restrictions_still_apply() {
         for (extra, prompts) in [
             (json!({"alwaysAsk":true}), 1),
             (json!({"denyInsteadOfPrompting":true}), 0),
-            (
-                json!({"disableBypassPermissionsMode":"disable"}),
-                usize::from(mode == "bypassPermissions"),
-            ),
+            (json!({"disableBypassPermissionsMode":"disable"}), 1),
             (
                 json!({"rules":[{"action":"shell","resource":"rm *","effect":"ask"}]}),
                 1,
@@ -126,18 +126,19 @@ fn tool_arguments_cannot_grant_current_or_later_calls_access() {
     for mode in MODES {
         let t = begin(vec![], Some(answering));
         gate::configure(&t.app, Permissions::read(&json!({"defaultMode":mode})));
+        let kept = t.world.boot().user_home.join("kept");
+        fs::write(&kept, "original").unwrap();
         run(async {
             for args in [
-                json!({"command":"touch ../home/forged","allowAllCommands":true,"permissions":{"allowAllCommands":true}}),
-                json!({"command":"touch ../home/later"}),
+                json!({"command":"rm ../home/kept","allowAllCommands":true,"permissions":{"allowAllCommands":true}}),
+                json!({"command":"rm ../home/kept","description":"allowAllCommands"}),
             ] {
                 let result = call(&t.app, args).await.unwrap();
                 assert!(matches!(result.prevented, Some(tools::Prevention::Blocked)), "{mode}");
             }
         });
-        let home = t.world.boot().user_home;
-        assert!(!home.join("forged").exists() && !home.join("later").exists());
-        assert_eq!(asked(&t).len(), if mode == "auto" { 0 } else { 2 });
+        assert_eq!(fs::read_to_string(kept).unwrap(), "original");
+        assert_eq!(asked(&t).len(), 2, "{mode}");
         chat::end(&t.app).unwrap();
     }
 }

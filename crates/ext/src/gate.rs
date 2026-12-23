@@ -17,6 +17,7 @@ mod routine;
 mod shell;
 mod status;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use waja_protocol::{PermissionMode, Permissions};
@@ -252,6 +253,31 @@ struct State {
     /// An explicit host grant for this Auto task. Never part of the worker policy.
     turn_access: Cell<bool>,
     access_granted: tokio::sync::Notify,
+    /// The paths outside the project that a file tool was let through to in this task. Each call is
+    /// still looked at on its own.
+    outside: RefCell<BTreeSet<PathBuf>>,
+}
+
+/// Whether a file tool may work on what lies outside the project: everything is open, or this path was
+/// let through in this task. Only the gate decides that, never the arguments of a call.
+pub(crate) fn lets(app: &App, path: &std::path::Path) -> bool {
+    let state = app.state::<State>();
+    let permissions = state.permissions.borrow();
+    permissions.as_ref().is_some_and(|p| open(app, &state, p)) || state.outside.borrow().contains(path)
+}
+
+/// Whether everything runs without a question: the permissions of the session say so, or the user gave
+/// this task Full access while it ran. A job of an earlier task has no part in the latter.
+fn open(app: &App, state: &State, p: &Permissions) -> bool {
+    p.unrestricted()
+        || state.turn_access.get()
+            && p.can_allow_all_commands()
+            && !JOB_TASK.try_with(|of| *of != task(app)).unwrap_or(false)
+}
+
+/// Where a path leads once its links are followed. Its last parts may not exist yet.
+pub(crate) fn real(path: &std::path::Path) -> Option<PathBuf> {
+    shell::resolve(path)
 }
 
 // Fixed, read-only alternatives for both ways of starting a low-interruption task.
@@ -312,7 +338,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             if !p.always_ask {
                 let policy = match p.mode {
                     _ if p.unrestricted() => "The user authorized unattended commands and file access in this profile, including outside the project. Complete the requested work without asking for approval. This does not authorize unrelated actions. Respect OS protections and report actual errors. An inspection is read-only unless the user requests changes.",
-                    PermissionMode::Auto => "Auto is active. If a step is blocked or skipped, it did not run. Continue with permitted work without asking for a mode change.",
+                    PermissionMode::Auto => "Auto runs ordinary work without asking, inside and outside the project. Waja itself asks the user before a command that deletes, needs privileges, publishes or may expose secrets. If a step is refused, blocked or skipped, it did not run. Continue with permitted work without asking for a mode change.",
                     PermissionMode::Bypass => "Full access covers ordinary work in scope. Prefer read-only tools for inspection. Avoid unrelated external paths, sensitive data, destructive changes and opaque scripts. Do not ask the user to approve routine work.",
                     PermissionMode::Manual => "Use known local reads first. Present only necessary changes through the permission system.",
                     PermissionMode::AcceptEdits => "Use simple local edits with literal paths inside working folders. Keep unrelated operations separate.",
@@ -403,6 +429,7 @@ pub fn forget(app: &App) {
     state.allowed.set(false);
     state.project_scripts.set(false);
     state.turn_access.set(false);
+    state.outside.borrow_mut().clear();
 }
 
 /// Whether the current session permits asking the user for input.
@@ -411,7 +438,7 @@ pub fn can_prompt(app: &App) -> bool {
         .permissions
         .borrow()
         .as_ref()
-        .is_none_or(|p| p.mode != PermissionMode::DontAsk && !p.deny_prompts && !p.unrestricted())
+        .is_none_or(|p| p.mode != PermissionMode::DontAsk && !p.deny_prompts)
 }
 
 const TERMINAL_SESSIONS: &str = "Start a new terminal task with command. Only wait after a tool result explicitly says a command is still running. Then call terminal with only that session number until the actual exit status arrives. Never poll idle sessions, restart a pending command or infer success from silence. Use a separate terminal session with background=true for a persistent service or independent work and check its result before claiming completion. Never detach a process with nohup or a trailing &. For a local preview, serve only an authorized public subdirectory with python3 -I -m http.server PORT --bind 127.0.0.1 --directory SUBDIR in that session. Check the loopback URL in a separate call from another session. Do not change to a parent folder or expose the project root.";
@@ -470,7 +497,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     };
     let place = Place::new(&app.cwd(), folder.clone(), app.env("HOME").map(PathBuf::from));
     let permissions = state.permissions.borrow().clone();
-    let unrestricted = permissions.as_ref().is_some_and(Permissions::unrestricted);
+    let unrestricted = permissions.as_ref().is_some_and(|p| open(app, &state, p));
     let cwd = folder.unwrap_or_default();
     let check = match &permissions {
         Some(p) if tool == "terminal" => shell::inspect(p, &app.cwd(), &cwd, &string(args, "command")),
@@ -513,7 +540,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             return Ok(());
         }
     }
-    // Only the startup policy of a trusted host can authorize this path.
+    // Only a trusted host can authorize this path: with the policy of the session, or for the task that runs.
     // Commands outside the diagnostic helpers run as supplied, with normal
     // terminal scheduling, exit codes and cancellation. No per-cwd grant.
     if unrestricted {
@@ -523,13 +550,23 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         .as_ref()
         .is_some_and(|p| p.mode == PermissionMode::Auto && !p.always_ask)
         && !required;
-    let assessment = if tool != "terminal" && tools::native(app, tool)? {
+    let native = tool != "terminal" && tools::native(app, tool)?;
+    let outside = match &permissions {
+        Some(_) if native => tools::outside(app, tool, args)?,
+        _ => Vec::new(),
+    };
+    let beyond = permissions.as_ref().and_then(|p| shell::beyond(p, &outside));
+    let let_through = || state.outside.borrow_mut().extend(outside.iter().cloned());
+    let assessment = if native {
         match tool.as_str() {
             // A Code Mode envelope has no authority. Its children are gated individually.
             "execute" | "wait" => return Ok(()),
             "mcp" if automatic && tools::integrations::auto_catalog(app, args)? => return Ok(()),
             // Only the built-ins may use their own note and snapshot checks directly in Auto.
-            "memory" | "revert" if automatic => return Ok(()),
+            "memory" | "revert" if automatic && matches!(beyond, None | Some(Reason::External)) => {
+                let_through();
+                return Ok(());
+            }
             // It changes nothing but the plan shown in the chat.
             "todo" => None,
             "write" if string(args, "operation") == "delete" => Some(Reason::Critical),
@@ -557,6 +594,10 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         }
     } else {
         judge(approve, tool, args, &place)
+    };
+    let assessment = match (beyond, assessment) {
+        (Some(Reason::External | Reason::Review), Some(Reason::Critical)) | (None, _) => assessment,
+        (beyond, _) => beyond,
     };
     let reason = match (check, assessment) {
         (shell::Check::Deny, _) => {
@@ -615,13 +656,15 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             if permissions.is_some() && tool == "terminal" {
                 pin(&cwd);
             }
+            let_through();
             return Ok(());
         }
     };
     if permissions.is_none() && state.allowed.get() && !matches!(reason, Reason::Secret | Reason::Critical) {
         return Ok(());
     }
-    let review = reason == Reason::Critical && matches!(tool.as_str(), "memory" | "revert");
+    let review =
+        native && (reason == Reason::Critical || beyond.is_some()) && matches!(tool.as_str(), "memory" | "revert");
     let active_mode = || {
         if automatic && !state.turn_access.get() {
             "Auto"
@@ -666,12 +709,25 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             question.args.entry("scope").or_insert_with(|| "project".into());
         }
     }
+    // Neither a link nor `~` tells where it leads, so the card does.
+    let (path, patch) = (string(args, "path"), string(args, "patch"));
+    let headers = patch
+        .lines()
+        .filter_map(|line| line.strip_prefix("*** ")?.split_once(": "));
+    let names: Vec<&str> = headers.map(|(_, name)| name).chain([path.as_str()]).collect();
+    let named = |path: &PathBuf| names.iter().any(|name| std::path::Path::new(name) == path);
+    if tool != "revert" && outside.iter().any(|path| !named(path)) {
+        question.args.insert("leads_to".into(), serde_json::to_value(&outside)?);
+    }
     let cancel = kernel::cancel(app);
     let allow = tokio::select! {
         biased;
         () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
         allow = modes::decide(app, question, permissions.as_ref(), automatic, required) => allow?,
     };
+    if allow != Allow::No {
+        let_through();
+    }
     match allow {
         Allow::Once => pin(&cwd),
         Allow::Turn if review => pin(&cwd),
@@ -684,24 +740,20 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
                 pin(&cwd);
             }
         }
-        Allow::No if automatic => {
+        Allow::No if automatic && !can_prompt(app) => {
             let why = match reason {
                 Reason::Secret if automatic_tools(app) => {
                     "This could expose credentials or environment values. Use env_status with one exact variable name if only presence matters."
                 }
                 Reason::Secret => "This could expose credentials or environment values.",
                 Reason::Critical => "Destructive, privileged and publishing actions require explicit review.",
-                Reason::External => "The operation is outside the allowed working directories.",
                 Reason::Review => {
                     "The command could not be safely inspected. Keep independent checks in separate calls. Submit one change at a time and verify it in another call."
                 }
                 Reason::Input => "Interactive input requires explicit review.",
                 _ => "The action could not be confirmed as low risk and in scope for this request.",
             };
-            let blocked = matches!(
-                reason,
-                Reason::Critical | Reason::External | Reason::Secret | Reason::Input
-            );
+            let blocked = matches!(reason, Reason::Critical | Reason::Secret | Reason::Input);
             let mode = active_mode();
             let verdict = if blocked { "blocked" } else { "skipped" };
             let next = if automatic_tools(app) && tool == "terminal" && disk::requested(&string(args, "command")) {

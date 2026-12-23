@@ -279,7 +279,7 @@ fn auto_runs_native_memory_and_revert_without_asking_or_classifying() {
 }
 
 #[test]
-fn auto_does_not_grant_extensions_that_replace_memory_or_revert() {
+fn auto_asks_for_extensions_that_replace_memory_or_revert() {
     fn replacements(setup: &mut Setup) -> Result<()> {
         tools::register(setup, |_| Ok(tool("memory", browse)));
         tools::register(setup, |_| Ok(tool("revert", browse)));
@@ -291,9 +291,10 @@ fn auto_does_not_grant_extensions_that_replace_memory_or_revert() {
     run(async {
         for name in ["memory", "revert"] {
             let result = tools::invoke(&t.app, name, Settings::new()).await.unwrap();
-            assert!(matches!(result.prevented, Some(tools::Prevention::Skipped)));
+            assert_eq!(result.text, REFUSED);
         }
     });
+    assert_eq!(asked(&t).len(), 2);
 }
 
 #[test]

@@ -48,6 +48,7 @@ pub(super) fn resolve(path: &Path) -> Option<PathBuf> {
     let mut parent = path;
     loop {
         match parent.canonicalize() {
+            Ok(real) if parent == path => return Some(real), // to join nothing would leave a slash behind it
             Ok(real) => return Some(real.join(path.strip_prefix(parent).ok()?)),
             Err(e)
                 if e.kind() == std::io::ErrorKind::NotFound
@@ -60,6 +61,22 @@ pub(super) fn resolve(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Why a file tool has to ask for these files outside the project, by the one that weighs most. `None`
+/// when they all are in the further working folders.
+pub(super) fn beyond(p: &Permissions, paths: &[PathBuf]) -> Option<Reason> {
+    let roots = p.directories.iter().map(Path::new).filter(|dir| dir.is_absolute());
+    let roots: Vec<_> = roots.filter_map(|dir| dir.canonicalize().ok()).collect();
+    let reasons = paths
+        .iter()
+        .filter_map(|path| path_check(&roots, Path::new("/"), &path.to_string_lossy()));
+    reasons.max_by_key(|reason| match reason {
+        Reason::Secret => 3,
+        Reason::Critical => 2,
+        Reason::Review => 1,
+        _ => 0,
+    })
+}
+
 fn path_check(roots: &[PathBuf], cwd: &Path, arg: &str) -> Option<Reason> {
     let arg = if arg.starts_with('-') {
         arg.split_once('=').map_or(arg, |(_, value)| value)
@@ -69,21 +86,25 @@ fn path_check(roots: &[PathBuf], cwd: &Path, arg: &str) -> Option<Reason> {
     if arg.is_empty() || arg == "/dev/null" || arg.starts_with("https://") || arg.starts_with("http://") {
         return None;
     }
+    // Outside the folders of the work the names tell the same: what holds keys or steers a program.
     if arg.starts_with('~') || arg.starts_with("$HOME") || arg.starts_with("${HOME}") {
-        return Some(Reason::External);
+        return protected(arg).or(Some(Reason::External));
     }
     let path = cwd.join(arg);
     let Some(real) = resolve(&path) else {
         return Some(Reason::Review);
     };
     let Some(relative) = roots.iter().find_map(|root| real.strip_prefix(root).ok()) else {
-        return Some(Reason::External);
+        return protected(&real.to_string_lossy()).or(Some(Reason::External));
     };
     if relative.components().any(|c| c == Component::ParentDir) {
         return Some(Reason::External);
     }
     protected(&relative.to_string_lossy())
 }
+
+/// Folders whose files start programs by themselves, or hold the permissions of Waja's own app.
+const STEERS: [&str; 3] = ["application support/waja", ".config/autostart", ".config/systemd"];
 
 pub(super) fn protected(path: &str) -> Option<Reason> {
     let relative = path.to_lowercase();
@@ -100,9 +121,23 @@ pub(super) fn protected(path: &str) -> Option<Reason> {
     if relative.split('/').any(|name| {
         matches!(
             name,
-            ".git" | ".waja" | ".claude" | ".opencode" | ".zshrc" | ".bashrc" | ".profile"
+            ".git"
+                | ".waja"
+                | ".claude"
+                | ".opencode"
+                | ".zshrc"
+                | ".zshenv"
+                | ".zprofile"
+                | ".zlogin"
+                | ".bashrc"
+                | ".bash_profile"
+                | ".bash_login"
+                | ".profile"
+                | "launchagents"
+                | "launchdaemons"
         )
-    }) {
+    }) || STEERS.iter().any(|part| relative.contains(part))
+    {
         return Some(Reason::Critical);
     }
     None
@@ -245,9 +280,17 @@ pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str) -
             review = review.or_else(|| path_check(&roots, &cwd, &program.text));
         }
         for word in args {
-            if review.is_none() {
-                review = path_check(&roots, &cwd, &word.text);
-                if review.is_none() && word.bare().contains(['*', '?', '[']) && word.bare().contains('/') {
+            // That one path lies outside does not end the look at the others: a key weighs more.
+            if matches!(review, None | Some(Reason::External)) {
+                review = path_check(&roots, &cwd, &word.text).or(review);
+                // Outside, a pattern for a folder may come upon a link to where keys are.
+                let bare = word.bare();
+                let within = if review.is_none() {
+                    bare.contains('/').then_some(bare)
+                } else {
+                    bare.rsplit_once('/').map(|(at, _)| at)
+                };
+                if within.is_some_and(|text| text.contains(['*', '?', '['])) {
                     review = Some(Reason::Review);
                 }
             }

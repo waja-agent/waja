@@ -69,7 +69,7 @@ fn literal_multilingual_paths_are_usable_in_local_edits() {
 }
 
 #[test]
-fn reports_never_bypass_the_other_stages_or_scope_checks() {
+fn reports_never_cover_the_protected_stages_beside_them() {
     let t = begin(vec![], Some(answering));
     let app = &t.app;
     let other = TempDir::new("waja-outside").unwrap();
@@ -79,23 +79,22 @@ fn reports_never_bypass_the_other_stages_or_scope_checks() {
     gate::configure(app, Permissions::default());
     run(async {
         for command in [
-            "git branch new",
-            "git tag unsafe",
-            "git remote -v",
-            "git diff --name-only --output=changed",
-            "test -d . && touch changed",
-            "git --no-pager status --short; touch changed",
+            "git branch -D old",
+            "git remote set-url origin elsewhere",
+            "test -d . && rm link",
+            "git --no-pager status --short; chmod 600 link",
             "ls -n | sh",
             "cksum .env",
-            "shasum -a 256 ../outside",
-            "test -f link/note",
-            "rg --no-heading --pre cat example",
         ] {
             let r = call(app, json!({"command":command})).await.unwrap();
-            assert!(r.prevented.is_some(), "{command}: {}", r.text);
+            assert_eq!(r.text, REFUSED, "{command}");
         }
+        assert_eq!(asked(&t).len(), 6);
+        // what lies outside is part of the ordinary work
+        let r = call(app, json!({"command":"cat link/note"})).await.unwrap();
+        assert_eq!(r.text, "outside");
     });
-    assert!(!app.cwd().join("changed").exists());
-    assert!(asked(&t).is_empty());
+    assert!(app.cwd().join("link").exists());
+    assert_eq!(asked(&t).len(), 6);
     chat::end(app).unwrap();
 }

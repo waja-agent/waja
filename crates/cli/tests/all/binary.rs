@@ -1282,6 +1282,7 @@ fn composer_delivers_files_and_modes_with_only_scoped_plan_readers() {
 fn desktop_permission_options_reach_the_real_tool_and_keep_rule_spaces() {
     use waja_ai_replay::{chat_text, chat_tool_calls};
     for (option, created, prompt, checks) in [
+        ("approve=auto", true, false, false),
         ("approve=auto", true, false, true),
         (
             r#"permissions={"defaultMode":"auto","permissions":{"denyInsteadOfPrompting":true}}"#,
@@ -1308,7 +1309,13 @@ fn desktop_permission_options_reach_the_real_tool_and_keep_rule_spaces() {
         ),
     ] {
         let machine = Machine::new();
-        let mut replies = vec![chat_tool_calls(&[("c1", "terminal", r#"{"command":"touch local"}"#)]).body];
+        // Auto has the model look at a command that it cannot look into itself
+        let args = if checks {
+            r#"{"command":"sh -c 'touch local'"}"#
+        } else {
+            r#"{"command":"touch local"}"#
+        };
+        let mut replies = vec![chat_tool_calls(&[("c1", "terminal", args)]).body];
         if checks {
             replies.push(chat_text("ALLOW").body);
         }
@@ -1527,7 +1534,7 @@ fn auto_and_full_access_run_combined_home_find_and_du_without_review() {
 }
 
 #[test]
-fn auto_continues_after_a_sensitive_probe_without_blocking_or_leaking_values() {
+fn auto_asks_about_a_sensitive_probe_and_continues_without_leaking_values() {
     use serde_json::json;
     use waja_ai_replay::{chat_text, chat_tool_calls};
     let machine = Machine::new();
@@ -1549,9 +1556,13 @@ fn auto_continues_after_a_sensitive_probe_without_blocking_or_leaking_values() {
     let mut front = Front::spawn(cmd);
     session_id(front.next());
     front.send(r#"{"message":{"id":1,"text":"Check for Maps support, then echo continued."}}"#);
+    let mut asked = 0;
     loop {
         match front.next().expect("turn finishes") {
-            FromWaja::Ask(_) => panic!("Auto unexpectedly waited for approval"),
+            FromWaja::Ask(q) => {
+                asked += 1;
+                front.send(&json!({"answer":{"id":q.id,"allow":"no"}}).to_string());
+            }
             FromWaja::Done {} => break,
             FromWaja::Error { text } => panic!("{text}"),
             _ => {}
@@ -1559,6 +1570,7 @@ fn auto_continues_after_a_sensitive_probe_without_blocking_or_leaking_values() {
     }
     assert_eq!(front.close().0, Some(0));
     let calls: Vec<_> = requests.try_iter().collect();
+    assert_eq!(asked, 1, "only the probe");
     assert_eq!(calls.len(), 3, "a sensitive probe must skip the classifier");
     assert!(
         calls
@@ -1567,7 +1579,7 @@ fn auto_continues_after_a_sensitive_probe_without_blocking_or_leaking_values() {
     );
     let blocked = calls[1]["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(blocked["role"], "tool");
-    assert!(blocked["content"].as_str().unwrap().contains("Auto"));
+    assert_eq!(blocked["content"], "The user did not allow this");
     let next = calls[2]["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(next["role"], "tool");
     assert!(next["content"].as_str().unwrap().contains("continued"));

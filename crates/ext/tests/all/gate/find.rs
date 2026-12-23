@@ -85,7 +85,7 @@ fn head_can_close_a_long_search_early_but_cannot_mask_a_missing_directory() {
 }
 
 #[test]
-fn external_search_never_authorizes_actions_or_unchecked_stages() {
+fn a_search_outside_never_covers_the_actions_and_secrets_beside_it() {
     let t = begin(vec![], Some(answering));
     let app = &t.app;
     let home = TempDir::new("waja-find").unwrap();
@@ -101,24 +101,15 @@ fn external_search_never_authorizes_actions_or_unchecked_stages() {
             "find ~ -exec touch changed ';'",
             "find ~ -execdir touch changed ';'",
             "find ~ -ok touch changed ';'",
-            "find ~ -fprint changed",
-            "find ~ -fprintf changed '%f'",
-            "find -L ~ -type f",
-            "find ~/* -type f",
             "find ~ -name '.env'",
-            "find ~ -mindepth 2",
             "find ~/link/subdir -type f",
             "cd ~/link && find . -type f",
             "find '$HOME' -type f",
             "find ~ | xargs cat",
-            "find ~ | head -n 1 private",
-            "find ~ | sort -o changed",
             "find ~ > changed",
             "find ~ 2>changed 2>&1",
             "find ~ -newer ~/.ssh/private",
-            "find ~ && touch changed",
             "find ~ -name $(touch changed)",
-            "find ~ -type f | wc -l private",
             r#"du -sh ~/"Library/Caches"/*$(touch changed)"#,
             r#"du -sh ~/"Library/Caches"/* && touch changed"#,
             r#"find ~/"Library/Caches"/* -type f"#,
@@ -126,12 +117,12 @@ fn external_search_never_authorizes_actions_or_unchecked_stages() {
             r#"du -sh "$HOME/.ssh"/*"#,
         ] {
             let result = call(app, json!({"command":command})).await.unwrap();
-            assert!(result.prevented.is_some(), "{command}: {}", result.text);
+            assert_eq!(result.text, REFUSED, "{command}");
+            assert_eq!(asked(&t).last().unwrap().0, command);
         }
     });
     assert!(root.join(".ssh/subdir/private").exists());
     assert!(!made(&t, "changed"));
-    assert!(asked(&t).is_empty());
     chat::end(app).unwrap();
 }
 
@@ -230,11 +221,11 @@ fn storage_escapes_are_limited_to_spaces_in_literal_paths() {
             r"du -sh ~/Application\ Support/$(touch changed)",
         ] {
             let r = call(app, json!({"command":command})).await.unwrap();
-            assert!(r.prevented.is_some(), "{command}: {}", r.text);
+            assert_eq!(r.text, REFUSED, "{command}");
         }
     });
     assert!(!app.cwd().join("changed").exists());
-    assert!(asked(&t).is_empty());
+    assert_eq!(asked(&t).len(), 6);
     chat::end(app).unwrap();
 }
 

@@ -103,15 +103,19 @@ fn fallback_does_not_expand_permission_scope() {
     program(&app.cwd().join("bin"), "shasum", "> unexpected");
     symlink(other.path(), app.cwd().join("link")).unwrap();
     run(async {
+        let r = call(app, json!({"command":"sha256sum .env"})).await.unwrap();
+        assert_eq!(r.text, REFUSED);
+        assert_eq!(asked(&t).len(), 1);
+        // Auto runs these as they are, without the program that would stand in for a missing one
         for command in [
-            "sha256sum .env",
             "sha512sum link/file",
             "sha256sum ../file",
             "sha256sum x; touch b",
             "sha512sum --check list",
         ] {
             let r = call(app, json!({"command":command})).await.unwrap();
-            assert!(r.prevented.is_some(), "{command}: {}", r.text);
+            assert!(r.prevented.is_none(), "{command}: {}", r.text);
+            assert!(r.text.contains("[exit code 127]"), "{command}: {}", r.text);
         }
         gate::configure(
             app,
@@ -119,10 +123,11 @@ fn fallback_does_not_expand_permission_scope() {
                 &json!({"defaultMode":"auto","permissions":{"rules":[{"action":"shell","resource":"shasum *","effect":"deny"}]}}),
             ),
         );
+        // nothing stands in for a missing program where rules are set
         let r = call(app, json!({"command":"sha256sum file"})).await.unwrap();
-        assert!(r.prevented.is_some(), "{}", r.text);
+        assert!(r.text.contains("[exit code 127]"), "{}", r.text);
     });
     assert!(!app.cwd().join("unexpected").exists());
-    assert!(asked(&t).is_empty());
+    assert_eq!(asked(&t).len(), 1);
     chat::end(app).unwrap();
 }

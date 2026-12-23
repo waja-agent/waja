@@ -175,7 +175,8 @@ fn commit(app: &App, changes: Vec<Change<Image>>, turn: Option<String>) -> Resul
             return Err(conflict(&change.path));
         }
         files.push(Entry {
-            path: change.path.strip_prefix(&root).unwrap().to_path_buf(),
+            // outside the workspace the whole path is kept, and joined to the root it stays what it is
+            path: change.path.strip_prefix(&root).unwrap_or(&change.path).to_path_buf(),
             before: change.before.clone(),
             digest: digest(&change.after),
         });
@@ -293,6 +294,13 @@ pub(crate) fn describe_revert(app: &App, args: &mut Settings) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The files that such a call restores or previews. One that names no snapshot fails later, by itself.
+pub(super) fn names(app: &App, args: &Settings) -> Vec<PathBuf> {
+    let root = app.cwd().canonicalize();
+    let snapshot = root.map_err(Error::from).and_then(|root| target(app, args, &root));
+    snapshot.map_or_else(|_| vec![], |s| s.files.into_iter().map(|f| f.path).collect())
 }
 
 fn invalid() -> Error {

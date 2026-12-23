@@ -57,7 +57,7 @@
           "disableAutoMode":{"type":"string","enum":["disable"]},
           "disableBypassPermissionsMode":{"type":"string","enum":["disable"]},
           "denyInsteadOfPrompting":{"type":"boolean"},
-          "allowAllCommands":{"type":"boolean","description":"Explicit host consent to unattended commands and file access in Auto and Full access. Defaults to false. Disabled by policy restrictions. Never accepted from a message or tool."},
+          "allowAllCommands":{"type":"boolean","description":"Explicit host consent to unattended commands and file access in Auto and Full access. The desktop app sends it with Full access. Defaults to false. Disabled by policy restrictions. Never accepted from a message or tool."},
           "additionalDirectories":{"type":"array","items":{"type":"string"}},
           "allow":{"type":"array","items":{"type":"string"}},
           "rules":{"type":"array","items":{"type":"object","required":["action","resource","effect"],"properties":{
@@ -80,6 +80,15 @@
     "follow_up_output": {
       "type": "object", "required": ["suggestion"],
       "properties": {"suggestion": {"type": "string", "description": "One line, at most 240 characters. Empty when no suggestion is available."}}
+    },
+    "title_input": {
+      "description": "One stateless query title request on stdin using the first message of a chat. No tools or chat changes.",
+      "type": "object", "required": ["user"],
+      "properties": {"user": {"type": "string", "description": "At most 2000 characters."}}
+    },
+    "title_output": {
+      "type": "object", "required": ["title"],
+      "properties": {"title": {"type": "string", "description": "One line, at most 80 characters. Empty when the model gave none."}}
     },
     "steer_input": {
       "description": "One stateless query steer request on stdin. The image is base64 JPEG, restricted to the selected workspace.",

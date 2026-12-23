@@ -142,17 +142,16 @@ fn a_disallowed_or_malformed_part_prevents_the_entire_search() {
             r"find ~/work \( -name build -o -name $(touch changed) \)",
             r"find ~/work \( -name build -o -name dist \) -delete",
             "find ~/work/.ssh -type d",
-            "touch changed",
+            "rm changed",
         ] {
             let command = format!("find ~/AgentZero -type d -name target; {part}");
             let result = call(app, json!({"command":command})).await.unwrap();
-            assert!(result.prevented.is_some(), "{part}: {}", result.text);
-            assert!(!result.text.contains("AgentZero/target"));
+            assert_eq!(result.text, REFUSED, "{part}");
+            assert_eq!(asked(&t).last().unwrap().0, command);
             assert!(!made(&t, "changed"));
         }
     });
     assert!(home.path().join("work/a/build").is_file());
-    assert!(asked(&t).is_empty());
     chat::end(app).unwrap();
 }
 
@@ -240,10 +239,10 @@ fn find_size_followup_handles_names_as_data_and_never_runs_a_general_wrapper() {
             "find ~/work -name build -print | xargs du -sh",
         ] {
             let result = call(app, json!({"command":command})).await.unwrap();
-            assert!(result.prevented.is_some(), "{command}: {}", result.text);
+            assert_eq!(result.text, REFUSED, "{command}");
         }
         assert!(!made(&t, "changed"));
     });
-    assert!(asked(&t).is_empty());
+    assert_eq!(asked(&t).len(), 6);
     chat::end(app).unwrap();
 }

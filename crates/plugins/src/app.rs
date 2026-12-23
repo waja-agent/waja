@@ -19,6 +19,7 @@ use crate::turns::thoughts;
 
 mod follow_up;
 mod steer;
+mod title;
 
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
@@ -87,6 +88,7 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
         let answer = match words.as_slice() {
             ["steer"] if !input_taken(app) && !app.stdin().is_tty() => return steer::propose(app).await,
             ["follow-up"] if !input_taken(app) && !app.stdin().is_tty() => return follow_up::propose(app).await,
+            ["title"] if !input_taken(app) && !app.stdin().is_tty() => return title::propose(app).await,
             ["chats"] => Query::Chats(chats(app)),
             ["chat", id] => Query::Chat(transcript(app, id)?),
             ["models"] => Query::Models(models(app).await?, llm::model_windows(app)),

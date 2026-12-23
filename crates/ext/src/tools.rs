@@ -30,6 +30,7 @@ mod sessions;
 mod snapshot;
 pub(crate) mod todo;
 pub(crate) use execute::EXECUTE_STEP;
+pub(crate) use files::outside;
 pub(crate) use snapshot::{FILE_TURN, describe_revert};
 pub(crate) mod store;
 use waja_util::{Error, Result};
@@ -328,7 +329,7 @@ fn builtins() -> Vec<Tool> {
     vec![
         tool(
             "read",
-            "Read numbered lines of a workspace text file. Offset starts at 1. Loads trusted nested AGENTS.md. Optional format json reads a whole JSON file without line numbers.",
+            "Read numbered lines of a text file. A path outside the workspace, absolute or with ~, works where the permissions allow it, also in the other file tools. Offset starts at 1. Loads trusted nested AGENTS.md. Optional format json reads a whole JSON file without line numbers.",
             json!({"path":s,"offset":n,"limit":n,"format":{"type":"string","enum":["text","json"]}}),
             &["path"],
             |app, args| Box::pin(async move { files::read(app, &args) }),

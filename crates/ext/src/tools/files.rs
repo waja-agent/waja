@@ -1,4 +1,5 @@
-//! Bounded operations on regular workspace text files. Never follow a link.
+//! Bounded operations on regular text files: those of the workspace, and others that the gate lets a call
+//! through to. Inside the workspace no link is followed.
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
@@ -32,7 +33,62 @@ fn protected(name: &str) -> bool {
         || gate::protected(name)
 }
 
+/// The file that a tool may work on: one of the workspace, or one that the gate lets it through to. For
+/// the latter a link counts as the place it leads to.
 pub(super) fn resolve(app: &App, name: &Path) -> Result<PathBuf> {
+    let inside = inside(app, name);
+    if inside.is_ok() {
+        return inside;
+    }
+    let Some(path) = place(app, name).filter(|path| gate::lets(app, path)) else {
+        return inside;
+    };
+    match path.symlink_metadata() {
+        Ok(m) if !m.is_dir() && (!m.is_file() || m.nlink() != 1) => Err(Error::Runtime(
+            "Expected a regular file without other hard links".into(),
+        )),
+        Ok(_) => Ok(path),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(path),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Where a name leads once `~` and the links are followed.
+fn place(app: &App, name: &Path) -> Option<PathBuf> {
+    let named = match (name.strip_prefix("~"), app.env("HOME")) {
+        (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => app.cwd().join(name),
+    };
+    gate::real(&named).filter(|path| !path.components().any(|part| part == Component::ParentDir))
+}
+
+/// The files outside the workspace that a call is about, where they are really. Those of Waja's own home
+/// are left out, as nobody is asked for them.
+pub(crate) fn outside(app: &App, tool: &str, args: &Settings) -> Result<Vec<PathBuf>> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    let names: Vec<PathBuf> = match tool {
+        "read" | "write" | "edit" | "glob" | "grep" => text("path").map(PathBuf::from).into_iter().collect(),
+        "patch" => {
+            let headers = text("patch").unwrap_or_default().lines();
+            let names = headers.filter_map(|line| line.strip_prefix("*** ")?.split_once(": "));
+            names.map(|(_, name)| PathBuf::from(name)).collect()
+        }
+        "revert" => snapshot::names(app, args),
+        _ => vec![],
+    };
+    if names.is_empty() {
+        return Ok(vec![]);
+    }
+    let root = app.cwd().canonicalize()?;
+    let home = app.home().canonicalize().unwrap_or_else(|_| app.home().to_owned());
+    let places = names.iter().filter_map(|name| place(app, name));
+    Ok(places
+        .filter(|path| !path.starts_with(&root) && !path.starts_with(&home))
+        .collect())
+}
+
+/// A file of the workspace that is neither hidden nor protected, and that no link leads to.
+fn inside(app: &App, name: &Path) -> Result<PathBuf> {
     let root = app.cwd().canonicalize()?;
     let path = if name.is_absolute() {
         name.strip_prefix(&root)
@@ -441,7 +497,8 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
             let relative = if absolute {
                 &path
             } else {
-                path.strip_prefix(if bun { &base } else { &root }).unwrap()
+                // what lies outside the workspace is told with its whole path
+                path.strip_prefix(if bun { &base } else { &root }).unwrap_or(&path)
             }
             .display();
             if let Some(re) = &query {
@@ -577,7 +634,7 @@ pub(super) async fn review(app: &App, args: Settings) -> Result<ToolResult> {
     let file = args
         .get("path")
         .and_then(Value::as_str)
-        .map(|p| resolve(app, Path::new(p)))
+        .map(|p| inside(app, Path::new(p)))
         .transpose()?;
     let path = file
         .as_ref()
@@ -593,7 +650,7 @@ pub(super) async fn review(app: &App, args: Settings) -> Result<ToolResult> {
     if path.is_none() {
         return Ok(ToolResult::text(
             diff.lines()
-                .filter(|p| resolve(app, Path::new(p)).is_ok())
+                .filter(|p| inside(app, Path::new(p)).is_ok())
                 .collect::<Vec<_>>()
                 .join("\n"),
         ));
