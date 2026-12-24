@@ -67,7 +67,16 @@ pub(crate) fn mark_worker(app: &App, parent: &str) -> Result<()> {
 }
 
 pub(crate) fn setup(setup: &mut Setup) {
-    setup.before_async(&agent::TURN, 0, |app, call| Box::pin(prepare(app, &call.args)));
+    setup.before_async(&agent::TURN, 0, |app, call| {
+        Box::pin(async move {
+            let prepared = prepare(app, &call.args).await;
+            if prepared.is_err() && !call.args.is_empty() {
+                // the turn ends before the message is kept, and without it there is nothing to go on with
+                agent::hear(app, &call.args)?;
+            }
+            prepared
+        })
+    });
     setup.after(&agent::CONTENT, 0, |app, call| {
         if call.error.is_none()
             && let Some(report) = app.state::<State>().report.take()
@@ -155,6 +164,8 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
     if crate::turns::planning(app) {
         return Ok(());
     }
+    let left = if text.is_empty() { unanswered(app) } else { None };
+    let (text, told) = left.as_ref().map_or((text, false), |(text, told)| (text, *told));
     let Some(plan) = plan::parse(text)? else { return Ok(()) };
     let cwd = app.cwd();
     let source = match plan.tree {
@@ -192,6 +203,9 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
         cwd,
     });
     state.team.replace(Some(team.clone()));
+    if told {
+        return Ok(());
+    }
     let root = chat::open_id(app).ok_or_else(|| Error::Runtime("No parent chat".into()))?;
     let reports = if plan.dynamic {
         String::new()
@@ -218,7 +232,7 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
         "Workers share the source directory. Avoid overlapping edits."
     };
     let instructions = format!(
-        "You are the team leader. {strategy} {workspace} Up to {} active workers, {} levels, {} assignments remaining. \
+        "{LEADS} {strategy} {workspace} Up to {} active workers, {} levels, {} assignments remaining. \
          Depth is a ceiling. Only if the user explicitly requires a specific chain length, set required_depth on that assignment. \
          Verify reached_depth and ok from the supervisor before claiming success. ok requires successful execution and answer review. Review can miss errors. \
          Independently check answers against their tasks and flag mistakes. Synthesize one answer. \
@@ -227,8 +241,47 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
         team.pool.depth(),
         team.pool.remaining()
     );
-    state.report.replace(Some(instructions));
+    if left.is_some() {
+        // nothing is said when a turn goes on, so there is no message for it to join
+        agent::attach(app, json!({"type":"text","text":instructions}));
+    } else {
+        state.report.replace(Some(instructions));
+    }
     Ok(())
+}
+
+/// What the leader is told begins with it.
+const LEADS: &str = "You are the team leader.";
+
+/// The message of the user that a turn goes on with, if the conversation ends with it and with calls of
+/// tools, and whether the leader was told of its team already.
+fn unanswered(app: &App) -> Option<(String, bool)> {
+    let messages = agent::messages(app);
+    let messages = messages.borrow();
+    let mut told = false;
+    for message in messages.iter().rev() {
+        let calls = message.get("tool_calls").and_then(Value::as_array);
+        match message.get("role").and_then(Value::as_str) {
+            Some("tool") => {}
+            Some("assistant") if calls.is_some_and(|calls| !calls.is_empty()) => {}
+            Some("user") => {
+                let content = message.get("content")?;
+                let parts = content.as_array().into_iter().flatten();
+                let mut texts = content
+                    .as_str()
+                    .into_iter()
+                    .chain(parts.filter_map(|part| part["text"].as_str()));
+                let first = texts.next()?;
+                if first.starts_with(LEADS) {
+                    told = true;
+                } else {
+                    return Some((first.to_owned(), told || texts.any(|text| text.starts_with(LEADS))));
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn delegate_tool(roles: &[&str], many: bool, max_depth: usize) -> Tool {

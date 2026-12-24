@@ -390,27 +390,33 @@ pub fn count(app: &App, usage: Settings) -> Result<()> {
     COUNT.call(app, usage, |_, _| Ok(()))
 }
 
+/// Keeps what the user said, and what is attached, behind the opening of the conversation. Gives how many
+/// messages there were before it. Without a text only what is attached is kept: `/continue` says nothing.
+pub fn hear(app: &App, text: &str) -> Result<usize> {
+    if messages(app).borrow().is_empty() {
+        let opening = opening(app)?; // built once per conversation, and stays as it was sent
+        keep(app, opening)?;
+    } else {
+        renew(app)?;
+    }
+    let from = messages(app).borrow().len();
+    if !text.is_empty() || waiting(app) {
+        let said = if text.is_empty() {
+            json!([])
+        } else {
+            content(app, text)?
+        };
+        keep(app, message("user", take(app, said)))?;
+    }
+    Ok(from)
+}
+
 /// Answers a message: the model is asked, its tools run, and it is asked again until it answers
 /// without calling one. Behind it `call.error` says how the turn ended.
 pub async fn turn(app: &App, text: &str) -> Result<()> {
     TURN.call(app, text.to_string(), |app, text| {
         Box::pin(async move {
-            if messages(app).borrow().is_empty() {
-                let opening = opening(app)?; // built once per conversation, and stays as it was sent
-                keep(app, opening)?;
-            } else {
-                renew(app)?;
-            }
-            let from = messages(app).borrow().len();
-            if !text.is_empty() || waiting(app) {
-                // `/continue` says nothing
-                let said = if text.is_empty() {
-                    json!([])
-                } else {
-                    content(app, &text)?
-                };
-                keep(app, message("user", take(app, said)))?;
-            }
+            let from = hear(app, &text)?;
             work(app, move |app| {
                 let goal = goal::Goal::begin(app, &text, from);
                 Box::pin(async move {

@@ -127,7 +127,9 @@ fn report(
         .count();
     let text_mode = b.caps.tools == Some(false) || settings.get("tools").is_some_and(|v| v == "text");
     let hidden_by_mode = match (&b.snapshot, settings.get("code_mode")) {
-        (Some(_), _) => "direct calls limited to execute, pending wait and excluded MCP namespaces",
+        (Some(_), _) => {
+            "direct calls limited to execute, pending wait, todo, the team, questions and excluded MCP namespaces"
+        }
         (None, Some(cfg)) if cfg["full"] == true => "execute unavailable under current policy or role",
         _ => "disabled",
     };

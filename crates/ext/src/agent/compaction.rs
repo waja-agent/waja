@@ -354,7 +354,9 @@ impl Budget {
                 && let Ok(current) = catalog::Snapshot::load(app)
             {
                 tools.retain_mut(|t| match t["function"]["name"].as_str() {
-                    Some("execute" | "wait" | "todo") => true,
+                    // Who leads a team or asks the user has to know the exact form of the call. A model that
+                    // had to look for it guessed, or looked for its team on an MCP server.
+                    Some("execute" | "wait" | "todo" | "delegate" | "delegate_many" | "land" | "ask_user") => true,
                     Some("mcp") if !current.direct.is_empty() => {
                         t["function"]["parameters"]["properties"]["server"]["enum"] = json!(current.direct);
                         true
