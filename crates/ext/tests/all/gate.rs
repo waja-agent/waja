@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
@@ -19,6 +19,7 @@ use waja_ext::gate::{self, ASK, Allow, Approve, Question, REFUSED, Reason};
 use waja_ext::ground::Place;
 use waja_ext::tools::{self, INTERRUPTED, ToolResult};
 use waja_ext::{chat, terminal};
+use waja_util::time::thread_time;
 use waja_util::{Error, Result, TempDir};
 
 use crate::agent::{answer, conversation, tool, until};
@@ -882,7 +883,8 @@ fn a_folder_counts_for_what_is_read_behind_its_cd() {
     }
 }
 
-/// All of the program runs on one thread, which waits while a text is judged.
+/// All of the program runs on one thread, which waits while a text is judged. What counts is how long
+/// that thread computes: on a busy computer the clock tells of the other work as well.
 #[test]
 fn a_long_text_is_judged_in_no_time() {
     for (line, length, expected) in [
@@ -898,9 +900,9 @@ fn a_long_text_is_judged_in_no_time() {
         ("cd .g/ environ* ", 50_000, Some(Reason::Secret)),
     ] {
         let text = line.repeat(length / line.len());
-        let began = Instant::now();
+        let began = thread_time();
         assert_eq!(judged(&text), expected, "{line:?}");
-        let took = began.elapsed();
+        let took = thread_time() - began;
         assert!(took < Duration::from_secs(5), "{line:?} took {took:?}");
     }
 }

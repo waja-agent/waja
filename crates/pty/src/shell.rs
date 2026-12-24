@@ -578,16 +578,43 @@ fn terminal() -> Result<(OwnedFd, OwnedFd)> {
     Ok((master, slave))
 }
 
+/// The signals that a terminal, or whoever closes it, sends to the programs in it.
+const HEARD: [Signal; 7] = [
+    Signal::HUP,
+    Signal::INT,
+    Signal::QUIT,
+    Signal::TERM,
+    Signal::TSTP,
+    Signal::TTIN,
+    Signal::TTOU,
+];
+
 /// Make the child a session leader with its standard input, the terminal, as its controlling
 /// terminal. The pinned toolchain has no safe way: `CommandExt::setsid` is unstable.
+///
+/// It hears the signals of a terminal again. Whoever started this program may have made it ignore
+/// some, as a script does with Ctrl+C for what it runs in the background. A program hands that on to
+/// all that it starts, and a shell cannot undo it for its commands.
 #[allow(unsafe_code)]
 fn controlling(command: &mut Command) {
+    use std::ffi::c_int;
+
+    /// `SIG_DFL`, on every platform of Waja.
+    const DEFAULT: usize = 0;
+    unsafe extern "C" {
+        fn signal(number: c_int, handler: usize) -> usize;
+    }
+
     // SAFETY: the closure runs in the forked child between fork and exec, after its standard
-    // streams are the terminal. It only calls `setsid` and `ioctl(0, TIOCSCTTY)` through rustix,
-    // which are single system calls and async-signal-safe; it allocates nothing, takes no lock,
-    // and an error becomes an `io::Error` from its raw errno, which allocates nothing either.
+    // streams are the terminal. It calls `setsid` and `ioctl(0, TIOCSCTTY)` through rustix, which
+    // are single system calls, and `signal` with numbers of the system and its default handler, so
+    // no code of ours is run by a signal. All are async-signal-safe; it allocates nothing, takes no
+    // lock, and an error becomes an `io::Error` from its raw errno, which allocates nothing either.
     unsafe {
         command.pre_exec(|| {
+            for heard in HEARD {
+                signal(heard.as_raw(), DEFAULT);
+            }
             rustix::process::setsid()?;
             rustix::process::ioctl_tiocsctty(rustix::stdio::stdin())?;
             Ok(())

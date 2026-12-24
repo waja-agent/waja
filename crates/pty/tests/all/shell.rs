@@ -219,6 +219,23 @@ fn an_interrupt_stops_the_command_and_the_shell_lives_on() {
     });
 }
 
+/// A script that starts a program in the background makes it ignore Ctrl+C, and so does what the
+/// program starts, down to the commands of its shells.
+#[test]
+fn a_command_hears_an_interrupt_although_the_program_was_told_to_ignore_it() {
+    let ran = std::process::Command::new("/bin/sh")
+        .args(["-c", "trap '' HUP INT QUIT TERM; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "shell::an_interrupt_stops_the_command_and_the_shell_lives_on",
+        ])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+}
+
 /// Scripts of several commands. Each makes the file `up`, then runs for long, and would make `later`
 /// behind that.
 const SCRIPTS: &[(&str, &str)] = &[
