@@ -95,6 +95,13 @@ struct Held {
     figures: [Image; 4],
 }
 
+impl Held {
+    /// The room is the largest and comes last. What stands in it is not shown without it.
+    fn is_ready(&self) -> bool {
+        self.room.is_ready() && self.front.is_ready() && self.figures.iter().all(Image::is_ready)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Pictures {
     cache: RefCell<Option<ImageCache>>,
@@ -282,6 +289,7 @@ fn plate(on: &Ground, words: &[(String, Color)], [x, y]: [f32; 2], room: f32, li
 pub(super) fn office(s: &Screen, on: &Ground, chat: &Chat, picked: Option<u64>, wide: f32) -> El {
     let (crew, run) = (&s.crew, &chat.swarm);
     let held = crew.pictures.held(on.kit.dark);
+    let drawn = held.is_ready();
     let (room, slot) = (wide.max(LEAST), chat.slot);
     let k = room / WIDE;
     let mut inside = vec![
@@ -289,11 +297,13 @@ pub(super) fn office(s: &Screen, on: &Ground, chat: &Chat, picked: Option<u64>, 
             .absolute(0., TOP)
             .size(room, HIGH * k)
             .pixels(held.room.pixels())
+            .opacity(if drawn { 1. } else { 0. })
             .a11y_hidden(),
     ];
     inside.extend(
         FRONT
             .iter()
+            .filter(|_| drawn)
             .enumerate()
             .map(|(nth, ([x, y, w, h], [left, top], near))| {
                 el().key(format!("front-{nth}"))
@@ -324,14 +334,15 @@ pub(super) fn office(s: &Screen, on: &Ground, chat: &Chat, picked: Option<u64>, 
         let sheet = &held.figures[crew.floor.corner(&w.role).unwrap_or((id % 4) as usize)];
         let sits = matches!(seen.pose, Pose::Sit | Pose::SitSide | Pose::SitAway);
         let body = body(on, sheet, w, seen, CELL[0] * one).absolute(0., if sits { SEAT * one } else { 0. });
-        let ring = chosen.then(|| {
+        let ring = (chosen && drawn).then(|| {
             el().absolute(62. * one, (HEAD + 222.) * one)
                 .size(116. * one, 44. * one)
                 .radius(22. * one)
                 .border(1.5, on.selection())
         });
         // the place tells it already in the meeting room, in the café and with the others
-        let tells = !seen.walks && !matches!(w.doing, Doing::Check | Doing::Done | Doing::Partial | Doing::Team);
+        let tells =
+            drawn && !seen.walks && !matches!(w.doing, Doing::Check | Doing::Done | Doing::Partial | Doing::Team);
         let badge = tells.then(|| {
             el().absolute((157. * one).min(CELL[0] * one - 16.), (HEAD + 4.) * one)
                 .size(16., 16.)
@@ -360,7 +371,7 @@ pub(super) fn office(s: &Screen, on: &Ground, chat: &Chat, picked: Option<u64>, 
                 .paint_order(seen.near)
                 .child(button.key("press"))
                 .children(ring.map(|ring| ring.key("ring").inert()))
-                .child(body.key("body").inert())
+                .children(drawn.then(|| body.key("body").inert()))
                 .children(badge.map(|badge| badge.key("badge").inert())),
         );
         let above = [x, y + TOP - (FEET * one).max(30.) - 18.];
@@ -432,7 +443,8 @@ fn signs(on: &Ground, crew: &Crew, run: &Run, k: f32) -> Vec<El> {
         if roles.is_empty() {
             continue;
         }
-        let over = mine.iter().filter(|w| !w.active()).count();
+        let done = |w: &&&Worker| matches!(w.status, Status::Done | Status::Partial);
+        let over = mine.iter().filter(done).count();
         let words = [(roles.join(", "), on.ink), (format!("{over}/{}", mine.len()), on.mute)];
         signs.push(plate(on, &words, place(at), room, on.line).key(format!("corner-{corner}")));
     }

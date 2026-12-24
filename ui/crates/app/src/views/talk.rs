@@ -744,6 +744,50 @@ fn is_long(says: &str, wide: f32) -> bool {
     says.lines().nth(LONG).is_some() || rune::text::measure(&says[..end], &[], look::BUBBLE, Some(wide)).1 > most + 1.0
 }
 
+/// What the user wrote, with the signs of its sums kept from Markdown: `2*3 and 4*5` has no slanted words.
+/// Code, and the words with an address in them, stay as they are.
+fn sums(says: &str) -> Cow<'_, str> {
+    let (mut out, mut from, mut fence) = (String::new(), 0, None);
+    let mut start = 0;
+    for line in says.split_inclusive('\n') {
+        let (at, words) = (start, line.trim_start());
+        start += line.len();
+        let mark = ["```", "~~~"].into_iter().find(|mark| words.starts_with(mark));
+        if fence.is_some() || mark.is_some() {
+            fence = if fence == mark { None } else { fence.or(mark) };
+            continue;
+        }
+        if line.starts_with("    ") || line.starts_with('\t') {
+            continue;
+        }
+        let (bytes, mut n) = (line.as_bytes(), 0);
+        while n < bytes.len() {
+            if bytes[n] == b'`' {
+                // on behind the code, if as many marks end it
+                let many = bytes[n..].iter().take_while(|byte| **byte == b'`').count();
+                let marks = &line[n..n + many];
+                n += many + line[n + many..].find(marks).map_or(0, |end| end + many);
+                continue;
+            }
+            let beside = |byte: Option<&u8>, own: u8| byte.is_some_and(|b| b.is_ascii_alphanumeric() || *b == own);
+            if bytes[n] == b'*' && n > 0 && beside(bytes.get(n - 1), b')') && beside(bytes.get(n + 1), b'(') {
+                let word = line[..n].rfind(char::is_whitespace).map_or(0, |space| space + 1);
+                if !line[word..n].contains("://") {
+                    out.push_str(&says[from..at + n]);
+                    out.push('\\');
+                    from = at + n;
+                }
+            }
+            n += 1;
+        }
+    }
+    if from == 0 {
+        return says.into();
+    }
+    out.push_str(&says[from..]);
+    out.into()
+}
+
 /// Whether a message is more than plain words. An address alone is not.
 fn has_markdown(says: &str) -> bool {
     let plain = Dialect::new().autolink(false).hard_breaks(true).html_as_text(true);
@@ -797,9 +841,10 @@ fn user(
     let key = (slot, number);
     let long = is_long(says, wide * SAID - 2. * BESIDE);
     let folded = long && !s.open_prompts.contains(&key);
-    let marked = has_markdown(says);
+    let kept = sums(says);
+    let marked = has_markdown(&kept);
     let words = if marked {
-        written(says, false, s.studio.embedded)
+        written(&kept, false, s.studio.embedded)
             .hard_breaks(true)
             .render(&on.bubble().text(ink))
     } else {
@@ -874,7 +919,7 @@ fn user(
     } else {
         bubble
     };
-    let bubble = if marked && has_blocks(says) {
+    let bubble = if marked && has_blocks(&kept) {
         row().w_full().justify_end().child(bubble.max_w_frac(1.0).shrink())
     } else {
         bubble.max_w_frac(1.0)

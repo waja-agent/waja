@@ -3661,6 +3661,27 @@ fn reached_with_the_keyboard(asks: bool, last: &str, more: &[&str]) {
     assert_eq!(w.chat().id.as_deref(), Some("b2"));
 }
 
+/// The texts without the marks that keep the letters of both directions apart, and the space around code.
+fn bare(w: &Window) -> Vec<String> {
+    let marks = ['\u{2066}', '\u{2069}', '\u{202f}'];
+    w.texts().iter().map(|text| text.replace(marks, "")).collect()
+}
+
+#[test]
+fn a_sum_that_the_user_wrote_keeps_its_signs() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.saved(
+        "a1",
+        &[
+            "user **ด่วน** 12*7, 45+88, 19*21 และ a*b, (c)*(d) ใน `x*y` *จริง*",
+            "said y",
+        ],
+    );
+    let texts = bare(&w);
+    let shown = "ด่วน 12*7, 45+88, 19*21 และ a*b, (c)*(d) ใน x*y จริง";
+    assert!(texts.iter().any(|text| text == shown), "{texts:?}");
+}
+
 #[test]
 fn what_is_new_is_told_once_and_whole() {
     let (mut w, slot) = Window::working();
@@ -7459,6 +7480,8 @@ fn the_office_stays_with_the_last_turn_until_the_next_one() {
     w.says(slot, DONE);
     assert!(w.says_it("ทีมทำงานจบแล้ว 2 ตัว"));
     assert!(near(stands(&w, "นักวิจัย · เสร็จแล้ว"), [1151., 767.]));
+    // who failed is not among those that are done
+    assert!(w.says_it("1/1") && w.says_it("0/1"), "{:?}", w.texts());
     w.button("นักพัฒนา · ล้มเหลว");
     assert!(w.says_it("ไม่มีสิทธิ์อ่าน"));
     w.says(slot, TURN);
@@ -7468,6 +7491,42 @@ fn the_office_stays_with_the_last_turn_until_the_next_one() {
         "its steps are there again: {:?}",
         w.texts()
     );
+}
+
+#[test]
+fn a_worker_stays_in_the_room_once_its_answer_is_reviewed_and_each_thing_it_did_is_told_once() {
+    let (mut w, slot) = Window::working();
+    w.rt.set_system_reduced_motion(true);
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(
+        slot,
+        r#"{"step":{"id":4,"state":"running","tool":"delegate","text":"L1 · นักพัฒนา"}}
+        {"agent":{"id":4,"depth":1,"limit":32,"phase":"start","role":"นักพัฒนา","task":"เขียนตัวกรอง"}}"#,
+    );
+    for each in ["checkout", "model", "checking", "verified", "cleanup"] {
+        w.says(slot, &phase(4, each));
+    }
+    let name = "นักพัฒนา · ตรวจคำตอบ";
+    assert!(near(stands(&w, name), [734., 778.]), "it has only to go to the café");
+    w.button(name);
+    assert!(w.says_it("เตรียมงาน  ›  คิดอยู่  ›  ตรวจคำตอบ"), "{:?}", w.texts());
+}
+
+#[test]
+fn what_a_worker_found_is_shown_without_the_marks_of_markdown() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    w.says(
+        slot,
+        r###"{"step":{"id":4,"state":"ok","output":"## ผล\n**ฐาน:** กำไร `118,800` บาท","took":1.5}}"###,
+    );
+    w.button("นักพัฒนา · เสร็จแล้ว");
+    let marks = |w: &Window| w.texts().iter().any(|text| text.contains("**") || text.contains('`'));
+    let says = |w: &Window| bare(w).iter().any(|text| text.contains("ฐาน: กำไร 118,800 บาท"));
+    assert!(says(&w) && !marks(&w), "{:?}", w.texts());
+    w.button("รายละเอียด");
+    assert!(w.says_it("ผลลัพธ์") && says(&w) && !marks(&w), "{:?}", w.texts());
 }
 
 #[test]

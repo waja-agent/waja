@@ -6,6 +6,7 @@ use super::{
     art,
     parts::{self, Kind, icons, lines, small, strong},
     studio::PEOPLE,
+    talk,
     window::Screen,
 };
 use crate::{
@@ -410,7 +411,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                     .on_press(|s: &mut Screen| s.studio.dashboard.selected = None)
                     .build(),
             )
-            .child(detail(on, run, w, sample, chat).grow(1.).h(0.));
+            .child(detail(s, on, run, w, sample, chat).grow(1.).h(0.));
     }
     // Prioritize corrections and inspections unless the user pins a node.
     let chosen = chosen.or_else(|| {
@@ -528,7 +529,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     };
     let inspector = chosen
         .filter(|_| split)
-        .map(|w| detail(on, run, w, sample, chat).w(inspector_width).h_full());
+        .map(|w| detail(s, on, run, w, sample, chat).w(inspector_width).h_full());
     page.child(
         row()
             .w_full()
@@ -540,7 +541,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     )
 }
 
-fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool, chat: Option<&crate::chat::Chat>) -> El {
+fn detail(s: &Screen, on: &Ground, run: &Run, w: &Worker, sample: bool, chat: Option<&crate::chat::Chat>) -> El {
     let lang = on.lang;
     let ink = accent(on, w.status);
     let mut path = vec![w];
@@ -602,14 +603,11 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool, chat: Option<&crate:
                 .wrap_anywhere(),
         );
     if !w.report.is_empty() {
-        detail = detail.child(strong(lang.text("ผลลัพธ์"), on.mute).pt(8.)).child(
-            lines(
-                parts::honest(if sample { lang.text(&w.report) } else { &w.report }),
-                on.ink,
-            )
-            .selectable(true)
-            .wrap_anywhere(),
-        );
+        let report = if sample { lang.text(&w.report) } else { &w.report };
+        let report = talk::written(report, false, s.studio.embedded).hard_breaks(true);
+        detail = detail
+            .child(strong(lang.text("ผลลัพธ์"), on.mute).pt(8.))
+            .child(report.render(&on.bubble()));
     }
     let link = |node: &Worker| {
         let name = format!("L{}   #{}  {}", node.depth, node.id, lang.text(&node.role));

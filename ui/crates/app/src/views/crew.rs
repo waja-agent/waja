@@ -20,7 +20,7 @@ use crate::{
     items::Item,
     look::{self, Ground},
     shell::Page,
-    swarm::{Doing, Review, Run, Status, Worker},
+    swarm::{Doing, Past, Review, Run, Status, Worker},
 };
 use waja_protocol::StepState;
 
@@ -381,20 +381,18 @@ const TRAIL: usize = 5;
 /// The worker that was chosen: what it is to do, what came of it, and the way to all of it.
 fn strip(s: &Screen, on: &Ground, run: &Run, w: &Worker, wide: f32) -> El {
     let ink = accent(on, w.status);
-    let ends = |n: usize| w.history.get(n + 1).map(|next| next.at);
     let now = s.host.as_ref().and_then(|host| host.visible_time());
     let whole = w.lasted(now);
-    let trail: Vec<String> = w
-        .history
+    // what it told more of while it did the same is one thing here
+    let runs: Vec<&[Past]> = w.history.chunk_by(|one, next| one.doing == next.doing).collect();
+    let trail: Vec<String> = runs
         .iter()
         .enumerate()
-        .skip(
-            w.history
-                .len()
-                .saturating_sub(if wide >= ROOMY { TRAIL } else { TRAIL / 2 }),
-        )
-        .map(|(n, past)| {
-            let took = ends(n)
+        .skip(runs.len().saturating_sub(if wide >= ROOMY { TRAIL } else { TRAIL / 2 }))
+        .map(|(n, run)| {
+            let past = &run[0];
+            let ends = runs.get(n + 1).map(|next| next[0].at);
+            let took = ends
                 .or_else(|| w.active().then_some(whole))
                 .map(|end| (end - past.at).max(0.));
             let took = took
@@ -424,13 +422,13 @@ fn strip(s: &Screen, on: &Ground, run: &Run, w: &Worker, wide: f32) -> El {
         .child(el().grow(1.))
         .children((wide >= ROOMY).then(|| small(format!("#{id} · {}/{}", nth(run, id), run.workers.len()), on.faint)));
     let words = |what: &str, ink| lines(parts::honest(what), ink).max_lines(2).wrap_anywhere();
-    let report = Some(&w.report).filter(|report| !report.trim().is_empty());
+    let report = Some(crate::card::plain(&w.report)).filter(|report| !report.is_empty());
     let told = col()
         .grow(1.)
         .w(0.)
         .child(head)
         .child(words(&w.task, on.ink))
-        .children(report.map(|report| words(report.trim(), on.mute)))
+        .children(report.map(|report| words(&report, on.mute)))
         .child(
             text(trail.join("  ›  "))
                 .font(look::META)

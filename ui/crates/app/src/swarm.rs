@@ -229,19 +229,20 @@ impl Run {
                 w.record(now, Status::Correcting, Doing::Fix, text);
                 return;
             }
+            // what is left to do takes no time, so it is still where its answer was reviewed
             "verified" => {
                 w.review = Some(Review::Passed);
-                (Status::Active, Doing::Think, "ผ่านการตรวจคำตอบ")
+                (Status::Checking, Doing::Check, "ผ่านการตรวจคำตอบ")
             }
             "rejected" => {
                 w.review = Some(Review::Rejected);
-                (Status::Active, Doing::Think, "คำตอบยังไม่ผ่านหลังแก้ไข")
+                (Status::Checking, Doing::Check, "คำตอบยังไม่ผ่านหลังแก้ไข")
             }
             "review_error" => {
                 w.review = Some(Review::Unknown);
-                (Status::Active, Doing::Think, "ตรวจยืนยันคำตอบไม่ได้")
+                (Status::Checking, Doing::Check, "ตรวจยืนยันคำตอบไม่ได้")
             }
-            "cleanup" => (Status::Active, Doing::Prepare, "ตรวจสำเนาทำงาน"),
+            "cleanup" => (w.status, w.doing, "ตรวจสำเนาทำงาน"),
             _ => return,
         };
         let detail = match e.tool {
