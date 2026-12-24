@@ -1049,13 +1049,12 @@ mod tests {
             retired: false,
             restored: false,
         };
+        // The shell comes up without the chat, which is missed only when the record is saved. So it can be
+        // deleted ahead of that: nobody can tell how soon the shell is ready.
+        fs::remove_dir_all(&chat).unwrap();
         run(async {
-            // The first one stops at the prompt that it waits for, so the chat goes in the middle.
-            let (restored, ()) = tokio::join!(owner.restore_prompt(&t.app), async {
-                assert_eq!(t.app.state::<State>().sessions.borrow().len(), 1);
-                fs::remove_dir_all(&chat).unwrap();
-            });
-            assert!(restored.is_err());
+            assert!(owner.restore_prompt(&t.app).await.is_err());
+            assert!(owner.restored, "the shell came up");
             owner.close(&t.app);
         });
         assert!(!chat.exists());
