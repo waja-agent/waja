@@ -1,4 +1,4 @@
-use waja_util::{FileLock, TempDir};
+use waja_util::{Error, FileLock, TempDir};
 
 #[test]
 fn second_exclusive_lock_is_refused_until_the_first_drops() {
@@ -19,6 +19,60 @@ fn a_directory_can_be_locked() {
     assert!(FileLock::try_exclusive(dir.path()).unwrap().is_none());
     drop(a);
     assert!(FileLock::exclusive(dir.path()).is_ok());
+}
+
+#[test]
+fn an_existing_directory_is_locked_and_a_missing_one_is_not_made() {
+    let dir = TempDir::new("waja-lock").unwrap();
+    let a = FileLock::try_existing(dir.path()).unwrap();
+    assert!(a.is_some());
+    assert!(FileLock::try_existing(dir.path()).unwrap().is_none());
+    drop(a);
+    assert!(FileLock::try_existing(dir.path()).unwrap().is_some());
+    let gone = dir.path().join("gone");
+    let refused = FileLock::try_existing(&gone).unwrap_err();
+    assert!(
+        matches!(&refused, Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound),
+        "{refused}"
+    );
+    assert!(!gone.exists());
+}
+
+#[test]
+fn a_look_tells_a_holder_from_others_that_look() {
+    let dir = TempDir::new("waja-lock").unwrap();
+    assert!(!FileLock::held(dir.path()).unwrap());
+    let look = FileLock::try_shared(dir.path()).unwrap().expect("free");
+    assert!(!FileLock::held(dir.path()).unwrap());
+    drop(look);
+    let holder = FileLock::try_existing(dir.path())
+        .unwrap()
+        .expect("a look leaves no lock");
+    assert!(FileLock::held(dir.path()).unwrap());
+    drop(holder);
+    let gone = dir.path().join("gone");
+    assert!(FileLock::held(&gone).is_err() && !gone.exists());
+}
+
+/// Holders that make the directory, lock it and remove it again, without a pause.
+#[test]
+fn a_lock_is_never_of_a_directory_that_was_removed() {
+    let dir = TempDir::new("waja-lock").unwrap();
+    let path = dir.path().join("lease");
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..5000 {
+                    let _ = std::fs::create_dir(&path);
+                    if let Ok(Some(_held)) = FileLock::try_existing(&path) {
+                        // Only its holder removes it, so it is there, and nobody else has it.
+                        assert!(FileLock::held(&path).expect("the locked directory is there"));
+                        std::fs::remove_dir(&path).unwrap();
+                    }
+                }
+            });
+        }
+    });
 }
 
 fn mode(path: &std::path::Path) -> u32 {

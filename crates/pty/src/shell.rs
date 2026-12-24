@@ -1,10 +1,11 @@
 use crate::clean::clean;
 use crate::folder::folder;
+use crate::process::{Process, children, process};
 use regex_lite::Regex;
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{Mode, OFlags};
 use rustix::io::{Errno, FdFlags};
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use rustix::pty::OpenptFlags;
 use rustix::termios::{LocalModes, OptionalActions, Winsize};
 use std::cell::{Cell, RefCell};
@@ -12,6 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use waja_util::fs::write_atomic;
 use waja_util::id::random_hex;
@@ -26,6 +28,20 @@ fn bound(text: &mut String) {
             "\n[Terminal capture limit reached, middle omitted]\n",
         );
     }
+}
+
+/// What bash says now and then on a busy Mac when it starts a program, which runs all the same.
+static REFUSED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"bash: child setpgid \(\d+ to \d+\): Operation not permitted\r?\n").expect("valid REFUSED")
+});
+
+/// Takes the lines of [`REFUSED`] out of what a terminal showed. True when there were any.
+fn unsaid(text: &mut String) -> bool {
+    let said = cfg!(target_os = "macos") && text.contains("bash: child setpgid (") && REFUSED.is_match(text);
+    if said {
+        *text = REFUSED.replace_all(text, "").into_owned();
+    }
+    said
 }
 
 /// What a session runs: the program and its arguments, its whole environment and where it starts.
@@ -56,16 +72,11 @@ pub fn marker() -> String {
 /// `kill_process` or `kill_process_group`.
 type Kill = fn(Pid, Signal) -> rustix::io::Result<()>;
 
-/// A program that came in front less than this ago may still be a copy of the shell that has not
-/// begun it, and takes a Ctrl+C for the shell's.
+/// A program that came in front less than this ago may have been started just now.
 const YOUNG: Duration = Duration::from_millis(50);
-/// Once a program is in front for this long the shell waits for it, and starts nothing.
-const STEADY: Duration = Duration::from_millis(10);
-/// How long it takes, as a rule, until what a shell has started is in front.
-const SETTLE: Duration = Duration::from_millis(20);
 const STEP: Duration = Duration::from_millis(2);
-/// How long an interrupted script is watched for a program that had not begun, and at most how long a
-/// shell is waited for until it has stopped.
+/// How long the shells of a script may do the same without a program that they wait for, and how long one
+/// that waited for nothing may take to end once it is interrupted.
 const WATCH: Duration = Duration::from_millis(250);
 
 const SCRIPT: &str = "waja-script.sh";
@@ -188,36 +199,79 @@ impl Shell {
             return Ok(());
         }
         if self.in_front_for(YOUNG) {
-            return self.ctrl_c();
-        }
-        // The shell is between two commands, or has only just started a program, which puts itself in
-        // front of the terminal. A shell that gives up in the middle of this loses the terminal to the
-        // program, and ends. So the program is waited for; in a row of short ones the shell is held
-        // until what it has started last is there.
-        let began = Instant::now();
-        while !self.in_front_for(STEADY) && began.elapsed() < SETTLE {
-            std::thread::sleep(STEP);
-        }
-        if self.in_front_for(STEADY) {
-            self.ctrl_c()?;
-        } else {
-            // a shell around it is held first and let go last, or it would take it for a stopped job
-            self.signal(kill_process, Signal::STOP);
-            if self.asking() != self.pid {
-                self.held();
+            let there = self.script(&[]);
+            let mut lives = there.iter().filter(|one| one.lives()).peekable();
+            if lives.peek().is_some() && lives.all(|one| !one.copy) {
+                return self.ctrl_c(); // the shell waits for a program, as it mostly does
             }
-            self.signal_inner(kill_process, Signal::STOP);
-            std::thread::sleep(SETTLE);
-            let sent = self.ctrl_c();
-            self.signal_inner(kill_process, Signal::CONT);
-            self.signal(kill_process, Signal::CONT);
-            sent?;
         }
-        // a program that had not begun yet did not hear of it
-        let began = Instant::now();
-        while self.busy() && self.exited().is_none() && began.elapsed() < WATCH {
-            if self.in_front_for(YOUNG) {
-                return self.ctrl_c();
+        self.stop().await
+    }
+
+    /// Ctrl+C for all that the script runs now, while its shells are held.
+    ///
+    /// A shell that is interrupted while it starts a program loses the terminal to it: the program runs on,
+    /// and the shell may end. And one whose program ends in its own way goes on with the next command. So
+    /// the programs hear of it first, and the shell of the script when nothing of what it started is left.
+    ///
+    /// The shells of subshells, pipelines and substitutions are copies of it. Bash stops there when the
+    /// program that it waits for dies of the Ctrl+C, with its own trap if it has one. When the program ends
+    /// in another way that shell would go on, so it is ended.
+    ///
+    /// Programs that take longer than [`GRACE`] are not waited for. The script may go on behind them.
+    async fn stop(&self) -> Result<()> {
+        let Some(mut held) = self.hold().await else {
+            return Ok(());
+        };
+        self.ctrl_c()?;
+        let told = Instant::now();
+        let programs = |there: &[Process]| -> Vec<Process> {
+            there.iter().filter(|one| !one.copy && one.lives()).copied().collect()
+        };
+        let known = |one: &Process, by: &[Process]| by.iter().any(|other| other.pid == one.pid);
+        let mut heard = programs(&self.script(&[]));
+        // the copies of the shell that were let go: those that end, or run their trap, and those that
+        // waited for nothing
+        let mut left: Vec<Pid> = Vec::new();
+        let mut loose: Vec<(Pid, Instant)> = Vec::new();
+        while told.elapsed() < GRACE {
+            let there = self.script(&left);
+            let programs = programs(&there);
+            let mut waits = !programs.is_empty();
+            for one in &programs {
+                if !known(one, &heard) {
+                    self.ctrl_c()?; // it took the first one for that of its shell, before it had begun
+                    heard.push(*one);
+                }
+            }
+            for pid in there.iter().filter(|one| one.copy && one.lives()).map(|one| one.pid) {
+                if left.contains(&pid) {
+                    continue;
+                }
+                let its = || there.iter().filter(|one| one.child_of(pid));
+                if its().any(Process::lives) {
+                    waits = true;
+                } else if let Some((_, since)) = loose.iter().find(|(one, _)| *one == pid) {
+                    waits = true;
+                    if since.elapsed() >= WATCH {
+                        let _ = kill_process(pid, Signal::KILL);
+                    }
+                } else {
+                    // the shell may have taken note of an end just before it was held
+                    let gone = heard.iter().any(|one| one.child_of(pid) && !known(one, &there));
+                    let goes_on = gone || its().any(Process::ended_well);
+                    let _ = kill_process(pid, if goes_on { Signal::TERM } else { Signal::INT });
+                    held.let_go(pid);
+                    if goes_on || its().next().is_some() {
+                        left.push(pid);
+                    } else {
+                        loose.push((pid, Instant::now()));
+                        waits = true;
+                    }
+                }
+            }
+            if !waits {
+                break;
             }
             tokio::time::sleep(LOOK).await;
             self.absorb();
@@ -225,14 +279,73 @@ impl Shell {
         Ok(())
     }
 
-    /// Waits until the shell has stopped. On a busy machine that takes a while after the signal, and
-    /// until then it still notices what happens to a shell inside it.
-    fn held(&self) {
-        let options = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    /// Holds the shells of the script at a moment when each waits for a program. `None` when the script has
+    /// ended meanwhile.
+    ///
+    /// Bash puts a Ctrl+C off while it starts a program, and a copy of it that has not begun its program
+    /// yet may take it for that of the shell. Nor does such a copy get on by itself: on Linux it waits for its
+    /// shell first. So when a shell is found at that, or between two programs, all go on for a moment, and
+    /// for longer each time, as on a busy computer it takes a while until they run at all. When nothing has
+    /// changed for [`WATCH`] it runs something of its own, such as a loop.
+    async fn hold(&self) -> Option<Held> {
         let began = Instant::now();
-        while began.elapsed() < WATCH && matches!(waitid(WaitId::Pid(self.pid), options), Ok(None)) {
-            std::thread::sleep(STEP);
+        let (mut seen, mut since) = (Vec::new(), began);
+        let mut pause = STEP;
+        let mut held = Held::default();
+        while self.busy() && self.exited().is_none() {
+            // a shell around another is held first and let go last, or it would take it for a stopped job
+            let asking = self.asking();
+            for shell in [self.pid, asking] {
+                held.hold(shell).await;
+            }
+            let there = self.script(&[]);
+            let now: Vec<Pid> = there.iter().map(|one| one.pid).collect();
+            if now != seen {
+                (seen, since) = (now, Instant::now());
+            }
+            let over = since.elapsed() >= WATCH || began.elapsed() >= GRACE;
+            // until it has taken note of the end of a program it starts no other
+            let waits = |pid: Pid| there.iter().any(|one| one.child_of(pid));
+            let copies = || there.iter().filter(|one| one.copy && one.lives()).map(|one| one.pid);
+            if let Some(next) = copies().find(|pid| !held.has(*pid) && (over || waits(*pid))) {
+                held.hold(next).await;
+                continue; // it may have started something meanwhile
+            }
+            if over || (waits(asking) && copies().all(|pid| held.has(pid) && waits(pid))) {
+                return Some(held);
+            }
+            held = Held::default();
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(AGAIN);
+            self.absorb();
         }
+        None
+    }
+
+    /// What the script runs now: its programs, and the copies of its shell, with what those run but for the
+    /// ones in `without`. What runs in the background is in a process group that is not in front, and so is
+    /// for a moment what is on its way there.
+    fn script(&self, without: &[Pid]) -> Vec<Process> {
+        let shell = self.asking();
+        let mut there = Vec::new();
+        let mut shells = vec![shell];
+        while let Some(next) = shells.pop() {
+            let started = children(next);
+            // looked up behind them: whatever has begun its program by then had come to the front before
+            let front = self.look().0;
+            for one in started {
+                if [shell, front]
+                    .iter()
+                    .any(|group| group.as_raw_nonzero().get() == one.group)
+                {
+                    if one.copy && one.lives() && !without.contains(&one.pid) {
+                        shells.push(one.pid);
+                    }
+                    there.push(one);
+                }
+            }
+        }
+        there
     }
 
     /// Ctrl+C in the terminal, which its front hears, and the same for the process group of the shell
@@ -291,7 +404,8 @@ impl Shell {
     }
 
     /// Take in what arrived, without waiting: whole lines are kept for the model, the last
-    /// unfinished one is checked for the prompt. True when any bytes came.
+    /// unfinished one is checked for the prompt. True when any bytes came, but for what [`REFUSED`]
+    /// is about: that is neither output nor a sign of life.
     pub fn absorb(&self) -> bool {
         self.look();
         let (came, got) = self.read();
@@ -299,7 +413,9 @@ impl Shell {
             return false;
         }
         let mut pending = self.pending.borrow_mut();
-        let joined = std::mem::take(&mut *pending) + &came;
+        let known = pending.len();
+        let mut joined = std::mem::take(&mut *pending) + &came;
+        let got = got && (!unsaid(&mut joined) || joined.len() > known);
         let mut lines: Vec<&str> = joined.split('\n').collect();
         let last = lines.pop().unwrap_or_default();
         let mut text = self.text.borrow_mut();
@@ -422,15 +538,53 @@ impl Drop for Shell {
     }
 }
 
-/// How long a shell, and what runs in front of its terminal, may take to end once told to hang up.
+/// How long a shell, and what runs in front of its terminal, may take to end once told to hang up. So
+/// long at most the programs of an interrupted script are waited for.
 const GRACE: Duration = Duration::from_secs(1);
 /// How long they are waited for at most once they are killed, which no program can ignore.
 const KILLED: Duration = Duration::from_secs(1);
 /// How often a closing terminal is looked at.
 const LOOK: Duration = Duration::from_millis(10);
 /// How often a shell is told again: a signal that comes just ahead of its waiting for a command is
-/// not seen by it.
+/// not seen by it, and one that comes just as that command ends does not stop it.
 const AGAIN: Duration = Duration::from_millis(50);
+
+/// Shells that are held, and let go with this, the last one first.
+#[derive(Default)]
+struct Held(Vec<Pid>);
+
+impl Held {
+    fn has(&self, pid: Pid) -> bool {
+        self.0.contains(&pid)
+    }
+
+    /// Holds this one too, and waits until it has stopped. On a busy machine that takes a while after the
+    /// signal, and until then it still notices what happens to a shell inside it.
+    async fn hold(&mut self, pid: Pid) {
+        if self.has(pid) {
+            return;
+        }
+        self.0.push(pid);
+        let _ = kill_process(pid, Signal::STOP);
+        let began = Instant::now();
+        while process(pid).is_some_and(|one| !one.stopped && one.lives()) && began.elapsed() < GRACE {
+            tokio::time::sleep(STEP).await;
+        }
+    }
+
+    fn let_go(&mut self, pid: Pid) {
+        self.0.retain(|it| *it != pid);
+        let _ = kill_process(pid, Signal::CONT);
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        for &pid in self.0.iter().rev() {
+            let _ = kill_process(pid, Signal::CONT);
+        }
+    }
+}
 
 /// End these shells together, and with each the process group in front of its terminal. All are told
 /// to hang up, and what is still there a second later is killed, so it takes little more than that
@@ -578,16 +732,43 @@ fn terminal() -> Result<(OwnedFd, OwnedFd)> {
     Ok((master, slave))
 }
 
+/// The signals that a terminal, or whoever closes it, sends to the programs in it.
+const HEARD: [Signal; 7] = [
+    Signal::HUP,
+    Signal::INT,
+    Signal::QUIT,
+    Signal::TERM,
+    Signal::TSTP,
+    Signal::TTIN,
+    Signal::TTOU,
+];
+
 /// Make the child a session leader with its standard input, the terminal, as its controlling
 /// terminal. The pinned toolchain has no safe way: `CommandExt::setsid` is unstable.
+///
+/// It hears the signals of a terminal again. Whoever started this program may have made it ignore
+/// some, as a script does with Ctrl+C for what it runs in the background. A program hands that on to
+/// all that it starts, and a shell cannot undo it for its commands.
 #[allow(unsafe_code)]
 fn controlling(command: &mut Command) {
+    use std::ffi::c_int;
+
+    /// `SIG_DFL`, on every platform of Waja.
+    const DEFAULT: usize = 0;
+    unsafe extern "C" {
+        fn signal(number: c_int, handler: usize) -> usize;
+    }
+
     // SAFETY: the closure runs in the forked child between fork and exec, after its standard
-    // streams are the terminal. It only calls `setsid` and `ioctl(0, TIOCSCTTY)` through rustix,
-    // which are single system calls and async-signal-safe; it allocates nothing, takes no lock,
-    // and an error becomes an `io::Error` from its raw errno, which allocates nothing either.
+    // streams are the terminal. It calls `setsid` and `ioctl(0, TIOCSCTTY)` through rustix, which
+    // are single system calls, and `signal` with numbers of the system and its default handler, so
+    // no code of ours is run by a signal. All are async-signal-safe; it allocates nothing, takes no
+    // lock, and an error becomes an `io::Error` from its raw errno, which allocates nothing either.
     unsafe {
         command.pre_exec(|| {
+            for heard in HEARD {
+                signal(heard.as_raw(), DEFAULT);
+            }
             rustix::process::setsid()?;
             rustix::process::ioctl_tiocsctty(rustix::stdio::stdin())?;
             Ok(())

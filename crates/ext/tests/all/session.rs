@@ -13,7 +13,7 @@ use waja_core::{App, Setup, config, kernel, paths, ui};
 use waja_ext::{chat, session};
 use waja_util::{Error, FileLock, Result};
 
-use crate::support::{beside, lock_comes_free, start};
+use crate::support::{beside, lock_free, start};
 
 const LIMIT: Duration = Duration::from_secs(5);
 const TABLE: Table = Table {
@@ -60,12 +60,6 @@ fn boot_with(world: &World, argv: &[&str], env: &[(&str, &str)]) -> Result<std::
         boot.env.insert((*name).into(), (*value).into());
     }
     boot::boot(boot, &TABLE, None)
-}
-
-fn lock_free(app: &App, id: &str) -> bool {
-    FileLock::try_exclusive(&app.home().join("locks").join(format!("{id}.lock")))
-        .unwrap()
-        .is_some()
 }
 
 #[test]
@@ -225,7 +219,7 @@ fn claim_holds_one_chat_per_app_until_it_leaves() {
     }
     assert!(session::claim(&other, "first", true).is_err(), "a check fails too");
     session::claim(&other, "second", true).unwrap();
-    assert!(lock_comes_free(&t.app, "second"), "a check keeps nothing");
+    assert!(lock_free(&t.app, "second"), "a check keeps nothing");
     match session::claim(&t.app, "../x", false) {
         Err(Error::Lookup(why)) => assert_eq!(why, "No chat with the id '../x'"),
         Err(error) => panic!("another error: {error}"),
@@ -233,7 +227,7 @@ fn claim_holds_one_chat_per_app_until_it_leaves() {
     }
     // one lock at a time: the new one is taken, then the old one released
     session::claim(&t.app, "second", false).unwrap();
-    assert!(lock_comes_free(&t.app, "first"));
+    assert!(lock_free(&t.app, "first"));
     assert!(session::claim(&other, "second", false).is_err());
     chat::end(&t.app).unwrap();
     session::claim(&other, "second", false).expect("free again after leave");
@@ -279,7 +273,7 @@ fn a_running_session_holds_its_chat_and_says_so_in_the_environment() {
     assert!(!lock_free(&t.app, &id));
     chat::end(&t.app).unwrap();
     assert_eq!(t.app.env("WAJA_SESSION"), None);
-    assert!(lock_comes_free(&t.app, &id));
+    assert!(lock_free(&t.app, &id));
 
     // without a chat, the session has an id of its own
     let t = start(Vec::new(), json!({}), None);

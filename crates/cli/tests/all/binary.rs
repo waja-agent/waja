@@ -3268,17 +3268,27 @@ fn a_program_of_another_permission_mode_goes_on_and_the_model_is_told() {
     let (front, results) = terminal_across_modes(
         &machine,
         &[
-            json!({"command":"echo $$ > first; read -r -p 'Tag? ' answer"}),
+            json!({"command":"echo $$ $PPID > first; read -r -p 'Tag? ' answer"}),
             json!({"command":"touch wrong"}),
             json!({"command":"touch right","session":1}),
         ],
     );
-    assert!(alive(&written(&root.join("first"))));
+    let pids = written(&root.join("first"));
+    let (program, owner) = pids.split_once(' ').unwrap();
+    assert!(alive(program));
     assert!(!root.join("wrong").exists());
     assert!(root.join("right").exists());
     assert!(results[0].contains("Use another session number"), "{}", results[0]);
     assert_eq!(front.close().0, Some(0));
-    kill(written(&root.join("first")).parse().unwrap(), "-KILL");
+    // Its owner starts another shell in its place. When the chat goes meanwhile, it ends with it.
+    kill(program.parse().unwrap(), "-KILL");
+    drop(machine);
+    let deadline = Instant::now() + LIMIT;
+    while alive(owner) {
+        assert!(Instant::now() < deadline, "the owner outlives its chat");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!root.exists());
 }
 
 #[test]

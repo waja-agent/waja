@@ -2,12 +2,12 @@
 //! credentials and approve calls. Only a successful, explicit legacy handoff
 //! before dispatch may cause a client to perform the request itself.
 use super::*;
-use crate::tools::ipc::{check, peer, receive, send_frame};
+use crate::tools::ipc::{check, found, peer, receive, send_frame, take};
 use crate::tools::javascript::receipt::{self, Receipt};
 use std::{cell::Cell, fs, os::unix::fs::MetadataExt, path::PathBuf, time::Instant};
 use tokio::net::{UnixListener, UnixStream};
 use waja_core::Boot;
-use waja_util::{FileLock, child::start_mcp_host, posix::effective_uid};
+use waja_util::{child::start_mcp_host, posix::effective_uid};
 
 #[derive(Default)]
 struct Enabled(Cell<bool>);
@@ -74,8 +74,7 @@ async fn open(app: &App, start: bool) -> Result<Option<UnixStream>> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut launched = false;
     loop {
-        if dir.try_exists()? {
-            check(&dir)?;
+        if found(check(&dir))?.is_some() {
             match UnixStream::connect(&socket).await {
                 Ok(stream) => {
                     peer(&stream)?;
@@ -287,13 +286,7 @@ impl Service {
 /// user plugins, opening a chat or reading the client's process environment.
 pub async fn serve(app: &App) -> Result<()> {
     let dir = directory(app)?;
-    if let Err(e) = waja_util::fs::create_private_dir(&dir)
-        && !dir.is_dir()
-    {
-        return Err(e);
-    }
-    check(&dir)?;
-    let Some(_lease) = FileLock::try_exclusive(&dir)? else {
+    let Some(_lease) = take(&dir).await? else {
         return Ok(());
     };
     let socket = dir.join("host");
@@ -328,4 +321,92 @@ pub async fn serve(app: &App) -> Result<()> {
     let _ = fs::remove_file(socket);
     let _ = fs::remove_dir(dir);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+    use waja_core::{
+        boot,
+        testing::{World, run},
+    };
+    use waja_util::FileLock;
+
+    /// The folder of the host, removed with the test.
+    struct Folder(PathBuf);
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+            let _ = fs::remove_file(&self.0); // what a lock made in its place
+        }
+    }
+
+    /// A machine whose program is a file, as the folder of the host is named after it.
+    fn machine() -> (World, Rc<App>, Folder) {
+        let world = World::new();
+        let start = world.boot();
+        fs::create_dir_all(start.program.parent().unwrap()).unwrap();
+        fs::write(&start.program, "").unwrap();
+        let table = boot::Table {
+            modules: &[],
+            plugins: &[],
+        };
+        let app = boot::boot(start, &table, None).unwrap();
+        let dir = Folder(directory(&app).unwrap());
+        (world, app, dir)
+    }
+
+    /// Hosts that start and end `turns` times without a pause, each under its lease.
+    fn restless(dir: &Path, turns: usize) -> thread::JoinHandle<()> {
+        let dir = dir.to_path_buf();
+        thread::spawn(move || {
+            for _ in 0..turns {
+                let _ = waja_util::fs::create_private_dir(&dir);
+                if let Ok(Some(_lease)) = FileLock::try_existing(&dir) {
+                    let _ = fs::remove_file(dir.join("host"));
+                    let _ = fs::remove_dir(&dir);
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn a_client_of_a_host_that_just_ends_is_told_no_error() {
+        let (_world, app, dir) = machine();
+        let host = restless(&dir.0, 3000);
+        run(async {
+            while !host.is_finished() {
+                assert!(open(&app, false).await.unwrap().is_none());
+            }
+        });
+        host.join().unwrap();
+    }
+
+    #[test]
+    fn a_host_starts_while_another_one_ends() {
+        let (_world, app, dir) = machine();
+        let other = restless(&dir.0, 3000);
+        run(async {
+            while !other.is_finished() {
+                // It runs until it is dropped, or gives way to another one.
+                if let Ok(ended) = tokio::time::timeout(Duration::from_millis(2), serve(&app)).await {
+                    ended.unwrap();
+                }
+            }
+            assert!(!dir.0.is_file(), "a lease makes nothing in the place of the folder");
+            tokio::select! {
+                ended = serve(&app) => panic!("the host ended: {ended:?}"),
+                client = async {
+                    loop {
+                        if let Some(client) = open(&app, false).await.unwrap() {
+                            break client;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                } => drop(client),
+            }
+        });
+        other.join().unwrap();
+    }
 }

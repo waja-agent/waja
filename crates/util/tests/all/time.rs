@@ -1,4 +1,5 @@
-use waja_util::time::{local_time, now_unix};
+use std::time::{Duration, Instant};
+use waja_util::time::{local_time, now_unix, thread_time};
 
 /// Days since 1970-01-01 for a civil date (proleptic Gregorian).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -8,6 +9,17 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
+}
+
+#[test]
+fn a_thread_that_waits_uses_no_time_of_its_own() {
+    let begun = thread_time();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(thread_time() - begun < Duration::from_millis(100));
+    // One that computes does: the loop ends by this clock alone, and never ahead of the real one.
+    let (begun, real) = (thread_time(), Instant::now());
+    while thread_time() - begun < Duration::from_millis(50) {}
+    assert!(real.elapsed() >= Duration::from_millis(49));
 }
 
 #[test]

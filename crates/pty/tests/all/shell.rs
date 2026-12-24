@@ -178,6 +178,48 @@ fn silence_hands_control_back() {
     });
 }
 
+/// On a busy Mac bash now and then says so when it starts a program, which runs all the same.
+#[cfg(target_os = "macos")]
+#[test]
+fn what_bash_says_of_its_own_programs_is_no_output() {
+    const SAID: &str = "bash: child setpgid (60808 to 60808): Operation not permitted";
+    let home = TempDir::new("waja-pty-test").unwrap();
+    block_on(async {
+        let shell = ready(home.path()).await;
+        let other = "bash: child setpgid (a to b): Operation not permitted";
+        for (script, text) in [
+            (format!("echo '{SAID}'"), "[no output]"),
+            (format!("echo '{SAID}'; false"), "[exit code 1]"),
+            (format!("echo one; echo '{SAID}'; echo '{SAID}'; echo two"), "one\ntwo"),
+            (format!("printf 'one '; echo '{SAID}'; echo line"), "one line"),
+            (format!("echo '{SAID}, it says'"), &format!("{SAID}, it says")),
+            (format!("echo '{other}'"), other),
+        ] {
+            assert_eq!(run(&shell, &script, RUN).await.text, text, "{script}");
+        }
+
+        // it comes in two parts
+        let (first, second) = SAID.split_at(20);
+        shell
+            .run(&format!("printf '{first}'; read -r line; echo '{second}'"))
+            .unwrap();
+        shell.set_busy();
+        let came = || {
+            shell.absorb();
+            shell.buffered()
+        };
+        until(came, "the first part came").await;
+        shell.send("\n").unwrap();
+        let ended = follow(&shell, RUN, &Cancel::new()).await.expect("not cancelled");
+        assert_eq!(ended.text, "[no output]");
+
+        // it is no sign of life either
+        let silent = run(&shell, &format!("echo '{SAID}'; read -r line"), quick(0.3)).await;
+        assert_eq!(silent.text, format!("[No output for 0.3s. {TIMEOUT_HINT}]"));
+        shell.close();
+    });
+}
+
 #[test]
 fn a_question_on_the_last_line_hands_control_back() {
     let home = TempDir::new("waja-pty-test").unwrap();
@@ -219,6 +261,23 @@ fn an_interrupt_stops_the_command_and_the_shell_lives_on() {
     });
 }
 
+/// A script that starts a program in the background makes it ignore Ctrl+C, and so does what the
+/// program starts, down to the commands of its shells.
+#[test]
+fn a_command_hears_an_interrupt_although_the_program_was_told_to_ignore_it() {
+    let ran = std::process::Command::new("/bin/sh")
+        .args(["-c", "trap '' HUP INT QUIT TERM; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "shell::an_interrupt_stops_the_command_and_the_shell_lives_on",
+        ])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+}
+
 /// Scripts of several commands. Each makes the file `up`, then runs for long, and would make `later`
 /// behind that.
 const SCRIPTS: &[(&str, &str)] = &[
@@ -250,10 +309,16 @@ const SCRIPTS: &[(&str, &str)] = &[
         "a row of short programs",
         "touch up; for i in {1..10000}; do /bin/echo; done; touch later",
     ),
-    // it ends well when it is interrupted, so nothing tells the shell of that
+    // It ends well when it is interrupted, so nothing tells the shell of that. It makes the file itself: a
+    // shell takes no Ctrl+C that comes just as its program ends well.
     (
         "a program with a trap",
-        "sh -c 'trap \"exit 0\" INT; touch up; while :; do sleep 0.01; done'; touch later",
+        "sh -c 'trap \"exit 0\" INT; : > up; while :; do sleep 0.01; done'; touch later",
+    ),
+    // the shell of a subshell goes on when its program ends by itself just as a Ctrl+C comes
+    (
+        "a subshell between two programs",
+        "touch up; (for i in {1..10000}; do /bin/echo; done; touch later); touch later",
     ),
 ];
 
@@ -289,6 +354,43 @@ fn an_interrupt_ends_the_whole_script_and_the_shell_lives_on() {
         let shell = ready(home.path()).await;
         run(&shell, "cd here; X=kept", RUN).await;
         interrupted(&shell, &here, 5).await;
+        shell.close();
+    });
+}
+
+/// A program that ends well when it is interrupted tells its shell nothing of that. The shell of a
+/// subshell, of a pipeline or of a substitution would go on with the next command, however long it ran.
+#[test]
+fn an_interrupt_ends_a_subshell_whose_program_ends_well() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    let here = std::fs::canonicalize(home.path()).unwrap();
+    // it starts nothing while it waits: a shell that waits for a program may not hear a Ctrl+C itself
+    let program = r#"sh -c 'trap "exit 0" INT; : > up; while :; do :; done'"#;
+    let scripts = [
+        format!("({program}; touch later; sleep 30); touch later"),
+        format!("(({program}; touch later); touch later; sleep 30); touch later"),
+        format!("for i in 1 2 3; do {program}; touch later; done | cat; touch later"),
+        format!("f() {{ {program}; touch later; }}; true | f; touch later"),
+        format!("x=$({program}; touch later; sleep 30); touch later"),
+    ];
+    block_on(async {
+        let shell = ready(&here).await;
+        run(&shell, "X=kept", RUN).await;
+        for script in &scripts {
+            shell.run(script).unwrap();
+            shell.set_busy();
+            until(|| here.join("up").exists(), "it runs").await;
+            for _ in 0..10 {
+                shell.absorb();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            shell.interrupt().await.unwrap();
+            let ended = timeout(Duration::from_secs(10), follow(&shell, RUN, &Cancel::new())).await;
+            assert!(ended.is_ok(), "it goes on: {script}");
+            assert!(!here.join("later").exists(), "the next command ran: {script}");
+            assert_eq!(run(&shell, "echo $X", RUN).await.text, "kept", "{script}");
+            std::fs::remove_file(here.join("up")).unwrap();
+        }
         shell.close();
     });
 }
@@ -335,7 +437,7 @@ fn a_script_with_a_trap_of_its_own_may_go_on() {
     block_on(async {
         let shell = ready(home.path()).await;
         shell
-            .run("trap 'echo cleaned' INT; sh -c 'touch up; exec sleep 30'; touch later; trap - INT")
+            .run("trap 'echo cleaned' INT; sh -c ': > up; exec sleep 30'; touch later; trap - INT")
             .unwrap();
         shell.set_busy();
         until(|| home.path().join("up").exists(), "it runs").await;
@@ -343,6 +445,34 @@ fn a_script_with_a_trap_of_its_own_may_go_on() {
         let ended = follow(&shell, RUN, &Cancel::new()).await.expect("not cancelled");
         assert!(ended.text.contains("cleaned"), "{}", ended.text);
         assert!(home.path().join("later").exists());
+        shell.close();
+    });
+}
+
+/// The Ctrl+C is meant for what ran when it came. A program that has only just begun, and takes its time to
+/// end, is not told again in a way that its shell hears of too: the next command would be stopped by that.
+#[test]
+fn a_script_with_a_trap_hears_an_interrupt_once() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    let file = |name: &str| home.path().join(name);
+    let program = r#"sh -c 'trap "sleep 0.2; exit 0" INT; : > up; while :; do :; done'"#;
+    block_on(async {
+        let shell = ready(home.path()).await;
+        for _ in 0..3 {
+            shell
+                .run(&format!(
+                    "trap 'echo cleaned' INT; {program}; sleep 0.2 && touch later; trap - INT"
+                ))
+                .unwrap();
+            shell.set_busy();
+            until(|| file("up").exists(), "it runs").await;
+            shell.interrupt().await.unwrap();
+            let ended = follow(&shell, RUN, &Cancel::new()).await.expect("not cancelled");
+            assert_eq!(ended.text.matches("cleaned").count(), 1, "{}", ended.text);
+            assert!(file("later").exists(), "the next command was stopped: {}", ended.text);
+            std::fs::remove_file(file("up")).unwrap();
+            std::fs::remove_file(file("later")).unwrap();
+        }
         shell.close();
     });
 }

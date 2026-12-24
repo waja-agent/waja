@@ -4,7 +4,6 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use waja_ai::Transport;
@@ -122,17 +121,10 @@ fn launch(
     (app, model)
 }
 
-/// Whether the lock of the chat `id` is free, now or in a moment: a child that another test forks
-/// on another thread shares the locks of the whole process until its `exec`.
-pub fn lock_comes_free(app: &App, id: &str) -> bool {
+/// Whether nobody holds the lock of the chat `id`.
+pub fn lock_free(app: &App, id: &str) -> bool {
     let file = app.home().join("locks").join(format!("{id}.lock"));
-    (0..1000).any(|_| {
-        let free = FileLock::try_exclusive(&file).expect("look at the lock").is_some();
-        if !free {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        free
-    })
+    FileLock::try_exclusive(&file).expect("look at the lock").is_some()
 }
 
 /// As `testing::run`, on a clock that stands still and moves on by itself when every task waits.

@@ -2,13 +2,21 @@ use crate::error::Result;
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 use std::fs::{File, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 /// An advisory `flock` on a file or directory; released on drop.
 #[derive(Debug)]
 pub struct FileLock {
-    _file: File,
+    file: File,
+}
+
+/// Closing the file is not enough: a program that is being started has a copy of it until it begins, and
+/// the lock would last as long.
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = flock(&self.file, FlockOperation::Unlock);
+    }
 }
 
 fn open(path: &Path) -> Result<File> {
@@ -33,7 +41,7 @@ impl FileLock {
         let file = open(path)?;
         loop {
             match flock(&file, FlockOperation::LockExclusive) {
-                Ok(()) => return Ok(FileLock { _file: file }),
+                Ok(()) => return Ok(FileLock { file }),
                 Err(Errno::INTR) => continue,
                 Err(e) => return Err(e.into()),
             }
@@ -45,7 +53,7 @@ impl FileLock {
     pub fn try_shared(path: &Path) -> Result<Option<FileLock>> {
         let file = open(path)?;
         match flock(&file, FlockOperation::NonBlockingLockShared) {
-            Ok(()) => Ok(Some(FileLock { _file: file })),
+            Ok(()) => Ok(Some(FileLock { file })),
             Err(Errno::WOULDBLOCK) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -53,11 +61,59 @@ impl FileLock {
 
     /// `None` when another holder has the lock.
     pub fn try_exclusive(path: &Path) -> Result<Option<FileLock>> {
-        let file = open(path)?;
+        Self::try_file(open(path)?)
+    }
+
+    /// As [`FileLock::try_exclusive`], on a file or directory that another program may remove at any
+    /// moment: a missing one is an error (`NotFound`), and nothing is made in its place. So is one
+    /// that was removed before it was locked: its lock would keep nobody out.
+    pub fn try_existing(path: &Path) -> Result<Option<FileLock>> {
+        let lock = Self::try_file(File::open(path)?)?;
+        if let Some(lock) = &lock {
+            let (held, there) = (lock.file.metadata()?, std::fs::metadata(path)?);
+            if (held.dev(), held.ino()) != (there.dev(), there.ino()) {
+                return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+            }
+        }
+        Ok(lock)
+    }
+
+    /// Whether someone has the exclusive lock of an existing file or directory. Those who only look
+    /// share the lock, so none of them takes another one for its holder.
+    pub fn held(path: &Path) -> Result<bool> {
+        let file = File::open(path)?;
+        match flock(&file, FlockOperation::NonBlockingLockShared) {
+            Ok(()) => {
+                drop(FileLock { file });
+                Ok(false)
+            }
+            Err(Errno::WOULDBLOCK) => Ok(true),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn try_file(file: File) -> Result<Option<FileLock>> {
         match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-            Ok(()) => Ok(Some(FileLock { _file: file })),
+            Ok(()) => Ok(Some(FileLock { file })),
             Err(Errno::WOULDBLOCK) => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FileLock;
+    use crate::TempDir;
+
+    /// A program that is being started has a copy of every open file until it begins.
+    #[test]
+    fn a_lock_given_back_is_free_although_a_child_has_a_copy_of_its_file() {
+        let dir = TempDir::new("waja-lock").unwrap();
+        let lock = FileLock::try_exclusive(dir.path()).unwrap().expect("free");
+        let _copy = lock.file.try_clone().unwrap();
+        assert!(FileLock::try_exclusive(dir.path()).unwrap().is_none());
+        drop(lock);
+        assert!(FileLock::try_exclusive(dir.path()).unwrap().is_some());
     }
 }

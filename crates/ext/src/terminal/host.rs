@@ -5,7 +5,7 @@ use super::*;
 mod supervisor;
 use crate::tools::{ipc, receipt::Receipt};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::{fs, io::ErrorKind, path::Path};
 pub use supervisor::serve;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -97,21 +97,51 @@ impl Address {
         })
     }
     fn read(&self) -> Result<Option<Status>> {
-        if !self.status.try_exists()? {
-            return Ok(None);
-        }
+        ipc::found(self.record())
+    }
+    fn record(&self) -> Result<Status> {
         let meta = fs::symlink_metadata(&self.status)?;
         if !meta.is_file() || meta.len() > 1024 * 1024 {
             return Err(error("Invalid terminal record"));
         }
-        Ok(Some(serde_json::from_slice(&fs::read(&self.status)?)?))
+        Ok(serde_json::from_slice(&fs::read(&self.status)?)?)
     }
     fn live(&self) -> Result<bool> {
-        if !self.dir.try_exists()? {
-            return Ok(false);
-        }
+        let held = ipc::check(&self.dir).and_then(|()| FileLock::held(&self.dir));
+        Ok(ipc::found(held)?.unwrap_or(false))
+    }
+    /// The lease of the folder, `None` while an owner holds it.
+    fn lease(&self) -> Result<Option<FileLock>> {
         ipc::check(&self.dir)?;
-        Ok(FileLock::try_exclusive(&self.dir)?.is_none())
+        FileLock::try_existing(&self.dir)
+    }
+    /// Deletes what a stopped owner left of this generation, or asks a live
+    /// owner to end. Whether the terminal is gone.
+    fn end(&self, generation: &str) -> Result<bool> {
+        // A stopped owner may leave only its saved prompt. Hold the same
+        // lease as a restarting owner while deleting that checkpoint.
+        if !self.dir.try_exists()? {
+            tools::store::private(&self.dir)?;
+        }
+        let Some(_guard) = self.lease()? else {
+            // A command may currently own the socket for minutes. Request shutdown
+            // via the generation instead of queuing a second call behind that command.
+            // Not with write_atomic: it would make the folder again, open to others.
+            let asked = fs::write(self.dir.join("stop"), generation);
+            // What macOS says of a new file in a folder that is just being removed.
+            if !matches!(&asked, Err(e) if e.kind() == ErrorKind::InvalidInput) {
+                asked?;
+            }
+            return Ok(false);
+        };
+        if self.read()?.is_some_and(|current| current.generation == generation) {
+            fs::remove_file(&self.status)?;
+            fs::File::open(self.status.parent().unwrap())?.sync_all()?;
+        }
+        let _ = fs::remove_file(self.dir.join("host"));
+        let _ = fs::remove_file(self.dir.join("stop"));
+        let _ = fs::remove_dir(&self.dir);
+        Ok(true)
     }
     async fn connect(&self, app: &App, start: Option<(&str, i64)>) -> Result<UnixStream> {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -251,28 +281,18 @@ pub(super) async fn kill(app: &App, n: i64) -> Result<()> {
     if s.policy != policy(app) {
         return Err(error("Terminal permission policy changed"));
     }
-    // A stopped owner may leave only its saved prompt. Hold the same
-    // lease as a restarting owner while deleting that checkpoint.
-    tools::store::private(&addr.dir)?;
-    ipc::check(&addr.dir)?;
-    if let Some(_guard) = FileLock::try_exclusive(&addr.dir)? {
-        if addr.read()?.is_some_and(|current| current.generation == s.generation) {
-            fs::remove_file(&addr.status)?;
-            fs::File::open(addr.status.parent().unwrap())?.sync_all()?;
-        }
-        let _ = fs::remove_file(addr.dir.join("host"));
-        let _ = fs::remove_file(addr.dir.join("stop"));
-        let _ = fs::remove_dir(&addr.dir);
-        return Ok(());
-    }
-    // A command may currently own the socket for minutes. Request shutdown
-    // via the generation instead of queuing a second call behind that command.
-    waja_util::fs::write_atomic(&addr.dir.join("stop"), s.generation.as_bytes())?;
     timeout(Duration::from_secs(8), async {
-        while addr.live()? {
+        loop {
+            match addr.end(&s.generation) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                // The owner ended by itself between two steps and took its
+                // folder along. Look again at what it left.
+                Err(e) if ipc::vanished(&e) => {}
+                Err(e) => return Err(e),
+            }
             sleep(Duration::from_millis(30)).await;
         }
-        Ok(())
     })
     .await
     .map_err(|_| error("Terminal shutdown timed out"))?
@@ -420,7 +440,9 @@ impl Owner {
         path.is_file() && !path.is_symlink() && fs::read_to_string(path).is_ok_and(|s| s == self.state.generation)
     }
     fn save(&mut self, next: Status) -> Result<()> {
-        waja_util::fs::write_atomic(&self.addr.status, &serde_json::to_vec(&next)?)?;
+        // Never in a new folder: that of a deleted chat would come back, and this
+        // owner would run on for it.
+        waja_util::fs::replace(&self.addr.status, &serde_json::to_vec(&next)?)?;
         fs::File::open(self.addr.status.parent().unwrap())?.sync_all()?;
         self.state = next;
         Ok(())
@@ -778,9 +800,7 @@ pub async fn session(app: &App, key: &str) -> Result<()> {
     app.state::<supervisor::Watch>().0.replace(boot.id.clone());
     app.state::<checkpoint::Launch>().active.set(true);
     let dir = socket_dir(key)?;
-    tools::store::private(&dir)?;
-    ipc::check(&dir)?;
-    let Some(_lease) = FileLock::try_exclusive(&dir)? else {
+    let Some(_lease) = ipc::take(&dir).await? else {
         return Ok(());
     };
     let socket = dir.join("host");
@@ -805,11 +825,14 @@ pub async fn session(app: &App, key: &str) -> Result<()> {
                 if let Some(s)=&mut owner{
                     if s.stopped(){killed=true;break}
                     if !s.addr.status.is_file()||idle.elapsed()>Duration::from_secs(1800){break}
-                    if s.shell_died(app){
-                        s.restore_prompt(app).await?;
+                    let kept=if s.shell_died(app){
+                        s.restore_prompt(app).await
                     } else {
-                        s.publish(app,true)?;
-                    }
+                        s.publish(app,true)
+                    };
+                    // The chat may be deleted in the middle of it. The terminal ends with it.
+                    if kept.is_err()&&!s.addr.status.is_file(){break}
+                    kept?;
                 }else if idle.elapsed()>Duration::from_secs(5){break}
             }
             accepted=listener.accept()=>{
@@ -834,4 +857,225 @@ pub async fn session(app: &App, key: &str) -> Result<()> {
     let _ = fs::remove_file(dir.join("stop"));
     let _ = fs::remove_dir(dir);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::thread;
+    use waja_core::{
+        boot,
+        testing::{World, run},
+    };
+
+    const NUMBER: i64 = 12;
+    const GENERATION: &str = "first";
+
+    /// A saved chat with the record of a terminal, whose owner is played by the test.
+    struct Fixture {
+        app: std::rc::Rc<App>,
+        addr: Address,
+        _world: World,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let world = World::new();
+            let table = boot::Table {
+                modules: crate::MODULES,
+                plugins: &[],
+            };
+            let app = boot::boot(world.boot(), &table, None).unwrap();
+            chat::new(&app, "").unwrap();
+            chat::save(&app).unwrap();
+            let addr = Address::new(&app, &chat::open_id(&app).unwrap(), NUMBER).unwrap();
+            fs::create_dir_all(addr.status.parent().unwrap()).unwrap();
+            let fixture = Self {
+                app,
+                addr,
+                _world: world,
+            };
+            fixture.record();
+            fixture
+        }
+
+        fn status(&self) -> Status {
+            Status {
+                number: NUMBER,
+                running: false,
+                background: false,
+                waiting: false,
+                job: String::new(),
+                since: 0,
+                folder: None,
+                generation: GENERATION.into(),
+                watch: String::new(),
+                policy: policy(&self.app),
+                image: None,
+                pending_command: None,
+                interrupted: None,
+            }
+        }
+
+        fn record(&self) {
+            fs::write(&self.addr.status, serde_json::to_vec(&self.status()).unwrap()).unwrap();
+        }
+
+        fn kill(&self) -> Result<()> {
+            run(kill(&self.app, NUMBER))
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.addr.dir);
+            let _ = fs::remove_file(&self.addr.dir); // what a lock made in the place of the folder
+        }
+    }
+
+    /// An owner that starts and ends `turns` times without a pause, so that whoever looks at it
+    /// meets every moment of its end, on an idle computer too. As a real one it touches its record
+    /// only under the lease, and every start is a generation of its own.
+    fn restless(t: &Fixture, turns: usize) -> thread::JoinHandle<()> {
+        let (dir, status, mut next) = (t.addr.dir.clone(), t.addr.status.clone(), t.status());
+        thread::spawn(move || {
+            let new = status.with_extension("new");
+            for turn in 0..turns {
+                let _ = tools::store::private(&dir);
+                let Ok(Some(_lease)) = FileLock::try_existing(&dir) else {
+                    continue;
+                };
+                next.generation = turn.to_string();
+                fs::write(&new, serde_json::to_vec(&next).unwrap()).unwrap();
+                fs::rename(&new, &status).unwrap();
+                let _ = fs::remove_file(&status);
+                let _ = fs::remove_file(dir.join("stop"));
+                let _ = fs::remove_dir(&dir);
+            }
+        })
+    }
+
+    #[test]
+    fn a_look_at_an_owner_that_just_ends_is_no_error() {
+        let t = Fixture::new();
+        let owner = restless(&t, 2000);
+        while !owner.is_finished() {
+            t.addr.live().unwrap();
+            t.addr.read().unwrap();
+        }
+        owner.join().unwrap();
+        assert!(!t.addr.dir.is_file(), "a look makes nothing in the place of the folder");
+    }
+
+    #[test]
+    fn who_only_looks_is_not_taken_for_an_owner() {
+        let t = Fixture::new();
+        tools::store::private(&t.addr.dir).unwrap();
+        let look = FileLock::try_shared(&t.addr.dir).unwrap().unwrap();
+        assert!(!t.addr.live().unwrap());
+        drop(look);
+        let _owner = FileLock::try_exclusive(&t.addr.dir).unwrap().unwrap();
+        assert!(t.addr.live().unwrap());
+    }
+
+    #[test]
+    fn an_owner_starts_although_someone_looks_at_that_moment() {
+        let t = Fixture::new();
+        tools::store::private(&t.addr.dir).unwrap();
+        let look = FileLock::try_shared(&t.addr.dir).unwrap().unwrap();
+        run(async {
+            let start = ipc::take(&t.addr.dir);
+            let end = async {
+                sleep(Duration::from_millis(50)).await;
+                drop(look);
+            };
+            let (lease, ()) = tokio::join!(start, end);
+            let lease = lease.unwrap();
+            assert!(lease.is_some());
+            // One that keeps the lease is an owner, and the second gives way to it.
+            assert!(ipc::take(&t.addr.dir).await.unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn kill_ends_a_terminal_whose_owner_goes_at_any_moment() {
+        let t = Fixture::new();
+        let owner = restless(&t, 2000);
+        while !owner.is_finished() {
+            t.kill().unwrap();
+        }
+        owner.join().unwrap();
+        t.record();
+        t.kill().unwrap();
+        assert!(!t.addr.status.exists());
+        assert!(!t.addr.dir.exists());
+    }
+
+    #[test]
+    fn kill_deletes_what_an_owner_left_that_ended_before_it_was_asked() {
+        let t = Fixture::new();
+        tools::store::private(&t.addr.dir).unwrap();
+        let lease = FileLock::try_exclusive(&t.addr.dir).unwrap().unwrap();
+        let dir = t.addr.dir.clone();
+        // An idle owner keeps its record as it ends, and does not look at the request any more.
+        let owner = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while !dir.join("stop").exists() {
+                assert!(Instant::now() < deadline, "kill asks the owner to end");
+                thread::sleep(Duration::from_millis(1));
+            }
+            let _ = fs::remove_dir_all(&dir);
+            drop(lease);
+        });
+        t.kill().unwrap();
+        owner.join().unwrap();
+        assert!(!t.addr.status.exists());
+        assert!(!t.addr.dir.exists());
+        t.kill().unwrap(); // gone already
+    }
+
+    #[test]
+    fn a_chat_deleted_while_its_shell_is_restored_does_not_come_back() {
+        let t = Fixture::new();
+        t.app.set_env("PATH", Some("/usr/bin:/bin"));
+        let mut state = t.status();
+        state.image = Some(checkpoint::Image::empty(t.app.cwd().canonicalize().unwrap()).unwrap());
+        let chat = chat::folder(&t.app, "").unwrap();
+        let mut owner = Owner {
+            addr: Address::new(&t.app, &chat::open_id(&t.app).unwrap(), NUMBER).unwrap(),
+            state,
+            unclaimed: None,
+            retired: false,
+            restored: false,
+        };
+        // The shell comes up without the chat, which is missed only when the record is saved. So it can be
+        // deleted ahead of that: nobody can tell how soon the shell is ready.
+        fs::remove_dir_all(&chat).unwrap();
+        run(async {
+            assert!(owner.restore_prompt(&t.app).await.is_err());
+            assert!(owner.restored, "the shell came up");
+            owner.close(&t.app);
+        });
+        assert!(!chat.exists());
+    }
+
+    #[test]
+    fn kill_still_tells_what_is_wrong() {
+        let t = Fixture::new();
+        tools::store::private(&t.addr.dir).unwrap();
+        fs::set_permissions(&t.addr.dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let told = t.kill().unwrap_err().to_string();
+        assert_eq!(told, "Unsafe local socket directory");
+        fs::remove_dir(&t.addr.dir).unwrap();
+        fs::write(&t.addr.dir, "").unwrap();
+        assert!(t.kill().is_err());
+        fs::remove_file(&t.addr.dir).unwrap();
+        let mut other = t.status();
+        other.policy = "another".into();
+        fs::write(&t.addr.status, serde_json::to_vec(&other).unwrap()).unwrap();
+        let told = t.kill().unwrap_err().to_string();
+        assert_eq!(told, "Terminal permission policy changed");
+        assert!(t.addr.status.exists());
+    }
 }

@@ -4,6 +4,7 @@
 mod clean;
 mod folder;
 mod follow;
+mod process;
 mod shell;
 
 pub use clean::clean;

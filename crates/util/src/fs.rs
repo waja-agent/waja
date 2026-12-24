@@ -16,6 +16,12 @@ fn create_parent(path: &Path) -> Result<()> {
 /// (mode 0600) from its creation; an existing file passes its mode on to the new one.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     create_parent(path)?;
+    replace(path, bytes)
+}
+
+/// As [`write_atomic`], in a folder that is there already: a missing one is an error (`NotFound`)
+/// and is not made, as whoever removed it wants it gone.
+pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

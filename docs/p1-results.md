@@ -82,7 +82,7 @@ docker run --rm --init --platform linux/arm64 --user 1000:1000 \
   rust:1.100.1 sh -c 'mkdir -p /tmp/home && cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked'
 ```
 
-Result: 1073 passed, 0 failed, 3 ignored (they need `WAJA_LIVE=1`), the same as on macOS arm64. The run found two faults that only show on Linux, both fixed: saved shells hung on Debian and Ubuntu, and disk checks with GNU `find` and `du` named omissions and sizes that were not real. This was the tree of `617afe9`; the whole gate has not been repeated there since.
+Result: 1073 passed, 0 failed, 3 ignored (they need `WAJA_LIVE=1`), the same as on macOS arm64. The run found two faults that only show on Linux, both fixed: saved shells hung on Debian and Ubuntu, and disk checks with GNU `find` and `du` named omissions and sizes that were not real. This was the tree of `617afe9`.
 
 ### Linux x86_64, 2026-12-22
 
@@ -93,7 +93,13 @@ The same image for `linux/amd64`, in Docker Desktop on an Apple M4 with 2 proces
 - 21 of the 22 were too slow and not wrong: 20 tests of JavaScript in Code Mode, which has 2 seconds for each stretch, and `gate::a_long_text_is_judged_in_no_time`, which has 5 seconds and took 8.8. With no other work in Docker all 21 passed, twice in a row.
 - `shell::an_interrupt_reaches_a_shell_inside_the_shell` showed a real fault, on aarch64 too: on a busy machine a Ctrl+C for a shell inside the shell could leave the outer one in front, and the next command went to the wrong shell. Fixed in `42d18e7`. The test failed in 8 of 9 runs on aarch64 before that, and in none of 27 after it (18 on aarch64, 9 on x86_64).
 
-The whole suite has not been repeated on x86_64 since.
+### Both Linux systems, 2026-12-25
+
+The whole gate with the same image, on aarch64 and on x86_64 (under Rosetta, as above), on the commit that adds these lines: 1185 passed, 0 failed, 3 ignored on each. macOS arm64: 1186 passed. The tests that were too slow on x86_64 before pass there now.
+
+The tests of Ctrl+C were also repeated beside 6 programs that keep the 2 processors busy: 105 passed on aarch64 and 84 on x86_64, none failed.
+
+To compare two versions in one container, give each a `CARGO_TARGET_DIR` of its own. Cargo goes by the time a file was changed, so the second one is otherwise taken from the build of the first.
 
 ### The `ui/` workspace on Linux aarch64, 2026-12-22
 
