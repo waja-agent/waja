@@ -1,11 +1,15 @@
 //! One supervisor stream per chat. Step IDs are local to the program. Never infer
 //! relationships from a role, a model's response or the order of completions.
-use waja_protocol::{Agent, Step, StepState};
+use waja_protocol::{Agent, Member, Step, StepState};
 
 #[derive(Default, Debug)]
 pub(crate) struct Run {
     pub workers: Vec<Worker>,
     pub limit: u64,
+    /// Its turn is not the last one any more: who is sent out next belongs to another team.
+    pub over: bool,
+    /// It is from before the times of a team were kept.
+    pub untimed: bool,
 }
 
 #[derive(Debug)]
@@ -24,6 +28,8 @@ pub(crate) struct Worker {
     pub corrections: usize,
     pub took: Option<f64>,
     began: f64,
+    /// The number of its step in the list of the chat. Its `id` is one of its program only.
+    item: Option<u64>,
 }
 
 /// Something a worker did, in seconds since it began.
@@ -141,6 +147,85 @@ impl Worker {
 }
 
 impl Run {
+    /// A team as it was kept with its chat, once its steps are in the list with these numbers.
+    pub fn kept(limit: Option<u64>, members: Vec<Member>, items: &[u64]) -> Run {
+        let mut run = Run {
+            untimed: members.iter().all(|member| member.began.is_none()),
+            ..Run::default()
+        };
+        for (member, item) in members.into_iter().zip(items) {
+            let began = member.began.unwrap_or_default();
+            let event = |phase: &str| Agent {
+                id: member.id,
+                parent: member.parent,
+                depth: member.depth,
+                limit: limit.unwrap_or(1),
+                phase: phase.into(),
+                role: None,
+                task: None,
+                tool: None,
+                worktree: None,
+            };
+            let start = Agent {
+                role: Some(member.role.clone()),
+                task: Some(member.task.clone()),
+                ..event("start")
+            };
+            run.update(start, began);
+            let mut last = 0.;
+            for did in &member.did {
+                last = did.at.unwrap_or(last);
+                let tool = did.tool.clone();
+                run.update(
+                    Agent {
+                        tool,
+                        ..event(&did.phase)
+                    },
+                    began + last,
+                );
+            }
+            let step = Step {
+                id: member.id,
+                state: member.state,
+                tool: None,
+                text: None,
+                took: member.took,
+                parent: None,
+                again: false,
+                diff: None,
+                turn: None,
+                about: None,
+                plan: None,
+                output: Some(member.output),
+            };
+            run.finish(&step, began + member.took.unwrap_or(last));
+            run.placed(member.id, *item);
+            if let Some(worker) = run.workers.iter_mut().find(|w| w.id == member.id) {
+                worker.tree = member.worktree;
+            }
+        }
+        run.limit = limit.unwrap_or_default();
+        run.over = true;
+        run
+    }
+
+    /// The step of a worker is in the list of the chat with this number.
+    pub fn placed(&mut self, id: u64, item: u64) {
+        if let Some(worker) = self.workers.iter_mut().find(|w| w.id == id) {
+            worker.item.get_or_insert(item);
+        }
+    }
+
+    /// What it is known by in its chat: the number of the step of its first worker.
+    pub fn key(&self) -> u64 {
+        self.workers.first().and_then(|w| w.item).unwrap_or(u64::MAX)
+    }
+
+    /// The numbers of the steps that its workers are.
+    pub fn items(&self) -> impl Iterator<Item = u64> {
+        self.workers.iter().filter_map(|w| w.item)
+    }
+
     pub fn find(&self, id: u64) -> Option<&Worker> {
         self.workers.iter().find(|w| w.id == id)
     }
@@ -196,6 +281,7 @@ impl Run {
                 corrections: 0,
                 took: None,
                 began: now,
+                item: None,
             });
         }
         let Some(w) = self

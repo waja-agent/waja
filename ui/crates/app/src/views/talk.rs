@@ -103,8 +103,8 @@ enum Row {
     Plan(Range<usize>),
     /// What a turn did to files, once it has ended.
     Changed(Changed),
-    /// The workers of a team, in place of the steps that gave them their work.
-    Team,
+    /// The workers of the team with this key, in place of the steps that gave them their work.
+    Team(u64),
     /// What goes on now. It stands for the group of the step that runs, where the model said what that is
     /// for.
     Working {
@@ -166,23 +166,22 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
     };
     let (now, mut group_now) = (activity::now(chat), None);
     let (thinks, mut thought_now) = (works && only_thinks(chat), None);
-    // the workers are together where the first of them was
-    let mut team = crew::team(s, chat);
-    let shared = team.and_then(|run| Some((run, crew::begins(chat)?)));
+    // the workers of a team are together where the first of them was
+    let mut cards = crew::Cards::of(s, chat);
     let mut n = 0;
     while n < items.len() {
         while let Some(Line { key, row }) = changed.next_if(|turn| turn.end <= n).map(of_turn) {
             add(key, row);
         }
-        if let Some((run, first)) = shared
-            && n >= first
-            && crew::tells(run, &items[n])
-        {
-            if team.take().is_some() {
-                add("team".into(), Row::Team);
+        match cards.tells(n) {
+            crew::Told::Not => {}
+            told => {
+                if let crew::Told::Here(team) = told {
+                    add(format!("team-{team}"), Row::Team(team));
+                }
+                n += 1;
+                continue;
             }
-            n += 1;
-            continue;
         }
         let number = items.number(n);
         if let Some(steps) = activity::group(items, n, chat.works()) {
@@ -233,8 +232,8 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
         n += 1;
     }
     changed.map(of_turn).for_each(|line| add(line.key, line.row));
-    if team.is_some() {
-        add("team".into(), Row::Team);
+    if let Some(team) = cards.rest() {
+        add(format!("team-{team}"), Row::Team(team));
     }
     if let Some(plan) = plan {
         add(format!("plan-{}", items.number(plan.start)), Row::Plan(plan));
@@ -300,7 +299,7 @@ fn kind(chat: &Chat, row: &Row) -> rhythm::Kind {
         Row::Step { .. } | Row::Thought { .. } | Row::Files { .. } => Kind::Inside,
         Row::Working { .. } if !chat.compacting => Kind::Line,
         Row::Working { .. } | Row::Compacted { .. } => Kind::Event,
-        Row::Plan(_) | Row::Changed(_) | Row::Team | Row::Trust | Row::End => Kind::Card,
+        Row::Plan(_) | Row::Changed(_) | Row::Team(_) | Row::Trust | Row::End => Kind::Card,
     }
 }
 
@@ -482,7 +481,7 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
             chat.items.get(plan.clone())?;
             plan::card(on, &chat.items, plan)
         }
-        Row::Team => crew::card(s, on, chat, wide, touch)?,
+        Row::Team(team) => crew::card(s, on, chat, *team, wide, touch)?,
         Row::Changed(turn) => {
             chat.items.get(..turn.end)?;
             changed::card(s, on, chat, turn, wide)

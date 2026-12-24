@@ -437,6 +437,19 @@ impl Window {
         self.frame();
     }
 
+    /// Clicks the uppermost one of the buttons with this name that are seen.
+    pub fn first_button(&mut self, name: &str) {
+        let all = self.rt.find_all_by_role("button", name);
+        let seen = all.iter().map(|e| e.visible).filter(|[.., w, h]| *w > 0. && *h > 0.);
+        let first = seen.min_by(|a, b| a[1].total_cmp(&b[1]));
+        let [x, y, w, h] = first.unwrap_or_else(|| panic!("{name} is not seen"));
+        let (x, y) = (x + w / 2., y + h / 2.);
+        self.rt.pointer_move(x, y);
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
+        self.settle();
+    }
+
     pub fn press(&mut self, role: &str, name: &str) {
         self.click(role, name);
         self.settle();
@@ -7516,7 +7529,7 @@ fn a_press_on_a_worker_tells_its_work_and_leads_to_all_of_it() {
 }
 
 #[test]
-fn the_office_stays_with_the_last_turn_until_the_next_one() {
+fn the_office_stays_where_its_team_worked_when_the_next_turn_begins() {
     let (mut w, slot) = Window::working();
     w.rt.set_system_reduced_motion(true);
     w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
@@ -7535,12 +7548,238 @@ fn the_office_stays_with_the_last_turn_until_the_next_one() {
     w.button("นักพัฒนา · ล้มเหลว");
     assert!(w.says_it("ไม่มีสิทธิ์อ่าน"));
     w.says(slot, TURN);
-    assert!(!w.has("group", "สำนักงานของทีม"));
+    w.says(slot, r#"{"assistant":{"text":"ตอบเองได้"}}"#);
+    w.says(slot, DONE);
+    assert!(w.has("group", "สำนักงานของทีม") && w.says_it("ทีมทำงานจบแล้ว 2 ตัว"));
+    assert!(near(stands(&w, "นักวิจัย · เสร็จแล้ว"), [1151., 767.]));
+    assert!(!w.texts().iter().any(|text| text.contains("L1 · ")), "{:?}", w.texts());
+    let [_, card, ..] = w.place("ทีมทำงานจบแล้ว 2 ตัว");
+    let [_, before, ..] = w.place("สรุปแล้ว");
+    assert!(card < before, "it stays ahead of the answer of its turn");
+}
+
+/// How many offices are seen.
+fn offices(w: &Window) -> usize {
+    w.rt.find_all_by_role("group", "สำนักงานของทีม").len()
+}
+
+#[test]
+fn each_team_keeps_its_card_and_only_the_last_one_is_open() {
+    let (mut w, slot) = Window::working();
+    w.rt.set_system_reduced_motion(true);
+    let ended = r#"{"step":{"id":3,"state":"ok","output":"พบสองไฟล์","took":2.5}}
+        {"step":{"id":4,"state":"ok","output":"เขียนเสร็จ","took":1.5}}"#;
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    w.says(slot, ended);
+    w.says(slot, DONE);
+    w.says(slot, TURN);
+    assert_eq!(offices(&w), 1);
+    // another program counts its steps from the start, so the numbers are there twice
+    w.says(slot, &hires(3, "ผู้ตรวจสอบ", "ตรวจตัวกรอง"));
+    assert!(!w.says_it("ทีมกำลังทำงาน"), "one worker is a line: {:?}", w.texts());
+    w.says(slot, &hires(4, "นักออกแบบ", "วางหน้าใหม่"));
+    w.says(slot, &hires(5, "นักวิเคราะห์", "เลือกสี"));
+    assert_eq!(offices(&w), 1);
+    assert!(w.says_it("ทีมกำลังทำงาน 3 ตัว") && w.says_it("ทีมทำงานจบแล้ว 2 ตัว"));
+    assert!(w.has_button("ผู้ตรวจสอบ · คิดอยู่") && !w.has_button("นักวิจัย · เสร็จแล้ว"));
+
+    w.wheel(400.);
+    w.button("ทีมทำงานจบแล้ว 2 ตัว");
+    assert_eq!(offices(&w), 2);
+    w.button("นักพัฒนา · เสร็จแล้ว");
+    assert!(w.says_it("เขียนเสร็จ"), "{:?}", w.texts());
+    w.wheel(-400.);
+    w.button("นักออกแบบ · คิดอยู่");
+    assert!(w.says_it("วางหน้าใหม่"), "{:?}", w.texts());
+    // what the user opened or shut stays so
+    w.button("ทีมกำลังทำงาน 3 ตัว");
+    assert_eq!(offices(&w), 1);
+    assert!(w.has_button("นักวิจัย · เสร็จแล้ว"));
+}
+
+#[test]
+fn the_details_of_an_earlier_team_are_its_own() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    w.says(slot, DONE);
+    w.says(slot, TURN);
+    w.says(slot, &hires(3, "ผู้ตรวจสอบ", "ตรวจตัวกรอง"));
+    w.says(slot, &hires(4, "นักออกแบบ", "วางหน้าใหม่"));
+    w.button("ทีมกำลังทำงาน 2 ตัว");
+    w.button("ทีมทำงานจบแล้ว 2 ตัว");
+    w.button("นักพัฒนา · หยุดแล้ว");
+    w.button("รายละเอียด");
+    assert!(w.says_it("#4  นักพัฒนา  ·  L1"), "{:?}", w.texts());
     assert!(
-        w.texts().iter().any(|text| text.contains("นักวิจัย")),
-        "its steps are there again: {:?}",
+        w.texts().iter().any(|text| text.starts_with("จบรอบ")),
+        "{:?}",
         w.texts()
     );
+}
+
+/// Opens a chat of which these items were kept.
+fn opens(items: serde_json::Value) -> Window {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.rt.set_system_reduced_motion(true);
+    w.act(Action::Pick { chat: "a1".into() });
+    let effects = w.did();
+    let history = serde_json::json!({"chat":{"id":"a1","title":"One","cwd":FOLDER,"items":items}});
+    w.answer(call(&effects, "query chat a1"), Ok(&history.to_string()));
+    w.settle();
+    w
+}
+
+#[test]
+fn the_teams_of_a_kept_chat_are_there_again() {
+    use serde_json::json;
+    let member = |id: u64, role: &str, task: &str, began: f64| {
+        json!({"id":id,"depth":1,"role":role,"task":task,"state":"ok","output":format!("ผลของ {task}"),"began":began,"took":6.0,
+            "did":[{"phase":"model","at":0.5},{"phase":"checking","at":4.0},{"phase":"verified","at":5.5}]})
+    };
+    let mut w = opens(json!([
+        {"user":{"text":"@ทีม พร้อมกัน นักวิจัย นักพัฒนา\nเริ่มงาน"}},
+        {"team":{"limit":8,"members":[member(1, "นักวิจัย", "หาต้นทาง", 0.), member(2, "นักพัฒนา", "เขียนตัวกรอง", 0.)]}},
+        {"assistant":{"text":"รอบแรกเสร็จ"}},
+        {"user":{"text":"ให้ทีมทำต่อ"}},
+        {"step":{"tool":"delegate_many","text":"แบ่งงานให้ทีม · 2 งาน","output":"{}","state":"ok"}},
+        {"team":{"limit":2,"members":[member(2, "ผู้ตรวจสอบ", "ตรวจตัวกรอง", 1.), member(3, "นักออกแบบ", "วางหน้าใหม่", 5.)]}},
+        {"assistant":{"text":"รอบสองเสร็จ"}},
+        {"user":{"text":"ขอบคุณ"}},
+        {"assistant":{"text":"ยินดี"}},
+    ]));
+    assert_eq!(offices(&w), 1);
+    assert!(
+        near(stands(&w, "ผู้ตรวจสอบ · เสร็จแล้ว"), [1151., 767.]),
+        "in its place at once"
+    );
+    assert!(!w.says_it("แบ่งงานให้ทีม") && !w.says_it("L1 · "), "{:?}", w.texts());
+    // from the first that began to the last that ended
+    assert!(w.says_it("10 วินาที") && w.says_it("6 วินาที"), "{:?}", w.texts());
+    w.button("นักออกแบบ · เสร็จแล้ว");
+    assert!(w.says_it("ผลของ วางหน้าใหม่") && w.says_it("ผ่าน"));
+    assert!(w.says_it("คิดอยู่ 3 วินาที"), "{:?}", w.texts());
+    let titles: Vec<f32> = w
+        .all()
+        .iter()
+        .filter(|e| e.text.as_deref() == Some("ทีมทำงานจบแล้ว 2 ตัว"))
+        .map(|e| e.rect[1])
+        .collect();
+    let at = |w: &Window, text: &str| w.place(text)[1];
+    assert_eq!(titles.len(), 2);
+    assert!(titles[0] < at(&w, "รอบแรกเสร็จ") && at(&w, "รอบแรกเสร็จ") < titles[1]);
+    assert!(titles[1] < at(&w, "รอบสองเสร็จ"));
+}
+
+/// Workers of different turns can have the same number.
+#[test]
+fn what_a_worker_of_a_kept_team_took_is_that_of_its_own_turn() {
+    use serde_json::json;
+    let team = |role: &str| {
+        let member = |id: u64| json!({"id":id,"depth":1,"role":role,"task":"งาน","state":"ok","output":"ผล"});
+        json!({"team":{"members":[member(2), member(3)]}})
+    };
+    let answer = |text: &str, model: &str| {
+        json!({"assistant":{"text":text,"worked_ms":2000,"samples":[
+            {"provider":"p","model":model,"ms":900,"decode_ms":500,"kind":"chat","worker":2,"depth":1,"role":"r","input":10,"output":2}]}})
+    };
+    let mut w = opens(json!([
+        {"user":{"text":"หนึ่ง"}}, team("นักวิจัย"), answer("รอบแรก", "first-model"),
+        {"user":{"text":"สอง"}}, team("นักพัฒนา"), answer("รอบสอง", "second-model"),
+        {"user":{"text":"สาม"}}, {"assistant":{"text":"รอบสาม","worked_ms":1000,"samples":[]}},
+    ]));
+    let told = |w: &Window, model: &str| w.texts().iter().any(|text| text.starts_with(&format!("{model} · ")));
+    w.wheel(-400.);
+    w.button("รายละเอียด");
+    assert!(told(&w, "second-model") && !told(&w, "first-model"), "{:?}", w.texts());
+    w.button("กลับแชท");
+    w.wheel(4000.);
+    w.first_button("ทีมทำงานจบแล้ว 2 ตัว");
+    assert_eq!(offices(&w), 2, "{:?}", w.texts());
+    w.first_button("รายละเอียด");
+    assert!(told(&w, "first-model") && !told(&w, "second-model"), "{:?}", w.texts());
+}
+
+#[test]
+fn a_team_that_was_stopped_does_not_tell_what_an_earlier_one_took() {
+    use serde_json::json;
+    let team = |state: &str| {
+        let member = |id: u64| json!({"id":id,"depth":1,"role":"นักวิจัย","task":"งาน","state":state,"output":"ผล"});
+        json!({"team":{"members":[member(2), member(3)]}})
+    };
+    let mut w = opens(json!([
+        {"user":{"text":"หนึ่ง"}}, team("ok"),
+        {"assistant":{"text":"รอบแรก","worked_ms":2000,"samples":[
+            {"provider":"p","model":"first-model","ms":900,"decode_ms":500,"kind":"chat","worker":2,"depth":1,"role":"r","input":10,"output":2}]}},
+        {"user":{"text":"สอง"}}, team("stopped"),
+    ]));
+    w.wheel(-400.);
+    w.button("รายละเอียด");
+    assert!(
+        w.says_it("#2  นักวิจัย  ·  L1") && !w.says_it("first-model"),
+        "{:?}",
+        w.texts()
+    );
+}
+
+#[test]
+fn a_kept_team_can_be_seen_as_steps_too() {
+    use serde_json::json;
+    let mut w = opens(json!([
+        {"user":{"text":"เริ่มงาน"}},
+        {"step":{"tool":"delegate_many","text":"แบ่งงานให้ทีม · 2 งาน","output":"{}","state":"ok"}},
+        {"team":{"members":[
+            {"id":2,"depth":1,"role":"นักวิจัย","task":"หาต้นทาง\nทุกไฟล์","state":"ok","output":"พบสองไฟล์"},
+            {"id":3,"depth":1,"role":"นักพัฒนา","task":"เขียนตัวกรอง","state":"failed","output":"ไม่มีสิทธิ์"}]}},
+        {"assistant":{"text":"เสร็จ"}},
+    ]));
+    w.act(Action::Page(Page::Setup));
+    w.settle();
+    w.button("รูปลักษณ์");
+    w.press("radio", "รายการ");
+    w.act(Action::Page(Page::Chat));
+    w.settle();
+    assert_eq!(offices(&w), 0);
+    for line in [
+        "แบ่งงานให้ทีม · 2 งาน",
+        "L1 · นักวิจัย · หาต้นทาง ทุกไฟล์",
+        "L1 · นักพัฒนา · เขียนตัวกรอง",
+    ] {
+        assert!(w.says_it(line), "{line}: {:?}", w.texts());
+    }
+}
+
+#[test]
+fn a_team_of_which_no_times_were_kept_tells_none() {
+    use serde_json::json;
+    let member = |id: u64, task: &str| json!({"id":id,"depth":1,"role":"นักวิจัย","task":task,"state":"ok","output":"2","did":[{"phase":"correcting"},{"phase":"verified"}]});
+    let mut w = opens(json!([
+        {"user":{"text":"เริ่มงาน"}},
+        {"team":{"members":[member(2, "หนึ่ง"), member(3, "สอง")]}},
+        {"assistant":{"text":"เสร็จ"}},
+    ]));
+    assert!(w.says_it("ทีมทำงานจบแล้ว 2 ตัว") && w.says_it("แก้แล้ว"), "{:?}", w.texts());
+    assert!(!w.says_it("วินาที"), "{:?}", w.texts());
+    w.wheel(400.);
+    w.button("Agent Monitor");
+    assert!(w.has_button("หนึ่ง เสร็จแล้ว") && !w.says_it("0/"), "{:?}", w.texts());
+    w.button("รายละเอียด");
+    assert!(w.says_it("ผลลัพธ์") && !w.says_it("วินาที"), "{:?}", w.texts());
+    assert!(!w.says_it("สูงสุด 0"), "how many at once was not kept: {:?}", w.texts());
+}
+
+#[test]
+fn a_kept_chat_whose_team_was_stopped_can_go_on() {
+    use serde_json::json;
+    let w = opens(json!([
+        {"user":{"text":"เริ่มงาน"}},
+        {"team":{"limit":2,"members":[
+            {"id":1,"depth":1,"role":"นักวิจัย","task":"หนึ่ง","state":"stopped","output":"","began":0.0,"took":3.0},
+            {"id":2,"depth":1,"role":"นักวิจัย","task":"สอง","state":"stopped","output":"","began":0.0,"took":3.0}]}},
+    ]));
+    assert!(w.says_it("หยุด 2"), "{:?}", w.texts());
+    assert!(w.has_button(words::GO_ON), "{:?}", w.texts());
 }
 
 #[test]

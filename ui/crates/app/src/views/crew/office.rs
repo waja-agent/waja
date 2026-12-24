@@ -4,9 +4,9 @@ use std::cell::{Cell, RefCell};
 
 use rune::{Beat, Color, Curve, Easing, El, Image, ImageCache, PixelsWrap, Sequence, Spring, col, el, row, text};
 
-use super::{Chat, Crew, Ground, Screen, Worker, doing, glyph, says, tr};
+use super::{Crew, Ground, Screen, Slot, Worker, doing, glyph, says, tr};
 use crate::{
-    floor::{Area, Pose, Seen},
+    floor::{Area, Floor, Pose, Seen},
     look,
     swarm::{Doing, Run, Status},
     views::{dashboard::accent, parts},
@@ -277,9 +277,10 @@ fn body(on: &Ground, sheet: &Image, w: &Worker, seen: &Seen, wide: f32) -> El {
 }
 
 /// The face of the figure that a role has here.
-pub(super) fn face(crew: &Crew, on: &Ground, role: &str, size: f32) -> El {
+pub(super) fn face(crew: &Crew, on: &Ground, run: &Run, role: &str, size: f32) -> El {
     let held = crew.pictures.held(on.kit.dark);
-    let sheet = &held.figures[crew.floor.corner(role).unwrap_or_default()];
+    let corner = crew.floors.get(&run.key()).and_then(|floor| floor.corner(role));
+    let sheet = &held.figures[corner.unwrap_or_default()];
     let (one, cell) = (size / 36., 78. * size / 36.);
     let head = [-21. * one, -28. * one, POSES * cell, cell * CELL[1] / CELL[0]];
     el().size(size, size)
@@ -321,11 +322,13 @@ fn plate(on: &Ground, words: &[(String, Color)], [x, y]: [f32; 2], room: f32, li
 }
 
 /// The room with everyone in it, as wide as its card.
-pub(super) fn office(s: &Screen, on: &Ground, chat: &Chat, picked: Option<u64>, wide: f32) -> El {
-    let (crew, run) = (&s.crew, &chat.swarm);
+pub(super) fn office(s: &Screen, on: &Ground, slot: Slot, run: &Run, picked: Option<u64>, wide: f32) -> El {
+    let (crew, team) = (&s.crew, run.key());
+    let nobody = Floor::default();
+    let floor = crew.floors.get(&team).unwrap_or(&nobody);
     let held = crew.pictures.held(on.kit.dark);
     let drawn = crew.pictures.whole(&held);
-    let (room, slot) = (wide.max(LEAST), chat.slot);
+    let room = wide.max(LEAST);
     let k = room / WIDE;
     let mut inside = vec![
         el().key("room")
@@ -359,14 +362,14 @@ pub(super) fn office(s: &Screen, on: &Ground, chat: &Chat, picked: Option<u64>, 
     let mut asks: Vec<[f32; 2]> = vec![];
     let many = run.workers.iter().filter(|w| w.doing == Doing::Ask).count();
     for w in &run.workers {
-        let Some(seen) = crew.floor.seen(w.id) else { continue };
+        let Some(seen) = floor.seen(w.id) else { continue };
         let (id, one) = (w.id, seen.size * SCALE * k);
         let [x, y] = seen.at.map(|at| at * k);
         // one of many is small, but not too small to be pressed
         let across = (BODY[0] * one).max(PRESSED);
         let chosen = picked == Some(id);
         let goes = Curve::linear(seen.secs);
-        let sheet = &held.figures[crew.floor.corner(&w.role).unwrap_or((id % 4) as usize)];
+        let sheet = &held.figures[floor.corner(&w.role).unwrap_or((id % 4) as usize)];
         let sits = matches!(seen.pose, Pose::Sit | Pose::SitSide | Pose::SitAway);
         let body = body(on, sheet, w, seen, CELL[0] * one).absolute(0., if sits { SEAT * one } else { 0. });
         let ring = (chosen && drawn).then(|| {
@@ -395,7 +398,7 @@ pub(super) fn office(s: &Screen, on: &Ground, chat: &Chat, picked: Option<u64>, 
             .label(says(on, w))
             .description(parts::honest(&w.task))
             .focusable(true)
-            .on_press(move |s: &mut Screen| s.crew.picked = Some((slot, id)));
+            .on_press(move |s: &mut Screen| s.crew.picked = Some((slot, team, id)));
         inside.push(
             el().key(format!("figure-{id}"))
                 .absolute(0., 0.)
@@ -448,7 +451,7 @@ pub(super) fn office(s: &Screen, on: &Ground, chat: &Chat, picked: Option<u64>, 
         .role("group")
         .label(tr(on, "The office of the team", "สำนักงานของทีม"))
         .children(inside)
-        .children(signs(on, crew, run, k))
+        .children(signs(on, floor, run, k))
         .children(names);
     if wide >= LEAST {
         inner
@@ -458,7 +461,7 @@ pub(super) fn office(s: &Screen, on: &Ground, chat: &Chat, picked: Option<u64>, 
 }
 
 /// What a corner is for and how many are done there, and how many are in the two rooms.
-fn signs(on: &Ground, crew: &Crew, run: &Run, k: f32) -> Vec<El> {
+fn signs(on: &Ground, floor: &Floor, run: &Run, k: f32) -> Vec<El> {
     let room = WIDE * k;
     let place = |[x, y]: [f32; 2]| [x * k, y * k + 2.];
     let mut signs = vec![];
@@ -466,7 +469,7 @@ fn signs(on: &Ground, crew: &Crew, run: &Run, k: f32) -> Vec<El> {
         let mine: Vec<&Worker> = run
             .workers
             .iter()
-            .filter(|w| crew.floor.corner(&w.role) == Some(corner))
+            .filter(|w| floor.corner(&w.role) == Some(corner))
             .collect();
         let mut roles: Vec<&str> = vec![];
         for w in &mine {
@@ -493,11 +496,7 @@ fn signs(on: &Ground, crew: &Crew, run: &Run, k: f32) -> Vec<El> {
         ),
         (Area::Cafe, tr(on, "Done, on a break", "พักแล้ว งานเสร็จ"), CAFE, on.good),
     ] {
-        let many = run
-            .workers
-            .iter()
-            .filter(|w| crew.floor.area(w.id) == Some(area))
-            .count();
+        let many = run.workers.iter().filter(|w| floor.area(w.id) == Some(area)).count();
         let words = [(says.to_owned(), ink), (many.to_string(), on.mute)];
         let key = if area == Area::Review { "review" } else { "café" };
         signs.push(plate(on, &words, place(at), room, on.line).key(key));

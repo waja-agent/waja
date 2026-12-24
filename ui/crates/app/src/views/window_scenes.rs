@@ -1234,3 +1234,45 @@ pub fn crew_over(s: &mut Screen) {
     );
     super::crew::stands(s, slot, TeamView::Office);
 }
+
+/// A chat that was opened again: the team of an earlier turn is folded, and the last one is seen.
+pub fn crew_kept(s: &mut Screen) {
+    let team = |all: &[(&str, &str, f64, f64)]| {
+        let members: Vec<String> = all
+            .iter()
+            .enumerate()
+            .map(|(n, (role, task, began, took))| {
+                format!(
+                    r#"{{"id":{},"depth":1,"role":"{role}","task":"{task}","state":"ok","output":"ทำเสร็จแล้ว สรุปไว้ในรายงาน","began":{began},"took":{took},"did":[{{"phase":"model","at":0.6}},{{"phase":"tool","tool":"read","at":2.2}},{{"phase":"checking","at":{}}},{{"phase":"verified","at":{}}}]}}"#,
+                    n + 2,
+                    took - 2.4,
+                    took - 0.2
+                )
+            })
+            .collect();
+        format!(r#"{{"team":{{"limit":6,"members":[{}]}}}}"#, members.join(","))
+    };
+    let first = team(&[
+        ("นักวิจัย", "หาไฟล์ยอดขายของทุกสาขา", 0., 14.),
+        ("นักวิจัย", "หาเป้าของแต่ละสาขา", 0.1, 11.),
+        ("นักวิเคราะห์", "รวมยอดรายเดือน", 0.2, 18.),
+    ]);
+    let last = team(&[
+        ("นักพัฒนา", "ทำตารางเทียบกับเป้า", 0., 21.),
+        ("นักออกแบบ", "วางหน้ารายงาน", 0.1, 26.),
+    ]);
+    let mut p = play(s);
+    p.pick(
+        "c1",
+        &format!(
+            r#"{{"user":{{"text":"ให้ทีมรวมยอดขายของทุกสาขา"}}}}
+            {first}
+            {{"assistant":{{"text":"ได้ยอดครบ 12 สาขาแล้ว"}}}}
+            {{"user":{{"text":"ให้ทีมทำรายงานต่อเลย"}}}}
+            {last}
+            {{"assistant":{{"text":"รายงานพร้อมส่งแล้ว มี 3 สาขาที่ต่ำกว่าเป้า"}}}}"#
+        ),
+    );
+    let slot = p.slot;
+    super::crew::stands(s, slot, TeamView::Monitor);
+}

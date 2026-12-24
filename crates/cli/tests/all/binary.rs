@@ -1000,6 +1000,148 @@ fn the_team_of_a_chat_is_there_for_what_is_asked_next() {
     );
 }
 
+/// What the chat is told as when it is opened again.
+fn told_again(machine: &Machine, chat: &Path) -> Vec<waja_protocol::Item> {
+    let query = [OsStr::new("query"), OsStr::new("chat"), chat.file_name().unwrap()];
+    let raw = text(&machine.waja(&query).output().unwrap().stdout);
+    let Query::Chat(chat) = decode_query(raw.trim_end()).unwrap() else {
+        panic!("{raw}")
+    };
+    chat.items
+}
+
+/// The kinds of the items, and each member of a team with how it ended and what it said.
+fn outline(items: &[waja_protocol::Item]) -> Vec<String> {
+    use waja_protocol::Item;
+    let member = |m: &waja_protocol::Member| format!("{} {} {}", m.task, m.state.code(), m.output);
+    items
+        .iter()
+        .map(|item| match item {
+            Item::User { .. } => "user".into(),
+            Item::Assistant { text, .. } => text.clone(),
+            Item::Step { tool, .. } => tool.clone(),
+            Item::Team { members, .. } => members.iter().map(member).collect::<Vec<_>>().join(", "),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+fn teams(items: &[waja_protocol::Item]) -> Vec<&[waja_protocol::Member]> {
+    let teams = items.iter().filter_map(|item| match item {
+        waja_protocol::Item::Team { members, .. } => Some(members.as_slice()),
+        _ => None,
+    });
+    teams.collect()
+}
+
+/// A chat whose first turn sent out a member by itself, whose second one had two sent out by the leader,
+/// and whose third one did without.
+fn chat_with_two_teams(machine: &Machine) -> PathBuf {
+    let replies = ["first report", "PASS", "summary"].map(|v| waja_ai_replay::chat_text(v).body);
+    let (url, _requests) = scripted(replies.into());
+    let header = "พร้อมกัน นักวิจัย agents=1 depth=3 budget=4 worktree=shared";
+    let mut front = team_front(machine, &url, header);
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    let gives = r#"{"tasks":[{"agent":"นักวิจัย","task":"one"},{"agent":"นักวิจัย","task":"two"}]}"#;
+    let mut replies = vec![waja_ai_replay::chat_tool_calls(&[("d", "delegate_many", gives)]).body];
+    // one at a time, and the second one is corrected
+    for text in ["report 1", "PASS", "report 0", "WRONG", "report 2", "PASS", "both"] {
+        replies.push(waja_ai_replay::chat_text(text).body);
+    }
+    let chat = leader_chat(machine);
+    resumes(machine, &chat, MESSAGE, Why::Message, replies);
+    resumes(
+        machine,
+        &chat,
+        MESSAGE,
+        Why::Message,
+        vec![waja_ai_replay::chat_text("alone").body],
+    );
+    chat
+}
+
+const TWO_TEAMS: [&str; 9] = [
+    "user",
+    "ตรวจโปรเจกต์ ok first report",
+    "summary",
+    "user",
+    "delegate_many",
+    "one ok report 1, two ok report 2",
+    "both",
+    "user",
+    "alone",
+];
+
+#[test]
+fn the_team_of_each_turn_is_kept_where_it_worked() {
+    let machine = Machine::new();
+    let chat = chat_with_two_teams(&machine);
+    let items = told_again(&machine, &chat);
+    assert_eq!(outline(&items), TWO_TEAMS);
+    assert!(matches!(&items[5], waja_protocol::Item::Team { limit: Some(1), .. }));
+    let team = teams(&items)[1];
+    let (first, second) = (&team[0], &team[1]);
+    assert_eq!((first.role.as_str(), first.depth, first.parent), ("นักวิจัย", 1, None));
+    // each with its own time: the second one waited until the first was reviewed
+    let reviewed = first.began.unwrap() + first.did.last().unwrap().at.unwrap();
+    assert!(second.began.unwrap() + 0.01 >= reviewed, "{team:?}");
+    assert!(
+        first.took > first.did.last().unwrap().at && second.took > Some(0.),
+        "{team:?}"
+    );
+    let did = |member: &waja_protocol::Member| -> Vec<String> {
+        let times: Vec<_> = member.did.iter().map(|did| did.at.unwrap()).collect();
+        assert!(times.is_sorted() && times[0] >= 0., "{member:?}");
+        member.did.iter().map(|did| did.phase.clone()).collect()
+    };
+    assert!(
+        did(first).ends_with(&["checking".into(), "verified".into()]),
+        "{team:?}"
+    );
+    let second = did(second);
+    assert_eq!(second.iter().filter(|phase| *phase == "correcting").count(), 1);
+    assert!(second.contains(&"model".into()) && !second.contains(&"start".into()));
+}
+
+#[test]
+fn a_team_from_before_teams_were_kept_is_told_from_what_its_leader_was_told() {
+    let machine = Machine::new();
+    let chat = chat_with_two_teams(&machine);
+    std::fs::remove_file(chat.join("teams.jsonl")).unwrap();
+    let items = told_again(&machine, &chat);
+    assert_eq!(outline(&items), TWO_TEAMS);
+    let team = teams(&items)[1];
+    // when they worked nobody knows, but how their answers were reviewed
+    assert!(team.iter().all(|m| m.began.is_none() && m.took.is_none()));
+    let did = |n: usize| team[n].did.iter().map(|did| did.phase.as_str()).collect::<Vec<_>>();
+    assert_eq!(did(0), ["verified"]);
+    assert_eq!(did(1), ["correcting", "verified"]);
+    assert_ne!(team[0].id, team[1].id);
+}
+
+#[test]
+fn a_team_that_was_stopped_and_the_one_that_went_on_are_both_kept() {
+    let machine = Machine::new();
+    let mut front = team_front(
+        &machine,
+        "http://127.0.0.1:1/v1",
+        "พร้อมกัน นักวิจัย agents=1 depth=3 worktree=shared",
+    );
+    assert!(matches!(front.next(), Some(FromWaja::Step(_))));
+    front.send(r#"{"command":{"id":2,"line":"stop"}}"#);
+    assert_eq!(ends(&mut front).as_deref(), Some("Interrupted"));
+    assert_eq!(front.close().0, Some(0));
+    let chat = leader_chat(&machine);
+    let replies = ["found it", "PASS", "summary"].map(|v| waja_ai_replay::chat_text(v).body);
+    goes_on(&machine, &chat, replies.into());
+    let items = told_again(&machine, &chat);
+    assert_eq!(outline(&items)[0], "user");
+    assert_eq!(outline(&items)[3..], ["summary"]);
+    let states: Vec<_> = teams(&items).iter().map(|team| team[0].state.code()).collect();
+    assert_eq!(states, ["stopped", "ok"]);
+}
+
 #[test]
 fn what_is_asked_next_goes_on_with_the_team_when_it_was_stopped() {
     let machine = Machine::new();
@@ -1150,6 +1292,18 @@ fn dynamic_swarm_chains_five_levels_with_one_slot_and_returns_each_report() {
         assert_eq!(phases.contains(&"resume"), i < 4);
         parent = Some(start.id);
     }
+    let items = told_again(&machine, &leader_chat(&machine));
+    let [kept] = teams(&items)[..] else { panic!("{items:?}") };
+    let kept: Vec<_> = kept
+        .iter()
+        .map(|m| (m.id, m.parent, m.depth, m.output.as_str()))
+        .collect();
+    let told = ["report-1", "report-2", "report-3", "report-4", "report-5"];
+    let live = starts
+        .iter()
+        .zip(told)
+        .map(|(start, told)| (start.id, start.parent, start.depth, told));
+    assert_eq!(kept, live.collect::<Vec<_>>());
     let mut requests = requests.try_iter().collect::<Vec<_>>();
     assert_eq!(requests.len(), 17, "{steps:?}");
     assert!(

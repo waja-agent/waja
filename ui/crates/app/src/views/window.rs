@@ -373,6 +373,7 @@ pub const SCENES: &[Scene] = &[
     ("window-office-360", |s| scenes::crew(s, 32, TeamView::Office)),
     ("window-monitor", |s| scenes::crew(s, 32, TeamView::Monitor)),
     ("window-monitor-360", |s| scenes::crew(s, 5, TeamView::Monitor)),
+    ("window-teams", scenes::crew_kept),
     ("window-recap", |s| scenes::timeline(s, true, false)),
     ("window-choices", scenes::choices),
     ("window-questions", scenes::questions),

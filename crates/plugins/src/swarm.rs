@@ -1,5 +1,6 @@
 //! The leader supervises every generation. Only its scheduler admits processes or
 //! creates working copies. Nested tool calls return to the worker that delegated them.
+pub(crate) mod kept;
 mod land;
 mod plan;
 pub(crate) mod relay;
@@ -48,6 +49,7 @@ struct Team {
     source: Option<Source>,
     copies: land::Copies,
     cwd: std::path::PathBuf,
+    members: kept::Members,
 }
 #[derive(Default)]
 struct State {
@@ -74,6 +76,9 @@ pub(crate) fn setup(setup: &mut Setup) {
                 // the turn ends before the message is kept, and without it there is nothing to go on with
                 agent::hear(app, &call.args)?;
             }
+            if prepared.is_err() {
+                rests(app); // nothing behind a turn is told of one that did not begin
+            }
             prepared
         })
     });
@@ -87,9 +92,7 @@ pub(crate) fn setup(setup: &mut Setup) {
     });
     setup.after_async(&agent::TURN, 0, |app, _| {
         Box::pin(async move {
-            let state = app.state::<State>();
-            state.team.take();
-            state.report.take();
+            rests(app);
             Ok(())
         })
     });
@@ -150,6 +153,16 @@ pub(crate) fn setup(setup: &mut Setup) {
         }
         Ok(())
     });
+}
+
+/// The turn is over, and its team with it.
+fn rests(app: &App) {
+    let state = app.state::<State>();
+    state.report.take();
+    if let Some(team) = state.team.take() {
+        // what is only shown must never fail a turn
+        let _ = team.members.save(app, team.pool.limit());
+    }
 }
 
 async fn prepare(app: &App, text: &str) -> Result<()> {
@@ -214,6 +227,7 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
         source,
         copies: Default::default(),
         cwd,
+        members: Default::default(),
     });
     state.team.replace(Some(team.clone()));
     if !again {
@@ -278,7 +292,7 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
 const KEPT: &str = "team";
 
 /// What the leader is told begins with it.
-const LEADS: &str = "You are the team leader.";
+pub(crate) const LEADS: &str = "You are the team leader.";
 
 /// The message of the user that a turn goes on with, if the conversation ends with it and with calls of
 /// tools, and whether the leader was told of its team already.
@@ -491,6 +505,8 @@ impl Team {
     // The supervisor owns these IDs. Child step numbers are process-local, and raw
     // deltas, tool arguments and child outputs must never enter the leader's stream.
     fn progress(&self, app: &App, work: &Work<'_>, phase: &str, tool: Option<&str>, tree: Option<&Path>) {
+        let tool = tool.map(|t| shorten(t, 80));
+        self.members.did(app, work, phase, tool.as_deref(), tree);
         front::tell(app, || {
             FromWaja::Agent(Agent {
                 id: work.step,
@@ -500,7 +516,7 @@ impl Team {
                 phase: phase.into(),
                 role: (phase == "start").then(|| work.role.to_owned()),
                 task: (phase == "start").then(|| work.task.to_owned()),
-                tool: tool.map(|t| shorten(t, 80)),
+                tool,
                 worktree: tree.map(|p| p.display().to_string()),
             })
         });
@@ -558,6 +574,7 @@ impl Team {
                 });
                 *step.output.borrow_mut() = report.clone();
                 tools::finish(app, &step, Some(ok))?;
+                self.members.ended(&step, &report);
                 Ok::<_, Error>((
                     work.reached,
                     if ok { work.completed } else { 0 },

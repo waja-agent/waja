@@ -25,6 +25,8 @@ pub(super) static ICON: rune::Icon = rune::Icon {
 #[derive(Default)]
 pub(super) struct Options {
     sample: Option<Run>,
+    /// The team that was asked for. Else it is the last one.
+    team: Option<u64>,
     selected: Option<u64>,
     filter: usize,
     view: graph::View,
@@ -32,8 +34,8 @@ pub(super) struct Options {
 
 impl Options {
     /// Tells of this worker, whatever else goes on.
-    pub(super) fn shows(&mut self, id: u64) {
-        self.selected = Some(id);
+    pub(super) fn shows(&mut self, team: u64, id: u64) {
+        (self.team, self.selected) = (Some(team), Some(id));
     }
 
     pub(super) fn preview(&mut self) {
@@ -252,7 +254,10 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     let opts = &s.studio.dashboard;
     let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
     let working = chat.is_some_and(|c| c.works());
-    let live = chat.map(|c| &c.swarm).filter(|r| !r.workers.is_empty());
+    let asked = opts.team.and_then(|team| chat?.teams().find(|run| run.key() == team));
+    // a turn that goes on may send out another one
+    let last = || chat?.teams().next_back().filter(|run| !working || !run.over);
+    let live = asked.or_else(last);
     let sample = live.is_none() && !working && opts.sample.is_some();
     let run = live.or_else(|| opts.sample.as_ref().filter(|_| sample));
     let pad = if width >= 800. { 24. } else { 12. };
@@ -315,6 +320,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                 })),
         );
     };
+    let working = working && !run.over;
     let mut counts = [run.workers.len(), 0, 0, 0, 0, 0, 0];
     for worker in &run.workers {
         counts[category(worker)] += 1;
@@ -328,16 +334,18 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
         lang.text("จบรอบ")
     };
     let mut sub = if lang.english() {
-        format!(
-            "{label}   ·   {} tasks   ·   Depth L{depth}   ·   Up to {} agents",
-            counts[0], run.limit
-        )
+        format!("{label}   ·   {} tasks   ·   Depth L{depth}", counts[0])
     } else {
-        format!(
-            "{label}   ·   {} งาน   ·   ลึกสุด L{depth}   ·   สูงสุด {} ตัว",
-            counts[0], run.limit
-        )
+        format!("{label}   ·   {} งาน   ·   ลึกสุด L{depth}", counts[0])
     };
+    // it was not kept of every team
+    if run.limit > 0 {
+        sub += &if lang.english() {
+            format!("   ·   Up to {} agents", run.limit)
+        } else {
+            format!("   ·   สูงสุด {} ตัว", run.limit)
+        };
+    }
     if room >= 800. {
         let passed = run.workers.iter().filter(|w| w.review == Some(Review::Passed)).count();
         let checking = run.workers.iter().filter(|w| w.status == Status::Checking).count();
@@ -576,7 +584,7 @@ fn detail(s: &Screen, on: &Ground, run: &Run, w: &Worker, sample: bool, chat: Op
         )
         .children(
             chat.filter(|_| !sample)
-                .and_then(|chat| super::context::worker(on, chat, w.id)),
+                .and_then(|chat| super::context::worker(on, chat, run, w.id)),
         )
         .children(w.verification().map(|verdict| {
             let verdict = lang.text(verdict);
@@ -673,7 +681,7 @@ fn detail(s: &Screen, on: &Ground, run: &Run, w: &Worker, sample: bool, chat: Op
                 .w_full()
                 .gap(10.)
                 .items_center()
-                .child(small(lang.took(past.at), on.mute).w(68.).wrap())
+                .children((!run.untimed).then(|| small(lang.took(past.at), on.mute).w(68.).wrap()))
                 .child(
                     small(parts::honest(&lang.activity(&past.text)), on.ink)
                         .grow(1.)

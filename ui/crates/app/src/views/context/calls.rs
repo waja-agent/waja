@@ -9,8 +9,9 @@ use super::super::window::Screen;
 use super::ledger::{card, part};
 use super::usage::whole;
 use super::{model, tr};
-use crate::chat::Chat;
+use crate::chat::{Chat, Item, Sent};
 use crate::look::{self, Ground};
+use crate::swarm::Run;
 
 #[derive(Default)]
 pub(super) struct Totals {
@@ -130,11 +131,23 @@ fn tool_names(samples: &[&Sample]) -> String {
         .join("  ·  ")
 }
 
-pub(in crate::views) fn worker(on: &Ground, chat: &Chat, id: u64) -> Option<El> {
-    let samples = if chat.works() || !chat.items.live.is_empty() {
+pub(in crate::views) fn worker(on: &Ground, chat: &Chat, run: &Run, id: u64) -> Option<El> {
+    let samples = if !run.over && (chat.works() || !chat.items.live.is_empty()) {
         &chat.items.live
     } else {
-        &chat.items.usage.last_key_value()?.1.samples
+        // what a turn took is known by its answer, and the numbers of workers may be there again in another
+        let usage = &chat.items.usage;
+        let turn = if run.key() == u64::MAX {
+            usage.last_key_value()
+        } else {
+            usage.range(run.key()..).next()
+        };
+        let asked = |item: &Item| matches!(item, Item::User { state: Sent::Read, .. });
+        let (answer, usage) = turn?;
+        if chat.items.between(run.key(), *answer).iter().any(asked) {
+            return None;
+        }
+        &usage.samples
     };
     let group = samples.iter().filter(|s| s.worker == Some(id)).collect::<Vec<_>>();
     let first = group.first()?;

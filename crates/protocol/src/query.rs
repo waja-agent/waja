@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::{Object, Piece, PieceText, Plan, Sample, Share, StepState, field, parse, some_text, text};
+use crate::{Member, Object, Piece, PieceText, Plan, Sample, Share, StepState, field, parse, some_text, text};
 
 /// One answer of `waja query` or of a command that changes something.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +90,13 @@ pub enum Item {
         about: Option<String>,
         /// The plan that a call of `todo` gave.
         plan: Option<Plan>,
+    },
+    /// The workers that were sent out in one turn, behind what sent out the first of them. Their steps
+    /// are told here only.
+    Team {
+        /// How many of them could work at the same time, if that was kept.
+        limit: Option<u64>,
+        members: Vec<Member>,
     },
 }
 
@@ -201,7 +208,7 @@ const KINDS: &[&str] = &[
     "piece",
     "ok",
 ];
-const ITEM_KINDS: &[&str] = &["user", "thought", "assistant", "step", "compacted"];
+const ITEM_KINDS: &[&str] = &["user", "thought", "assistant", "step", "compacted", "team"];
 
 // ---- reading ----
 
@@ -273,6 +280,13 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
             text: text(kind, o, "text")?,
             samples: o.get("samples").map(Sample::history).unwrap_or_default(),
             worked_ms: o.get("worked_ms").and_then(Value::as_u64),
+        },
+        "team" => Item::Team {
+            limit: o.get("limit").and_then(Value::as_u64),
+            members: array(kind, field(kind, o, "members")?)?
+                .iter()
+                .map(Member::read)
+                .collect::<Result<_, _>>()?,
         },
         _ => Item::Step {
             tool: text(kind, o, "tool")?,
@@ -464,6 +478,11 @@ fn item_value(item: &Item) -> Value {
                 body["calls"] = calls.iter().map(Call::value).collect::<Vec<_>>().into();
             }
             ("step", body)
+        }
+        Item::Team { limit, members } => {
+            let mut fields: Vec<(&str, Value)> = limit.iter().map(|limit| ("limit", (*limit).into())).collect();
+            fields.push(("members", members.iter().map(Member::value).collect()));
+            ("team", row(&fields))
         }
     };
     row(&[(kind, body)])

@@ -12,9 +12,11 @@ mod choice;
 mod context;
 mod query;
 mod sample;
+mod team;
 pub use choice::{Answer, Choice, OptionItem, Reply, Selection};
 pub use context::{Held, Piece, PieceText, Share};
 pub use sample::Sample;
+pub use team::{Did, Member};
 
 pub use query::*;
 

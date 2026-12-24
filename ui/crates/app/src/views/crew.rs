@@ -3,7 +3,7 @@
 //! gave the work out, and leads to all that is known of a worker.
 mod office;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use rune::{Color, El, Icon, Tx, col, el, row, text};
 
@@ -17,7 +17,7 @@ use super::{
 use crate::{
     chat::{Chat, Slot},
     floor::Floor,
-    items::Item,
+    items::{Item, Items, Sent},
     look::{self, Ground},
     shell::Page,
     swarm::{Doing, Past, Review, Run, Status, Worker},
@@ -62,13 +62,29 @@ impl TeamView {
 #[derive(Default)]
 pub(super) struct Crew {
     pub view: TeamView,
-    floor: Floor,
+    /// By the keys of the teams whose offices are open in the chat that is shown.
+    floors: BTreeMap<u64, Floor>,
     pictures: office::Pictures,
-    /// The chat whose office is shown.
+    /// The chat whose offices are shown.
     shown: Option<Slot>,
-    /// The worker that is told of below, once the user has chosen one.
-    picked: Option<(Slot, u64)>,
-    folded: BTreeSet<Slot>,
+    /// The worker that is told of below, by its chat and its team, once the user has chosen one.
+    picked: Option<(Slot, u64, u64)>,
+    /// The cards that the user opened or shut, by their chat and their team.
+    turned: BTreeMap<(Slot, u64), bool>,
+}
+
+impl Crew {
+    /// Whether the card is open. Only the one of the last team is by itself.
+    fn is_open(&self, chat: &Chat, run: &Run) -> bool {
+        let last = || chat.teams().rfind(|run| is_team(run)).map(Run::key) == Some(run.key());
+        let turned = self.turned.get(&(chat.slot, run.key()));
+        turned.copied().unwrap_or_else(last)
+    }
+}
+
+/// A single worker is a line like any other step.
+fn is_team(run: &Run) -> bool {
+    run.workers.len() > 1
 }
 
 pub(super) fn tr(on: &Ground, english: &'static str, thai: &'static str) -> &'static str {
@@ -114,29 +130,78 @@ fn says(on: &Ground, w: &Worker) -> String {
     format!("{} · {}", on.lang.text(&w.role), doing(on, w.doing))
 }
 
-/// The team that is shown as one, if there is one. A single worker is a line like any other step.
-pub(super) fn team<'a>(s: &Screen, chat: &'a Chat) -> Option<&'a Run> {
-    Some(&chat.swarm).filter(|run| s.crew.view != TeamView::Rows && run.workers.len() > 1)
+/// The teams of a chat that are shown as one each, the earliest first.
+fn teams<'a>(s: &Screen, chat: &'a Chat) -> impl Iterator<Item = &'a Run> {
+    let rows = s.crew.view == TeamView::Rows;
+    chat.teams().filter(move |run| !rows && is_team(run))
 }
 
-/// Where the steps begin that the card stands for. They are the last ones of their numbers, as a program
-/// counts its steps anew.
-pub(super) fn begins(chat: &Chat) -> Option<usize> {
-    let first = chat.swarm.workers.first()?.id;
-    let step = |item: &Item| matches!(item, Item::Step { id, tool, .. } if *id == first && tool == "delegate");
-    let mut at = chat.items.iter().rposition(step)?;
-    while at > 0 && matches!(&chat.items[at - 1], Item::Step { tool, .. } if tool == "delegate_many") {
-        at -= 1;
+/// Which cards stand in the list of a chat in place of the steps that they tell of.
+pub(super) struct Cards<'a> {
+    items: &'a Items,
+    /// The team of a step, by the number of the step.
+    teams: BTreeMap<u64, u64>,
+    /// Those that have no place yet.
+    left: Vec<u64>,
+    /// Whether the turn that is looked at has a card already.
+    here: bool,
+}
+
+pub(super) enum Told {
+    /// The item stands for itself.
+    Not,
+    /// The card of this team stands here.
+    Here(u64),
+    /// A card further up tells of it.
+    Above,
+}
+
+impl<'a> Cards<'a> {
+    pub(super) fn of(s: &Screen, chat: &'a Chat) -> Cards<'a> {
+        let step = |run: &'a Run| run.items().map(|item| (item, run.key()));
+        Cards {
+            items: &chat.items,
+            teams: teams(s, chat).flat_map(step).collect(),
+            left: teams(s, chat).map(Run::key).collect(),
+            here: false,
+        }
     }
-    Some(at)
-}
 
-/// Whether the card tells what this step does. One that hired nobody still tells why by itself.
-pub(super) fn tells(run: &Run, item: &Item) -> bool {
-    match item {
-        Item::Step { id, tool, .. } if tool == "delegate" => run.find(*id).is_some(),
-        Item::Step { tool, state, .. } => tool == "delegate_many" && *state != StepState::Failed,
-        _ => false,
+    fn team(&self, n: usize) -> Option<u64> {
+        self.teams.get(&self.items.number(n)).copied()
+    }
+
+    /// Tells of the items one after the other.
+    pub(super) fn tells(&mut self, n: usize) -> Told {
+        let many = |item: &Item| matches!(item, Item::Step { tool, .. } if tool == "delegate_many");
+        let team = match &self.items[n] {
+            Item::User { state: Sent::Read, .. } => {
+                self.here = false;
+                None
+            }
+            Item::Step { state, .. } if many(&self.items[n]) => {
+                // the workers that it sent out stand behind it
+                let next = self.items[n..].iter().position(|item| !many(item));
+                let team = next.and_then(|next| self.team(n + next));
+                // one that hired nobody still tells why by itself
+                if team.is_none() && self.here && *state != StepState::Failed {
+                    return Told::Above;
+                }
+                team
+            }
+            _ => self.team(n),
+        };
+        let Some(team) = team else { return Told::Not };
+        self.here = true;
+        match self.left.iter().position(|left| *left == team) {
+            Some(at) => Told::Here(self.left.remove(at)),
+            None => Told::Above,
+        }
+    }
+
+    /// The team of the last turn, if its steps are not in the list.
+    pub(super) fn rest(self) -> Option<u64> {
+        self.left.into_iter().rfind(|team| *team == u64::MAX)
     }
 }
 
@@ -154,23 +219,37 @@ pub(super) fn poll(s: &mut Screen, tx: &mut Tx) -> bool {
     let shown = s.shell.shown();
     let there = s.shell.page() == Page::Chat && s.studio.page.is_none() && s.crew.view == TeamView::Office;
     let chat = shown.filter(|_| there).and_then(|slot| s.shell.chat(slot));
-    let chat = chat.filter(|chat| team(s, chat).is_some() && !s.crew.folded.contains(&chat.slot));
-    let Some(run) = chat.map(|chat| &chat.swarm) else {
+    let open: Vec<&Run> = chat.map_or(vec![], |chat| {
+        teams(s, chat).filter(|run| s.crew.is_open(chat, run)).collect()
+    });
+    if open.is_empty() {
         if s.crew.shown.take().is_some() {
-            s.crew.floor = Floor::default();
+            s.crew.floors.clear();
             s.crew.pictures.release();
         }
         return false;
-    };
-    // who opens a chat finds everyone at its place
-    let still = s.reduced.get() || s.crew.shown != shown;
-    s.crew.shown = shown;
-    let step = s.crew.floor.step(run, tx.clock(), still);
-    let (whole, again) = s.crew.pictures.settle(tx.clock());
-    for next in [step.next, again].into_iter().flatten() {
-        tx.wake_at(next);
     }
-    step.changed || whole
+    if s.crew.shown != shown {
+        s.crew.floors.clear();
+        s.crew.shown = shown;
+    }
+    s.crew.floors.retain(|key, _| open.iter().any(|run| run.key() == *key));
+    let mut changed = false;
+    for run in open {
+        // who opens a chat, or a card, finds everyone at its place
+        let still = s.reduced.get() || !s.crew.floors.contains_key(&run.key());
+        let floor = s.crew.floors.entry(run.key()).or_default();
+        let step = floor.step(run, tx.clock(), still);
+        changed |= step.changed;
+        if let Some(next) = step.next {
+            tx.wake_at(next);
+        }
+    }
+    let (whole, again) = s.crew.pictures.settle(tx.clock());
+    if let Some(again) = again {
+        tx.wake_at(again);
+    }
+    changed || whole
 }
 
 /// The one to tell of while the user has chosen none: who needs the user, then what is seldom.
@@ -223,10 +302,10 @@ fn counts(on: &Ground, run: &Run) -> Vec<(usize, &'static str, Color)> {
 /// From this width on everything of the head is in one line.
 const ROOMY: f32 = 600.;
 
-pub(super) fn card(s: &Screen, on: &Ground, chat: &Chat, wide: f32, touch: bool) -> Option<El> {
-    let run = team(s, chat)?;
+pub(super) fn card(s: &Screen, on: &Ground, chat: &Chat, team: u64, wide: f32, touch: bool) -> Option<El> {
+    let run = teams(s, chat).find(|run| run.key() == team)?;
     let slot = chat.slot;
-    let open = !s.crew.folded.contains(&slot);
+    let open = s.crew.is_open(chat, run);
     let inner = wide - 2.;
     let counts = counts(on, run);
     let parts_of = counts
@@ -236,12 +315,12 @@ pub(super) fn card(s: &Screen, on: &Ground, chat: &Chat, wide: f32, touch: bool)
     let picked = s
         .crew
         .picked
-        .filter(|(of, _)| *of == slot)
-        .and_then(|(_, id)| run.find(id));
+        .filter(|(of, whose, _)| (*of, *whose) == (slot, team))
+        .and_then(|(.., id)| run.find(id));
     let about = picked.or_else(|| matters(run));
     let seen = open.then(|| match s.crew.view {
         TeamView::Monitor => monitor(s, on, chat, run, about, inner).key("monitor"),
-        _ => office::office(s, on, chat, about.map(|w| w.id), inner).key("office"),
+        _ => office::office(s, on, slot, run, about.map(|w| w.id), inner).key("office"),
     });
     Some(
         col()
@@ -270,7 +349,7 @@ fn head(
     wide: f32,
     touch: bool,
 ) -> El {
-    let slot = chat.slot;
+    let (slot, team) = (chat.slot, run.key());
     let (many, works) = (run.workers.len(), run.workers.iter().any(Worker::active));
     let title = match (on.lang.english(), works) {
         (true, true) => format!("Team at work · {many} agents"),
@@ -279,10 +358,12 @@ fn head(
         (false, false) => format!("ทีมทำงานจบแล้ว {many} ตัว"),
     };
     let now = s.host.as_ref().and_then(|host| host.visible_time());
-    let time = text(on.lang.lasted(run.lasted(now) as u64))
-        .font(look::UI.features("\"tnum\""))
-        .color(on.mute)
-        .a11y_hidden();
+    let time = (!run.untimed).then(|| {
+        text(on.lang.lasted(run.lasted(now) as u64))
+            .font(look::UI.features("\"tnum\""))
+            .color(on.mute)
+            .a11y_hidden()
+    });
     let folds = row()
         .key("team-folds")
         .role("button")
@@ -297,12 +378,10 @@ fn head(
         .items_center()
         .radius(look::radius::SMALL)
         .on_press(move |s: &mut Screen| {
-            if !s.crew.folded.remove(&slot) {
-                s.crew.folded.insert(slot);
-            }
+            s.crew.turned.insert((slot, team), !open);
         })
         .child(strong(title, on.ink).truncate().shrink())
-        .child(time)
+        .children(time)
         .child(
             rune::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, 14.)
                 .color(on.mute)
@@ -362,9 +441,9 @@ fn head(
 }
 
 /// The portrait of a role: the figure of the office, or the face that it has everywhere else.
-fn face(s: &Screen, on: &Ground, w: &Worker, size: f32) -> El {
+fn face(s: &Screen, on: &Ground, run: &Run, w: &Worker, size: f32) -> El {
     if s.crew.view == TeamView::Office {
-        return office::face(&s.crew, on, &w.role, size);
+        return office::face(&s.crew, on, run, &w.role, size);
     }
     portrait(&w.role, size)
 }
@@ -402,12 +481,12 @@ fn strip(s: &Screen, on: &Ground, run: &Run, w: &Worker, wide: f32) -> El {
             format!("{}{}", doing(on, past.doing), took.unwrap_or_default())
         })
         .collect();
-    let id = w.id;
+    let (team, id) = (run.key(), w.id);
     let more = parts::button(on, Kind::Plain, tr(on, "Details", "รายละเอียด"))
         .small()
         .on_press(move |s: &mut Screen, tx: &mut Tx| {
             s.visit(View::Dashboard, tx);
-            s.studio.dashboard.shows(id);
+            s.studio.dashboard.shows(team, id);
         })
         .build();
     let head = row()
@@ -445,7 +524,7 @@ fn strip(s: &Screen, on: &Ground, run: &Run, w: &Worker, wide: f32) -> El {
         .py(10.)
         .items_start()
         .fill(on.said().alpha(0.5))
-        .child(face(s, on, w, 36.).mt(3.))
+        .child(face(s, on, run, w, 36.).mt(3.))
         .child(told)
         .child(more)
 }
@@ -461,7 +540,7 @@ const LANES: usize = 40;
 fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worker>, wide: f32) -> El {
     const IN: f32 = 14.;
     const GAP: f32 = 16.;
-    let slot = chat.slot;
+    let (slot, team) = (chat.slot, run.key());
     let now = s.host.as_ref().and_then(|host| host.visible_time());
     let span = run.lasted(now).max(1.);
     let columns = if wide >= ROOMY && run.workers.len() > 4 { 2 } else { 1 };
@@ -492,12 +571,15 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
                     .size(long.min(room - left).max(1.5), 8.)
                     .fill(accent(on, past.doing.status()).alpha(pale))
             });
+        // without times all that is known is how it ended
+        let whole = run.untimed.then(|| el().size(room, 8.).fill(accent(on, w.status)));
         let line = el()
             .size(room, 8.)
             .clip_rounded(4.)
             .fill(on.said())
             .a11y_hidden()
-            .children(parts_of);
+            .children(parts_of.filter(|_| !run.untimed))
+            .children(whole);
         let chosen = about.is_some_and(|about| about.id == id);
         row()
             .key(format!("lane-{id}"))
@@ -513,7 +595,7 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
             .radius(look::radius::SMALL)
             .fill(if chosen { on.press() } else { Color::TRANSPARENT })
             .hover_fill(on.hover())
-            .on_press(move |s: &mut Screen| s.crew.picked = Some((slot, id)))
+            .on_press(move |s: &mut Screen| s.crew.picked = Some((slot, team, id)))
             .child(portrait(&w.role, 18.))
             .child(
                 text(parts::honest(&w.task))
@@ -537,23 +619,30 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
     let running = run.workers.iter().filter(|w| w.status.running()).count();
     let deep = run.workers.iter().map(|w| w.depth).max().unwrap_or_default();
     let facts = [
-        (format!("{running}/{}", run.limit), tr(on, "at once", "ทำพร้อมกัน")),
+        (
+            if run.limit == 0 {
+                String::new()
+            } else {
+                format!("{running}/{}", run.limit)
+            },
+            tr(on, "at once", "ทำพร้อมกัน"),
+        ),
         (passed.to_string(), tr(on, "passed the review", "ผ่านการตรวจ")),
         (fixed.to_string(), tr(on, "were revised", "ถูกแก้คำตอบ")),
         (deep.to_string(), tr(on, "levels deep", "ชั้นลึกสุด")),
     ];
-    let facts = row()
-        .w_full()
-        .flex_wrap()
-        .gaps(2., 22.)
-        .px(6.)
-        .children(facts.map(|(many, says)| {
-            row()
-                .gap(6.)
-                .items_center()
-                .child(text(many).font(look::HEAD.features("\"tnum\"")).color(on.ink))
-                .child(small(says, on.mute))
-        }));
+    let facts = row().w_full().flex_wrap().gaps(2., 22.).px(6.).children(
+        facts
+            .into_iter()
+            .filter(|(many, _)| !many.is_empty())
+            .map(|(many, says)| {
+                row()
+                    .gap(6.)
+                    .items_center()
+                    .child(text(many).font(look::HEAD.features("\"tnum\"")).color(on.ink))
+                    .child(small(says, on.mute))
+            }),
+    );
     let more = run.workers.len().saturating_sub(LANES);
     let more = (more > 0).then(|| {
         let says = if on.lang.english() {
@@ -645,7 +734,9 @@ pub(super) fn stands(s: &mut Screen, slot: Slot, view: TeamView) {
     s.crew.view = view;
     ready(s);
     if let Some(chat) = s.shell.chat(slot) {
-        s.crew.floor.step(&chat.swarm, 0., true);
+        for run in chat.teams() {
+            s.crew.floors.entry(run.key()).or_default().step(run, 0., true);
+        }
     }
 }
 

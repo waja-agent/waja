@@ -344,8 +344,35 @@
                   "output": { "type": "string" },
                   "again": { "type": "boolean", "description": "It calls the same tool in the same way as the one before it." },
                   "diff": { "type": "string", "description": "What the call did to files, as a live step tells it." },
-                  "turn": { "type": "string", "description": "Which turn changed files with it, as a live step tells it." } } } } } } } }
+                  "turn": { "type": "string", "description": "Which turn changed files with it, as a live step tells it." } } } } } } } },
+        { "required": ["team"], "properties": { "team": {
+          "description": "The workers that were sent out in one turn, behind what sent out the first of them: the message of the user, or the step of the call. Their steps are told here only.",
+          "type": "object", "required": ["members"], "properties": {
+            "limit": { "type": "integer", "description": "The last concurrency limit, when recorded." },
+            "members": { "type": "array", "items": { "$ref": "#/$defs/member" } } } } } }
       ]
+    },
+    "member": {
+      "description": "A worker as it was when its turn ended. Times are in seconds. A chat from before teams were recorded has none.",
+      "type": "object", "required": ["id", "depth", "role", "task", "output"],
+      "properties": {
+        "id": { "type": "integer", "description": "The number of its step in that turn" },
+        "parent": { "type": "integer", "description": "The worker that sent it out, a member before it. Missing for one of the leader." },
+        "depth": { "type": "integer", "description": "Worker level from 1 to 5" },
+        "role": { "type": "string" },
+        "task": { "type": "string" },
+        "state": { "$ref": "#/$defs/step_state", "description": "Recorded outcome, if known." },
+        "output": { "type": "string", "description": "Its report, or why there is none" },
+        "worktree": { "type": "string", "description": "The folder of its own copy of the project" },
+        "began": { "type": "number", "description": "When it began, counted from the beginning of the team" },
+        "took": { "type": "number" },
+        "did": {
+          "description": "What it did, as the live progress tells it. Of a long work the last things are here.",
+          "type": "array", "items": { "type": "object", "required": ["phase"], "properties": {
+            "phase": { "type": "string", "description": "As the phase of the live progress" },
+            "tool": { "type": "string" },
+            "at": { "type": "number", "description": "Counted from when the worker began" } } } }
+      }
     },
     "query": {
       "type": "object",

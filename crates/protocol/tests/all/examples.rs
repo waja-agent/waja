@@ -359,6 +359,32 @@ fn a_step_tells_what_it_is_for_and_the_plan_that_it_gives() {
 }
 
 #[test]
+fn a_kept_chat_tells_the_team_that_worked_in_a_turn() {
+    let line = r#"{"chat":{"id":"a","title":"t","cwd":"/","items":[{"team":{"limit":2,"members":[{"id":2,"depth":1,"role":"r","task":"one","state":"ok","output":"1","worktree":"/w","began":0.5,"took":4.0,"did":[{"phase":"tool","tool":"read","at":1.5},{"phase":"verified"}]},{"id":3,"parent":2,"depth":2,"role":"r","task":"two","output":""}]}}]}}"#;
+    let Ok(Query::Chat(transcript)) = decode_query(line) else {
+        panic!("{line}")
+    };
+    let [Item::Team { limit, members }] = transcript.items.as_slice() else {
+        panic!("{transcript:?}")
+    };
+    assert_eq!((*limit, members.len()), (Some(2), 2));
+    assert_eq!((members[0].began, members[0].took), (Some(0.5), Some(4.)));
+    assert_eq!(members[0].worktree.as_deref(), Some("/w"));
+    let did: Vec<_> = members[0]
+        .did
+        .iter()
+        .map(|did| (did.phase.as_str(), did.tool.as_deref(), did.at))
+        .collect();
+    assert_eq!(did, [("tool", Some("read"), Some(1.5)), ("verified", None, None)]);
+    assert_eq!((members[1].parent, members[1].state), (Some(2), StepState::Unknown));
+    assert_eq!(encode_query(&Query::Chat(transcript)), line);
+    for bad in [r#"{}"#, r#"{"members":[{"id":1}]}"#, r#"{"members":1}"#] {
+        let line = format!(r#"{{"chat":{{"id":"a","title":"t","cwd":"/","items":[{{"team":{bad}}}]}}}}"#);
+        assert!(decode_query(&line).unwrap_err().contains("team"), "{line}");
+    }
+}
+
+#[test]
 fn an_answer_is_read_into_its_types() {
     let chat = r#"{"chat":{"id":"a1","title":"t","cwd":"/w","items":[
         {"user":{"text":"hi"}},{"hologram":{"x":1}},

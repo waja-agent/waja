@@ -14,6 +14,7 @@ pub use crate::items::{Item, Items, Sent};
 use crate::past::Past;
 use crate::port::Open;
 use crate::program::{Program, Refused, Renewal, Replied, Then, TurnPolicy};
+use crate::swarm::Run;
 
 /// The number of a chat in the app, which it has before `waja` gives it an id.
 pub type Slot = u64;
@@ -84,7 +85,9 @@ pub struct Chat {
     pub cwd: String,
     pub from: From,
     pub items: Items,
-    pub(crate) swarm: crate::swarm::Run,
+    /// The team of the last turn that sent one out, and those before it, the earliest first.
+    pub(crate) swarm: Run,
+    pub(crate) earlier: Vec<Run>,
     pub work: Work,
     /// The last turn that the user began, with a message, the queue or going on. One that `waja`
     /// begins by itself takes nothing away from it. When the user ended it themselves there is
@@ -233,6 +236,7 @@ impl Chat {
             from,
             items: Items::default(),
             swarm: Default::default(),
+            earlier: vec![],
             work: Work::Idle,
             turn: None,
             asks: vec![],
@@ -274,6 +278,12 @@ impl Chat {
     }
 
     // ---- what it is like ----
+
+    /// The teams that it sent out, the earliest first.
+    pub(crate) fn teams(&self) -> impl DoubleEndedIterator<Item = &Run> {
+        let all = self.earlier.iter().chain([&self.swarm]);
+        all.filter(|run| !run.workers.is_empty())
+    }
 
     /// Whether a turn runs, or something was sent that a turn is to begin with.
     pub fn works(&self) -> bool {
@@ -966,7 +976,14 @@ impl Chat {
             }
             FromWaja::Agent(event) => {
                 if self.work != Work::Idle {
+                    let id = event.id;
+                    if event.phase == "start" && self.swarm.over {
+                        self.earlier.push(std::mem::take(&mut self.swarm));
+                    }
                     self.swarm.update(event, way.now);
+                    if let Some(item) = self.items.number_of(id) {
+                        self.swarm.placed(id, item);
+                    }
                 }
             }
             FromWaja::Step(step) => {
@@ -1080,9 +1097,7 @@ impl Chat {
             self.end(now, false); // no turn begins within another
         }
         self.manual_compaction = why == Why::Compact;
-        if !self.manual_compaction {
-            self.swarm = Default::default();
-        }
+        self.swarm.over = !self.swarm.workers.is_empty();
         self.reading = false;
         self.read_back = None;
         self.items.begin_turn();
@@ -1251,6 +1266,7 @@ impl Chat {
                     protocol::Item::User { .. }
                         | protocol::Item::Thought { .. }
                         | protocol::Item::Step { .. }
+                        | protocol::Item::Team { .. }
                         | protocol::Item::Compacted
                 )
             );
@@ -1259,7 +1275,8 @@ impl Chat {
                 _ => None,
             });
             let waiting: Vec<u64> = waiting.collect();
-            self.items.replace(told.items, &waiting, way);
+            self.earlier = self.items.replace(told.items, &waiting, way);
+            self.swarm = self.earlier.pop().unwrap_or_default();
             self.items.undone = told.undone;
             self.items.context = told.context;
             self.request = Request::default();

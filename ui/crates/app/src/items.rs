@@ -8,6 +8,7 @@ use rune_kit::diff::{self, FileDiff};
 use waja_protocol::{self as protocol, StepState};
 
 use crate::event::Way;
+use crate::swarm::Run;
 
 /// What stands between the messages that `waja` makes one of.
 const BETWEEN: &str = "\n\n";
@@ -413,6 +414,18 @@ impl Items {
         false
     }
 
+    /// The number of the item of a step that runs, by the number that its program gave it.
+    pub(crate) fn number_of(&self, step: u64) -> Option<u64> {
+        let runs = |item: &Item| matches!(item, Item::Step { id, state: StepState::Running, .. } if *id == step);
+        self.all.iter().rposition(runs).map(|at| self.numbers[at])
+    }
+
+    /// The items with the numbers from `first` to the one before `end`.
+    pub(crate) fn between(&self, first: u64, end: u64) -> &[Item] {
+        let at = |number: u64| self.numbers.partition_point(|this| *this < number);
+        self.all.get(at(first)..at(end)).unwrap_or_default()
+    }
+
     /// What a step is for, in the words of the model. A call of a script has those of the script.
     pub(crate) fn purpose(&self, n: usize) -> Option<&str> {
         fn about(item: &Item) -> Option<&str> {
@@ -519,7 +532,8 @@ impl Items {
     /// Takes what `waja` has kept in place of the list. It knows nothing of the lost messages and of
     /// those in `waiting`, which were not sent yet: they stay, at the end. And it may have made a
     /// long conversation shorter: what the user said there stays, ahead of the rest.
-    pub(crate) fn replace(&mut self, told: Vec<protocol::Item>, waiting: &[u64], way: &mut Way) {
+    /// Gives the teams that were kept, the earliest first.
+    pub(crate) fn replace(&mut self, told: Vec<protocol::Item>, waiting: &[u64], way: &mut Way) -> Vec<Run> {
         let stays = |item: &Item| match item {
             Item::User { id, state, .. } => *state == Sent::Lost || waiting.contains(id),
             _ => false,
@@ -533,6 +547,7 @@ impl Items {
         let rest: Vec<Item> = rest.into_iter().filter(gone).collect();
         self.usage.clear();
         self.begin_turn();
+        let mut teams = vec![];
         for item in rest {
             self.push(item);
         }
@@ -553,6 +568,13 @@ impl Items {
                 }
                 _ => None,
             };
+            if let protocol::Item::Team { limit, members } = item {
+                let first = self.next;
+                members.iter().for_each(|member| self.push(hired(member)));
+                let numbers: Vec<u64> = (first..self.next).collect();
+                teams.push(Run::kept(limit, members, &numbers));
+                continue;
+            }
             let calls = match &mut item {
                 protocol::Item::Step { calls, .. } => std::mem::take(calls),
                 _ => vec![],
@@ -571,7 +593,32 @@ impl Items {
         for item in end {
             self.push(item);
         }
+        teams
     }
+}
+
+/// The step of a member of a team, as it was shown while it worked.
+fn hired(member: &protocol::Member) -> Item {
+    /// So much of its task the line of a step tells.
+    const TASK: usize = 80;
+    let mut task: String = member.task.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((cut, _)) = task.char_indices().nth(TASK) {
+        task.truncate(cut);
+        task.push('…');
+    }
+    let mut step = kept_step(protocol::Call {
+        tool: "delegate".into(),
+        text: format!("L{} · {} · {task}", member.depth, member.role),
+        output: member.output.clone(),
+        state: member.state,
+        again: false,
+        diff: String::new(),
+        turn: String::new(),
+    });
+    if let Item::Step { took, .. } = &mut step {
+        *took = member.took;
+    }
+    step
 }
 
 /// A message of the user, as `waja` has kept it.
@@ -650,6 +697,7 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             took,
         },
         protocol::Item::Assistant { text, .. } => Item::Assistant { text, whole: true },
+        protocol::Item::Team { .. } => unreachable!("each of its members is a step"),
         protocol::Item::Step {
             tool,
             text,

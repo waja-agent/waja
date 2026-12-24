@@ -1712,6 +1712,19 @@ fn every_answer_matches_the_schema() {
         Some(&all),
         1_700_000_000,
     );
+    let sums = json!({"tasks": [{"agent": "a", "task": "1 + 1"}, {"agent": "b", "task": "2 + 2"}]});
+    let reports = json!({"reports": [
+        {"step": 2, "ok": true, "report": "2", "verification": "verified", "corrections": 1},
+        {"step": 3, "ok": false, "report": "No answer"},
+    ]});
+    let team = [
+        json!({"role": "system", "content": SYSTEM}),
+        user("add up"),
+        calling("", &[("c", "delegate_many", sums)]),
+        result("c", &reports.to_string()),
+        assistant("done"),
+    ];
+    save_chat(&world, "two", json!({}), &["add up"], Some(&team), 1_700_000_000);
     let project = fs::canonicalize(world.dir.path()).unwrap().join("work");
     fs::write(project.join("AGENTS.md"), "rules").unwrap();
     fs::write(
@@ -1720,7 +1733,15 @@ fn every_answer_matches_the_schema() {
     )
     .unwrap();
     let schema = load();
-    for what in ["chats", "chat one", "providers", "setup", "folder", "models"] {
+    for what in [
+        "chats",
+        "chat one",
+        "chat two",
+        "providers",
+        "setup",
+        "folder",
+        "models",
+    ] {
         let mut argv = vec!["query"];
         argv.extend(what.split_whitespace());
         let (app, _) = launch(&world, &argv, None, &[], None);
@@ -1730,6 +1751,7 @@ fn every_answer_matches_the_schema() {
         assert_eq!(check(&schema, "query", &value), Ok(()), "{what}: {}", said.out);
         let kind = what.split(' ').next().unwrap();
         assert!(value.get(kind).is_some(), "{what}: {value}");
+        assert_eq!(value.to_string().contains(r#"{"team":"#), what == "chat two", "{value}");
     }
 }
 

@@ -18,6 +18,7 @@ use waja_protocol::{ChatItem, FolderItem, Item, KeyState, ProviderItem, Query, S
 use waja_util::{Error, Result};
 
 use crate::front;
+use crate::swarm::{self, kept::Teams};
 use crate::turns::thoughts;
 
 mod follow_up;
@@ -234,6 +235,7 @@ fn role(message: &Settings) -> &str {
 fn items(app: &App, file: &Path, all: &[Settings], times: Option<&Value>) -> Result<Vec<Item>> {
     let mut recorded = agent::recorded(file, all);
     let mut marks = agent::compaction::markers(file, all).into_iter().peekable();
+    let mut teams = Teams::read(file, all);
     let mut found = Vec::new();
     let mut at = 0;
     while at < all.len() {
@@ -243,9 +245,11 @@ fn items(app: &App, file: &Path, all: &[Settings], times: Option<&Value>) -> Res
             "user" => {
                 if let Some(text) = typed(message.get("content").unwrap_or(&Value::Null)) {
                     found.push(Item::User { text });
+                    teams.message(at - 1, message, &mut found);
                 }
             }
             "assistant" => {
+                teams.reply(at - 1);
                 if let Some(text) = thoughts::text(message) {
                     found.push(Item::Thought {
                         text: text.to_string(),
@@ -291,7 +295,9 @@ fn items(app: &App, file: &Path, all: &[Settings], times: Option<&Value>) -> Res
                         None => ("", StepState::Unknown.into()),
                     };
                     found.push(step(app, call, output, ended));
+                    teams.call(&call["function"], output, &mut found);
                 }
+                teams.calls_end(&mut found);
             }
             _ => {} // the system prompt is not shown
         }
@@ -342,17 +348,16 @@ fn step(app: &App, call: &Value, output: &str, ended: agent::Recorded) -> Item {
 
 /// What the user typed in a message of the user, or `None` for what Waja put in as the user: the
 /// result of a background session, and what was attached (a command of the user's, a section of
-/// the system prompt that changed). What an extension put beside the text is not shown.
+/// the system prompt that changed, what the leader of a team is told when a turn goes on). What an
+/// extension put beside the text is not shown.
 fn typed(content: &Value) -> Option<String> {
     let said = match content {
         Value::String(said) => said.as_str(),
         Value::Array(parts) => {
             let first = parts.first().filter(|part| part["type"] == "text")?;
             let said = first["text"].as_str()?;
-            if [agent::RAN, agent::CHANGED, agent::GONE]
-                .iter()
-                .any(|form| told(said, form, |_| true))
-            {
+            let forms = [agent::RAN, agent::CHANGED, agent::GONE];
+            if said.starts_with(swarm::LEADS) || forms.iter().any(|form| told(said, form, |_| true)) {
                 return None;
             }
             said
