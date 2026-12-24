@@ -29,6 +29,10 @@ fn found<T>(looked: Result<T>) -> Result<Option<T>> {
         Err(e) => Err(e),
     }
 }
+/// Whether a folder went, or came, between two steps: look again.
+fn vanished(e: &Error) -> bool {
+    matches!(e, Error::Io(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::AlreadyExists))
+}
 fn policy(app: &App) -> String {
     sha256_hex(gate::argument(app).as_bytes())
 }
@@ -116,7 +120,8 @@ impl Address {
         Ok(serde_json::from_slice(&fs::read(&self.status)?)?)
     }
     fn live(&self) -> Result<bool> {
-        Ok(found(self.lease())?.is_some_and(|lease| lease.is_none()))
+        let held = ipc::check(&self.dir).and_then(|()| FileLock::held(&self.dir));
+        Ok(found(held)?.unwrap_or(false))
     }
     /// The lease of the folder, `None` while an owner holds it.
     fn lease(&self) -> Result<Option<FileLock>> {
@@ -296,7 +301,7 @@ pub(super) async fn kill(app: &App, n: i64) -> Result<()> {
                 Ok(false) => {}
                 // The owner ended by itself between two steps and took its
                 // folder along. Look again at what it left.
-                Err(Error::Io(e)) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::AlreadyExists) => {}
+                Err(e) if vanished(&e) => {}
                 Err(e) => return Err(e),
             }
             sleep(Duration::from_millis(30)).await;
@@ -800,15 +805,36 @@ async fn handle(app: &App, key: &str, stream: &mut UnixStream, owner: &mut Optio
     Ok(stop)
 }
 
+/// The lease of an owner that starts, `None` when another one has it.
+async fn take(dir: &Path) -> Result<Option<FileLock>> {
+    let lease = || {
+        tools::store::private(dir)?;
+        ipc::check(dir)?;
+        FileLock::try_existing(dir)
+    };
+    let begun = Instant::now();
+    loop {
+        let taken = lease();
+        // Who looks at the terminal, or deletes what is left of it, is done at
+        // once. Only who keeps the lease is an owner, and nobody starts it twice.
+        let again = match &taken {
+            Ok(lease) => lease.is_none(),
+            Err(e) => vanished(e),
+        };
+        if !again || begun.elapsed() > Duration::from_secs(1) {
+            return taken;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// Private CLI entry point. Shell environment and input arrive over the socket.
 pub async fn session(app: &App, key: &str) -> Result<()> {
     let boot: supervisor::Boot = supervisor::read(app).await?;
     app.state::<supervisor::Watch>().0.replace(boot.id.clone());
     app.state::<checkpoint::Launch>().active.set(true);
     let dir = socket_dir(key)?;
-    tools::store::private(&dir)?;
-    ipc::check(&dir)?;
-    let Some(_lease) = FileLock::try_existing(&dir)? else {
+    let Some(_lease) = take(&dir).await? else {
         return Ok(());
     };
     let socket = dir.join("host");
@@ -971,6 +997,36 @@ mod tests {
         }
         owner.join().unwrap();
         assert!(!t.addr.dir.is_file(), "a look makes nothing in the place of the folder");
+    }
+
+    #[test]
+    fn who_only_looks_is_not_taken_for_an_owner() {
+        let t = Fixture::new();
+        tools::store::private(&t.addr.dir).unwrap();
+        let look = FileLock::try_shared(&t.addr.dir).unwrap().unwrap();
+        assert!(!t.addr.live().unwrap());
+        drop(look);
+        let _owner = FileLock::try_exclusive(&t.addr.dir).unwrap().unwrap();
+        assert!(t.addr.live().unwrap());
+    }
+
+    #[test]
+    fn an_owner_starts_although_someone_looks_at_that_moment() {
+        let t = Fixture::new();
+        tools::store::private(&t.addr.dir).unwrap();
+        let look = FileLock::try_shared(&t.addr.dir).unwrap().unwrap();
+        run(async {
+            let start = take(&t.addr.dir);
+            let end = async {
+                sleep(Duration::from_millis(50)).await;
+                drop(look);
+            };
+            let (lease, ()) = tokio::join!(start, end);
+            let lease = lease.unwrap();
+            assert!(lease.is_some());
+            // One that keeps the lease is an owner, and the second gives way to it.
+            assert!(take(&t.addr.dir).await.unwrap().is_none());
+        });
     }
 
     #[test]
