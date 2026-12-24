@@ -17,6 +17,10 @@ const TABLE: Table = Table {
     plugins: &[],
 };
 
+/// How long a test waits for what is sure to come. It only ends a test that hangs, so it is far more
+/// than a busy computer needs.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
 async fn call(app: &App, name: &str, args: Value) -> String {
     tools::run(app, json!({"function":{"name":name,"arguments":args.to_string()}}))
         .await
@@ -2017,7 +2021,7 @@ fn javascript_full_background_writes_and_wait_survives_a_restart() {
             .unwrap()
             .join("code-jobs")
             .join(job["id"].as_str().unwrap());
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::time::timeout(PATIENCE, async {
             loop {
                 let data: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
                 if !data["result"].is_null() {
@@ -2135,9 +2139,9 @@ fn interrupted_javascript_resumes_after_the_last_finished_tool() {
         let code = "await Bun.write('first.txt','first'); return await Bun.file('second.txt').text()";
         let text = call(app, "execute", json!({"code":code,"background":true})).await;
         let job: Value = serde_json::from_str(&text).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::time::timeout(PATIENCE, async {
             while !app.cwd().join("reached").exists() {
-                tokio::task::yield_now().await;
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
         .await
@@ -2281,9 +2285,9 @@ fn javascript_pending_parallel_batch_confirms_write_after_crash_without_overwrit
             let code = "const both=await Promise.all([Bun.file('seed.txt').text(),Bun.write('once.txt','hello')]); return both";
             let text = call(app, "execute", json!({"code":code,"background":true})).await;
             let job: Value = serde_json::from_str(&text).unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            tokio::time::timeout(PATIENCE, async {
                 while !app.cwd().join("reached").exists() {
-                    tokio::task::yield_now().await
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await
                 }
             })
             .await
@@ -2381,7 +2385,7 @@ fn javascript_concurrent_cells_share_one_heap_across_await_and_restart() {
                 .await;
                 let job: Value = serde_json::from_str(&raw).unwrap();
                 jobs.push(job["id"].clone());
-                tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                tokio::time::timeout(PATIENCE, async {
                     while !cwd.join(format!("{name}.waiting")).exists() {
                         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                     }
@@ -2473,11 +2477,9 @@ fn javascript_two_clients_serialize_slices_but_share_progress_during_io() {
             assert_eq!(call(&b, "execute", json!({"code":"inc()"})).await, "3");
             fs::write(a.cwd().join("seed.ready"), "").unwrap();
         };
-        let (value, ()) = tokio::time::timeout(std::time::Duration::from_secs(12), async {
-            tokio::join!(delayed, other)
-        })
-        .await
-        .unwrap();
+        let (value, ()) = tokio::time::timeout(PATIENCE, async { tokio::join!(delayed, other) })
+            .await
+            .unwrap();
         assert_eq!(value, r#"["42",4]"#);
         assert_eq!(call(&b, "execute", json!({"code":"count"})).await, "4");
     });
@@ -2508,9 +2510,9 @@ fn javascript_interrupted_terminal_uses_confirmed_or_verified_output_once() {
         let job = run(async {
             let raw=call(&t.app,"execute",json!({"code":"const out=await tools.shell('printf value'); return out.toUpperCase()","background":true})).await;
             let data: Value = serde_json::from_str(&raw).unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            tokio::time::timeout(PATIENCE, async {
                 while !t.app.cwd().join("dispatched").exists() {
-                    tokio::task::yield_now().await
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await
                 }
             })
             .await
@@ -2605,9 +2607,9 @@ fn interrupted_post(discover: bool) {
     let job = run(async {
         let raw=call(&t.app,"execute",json!({"code":"return await (await fetch('https://api.test/work',{method:'POST',body:'payload'})).text()","background":true})).await;
         let data: Value = serde_json::from_str(&raw).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        tokio::time::timeout(PATIENCE, async {
             while !issued.exists() {
-                tokio::task::yield_now().await
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await
             }
         })
         .await
