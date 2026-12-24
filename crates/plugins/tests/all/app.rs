@@ -814,6 +814,19 @@ fn title_query_names_a_message_with_one_tool_free_request_and_creates_no_chat() 
                 .unwrap()
                 .contains("ช่วยทำรายงานยอดขาย")
         );
+        // the list of chats is in one language, whatever the user writes in
+        let rule = body["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            rule.contains("Write the title in English, whatever the language of the message"),
+            "{rule}"
+        );
+        let thai = |text: &str| text.chars().any(|c| ('\u{e00}'..='\u{e7f}').contains(&c));
+        let examples: Vec<_> = rule.lines().filter_map(|line| line.split_once(" -> ")).collect();
+        assert!(examples.iter().any(|(message, _)| thai(message)), "{rule}");
+        assert!(!examples.iter().any(|(_, title)| thai(title)), "{rule}");
+        // said again after the message: a file name in another language pulled the model along
+        let asked = body["messages"][1]["content"].as_str().unwrap();
+        assert!(asked.ends_with("Reply with only the title, in English."), "{asked}");
         assert_eq!(query(&world, "chats").answer(), Query::Chats(vec![]));
     }
 }

@@ -74,7 +74,7 @@ Waja starts in English. Choose **English** or **ไทย** under **Settings →
 
 The sidebar groups chats by working folder. Click **+** beside a project name to start a **New chat in project** without moving any existing draft. Click the name itself to collapse or expand the group. Hover over a project to see its path. Use the sliders beside **Projects** to switch between folders and a single list of recent chats.
 
-The model names a new chat after its first message, in a separate request without tools that uses provider tokens. A name you give is never replaced.
+The model names a new chat in English after its first message, whatever language you write in. It does this in a separate request without tools that uses provider tokens. A name you give is never replaced.
 
 A file that a finished answer names in inline code, such as `chat.rs:12`, becomes a link when the file exists. Waja looks for the exact path first, then for a file of the project that ends with that name. Press it to view the file with its line numbers in the right pane. If several files share the name, choose one there. The view is read-only and shows text files up to 512 KB. Use the folder button to show the file in Finder. The search skips hidden folders, links, `node_modules` and `target`, and does not run when the working folder contains your home folder.
 

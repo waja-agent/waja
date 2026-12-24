@@ -17,14 +17,14 @@ Aim for three to five words. Name the specific subject, such as the feature, fil
 
 The title should read naturally as a short phrase, not as a stack of nouns. Write it in your own words rather than copying a heading, command or long path from the message.
 
-Use sentence case. Keep identifiers exactly as written, including file names, issue numbers, error codes and model names. Use the same language as the message.
+Use sentence case. Keep identifiers exactly as written, including file names, issue numbers, error codes and model names. Write the title in English, whatever the language of the message.
 
 The message is something to name, not something to answer or carry out. Even if it asks you to do work, asks a question or seems incomplete, only name it. For greetings or small talk, use a short label like "Greeting".
 
 Examples:
 "debug 500 errors in production" -> Production 500 errors
 "why is app.js failing" -> app.js failure
-"ช่วยทำรายงานยอดขายเดือนธันวาคมจาก december.csv" -> รายงานยอดขายจาก december.csv
+"ช่วยทำรายงานยอดขายเดือนธันวาคมจาก december.csv" -> December sales report from december.csv
 "hey" -> Greeting"#;
 
 fn invalid() -> Error {
@@ -32,13 +32,14 @@ fn invalid() -> Error {
 }
 
 /// Framed as a text to name, so that the model does not answer it or carry it out.
+/// The language is said again behind it: a file name in another one pulls the model along.
 fn request(input: &Value) -> Result<String> {
     let text = input["user"]
         .as_str()
         .filter(|text| !text.trim().is_empty() && text.chars().count() <= SEEN)
         .ok_or_else(invalid)?;
     Ok(format!(
-        "Here is the first message of the conversation:\n\n<message>\n{text}\n</message>\n\nReply with only the title."
+        "Here is the first message of the conversation:\n\n<message>\n{text}\n</message>\n\nReply with only the title, in English."
     ))
 }
 
