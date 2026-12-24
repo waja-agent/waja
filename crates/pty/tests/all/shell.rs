@@ -309,16 +309,16 @@ const SCRIPTS: &[(&str, &str)] = &[
         "a row of short programs",
         "touch up; for i in {1..10000}; do /bin/echo; done; touch later",
     ),
-    // it ends well when it is interrupted, so nothing tells the shell of that
+    // It ends well when it is interrupted, so nothing tells the shell of that. It makes the file itself: a
+    // shell takes no Ctrl+C that comes just as its program ends well.
     (
         "a program with a trap",
-        "sh -c 'trap \"exit 0\" INT; touch up; while :; do sleep 0.01; done'; touch later",
+        "sh -c 'trap \"exit 0\" INT; : > up; while :; do sleep 0.01; done'; touch later",
     ),
-    // the shell of a subshell goes on when its program ends by itself just as a Ctrl+C comes: here
-    // that happens twice
+    // the shell of a subshell goes on when its program ends by itself just as a Ctrl+C comes
     (
         "a subshell between two programs",
-        r#"(sh -c 'n=0; trap "n=\$((n+1))" INT; touch up; until [ $n -ge 2 ]; do :; done'; sleep 30; touch later); touch later"#,
+        "touch up; (for i in {1..10000}; do /bin/echo; done; touch later); touch later",
     ),
 ];
 
@@ -365,7 +365,7 @@ fn an_interrupt_ends_a_subshell_whose_program_ends_well() {
     let home = TempDir::new("waja-pty-test").unwrap();
     let here = std::fs::canonicalize(home.path()).unwrap();
     // it starts nothing while it waits: a shell that waits for a program may not hear a Ctrl+C itself
-    let program = r#"sh -c 'trap "exit 0" INT; touch up; while :; do :; done'"#;
+    let program = r#"sh -c 'trap "exit 0" INT; : > up; while :; do :; done'"#;
     let scripts = [
         format!("({program}; touch later; sleep 30); touch later"),
         format!("(({program}; touch later); touch later; sleep 30); touch later"),
@@ -437,7 +437,7 @@ fn a_script_with_a_trap_of_its_own_may_go_on() {
     block_on(async {
         let shell = ready(home.path()).await;
         shell
-            .run("trap 'echo cleaned' INT; sh -c 'touch up; exec sleep 30'; touch later; trap - INT")
+            .run("trap 'echo cleaned' INT; sh -c ': > up; exec sleep 30'; touch later; trap - INT")
             .unwrap();
         shell.set_busy();
         until(|| home.path().join("up").exists(), "it runs").await;
@@ -445,6 +445,34 @@ fn a_script_with_a_trap_of_its_own_may_go_on() {
         let ended = follow(&shell, RUN, &Cancel::new()).await.expect("not cancelled");
         assert!(ended.text.contains("cleaned"), "{}", ended.text);
         assert!(home.path().join("later").exists());
+        shell.close();
+    });
+}
+
+/// The Ctrl+C is meant for what ran when it came. A program that has only just begun, and takes its time to
+/// end, is not told again in a way that its shell hears of too: the next command would be stopped by that.
+#[test]
+fn a_script_with_a_trap_hears_an_interrupt_once() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    let file = |name: &str| home.path().join(name);
+    let program = r#"sh -c 'trap "sleep 0.2; exit 0" INT; : > up; while :; do :; done'"#;
+    block_on(async {
+        let shell = ready(home.path()).await;
+        for _ in 0..3 {
+            shell
+                .run(&format!(
+                    "trap 'echo cleaned' INT; {program}; sleep 0.2 && touch later; trap - INT"
+                ))
+                .unwrap();
+            shell.set_busy();
+            until(|| file("up").exists(), "it runs").await;
+            shell.interrupt().await.unwrap();
+            let ended = follow(&shell, RUN, &Cancel::new()).await.expect("not cancelled");
+            assert_eq!(ended.text.matches("cleaned").count(), 1, "{}", ended.text);
+            assert!(file("later").exists(), "the next command was stopped: {}", ended.text);
+            std::fs::remove_file(file("up")).unwrap();
+            std::fs::remove_file(file("later")).unwrap();
+        }
         shell.close();
     });
 }
