@@ -391,6 +391,7 @@ fn an_answer_is_read_into_its_types() {
                 },
             ],
             undone: Default::default(),
+            context: vec![],
         }))
     );
     assert_eq!(

@@ -101,6 +101,11 @@ impl Wire {
                 let sample = waja_protocol::Sample::read(&value).unwrap();
                 assert_eq!(value, sample.value());
                 assert!(sample.decode_ms <= sample.ms);
+                if let Some(context) = map.remove("context") {
+                    let shares = waja_protocol::Share::list(&context);
+                    let held = shares.iter().map(|share| (share.kind.clone(), share.tokens));
+                    assert_eq!(held.collect::<std::collections::BTreeMap<_, _>>(), sample.parts);
+                }
             }
         }
         events
@@ -1847,6 +1852,45 @@ fn what_the_model_thinks_is_told_apart_from_its_answer() {
     ];
     assert_eq!(sent[1..], wanted);
     t.model.assert_exhausted();
+}
+
+#[test]
+fn an_answer_tells_what_its_request_held_and_so_does_the_saved_chat() {
+    let t = wired(vec![chat_text("hello"), chat_text("again")]);
+    let kept = std::cell::RefCell::new(vec![]);
+    front(&t, async |wire| {
+        wire.turn("count the notes").await;
+        wire.turn("and now?").await;
+        let file = chat::folder(&t.app, "").unwrap().join("messages.jsonl");
+        let all = agent::messages(&t.app);
+        let request = agent::sent::Stored::read(&file, &all.borrow()).unwrap();
+        kept.replace(agent::sent::shares(&request.sent(t.app.home()).parts()));
+        agent::restart(&t.app, vec![]).unwrap();
+        assert!(
+            !file.with_file_name("context.json").exists(),
+            "its places no longer hold"
+        );
+    });
+    let told: Vec<_> = t.app.state::<Wire>().sent.borrow().iter().filter_map(held).collect();
+    let messages = |shares: &[waja_protocol::Share]| {
+        let share = shares.iter().find(|share| share.kind == "messages").unwrap();
+        let mut labels: Vec<_> = share.items.iter().map(|item| item.label.clone()).collect();
+        labels.sort();
+        labels
+    };
+    assert_eq!(told.len(), 2);
+    assert_eq!(messages(&told[0]), ["count the notes"]);
+    assert_eq!(messages(&told[1]), ["and now?", "count the notes", "hello"]);
+    assert_eq!(kept.take(), told[1], "the answer to it is not in it");
+    t.model.assert_exhausted();
+}
+
+/// What the usage of an answer tells of its request.
+fn held(event: &FromWaja) -> Option<Vec<waja_protocol::Share>> {
+    match event {
+        FromWaja::Usage(usage) => usage.get("context").map(waja_protocol::Share::list),
+        _ => None,
+    }
 }
 
 /// It is no part of the message, as that goes back to the model.

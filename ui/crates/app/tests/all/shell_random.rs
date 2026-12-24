@@ -306,6 +306,7 @@ impl World {
                             cwd: FOLDER.into(),
                             items: items.iter().map(item).collect(),
                             undone: Default::default(),
+                            context: vec![],
                         })
                     }
                     None if what == "chats" => {

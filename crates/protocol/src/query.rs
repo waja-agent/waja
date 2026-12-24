@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::{Object, Plan, Sample, StepState, field, parse, some_text, text};
+use crate::{Object, Piece, PieceText, Plan, Sample, Share, StepState, field, parse, some_text, text};
 
 /// One answer of `waja query` or of a command that changes something.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +17,10 @@ pub enum Query {
     Providers(Vec<ProviderItem>),
     Setup(Setup),
     Folder(Vec<FolderItem>),
+    /// The pieces of the last request of the chat with this id, in the order in which they were sent.
+    Context(String, Vec<Piece>),
+    /// The text of one of them.
+    Piece(PieceText),
     /// What was asked for is done, and kept.
     Ok {},
     /// A kind this version does not know; its name.
@@ -45,6 +49,8 @@ pub struct Transcript {
     /// The turns whose changes of files were taken back, each with what `revert <id>` needs to do them
     /// again.
     pub undone: std::collections::BTreeMap<String, String>,
+    /// What the last request held, the largest first. It is empty when there was none.
+    pub context: Vec<Share>,
 }
 
 /// One piece of a transcript; on the wire an object with one key.
@@ -184,7 +190,17 @@ pub struct FolderItem {
     pub trust: Option<bool>,
 }
 
-const KINDS: &[&str] = &["chats", "chat", "models", "providers", "setup", "folder", "ok"];
+const KINDS: &[&str] = &[
+    "chats",
+    "chat",
+    "models",
+    "providers",
+    "setup",
+    "folder",
+    "context",
+    "piece",
+    "ok",
+];
 const ITEM_KINDS: &[&str] = &["user", "thought", "assistant", "step", "compacted"];
 
 // ---- reading ----
@@ -293,6 +309,7 @@ fn transcript(o: &Object) -> Result<Transcript, String> {
                 .collect(),
             None => Default::default(),
         },
+        context: o.get("context").map(Share::list).unwrap_or_default(),
     })
 }
 
@@ -357,6 +374,13 @@ pub fn decode_query(line: &str) -> Result<Query, String> {
         "providers" => Query::Providers(list(kind, value, provider_item)?),
         "setup" => Query::Setup(setup(object(kind, value)?)?),
         "folder" => Query::Folder(list(kind, value, folder_item)?),
+        "context" => {
+            let o = object(kind, value)?;
+            let pieces = array(kind, field(kind, o, "pieces")?)?;
+            let pieces = pieces.iter().map(|piece| Piece::read(object(kind, piece)?));
+            Query::Context(text(kind, o, "id")?, pieces.collect::<Result<_, _>>()?)
+        }
+        "piece" => Query::Piece(PieceText::read(object(kind, value)?)?),
         "ok" => object(kind, value).map(|_| Query::Ok {})?,
         _ => unreachable!("kind is one of KINDS"),
     })
@@ -474,6 +498,9 @@ pub fn encode_query(answer: &Query) -> String {
             if !t.undone.is_empty() {
                 chat["undone"] = serde_json::json!(t.undone);
             }
+            if !t.context.is_empty() {
+                chat["context"] = t.context.iter().map(Share::value).collect();
+            }
             ("chat", chat)
         }
         Query::Models(ids, windows) => {
@@ -524,6 +551,14 @@ pub fn encode_query(answer: &Query) -> String {
                 .collect::<Vec<_>>()
                 .into(),
         ),
+        Query::Context(id, pieces) => (
+            "context",
+            row(&[
+                ("id", id.as_str().into()),
+                ("pieces", pieces.iter().map(Piece::value).collect()),
+            ]),
+        ),
+        Query::Piece(piece) => ("piece", piece.value()),
         Query::Ok {} => ("ok", Value::Object(Map::new())),
         Query::Unknown(name) => (name.as_str(), Value::Object(Map::new())),
     };

@@ -93,6 +93,8 @@ pub struct Items {
     /// The turns of `waja` whose changes of files were taken back, each with the snapshot that does them
     /// again.
     pub(crate) undone: BTreeMap<String, String>,
+    /// What the last request held, as `waja` told it, the largest first.
+    pub(crate) context: Vec<waja_protocol::Share>,
 }
 #[derive(Debug, Default)]
 pub(crate) struct Measurements {

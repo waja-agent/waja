@@ -542,7 +542,11 @@ pub struct Observation {
     pub model: String,
     pub effort: String,
     pub tools: Vec<String>,
-    pub catalog: u64,
+    /// The API that talks to the provider, and the fields of its replies that go back to it.
+    pub api: String,
+    pub keep: Vec<String>,
+    /// The tools that the model was offered.
+    pub schemas: Vec<Value>,
     pub messages: Messages,
 }
 pub fn take_observation(app: &App) -> Option<Observation> {
@@ -645,7 +649,9 @@ pub async fn stream(
         model: exchange.model.clone(),
         effort: text(&provider.body, "reasoning_effort").unwrap_or_default(),
         tools,
-        catalog: exchange.tools.iter().map(|t| t.to_string().len() as u64).sum(),
+        api: provider.api.clone(),
+        keep: provider.keep.clone(),
+        schemas: exchange.tools.clone(),
         messages: exchange.messages.clone(),
     });
     *response_state(app).usage.borrow_mut() = finished.usage;

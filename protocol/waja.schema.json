@@ -36,16 +36,40 @@
     },
     "sample": {
       "type":"object", "required":["provider","model","kind","ms","decode_ms"],
-      "description":"One completed model stream. Input includes cache, output includes reasoning. Missing counters mean unreported. Tools are names only. Parts are relative byte weights for the prompt estimate. Worker numbers are supervisor step IDs local to this turn.",
+      "description":"One completed model stream. Input includes cache, output includes reasoning. Missing counters mean unreported. Tools are names only. Parts are the estimated tokens of the request by category; older records hold bytes, so they count only relative to each other when their sum exceeds the input. Worker numbers are supervisor step IDs local to this turn.",
       "properties":{
         "provider":{"type":"string"}, "model":{"type":"string"}, "effort":{"type":"string"},
         "kind":{"enum":["chat","review","approval","compaction","warming"]},
         "ms":{"type":"integer"}, "decode_ms":{"type":"integer"},
         "input":{"type":"integer"}, "output":{"type":"integer"},
         "cached":{"type":"integer"}, "reasoning":{"type":"integer"},
-        "parts":{"type":"object","description":"Relative nonnegative sizes by prompt category."},
+        "parts":{"type":"object","description":"Nonnegative sizes by category, as the kinds of a share."},
         "tools":{"type":"array","items":{"type":"string"}},
         "worker":{"type":"integer"}, "parent":{"type":"integer"}, "depth":{"type":"integer"}, "role":{"type":"string"}
+      }
+    },
+    "share": {
+      "type":"object", "required":["kind","tokens","count"],
+      "description":"What the last request of a chat held of one category, in estimated tokens. Setup: skills, catalog, rules, rules_global, system. Conversation: summary, shell, team, code, files, tools, media, messages, thinking, notices.",
+      "properties":{
+        "kind":{"type":"string"}, "tokens":{"type":"integer"},
+        "count":{"type":"integer","description":"How many things there are of it. A call and its result are one."},
+        "sent":{"type":"integer","description":"How many of the tokens the model wrote itself, as the arguments of calls. Told of code only."},
+        "items":{"type":"array","description":"The largest of them, the largest first.","items":{
+          "type":"object","required":["label","tokens","at"],
+          "properties":{"label":{"type":"string"},"tokens":{"type":"integer"},
+            "at":{"type":"integer","description":"Its place in the answer of query context."}}}}
+      }
+    },
+    "piece": {
+      "type":"object", "required":["slot","wire","role","kind","title","tokens","size"],
+      "description":"One piece of the last request of a chat, without its text.",
+      "properties":{
+        "slot":{"enum":["system","tools","messages"]},
+        "wire":{"type":"string","description":"Where it stands in the request, such as messages[3]."},
+        "role":{"type":"string"}, "kind":{"type":"string","description":"The category, as of a share."},
+        "title":{"type":"string"}, "tokens":{"type":"integer","description":"Estimated."},
+        "size":{"type":"integer","description":"Its length in bytes."}
       }
     },
     "permission_settings": {
@@ -210,7 +234,8 @@
         { "required": ["read"], "properties": { "read": {
           "description": "The model got the message that was queued with this id.",
           "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } } },
-        { "required": ["usage"], "properties": { "usage": { "type": "object", "properties":{"waja":{"$ref":"#/$defs/sample"}} } } },
+        { "required": ["usage"], "properties": { "usage": { "type": "object", "properties":{"waja":{"$ref":"#/$defs/sample"},
+          "context":{"type":"array","description":"What the request held that was answered. Told of the lead's own requests only.","items":{"$ref":"#/$defs/share"}}} } } },
         { "required": ["done"], "properties": { "done": { "type": "object" } } },
         { "required": ["error"], "properties": { "error": {
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
@@ -342,6 +367,7 @@
             "title": { "type": "string" },
             "cwd": { "type": "string" },
             "items": { "type": "array", "items": { "$ref": "#/$defs/item" } },
+            "context": { "type": "array", "description": "What the last request held, by category, the largest first. It is missing when there was none.", "items": { "$ref": "#/$defs/share" } },
             "undone": { "type": "object", "description": "By turn: the turns whose changes of files were taken back, each with the id for revert <id>, which does them again. It is missing when there is none." } } } } },
         { "required": ["models"], "properties": { "windows":{"type":"object","description":"Advertised positive context capacities by model ID."}, "models": {
           "type": "array", "items": { "type": "string" } } } },
@@ -369,6 +395,16 @@
             "properties": {
               "path": { "type": "string" },
               "trust": { "type": "boolean" } } } } } },
+        { "required": ["context"], "properties": { "context": {
+          "description": "The answer to query context <chat>: the pieces of its last request, in the order in which they were sent.",
+          "type": "object", "required": ["id", "pieces"],
+          "properties": { "id": { "type": "string" },
+            "pieces": { "type": "array", "items": { "$ref": "#/$defs/piece" } } } } } },
+        { "required": ["piece"], "properties": { "piece": {
+          "description": "The answer to query context <chat> <place>: the text of one piece. A call and its result are told together, as input and output.",
+          "type": "object", "required": ["at", "text"],
+          "properties": { "at": { "type": "integer" }, "text": { "type": "string" },
+            "output": { "type": "string" } } } } },
         { "required": ["ok"], "properties": { "ok": { "type": "object" } } }
       ]
     }

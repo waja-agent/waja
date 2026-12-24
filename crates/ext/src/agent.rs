@@ -12,6 +12,7 @@ pub mod jobs;
 mod media;
 pub(crate) mod profile;
 pub mod roles;
+pub mod sent;
 mod steps;
 mod structured;
 mod unfinished;
@@ -288,6 +289,7 @@ pub fn restart(app: &App, start: Vec<Message>) -> Result<()> {
                 .map(|message| chat::line(&Value::Object(message.clone())))
                 .collect();
             write_atomic(&file, text.as_bytes())?;
+            sent::forget(app)?;
         }
         compaction::reset(app);
         *messages(app).borrow_mut() = start;

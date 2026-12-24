@@ -1,33 +1,76 @@
-//! Latest prompt size and cumulative token use are different quantities.
-//! Only completed model streams contribute. Tool runtime belongs to wall time.
-mod chart;
+//! What the last request held, how the requests grew, and what the calls to the models took.
+//!
+//! The size of the last request and the tokens of all calls are different quantities. Only streams
+//! that came to their end count. The time of tools belongs to that of the turn.
+//!
+//! The page is adapted from the context tab of opencode's desktop app (MIT, Copyright (c) 2026
+//! Anomaly).
+mod calls;
+mod ledger;
+mod map;
+pub(super) mod raw;
+mod time;
+mod usage;
+
+use std::collections::BTreeSet;
+
+use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::ScrollBar;
+use waja_protocol::{Compose, Sample, Share};
 
 use super::{
     copied::{self, Size},
     panel::Tab,
-    parts::{self, Kind, icons, lines, small, strong},
+    parts::{self, Kind, icons, strong},
     picker,
     window::Screen,
 };
 use crate::{
-    chat::{Chat, Slot},
+    chat::{Chat, Item, Slot},
     look::{self, Ground},
     shell::Action,
     words,
 };
-use rune::{El, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::ScrollBar;
-use std::collections::BTreeMap;
-use waja_protocol::Sample;
+use calls::Totals;
+pub(super) use calls::worker;
+use usage::{Usage, short, whole};
 
 #[derive(Default)]
 pub(super) struct Inspect {
     pub slot: Option<Slot>,
+    /// The turn whose calls are shown, or all of them.
     answer: Option<u64>,
-    trend: usize,
-    raw: bool,
+    /// What the chart over time shows.
+    mode: time::Mode,
+    /// The category under the pointer, and the one that is picked out.
+    over: Option<&'static str>,
+    chosen: Option<&'static str>,
+    /// Those that show all they hold.
+    all: BTreeSet<&'static str>,
+    /// The agent whose calls are listed.
     expanded: Option<Option<u64>>,
+    raw: Option<raw::Raw>,
+    /// The file could not be written.
+    unsaved: bool,
 }
+
+/// Picks a category out, or shows all again.
+pub(super) fn choose(s: &mut Screen, kind: &'static str) {
+    s.inspect.chosen = (s.inspect.chosen != Some(kind)).then_some(kind);
+}
+
+/// Tells which category the pointer is on. Those that lie side by side leave no gap, so nothing
+/// flickers on the way from one to the next.
+fn over(el: El, kind: &'static str) -> El {
+    el.on_hover_change(move |s: &mut Screen, inside: bool, _: &mut Tx| {
+        if inside {
+            s.inspect.over = Some(kind);
+        } else if s.inspect.over == Some(kind) {
+            s.inspect.over = None;
+        }
+    })
+}
+
 pub(super) fn visible(s: &Screen) -> bool {
     s.studio.panel == Some(Tab::Context) && s.inspect.slot.is_some() && s.inspect.slot == s.shell.shown()
 }
@@ -44,14 +87,6 @@ fn open(s: &mut Screen, slot: Slot, answer: Option<u64>, tx: &mut Tx) {
 
 fn tr(on: &Ground, en: &'static str, th: &'static str) -> &'static str {
     if on.lang.english() { en } else { th }
-}
-fn compact(n: u64) -> String {
-    match n {
-        0..1000 => n.to_string(),
-        1000..10000 => format!("{:.1}k", n as f64 / 1000.),
-        10000..1000000 => format!("{:.0}k", n as f64 / 1000.),
-        _ => format!("{:.2}M", n as f64 / 1e6),
-    }
 }
 fn model(s: &Sample) -> String {
     let effort = match s.effort.as_str() {
@@ -73,68 +108,6 @@ fn current(chat: &Chat) -> Option<&Sample> {
         .rev()
         .chain(chat.items.usage.values().rev().flat_map(|t| t.samples.iter().rev()))
         .find(|s| main(s))
-}
-
-#[derive(Default)]
-struct Totals {
-    input: u64,
-    output: u64,
-    cached: u64,
-    eligible: u64,
-    decode: u64,
-    generated: u64,
-    ms: u64,
-    calls: usize,
-    missing: usize,
-}
-impl Totals {
-    fn of<'a>(samples: impl Iterator<Item = &'a Sample>) -> Self {
-        let mut t = Self::default();
-        for s in samples {
-            t.calls += 1;
-            t.ms = t.ms.saturating_add(s.ms);
-            t.input = t.input.saturating_add(s.input.unwrap_or_default());
-            t.output = t.output.saturating_add(s.output.unwrap_or_default());
-            if s.input.is_none() || s.output.is_none() {
-                t.missing += 1;
-            }
-            if let (Some(n), Some(read)) = (s.input, s.cached) {
-                t.cached = t.cached.saturating_add(read.min(n));
-                t.eligible = t.eligible.saturating_add(n);
-            }
-            if let Some(output) = s.output
-                && s.decode_ms > 0
-            {
-                t.decode = t.decode.saturating_add(s.decode_ms);
-                t.generated = t.generated.saturating_add(output);
-            }
-        }
-        t
-    }
-    fn speed(&self) -> String {
-        if self.decode == 0 || self.generated == 0 {
-            "— tok/s".into()
-        } else {
-            format!("{:.1} tok/s", self.generated as f64 * 1000. / self.decode as f64)
-        }
-    }
-    fn tokens(&self) -> String {
-        let n = self.input.saturating_add(self.output);
-        if self.missing == 0 {
-            n.to_string()
-        } else if n > 0 {
-            format!("≥{n}")
-        } else {
-            "—".into()
-        }
-    }
-    fn cache(&self) -> String {
-        if self.eligible == 0 {
-            "—".into()
-        } else {
-            format!("{:.2}%", 100. * self.cached as f64 / self.eligible as f64)
-        }
-    }
 }
 
 /// How full the context is, as a ring.
@@ -165,14 +138,14 @@ pub(super) fn indicator(s: &Screen, on: &Ground, chat: &Chat, narrow: bool) -> O
         return None;
     }
     let slot = chat.slot;
-    let used = if matches!(chat.items.last(), Some(crate::chat::Item::ManualCompacted)) {
+    let used = if matches!(chat.items.last(), Some(Item::ManualCompacted)) {
         tr(on, "Compacted", "ย่อแล้ว").into()
     } else {
-        latest.and_then(|s| s.input).map(compact).unwrap_or_else(|| "—".into())
+        latest.and_then(|s| s.input).map(short).unwrap_or_else(|| "—".into())
     };
     let help = tr(on, "Context and token usage", "บริบทและการใช้โทเคน");
     let active = visible(s);
-    let compacted = matches!(chat.items.last(), Some(crate::chat::Item::ManualCompacted));
+    let compacted = matches!(chat.items.last(), Some(Item::ManualCompacted));
     let full = latest.and_then(|s| s.input).filter(|_| !compacted);
     let ring = meter(on, full, latest.and_then(|sample| s.shell.window(sample)));
     let button = row()
@@ -256,164 +229,8 @@ pub(super) fn footer(s: &Screen, on: &Ground, chat: &Chat, number: u64, answer: 
     line.child(told.group_opacity(seen(touch), 1.0))
 }
 
-fn raw_line(on: &Ground, s: &Sample, index: usize) -> El {
-    let label = match s.kind.as_str() {
-        "compaction" => tr(on, "Context summary", "สรุปบริบท"),
-        "approval" => tr(on, "Permission check", "ตรวจสิทธิ์"),
-        "warming" => tr(on, "Cache kept warm", "ต่ออายุ cache"),
-        "review" => tr(on, "Review", "ตรวจคำตอบ"),
-        _ if s.tools.is_empty() => tr(on, "Reply", "ตอบกลับ"),
-        _ => tr(on, "Tool request", "ขอใช้เครื่องมือ"),
-    };
-    let tools = s.tools.join(", ");
-    let show = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
-    let who = s.worker.map(|id| format!(" · #{id}")).unwrap_or_default();
-    let t = Totals::of(std::iter::once(s));
-    col()
-        .w_full()
-        .gap(3.)
-        .py(6.)
-        .child(lines(format!("{}  {label}{who}  {tools}", index + 1), on.ink).wrap_anywhere())
-        .child(
-            lines(
-                format!(
-                    "{} / {}  ·  {}  ·  {}",
-                    s.provider,
-                    model(s),
-                    on.lang.took(s.ms as f64 / 1000.),
-                    t.speed()
-                ),
-                on.mute,
-            )
-            .wrap_anywhere(),
-        )
-        .child(lines(
-            format!(
-                "↑ {}   ↓ {}   ·   Cache {}   ·   {} {}",
-                show(s.input),
-                show(s.output),
-                show(s.cached),
-                tr(on, "Thinking", "คิด"),
-                show(s.reasoning)
-            ),
-            on.mute,
-        ))
-}
-
-fn tool_names(samples: &[&Sample]) -> String {
-    let mut names = BTreeMap::new();
-    for name in samples.iter().flat_map(|s| &s.tools) {
-        *names.entry(name).or_insert(0usize) += 1;
-    }
-    names
-        .into_iter()
-        .map(|(name, n)| format!("{name} ×{n}"))
-        .collect::<Vec<_>>()
-        .join("  ·  ")
-}
-
-pub(super) fn worker(on: &Ground, chat: &Chat, id: u64) -> Option<El> {
-    let samples = if chat.works() || !chat.items.live.is_empty() {
-        &chat.items.live
-    } else {
-        &chat.items.usage.last_key_value()?.1.samples
-    };
-    let group = samples.iter().filter(|s| s.worker == Some(id)).collect::<Vec<_>>();
-    let first = group.first()?;
-    let t = Totals::of(group.iter().copied());
-    Some(
-        col()
-            .w_full()
-            .gap(4.)
-            .child(lines(format!("{} · {} tok · {}", model(first), t.tokens(), t.speed()), on.ink).wrap_anywhere())
-            .children((!tool_names(&group).is_empty()).then(|| lines(tool_names(&group), on.mute).wrap_anywhere())),
-    )
-}
-
-fn team(s: &Screen, on: &Ground, samples: &[Sample]) -> El {
-    let mut groups = BTreeMap::<Option<u64>, Vec<&Sample>>::new();
-    for sample in samples {
-        groups.entry(sample.worker).or_default().push(sample);
-    }
-    let total = Totals::of(samples.iter());
-    let header = if groups.keys().all(Option::is_none) {
-        tr(on, "Agent", "เอเจนต์")
-    } else if s.inspect.answer.is_some() {
-        tr(on, "Team · this turn", "ทีม · รอบนี้")
-    } else {
-        tr(on, "Team · latest turn", "ทีม · รอบล่าสุด")
-    };
-    let mut list = col().w_full().gap(6.).child(
-        row()
-            .w_full()
-            .items_center()
-            .child(strong(header, on.ink))
-            .child(el().grow(1.))
-            .child(
-                small(format!("{} tok  ·  {}", total.tokens(), total.speed()), on.ink).help(tr(
-                    on,
-                    "Output tokens per second of model generation, weighted by time",
-                    "โทเคนขาออกต่อวินาทีที่โมเดลสร้างคำตอบ ถ่วงน้ำหนักตามเวลา",
-                )),
-            ),
-    );
-    for (id, streams) in groups {
-        let first = streams[0];
-        let name = if let Some(id) = id {
-            let parent = first.parent.map(|p| format!("#{p} → ")).unwrap_or_default();
-            format!("L{}  {parent}#{id}  {}", first.depth, on.lang.text(&first.role))
-        } else {
-            tr(on, "Lead", "หัวหน้าทีม").into()
-        };
-        let t = Totals::of(streams.iter().copied());
-        let tools = tool_names(&streams);
-        let open = s.inspect.expanded == Some(id);
-        let label = format!(
-            "{} · {} · {} {}",
-            model(first),
-            on.lang.took(t.ms as f64 / 1000.),
-            t.calls,
-            tr(on, if t.calls == 1 { "call" } else { "calls" }, "ครั้ง")
-        );
-        let mut b = col()
-            .w_full()
-            .gap(4.)
-            .radius(8.)
-            .padding(9.)
-            .fill(on.field)
-            .role("button")
-            .expanded(open)
-            .focusable(true)
-            .hover_fill(on.touched(on.field))
-            .key(format!("usage-agent-{id:?}"))
-            .on_press(move |s: &mut Screen| s.inspect.expanded = (!open).then_some(id))
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(5.)
-                    .child(parts::icon(if open { &icons::UNFOLDED } else { &icons::FOLD }, on.mute))
-                    .child(strong(name, on.ink).grow(1.).w(0.).wrap())
-                    .child(small(format!("{} tok  ·  {}", t.tokens(), t.speed()), on.ink)),
-            )
-            .child(lines(label, on.mute).wrap_anywhere());
-        if !tools.is_empty() {
-            b = b.child(lines(tools, on.mute).wrap_anywhere())
-        }
-        if open {
-            b = b.children(streams.iter().enumerate().map(|(i, s)| raw_line(on, s, i)))
-        }
-        list = list.child(b);
-    }
-    list
-}
-
 pub(super) fn threshold(s: &Screen, on: &Ground, width: f32) -> El {
-    let current = s
-        .shell
-        .settings()
-        .compact_at
-        .unwrap_or(waja_protocol::Compose::DEFAULT_COMPACT_AT);
+    let current = s.shell.settings().compact_at.unwrap_or(Compose::DEFAULT_COMPACT_AT);
     let lang = on.lang;
     let step = |symbol: &'static str, label: &'static str, value: u8| {
         parts::button(on, Kind::Plain, symbol)
@@ -450,216 +267,387 @@ pub(super) fn threshold(s: &Screen, on: &Ground, width: f32) -> El {
         .child(step("+", "เพิ่มเกณฑ์การย่อบริบท", current.saturating_add(1)))
 }
 
+/// The tokens of the last request and the window of its model, how much of it that is, and how much of
+/// all input came from the cache.
+fn head(s: &Screen, on: &Ground, usage: &Usage, cache: &str, inner: f32) -> El {
+    let dot = || el().size(2., 2.).mx(7.).radius(1.).fill(on.faint);
+    let (tokens, limit) = (usage.tokens, usage.limit);
+    let part = limit.map(|limit| tokens as f64 * 100. / limit.max(1) as f64);
+    let full = match part {
+        _ if tokens == 0 => "—".into(),
+        Some(part) if part < 0.5 => "<1%".into(),
+        Some(part) => format!("{part:.0}%"),
+        None => format!("{} tok", short(tokens)),
+    };
+    let exact = match limit {
+        Some(limit) => format!("{} / {}", whole(tokens), whole(limit)),
+        None => whole(tokens),
+    };
+    let room = limit.map(|limit| {
+        if inner < 270. {
+            short(tokens)
+        } else {
+            format!("{} / {}", short(tokens), short(limit))
+        }
+    });
+    // under this there is no room for it beside the rest
+    let beside = inner >= 380.;
+    let caches = (cache != "—").then(|| cached(s, on, usage, cache, beside));
+    let (beside, below) = if beside { (caches, None) } else { (None, caches) };
+    let first = row()
+        .grow(1.)
+        .shrink()
+        .clip_x()
+        .items_center()
+        .child(meter(on, Some(tokens), limit))
+        .child(el().w(7.))
+        .child(text(full).font(look::FULL).color(on.ink))
+        .children(room.map(|room| {
+            row()
+                .key("room")
+                .items_center()
+                .child(dot())
+                .child(text(room).font(look::TOKENS).color(on.mute))
+        }))
+        .children(beside.map(|caches| row().key("caches").items_center().child(dot()).child(caches)))
+        .help(format!("{}: {exact}", tr(on, "Tokens", "โทเคน")));
+    let button = |key: &str, name: &'static str| {
+        row()
+            .key(key.to_string())
+            .role("button")
+            .label(name)
+            .focusable(true)
+            .h(24.)
+            .center()
+            .radius(4.)
+            .hover(on.hover())
+            .press(on.press())
+    };
+    let export = tr(on, "Export as JSON", "ส่งออกเป็น JSON");
+    col()
+        .w_full()
+        .gap(if below.is_some() { 6. } else { 8. })
+        .child(
+            row()
+                .w_full()
+                .gap(8.)
+                .items_center()
+                .child(first)
+                .child(
+                    button("usage-raw", "Raw")
+                        .px(7.)
+                        .help(tr(on, "Read the last request", "อ่านคำขอล่าสุด"))
+                        .on_press(|s: &mut Screen, tx: &mut Tx| raw::open(s, None, tx))
+                        .child(text("Raw").font(look::MICRO).color(on.faint)),
+                )
+                .child(
+                    button("usage-export", export)
+                        .w(24.)
+                        .help(export)
+                        .on_press(Screen::export_usage)
+                        .child(rune::icon(&icons::DOWNLOAD, 13.).color(on.icon_mute()).a11y_hidden()),
+                ),
+        )
+        .child(rail(s, on, usage))
+        .children(below)
+}
+
+/// How much of all input came from the cache. A press shows it request by request.
+fn cached(s: &Screen, on: &Ground, usage: &Usage, cache: &str, beside: bool) -> El {
+    let active = s.inspect.mode == time::Mode::Cache;
+    let name = format!("{} {cache}", tr(on, "Cache hit", "อ่านจากแคช"));
+    let count = usage.steps.len();
+    let help = if on.lang.english() {
+        let requests = if count == 1 { "request" } else { "requests" };
+        format!("Share of input tokens read from the cache ({count} {requests})")
+    } else {
+        format!("สัดส่วนโทเคนขาเข้าที่อ่านจากแคช ({count} คำขอ)")
+    };
+    row()
+        .key("usage-cache")
+        .role("button")
+        .label(name.clone())
+        .checked(active)
+        .focusable(true)
+        .h(22.)
+        .radius(4.)
+        .items_center()
+        .hover(on.hover())
+        .press(on.press())
+        .help(help)
+        .on_press(move |s: &mut Screen| {
+            s.inspect.mode = if active { time::Mode::Added } else { time::Mode::Cache };
+        })
+        .child(
+            text(name)
+                .font(if beside { look::TOKENS } else { look::MICRO })
+                .color(if active { on.ink } else { on.faint }),
+        )
+}
+
+/// The whole window as a thin line with what fills it, and a tick where the chat is summarized.
+fn rail(s: &Screen, on: &Ground, usage: &Usage) -> El {
+    let all = usage.limit.unwrap_or_default().max(usage.tokens).max(1);
+    let part = |tokens: u64| tokens as f32 / all as f32;
+    let (over, chosen) = (s.inspect.over, s.inspect.chosen);
+    let segment = |kind: &str, tokens: u64| {
+        let focus = usage.is(over.or(chosen), kind);
+        let dot = if kind == usage::REST {
+            on.third()
+        } else {
+            on.share(kind).dot
+        };
+        let colour = match (over, chosen) {
+            _ if focus => on.ink,
+            (Some(_), _) => dot.alpha(0.36),
+            (None, Some(_)) => dot.alpha(0.28),
+            (None, None) => dot.alpha(0.92),
+        };
+        el().grow(part(tokens)).w(0.).h(4.).radius(1.).fill(colour)
+    };
+    let buckets = usage.buckets.iter().map(|bucket| (bucket.category.kind, bucket.tokens));
+    let shown: Vec<_> = buckets
+        .chain([(usage::REST, usage.rest)])
+        .filter(|(_, tokens)| part(*tokens) >= 0.0025)
+        .collect();
+    let free = all.saturating_sub(shown.iter().map(|(_, tokens)| tokens).sum());
+    let trigger = usage.trigger.filter(|trigger| (1..all).contains(trigger));
+    let help = trigger.map(|trigger| {
+        if on.lang.english() {
+            format!("The tick is where the chat is summarized ({})", short(trigger))
+        } else {
+            format!("ขีดคือจุดที่จะย่อบริบทให้เอง ({})", short(trigger))
+        }
+    });
+    let line = el()
+        .w_full()
+        .h(8.)
+        .child(el().absolute(0., 2.).w_full().h(4.).radius(1.5).fill(on.second()))
+        .child(
+            row()
+                .absolute(0., 2.)
+                .w_full()
+                .h(4.)
+                .gap(1.)
+                .children(shown.into_iter().map(|(kind, tokens)| segment(kind, tokens)))
+                .children((free > 0).then(|| el().grow(part(free)).w(0.))),
+        )
+        .children(trigger.map(|trigger| {
+            row()
+                .absolute(0., 0.)
+                .w_full()
+                .h(8.)
+                .child(el().grow(part(trigger)).w(0.))
+                .child(el().w(1.5).h(8.).radius(0.75).fill(on.faint.alpha(0.85)))
+                .child(el().grow(1. - part(trigger)).w(0.))
+        }));
+    match help {
+        Some(help) => line.help(help),
+        None => line,
+    }
+}
+
+/// The tab of the page, the way back to the whole chat, and the button that makes the page larger.
+fn strip(s: &Screen, on: &Ground, slot: Slot, turn: bool, ring: El, width: f32) -> El {
+    let name = if turn {
+        tr(on, "This turn", "รอบนี้")
+    } else {
+        tr(on, "Context", "บริบท")
+    };
+    let close = on.lang.text("ปิดแผง");
+    let tab = row()
+        .h(28.)
+        .pl(8.)
+        .pr(4.)
+        .gap(6.)
+        .items_center()
+        .radius(look::radius::CONTROL)
+        .fill(on.pressed(on.paper))
+        .child(ring)
+        .child(text(name).font(look::medium(look::UI)).color(on.ink))
+        .child(
+            row()
+                .key("close-context")
+                .role("button")
+                .label(close)
+                .help(close)
+                .focusable(true)
+                .tab_always(true)
+                .size(20., 20.)
+                .center()
+                .radius(look::radius::SMALL)
+                .hover(on.hover())
+                .press(on.press())
+                .on_press(|s: &mut Screen| s.close_panel())
+                .child(rune::icon(&icons::CLOSE, 12.).color(on.icon_mute()).a11y_hidden()),
+        );
+    row()
+        .w_full()
+        .h(44.)
+        .px(10.)
+        .gap(6.)
+        .items_center()
+        .window_drag_only()
+        .child(tab)
+        .children(turn.then(|| {
+            parts::button(on, Kind::Plain, tr(on, "Session", "ทั้งแชท"))
+                .ghost()
+                .on_press(move |s: &mut Screen, tx: &mut Tx| open(s, slot, None, tx))
+                .build()
+        }))
+        .child(el().grow(1.))
+        .children((width >= 420. || s.studio.panes.full).then(|| super::panel::expand(s, on)))
+}
+
+/// All calls that the page is about: those of one turn, or of the whole chat.
+fn samples(chat: &Chat, answer: Option<u64>) -> Vec<&Sample> {
+    match answer.and_then(|number| chat.items.usage.get(&number)) {
+        Some(turn) => turn.samples.iter().collect(),
+        None => {
+            let turns = chat.items.usage.values().flat_map(|turn| &turn.samples);
+            turns.chain(&chat.items.live).collect()
+        }
+    }
+}
+
+impl Screen {
+    /// Closes the dialog with the last request. Whether it was open.
+    pub(super) fn close_raw(&mut self) -> bool {
+        self.inspect.raw.take().is_some()
+    }
+
+    /// Writes what the page is drawn from into a file that the user picks.
+    fn export_usage(&mut self, tx: &mut Tx) {
+        let Some(chat) = self.inspect.slot.and_then(|slot| self.shell.chat(slot)) else {
+            return;
+        };
+        let samples = samples(chat, self.inspect.answer);
+        let samples: Vec<_> = samples.into_iter().map(Sample::value).collect();
+        let context: Vec<_> = chat.items.context.iter().map(Share::value).collect();
+        let told = serde_json::json!({"chat": chat.id, "context": context, "samples": samples});
+        let told = format!("{told:#}\n");
+        let name = chat.id.as_deref().unwrap_or("chat");
+        let dialog = FileDialogOptions {
+            file_name: Some(format!("context-{name}.json")),
+            ..Default::default()
+        };
+        self.inspect.unsaved = false;
+        tx.save_file(dialog, move |s: &mut Screen, answer, _| {
+            let saved = match answer {
+                Ok(None) => return,
+                Ok(Some(path)) => s.host.as_ref().is_some_and(|host| host.save_text(&told, &path)),
+                Err(_) => false,
+            };
+            s.inspect.unsaved = !saved;
+        });
+    }
+}
+
 pub(super) fn pane(s: &Screen, on: &Ground, width: f32) -> El {
     let Some(chat) = s.shell.shown().and_then(|slot| s.shell.chat(slot)) else {
         return el();
     };
     let slot = chat.slot;
-    let selected = s.inspect.answer.and_then(|id| chat.items.usage.get(&id));
-    let recent = selected.or_else(|| chat.items.usage.last_key_value().map(|(_, v)| v));
-    let batch = if selected.is_none() && !chat.items.live.is_empty() {
-        &chat.items.live[..]
-    } else {
-        recent.map_or(&[][..], |t| t.samples.as_slice())
-    };
-    let all = || {
-        chat.items
-            .usage
-            .values()
-            .flat_map(|turn| &turn.samples)
-            .chain(&chat.items.live)
-    };
-    let session = Totals::of(all());
-    let history: Vec<_> = if selected.is_some() {
-        batch.iter().filter(|s| main(s)).collect()
-    } else {
-        all().filter(|s| main(s)).collect()
-    };
-    let t = Totals::of(history.iter().copied());
-    let name = if selected.is_some() {
-        tr(on, "This turn", "รอบนี้")
-    } else {
-        tr(on, "Context", "บริบท")
-    };
-    let raw = s.inspect.raw;
-    let top = row()
-        .w_full()
-        .items_center()
-        .h(52.)
-        .gap(6.)
-        .window_drag_only()
-        .child(
-            row()
-                .items_center()
-                .gap(7.)
-                .fill(on.button)
-                .radius(7.)
-                .px(10.)
-                .h(28.)
-                .child(parts::icon(&icons::METER, on.mute))
-                .child(strong(name, on.ink)),
-        )
-        .children(selected.map(|_| {
-            parts::button(on, Kind::Plain, tr(on, "Session", "ทั้งแชท"))
-                .small()
-                .on_press(move |s: &mut Screen, tx: &mut Tx| open(s, slot, None, tx))
-                .build()
-        }))
-        .child(el().grow(1.))
-        .child(
-            parts::button(on, Kind::Plain, if raw { tr(on, "Chart", "กราฟ") } else { "Raw" })
-                .small()
-                .on_press(|s: &mut Screen| s.inspect.raw = !s.inspect.raw)
-                .build()
-                .key("usage-raw"),
-        )
-        .children((width >= 420. || s.studio.panes.full).then(|| super::panel::expand(s, on)))
-        .child(
-            parts::button(on, Kind::Plain, on.lang.text("ปิดแผง"))
-                .small()
-                .round(&icons::CLOSE)
-                .on_press(|s: &mut Screen| s.close_panel())
-                .build()
-                .key("close-context"),
-        );
+    let turn = s.inspect.answer.filter(|number| chat.items.usage.contains_key(number));
+    let side = if width < 380. { 14. } else { 20. };
+    let inner = (width - 2. * side).max(210.);
+    let all = samples(chat, turn);
+    let history: Vec<&Sample> = all.iter().copied().filter(|sample| main(sample)).collect();
+    let limit = history.last().and_then(|last| s.shell.window(last));
+    let percent = s.shell.settings().compact_at.unwrap_or(Compose::DEFAULT_COMPACT_AT);
+    // of a turn before the last one only its own numbers are known
+    let shares = turn.is_none().then_some(chat.items.context.as_slice());
+    let usage = Usage::of(&history, shares, limit, percent);
+    let word = |says: &'static str| text(says).font(look::MICRO).color(on.faint).wrap().w_full();
     let mut body = col()
-        .key(format!("usage-list-{slot}-{:?}-{raw}", s.inspect.answer))
+        .key(format!("usage-list-{slot}-{turn:?}"))
         .w_full()
         .grow(1.)
         .min_h(0.)
-        .gap(14.)
-        .pt(12.)
-        .pr(4.)
-        .pb(24.)
+        .gap(9.)
+        .px(side)
+        .pt(14.)
+        .pb(18.)
         .scroll(ScrollSpec::default());
-    if selected.is_none() {
-        body = body.child(threshold(s, on, width - 46.));
-    }
-    let has_team = batch.iter().any(|m| m.worker.is_some());
-    if !raw && has_team {
-        body = body.child(team(s, on, batch));
-    }
-    if let Some(latest) = history.last() {
-        if selected.is_none() && matches!(chat.items.last(), Some(crate::chat::Item::ManualCompacted)) {
-            body = body.child(
-                small(
-                    tr(
-                        on,
-                        "Usage before compaction. Updates on the next reply.",
-                        "ยอดก่อนย่อบริบท จะอัปเดตเมื่อได้รับคำตอบถัดไป",
-                    ),
-                    on.mute,
-                )
-                .wrap(),
-            );
+    if let Some(usage) = &usage {
+        let cache = Totals::of(history.iter().copied()).cache();
+        body = body.child(head(s, on, usage, &cache, inner));
+        if s.inspect.unsaved {
+            let says = tr(on, "Could not save the file.", "บันทึกไฟล์ไม่ได้");
+            body = body.child(text(says).font(look::MICRO).color(on.bad).wrap().w_full());
         }
-        let limit = s.shell.window(latest);
-        let heading = match (latest.input, limit) {
-            (Some(n), Some(max)) if n > 0 && (n as f64 * 200.) < max as f64 => {
-                format!("<1%  ·  {} / {}", compact(n), compact(max))
-            }
-            (Some(n), Some(max)) => format!(
-                "{:.0}%  ·  {} / {}",
-                n as f64 * 100. / max as f64,
-                compact(n),
-                compact(max)
-            ),
-            (Some(n), None) => format!("{} tok", compact(n)),
-            _ => "— tok".into(),
-        };
+        if turn.is_none() && matches!(chat.items.last(), Some(Item::ManualCompacted)) {
+            body = body.child(word(tr(
+                on,
+                "Usage before compaction. Updates on the next reply.",
+                "ยอดก่อนย่อบริบท จะอัปเดตเมื่อได้รับคำตอบถัดไป",
+            )));
+        }
+        if !usage.buckets.is_empty() {
+            body = body.child(map::map(s, on, usage, inner));
+        }
+        if let Some(drift) = usage.drift {
+            let says = if on.lang.english() {
+                format!("The parts were estimated {drift}% too high and are scaled to what the provider counted.")
+            } else {
+                format!("ค่าประมาณของแต่ละส่วนสูงไป {drift}% จึงปรับลงให้ตรงกับยอดที่ผู้ให้บริการนับ")
+            };
+            body = body.child(text(says).font(look::MICRO).color(on.faint).wrap().w_full());
+        }
+        if !usage.steps.is_empty() {
+            body = body.child(time::over_time(s, on, usage, inner));
+        }
+        body = body.children(ledger::sections(s, on, usage, inner));
+    } else {
         body = body.child(
-            row()
+            col()
                 .w_full()
+                .px(16.)
+                .py(32.)
+                .gap(4.)
                 .items_center()
-                .gap(8.)
-                .child(meter(on, latest.input, limit))
-                .child(text(heading).font(look::strong(look::TEXT)).color(on.ink))
-                .child(
-                    small(format!("{} {}", tr(on, "Cache hit", "อ่านจากแคช"), t.cache()), on.mute)
-                        .wrap()
-                        .shrink(),
-                ),
+                .radius(6.)
+                .border(0.5, on.border())
+                .child(strong(tr(on, "No context yet", "ยังไม่มีบริบท"), on.ink))
+                .child(word(tr(
+                    on,
+                    "The first answer shows what fills the window.",
+                    "คำตอบแรกจะบอกว่ามีอะไรอยู่ในบริบทบ้าง",
+                ))),
         );
-        if !raw {
-            body = body.child(chart::charts(s, on, &history, latest, limit, width - 46.))
-        }
     }
-    let scope = if selected.is_some() {
+    let sum = Totals::of(all.iter().copied());
+    let name = if turn.is_some() {
         tr(on, "Turn total", "รวมรอบนี้")
     } else {
         tr(on, "Session total", "รวมทั้งแชท")
     };
-    let sum = if selected.is_some() {
-        Totals::of(batch.iter())
+    body = body.child(ledger::part(
+        on,
+        name,
+        format!("{} tok", sum.tokens()),
+        calls::sums(on, &sum),
+    ));
+    // the agents of the turn that is shown, or of the last one
+    let latest = if turn.is_none() && !chat.items.live.is_empty() {
+        Some(&chat.items.live)
     } else {
-        session
-    };
-    body = body
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .child(strong(scope, on.ink))
-                .child(el().grow(1.))
-                .child(small(format!("{} tok", sum.tokens()), on.ink)),
-        )
-        .child(lines(
-            format!(
-                "{} {}    ·    {} {}    ·    {} {}",
-                tr(on, "Input", "ขาเข้า"),
-                sum.input,
-                tr(on, "Output", "ขาออก"),
-                sum.output,
-                tr(on, "Calls", "จำนวนครั้ง"),
-                sum.calls
-            ),
-            on.mute,
-        ));
-    if sum.missing > 0 {
-        body = body.child(lines(
-            tr(on, "Some calls have no token counts.", "บางคำขอไม่มีข้อมูลจำนวนโทเคน"),
-            on.mute,
-        ))
-    }
-    if raw {
-        let data = if selected.is_some() {
-            batch.iter().collect::<Vec<_>>()
-        } else {
-            all().collect()
+        let turns = &chat.items.usage;
+        let found = match turn {
+            Some(number) => turns.get(&number),
+            None => turns.last_key_value().map(|(_, turn)| turn),
         };
-        let json = format!(
-            "[{}]",
-            data.iter().map(|v| v.value().to_string()).collect::<Vec<_>>().join(",")
-        );
-        body = body
-            .child(
-                parts::button(on, Kind::Plain, tr(on, "Copy JSON", "คัดลอก JSON"))
-                    .small()
-                    .icon(&icons::COPY)
-                    .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::CopyText(json.clone()), tx))
-                    .build(),
-            )
-            .children(data.into_iter().enumerate().rev().map(|(i, m)| raw_line(on, m, i)));
-    } else if !has_team && !batch.is_empty() {
-        body = body
-            .child(small(
-                if selected.is_some() {
-                    tr(on, "This turn", "รอบนี้")
-                } else {
-                    tr(on, "Latest turn", "รอบล่าสุด")
-                },
-                on.mute,
-            ))
-            .child(team(s, on, batch));
+        found.map(|turn| &turn.samples)
+    };
+    if let Some(latest) = latest.filter(|latest| !latest.is_empty()) {
+        body = body.child(calls::team(s, on, latest));
     }
+    let tokens = usage.as_ref().map(|usage| usage.tokens);
+    let ring = meter(on, tokens, limit);
     col()
         .w(width)
         .h_full()
-        .border(1., on.line)
-        .radius(13.)
-        .px(16.)
-        .fill(on.paper)
-        .child(top)
-        .child(el().w_full().h(1.).fill(on.line))
+        .child(strip(s, on, slot, turn.is_some(), ring, width))
+        .child(el().w_full().h(0.5).fill(on.border()))
         .child(body.scroll_bar_styled(on.bar()))
 }

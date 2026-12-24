@@ -131,6 +131,18 @@ pub const PATH: TextStyle = UI.lh(19.5);
 pub const CHANGE: TextStyle = TextStyle::new(13.0, MEDIUM).lh(19.5).tracking(-0.04);
 pub const COUNTS: TextStyle = TextStyle::new(14.0, 400.0).mono().lh(21.0);
 
+/// The page of what fills the context: how full it is, the head of a part, a number beside a name, one
+/// below a chart, and those on a tile.
+pub const FULL: TextStyle = TextStyle::new(16.0, MEDIUM).lh(20.0).tracking(-0.04).features(TABULAR);
+pub const PART: TextStyle = TextStyle::new(12.0, PLAIN).lh(16.0).tracking(-0.02);
+pub const TOKENS: TextStyle = UI.features(TABULAR);
+pub const MICRO: TextStyle = TextStyle::new(11.0, PLAIN).lh(14.0).tracking(0.02).features(TABULAR);
+pub const TILE: TextStyle = TextStyle::new(11.0, MEDIUM).lh(14.0).tracking(-0.02);
+pub const TILE_SHARE: TextStyle = TextStyle::new(14.0, MEDIUM).lh(16.0).tracking(-0.03).features(TABULAR);
+/// The text of a piece of a request.
+pub const RAW: TextStyle = TextStyle::new(12.0, PLAIN).mono().lh(20.0);
+const TABULAR: &str = "\"tnum\"";
+
 /// Of what is read in more than one line.
 pub const SIZES: &[(&str, TextStyle)] = &[
     ("title", TITLE),
@@ -188,6 +200,39 @@ pub(crate) fn over(ground: Color, top: Color, part: f32) -> Color {
         b: mix(ground.b, top.b),
         a: 1.0,
     }
+}
+
+/// The colour of a part of a request, that of its icon, and the ground of its tile.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Tint {
+    pub dot: Color,
+    pub icon: Color,
+    pub fill: Color,
+}
+
+/// How far two opaque colours stand out from each other, as WCAG 2 counts it.
+fn contrast(a: Color, b: Color) -> f32 {
+    let light = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `front` as far `toward` another colour as it takes to stand out from `back` by `least`.
+fn readable(front: Color, back: Color, toward: Color, least: f32) -> Color {
+    if contrast(front, back) >= least {
+        return front;
+    }
+    let (mut low, mut high, mut best) = (0.0, 1.0, toward);
+    for _ in 0..10 {
+        let part = (low + high) / 2.0;
+        let mixed = over(front, toward, part);
+        if contrast(mixed, back) >= least {
+            (best, high) = (mixed, part);
+        } else {
+            low = part;
+        }
+    }
+    best
 }
 
 /// How a line is drawn that came to a file or went from it.
@@ -428,6 +473,72 @@ impl Ground {
     /// The second layer over the paper: a bubble, the number on a folded group.
     pub(crate) fn second(&self) -> Color {
         self.either(0xf2f2f2, 0x2e2e2e)
+    }
+
+    /// The third layer over the paper: the part of a bar that is not full.
+    pub(crate) fn third(&self) -> Color {
+        self.either(0xeeeeee, 0x3a3a3a)
+    }
+
+    /// The colours of one part of a request, by the name of its category.
+    ///
+    /// The colours and how they are mixed are those of the context tab of opencode's desktop app (MIT,
+    /// Copyright (c) 2026 Anomaly).
+    pub(crate) fn share(&self, kind: &str) -> Tint {
+        const ORANGE: u32 = 0xee7330;
+        let dark = self.kit.dark;
+        let paper = self.base();
+        let (first, second) = (self.first(), self.second());
+        let ink = self.either(LIGHT.ink, DARK.ink);
+        let mute = self.either(LIGHT.mute, DARK.mute);
+        let faint = self.either(LIGHT.faint, DARK.faint);
+        let lift = if dark { ink } else { Color::srgb(LIGHT.ink) };
+        let ground = if dark { over(first, second, 0.45) } else { first };
+        // a colour, how far it is lifted, and how much of it the ground of a tile takes
+        let tone = |seed: Color, up: f32, wash: f32| {
+            let (up, wash) = if dark { (up, wash) } else { (up * 0.25, wash * 0.7) };
+            let dot = over(seed, lift, up);
+            (dot, over(ground, dot, wash))
+        };
+        let info = self.partial();
+        let cyan = Color::srgb(0x0096b8);
+        let (dot, fill) = match kind {
+            "shell" => tone(self.either(LIGHT.good, DARK.good), 0.1, 0.13),
+            "team" => tone(Color::srgb(0x623be2), 0.42, 0.14),
+            "code" => tone(over(mute, info, 0.35), 0.12, 0.11),
+            "files" => tone(info, 0.12, 0.13),
+            "tools" => tone(cyan, 0.4, 0.14),
+            "skills" => tone(Color::srgb(0xe4429e), 0.42, 0.15),
+            "rules_global" => tone(Color::srgb(ORANGE), 0.38, 0.15),
+            "rules" => tone(Color::srgb(0xe7af36), 0.34, 0.14),
+            "catalog" => tone(Color::srgb(0x3250df), 0.4, 0.13),
+            "media" => tone(Color::srgb(ORANGE), 0.28, 0.12),
+            "summary" => tone(over(mute, cyan, 0.22), 0.2, 0.1),
+            "notices" => tone(over(faint, mute, 0.5), 0.15, 0.08),
+            "messages" => (over(ink, mute, 0.35), over(second, ink, if dark { 0.08 } else { 0.06 })),
+            "thinking" => {
+                let warning = self.warning();
+                (
+                    over(warning, lift, if dark { 0.25 } else { 0.1 }),
+                    over(first, warning, if dark { 0.12 } else { 0.09 }),
+                )
+            }
+            "system" => (faint, second),
+            _ => (faint, over(paper, first, if dark { 0.85 } else { 0.65 })),
+        };
+        // the light on a tile lies behind its icon
+        let behind = if dark { over(fill, Color::WHITE, 0.06) } else { fill };
+        let least = match kind {
+            "messages" => 6.8,
+            "summary" => 6.0,
+            "system" | "notices" => 5.8,
+            _ => 6.4,
+        };
+        Tint {
+            dot,
+            icon: readable(dot, behind, lift, least),
+            fill,
+        }
     }
 
     /// Tells Rune how to draw what it draws by itself. A view calls it before anything else: words
@@ -1083,5 +1194,42 @@ impl Looks {
     }
     pub fn of(&self, dark: bool) -> &Look {
         if dark { &self.dark } else { &self.light }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_part_of_a_request_has_a_colour_of_its_own_and_an_icon_that_is_seen() {
+        let kinds = [
+            "thinking",
+            "summary",
+            "shell",
+            "team",
+            "code",
+            "files",
+            "tools",
+            "media",
+            "messages",
+            "notices",
+            "skills",
+            "catalog",
+            "rules",
+            "rules_global",
+            "system",
+        ];
+        for dark in [false, true] {
+            let look = theme(dark);
+            let tints = kinds.map(|kind| (kind, look.window.share(kind)));
+            for (n, (kind, tint)) in tints.iter().enumerate() {
+                // the light on a tile takes a little of it away
+                assert!(contrast(tint.icon, tint.fill) >= 5.7, "{kind}, dark: {dark}");
+                for (other, same) in &tints[n + 1..] {
+                    assert_ne!(tint.dot, same.dot, "{kind} and {other}, dark: {dark}");
+                }
+            }
+        }
     }
 }

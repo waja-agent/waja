@@ -190,6 +190,10 @@ pub trait Host: Any {
     fn image_preview(&self, path: &str, root: Option<&str>) -> Option<rune::Image> {
         self.thumbnail(path, root)
     }
+    /// Writes a text into the file that the user picked. Whether that went well.
+    fn save_text(&self, _text: &str, _dest: &std::path::Path) -> bool {
+        false
+    }
     fn follow_up(&mut self, _slot: Slot, _number: u64, _cwd: &str, _user: &str, _answer: &str) -> bool {
         false
     }
@@ -366,6 +370,10 @@ pub const SCENES: &[Scene] = &[
     ("window-compacting", scenes::compacting),
     ("window-compacted", scenes::compacted),
     ("window-context", scenes::context),
+    ("window-context-360", scenes::context),
+    ("window-context-part", scenes::context_part),
+    ("window-context-raw", scenes::context_raw),
+    ("window-context-raw-360", scenes::context_raw),
     ("window-log", |s| scenes::timeline(s, true, true)),
     ("window-asks", scenes::asks),
     ("window-asks-secret", scenes::asks_secret),
@@ -1003,6 +1011,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     sure::menu(s, on, &mut over);
     super::updates::dialog(s, on, &mut over);
     sure::dialog(s, on, &mut over);
+    super::context::raw::dialog(s, on, cx.window_size(), &mut over);
     super::image_preview::dialog(s, on, cx.window_size(), cx.is_reduced_motion(), &mut over);
     let all = still::hears::<Screen>(all);
     still::hears_keys::<Screen>(col().w_full().h_full().child(all).children(over))
@@ -1030,6 +1039,9 @@ pub fn poll(s: &mut Screen, now: f64, tx: &mut Tx) -> bool {
 
 /// The keys that nothing in the window has taken.
 fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if event.key == rune::Key::Escape && s.close_raw() {
+        return true;
+    }
     if event.key == rune::Key::Escape && s.image_preview.take().is_some() {
         s.back_to_field(tx);
         return true;

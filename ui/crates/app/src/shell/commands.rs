@@ -74,6 +74,9 @@ pub(super) enum Question {
     Models,
     Past(Slot),
     Folder(Slot),
+    /// What the last request of a chat held, and the text of one piece of it.
+    Request(Slot),
+    Piece(Slot, u64),
 }
 
 /// The commands whose answer is still to come, by their numbers.
@@ -221,6 +224,15 @@ impl Shell {
                     cwd = chat.cwd.clone();
                 }
                 "folder".into()
+            }
+            Question::Request(slot) | Question::Piece(slot, _) => {
+                let Some(id) = self.chat(slot).and_then(|chat| chat.id.as_ref()) else {
+                    return;
+                };
+                match question {
+                    Question::Piece(_, at) => format!("context {id} {at}"),
+                    _ => format!("context {id}"),
+                }
             }
         };
         self.calls.ask(question, what, cwd, way);
@@ -459,6 +471,16 @@ impl Shell {
                     chat.remember(told, way);
                 }
             }
+            (Question::Request(slot), Query::Context(_, pieces)) => {
+                if let Some(chat) = self.chat_mut(slot) {
+                    chat.request.told(Ok(pieces));
+                }
+            }
+            (Question::Piece(slot, at), Query::Piece(piece)) => {
+                if let Some(chat) = self.chat_mut(slot) {
+                    chat.request.told_text(at, Ok(piece));
+                }
+            }
             (Question::Folder(slot), Query::Folder(folders)) => {
                 if let Some(chat) = self.chat_mut(slot) {
                     chat.folders = folders;
@@ -479,6 +501,16 @@ impl Shell {
             Question::Folder(slot) => {
                 if let Some(chat) = self.chat_mut(slot) {
                     chat.note = Some(why);
+                }
+            }
+            Question::Request(slot) => {
+                if let Some(chat) = self.chat_mut(slot) {
+                    chat.request.told(Err(why));
+                }
+            }
+            Question::Piece(slot, at) => {
+                if let Some(chat) = self.chat_mut(slot) {
+                    chat.request.told_text(at, Err(why));
                 }
             }
             _ => {

@@ -5,6 +5,8 @@
 //! neither a step that runs nor a question outlives its program here, and none can be taken for one
 //! of the next.
 
+use std::collections::BTreeMap;
+
 use waja_protocol::{self as protocol, Allow, FolderItem, FromWaja, StepState, ToWaja, Transcript, Why};
 
 use crate::event::Way;
@@ -124,6 +126,8 @@ pub struct Chat {
     /// The messages of the user that the program was not given yet, and `continue`, in their order.
     waiting: Vec<Pending>,
     past: Past,
+    /// The pieces of the last request, once they were asked for.
+    pub request: Request,
     /// The number the app gave next when its last program was gone. What was asked before knows this
     /// chat with a program of ours.
     gone: u64,
@@ -188,6 +192,36 @@ pub(crate) struct Gone {
     pub past: bool,
 }
 
+/// The last request of a chat, piece by piece, as far as `waja` was asked for it.
+#[derive(Debug, Default)]
+pub struct Request {
+    /// The pieces in the order in which they were sent, or why there are none.
+    pub pieces: Option<Result<Vec<protocol::Piece>, String>>,
+    /// The texts of some of them by their places.
+    pub texts: BTreeMap<u64, Result<protocol::PieceText, String>>,
+    /// Another request went out since then.
+    pub old: bool,
+}
+
+impl Request {
+    /// How many texts are kept. One may be as long as a file.
+    const KEPT: usize = 8;
+
+    pub(crate) fn told(&mut self, pieces: Result<Vec<protocol::Piece>, String>) {
+        *self = Self {
+            pieces: Some(pieces),
+            ..Self::default()
+        };
+    }
+
+    pub(crate) fn told_text(&mut self, at: u64, text: Result<protocol::PieceText, String>) {
+        if self.texts.len() >= Self::KEPT {
+            self.texts.clear();
+        }
+        self.texts.insert(at, text);
+    }
+}
+
 impl Chat {
     /// A chat that begins with its first message.
     pub(crate) fn new(slot: Slot, from: From, cwd: String, now: f64) -> Chat {
@@ -224,6 +258,7 @@ impl Chat {
             undoes: None,
             waiting: vec![],
             past: Past::new(true),
+            request: Request::default(),
             gone: 0,
         }
     }
@@ -922,6 +957,10 @@ impl Chat {
                         return false;
                     }
                 }
+                if let Some(held) = usage.get("context") {
+                    self.items.context = waja_protocol::Share::list(held);
+                    self.request.old = true;
+                }
                 self.answers(way.now);
                 self.items.count();
             }
@@ -1222,6 +1261,8 @@ impl Chat {
             let waiting: Vec<u64> = waiting.collect();
             self.items.replace(told.items, &waiting, way);
             self.items.undone = told.undone;
+            self.items.context = told.context;
+            self.request = Request::default();
         }
         self.named(told.title, told.cwd);
     }

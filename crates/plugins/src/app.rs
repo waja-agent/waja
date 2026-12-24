@@ -4,12 +4,15 @@
 //! and `key` change one thing and answer `ok` once it is on disk. An error changed nothing, but for
 //! the one that says that a chat is deleted and that something of its folder could not be removed.
 
+use std::path::Path;
+
 use futures_util::future::LocalBoxFuture;
 use serde_json::Value;
 use waja_core::commands::{self, Command};
 use waja_core::config::{self, Settings};
 use waja_core::hooks::{Plugin, Setup};
 use waja_core::{App, paths, ui};
+use waja_ext::agent::sent::{self, Stored};
 use waja_ext::{agent, background, chat, llm, model, session, tools};
 use waja_protocol::{ChatItem, FolderItem, Item, KeyState, ProviderItem, Query, StepState, Transcript, encode_query};
 use waja_util::{Error, Result};
@@ -23,7 +26,7 @@ mod title;
 
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
-const USAGE: &str = "It is query chats | chat <id> | models | providers | setup | folder";
+const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder";
 const CHAT_USAGE: &str = "It is chat rename <id> [name], chat move <id>, or chat delete <id>";
 const KEY_USAGE: &str = "It is key set <provider>, with the key on piped input";
 /// The most characters of the title that a chat takes from its last input.
@@ -38,7 +41,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "query",
-            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | models | providers | setup | folder",
+            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder",
             run: query_command,
             aliases: &[],
             options: &[
@@ -91,6 +94,12 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["title"] if !input_taken(app) && !app.stdin().is_tty() => return title::propose(app).await,
             ["chats"] => Query::Chats(chats(app)),
             ["chat", id] => Query::Chat(transcript(app, id)?),
+            ["context", id] => context(app, id, None)?,
+            ["context", id, place] => match place.parse() {
+                Ok(place) => context(app, id, Some(place))?,
+                Err(_) => return Err(wrong("The place of a piece is a number")),
+            },
+            ["context"] => return Err(wrong("query context needs the id of a chat")),
             ["models"] => Query::Models(models(app).await?, llm::model_windows(app)),
             ["providers"] => Query::Providers(providers(app)?),
             ["setup"] => Query::Setup(setup_of(app)?),
@@ -184,13 +193,36 @@ fn transcript(app: &App, id: &str) -> Result<Transcript> {
         .find(|listed| listed.id == id)
         .map(|listed| listed.last)
         .unwrap_or_default();
+    let file = chat::folder(app, id)?.join("messages.jsonl");
+    let (all, _) = agent::stored(&file, id)?;
+    let request = Stored::read(&file, &all);
     Ok(Transcript {
         id: id.to_string(),
         title: title(&meta, &last),
         cwd: text(&meta, "cwd"),
-        items: items(app, id, meta.get("work_times"))?,
+        items: items(app, &file, &all, meta.get("work_times"))?,
         undone: tools::undone(app, id),
+        context: request.map_or_else(Vec::new, |request| sent::shares(&request.sent(app.home()).parts())),
     })
+}
+
+/// What the last request of a chat held: its pieces, or the text of the one at a place.
+fn context(app: &App, id: &str, place: Option<usize>) -> Result<Query> {
+    chat::stored(app, id)?;
+    let file = chat::folder(app, id)?.join("messages.jsonl");
+    let (all, _) = agent::stored(&file, id)?;
+    let request = Stored::read(&file, &all);
+    let request = request.as_ref().map(|request| request.sent(app.home()));
+    let parts = request.map_or_else(Vec::new, |request| request.parts());
+    match place {
+        None => Ok(Query::Context(
+            id.to_string(),
+            parts.into_iter().map(|part| part.piece).collect(),
+        )),
+        Some(place) => sent::text(&parts, place)
+            .map(Query::Piece)
+            .ok_or_else(|| Error::Runtime(format!("The last request of chat {id} has no piece {place}"))),
+    }
 }
 
 fn role(message: &Settings) -> &str {
@@ -199,11 +231,9 @@ fn role(message: &Settings) -> &str {
 
 /// What a chat said, read without its lock. A result stands with the call of the reply directly
 /// before it: ids repeat in a chat, and in a reply.
-fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
-    let file = chat::folder(app, id)?.join("messages.jsonl");
-    let (all, _) = agent::stored(&file, id)?;
-    let mut recorded = agent::recorded(&file, &all);
-    let mut marks = agent::compaction::markers(&file, &all).into_iter().peekable();
+fn items(app: &App, file: &Path, all: &[Settings], times: Option<&Value>) -> Result<Vec<Item>> {
+    let mut recorded = agent::recorded(file, all);
+    let mut marks = agent::compaction::markers(file, all).into_iter().peekable();
     let mut found = Vec::new();
     let mut at = 0;
     while at < all.len() {

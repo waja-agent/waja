@@ -13,7 +13,7 @@
 {"asked":{"id":1,"allow":"once"}}
 {"step":{"id":2,"state":"ok","took":4.065632875,"output":"[no output]"}}
 {"read":{"id":2}}
-{"usage":{"prompt_tokens":930,"completion_tokens":18,"total_tokens":948}}
+{"usage":{"prompt_tokens":930,"completion_tokens":18,"total_tokens":948,"context":[{"kind":"shell","tokens":310,"count":1,"items":[{"label":"ls -t","tokens":310,"at":4}]}]}}
 {"step":{"id":3,"state":"running","tool":"terminal","text":"cat missing.txt"}}
 {"step":{"id":3,"state":"failed","took":0.057536417,"output":"cat: missing.txt: No such file or directory\n[exit code 1]"}}
 {"usage":{"prompt_tokens":984,"completion_tokens":17,"total_tokens":1001}}

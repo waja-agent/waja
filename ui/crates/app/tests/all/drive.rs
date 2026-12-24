@@ -310,6 +310,7 @@ pub fn kept(id: &str, lines: &[&str]) -> String {
         cwd: FOLDER.into(),
         items: lines.iter().map(piece).collect(),
         undone: Default::default(),
+        context: vec![],
     }))
 }
 

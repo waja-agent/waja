@@ -641,6 +641,9 @@ impl Host for Glass {
     fn save_image(&self, path: &str, root: Option<&str>, dest: &std::path::Path) -> bool {
         media::save_image(path, root, dest).is_ok()
     }
+    fn save_text(&self, text: &str, dest: &std::path::Path) -> bool {
+        std::fs::write(dest, text).is_ok()
+    }
     fn image_preview(&self, path: &str, root: Option<&str>) -> Option<rune::Image> {
         let path = media::file(path, root, true)?;
         Some(self.images.file_scaled(path, 1200., 2.))

@@ -903,6 +903,7 @@ fn work_that_was_broken_off_can_be_gone_on_with_after_a_start() {
             cwd: FOLDER.into(),
             items: items.clone(),
             undone: Default::default(),
+            context: vec![],
         }));
         d.answer(call(&asked, "query chat a1"), Ok(&told));
         assert_eq!(d.chat(slot).broken, broken, "{items:?}");

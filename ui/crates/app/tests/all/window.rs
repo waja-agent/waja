@@ -89,6 +89,12 @@ impl Host for Fake {
             .push(format!("copy {path} to {}", dest.display()));
         true
     }
+    fn save_text(&self, text: &str, dest: &std::path::Path) -> bool {
+        self.replies
+            .borrow_mut()
+            .push(format!("write {} {text}", dest.display()));
+        true
+    }
     fn bookmarks(&mut self, source: &str, _thai: bool) {
         self.replies.borrow_mut().push(format!("bookmarks {source}"));
     }
@@ -4275,6 +4281,7 @@ fn a_thought_tells_how_long_it_took() {
             said("fourth"),
         ],
         undone: Default::default(),
+        context: vec![],
     }));
     w.act(Action::Pick { chat: "a1".into() });
     let effects = w.did();
@@ -5649,7 +5656,7 @@ fn usage_context_counts_children_checks_and_lead_once_and_copies_only_the_answer
     for text in [
         "ทีม · รอบล่าสุด",
         "#1 → #2",
-        "1370 tok",
+        "1,370 tok",
         "170 tok",
         "terminal ×1",
         "50.0 tok/s",
@@ -5658,7 +5665,9 @@ fn usage_context_counts_children_checks_and_lead_once_and_copies_only_the_answer
     ] {
         assert!(w.says_it(text), "missing {text} {:?}", w.texts());
     }
-    w.button("Raw");
+    assert!(!w.says_it("ตรวจคำตอบ"));
+    let agent = w.activity_button("usage-agent-Some(2)");
+    w.button(&agent);
     assert!(w.says_it("ตรวจคำตอบ"));
     assert!(w.says_it("ขอใช้เครื่องมือ"));
     w.button("ปิดแผง");
@@ -5689,6 +5698,144 @@ fn usage_context_replays_separate_answers_without_extrapolating_missing_counters
     assert!(w.says_it("140 tok"));
     w.button("ทั้งแชท");
     assert!(w.says_it("≥140 tok"));
+}
+
+const LAST_REQUEST: &str = r#"{"usage":{
+    "waja":{"provider":"litellm","model":"agilis-1","kind":"chat","input":20000,"output":10,"ms":900,"decode_ms":500,"cached":15000,
+        "parts":{"shell":12000,"system":4000,"messages":2000}},
+    "context":[
+        {"kind":"shell","tokens":12000,"count":14,"items":[
+            {"label":"cargo test","tokens":3000,"at":4},
+            {"label":"ls -la","tokens":2000,"at":6},
+            {"label":"c3","tokens":900,"at":7},
+            {"label":"c4","tokens":800,"at":8},
+            {"label":"c5","tokens":700,"at":9},
+            {"label":"c6","tokens":600,"at":10},
+            {"label":"c7","tokens":500,"at":11},
+            {"label":"c8","tokens":400,"at":12},
+            {"label":"c9","tokens":300,"at":13},
+            {"label":"c10","tokens":200,"at":14}]},
+        {"kind":"system","tokens":4000,"count":1,"items":[{"label":"Base prompt","tokens":4000,"at":0}]},
+        {"kind":"messages","tokens":2000,"count":2,"items":[{"label":"hello","tokens":1500,"at":3}]}]}}"#;
+
+/// A chat whose last request held a few things, with the page about it open.
+fn with_context() -> (Window, Slot) {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.says(slot, r#"{"usage":{"waja":{"provider":"litellm","model":"agilis-1","kind":"chat","input":5000,"output":10,"ms":900,"decode_ms":500,"cached":0,"parts":{"system":4000,"messages":1000}}}}"#);
+    let last: String = LAST_REQUEST.lines().map(str::trim).collect();
+    w.says(slot, &last);
+    w.says(slot, r#"{"assistant":{"text":"Ready"}}"#);
+    w.says(slot, DONE);
+    w.settle();
+    w.button("20k");
+    w.models(Ok(r#"{"models":["agilis-1"],"windows":{"agilis-1":100000}}"#));
+    (w, slot)
+}
+
+#[test]
+fn the_page_of_the_context_tells_what_fills_it() {
+    let (mut w, _) = with_context();
+    for text in [
+        "20%",
+        "20k / 100k",
+        "Cache hit 60.00%",
+        "Context used",
+        "Added over time",
+        "#1 · 5.0k",
+        "peak +15k",
+        "#2 · 20k",
+        "Session",
+        "Setup & rules",
+        "Unattributed",
+    ] {
+        assert!(w.says_it(text), "missing {text}: {:?}", w.texts());
+    }
+    assert!(!w.says_it("cargo test"));
+    w.button("Cache");
+    assert!(w.says_it("Cache hit rate") && w.says_it("last 75%"));
+    w.button("Total");
+    assert!(w.says_it("Cumulative growth"));
+
+    let shell = w.activity_button("share-row-shell");
+    assert_eq!(shell, "Shell 12k 60%");
+    w.rt.click("share-row-shell");
+    w.settle();
+    assert!(
+        w.says_it("cargo test") && w.says_it("c8") && !w.says_it("c9"),
+        "{:?}",
+        w.texts()
+    );
+    w.button("Show 2 more");
+    assert!(w.says_it("c10") && !w.has_button("Show 2 more"));
+    assert!(w.has_button("Largest 10 of 14 · View all in Raw"));
+    // its tile picks it out as well, and lets it go again
+    w.rt.click("share-tile-shell");
+    w.settle();
+    assert!(!w.says_it("cargo test"));
+    w.rt.click("share-row-rest");
+    w.settle();
+    assert!(w.says_it("The model counts tokens in its own way"));
+}
+
+#[test]
+fn a_part_of_the_context_opens_the_request_at_its_piece() {
+    let (mut w, slot) = with_context();
+    w.did();
+    w.rt.click("share-row-shell");
+    w.settle();
+    w.button("cargo test 3.0k");
+    let asked = w.did();
+    let index = r#"{"context":{"id":"a1","pieces":[
+        {"slot":"system","wire":"system","role":"system","kind":"system","title":"Base prompt","tokens":4000,"size":16000},
+        {"slot":"tools","wire":"tools[0]","role":"tools","kind":"catalog","title":"terminal","tokens":300,"size":1050},
+        {"slot":"tools","wire":"tools[1]","role":"tools","kind":"catalog","title":"read","tokens":200,"size":700},
+        {"slot":"messages","wire":"messages[1]","role":"user","kind":"messages","title":"hello","tokens":1500,"size":6000},
+        {"slot":"messages","wire":"messages[2].call","role":"assistant","kind":"shell","title":"cargo test","tokens":3000,"size":10500}]}}"#;
+    w.answer(call(&asked, "query context a1"), Ok(index));
+    w.settle();
+    assert!(w.says_it("Raw context") && w.says_it("Loading…"));
+    assert!(
+        w.says_it("5 parts · ~9.0k") && w.says_it("messages[2].call · ~3,000 tok"),
+        "{:?}",
+        w.texts()
+    );
+    let text = r#"{"piece":{"at":4,"text":"{\"command\":\"cargo test\"}","output":"ok. 12 passed"}}"#;
+    w.answer(call(&asked, "query context a1 4"), Ok(text));
+    w.settle();
+    assert!(w.says_it("\"command\": \"cargo test\"") && w.says_it("ok. 12 passed"));
+    w.button("Output");
+    assert!(!w.says_it("\"command\""));
+    w.button("Copy this part");
+    assert!(
+        w.did()
+            .iter()
+            .any(|e| matches!(e, Effect::Copy(v) if v == "ok. 12 passed"))
+    );
+
+    // a piece that was not read yet is asked for, and one that was is not
+    w.button("Previous part");
+    let asked = w.did();
+    assert!(w.says_it("messages[1] · ~1,500 tok"));
+    w.answer(call(&asked, "query context a1 3"), Err("It is gone."));
+    w.settle();
+    assert!(w.says_it("It is gone."));
+    w.button("Next part");
+    assert!(w.did().is_empty() && w.says_it("ok. 12 passed"));
+    w.button("Tools");
+    assert!(w.says_it("Tools  2") && !w.says_it("Messages  2"));
+
+    // after another request everything is asked for again
+    w.key(Key::Escape);
+    w.settle();
+    assert!(!w.says_it("Raw context") && w.has_button("Raw"));
+    w.says(slot, r#"{"usage":{"waja":{"provider":"litellm","model":"agilis-1","kind":"chat","input":21000,"output":1,"ms":9,"decode_ms":5},"context":[]}}"#);
+    w.settle();
+    w.did();
+    w.button("Raw");
+    let asked = w.did();
+    call(&asked, "query context a1");
+    call(&asked, "query context a1 0");
 }
 
 const DECISION: &str = r#"{"choice":{"id":8,"question":"ส่งออกแบบไหน","multiple":true,"options":[{"label":"PDF","recommended":true,"description":"พร้อมพิมพ์"},{"label":"CSV"},{"label":"JSON"}]}}"#;
@@ -6236,16 +6383,22 @@ fn the_page_of_what_waits_shows_all_that_is_asked_at_once() {
 }
 
 #[test]
-fn context_threshold_applies_to_the_next_request() {
+fn context_threshold_is_set_in_the_settings_and_applies_to_the_next_request() {
     let (mut w, slot) = Window::working();
     w.says(slot,r#"{"usage":{"waja":{"provider":"litellm","model":"agilis-1","kind":"chat","input":1000,"output":200,"ms":3200,"decode_ms":2000}}}
         {"assistant":{"text":"Ready"}}
         {"done":{}}"#);
     w.button("1.0k");
     w.models(Ok(r#"{"models":["agilis-1"],"windows":{"agilis-1":10000}}"#));
+    assert!(w.says_it("1.0k / 10k"), "{:?}", w.texts());
+    assert!(!w.says_it("ย่ออัตโนมัติเมื่อถึง"));
+    assert!(!w.has_button("เพิ่มเกณฑ์การย่อบริบท"));
+    w.act(Action::Page(Page::Setup));
+    w.settle();
     w.button("เพิ่มเกณฑ์การย่อบริบท");
     assert_eq!(w.rt.state.shell.settings().compact_at, Some(86));
-    w.button("ปิดแผง");
+    w.act(Action::Show { slot });
+    w.settle();
     w.types("ทดสอบ");
     w.button(words::SEND);
     assert!(

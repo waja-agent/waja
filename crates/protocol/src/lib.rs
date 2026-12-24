@@ -9,9 +9,11 @@ use serde_json::{Map, Value};
 mod permissions;
 pub use permissions::{Effect as PermissionEffect, PermissionMode, Permissions, ShellRule};
 mod choice;
+mod context;
 mod query;
 mod sample;
 pub use choice::{Answer, Choice, OptionItem, Reply, Selection};
+pub use context::{Held, Piece, PieceText, Share};
 pub use sample::Sample;
 
 pub use query::*;

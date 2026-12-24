@@ -685,7 +685,7 @@ fn has_code(c: char) -> bool {
 }
 
 /// A mark stands on the letter before it. Vowels that do are letters for Unicode.
-fn is_mark(c: char) -> bool {
+pub(super) fn is_mark(c: char) -> bool {
     has_code(c) && (c.is_alphabetic() || tone(c))
 }
 

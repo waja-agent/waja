@@ -931,6 +931,97 @@ pub fn settings_key(s: &mut Screen) {
     p.s.set_up.edit(Some(Step::Key));
 }
 
+/// What the requests of a long chat held. Each has a little more than the one before it.
+fn usage_line(request: u64) -> String {
+    use waja_protocol::{Held, Sample, Share};
+    // so much of a whole that comes with every few requests, now more and now less of it
+    let step = |of: u64, every: u64| {
+        let weight = |to: u64| {
+            (1..=to)
+                .filter(|n| n % every == 0)
+                .map(|n| 1 + ((n * 7 + every) % 5).pow(2))
+                .sum::<u64>()
+        };
+        of * weight(request) / weight(73)
+    };
+    let parts = [
+        ("summary", 24_800),
+        ("skills", 18_300),
+        ("catalog", 4_100),
+        ("system", 1_460),
+        ("rules_global", 620),
+        ("messages", 1_300 + step(1_900, 9)),
+        ("thinking", step(52_800, 1)),
+        ("shell", step(23_900, 2)),
+        ("files", step(1_800, 12)),
+        ("code", step(1_400, 24)),
+    ];
+    let sum: u64 = parts.iter().map(|(_, tokens)| tokens).sum();
+    let input = sum + 2_500;
+    let sample = Sample {
+        model: "agilis-1".into(),
+        provider: "litellm".into(),
+        effort: "high".into(),
+        kind: "chat".into(),
+        ms: 3150,
+        decode_ms: 2000,
+        input: Some(input),
+        output: Some(213),
+        cached: Some(match request {
+            0 => 0,
+            31 => 18_000,
+            _ => input - 900,
+        }),
+        parts: parts.map(|(kind, tokens)| (kind.into(), tokens)).into(),
+        tools: if request == 73 { vec![] } else { vec!["terminal".into()] },
+        ..Default::default()
+    };
+    let commands = [
+        "git diff --stat && git status --short",
+        "cargo test --workspace",
+        "rg -n \"fn total\" src",
+        "sed -n 1,220p src/sales/report.rs",
+        "cat april.txt targets.txt",
+        "cargo clippy --all-targets -- -D warnings",
+        "git log --oneline -20",
+        "ls -la data/2026",
+        "wc -l data/2026/*.txt",
+        "head -40 data/2026/may.txt",
+        "cargo fmt --check",
+        "git show --stat HEAD",
+    ];
+    let shares = parts.map(|(kind, tokens)| Share {
+        kind: kind.into(),
+        tokens,
+        count: if kind == "shell" { 72 } else { 1 },
+        sent: if kind == "code" { tokens / 5 } else { 0 },
+        items: match kind {
+            "shell" => (0..)
+                .zip(commands)
+                .map(|(n, command)| Held {
+                    label: command.into(),
+                    tokens: tokens / (6 + n),
+                    at: 12 + n,
+                })
+                .collect(),
+            _ => vec![Held {
+                label: match kind {
+                    "skills" => "Available skills",
+                    "system" => "Base prompt",
+                    "rules_global" => "~/.waja/AGENTS.md",
+                    "summary" => "Conversation summary",
+                    _ => "ตรวจยอดเดือนเมษายน แล้วเทียบกับเป้าหมาย",
+                }
+                .into(),
+                tokens,
+                at: 0,
+            }],
+        },
+    });
+    let shares: Vec<_> = shares.iter().map(Share::value).collect();
+    serde_json::json!({"usage": {"waja": sample.value(), "context": shares}}).to_string()
+}
+
 pub fn context(s: &mut Screen) {
     let mut p = begin(s, vec![kept("c1", "สรุปยอดเดือนเมษายน", FOLDER, false)]);
     p.pick("c1", "");
@@ -947,34 +1038,8 @@ pub fn context(s: &mut Screen) {
         {"step":{"id":1,"state":"running","tool":"terminal","text":"cat april.txt"}}
         {"step":{"id":1,"state":"ok","took":0.3,"output":"35, 8, 12"}}"#,
     );
-    for (i, n) in [24612, 25551, 25681, 25766, 26043, 27141, 27407, 28010]
-        .into_iter()
-        .enumerate()
-    {
-        let sample = waja_protocol::Sample {
-            model: "agilis-1".into(),
-            provider: "litellm".into(),
-            effort: "high".into(),
-            kind: "chat".into(),
-            ms: 3150,
-            decode_ms: 2000,
-            input: Some(n),
-            output: Some(213),
-            cached: Some(if i == 0 { 0 } else { 24000 }),
-            parts: [
-                ("skills", 18000),
-                ("catalog", 5800),
-                ("shell", 2000),
-                ("messages", 1500),
-                ("system", 650),
-                ("context", 60),
-            ]
-            .map(|(k, v)| (k.into(), v))
-            .into(),
-            tools: if i == 7 { vec![] } else { vec!["terminal".into()] },
-            ..Default::default()
-        };
-        p.says(&format!(r#"{{"usage":{{"waja":{}}}}}"#, sample.value()));
+    for request in 0..74 {
+        p.says(&usage_line(request));
     }
     p.says(r#"{"assistant":{"text":"เดือนเมษายนทำได้ **55 หน่วย** เกินเป้าหมาย 5 หน่วย หรือ 10% ครับ\n\n| ยอดรวม | เป้าหมาย | ส่วนต่าง |\n| --- | --- | --- |\n| 55 | 50 | +5 |\n\nผมตรวจยอดจากไฟล์ april.txt แล้วเทียบกับ targets.txt ครับ"}}"#);
     p.s.shell.on(
@@ -987,6 +1052,37 @@ pub fn context(s: &mut Screen) {
     p.s.studio.panel = Some(super::panel::Tab::Context);
     p.s.inspect.slot = Some(p.slot);
 }
+
+/// The same with one part of it picked out.
+pub fn context_part(s: &mut Screen) {
+    context(s);
+    super::context::choose(s, "shell");
+}
+
+/// The same with its last request open, piece by piece.
+pub fn context_raw(s: &mut Screen) {
+    context(s);
+    let (slot, at) = (s.shell.shown().unwrap_or_default(), 6);
+    let mut p = Play { s, slot };
+    let index = p.act(Action::LoadRequest { slot, at: None });
+    p.answer(&index, "context c1", PIECES);
+    let text = p.act(Action::LoadRequest { slot, at: Some(at) });
+    p.answer(&text, &format!("context c1 {at}"), PIECE);
+    super::context::raw::shown(s, slot, at);
+}
+
+const PIECES: &str = r#"{"context":{"id":"c1","pieces":[
+    {"slot":"system","wire":"system","role":"system","kind":"system","title":"Base prompt","tokens":1460,"size":5840},
+    {"slot":"system","wire":"system.skills","role":"system","kind":"skills","title":"Available skills","tokens":18300,"size":73200},
+    {"slot":"system","wire":"system.rules","role":"system","kind":"rules_global","title":"~/.waja/AGENTS.md","tokens":620,"size":2480},
+    {"slot":"tools","wire":"tools[0]","role":"tools","kind":"catalog","title":"terminal","tokens":1900,"size":6650},
+    {"slot":"tools","wire":"tools[1]","role":"tools","kind":"catalog","title":"read","tokens":2200,"size":7700},
+    {"slot":"messages","wire":"messages[1]","role":"user","kind":"messages","title":"ตรวจยอดเดือนเมษายน","tokens":120,"size":300},
+    {"slot":"messages","wire":"messages[2].call","role":"assistant","kind":"shell","title":"cat april.txt targets.txt","tokens":90,"size":315},
+    {"slot":"messages","wire":"messages[3]","role":"tool","kind":"shell","title":"cat april.txt targets.txt","tokens":2400,"size":8400},
+    {"slot":"messages","wire":"messages[4].thinking","role":"assistant","kind":"thinking","title":"Comparing the branches","tokens":5200,"size":20800}
+]}}"#;
+const PIECE: &str = r#"{"piece":{"at":6,"text":"{\"command\":\"cat april.txt targets.txt\",\"purpose\":\"Read the sales and the target\"}","output":"35, 8, 12\ntarget: 50"}}"#;
 
 fn long_chat(s: &mut Screen) -> Play<'_> {
     let mut p = play(s);

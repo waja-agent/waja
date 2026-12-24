@@ -71,6 +71,11 @@ pub enum Action {
         turn: String,
     },
     LoadModels,
+    /// Asks for the pieces of the last request of a chat, or for the text of the one at a place.
+    LoadRequest {
+        slot: Slot,
+        at: Option<u64>,
+    },
     CopyText(String),
     /// An explicit edit to the mode or local attachments of one window draft.
     Compose {

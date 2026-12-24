@@ -445,7 +445,11 @@ fn every_scene_can_be_read_and_pressed() {
                     .reduce(over)
                     .unwrap_or_else(|| panic!("{name}: {path} stands on nothing"));
                 let found = contrast(over(ground, words), ground);
-                assert!(found >= FAINTEST, "{name}: {path} {:?}: {found:.2}", e.text);
+                // while one part of the context is picked out the others step back, as in opencode's app
+                let steps_back =
+                    name.starts_with("window-context-part") && path.contains("/share-") && !path.contains("-shell");
+                let least = if steps_back { 1.5 } else { FAINTEST };
+                assert!(found >= least, "{name}: {path} {:?}: {found:.2}", e.text);
             }
             if let Some(style) = &e.text_style {
                 // the number on a little key is as small as in opencode's app, and no screen reader tells it

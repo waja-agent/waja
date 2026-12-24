@@ -114,6 +114,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::SetKey { .. } => "set key",
         Action::CopyText(_) => "copy text",
         Action::LoadModels => "load models",
+        Action::LoadRequest { .. } => "load request",
         Action::SetModel { .. } => "set model",
         Action::SetFolder { .. } => "set folder",
         Action::Compact { .. } => "compact context",

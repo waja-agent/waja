@@ -589,6 +589,12 @@ impl Shell {
                     self.ask(Question::Models, way);
                 }
             }
+            Action::LoadRequest { slot, at } => {
+                let question = at.map_or(Question::Request(slot), |at| Question::Piece(slot, at));
+                if !self.calls.asks(question) {
+                    self.ask(question, way);
+                }
+            }
             Action::Compose { slot, options } => {
                 self.held.retain(|field| *field != slot.map_or(Field::New, Field::Chat));
                 if let Some(slot) = slot {

@@ -296,8 +296,11 @@ fn a_chat_is_told_as_it_went() {
     );
     let said = query(&world, "chat told");
     assert!(!said.out.contains("Waja on user's machine"), "{}", said.out);
+    let mut told = said.value();
+    let held = told["chat"].as_object_mut().unwrap().remove("context");
+    assert!(held.is_some(), "what its last request held is told beside it");
     assert_eq!(
-        said.value(),
+        told,
         json!({"chat": {"id": "told", "title": "Echo", "cwd": "/work/e", "items": [
             {"user": {"text": "ทำ"}},
             {"step": {"tool": "terminal", "text": "echo one", "output": "one"}},
@@ -428,6 +431,57 @@ fn a_saved_chat_tells_what_a_call_was_for_and_the_plan_as_when_it_ran() {
         (text.as_str(), about.as_deref()),
         ("wc -l notes.txt", Some("Count the lines of the notes"))
     );
+}
+
+#[test]
+fn a_saved_chat_tells_what_its_last_request_held() {
+    let world = World::new();
+    let all = [
+        json!({"role": "system", "content": "Base.\n\n<skills>\na | b\n</skills>"}),
+        user("count the notes"),
+        calling("", &[("a", "terminal", json!({"command": "wc -l notes.txt"}))]),
+        result("a", "1 notes.txt"),
+        assistant("One."),
+    ];
+    let when = 1_700_000_000;
+    save_chat(&world, "held", json!({}), &["count the notes"], Some(&all), when);
+    save_chat(&world, "new", json!({}), &["hi"], Some(&all[..2]), when);
+    let shares = |id: &str| match query(&world, &format!("chat {id}")).answer() {
+        Query::Chat(transcript) => transcript.context,
+        other => panic!("{other:?}"),
+    };
+    let held = shares("held");
+    let kinds: Vec<_> = held.iter().map(|share| (share.kind.as_str(), share.count)).collect();
+    assert_eq!(kinds, [("shell", 1), ("skills", 1), ("messages", 2), ("system", 1)]);
+    assert_eq!(held[0].items[0].label, "wc -l notes.txt");
+    assert_eq!(shares("new"), [], "nothing was sent yet");
+    let Query::Context(id, pieces) = query(&world, "context held").answer() else {
+        panic!()
+    };
+    let wires: Vec<_> = pieces.iter().map(|piece| piece.wire.as_str()).collect();
+    let messages = ["messages[1]", "messages[2]", "messages[3]", "messages[4]"];
+    assert_eq!(id, "held");
+    assert_eq!(wires, [&["system", "system.skills"][..], &messages].concat());
+    let Query::Piece(piece) = query(&world, &format!("context held {}", held[0].items[0].at)).answer() else {
+        panic!()
+    };
+    assert_eq!(
+        (piece.text.as_str(), piece.output.as_deref()),
+        (r#"{"command":"wc -l notes.txt"}"#, Some("1 notes.txt"))
+    );
+    assert_eq!(
+        query(&world, "context new").answer(),
+        Query::Context("new".into(), vec![])
+    );
+    for (question, why) in [
+        ("context", "query context needs the id of a chat"),
+        ("context held x", "The place of a piece is a number"),
+        ("context held 99", "has no piece 99"),
+        ("context nobody", "nobody"),
+    ] {
+        let said = query(&world, question);
+        assert!(said.error().contains(why), "{question}: {}", said.err);
+    }
 }
 
 #[test]
@@ -571,9 +625,11 @@ fn what_waja_put_in_as_the_user_is_not_shown() {
         items(&said),
         [said_user("fix it"), said_assistant("On it."), said_user("and then?")]
     );
+    let told = said.value()["chat"]["items"].to_string();
     for hidden in ["Background", "Model changed", "section", "base64"] {
-        assert!(!said.out.contains(hidden), "{hidden}: {}", said.out);
+        assert!(!told.contains(hidden), "{hidden}: {told}");
     }
+    assert!(!said.out.contains("base64"), "{}", said.out);
 }
 
 #[test]
