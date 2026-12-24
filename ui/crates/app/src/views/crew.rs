@@ -166,10 +166,11 @@ pub(super) fn poll(s: &mut Screen, tx: &mut Tx) -> bool {
     let still = s.reduced.get() || s.crew.shown != shown;
     s.crew.shown = shown;
     let step = s.crew.floor.step(run, tx.clock(), still);
-    if let Some(next) = step.next {
+    let (whole, again) = s.crew.pictures.settle(tx.clock());
+    for next in [step.next, again].into_iter().flatten() {
         tx.wake_at(next);
     }
-    step.changed
+    step.changed || whole
 }
 
 /// The one to tell of while the user has chosen none: who needs the user, then what is seldom.

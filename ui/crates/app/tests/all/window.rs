@@ -7415,6 +7415,22 @@ fn a_team_of_two_stands_in_its_office_in_place_of_its_steps() {
     assert!(near(stands(&w, "นักพัฒนา · คิดอยู่"), [1500., 352.]));
 }
 
+/// The pictures are decoded beside the window, in time of the clock on the wall.
+#[test]
+fn the_room_is_shown_in_the_end_also_where_no_graphics_card_draws_it() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    let shown = |w: &Window| w.all().iter().any(|e| e.key.as_deref() == Some("front-0"));
+    assert!(!shown(&w), "nothing is decoded yet");
+    let begun = std::time::Instant::now();
+    while !shown(&w) {
+        assert!(begun.elapsed().as_secs() < 20, "the room never came");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        w.wait(0.1);
+    }
+}
+
 #[test]
 fn a_worker_walks_to_the_room_of_what_it_does() {
     let (mut w, slot) = Window::working();

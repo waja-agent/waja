@@ -1,6 +1,6 @@
 //! The office of a team: a drawn room, the workers in it, and what one of them can stand behind. The
 //! pictures were rendered from models of our own, and [`crate::floor`] knows who stands where.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use rune::{Beat, Color, Curve, Easing, El, Image, ImageCache, PixelsWrap, Sequence, Spring, col, el, row, text};
 
@@ -96,16 +96,26 @@ struct Held {
 }
 
 impl Held {
-    /// The room is the largest and comes last. What stands in it is not shown without it.
-    fn is_ready(&self) -> bool {
-        self.room.is_ready() && self.front.is_ready() && self.figures.iter().all(Image::is_ready)
+    fn all(&self) -> impl Iterator<Item = &Image> {
+        [&self.room, &self.front].into_iter().chain(&self.figures)
+    }
+
+    fn is_decoded(&self) -> bool {
+        self.all().all(Image::is_ready)
     }
 }
+
+/// How long decoded pictures may take to get to the graphics card, in seconds. Without a card they never do.
+const LATE: f64 = 1.;
 
 #[derive(Default)]
 pub(super) struct Pictures {
     cache: RefCell<Option<ImageCache>>,
     held: RefCell<Option<Held>>,
+    /// Whether all of them can be drawn since the office was opened.
+    drawable: Cell<bool>,
+    /// When they are no longer waited for, once they are decoded.
+    until: Cell<Option<f64>>,
     small: RefCell<Option<Image>>,
     waits: bool,
 }
@@ -135,8 +145,31 @@ impl Pictures {
             front: self.load(if dark { drawn!("front-night") } else { drawn!("front") }),
             figures: [drawn!("rabbit"), drawn!("cat"), drawn!("bear"), drawn!("fox")].map(|bytes| self.load(bytes)),
         };
+        held.all().for_each(Image::warm);
         *self.held.borrow_mut() = Some(held.clone());
         held
+    }
+
+    /// Whether the office can be shown. A large picture goes to the graphics card beside the drawing and
+    /// is left out until it is there. The room is the largest, and what stands in it is not shown without it.
+    fn whole(&self, held: &Held) -> bool {
+        held.is_decoded() && (self.waits || self.drawable.get())
+    }
+
+    /// Looks whether the office can be shown now. Gives whether that changed, and when to look again.
+    pub fn settle(&self, now: f64) -> (bool, Option<f64>) {
+        if self.drawable.get() {
+            return (false, None);
+        }
+        let held = self.held.borrow();
+        let Some(held) = held.as_ref().filter(|held| held.is_decoded()) else {
+            return (false, Some(now + LATE));
+        };
+        let until = self.until.get().unwrap_or(now + LATE);
+        self.until.set(Some(until));
+        let there = now >= until || held.all().all(Image::is_resident);
+        self.drawable.set(there);
+        (there, (!there).then_some(until))
     }
 
     /// The room in small, for the settings.
@@ -150,8 +183,10 @@ impl Pictures {
     }
 
     /// Nobody looks at the office any more. Decoded, the pictures are large.
-    pub fn release(&mut self) {
+    pub fn release(&self) {
         self.held.take();
+        self.drawable.set(false);
+        self.until.set(None);
     }
 
     /// Waits for all of them. A picture of the window is drawn only once.
@@ -289,7 +324,7 @@ fn plate(on: &Ground, words: &[(String, Color)], [x, y]: [f32; 2], room: f32, li
 pub(super) fn office(s: &Screen, on: &Ground, chat: &Chat, picked: Option<u64>, wide: f32) -> El {
     let (crew, run) = (&s.crew, &chat.swarm);
     let held = crew.pictures.held(on.kit.dark);
-    let drawn = held.is_ready();
+    let drawn = crew.pictures.whole(&held);
     let (room, slot) = (wide.max(LEAST), chat.slot);
     let k = room / WIDE;
     let mut inside = vec![
@@ -476,4 +511,36 @@ pub(super) fn small(crew: &Crew, wide: f32, high: f32) -> El {
         .size(wide, high)
         .pixels_fit(crew.pictures.small().pixels(), rune::SurfaceFit::Fill)
         .a11y_hidden()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_stands_in_the_room_waits_until_the_room_can_be_drawn() {
+        let pictures = Pictures::default();
+        assert_eq!(pictures.settle(4.), (false, Some(4. + LATE)), "nothing is decoded yet");
+        let held = pictures.held(false);
+        held.all().for_each(|image| assert!(image.wait().is_ok()));
+        // nothing draws in a test, so no picture ever gets to a graphics card
+        assert_eq!(pictures.settle(5.), (false, Some(5. + LATE)));
+        assert_eq!(pictures.settle(5.5), (false, Some(5. + LATE)));
+        assert!(!pictures.whole(&held));
+        assert_eq!(pictures.settle(5. + LATE), (true, None));
+        assert!(pictures.whole(&held));
+        pictures.release();
+        assert!(
+            !pictures.whole(&held),
+            "it is uploaded again when the office is opened again"
+        );
+    }
+
+    #[test]
+    fn a_picture_of_the_window_has_the_room_at_once() {
+        let mut pictures = Pictures::default();
+        pictures.ready();
+        let held = pictures.held(true);
+        assert!(pictures.whole(&held));
+    }
 }
