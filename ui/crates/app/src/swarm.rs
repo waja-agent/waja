@@ -135,7 +135,7 @@ impl Run {
             "start" => (Status::Active, "กำลังเตรียมงาน"),
             "checkout" => {
                 w.tree = e.worktree;
-                (Status::Active, "แยก Git Worktree แล้ว")
+                (Status::Active, "ทำสำเนาทำงานแล้ว")
             }
             "model" => (Status::Active, "กำลังประมวลผล"),
             "writing" => (Status::Active, "กำลังตอบ"),
@@ -165,7 +165,7 @@ impl Run {
                 w.review = Some(Review::Unknown);
                 (Status::Active, "ตรวจยืนยันคำตอบไม่ได้")
             }
-            "cleanup" => (Status::Active, "ตรวจ Git Worktree"),
+            "cleanup" => (Status::Active, "ตรวจสำเนาทำงาน"),
             _ => return,
         };
         let detail = match e.tool {

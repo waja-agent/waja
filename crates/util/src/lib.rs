@@ -4,6 +4,7 @@ pub mod cancel;
 pub mod child;
 pub mod diff;
 pub mod error;
+mod folder;
 pub mod fs;
 pub mod hash;
 pub mod id;
@@ -12,6 +13,7 @@ pub mod posix;
 pub mod temp;
 pub mod text;
 pub mod time;
+pub mod workcopy;
 pub mod worktree;
 
 pub use cancel::Cancel;

@@ -4,21 +4,22 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use super::{
     ToolResult, format, required,
-    snapshot::{self, Change},
+    snapshot::{self, Change, Image},
     store,
 };
 use crate::{context, gate};
 use regex_lite::Regex;
 use serde_json::Value;
 use waja_core::{App, config::Settings, kernel};
-use waja_util::{Error, Result, hash::sha256_hex};
+use waja_util::{Error, Result, hash::sha256_hex, workcopy::Edit};
 
-pub(super) const FILE_LIMIT: usize = 1024 * 1024;
+/// The most bytes of a file that a tool writes.
+pub const FILE_LIMIT: usize = 1024 * 1024;
 #[derive(Default)]
 pub(super) struct Seen(pub RefCell<HashMap<PathBuf, String>>);
 
@@ -116,10 +117,21 @@ fn inside(app: &App, name: &Path) -> Result<PathBuf> {
             Err(e) => return Err(e.into()),
         }
     }
-    if at.starts_with(app.home().canonicalize().unwrap_or_else(|_| app.home().to_owned())) {
+    if own(app, &app.cwd().canonicalize()?)(&at) {
         return Err(invalid());
     }
     Ok(at)
+}
+
+/// Whether a path is one of Waja's own home, where no file tool of a chat in `root` works. The copy of a
+/// project that a worker of a team is given lies there too, and is a workspace like any other.
+fn own(app: &App, root: &Path) -> impl Fn(&Path) -> bool {
+    let home = app.home().canonicalize().unwrap_or_else(|_| app.home().to_owned());
+    let copy = root.strip_prefix(home.join("worktrees"));
+    let copy = copy
+        .is_ok_and(|rest| !rest.as_os_str().is_empty())
+        .then(|| root.to_owned());
+    move |path| path.starts_with(&home) && !copy.as_ref().is_some_and(|copy| path.starts_with(copy))
 }
 
 pub(super) fn check(text: &str) -> Result<()> {
@@ -435,7 +447,7 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
     let paths = glob(filter, bun)?;
     let query = if grep { Some(regex(pattern)?) } else { None };
     let cancel = kernel::cancel(app);
-    let home = app.home().canonicalize().unwrap_or_else(|_| app.home().to_owned());
+    let own = own(app, &root);
     let mut dirs = vec![base.clone()];
     let mut output = Vec::new();
     let mut visited = 0;
@@ -473,7 +485,7 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
                 && !matches!(name, ".ssh" | ".gnupg" | ".aws" | ".config" | ".cache" | ".env")
                 && !name.starts_with(".env.")
                 && entry.file_type().is_ok_and(|t| t.is_file());
-            if protected(name) && !visible_dot || path.starts_with(&home) {
+            if protected(name) && !visible_dot || own(&path) {
                 continue;
             }
             let Ok(kind) = entry.file_type() else { continue };
@@ -627,6 +639,36 @@ pub(super) async fn patch(app: &App, patch: &str) -> Result<ToolResult> {
         changes.push(Change { path, before, after });
     }
     apply(app, changes).await
+}
+
+/// Writes what a worker of a team changed in its copy of the project, all of it or nothing, with a snapshot
+/// to undo it by. The text is taken as the worker left it. Files that no tool may write are given back.
+pub async fn land(app: &App, edits: Vec<Edit>) -> Result<(Option<ToolResult>, Vec<PathBuf>)> {
+    let turn = app.state::<format::Turn>();
+    let _turn = turn.0.lock().await;
+    let (mut changes, mut left, mut modes) = (vec![], vec![], vec![]);
+    for edit in edits {
+        let Ok(path) = resolve(app, &edit.path) else {
+            left.push(edit.path);
+            continue;
+        };
+        if edit.before.is_none() && edit.after.is_some() {
+            modes.push((path.clone(), edit.mode));
+        }
+        changes.push(Change {
+            path,
+            before: edit.before.map(Image::from_bytes),
+            after: edit.after.map(Image::from_bytes),
+        });
+    }
+    if changes.is_empty() {
+        return Ok((None, left));
+    }
+    let result = snapshot::apply_images(app, changes)?;
+    for (path, mode) in modes {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    Ok((Some(result), left))
 }
 
 pub(super) async fn review(app: &App, args: Settings) -> Result<ToolResult> {

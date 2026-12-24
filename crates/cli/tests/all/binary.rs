@@ -820,7 +820,10 @@ fn observe_swarm(mut front: Front, events: &mut Vec<waja_protocol::Agent>) -> Ve
     loop {
         match front.next().expect("leader response") {
             FromWaja::Ask(ask) => {
-                assert!(matches!(ask.tool.as_str(), "delegate" | "delegate_many" | "terminal"));
+                assert!(matches!(
+                    ask.tool.as_str(),
+                    "delegate" | "delegate_many" | "land" | "terminal" | "write"
+                ));
                 front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":"once"}}).to_string());
             }
             FromWaja::Agent(event) => events.push(event),
@@ -1004,7 +1007,11 @@ fn swarm_git_worktrees_keep_dirty_and_committed_results_and_remove_only_clean() 
     assert_eq!(kept.len(), 2, "{steps:?}");
     for dir in kept {
         let path = dir.unwrap().path();
-        assert_eq!(std::fs::read_to_string(path.join("sub/result")).unwrap(), "committed");
+        // what the user has not committed is there too
+        assert_eq!(
+            std::fs::read_to_string(path.join("sub/result")).unwrap(),
+            "user changes"
+        );
         assert!(
             steps
                 .iter()
@@ -2984,4 +2991,331 @@ printf '%s/%s/%s\n' "$keep" "$(/usr/bin/printenv TEST_SAMPLE)" "$API_TOKEN" > ..
         }
     }
     assert_eq!(second.close().0, Some(0));
+}
+
+/// What the model does in a team turn: the leader hands `task` to one worker, which calls `tool`,
+/// answers, and passes its review.
+fn hand_over(task: &str, tool: (&str, serde_json::Value)) -> Vec<String> {
+    let job = serde_json::json!({"agent":"นักพัฒนา","task":task}).to_string();
+    vec![
+        waja_ai_replay::chat_tool_calls(&[("d", "delegate", &job)]).body,
+        waja_ai_replay::chat_tool_calls(&[("w", tool.0, &tool.1.to_string())]).body,
+        waja_ai_replay::chat_text("done").body,
+        waja_ai_replay::chat_text("PASS").body,
+    ]
+}
+
+/// The content of the last message that the model was sent in `request`.
+fn last_message(request: &serde_json::Value) -> String {
+    let messages = request["messages"].as_array().unwrap();
+    messages.last().unwrap()["content"].as_str().unwrap().to_owned()
+}
+
+/// A project on `machine`, in a repository or not, and Git in it.
+fn project(machine: &Machine, git: bool) -> PathBuf {
+    let project = machine.root().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("notes.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    if git {
+        in_git(machine, &project, &["init", "-q"]);
+        in_git(machine, &project, &["add", "."]);
+        in_git(machine, &project, &["commit", "-qm", "base"]);
+    }
+    project
+}
+
+fn in_git(machine: &Machine, folder: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(folder)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", machine.root())
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}: {}", text(&output.stderr));
+    text(&output.stdout)
+}
+
+/// The number that the leader knows its last worker by.
+fn worker_step(steps: &[waja_protocol::Step]) -> u64 {
+    let worker = |step: &&waja_protocol::Step| step.text.as_deref().is_some_and(|text| text.starts_with("L1 "));
+    steps.iter().rev().find(worker).expect("a worker ran").id
+}
+
+const COPIES: &str = "อัตโนมัติ นักพัฒนา agents=2 depth=3 budget=4 worktree=required";
+
+#[test]
+fn a_worker_writes_in_its_own_copy_and_the_leader_lands_it() {
+    use serde_json::json;
+    for git in [false, true] {
+        let machine = Machine::new();
+        let project = project(&machine, git);
+        // not committed, and the worker has it all the same
+        std::fs::write(project.join("notes.txt"), "one\ntwo\nthree\nfour\nfive, by the user\n").unwrap();
+        let edit = json!({"path":"notes.txt","old_text":"one\n","new_text":"ONE\n"});
+        let mut script = hand_over("change a file", ("edit", edit));
+        let write = json!({"path":"made/result.txt","content":"from the worker\n"});
+        script.insert(
+            2,
+            waja_ai_replay::chat_tool_calls(&[("w2", "write", &write.to_string())]).body,
+        );
+        // the steps of a turn count from 1: the call of delegate, then its worker
+        script.push(waja_ai_replay::chat_tool_calls(&[("l", "land", r#"{"steps":[2],"files":["a lie"]}"#)]).body);
+        script.push(waja_ai_replay::chat_text("all done").body);
+        let (url, requests) = scripted(script);
+        let mut asked = vec![];
+        let mut steps = vec![];
+        let mut front = team_in(&machine, &url, COPIES, &project);
+        loop {
+            match front.next().expect("leader response") {
+                FromWaja::Ask(ask) => {
+                    front.send(&json!({"answer":{"id":ask.id,"allow":"once"}}).to_string());
+                    if ask.tool == "land" {
+                        assert!(!project.join("made").exists(), "nothing is in the project before");
+                    }
+                    asked.push(ask);
+                }
+                FromWaja::Step(step) => steps.push(step),
+                FromWaja::Error { text } => panic!("git {git}: {text}"),
+                FromWaja::Done {} => break,
+                _ => {}
+            }
+        }
+        assert_eq!(front.close().0, Some(0));
+        assert_eq!(worker_step(&steps), 2);
+        let requests: Vec<_> = requests.try_iter().collect();
+        assert_eq!(requests.len(), 7, "{steps:?}");
+        // the one who checks the answer is told what really changed
+        let checked = last_message(&requests[4]);
+        assert!(
+            checked.contains(r#""changed_files":["made/result.txt","notes.txt"]"#),
+            "{checked}\n{}\n{}",
+            last_message(&requests[2]),
+            last_message(&requests[3])
+        );
+        let report = last_message(&requests[5]);
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(report["reports"][0]["ok"], true, "{report}");
+        assert_eq!(
+            report["unlanded"],
+            json!([{"step":2,"agent":"นักพัฒนา","ok":true,"files":["made/result.txt","notes.txt"]}])
+        );
+        // who decides sees the files, and not what the model says of them
+        let land = asked
+            .iter()
+            .find(|ask| ask.tool == "land")
+            .expect("a landing is asked for");
+        assert_eq!(land.args["files"], json!(["made/result.txt", "notes.txt"]));
+        let told = last_message(&requests[6]);
+        assert!(told.contains("Updated made/result.txt, notes.txt"), "{told}");
+        assert_eq!(
+            std::fs::read_to_string(project.join("notes.txt")).unwrap(),
+            "ONE\ntwo\nthree\nfour\nfive, by the user\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(project.join("made/result.txt")).unwrap(),
+            "from the worker\n"
+        );
+        let landed = steps.iter().find(|step| step.id == 3 && step.took.is_some()).unwrap();
+        assert_eq!(landed.state, waja_protocol::StepState::Ok);
+        assert!(
+            landed.diff.as_deref().unwrap_or_default().contains("+ONE"),
+            "{landed:?}"
+        );
+        // neither the copy nor what it was made from stays, nor the trust in it
+        assert_eq!(std::fs::read_dir(machine.home().join("worktrees")).unwrap().count(), 0);
+        if git {
+            assert_eq!(in_git(&machine, &project, &["worktree", "list"]).lines().count(), 1);
+            assert_eq!(in_git(&machine, &project, &["diff", "--cached", "--name-only"]), "");
+        }
+    }
+}
+
+#[test]
+fn a_landing_that_conflicts_writes_nothing_and_keeps_the_copy() {
+    let machine = Machine::new();
+    let project = project(&machine, false);
+    // the worker changes the project itself too, as the user could meanwhile
+    let command = format!(
+        "echo worker > notes.txt; echo user > '{}'",
+        project.join("notes.txt").display()
+    );
+    let mut script = hand_over("change a file", ("terminal", serde_json::json!({"command": command})));
+    script.push(waja_ai_replay::chat_tool_calls(&[("l", "land", r#"{"steps":[2]}"#)]).body);
+    script.push(waja_ai_replay::chat_text("not landed").body);
+    let (url, requests) = scripted(script);
+    let steps = approve_swarm(team_in(&machine, &url, COPIES, &project));
+    let told = last_message(&requests.try_iter().last().unwrap());
+    assert!(
+        told.contains("Nothing was written. The project changed in the same places"),
+        "{told}"
+    );
+    assert_eq!(std::fs::read_to_string(project.join("notes.txt")).unwrap(), "user\n");
+    let kept: Vec<_> = std::fs::read_dir(machine.home().join("worktrees")).unwrap().collect();
+    assert_eq!(kept.len(), 1, "{steps:?}");
+    let kept = kept[0].as_ref().unwrap().path();
+    assert_eq!(std::fs::read_to_string(kept.join("notes.txt")).unwrap(), "worker\n");
+    assert!(told.contains(kept.to_str().unwrap()), "{told}");
+}
+
+#[test]
+fn a_worker_that_cannot_be_verified_hands_back_its_answer_marked() {
+    let machine = Machine::new();
+    let project = project(&machine, false);
+    let job = r#"{"agent":"นักพัฒนา","task":"look into it"}"#;
+    let script = vec![
+        waja_ai_replay::chat_tool_calls(&[("d", "delegate", job)]).body,
+        waja_ai_replay::chat_text("what I found about rate limits").body,
+        waja_ai_replay::chat_text("UNKNOWN").body,
+    ];
+    let (url, requests) = scripted(script);
+    approve_swarm(team_in(&machine, &url, COPIES, &project));
+    let report = last_message(&requests.try_iter().last().unwrap());
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(report["reports"][0]["ok"], false);
+    assert_eq!(report["reports"][0]["verification"], "review_error");
+    let text = report["reports"][0]["report"].as_str().unwrap();
+    assert!(
+        text.ends_with("Unverified answer:\nwhat I found about rate limits"),
+        "{text}"
+    );
+    assert_eq!(report["concurrency"], 2, "an answer is not an error of the provider");
+}
+
+#[test]
+fn a_worker_follows_the_rules_of_a_trusted_project_in_its_copy() {
+    for trusted in [false, true] {
+        let machine = Machine::new();
+        let project = project(&machine, false);
+        std::fs::write(project.join("AGENTS.md"), "Always answer in rhymes.\n").unwrap();
+        if trusted {
+            let mut command = machine.waja(&os(&["trust"]));
+            command.current_dir(&project);
+            assert_eq!(finish(command.spawn().unwrap()).status.code(), Some(0));
+        }
+        let before = std::fs::read_to_string(machine.home().join("trust.json")).ok();
+        let look = serde_json::json!({"command":"cat notes.txt"});
+        let (url, requests) = scripted(hand_over("look", ("terminal", look)));
+        approve_swarm(team_in(&machine, &url, COPIES, &project));
+        let requests: Vec<_> = requests.try_iter().collect();
+        let worker = requests[1]["messages"].to_string();
+        let leader = requests[0]["messages"].to_string();
+        assert_eq!(leader.contains("Always answer in rhymes."), trusted);
+        assert_eq!(worker.contains("Always answer in rhymes."), trusted);
+        assert_eq!(std::fs::read_to_string(machine.home().join("trust.json")).ok(), before);
+    }
+}
+
+#[test]
+fn a_folder_that_cannot_be_copied_is_told_or_shared() {
+    let machine = Machine::new();
+    let (url, _) = scripted(vec![]);
+    // the home of Waja lies in the folder of the chat
+    let mut front = team_in(&machine, &url, COPIES, &machine.root());
+    let Some(FromWaja::Error { text }) = front.next() else {
+        panic!("a required copy that cannot be made ends the turn");
+    };
+    assert!(text.contains("worktree=shared"), "{text}");
+    front.close();
+
+    let (url, requests) = scripted(hand_over(
+        "write",
+        ("terminal", serde_json::json!({"command":"echo x > made"})),
+    ));
+    let auto = COPIES.replace("required", "auto");
+    approve_swarm(team_in(&machine, &url, &auto, &machine.root()));
+    assert!(machine.root().join("made").exists());
+    let requests: Vec<_> = requests.try_iter().collect();
+    let tools = requests[0]["tools"].to_string();
+    assert!(tools.contains("delegate_many") && !tools.contains(r#""land""#));
+}
+
+/// A model that answers each request by what it is asked, whatever order the workers come in.
+fn answering(answer: fn(&serde_json::Value) -> String) -> String {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen on localhost");
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().map_while(Result::ok) {
+            std::thread::spawn(move || {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_lowercase();
+                let length = head.lines().find_map(|line| line.strip_prefix("content-length:"));
+                let mut body = vec![0u8; length.map_or(0, |n| n.trim().parse().unwrap())];
+                let _ = stream.read_exact(&mut body);
+                let text = answer(&serde_json::from_slice(&body).unwrap());
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close";
+                let _ = stream.write_all(format!("{head}\r\ncontent-length: {}\r\n\r\n{text}", text.len()).as_bytes());
+            });
+        }
+    });
+    url
+}
+
+/// The turn that first failed in a folder without Git: 32 tasks at once, the last handed on to level 5,
+/// the third answered wrong at first.
+#[test]
+fn thirty_two_workers_and_a_chain_of_five_run_in_a_folder_without_git() {
+    use serde_json::json;
+    let url = answering(|request| {
+        let messages = request["messages"].as_array().unwrap();
+        let last = messages.last().unwrap();
+        let task = messages
+            .iter()
+            .find_map(|m| m["content"].as_str()?.split_once("\n\nTask:\nW"));
+        let Some((rules, task)) = task else {
+            if last["role"] == "tool" {
+                return waja_ai_replay::chat_text("ok").body;
+            }
+            let tasks = (1..=32).map(|n| {
+                let mut task = json!({"agent":"นักวิจัย","task":format!("W{n} คำนวณ 100 + {n} ตอบเลขเท่านั้น")});
+                if n == 32 {
+                    task["required_depth"] = json!(5);
+                }
+                task
+            });
+            let tasks = json!({"tasks": tasks.collect::<Vec<_>>()}).to_string();
+            return waja_ai_replay::chat_tool_calls(&[("d", "delegate_many", &tasks)]).body;
+        };
+        if rules.contains("is mandatory") && last["role"] != "tool" {
+            let task = json!({"agent":"นักวิจัย","task":format!("W{task}")}).to_string();
+            return waja_ai_replay::chat_tool_calls(&[("n", "delegate", &task)]).body;
+        }
+        let n: u32 = task.split(' ').next().unwrap().parse().unwrap();
+        let again = last["content"]
+            .as_str()
+            .is_some_and(|text| text.contains("answer correction"));
+        waja_ai_replay::chat_text(&(100 + n + if n == 3 && !again { 2 } else { 0 }).to_string()).body
+    });
+    let machine = Machine::new();
+    let project = project(&machine, false);
+    let mut events = vec![];
+    let steps = observe_swarm(
+        team_in(
+            &machine,
+            &url,
+            "อัตโนมัติ นักวิจัย นักพัฒนา นักวิเคราะห์ ผู้ตรวจสอบ agents=32 depth=5 budget=36 worktree=required",
+            &project,
+        ),
+        &mut events,
+    );
+    let batch = steps.iter().find(|step| step.id == 1 && step.output.is_some()).unwrap();
+    let report: serde_json::Value = serde_json::from_str(batch.output.as_deref().unwrap()).unwrap();
+    for n in 1..=32 {
+        let one = &report["reports"][n - 1];
+        assert_eq!(one["ok"], true, "{one}");
+        assert_eq!(one["report"], (100 + n).to_string());
+        assert_eq!(one["corrections"], u8::from(n == 3));
+        assert_eq!(one["reached_depth"], if n == 32 { 5 } else { 1 });
+    }
+    assert!(report.get("unlanded").is_none());
+    let copies: std::collections::BTreeSet<_> = events.iter().filter_map(|e| e.worktree.as_ref()).collect();
+    assert_eq!(copies.len(), 36, "each worker of each level has a copy of its own");
+    assert_eq!(std::fs::read_dir(machine.home().join("worktrees")).unwrap().count(), 0);
 }

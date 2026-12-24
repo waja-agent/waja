@@ -402,7 +402,7 @@ impl Language {
             "ผลลัพธ์" => "Result",
             "สายการมอบงาน" => "Delegation path",
             "กิจกรรมล่าสุด" => "Recent activity",
-            "Git Worktree ที่ใช้" => "Git worktree",
+            "สำเนาทำงาน" => "Working copy",
             "ข้อมูลตัวอย่างสำหรับทดลองหน้าจอ" => {
                 "Sample data"
             }
@@ -530,7 +530,7 @@ impl Language {
             "เอเจนต์ทั้งหมด" => "All agents",
             "ลดจำนวนเอเจนต์" => "Decrease agent count",
             "เพิ่มจำนวนเอเจนต์" => "Increase agent count",
-            "แยกเมื่อมี Git" => "Auto",
+            "แยกเมื่อทำได้" => "Auto",
             "บังคับแยก" => "Required",
             "ใช้ร่วมกัน" => "Shared",
             "หัวหน้าทีมแบ่งงานตามความซับซ้อน ใช้บทบาทเดิมได้หลายตัว" => {
@@ -542,11 +542,11 @@ impl Language {
             "เริ่มตามลำดับที่เลือก ทำงานครั้งละหนึ่งตัวทุกชั้น" => {
                 "Run one agent at a time across all levels in the selected order."
             }
-            "แยกจาก HEAD เฉพาะไฟล์ที่ commit แล้ว ถ้าไม่มี Git จะใช้โฟลเดอร์เดียวกันทีละตัว" => {
-                "Start from committed files at HEAD. Outside Git, agents take turns in one folder."
+            "แต่ละตัวได้สำเนาของโปรเจกต์ รวมงานที่ยังไม่ commit หัวหน้าทีมตรวจแล้วนำเข้าโปรเจกต์ ถ้าทำสำเนาไม่ได้จะใช้โฟลเดอร์เดียวกันทีละตัว" => {
+                "Each agent gets a copy of the project, uncommitted work included. The lead reviews the changes and lands them. Without copies, agents take turns in one folder."
             }
-            "ต้องมี Git และ commit แล้ว แยกจาก HEAD เก็บงานที่แก้ไขไว้ให้ตรวจเอง" => {
-                "Requires a Git commit. Each agent starts at HEAD and leaves changes for review."
+            "แต่ละตัวต้องได้สำเนาของตัวเอง ไม่จำเป็นต้องมี Git ถ้าทำสำเนาไม่ได้จะไม่เริ่มงาน" => {
+                "Each agent must get its own copy, with or without Git. Otherwise the team does not start."
             }
             "ทุกตัวใช้โฟลเดอร์เดียวกัน งานที่ทำพร้อมกันอาจแก้ไฟล์ทับกัน" => {
                 "Agents share one folder. Concurrent edits may overwrite files."
@@ -695,7 +695,7 @@ impl Language {
             "ไม่ผ่าน" => "Rejected",
             "ตรวจไม่ได้" => "Unverified",
             "กำลังเตรียมงาน" => "Preparing",
-            "แยก Git Worktree แล้ว" => "Git worktree ready",
+            "ทำสำเนาทำงานแล้ว" => "Working copy ready",
             "กำลังประมวลผล" => "Processing",
             "รอผลจากลูกทีม" => "Waiting for sub-agents",
             "รอคิวทำงานต่อ" => "Waiting to resume",
@@ -705,7 +705,7 @@ impl Language {
             "ผ่านการตรวจคำตอบ" => "Answer verified",
             "คำตอบยังไม่ผ่านหลังแก้ไข" => "Revised answer rejected",
             "ตรวจยืนยันคำตอบไม่ได้" => "Couldn’t verify answer",
-            "ตรวจ Git Worktree" => "Checking Git worktree",
+            "ตรวจสำเนาทำงาน" => "Checking working copy",
             "บันทึกการตั้งค่าเสียงไม่ได้" => {
                 "Couldn’t save voice settings"
             }

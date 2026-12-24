@@ -31,6 +31,7 @@ mod snapshot;
 pub(crate) mod todo;
 pub(crate) use execute::EXECUTE_STEP;
 pub(crate) use files::outside;
+pub use files::{FILE_LIMIT, land};
 pub use snapshot::undone;
 pub(crate) use snapshot::{FILE_TURN, describe_revert};
 pub use todo::offer as offer_todo;
@@ -82,6 +83,16 @@ impl ToolResult {
             prevented: Some(Prevention::Skipped),
             ..Self::default()
         }
+    }
+
+    /// Adds what a further part of the same call did to files.
+    pub fn add(&mut self, mut other: ToolResult) {
+        self.text.push_str(&other.text);
+        if let Some(Value::String(more)) = other.extras.remove(snapshot::DIFF) {
+            let told = self.extras.entry(snapshot::DIFF).or_insert_with(|| "".into());
+            *told = format!("{}{more}", told.as_str().unwrap_or_default()).into();
+        }
+        self.extras.extend(other.extras);
     }
 
     pub fn blocked(text: impl Into<String>) -> Self {

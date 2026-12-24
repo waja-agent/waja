@@ -1020,6 +1020,7 @@ fn known(lang: crate::language::Language, tool: &str) -> Option<&'static str> {
         script::SEARCH => ("Searched tools", "ค้นหาเครื่องมือแล้ว"),
         script::LOAD => ("Loaded", "โหลดเครื่องมือ"),
         "delegate" | "delegate_many" => ("Agent", "เอเจนต์"),
+        "land" => ("Land", "นำเข้า"),
         "ask_user" => ("Questions", words::QUESTIONS),
         "" => ("Tool", "เครื่องมือ"),
         _ => return None,

@@ -290,7 +290,7 @@ pub(super) fn calls<'a>(lang: Language, calls: impl Iterator<Item = &'a Item>) -
             "terminal" => commands += 1,
             "llm" => models += 1,
             "delegate" | "delegate_many" => agents += 1,
-            "write" | "edit" | "patch" => edits += 1,
+            "write" | "edit" | "patch" | "land" => edits += 1,
             _ => {}
         }
     }

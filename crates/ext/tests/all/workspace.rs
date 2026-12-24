@@ -1,6 +1,6 @@
 use crate::{
     agent::answer,
-    support::{beside, start},
+    support::{again_in, beside, start},
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -2657,4 +2657,30 @@ fn interrupted_post(discover: bool) {
     assert_eq!(wait(), r#""done""#);
     assert_eq!(server.requests().len(), if discover { 6 } else { 3 });
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+#[test]
+fn a_workers_copy_in_the_home_of_waja_is_a_workspace_and_the_rest_of_the_home_is_not() {
+    let t = start(vec![], json!({}), None);
+    let copies = t.app.home().join("worktrees");
+    let copy = copies.join("abc");
+    fs::create_dir_all(&copy).unwrap();
+    fs::write(copy.join("note.txt"), "word").unwrap();
+    fs::write(copies.join("other.txt"), "word").unwrap();
+    let t = again_in(t, &TABLE, copy.clone());
+    run(async {
+        let app = &t.app;
+        assert_eq!(call(app, "glob", json!({"pattern":"**/*.txt"})).await, "note.txt");
+        assert_eq!(call(app, "grep", json!({"pattern":"word"})).await, "note.txt:1:word");
+        let made = call(app, "write", json!({"path":"made.txt","content":"x"})).await;
+        assert!(made.starts_with("Updated made.txt"), "{made}");
+        for outside in ["../other.txt", "../../trust.json"] {
+            let refused = call(app, "write", json!({"path":outside,"content":"x"})).await;
+            assert!(refused.contains("inside the workspace"), "{refused}");
+        }
+    });
+    // the folder of the copies is no copy
+    let t = again_in(t, &TABLE, copies);
+    let refused = run(call(&t.app, "write", json!({"path":"made.txt","content":"x"})));
+    assert!(refused.contains("inside the workspace"), "{refused}");
 }

@@ -680,17 +680,7 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool, chat: Option<&crate:
         }));
     if let Some(tree) = &w.tree {
         detail = detail
-            .child(
-                strong(
-                    if w.active() {
-                        "Git Worktree"
-                    } else {
-                        lang.text("Git Worktree ที่ใช้")
-                    },
-                    on.mute,
-                )
-                .pt(8.),
-            )
+            .child(strong(lang.text("สำเนาทำงาน"), on.mute).pt(8.))
             .child(lines(parts::honest(tree), on.ink).wrap_anywhere().selectable(true));
     }
     if sample {

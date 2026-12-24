@@ -198,7 +198,7 @@
             "role": { "type": "string" },
             "task": { "type": "string" },
             "tool": { "type": "string" },
-            "worktree": { "type": "string" } } } } },
+            "worktree": { "type": "string", "description": "The folder of the worker's own copy of the project: a Git worktree, or a clone of a folder without Git" } } } } },
         { "required": ["browser"], "properties":{"browser":{
           "type":"object","required":["id","action","target","text"],
           "properties":{"id":{"type":"integer"},"action":{"type":"string"},"target":{"type":"integer"},"text":{"type":"string"}}

@@ -352,14 +352,16 @@ pub(super) fn worktrees(s: &Screen, on: &Ground) -> (El, El) {
     let lang = on.lang;
     let opts = &s.studio.swarm;
     let trees = row().gap(6.).flex_wrap().children(
-        [lang.text("แยกเมื่อมี Git"), lang.text("บังคับแยก"), lang.text("ใช้ร่วมกัน")]
+        [lang.text("แยกเมื่อทำได้"), lang.text("บังคับแยก"), lang.text("ใช้ร่วมกัน")]
             .into_iter()
             .enumerate()
             .map(|(i, label)| choice(on, label, opts.tree == i, move |o| o.tree = i)),
     );
     let note = match opts.tree {
-        0 => lang.text("แยกจาก HEAD เฉพาะไฟล์ที่ commit แล้ว ถ้าไม่มี Git จะใช้โฟลเดอร์เดียวกันทีละตัว"),
-        1 => lang.text("ต้องมี Git และ commit แล้ว แยกจาก HEAD เก็บงานที่แก้ไขไว้ให้ตรวจเอง"),
+        0 => lang.text(
+            "แต่ละตัวได้สำเนาของโปรเจกต์ รวมงานที่ยังไม่ commit หัวหน้าทีมตรวจแล้วนำเข้าโปรเจกต์ ถ้าทำสำเนาไม่ได้จะใช้โฟลเดอร์เดียวกันทีละตัว",
+        ),
+        1 => lang.text("แต่ละตัวต้องได้สำเนาของตัวเอง ไม่จำเป็นต้องมี Git ถ้าทำสำเนาไม่ได้จะไม่เริ่มงาน"),
         _ => lang.text("ทุกตัวใช้โฟลเดอร์เดียวกัน งานที่ทำพร้อมกันอาจแก้ไฟล์ทับกัน"),
     };
     (trees, lines(note, if opts.tree == 2 { on.bad } else { on.mute }))
@@ -491,7 +493,7 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
         .children((opts.mode != 2).then(|| setting(on, wide, lang.text("ทำงานพร้อมกันสูงสุด"), agents)))
         .child(setting(on, wide, lang.text("ความลึกของ Sub-Agent"), depth))
         .child(setting(on, wide, lang.text("งบงานรวมทุกชั้นต่อข้อความ"), budget))
-        .child(setting(on, wide, "Git Worktree", trees))
+        .child(setting(on, wide, lang.text("สำเนาทำงาน"), trees))
         .child(note);
     col()
         .w_full()

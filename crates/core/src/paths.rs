@@ -88,6 +88,44 @@ pub fn set_trust(app: &App, project: &Path, trusted: bool) -> Result<()> {
 /// As [`set_trust`], one answer for several project folders: it is kept for all of them or, on an
 /// error, for none.
 pub fn set_trust_all(app: &App, projects: &[PathBuf], trusted: bool) -> Result<()> {
+    edit_trust(app, |known| {
+        for project in projects {
+            known.insert(project.to_string_lossy().into_owned(), Value::Bool(trusted));
+        }
+    })
+}
+
+/// While a worker is in its copy of the folder `from`, the copy is trusted as far as the user trusts the
+/// project there, and no further.
+pub fn lend_trust(app: &App, from: &Path, copy: &Path) -> Result<()> {
+    let lent: Vec<PathBuf> = projects(app, None)
+        .into_iter()
+        .filter(|project| trust(app, project) == Some(true))
+        .filter_map(|project| {
+            let below = project.canonicalize().ok()?.strip_prefix(from).ok()?.to_owned();
+            // joined to nothing, a path ends in a slash and is another name
+            Some(copy.join(below).components().collect())
+        })
+        .collect();
+    if lent.is_empty() {
+        return Ok(());
+    }
+    set_trust_all(app, &lent, true)
+}
+
+/// Takes back what [`lend_trust`] gave.
+pub fn end_trust(app: &App, copy: &Path) -> Result<()> {
+    let text = read_optional(&app.home().join("trust.json"))?;
+    let known: Map<String, Value> = text
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    if !known.keys().any(|path| Path::new(path).starts_with(copy)) {
+        return Ok(());
+    }
+    edit_trust(app, |known| known.retain(|path, _| !Path::new(path).starts_with(copy)))
+}
+
+fn edit_trust(app: &App, change: impl FnOnce(&mut Map<String, Value>)) -> Result<()> {
     let file = app.home().join("trust.json");
     let _lock = locked(app)?;
     let mut known = match read_optional(&file)? {
@@ -98,9 +136,7 @@ pub fn set_trust_all(app: &App, projects: &[PathBuf], trusted: bool) -> Result<(
             Err(error) => return Err(Error::Runtime(format!("{}: {error}", file.display()))),
         },
     };
-    for project in projects {
-        known.insert(project.to_string_lossy().into_owned(), Value::Bool(trusted));
-    }
+    change(&mut known);
     let text = serde_json::to_string_pretty(&Value::Object(known))?;
     write_atomic(&file, format!("{text}\n").as_bytes())
 }
