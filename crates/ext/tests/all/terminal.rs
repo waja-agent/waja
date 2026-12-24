@@ -469,27 +469,40 @@ fn goal_wait_uses_a_real_background_terminal_and_consumes_the_result_once() {
     t.model.assert_exhausted();
 }
 
-/// A background command ends during a turn and between turns.
+/// A background command ends during a turn and between turns. Each command waits for a file of the
+/// test, which so says what ends when. The loops start no program: on a busy Mac bash now and then
+/// prints "child setpgid" when it does.
 #[test]
 fn a_background_session_tells_the_agent_during_a_turn_and_between_turns() {
     let moved = chat_tool_calls(&[
         (
             "c1",
             "terminal",
-            r#"{"command": "sleep 1.5; echo during", "session": 1, "background": true}"#,
+            r#"{"command": "until [ -f one ]; do :; done; echo during", "session": 1, "background": true}"#,
         ),
         (
             "c2",
             "terminal",
-            r#"{"command": "sleep 4; echo after", "session": 3, "background": true}"#,
+            r#"{"command": "until [ -f three ]; do :; done; echo after", "session": 3, "background": true}"#,
         ),
     ]);
-    let waits = chat_tool_calls(&[("c3", "terminal", r#"{"command": "sleep 2", "session": 2}"#)]);
+    let waits = chat_tool_calls(&[(
+        "c3",
+        "terminal",
+        r#"{"command": "until [ -f two ]; do :; done", "session": 2}"#,
+    )]);
     let replies = vec![moved, waits, chat_text("seen"), chat_text("noted")];
     let t = begin(replies, None);
     let app = &t.app;
+    let release = |name: &str| std::fs::write(app.cwd().join(name), "").unwrap();
     run(async {
-        assert_eq!(answer(app, "go").await, Outcome::Done);
+        let (outcome, ()) = tokio::join!(answer(app, "go"), async {
+            until("all three run", || terminal::running(app).len() == 3).await;
+            release("one");
+            until("session 1 ends", || !terminal::running(app).contains(&1)).await;
+            release("two");
+        });
+        assert_eq!(outcome, Outcome::Done);
         assert_eq!(tool_results(&t), [MOVED, MOVED, "[no output]"]);
         let joined = user_messages(&t, 2);
         assert_eq!(
@@ -501,6 +514,7 @@ fn a_background_session_tells_the_agent_during_a_turn_and_between_turns() {
             "the screen stays quiet in a turn"
         );
         assert_eq!(terminal::background(app), [3]);
+        release("three");
         until("the watch starts a turn", || t.model.requests().len() == 4).await;
         until("that turn ends", || !kernel::busy(app)).await;
         let told = user_messages(&t, 3);
