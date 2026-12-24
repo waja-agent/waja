@@ -1,14 +1,21 @@
 //! Graph positions are in world points. Only the camera transforms them into
 //! viewport points, so links and native button hit targets always agree.
-use super::{Ground, Screen, Status, Worker, accent, art, face, open, signal, small, strong};
-use crate::look;
-use rune::{Cursor, El, LineCap, Phase, Shape, canvas, col, el, row, text};
+use super::{Ground, Screen, Team, Worker, accent, art, crew, small, strong};
+use crate::{
+    look,
+    views::parts::{self, icons},
+};
+use rune::{Cursor, El, Phase, Shape, canvas, col, el, row, text};
 
-const W: f32 = 148.;
+const W: f32 = 156.;
 const H: f32 = 58.;
-const COLUMN: f32 = W + 36.;
-const ROW: f32 = H + 14.;
+const COLUMN: f32 = W + 22.;
+const ROW: f32 = H + 16.;
+/// So far ahead of its workers a shared connector goes down.
+const TAP: f32 = 11.;
 const LEVEL: f32 = H + 46.;
+/// The controls below the graph, with what is free under them.
+const BAR: f32 = 44.;
 type Point = [f32; 2];
 
 struct Node<'a> {
@@ -60,7 +67,7 @@ impl<'a> Graph<'a> {
             1
         };
         for group in leaves.chunks(rows) {
-            let x = (*column as f32 + 0.5) * COLUMN + if folded { 10. } else { 0. };
+            let x = (*column as f32 + 0.5) * COLUMN;
             for (index, &child) in group.iter().enumerate() {
                 let cy = y + LEVEL + index as f32 * ROW;
                 children.push((child, [x, cy], folded));
@@ -131,75 +138,58 @@ fn panel(s: &mut Screen) -> &mut View {
     &mut s.studio.dashboard.view
 }
 
-fn control(on: &Ground, symbol: &str, label: &str, action: impl Fn(&mut Screen) + 'static) -> El {
+fn control(on: &Ground, label: &'static str, what: El, action: impl Fn(&mut Screen) + 'static) -> El {
     row()
-        .h(32.)
-        .min_w(32.)
+        .h(28.)
+        .min_w(28.)
         .px(7.)
         .center()
-        .radius(7.)
+        .radius(look::radius::CONTROL)
         .role("button")
-        .label(label.to_string())
+        .label(on.lang.text(label))
         .focusable(true)
-        .fill(on.field)
-        .border(1., on.line)
-        .hover_fill(on.touched(on.field))
+        .hover_fill(on.hover())
+        .press_fill(on.press())
         .cursor(Cursor::Pointer)
         .on_press(action)
-        .child(strong(symbol.to_string(), on.ink).a11y_hidden())
+        .child(what.a11y_hidden())
 }
 
-fn toolbar(on: &Ground, size: Point, camera: Camera, focus: Option<Point>, active: usize) -> El {
-    let lang = on.lang;
+fn toolbar(on: &Ground, size: Point, camera: Camera, focus: Option<Point>) -> El {
     let mid = [size[0] / 2., size[1] / 2.];
-    row()
-        .w_full()
-        .h(34.)
-        .gap(5.)
+    let words = |says: &'static str| text(on.lang.text(says)).font(look::medium(look::SMALL)).color(on.ink);
+    let hint = crew::tr(on, "Drag to move, scroll to zoom", "ลากเพื่อเลื่อน เลื่อนล้อเพื่อซูม");
+    let controls = row()
+        .role("group")
+        .label(crew::tr(on, "Zoom", "ซูม"))
+        .padding(2.)
+        .radius(8.)
         .items_center()
+        .fill(on.said())
+        .child(control(
+            on,
+            "ซูมออก",
+            parts::icon(&icons::MINUS, on.ink),
+            move |s| panel(s).zoom(camera, 0.8, mid),
+        ))
         .child(
-            row()
-                .grow(1.)
-                .w(0.)
-                .items_center()
-                .gap(6.)
-                .children((size[0] > 425.).then(|| signal(on, if active > 0 { Status::Active } else { Status::Done })))
-                .child(
-                    small(
-                        if size[0] > 505. {
-                            if lang.english() {
-                                format!("{active} running  ·  Drag to pan")
-                            } else {
-                                format!("ทำงาน {active} ตัว  ·  ลากเพื่อเลื่อนกราฟ")
-                            }
-                        } else if size[0] > 365. {
-                            if lang.english() {
-                                format!("{active} running")
-                            } else {
-                                format!("ทำงาน {active} ตัว")
-                            }
-                        } else {
-                            String::new()
-                        },
-                        on.mute,
-                    )
-                    .grow(1.)
-                    .w(0.)
-                    .truncate(),
-                ),
+            row().w(38.).center().child(
+                text(format!("{:.0}%", camera.scale * 100.))
+                    .font(look::SMALL.features("\"tnum\""))
+                    .color(on.ink),
+            ),
         )
-        .child(control(on, "−", lang.text("ซูมออก"), move |s| {
-            panel(s).zoom(camera, 0.8, mid)
-        }))
-        .child(strong(format!("{:.0}%", camera.scale * 100.), on.ink).w(43.))
-        .child(control(on, "+", lang.text("ซูมเข้า"), move |s| {
-            panel(s).zoom(camera, 1.25, mid)
-        }))
+        .child(control(
+            on,
+            "ซูมเข้า",
+            parts::icon(&icons::NEW, on.ink),
+            move |s| panel(s).zoom(camera, 1.25, mid),
+        ))
         .children(focus.map(|p| {
             control(
                 on,
-                lang.text("โฟกัส"),
-                lang.text("โฟกัสงานที่เลือก"),
+                "โฟกัสงานที่เลือก",
+                words("โฟกัส"),
                 move |s| {
                     let scale = camera.scale.max(1.);
                     panel(s).camera = Some(Camera {
@@ -209,12 +199,21 @@ fn toolbar(on: &Ground, size: Point, camera: Camera, focus: Option<Point>, activ
                 },
             )
         }))
-        .child(control(
-            on,
-            lang.text("พอดีจอ"),
-            lang.text("แสดงทั้งกราฟ"),
-            |s| panel(s).fit(),
-        ))
+        .child(control(on, "แสดงทั้งกราฟ", words("พอดีจอ"), |s| panel(s).fit()));
+    row()
+        .w_full()
+        .h(BAR)
+        .px(14.)
+        .pb(12.)
+        .items_center()
+        .child(
+            row()
+                .grow(1.)
+                .w(0.)
+                .pl(6.)
+                .children((size[0] > 505.).then(|| small(hint, on.mute).truncate())),
+        )
+        .child(controls)
 }
 
 fn gestures(layer: El, camera: Camera) -> El {
@@ -259,16 +258,6 @@ fn gestures(layer: El, camera: Camera) -> El {
 
 fn wires(on: &Ground, graph: &Graph<'_>, camera: Camera, selected: Option<u64>, size: Point) -> El {
     let mut shape = Shape::new();
-    let pitch = (24. * camera.scale).clamp(15., 36.);
-    let mut x = camera.origin[0].rem_euclid(pitch);
-    while x < size[0] {
-        let mut y = camera.origin[1].rem_euclid(pitch);
-        while y < size[1] {
-            shape = shape.line([x, y], [x + 0.1, y], 1.6, LineCap::Round, on.mute.alpha(0.22));
-            y += pitch;
-        }
-        x += pitch;
-    }
     // Draw shared trunks first, then trace the selected route over them.
     let mut path = Vec::new();
     let mut next = selected;
@@ -285,149 +274,138 @@ fn wires(on: &Ground, graph: &Graph<'_>, camera: Camera, selected: Option<u64>, 
             let [px, py] = n.parent;
             let start = [px, py + H / 2.];
             let turn = py + LEVEL / 2.;
-            let (bend, end, wing) = if n.folded {
-                (x - W / 2. - 19., [x - W / 2., y], [1., 0.])
+            let (bend, end) = if n.folded {
+                (x - W / 2. - TAP, [x - W / 2., y])
             } else {
-                (x, [x, y - H / 2.], [0., 1.])
+                (x, [x, y - H / 2.])
             };
-            let color = accent(on, n.worker.status);
-            let trunk = if highlight { color } else { on.edge };
-            let width = if highlight { 2.4 } else { 1.25 };
-            let corner = [bend, turn];
-            let mut line = vec![start, [px, turn], corner];
+            let (ink, width) = if highlight {
+                (on.selection(), 2.)
+            } else {
+                (on.icon_faint(), 1.)
+            };
+            let mut line = vec![start];
+            if (bend - px).abs() > 0.5 {
+                line.extend([[px, turn], [bend, turn]]);
+            }
             if n.folded {
                 line.push([bend, y]);
             }
-            line.dedup();
-            let from = camera.project(if n.folded { [bend, y] } else { corner });
-            shape = shape.stroke(
-                line.into_iter().map(|p| camera.project(p)).collect::<Vec<_>>(),
-                width,
-                trunk,
-            );
-            let [u, v] = camera.project(end);
-            let a = (6. * camera.scale).clamp(2.5, 9.);
-            let [dx, dy] = wing.map(|t| t * a);
-            shape = shape.line(from, [u, v], width.max(1.65), LineCap::Butt, color).fill(
-                vec![
-                    [u, v],
-                    [u - dx + dy * 0.63, v - dy - dx * 0.63],
-                    [u - dx - dy * 0.63, v - dy + dx * 0.63],
-                ],
-                color,
-            );
+            line.push(end);
+            let line = line.into_iter().map(|p| camera.project(p)).collect::<Vec<_>>();
+            shape = shape.stroke(line, width, ink);
         }
     }
     canvas(shape).absolute(0., 0.).size(size[0], size[1]).a11y_hidden()
 }
 
-fn card(on: &Ground, n: &Node<'_>, camera: Camera, selected: bool) -> El {
+fn card(team: &Team, n: &Node<'_>, camera: Camera, selected: bool) -> El {
+    let on = team.on;
     let lang = on.lang;
     let w = n.worker;
+    let id = w.id;
     let [x, y] = camera.project(n.center);
     let z = camera.scale;
     let parent = w.parent.map_or_else(|| "Waja".into(), |id| format!("#{id}"));
+    let role = lang.text(&w.role);
     let label = if lang.english() {
-        format!("#{}  {} · from {parent} · L{}", w.id, lang.text(&w.role), w.depth)
+        format!("#{id}  {role} · from {parent} · L{}", w.depth)
     } else {
-        format!("#{}  {} · จาก {parent} · L{}", w.id, lang.text(&w.role), w.depth)
+        format!("#{id}  {role} · จาก {parent} · L{}", w.depth)
     };
     let color = accent(on, w.status);
-    let node = open(on, w, selected, "node", label)
+    let says = crew::doing(on, w.doing);
+    let radius = (12. * z).min(14.);
+    let ground = on.sheet();
+    let node = row()
+        .key(format!("swarm-node-{id}"))
+        .role("button")
+        .focusable(true)
+        .label(label)
+        .description(format!("{says} · {}", parts::honest(&w.task)))
+        .on_press(move |s: &mut Screen| s.studio.dashboard.select(id))
         .absolute(x - W * z / 2., y - H * z / 2.)
         .size(W * z, H * z)
-        .radius((10. * z).min(14.))
+        .radius(radius)
+        .items_center()
         .cursor(Cursor::Pointer);
     if z < 0.21 {
         return node.fill(color);
     }
-    let body = if z < 0.65 {
-        row()
+    let node = node
+        .fill(ground)
+        .hover_fill(on.touched(ground))
+        .press_fill(on.pressed(ground));
+    let node = if selected {
+        node.border(2., on.selection())
+    } else {
+        node.border(1., on.line)
+    };
+    if z < 0.65 {
+        let body = row()
             .gap(4.)
             .center()
             .w_full()
-            .child(super::dot(color))
-            .child(strong(format!("#{}", w.id), on.ink).truncate())
-    } else {
-        let font = rune::tok::TextStyle::new((13. * z).clamp(13., 19.), 600.).lh((18. * z).max(17.));
-        let title = if z < 1. {
-            format!("#{}   L{}", w.id, w.depth)
-        } else {
-            format!("#{}  {}", w.id, lang.text(&w.role))
-        };
-        let status = match w.status {
-            Status::Checking => lang.text("ตรวจอยู่"),
-            Status::Correcting => lang.text("กำลังแก้"),
-            Status::Active if w.activity().starts_with("ใช้เครื่องมือ") => {
-                lang.text("ใช้คำสั่ง")
-            }
-            Status::Active if w.activity() == "กำลังตอบ" => lang.text("กำลังตอบ"),
-            Status::Active => lang.text("ทำงาน"),
-            Status::Approval => lang.text("รออนุมัติ"),
-            Status::Waiting => lang.text("รอผล"),
-            Status::Done => w
-                .verification()
-                .map(|name| lang.text(name))
-                .unwrap_or(lang.text("เสร็จ")),
-            Status::Partial => lang.text(crate::words::STEP_PARTIAL),
-            Status::Stopped => lang.text(crate::words::STEP_STOPPED),
-            Status::Failed => w
-                .verification()
-                .map(|name| lang.text(name))
-                .unwrap_or(lang.text("มีปัญหา")),
-        };
-        let subtitle = if z < 1. {
-            status.to_string()
-        } else {
-            format!("L{} · {status}", w.depth)
-        };
-        row()
-            .w_full()
-            .px(7. * z)
-            .gap(6. * z)
-            .items_center()
-            .children((z >= 0.70).then(|| face(w, 28. * z)))
-            .child(
-                col()
-                    .grow(1.)
-                    .w(0.)
-                    .child(text(title).font(font).color(on.ink).w_full().truncate())
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(4. * z)
-                            .items_center()
-                            .child(signal(on, w.status))
-                            .child(text(subtitle).font(font).color(color).grow(1.).w(0.).truncate()),
-                    ),
-            )
-    };
+            .child(crew::dot(color))
+            .child(strong(format!("#{id}"), on.ink).truncate());
+        return node.child(body.a11y_hidden());
+    }
+    let (face, badge) = (33. * z, (19. * z).clamp(14., 22.));
+    // the badge reaches so far over the edge of the face
+    let over = badge * 0.3;
+    let badge = el()
+        .absolute(face + over - badge, face + 2. * over - badge)
+        .size(badge, badge)
+        .radius(badge / 2.)
+        .fill(color)
+        .border(1.5, ground)
+        .center()
+        .child(rune::icon(crew::glyph(w.doing), badge * 0.6).color(on.paper));
+    let duty = rune::tok::TextStyle::new((15.5 * z).clamp(12., 19.), 530.).lh((23. * z).max(17.));
+    let state = rune::tok::TextStyle::new((14. * z).clamp(11., 17.), 530.).lh((21. * z).max(16.));
+    let body = row()
+        .w_full()
+        .pl(9. * z)
+        .pr(7. * z)
+        .gap(11. * z - over)
+        .items_center()
+        .child(
+            el().size(face + over, face + 2. * over)
+                .child(team.face(w, face).absolute(0., over))
+                .child(badge),
+        )
+        .child(
+            col()
+                .grow(1.)
+                .w(0.)
+                .child(
+                    text(parts::honest(w.duty()))
+                        .font(duty)
+                        .color(on.ink)
+                        .w_full()
+                        .truncate(),
+                )
+                .child(text(says).font(state).color(color).w_full().truncate()),
+        );
     node.child(body.a11y_hidden())
 }
 
-pub(super) fn surface(
-    on: &Ground,
-    view: &View,
-    workers: &[&Worker],
-    selected: Option<u64>,
-    active: usize,
-    panel_size: Point,
-) -> El {
+pub(super) fn surface(team: &Team, view: &View, workers: &[&Worker], selected: Option<u64>, panel_size: Point) -> El {
+    let on = team.on;
     let graph = Graph::layout(workers);
-    let size = [panel_size[0], (panel_size[1] - 44.).max(1.)];
+    let size = [panel_size[0], (panel_size[1] - BAR).max(1.)];
     let camera = view.camera.unwrap_or_else(|| Camera::fitted(size, graph.size));
     let z = camera.scale;
     let [x, y] = camera.project(graph.root);
     let root = row()
         .absolute(x - W * z / 2., y - H * z / 2.)
         .size(W * z, H * z)
-        .radius(13. * z)
         .fill(on.ink)
         .center()
-        .gap(8. * z)
-        .clip_rounded(13. * z)
-        .child(art::bot(30. * z))
-        .children((z >= 0.38).then(|| strong(if z >= 0.7 { "Waja  ·  L0" } else { "Waja" }, on.paper)));
+        .gap(9. * z)
+        .clip_rounded((12. * z).min(14.))
+        .child(art::bot(27. * z))
+        .children((z >= 0.38).then(|| strong("Waja", on.paper)));
     let focus = graph
         .nodes
         .iter()
@@ -438,8 +416,7 @@ pub(super) fn surface(
         .w_full()
         .grow(1.)
         .h(0.)
-        .fill(look::toward(on.paper, on.field, 0.28))
-        .clip_rounded(14.)
+        .clip_rounded(0.)
         .cursor(if view.drag.is_some() {
             Cursor::Grabbing
         } else {
@@ -451,16 +428,14 @@ pub(super) fn surface(
             graph
                 .nodes
                 .iter()
-                .map(|n| card(on, n, camera, Some(n.worker.id) == selected)),
+                .map(|n| card(team, n, camera, Some(n.worker.id) == selected)),
         );
     col()
+        .w_full()
         .grow(1.)
-        .w(0.)
-        .h_full()
-        .radius(14.)
-        .border(1., on.line)
+        .h(0.)
         .child(gestures(graph_area, camera))
-        .child(toolbar(on, size, camera, focus, active).px(8.).mb(6.).mt(4.))
+        .child(toolbar(on, size, camera, focus))
 }
 
 #[cfg(test)]
@@ -469,7 +444,7 @@ mod tests {
 
     #[test]
     fn every_edge_starts_at_its_real_parent_and_siblings_never_overlap() {
-        let run = super::super::example();
+        let run = super::super::example(crate::language::Language::Thai);
         let graph = Graph::layout(&run.branch());
         assert_eq!(graph.nodes.len(), 32);
         for node in &graph.nodes {

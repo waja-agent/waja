@@ -4,7 +4,7 @@
 //! and whoever is done is in the café. All of it is in points of the drawn picture, 2000 wide.
 use std::collections::BTreeMap;
 
-use crate::swarm::{Doing, Run};
+use crate::swarm::{Doing, Run, Worker};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Area {
@@ -439,8 +439,7 @@ const DEEP: f32 = 80.;
 #[derive(Default)]
 pub(crate) struct Floor {
     folk: BTreeMap<u64, Folk>,
-    /// The roles in the order they came, each with its corner.
-    roles: Vec<(String, usize)>,
+    corners: Corners,
 }
 
 /// A straight line of a way, by its end.
@@ -578,6 +577,62 @@ impl Folk {
     }
 }
 
+/// The roles of a team in the order they came, each with its corner.
+#[derive(Debug, Default)]
+pub(crate) struct Corners(Vec<(String, usize)>);
+
+impl Corners {
+    /// Those that the office of this team has, also while nobody looks at it.
+    pub fn of(run: &Run) -> Corners {
+        let mut corners = Corners::default();
+        corners.homes(run);
+        corners
+    }
+
+    fn of_role(&self, role: &str) -> Option<usize> {
+        self.0.iter().find(|(name, _)| name == role).map(|(_, corner)| *corner)
+    }
+
+    /// Which of the four figures a worker is. Each corner has its own.
+    pub fn figure(&self, w: &Worker) -> usize {
+        self.of_role(&w.role).unwrap_or((w.id % 4) as usize)
+    }
+
+    /// Those of the drawn signs have their corner, unless another role is there and a corner is free.
+    fn finds(&mut self, role: &str) -> usize {
+        if let Some(corner) = self.of_role(role) {
+            return corner;
+        }
+        let shared = |corner: usize| self.0.iter().filter(|(_, other)| *other == corner).count();
+        let own = match role {
+            "นักวิเคราะห์" => Some(0),
+            "นักพัฒนา" => Some(1),
+            "นักวิจัย" => Some(2),
+            "นักออกแบบ" | "ผู้ตรวจสอบ" => Some(3),
+            _ => None,
+        };
+        let corner = (0..4).min_by_key(|corner| (shared(*corner), own != Some(*corner)));
+        let corner = own.filter(|own| shared(*own) == 0).or(corner).unwrap_or_default();
+        self.0.push((role.into(), corner));
+        corner
+    }
+
+    /// Where each worker does its work and which one it is there, and how many each corner has.
+    fn homes(&mut self, run: &Run) -> (Vec<(Area, usize)>, [usize; 4]) {
+        let (mut many, mut given) = ([0; 4], 0);
+        let homes = run.workers.iter().map(|w| {
+            given += usize::from(w.depth > 1);
+            if w.depth > 1 && given <= WITH_IT {
+                return (Area::Hall, 0);
+            }
+            let corner = self.finds(&w.role);
+            many[corner] += 1;
+            (Area::Corner(corner), many[corner] - 1)
+        });
+        (homes.collect(), many)
+    }
+}
+
 impl Floor {
     pub fn seen(&self, id: u64) -> Option<&Seen> {
         self.folk.get(&id).map(|folk| &folk.seen)
@@ -588,29 +643,7 @@ impl Floor {
     }
 
     pub fn corner(&self, role: &str) -> Option<usize> {
-        self.roles
-            .iter()
-            .find(|(name, _)| name == role)
-            .map(|(_, corner)| *corner)
-    }
-
-    /// Those of the drawn signs have their corner, unless another role is there and a corner is free.
-    fn finds_corner(&mut self, role: &str) -> usize {
-        if let Some(corner) = self.corner(role) {
-            return corner;
-        }
-        let shared = |corner: usize| self.roles.iter().filter(|(_, other)| *other == corner).count();
-        let own = match role {
-            "นักวิเคราะห์" => Some(0),
-            "นักพัฒนา" => Some(1),
-            "นักวิจัย" => Some(2),
-            "นักออกแบบ" | "ผู้ตรวจสอบ" => Some(3),
-            _ => None,
-        };
-        let corner = (0..4).min_by_key(|corner| (shared(*corner), own != Some(*corner)));
-        let corner = own.filter(|own| shared(*own) == 0).or(corner).unwrap_or_default();
-        self.roles.push((role.into(), corner));
-        corner
+        self.corners.of_role(role)
     }
 
     /// The first seat of a place that nobody has.
@@ -632,23 +665,10 @@ impl Floor {
             next: None,
         };
         if run.workers.is_empty() {
-            self.roles.clear();
+            self.corners = Corners::default();
             return step;
         }
-        let (mut many, mut given) = ([0; 4], 0);
-        let homes: Vec<_> = run
-            .workers
-            .iter()
-            .map(|w| {
-                given += usize::from(w.depth > 1);
-                if w.depth > 1 && given <= WITH_IT {
-                    return (Area::Hall, 0);
-                }
-                let corner = self.finds_corner(&w.role);
-                many[corner] += 1;
-                (Area::Corner(corner), many[corner] - 1)
-            })
-            .collect();
+        let (homes, many) = self.corners.homes(run);
         let full = size(many.into_iter().max().unwrap_or(1));
         for (w, (home, nth)) in run.workers.iter().zip(homes) {
             let goal = match w.doing {

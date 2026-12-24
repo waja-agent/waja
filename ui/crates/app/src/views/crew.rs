@@ -3,20 +3,22 @@
 //! gave the work out, and leads to all that is known of a worker.
 mod office;
 
+pub(super) use office::{head as figure, high as office_high, office, wide as office_wide};
+
 use std::collections::BTreeMap;
 
 use rune::{Color, El, Icon, Tx, col, el, row, text};
 
 use super::{
     art,
-    dashboard::accent,
+    dashboard::{self, Stage, accent},
     parts::{self, Kind, icons, lines, small, strong},
     studio::{PEOPLE, View},
     window::Screen,
 };
 use crate::{
     chat::{Chat, Slot},
-    floor::Floor,
+    floor::{Corners, Floor},
     items::{Item, Items, Sent},
     look::{self, Ground},
     shell::Page,
@@ -65,15 +67,41 @@ pub(super) struct Crew {
     /// By the keys of the teams whose offices are open in the chat that is shown.
     floors: BTreeMap<u64, Floor>,
     pictures: office::Pictures,
-    /// The chat whose offices are shown.
-    shown: Option<Slot>,
+    /// The chat whose offices are shown, and whether it is the sample of the dashboard.
+    shown: Option<(Option<Slot>, bool)>,
+    /// How the dashboard shows a team, once the user has chosen it there.
+    pub stage: Option<Stage>,
     /// The worker that is told of below, by its chat and its team, once the user has chosen one.
     picked: Option<(Slot, u64, u64)>,
     /// The cards that the user opened or shut, by their chat and their team.
     turned: BTreeMap<(Slot, u64), bool>,
 }
 
+/// Where the worker is told of that was pressed: below in the card of its chat, or in the dashboard.
+#[derive(Clone, Copy)]
+pub(super) enum Pick {
+    Card(Slot),
+    Dashboard,
+}
+
+impl Pick {
+    pub fn choose(self, s: &mut Screen, team: u64, id: u64) {
+        match self {
+            Self::Card(slot) => s.crew.picked = Some((slot, team, id)),
+            Self::Dashboard => s.studio.dashboard.select(id),
+        }
+    }
+}
+
 impl Crew {
+    /// The view of the dashboard: the one that was chosen there, or that of the chat.
+    pub fn stage(&self) -> Stage {
+        self.stage.unwrap_or(match self.view {
+            TeamView::Monitor => Stage::Monitor,
+            TeamView::Office | TeamView::Rows => Stage::Office,
+        })
+    }
+
     /// Whether the card is open. Only the one of the last team is by itself.
     fn is_open(&self, chat: &Chat, run: &Run) -> bool {
         let last = || chat.teams().rfind(|run| is_team(run)).map(Run::key) == Some(run.key());
@@ -91,7 +119,7 @@ pub(super) fn tr(on: &Ground, english: &'static str, thai: &'static str) -> &'st
     if on.lang.english() { english } else { thai }
 }
 
-fn doing(on: &Ground, doing: Doing) -> &'static str {
+pub(super) fn doing(on: &Ground, doing: Doing) -> &'static str {
     let (english, thai) = match doing {
         Doing::Prepare => ("Getting ready", "เตรียมงาน"),
         Doing::Think => ("Thinking", "คิดอยู่"),
@@ -110,7 +138,7 @@ fn doing(on: &Ground, doing: Doing) -> &'static str {
     tr(on, english, thai)
 }
 
-fn glyph(doing: Doing) -> &'static Icon {
+pub(super) fn glyph(doing: Doing) -> &'static Icon {
     match doing {
         Doing::Prepare | Doing::Queue => &icons::RUNNING,
         Doing::Think => &icons::MORE,
@@ -217,11 +245,21 @@ impl Screen {
 /// Lets everyone in the office go on, and comes back when the next one has something to do.
 pub(super) fn poll(s: &mut Screen, tx: &mut Tx) -> bool {
     let shown = s.shell.shown();
-    let there = s.shell.page() == Page::Chat && s.studio.page.is_none() && s.crew.view == TeamView::Office;
-    let chat = shown.filter(|_| there).and_then(|slot| s.shell.chat(slot));
-    let open: Vec<&Run> = chat.map_or(vec![], |chat| {
-        teams(s, chat).filter(|run| s.crew.is_open(chat, run)).collect()
-    });
+    let chat = shown.and_then(|slot| s.shell.chat(slot));
+    let (mut sample, mut open) = (false, vec![]);
+    match s.studio.page.filter(|_| s.shell.page() == Page::Chat) {
+        Some(View::Dashboard) if s.crew.stage() == Stage::Office => {
+            if let Some((run, example)) = dashboard::shown(&s.studio.dashboard, chat) {
+                (sample, open) = (example, vec![run]);
+            }
+        }
+        None if s.shell.page() == Page::Chat && s.crew.view == TeamView::Office => {
+            if let Some(chat) = chat {
+                open = teams(s, chat).filter(|run| s.crew.is_open(chat, run)).collect();
+            }
+        }
+        _ => {}
+    }
     if open.is_empty() {
         if s.crew.shown.take().is_some() {
             s.crew.floors.clear();
@@ -229,9 +267,9 @@ pub(super) fn poll(s: &mut Screen, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if s.crew.shown != shown {
+    if s.crew.shown != Some((shown, sample)) {
         s.crew.floors.clear();
-        s.crew.shown = shown;
+        s.crew.shown = Some((shown, sample));
     }
     s.crew.floors.retain(|key, _| open.iter().any(|run| run.key() == *key));
     let mut changed = false;
@@ -253,7 +291,7 @@ pub(super) fn poll(s: &mut Screen, tx: &mut Tx) -> bool {
 }
 
 /// The one to tell of while the user has chosen none: who needs the user, then what is seldom.
-fn matters(run: &Run) -> Option<&Worker> {
+pub(super) fn matters<'a>(workers: impl Iterator<Item = &'a Worker>) -> Option<&'a Worker> {
     let rank = |w: &&Worker| {
         let rank = match w.doing {
             Doing::Ask => 7,
@@ -267,36 +305,58 @@ fn matters(run: &Run) -> Option<&Worker> {
         };
         (rank, std::cmp::Reverse(w.id))
     };
-    run.workers.iter().max_by_key(rank)
+    workers.max_by_key(rank)
 }
 
-fn dot(ink: Color) -> El {
+pub(super) fn dot(ink: Color) -> El {
     el().size(7., 7.).radius(3.5).fill(ink).a11y_hidden()
 }
 
-/// How many there are of what matters, each with its colour.
-fn counts(on: &Ground, run: &Run) -> Vec<(usize, &'static str, Color)> {
-    let many = |which: &[Status]| run.workers.iter().filter(|w| which.contains(&w.status)).count();
-    [
-        (many(&[Status::Done]), tr(on, "Done", "เสร็จ"), Status::Done),
-        (many(&[Status::Partial]), tr(on, "Partial", "บางส่วน"), Status::Partial),
-        (many(&[Status::Failed]), tr(on, "Failed", "ไม่สำเร็จ"), Status::Failed),
-        (many(&[Status::Stopped]), tr(on, "Stopped", "หยุด"), Status::Stopped),
-        (
-            many(&[Status::Waiting, Status::Approval]),
-            tr(on, "Waiting", "รอ"),
-            Status::Waiting,
-        ),
-        (
-            many(&[Status::Active, Status::Checking, Status::Correcting]),
-            tr(on, "Active", "ทำอยู่"),
-            Status::Active,
-        ),
-    ]
-    .into_iter()
-    .filter(|(many, ..)| *many > 0)
-    .map(|(many, says, status)| (many, says, accent(on, status)))
-    .collect()
+/// What the workers of a team are counted by, each with the state whose colour it has.
+pub(super) const GROUPS: [(&[Status], &str, &str, Status); 6] = [
+    (&[Status::Done], "Done", "เสร็จ", Status::Done),
+    (&[Status::Partial], "Partial", "บางส่วน", Status::Partial),
+    (&[Status::Failed], "Failed", "ไม่สำเร็จ", Status::Failed),
+    (&[Status::Stopped], "Stopped", "หยุด", Status::Stopped),
+    (&[Status::Waiting, Status::Approval], "Waiting", "รอ", Status::Waiting),
+    (
+        &[Status::Active, Status::Checking, Status::Correcting],
+        "Active",
+        "ทำอยู่",
+        Status::Active,
+    ),
+];
+
+/// How many there are of one of [`GROUPS`], by its place there.
+pub(super) struct Count {
+    pub group: usize,
+    pub many: usize,
+    pub says: String,
+    pub ink: Color,
+}
+
+/// How many there are of what matters, each with its colour. The group that is `kept` is there also without
+/// anyone.
+pub(super) fn counts(on: &Ground, run: &Run, kept: Option<usize>) -> Vec<Count> {
+    let groups = GROUPS.iter().enumerate();
+    groups
+        .map(|(group, (which, english, thai, status))| {
+            let many = run.workers.iter().filter(|w| which.contains(&w.status)).count();
+            Count {
+                group,
+                many,
+                says: format!("{} {many}", tr(on, english, thai)),
+                ink: accent(on, *status),
+            }
+        })
+        .filter(|count| count.many > 0 || kept == Some(count.group))
+        .collect()
+}
+
+/// One line in the colours of all of them, each as long as its part of the team.
+pub(super) fn shares(counts: &[Count]) -> El {
+    let part = |count: &Count| el().h_full().grow(count.many as f32).w(0.).fill(count.ink);
+    row().w_full().h(2.).a11y_hidden().children(counts.iter().map(part))
 }
 
 /// From this width on everything of the head is in one line.
@@ -307,20 +367,16 @@ pub(super) fn card(s: &Screen, on: &Ground, chat: &Chat, team: u64, wide: f32, t
     let slot = chat.slot;
     let open = s.crew.is_open(chat, run);
     let inner = wide - 2.;
-    let counts = counts(on, run);
-    let parts_of = counts
-        .iter()
-        .map(|(many, _, ink)| el().h_full().grow(*many as f32).w(0.).fill(*ink));
-    let bar = row().w_full().h(2.).a11y_hidden().children(parts_of);
+    let counts = counts(on, run, None);
     let picked = s
         .crew
         .picked
         .filter(|(of, whose, _)| (*of, *whose) == (slot, team))
         .and_then(|(.., id)| run.find(id));
-    let about = picked.or_else(|| matters(run));
+    let about = picked.or_else(|| matters(run.workers.iter()));
     let seen = open.then(|| match s.crew.view {
         TeamView::Monitor => monitor(s, on, chat, run, about, inner).key("monitor"),
-        _ => office::office(s, on, slot, run, about.map(|w| w.id), inner).key("office"),
+        _ => office(s, on, run, about.map(|w| w.id), |_| true, Pick::Card(slot), inner).key("office"),
     });
     Some(
         col()
@@ -332,38 +388,71 @@ pub(super) fn card(s: &Screen, on: &Ground, chat: &Chat, team: u64, wide: f32, t
             .border(1., on.border())
             .clip_rounded(look::radius::FIELD)
             .child(head(s, on, chat, run, &counts, open, inner, touch))
-            .child(bar)
+            .child(shares(&counts))
             .children(seen)
             .children(about.filter(|_| open).map(|w| strip(s, on, run, w, inner))),
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn head(
-    s: &Screen,
-    on: &Ground,
-    chat: &Chat,
-    run: &Run,
-    counts: &[(usize, &'static str, Color)],
-    open: bool,
-    wide: f32,
-    touch: bool,
-) -> El {
-    let (slot, team) = (chat.slot, run.key());
+pub(super) fn title(on: &Ground, run: &Run) -> String {
     let (many, works) = (run.workers.len(), run.workers.iter().any(Worker::active));
-    let title = match (on.lang.english(), works) {
+    match (on.lang.english(), works) {
         (true, true) => format!("Team at work · {many} agents"),
         (true, false) => format!("Team finished · {many} agents"),
         (false, true) => format!("ทีมกำลังทำงาน {many} ตัว"),
         (false, false) => format!("ทีมทำงานจบแล้ว {many} ตัว"),
-    };
-    let now = s.host.as_ref().and_then(|host| host.visible_time());
-    let time = (!run.untimed).then(|| {
+    }
+}
+
+/// How long the team has worked, if that is known.
+pub(super) fn time(on: &Ground, run: &Run, now: Option<f64>) -> Option<El> {
+    (!run.untimed).then(|| {
         text(on.lang.lasted(run.lasted(now) as u64))
             .font(look::UI.features("\"tnum\""))
             .color(on.mute)
             .a11y_hidden()
-    });
+    })
+}
+
+/// A view that can be switched to, or that is on.
+pub(super) fn tab(on: &Ground, name: &'static str, icon: &'static Icon, on_it: bool) -> El {
+    let button = el()
+        .role("button")
+        .label(name)
+        .help(name)
+        .focusable(true)
+        .size(28., 26.)
+        .center()
+        .radius(6.)
+        .child(
+            rune::icon(icon, 16.)
+                .color(if on_it { on.ink } else { on.mute })
+                .a11y_hidden(),
+        );
+    if on_it {
+        on.raised(button.fill(on.sheet())).current(rune::Current::True)
+    } else {
+        button.hover_fill(on.hover())
+    }
+}
+
+pub(super) fn switch(on: &Ground, tabs: impl IntoIterator<Item = El>) -> El {
+    row()
+        .role("group")
+        .label(tr(on, "View of the team", "มุมมองทีม"))
+        .gap(2.)
+        .padding(2.)
+        .radius(8.)
+        .fill(on.said())
+        .children(tabs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn head(s: &Screen, on: &Ground, chat: &Chat, run: &Run, counts: &[Count], open: bool, wide: f32, touch: bool) -> El {
+    let (slot, team) = (chat.slot, run.key());
+    let title = title(on, run);
+    let now = s.host.as_ref().and_then(|host| host.visible_time());
+    let time = time(on, run, now);
     let folds = row()
         .key("team-folds")
         .role("button")
@@ -392,45 +481,24 @@ fn head(
         .gap(12.)
         .items_center()
         .flex_wrap()
-        .children(counts.iter().map(|(many, says, ink)| {
+        .children(counts.iter().map(|count| {
             row()
                 .gap(6.)
                 .items_center()
-                .child(dot(*ink))
-                .child(small(format!("{says} {many}"), on.ink))
+                .child(dot(count.ink))
+                .child(small(count.says.clone(), on.ink))
         }));
     let views = open.then(|| {
         let one = |view: TeamView, icon: &'static Icon| {
-            let on_it = s.crew.view == view;
-            let button = el()
-                .role("button")
-                .label(view.name(on))
-                .help(view.name(on))
-                .focusable(true)
-                .size(28., 26.)
-                .center()
-                .radius(6.)
-                .on_press(move |s: &mut Screen| s.show_team(view))
-                .child(
-                    rune::icon(icon, 16.)
-                        .color(if on_it { on.ink } else { on.mute })
-                        .a11y_hidden(),
-                );
-            if on_it {
-                on.raised(button.fill(on.sheet())).current(rune::Current::True)
-            } else {
-                button.hover_fill(on.hover())
-            }
+            tab(on, view.name(on), icon, s.crew.view == view).on_press(move |s: &mut Screen| s.show_team(view))
         };
-        row()
-            .role("group")
-            .label(tr(on, "View of the team", "มุมมองทีม"))
-            .gap(2.)
-            .padding(2.)
-            .radius(8.)
-            .fill(on.said())
-            .child(one(TeamView::Office, &icons::OFFICE))
-            .child(one(TeamView::Monitor, &icons::LANES))
+        switch(
+            on,
+            [
+                one(TeamView::Office, &icons::OFFICE),
+                one(TeamView::Monitor, &icons::LANES),
+            ],
+        )
     });
     let first = row().w_full().gap(14.).items_center().child(folds);
     let all = col().w_full().pl(14.).pr(10.).py(7.);
@@ -443,7 +511,7 @@ fn head(
 /// The portrait of a role: the figure of the office, or the face that it has everywhere else.
 fn face(s: &Screen, on: &Ground, run: &Run, w: &Worker, size: f32) -> El {
     if s.crew.view == TeamView::Office {
-        return office::face(&s.crew, on, run, &w.role, size);
+        return figure(&s.crew, on, Corners::of(run).figure(w), size);
     }
     portrait(&w.role, size)
 }
@@ -536,23 +604,38 @@ fn nth(run: &Run, id: u64) -> usize {
 /// So many lanes at most. The others are in the dashboard.
 const LANES: usize = 40;
 
-/// One lane for each worker, all on the same scale of time.
-fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worker>, wide: f32) -> El {
-    const IN: f32 = 14.;
-    const GAP: f32 = 16.;
-    let (slot, team) = (chat.slot, run.key());
-    let now = s.host.as_ref().and_then(|host| host.visible_time());
-    let span = run.lasted(now).max(1.);
-    let columns = if wide >= ROOMY && run.workers.len() > 4 { 2 } else { 1 };
-    let lane = (wide - 2. * IN - GAP * (columns - 1) as f32) / columns as f32;
-    let (name, state) = (lane * 0.34, 84.);
-    // a whole team is seen at once in a window of the usual size
-    let high = if run.workers.len() > 16 { 21. } else { 26. };
-    let room = (lane - 12. - 18. - name - state - 3. * 8.).max(24.);
-    let lanes = run.workers.iter().take(LANES).map(|w| {
-        let id = w.id;
-        let from = run.since(w);
-        let whole = w.lasted(now);
+/// How strong the colour of its state is for something a worker does.
+pub(super) fn strength(doing: Doing) -> f32 {
+    match doing {
+        Doing::Prepare | Doing::Think => 0.35,
+        Doing::Tool => 0.7,
+        _ => 1.,
+    }
+}
+
+/// The scale of time that all lanes of a team have.
+#[derive(Clone, Copy)]
+pub(super) struct Times<'a> {
+    pub run: &'a Run,
+    pub now: Option<f64>,
+    /// How many seconds it is long.
+    pub span: f64,
+}
+
+impl<'a> Times<'a> {
+    pub fn of(run: &'a Run, now: Option<f64>) -> Times<'a> {
+        Times {
+            run,
+            now,
+            span: run.lasted(now).max(1.),
+        }
+    }
+
+    /// What a worker spent its time on, in a lane that is `room` long.
+    pub fn lane(&self, on: &Ground, w: &Worker, room: f32, high: f32) -> El {
+        let from = self.run.since(w);
+        let whole = w.lasted(self.now);
+        let place = |seconds: f64| (seconds / self.span) as f32 * room;
         let parts_of = w
             .history
             .iter()
@@ -560,43 +643,56 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
             .filter(|(_, past)| past.doing.goes_on())
             .map(|(n, past)| {
                 let end = w.history.get(n + 1).map_or(whole, |next| next.at);
-                let left = ((from + past.at) / span) as f32 * room;
-                let long = (((end - past.at).max(0.) / span) as f32 * room).max(1.5);
-                let pale = match past.doing {
-                    Doing::Prepare | Doing::Think => 0.35,
-                    Doing::Tool => 0.7,
-                    _ => 1.,
-                };
+                let left = place(from + past.at);
+                let long = place((end - past.at).max(0.)).max(1.5);
                 el().absolute(left.min(room - 1.5), 0.)
-                    .size(long.min(room - left).max(1.5), 8.)
-                    .fill(accent(on, past.doing.status()).alpha(pale))
+                    .size(long.min(room - left).max(1.5), high)
+                    .fill(accent(on, past.doing.status()).alpha(strength(past.doing)))
             });
         // without times all that is known is how it ended
-        let whole = run.untimed.then(|| el().size(room, 8.).fill(accent(on, w.status)));
-        let line = el()
-            .size(room, 8.)
-            .clip_rounded(4.)
+        let untimed = self.run.untimed;
+        let whole = untimed.then(|| el().size(room, high).fill(accent(on, w.status)));
+        el().size(room, high)
+            .clip_rounded(high / 2.)
             .fill(on.said())
             .a11y_hidden()
-            .children(parts_of.filter(|_| !run.untimed))
-            .children(whole);
-        let chosen = about.is_some_and(|about| about.id == id);
-        row()
+            .children(parts_of.filter(|_| !untimed))
+            .children(whole)
+    }
+}
+
+/// The lanes of these workers, as wide as there is room, in two columns if there are many.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn lanes(
+    on: &Ground,
+    times: Times,
+    workers: &[&Worker],
+    about: Option<u64>,
+    pick: Pick,
+    face: impl Fn(&Worker) -> El,
+    wide: f32,
+    high: f32,
+) -> El {
+    const GAP: f32 = 16.;
+    let team = times.run.key();
+    let columns = if wide >= ROOMY - 2. * IN && workers.len() > 4 {
+        2
+    } else {
+        1
+    };
+    let lane = (wide - GAP * (columns - 1) as f32) / columns as f32;
+    let (name, state) = (lane * 0.34, 84.);
+    let room = (lane - 12. - 18. - name - state - 3. * 8.).max(24.);
+    let lanes = workers.iter().map(|w| {
+        let id = w.id;
+        press(on, w, about == Some(id))
             .key(format!("lane-{id}"))
-            .role("button")
-            .label(format!("{} {}", parts::honest(w.duty()), doing(on, w.doing)))
-            .description(on.lang.text(&w.role))
-            .focusable(true)
             .w(lane)
             .h(high)
             .px(6.)
             .gap(8.)
-            .items_center()
-            .radius(look::radius::SMALL)
-            .fill(if chosen { on.press() } else { Color::TRANSPARENT })
-            .hover_fill(on.hover())
-            .on_press(move |s: &mut Screen| s.crew.picked = Some((slot, team, id)))
-            .child(portrait(&w.role, 18.))
+            .on_press(move |s: &mut Screen| pick.choose(s, team, id))
+            .child(face(w))
             .child(
                 text(parts::honest(w.duty()))
                     .font(look::META)
@@ -604,7 +700,7 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
                     .w(name)
                     .truncate(),
             )
-            .child(line)
+            .child(times.lane(on, w, room, 8.))
             .child(
                 text(doing(on, w.doing))
                     .font(look::medium(look::META))
@@ -613,7 +709,24 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
                     .truncate(),
             )
     });
-    let lanes = row().w_full().flex_wrap().gap(0.).justify_between().children(lanes);
+    row().w_full().flex_wrap().gap(0.).justify_between().children(lanes)
+}
+
+/// The row of a worker, to be pressed.
+pub(super) fn press(on: &Ground, w: &Worker, chosen: bool) -> El {
+    row()
+        .role("button")
+        .label(format!("{} {}", parts::honest(w.duty()), doing(on, w.doing)))
+        .description(on.lang.text(&w.role))
+        .focusable(true)
+        .items_center()
+        .radius(look::radius::SMALL)
+        .fill(if chosen { on.press() } else { Color::TRANSPARENT })
+        .hover_fill(on.hover())
+}
+
+/// What there is to count of a team besides the states of its workers.
+pub(super) fn facts(on: &Ground, run: &Run) -> El {
     let passed = run.workers.iter().filter(|w| w.review == Some(Review::Passed)).count();
     let fixed = run.workers.iter().filter(|w| w.corrections > 0).count();
     let running = run.workers.iter().filter(|w| w.status.running()).count();
@@ -631,7 +744,7 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
         (fixed.to_string(), tr(on, "were revised", "ถูกแก้คำตอบ")),
         (deep.to_string(), tr(on, "levels deep", "ชั้นลึกสุด")),
     ];
-    let facts = row().w_full().flex_wrap().gaps(2., 22.).px(6.).children(
+    row().w_full().flex_wrap().gaps(2., 22.).px(6.).children(
         facts
             .into_iter()
             .filter(|(many, _)| !many.is_empty())
@@ -642,6 +755,27 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
                     .child(text(many).font(look::HEAD.features("\"tnum\"")).color(on.ink))
                     .child(small(says, on.mute))
             }),
+    )
+}
+
+/// What the lanes of a card leave free at each side.
+const IN: f32 = 14.;
+
+/// One lane for each worker, all on the same scale of time.
+fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worker>, wide: f32) -> El {
+    let now = s.host.as_ref().and_then(|host| host.visible_time());
+    // a whole team is seen at once in a window of the usual size
+    let high = if run.workers.len() > 16 { 21. } else { 26. };
+    let workers: Vec<&Worker> = run.workers.iter().take(LANES).collect();
+    let lanes = lanes(
+        on,
+        Times::of(run, now),
+        &workers,
+        about.map(|w| w.id),
+        Pick::Card(chat.slot),
+        |w| portrait(&w.role, 18.),
+        wide - 2. * IN,
+        high,
     );
     let more = run.workers.len().saturating_sub(LANES);
     let more = (more > 0).then(|| {
@@ -661,7 +795,7 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
         .pt(6.)
         .pb(8.)
         .gap(6.)
-        .child(facts)
+        .child(facts(on, run))
         .child(lanes)
         .children(more)
 }
@@ -730,13 +864,16 @@ pub(super) fn ready(s: &mut Screen) {
 }
 
 /// Everyone is in place at once, for a picture of the window.
-pub(super) fn stands(s: &mut Screen, slot: Slot, view: TeamView) {
+pub(super) fn stands(s: &mut Screen, slot: Option<Slot>, view: TeamView) {
     s.crew.view = view;
     ready(s);
-    if let Some(chat) = s.shell.chat(slot) {
+    if let Some(chat) = slot.and_then(|slot| s.shell.chat(slot)) {
         for run in chat.teams() {
             s.crew.floors.entry(run.key()).or_default().step(run, 0., true);
         }
+    }
+    if let Some((run, true)) = dashboard::shown(&s.studio.dashboard, None) {
+        s.crew.floors.entry(run.key()).or_default().step(run, 0., true);
     }
 }
 

@@ -1,17 +1,23 @@
-//! Live supervisor view. The sample is local, explicitly selected, and never
-//! participates in chat, permissions or execution.
+//! The team of a chat on a page of its own, in the look of its card: the office, the lanes of time, or who
+//! gave work to whom, and beside it all that is known of one worker. The sample is local, explicitly
+//! selected, and never participates in chat, permissions or execution.
+mod detail;
 mod graph;
+mod monitor;
 
 use super::{
     art,
-    parts::{self, Kind, icons, lines, small, strong},
+    crew::{self, Count, GROUPS, Pick, Times, tr},
+    parts::{self, Kind, icons, small, strong},
     studio::PEOPLE,
-    talk,
     window::Screen,
 };
 use crate::{
+    chat::Chat,
+    floor::Corners,
+    language::Language,
     look::{self, Ground},
-    swarm::{Review, Run, Status, Worker},
+    swarm::{Run, Status, Worker},
 };
 use rune::{Color, El, ScrollSpec, col, el, row, text};
 use rune_kit::ScrollBar;
@@ -22,13 +28,24 @@ pub(super) static ICON: rune::Icon = rune::Icon {
     body: r#"<g stroke="currentColor" fill="none" stroke-width="1.7" stroke-linejoin="round"><rect x="9" y="2" width="6" height="6" rx="1.5"/><path d="M12 8v4M5 16v-4h14v4"/><rect x="2" y="16" width="6" height="6" rx="1.5"/><rect x="16" y="16" width="6" height="6" rx="1.5"/></g>"#,
 };
 
+/// How a team is shown here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+    Office,
+    Monitor,
+    Workflow,
+}
+
 #[derive(Default)]
 pub(super) struct Options {
     sample: Option<Run>,
     /// The team that was asked for. Else it is the last one.
     team: Option<u64>,
     selected: Option<u64>,
-    filter: usize,
+    /// The worker of whom all is told that it did, however much that is.
+    whole: Option<u64>,
+    /// The one of [`GROUPS`] that is picked out.
+    filter: Option<usize>,
     view: graph::View,
 }
 
@@ -38,16 +55,23 @@ impl Options {
         (self.team, self.selected) = (Some(team), Some(id));
     }
 
-    pub(super) fn preview(&mut self) {
+    pub(super) fn select(&mut self, id: u64) {
+        (self.selected, self.whole) = (Some(id), None);
+    }
+
+    pub(super) fn preview(&mut self, lang: Language) {
         *self = Self {
-            sample: Some(example()),
+            sample: Some(example(lang)),
             selected: Some(5),
             ..Default::default()
         };
     }
 }
 
-fn example() -> Run {
+/// How many seconds the sample has worked.
+const SAMPLED: f64 = 7.;
+
+fn example(lang: Language) -> Run {
     use waja_protocol::{Agent, Step, StepState};
     let mut run = Run::default();
     let tasks = [
@@ -77,7 +101,7 @@ fn example() -> Run {
                 .0
                 .into(),
             ),
-            task: Some(tasks[(id as usize - 1) % tasks.len()].into()),
+            task: Some(lang.text(tasks[(id as usize - 1) % tasks.len()]).into()),
             tool: None,
             worktree: None,
         };
@@ -129,11 +153,11 @@ fn example() -> Run {
                     about: None,
                     plan: None,
                     output: Some(
-                        if failed {
+                        lang.text(if failed {
                             "ไม่พบข้อมูลสาขาที่ระบุ"
                         } else {
                             "ตรวจสอบรายการตามขอบเขตที่ได้รับแล้ว"
-                        }
+                        })
                         .into(),
                     ),
                 },
@@ -170,101 +194,55 @@ pub(super) fn accent(on: &Ground, status: Status) -> Color {
         Status::Stopped => on.mute,
     }
 }
-fn dot(color: Color) -> El {
-    el().size(7., 7.).radius(4.).fill(color).a11y_hidden()
-}
-fn category(w: &Worker) -> usize {
-    match w.status {
-        Status::Active | Status::Checking | Status::Correcting => 1,
-        Status::Waiting | Status::Approval => 2,
-        Status::Done => 3,
-        Status::Failed => 4,
-        Status::Partial => 5,
-        Status::Stopped => 6,
-    }
-}
-fn face(w: &Worker, size: f32) -> El {
-    art::face(PEOPLE.iter().position(|p| p.0 == w.role).unwrap_or_default(), size)
-}
-fn back(on: &Ground) -> El {
-    let lang = on.lang;
-    parts::button(on, Kind::Plain, lang.text("กลับแชท"))
-        .small()
-        .icon(&icons::CHAT)
-        .on_press(|s: &mut Screen| s.studio.page = None)
-        .build()
-}
-fn select(s: &mut Screen, id: u64) {
-    s.studio.dashboard.selected = Some(id);
-}
-fn open(on: &Ground, w: &Worker, selected: bool, key: &str, label: String) -> El {
-    let id = w.id;
-    let ink = accent(on, w.status);
-    let fill = if selected {
-        look::toward(on.field, ink, 0.15)
-    } else if w.status.running() {
-        look::toward(on.field, ink, 0.065)
-    } else {
-        on.field
-    };
-    row()
-        .key(format!("swarm-{key}-{id}"))
-        .role("button")
-        .focusable(true)
-        .label(label)
-        .description(parts::honest(&format!(
-            "{} · {} · {}",
-            on.lang.text(&w.role),
-            on.lang.activity(w.activity()),
-            w.task
-        )))
-        .fill(fill)
-        .radius(9.)
-        .border(
-            if selected { 2. } else { 1. },
-            if selected {
-                ink
-            } else if w.status.running() {
-                look::toward(on.line, ink, 0.55)
-            } else {
-                on.line
-            },
-        )
-        .hover_fill(on.touched(fill))
-        .press_fill(on.pressed(fill))
-        .items_center()
-        .on_press(move |s: &mut Screen| select(s, id))
-}
-
-fn signal(on: &Ground, status: Status) -> El {
-    let color = accent(on, status);
-    if status.running() {
-        row()
-            .gap(1.)
-            .items_center()
-            .a11y_hidden()
-            .children([6., 12., 8.].map(|h| el().size(2., h).radius(1.).fill(color)))
-    } else {
-        dot(color)
-    }
-}
-
-pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
-    let lang = on.lang;
-    let opts = &s.studio.dashboard;
-    let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
+/// The team to tell of, and whether it is the sample.
+pub(super) fn shown<'a>(opts: &'a Options, chat: Option<&'a Chat>) -> Option<(&'a Run, bool)> {
     let working = chat.is_some_and(|c| c.works());
     let asked = opts.team.and_then(|team| chat?.teams().find(|run| run.key() == team));
     // a turn that goes on may send out another one
     let last = || chat?.teams().next_back().filter(|run| !working || !run.over);
-    let live = asked.or_else(last);
-    let sample = live.is_none() && !working && opts.sample.is_some();
-    let run = live.or_else(|| opts.sample.as_ref().filter(|_| sample));
+    let sample = || opts.sample.as_ref().filter(|_| !working);
+    let live = asked.or_else(last).map(|run| (run, false));
+    live.or_else(|| sample().map(|run| (run, true)))
+}
+
+/// The team that is told of, with what every part of the page needs of it.
+struct Team<'a> {
+    s: &'a Screen,
+    on: &'a Ground,
+    run: &'a Run,
+    sample: bool,
+    corners: Corners,
+    times: Times<'a>,
+}
+
+impl Team<'_> {
+    fn face(&self, w: &Worker, size: f32) -> El {
+        crew::figure(&self.s.crew, self.on, self.corners.figure(w), size)
+    }
+}
+
+/// What lies at both sides of the lanes and the facts.
+const IN: f32 = 14.;
+/// The facts in one line.
+const FACTS: f32 = 28.;
+/// From this width on the head is in one line.
+const ROOMY: f32 = 860.;
+/// From this width on the details are beside the view and not in place of it.
+const SPLIT: f32 = 610.;
+
+pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
+    const GAP: f32 = 10.;
+    const BELOW: f32 = 12.;
+    let lang = on.lang;
+    let opts = &s.studio.dashboard;
+    let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
+    let found = shown(opts, chat);
+    let sample = found.is_some_and(|(_, sample)| sample);
     let pad = if width >= 800. { 24. } else { 12. };
     let room = width - 2. * pad;
-    let split = room >= 610.;
     let title_height = if room < 550. { 36. } else { 44. };
     let drag_height = if width >= 600. { 36. } else { 4. };
+    let asks = chat.map_or(0, |c| c.asks.iter().filter(|a| a.answered.is_none()).count());
     let header = row()
         .h(title_height)
         .w_full()
@@ -285,116 +263,36 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                 .on_press(|s: &mut Screen| s.studio.dashboard = Options::default())
                 .build()
         }))
-        .child(back(on));
-    let mut page = col()
+        .child(back(on, if found.is_some() && !sample { asks } else { 0 }));
+    let page = col()
         .w_full()
         .h_full()
         .px(pad)
-        .pb(12.)
-        .gap(10.)
+        .pb(BELOW)
+        .gap(GAP)
         .child(row().h(drag_height).w_full().window_drag())
         .child(header);
-    let Some(run) = run else {
-        let waiting = chat.is_some_and(|c| !c.asks.is_empty());
-        let hint = if waiting {
-            lang.text("มีคำขอรออนุมัติในแชท")
-        } else if working {
-            lang.text("รอหัวหน้าทีมมอบงานให้เอเจนต์")
-        } else {
-            lang.text("เลือกทีมในแชทแล้วส่งงาน สถานะและสายการมอบงานจะแสดงที่นี่")
-        };
-        return page.child(
-            col()
-                .grow(1.)
-                .w_full()
-                .center()
-                .gap(14.)
-                .child(art::bot(56.))
-                .child(text("Dynamic Swarm").font(look::HEAD).color(on.ink))
-                .child(small(hint, on.mute).max_w(room - 24.).wrap())
-                .children((!working).then(|| {
-                    parts::button(on, Kind::First, lang.text("ดูตัวอย่าง 32 ตัว"))
-                        .small()
-                        .on_press(|s: &mut Screen| s.studio.dashboard.preview())
-                        .build()
-                })),
-        );
+    let Some((run, sample)) = found else {
+        return page.child(nobody(on, chat, room));
     };
-    let working = working && !run.over;
-    let mut counts = [run.workers.len(), 0, 0, 0, 0, 0, 0];
-    for worker in &run.workers {
-        counts[category(worker)] += 1;
-    }
-    let depth = run.workers.iter().map(|w| w.depth).max().unwrap_or_default();
-    let label = if sample {
-        lang.text("ตัวอย่าง · ไม่มีการเรียก API")
-    } else if working {
-        lang.text("สด")
+    let now = if sample {
+        Some(SAMPLED)
     } else {
-        lang.text("จบรอบ")
+        s.host.as_ref().and_then(|host| host.visible_time())
     };
-    let mut sub = if lang.english() {
-        format!("{label}   ·   {} tasks   ·   Depth L{depth}", counts[0])
-    } else {
-        format!("{label}   ·   {} งาน   ·   ลึกสุด L{depth}", counts[0])
+    let team = Team {
+        s,
+        on,
+        run,
+        sample,
+        corners: Corners::of(run),
+        times: Times::of(run, now),
     };
-    // it was not kept of every team
-    if run.limit > 0 {
-        sub += &if lang.english() {
-            format!("   ·   Up to {} agents", run.limit)
-        } else {
-            format!("   ·   สูงสุด {} ตัว", run.limit)
-        };
-    }
-    if room >= 800. {
-        let passed = run.workers.iter().filter(|w| w.review == Some(Review::Passed)).count();
-        let checking = run.workers.iter().filter(|w| w.status == Status::Checking).count();
-        let fixing = run.workers.iter().filter(|w| w.status == Status::Correcting).count();
-        let fixed = run
-            .workers
-            .iter()
-            .filter(|w| w.review == Some(Review::Passed) && w.corrections > 0)
-            .count();
-        sub.push_str(&if lang.english() {
-            format!("   ·   Reviewing {checking}   ·   Revising {fixing}   ·   Passed {passed}   ·   Fixed {fixed}")
-        } else {
-            format!("   ·   กำลังตรวจ {checking}   ·   กำลังแก้ {fixing}   ·   ผ่าน {passed}   ·   แก้แล้ว {fixed}")
-        });
-    }
-    let needs = !sample && chat.is_some_and(|c| c.asks.iter().any(|a| a.answered.is_none()));
-    let status_height = if room < 460. {
-        42.
-    } else if needs {
-        36.
-    } else {
-        21.
-    };
-    page = page.child(
-        row()
-            .w_full()
-            .h(status_height)
-            .gap(7.)
-            .items_center()
-            .child(dot(if sample {
-                on.mute
-            } else if working {
-                on.good
-            } else {
-                on.ink
-            }))
-            .child(small(sub, on.mute).grow(1.).w(0.).wrap())
-            .children(needs.then(|| {
-                parts::button(on, Kind::First, lang.text("ไปตอบในแชท"))
-                    .small()
-                    .on_press(|s: &mut Screen| s.studio.page = None)
-                    .build()
-            })),
-    );
+    let meant = |w: &Worker| opts.filter.is_none_or(|group| GROUPS[group].0.contains(&w.status));
     // Keep the delegators in a filtered workflow, without counting them as matches.
     let branch = run.branch();
-    let matches = |w: &Worker| opts.filter == 0 || category(w) == opts.filter;
     let mut included = std::collections::BTreeSet::new();
-    for &w in branch.iter().filter(|w| matches(w)) {
+    for &w in branch.iter().filter(|w| meant(w)) {
         let mut next = Some(w);
         while let Some(node) = next {
             if !included.insert(node.id) {
@@ -403,14 +301,23 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
             next = node.parent.and_then(|id| run.find(id));
         }
     }
-    let visible = branch
-        .into_iter()
-        .filter(|w| included.contains(&w.id))
-        .collect::<Vec<_>>();
     let chosen = opts
         .selected
         .filter(|id| included.contains(id))
         .and_then(|id| run.find(id));
+    let frame = || {
+        col()
+            .key("team")
+            .role("group")
+            .label(tr(on, "Agent team", "ทีมเอเจนต์"))
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .radius(look::radius::FIELD)
+            .border(1., on.border())
+            .clip_rounded(look::radius::FIELD)
+    };
+    let split = room >= SPLIT;
     if !split && let Some(w) = chosen {
         return page
             .child(
@@ -419,288 +326,270 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                     .on_press(|s: &mut Screen| s.studio.dashboard.selected = None)
                     .build(),
             )
-            .child(detail(s, on, run, w, sample, chat).grow(1.).h(0.));
+            .child(frame().child(detail::detail(&team, w, chat).w_full().grow(1.).min_h(0.)));
     }
-    // Prioritize corrections and inspections unless the user pins a node.
-    let chosen = chosen.or_else(|| {
-        visible.iter().copied().filter(|w| matches(w)).max_by_key(|w| {
-            (
-                w.status == Status::Correcting,
-                w.status == Status::Checking,
-                w.status.running(),
-                w.status == Status::Approval,
-                w.depth,
-                std::cmp::Reverse(w.id),
-            )
-        })
-    });
-    let selected = chosen.map(|w| w.id);
-    let filters = [
-        lang.text("ทั้งหมด"),
-        lang.text("ทำงาน"),
-        lang.text("รอ"),
-        lang.text("เสร็จ"),
-        lang.text("มีปัญหา"),
-        lang.text(crate::words::STEP_PARTIAL),
-        lang.text(crate::words::STEP_STOPPED),
-    ];
-    let groups = [
-        Status::Active,
-        Status::Active,
-        Status::Waiting,
-        Status::Done,
-        Status::Failed,
-        Status::Partial,
-        Status::Stopped,
-    ];
-    let visible_filters = (0..filters.len()).filter(|&i| i < 5 || counts[i] > 0 || opts.filter == i);
-    let per_filter = room / visible_filters.clone().count() as f32;
-    let narrow = per_filter < 60.;
-    let filters = visible_filters.map(|i| {
-        let label = filters[i];
-        let name = format!("{label} {}", counts[i]);
-        let color = if i == 0 { on.ink } else { accent(on, groups[i]) };
-        let compact = match groups[i] {
-            Status::Waiting if narrow => Some(&icons::RUNNING),
-            Status::Failed if narrow => Some(&icons::CLOSE),
-            Status::Partial if per_filter < 84. => Some(&icons::PARTIAL),
-            Status::Stopped if per_filter < 84. => Some(&icons::STOP),
-            _ => None,
-        };
-        let selected = i == opts.filter;
-        let fill = if selected { on.pressed(on.field) } else { on.field };
-        row()
-            .role("button")
-            .focusable(true)
-            .label(name.clone())
-            .key(format!("swarm-filter-{i}"))
-            .px(if per_filter < 98. { 3. } else { 10. })
-            .h(33.)
-            .gap(if narrow { 3. } else { 6. })
-            .items_center()
-            .justify_center()
-            .grow(1.)
-            .radius(9.)
-            .fill(fill)
-            .border(1., if selected { on.edge } else { on.line })
-            .hover_fill(on.touched(fill))
-            .children((i > 0 && per_filter >= 102.).then(|| dot(color)))
-            .children(compact.map(|icon| parts::icon(icon, color)))
-            .child(strong(
-                if compact.is_some() {
-                    counts[i].to_string()
-                } else if per_filter < 84. {
-                    format!(
-                        "{} {}",
-                        [
-                            lang.text("รวม"),
-                            lang.text("ทำ"),
-                            lang.text("รอ"),
-                            lang.text("จบ"),
-                            lang.text("ปัญหา")
-                        ][i],
-                        counts[i]
-                    )
-                } else {
-                    name
-                },
-                color,
-            ))
-            .on_press(move |s: &mut Screen| {
-                let dash = &mut s.studio.dashboard;
-                dash.filter = i;
-                dash.view.fit();
-                dash.selected = None;
-            })
-    });
-    page = page.child(row().w_full().gap(if narrow { 2. } else { 5. }).children(filters));
-    // Reserve the header, status, filters, four gaps and bottom inset before
-    // first paint. Graph buttons must already be hit-testable on that frame.
-    let inspector_width = (room * 0.32).clamp(268., 366.).round();
-    let panel_width = if split { room - inspector_width - 14. } else { room };
-    let panel_height = height - drag_height - title_height - status_height - 33. - 4. * 10. - 12.;
-    let tree = if visible.is_empty() {
+    let chosen = chosen.or_else(|| crew::matters(run.workers.iter().filter(|w| meant(w))));
+    let counts = crew::counts(on, run, opts.filter);
+    let inner = room - 2.;
+    let (head, head_height) = head(&team, &counts, inner);
+    // Reserve what is above and below before the first paint. The buttons of the graph must already be
+    // hit-testable on that frame.
+    let high = height - drag_height - title_height - 2. * GAP - BELOW - 2. - head_height - 2.;
+    let beside = chosen.filter(|_| split);
+    let details_width = (inner * 0.2875).round().clamp(268., 340.);
+    let wide = beside.map_or(inner, |_| inner - details_width);
+    let about = chosen.map(|w| w.id);
+    let nothing = || {
         col()
-            .grow(1.)
-            .h_full()
-            .center()
-            .child(small(lang.text("ไม่มีงานในสถานะนี้"), on.mute))
-    } else {
-        graph::surface(
-            on,
-            &opts.view,
-            &visible,
-            selected,
-            counts[1],
-            [panel_width, panel_height],
-        )
-    };
-    let inspector = chosen
-        .filter(|_| split)
-        .map(|w| detail(s, on, run, w, sample, chat).w(inspector_width).h_full());
-    page.child(
-        row()
             .w_full()
             .grow(1.)
-            .min_h(0.)
-            .gap(14.)
-            .child(tree)
-            .children(inspector),
+            .center()
+            .child(small(lang.text("ไม่มีงานในสถานะนี้"), on.mute))
+    };
+    let stage = match s.crew.stage() {
+        Stage::Office => office(&team, about, meant, nothing, wide, high),
+        Stage::Monitor => {
+            let workers: Vec<&Worker> = run.workers.iter().filter(|w| meant(w)).collect();
+            let lanes = if workers.is_empty() {
+                nothing()
+            } else {
+                monitor::lanes(&team, &workers, about, wide - 2. * IN)
+            };
+            col()
+                .key("monitor")
+                .px(IN)
+                .pt(8.)
+                .gap(6.)
+                .child(crew::facts(on, run))
+                .child(lanes)
+        }
+        Stage::Workflow => {
+            let visible: Vec<&Worker> = branch.into_iter().filter(|w| included.contains(&w.id)).collect();
+            let above = if wide >= 500. { FACTS } else { 2. * FACTS + 2. };
+            let graph = if visible.is_empty() {
+                nothing()
+            } else {
+                graph::surface(&team, &opts.view, &visible, about, [wide, high - above - 8.])
+            };
+            col()
+                .key("workflow")
+                .pt(8.)
+                .child(crew::facts(on, run).px(IN + 6.).h(above))
+                .child(graph)
+        }
+    };
+    let details = beside.map(|w| {
+        row()
+            .w(details_width)
+            .h_full()
+            .child(el().w(1.).h_full().fill(on.border()))
+            .child(detail::detail(&team, w, chat).grow(1.).w(0.).h_full())
+    });
+    page.child(
+        frame().child(head).child(crew::shares(&counts)).child(
+            row()
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .child(stage.w(wide).h_full())
+                .children(details),
+        ),
     )
 }
 
-fn detail(s: &Screen, on: &Ground, run: &Run, w: &Worker, sample: bool, chat: Option<&crate::chat::Chat>) -> El {
+/// The way to the chat, and how many requests wait there for the user.
+fn back(on: &Ground, asks: usize) -> El {
+    let (kind, words) = match (asks, on.lang.english()) {
+        (0, _) => (Kind::Plain, on.lang.text("กลับแชท").to_owned()),
+        (_, true) => (Kind::First, format!("Review {asks} in chat")),
+        (_, false) => (Kind::First, format!("ไปตอบในแชท {asks} เรื่อง")),
+    };
+    parts::button(on, kind, words)
+        .small()
+        .icon(&icons::CHAT)
+        .on_press(|s: &mut Screen| s.studio.page = None)
+        .build()
+}
+
+/// What is there before a team is.
+fn nobody(on: &Ground, chat: Option<&Chat>, room: f32) -> El {
     let lang = on.lang;
-    let ink = accent(on, w.status);
-    let mut path = vec![w];
-    while let Some(parent) = path.last().and_then(|node| node.parent).and_then(|id| run.find(id)) {
-        path.push(parent);
+    let working = chat.is_some_and(|c| c.works());
+    let hint = if chat.is_some_and(|c| !c.asks.is_empty()) {
+        lang.text("มีคำขอรออนุมัติในแชท")
+    } else if working {
+        lang.text("รอหัวหน้าทีมมอบงานให้เอเจนต์")
+    } else {
+        lang.text("เลือกทีมในแชทแล้วส่งงาน สถานะและสายการมอบงานจะแสดงที่นี่")
+    };
+    col()
+        .grow(1.)
+        .w_full()
+        .center()
+        .gap(14.)
+        .child(art::bot(56.))
+        .child(text("Dynamic Swarm").font(look::HEAD).color(on.ink))
+        .child(small(hint, on.mute).max_w(room - 24.).wrap())
+        .children((!working).then(|| {
+            parts::button(on, Kind::First, lang.text("ดูตัวอย่าง 32 ตัว"))
+                .small()
+                .on_press(move |s: &mut Screen| s.studio.dashboard.preview(lang))
+                .build()
+        }))
+}
+
+/// What the team is, how many are in which state, and the views. Also how high all of that is.
+fn head(team: &Team, counts: &[Count], wide: f32) -> (El, f32) {
+    const LINE: f32 = 50.;
+    const CHIP: f32 = 28.;
+    /// Beside the words of a count: the dot, its gap and the ends.
+    const DOT: f32 = 29.;
+    let (s, on, run) = (team.s, team.on, team.run);
+    let (title, time) = if team.sample {
+        let many = run.workers.len();
+        let title = if on.lang.english() {
+            format!("Sample team · {many} agents")
+        } else {
+            format!("ทีมตัวอย่าง {many} ตัว")
+        };
+        (title, Some(small(tr(on, "No API calls", "ไม่มีการเรียก API"), on.mute)))
+    } else {
+        (crew::title(on, run), crew::time(on, run, team.times.now))
+    };
+    let picked = s.studio.dashboard.filter;
+    let chip = |count: &Count| {
+        let group = count.group;
+        let chosen = picked == Some(group);
+        row()
+            .key(format!("swarm-filter-{group}"))
+            .role("button")
+            .label(count.says.clone())
+            .checked(chosen)
+            .focusable(true)
+            .h(CHIP)
+            .px(8.)
+            .gap(6.)
+            .items_center()
+            .radius(look::radius::CONTROL)
+            .fill(if chosen { on.press() } else { Color::TRANSPARENT })
+            .hover_fill(on.hover())
+            .child(crew::dot(count.ink))
+            .child(small(count.says.clone(), on.ink))
+            .on_press(move |s: &mut Screen| {
+                let dash = &mut s.studio.dashboard;
+                dash.filter = (!chosen).then_some(group);
+                dash.selected = None;
+                dash.view.fit();
+            })
+    };
+    let filters = || {
+        row()
+            .role("group")
+            .label(tr(on, "Filter by state", "กรองตามสถานะ"))
+            .gap(2.)
+            .items_center()
+    };
+    let one = |stage: Stage, name: &'static str, icon: &'static rune::Icon| {
+        crew::tab(on, name, icon, s.crew.stage() == stage).on_press(move |s: &mut Screen| s.crew.stage = Some(stage))
+    };
+    let views = crew::switch(
+        on,
+        [
+            one(Stage::Office, "Agent Office", &icons::OFFICE),
+            one(Stage::Monitor, "Agent Monitor", &icons::LANES),
+            one(Stage::Workflow, tr(on, "Workflow", "สายงาน"), &ICON),
+        ],
+    );
+    let first = row()
+        .w_full()
+        .h(LINE)
+        .gap(9.)
+        .items_center()
+        .child(strong(title, on.ink).truncate().shrink())
+        .children(time)
+        .child(el().grow(1.));
+    let head = col().w_full().pl(14.).pr(10.);
+    if wide >= ROOMY {
+        let first = first.child(filters().children(counts.iter().map(chip))).child(views);
+        return (head.child(first), LINE);
     }
-    let mut detail = col()
-        .key(format!("inspection-{}", w.id))
+    // as many beside each other as there is room for
+    let mut lines: Vec<(f32, Vec<El>)> = vec![];
+    for count in counts {
+        let long = DOT + rune::text::measure(&count.says, &[], look::SMALL, None).0.ceil();
+        match lines.last_mut().filter(|(used, _)| used + 2. + long <= wide - 16.) {
+            Some((used, chips)) => {
+                *used += 2. + long;
+                chips.push(chip(count));
+            }
+            None => lines.push((long, vec![chip(count)])),
+        }
+    }
+    let high = LINE + lines.len() as f32 * CHIP + 6.;
+    let lines = lines.into_iter().map(|(_, chips)| filters().children(chips));
+    // the dots stand below the title
+    let lines = col().w_full().ml(-8.).children(lines);
+    (head.h(high).child(first.child(views)).child(lines), high)
+}
+
+/// The office with everyone in it, and below it what they spent their time on.
+fn office(
+    team: &Team,
+    about: Option<u64>,
+    meant: impl Fn(&Worker) -> bool,
+    nothing: impl Fn() -> El,
+    wide: f32,
+    high: f32,
+) -> El {
+    /// So much of the height the office takes at most, and so much the lanes need.
+    const MOST: f32 = 0.66;
+    const LEAST: f32 = 130.;
+    let (on, run) = (team.on, team.run);
+    let room = wide.min(crew::office_wide(high * MOST));
+    let office_height = crew::office_high(room);
+    let workers: Vec<&Worker> = run.workers.iter().filter(|w| meant(w)).collect();
+    let lanes = if workers.is_empty() {
+        nothing()
+    } else {
+        let face = |w: &Worker| team.face(w, 18.);
+        crew::lanes(
+            on,
+            team.times,
+            &workers,
+            about,
+            Pick::Dashboard,
+            face,
+            wide - 2. * IN,
+            22.,
+        )
+    };
+    let office = crew::office(team.s, on, run, about, meant, Pick::Dashboard, room);
+    let office = col().w_full().items_center().child(office.w(room));
+    let line = el().w_full().h(1.).fill(on.border());
+    let below = col().w_full().px(IN).pt(6.).gap(4.).child(crew::facts(on, run));
+    if high - office_height < LEAST {
+        // too low for both: they are moved together
+        let below = below.pb(8.).child(lanes);
+        return col()
+            .key("office")
+            .scroll(ScrollSpec::default())
+            .child(office)
+            .child(line)
+            .child(below)
+            .scroll_bar_styled(on.bar());
+    }
+    let lanes = col()
+        .key("office-lanes")
         .w_full()
         .grow(1.)
         .min_h(0.)
-        .pr(6.)
+        .pb(8.)
         .scroll(ScrollSpec::default())
-        .gap(7.)
-        .child(
-            row().w_full().gap(10.).items_center().child(face(w, 40.)).child(
-                col()
-                    .grow(1.)
-                    .w(0.)
-                    .child(
-                        text(format!("#{}  {}  ·  L{}", w.id, lang.text(&w.role), w.depth))
-                            .font(look::HEAD)
-                            .color(on.ink)
-                            .wrap(),
-                    )
-                    .child(
-                        strong(parts::honest(&lang.activity(w.activity())), ink)
-                            .w_full()
-                            .wrap_anywhere(),
-                    ),
-            ),
-        )
-        .children(
-            chat.filter(|_| !sample)
-                .and_then(|chat| super::context::worker(on, chat, run, w.id)),
-        )
-        .children(w.verification().map(|verdict| {
-            let verdict = lang.text(verdict);
-            let color = if w.review == Some(Review::Passed) {
-                on.good
-            } else {
-                on.bad
-            };
-            strong(
-                if lang.english() {
-                    format!("Review  {verdict}  ·  Revisions {}", w.corrections)
-                } else {
-                    format!("ผลตรวจ  {verdict}  ·  แก้ไข {} ครั้ง", w.corrections)
-                },
-                color,
-            )
-            .w_full()
-            .wrap()
-        }))
-        .child(strong(lang.text("งานที่ได้รับ"), on.mute).pt(8.))
-        .child(
-            lines(parts::honest(if sample { lang.text(&w.task) } else { &w.task }), on.ink)
-                .selectable(true)
-                .wrap_anywhere(),
-        );
-    if !w.report.is_empty() {
-        let report = if sample { lang.text(&w.report) } else { &w.report };
-        let report = talk::written(report, false, s.studio.embedded).hard_breaks(true);
-        detail = detail
-            .child(strong(lang.text("ผลลัพธ์"), on.mute).pt(8.))
-            .child(report.render(&on.bubble()));
-    }
-    let link = |node: &Worker| {
-        let name = format!("L{}   #{}  {}", node.depth, node.id, lang.text(&node.role));
-        open(on, node, node.id == w.id, "link", name.clone())
-            .w_full()
-            .h(34.)
-            .px(9.)
-            .gap(7.)
-            .child(face(node, 21.))
-            .child(strong(name, on.ink).grow(1.).w(0.).truncate())
-            .child(signal(on, node.status))
-    };
-    detail = detail
-        .child(strong(lang.text("สายการมอบงาน"), on.mute).pt(8.))
-        .child(
-            row()
-                .gap(8.)
-                .items_center()
-                .child(art::bot(21.))
-                .child(small("L0   Waja", on.ink)),
-        )
-        .child(col().w_full().children(path.iter().rev().map(|node| {
-            let color = accent(on, node.status);
-            row()
-                .w_full()
-                .items_center()
-                .child(
-                    el().size(22., 42.)
-                        .child(
-                            el().absolute(10., 0.)
-                                .size(1.5, if node.id == w.id { 21. } else { 42. })
-                                .fill(on.edge),
-                        )
-                        .child(el().absolute(10., 20.).size(12., 1.5).fill(color))
-                        .child(el().absolute(7., 17.).size(7., 7.).radius(4.).fill(color)),
-                )
-                .child(link(node).grow(1.).w(0.))
-        })));
-    let children = run
-        .workers
-        .iter()
-        .filter(|c| c.parent == Some(w.id))
-        .collect::<Vec<_>>();
-    if !children.is_empty() {
-        detail = detail
-            .child(
-                strong(
-                    if lang.english() {
-                        format!("Delegated to {} agents", children.len())
-                    } else {
-                        format!("ส่งต่อให้ {} ตัว", children.len())
-                    },
-                    on.mute,
-                )
-                .pt(8.),
-            )
-            .children(children.into_iter().map(link));
-    }
-    detail = detail
-        .child(strong(lang.text("กิจกรรมล่าสุด"), on.mute).pt(8.))
-        .children(w.history.iter().rev().map(|past| {
-            row()
-                .w_full()
-                .gap(10.)
-                .items_center()
-                .children((!run.untimed).then(|| small(lang.took(past.at), on.mute).w(68.).wrap()))
-                .child(
-                    small(parts::honest(&lang.activity(&past.text)), on.ink)
-                        .grow(1.)
-                        .w(0.)
-                        .wrap_anywhere(),
-                )
-        }));
-    if let Some(tree) = &w.tree {
-        detail = detail
-            .child(strong(lang.text("สำเนาทำงาน"), on.mute).pt(8.))
-            .child(lines(parts::honest(tree), on.ink).wrap_anywhere().selectable(true));
-    }
-    if sample {
-        detail = detail.child(lines(lang.text("ข้อมูลตัวอย่างสำหรับทดลองหน้าจอ"), on.mute).pt(6.));
-    }
+        .child(lanes)
+        .scroll_bar_styled(on.bar());
     col()
-        .padding(14.)
-        .border(1., on.line)
-        .fill(on.field)
-        .radius(15.)
-        .child(detail.scroll_bar_styled(on.bar()))
+        .key("office")
+        .child(office)
+        .child(line)
+        .child(below.grow(1.).min_h(0.).child(lanes))
 }

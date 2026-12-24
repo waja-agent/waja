@@ -345,15 +345,10 @@ impl Language {
             "โฟกัสงานที่เลือก" => "Focus selected task",
             "พอดีจอ" => "Fit",
             "แสดงทั้งกราฟ" => "Fit graph to window",
-            "ตรวจอยู่" => "Reviewing",
-            "กำลังแก้" => "Revising",
             "ใช้เครื่องมือ" => "Using tool",
             "ใช้คำสั่ง" => "Running command",
             "กำลังตอบ" => "Writing",
-            "ทำงาน" => "Running",
             "รออนุมัติ" => "Approval",
-            "รอผล" => "Waiting",
-            "มีปัญหา" => "Issues",
             "วางแผนเปิดตัวหน้ารายงานยอดขาย" => {
                 "Plan the sales dashboard rollout"
             }
@@ -386,26 +381,17 @@ impl Language {
                 "Select a team and send a task in chat to see progress and delegation here."
             }
             "ดูตัวอย่าง 32 ตัว" => "Preview 32 agents",
-            "ตัวอย่าง · ไม่มีการเรียก API" => "Preview · No API calls",
-            "สด" => "Live",
-            "จบรอบ" => "Finished",
-            "ไปตอบในแชท" => "Review in chat",
             "กลับไปดูทุกงาน" => "Back to all tasks",
             "ทั้งหมด" => "All",
             "รอ" => "Waiting",
             "รวม" => "All",
-            "ทำ" => "Run",
-            "จบ" => "Done",
-            "ปัญหา" => "Issues",
             "ไม่มีงานในสถานะนี้" => "No tasks with this status",
             "งานที่ได้รับ" => "Assignment",
+            "เวลาที่ใช้" => "Time spent",
             "ผลลัพธ์" => "Result",
             "สายการมอบงาน" => "Delegation path",
             "กิจกรรมล่าสุด" => "Recent activity",
             "สำเนาทำงาน" => "Working copy",
-            "ข้อมูลตัวอย่างสำหรับทดลองหน้าจอ" => {
-                "Sample data"
-            }
             "ควบคุมหน้าจอ" => "Desktop control",
             "หยุดและส่ง" => "Stop and send",
             "พูด" => "Speak",

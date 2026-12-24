@@ -3,7 +3,9 @@
 
 use waja_protocol::{Allow, ChatItem, KeyState, Query, Setup, decode_from, encode_query};
 
+use super::dashboard::Stage;
 use super::setup::Moves;
+use super::studio::View;
 use super::sure::{Place, Sure};
 use super::unfit::Unfit;
 use super::window::{Screen, TeamView};
@@ -1221,7 +1223,30 @@ fn hired(s: &mut Screen, many: usize, course: impl Fn(usize) -> &'static [(f64, 
 /// A team at work.
 pub fn crew(s: &mut Screen, many: usize, view: TeamView) {
     let slot = hired(s, many, |n| COURSES[n % 12]);
-    super::crew::stands(s, slot, view);
+    super::crew::stands(s, Some(slot), view);
+}
+
+/// The same team in the dashboard, while three of them need the user.
+pub fn dashboard(s: &mut Screen, many: usize, stage: Stage) {
+    let slot = hired(s, many, |n| COURSES[n % 12]);
+    let mut p = Play { s, slot };
+    for id in (0..many).filter(|n| n % 12 == 4).map(|n| 10 + n) {
+        let ask =
+            r#"{"ask":{"id":ID,"step":ID,"tool":"terminal","args":{"command":"ls"},"cwd":"/tmp","reason":"change"}}"#;
+        p.says(&ask.replace("ID", &id.to_string()));
+    }
+    s.studio.page = Some(View::Dashboard);
+    s.crew.stage = Some(stage);
+    super::crew::stands(s, Some(slot), TeamView::Office);
+}
+
+/// The sample of the dashboard, whose workers gave work on.
+pub fn dashboard_sample(s: &mut Screen, stage: Stage) {
+    new(s);
+    s.studio.page = Some(View::Dashboard);
+    s.studio.dashboard.preview(s.shell.settings().language);
+    s.crew.stage = Some(stage);
+    super::crew::stands(s, None, TeamView::Office);
 }
 
 /// All are done, and the answer has come.
@@ -1232,7 +1257,7 @@ pub fn crew_over(s: &mut Screen) {
         r#"{"assistant":{"text":"รายงานพร้อมส่งแล้ว เหลือหน้าปกที่ทำไม่ได้ เพราะไม่มีสิทธิ์อ่านโฟลเดอร์ `ยอดขาย`"}}
            {"done":{}}"#,
     );
-    super::crew::stands(s, slot, TeamView::Office);
+    super::crew::stands(s, Some(slot), TeamView::Office);
 }
 
 /// A chat that was opened again: the team of an earlier turn is folded, and the last one is seen.
@@ -1274,5 +1299,5 @@ pub fn crew_kept(s: &mut Screen) {
         ),
     );
     let slot = p.slot;
-    super::crew::stands(s, slot, TeamView::Monitor);
+    super::crew::stands(s, Some(slot), TeamView::Monitor);
 }

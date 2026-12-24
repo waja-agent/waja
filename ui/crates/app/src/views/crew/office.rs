@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 
 use rune::{Beat, Color, Curve, Easing, El, Image, ImageCache, PixelsWrap, Sequence, Spring, col, el, row, text};
 
-use super::{Crew, Ground, Screen, Slot, Worker, doing, glyph, says, tr};
+use super::{Crew, Ground, Pick, Screen, Worker, doing, glyph, says, tr};
 use crate::{
     floor::{Area, Floor, Pose, Seen},
     look,
@@ -117,6 +117,7 @@ pub(super) struct Pictures {
     /// When they are no longer waited for, once they are decoded.
     until: Cell<Option<f64>>,
     small: RefCell<Option<Image>>,
+    heads: RefCell<Option<Image>>,
     waits: bool,
 }
 
@@ -174,12 +175,18 @@ impl Pictures {
 
     /// The room in small, for the settings.
     pub fn small(&self) -> Image {
-        if let Some(small) = self.small.borrow().as_ref() {
-            return small.clone();
-        }
-        let small = self.load(drawn!("thumb"));
-        *self.small.borrow_mut() = Some(small.clone());
-        small
+        self.kept(&self.small, drawn!("thumb"))
+    }
+
+    /// The heads of the four figures beside each other, in the order of their corners.
+    fn heads(&self) -> Image {
+        self.kept(&self.heads, drawn!("heads"))
+    }
+
+    /// One that takes so little that it stays.
+    fn kept(&self, place: &RefCell<Option<Image>>, bytes: &'static [u8]) -> Image {
+        let loaded = place.borrow().clone();
+        loaded.unwrap_or_else(|| place.borrow_mut().insert(self.load(bytes)).clone())
     }
 
     /// Nobody looks at the office any more. Decoded, the pictures are large.
@@ -276,21 +283,18 @@ fn body(on: &Ground, sheet: &Image, w: &Worker, seen: &Seen, wide: f32) -> El {
     })
 }
 
-/// The face of the figure that a role has here.
-pub(super) fn face(crew: &Crew, on: &Ground, run: &Run, role: &str, size: f32) -> El {
-    let held = crew.pictures.held(on.kit.dark);
-    let corner = crew.floors.get(&run.key()).and_then(|floor| floor.corner(role));
-    let sheet = &held.figures[corner.unwrap_or_default()];
-    let (one, cell) = (size / 36., 78. * size / 36.);
-    let head = [-21. * one, -28. * one, POSES * cell, cell * CELL[1] / CELL[0]];
+/// The head of one of the four figures.
+pub(in crate::views) fn head(crew: &Crew, on: &Ground, figure: usize, size: f32) -> El {
+    let left = -(figure as f32) * size;
     el().size(size, size)
         .clip_rounded(size / 2.)
         .fill(on.said())
         .a11y_hidden()
-        .child(
-            el().size(size, size)
-                .pixels_wrap(sheet.pixels(), head, PixelsWrap::Extend),
-        )
+        .child(el().size(size, size).pixels_wrap(
+            crew.pictures.heads().pixels(),
+            [left, 0., 4. * size, size],
+            PixelsWrap::Extend,
+        ))
 }
 
 /// Words on a plate with their middle at `x`, but never cut by the edge of the room.
@@ -321,8 +325,26 @@ fn plate(on: &Ground, words: &[(String, Color)], [x, y]: [f32; 2], room: f32, li
         )
 }
 
-/// The room with everyone in it, as wide as its card.
-pub(super) fn office(s: &Screen, on: &Ground, slot: Slot, run: &Run, picked: Option<u64>, wide: f32) -> El {
+/// How wide the room is at this height, but never narrower than it can be.
+pub(in crate::views) fn wide(high: f32) -> f32 {
+    (high * WIDE / HIGH).max(LEAST)
+}
+
+/// How high the room is at this width.
+pub(in crate::views) fn high(wide: f32) -> f32 {
+    (HIGH * wide.max(LEAST) / WIDE).round()
+}
+
+/// The room with everyone in it, as wide as its card. Those that are not `meant` are pale.
+pub(in crate::views) fn office(
+    s: &Screen,
+    on: &Ground,
+    run: &Run,
+    picked: Option<u64>,
+    meant: impl Fn(&Worker) -> bool,
+    pick: Pick,
+    wide: f32,
+) -> El {
     let (crew, team) = (&s.crew, run.key());
     let nobody = Floor::default();
     let floor = crew.floors.get(&team).unwrap_or(&nobody);
@@ -370,6 +392,7 @@ pub(super) fn office(s: &Screen, on: &Ground, slot: Slot, run: &Run, picked: Opt
         let chosen = picked == Some(id);
         let goes = Curve::linear(seen.secs);
         let sheet = &held.figures[floor.corner(&w.role).unwrap_or((id % 4) as usize)];
+        let shown = if meant(w) { 1. } else { 0.25 };
         let sits = matches!(seen.pose, Pose::Sit | Pose::SitSide | Pose::SitAway);
         let body = body(on, sheet, w, seen, CELL[0] * one).absolute(0., if sits { SEAT * one } else { 0. });
         let ring = (chosen && drawn).then(|| {
@@ -398,7 +421,7 @@ pub(super) fn office(s: &Screen, on: &Ground, slot: Slot, run: &Run, picked: Opt
             .label(says(on, w))
             .description(parts::honest(w.duty()))
             .focusable(true)
-            .on_press(move |s: &mut Screen| s.crew.picked = Some((slot, team, id)));
+            .on_press(move |s: &mut Screen| pick.choose(s, team, id));
         inside.push(
             el().key(format!("figure-{id}"))
                 .absolute(0., 0.)
@@ -409,8 +432,8 @@ pub(super) fn office(s: &Screen, on: &Ground, slot: Slot, run: &Run, picked: Opt
                 .paint_order(seen.near)
                 .child(button.key("press"))
                 .children(ring.map(|ring| ring.key("ring").inert()))
-                .children(drawn.then(|| body.key("body").inert()))
-                .children(badge.map(|badge| badge.key("badge").inert())),
+                .children(drawn.then(|| body.key("body").opacity(shown).inert()))
+                .children(badge.map(|badge| badge.key("badge").opacity(shown).inert())),
         );
         let above = [x, y + TOP - (FEET * one).max(30.) - 18.];
         if w.doing == Doing::Ask && many > 1 {
@@ -446,7 +469,7 @@ pub(super) fn office(s: &Screen, on: &Ground, slot: Slot, run: &Run, picked: Opt
         );
     }
     let inner = el()
-        .size(room, (HIGH * k).round())
+        .size(room, high(wide))
         .clip_rounded(0.)
         .role("group")
         .label(tr(on, "The office of the team", "สำนักงานของทีม"))

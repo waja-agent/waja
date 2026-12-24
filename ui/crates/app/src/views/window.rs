@@ -10,6 +10,7 @@ use rune::{AppSpec, Cx, El, KeyEvent, Live, LiveRegion, TextEdit, Tx, col, row};
 use waja_protocol::FromWaja;
 
 pub use super::crew::TeamView;
+use super::dashboard::Stage;
 use super::island::{IslandScreen, Shown};
 pub use super::panel::viewer::Unread;
 use super::setup::SetUp;
@@ -332,10 +333,20 @@ pub const SCENES: &[Scene] = &[
         s.voice.available = true;
     }),
     ("window-team", scenes::team),
-    ("window-dashboard", |s| {
-        scenes::new(s);
-        s.studio.page = Some(super::studio::View::Dashboard);
-        s.studio.dashboard.preview();
+    ("window-dashboard", |s| scenes::dashboard(s, 32, Stage::Office)),
+    ("window-dashboard-monitor", |s| scenes::dashboard(s, 32, Stage::Monitor)),
+    ("window-dashboard-workflow", |s| {
+        scenes::dashboard_sample(s, Stage::Workflow)
+    }),
+    ("window-dashboard-detail-360", |s| {
+        scenes::dashboard_sample(s, Stage::Workflow)
+    }),
+    ("window-dashboard-360", |s| scenes::dashboard(s, 32, Stage::Office)),
+    ("window-dashboard-monitor-360", |s| {
+        scenes::dashboard(s, 32, Stage::Monitor)
+    }),
+    ("window-dashboard-workflow-360", |s| {
+        scenes::dashboard(s, 32, Stage::Workflow)
     }),
     ("window-swarm", |s| {
         scenes::new(s);

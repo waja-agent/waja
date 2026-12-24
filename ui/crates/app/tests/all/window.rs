@@ -4897,7 +4897,7 @@ fn dashboard_live_filter_keeps_only_the_matching_branch_and_its_delegators() {
     );
     assert!(w.says_it("กำลังทำงาน 1 ตัว"));
     w.button("ดู workflow");
-    w.button("ทำงาน 1");
+    w.button("ทำอยู่ 1");
     assert!(w.has_button("#3  นักวิจัย · จาก Waja · L1"));
     assert!(w.has_button("#4  นักวิจัย · จาก #3 · L2"));
     assert!(!w.has_button("#5  นักวิจัย · จาก Waja · L1"));
@@ -4919,11 +4919,11 @@ fn dashboard_filters_only_workers_reporting_partial_results() {
         {"step":{"id":4,"state":"running","tool":"terminal","text":"du -sh ."}}
         {"step":{"id":4,"state":"partial","output":"readable subset"}}"#,
     );
-    assert!(w.has_button("ทำงาน 1") && !w.has_button("สำเร็จบางส่วน 1"));
+    assert!(w.has_button("ทำอยู่ 1") && !w.has_button("บางส่วน 1"));
     w.says(slot, r#"{"step":{"id":3,"state":"partial","output":"worker report"}}"#);
-    w.button("สำเร็จบางส่วน 1");
+    w.button("บางส่วน 1");
     assert!(w.says_it("worker report") && w.says_it("สำเร็จบางส่วน"));
-    assert!(w.has_button("เสร็จ 0") && w.has_button("มีปัญหา 0"));
+    assert!(!w.has_button("เสร็จ 0") && !w.has_button("ไม่สำเร็จ 0"));
     w.act(Action::SetLanguage(waja_app::language::Language::English));
     w.settle();
     assert!(w.has_button("Partial 1") && w.says_it("Partial"));
@@ -4963,8 +4963,9 @@ fn dashboard_updates_the_selected_worker_by_step_across_nested_calls() {
     {"agent":{"id":12,"parent":3,"depth":2,"limit":32,"phase":"checkout","worktree":"/tmp/worktrees/example"}}
     {"agent":{"id":12,"parent":3,"depth":2,"limit":32,"phase":"approval","tool":"terminal"}}"#,
     );
+    w.button("สายงาน");
     w.button("#12  นักวิจัย · จาก #3 · L2");
-    assert!(w.says_it("รออนุมัติ") && w.says_it("terminal"));
+    assert!(w.says_it("รอคุณอนุมัติ") && w.says_it("terminal"));
     assert!(w.has_button("L1   #3  นักวิจัย") && !w.has_button("L1   #8  นักวิจัย"));
     w.says(
         slot,
@@ -4977,13 +4978,13 @@ fn dashboard_updates_the_selected_worker_by_step_across_nested_calls() {
         r#"{"step":{"id":12,"state":"failed","output":"child-error","took":1.2}}
     {"agent":{"id":3,"depth":1,"limit":31,"phase":"model"}}"#,
     );
-    assert!(w.says_it("child-error") && w.says_it("สูงสุด 31 ตัว"));
+    assert!(w.says_it("child-error") && w.says_it("1/31"));
     w.button("L1   #3  นักวิจัย");
     assert!(w.has_button("L2   #12  นักวิจัย") && !w.says_it("child-error"));
     w.says(slot, DONE);
-    assert!(w.says_it("หยุดแล้ว") && w.says_it("จบรอบ"));
-    assert!(w.has_button("หยุดแล้ว 1"));
-    w.button("มีปัญหา 1");
+    assert!(w.says_it("หยุดแล้ว") && w.says_it("ทีมทำงานจบแล้ว 3 ตัว"));
+    assert!(w.has_button("หยุด 1"));
+    w.button("ไม่สำเร็จ 1");
     assert!(!w.says_it("อีกสาขา"));
     w.says(slot, TURN);
     assert!(!w.says_it("ต้นทาง") && w.says_it("รอหัวหน้าทีม"));
@@ -4998,6 +4999,7 @@ fn dashboard_supports_32_workers_and_five_levels_without_sending_anything() {
     w.button("Swarm Dashboard");
     w.button("ดูตัวอย่าง 32 ตัว");
     assert!(w.says_it("ไม่มีการเรียก API"));
+    w.button("สายงาน");
     let nodes = w
         .all()
         .into_iter()
@@ -5018,8 +5020,8 @@ fn dashboard_supports_32_workers_and_five_levels_without_sending_anything() {
         assert!(w.has_button(&format!("L{id}   #{id}  {role}")));
     }
     w.button("#32  ผู้ตรวจสอบ · จาก Waja · L1");
-    assert!(w.says_it("#32  ผู้ตรวจสอบ  ·  L1"));
-    w.button("มีปัญหา 1");
+    assert!(w.says_it("#32 · 32/32"));
+    w.button("ไม่สำเร็จ 1");
     assert!(w.says_it("ไม่พบข้อมูลสาขา"));
     w.button("กลับแชท");
     assert_eq!(w.rt.state.shell.draft(None), "เก็บข้อความนี้ไว้");
@@ -5033,6 +5035,7 @@ fn dashboard_narrow_opens_details_then_returns_to_the_graph() {
     w.button("ดูตัวอย่าง 32 ตัว");
     assert!(w.says_it("สายการมอบงาน"));
     w.button("กลับไปดูทุกงาน");
+    w.button("สายงาน");
     w.button("#1  หัวหน้าทีม · จาก Waja · L1");
     assert!(w.says_it("งานที่ได้รับ"));
     w.button("กลับแชท");
@@ -5044,6 +5047,7 @@ fn dashboard_zoom_pan_and_fit_keep_nodes_clickable() {
     let mut w = Window::new(WIDE, vec![]);
     w.button("Swarm Dashboard");
     w.button("ดูตัวอย่าง 32 ตัว");
+    w.button("สายงาน");
     let name = "#1  หัวหน้าทีม · จาก Waja · L1";
     let bounds = |w: &Window| w.rt.find_by_role("button", name).unwrap().rect;
     let initial = bounds(&w);
@@ -5072,7 +5076,8 @@ fn dashboard_zoom_pan_and_fit_keep_nodes_clickable() {
     assert!(focus[2] >= 140.);
     w.button("แสดงทั้งกราฟ");
     assert!(same(initial, bounds(&w)));
-    let (x, y) = (initial[0] + initial[2] + 6., initial[1] + initial[3] / 2.);
+    // between two workers that are above each other
+    let (x, y) = (initial[0] + initial[2] / 2., initial[1] + initial[3] + 12.);
     w.rt.pointer_move(x, y);
     w.rt.pointer_down(x, y);
     w.rt.pointer_move(x + 44., y + 23.);
@@ -5084,8 +5089,215 @@ fn dashboard_zoom_pan_and_fit_keep_nodes_clickable() {
         bounds(&w)
     ));
     w.button(name);
-    assert!(w.says_it("#1  หัวหน้าทีม  ·  L1"));
+    assert!(w.says_it("#1 · 1/32"));
     assert!(w.did().is_empty());
+}
+
+#[test]
+fn dashboard_opens_in_the_view_of_the_chat_and_leaves_it_as_it_is() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    w.button("รายละเอียด");
+    assert!(w.has("group", "สำนักงานของทีม") && w.has("group", "ทีมเอเจนต์"));
+    w.button("Agent Monitor");
+    assert!(!w.has("group", "สำนักงานของทีม"));
+    assert!(w.has_button("หาต้นทาง คิดอยู่") && w.has_button("เขียนตัวกรอง คิดอยู่"));
+    assert!(
+        w.replies.borrow().is_empty(),
+        "nothing is kept: {:?}",
+        w.replies.borrow()
+    );
+    w.button("กลับแชท");
+    assert!(w.has("group", "สำนักงานของทีม"), "the card is as it was");
+    // and the other way round
+    w.button("Agent Monitor");
+    w.button("รายละเอียด");
+    assert!(w.has_button("หาต้นทาง คิดอยู่") && !w.has("group", "สำนักงานของทีม"));
+}
+
+#[test]
+fn a_worker_walks_in_the_office_of_the_dashboard_too() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    w.button("Swarm Dashboard");
+    assert!(near(stands(&w, "นักพัฒนา · คิดอยู่"), [1500., 352.]));
+    w.on(Event::Incoming {
+        slot,
+        what: Incoming::Message(decode_from(&phase(4, "checking")).unwrap()),
+    });
+    w.wait(1.2);
+    let there = stands(&w, "นักพัฒนา · ตรวจคำตอบ");
+    assert!(
+        !near(there, [1500., 352.]) && !near(there, [734., 778.]),
+        "it is on its way: {there:?}"
+    );
+    w.wait(2.5);
+    assert!(near(stands(&w, "นักพัฒนา · ตรวจคำตอบ"), [734., 778.]));
+    // a press tells of it here, and not in the card of the chat
+    w.button("นักพัฒนา · ตรวจคำตอบ");
+    assert!(w.says_it("#4 · 2/2"), "{:?}", w.texts());
+    w.button("นักวิจัย · คิดอยู่");
+    assert!(w.says_it("#3 · 1/2"), "{:?}", w.texts());
+}
+
+#[test]
+fn the_sample_has_an_office_and_a_scale_of_time_too() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.button("Swarm Dashboard");
+    w.button("ดูตัวอย่าง 32 ตัว");
+    assert!(w.has("group", "สำนักงานของทีม"));
+    assert!(near(stands(&w, "นักพัฒนา · รอคุณอนุมัติ"), [1050., 512.]));
+    w.button("Agent Monitor");
+    // seven seconds, whatever the clock on the wall says
+    assert!(w.says_it("0 วินาที") && w.says_it("0.4 วินาที"), "{:?}", w.texts());
+    let marks = w
+        .texts()
+        .iter()
+        .filter(|text| ["4", "6"].contains(&text.as_str()))
+        .count();
+    assert_eq!(marks, 2, "{:?}", w.texts());
+    assert!(w.did().is_empty());
+}
+
+#[test]
+fn the_dashboard_speaks_english_too() {
+    use waja_app::language::Language;
+    let mut w = Window::new(WIDE, vec![]);
+    w.act(Action::SetLanguage(Language::English));
+    w.button("Swarm Dashboard");
+    w.button("Preview 32 agents");
+    for view in ["Workflow", "Agent Monitor", "Agent Office"] {
+        w.button(view);
+        for e in w.all().iter().filter(|e| e.path.contains("/team")) {
+            let told = [&e.text, &e.accessible_name].into_iter().flatten();
+            for words in told {
+                let thai = words.chars().any(|c| ('\u{e00}'..='\u{e7f}').contains(&c));
+                assert!(!thai, "{view}: {words}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_second_press_on_a_count_shows_everyone_again() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    w.says(slot, r#"{"step":{"id":4,"state":"ok","output":"เขียนเสร็จ","took":1.5}}"#);
+    w.button("Swarm Dashboard");
+    w.button("เสร็จ 1");
+    assert!(w.has_button("เขียนตัวกรอง เสร็จแล้ว") && !w.has_button("หาต้นทาง คิดอยู่"));
+    assert!(w.has_button("นักวิจัย · คิดอยู่"), "everyone stays in the office");
+    w.button("เสร็จ 1");
+    assert!(w.has_button("เขียนตัวกรอง เสร็จแล้ว") && w.has_button("หาต้นทาง คิดอยู่"));
+}
+
+#[test]
+fn the_way_back_from_the_dashboard_tells_how_much_waits_in_the_chat() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    w.button("Swarm Dashboard");
+    assert!(w.has_button("กลับแชท"));
+    w.says(slot, &phase(4, "approval"));
+    w.says(
+        slot,
+        r#"{"ask":{"id":4,"step":4,"tool":"terminal","args":{"command":"ls"},"cwd":"/tmp","reason":"change"}}"#,
+    );
+    assert!(!w.has_button("กลับแชท"));
+    w.button("ไปตอบในแชท 1 เรื่อง");
+    assert!(!w.has("heading", "Swarm Dashboard"));
+}
+
+#[test]
+fn of_a_long_story_the_last_things_are_told_first() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    for n in 0..6 {
+        let tool = format!(r#"{{"agent":{{"id":4,"depth":1,"limit":32,"phase":"tool","tool":"tool-{n}"}}}}"#);
+        w.says(slot, &tool);
+        w.says(slot, &phase(4, "model"));
+    }
+    w.button("นักพัฒนา · คิดอยู่");
+    w.button("รายละเอียด");
+    assert!(w.says_it("tool-5") && !w.says_it("tool-0"), "{:?}", w.texts());
+    w.button("ดูก่อนหน้านี้อีก 6 อย่าง");
+    assert!(w.says_it("tool-5") && w.says_it("tool-0"), "{:?}", w.texts());
+    // whoever comes from the card again finds it as at first
+    w.button("กลับแชท");
+    w.button("รายละเอียด");
+    assert!(w.says_it("tool-5") && !w.says_it("tool-0"), "{:?}", w.texts());
+}
+
+#[test]
+fn the_whole_story_of_one_worker_does_not_unfold_that_of_the_next() {
+    let (mut w, slot) = Window::working();
+    for (id, role) in [(3, "นักวิจัย"), (4, "นักพัฒนา")] {
+        w.says(slot, &hires(id, role, "งาน"));
+        for n in 0..6 {
+            let tool =
+                format!(r#"{{"agent":{{"id":{id},"depth":1,"limit":32,"phase":"tool","tool":"tool-{id}-{n}"}}}}"#);
+            w.says(slot, &tool);
+            w.says(slot, &phase(id, "model"));
+        }
+    }
+    w.says(slot, r#"{"step":{"id":4,"state":"ok","output":"เสร็จ","took":1.5}}"#);
+    w.button("Swarm Dashboard");
+    // nobody was pressed: the one that matters most is told of
+    assert!(w.says_it("#3 · 1/2") && !w.says_it("tool-3-0"), "{:?}", w.texts());
+    w.button("ดูก่อนหน้านี้อีก 6 อย่าง");
+    assert!(w.says_it("tool-3-0"), "{:?}", w.texts());
+    w.button("เสร็จ 1");
+    assert!(w.says_it("#4 · 2/2") && w.says_it("tool-4-5"), "{:?}", w.texts());
+    assert!(!w.says_it("tool-4-0"), "{:?}", w.texts());
+}
+
+#[test]
+fn a_whole_team_fits_into_the_dashboard_of_any_window() {
+    use waja_app::language::Language;
+    for (language, workflow) in [(Language::Thai, "สายงาน"), (Language::English, "Workflow")] {
+        let mut w = Window::new(WIDE, vec![]);
+        w.rt.set_system_reduced_motion(true);
+        w.act(Action::SetLanguage(language));
+        let slot = w.begin("a1");
+        let roles = ["นักวิจัย", "นักพัฒนา", "ผู้ตรวจสอบ", "นักวิเคราะห์"];
+        let hired = (10..42).map(|id| hires(id, roles[id as usize % 4], "งานที่มีชื่อยาวกว่าที่ว่างมาก"));
+        let ended = [(10, "ok"), (11, "failed"), (12, "partial"), (13, "stopped")]
+            .map(|(id, state)| format!(r#"{{"step":{{"id":{id},"state":"{state}","output":""}}}}"#));
+        let all: Vec<String> = hired.chain(ended).chain([phase(20, "approval")]).collect();
+        w.says(slot, &all.join("\n"));
+        w.button(language.text("ดู workflow"));
+        for view in [workflow, "Agent Monitor", "Agent Office"] {
+            w.button(view);
+            for (wide, high) in [(360., 600.), (700., 500.), (900., 720.), (1700., 1000.)] {
+                w.rt.set_viewport((wide, high), 2.);
+                w.settle();
+                let team = w.rt.find_by_role("group", language.text("ทีมเอเจนต์"));
+                let team = team.unwrap_or_else(|_| panic!("{view}, {wide}: {:?}", w.texts())).rect;
+                assert!(
+                    team[0] + team[2] <= wide && team[1] + team[3] <= high,
+                    "{view}, {wide}: {team:?}"
+                );
+                // the counts and the views are never cut off
+                let head = w.all().into_iter().filter(|e| {
+                    let name = e.accessible_name.as_deref().unwrap_or_default();
+                    e.key.as_deref().is_some_and(|key| key.starts_with("swarm-filter-"))
+                        || ["Agent Office", "Agent Monitor", workflow].contains(&name)
+                });
+                let head: Vec<_> = head.collect();
+                assert_eq!(head.len(), 9, "six counts and three views");
+                for e in head {
+                    let whole = e.visible[2] >= e.rect[2] - 0.5 && e.visible[3] >= e.rect[3] - 0.5;
+                    assert!(whole && e.rect[0] + e.rect[2] <= wide, "{view}, {wide}: {e:?}");
+                }
+            }
+            w.rt.set_viewport(WIDE, 2.);
+            w.settle();
+        }
+    }
 }
 
 #[test]
@@ -5098,9 +5310,9 @@ fn dashboard_keeps_corrections_with_the_worker_through_cleanup() {
     {"agent":{"id":3,"depth":1,"limit":32,"phase":"start","role":"นักวิจัย","task":"งานคำนวณ"}}
     {"agent":{"id":3,"depth":1,"limit":32,"phase":"checking_local"}}"#,
     );
-    assert!(w.says_it("กำลังตรวจผลคำนวณ") && w.has_button("ทำงาน 1"));
+    assert!(w.says_it("กำลังตรวจผลคำนวณ") && w.has_button("ทำอยู่ 1"));
     w.says(slot, r#"{"agent":{"id":3,"depth":1,"limit":32,"phase":"correcting"}}"#);
-    assert!(w.says_it("กำลังแก้คำตอบครั้งที่ 1") && w.has_button("ทำงาน 1"));
+    assert!(w.says_it("แก้คำตอบ") && w.says_it("ครั้งที่ 1") && w.has_button("ทำอยู่ 1"));
     w.says(
         slot,
         r#"{"agent":{"id":3,"depth":1,"limit":32,"phase":"checking_local"}}
@@ -7524,7 +7736,7 @@ fn a_press_on_a_worker_tells_its_work_and_leads_to_all_of_it() {
     w.button("นักพัฒนา · คิดอยู่");
     assert!(w.says_it("เขียนตัวกรอง") && !w.says_it("หาต้นทาง"));
     w.button("รายละเอียด");
-    assert!(w.says_it("#4  นักพัฒนา  ·  L1"), "{:?}", w.texts());
+    assert!(w.says_it("#4 · 2/2") && w.says_it("งานที่ได้รับ"), "{:?}", w.texts());
     assert!(w.did().is_empty());
 }
 
@@ -7640,12 +7852,8 @@ fn the_details_of_an_earlier_team_are_its_own() {
     w.button("ทีมทำงานจบแล้ว 2 ตัว");
     w.button("นักพัฒนา · หยุดแล้ว");
     w.button("รายละเอียด");
-    assert!(w.says_it("#4  นักพัฒนา  ·  L1"), "{:?}", w.texts());
-    assert!(
-        w.texts().iter().any(|text| text.starts_with("จบรอบ")),
-        "{:?}",
-        w.texts()
-    );
+    assert!(w.says_it("#4 · 2/2") && w.says_it("เขียนตัวกรอง"), "{:?}", w.texts());
+    assert!(w.says_it("ทีมทำงานจบแล้ว 2 ตัว"), "{:?}", w.texts());
 }
 
 /// Opens a chat of which these items were kept.
@@ -7745,11 +7953,7 @@ fn a_team_that_was_stopped_does_not_tell_what_an_earlier_one_took() {
     ]));
     w.wheel(-400.);
     w.button("รายละเอียด");
-    assert!(
-        w.says_it("#2  นักวิจัย  ·  L1") && !w.says_it("first-model"),
-        "{:?}",
-        w.texts()
-    );
+    assert!(w.says_it("#2 · 1/2") && !w.says_it("first-model"), "{:?}", w.texts());
 }
 
 #[test]
@@ -7795,7 +7999,7 @@ fn a_team_of_which_no_times_were_kept_tells_none() {
     assert!(w.has_button("หนึ่ง เสร็จแล้ว") && !w.says_it("0/"), "{:?}", w.texts());
     w.button("รายละเอียด");
     assert!(w.says_it("ผลลัพธ์") && !w.says_it("วินาที"), "{:?}", w.texts());
-    assert!(!w.says_it("สูงสุด 0"), "how many at once was not kept: {:?}", w.texts());
+    assert!(!w.says_it("ทำพร้อมกัน"), "how many at once was not kept: {:?}", w.texts());
 }
 
 #[test]

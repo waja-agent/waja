@@ -671,6 +671,7 @@ fn working(s: &Screen, chat: &Chat, on: &Ground, group: Option<&Group>, (wide, t
                 }
                 if team {
                     s.visit(super::studio::View::Dashboard, tx);
+                    s.crew.stage = Some(super::dashboard::Stage::Workflow);
                 } else {
                     // Only change the foreground chat. The original task and draft stay in their slot.
                     s.act(
