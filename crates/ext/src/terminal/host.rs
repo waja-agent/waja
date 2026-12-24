@@ -440,7 +440,9 @@ impl Owner {
         path.is_file() && !path.is_symlink() && fs::read_to_string(path).is_ok_and(|s| s == self.state.generation)
     }
     fn save(&mut self, next: Status) -> Result<()> {
-        waja_util::fs::write_atomic(&self.addr.status, &serde_json::to_vec(&next)?)?;
+        // Never in a new folder: that of a deleted chat would come back, and this
+        // owner would run on for it.
+        waja_util::fs::replace(&self.addr.status, &serde_json::to_vec(&next)?)?;
         fs::File::open(self.addr.status.parent().unwrap())?.sync_all()?;
         self.state = next;
         Ok(())
@@ -823,11 +825,14 @@ pub async fn session(app: &App, key: &str) -> Result<()> {
                 if let Some(s)=&mut owner{
                     if s.stopped(){killed=true;break}
                     if !s.addr.status.is_file()||idle.elapsed()>Duration::from_secs(1800){break}
-                    if s.shell_died(app){
-                        s.restore_prompt(app).await?;
+                    let kept=if s.shell_died(app){
+                        s.restore_prompt(app).await
                     } else {
-                        s.publish(app,true)?;
-                    }
+                        s.publish(app,true)
+                    };
+                    // The chat may be deleted in the middle of it. The terminal ends with it.
+                    if kept.is_err()&&!s.addr.status.is_file(){break}
+                    kept?;
                 }else if idle.elapsed()>Duration::from_secs(5){break}
             }
             accepted=listener.accept()=>{
@@ -1028,6 +1033,32 @@ mod tests {
         assert!(!t.addr.status.exists());
         assert!(!t.addr.dir.exists());
         t.kill().unwrap(); // gone already
+    }
+
+    #[test]
+    fn a_chat_deleted_while_its_shell_is_restored_does_not_come_back() {
+        let t = Fixture::new();
+        t.app.set_env("PATH", Some("/usr/bin:/bin"));
+        let mut state = t.status();
+        state.image = Some(checkpoint::Image::empty(t.app.cwd().canonicalize().unwrap()).unwrap());
+        let chat = chat::folder(&t.app, "").unwrap();
+        let mut owner = Owner {
+            addr: Address::new(&t.app, &chat::open_id(&t.app).unwrap(), NUMBER).unwrap(),
+            state,
+            unclaimed: None,
+            retired: false,
+            restored: false,
+        };
+        run(async {
+            // The first one stops at the prompt that it waits for, so the chat goes in the middle.
+            let (restored, ()) = tokio::join!(owner.restore_prompt(&t.app), async {
+                assert_eq!(t.app.state::<State>().sessions.borrow().len(), 1);
+                fs::remove_dir_all(&chat).unwrap();
+            });
+            assert!(restored.is_err());
+            owner.close(&t.app);
+        });
+        assert!(!chat.exists());
     }
 
     #[test]
