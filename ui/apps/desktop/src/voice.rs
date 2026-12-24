@@ -119,12 +119,14 @@ impl Audio {
     pub fn control(&mut self, app: &AppHandle<Screen>, v: &mut Voice, action: Control) {
         match action {
             Control::Install => self.install(app, v, true),
-            Control::Privacy => {
-                thread::spawn(|| {
-                    let _ = Command::new("/usr/bin/open")
-                        .env_clear()
-                        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-                        .status();
+            Control::Privacy | Control::Input => {
+                let page = if matches!(action, Control::Privacy) {
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+                } else {
+                    "x-apple.systempreferences:com.apple.preference.sound?input"
+                };
+                thread::spawn(move || {
+                    let _ = Command::new("/usr/bin/open").env_clear().arg(page).status();
                 });
             }
             Control::Key(key) if key == v.settings.key && !v.shortcut_error => {}
@@ -269,6 +271,11 @@ pub fn update(v: &mut Voice, generation: u64, event: Value) -> bool {
         return false;
     }
     let Some(meter) = &mut v.meter else { return false };
+    if let Some(name) = event["microphone"].as_str() {
+        v.microphone = name.into();
+        meter.silent = event["silent"].as_str().unwrap_or_default().into();
+        meter.instead = name.into();
+    }
     let error = match (event["error"].as_str(), event["draft"].as_str().map(str::trim)) {
         (Some(reason), _) => Some(reason),
         (None, Some("")) => Some("silence"),
@@ -277,12 +284,14 @@ pub fn update(v: &mut Voice, generation: u64, event: Value) -> bool {
     };
     if let Some(reason) = error {
         v.meter = None;
-        v.microphone_error = matches!(reason, "mic" | "silence");
+        v.microphone_error = matches!(reason, "mic" | "mute");
+        v.input_error = matches!(reason, "mute" | "silence");
         v.error = Some(
             match reason {
                 "audio" => "เสียงขาดหาย เลยไม่ได้ส่งข้อความ ลองพูดอีกครั้ง",
                 "mic" => "เปิดไมค์ไม่ได้ ตรวจไมค์และสิทธิ์ของ Waja ในการตั้งค่าระบบ",
-                "silence" => "ไม่ได้ยินเสียงพูด ลองอีกครั้งหรือตรวจสิทธิ์ไมค์",
+                "mute" => "ไมค์ไม่มีเสียงเข้าเลย เลือกไมค์ตัวอื่นหรือตรวจสิทธิ์ของ Waja",
+                "silence" => "ไม่ได้ยินเสียงพูด ลองพูดใกล้ไมค์ขึ้นหรือเลือกไมค์ตัวอื่น",
                 _ => "ถอดเสียงไม่ได้ ลองอีกครั้งหรือตรวจไฟล์โมเดล",
             }
             .into(),
@@ -393,15 +402,32 @@ mod tests {
 
     #[test]
     fn silent_and_denied_microphones_offer_settings_without_a_draft() {
-        for event in [
-            json!({"error":"silence"}),
-            json!({"error":"mic"}),
-            json!({"draft":"  "}),
+        // access to the microphone, and which one is used
+        for (event, access, input) in [
+            (json!({"error":"mic"}), true, false),
+            (json!({"error":"mute"}), true, true),
+            (json!({"error":"silence"}), false, true),
+            (json!({"draft":"  "}), false, true),
         ] {
             let mut v = Voice::default();
             v.meter = Some(Meter::default());
-            assert!(update(&mut v, 0, event));
-            assert!(!v.active() && !v.review() && v.microphone_error);
+            assert!(update(&mut v, 0, event.clone()));
+            assert!(!v.active() && !v.review() && v.error.is_some());
+            assert_eq!((v.microphone_error, v.input_error), (access, input), "{event}");
         }
+    }
+
+    #[test]
+    fn the_microphone_in_use_is_known_also_after_it_gave_way_to_another() {
+        let mut v = Voice::default();
+        v.meter = Some(Meter::default());
+        update(&mut v, 0, json!({"listening":true,"microphone":"Headset"}));
+        assert_eq!(v.microphone, "Headset");
+        assert!(v.meter.as_ref().unwrap().silent.is_empty());
+        update(&mut v, 0, json!({"microphone":"Built-in","silent":"Headset"}));
+        assert_eq!(v.microphone, "Built-in");
+        assert_eq!(v.meter.as_ref().unwrap().silent, "Headset");
+        assert!(update(&mut v, 0, json!({"error":"silence"})));
+        assert_eq!(v.microphone, "Built-in", "the message names it");
     }
 }

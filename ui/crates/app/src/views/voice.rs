@@ -49,6 +49,8 @@ pub enum Control {
     Key(usize),
     Install,
     Privacy,
+    /// Where the system lets the user choose the microphone.
+    Input,
 }
 
 #[derive(Default, Clone)]
@@ -58,6 +60,10 @@ pub struct Meter {
     pub partial: String,
     pub finishing: bool,
     pub live: bool,
+    /// The chosen microphone, when it gave no sound and the one of the computer took its place.
+    pub silent: String,
+    /// The microphone that took its place.
+    pub instead: String,
 }
 impl Meter {
     pub fn push(&mut self, level: f32, quiet: f32) {
@@ -65,14 +71,21 @@ impl Meter {
         self.bars[31] = level.clamp(0.0, 1.0).sqrt();
         self.quiet = quiet.clamp(0.0, 1.0);
     }
-    fn status(&self, on: &Ground) -> &'static str {
+    fn status(&self, on: &Ground) -> String {
         let lang = on.lang;
         if self.finishing {
-            lang.text("กำลังถอดเสียง…")
+            lang.text("กำลังถอดเสียง…").into()
+        } else if self.live && !self.silent.is_empty() {
+            let (silent, now) = (parts::honest(&self.silent), parts::honest(&self.instead));
+            if lang.english() {
+                format!("No sound from {silent}. Listening with {now}")
+            } else {
+                format!("{silent} ไม่มีเสียงเข้า กำลังฟังจาก {now}")
+            }
         } else if self.live {
-            lang.text("กำลังฟัง · พูดจบแล้วส่งอัตโนมัติ")
+            lang.text("กำลังฟัง · พูดจบแล้วส่งอัตโนมัติ").into()
         } else {
-            lang.text("กำลังเปิดไมค์…")
+            lang.text("กำลังเปิดไมค์…").into()
         }
     }
     pub fn view(&self, on: &Ground) -> El {
@@ -108,7 +121,12 @@ pub struct Voice {
     pub settings: Options,
     pub error: Option<String>,
     pub shortcut_error: bool,
+    /// Waja may have no access to the microphone.
     pub microphone_error: bool,
+    /// Another microphone may do better.
+    pub input_error: bool,
+    /// The name of the microphone that was used last.
+    pub microphone: String,
     pub meter: Option<Meter>,
     pub generation: u64,
     pub target: Option<Slot>,
@@ -195,6 +213,8 @@ impl Screen {
             v.target = self.shell.shown();
             v.error = None;
             v.microphone_error = false;
+            v.input_error = false;
+            v.microphone.clear();
             v.generation += 1;
             v.meter = Some(Meter::default());
         }
@@ -232,6 +252,35 @@ pub fn settings_button(on: &Ground) -> El {
         .on_press(|s: &mut Screen| s.voice.open = true)
         .build()
 }
+
+/// Which microphone it was that did not do.
+fn used(v: &Voice, on: &Ground) -> Option<El> {
+    let shown = v.error.is_some() && v.input_error && !v.microphone.is_empty();
+    let label = if on.lang.english() {
+        "Microphone"
+    } else {
+        "ไมค์ที่ใช้"
+    };
+    shown.then(|| small(format!("{label}: {}", parts::honest(&v.microphone)), on.mute))
+}
+
+/// The pages of the system's settings that may help.
+fn settings_pages(v: &Voice, on: &Ground) -> Vec<El> {
+    let choose = if on.lang.english() {
+        "Choose microphone"
+    } else {
+        "เลือกไมโครโฟน"
+    };
+    let mut pages = vec![];
+    if v.input_error {
+        pages.push(button(on, choose, Control::Input));
+    }
+    if v.microphone_error {
+        pages.push(button(on, on.lang.text("เปิดการตั้งค่าไมโครโฟน"), Control::Privacy));
+    }
+    pages
+}
+
 pub(super) fn inline(s: &Screen, on: &Ground) -> Option<El> {
     let v = &s.voice;
     let lang = on.lang;
@@ -253,12 +302,10 @@ pub(super) fn inline(s: &Screen, on: &Ground) -> Option<El> {
         col()
             .w_full()
             .children(v.error.as_ref().map(|why| lines(lang.text(why), on.bad)))
+            .children(used(v, on))
             .child(
                 group()
-                    .children(
-                        v.microphone_error
-                            .then(|| button(on, lang.text("เปิดการตั้งค่าไมโครโฟน"), Control::Privacy)),
-                    )
+                    .children(settings_pages(v, on))
                     .children((!v.ready).then(|| {
                         let label = match (lang.english(), v.busy) {
                             (true, true) => "Preparing voice input…",
@@ -280,8 +327,9 @@ pub(super) fn inline(s: &Screen, on: &Ground) -> Option<El> {
 /// A live preview is separate from the editable draft and its attachments.
 pub(super) fn recording(s: &Screen, on: &Ground, meter: &Meter, compact: bool, width: f32, stop: Option<El>) -> El {
     let lang = on.lang;
+    let status = meter.status(on);
     let preview = if meter.partial.is_empty() || s.voice.target != s.shell.shown() {
-        meter.status(on)
+        &status
     } else {
         &meter.partial
     };
@@ -614,10 +662,8 @@ pub fn page(s: &Screen, on: &Ground, width: f32) -> El {
             on.mute,
         ))
         .children(v.error.as_ref().map(|why| lines(on.lang.text(why), on.bad)))
-        .children(
-            v.microphone_error
-                .then(|| button(on, lang.text("เปิดการตั้งค่าไมโครโฟน"), Control::Privacy)),
-        )
+        .children(used(v, on))
+        .children(settings_pages(v, on))
         .child(body);
     col()
         .key("voice-page")

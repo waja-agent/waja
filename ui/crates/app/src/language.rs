@@ -710,8 +710,11 @@ impl Language {
             "เปิดไมค์ไม่ได้ ตรวจไมค์และสิทธิ์ของ Waja ในการตั้งค่าระบบ" => {
                 "Check your microphone and Waja’s access in System Settings."
             }
-            "ไม่ได้ยินเสียงพูด ลองอีกครั้งหรือตรวจสิทธิ์ไมค์" => {
-                "No speech detected. Try again or check microphone access."
+            "ไม่ได้ยินเสียงพูด ลองพูดใกล้ไมค์ขึ้นหรือเลือกไมค์ตัวอื่น" => {
+                "No speech detected. Speak closer to the microphone or choose another one."
+            }
+            "ไมค์ไม่มีเสียงเข้าเลย เลือกไมค์ตัวอื่นหรือตรวจสิทธิ์ของ Waja" => {
+                "No sound from the microphone. Choose another one or check Waja’s access."
             }
             "ถอดเสียงไม่ได้ ลองอีกครั้งหรือตรวจไฟล์โมเดล" => {
                 "Transcription failed. Try again or check the model files."

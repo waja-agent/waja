@@ -3936,6 +3936,50 @@ fn voice_sends_once_on_final_transcript_and_preserves_the_composer() {
 }
 
 #[test]
+fn a_silent_microphone_is_named_and_the_settings_of_the_input_are_offered() {
+    use waja_app::language::Language;
+    use waja_app::views::voice::Control;
+    for (language, page, name, other) in [
+        (
+            Language::English,
+            "Choose microphone",
+            "Microphone: ST9",
+            "No sound from ST9. Listening with MacBook Microphone",
+        ),
+        (
+            Language::Thai,
+            "เลือกไมโครโฟน",
+            "ไมค์ที่ใช้: ST9",
+            "ST9 ไม่มีเสียงเข้า กำลังฟังจาก MacBook Microphone",
+        ),
+    ] {
+        let mut w = Window::new(WIDE, vec![]);
+        w.act(Action::SetLanguage(language));
+        w.rt.update(|s, _| {
+            s.voice.available = true;
+            s.voice.ready = true;
+            s.control(Control::Listen);
+            let meter = s.voice.meter.as_mut().unwrap();
+            meter.live = true;
+            meter.silent = "ST9".into();
+            meter.instead = "MacBook Microphone".into();
+        });
+        w.settle();
+        assert!(w.says_it(other), "{language:?}: {:?}", w.texts());
+        w.rt.update(|s, _| {
+            s.voice.meter = None;
+            s.voice.microphone = "ST9".into();
+            s.voice.error = Some("ไม่ได้ยินเสียงพูด ลองพูดใกล้ไมค์ขึ้นหรือเลือกไมค์ตัวอื่น".into());
+            s.voice.input_error = true;
+        });
+        w.settle();
+        assert!(w.says_it(name) && w.says_it(page), "{language:?}: {:?}", w.texts());
+        w.rt.update(|s, _| s.control(Control::Listen));
+        assert!(!w.rt.state.voice.input_error, "a new try starts clean");
+    }
+}
+
+#[test]
 fn a_cancelled_or_late_voice_result_cannot_send_or_answer_a_permission_request() {
     use waja_app::views::voice::Control;
     let (mut w, slot) = Window::working();

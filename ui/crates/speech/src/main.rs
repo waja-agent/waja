@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use sherpa_onnx::{
     LinearResampler, OfflineRecognizer, OfflineRecognizerConfig, VadModelConfig, VoiceActivityDetector, Wave,
 };
-use waja_speech::{DEFAULT_PAUSE_MS, Event, Recording, SAMPLE_RATE, Stop, WINDOW, Windows, decode_segment};
+use waja_speech::{
+    DEFAULT_PAUSE_MS, Event, Recording, SAMPLE_RATE, Spare, Stop, Turn, WINDOW, Windows, decode_segment,
+};
 
 const RATE: i32 = SAMPLE_RATE as i32;
 type Failure = &'static str;
@@ -223,6 +225,66 @@ impl StreamHealth {
     }
 }
 
+/// The microphone of the Mac itself, as CoreAudio calls it. Other systems have none by this name.
+const BUILT_IN: &str = "BuiltInMicrophoneDevice";
+
+/// An open microphone. It records until it is dropped.
+struct Ear {
+    input: Receiver<Vec<f32>>,
+    failed: Receiver<Failure>,
+    rate: i32,
+    name: String,
+    _stream: cpal::Stream,
+}
+
+impl Ear {
+    fn open(device: &cpal::Device) -> Result<Self, Failure> {
+        let supported = device.default_input_config().map_err(|_| "mic")?;
+        let channels = usize::from(supported.channels());
+        let (audio, input) = mpsc::sync_channel(128);
+        let (error, failed) = mpsc::sync_channel(1);
+        let overflow = error.clone();
+        let mut health = StreamHealth::default();
+        let stream = device
+            .build_input_stream(
+                supported.config(),
+                move |data: &[f32], _: &_| {
+                    let mono: Vec<f32> = data
+                        .chunks_exact(channels)
+                        .map(|f| f.iter().sum::<f32>() / channels as f32)
+                        .collect();
+                    if audio.try_send(mono).is_err() {
+                        let _ = overflow.try_send("audio");
+                    }
+                },
+                move |err| {
+                    if let Err(reason) = health.check(Instant::now(), err.kind()) {
+                        let _ = error.try_send(reason);
+                    }
+                },
+                None,
+            )
+            .map_err(|_| "mic")?;
+        stream.play().map_err(|_| "mic")?;
+        Ok(Self {
+            input,
+            failed,
+            rate: supported.sample_rate() as i32,
+            name: device.description().map_or_else(|_| String::new(), |d| d.name().into()),
+            _stream: stream,
+        })
+    }
+}
+
+/// The microphone of the computer, unless it is the chosen one already.
+fn built_in(host: &cpal::Host, chosen: &cpal::Device) -> Option<Ear> {
+    let is = |device: &cpal::Device| device.id().is_ok_and(|id| id.id() == BUILT_IN);
+    if is(chosen) {
+        return None;
+    }
+    Ear::open(&host.input_devices().ok()?.find(is)?).ok()
+}
+
 fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiver<String>) -> Result<(), Failure> {
     let mut tapped = false;
     for cmd in controls.try_iter() {
@@ -231,37 +293,14 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiv
         }
         tapped = true;
     }
-    let device = cpal::default_host().default_input_device().ok_or("mic")?;
-    let supported = device.default_input_config().map_err(|_| "mic")?;
-    let channels = usize::from(supported.channels());
-    let mut detector = Detector::new(dir, supported.sample_rate() as i32, pieces)?;
-    let (audio, input) = mpsc::sync_channel(128);
-    let (error, failed) = mpsc::sync_channel(1);
-    let overflow = error.clone();
-    let mut health = StreamHealth::default();
-    let stream = device
-        .build_input_stream(
-            supported.config(),
-            move |data: &[f32], _: &_| {
-                let mono: Vec<f32> = data
-                    .chunks_exact(channels)
-                    .map(|f| f.iter().sum::<f32>() / channels as f32)
-                    .collect();
-                if audio.try_send(mono).is_err() {
-                    let _ = overflow.try_send("audio");
-                }
-            },
-            move |err| {
-                if let Err(reason) = health.check(Instant::now(), err.kind()) {
-                    let _ = error.try_send(reason);
-                }
-            },
-            None,
-        )
-        .map_err(|_| "mic")?;
-    stream.play().map_err(|_| "mic")?;
-    report(json!({"listening":true}));
-    let start = Instant::now();
+    let host = cpal::default_host();
+    let device = host.default_input_device().ok_or("mic")?;
+    let mut ear = Ear::open(&device)?;
+    let mut detector = Detector::new(dir, ear.rate, pieces.clone())?;
+    report(json!({"listening":true,"microphone":ear.name}));
+    let (mut spare, mut other) = (Spare::default(), None::<Ear>);
+    let opened = Instant::now();
+    let mut start = opened;
     let mut last = start;
     let mut peak = 0.0_f32;
     let mut recording = Recording::new(pause);
@@ -270,11 +309,11 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiv
         recording.update(0, Event::Release);
     }
     loop {
-        let ms = start.elapsed().as_millis() as u64;
+        let mut ms = start.elapsed().as_millis() as u64;
         if ms > 300_000 {
             break;
         }
-        if let Ok(reason) = failed.try_recv() {
+        if let Ok(reason) = ear.failed.try_recv() {
             return Err(reason);
         }
         match controls.try_recv() {
@@ -286,8 +325,34 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiv
             Ok(_) | Err(mpsc::TryRecvError::Disconnected) => return Err("cancel"),
             Err(mpsc::TryRecvError::Empty) => {}
         }
-        let event = if let Ok(samples) = input.recv_timeout(Duration::from_millis(20)) {
-            peak = samples.iter().fold(peak, |p, s| p.max(s.abs()));
+        let mut samples = ear.input.recv_timeout(Duration::from_millis(20)).ok();
+        for level in samples.iter().flatten().map(|s| s.abs()) {
+            peak = peak.max(level);
+        }
+        spare.hear(peak);
+        if let Some(other) = &other {
+            other.input.try_iter().for_each(|heard| spare.keep(&heard));
+        }
+        match spare.turn(opened.elapsed().as_millis() as u64) {
+            Turn::Stay => {}
+            Turn::Open => other = built_in(&host, &device),
+            Turn::Drop => other = None,
+            Turn::Switch(heard) => {
+                if let Some(next) = other.take() {
+                    report(json!({"microphone":next.name,"silent":ear.name}));
+                    // the words so far are read as if they came now, and the time to speak begins anew
+                    detector = Detector::new(dir, next.rate, pieces.clone())?;
+                    ear = next;
+                    samples = Some(heard);
+                    (start, ms) = (Instant::now(), 0);
+                    recording = Recording::new(pause);
+                    if tapped {
+                        recording.update(0, Event::Release);
+                    }
+                }
+            }
+        }
+        let event = if let Some(samples) = samples {
             let active = detector.push(&samples, false)?;
             if active {
                 quiet = Some(ms);
@@ -297,7 +362,8 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiv
             Event::Tick
         };
         match recording.update(ms, event) {
-            Some(Stop::NoSpeech) => return Err("silence"),
+            // no sound from any microphone is not the same as nobody speaking
+            Some(Stop::NoSpeech) => return Err(if spare.heard() { "silence" } else { "mute" }),
             Some(_) => break,
             None => {}
         }
@@ -312,7 +378,19 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiv
             peak = 0.0;
         }
     }
-    drop(stream);
+    if let Some(aside) = &other {
+        aside.input.try_iter().for_each(|heard| spare.keep(&heard));
+    }
+    if let (Turn::Switch(heard), Some(next)) = (spare.stop(), other.take()) {
+        report(json!({"microphone":next.name,"silent":ear.name}));
+        detector = Detector::new(dir, next.rate, pieces.clone())?;
+        detector.push(&heard, false)?;
+        ear = next;
+    }
+    let Ear {
+        input, failed, _stream, ..
+    } = ear;
+    drop(_stream);
     if let Ok(reason) = failed.try_recv() {
         return Err(reason);
     }

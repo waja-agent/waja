@@ -58,6 +58,78 @@ pub fn decode_segment(samples: &[f32], decode: impl FnOnce(&[f32]) -> String) ->
     text.trim().replace("\u{0e4d}\u{0e32}", "ำ")
 }
 
+/// The loudest sample of a microphone that gives nothing. A live one has more noise than this in a quiet
+/// room; a headset that is muted, or whose link carries no sound, gives zeros or the last bit of 16.
+const DEAD: f32 = 0.000_3;
+/// When the microphone of the computer is opened beside one that has given no sound yet.
+const ASIDE_MS: u64 = 300;
+/// When it takes over. A wireless headset may need more than a second before its first sound.
+const DEAD_MS: u64 = 2_000;
+
+/// What to do about the microphone of the computer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Turn {
+    Stay,
+    /// Open it, and keep what it hears.
+    Open,
+    /// Close it: the chosen microphone works.
+    Drop,
+    /// Go on with it, beginning with what it has heard so far.
+    Switch(Vec<f32>),
+}
+
+/// Watches whether the chosen microphone gives any sound. The system says that a headset is there and
+/// recording while it sends nothing at all, so only the samples can tell.
+#[derive(Default)]
+pub struct Spare {
+    heard: bool,
+    open: bool,
+    done: bool,
+    kept: Vec<f32>,
+}
+
+impl Spare {
+    /// The loudest sample of a piece from the microphone in use.
+    pub fn hear(&mut self, level: f32) {
+        self.heard |= level > DEAD;
+    }
+
+    /// What the other microphone heard meanwhile. It is thrown away unless that one takes over.
+    pub fn keep(&mut self, samples: &[f32]) {
+        self.kept.extend_from_slice(samples);
+    }
+
+    /// Whether the microphone in use has given any sound.
+    pub fn heard(&self) -> bool {
+        self.heard
+    }
+
+    pub fn turn(&mut self, elapsed_ms: u64) -> Turn {
+        if self.done {
+            return Turn::Stay;
+        }
+        if self.heard {
+            self.done = true;
+            self.kept = Vec::new();
+            return if self.open { Turn::Drop } else { Turn::Stay };
+        }
+        if self.open && elapsed_ms >= DEAD_MS {
+            self.done = true;
+            return Turn::Switch(std::mem::take(&mut self.kept));
+        }
+        if !self.open && elapsed_ms >= ASIDE_MS {
+            self.open = true;
+            return Turn::Open;
+        }
+        Turn::Stay
+    }
+
+    /// The recording ends here. What was said by now counts, however short it was.
+    pub fn stop(&mut self) -> Turn {
+        if self.open { self.turn(DEAD_MS) } else { Turn::Stay }
+    }
+}
+
 const TAP_MS: u64 = 300;
 const NO_SPEECH_MS: u64 = 8_000;
 pub const DEFAULT_PAUSE_MS: u64 = 1_000;
