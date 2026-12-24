@@ -4,11 +4,13 @@
 //! Anomaly).
 
 mod activity;
+pub(super) mod changed;
 pub(super) mod diff;
 mod files;
 mod label;
 mod media;
 mod paths;
+mod plan;
 mod question;
 mod rhythm;
 mod script;
@@ -33,12 +35,13 @@ use super::parts::{self, Kind, icons, line, lines as many, small, strong};
 use super::side_room;
 use super::window::Screen;
 use crate::card::{self, Again};
-use crate::chat::{Chat, From, Item, Sent, Trouble, Work};
+use crate::chat::{Chat, From, Item, Items, Sent, Trouble, Work};
 use crate::link;
 use crate::look::{self, Ground, Look};
 use crate::nested::shallow;
 use crate::shell::Action;
 use crate::words;
+use changed::Changed;
 
 /// How wide the conversation gets. The field below it is as wide.
 pub(super) const ANSWER: f32 = 696.0;
@@ -59,6 +62,8 @@ const LINES: usize = 200;
 const CHARACTERS: usize = 10_000;
 /// The most lists and quotes in one another. Each costs a step of the layout.
 const DEEPEST: usize = 20;
+/// In a narrower conversation buttons stand below what is said, and not beside it.
+const NARROW: f32 = 480.0;
 /// The least room for the words of an entry.
 const WORDS: f32 = 120.0;
 
@@ -77,11 +82,7 @@ enum Row {
         manual: bool,
     },
     /// Steps that follow each other, with the thoughts between them, below one line.
-    Steps {
-        steps: Range<usize>,
-        first: u64,
-        open: bool,
-    },
+    Steps(Group),
     /// A step in the open group of `first`, or by itself.
     Step {
         n: usize,
@@ -97,11 +98,26 @@ enum Row {
         n: usize,
         first: Option<u64>,
     },
-    Working,
+    /// The plan of the turn that goes on, by the first and the last call that gave it.
+    Plan(Range<usize>),
+    /// What a turn did to files, once it has ended.
+    Changed(Changed),
+    /// What goes on now. It stands for the group of the step that runs, where the model said what that is
+    /// for.
+    Working {
+        group: Option<Group>,
+    },
     /// Whether to use the files of a project.
     Trust,
     /// Why the last turn did not come to its end.
     End,
+}
+
+/// Steps that stand together, with the number of the first one, and whether they are shown.
+struct Group {
+    steps: Range<usize>,
+    first: u64,
+    open: bool,
 }
 
 struct Line {
@@ -110,38 +126,62 @@ struct Line {
     row: Row,
 }
 
+/// The rows of an open group.
+fn within(items: &Items, group: &Group) -> Vec<Line> {
+    let empty = |item: &Item| matches!(item, Item::Thought { text, .. } if text.trim().is_empty());
+    let shown = |n: &usize| !script::is_hidden(items, *n) && !empty(&items[*n]);
+    let inside: Vec<usize> = group.steps.clone().filter(|n| group.open && shown(n)).collect();
+    let runs = inside.chunk_by(|a, b| files::is_change(&items[*a]) && files::is_change(&items[*b]));
+    let line = |run: &[usize]| {
+        let (n, key) = (run[0], items.number(run[0]));
+        let first = Some(group.first);
+        let (key, row) = match &items[n] {
+            item if files::is_change(item) => {
+                let (steps, first) = (run.into(), group.first);
+                (format!("files-{key}"), Row::Files { steps, first })
+            }
+            Item::Thought { .. } => (format!("inner-{key}"), Row::Thought { n, first }),
+            _ => (format!("step-{key}"), Row::Step { n, first }),
+        };
+        Line { key, row }
+    };
+    runs.map(line).collect()
+}
+
 fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
     let items = &chat.items;
     let mut lines = vec![];
     let mut add = |key: String, row| lines.push(Line { key, row });
+    // the plan that is worked on, and the group of what goes on, stand at the end
+    let works = chat.works();
+    let turn = if works { items.turn() } else { items.len() };
+    let plan = plan::open(items, turn);
+    let mut changed = changed::turns(items, turn).into_iter().peekable();
+    let of_turn = |turn: Changed| Line {
+        key: format!("changed-{}", turn.number(items)),
+        row: Row::Changed(turn),
+    };
+    let (now, mut group_now) = (activity::now(chat), None);
+    let (thinks, mut thought_now) = (works && only_thinks(chat), None);
     let mut n = 0;
     while n < items.len() {
+        while let Some(Line { key, row }) = changed.next_if(|turn| turn.end <= n).map(of_turn) {
+            add(key, row);
+        }
         let number = items.number(n);
         if let Some(steps) = activity::group(items, n, chat.works()) {
             let open = s.unfolded.contains(&(chat.slot, number));
             n = steps.end;
-            let group = Row::Steps {
-                steps: steps.clone(),
-                first: number,
-                open,
-            };
-            add(format!("steps-{number}"), group);
-            let empty = |item: &Item| matches!(item, Item::Thought { text, .. } if text.trim().is_empty());
-            let inside: Vec<usize> = steps
-                .filter(|i| open && !script::is_hidden(items, *i) && !empty(&items[*i]))
-                .collect();
-            for run in inside.chunk_by(|a, b| files::is_change(&items[*a]) && files::is_change(&items[*b])) {
-                let (n, key) = (run[0], items.number(run[0]));
-                let first = Some(number);
-                match &items[n] {
-                    item if files::is_change(item) => {
-                        let (steps, first) = (run.into(), number);
-                        add(format!("files-{key}"), Row::Files { steps, first });
-                    }
-                    Item::Thought { .. } => add(format!("inner-{key}"), Row::Thought { n, first }),
-                    _ => add(format!("step-{key}"), Row::Step { n, first }),
-                }
+            let goes_on = now.is_some_and(|now| steps.contains(&now));
+            let first = number;
+            let group = Group { steps, first, open };
+            if goes_on {
+                group_now = Some(group);
+                continue;
             }
+            let inside = within(items, &group);
+            add(format!("steps-{number}"), Row::Steps(group));
+            inside.into_iter().for_each(|line| add(line.key, line.row));
             continue;
         }
         match &items[n] {
@@ -163,6 +203,9 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
                 add(format!("user-{number}"), user);
             }
             Item::Assistant { .. } => add(format!("answer-{number}"), Row::Answer(n)),
+            Item::Thought { live: true, .. } if thinks => {
+                thought_now = Some((format!("thought-{number}"), Row::Thought { n, first: None }));
+            }
             Item::Thought { text, live, .. } => {
                 if *live || !text.trim().is_empty() {
                     add(format!("thought-{number}"), Row::Thought { n, first: None });
@@ -173,8 +216,16 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
         }
         n += 1;
     }
-    if chat.works() {
-        add("working".into(), Row::Working);
+    changed.map(of_turn).for_each(|line| add(line.key, line.row));
+    if let Some(plan) = plan {
+        add(format!("plan-{}", items.number(plan.start)), Row::Plan(plan));
+    }
+    if let Some((key, row)) = thought_now {
+        add(key, row);
+    } else if works {
+        let inside = group_now.as_ref().map(|group| within(items, group));
+        add("working".into(), Row::Working { group: group_now });
+        inside.into_iter().flatten().for_each(|line| add(line.key, line.row));
     }
     if chat::asks_for_trust(chat) {
         add("trust".into(), Row::Trust);
@@ -226,11 +277,11 @@ fn kind(chat: &Chat, row: &Row) -> rhythm::Kind {
             foot: *last && matches!(chat.items.get(*n), Some(Item::User { state: Sent::Read, .. })),
         },
         Row::Answer(n) => Kind::Words { foot: closes(chat, *n) },
-        Row::Steps { .. } | Row::Step { first: None, .. } | Row::Thought { first: None, .. } => Kind::Line,
+        Row::Steps(_) | Row::Step { first: None, .. } | Row::Thought { first: None, .. } => Kind::Line,
         Row::Step { .. } | Row::Thought { .. } | Row::Files { .. } => Kind::Inside,
-        Row::Working if !chat.compacting => Kind::Line,
-        Row::Working | Row::Compacted { .. } => Kind::Event,
-        Row::Trust | Row::End => Kind::Card,
+        Row::Working { .. } if !chat.compacting => Kind::Line,
+        Row::Working { .. } | Row::Compacted { .. } => Kind::Event,
+        Row::Plan(_) | Row::Changed(_) | Row::Trust | Row::End => Kind::Card,
     }
 }
 
@@ -263,7 +314,15 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
             let what = chat.and_then(|chat| draw(s, chat, look, &lines[n], column, touch));
             let (gap, end, hangs) = chat.map_or((0., 0., 0.), |chat| {
                 let before = n.checked_sub(1).map(|n| &lines[n].row);
-                let opened = matches!(before, Some(Row::Steps { open: true, .. }));
+                let opened = matches!(
+                    before,
+                    Some(
+                        Row::Steps(Group { open: true, .. })
+                            | Row::Working {
+                                group: Some(Group { open: true, .. })
+                            }
+                    )
+                );
                 let own = kind(chat, &lines[n].row);
                 let end = if n + 1 == lines.len() { rhythm::end(own) } else { 0. };
                 let hangs = if own == (rhythm::Kind::Words { foot: true }) {
@@ -275,7 +334,7 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
             });
             let row = el().w_full().px(room - hangs).pt(gap).pb(end).children(what);
             match lines[n].row {
-                Row::Steps { .. } | Row::Step { .. } | Row::Files { .. } | Row::Thought { .. } => {
+                Row::Steps(_) | Row::Step { .. } | Row::Files { .. } | Row::Thought { .. } => {
                     row.fold_glide(FOLD).fold_feather(0.0)
                 }
                 _ => row,
@@ -396,9 +455,17 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
                 says
             }
         }
-        Row::Steps { steps, first, open } => {
+        Row::Steps(Group { steps, first, open }) => {
             chat.items.get(steps.clone())?;
             activity::fold(on, chat, *first, steps.clone(), *open, touch, wide)
+        }
+        Row::Plan(plan) => {
+            chat.items.get(plan.clone())?;
+            plan::card(on, &chat.items, plan)
+        }
+        Row::Changed(turn) => {
+            chat.items.get(..turn.end)?;
+            changed::card(s, on, chat, turn, wide)
         }
         Row::Step { n, first } => match question::line(s, on, &line.key, chat, *n, touch) {
             Some(question) => question,
@@ -412,14 +479,15 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
                 deep: deepest,
                 touch,
                 still,
+                now: (first.is_none() && only_thinks(chat) && is_live(&chat.items[*n])).then_some(s.worked),
             };
             thought::thought(s, on, &line.key, chat, *n, how)?
         }
         Row::Compacted { manual } => compaction(on, false, *manual, wide, still),
-        Row::Working if chat.compacting && matches!(chat.work, Work::Busy { waiting: None, .. }) => {
+        Row::Working { .. } if chat.compacting && matches!(chat.work, Work::Busy { waiting: None, .. }) => {
             compaction(on, true, false, wide, still)
         }
-        Row::Working => working(chat, on, wide, still),
+        Row::Working { group } => working(s, chat, on, group.as_ref(), (wide, touch, still)),
         Row::Trust => chat::trust(s, look, chat),
         Row::End => end(on, chat)?,
     })
@@ -478,11 +546,39 @@ fn compaction(on: &Ground, running: bool, manual: bool, wide: f32, still: bool) 
         .child(half(-std::f32::consts::FRAC_PI_2))
 }
 
-/// What it does now, and the way to something else meanwhile. A thought says so itself, in the line
-/// above.
-fn working(chat: &Chat, on: &Ground, wide: f32, still: bool) -> El {
-    /// For the button.
-    const BEHIND: f32 = 180.0;
+fn is_live(item: &Item) -> bool {
+    matches!(item, Item::Thought { live: true, .. })
+}
+
+/// Whether all there is to tell of the work is the thought that goes on. Then its line is the last one.
+fn only_thinks(chat: &Chat) -> bool {
+    let busy = matches!(chat.work, Work::Busy { waiting: None, .. });
+    let team = chat.swarm.workers.iter().any(|w| w.active());
+    busy && chat.items.thinks() && !chat.compacting && !card::waits(chat) && !team
+}
+
+/// What turns before the words about something that goes on.
+fn turns(on: &Ground) -> El {
+    rune_kit::Spinner::new()
+        .size(14.)
+        .color(on.mute)
+        .build(&on.kit)
+        .a11y_hidden()
+}
+
+/// How many seconds the turn has taken.
+fn worked_for(on: &Ground, seconds: u64) -> El {
+    text(on.lang.lasted(seconds))
+        .font(look::UI.features("\"tnum\""))
+        .color(on.faint)
+        .a11y_hidden()
+}
+
+/// What it does now and how long the turn has taken, and the way to something else meanwhile. A thought
+/// says so itself, in the line above. A press opens the `group` of the step that runs.
+fn working(s: &Screen, chat: &Chat, on: &Ground, group: Option<&Group>, (wide, touch, still): (f32, bool, bool)) -> El {
+    /// For what turns, the time and the button.
+    const BEHIND: f32 = 260.0;
     /// So many seconds something goes on before the button comes, so that it does not for what is short.
     const PATIENCE: f32 = 1.0;
     let lang = on.lang;
@@ -504,6 +600,7 @@ fn working(chat: &Chat, on: &Ground, wide: f32, still: bool) -> El {
     });
     let shell = matches!(runs, Some((_, "terminal")));
     let others = matches!(runs, Some((_, "delegate" | "delegate_many")));
+    let about = activity::now(chat).and_then(|n| chat.items.purpose(n));
     let quiet = matches!(&chat.work, Work::Busy { now, .. } if now.trim().is_empty());
     let status = if busy && asks {
         let what = if chat.choice.is_some() {
@@ -520,6 +617,8 @@ fn working(chat: &Chat, on: &Ground, wide: f32, still: bool) -> El {
         } else {
             format!("กำลังทำงาน {running} ตัว  ·  รอ {pending} ตัว")
         }
+    } else if let Some(about) = about {
+        about.into()
     } else if shell {
         lang.text("กำลังรอเชลล์").into()
     } else if others {
@@ -568,19 +667,50 @@ fn working(chat: &Chat, on: &Ground, wide: f32, still: bool) -> El {
             .child(line(label, on.faint).group_color(on.ink))
     });
     let status = parts::honest(&status.chars().take(400).collect::<String>());
+    let says = status.clone();
     let doing = if waits && !asks {
         small(status, on.mute).shrink().max_lines(3)
     } else {
-        shimmer::words(on, status, look::UI, wide - BEHIND, still)
+        let behind = if wide < NARROW { BEHIND / 2. } else { BEHIND };
+        shimmer::words(on, status, look::UI, wide - behind, still)
     };
     let doing = (waits || asks || team || !chat.items.thinks()).then_some(doing);
-    row()
-        .w_full()
+    // it stands still while the user is waited for
+    let turns = (busy && !asks).then(|| turns(on));
+    let time = s.worked.filter(|_| busy && !asks).map(|worked| worked_for(on, worked));
+    let narrow = wide < NARROW;
+    let (beside, below) = if narrow { (None, time) } else { (time, None) };
+    let head = row()
+        .max_w_full()
+        .shrink()
+        .min_w(0.)
+        .min_h(28.)
         .gap(8.)
         .items_center()
-        .min_h(28.)
+        .children(turns)
         .children(doing)
-        .children(action)
+        .children(beside);
+    let head = match group {
+        None => head,
+        Some(Group { steps, first, open }) => {
+            let (steps, first, open) = (steps.clone(), *first, *open);
+            head.key(format!("tools-{first}"))
+                .role("button")
+                .label(says)
+                .expanded(open)
+                .focusable(true)
+                .hover_group()
+                .radius(look::radius::SMALL)
+                .on_press(move |s: &mut Screen| activity::turns(s, slot, first, &steps))
+                .child(activity::arrow(on, open, touch).ml(-2.))
+        }
+    };
+    if narrow {
+        let rest = (below.is_some() || action.is_some())
+            .then(|| row().gap(12.).items_center().children(below).children(action));
+        return col().w_full().items_start().child(head).children(rest);
+    }
+    row().w_full().gap(12.).items_center().child(head).children(action)
 }
 
 // ---- what was said ----
@@ -946,7 +1076,16 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
     let id = (chat.slot, number);
     let open = s.open_steps.contains(&id);
     let (count, state, last) = script::joined(&chat.items, index);
-    let (Item::Step { tool, text, .. }, Item::Step { took, output, .. }) = (item, last) else {
+    let (
+        Item::Step {
+            tool,
+            text,
+            about: purpose,
+            ..
+        },
+        Item::Step { took, output, .. },
+    ) = (item, last)
+    else {
         return None;
     };
     let (text, less_text) = beginning(on.lang, text);
@@ -965,7 +1104,7 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
         output,
         &less,
         tool,
-        (state as u8, waits, id, open, touch, still, group, copied),
+        (state as u8, waits, id, open, touch, still, group, copied, purpose),
         took.map(f64::to_bits),
         colours,
     );
@@ -1014,9 +1153,10 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
             None => format!("เรียกใช้ `{own}`"),
         };
         let first = without_name(tool, text.lines().next().unwrap_or_default());
-        let first = match &counts {
-            Some(counts) => counts.clone(),
-            None => parts::honest(&first.chars().take(120).collect::<String>()),
+        let first = match (&counts, purpose) {
+            (_, Some(purpose)) => parts::honest(purpose),
+            (Some(counts), None) => counts.clone(),
+            (None, None) => parts::honest(&first.chars().take(120).collect::<String>()),
         };
         let file = matches!(tool.as_str(), "read" | "edit" | "write" | "patch");
         let about = if file { label::file_name(&first) } else { &first };
@@ -1038,7 +1178,11 @@ fn step(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, group: Op
             if load && runs {
                 return shimmer::words(on, about.to_string(), look::UI, NAME, still);
             }
-            let font = if shell { look::TOOL } else { look::UI };
+            let font = if shell && purpose.is_none() {
+                look::TOOL
+            } else {
+                look::UI
+            };
             let quiet = matches!(tool.as_str(), "glob" | "grep");
             rune::text(about)
                 .font(font)

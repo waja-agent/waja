@@ -115,7 +115,9 @@ pub(super) fn arguments(tool: &Tool, raw: &Value) -> Result<(Settings, bool)> {
         changed = true;
     }
     if native && let Some(required) = tool.parameters["required"].as_array() {
-        for key in required.iter().filter_map(Value::as_str) {
+        // a front end asks the model for these, and nothing is to fail for want of words to the user
+        let told = |key: &&str| matches!(*key, "description" | "progress") || (tool.name == "todo" && *key == "title");
+        for key in required.iter().filter_map(Value::as_str).filter(|key| !told(key)) {
             if !output.contains_key(key) {
                 return Err(Error::Runtime(format!("Missing argument {key}")));
             }

@@ -102,7 +102,7 @@
 {"step":{"id":9,"state":"ok","took":0.0,"output":"read\ngrep"}}
 {"step":{"id":6,"state":"ok","took":0.2,"output":"1"}}
 {"step":{"id":10,"state":"running","tool":"edit","text":"edit notes.txt"}}
-{"step":{"id":10,"state":"ok","took":0.01,"output":"Updated notes.txt","diff":"--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-ok\n+done\n"}}
+{"step":{"id":10,"state":"ok","took":0.01,"output":"Updated notes.txt","diff":"--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-ok\n+done\n","turn":"0123456789abcdef01234567"}}
 {"done":{}}
 {"browser":{"id":1,"action":"read","target":0,"text":""}}
 {"choice":{"id":4,"question":"Which formats?","multiple":true,"options":[{"label":"CSV","description":"For a spreadsheet","recommended":true},{"label":"JSON","description":"For an app","recommended":false}]}}
@@ -118,6 +118,10 @@
 {"turn":{"why":"message"}}
 {"thinking":{"text":"**Look at the folder**\n\nThe user wants"}}
 {"thinking":{"text":" the newest file."}}
+{"step":{"id":11,"state":"running","tool":"todo","text":"todo 1/3 write the test","plan":{"title":"Close the notes","items":[{"text":"read the notes","status":"completed"},{"text":"write the test","status":"in_progress"},{"text":"run it","status":"pending"},{"text":"print them","status":"cancelled"}]}}}
+{"step":{"id":11,"state":"ok","took":0.01,"output":"1 of 3 done"}}
+{"step":{"id":12,"state":"running","tool":"terminal","text":"wc -l notes.txt","about":"Count the lines of the notes"}}
+{"step":{"id":12,"state":"ok","took":0.02,"output":"1 notes.txt"}}
 {"delta":{"text":"notes.txt"}}
 {"usage":{}}
 {"assistant":{"text":"notes.txt"}}

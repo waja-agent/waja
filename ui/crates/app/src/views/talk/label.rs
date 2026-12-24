@@ -1,6 +1,7 @@
-//! What a group of steps did, in one line. Different work stands side by side, each with a verb of its
-//! own: "Edited a.rs, b.rs · Ran 2 commands · Read 3 files, 1 search". The verb is muted and what it
-//! was done to is not, so the eye finds the things.
+//! What a group of steps did, in one line. A call that the model told the purpose of is told by that:
+//! "Count the lines of each log · 2 more steps". Different work stands side by side, each with a verb of
+//! its own: "Edited a.rs, b.rs +12 -3 · Ran 2 commands · Read 3 files, 1 search". All of it is muted, so
+//! the eye finds what the model says between the lines. In a narrow window a purpose may take two of them.
 //!
 //! Adapted from the labels of opencode's desktop app (MIT, Copyright (c) 2026 Anomaly).
 
@@ -16,16 +17,28 @@ use crate::{language::Language, words};
 const BESIDE: f32 = 6.0;
 /// The most files that are named. More are counted.
 const NAMED: usize = 2;
-/// How the only thing of a label ends that is wider than its row, in heights of its letters.
-const FADE: f32 = 1.5;
 
 /// What was done with one verb.
 struct Part {
     verb: &'static str,
     things: Vec<String>,
+    /// How many lines came and went, if that is known. They stand behind the things.
+    lines: (usize, usize),
 }
 
 impl Part {
+    fn new(verb: &'static str, things: Vec<String>) -> Part {
+        let lines = (0, 0);
+        Part { verb, things, lines }
+    }
+
+    fn counts(&self) -> impl Iterator<Item = (bool, String)> {
+        let (came, went) = self.lines;
+        let counts = [(true, came, '+'), (false, went, '-')];
+        let some = counts.into_iter().filter(|(_, count, _)| *count > 0);
+        some.map(|(came, count, mark)| (came, format!("{mark}{}", thousands(count))))
+    }
+
     /// A verb alone counts as one thing.
     fn things(&self) -> impl Iterator<Item = &str> {
         let alone = self.things.is_empty().then_some("");
@@ -39,9 +52,8 @@ pub(super) struct Label {
 
 impl Label {
     fn one(thing: impl Into<String>) -> Label {
-        let things = vec![thing.into()];
         Label {
-            parts: vec![Part { verb: "", things }],
+            parts: vec![Part::new("", vec![thing.into()])],
         }
     }
 
@@ -49,15 +61,20 @@ impl Label {
     pub fn text(&self) -> String {
         let part = |part: &Part| {
             let things = part.things.join(", ");
-            [part.verb, &things].join(" ").trim().to_string()
+            let counts = part.counts().map(|(_, count)| count);
+            let told: Vec<String> = [part.verb.to_string(), things].into_iter().chain(counts).collect();
+            told.join(" ").trim().to_string()
         };
         self.parts.iter().map(part).collect::<Vec<_>>().join(" · ")
     }
 
-    /// How many of its things there is `room` for, at least one, and whether that one is cut.
+    /// How many of its things there is `room` for, at least one, and whether that one needs more lines.
     fn fits(&self, room: f32) -> (usize, bool) {
         let wide = |words: &str| rune::text::measure(words, &[], look::UI, None).0;
         let dot = wide("·") + 2.0 * BESIDE;
+        // the counts of lines are never left out
+        let counts = self.parts.iter().flat_map(Part::counts);
+        let room = room - counts.map(|(_, count)| BESIDE + wide(&count)).sum::<f32>();
         let all = self.things();
         let (mut used, mut told) = (0.0, 0);
         for (n, part) in self.parts.iter().enumerate() {
@@ -86,9 +103,10 @@ impl Label {
 
     /// As much of it as there is `room` for. What is left out is counted.
     pub fn draw(&self, on: &Ground, room: f32) -> El {
-        let word = |says: &str, colour| text(says.to_string()).font(look::UI).color(colour);
-        let dot = || word("·", on.mute).px(BESIDE);
-        let (fits, cut) = self.fits(room);
+        let told = |says: &str, colour| text(says.to_string()).font(look::UI).color(colour);
+        let word = |says: &str| told(says, on.mute).group_color(on.ink);
+        let dot = || told("·", on.mute).px(BESIDE);
+        let (fits, long) = self.fits(room);
         let mut left = fits;
         let mut line = row().items_center().shrink().min_w(0.0);
         for (n, part) in self.parts.iter().enumerate() {
@@ -97,28 +115,46 @@ impl Label {
             }
             line = line.children((n > 0).then(dot));
             if !part.verb.is_empty() {
-                line = line.child(word(part.verb, on.mute).pr(BESIDE));
+                line = line.child(word(part.verb).pr(BESIDE));
             }
             let shown = part.things().count().min(left);
             for (k, thing) in part.things().enumerate().take(shown) {
                 // the comma belongs to the word before it, also for who has the words read out
                 let comma = if k + 1 < shown { ", " } else { "" };
-                let thing = word(&format!("{thing}{comma}"), on.ink);
-                let thing = if cut {
-                    thing.shrink().min_w(0.0).truncate_fade_width(FADE)
+                let thing = word(&format!("{thing}{comma}"));
+                // nothing else tells the whole of it, so it is not cut
+                let thing = if long {
+                    thing.wrap().shrink().min_w(0.0).py(6.0)
                 } else {
                     thing
                 };
                 line = line.child(thing);
             }
+            line = line.children(part.counts().map(|(came, count)| {
+                let ink = if came { on.good } else { on.bad };
+                told(&count, ink).pl(BESIDE)
+            }));
             left -= shown;
         }
         let more = self.things() - fits;
         if more > 0 {
-            line = line.child(dot()).child(word(&format!("+{more}"), on.mute));
+            line = line.child(dot()).child(word(&format!("+{more}")));
         }
         line
     }
+}
+
+/// A number with a comma between its thousands.
+pub(super) fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut said = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            said.push(',');
+        }
+        said.push(digit);
+    }
+    said
 }
 
 /// The name of what stands at a path.
@@ -137,6 +173,10 @@ fn given<'a>(tool: &str, says: &'a str) -> Option<&'a str> {
 struct Counts<'a> {
     files: Vec<&'a str>,
     edits: usize,
+    /// How many lines came and went.
+    lines: (usize, usize),
+    /// What was done, where the model said what for. Of that only changed files are counted beside it.
+    purposes: Vec<&'a str>,
     commands: usize,
     used: Vec<String>,
     read: Vec<&'a str>,
@@ -148,21 +188,25 @@ struct Counts<'a> {
     scripts: usize,
 }
 
+/// A step, with what it is for if the model said that.
+type Told<'a> = (Option<&'a str>, &'a Item);
+
 impl<'a> Counts<'a> {
     /// `waits` tells of a step whether it still waits for the user.
-    fn of(lang: Language, steps: &[&'a Item], waits: impl Fn(&Item) -> bool) -> Counts<'a> {
+    fn of(lang: Language, steps: &[Told<'a>], waits: impl Fn(&Item) -> bool) -> Counts<'a> {
         fn add<T: PartialEq>(to: &mut Vec<T>, what: T) {
             if !to.contains(&what) {
                 to.push(what);
             }
         }
         let mut n = Counts::default();
-        for step in steps.iter().copied().filter(|step| !poll(step)) {
+        for (purpose, step) in steps.iter().copied().filter(|(_, step)| !poll(step)) {
             let Item::Step {
                 tool,
                 text,
                 state,
                 output,
+                changes,
                 ..
             } = step
             else {
@@ -176,9 +220,21 @@ impl<'a> Counts<'a> {
             if matches!(state, StepState::Blocked | StepState::Skipped) {
                 continue;
             }
+            let edits = matches!(tool.as_str(), "write" | "edit" | "patch");
+            if let Some(purpose) = purpose
+                && !waits(step)
+            {
+                add(&mut n.purposes, purpose);
+                let failed = *state == StepState::Failed && changes.is_empty();
+                if !edits || failed {
+                    continue;
+                }
+            }
             match tool.as_str() {
-                "write" | "edit" | "patch" => {
+                _ if edits => {
                     n.edits += 1;
+                    n.lines.0 += changes.iter().map(|change| change.additions()).sum::<usize>();
+                    n.lines.1 += changes.iter().map(|change| change.deletions()).sum::<usize>();
                     if let Some(path) = given(tool, text) {
                         add(&mut n.files, path);
                     }
@@ -210,7 +266,7 @@ fn count(lang: Language, n: usize, one: &str, more: &str, thai: [&str; 2]) -> St
 /// What stands on the head of a group.
 pub(super) fn group(lang: Language, chat: &Chat, steps: Range<usize>) -> Label {
     let shown = steps.filter(|n| !script::is_hidden(&chat.items, *n));
-    let steps: Vec<&Item> = shown.map(|n| &chat.items[n]).collect();
+    let steps: Vec<Told> = shown.map(|n| (chat.items.purpose(n), &chat.items[n])).collect();
     of(lang, &steps, |step| waits(chat, step))
 }
 
@@ -257,7 +313,7 @@ pub(super) fn calls<'a>(lang: Language, calls: impl Iterator<Item = &'a Item>) -
     }
 }
 
-fn of(lang: Language, steps: &[&Item], waits: impl Fn(&Item) -> bool) -> Label {
+fn of(lang: Language, steps: &[Told], waits: impl Fn(&Item) -> bool) -> Label {
     let n = Counts::of(lang, steps, waits);
     let mut parts = Vec::new();
     let mut add = |verb: &str, things: Vec<String>| {
@@ -267,6 +323,7 @@ fn of(lang: Language, steps: &[&Item], waits: impl Fn(&Item) -> bool) -> Label {
             (true, "used") => "Used",
             (true, "read") => "Read",
             (true, "explored") => "Explored",
+            (_, "") => "",
             (true, _) => "Started",
             (false, "edited") => "แก้ไข",
             (false, "ran") => "เรียกใช้",
@@ -275,7 +332,7 @@ fn of(lang: Language, steps: &[&Item], waits: impl Fn(&Item) -> bool) -> Label {
             (false, "explored") => "สำรวจ",
             (false, _) => "เริ่มแล้ว",
         };
-        parts.push(Part { verb, things });
+        parts.push(Part::new(verb, things));
     };
     if n.edits > 0 {
         let files = if n.files.len() > NAMED {
@@ -285,6 +342,16 @@ fn of(lang: Language, steps: &[&Item], waits: impl Fn(&Item) -> bool) -> Label {
             n.files.iter().map(name).collect()
         };
         add("edited", files);
+    }
+    let purposes = n.purposes.len();
+    if let Some(last) = n.purposes.last() {
+        add("", vec![super::parts::honest(last)]);
+        if purposes > 1 {
+            add(
+                "",
+                vec![count(lang, purposes - 1, "more step", "more steps", ["อีก ", "ขั้น"])],
+            );
+        }
     }
     if n.commands > 0 {
         add("ran", vec![lang.commands(n.commands)]);
@@ -319,13 +386,18 @@ fn of(lang: Language, steps: &[&Item], waits: impl Fn(&Item) -> bool) -> Label {
         } else {
             "เรียกใช้"
         };
-        parts.push(Part { verb, things });
+        parts.push(Part::new(verb, things));
+    }
+    if n.edits > 0
+        && let Some(edited) = parts.first_mut()
+    {
+        edited.lines = n.lines;
     }
     if !parts.is_empty() {
         return Label { parts };
     }
     // Nothing was done that has a verb: the line says what stands below it.
-    let of = |only: fn(&Item) -> bool| steps.iter().filter(|step| only(step)).count();
+    let of = |only: fn(&Item) -> bool| steps.iter().filter(|(_, step)| only(step)).count();
     if of(|step| matches!(step, Item::Step { .. }) && !poll(step)) == 0 {
         return Label::one(if lang.english() {
             "Shell status"
@@ -335,19 +407,16 @@ fn of(lang: Language, steps: &[&Item], waits: impl Fn(&Item) -> bool) -> Label {
     }
     // thoughts that came one after the other count as one
     let thought = |step: &Item| matches!(step, Item::Thought { text, .. } if !text.trim().is_empty());
-    let first = |n: usize| thought(steps[n]) && !(n > 0 && thought(steps[n - 1]));
+    let first = |n: usize| thought(steps[n].1) && !(n > 0 && thought(steps[n - 1].1));
     match (0..steps.len()).filter(|n| first(*n)).count() {
         0 => Label {
-            parts: vec![Part {
-                verb: lang.text(words::UPDATES),
-                things: vec![],
-            }],
+            parts: vec![Part::new(lang.text(words::UPDATES), vec![])],
         },
         n => Label {
-            parts: vec![Part {
-                verb: if lang.english() { "Used" } else { "ใช้" },
-                things: vec![count(lang, n, "Thought", "Thoughts", ["", words::THOUGHT])],
-            }],
+            parts: vec![Part::new(
+                if lang.english() { "Used" } else { "ใช้" },
+                vec![count(lang, n, "Thought", "Thoughts", ["", words::THOUGHT])],
+            )],
         },
     }
 }
@@ -367,11 +436,14 @@ mod tests {
             calls: 0,
             again: false,
             changes: std::sync::Arc::default(),
+            turn: None,
+            about: None,
+            plan: None,
         }
     }
 
     fn label(lang: Language, steps: &[Item], waits: impl Fn(&Item) -> bool) -> Label {
-        of(lang, &steps.iter().collect::<Vec<_>>(), waits)
+        of(lang, &steps.iter().map(|step| (None, step)).collect::<Vec<_>>(), waits)
     }
 
     fn says(lang: Language, steps: &[Item]) -> String {

@@ -121,6 +121,10 @@ pub const STEP_WAITS: &str = "รออนุญาต";
 /// The head of steps of which none has run.
 pub const UPDATES: &str = "การอัปเดต";
 pub const STEP_DONE: &str = "เสร็จ";
+/// The plan of the model where it has no name, and how far a step of it is.
+pub const PLAN: &str = "แผนงาน";
+pub const PLAN_PENDING: &str = "รอทำ";
+pub const PLAN_CANCELLED: &str = "ไม่ทำแล้ว";
 pub const STEP_PARTIAL: &str = "สำเร็จบางส่วน";
 pub const STEP_SKIPPED: &str = "ข้าม";
 pub const STEP_BLOCKED: &str = "ถูกบล็อก";
@@ -130,6 +134,12 @@ pub const STEP_OPEN: &str = "ทำต่ออยู่เบื้องหล
 /// What became of a file.
 pub const CREATED: &str = "สร้าง";
 pub const DELETED: &str = "ลบ";
+/// Below a turn that changed files.
+pub const CHANGES: &str = "การเปลี่ยนแปลง";
+pub const VIEW_CHANGES: &str = "ดูการเปลี่ยนแปลง";
+pub const UNDO: &str = "ย้อนกลับ";
+pub const REDO: &str = "นำกลับมา";
+pub const MORE_CHANGES: &str = "อาจมีการเปลี่ยนแปลงที่ไม่ได้แสดงไว้";
 pub const STOP: &str = "หยุด";
 pub const TELL_MORE: &str = "บอกเพิ่ม";
 pub const TYPE_MORE: &str = "พิมพ์ต่อ";

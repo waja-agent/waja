@@ -282,6 +282,88 @@ pub struct Step {
     pub again: bool,
     /// When it has ended: what it did to files, as a patch.
     pub diff: Option<String>,
+    /// When it has ended and changed files, also where the patch is not told: which turn changed them, for
+    /// the command `revert turn <turn>`.
+    pub turn: Option<String>,
+    /// When it begins: what the call is for, in the words of the model. The command itself is the text.
+    pub about: Option<String>,
+    /// When a call of `todo` begins: the plan as it is from then on.
+    pub plan: Option<Box<Plan>>,
+}
+
+/// What the model means to do, step by step. Without items there is no plan any more.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    /// The whole task in a sentence. When it is missing, the one of the plan before it stays.
+    pub title: Option<String>,
+    pub items: Vec<PlanItem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanItem {
+    pub text: String,
+    pub status: PlanStatus,
+}
+
+/// How far a step of a plan is. A word this version does not know is `Pending`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Cancelled,
+}
+
+impl PlanStatus {
+    pub fn parse(word: &str) -> Self {
+        match word {
+            "in_progress" => Self::InProgress,
+            "completed" => Self::Completed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Pending,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+impl Plan {
+    fn read(kind: &str, value: &Value) -> Result<Self, String> {
+        let bad = || format!("{kind}: field plan must be an object with items");
+        let plan = value.as_object().ok_or_else(bad)?;
+        let items = plan.get("items").and_then(Value::as_array).ok_or_else(bad)?;
+        let item = |item: &Value| {
+            let item = item.as_object().ok_or_else(bad)?;
+            Ok(PlanItem {
+                text: text(kind, item, "text")?,
+                status: PlanStatus::parse(word(kind, item, "status")?),
+            })
+        };
+        Ok(Self {
+            title: some_text(kind, plan, "title")?,
+            items: items.iter().map(item).collect::<Result<_, String>>()?,
+        })
+    }
+
+    fn value(&self) -> Value {
+        let mut plan = Object::new();
+        put_some(&mut plan, "title", &self.title);
+        let item = |item: &PlanItem| {
+            let mut told = Object::new();
+            put(&mut told, "text", item.text.as_str());
+            put(&mut told, "status", item.status.code());
+            Value::Object(told)
+        };
+        put(&mut plan, "items", self.items.iter().map(item).collect::<Vec<_>>());
+        Value::Object(plan)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -584,6 +666,12 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
             parent: some_number(kind, o, "parent")?,
             again: some(o, "again", Value::as_bool, "a boolean", kind)?.unwrap_or(false),
             diff: some_text(kind, o, "diff")?,
+            turn: some_text(kind, o, "turn")?,
+            about: some_text(kind, o, "about")?,
+            plan: o
+                .get("plan")
+                .map(|plan| Plan::read(kind, plan).map(Box::new))
+                .transpose()?,
         }),
         "agent" => FromWaja::Agent(Agent {
             id: number(kind, o, "id")?,
@@ -837,6 +925,9 @@ pub fn encode_from(message: &FromWaja) -> String {
             put_some(&mut o, "parent", &s.parent);
             put_some(&mut o, "again", &s.again.then_some(true));
             put_some(&mut o, "diff", &s.diff);
+            put_some(&mut o, "turn", &s.turn);
+            put_some(&mut o, "about", &s.about);
+            put_some(&mut o, "plan", &s.plan.as_deref().map(Plan::value));
             "step"
         }
         FromWaja::Agent(a) => {

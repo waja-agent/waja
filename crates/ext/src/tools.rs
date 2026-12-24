@@ -11,7 +11,7 @@ use tokio::time::Instant;
 use waja_core::App;
 use waja_core::config::Settings;
 use waja_core::hooks::{AsyncPoint, Extras, Plugin, Point, Setup};
-use waja_protocol::{Call, StepState as Outcome};
+use waja_protocol::{Call, Plan, StepState as Outcome};
 mod execute;
 mod files;
 mod format;
@@ -31,7 +31,9 @@ mod snapshot;
 pub(crate) mod todo;
 pub(crate) use execute::EXECUTE_STEP;
 pub(crate) use files::outside;
+pub use snapshot::undone;
 pub(crate) use snapshot::{FILE_TURN, describe_revert};
+pub use todo::offer as offer_todo;
 pub(crate) mod store;
 use waja_util::{Error, Result};
 
@@ -104,6 +106,10 @@ pub struct StepState {
     pub parent: Option<u64>,
     /// It calls the same tool in the same way as the call of the script before it.
     pub again: bool,
+    /// What the call is for, in the words of the model ([`about`]).
+    pub about: Option<String>,
+    /// The plan that the call gives ([`plan`]).
+    pub plan: Option<Plan>,
     /// The mark of what a script gave the tool, by which [`StepState::again`] is told.
     given: Option<String>,
     /// What a script called, in the order in which the calls began, at most [`CALLS`].
@@ -119,6 +125,8 @@ pub struct StepState {
     /// What it did to files, as a patch, once it ended. It is empty when it changed none, and when that is
     /// not to be told.
     pub diff: RefCell<String>,
+    /// The turn that it changed files in, once it ended. It is empty when it changed none.
+    pub turn: RefCell<String>,
     /// Free space for extensions.
     pub extras: RefCell<Extras>,
 }
@@ -160,6 +168,7 @@ impl StepState {
                 state: call.outcome(),
                 again: call.again,
                 diff: shown(&diff),
+                turn: call.turn.borrow().clone(),
             }
         };
         self.calls.borrow().iter().map(kept).collect()
@@ -442,7 +451,7 @@ fn builtins() -> Vec<Tool> {
         tool(
             "todo",
             "Show the user your plan for this task. Send the whole list each time, it replaces the last one. An empty list clears it.",
-            json!({"items":{"type":"array","maxItems":50,"items":{"type":"object","properties":{"text":{"type":"string","description":"The step in a few words"},"status":{"type":"string","enum":["pending","in_progress","completed","cancelled"]}},"required":["text","status"],"additionalProperties":false}}}),
+            json!({"title":{"type":"string","maxLength":160,"description":"What you are about to do in this task, in one short sentence"},"items":{"type":"array","maxItems":50,"items":{"type":"object","properties":{"text":{"type":"string","description":"The step in a few words"},"status":{"type":"string","enum":["pending","in_progress","completed","cancelled"]}},"required":["text","status"],"additionalProperties":false}}}),
             &["items"],
             |app, args| Box::pin(async move { todo::run(app, &args) }),
         ),
@@ -598,6 +607,28 @@ fn mark(tool: &str, args: &Settings) -> String {
     waja_util::hash::sha256_hex(json!([tool, told]).to_string().as_bytes())
 }
 
+/// The most characters of a sentence of the model about its own work.
+const SENTENCE: usize = 160;
+
+/// A sentence of the model about its own work, on one line. There is none when it holds what looks like
+/// a key.
+fn words(text: &str) -> Option<String> {
+    let text: String = flat(text).chars().take(SENTENCE).collect();
+    (!text.is_empty() && !store::sensitive(&text)).then_some(text)
+}
+
+/// What a call is for, in the words of the model. Only the tools that are asked for it have it: with
+/// another one a description may be part of what is done.
+pub fn about(tool: &str, args: &Settings) -> Option<String> {
+    let asked = matches!(tool, "terminal" | SCRIPT | "browser");
+    args.get("description").filter(|_| asked)?.as_str().and_then(words)
+}
+
+/// The plan that a call gives, if it gives one.
+pub fn plan(tool: &str, args: &Settings) -> Option<Plan> {
+    (tool == "todo").then(|| todo::plan(args)).flatten()
+}
+
 /// A step of that tool begins. Its text is one line ([`flat`]).
 pub fn start(app: &App, text: &str, tool: &str) -> Result<Step> {
     begin(app, text, tool, None)
@@ -616,9 +647,11 @@ fn begin(app: &App, text: &str, tool: &str, args: Option<&Settings>) -> Result<S
         Ok(Some(Rc::new(StepState {
             id: count.0.get(),
             text: flat(&text),
-            tool,
             parent,
             again,
+            about: args.and_then(|args| about(&tool, args)),
+            plan: args.and_then(|args| plan(&tool, args)),
+            tool,
             given: given.clone(),
             calls: RefCell::default(),
             ok: Cell::new(None),
@@ -627,6 +660,7 @@ fn begin(app: &App, text: &str, tool: &str, args: Option<&Settings>) -> Result<S
             took: Cell::new(None),
             output: RefCell::new(String::new()),
             diff: RefCell::default(),
+            turn: RefCell::default(),
             extras: RefCell::new(Extras::new()),
         })))
     })?;
@@ -761,6 +795,9 @@ async fn run_call(app: &App, call: Value, ended: &RefCell<Option<Step>>) -> Resu
             preview = result.extras.remove("output_preview");
             if let Some(Value::String(diff)) = result.extras.remove(snapshot::DIFF) {
                 step.diff.replace(diff);
+            }
+            if let Some(Value::String(turn)) = result.extras.remove(snapshot::TURN) {
+                step.turn.replace(turn);
             }
             step.unsuccessful.set(match result.prevented {
                 Some(Prevention::Skipped) => Outcome::Skipped,

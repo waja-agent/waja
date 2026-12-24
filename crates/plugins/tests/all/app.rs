@@ -208,6 +208,9 @@ fn ended_step(tool: &str, text: &str, output: &str, state: StepState) -> Item {
         output: output.into(),
         calls: vec![],
         diff: String::new(),
+        turn: String::new(),
+        about: None,
+        plan: None,
     }
 }
 
@@ -374,6 +377,56 @@ fn progress_and_elapsed_time_replay_once_without_relabeling_tool_calls() {
                 worked_ms: Some(1574)
             }
         ]
+    );
+}
+
+#[test]
+fn a_saved_chat_tells_what_a_call_was_for_and_the_plan_as_when_it_ran() {
+    let world = World::new();
+    let items_of_plan = json!([{"text":"count","status":"in_progress"},{"text":"report","status":"pending"}]);
+    let all = [
+        user("count the notes"),
+        calling(
+            "",
+            &[
+                (
+                    "a",
+                    "todo",
+                    json!({"title":"I will count the notes","items":items_of_plan}),
+                ),
+                (
+                    "b",
+                    "terminal",
+                    json!({"command":"wc -l notes.txt","description":"Count the lines\nof the notes","progress":""}),
+                ),
+            ],
+        ),
+        result("a", "0 of 2 done"),
+        result("b", "1 notes.txt"),
+        assistant("One."),
+    ];
+    save_chat(
+        &world,
+        "plan",
+        json!({}),
+        &["count the notes"],
+        Some(&all),
+        1_700_000_000,
+    );
+    let kept = items(&query(&world, "chat plan"));
+    let Item::Step { text, plan, about, .. } = &kept[1] else {
+        panic!("{kept:?}")
+    };
+    let plan = plan.as_ref().unwrap();
+    assert_eq!((text.as_str(), about), ("todo 0/2 count", &None));
+    assert_eq!(plan.title.as_deref(), Some("I will count the notes"));
+    assert_eq!(plan.items[0].status, waja_protocol::PlanStatus::InProgress);
+    let Item::Step { text, about, .. } = &kept[2] else {
+        panic!("{kept:?}")
+    };
+    assert_eq!(
+        (text.as_str(), about.as_deref()),
+        ("wc -l notes.txt", Some("Count the lines of the notes"))
     );
 }
 
@@ -858,13 +911,23 @@ fn what_a_step_did_to_files_is_told_live_and_from_the_saved_chat() {
     let sent = run_front_turn(&world, &turn, "go");
     let changed = |from: &str, to: &str| format!("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-{from}\n+{to}\n");
     let new = "--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+a\n".to_string();
+    let mut turns = vec![];
     let live: Vec<Option<String>> = sent
         .into_iter()
         .filter_map(|event| match event {
-            FromWaja::Step(step) if step.state != StepState::Running => Some(step.diff),
+            FromWaja::Step(step) if step.state != StepState::Running => {
+                // also of a change that is not told
+                turns.extend(step.turn);
+                Some(step.diff)
+            }
             _ => None,
         })
         .collect();
+    assert_eq!(turns.len(), 4, "{turns:?}");
+    turns.dedup();
+    let [changed_in] = turns.as_slice() else {
+        panic!("{turns:?}")
+    };
     let edited = [Some(new.clone()), Some(changed("a", "b")), Some(changed("b", "c"))];
     assert_eq!(live[..3], edited, "of the script, its call has it");
     assert_eq!(
@@ -892,6 +955,30 @@ fn what_a_step_did_to_files_is_told_live_and_from_the_saved_chat() {
             none()
         ]
     );
+
+    // the user takes it back, and does it again
+    let file = |name: &str| fs::read_to_string(turn.cwd().join(name)).ok();
+    let undone = || match ask(&world, &["query", "chat", &id]).answer() {
+        Query::Chat(chat) => chat.undone,
+        other => panic!("{other:?}"),
+    };
+    let revert = |line: String| {
+        let message = Settings::from_iter([("command".to_string(), json!(line))]);
+        let answer = run(session::receive(&turn, message)).unwrap();
+        assert_eq!(answer["code"], 0, "{answer}");
+        let output = answer["output"].as_str().unwrap().to_string();
+        output.rsplit_once("Snapshot ").unwrap().1.trim().to_string()
+    };
+    assert_eq!((file("a.txt").as_deref(), undone().len()), (Some("c\n"), 0));
+    let again = revert(format!("revert turn {changed_in}"));
+    assert_eq!((file("a.txt"), file("key.txt")), (None, None));
+    assert_eq!(
+        undone().into_iter().collect::<Vec<_>>(),
+        [(changed_in.clone(), again.clone())]
+    );
+    revert(format!("revert {again}"));
+    assert_eq!(file("a.txt").as_deref(), Some("c\n"));
+    assert!(undone().is_empty());
 }
 
 #[test]

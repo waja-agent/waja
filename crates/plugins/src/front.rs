@@ -15,7 +15,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use waja_core::config::Settings;
 use waja_core::hooks::{Call, Plugin, Setup};
 use waja_core::{App, Sink, commands, kernel, plugins, ui};
-use waja_ext::{agent, chat, commands as life, gate, input, session};
+use waja_ext::{agent, chat, commands as life, gate, input, session, tools};
 use waja_protocol::{Compose, FromWaja, Hint, ToWaja, VERSION, Why, decode_to, encode_from, number_of};
 use waja_util::{Error, Result};
 
@@ -138,6 +138,7 @@ impl Serving {
     fn new(app: &App, channel: Rc<dyn Channel>) -> Serving {
         *app.state::<State>().channel.borrow_mut() = Some(channel);
         questions::begin(app);
+        tools::offer_todo(app, true); // it shows the plan as a card
         Serving(app.rc())
     }
 }
@@ -147,6 +148,7 @@ impl Drop for Serving {
         close(&self.0);
         kernel::interrupt(&self.0); // it still runs only when serving was cut off
         turns::leave(&self.0);
+        tools::offer_todo(&self.0, false);
         let closed = self.0.state::<State>().channel.take();
         drop(closed);
     }

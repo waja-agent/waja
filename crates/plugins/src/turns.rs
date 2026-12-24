@@ -153,7 +153,22 @@ pub(crate) fn planning(app: &App) -> bool {
 }
 
 fn reports(name: &str) -> bool {
-    matches!(name, "terminal" | "delegate" | "delegate_many")
+    matches!(name, "terminal" | "execute" | "delegate" | "delegate_many")
+}
+
+/// The tools whose calls say what they are for. The user reads that in place of the command.
+fn describes(name: &str) -> bool {
+    matches!(name, "terminal" | "execute")
+}
+
+/// Takes out what a call says to the user alone.
+fn undress(name: &str, args: &mut waja_core::config::Settings) {
+    if reports(name) {
+        args.remove("progress");
+    }
+    if describes(name) {
+        args.remove("description");
+    }
 }
 
 // Some providers omit assistant text on tool calls. Take at most one public
@@ -248,10 +263,13 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
                  Otherwise use the main language of the current instructions in any language, including Thai or English. \
                  Ignore the language of filenames, code, quoted data, tool output, machine locale and earlier chats. \
                  For example, an English request about a Thai filename gets an English answer.\n\
-                 The chat already shows tool activity. Leave progress empty by default. For longer tasks, \
-                 briefly introduce the work once in the first tool's progress field. Group related checks \
-                 before reporting a meaningful finding, change of approach or blocker in one short update. \
-                 Never narrate each command, repeat a status or announce a wait, poll or retry. Keep assistant \
+                 The chat shows each call by its description and your plan as a card, so the user follows the work \
+                 by reading progress. In a task of several calls, say in one or two short sentences what you found \
+                 and what you do next each time the work moves on: at the first call, after a finding, at a change \
+                 of approach and before you check the result. In between leave progress empty. When todo is \
+                 available, begin a task of three or more parts with it, beside the first other call, and send it \
+                 again as each part is done. Write all of this in the user's language. Never narrate each \
+                 command, repeat a description or a status, or announce a wait, poll or retry. Keep assistant \
                  content empty during tool calls. Do not expose private reasoning, claim unverified success or \
                  run extra tools for updates. Skip updates for simple tasks, exact-output requests and when \
                  the user requests silence. Finish with one self-contained answer covering the combined results.",
@@ -268,8 +286,9 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
         }
         Ok(())
     });
-    // The progress field is for display only. Keep it out of command previews,
-    // approval decisions, classification requests and actual tool arguments.
+    // These fields are for display only. Keep them out of command previews,
+    // approval decisions, classification requests and actual tool arguments:
+    // what the model says of a command must never speak for the command.
     setup.after(&tools::TITLE, LAST, |_, call| {
         if call.args.0 == "browser"
             && let Some(title) = call.args.1.get("description").and_then(serde_json::Value::as_str)
@@ -279,16 +298,12 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
         Ok(())
     });
     setup.before(&tools::TITLE, FIRST, |_, call| {
-        if reports(&call.args.0) {
-            call.args.1.remove("progress");
-        }
+        undress(&call.args.0, &mut call.args.1);
         Ok(())
     });
     setup.before_async(&tools::INVOKE, FIRST, |_, call| {
         Box::pin(async move {
-            if reports(&call.args.0) {
-                call.args.1.remove("progress");
-            }
+            undress(&call.args.0, &mut call.args.1);
             Ok(())
         })
     });
@@ -337,19 +352,30 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             if options(app).questions && gate::can_prompt(app) {
                 tools.push(crate::questions::tool());
             }
+            for todo in tools.iter_mut().filter(|t| t.name == "todo") {
+                todo.parameters["required"] = json!(["title", "items"]);
+            }
+            for tool in tools.iter_mut().filter(|t| describes(&t.name)) {
+                let params = &mut tool.parameters;
+                params["properties"]["description"] = json!({
+                    "type":"string", "maxLength":160,
+                    "description":"What this call is for, shown to the user in place of the command. 4 to 12 plain words in the user's language, beginning with a verb, such as 'Count the lines of each log'. Empty for a wait. Never a secret."
+                });
+                params["required"] = json!(["description"]);
+            }
             // Keep this hint stable across turns. A filename in another script
             // is not a request to switch languages.
             for tool in tools.iter_mut().filter(|t| reports(&t.name)) {
                 let params = &mut tool.parameters;
                 params["properties"]["progress"] = json!({
                     "type":"string", "maxLength":400,
-                    "description":"Default to an empty string, including for routine commands, waits, polls and retries. On longer tasks only, briefly introduce the work once or summarize a significant milestone after several checks. Use the requested language or match the current instructions, ignoring filenames and tool output. No private reasoning or secrets."
+                    "description":"What the user reads above this call. In a task of several calls: one or two short sentences on what you found and what you do next, at the first call and whenever the work moves on to something else. Otherwise an empty string, as for routine commands, waits, polls and retries. Use the requested language or match the current instructions, ignoring filenames and tool output. No private reasoning or secrets."
                 });
                 // A progress-only terminal call polls an idle shell and gets
                 // no work done. Rebuild the schema on each model request so
                 // genuine waits and interactive replies remain available.
                 if tool.name == "terminal" && !waja_ext::terminal::can_wait(app) {
-                    params["required"] = json!(["command"]);
+                    params["required"] = json!(["command", "description"]);
                     params["properties"]["command"]["minLength"] = json!(1);
                 }
                 if let Some(required) = params["required"].as_array_mut() {
@@ -834,6 +860,9 @@ fn begun(step: &tools::StepState) -> FromWaja {
         parent: step.parent,
         again: step.again,
         diff: None,
+        turn: None,
+        about: step.about.clone(),
+        plan: step.plan.clone().map(Box::new),
     })
 }
 
@@ -848,5 +877,8 @@ fn finished(step: &tools::StepState) -> FromWaja {
         parent: None,
         again: false,
         diff: Some(step.diff.borrow().clone()).filter(|diff| !diff.is_empty()),
+        turn: Some(step.turn.borrow().clone()).filter(|turn| !turn.is_empty()),
+        about: None,
+        plan: None,
     })
 }

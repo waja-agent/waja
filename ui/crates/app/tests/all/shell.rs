@@ -883,6 +883,9 @@ fn work_that_was_broken_off_can_be_gone_on_with_after_a_start() {
         output: String::new(),
         calls: vec![],
         diff: String::new(),
+        turn: String::new(),
+        about: None,
+        plan: None,
     };
     for (items, broken) in [
         (vec![user("go")], true),
@@ -899,6 +902,7 @@ fn work_that_was_broken_off_can_be_gone_on_with_after_a_start() {
             title: "One".into(),
             cwd: FOLDER.into(),
             items: items.clone(),
+            undone: Default::default(),
         }));
         d.answer(call(&asked, "query chat a1"), Ok(&told));
         assert_eq!(d.chat(slot).broken, broken, "{items:?}");

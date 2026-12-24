@@ -338,6 +338,96 @@ pub fn timeline(s: &mut Screen, done: bool, expanded: bool) {
     p.s.voice.available = true;
 }
 
+/// A longer task: what the model says between the lines of what it did, its plan, and what goes on now.
+pub fn plan(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ยังมีบางครั้งที่กดไมค์แล้วใช้ไม่ได้ ช่วยแก้ให้หน่อย");
+    let plan = |id: u32, title: &str, states: [&str; 4]| {
+        let steps = [
+            "ไล่เวลากดไมค์กับการขอสิทธิ์",
+            "หาว่าครั้งที่พลาดต่างจากครั้งที่ใช้ได้ตรงไหน",
+            "แก้ที่สาเหตุ พร้อมเทส",
+            "รันชุดตรวจ",
+        ];
+        let step = |(text, status): (&str, &str)| format!(r#"{{"text":"{text}","status":"{status}"}}"#);
+        let steps: Vec<_> = steps.into_iter().zip(states).map(step).collect();
+        format!(
+            r#"{{"step":{{"id":{id},"state":"running","tool":"todo","text":"todo","plan":{{{title}"items":[{}]}}}}}}
+            {{"step":{{"id":{id},"state":"ok","took":0.0,"output":""}}}}"#,
+            steps.join(",")
+        )
+    };
+    let title = r#""title":"จะไล่ log ทุกครั้งที่กดไมค์ เทียบกับจังหวะขอสิทธิ์","#;
+    p.says(&plan(1, title, ["in_progress", "pending", "pending", "pending"]));
+    let patch = |path: &str| format!(r"--- a/{path}\n+++ b/{path}\n@@ -1,2 +1,3 @@\n-one\n+two\n+three\n four\n");
+    let edit = |id: u32, path: &str| {
+        let diff = patch(path);
+        format!(
+            r#"{{"step":{{"id":{id},"state":"running","tool":"edit","text":"edit {path}"}}}}
+            {{"step":{{"id":{id},"state":"ok","took":0.1,"output":"Updated {path}","diff":"{diff}"}}}}"#
+        )
+    };
+    p.says(
+        r#"{"assistant":{"text":"ดู log ของแต่ละครั้งที่กดไมค์ เทียบเวลากับตอนที่ macOS ถามสิทธิ์"}}
+           {"step":{"id":2,"state":"running","tool":"terminal","text":"log show --last 1h","about":"Line up every microphone press with the permission question"}}
+           {"step":{"id":2,"state":"ok","took":2.1,"output":"10:47:05"}}
+           {"assistant":{"text":"ทุกครั้งจบภายใน 3–5 วินาที ซึ่งไม่ถึงกำหนดเงียบ 8 วินาที จึงน่าจะมาจากอีกเส้นทางหนึ่ง ต่อไปจะดูว่ามีครั้งไหนส่งข้อความสำเร็จบ้าง"}}
+           {"step":{"id":3,"state":"running","tool":"terminal","text":"ls -T chats","about":"See which presses ended in a sent message"}}
+           {"step":{"id":3,"state":"ok","took":0.2,"output":"3"}}
+           {"assistant":{"text":"มีครั้งเดียวที่พลาด ตอนที่ macOS ขอสิทธิ์ ฉันจะเขียนเทสก่อนแก้"}}"#,
+    );
+    for (id, path) in [(4, "speech/lib.rs"), (5, "speech/main.rs"), (6, "tests/recording.rs")] {
+        p.says(&edit(id, path));
+    }
+    p.says(&plan(7, "", ["completed", "completed", "in_progress", "pending"]));
+    p.says(
+        r#"{"assistant":{"text":"แก้แล้วหนึ่งจุด ต่อไปจะทดสอบด้วยไฟล์เสียงว่าเสียงรบกวนหลอกตัวตรวจได้จริงหรือไม่"}}
+           {"step":{"id":8,"state":"running","tool":"terminal","text":"cargo test -p waja-speech","about":"Try noises without words on the real detector"}}"#,
+    );
+    p.s.worked = Some(126);
+}
+
+/// The end of a longer task: the plan is gone, and the last words are followed by what changed.
+pub fn changed(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ปรับแถวของเครื่องมือให้อ่านง่ายขึ้น แล้วรันเทส");
+    let edit = |id: u32, path: &str, came: usize, went: usize| {
+        let lines = |mark: &str, count: usize| format!("{mark}line\\n").repeat(count);
+        let diff = format!(
+            "--- a/{path}\\n+++ b/{path}\\n@@ -1,{went} +1,{came} @@\\n{}{}",
+            lines("-", went),
+            lines("+", came)
+        );
+        format!(
+            r#"{{"step":{{"id":{id},"state":"running","tool":"edit","text":"edit {path}"}}}}
+            {{"step":{{"id":{id},"state":"ok","took":0.1,"output":"Updated {path}","diff":"{diff}","turn":"0123456789abcdef01234567"}}}}"#
+        )
+    };
+    p.says(r#"{"assistant":{"text":"ใส่คำอธิบายให้แต่ละแถวก่อน แล้วค่อยรวมจำนวนบรรทัด"}}"#);
+    p.says(&edit(1, "views/label.rs", 1240, 3));
+    p.says(&edit(2, "tests/window.rs", 86, 0));
+    p.says(
+        r#"{"assistant":{"text":"แก้แล้ว ต่อไปรันเทสและปรับเอกสารให้ตรงกัน"}}
+           {"step":{"id":3,"state":"running","tool":"terminal","text":"cargo test","about":"Run the tests"}}
+           {"step":{"id":3,"state":"ok","took":9.1,"output":"ok"}}"#,
+    );
+    for (id, path, came, went) in [(4, "README.md", 4, 2), (5, "schema.json", 12, 0), (6, "old.rs", 0, 31)] {
+        p.says(&edit(id, path, came, went));
+    }
+    p.says(
+        r#"{"assistant":{"text":"เสร็จแล้ว เทสผ่านทั้งหมด แต่ละแถวบอกว่าทำอะไร และนับบรรทัดที่เปลี่ยนให้"}}
+           {"done":{}}"#,
+    );
+}
+
+/// The same, with the changes beside the chat.
+pub fn changes(s: &mut Screen) {
+    edits(s);
+    s.unfolded.clear();
+    let slot = s.shell.shown().expect("a chat is shown");
+    super::talk::changed::shows_last(s, slot);
+}
+
 pub fn works(s: &mut Screen) {
     let mut p = play(s);
     p.turn("ทำกราฟยอดขายเดือนธันวา แล้วเทียบกับเดือนก่อน");

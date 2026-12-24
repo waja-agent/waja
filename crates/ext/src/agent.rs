@@ -705,6 +705,7 @@ async fn respond(app: &App, mut goal: Option<goal::Goal>) -> Result<()> {
                         state: step.outcome(),
                         calls: step.kept_calls(),
                         diff: step.diff.take(),
+                        turn: step.turn.take(),
                     });
                     (ran, recorded)
                 }))
@@ -768,6 +769,8 @@ pub struct Recorded {
     pub calls: Vec<Call>,
     /// What it did to files, as a patch.
     pub diff: String,
+    /// The turn that it changed files in.
+    pub turn: String,
 }
 
 impl From<StepState> for Recorded {
@@ -776,6 +779,7 @@ impl From<StepState> for Recorded {
             state,
             calls: vec![],
             diff: String::new(),
+            turn: String::new(),
         }
     }
 }
@@ -797,6 +801,9 @@ fn record_steps(app: &App, states: &[Recorded]) -> Result<()> {
     }
     if states.iter().any(|step| !step.diff.is_empty()) {
         line["diffs"] = states.iter().map(|step| step.diff.as_str()).collect::<Vec<_>>().into();
+    }
+    if states.iter().any(|step| !step.turn.is_empty()) {
+        line["turns"] = states.iter().map(|step| step.turn.as_str()).collect::<Vec<_>>().into();
     }
     append_line(&chat::folder(app, "")?.join(STEPS), &line.to_string())
 }
@@ -821,6 +828,9 @@ pub fn recorded(file: &Path, all: &[Message]) -> Vec<Recorded> {
         /// What each step did to files.
         #[serde(default)]
         diffs: Vec<String>,
+        /// In which turn each step changed them.
+        #[serde(default)]
+        turns: Vec<String>,
     }
 
     let mut states = vec![Recorded::from(StepState::Unknown); all.len()];
@@ -857,6 +867,7 @@ pub fn recorded(file: &Path, all: &[Message]) -> Vec<Recorded> {
                 state: if legacy_stop { StepState::Stopped } else { state },
                 calls: calls.filter_map(|call| Call::read(call).ok()).collect(),
                 diff: batch.diffs.get(offset).cloned().unwrap_or_default(),
+                turn: batch.turns.get(offset).cloned().unwrap_or_default(),
             };
         }
     }

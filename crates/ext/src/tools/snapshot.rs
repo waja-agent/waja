@@ -1,7 +1,8 @@
 //! One before-image per operation. Check every after-image before undoing any.
 use super::{ToolResult, files, store};
-use crate::chat;
+use crate::{agent, chat};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,11 @@ use waja_util::{Error, Result, fs::write_atomic, hash::sha256_hex, id::random_he
 
 /// Where a result has the patch of what it did to files, for who sees the step and not for the model.
 pub(super) const DIFF: &str = "diff";
+/// Where a result has the turn that it changed files in, to be told in the same way.
+pub(super) const TURN: &str = "turn";
+/// The kind of artifact that tells of a turn that its changes were taken back: the id of the snapshot
+/// that does them again.
+const UNDONE: &str = "undone";
 /// The most bytes of such a patch. A longer one is not told.
 const TOLD: usize = 100_000;
 
@@ -69,6 +75,9 @@ struct Snapshot {
     files: Vec<Entry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<String>,
+    /// The turn whose changes it took back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undoes: Option<String>,
 }
 
 pub(super) fn setup(setup: &mut Setup) {
@@ -106,6 +115,12 @@ pub(super) fn setup(setup: &mut Setup) {
                         return Err(invalid());
                     }
                     let result = revert(app, &fields)?;
+                    if result.text.starts_with(UPDATED) {
+                        // the model still takes the files for what it made of them
+                        let command = format!("/revert {args}");
+                        let told = agent::ran(command.trim(), &result.text);
+                        agent::attach(app, json!({"type": "text", "text": told}));
+                    }
                     ui::write(app, &result.text)
                 })
             },
@@ -148,11 +163,11 @@ pub(super) fn apply(app: &App, changes: Vec<Change>) -> Result<ToolResult> {
     )
 }
 pub(super) fn apply_images(app: &App, changes: Vec<Change<Image>>) -> Result<ToolResult> {
-    commit(app, changes, FILE_TURN.try_with(Clone::clone).ok())
+    commit(app, changes, FILE_TURN.try_with(Clone::clone).ok(), None)
 }
 
 // Restores have their own undo snapshot and never join the turn being undone.
-fn commit(app: &App, changes: Vec<Change<Image>>, turn: Option<String>) -> Result<ToolResult> {
+fn commit(app: &App, changes: Vec<Change<Image>>, turn: Option<String>, undoes: Option<String>) -> Result<ToolResult> {
     let root = app.cwd().canonicalize()?;
     let mut seen = HashSet::new();
     let mut files = Vec::new();
@@ -187,7 +202,12 @@ fn commit(app: &App, changes: Vec<Change<Image>>, turn: Option<String>) -> Resul
     let id = random_hex(12);
     let path = store::artifact(app, "snapshots", &id)?;
     let told = patch(&changes, |path| path.strip_prefix(&root).unwrap_or(path));
-    let snapshot = Snapshot { root, files, turn };
+    let snapshot = Snapshot {
+        root,
+        files,
+        turn,
+        undoes,
+    };
     write_atomic(&path, &serde_json::to_vec(&snapshot)?)?;
     let index = if let Some(turn) = &snapshot.turn {
         let index = store::artifact(app, "turns", turn)?;
@@ -228,7 +248,11 @@ fn commit(app: &App, changes: Vec<Change<Image>>, turn: Option<String>) -> Resul
     for change in &changes {
         reads.remove(&change.path);
     }
+    let turn = snapshot.turn.clone();
     let mut result = ToolResult::text(summary(snapshot, &id));
+    if let Some(turn) = turn {
+        result.extras.insert(TURN.into(), turn.into());
+    }
     if told.len() <= TOLD && !store::sensitive(&told) {
         result.extras.insert(DIFF.into(), told.into());
     }
@@ -259,6 +283,9 @@ pub(super) fn confirmed(app: &App, id: &str) -> Result<String> {
     }
     Ok(summary(snapshot, id))
 }
+
+const UPDATED: &str = "Updated ";
+
 fn summary(snapshot: Snapshot, id: &str) -> String {
     let names = snapshot
         .files
@@ -267,7 +294,7 @@ fn summary(snapshot: Snapshot, id: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let turn = snapshot.turn.map(|t| format!("Turn {t}\n")).unwrap_or_default();
-    format!("Updated {names}\n{turn}Snapshot {id}")
+    format!("{UPDATED}{names}\n{turn}Snapshot {id}")
 }
 
 fn load(app: &App, id: &str, root: &Path) -> Result<Snapshot> {
@@ -341,6 +368,7 @@ fn target(app: &App, args: &Settings, root: &Path) -> Result<Snapshot> {
         root: root.into(),
         files,
         turn: Some(turn.into()),
+        undoes: None,
     })
 }
 
@@ -406,5 +434,37 @@ pub(super) fn revert(app: &App, args: &Settings) -> Result<ToolResult> {
     if args.get("preview").and_then(serde_json::Value::as_bool) == Some(true) {
         return Ok(ToolResult::text(preview(&changes)));
     }
-    commit(app, changes, None)
+    let result = commit(
+        app,
+        changes,
+        None,
+        snapshot.turn.clone().filter(|_| args.contains_key("turn_id")),
+    )?;
+    // Which turns are undone is only shown. The files are as they were asked for, whatever comes of it.
+    if let (Some(turn), Some((_, id))) = (args.get("turn_id"), result.text.rsplit_once("Snapshot ")) {
+        let turn = turn.as_str().unwrap_or_default();
+        let _ = store::artifact(app, UNDONE, turn).and_then(|mark| write_atomic(&mark, id.as_bytes()));
+    } else if let Some(turn) = &snapshot.undoes {
+        let _ = store::artifact(app, UNDONE, turn).and_then(|mark| Ok(fs::remove_file(mark)?));
+    }
+    Ok(result)
+}
+
+/// The turns of a saved chat whose changes were taken back, each with the id of the snapshot that does
+/// them again. It only reads.
+pub fn undone(app: &App, chat: &str) -> BTreeMap<String, String> {
+    let is_id = |id: &str| id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    let folder = chat::folder(app, chat).map(|folder| folder.join(UNDONE));
+    let marks = folder.ok().filter(|folder| !folder.is_symlink()).map(fs::read_dir);
+    let marks = marks.into_iter().flatten().flatten().flatten();
+    marks
+        .filter(|mark| mark.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|mark| {
+            Some((
+                mark.file_name().into_string().ok()?,
+                fs::read_to_string(mark.path()).ok()?,
+            ))
+        })
+        .filter(|(turn, id)| is_id(turn) && is_id(id))
+        .collect()
 }

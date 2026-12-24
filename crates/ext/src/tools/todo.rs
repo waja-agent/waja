@@ -1,11 +1,15 @@
-//! The plan of the model for a longer task, turned on with `"todo": true` in the config. It lives
-//! in the meta of the chat, so it comes back with it, and a summary carries it along.
+//! The plan of the model for a longer task, turned on with `"todo": true` in the config, and by a front
+//! end that shows it, unless the config says `false`. It lives in the meta of the chat, so it comes back
+//! with it, and a summary carries it along.
+use std::cell::Cell;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use waja_core::{
     App,
     config::{self, Settings},
 };
+use waja_protocol::{Plan, PlanItem, PlanStatus};
 use waja_util::{Error, Result};
 
 use super::ToolResult;
@@ -31,8 +35,36 @@ struct Item {
     status: Status,
 }
 
+impl From<Status> for PlanStatus {
+    fn from(status: Status) -> Self {
+        match status {
+            Status::Pending => Self::Pending,
+            Status::InProgress => Self::InProgress,
+            Status::Completed => Self::Completed,
+            Status::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    offered: Cell<bool>,
+}
+
+/// Whether the chats of this app have the tool where the config says nothing of it: a front end shows the
+/// plan, and a terminal has only the line of the step.
+pub fn offer(app: &App, on: bool) {
+    app.state::<State>().offered.set(on);
+}
+
 pub(super) fn enabled(app: &App) -> Result<bool> {
-    Ok(!chat::meta(app).contains_key("parent_chat") && config::load(app)?.get(KEY) == Some(&Value::Bool(true)))
+    if chat::meta(app).contains_key("parent_chat") {
+        return Ok(false);
+    }
+    Ok(match config::load(app)?.get(KEY) {
+        Some(set) => set == &Value::Bool(true),
+        None => app.state::<State>().offered.get(),
+    })
 }
 
 fn items(value: Option<&Value>) -> Option<Vec<Item>> {
@@ -67,6 +99,18 @@ pub(super) fn title(args: &Settings) -> Option<String> {
     let now = items.iter().find(|item| item.status == Status::InProgress);
     let now = now.map(|item| format!(" {}", item.text)).unwrap_or_default();
     Some(format!("todo {done}/{all}{now}"))
+}
+
+/// The plan that a call gives, for a front end. `None` when the call is refused.
+pub(super) fn plan(args: &Settings) -> Option<Plan> {
+    let item = |item: Item| PlanItem {
+        text: super::flat(&item.text),
+        status: item.status.into(),
+    };
+    Some(Plan {
+        items: items(args.get("items"))?.into_iter().map(item).collect(),
+        title: args.get("title").and_then(Value::as_str).and_then(super::words),
+    })
 }
 
 pub(super) fn run(app: &App, args: &Settings) -> Result<ToolResult> {

@@ -189,6 +189,7 @@ fn transcript(app: &App, id: &str) -> Result<Transcript> {
         title: title(&meta, &last),
         cwd: text(&meta, "cwd"),
         items: items(app, id, meta.get("work_times"))?,
+        undone: tools::undone(app, id),
     })
 }
 
@@ -283,13 +284,15 @@ fn items(app: &App, id: &str, times: Option<&Value>) -> Result<Vec<Item>> {
 fn step(app: &App, call: &Value, output: &str, ended: agent::Recorded) -> Item {
     let name = call["function"]["name"].as_str().unwrap_or_default();
     // a call whose arguments are no object ran as a step called by the name of the tool
-    let shown = match call["function"]["arguments"]
+    let args = match call["function"]["arguments"]
         .as_str()
         .map(serde_json::from_str::<Value>)
     {
-        Some(Ok(Value::Object(args))) => tools::title(app, name, &args).unwrap_or_else(|_| name.to_string()),
-        _ => name.to_string(),
+        Some(Ok(Value::Object(args))) => Some(args),
+        _ => None,
     };
+    let shown = args.as_ref().and_then(|args| tools::title(app, name, args).ok());
+    let shown = shown.unwrap_or_else(|| name.to_string());
     let mut text = tools::flat(&shown);
     if text.is_empty() {
         text = if name.is_empty() { "?" } else { name }.to_string();
@@ -301,6 +304,9 @@ fn step(app: &App, call: &Value, output: &str, ended: agent::Recorded) -> Item {
         output: output.to_string(),
         calls: ended.calls,
         diff: ended.diff,
+        turn: ended.turn,
+        about: args.as_ref().and_then(|args| tools::about(name, args)),
+        plan: args.as_ref().and_then(|args| tools::plan(name, args)),
     }
 }
 

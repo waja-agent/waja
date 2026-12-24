@@ -115,7 +115,13 @@ Run `ui/scripts/control-test.sh` on Apple silicon for the offline controller tes
 
 ### Chat workspace
 
-During multistep tasks the chat groups [live commands](ui/shots/window-progress-dark.png) into expandable rows. The initial update stays visible. During longer runs the next update after eight commands can start a new group. Waiting for a shell result does not count as another command. Expand the row to read intervening notes, commands, output and status.
+During a [longer task](ui/shots/window-plan-dark.png) the chat reads as an account of the work. Waja says what it found and what it does next, and between these notes each row tells in a few words what was done, such as **Line up every microphone press with the permission question** or **Edited 3 files +6 -3**. Click a row to see the commands, output and status. The words come from the model. The approval card always shows the command itself.
+
+For a task of three or more steps the model writes a plan. The card above the last row shows which steps are done, running or still to do. The card goes away when all of them are done or the turn ends. Set `"todo": false` in the config to turn plans off.
+
+A turn that changed files ends with [a card of these files](ui/shots/window-changed-dark.png). **View changes**, or a click on a file, shows the changed lines [beside the chat](ui/shots/window-changes-dark.png). **Undo** puts the files back as they were before the turn, and **Redo** changes them again. Undo refuses, and touches nothing, when one of the files was changed since. It covers what the file tools did. What a command did to files is not known, so the card then says that some changes may not be listed. After an undo in the running session the model is told of it with your next message.
+
+The last row shows what runs now and how long the turn has taken. Click it to see the command. Waiting for a shell result does not count as another command.
 
 A [**Thought**](ui/shots/window-thinks-dark.png) row shows where the model reasoned before it answered or used a tool, with the latest heading of that reasoning beside it. Click it to read the text. It appears only when the provider sends its reasoning. Waja saves that text with the chat, as it did before, and never puts it into an answer, the log or a paired phone. The words of whatever is running shimmer until it ends. Turn on **Reduce Motion** in macOS to keep them still.
 
@@ -222,7 +228,7 @@ The [model picker](ui/shots/window-picker-light.png) lists models from the confi
 
 For Chat Completions, **Effort** offers Auto (use the provider default), Low, Medium, High and Extra (`xhigh`). **Fast mode** requests priority service and may cost more. Providers may ignore or reject unsupported options.
 
-[Command groups](ui/shots/window-steps-dark.png) start collapsed. Expand a group to see its steps, then select one step to see its input and output.
+[Command groups](ui/shots/window-steps-dark.png) start collapsed. Expand a group to see its steps, then select one step to see its input and output. A group of one described command opens to both at once.
 
 The [split button](ui/shots/window-browser-dark.png) opens or folds the right pane. Drag either divider to resize, or drag toward its outside edge to fold. The sidebar starts at 236 points (minimum 216). The right pane starts at 42% of available width (360–530 points for Files and Browser). Expand fills the Waja window. Use Restore to return to the split, or Escape when focus is in Waja. Closing with × ends the browser view.
 

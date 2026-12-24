@@ -117,6 +117,9 @@ fn example() -> Run {
                     parent: None,
                     again: false,
                     diff: None,
+                    turn: None,
+                    about: None,
+                    plan: None,
                     output: Some(
                         if failed {
                             "ไม่พบข้อมูลสาขาที่ระบุ"

@@ -162,6 +162,9 @@ impl Chat {
                 parent: None,
                 again: false,
                 diff: None,
+                turn: None,
+                about: None,
+                plan: None,
             }));
         }
         self.tell(if stopped {

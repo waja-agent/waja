@@ -135,6 +135,13 @@ impl Calls {
         self.0.values().any(distrusts)
     }
 
+    /// Whether a command changes something of the chat that a program must not be begun beside: it would be
+    /// in the way of the name, and might still find the trust.
+    pub fn holds(&self, chat: &Chat) -> bool {
+        let is = |changes: fn(&Calls, &str) -> bool| chat.id.as_deref().is_some_and(|id| changes(self, id));
+        is(Calls::moves) || (is(Calls::names) && !chat.has_program()) || self.distrusts(chat)
+    }
+
     pub fn moves(&self, id: &str) -> bool {
         self.0
             .values()

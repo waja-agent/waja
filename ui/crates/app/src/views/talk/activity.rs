@@ -5,8 +5,8 @@
 
 use std::ops::Range;
 
-use super::{Chat, El, Ground, Item, Screen, el, label, look, parts, question, row, script};
-use crate::chat::Items;
+use super::{Chat, El, Ground, Item, Screen, StepState, el, icons, label, look, question, row, script};
+use crate::chat::{Items, Slot};
 
 // A terminal can return control to the model many times during one command.
 // Only recognise the terminal's own titles and trailers. This affects the
@@ -48,14 +48,58 @@ fn is_step(item: &Item) -> bool {
     matches!(item, Item::Step { .. }) && !is_agent(item) && !question::is_question(item)
 }
 
-/// It comes with the pointer or the keyboard, and stays while the line is open. Where neither can rest
-/// on the line, as on a phone, it is always there.
+/// It is always there, so that a line is seen to open, and clearer under the pointer and the keyboard.
+/// Where neither can rest on the line, as on a phone, it is always clear.
 pub(super) fn arrow(on: &Ground, open: bool, touch: bool) -> El {
+    let icon = if open { &icons::UNFOLDED } else { &icons::FOLD };
     el().w(16.0)
         .h(24.0)
         .center()
-        .child(parts::arrow(on, open))
-        .group_opacity(if open || touch { 1.0 } else { 0.0 }, 1.0)
+        .child(rune::icon(icon, 14.0).color(on.mute).a11y_hidden())
+        .group_opacity(if open || touch { 1.0 } else { 0.6 }, 1.0)
+}
+
+/// The step that goes on now, if the model said what it is for. Then the last line of the conversation
+/// stands for its group.
+pub(super) fn now(chat: &Chat) -> Option<usize> {
+    let runs = |item: &Item| {
+        matches!(
+            item,
+            Item::Step {
+                state: StepState::Running,
+                ..
+            }
+        )
+    };
+    let last = chat.items.iter().rposition(runs).filter(|_| chat.works())?;
+    (is_step(&chat.items[last]) && chat.items.purpose(last).is_some()).then_some(last)
+}
+
+/// Opens a group and folds it. If one call is all that there is in it and the line says what that is for,
+/// what it ran and printed opens with it.
+pub(super) fn turns(s: &mut Screen, slot: Slot, first: u64, steps: &Range<usize>) {
+    let id = (slot, first);
+    let opens = !s.unfolded.remove(&id);
+    if opens {
+        s.unfolded.insert(id);
+    }
+    let Some(chat) = s
+        .shell
+        .chat(slot)
+        .filter(|chat| chat.items.get(steps.clone()).is_some())
+    else {
+        return;
+    };
+    let mut shown = steps
+        .clone()
+        .filter(|n| is_step(&chat.items[*n]) && !script::is_hidden(&chat.items, *n));
+    let (Some(only), None) = (shown.next(), shown.next()) else {
+        return;
+    };
+    if opens && chat.items.purpose(only).is_some() {
+        let only = chat.items.number(only);
+        s.open_steps.insert((slot, only));
+    }
 }
 
 /// How much of the line its arrow takes.
@@ -71,8 +115,8 @@ pub(super) fn fold(
     touch: bool,
     wide: f32,
 ) -> El {
-    let id = (chat.slot, first);
-    let label = label::group(on.lang, chat, steps);
+    let slot = chat.slot;
+    let label = label::group(on.lang, chat, steps.clone());
     row()
         .key(format!("tools-{first}"))
         .role("button")
@@ -82,15 +126,11 @@ pub(super) fn fold(
         .hover_group()
         .w_full()
         .min_w(0.0)
-        .h(28.0)
+        .min_h(28.0)
         .gap(4.0)
         .items_center()
         .radius(look::radius::SMALL)
-        .on_press(move |s: &mut Screen| {
-            if !s.unfolded.remove(&id) {
-                s.unfolded.insert(id);
-            }
-        })
+        .on_press(move |s: &mut Screen| turns(s, slot, first, &steps))
         .child(label.draw(on, wide - ARROW))
         .child(arrow(on, open, touch).ml(2.0))
 }

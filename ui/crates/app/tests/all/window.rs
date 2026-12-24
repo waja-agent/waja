@@ -55,6 +55,9 @@ impl Host for Fake {
             .cloned()
             .collect()
     }
+    fn visible_time(&self) -> Option<f64> {
+        Some(self.now.get())
+    }
     fn read_file(&self, path: &str) -> bool {
         self.replies.borrow_mut().push(format!("read {path}"));
         true
@@ -864,6 +867,512 @@ fn different_tools_are_told_side_by_side() {
     assert!(w.has_button("Edited a.rs · Ran 1 command · Read 1 file"));
     w.says(slot, r#"{"step":{"id":3,"state":"ok","output":"passed"}}"#);
     assert!(w.has_button("Edited a.rs · Ran 1 command · Read 1 file"));
+}
+
+/// The user reads what the model is at, and the command when they ask for it.
+#[test]
+fn a_command_is_told_by_what_it_is_for() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"wc -l *.log","about":"Count the lines of each log"}}"#,
+    );
+    let count = "Count the lines of each log";
+    assert_eq!(w.activity_button("tools-"), count, "the last line stands for it");
+    assert!(!w.says_it("Waiting for shell") && !w.says_it("wc -l") && !w.says_it("Ran 1 command"));
+    assert!(w.has_button("Move to background"));
+    w.button(count);
+    assert!(w.says_it("wc -l *.log"), "{:?}", w.texts());
+    w.button(count);
+    assert!(!w.says_it("wc -l *.log"));
+    w.says(slot, r#"{"step":{"id":1,"state":"ok","output":"12 a.log"}}"#);
+    assert_eq!(w.activity_button("tools-"), count);
+    assert!(w.says_it("Working"));
+    // the only call of a group opens with it
+    w.button(count);
+    assert!(w.says_it("wc -l *.log") && w.says_it("12 a.log"), "{:?}", w.texts());
+    w.button(count);
+    w.says(
+        slot,
+        r#"{"step":{"id":2,"state":"running","tool":"terminal","text":"sort a.log","about":"Find the longest log"}}
+           {"step":{"id":2,"state":"ok","output":"a.log"}}
+           {"step":{"id":3,"state":"running","tool":"read","text":"read a.log"}}
+           {"step":{"id":3,"state":"ok","output":"1: a"}}"#,
+    );
+    w.says(slot, &answer("a.log"));
+    w.says(slot, DONE);
+    let group = "Find the longest log · 1 more step · Read 1 file";
+    assert_eq!(w.activity_button("tools-"), group);
+    w.button(group);
+    for purpose in [count, "Find the longest log"] {
+        assert!(
+            w.has_button(&format!("Shell {purpose} Done")),
+            "{purpose}: {:?}",
+            w.texts()
+        );
+    }
+    assert!(!w.says_it("sort a.log"), "each of several opens by itself");
+}
+
+/// What a script calls stands in its place. The words for what it is all for are those of the script.
+#[test]
+fn a_script_is_told_by_what_it_is_for_and_opens_to_its_calls() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    let fix = "Fix the average and run the tests";
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"execute","text":"execute","about":"Fix the average and run the tests"}}"#,
+    );
+    assert_eq!(w.activity_button("tools-"), fix);
+    w.says(
+        slot,
+        r#"{"step":{"id":2,"state":"running","tool":"edit","text":"edit sales.py","parent":1}}
+           {"step":{"id":2,"state":"ok","output":"Updated","diff":"--- a/sales.py\n+++ b/sales.py\n@@ -1 +1,2 @@\n-one\n+two\n+three\n"}}
+           {"step":{"id":3,"state":"running","tool":"terminal","text":"python3 -m unittest","parent":1}}"#,
+    );
+    assert_eq!(w.activity_button("tools-"), fix, "while one of its calls runs");
+    assert!(!w.says_it("Waiting for shell"), "{:?}", w.texts());
+    w.says(
+        slot,
+        r#"{"step":{"id":3,"state":"ok","output":"OK"}}
+           {"step":{"id":1,"state":"ok","output":"done"}}"#,
+    );
+    w.says(slot, &answer("It is right now."));
+    w.says(slot, DONE);
+    let group = format!("Edited sales.py +2 -1 · {fix}");
+    assert_eq!(
+        w.activity_button("tools-"),
+        group,
+        "its commands are not counted beside it"
+    );
+    w.button(&group);
+    assert!(
+        w.says_it("python3 -m unittest") && w.says_it("sales.py"),
+        "{:?}",
+        w.texts()
+    );
+}
+
+/// What a step is for is told nowhere else, so a narrow window has it in as many lines as it takes.
+#[test]
+fn a_long_purpose_is_not_cut_in_a_narrow_window() {
+    let mut w = Window::new((360.0, 780.0), vec![]);
+    let slot = w.begin("a1");
+    let purpose = "Line up every microphone press with the permission question";
+    w.says(
+        slot,
+        &format!(
+            r#"{{"step":{{"id":1,"state":"running","tool":"terminal","text":"log","about":"{purpose}"}}}}
+            {{"step":{{"id":1,"state":"ok","output":""}}}}"#
+        ),
+    );
+    w.says(slot, &answer("Done."));
+    w.says(slot, DONE);
+    let said = w
+        .all()
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some(purpose))
+        .unwrap();
+    assert!(
+        !said.text_cut && said.rect[3] > 24.0 && said.rect[0] + said.rect[2] <= 360.0,
+        "{said:?}"
+    );
+}
+
+/// A row never says that a file was edited when it was not.
+#[test]
+fn a_change_that_failed_is_told_by_its_purpose_alone() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"execute","text":"execute","about":"Write the new tests"}}
+           {"step":{"id":2,"state":"running","tool":"write","text":"write sales.py","parent":1}}
+           {"step":{"id":2,"state":"failed","output":"Error: Read the current file before overwriting it"}}
+           {"step":{"id":1,"state":"failed","output":"Error: write Failed"}}"#,
+    );
+    w.says(slot, &answer("I read it first."));
+    w.says(slot, DONE);
+    assert_eq!(w.activity_button("tools-"), "Write the new tests");
+}
+
+/// The command is what is allowed, so a question never shows the words of the model in its place.
+#[test]
+fn a_question_shows_the_command_and_not_what_the_model_says_of_it() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"rm -r old","about":"Tidy up"}}
+           {"ask":{"id":1,"step":1,"tool":"terminal","args":{"command":"rm -r old"},"cwd":"/home/me/Waja","reason":"critical"}}"#,
+    );
+    assert!(w.says_it("rm -r old"), "{:?}", w.texts());
+    assert!(!w.says_it("Tidy up"), "{:?}", w.texts());
+}
+
+#[test]
+fn the_plan_is_a_card_above_what_goes_on() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    let plan = |id: u32, title: &str, states: [&str; 3]| {
+        let items: Vec<_> = ["Read the logs", "Fix the cause", "Run the tests"]
+            .into_iter()
+            .zip(states)
+            .map(|(text, status)| serde_json::json!({"text":text,"status":status}))
+            .collect();
+        let mut plan = serde_json::json!({ "items": items });
+        if !title.is_empty() {
+            plan["title"] = title.into();
+        }
+        let begun = serde_json::json!({"step":{"id":id,"state":"running","tool":"todo","text":"todo","plan":plan}});
+        format!("{begun}\n{{\"step\":{{\"id\":{id},\"state\":\"ok\",\"output\":\"done\"}}}}")
+    };
+    let title = "I will find out why it stops";
+    w.says(slot, &plan(1, title, ["in_progress", "pending", "pending"]));
+    assert!(w.has("list", title) && w.has("listitem", "Running: Read the logs"));
+    assert!(w.has("listitem", "To do: Run the tests"));
+    assert!(!w.texts().iter().any(|text| text.contains("todo")), "{:?}", w.texts());
+    w.says(
+        slot,
+        r#"{"step":{"id":2,"state":"running","tool":"terminal","text":"cat log","about":"Look at the log"}}
+           {"step":{"id":2,"state":"ok","output":"stopped"}}"#,
+    );
+    w.says(slot, &plan(3, "", ["completed", "in_progress", "cancelled"]));
+    w.says(
+        slot,
+        r#"{"assistant":{"text":"The timer is too short."}}
+           {"step":{"id":4,"state":"running","tool":"terminal","text":"make","about":"Build it again"}}"#,
+    );
+    assert!(w.has("list", title), "the title stays");
+    assert_eq!(
+        w.rt.find_all_by_role("list", title).len(),
+        1,
+        "a newer one takes its place"
+    );
+    assert!(w.has("listitem", "Done: Read the logs") && w.has("listitem", "Dropped: Run the tests"));
+    let order = [
+        "Look at the log",
+        "The timer is too short.",
+        title,
+        "Fix the cause",
+        "Build it again",
+    ];
+    let places = order.map(|text| w.place(text)[1]);
+    assert!(places.is_sorted(), "{places:?}");
+    w.says(slot, r#"{"step":{"id":4,"state":"ok","output":"built"}}"#);
+    w.says(slot, &plan(5, "", ["completed", "completed", "cancelled"]));
+    assert!(!w.has("list", title), "all of it is done");
+    // the model may forget to say so: with the turn the plan is over
+    w.says(slot, &plan(6, "", ["completed", "in_progress", "pending"]));
+    assert!(w.has("list", title));
+    w.says(slot, &answer("It is fixed."));
+    w.says(slot, DONE);
+    assert!(!w.has("list", title) && !w.says_it("Run the tests"), "{:?}", w.texts());
+    // the next turn has none, until the model makes one
+    w.types("thanks");
+    w.act(Action::Send { from: From::Window });
+    w.says(slot, r#"{"turn":{"why":"message"}}"#);
+    assert!(!w.has("list", title));
+}
+
+/// Steps that changed files in the turn `turn`: each file gets two lines and loses one, and the last one
+/// is new.
+fn changes(turn: &str, first: u32, paths: &[&str]) -> String {
+    let steps = (first..).zip(paths).map(|(id, path)| {
+        let diff = if id as usize == first as usize + paths.len() - 1 {
+            format!("--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+new\n")
+        } else {
+            format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1,2 @@\n-one\n+two\n+three\n")
+        };
+        let begun = serde_json::json!({"step":{"id":id,"state":"running","tool":"edit","text":format!("edit {path}")}});
+        let ended = serde_json::json!({"step":{"id":id,"state":"ok","output":"Updated","diff":diff,"turn":turn}});
+        format!("{begun}\n{ended}\n")
+    });
+    steps.collect()
+}
+
+const CHANGED_IN: &str = "0123456789abcdef01234567";
+const SNAPSHOT: &str = "89abcdef0123456789abcdef";
+
+/// What the user ordered of the program since this was last asked: the number and the line.
+fn ordered(w: &mut Window) -> Option<(u64, String)> {
+    w.did().into_iter().find_map(|effect| match effect {
+        Effect::Send {
+            message: ToWaja::Command { id, line },
+            ..
+        } => Some((id, line)),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_turn_ends_with_the_files_that_it_changed() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    let paths = ["src/label.rs", "src/window.rs", "docs/a.md", "docs/b.md", "src/new.rs"];
+    w.says(slot, &changes(CHANGED_IN, 1, &paths));
+    w.says(slot, &answer("It is done."));
+    assert!(!w.says_it("Changed 5 files"), "not before the turn has ended");
+    w.says(slot, DONE);
+    assert!(w.has("group", "Changed 5 files +9 -4"), "{:?}", w.texts());
+    assert!(w.place("It is done.")[1] < w.place("Changed 5 files")[1]);
+    assert!(w.has_button("View changes") && w.has_button("Undo"));
+    assert!(!w.says_it("Some changes may not be listed."));
+    // the first of them, by their names alone
+    assert!(w.has_button("label.rs +2 -1, src/label.rs") && w.says_it("window.rs") && w.says_it("a.md"));
+    assert!(!w.says_it("b.md") && !w.says_it("new.rs"));
+    w.button("Show 2 more");
+    assert!(w.has_button("b.md +2 -1, docs/b.md") && w.has_button("new.rs Created, src/new.rs"));
+    // the next turn changes nothing, and what a command did is not known
+    w.types("run it");
+    w.act(Action::Send { from: From::Window });
+    w.says(slot, r#"{"turn":{"why":"message"}}"#);
+    w.says(slot, &answer("It runs."));
+    w.says(slot, DONE);
+    assert_eq!(w.rt.find_all_by_role("button", "Undo").len(), 1);
+    w.types("format it");
+    w.act(Action::Send { from: From::Window });
+    w.says(slot, r#"{"turn":{"why":"message"}}"#);
+    w.says(slot, &changes(SNAPSHOT, 20, &["one.rs"]));
+    w.says(
+        slot,
+        r#"{"step":{"id":30,"state":"running","tool":"terminal","text":"cargo fmt"}}
+           {"step":{"id":30,"state":"ok","output":""}}"#,
+    );
+    w.says(slot, &answer("Tidy."));
+    w.says(slot, DONE);
+    assert!(w.has("group", "Changed 1 file +1"), "{:?}", w.texts());
+    assert!(w.says_it("Some changes may not be listed."));
+}
+
+/// A message can join the turn that goes on, and a turn can begin without one.
+#[test]
+fn each_turn_has_its_changed_files_after_its_own_last_words() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.says(slot, &changes(CHANGED_IN, 1, &["a.rs"]));
+    w.types("And b.rs.");
+    w.act(Action::Send { from: From::Window });
+    let sent = w.did().into_iter().find_map(|effect| match effect {
+        Effect::Send {
+            message: ToWaja::Message { id, .. },
+            ..
+        } => Some(id),
+        _ => None,
+    });
+    w.says(slot, &format!(r#"{{"read":{{"id":{}}}}}"#, sent.expect("it is sent")));
+    w.says(slot, &changes(CHANGED_IN, 5, &["b.rs", "c.rs"]));
+    w.says(slot, &answer("Both are done."));
+    w.says(
+        slot,
+        r#"{"usage":{"waja":{"provider":"litellm","model":"agilis-1","kind":"chat","input":100,"output":15,"ms":410,"decode_ms":300}}}"#,
+    );
+    w.says(slot, DONE);
+    let first = w.place("Changed 3 files")[1];
+    assert!(w.place("And b.rs.")[1] < first && w.place("Both are done.")[1] < first);
+    // what ran in the background has ended, and the model goes on by itself
+    w.says(slot, r#"{"turn":{"why":"background"}}"#);
+    w.says(slot, &answer("Now the last."));
+    w.says(slot, &changes(SNAPSHOT, 20, &["d.rs"]));
+    w.says(slot, &answer("The last one too."));
+    w.says(slot, DONE);
+    w.types("Thanks.");
+    w.act(Action::Send { from: From::Window });
+    let ys = [
+        "Both are done.",
+        "Changed 3 files",
+        "Now the last.",
+        "The last one too.",
+        "Changed 1 file",
+    ];
+    let ys = ys.map(|words| w.place(words)[1]);
+    assert!(ys.is_sorted() && ys[4] < w.place("Thanks.")[1], "{ys:?}");
+}
+
+#[test]
+fn the_changes_of_a_turn_can_be_undone_and_done_again() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.says(slot, &changes(CHANGED_IN, 1, &["a.rs", "b.rs"]));
+    w.says(slot, &answer("It is done."));
+    w.says(slot, DONE);
+    w.did();
+    w.button("Undo");
+    let (id, line) = ordered(&mut w).expect("it is ordered");
+    assert_eq!(line, format!("revert turn {CHANGED_IN}"));
+    w.button("Undo");
+    assert_eq!(ordered(&mut w), None, "once");
+    // a file is another one by now
+    let refused = "Error: a.rs has changed. Refusing to overwrite a later edit.\n";
+    let reply = |id: u64, code: i32, output: &str| {
+        serde_json::json!({"reply":{"id":id,"code":code,"output":output}}).to_string()
+    };
+    w.says(slot, &reply(id, 1, refused));
+    assert!(w.says_it("a.rs has changed") && w.has_button("Undo"), "{:?}", w.texts());
+    w.button("Undo");
+    let (id, _) = ordered(&mut w).expect("it is ordered again");
+    w.says(
+        slot,
+        &reply(id, 0, &format!("Updated a.rs, b.rs\nSnapshot {SNAPSHOT}\n")),
+    );
+    assert!(w.has("group", "Undid 2 files +3 -1"), "{:?}", w.texts());
+    assert!(!w.says_it("a.rs has changed") && !w.has_button("Undo"));
+    w.button("Redo");
+    let (id, line) = ordered(&mut w).expect("it is ordered");
+    assert_eq!(line, format!("revert {SNAPSHOT}"));
+    w.says(
+        slot,
+        &reply(id, 0, "Updated a.rs, b.rs\nSnapshot 0a0a0a0a0a0a0a0a0a0a0a0a\n"),
+    );
+    assert!(w.has("group", "Changed 2 files +3 -1") && w.has_button("Undo"));
+    // it is not known what became of it when the program ends
+    w.button("Undo");
+    w.gone(slot, None);
+    assert!(w.has_button("Undo"));
+    w.did();
+    w.button("Undo");
+    let effects = w.did();
+    assert!(
+        effects.iter().any(|effect| matches!(effect, Effect::Open { .. })),
+        "{effects:?}"
+    );
+    // while the model works, its files are its own
+    w.gone(slot, None);
+    w.types("go on");
+    w.act(Action::Send { from: From::Window });
+    w.did();
+    w.button("Undo");
+    assert_eq!(ordered(&mut w), None);
+}
+
+#[test]
+fn the_changes_of_a_turn_are_seen_beside_the_chat() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.says(slot, &changes(CHANGED_IN, 1, &["src/a.rs", "src/b.rs"]));
+    w.says(slot, &answer("It is done."));
+    w.says(slot, DONE);
+    assert!(!w.says_it("three"));
+    w.button("View changes");
+    let seen = |w: &Window, line: &str| w.texts().iter().filter(|text| text.trim_end() == line).count();
+    assert_eq!((seen(&w, "three"), seen(&w, "new")), (1, 1), "{:?}", w.texts());
+    // a file by itself
+    w.button("b.rs Created, src/b.rs");
+    assert_eq!((seen(&w, "three"), seen(&w, "new")), (0, 1), "{:?}", w.texts());
+}
+
+/// A chat from before the app was told of turns has nothing to undo by.
+#[test]
+fn a_saved_chat_tells_what_its_turns_changed_and_what_was_undone() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    let edit = |path: &str, turn: &str| {
+        let diff = format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-one\n+two\n");
+        serde_json::json!({"step":{"tool":"edit","text":format!("edit {path}"),"state":"ok","output":"","diff":diff,"turn":turn}})
+    };
+    let mut old = edit("old.rs", "");
+    old["step"].as_object_mut().unwrap().remove("turn");
+    let script = serde_json::json!({"step":{"tool":"execute","text":"execute","state":"ok","output":"",
+        "calls":[edit("c.rs", SNAPSHOT)["step"], edit("d.rs", SNAPSHOT)["step"]]}});
+    let user = |text: &str| serde_json::json!({"user":{"text":text}});
+    let said = |text: &str| serde_json::json!({"assistant":{"text":text}});
+    let chat = serde_json::json!({"chat":{"id":"a1","title":"One","cwd":FOLDER,"items":[
+        user("one"), old, said("First."),
+        user("two"), edit("a.rs", CHANGED_IN), edit("b.rs", CHANGED_IN), said("Second."),
+        user("three"), script, said("Third."),
+    ],"undone":{CHANGED_IN:SNAPSHOT}}});
+    w.act(Action::Pick { chat: "a1".into() });
+    let effects = w.did();
+    w.answer(call(&effects, "query chat a1"), Ok(&chat.to_string()));
+    w.settle();
+    let heads = ["Changed 1 file +1 -1", "Undid 2 files +2 -2", "Changed 2 files +2 -2"];
+    for head in heads {
+        assert!(w.has("group", head), "{head}: {:?}", w.texts());
+    }
+    let count = |w: &Window, name: &str| w.rt.find_all_by_role("button", name).len();
+    assert_eq!((count(&w, "Undo"), count(&w, "Redo")), (1, 1));
+}
+
+/// One line tells what goes on, also while that is a thought.
+#[test]
+fn a_thought_that_goes_on_is_the_last_line_below_the_plan() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    w.says(
+        slot,
+        r#"{"step":{"id":1,"state":"running","tool":"todo","text":"todo","plan":{"title":"Do it","items":[{"text":"one","status":"in_progress"}]}}}
+           {"step":{"id":1,"state":"ok","output":""}}
+           {"thinking":{"text":"**Look for the cause**\n\nIt may be"}}"#,
+    );
+    w.now.set(w.now.get() + 5.0);
+    w.rt.frame(1.1);
+    w.settle();
+    let places = ["Do it", "Thinking", "Look for the cause", "5s"].map(|text| w.place(text));
+    assert!(places[0][1] < places[1][1], "{places:?}");
+    assert!(
+        places[1..].windows(2).all(|two| two[0][0] < two[1][0]),
+        "side by side: {places:?}"
+    );
+    let middle = |at: [f32; 4]| at[1] + at[3] / 2.0;
+    assert!(
+        places[2..]
+            .iter()
+            .all(|at| (middle(*at) - middle(places[1])).abs() < 2.0),
+        "{places:?}"
+    );
+    assert!(!w.says_it("Working"));
+    w.says(slot, r#"{"delta":{"text":"Found it."}}"#);
+    assert!(w.says_it("Working") || w.says_it("5s"), "{:?}", w.texts());
+}
+
+#[test]
+fn a_plan_that_was_refused_or_taken_back_is_no_card() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    let begun = |id: u32, items: &str| {
+        format!(
+            r#"{{"step":{{"id":{id},"state":"running","tool":"todo","text":"todo","plan":{{"title":"Do it","items":{items}}}}}}}"#
+        )
+    };
+    w.says(slot, &begun(1, r#"[{"text":"one","status":"pending"}]"#));
+    w.says(slot, r#"{"step":{"id":1,"state":"failed","output":"Error"}}"#);
+    assert!(!w.has("list", "Do it") && w.has_button("Used todo"), "{:?}", w.texts());
+    w.says(slot, &begun(2, r#"[{"text":"one","status":"pending"}]"#));
+    assert!(w.has("list", "Do it"));
+    w.says(
+        slot,
+        &format!("{}\n{}", r#"{"step":{"id":2,"state":"ok"}}"#, begun(3, "[]")),
+    );
+    assert!(!w.has("list", "Do it"));
+}
+
+/// The time goes on by itself, and stands still with the turn.
+#[test]
+fn the_last_line_tells_how_long_the_turn_takes() {
+    let (mut w, slot) = Window::working();
+    w.act(Action::SetLanguage(waja_app::language::Language::English));
+    assert!(
+        !w.texts().iter().any(|text| text == "0s"),
+        "nothing is counted yet: {:?}",
+        w.texts()
+    );
+    w.now.set(w.now.get() + 126.5);
+    w.rt.frame(1.1);
+    w.settle();
+    assert!(w.says_it("2m 6s"), "{:?}", w.texts());
+    w.now.set(w.now.get() + 1.0);
+    w.rt.frame(1.1);
+    w.settle();
+    assert!(w.says_it("2m 7s"), "{:?}", w.texts());
+    w.says(slot, ASK);
+    assert!(!w.says_it("2m 7s"), "the user is waited for: {:?}", w.texts());
+    w.says(slot, r#"{"asked":{"id":4,"allow":"once"}}"#);
+    assert!(w.says_it("2m 7s"), "{:?}", w.texts());
+    w.says(slot, &answer("done"));
+    w.says(slot, DONE);
+    assert!(!w.says_it("2m 7s"), "{:?}", w.texts());
 }
 
 #[test]
@@ -3765,6 +4274,7 @@ fn a_thought_tells_how_long_it_took() {
             thought("nobody knows", None),
             said("fourth"),
         ],
+        undone: Default::default(),
     }));
     w.act(Action::Pick { chat: "a1".into() });
     let effects = w.did();
@@ -3851,7 +4361,12 @@ fn nothing_is_drawn_while_nothing_happens() {
     w.settle();
     assert!(w.rt.wake_deadline().is_some(), "the busy indicator needs frames");
     w.rt.set_system_reduced_motion(true);
-    rests(&mut w, "a chat that works with reduced motion");
+    w.settle();
+    let next = w.rt.wake_deadline().expect("the time of the turn goes on");
+    assert!(
+        w.rt.rests() && next > w.rt.clock() && next <= w.rt.clock() + 1.0,
+        "once a second"
+    );
     w.says(slot, ASK);
     rests(&mut w, "a question with reduced motion");
     let (mut w, slot) = Window::working();

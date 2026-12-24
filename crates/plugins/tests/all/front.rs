@@ -838,6 +838,122 @@ fn public_progress_precedes_the_batch_and_is_not_a_command() {
     );
 }
 
+/// What the model says of a command is for the user to read. It is never part of what runs, nor of what
+/// is asked for.
+#[test]
+fn a_call_says_what_it_is_for_beside_its_command_and_a_plan_is_told_whole() {
+    let t = wired(vec![
+        chat_tool_calls(&[
+            (
+                "a",
+                "todo",
+                r#"{"title":"I will look at the folder","items":[{"text":"look","status":"in_progress"},{"text":"tell","status":"pending"}]}"#,
+            ),
+            (
+                "b",
+                "terminal",
+                r#"{"command":"pwd","description":"Find out where we are","progress":""}"#,
+            ),
+        ]),
+        chat_text("finished"),
+    ]);
+    shell_ready(&t);
+    front(&t, async |wire| wire.turn("look at the folder").await);
+    let sent = t.app.state::<Wire>().sent();
+    let begun: Vec<_> = sent
+        .iter()
+        .filter_map(|event| match event {
+            FromWaja::Step(step) if step.state == StepState::Running => Some(step),
+            _ => None,
+        })
+        .collect();
+    let [todo, shell] = begun.as_slice() else {
+        panic!("{begun:?}")
+    };
+    let plan = todo.plan.as_ref().unwrap();
+    assert_eq!(plan.title.as_deref(), Some("I will look at the folder"));
+    assert_eq!(plan.items.len(), 2);
+    assert_eq!(
+        (shell.text.as_deref(), shell.about.as_deref(), &shell.plan),
+        (Some("pwd"), Some("Find out where we are"), &None)
+    );
+    let ended = sent.iter().any(|event| {
+        matches!(event, FromWaja::Step(step) if step.state == StepState::Ok && (step.about.is_some() || step.plan.is_some()))
+    });
+    assert!(!ended, "it is told once");
+}
+
+/// A model may do all its work in scripts. It tells of that as well, and a script that says nothing runs.
+#[test]
+fn a_script_can_say_what_it_is_for_and_tell_how_the_work_goes() {
+    let t = wired(vec![
+        chat_tool_calls(&[(
+            "a",
+            "execute",
+            r#"{"code":"return 1","description":"Count to one","progress":"I count first."}"#,
+        )]),
+        chat_tool_calls(&[("b", "execute", r#"{"code":"return 2"}"#)]),
+        chat_text("finished"),
+    ]);
+    front(&t, async |wire| wire.turn("count").await);
+    let told: Vec<_> = t
+        .app
+        .state::<Wire>()
+        .sent()
+        .into_iter()
+        .filter_map(|event| match event {
+            FromWaja::Assistant { text } => Some(text),
+            FromWaja::Step(step) if step.state == StepState::Running => Some(format!("{:?}", step.about)),
+            FromWaja::Step(step) => Some(format!("{:?}", step.state)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            "I count first.",
+            r#"Some("Count to one")"#,
+            "Ok",
+            "None",
+            "Ok",
+            "finished"
+        ]
+    );
+}
+
+#[test]
+fn a_plan_without_a_name_is_still_taken() {
+    let t = wired(vec![
+        chat_tool_calls(&[("a", "todo", r#"{"items":[{"text":"look","status":"pending"}]}"#)]),
+        chat_text("finished"),
+    ]);
+    front(&t, async |wire| wire.turn("look").await);
+    let sent = t.app.state::<Wire>().sent();
+    let ended = steps(&sent).pop().unwrap();
+    assert_eq!(ended.state, StepState::Ok, "{:?}", ended.output);
+    assert!(ended.output.unwrap().starts_with("0 of 1 done"));
+}
+
+/// The plan is a card in the app. Whoever does not want it says so in the config.
+#[test]
+fn a_front_end_has_the_plan_unless_the_config_turns_it_off() {
+    for (config, on) in [(None, true), (Some(true), true), (Some(false), false)] {
+        let t = wired(vec![chat_text("done")]);
+        if let Some(set) = config {
+            let config = json!({ "todo": set }).as_object().unwrap().clone();
+            waja_core::config::save(&t.app, config, false).unwrap();
+        }
+        front(&t, async |wire| wire.turn("hello").await);
+        let body = t.model.requests()[0].body.clone().unwrap();
+        let tools = body["tools"].as_array().unwrap();
+        let todo = tools.iter().find(|tool| tool["function"]["name"] == "todo");
+        assert_eq!(todo.is_some(), on, "{config:?}");
+        if let Some(todo) = todo {
+            assert_eq!(todo["function"]["parameters"]["required"], json!(["title", "items"]));
+        }
+    }
+}
+
 #[test]
 fn public_updates_follow_the_current_request_without_copying_it_into_the_schema() {
     let prompts = [
@@ -865,7 +981,7 @@ fn public_updates_follow_the_current_request_without_copying_it_into_the_schema(
             .unwrap();
         assert_eq!(
             tool["function"]["parameters"]["required"],
-            json!(["command", "progress"])
+            json!(["command", "description", "progress"])
         );
         assert!(description.contains("requested language"), "{description}");
         assert!(description.contains("filenames"), "{description}");
@@ -1081,6 +1197,7 @@ fn stop_is_heard_while_another_command_is_answered() {
 #[test]
 fn the_examples_are_what_this_program_sends() {
     let t = start_with(&TABLE, &[], Vec::new(), json!({}), None);
+    tools::offer_todo(&t.app, true); // as in the chat of a front end
     let tools: Vec<String> = tools::schemas(&t.app)
         .unwrap()
         .iter()

@@ -251,6 +251,12 @@ impl Shell {
             })
     }
 
+    /// Whether what a turn did to files can be taken back now, or done again.
+    pub fn can_undo(&self, slot: Slot) -> bool {
+        let free = |chat: &Chat| chat.can_undo() && !self.calls.holds(chat);
+        self.writable(slot) && !self.is_unsure() && self.chat(slot).is_some_and(free)
+    }
+
     /// Whether a message can be sent to the chat.
     pub fn writable(&self, slot: Slot) -> bool {
         self.chat(slot).is_some() && self.closed(slot).is_none()
@@ -507,10 +513,7 @@ impl Shell {
         let mut asks = vec![];
         let unsure = self.is_unsure();
         for chat in &mut self.chats {
-            // a program would be in the way of the name, and might still find the trust
-            let naming = chat.id.as_ref().is_some_and(|id| self.calls.names(id));
-            let moving = chat.id.as_deref().is_some_and(|id| self.calls.moves(id));
-            let held = moving || (naming && !chat.has_program()) || self.calls.distrusts(chat) || unsure;
+            let held = self.calls.holds(chat) || unsure;
             if chat.settle(held, &mut way) {
                 asks.push(chat.slot);
             }
@@ -659,6 +662,13 @@ impl Shell {
                     if let Some(chat) = self.writable_mut(slot) {
                         chat.compact(window, way);
                     }
+                }
+            }
+            Action::Undo { slot, turn } => {
+                if self.can_undo(slot)
+                    && let Some(chat) = self.chat_mut(slot)
+                {
+                    chat.undo(turn, way);
                 }
             }
             Action::GoOn { slot } => {

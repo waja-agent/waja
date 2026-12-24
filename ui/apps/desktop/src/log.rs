@@ -117,6 +117,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::SetModel { .. } => "set model",
         Action::SetFolder { .. } => "set folder",
         Action::Compact { .. } => "compact context",
+        Action::Undo { .. } => "undo or redo changes",
         Action::SetCompactAt(_) => "set auto compaction",
         Action::SetLanguage(_) => "set language",
         Action::SetPermission(_) | Action::ConfirmFullAccess { .. } => "set permissions",

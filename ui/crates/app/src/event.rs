@@ -65,6 +65,11 @@ pub enum Action {
     Compact {
         slot: Slot,
     },
+    /// Takes back what a turn of `waja` did to files, or does it again.
+    Undo {
+        slot: Slot,
+        turn: String,
+    },
     LoadModels,
     CopyText(String),
     /// An explicit edit to the mode or local attachments of one window draft.

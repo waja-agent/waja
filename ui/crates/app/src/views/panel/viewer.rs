@@ -12,13 +12,15 @@ use rune_kit::diff::{self, FileDiff};
 
 use super::{Screen, Tab};
 use crate::card;
+use crate::chat::Slot;
 use crate::look::Ground;
 use crate::views::image_preview::picture;
 use crate::views::parts::{self, Kind, icons, lines, small, strong};
 use crate::views::talk;
+use crate::words;
 
 /// The pane that the lines scroll in.
-const VIEW: &str = "file-view";
+pub(in crate::views) const VIEW: &str = "file-view";
 
 /// Why the text of a file is not shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +53,8 @@ enum State {
     /// The text as a file of which every line came. `None` if there is none in it.
     Text(Option<Arc<[FileDiff]>>),
     Fails(Unread),
+    /// What a turn did to files, by its chat and the number of its first change.
+    Turn(Slot, u64),
 }
 
 impl Screen {
@@ -93,6 +97,11 @@ impl Screen {
     fn shows(&mut self, path: String, line: Option<u32>, state: State) {
         self.studio.open = Some(Open { path, line, state });
         self.select_panel(Tab::Files);
+    }
+
+    /// Shows what a turn did to files.
+    pub(in crate::views) fn shows_turn(&mut self, slot: Slot, first: u64) {
+        self.shows(String::new(), None, State::Turn(slot, first));
     }
 
     /// Shows this text as that of a file.
@@ -144,6 +153,12 @@ pub(super) fn view(s: &Screen, on: &Ground, open: &Open) -> El {
     let lang = on.lang;
     let path = open.path.clone();
     let shown = parts::honest(&card::tilde(&open.path, &s.home));
+    let is_turn = matches!(open.state, State::Turn(..));
+    let title = if is_turn {
+        lang.text(words::CHANGES).to_string()
+    } else {
+        parts::honest(name(&open.path))
+    };
     let back = parts::button(on, Kind::Plain, lang.text("กลับไปที่รายการไฟล์"))
         .ghost()
         .small()
@@ -171,16 +186,20 @@ pub(super) fn view(s: &Screen, on: &Ground, open: &Open) -> El {
             col()
                 .grow(1.)
                 .w(0.)
-                .child(strong(parts::honest(name(&open.path)), on.ink).truncate().w_full())
-                .child(
+                .child(strong(title, on.ink).truncate().w_full())
+                .children((!is_turn).then(|| {
                     small(&shown, on.mute)
                         .truncate_head()
                         .w_full()
-                        .help_when_truncated(parts::loose(&shown)),
-                ),
+                        .help_when_truncated(parts::loose(&shown))
+                })),
         )
-        .children((!matches!(open.state, State::Which(_))).then_some(reveal));
+        .children((!matches!(open.state, State::Which(_) | State::Turn(..))).then_some(reveal));
     let body = match &open.state {
+        State::Turn(slot, first) => match talk::changed::beside(s, on, *slot, *first) {
+            Some(files) => files,
+            None => note(on, lang.text(Unread::Gone.says())),
+        },
         State::Which(paths) => which(s, on, paths, open.line),
         State::Reads => note(on, lang.text("กำลังอ่านไฟล์…")),
         State::Fails(why) => note(on, lang.text(why.says())),

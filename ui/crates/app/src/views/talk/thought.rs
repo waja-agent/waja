@@ -6,7 +6,9 @@
 use rune::{El, col, memo, row};
 
 use super::activity::arrow;
-use super::{Chat, Ground, Item, Screen, inside, look, parts, said, shallow, shimmer, thread, written};
+use super::{
+    Chat, Ground, Item, Screen, inside, look, parts, said, shallow, shimmer, thread, turns, worked_for, written,
+};
 use crate::words;
 
 /// From so many seconds on the line tells how long it took, also while it is folded.
@@ -39,7 +41,8 @@ fn heading(thought: &str) -> Option<String> {
 
 /// How a thought is drawn: in which open group of steps it stands (`inner`), if in one, how `wide` the
 /// conversation is, how `deep` lists may lie in it, whether no pointer can rest on anything (`touch`),
-/// and whether nothing may move (`still`).
+/// whether nothing may move (`still`), and whether the line is the last one, which tells what goes on
+/// (`now`), with how many seconds the turn has taken.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct How {
     pub inner: Option<u64>,
@@ -47,6 +50,7 @@ pub(super) struct How {
     pub deep: usize,
     pub touch: bool,
     pub still: bool,
+    pub now: Option<Option<u64>>,
 }
 
 pub(super) fn thought(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: usize, how: How) -> Option<El> {
@@ -63,7 +67,7 @@ pub(super) fn thought(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: us
         text,
         (live, open, native, id),
         took.map(f64::to_bits),
-        (how.inner, how.touch, how.still, how.wide.to_bits(), how.deep),
+        (how.inner, how.touch, how.still, how.wide.to_bits(), how.deep, how.now),
         ([on.ink, on.mute], lang, rune::text::font_epoch()),
     );
     let line = memo(key.to_string(), version, || {
@@ -101,9 +105,11 @@ pub(super) fn thought(s: &Screen, on: &Ground, key: &str, chat: &Chat, index: us
                     s.open_steps.insert(id);
                 }
             })
+            .children(how.now.map(|_| turns(on).mr(8.)))
             .child(word)
             .children(about.map(|about| about.ml(BESIDE)))
             .children(took.map(|took| took.ml(BESIDE)))
+            .children(how.now.flatten().map(|worked| worked_for(on, worked).ml(8.)))
             .child(arrow(on, open, how.touch).ml(BESIDE));
         let body = open.then(|| said(written(&shallow(text, how.deep), live, native), &on.thought()));
         if let Some(group) = how.inner {

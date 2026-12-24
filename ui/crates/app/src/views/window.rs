@@ -112,6 +112,10 @@ pub struct Screen {
     pub(super) open_steps: BTreeSet<(Slot, u64)>,
     /// The files whose changes are shown, each by its path and the first step of its card.
     pub(super) open_files: BTreeSet<(Slot, u64, String)>,
+    /// The same beside the chat, where the changes of a whole turn are shown.
+    pub(super) beside_files: BTreeSet<(Slot, u64, String)>,
+    /// The turns of which all changed files are named, each by the first step that changed one.
+    pub(super) all_changed: BTreeSet<(Slot, u64)>,
     /// The long messages of the user that are shown to their end.
     pub(super) open_prompts: BTreeSet<(Slot, u64)>,
     /// Whether the row of the shown chat can be seen in the list.
@@ -135,6 +139,9 @@ pub struct Screen {
     told: Option<String>,
     /// Why something that the window did itself did not work.
     pub(super) note: Option<String>,
+    /// How many seconds the turn of the shown chat has taken. `None` while none runs, and where there is
+    /// no clock.
+    pub(super) worked: Option<u64>,
 }
 
 /// The program around the screens. What happens goes to it; it tells the shell, and does what the
@@ -348,6 +355,11 @@ pub const SCENES: &[Scene] = &[
     ("window-file", scenes::file),
     ("window-thinks", scenes::thinks),
     ("window-progress", |s| scenes::timeline(s, false, true)),
+    ("window-plan", scenes::plan),
+    ("window-plan-360", scenes::plan),
+    ("window-changed", scenes::changed),
+    ("window-changed-360", scenes::changed),
+    ("window-changes", scenes::changes),
     ("window-recap", |s| scenes::timeline(s, true, false)),
     ("window-choices", scenes::choices),
     ("window-questions", scenes::questions),
@@ -460,6 +472,8 @@ impl Screen {
             unfolded: BTreeSet::new(),
             open_steps: BTreeSet::new(),
             open_files: BTreeSet::new(),
+            beside_files: BTreeSet::new(),
+            all_changed: BTreeSet::new(),
             open_prompts: BTreeSet::new(),
             row_is_seen: false,
             lists: false,
@@ -474,6 +488,7 @@ impl Screen {
             view: Live::new([0.0; 4]),
             told: None,
             note: None,
+            worked: None,
         }
     }
 
@@ -613,6 +628,8 @@ impl Screen {
         });
         self.open_steps.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.open_files.retain(|(slot, ..)| shell.chat(*slot).is_some());
+        self.beside_files.retain(|(slot, ..)| shell.chat(*slot).is_some());
+        self.all_changed.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.open_prompts.retain(|(slot, _)| shell.chat(*slot).is_some());
         self.unfolded.retain(|(slot, _)| shell.chat(*slot).is_some());
         if let Some((slot, news, failed)) = from
@@ -707,6 +724,23 @@ impl Screen {
     /// Whether a press on such a button is meant for it.
     pub(super) fn is_meant(&self, key: &str, tx: &Tx) -> bool {
         self.still.is_meant(key, tx.clock(), tx)
+    }
+
+    /// Counts how long the turn of the shown chat takes, and comes back with the next second. Nothing is
+    /// counted while the user is waited for. Whether the time is another one than before.
+    fn count(&mut self, tx: &mut Tx) -> bool {
+        let time = self.host.as_ref().and_then(|host| host.visible_time());
+        let chat = self.shell.shown().and_then(|slot| self.shell.chat(slot));
+        let since = match chat.filter(|chat| !crate::card::waits(chat)).map(|chat| &chat.work) {
+            Some(crate::chat::Work::Busy { since, .. }) => Some(*since),
+            _ => None,
+        };
+        let worked = time.zip(since).map(|(now, since)| (now - since).clamp(0.0, 1e9));
+        if let Some(worked) = worked {
+            tx.wake_at(tx.clock() + 1.0 - worked.fract());
+        }
+        let worked = worked.map(|worked| worked as u64).filter(|worked| *worked > 0);
+        std::mem::replace(&mut self.worked, worked) != worked
     }
 
     /// Looks where the buttons are.
@@ -990,7 +1024,8 @@ pub fn poll(s: &mut Screen, now: f64, tx: &mut Tx) -> bool {
     s.request_follow_up();
     s.request_titles();
     let zoom = s.image_preview.is_some() && s.image_zoom.poll(now, tx);
-    s.poll_updates(tx) || changed || zoom
+    let counts = s.count(tx);
+    s.poll_updates(tx) || changed || zoom || counts
 }
 
 /// The keys that nothing in the window has taken.

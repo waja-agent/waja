@@ -43,6 +43,9 @@ waja {
     PARTIAL "partial" r#"<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/>"#;
     SKIPPED "skipped" r#"<path d="M5 5l10 7-10 7zM19 5v14"/>"#;
     BLOCKED "blocked" r#"<path d="M12 2l8 3v6q0 7-8 11Q4 18 4 11V5zM9 11h6"/>"#;
+    /// How far a step of a plan is.
+    PLAN_PENDING "plan-pending" r#"<circle cx="12" cy="12" r="9" stroke-dasharray="3.6 3.47"/>"#;
+    PLAN_CANCELLED "plan-cancelled" r#"<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>"#;
     /// From the island to the window.
     RESTORE "restore" r#"<path d="M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7"/>"#;
     RUN "run" r#"<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 8 3 3-3 3m6 1h4"/>"#;

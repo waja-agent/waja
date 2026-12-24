@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::{Object, Sample, StepState, field, parse, some_text, text};
+use crate::{Object, Plan, Sample, StepState, field, parse, some_text, text};
 
 /// One answer of `waja query` or of a command that changes something.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +42,9 @@ pub struct Transcript {
     pub title: String,
     pub cwd: String,
     pub items: Vec<Item>,
+    /// The turns whose changes of files were taken back, each with what `revert <id>` needs to do them
+    /// again.
+    pub undone: std::collections::BTreeMap<String, String>,
 }
 
 /// One piece of a transcript; on the wire an object with one key.
@@ -75,6 +78,12 @@ pub enum Item {
         calls: Vec<Call>,
         /// What it did to files, as a patch. It is empty when nothing is known of that.
         diff: String,
+        /// Which turn changed files with it. It is empty when none is known.
+        turn: String,
+        /// What the call was for, in the words of the model.
+        about: Option<String>,
+        /// The plan that a call of `todo` gave.
+        plan: Option<Plan>,
     },
 }
 
@@ -89,6 +98,8 @@ pub struct Call {
     pub again: bool,
     /// What it did to files, as a patch. It is empty when nothing is known of that.
     pub diff: String,
+    /// Which turn changed files with it. It is empty when none is known.
+    pub turn: String,
 }
 
 impl Call {
@@ -102,6 +113,7 @@ impl Call {
             state: kept_state(o),
             again: o.get("again").and_then(Value::as_bool) == Some(true),
             diff: some_text(kind, o, "diff")?.unwrap_or_default(),
+            turn: some_text(kind, o, "turn")?.unwrap_or_default(),
         })
     }
 
@@ -112,6 +124,9 @@ impl Call {
         }
         if !self.diff.is_empty() {
             body["diff"] = self.diff.as_str().into();
+        }
+        if !self.turn.is_empty() {
+            body["turn"] = self.turn.as_str().into();
         }
         body
     }
@@ -253,6 +268,9 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
                 None => vec![],
             },
             diff: some_text(kind, o, "diff")?.unwrap_or_default(),
+            turn: some_text(kind, o, "turn")?.unwrap_or_default(),
+            about: some_text(kind, o, "about")?,
+            plan: o.get("plan").map(|plan| Plan::read(kind, plan)).transpose()?,
         },
     }))
 }
@@ -268,6 +286,13 @@ fn transcript(o: &Object) -> Result<Transcript, String> {
         title: text(kind, o, "title")?,
         cwd: text(kind, o, "cwd")?,
         items,
+        undone: match o.get("undone") {
+            Some(undone) => object(kind, undone)?
+                .iter()
+                .filter_map(|(turn, id)| Some((turn.clone(), id.as_str()?.to_string())))
+                .collect(),
+            None => Default::default(),
+        },
     })
 }
 
@@ -394,10 +419,22 @@ fn item_value(item: &Item) -> Value {
             state,
             calls,
             diff,
+            turn,
+            about,
+            plan,
         } => {
             let mut body = kept_step(tool, text, output, *state);
             if !diff.is_empty() {
                 body["diff"] = diff.as_str().into();
+            }
+            if !turn.is_empty() {
+                body["turn"] = turn.as_str().into();
+            }
+            if let Some(about) = about {
+                body["about"] = about.as_str().into();
+            }
+            if let Some(plan) = plan {
+                body["plan"] = plan.value();
             }
             if !calls.is_empty() {
                 body["calls"] = calls.iter().map(Call::value).collect::<Vec<_>>().into();
@@ -427,15 +464,18 @@ pub fn encode_query(answer: &Query) -> String {
                 .collect::<Vec<_>>()
                 .into(),
         ),
-        Query::Chat(t) => (
-            "chat",
-            row(&[
+        Query::Chat(t) => {
+            let mut chat = row(&[
                 ("id", t.id.as_str().into()),
                 ("title", t.title.as_str().into()),
                 ("cwd", t.cwd.as_str().into()),
                 ("items", t.items.iter().map(item_value).collect::<Vec<_>>().into()),
-            ]),
-        ),
+            ]);
+            if !t.undone.is_empty() {
+                chat["undone"] = serde_json::json!(t.undone);
+            }
+            ("chat", chat)
+        }
         Query::Models(ids, windows) => {
             if !windows.is_empty() {
                 return serde_json::json!({"models":ids,"windows":windows}).to_string();

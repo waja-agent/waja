@@ -305,6 +305,7 @@ impl World {
                             title: format!("The {id}"),
                             cwd: FOLDER.into(),
                             items: items.iter().map(item).collect(),
+                            undone: Default::default(),
                         })
                     }
                     None if what == "chats" => {
@@ -486,7 +487,12 @@ impl World {
             11..=12 => self.act(Action::Show { slot }),
             13..=16 => self.answer_a_question(),
             17 => self.act(Action::Stop { slot }),
-            18..=19 => self.act(Action::GoOn { slot }),
+            18 => self.act(Action::GoOn { slot }),
+            19 => {
+                // also of a turn that changed nothing
+                let turn = "0123456789abcdef01234567".into();
+                self.act(Action::Undo { slot, turn });
+            }
             20 => {
                 let lost = self.d.shell.chats().iter().fold(vec![], |mut all, chat| {
                     all.extend(chat.items.iter().filter_map(|item| match item {
@@ -750,6 +756,7 @@ impl World {
                     let output = match line.as_str() {
                         "terminals" if program.runs => SERVER,
                         "terminals" => NOTHING,
+                        _ if line.starts_with("revert") => "Updated a\nSnapshot 89abcdef0123456789abcdef",
                         _ => "",
                     };
                     let code = i32::from(line == "stop" && !stops);
@@ -823,6 +830,9 @@ impl Program {
                 parent: None,
                 again: false,
                 diff: None,
+                turn: None,
+                about: None,
+                plan: None,
             }));
         }
     }
@@ -895,6 +905,9 @@ impl Program {
                     parent: None,
                     again: false,
                     diff: None,
+                    turn: None,
+                    about: None,
+                    plan: None,
                 }));
             }
             _ => {

@@ -137,6 +137,9 @@ fn unknown_fields_kinds_and_values_are_passed_over() {
             parent: None,
             again: false,
             diff: None,
+            turn: None,
+            about: None,
+            plan: None,
         }))
     );
     assert!(decode_to(r#"{"hologram":{}}"#).is_err());
@@ -224,6 +227,9 @@ fn none_is_not_written_and_empty_hints_are_not_written() {
         parent: None,
         again: false,
         diff: None,
+        turn: None,
+        about: None,
+        plan: None,
     });
     assert_eq!(encode_from(&step), r#"{"step":{"id":1,"state":"running"}}"#);
     let message = ToWaja::Message {
@@ -276,6 +282,7 @@ fn what_a_script_called_is_told_with_the_script() {
         state: StepState::Ok,
         again: false,
         diff: String::new(),
+        turn: String::new(),
     };
     let same = call.replace("\"state\"", "\"again\":true,\"state\"");
     let again = Call {
@@ -290,21 +297,25 @@ fn what_a_script_called_is_told_with_the_script() {
 fn what_a_step_did_to_files_is_told_with_it() {
     let patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
     let told = json!(patch).to_string();
-    let ended = format!(r#"{{"step":{{"id":2,"state":"ok","output":"Updated x","diff":{told}}}}}"#);
+    let ended = format!(r#"{{"step":{{"id":2,"state":"ok","output":"Updated x","diff":{told},"turn":"0a1b"}}}}"#);
     let Ok(FromWaja::Step(step)) = decode_from(&ended) else {
         panic!("{ended}")
     };
-    assert_eq!(step.diff.as_deref(), Some(patch));
+    assert_eq!(
+        (step.diff.as_deref(), step.turn.as_deref()),
+        (Some(patch), Some("0a1b"))
+    );
     assert_eq!(encode_from(&FromWaja::Step(step)), ended);
-    let edit = format!(r#"{{"tool":"edit","text":"edit x","output":"Updated x","diff":{told}}}"#);
+    let edit = format!(r#"{{"tool":"edit","text":"edit x","output":"Updated x","diff":{told},"turn":"0a1b"}}"#);
     let script = format!(r#"{{"tool":"execute","text":"execute","output":"","calls":[{edit}]}}"#);
-    let line =
-        format!(r#"{{"chat":{{"id":"a","title":"t","cwd":"/","items":[{{"step":{edit}}},{{"step":{script}}}]}}}}"#);
+    let items = format!(r#"[{{"step":{edit}}},{{"step":{script}}}]"#);
+    let line = format!(r#"{{"chat":{{"id":"a","title":"t","cwd":"/","items":{items},"undone":{{"0a1b":"2c3d"}}}}}}"#);
     let Ok(Query::Chat(transcript)) = decode_query(&line) else {
         panic!("{line}")
     };
     match transcript.items.as_slice() {
-        [Item::Step { diff, .. }, Item::Step { diff: none, calls, .. }] => {
+        [Item::Step { diff, turn, .. }, Item::Step { diff: none, calls, .. }] => {
+            assert_eq!((turn.as_str(), calls[0].turn.as_str()), ("0a1b", "0a1b"));
             assert_eq!(
                 (diff.as_str(), none.as_str(), calls[0].diff.as_str()),
                 (patch, "", patch)
@@ -312,7 +323,39 @@ fn what_a_step_did_to_files_is_told_with_it() {
         }
         other => panic!("{other:?}"),
     }
+    assert_eq!(transcript.undone.get("0a1b").map(String::as_str), Some("2c3d"));
     assert_eq!(encode_query(&Query::Chat(transcript)), line);
+}
+
+#[test]
+fn a_step_tells_what_it_is_for_and_the_plan_that_it_gives() {
+    let begun = r#"{"step":{"id":3,"state":"running","tool":"todo","text":"todo 1/2 b","about":"Plan it","plan":{"title":"Both","items":[{"text":"a","status":"completed"},{"text":"b","status":"in_progress"},{"text":"c","status":"later"}]}}}"#;
+    let Ok(FromWaja::Step(step)) = decode_from(begun) else {
+        panic!("{begun}")
+    };
+    assert_eq!(step.about.as_deref(), Some("Plan it"));
+    let plan = step.plan.clone().unwrap();
+    let states: Vec<_> = plan
+        .items
+        .iter()
+        .map(|item| (item.text.as_str(), item.status))
+        .collect();
+    assert_eq!(plan.title.as_deref(), Some("Both"));
+    assert_eq!(
+        states,
+        [
+            ("a", PlanStatus::Completed),
+            ("b", PlanStatus::InProgress),
+            ("c", PlanStatus::Pending), // a word of a later version
+        ]
+    );
+    assert_eq!(encode_from(&FromWaja::Step(step)), begun.replace("later", "pending"));
+    for bad in [r#"[]"#, r#"{}"#, r#"{"items":[1]}"#, r#"{"items":[{"text":"a"}]}"#] {
+        let line = format!(r#"{{"step":{{"id":3,"state":"running","plan":{bad}}}}}"#);
+        assert!(decode_from(&line).unwrap_err().contains("step"), "{line}");
+    }
+    let cleared = decode_from(r#"{"step":{"id":3,"state":"running","plan":{"items":[]}}}"#);
+    assert!(matches!(cleared, Ok(FromWaja::Step(step)) if step.plan.as_deref() == Some(&Plan::default())));
 }
 
 #[test]
@@ -336,7 +379,10 @@ fn an_answer_is_read_into_its_types() {
                     text: "ls".into(),
                     output: String::new(),
                     calls: vec![],
-                    diff: String::new()
+                    diff: String::new(),
+                    turn: String::new(),
+                    about: None,
+                    plan: None,
                 },
                 Item::Assistant {
                     text: "ok".into(),
@@ -344,6 +390,7 @@ fn an_answer_is_read_into_its_types() {
                     worked_ms: None
                 },
             ],
+            undone: Default::default(),
         }))
     );
     assert_eq!(

@@ -52,6 +52,12 @@ pub enum Item {
         again: bool,
         /// What it did to files, one after the other, once it has ended and if that is known.
         changes: Arc<[FileDiff]>,
+        /// Which turn of `waja` it changed files in, also where what it did to them is not told.
+        turn: Option<String>,
+        /// What it is for, in the words of the model. The command itself is the text.
+        about: Option<String>,
+        /// The plan that it gave, if it is a call of `todo`.
+        plan: Option<protocol::Plan>,
     },
 }
 
@@ -84,6 +90,9 @@ pub struct Items {
     pub(crate) live: Vec<protocol::Sample>,
     /// The number of the script, by the number of the step that it called.
     scripts: BTreeMap<u64, u64>,
+    /// The turns of `waja` whose changes of files were taken back, each with the snapshot that does them
+    /// again.
+    pub(crate) undone: BTreeMap<String, String>,
 }
 #[derive(Debug, Default)]
 pub(crate) struct Measurements {
@@ -374,6 +383,9 @@ impl Items {
                     // without its script, nothing tells which call it repeats
                     again: step.again && script.is_some(),
                     changes: Arc::default(),
+                    turn: None,
+                    about: step.about,
+                    plan: step.plan.map(|plan| *plan),
                 });
                 return true;
             }
@@ -384,6 +396,7 @@ impl Items {
                     took,
                     output,
                     changes,
+                    turn,
                     ..
                 }),
             ) => {
@@ -391,22 +404,39 @@ impl Items {
                 *took = step.took;
                 *output = step.output.unwrap_or_default();
                 *changes = files(&step.diff.unwrap_or_default());
+                *turn = step.turn;
             }
             _ => {} // the end of nothing
         }
         false
     }
 
-    /// The text of the latest step that runs.
+    /// What a step is for, in the words of the model. A call of a script has those of the script.
+    pub(crate) fn purpose(&self, n: usize) -> Option<&str> {
+        fn about(item: &Item) -> Option<&str> {
+            match item {
+                Item::Step { about, .. } => about.as_deref(),
+                _ => None,
+            }
+        }
+        about(&self.all[n]).or_else(|| self.script(n).and_then(about))
+    }
+
+    /// What the latest step that runs is for, or its text when the model did not say.
     pub(crate) fn running(&self) -> Option<&str> {
-        self.all.iter().rev().find_map(|item| match item {
+        self.all.iter().enumerate().rev().find_map(|(n, item)| match item {
             Item::Step {
                 text,
                 state: StepState::Running,
                 ..
-            } => Some(text.as_str()),
+            } => Some(self.purpose(n).unwrap_or(text)),
             _ => None,
         })
+    }
+
+    /// Where the turn begins that goes on now, or the next one.
+    pub(crate) fn turn(&self) -> usize {
+        self.numbers.partition_point(|number| *number < self.start)
     }
 
     /// Only an acknowledged interruption can stop unfinished steps. A lost
@@ -624,15 +654,26 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             output,
             state,
             diff,
+            turn,
+            about: purpose,
+            plan: given,
             ..
-        } => kept_step(protocol::Call {
-            tool,
-            text,
-            output,
-            state,
-            again: false,
-            diff,
-        }),
+        } => {
+            let call = protocol::Call {
+                tool,
+                text,
+                output,
+                state,
+                again: false,
+                diff,
+                turn,
+            };
+            let mut step = kept_step(call);
+            if let Item::Step { about, plan, .. } = &mut step {
+                (*about, *plan) = (purpose, given);
+            }
+            step
+        }
     }
 }
 
@@ -647,6 +688,9 @@ fn kept_step(step: protocol::Call) -> Item {
         calls: 0,
         again: step.again,
         changes: files(&step.diff),
+        turn: Some(step.turn).filter(|turn| !turn.is_empty()),
+        about: None,
+        plan: None,
     }
 }
 

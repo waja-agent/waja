@@ -45,6 +45,7 @@ fn the_list_is_offered_only_when_it_is_turned_on() {
         (json!({}), false),
         (json!({"todo": true}), true),
         (json!({"todo": true, "code_mode": {"full": true}}), true),
+        (json!({"todo": false}), false),
     ] {
         let t = opened(vec![chat_text("ok"), chat_text("ok")], config);
         run(async {
@@ -56,6 +57,39 @@ fn the_list_is_offered_only_when_it_is_turned_on() {
             assert!(!offered(&t, 1));
         });
     }
+}
+
+#[test]
+fn a_front_end_offers_the_list_where_the_config_says_nothing() {
+    for (config, on) in [(json!({}), true), (json!({"todo": false}), false)] {
+        let t = opened(vec![chat_text("ok"), chat_text("ok")], config);
+        tools::offer_todo(&t.app, true);
+        run(async {
+            answer(&t.app, "hello").await;
+            assert_eq!(offered(&t, 0), on);
+            tools::offer_todo(&t.app, false);
+            answer(&t.app, "hello").await;
+            assert!(!offered(&t, 1));
+        });
+    }
+}
+
+#[test]
+fn a_purpose_is_one_short_line_and_only_of_the_tools_that_are_asked_for_it() {
+    let about = |tool: &str, says: &str| tools::about(tool, json!({ "description": says }).as_object().unwrap());
+    assert_eq!(
+        about("terminal", " Count\n the  lines "),
+        Some("Count the lines".into())
+    );
+    assert_eq!(about("terminal", &"ก".repeat(500)).unwrap().chars().count(), 160);
+    assert_eq!(about("terminal", " \n"), None);
+    assert_eq!(about("make_issue", "The text of the issue"), None);
+    let given = |args: Value| tools::plan("todo", args.as_object().unwrap());
+    assert!(
+        given(json!({"items":[{"text":"a","status":"later"}]})).is_none(),
+        "it is refused"
+    );
+    assert_eq!(given(json!({"items":[]})), Some(Default::default()), "it is cleared");
 }
 
 #[test]

@@ -118,6 +118,9 @@ pub struct Chat {
     /// The number of the command that asks what runs there, and since when, while a question to the user
     /// waits for it.
     look: Option<(u64, f64)>,
+    /// The number of the command that takes back what a turn of `waja` did to files, or does it again, and
+    /// that turn.
+    undoes: Option<(u64, String)>,
     /// The messages of the user that the program was not given yet, and `continue`, in their order.
     waiting: Vec<Pending>,
     past: Past,
@@ -218,6 +221,7 @@ impl Chat {
             access: None,
             left: false,
             look: None,
+            undoes: None,
             waiting: vec![],
             past: Past::new(true),
             gone: 0,
@@ -243,7 +247,13 @@ impl Chat {
 
     /// Whether nothing is done in its program, and nothing is expected of it.
     pub(crate) fn rests(&self) -> bool {
-        self.work == Work::Idle && !self.program.has_mail() && self.asks.is_empty() && !self.program.is_naming()
+        let ordered = self.program.has_mail() || self.program.is_naming() || self.undoes.is_some();
+        self.work == Work::Idle && !ordered && self.asks.is_empty()
+    }
+
+    /// Whether what a turn did to files can be taken back now. While the model works its files are its own.
+    pub fn can_undo(&self) -> bool {
+        self.rests() && !self.works() && !self.holds() && self.trouble != Some(Trouble::OpenElsewhere)
     }
 
     /// Whether its program has the settings from before the last change. It keeps them while it
@@ -528,6 +538,30 @@ impl Chat {
         );
     }
 
+    /// Takes back all that a turn of `waja` did to files, or does it again if it was taken back.
+    pub(crate) fn undo(&mut self, turn: String, way: &mut Way) {
+        let line = match self.items.undone.get(&turn) {
+            Some(snapshot) => format!("revert {snapshot}"),
+            None => format!("revert turn {turn}"),
+        };
+        let id = way.number();
+        self.undoes = Some((id, turn));
+        (self.used, self.note) = (way.now, None);
+        self.send(ToWaja::Command { id, line }, permission(way), way);
+    }
+
+    /// What became of it. A failure changed nothing.
+    fn undid(&mut self, turn: String, output: &str, code: i32) {
+        let snapshot = output.rsplit_once("Snapshot ").map(|(_, id)| id.trim());
+        match snapshot.filter(|_| code == 0) {
+            Some(_) if self.items.undone.remove(&turn).is_some() => {}
+            Some(id) => {
+                self.items.undone.insert(turn, id.to_string());
+            }
+            None => self.note = Some(output.strip_prefix("Error: ").unwrap_or(output).to_string()),
+        }
+    }
+
     pub(crate) fn go_on(&mut self, way: &mut Way) {
         if self.id.is_some() && !self.works() {
             self.turns_to(way.now);
@@ -795,7 +829,7 @@ impl Chat {
         let sent = self.program.has_mail();
         let ended = self.program.gone()?;
         self.browser = None;
-        (self.left, self.look) = (false, None);
+        (self.left, self.look, self.undoes) = (false, None, None);
         self.gone = way.next;
         self.items.mark(ended.unread, Sent::Lost);
         let worked = self.work != Work::Idle;
@@ -1093,6 +1127,10 @@ impl Chat {
     /// What became of a command. True when the chat has another name now.
     fn replied(&mut self, number: u64, output: &str, code: i32, way: &mut Way) -> bool {
         let nothing = code == 0 && output == NOTHING_RUNS;
+        if let Some((_, turn)) = self.undoes.take_if(|(id, _)| *id == number) {
+            self.undid(turn, output, code);
+            return false;
+        }
         let looked = self.look.take_if(|(look, _)| *look == number).is_some();
         let replied = self.program.replied(number);
         if code == 0 && (looked || matches!(replied, Replied::Terminals | Replied::MayGo)) {
@@ -1120,6 +1158,10 @@ impl Chat {
     }
 
     fn refused(&mut self, number: Option<u64>, why: String) {
+        if self.undoes.take_if(|(id, _)| Some(*id) == number).is_some() {
+            self.note = Some(why);
+            return;
+        }
         if let Some(q) = &mut self.choice
             && q.sent
             && Some(q.wire) == number
@@ -1179,6 +1221,7 @@ impl Chat {
             });
             let waiting: Vec<u64> = waiting.collect();
             self.items.replace(told.items, &waiting, way);
+            self.items.undone = told.undone;
         }
         self.named(told.title, told.cwd);
     }

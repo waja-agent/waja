@@ -5,7 +5,7 @@
 //!
 //! Adapted from the scripts of opencode's desktop app (MIT, Copyright (c) 2026 Anomaly).
 
-use super::{Item, StepState, activity, label, question};
+use super::{Item, StepState, activity, label, plan, question};
 use crate::{chat::Items, language::Language};
 
 /// The name of the tool that runs a script.
@@ -29,9 +29,11 @@ fn went_wrong(state: StepState) -> bool {
 }
 
 /// Whether nothing of a step stands in the conversation: a script whose calls do, a call that its script
-/// or the call before it counts, or one by which a search is done.
+/// or the call before it counts, one by which a search is done, or one that gave a plan.
 pub(super) fn is_hidden(items: &Items, n: usize) -> bool {
     match &items[n] {
+        // the card of the plan tells it
+        item if plan::is_plan(item) => true,
         Item::Step { tool, state, calls, .. } if tool == TOOL => is_open(*calls) && !went_wrong(*state),
         // the user is asked, and another agent works, whoever called for it
         item if question::is_question(item) => false,

@@ -309,6 +309,7 @@ pub fn kept(id: &str, lines: &[&str]) -> String {
         title: format!("The {id}"),
         cwd: FOLDER.into(),
         items: lines.iter().map(piece).collect(),
+        undone: Default::default(),
     }))
 }
 

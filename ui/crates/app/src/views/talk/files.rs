@@ -11,6 +11,7 @@ use waja_protocol::StepState;
 
 use super::super::parts::{self, file_icons, icons};
 use super::{Chat, Ground, Item, Screen, diff, look, words};
+use crate::chat::Slot;
 use crate::language::Language;
 
 /// How high a row is.
@@ -29,8 +30,8 @@ pub(super) fn is_change(item: &Item) -> bool {
 type Change = (Arc<[FileDiff]>, usize);
 
 /// A file, and everything that the steps of a card did to it.
-struct File {
-    path: String,
+pub(super) struct File {
+    pub path: String,
     changes: Vec<Change>,
 }
 
@@ -49,20 +50,23 @@ impl File {
         !self.is_gone() && self.all().next().is_some_and(|first| first.status == FileStatus::Added)
     }
 
+    /// Whether it was not there before all of this, and is not there after it.
+    pub fn is_passing(&self) -> bool {
+        self.is_gone() && self.all().next().is_some_and(|first| first.status == FileStatus::Added)
+    }
+
     /// How many lines came, and how many went.
-    fn counts(&self) -> (usize, usize) {
+    pub fn counts(&self) -> (usize, usize) {
         self.all().fold((0, 0), |(came, went), change| {
             (came + change.additions(), went + change.deletions())
         })
     }
 }
 
-fn files(chat: &Chat, steps: &[usize]) -> Vec<File> {
+/// The files that these steps changed, in the order in which each was changed first.
+pub(super) fn of<'a>(steps: impl Iterator<Item = &'a Item>) -> Vec<File> {
     let mut files: Vec<File> = vec![];
-    let done = steps
-        .iter()
-        .flat_map(|n| std::iter::once(&chat.items[*n]).chain(chat.items.repeats(*n)));
-    for item in done.filter(|item| is_change(item)) {
+    for item in steps.filter(|item| is_change(item)) {
         let Item::Step { changes, .. } = item else { continue };
         for (n, change) in changes.iter().enumerate() {
             let change = (change.path(), (Arc::clone(changes), n));
@@ -80,11 +84,25 @@ fn files(chat: &Chat, steps: &[usize]) -> Vec<File> {
 
 pub(super) fn card(s: &Screen, on: &Ground, chat: &Chat, steps: &[usize]) -> Option<El> {
     let first = chat.items.number(*steps.first()?);
-    let files = files(chat, steps);
-    let last = files.len().checked_sub(1)?;
+    let done = steps
+        .iter()
+        .flat_map(|n| std::iter::once(&chat.items[*n]).chain(chat.items.repeats(*n)));
+    let files = of(done);
+    (!files.is_empty()).then(|| rows(s, on, chat.slot, files, first, false).py(APART))
+}
+
+/// What the head of a file is known by, in the conversation or `beside` it.
+pub(super) fn key(beside: bool, first: u64, path: &str) -> String {
+    let place = if beside { "beside" } else { "file" };
+    format!("{place}-{first}-{path}")
+}
+
+/// A row for each file, that opens to its lines. `first` is the number of the step that began it.
+pub(super) fn rows(s: &Screen, on: &Ground, slot: Slot, files: Vec<File>, first: u64, beside: bool) -> El {
+    let last = files.len().saturating_sub(1);
     let rows = files.into_iter().enumerate().map(|(n, file)| {
-        let id = (chat.slot, first, file.path.clone());
-        let open = s.open_files.contains(&id);
+        let id = (slot, first, file.path.clone());
+        let open = if beside { &s.beside_files } else { &s.open_files }.contains(&id);
         let place = Place {
             first: n == 0,
             last: n == last,
@@ -95,17 +113,18 @@ pub(super) fn card(s: &Screen, on: &Ground, chat: &Chat, steps: &[usize]) -> Opt
             (on.lang, on.kit.dark, [on.paper, on.ink, on.mute, on.good, on.bad]),
             rune::text::font_epoch(),
         );
-        let key = format!("changed-{first}-{n}");
+        let key_of_head = key(beside, first, &file.path);
+        let key = format!("changed-{key_of_head}");
         memo(key.clone(), version, || {
-            let key_of_head = format!("file-{first}-{n}");
             let head =
                 head(on, key_of_head.clone(), &file, open, place).on_press(move |s: &mut Screen, tx: &mut Tx| {
-                    let shuts = s.open_files.remove(&id);
+                    let open = if beside { &mut s.beside_files } else { &mut s.open_files };
+                    let shuts = open.remove(&id);
                     if !shuts {
-                        s.open_files.insert(id.clone());
+                        open.insert(id.clone());
                     }
                     // the row stays under the pointer, but at the end of the chat what opens is followed
-                    if shuts || !s.at_end {
+                    if beside || shuts || !s.at_end {
                         tx.keep_on_screen(key_of_head.clone());
                     }
                 });
@@ -120,7 +139,7 @@ pub(super) fn card(s: &Screen, on: &Ground, chat: &Chat, steps: &[usize]) -> Opt
             file_row.child(head.sticky_top(0.0)).child(body(on, &file, place.last))
         })
     });
-    Some(col().w_full().py(APART).children(rows))
+    col().w_full().children(rows)
 }
 
 /// Where a row stands in its card.
@@ -173,6 +192,11 @@ fn head(on: &Ground, key: String, file: &File, open: bool, place: Place) -> El {
         .corners([top, top, bottom, bottom])
         .child(info)
         .child(icon(&icons::GRABBER, 16.).color(on.ink).mr(-4.).a11y_hidden())
+}
+
+/// The same in words.
+pub(super) fn told(on: &Ground, file: &File) -> String {
+    change(on, file).0
 }
 
 /// What became of a file: that it is new or gone, or how many lines came and went. In words, and as it
