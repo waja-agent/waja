@@ -53,7 +53,16 @@ impl FileLock {
 
     /// `None` when another holder has the lock.
     pub fn try_exclusive(path: &Path) -> Result<Option<FileLock>> {
-        let file = open(path)?;
+        Self::try_file(open(path)?)
+    }
+
+    /// As [`FileLock::try_exclusive`], on a file or directory that another program may remove at any
+    /// moment: a missing one is an error (`NotFound`), and nothing is made in its place.
+    pub fn try_existing(path: &Path) -> Result<Option<FileLock>> {
+        Self::try_file(File::open(path)?)
+    }
+
+    fn try_file(file: File) -> Result<Option<FileLock>> {
         match flock(&file, FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => Ok(Some(FileLock { _file: file })),
             Err(Errno::WOULDBLOCK) => Ok(None),

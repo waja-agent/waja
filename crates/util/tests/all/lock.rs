@@ -1,4 +1,4 @@
-use waja_util::{FileLock, TempDir};
+use waja_util::{Error, FileLock, TempDir};
 
 #[test]
 fn second_exclusive_lock_is_refused_until_the_first_drops() {
@@ -19,6 +19,23 @@ fn a_directory_can_be_locked() {
     assert!(FileLock::try_exclusive(dir.path()).unwrap().is_none());
     drop(a);
     assert!(FileLock::exclusive(dir.path()).is_ok());
+}
+
+#[test]
+fn an_existing_directory_is_locked_and_a_missing_one_is_not_made() {
+    let dir = TempDir::new("waja-lock").unwrap();
+    let a = FileLock::try_existing(dir.path()).unwrap();
+    assert!(a.is_some());
+    assert!(FileLock::try_existing(dir.path()).unwrap().is_none());
+    drop(a);
+    assert!(FileLock::try_existing(dir.path()).unwrap().is_some());
+    let gone = dir.path().join("gone");
+    let refused = FileLock::try_existing(&gone).unwrap_err();
+    assert!(
+        matches!(&refused, Error::Io(e) if e.kind() == std::io::ErrorKind::NotFound),
+        "{refused}"
+    );
+    assert!(!gone.exists());
 }
 
 fn mode(path: &std::path::Path) -> u32 {
