@@ -358,6 +358,43 @@ fn an_interrupt_ends_the_whole_script_and_the_shell_lives_on() {
     });
 }
 
+/// A program that ends well when it is interrupted tells its shell nothing of that. The shell of a
+/// subshell, of a pipeline or of a substitution would go on with the next command, however long it ran.
+#[test]
+fn an_interrupt_ends_a_subshell_whose_program_ends_well() {
+    let home = TempDir::new("waja-pty-test").unwrap();
+    let here = std::fs::canonicalize(home.path()).unwrap();
+    // it starts nothing while it waits: a shell that waits for a program may not hear a Ctrl+C itself
+    let program = r#"sh -c 'trap "exit 0" INT; touch up; while :; do :; done'"#;
+    let scripts = [
+        format!("({program}; touch later; sleep 30); touch later"),
+        format!("(({program}; touch later); touch later; sleep 30); touch later"),
+        format!("for i in 1 2 3; do {program}; touch later; done | cat; touch later"),
+        format!("f() {{ {program}; touch later; }}; true | f; touch later"),
+        format!("x=$({program}; touch later; sleep 30); touch later"),
+    ];
+    block_on(async {
+        let shell = ready(&here).await;
+        run(&shell, "X=kept", RUN).await;
+        for script in &scripts {
+            shell.run(script).unwrap();
+            shell.set_busy();
+            until(|| here.join("up").exists(), "it runs").await;
+            for _ in 0..10 {
+                shell.absorb();
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            shell.interrupt().await.unwrap();
+            let ended = timeout(Duration::from_secs(10), follow(&shell, RUN, &Cancel::new())).await;
+            assert!(ended.is_ok(), "it goes on: {script}");
+            assert!(!here.join("later").exists(), "the next command ran: {script}");
+            assert_eq!(run(&shell, "echo $X", RUN).await.text, "kept", "{script}");
+            std::fs::remove_file(here.join("up")).unwrap();
+        }
+        shell.close();
+    });
+}
+
 #[test]
 fn an_interrupt_reaches_a_shell_inside_the_shell() {
     let home = TempDir::new("waja-pty-test").unwrap();

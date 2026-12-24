@@ -1,10 +1,11 @@
 use crate::clean::clean;
 use crate::folder::folder;
+use crate::process::{Process, members, process};
 use regex_lite::Regex;
 use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{Mode, OFlags};
 use rustix::io::{Errno, FdFlags};
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use rustix::pty::OpenptFlags;
 use rustix::termios::{LocalModes, OptionalActions, Winsize};
 use std::cell::{Cell, RefCell};
@@ -201,38 +202,18 @@ impl Shell {
         if !self.busy() || self.exited().is_some() {
             return Ok(());
         }
-        if self.in_front_for(YOUNG) {
-            return self.ctrl_c();
-        }
-        // The shell is between two commands, or has only just started a program, which puts itself in
-        // front of the terminal. A shell that gives up in the middle of this loses the terminal to the
-        // program, and ends. So the program is waited for; in a row of short ones the shell is held
-        // until what it has started last is there.
-        let began = Instant::now();
-        while !self.in_front_for(STEADY) && began.elapsed() < SETTLE {
+        let asked = Instant::now();
+        let old = self.in_front_for(YOUNG);
+        // The shell may be between two commands, or have only just started a program, which puts itself in
+        // front of the terminal. So the program is waited for.
+        while !self.in_front_for(STEADY) && asked.elapsed() < SETTLE {
             std::thread::sleep(STEP);
         }
-        if self.in_front_for(STEADY) {
-            self.ctrl_c()?;
-        } else {
-            // a shell around it is held first and let go last, or it would take it for a stopped job
-            self.signal(kill_process, Signal::STOP);
-            if self.asking() != self.pid {
-                self.held();
-            }
-            self.signal_inner(kill_process, Signal::STOP);
-            std::thread::sleep(SETTLE);
-            let sent = self.ctrl_c();
-            self.signal_inner(kill_process, Signal::CONT);
-            self.signal(kill_process, Signal::CONT);
-            sent?;
-        }
-        // A program that had not begun yet did not hear of it. Nor does the shell of a subshell stop when
-        // the program it waits for ends by itself at that moment: it goes on to the next one, which is
-        // in front as the same process group. So they are told again until all of it has stopped.
-        let began = Instant::now();
-        let mut told = began;
-        while self.busy() && self.exited().is_none() && began.elapsed() < GRACE {
+        self.stop(asked, old).await?;
+        // A program that had not begun yet did not hear of it, so what has only just begun is told again
+        // until all of it has stopped.
+        let mut told = Instant::now();
+        while !old && self.busy() && self.exited().is_none() && asked.elapsed() < GRACE {
             if self.in_front_for(YOUNG) && told.elapsed() >= AGAIN {
                 self.ctrl_c()?;
                 told = Instant::now();
@@ -243,14 +224,80 @@ impl Shell {
         Ok(())
     }
 
-    /// Waits until the shell has stopped. On a busy machine that takes a while after the signal, and
-    /// until then it still notices what happens to a shell inside it.
-    fn held(&self) {
-        let options = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-        let began = Instant::now();
-        while began.elapsed() < WATCH && matches!(waitid(WaitId::Pid(self.pid), options), Ok(None)) {
-            std::thread::sleep(STEP);
+    /// Ctrl+C for what is in front now, while the shells that would go on are held.
+    ///
+    /// That is the shell itself when no program is steadily in front: one that gives up while it starts a
+    /// program loses the terminal to it, and ends. In a row of short ones it is held until what it has
+    /// started last is there.
+    ///
+    /// It is the shell of a subshell, a pipeline or a substitution as well. Bash stops there only when the
+    /// program it waits for dies of the Ctrl+C, and goes on to the next command when it ends in its own
+    /// way. So that shell is held until its programs have ended, and is ended itself if it would go on, with
+    /// a trap of its own too. Programs that take longer than [`GRACE`] are not waited for: it may go on
+    /// behind them.
+    async fn stop(&self, asked: Instant, old: bool) -> Result<()> {
+        let steady = self.in_front_for(STEADY);
+        if steady && self.subshells(&members(self.look().0)).is_empty() {
+            return self.ctrl_c();
         }
+        // a shell around another is held first and let go last, or it would take it for a stopped job
+        let mut held = Held::default();
+        held.hold(self.pid);
+        let asking = self.asking();
+        if asking != self.pid {
+            held.hold(asking);
+        }
+        if !steady {
+            std::thread::sleep(SETTLE);
+        }
+        let front = self.look().0;
+        let mut subshells = self.subshells(&members(front));
+        while let Some(&next) = subshells.iter().find(|pid| !held.0.contains(pid)) {
+            held.hold(next);
+            subshells = self.subshells(&members(front)); // it may have started one meanwhile
+        }
+        self.ctrl_c()?;
+        let mut told = Instant::now();
+        loop {
+            let there = members(front);
+            let child = |of: &Process| subshells.iter().any(|pid| pid.as_raw_nonzero().get() == of.parent);
+            let shell = |one: &Process| subshells.contains(&one.pid);
+            let programs = || there.iter().filter(|one| child(one) && !shell(one));
+            let late = asked.elapsed() >= GRACE;
+            if late || programs().all(|program| program.ended.is_some()) {
+                // a copy of a subshell with nothing in it may be a program that has not begun
+                let begins = |one: &Process| {
+                    let its = one.pid.as_raw_nonzero().get();
+                    shell(one) && child(one) && !there.iter().any(|other| other.parent == its)
+                };
+                if programs().any(Process::ended_well) || there.iter().any(begins) {
+                    for &pid in &subshells {
+                        let _ = kill_process(pid, Signal::TERM);
+                    }
+                }
+                return Ok(());
+            }
+            if !old && told.elapsed() >= AGAIN {
+                self.ctrl_c()?;
+                told = Instant::now();
+            }
+            tokio::time::sleep(LOOK).await;
+            self.absorb();
+        }
+    }
+
+    /// The copies of the shell that runs the script, and the copies of those, among these processes.
+    fn subshells(&self, there: &[Process]) -> Vec<Pid> {
+        let mut found = Vec::new();
+        let mut parents = vec![self.asking()];
+        while let Some(parent) = parents.pop() {
+            let its = |one: &&Process| one.copy && one.ended.is_none() && one.parent == parent.as_raw_nonzero().get();
+            for one in there.iter().filter(its) {
+                found.push(one.pid);
+                parents.push(one.pid);
+            }
+        }
+        found
     }
 
     /// Ctrl+C in the terminal, which its front hears, and the same for the process group of the shell
@@ -453,6 +500,32 @@ const LOOK: Duration = Duration::from_millis(10);
 /// How often a shell is told again: a signal that comes just ahead of its waiting for a command is
 /// not seen by it, and one that comes just as that command ends may not stop it.
 const AGAIN: Duration = Duration::from_millis(50);
+
+/// Shells that are held, and let go with this, the last one first.
+#[derive(Default)]
+struct Held(Vec<Pid>);
+
+impl Held {
+    /// Holds this one, and waits until it has stopped. On a busy machine that takes a while after the
+    /// signal, and until then it still notices what happens to a shell inside it.
+    fn hold(&mut self, pid: Pid) {
+        self.0.push(pid);
+        let _ = kill_process(pid, Signal::STOP);
+        let began = Instant::now();
+        let runs = || process(pid).is_some_and(|it| !it.stopped && it.ended.is_none());
+        while began.elapsed() < WATCH && runs() {
+            std::thread::sleep(STEP);
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        for &pid in self.0.iter().rev() {
+            let _ = kill_process(pid, Signal::CONT);
+        }
+    }
+}
 
 /// End these shells together, and with each the process group in front of its terminal. All are told
 /// to hang up, and what is still there a second later is killed, so it takes little more than that
