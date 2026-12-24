@@ -328,7 +328,10 @@ fn unanswered(app: &App) -> Option<(String, bool)> {
 fn delegate_tool(roles: &[&str], many: bool, max_depth: usize) -> Tool {
     let mut job = json!({
         "type":"object",
-        "properties":{"agent":{"type":"string","enum":roles},"task":{"type":"string","minLength":1,"maxLength":12000}},
+        "properties":{"agent":{"type":"string","enum":roles},"task":{
+            "type":"string","minLength":1,"maxLength":12000,
+            "description":"Say in the first line what is to be done: the user sees that line while the worker is busy. No heading with the role, the team or the folder."
+        }},
         "required":["agent","task"],"additionalProperties":false
     });
     if max_depth > 1 {

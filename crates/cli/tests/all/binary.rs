@@ -903,6 +903,16 @@ fn a_leader_calls_its_team_directly_in_full_code_mode() {
     for name in ["execute", "delegate", "delegate_many", "land", "ask_user"] {
         assert!(leader.contains(&name), "{name} is not in {leader:?}");
     }
+    // the card of a worker shows how its task begins
+    let tools = requests[0]["tools"].as_array().unwrap();
+    let job = |name: &str| {
+        let tool = tools.iter().find(|tool| tool["function"]["name"] == name).unwrap();
+        tool["function"]["parameters"]["properties"].clone()
+    };
+    let (one, many) = (job("delegate"), job("delegate_many"));
+    for task in [&one["task"], &many["tasks"]["items"]["properties"]["task"]] {
+        assert!(task["description"].as_str().unwrap().contains("first line"), "{task}");
+    }
     // the others are still called by scripts only
     assert!(!leader.contains(&"terminal") && !leader.contains(&"read"), "{leader:?}");
     // no choices can be shown for this one

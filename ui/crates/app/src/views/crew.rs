@@ -507,7 +507,7 @@ fn strip(s: &Screen, on: &Ground, run: &Run, w: &Worker, wide: f32) -> El {
         .grow(1.)
         .w(0.)
         .child(head)
-        .child(words(&w.task, on.ink))
+        .child(words(w.duty(), on.ink))
         .children(report.map(|report| words(&report, on.mute)))
         .child(
             text(trail.join("  ›  "))
@@ -584,7 +584,7 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
         row()
             .key(format!("lane-{id}"))
             .role("button")
-            .label(format!("{} {}", parts::honest(&w.task), doing(on, w.doing)))
+            .label(format!("{} {}", parts::honest(w.duty()), doing(on, w.doing)))
             .description(on.lang.text(&w.role))
             .focusable(true)
             .w(lane)
@@ -598,7 +598,7 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
             .on_press(move |s: &mut Screen| s.crew.picked = Some((slot, team, id)))
             .child(portrait(&w.role, 18.))
             .child(
-                text(parts::honest(&w.task))
+                text(parts::honest(w.duty()))
                     .font(look::META)
                     .color(on.ink)
                     .w(name)

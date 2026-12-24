@@ -7598,6 +7598,35 @@ fn each_team_keeps_its_card_and_only_the_last_one_is_open() {
     assert!(w.has_button("นักวิจัย · เสร็จแล้ว"));
 }
 
+/// The leader may begin a task with a heading, and the role is on the card already.
+#[test]
+fn a_card_shows_what_a_worker_is_to_do_and_not_the_heading_of_its_task() {
+    let (mut w, slot) = Window::working();
+    w.rt.set_system_reduced_motion(true);
+    let heading = r"งานของนักพัฒนา (รอบที่ 2 ของทีม Waja Swarm, ระดับ 1, ทำงานใน /tmp/demo)";
+    w.says(
+        slot,
+        &hires(
+            3,
+            "นักพัฒนา",
+            &format!(r"{heading}\n\nคำนวณ 45*12\n\nข้อจำกัด:\n- ห้ามแก้ไฟล์"),
+        ),
+    );
+    w.says(slot, &hires(4, "นักวิจัย", r"## นักวิจัย\nหาเมืองหลวง"));
+    w.says(slot, &hires(5, "นักวิเคราะห์", r"นักวิเคราะห์: หาค่าเฉลี่ย\n\nตอบเลขเท่านั้น"));
+    w.says(slot, &hires(6, "ผู้ตรวจสอบ", "งานของผู้ตรวจสอบ"));
+    let shown = |w: &Window, text: &str| w.texts().iter().any(|t| t.trim() == text);
+    assert!(shown(&w, "คำนวณ 45*12") && !w.says_it("รอบที่ 2"), "{:?}", w.texts());
+    w.button("Agent Monitor");
+    for task in ["คำนวณ 45*12", "หาเมืองหลวง", "นักวิเคราะห์: หาค่าเฉลี่ย", "งานของผู้ตรวจสอบ"]
+    {
+        assert!(w.has_button(&format!("{task} คิดอยู่")), "{task}: {:?}", w.texts());
+    }
+    // all of it is in the details
+    w.button("รายละเอียด");
+    assert!(w.says_it("รอบที่ 2") && w.says_it("ห้ามแก้ไฟล์"), "{:?}", w.texts());
+}
+
 #[test]
 fn the_details_of_an_earlier_team_are_its_own() {
     let (mut w, slot) = Window::working();

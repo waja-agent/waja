@@ -396,7 +396,7 @@ pub(super) fn office(s: &Screen, on: &Ground, slot: Slot, run: &Run, picked: Opt
             .size(across, BODY[1] * one)
             .role("button")
             .label(says(on, w))
-            .description(parts::honest(&w.task))
+            .description(parts::honest(w.duty()))
             .focusable(true)
             .on_press(move |s: &mut Screen| s.crew.picked = Some((slot, team, id)));
         inside.push(

@@ -107,6 +107,37 @@ impl Status {
     }
 }
 
+/// Whether this says nothing but whose task it is, what stands in brackets aside.
+fn only_names(text: &str, role: &str) -> bool {
+    let mut depth = 0_usize;
+    let mut left = String::new();
+    for c in text.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => left.push(c),
+            _ => {}
+        }
+    }
+    let left = left.replace(role, " ").to_lowercase();
+    let mut words = left.split(|c: char| c.is_whitespace() || c.is_ascii_punctuation());
+    words.all(|word| {
+        [
+            "",
+            "งาน",
+            "งานของ",
+            "งานสำหรับ",
+            "สำหรับ",
+            "บทบาท",
+            "task",
+            "for",
+            "role",
+            "the",
+        ]
+        .contains(&word)
+    })
+}
+
 impl Worker {
     pub fn verification(&self) -> Option<&'static str> {
         match self.review {
@@ -127,6 +158,18 @@ impl Worker {
         let told = self.history.last().map_or(0., |past| past.at);
         let now = now.filter(|_| self.active()).map_or(0., |now| now - self.began);
         told.max(now)
+    }
+
+    /// What it is to do, in the paragraph of its task that tells it. A leader may put a heading ahead of that
+    /// which only names the role, and the role is shown beside it.
+    pub fn duty(&self) -> &str {
+        let mut left = self.task.trim();
+        while let Some((line, more)) = left.split_once('\n')
+            && only_names(line, &self.role)
+        {
+            left = more.trim_start();
+        }
+        left.split("\n\n").next().unwrap_or(left)
     }
 
     pub fn activity(&self) -> &str {
