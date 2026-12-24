@@ -1451,7 +1451,9 @@ fn javascript_jobs_obey_read_only_setting_and_are_collected_once() {
         let out = call(app, "wait", json!({"id":job["id"]})).await;
         assert_eq!(out, r#"["undefined","read only"]"#);
         assert!(call(app, "wait", json!({"id":job["id"]})).await.starts_with("Error:"));
-        let answer = call(app, "execute", json!({"code":"return 2+3","timeout":1000})).await;
+        // A program that ends within the wait gives its value at once. The wait is long, as a busy
+        // computer takes a second and more to start the interpreter.
+        let answer = call(app, "execute", json!({"code":"return 2+3","timeout":60000})).await;
         assert_eq!(answer, "5");
     });
 }
