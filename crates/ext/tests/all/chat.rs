@@ -18,9 +18,9 @@ use waja_core::{App, Setup, Sink, config, kernel, paths, ui};
 use waja_ext::chat::{self, Event, INPUTS, Listed, Recorder};
 use waja_ext::{commands, input, session};
 use waja_util::time::local_time;
-use waja_util::{Error, FileLock, Result};
+use waja_util::{Error, Result};
 
-use crate::support::{T, again, beside, lock_comes_free, run_paused, start, start_with};
+use crate::support::{T, again, beside, lock_free, run_paused, start, start_with};
 use crate::tree::header_lines;
 
 fn chat() -> T {
@@ -1009,12 +1009,6 @@ fn mode(path: &Path) -> u32 {
     fs::metadata(path).expect("metadata").permissions().mode() & 0o777
 }
 
-fn lock_free(app: &App, id: &str) -> bool {
-    FileLock::try_exclusive(&app.home().join("locks").join(format!("{id}.lock")))
-        .unwrap()
-        .is_some()
-}
-
 #[test]
 fn launch_settings() {
     let t = living();
@@ -1259,7 +1253,7 @@ fn chat_work_ends_on_clear_reload_and_exit() {
             yield_now().await;
         });
         assert!(aborted.get(), "{action}");
-        assert!(lock_comes_free(app, &id), "{action}");
+        assert!(lock_free(app, &id), "{action}");
         assert_eq!(app.env("WAJA_SESSION"), None, "{action}");
         let expected = match action {
             "clear" => vec![Vec::new()],

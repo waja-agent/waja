@@ -11,6 +11,14 @@ pub struct FileLock {
     file: File,
 }
 
+/// Closing the file is not enough: a program that is being started has a copy of it until it begins, and
+/// the lock would last as long.
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = flock(&self.file, FlockOperation::Unlock);
+    }
+}
+
 fn open(path: &Path) -> Result<File> {
     if path.is_dir() {
         return Ok(File::open(path)?);
@@ -73,8 +81,12 @@ impl FileLock {
     /// Whether someone has the exclusive lock of an existing file or directory. Those who only look
     /// share the lock, so none of them takes another one for its holder.
     pub fn held(path: &Path) -> Result<bool> {
-        match flock(&File::open(path)?, FlockOperation::NonBlockingLockShared) {
-            Ok(()) => Ok(false),
+        let file = File::open(path)?;
+        match flock(&file, FlockOperation::NonBlockingLockShared) {
+            Ok(()) => {
+                drop(FileLock { file });
+                Ok(false)
+            }
             Err(Errno::WOULDBLOCK) => Ok(true),
             Err(e) => Err(e.into()),
         }
@@ -86,5 +98,22 @@ impl FileLock {
             Err(Errno::WOULDBLOCK) => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FileLock;
+    use crate::TempDir;
+
+    /// A program that is being started has a copy of every open file until it begins.
+    #[test]
+    fn a_lock_given_back_is_free_although_a_child_has_a_copy_of_its_file() {
+        let dir = TempDir::new("waja-lock").unwrap();
+        let lock = FileLock::try_exclusive(dir.path()).unwrap().expect("free");
+        let _copy = lock.file.try_clone().unwrap();
+        assert!(FileLock::try_exclusive(dir.path()).unwrap().is_none());
+        drop(lock);
+        assert!(FileLock::try_exclusive(dir.path()).unwrap().is_some());
     }
 }

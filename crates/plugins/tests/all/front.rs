@@ -26,7 +26,7 @@ use waja_protocol::{Allow, Ask, FromWaja, Hint, Reason, Step, StepState, ToWaja,
 use waja_util::{Cancel, Error, Result};
 
 use crate::schema;
-use crate::support::{T, URL, again, beside, lock_comes_free, run_paused, start_with};
+use crate::support::{T, URL, again, beside, lock_free, run_paused, start_with};
 
 const TABLE: Table = Table {
     modules: waja_ext::MODULES,
@@ -2039,7 +2039,7 @@ fn a_tool_that_panics_ends_the_turn_and_the_program_and_the_chat_goes_on_later()
         assert_eq!(sent.last(), Some(&error(kernel::BROKEN)), "{sent:#?}");
         assert_eq!(ends(&sent), 1, "told once");
         let id = chat::meta(&t.app)["id"].as_str().unwrap().to_string();
-        assert!(lock_comes_free(&t.app, &id), "the chat can be opened again");
+        assert!(lock_free(&t.app, &id), "the chat can be opened again");
         id
     };
     let t = wired(calls());
