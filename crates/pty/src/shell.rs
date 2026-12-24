@@ -79,8 +79,7 @@ const STEADY: Duration = Duration::from_millis(10);
 /// How long it takes, as a rule, until what a shell has started is in front.
 const SETTLE: Duration = Duration::from_millis(20);
 const STEP: Duration = Duration::from_millis(2);
-/// How long an interrupted script is watched for a program that had not begun, and at most how long a
-/// shell is waited for until it has stopped.
+/// At most how long a shell is waited for until it has stopped.
 const WATCH: Duration = Duration::from_millis(250);
 
 const SCRIPT: &str = "waja-script.sh";
@@ -228,11 +227,15 @@ impl Shell {
             self.signal(kill_process, Signal::CONT);
             sent?;
         }
-        // a program that had not begun yet did not hear of it
+        // A program that had not begun yet did not hear of it. Nor does the shell of a subshell stop when
+        // the program it waits for ends by itself at that moment: it goes on to the next one, which is
+        // in front as the same process group. So they are told again until all of it has stopped.
         let began = Instant::now();
-        while self.busy() && self.exited().is_none() && began.elapsed() < WATCH {
-            if self.in_front_for(YOUNG) {
-                return self.ctrl_c();
+        let mut told = began;
+        while self.busy() && self.exited().is_none() && began.elapsed() < GRACE {
+            if self.in_front_for(YOUNG) && told.elapsed() >= AGAIN {
+                self.ctrl_c()?;
+                told = Instant::now();
             }
             tokio::time::sleep(LOOK).await;
             self.absorb();
@@ -440,14 +443,15 @@ impl Drop for Shell {
     }
 }
 
-/// How long a shell, and what runs in front of its terminal, may take to end once told to hang up.
+/// How long a shell, and what runs in front of its terminal, may take to end once told to hang up. So
+/// long at most is a script that had just begun a program told that it is interrupted.
 const GRACE: Duration = Duration::from_secs(1);
 /// How long they are waited for at most once they are killed, which no program can ignore.
 const KILLED: Duration = Duration::from_secs(1);
 /// How often a closing terminal is looked at.
 const LOOK: Duration = Duration::from_millis(10);
 /// How often a shell is told again: a signal that comes just ahead of its waiting for a command is
-/// not seen by it.
+/// not seen by it, and one that comes just as that command ends may not stop it.
 const AGAIN: Duration = Duration::from_millis(50);
 
 /// End these shells together, and with each the process group in front of its terminal. All are told

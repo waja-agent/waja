@@ -314,6 +314,12 @@ const SCRIPTS: &[(&str, &str)] = &[
         "a program with a trap",
         "sh -c 'trap \"exit 0\" INT; touch up; while :; do sleep 0.01; done'; touch later",
     ),
+    // the shell of a subshell goes on when its program ends by itself just as a Ctrl+C comes: here
+    // that happens twice
+    (
+        "a subshell between two programs",
+        r#"(sh -c 'n=0; trap "n=\$((n+1))" INT; touch up; until [ $n -ge 2 ]; do :; done'; sleep 30; touch later); touch later"#,
+    ),
 ];
 
 /// Interrupts each of [`SCRIPTS`] `tries` times in this shell, which has the variable `X`.
