@@ -1,4 +1,4 @@
-use waja_speech::{DEFAULT_PAUSE_MS, Event::*, Recording, Spare, Stop, Turn, WINDOW, Windows, decode_segment};
+use waja_speech::{DEFAULT_PAUSE_MS, Event::*, Heard, Recording, Spare, Stop, Turn, WINDOW, Windows, decode_segment};
 
 #[test]
 fn detector_windows_keep_every_sample_in_order() {
@@ -168,4 +168,69 @@ fn a_short_word_is_not_lost_when_the_key_is_released_before_the_other_microphone
     assert_eq!(spare.stop(), Turn::Drop);
     // nothing was opened beside it yet
     assert_eq!(Spare::default().stop(), Turn::Stay);
+}
+
+fn tapped() -> Recording {
+    let mut r = Recording::new(DEFAULT_PAUSE_MS);
+    assert_eq!(r.update(0, Release), None);
+    r
+}
+
+#[test]
+fn a_noise_without_words_does_not_end_the_recording() {
+    let mut r = tapped();
+    r.heard(Heard::Noise);
+    // the click on Allow, or a chair
+    for (time, event) in [(500, Speech(true)), (900, Speech(false)), (1_900, Tick)] {
+        assert_eq!(r.update(time, event), None);
+    }
+    assert!(r.waiting(), "it goes on listening");
+    // the time to begin counts from the noise
+    assert_eq!(r.update(9_000, Tick), None);
+    r.heard(Heard::Words);
+    for (time, event) in [(9_500, Speech(true)), (11_000, Speech(false)), (11_999, Tick)] {
+        assert_eq!(r.update(time, event), None);
+    }
+    assert_eq!(r.update(12_000, Tick), Some(Stop::Finish));
+}
+
+#[test]
+fn a_pause_waits_for_the_words_that_are_still_being_read() {
+    let mut r = tapped();
+    r.heard(Heard::Reading);
+    for (time, event) in [(500, Speech(true)), (900, Speech(false)), (2_500, Tick)] {
+        assert_eq!(r.update(time, event), None);
+    }
+    r.heard(Heard::Words);
+    assert_eq!(r.update(2_520, Tick), Some(Stop::Finish));
+}
+
+#[test]
+fn noise_alone_ends_after_eight_quiet_seconds_or_half_a_minute() {
+    let mut r = tapped();
+    r.heard(Heard::Noise);
+    for (time, event) in [(500, Speech(true)), (900, Speech(false)), (1_900, Tick), (9_899, Tick)] {
+        assert_eq!(r.update(time, event), None);
+    }
+    assert_eq!(r.update(9_900, Tick), Some(Stop::NoSpeech));
+
+    let mut r = tapped();
+    r.heard(Heard::Noise);
+    let end = (0..40_000).step_by(100).find_map(|ms| {
+        let loud = ms % 3_000 < 1_000;
+        r.update(ms, Speech(loud)).map(|stop| (ms, stop))
+    });
+    let (ms, stop) = end.expect("a noisy room cannot keep the microphone open");
+    assert_eq!(stop, Stop::NoSpeech);
+    assert!((30_000..33_000).contains(&ms), "{ms}");
+}
+
+#[test]
+fn the_user_can_end_a_recording_whatever_was_heard() {
+    for heard in [Heard::Noise, Heard::Reading, Heard::Words] {
+        let mut r = Recording::new(DEFAULT_PAUSE_MS);
+        r.heard(heard);
+        assert_eq!(r.update(500, Speech(true)), None);
+        assert_eq!(r.update(900, Release), Some(Stop::Finish));
+    }
 }

@@ -2,6 +2,8 @@
 //! request on stdin. Closing the pipe cancels even during model initialization.
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,7 +14,7 @@ use sherpa_onnx::{
     LinearResampler, OfflineRecognizer, OfflineRecognizerConfig, VadModelConfig, VoiceActivityDetector, Wave,
 };
 use waja_speech::{
-    DEFAULT_PAUSE_MS, Event, Recording, SAMPLE_RATE, Spare, Stop, Turn, WINDOW, Windows, decode_segment,
+    DEFAULT_PAUSE_MS, Event, Heard, Recording, SAMPLE_RATE, Spare, Stop, Turn, WINDOW, Windows, decode_segment,
 };
 
 const RATE: i32 = SAMPLE_RATE as i32;
@@ -44,6 +46,8 @@ enum Piece {
 }
 
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(700);
+/// How long a microphone may take to open before the user is told what it may wait for.
+const ASKING: Duration = Duration::from_millis(600);
 
 fn transcript(text: &mut String, piece: &str, preview: bool) -> String {
     let separator = if text.is_empty() || piece.is_empty() { "" } else { " " };
@@ -56,7 +60,28 @@ fn transcript(text: &mut String, piece: &str, preview: bool) -> String {
     }
 }
 
-fn decode(dir: &str, pieces: Receiver<Piece>) -> Result<String, Failure> {
+/// What the decoder has made of the segments so far, for the thread that listens.
+#[derive(Clone, Default)]
+struct Read {
+    left: Arc<AtomicUsize>,
+    words: Arc<AtomicBool>,
+}
+
+impl Read {
+    fn heard(&self) -> Heard {
+        // The decoder tells its words before it counts the segment as read, so this looks the other way round.
+        let left = self.left.load(SeqCst) > 0;
+        if self.words.load(SeqCst) {
+            Heard::Words
+        } else if left {
+            Heard::Reading
+        } else {
+            Heard::Noise
+        }
+    }
+}
+
+fn decode(dir: &str, pieces: Receiver<Piece>, read: &Read) -> Result<String, Failure> {
     let model = recognizer(dir)?;
     let mut text = String::new();
     for input in pieces {
@@ -77,6 +102,10 @@ fn decode(dir: &str, pieces: Receiver<Piece>) -> Result<String, Failure> {
             let partial = transcript(&mut text, &piece, preview);
             report(json!({"partial": partial, "decode_ms": start.elapsed().as_millis()}));
         }
+        if !preview {
+            read.words.fetch_or(!text.is_empty(), SeqCst);
+            read.left.fetch_sub(1, SeqCst);
+        }
     }
     Ok(text)
 }
@@ -86,6 +115,7 @@ struct Detector {
     windows: Windows,
     convert: Option<LinearResampler>,
     pieces: SyncSender<Piece>,
+    read: Read,
     history: History,
     speech_start: Option<usize>,
     last_preview: Instant,
@@ -131,7 +161,7 @@ impl History {
 }
 
 impl Detector {
-    fn new(dir: &str, rate: i32, pieces: SyncSender<Piece>) -> Result<Self, Failure> {
+    fn new(dir: &str, rate: i32, pieces: SyncSender<Piece>, read: Read) -> Result<Self, Failure> {
         let mut cfg = VadModelConfig::default();
         cfg.silero_vad.model = Some(format!("{dir}/silero_vad.int8.onnx"));
         cfg.silero_vad.threshold = 0.5;
@@ -151,6 +181,7 @@ impl Detector {
             windows: Windows::default(),
             convert,
             pieces,
+            read,
             history: History::default(),
             speech_start: None,
             last_preview: Instant::now(),
@@ -176,6 +207,7 @@ impl Detector {
             let piece = self.history.piece(segment.start().max(0) as usize, segment.samples());
             self.speech_start = None;
             self.last_preview = Instant::now();
+            self.read.left.fetch_add(1, SeqCst);
             self.pieces.try_send(Piece::Segment(piece)).map_err(|_| "decode")?;
             self.vad.pop();
         }
@@ -285,7 +317,13 @@ fn built_in(host: &cpal::Host, chosen: &cpal::Device) -> Option<Ear> {
     Ear::open(&host.input_devices().ok()?.find(is)?).ok()
 }
 
-fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiver<String>) -> Result<(), Failure> {
+fn microphone(
+    dir: &str,
+    pause: u64,
+    pieces: SyncSender<Piece>,
+    read: Read,
+    controls: Receiver<String>,
+) -> Result<(), Failure> {
     let mut tapped = false;
     for cmd in controls.try_iter() {
         if cmd != "tap" {
@@ -295,8 +333,16 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiv
     }
     let host = cpal::default_host();
     let device = host.default_input_device().ok_or("mic")?;
+    // While macOS asks the user, opening does not return, and what is said then is not recorded.
+    let (opens, waits) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        if waits.recv_timeout(ASKING) == Err(mpsc::RecvTimeoutError::Timeout) {
+            report(json!({"asking":true}));
+        }
+    });
     let mut ear = Ear::open(&device)?;
-    let mut detector = Detector::new(dir, ear.rate, pieces.clone())?;
+    drop(opens);
+    let mut detector = Detector::new(dir, ear.rate, pieces.clone(), read.clone())?;
     report(json!({"listening":true,"microphone":ear.name}));
     let (mut spare, mut other) = (Spare::default(), None::<Ear>);
     let opened = Instant::now();
@@ -341,7 +387,7 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiv
                 if let Some(next) = other.take() {
                     report(json!({"microphone":next.name,"silent":ear.name}));
                     // the words so far are read as if they came now, and the time to speak begins anew
-                    detector = Detector::new(dir, next.rate, pieces.clone())?;
+                    detector = Detector::new(dir, next.rate, pieces.clone(), read.clone())?;
                     ear = next;
                     samples = Some(heard);
                     (start, ms) = (Instant::now(), 0);
@@ -361,7 +407,12 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiv
         } else {
             Event::Tick
         };
-        match recording.update(ms, event) {
+        recording.heard(read.heard());
+        let stop = recording.update(ms, event);
+        if recording.waiting() {
+            quiet = None;
+        }
+        match stop {
             // no sound from any microphone is not the same as nobody speaking
             Some(Stop::NoSpeech) => return Err(if spare.heard() { "silence" } else { "mute" }),
             Some(_) => break,
@@ -383,7 +434,7 @@ fn microphone(dir: &str, pause: u64, pieces: SyncSender<Piece>, controls: Receiv
     }
     if let (Turn::Switch(heard), Some(next)) = (spare.stop(), other.take()) {
         report(json!({"microphone":next.name,"silent":ear.name}));
-        detector = Detector::new(dir, next.rate, pieces.clone())?;
+        detector = Detector::new(dir, next.rate, pieces.clone(), read.clone())?;
         detector.push(&heard, false)?;
         ear = next;
     }
@@ -417,17 +468,23 @@ fn run() -> Result<String, Failure> {
     let dir = request["dir"].as_str().ok_or("request")?.to_owned();
     let (pieces, receive) = mpsc::sync_channel(16);
     let models = dir.clone();
-    let worker = thread::spawn(move || decode(&models, receive));
+    let read = Read::default();
+    let told = read.clone();
+    let worker = thread::spawn(move || {
+        let result = decode(&models, receive, &told);
+        told.words.store(true, SeqCst); // nothing more will be read, so a pause must not wait for it
+        result
+    });
     if let Some(file) = request["file"].as_str() {
         let wav = Wave::read(file).ok_or("file")?;
-        let mut detector = Detector::new(&dir, wav.sample_rate(), pieces)?;
+        let mut detector = Detector::new(&dir, wav.sample_rate(), pieces, read)?;
         for chunk in wav.samples().chunks(317) {
             detector.push(chunk, false)?;
         }
         detector.push(&[], true)?;
     } else if request["listen"] == true {
         let pause = request["pause"].as_u64().unwrap_or(DEFAULT_PAUSE_MS).clamp(500, 5000);
-        microphone(&dir, pause, pieces, controls)?;
+        microphone(&dir, pause, pieces, read, controls)?;
     } else {
         return Err("request");
     }

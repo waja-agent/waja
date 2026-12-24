@@ -713,6 +713,9 @@ impl Language {
             "ไม่ได้ยินเสียงพูด ลองพูดใกล้ไมค์ขึ้นหรือเลือกไมค์ตัวอื่น" => {
                 "No speech detected. Speak closer to the microphone or choose another one."
             }
+            "ถ้า macOS ถาม ให้กดอนุญาตไมค์ก่อน แล้วค่อยพูด" => {
+                "If macOS asks, allow the microphone. Speak after that"
+            }
             "ไมค์ไม่มีเสียงเข้าเลย เลือกไมค์ตัวอื่นหรือตรวจสิทธิ์ของ Waja" => {
                 "No sound from the microphone. Choose another one or check Waja’s access."
             }

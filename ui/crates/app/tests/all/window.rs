@@ -3936,6 +3936,34 @@ fn voice_sends_once_on_final_transcript_and_preserves_the_composer() {
 }
 
 #[test]
+fn while_macos_asks_for_the_microphone_the_user_is_told_to_speak_afterwards() {
+    use waja_app::language::Language;
+    use waja_app::views::voice::Control;
+    for (language, asks, listens) in [
+        (
+            Language::English,
+            "If macOS asks, allow the microphone. Speak after that",
+            "Listening",
+        ),
+        (Language::Thai, "ถ้า macOS ถาม ให้กดอนุญาตไมค์ก่อน แล้วค่อยพูด", "กำลังฟัง"),
+    ] {
+        let mut w = Window::new(WIDE, vec![]);
+        w.act(Action::SetLanguage(language));
+        w.rt.update(|s, _| {
+            s.voice.available = true;
+            s.voice.ready = true;
+            s.control(Control::Listen);
+            s.voice.meter.as_mut().unwrap().asking = true;
+        });
+        w.settle();
+        assert!(w.says_it(asks), "{language:?}: {:?}", w.texts());
+        w.rt.update(|s, _| s.voice.meter.as_mut().unwrap().live = true);
+        w.settle();
+        assert!(w.says_it(listens) && !w.says_it(asks), "{language:?}: {:?}", w.texts());
+    }
+}
+
+#[test]
 fn a_silent_microphone_is_named_and_the_settings_of_the_input_are_offered() {
     use waja_app::language::Language;
     use waja_app::views::voice::Control;

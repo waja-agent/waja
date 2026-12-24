@@ -132,6 +132,8 @@ impl Spare {
 
 const TAP_MS: u64 = 300;
 const NO_SPEECH_MS: u64 = 8_000;
+/// How long a room may be noisy without a word before the microphone is closed.
+const NO_WORDS_MS: u64 = 30_000;
 pub const DEFAULT_PAUSE_MS: u64 = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,9 +154,21 @@ pub enum Stop {
     Cancelled,
 }
 
+/// What became of the sounds that the detector took for speech.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// There are words to send.
+    Words,
+    /// They are still being read.
+    Reading,
+    /// They had no word in them: a click, a chair, a breath.
+    Noise,
+}
+
 #[derive(Clone, Copy)]
 enum Activity {
-    Waiting,
+    /// Nobody has spoken since then.
+    Waiting(u64),
     Speaking,
     QuietSince(u64),
     Stopped,
@@ -166,6 +180,7 @@ pub struct Recording {
     pause_ms: u64,
     tapped: bool,
     activity: Activity,
+    heard: Heard,
 }
 
 impl Recording {
@@ -173,8 +188,19 @@ impl Recording {
         Self {
             pause_ms: pause_ms.clamp(500, 5_000),
             tapped: false,
-            activity: Activity::Waiting,
+            activity: Activity::Waiting(0),
+            heard: Heard::Words,
         }
+    }
+
+    /// Tell before each update what has been read so far. A pause ends the recording only after words.
+    pub fn heard(&mut self, heard: Heard) {
+        self.heard = heard;
+    }
+
+    /// Whether nobody has spoken yet, or what sounded like it was a noise.
+    pub fn waiting(&self) -> bool {
+        matches!(self.activity, Activity::Waiting(_))
     }
 
     /// Tell the host to stop exactly once. Ticks must also run when the input
@@ -183,7 +209,19 @@ impl Recording {
         let stop = match (self.activity, event) {
             (Activity::Stopped, _) => return None,
             (_, Event::Cancel) => Stop::Cancelled,
-            (Activity::Waiting, _) if elapsed_ms >= NO_SPEECH_MS => Stop::NoSpeech,
+            (Activity::Waiting(since), _)
+                if elapsed_ms.saturating_sub(since) >= NO_SPEECH_MS || elapsed_ms >= NO_WORDS_MS =>
+            {
+                Stop::NoSpeech
+            }
+            (Activity::QuietSince(since), Event::Speech(false) | Event::Tick)
+                if self.tapped && elapsed_ms.saturating_sub(since) >= self.pause_ms && self.heard != Heard::Words =>
+            {
+                if self.heard == Heard::Noise {
+                    self.activity = Activity::Waiting(elapsed_ms);
+                }
+                return None;
+            }
             (Activity::QuietSince(since), _) if self.tapped && elapsed_ms.saturating_sub(since) >= self.pause_ms => {
                 Stop::Finish
             }

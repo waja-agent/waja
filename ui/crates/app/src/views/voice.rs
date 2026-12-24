@@ -60,6 +60,8 @@ pub struct Meter {
     pub partial: String,
     pub finishing: bool,
     pub live: bool,
+    /// It takes long to open: macOS may be asking the user whether Waja may use it.
+    pub asking: bool,
     /// The chosen microphone, when it gave no sound and the one of the computer took its place.
     pub silent: String,
     /// The microphone that took its place.
@@ -84,6 +86,8 @@ impl Meter {
             }
         } else if self.live {
             lang.text("กำลังฟัง · พูดจบแล้วส่งอัตโนมัติ").into()
+        } else if self.asking {
+            lang.text("ถ้า macOS ถาม ให้กดอนุญาตไมค์ก่อน แล้วค่อยพูด").into()
         } else {
             lang.text("กำลังเปิดไมค์…").into()
         }

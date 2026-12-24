@@ -298,6 +298,7 @@ pub fn update(v: &mut Voice, generation: u64, event: Value) -> bool {
         );
         return true;
     }
+    meter.asking |= event["asking"] == true;
     meter.live |= event["listening"] == true;
     meter.finishing |= event["finishing"] == true;
     if let Some(level) = event["level"].as_f64() {
@@ -415,6 +416,16 @@ mod tests {
             assert!(!v.active() && !v.review() && v.error.is_some());
             assert_eq!((v.microphone_error, v.input_error), (access, input), "{event}");
         }
+    }
+
+    #[test]
+    fn a_microphone_that_does_not_open_at_once_may_wait_for_the_user_to_allow_it() {
+        let mut v = Voice::default();
+        v.meter = Some(Meter::default());
+        assert!(!update(&mut v, 0, json!({"asking":true})));
+        assert!(v.meter.as_ref().unwrap().asking && !v.meter.as_ref().unwrap().live);
+        update(&mut v, 0, json!({"listening":true,"microphone":"Built-in"}));
+        assert!(v.meter.as_ref().unwrap().live);
     }
 
     #[test]
