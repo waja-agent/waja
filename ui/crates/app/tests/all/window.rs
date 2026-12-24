@@ -4648,6 +4648,40 @@ fn voice_controls_fit_the_window_even_with_the_longest_shortcut() {
     }
 }
 
+/// Waja keeps the team with the chat, so it is there for what is asked next.
+#[test]
+fn the_members_of_a_chat_stay_above_it_for_what_is_asked_next() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, DONE);
+    let send = |w: &mut Window, text: &str| {
+        let text = text.to_string();
+        w.act(Action::Type { slot: Some(slot), text });
+        w.act(Action::Send { from: From::Window });
+        w.says(slot, TURN);
+        w.says(slot, DONE);
+    };
+    // not the message itself, which names them too
+    let members = |w: &Window| -> Vec<String> {
+        let all = ["นักวิจัย", "นักออกแบบ", "นักพัฒนา"];
+        w.texts()
+            .into_iter()
+            .filter(|text| all.contains(&text.as_str()))
+            .collect()
+    };
+    assert!(members(&w).is_empty());
+    send(
+        &mut w,
+        "@ทีม พร้อมกัน นักวิจัย นักออกแบบ agents=2 depth=3 budget=8 worktree=shared\nตรวจ",
+    );
+    assert_eq!(members(&w), ["นักวิจัย", "นักออกแบบ"]);
+    send(&mut w, "ให้ทีมเขียนไฟล์");
+    assert_eq!(members(&w), ["นักวิจัย", "นักออกแบบ"]);
+    w.types("แล้วต่อ");
+    assert_eq!(members(&w), ["นักวิจัย", "นักออกแบบ"], "also while the next one is written");
+    send(&mut w, "@ทีม อัตโนมัติ นักพัฒนา\nแก้");
+    assert_eq!(members(&w), ["นักพัฒนา"], "the last team counts");
+}
+
 #[test]
 fn studio_team_is_an_editable_draft_and_never_submits_itself() {
     let mut w = Window::new(WIDE, vec![]);

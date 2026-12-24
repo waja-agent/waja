@@ -172,20 +172,18 @@ pub(super) const TEAMS: [(&str, &str, [usize; 4]); 2] = [
     ("ทีมวางแผน", "ค้นข้อมูล วิเคราะห์ และทบทวนข้อเสนอ", [1, 4, 2, 0]),
 ];
 
+/// The members of the team that the draft chooses, or that the chat keeps for what is asked next.
 pub fn roles(s: &Screen, on: &Ground, chat: Option<&Chat>, width: f32) -> Option<El> {
-    let draft = s.shell.draft(s.shell.shown());
-    let prompt = if draft.is_empty() {
-        chat?.items.iter().rev().find_map(|i| {
-            if let Item::User { text, .. } = i {
-                Some(text.as_str())
-            } else {
-                None
-            }
-        })?
-    } else {
-        draft
+    let chosen = |text| team_header(str::lines(text).next()?);
+    let kept = || {
+        let said = chat?.items.iter().rev();
+        said.filter_map(|item| match item {
+            Item::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .find_map(chosen)
     };
-    let line = team_header(prompt.lines().next()?)?;
+    let line = chosen(s.shell.draft(s.shell.shown())).or_else(kept)?;
     let members = line
         .split_whitespace()
         .skip(1)

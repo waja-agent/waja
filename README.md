@@ -255,6 +255,7 @@ Thai commands also work in either interface language.
 ```
 
 - **Auto** (อัตโนมัติ) lets the leader choose scoped assignments with `delegate` and `delegate_many`. A role can run several independent tasks. **Parallel** (พร้อมกัน) starts one task per worker role. **Sequential** (ทีละคน) runs one at a time. The leader coordinates the selected workers.
+- The team stays with its chat. For your next messages, which need no `@team` line, the leader can call the same members again with a new budget. No worker starts by itself then: the leader does small things alone and hands work out when you ask for the team or when the work has independent parts. A new `@team` line changes the team, and a new chat has none.
 - A team that was stopped or could not start keeps your message in the chat. **Continue** or **Retry** sends the team out again, with a new budget. The leader calls `delegate` and `delegate_many` directly, also with `code_mode.full`.
 - `agents=1–32` caps active workers across all levels. The default is 4. A parent waiting for children releases its slot and resumes with their reports. A reported rate or resource limit can reduce concurrency for the rest of the turn.
 - `depth=3–5` counts the first workers as level 1. The default is 3. `budget=1–128` caps total worker assignments in the turn, including follow-ups. The UI offers 16, 32 (default), 64 and 128. Each assignment may make several billable model calls.

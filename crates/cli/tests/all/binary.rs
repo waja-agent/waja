@@ -782,7 +782,7 @@ fn swarm_leader_can_delegate_a_fresh_follow_up_but_workers_cannot_recurse() {
             .iter()
             .any(|t| t["function"]["name"] == "delegate")
     };
-    assert!(!has_tool(0) && has_tool(2) && !has_tool(3) && has_tool(5) && !has_tool(6));
+    assert!(!has_tool(0) && has_tool(2) && !has_tool(3) && has_tool(5) && has_tool(6));
     assert!(requests[3]["messages"].to_string().contains("check the second file"));
     assert!(!requests[3]["messages"].to_string().contains("first report"));
     let result = requests[5]["messages"].as_array().unwrap().last().unwrap();
@@ -846,6 +846,10 @@ fn leader_chat(machine: &Machine) -> PathBuf {
 
 /// Opens the chat anew, with a model that answers, and goes on. Gives what the model was asked.
 fn goes_on(machine: &Machine, chat: &Path, replies: Vec<String>) -> Vec<serde_json::Value> {
+    resumes(machine, chat, r#"{"continue":{}}"#, Why::Continue, replies)
+}
+
+fn resumes(machine: &Machine, chat: &Path, line: &str, why: Why, replies: Vec<String>) -> Vec<serde_json::Value> {
     let (url, requests) = scripted(replies);
     configure(machine, &url);
     let id = chat.file_name().unwrap().to_str().unwrap();
@@ -857,8 +861,8 @@ fn goes_on(machine: &Machine, chat: &Path, replies: Vec<String>) -> Vec<serde_js
         .stdin(Stdio::piped());
     let mut front = Front::spawn(command);
     assert_eq!(session_id(front.next()), id);
-    front.send(r#"{"continue":{}}"#);
-    assert_eq!(front.next(), Some(FromWaja::Turn { why: Why::Continue }));
+    front.send(line);
+    assert_eq!(front.next(), Some(FromWaja::Turn { why }));
     assert_eq!(ends(&mut front), None);
     assert_eq!(front.close().0, Some(0));
     requests.try_iter().collect()
@@ -893,7 +897,7 @@ fn a_leader_calls_its_team_directly_in_full_code_mode() {
     assert_eq!(ends(&mut front), None);
     assert_eq!(front.close().0, Some(0));
     let requests: Vec<_> = requests.try_iter().collect();
-    // the leader, two workers and their reviews, the leader again, and a turn without a team
+    // the leader, two workers and their reviews, the leader again, and what is asked next
     assert_eq!(requests.len(), 7);
     let leader = offered(&requests[0]);
     for name in ["execute", "delegate", "delegate_many", "land", "ask_user"] {
@@ -901,8 +905,12 @@ fn a_leader_calls_its_team_directly_in_full_code_mode() {
     }
     // the others are still called by scripts only
     assert!(!leader.contains(&"terminal") && !leader.contains(&"read"), "{leader:?}");
-    let alone = offered(&requests[6]);
-    assert!(alone.contains(&"execute") && !alone.contains(&"delegate"), "{alone:?}");
+    // no choices can be shown for this one
+    let next = leader.iter().copied().filter(|name| *name != "ask_user");
+    assert_eq!(offered(&requests[6]), next.collect::<Vec<_>>());
+    // what is small it may change itself then
+    let told = |n: usize| requests[n]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    assert!(told(0).contains("Delegate file changes") && !told(6).contains("Delegate file changes"));
     let result = requests[5]["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(result["role"], "tool");
     assert!(result["content"].as_str().unwrap().contains(r#""ok":true"#), "{result}");
@@ -954,6 +962,93 @@ fn a_leader_that_was_stopped_goes_on_with_its_team() {
     assert!(offered(&requests[0]).contains(&"delegate_many"));
     let leader = requests[0]["messages"].to_string();
     assert_eq!(leader.matches("You are the team leader").count(), 1, "{leader}");
+}
+
+#[test]
+fn the_team_of_a_chat_is_there_for_what_is_asked_next() {
+    let machine = Machine::new();
+    let replies = ["first report", "PASS", "summary"].map(|v| waja_ai_replay::chat_text(v).body);
+    let (url, requests) = scripted(replies.into());
+    let header = "พร้อมกัน นักวิจัย agents=2 depth=3 budget=4 worktree=shared";
+    let mut front = team_front(&machine, &url, header);
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    assert_eq!(requests.try_iter().count(), 3);
+
+    // also when the program was closed in the meantime
+    let gives = r#"{"tasks":[{"agent":"นักวิจัย","task":"write the first file"}]}"#;
+    let replies = vec![
+        waja_ai_replay::chat_tool_calls(&[("d", "delegate_many", gives)]).body,
+        waja_ai_replay::chat_text("second report").body,
+        waja_ai_replay::chat_text("PASS").body,
+    ];
+    let chat = leader_chat(&machine);
+    let next = r#"{"message":{"id":1,"text":"now let the team write"}}"#;
+    let requests = resumes(&machine, &chat, next, Why::Message, replies);
+    // no worker is sent out before the leader says so
+    assert_eq!(requests.len(), 4);
+    let leader = requests[0]["messages"].as_array().unwrap();
+    let said = leader.last().unwrap()["content"].to_string();
+    assert!(said.contains("now let the team write"), "{said}");
+    assert!(said.contains("The team of this chat is still here"), "{said}");
+    // its budget is new, and one assignment of it is not used up by a worker that was sent by itself
+    assert!(said.contains("4 assignments remaining"), "{said}");
+    let result = requests[3]["messages"].as_array().unwrap().last().unwrap();
+    assert!(
+        result["content"].as_str().unwrap().contains("second report"),
+        "{result}"
+    );
+}
+
+#[test]
+fn what_is_asked_next_goes_on_with_the_team_when_it_was_stopped() {
+    let machine = Machine::new();
+    let replies = ["first report", "PASS", "summary"].map(|v| waja_ai_replay::chat_text(v).body);
+    let (url, _requests) = scripted(replies.into());
+    let header = "พร้อมกัน นักวิจัย agents=2 depth=3 worktree=shared";
+    let mut front = team_front(&machine, &url, header);
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+
+    let chat = leader_chat(&machine);
+    configure(&machine, "http://127.0.0.1:1/v1");
+    let mut command = machine.waja(&os(&["--isolated", "resume"]));
+    command
+        .args([chat.file_name().unwrap().to_str().unwrap(), "pipe", "2", "approve=all"])
+        .current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(MESSAGE);
+    while !matches!(front.next().expect("the leader asks"), FromWaja::Waiting { .. }) {}
+    front.send(r#"{"command":{"id":2,"line":"stop"}}"#);
+    assert_eq!(ends(&mut front).as_deref(), Some("Interrupted"));
+    assert_eq!(front.close().0, Some(0));
+
+    let requests = goes_on(&machine, &chat, vec![]);
+    assert_eq!(requests.len(), 1);
+    assert!(offered(&requests[0]).contains(&"delegate"));
+    let leader = requests[0]["messages"].to_string();
+    // once for each message of the user
+    assert_eq!(leader.matches("You are the team leader").count(), 2, "{leader}");
+}
+
+#[test]
+fn what_is_asked_next_is_answered_where_no_team_can_work() {
+    let machine = Machine::new();
+    let project = machine.root().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let replies = ["first report", "PASS", "summary"].map(|v| waja_ai_replay::chat_text(v).body);
+    let (url, _requests) = scripted(replies.into());
+    let header = "พร้อมกัน นักวิจัย agents=1 depth=3 worktree=required";
+    let mut front = team_in(&machine, &url, header, &project);
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    // there are no copies of a folder that the home of Waja is in
+    let requests = resumes(&machine, &leader_chat(&machine), MESSAGE, Why::Message, vec![]);
+    assert_eq!(requests.len(), 1);
+    assert!(!offered(&requests[0]).contains(&"delegate"));
 }
 
 #[test]
