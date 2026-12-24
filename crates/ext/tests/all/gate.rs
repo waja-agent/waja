@@ -14,7 +14,7 @@ use waja_core::App;
 use waja_core::config::Settings;
 use waja_core::hooks::Setup;
 use waja_core::kernel::{self, Outcome};
-use waja_core::testing::run;
+use waja_core::testing::{run, without_setpgid};
 use waja_ext::gate::{self, ASK, Allow, Approve, Question, REFUSED, Reason};
 use waja_ext::ground::Place;
 use waja_ext::tools::{self, INTERRUPTED, ToolResult};
@@ -154,7 +154,9 @@ fn runs(commands: &[&str]) -> Vec<Reply> {
 }
 
 async fn call(app: &App, args: Value) -> Result<ToolResult> {
-    tools::invoke(app, "terminal", object(args)).await
+    let mut result = tools::invoke(app, "terminal", object(args)).await?;
+    result.text = without_setpgid(&result.text);
+    Ok(result)
 }
 
 /// The results the model got for its calls.
@@ -162,7 +164,10 @@ fn results(t: &T) -> Vec<Value> {
     conversation(&t.app)
         .into_iter()
         .filter(|message| message["role"] == "tool")
-        .map(|message| message["content"].clone())
+        .map(|message| match &message["content"] {
+            Value::String(text) => without_setpgid(text).into(),
+            other => other.clone(),
+        })
         .collect()
 }
 

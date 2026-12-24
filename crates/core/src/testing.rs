@@ -215,6 +215,36 @@ impl Interrupter {
     }
 }
 
+/// The output of a terminal without the lines `bash: child setpgid (7 to 7): Operation not permitted`.
+/// On a busy Mac bash now and then prints one when it starts a program, which runs all the same. A test
+/// that compares a whole output takes it from here.
+pub fn without_setpgid(text: &str) -> String {
+    const START: &str = "bash: child setpgid (";
+    const END: &str = "): Operation not permitted";
+    let numbers = |text: &str| text.chars().all(|c| c.is_ascii_digit() || " to".contains(c));
+    let (mut kept, mut rest, mut dropped) = (String::new(), text, false);
+    while let Some((before, line)) = rest.split_once(START) {
+        kept.push_str(before);
+        match line.split_once(END) {
+            Some((between, after)) if numbers(between) => {
+                rest = after.strip_prefix('\n').unwrap_or(after);
+                dropped = true;
+            }
+            _ => {
+                kept.push_str(START);
+                rest = line;
+            }
+        }
+    }
+    kept.push_str(rest);
+    // what is left, as the terminal would have told it
+    match (dropped, kept.trim()) {
+        (false, _) => kept,
+        (true, "") => "[no output]".into(),
+        (true, left) => left.into(),
+    }
+}
+
 /// Runs `future` to its end on a single-threaded runtime with a `LocalSet`, as the program runs.
 pub fn run<F: Future>(future: F) -> F::Output {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -222,4 +252,29 @@ pub fn run<F: Future>(future: F) -> F::Output {
         .build()
         .expect("build a tokio runtime");
     tokio::task::LocalSet::new().block_on(&runtime, future)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_setpgid;
+
+    #[test]
+    fn only_the_line_of_bash_is_dropped_from_an_output() {
+        let line = "bash: child setpgid (60808 to 60808): Operation not permitted";
+        for (text, left) in [
+            (line.to_string(), "[no output]"),
+            (format!("{line}\none\n{line}\ntwo"), "one\ntwo"),
+            (format!("one{line}"), "one"),
+            (format!("{line}\n[exit code 8]"), "[exit code 8]"),
+            (" as it\nwas \n".to_string(), " as it\nwas \n"),
+            (String::new(), ""),
+            (
+                "bash: child setpgid (x): Operation not permitted".into(),
+                "bash: child setpgid (x): Operation not permitted",
+            ),
+            ("bash: rg: command not found".into(), "bash: rg: command not found"),
+        ] {
+            assert_eq!(without_setpgid(&text), left, "{text:?}");
+        }
+    }
 }

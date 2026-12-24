@@ -55,8 +55,14 @@ async fn until(mut condition: impl FnMut() -> bool, what: &str) {
     }
 }
 
-fn quick(first: f64) -> Timers {
-    Timers { first, ..RUN }
+/// Gives up after this many seconds of silence. On a busy Mac bash now and then prints "child setpgid"
+/// when it starts a program, so that is not only the silence before the first output.
+fn quick(silence: f64) -> Timers {
+    Timers {
+        first: silence,
+        between: silence,
+        ..RUN
+    }
 }
 
 #[test]
@@ -146,7 +152,9 @@ fn a_long_script_runs_whole() {
     let home = TempDir::new("waja-pty-test").unwrap();
     let line = "a".repeat(49);
     let body = vec![line.as_str(); 1000].join("\n");
-    let script = format!("cat <<'EOF' | wc -l\n{body}\nEOF\necho \"it's 'all' here\"");
+    // no program is started: on a busy Mac bash now and then prints "child setpgid" when it does
+    let count = "n=0; while read -r line; do n=$((n + 1)); done";
+    let script = format!("{count} <<'EOF'\n{body}\nEOF\necho $n\necho \"it's 'all' here\"");
     assert!(script.chars().count() > 50_000);
     block_on(async {
         let shell = ready(home.path()).await;
@@ -163,9 +171,11 @@ fn silence_hands_control_back() {
     let home = TempDir::new("waja-pty-test").unwrap();
     block_on(async {
         let shell = ready(home.path()).await;
-        let silent = run(&shell, "sleep 5", quick(0.3)).await;
+        // no program is started: on a busy Mac bash now and then prints "child setpgid" when it does
+        let silent = run(&shell, "until [ -f go ]; do :; done", quick(0.3)).await;
         assert_eq!(silent.text, format!("[No output for 0.3s. {TIMEOUT_HINT}]"));
         assert_eq!(silent.ok, None);
+        std::fs::write(home.path().join("go"), "").unwrap();
         let wait = Timers {
             first: 20.0,
             between: 20.0,
@@ -701,7 +711,8 @@ fn take_returns_what_is_buffered_and_empties_it() {
         let shell = ready(home.path()).await;
         assert!(!shell.buffered());
         // One write, so once any of it is buffered all of it has arrived.
-        shell.run("printf 'one\\ntwo\\r\\x1b[1mthree'; sleep 30").unwrap();
+        // `read` waits as a program would, but is none: bash prints nothing of its own.
+        shell.run("printf 'one\\ntwo\\r\\x1b[1mthree'; read -r line").unwrap();
         shell.set_busy();
         let cancel = Cancel::new();
         let (followed, ()) = tokio::join!(follow(&shell, RUN, &cancel), async {

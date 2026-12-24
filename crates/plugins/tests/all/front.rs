@@ -16,7 +16,7 @@ use waja_core::boot::Table;
 use waja_core::commands::{self, Command};
 use waja_core::config::Settings;
 use waja_core::hooks::Setup;
-use waja_core::testing::{Lines, run};
+use waja_core::testing::{Lines, run, without_setpgid};
 use waja_core::{App, kernel, paths, ui};
 use waja_ext::gate::{self, Approve};
 use waja_ext::tools::{self, Tool, ToolResult};
@@ -291,7 +291,8 @@ fn quiet(sent: &[FromWaja]) -> Vec<FromWaja> {
 
 /// The output of every step that ended.
 fn outputs(sent: &[FromWaja]) -> Vec<String> {
-    steps(sent).into_iter().filter_map(|step| step.output).collect()
+    let output = |step: Step| step.output.map(|text| without_setpgid(&text));
+    steps(sent).into_iter().filter_map(output).collect()
 }
 
 fn at(sent: &[FromWaja], wanted: &FromWaja) -> usize {
@@ -1413,7 +1414,11 @@ fn a_turn_waja_starts_itself_is_told() {
     let sent = t.app.state::<Wire>().sent();
     let first = at(&sent, &FromWaja::Done {});
     assert_eq!(sent[first + 1..], answered(Why::Background, "seen"));
-    assert_eq!(asked(&t, 2), "[system] Background session 0 has finished\nafter");
+    let told = asked(&t, 2);
+    assert_eq!(
+        without_setpgid(told.as_str().unwrap()),
+        "[system] Background session 0 has finished\nafter"
+    );
     t.model.assert_exhausted();
 }
 

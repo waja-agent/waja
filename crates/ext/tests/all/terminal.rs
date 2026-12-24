@@ -10,10 +10,11 @@ use regex_lite::Regex;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use waja_ai_replay::{Reply, chat_text, chat_tool_calls, status};
+use waja_core::App;
 use waja_core::config::Settings;
 use waja_core::hooks::Setup;
 use waja_core::kernel::{self, Outcome};
-use waja_core::testing::run;
+use waja_core::testing::{run, without_setpgid};
 use waja_ext::terminal::{self, GRACE, HEAD, SHOWN};
 use waja_ext::tools::{self, INTERRUPTED};
 use waja_ext::{background, chat, statusline};
@@ -51,16 +52,23 @@ fn object(value: Value) -> Settings {
     }
 }
 
-/// One call of the tool with these arguments: its text and how it went.
+/// One call of the tool with these arguments: its text, without what bash says of itself, and how it
+/// went.
 async fn call(t: &T, args: Value) -> (String, Option<bool>) {
     let result = tools::invoke(&t.app, "terminal", object(args))
         .await
         .expect("the call returns");
-    (result.text, result.ok)
+    (without_setpgid(&result.text), result.ok)
 }
 
 async fn text(t: &T, args: Value) -> String {
     call(t, args).await.0
+}
+
+/// What the agent is told of background sessions that ended, without what bash says of itself.
+async fn ended(app: &App) -> Vec<String> {
+    let texts = background::ended(app).await.expect("the sessions are looked at");
+    texts.iter().map(|text| without_setpgid(text)).collect()
 }
 
 /// Waits in short steps, ten seconds at most, until `check` holds.
@@ -95,10 +103,10 @@ fn alive(pid: &str) -> bool {
         .success()
 }
 
-/// The text of a message's content, plain or in parts.
+/// The text of a message's content, plain or in parts, without what bash says of itself.
 fn said(message: &Value) -> String {
     match &message["content"] {
-        Value::String(text) => text.clone(),
+        Value::String(text) => without_setpgid(text),
         Value::Array(parts) => parts
             .iter()
             .filter_map(|part| part["text"].as_str())
@@ -192,11 +200,15 @@ fn terminal_keeps_its_session_and_hands_control_back() {
         assert!(asked.starts_with("Continue? \n[It seems to wait"), "{asked}");
         assert!(ran(json!({"command": "echo other"})).await.contains("still running"));
         assert_eq!(ran(json!({"input": "yes"})).await, "got yes");
+        // no program is started: on a busy Mac bash now and then prints "child setpgid" when it does
+        let release = app.cwd().join("release");
+        let silent = format!("until [ -f '{}' ]; do :; done; echo late", release.display());
         assert!(
-            ran(json!({"command": "sleep 1.5; echo late"}))
+            ran(json!({"command": silent}))
                 .await
                 .contains("No output for 1s. Same session, omit command. Wait by default")
         );
+        std::fs::write(release, "").unwrap();
         assert_eq!(ran(json!({})).await, "late");
         assert_eq!(ran(json!({})).await, NOTHING);
         let early = ran(json!({"command": "echo early; sleep 1.5; echo late; false", "session": 3})).await;
@@ -321,10 +333,7 @@ fn background_terminal_returns_at_once_and_tells_the_agent_when_it_ends() {
             call(&t, json!({"command": "echo quick", "background": true})).await,
             ("quick".to_string(), Some(true))
         ); // ended at once: answered at once
-        assert_eq!(
-            (background::ended(app).await.unwrap(), shown(&t)),
-            (vec![], String::new())
-        );
+        assert_eq!((ended(app).await, shown(&t)), (vec![], String::new()));
         // the shell of session 5 is started first: its first prompt is not timed
         assert_eq!(text(&t, json!({"session": 5})).await, NOTHING);
         let began = Instant::now();
@@ -339,17 +348,14 @@ fn background_terminal_returns_at_once_and_tells_the_agent_when_it_ends() {
         assert_eq!(terminal::background(app), [5]);
         until("session 5 ends", || !terminal::running(app).contains(&5)).await;
         assert_eq!(
-            background::ended(app).await.unwrap(),
+            ended(app).await,
             ["[system] Background session 5 has finished\ndone\n[exit code 1]"]
         );
         assert!(
             !t.world.out.text().contains("Background session"),
             "during a turn the screen stays quiet"
         );
-        assert_eq!(
-            (background::ended(app).await.unwrap(), shown(&t)),
-            (vec![], String::new())
-        ); // told once
+        assert_eq!((ended(app).await, shown(&t)), (vec![], String::new())); // told once
         assert!(terminal::background(app).is_empty());
         call(
             &t,
@@ -357,7 +363,7 @@ fn background_terminal_returns_at_once_and_tells_the_agent_when_it_ends() {
         )
         .await;
         assert_eq!(call(&t, json!({"session": 6})).await, ("read".to_string(), Some(true))); // a call that waited for it got the output: no message
-        assert_eq!(background::ended(app).await.unwrap(), Vec::<String>::new());
+        assert_eq!(ended(app).await, Vec::<String>::new());
 
         let quick = Timers {
             first: 0.3,
@@ -393,7 +399,7 @@ fn background_terminal_returns_at_once_and_tells_the_agent_when_it_ends() {
         assert!(Regex::new(expected).unwrap().is_match(&table), "{table}");
         until("session 8 ends", || !terminal::running(app).contains(&8)).await;
         assert_eq!(
-            background::ended(app).await.unwrap(),
+            ended(app).await,
             ["[system] Background session 8 has finished\nmoved\nmore"]
         );
         assert_eq!(
