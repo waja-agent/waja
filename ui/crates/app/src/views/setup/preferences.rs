@@ -73,8 +73,11 @@ impl Section {
                 id: "appearance",
                 icon: &icons::PALETTE,
                 title: ["Appearance", "รูปลักษณ์"],
-                subtitle: ["Choose a color scheme and chat background.", "เลือกธีมและพื้นหลังของหน้าแชท"],
-                keywords: "theme dark light system ธีม มืด สว่าง ระบบ",
+                subtitle: [
+                    "Choose a color scheme and how agent teams are shown.",
+                    "เลือกธีมและวิธีแสดงทีมเอเจนต์ในแชท",
+                ],
+                keywords: "theme dark light system team agent office monitor ธีม มืด สว่าง ระบบ ทีม เอเจนต์",
             },
             Shortcuts => Info {
                 id: "shortcuts",
@@ -217,6 +220,11 @@ impl Section {
 }
 
 impl Navigation {
+    /// For a picture of the window.
+    pub(super) fn look(&mut self) {
+        self.current = Appearance;
+    }
+
     pub(super) fn follow(&mut self, step: Step) {
         self.current = match step {
             Step::Provider | Step::Key => Providers,
@@ -811,15 +819,35 @@ impl Draw<'_> {
         let (s, on) = (self.s, self.on);
         self.group(
             "",
-            vec![self.setting(
-                tr(on, "Color scheme", "ธีมสี"),
-                tr(
-                    on,
-                    "Match the system or choose a theme for this window.",
-                    "ใช้สีตามระบบหรือเลือกธีมสำหรับหน้าต่างนี้",
+            vec![
+                self.setting(
+                    tr(on, "Color scheme", "ธีมสี"),
+                    tr(
+                        on,
+                        "Match the system or choose a theme for this window.",
+                        "ใช้สีตามระบบหรือเลือกธีมสำหรับหน้าต่างนี้",
+                    ),
+                    Popup::Color.button(s, on),
                 ),
-                Popup::Color.button(s, on),
-            )],
+                {
+                    let title = tr(on, "Agent teams in the chat", "ทีมเอเจนต์ในแชท");
+                    let hint = tr(
+                        on,
+                        "How two or more agents are shown while they work.",
+                        "เลือกวิธีแสดงเมื่อมีเอเจนต์ทำงานตั้งแต่สองตัวขึ้นไป",
+                    );
+                    let copy = col()
+                        .gap(2.)
+                        .child(text(title).font(look::strong(look::TEXT)).color(on.ink))
+                        .child(text(hint).font(look::TEXT).color(on.mute).w_full().wrap());
+                    col()
+                        .w_full()
+                        .py(16.)
+                        .gap(12.)
+                        .child(copy)
+                        .child(crate::views::crew::choice(s, on))
+                },
+            ],
         )
     }
 

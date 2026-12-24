@@ -84,6 +84,11 @@ struct Address {
 }
 
 impl SetUp {
+    /// Opens the page of the looks, for a picture of the window.
+    pub(super) fn look(&mut self) {
+        self.nav.look();
+    }
+
     pub(super) fn edit(&mut self, step: Option<Step>) {
         self.open = step;
         if let Some(step) = step {

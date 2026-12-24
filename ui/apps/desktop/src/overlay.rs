@@ -339,6 +339,7 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         .with_state(
             Screen::new(shell, home, Some(Box::new(glass)))
                 .with_sidebar(kept.sidebar)
+                .with_team(kept.team)
                 .desktop(cfg!(target_os = "macos"))
                 .with_browser(embedded),
         )
@@ -720,6 +721,11 @@ impl Host for Glass {
 
     fn save_sidebar(&mut self, order: &window::SidebarOrder) {
         self.kept.sidebar.clone_from(order);
+        self.keep();
+    }
+
+    fn save_team(&mut self, view: window::TeamView) {
+        self.kept.team = view;
         self.keep();
     }
 

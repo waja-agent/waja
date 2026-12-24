@@ -16,6 +16,7 @@ use waja_app::shell::{Action, Event, Page, Settings, Shell};
 use waja_app::views::island::{self, FADES, FOLDS, IslandScreen, OPENS, Rect, grow};
 use waja_app::views::island_scenes;
 use waja_app::views::unfit::Unfit;
+use waja_app::views::window::TeamView;
 use waja_app::{look, words};
 use waja_desktop::desk::{Desk, Do};
 use waja_desktop::keep::{self, Kept};
@@ -295,6 +296,7 @@ fn kept(folder: &str) -> Kept {
     Kept {
         dark: None,
         sidebar: Default::default(),
+        team: Default::default(),
         settings: Settings {
             language: waja_app::language::Language::Thai,
             folder: folder.into(),
@@ -334,6 +336,11 @@ fn settings_come_back_as_they_were_kept() {
         kept.dark = theme;
         keep::write(&path, &kept).unwrap();
         assert_eq!(keep::read(&path, "/home/me/Waja").dark, theme);
+    }
+    for view in TeamView::ALL {
+        kept.team = view;
+        keep::write(&path, &kept).unwrap();
+        assert_eq!(keep::read(&path, "/home/me/Waja").team, view);
     }
     kept.settings.compact_at = Some(72);
     kept.sidebar.pins = vec!["chat-abc".into(), "project-/work/รายงาน".into()];

@@ -125,6 +125,9 @@ impl Host for Fake {
     fn navigate(&mut self, url: &str) {
         self.replies.borrow_mut().push(format!("web {url}"));
     }
+    fn save_team(&mut self, view: window::TeamView) {
+        self.replies.borrow_mut().push(format!("team {}", view.code()));
+    }
     fn read_back(&mut self, text: &str, _: f32) {
         self.replies.borrow_mut().push(text.to_owned());
     }
@@ -7346,4 +7349,228 @@ fn only_what_can_take_long_can_go_on_in_the_background() {
         {"step":{"id":3,"state":"running","tool":"delegate","text":"look"}}"#,
     );
     assert!(w.says_it("กำลังรอเอเจนต์ย่อย") && w.has_button("ย้ายไปที่พื้นหลัง"));
+}
+
+// ---- the team in the chat ----
+
+/// What `waja` tells of a step that gives work to a worker, and of its beginning.
+fn hires(id: u64, role: &str, task: &str) -> String {
+    format!(
+        r#"{{"step":{{"id":{id},"state":"running","tool":"delegate","text":"L1 · {role}"}}}}
+        {{"agent":{{"id":{id},"depth":1,"limit":32,"phase":"start","role":"{role}","task":"{task}"}}}}
+        {{"agent":{{"id":{id},"depth":1,"limit":32,"phase":"model"}}}}"#
+    )
+}
+
+fn phase(id: u64, phase: &str) -> String {
+    format!(r#"{{"agent":{{"id":{id},"depth":1,"limit":32,"phase":"{phase}"}}}}"#)
+}
+
+/// The middle of the feet of a worker, in points of the drawn picture.
+fn stands(w: &Window, name: &str) -> [f32; 2] {
+    let office = w.rt.find_by_role("group", "สำนักงานของทีม").unwrap().rect;
+    let [x, y, wide, high] = w.rt.find_by_role("button", name).unwrap().rect;
+    let one = office[2] / 2000.;
+    [
+        (x + wide / 2. - office[0]) / one,
+        (y + high * 245. / 262. - office[1] - 12.) / one,
+    ]
+}
+
+fn near(at: [f32; 2], place: [f32; 2]) -> bool {
+    (at[0] - place[0]).hypot(at[1] - place[1]) < 6.
+}
+
+#[test]
+fn a_team_of_two_stands_in_its_office_in_place_of_its_steps() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    assert!(!w.has("group", "สำนักงานของทีม"), "one worker is a line");
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    assert!(w.has("group", "สำนักงานของทีม"));
+    assert!(w.says_it("ทีมกำลังทำงาน 2 ตัว"));
+    assert!(!w.texts().iter().any(|text| text.contains("L1 · ")), "{:?}", w.texts());
+    assert!(near(stands(&w, "นักวิจัย · คิดอยู่"), [312., 768.]));
+    assert!(near(stands(&w, "นักพัฒนา · คิดอยู่"), [1500., 352.]));
+}
+
+#[test]
+fn a_worker_walks_to_the_room_of_what_it_does() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    let line = decode_from(&phase(4, "checking")).unwrap();
+    w.on(Event::Incoming {
+        slot,
+        what: Incoming::Message(line),
+    });
+    w.wait(1.2);
+    let there = stands(&w, "นักพัฒนา · ตรวจคำตอบ");
+    assert!(
+        !near(there, [1500., 352.]) && !near(there, [734., 778.]),
+        "it is on its way: {there:?}"
+    );
+    w.wait(2.5);
+    assert!(near(stands(&w, "นักพัฒนา · ตรวจคำตอบ"), [734., 778.]));
+    assert!(w.says_it("ห้องตรวจ"));
+}
+
+#[test]
+fn nobody_walks_with_reduced_motion() {
+    let (mut w, slot) = Window::working();
+    w.rt.set_system_reduced_motion(true);
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    let line = decode_from(&phase(4, "approval")).unwrap();
+    w.on(Event::Incoming {
+        slot,
+        what: Incoming::Message(line),
+    });
+    w.frame();
+    assert!(near(stands(&w, "นักพัฒนา · รอคุณอนุมัติ"), [1050., 512.]));
+}
+
+#[test]
+fn a_press_on_a_worker_tells_its_work_and_leads_to_all_of_it() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    w.button("นักวิจัย · คิดอยู่");
+    assert!(w.says_it("หาต้นทาง") && !w.says_it("เขียนตัวกรอง"));
+    w.button("นักพัฒนา · คิดอยู่");
+    assert!(w.says_it("เขียนตัวกรอง") && !w.says_it("หาต้นทาง"));
+    w.button("รายละเอียด");
+    assert!(w.says_it("#4  นักพัฒนา  ·  L1"), "{:?}", w.texts());
+    assert!(w.did().is_empty());
+}
+
+#[test]
+fn the_office_stays_with_the_last_turn_until_the_next_one() {
+    let (mut w, slot) = Window::working();
+    w.rt.set_system_reduced_motion(true);
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    w.says(
+        slot,
+        r#"{"step":{"id":3,"state":"ok","output":"พบสองไฟล์","took":2.5}}
+        {"step":{"id":4,"state":"failed","output":"ไม่มีสิทธิ์อ่าน","took":1.5}}
+        {"assistant":{"text":"สรุปแล้ว"}}"#,
+    );
+    w.says(slot, DONE);
+    assert!(w.says_it("ทีมทำงานจบแล้ว 2 ตัว"));
+    assert!(near(stands(&w, "นักวิจัย · เสร็จแล้ว"), [1151., 767.]));
+    w.button("นักพัฒนา · ล้มเหลว");
+    assert!(w.says_it("ไม่มีสิทธิ์อ่าน"));
+    w.says(slot, TURN);
+    assert!(!w.has("group", "สำนักงานของทีม"));
+    assert!(
+        w.texts().iter().any(|text| text.contains("นักวิจัย")),
+        "its steps are there again: {:?}",
+        w.texts()
+    );
+}
+
+#[test]
+fn the_card_of_a_team_folds() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    let head = w.all().into_iter().find(|e| {
+        e.role == "button"
+            && e.accessible_name
+                .as_deref()
+                .is_some_and(|name| name.starts_with("ทีมกำลังทำงาน"))
+    });
+    let name = head.unwrap().accessible_name.unwrap().to_string();
+    w.button(&name);
+    assert!(!w.has("group", "สำนักงานของทีม") && w.says_it("ทีมกำลังทำงาน 2 ตัว"));
+    w.button(&name);
+    assert!(w.has("group", "สำนักงานของทีม"));
+}
+
+#[test]
+fn the_team_is_seen_as_one_likes_and_that_is_kept() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    w.button("Agent Monitor");
+    assert!(!w.has("group", "สำนักงานของทีม"));
+    assert!(w.has_button("หาต้นทาง คิดอยู่") && w.has_button("เขียนตัวกรอง คิดอยู่"));
+    assert_eq!(w.replies.borrow_mut().drain(..).collect::<Vec<_>>(), ["team monitor"]);
+    // the settings show the same choice, and have one more
+    w.act(Action::Page(Page::Setup));
+    w.settle();
+    w.button("รูปลักษณ์");
+    assert!(w.has("radio", "Agent Office") && w.has("radio", "Agent Monitor"));
+    w.press("radio", "รายการ");
+    assert_eq!(w.replies.borrow_mut().drain(..).collect::<Vec<_>>(), ["team rows"]);
+    w.act(Action::Page(Page::Chat));
+    w.settle();
+    assert!(!w.says_it("ทีมกำลังทำงาน 2 ตัว") && !w.has("group", "สำนักงานของทีม"));
+    assert!(w.texts().iter().any(|text| text.contains("นักวิจัย")), "{:?}", w.texts());
+}
+
+#[test]
+fn a_step_that_hired_nobody_keeps_its_line() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    let before = w.all().len();
+    w.says(
+        slot,
+        r#"{"step":{"id":5,"state":"running","tool":"delegate_many","text":"jobs"}}
+        {"step":{"id":5,"state":"failed","output":"jobs must not be empty"}}"#,
+    );
+    assert!(w.all().len() > before);
+}
+
+#[test]
+fn a_whole_team_fits_into_a_narrow_window() {
+    for wide in [360., 720., 1140.] {
+        let mut w = Window::new((wide, 780.), vec![]);
+        let slot = w.begin("a1");
+        let roles = ["นักวิจัย", "นักพัฒนา", "ผู้ตรวจสอบ", "นักวิเคราะห์"];
+        let hired: Vec<String> = (0..32)
+            .map(|id| hires(10 + id, roles[id as usize % 4], "งาน"))
+            .collect();
+        w.says(slot, &hired.join("\n"));
+        let office = w.rt.find_by_role("group", "สำนักงานของทีม").unwrap();
+        assert!(office.rect[2] >= 560. && office.visible[2] <= wide, "{:?}", office.rect);
+        assert_eq!(w.rt.find_all_by_role("button", "นักวิจัย · คิดอยู่").len(), 8);
+        if wide < 1000. {
+            w.wheel(400.0);
+        }
+        w.button("Agent Monitor");
+        assert!(w.says_it("ทีมกำลังทำงาน 32 ตัว"));
+        // all lanes and the way back to the office are seen at once in a window of the usual size
+        let [.., high] = w.rt.find_by_role("button", "Agent Office").unwrap().visible;
+        assert!(wide < 1000. || high > 20., "{high}");
+    }
+}
+
+#[test]
+fn many_that_need_the_user_have_one_plate() {
+    let (mut w, slot) = Window::working();
+    for (id, role) in [(3, "นักวิจัย"), (4, "นักพัฒนา"), (5, "ผู้ตรวจสอบ")]
+    {
+        w.says(slot, &hires(id, role, "งาน"));
+    }
+    let plates = |w: &Window| w.texts().iter().filter(|text| text.starts_with("รอคุณอนุมัติ")).count();
+    w.rt.set_system_reduced_motion(true);
+    w.says(slot, &phase(4, "approval"));
+    assert_eq!(plates(&w), 2, "over its head and below: {:?}", w.texts());
+    w.says(slot, &phase(5, "approval"));
+    assert!(w.says_it("ให้คุณอนุมัติ 2 ตัว"), "{:?}", w.texts());
+    assert_eq!(plates(&w), 1, "{:?}", w.texts());
+}
+
+#[test]
+fn the_time_of_a_team_goes_on_while_nothing_is_told() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    assert!(w.says_it("0 วินาที"), "{:?}", w.texts());
+    w.now.set(w.now.get() + 5.0);
+    w.wait(1.2);
+    assert!(w.says_it("5 วินาที") && !w.says_it("0 วินาที"), "{:?}", w.texts());
 }

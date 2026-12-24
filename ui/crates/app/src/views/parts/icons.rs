@@ -50,6 +50,9 @@ waja {
     RESTORE "restore" r#"<path d="M20 10h-6V4M14 10l7-7M4 14h6v6M10 14l-7 7"/>"#;
     RUN "run" r#"<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 8 3 3-3 3m6 1h4"/>"#;
     OPEN "open" r#"<path d="M6 11h12v9H6zM8 11V8a4 4 0 0 1 7.500-2"/>"#;
+    /// The team of a chat: its office, and one lane for each of its workers.
+    OFFICE "office" r#"<path d="M12 3l9 5v8l-9 5-9-5V8zM3.500 8.200L12 13l8.500-4.800M12 13v8"/>"#;
+    LANES "lanes" r#"<path d="M4 6h9M7 12h13M4 18h7"/>"#;
 }
 opencode {
     NEXT "next" 16.0 r#"<g transform="rotate(90 8 8)"><path d="M8 12.5V3.5M11.5 7L8 3.5L4.5 7" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/></g>"#;

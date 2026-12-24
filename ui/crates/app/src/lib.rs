@@ -7,6 +7,7 @@ pub mod card;
 pub mod chat;
 pub mod demo;
 mod event;
+mod floor;
 pub mod island;
 mod items;
 pub mod language;

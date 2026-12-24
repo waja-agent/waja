@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use waja_app::language::Language;
 use waja_app::shell::{Places, Settings};
-use waja_app::views::window::{ChatSort, SidebarOrder};
+use waja_app::views::window::{ChatSort, SidebarOrder, TeamView};
 use waja_protocol::PermissionMode;
 
 use crate::screen::Frame;
@@ -25,6 +25,8 @@ pub struct Kept {
     /// Missing for System, false for Light and true for Dark.
     pub dark: Option<bool>,
     pub sidebar: SidebarOrder,
+    /// How the team of a chat is shown in it.
+    pub team: TeamView,
     pub settings: Settings,
     /// The names of providers and the places that their keys were given for.
     pub places: Places,
@@ -37,6 +39,7 @@ impl From<Settings> for Kept {
         Kept {
             dark: None,
             sidebar: SidebarOrder::default(),
+            team: TeamView::default(),
             settings,
             places: Places::new(),
             window: None,
@@ -100,6 +103,7 @@ pub fn read(path: &Path, folder: &str) -> Kept {
     };
     Kept {
         dark: all["dark"].as_bool(),
+        team: all["teamView"].as_str().and_then(TeamView::of).unwrap_or_default(),
         settings,
         sidebar: SidebarOrder {
             pins: strings(&all["pins"]),
@@ -151,6 +155,9 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     let mut all = json!({ "language":language.code(), "folder": folder, "every": every, "made": made });
     if let Some(dark) = kept.dark {
         all["dark"] = json!(dark);
+    }
+    if kept.team != TeamView::default() {
+        all["teamView"] = json!(kept.team.code());
     }
     if allow_all_full_access {
         all["allowAllFullAccess"] = json!(true);

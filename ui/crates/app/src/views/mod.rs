@@ -4,6 +4,7 @@ mod choice;
 mod composer;
 mod context;
 mod copied;
+mod crew;
 mod dashboard;
 mod dock;
 mod follow_up;

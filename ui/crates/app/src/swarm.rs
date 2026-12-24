@@ -16,13 +16,42 @@ pub(crate) struct Worker {
     pub role: String,
     pub task: String,
     pub tree: Option<String>,
-    pub history: Vec<(f64, String)>,
+    pub history: Vec<Past>,
     pub status: Status,
+    pub doing: Doing,
     pub report: String,
     pub review: Option<Review>,
     pub corrections: usize,
     pub took: Option<f64>,
     began: f64,
+}
+
+/// Something a worker did, in seconds since it began.
+#[derive(Debug)]
+pub(crate) struct Past {
+    pub at: f64,
+    pub doing: Doing,
+    pub text: String,
+}
+
+/// What a worker does, closer than its [`Status`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Doing {
+    Prepare,
+    Think,
+    Tool,
+    Write,
+    Check,
+    Fix,
+    Ask,
+    /// It gave work to others and waits for them.
+    Team,
+    /// It waits for its turn, or to try again.
+    Queue,
+    Done,
+    Partial,
+    Failed,
+    Stopped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +72,27 @@ pub(crate) enum Review {
     Passed,
     Rejected,
     Unknown,
+}
+
+impl Doing {
+    /// Whether it takes time.
+    pub fn goes_on(self) -> bool {
+        !matches!(self, Self::Done | Self::Partial | Self::Failed | Self::Stopped)
+    }
+
+    pub fn status(self) -> Status {
+        match self {
+            Self::Prepare | Self::Think | Self::Tool | Self::Write => Status::Active,
+            Self::Check => Status::Checking,
+            Self::Fix => Status::Correcting,
+            Self::Ask => Status::Approval,
+            Self::Team | Self::Queue => Status::Waiting,
+            Self::Done => Status::Done,
+            Self::Partial => Status::Partial,
+            Self::Failed => Status::Failed,
+            Self::Stopped => Status::Stopped,
+        }
+    }
 }
 
 impl Status {
@@ -66,17 +116,26 @@ impl Worker {
         self.status.running() || matches!(self.status, Status::Approval | Status::Waiting)
     }
 
-    pub fn activity(&self) -> &str {
-        self.history.last().map_or("", |(_, text)| text)
+    /// How many seconds it has worked by `now`, or did until it was done.
+    pub fn lasted(&self, now: Option<f64>) -> f64 {
+        let told = self.history.last().map_or(0., |past| past.at);
+        let now = now.filter(|_| self.active()).map_or(0., |now| now - self.began);
+        told.max(now)
     }
 
-    fn record(&mut self, now: f64, status: Status, text: String) {
+    pub fn activity(&self) -> &str {
+        self.history.last().map_or("", |past| &past.text)
+    }
+
+    fn record(&mut self, now: f64, status: Status, doing: Doing, text: String) {
         self.status = status;
+        self.doing = doing;
         if self.activity() != text {
             if self.history.len() == 32 {
                 self.history.remove(0);
             }
-            self.history.push(((now - self.began).max(0.), text));
+            let at = (now - self.began).max(0.);
+            self.history.push(Past { at, doing, text });
         }
     }
 }
@@ -84,6 +143,21 @@ impl Worker {
 impl Run {
     pub fn find(&self, id: u64) -> Option<&Worker> {
         self.workers.iter().find(|w| w.id == id)
+    }
+
+    fn began(&self) -> f64 {
+        self.workers.iter().map(|w| w.began).fold(f64::MAX, f64::min)
+    }
+
+    /// How many seconds after the first one a worker began.
+    pub fn since(&self, w: &Worker) -> f64 {
+        w.began - self.began()
+    }
+
+    /// How many seconds the team has worked by `now`, or did until all were done.
+    pub fn lasted(&self, now: Option<f64>) -> f64 {
+        let ends = self.workers.iter().map(|w| self.since(w) + w.lasted(now));
+        ends.fold(0., f64::max)
     }
 
     pub fn update(&mut self, e: Agent, now: f64) {
@@ -116,6 +190,7 @@ impl Run {
                 tree: None,
                 history: Vec::new(),
                 status: Status::Active,
+                doing: Doing::Prepare,
                 report: String::new(),
                 review: None,
                 corrections: 0,
@@ -131,48 +206,49 @@ impl Run {
             return;
         };
         self.limit = e.limit;
-        let (status, label) = match e.phase.as_str() {
-            "start" => (Status::Active, "กำลังเตรียมงาน"),
+        let (status, doing, label) = match e.phase.as_str() {
+            "start" => (Status::Active, Doing::Prepare, "กำลังเตรียมงาน"),
             "checkout" => {
                 w.tree = e.worktree;
-                (Status::Active, "ทำสำเนาทำงานแล้ว")
+                (Status::Active, Doing::Prepare, "ทำสำเนาทำงานแล้ว")
             }
-            "model" => (Status::Active, "กำลังประมวลผล"),
-            "writing" => (Status::Active, "กำลังตอบ"),
-            "tool" => (Status::Active, "ใช้เครื่องมือ"),
-            "approval" => (Status::Approval, "รออนุมัติ"),
-            "children" => (Status::Waiting, "รอผลจากลูกทีม"),
-            "resume" => (Status::Waiting, "รอคิวทำงานต่อ"),
-            "retry" => (Status::Waiting, "รอเชื่อมต่อ API อีกครั้ง"),
-            "checking_local" => (Status::Checking, "กำลังตรวจผลคำนวณ"),
-            "checking" => (Status::Checking, "กำลังตรวจคำตอบด้วยโมเดล"),
+            "model" => (Status::Active, Doing::Think, "กำลังประมวลผล"),
+            "writing" => (Status::Active, Doing::Write, "กำลังตอบ"),
+            "tool" => (Status::Active, Doing::Tool, "ใช้เครื่องมือ"),
+            "approval" => (Status::Approval, Doing::Ask, "รออนุมัติ"),
+            "children" => (Status::Waiting, Doing::Team, "รอผลจากลูกทีม"),
+            "resume" => (Status::Waiting, Doing::Queue, "รอคิวทำงานต่อ"),
+            "retry" => (Status::Waiting, Doing::Queue, "รอเชื่อมต่อ API อีกครั้ง"),
+            "checking_local" => (Status::Checking, Doing::Check, "กำลังตรวจผลคำนวณ"),
+            "checking" => (Status::Checking, Doing::Check, "กำลังตรวจคำตอบด้วยโมเดล"),
             "correcting" => {
                 if w.status != Status::Correcting {
                     w.corrections += 1;
                 }
-                w.record(now, Status::Correcting, format!("กำลังแก้คำตอบครั้งที่ {}", w.corrections));
+                let text = format!("กำลังแก้คำตอบครั้งที่ {}", w.corrections);
+                w.record(now, Status::Correcting, Doing::Fix, text);
                 return;
             }
             "verified" => {
                 w.review = Some(Review::Passed);
-                (Status::Active, "ผ่านการตรวจคำตอบ")
+                (Status::Active, Doing::Think, "ผ่านการตรวจคำตอบ")
             }
             "rejected" => {
                 w.review = Some(Review::Rejected);
-                (Status::Active, "คำตอบยังไม่ผ่านหลังแก้ไข")
+                (Status::Active, Doing::Think, "คำตอบยังไม่ผ่านหลังแก้ไข")
             }
             "review_error" => {
                 w.review = Some(Review::Unknown);
-                (Status::Active, "ตรวจยืนยันคำตอบไม่ได้")
+                (Status::Active, Doing::Think, "ตรวจยืนยันคำตอบไม่ได้")
             }
-            "cleanup" => (Status::Active, "ตรวจสำเนาทำงาน"),
+            "cleanup" => (Status::Active, Doing::Prepare, "ตรวจสำเนาทำงาน"),
             _ => return,
         };
         let detail = match e.tool {
             Some(tool) if matches!(e.phase.as_str(), "tool" | "approval") => format!("{label} · {tool}"),
             _ => label.into(),
         };
-        w.record(now, status, detail);
+        w.record(now, status, doing, detail);
     }
 
     pub fn finish(&mut self, step: &Step, now: f64) {
@@ -182,19 +258,19 @@ impl Run {
         if let Some(w) = self.workers.iter_mut().find(|w| w.id == step.id && w.active()) {
             w.took = step.took;
             w.report = step.output.clone().unwrap_or_default();
-            let (status, label) = match step.state {
-                StepState::Ok => (Status::Done, "เสร็จแล้ว"),
-                StepState::Partial => (Status::Partial, crate::words::STEP_PARTIAL),
-                StepState::Failed => (Status::Failed, crate::words::STEP_FAILED),
-                _ => (Status::Stopped, crate::words::STEP_STOPPED),
+            let (status, doing, label) = match step.state {
+                StepState::Ok => (Status::Done, Doing::Done, "เสร็จแล้ว"),
+                StepState::Partial => (Status::Partial, Doing::Partial, crate::words::STEP_PARTIAL),
+                StepState::Failed => (Status::Failed, Doing::Failed, crate::words::STEP_FAILED),
+                _ => (Status::Stopped, Doing::Stopped, crate::words::STEP_STOPPED),
             };
-            w.record(now, status, label.into());
+            w.record(now, status, doing, label.into());
         }
     }
 
     pub fn stop(&mut self, now: f64) {
         for w in self.workers.iter_mut().filter(|w| w.active()) {
-            w.record(now, Status::Stopped, crate::words::STEP_STOPPED.into());
+            w.record(now, Status::Stopped, Doing::Stopped, crate::words::STEP_STOPPED.into());
         }
     }
 

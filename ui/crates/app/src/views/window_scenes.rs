@@ -6,7 +6,7 @@ use waja_protocol::{Allow, ChatItem, KeyState, Query, Setup, decode_from, encode
 use super::setup::Moves;
 use super::sure::{Place, Sure};
 use super::unfit::Unfit;
-use super::window::Screen;
+use super::window::{Screen, TeamView};
 use crate::chat::{From, Item, Slot};
 use crate::port::{Call, Incoming, Secret};
 use crate::shell::{Action, Effect, Event, Page, Settings, Shell, Step};
@@ -125,11 +125,15 @@ impl Play<'_> {
 
     /// The program of the chat says these lines.
     fn says(&mut self, lines: &str) {
+        self.says_at(lines, 0.0);
+    }
+
+    fn says_at(&mut self, lines: &str, now: f64) {
         let slot = self.slot;
         for line in lines.lines().map(str::trim).filter(|line| !line.is_empty()) {
             if let Ok(message) = decode_from(line) {
                 let what = Incoming::Message(message);
-                self.on(Event::Incoming { slot, what });
+                self.s.shell.on(Event::Incoming { slot, what }, now);
             }
         }
     }
@@ -898,6 +902,13 @@ pub fn settings(s: &mut Screen) {
     s.studio.embedded = true;
 }
 
+/// The colours of the window, and how a team is shown.
+pub fn settings_look(s: &mut Screen) {
+    settings(s);
+    s.set_up.look();
+    super::crew::ready(s);
+}
+
 /// The provider does not answer, and another program has the shortcut.
 pub fn settings_failed(s: &mut Screen) {
     let p = set_up(
@@ -1133,4 +1144,93 @@ pub fn questions(s: &mut Screen) {
            {"step":{"id":2,"state":"running","tool":"ask_user","text":"อยากได้ไฟล์แบบไหน"}}"#,
     );
     p.says(r#"{"choice":{"id":7,"question":"อยากได้ไฟล์แบบไหน","multiple":false,"options":[{"label":"Markdown","description":"อ่านและแก้ต่อได้ในโปรแกรมใดก็ได้","recommended":true},{"label":"CSV","description":"เปิดในตารางคำนวณเพื่อคิดเลขต่อ"},{"label":"PDF","description":"หน้าตาคงที่ เหมาะสำหรับส่งต่อ"}],"more":[{"question":"ใส่อะไรในรายงานบ้าง","multiple":true,"options":[{"label":"กราฟ"},{"label":"ตาราง"},{"label":"สรุปย่อ"}]},{"question":"ส่งให้ใคร","options":[{"label":"ทีม"},{"label":"หัวหน้า"}]}]}}"#);
+}
+
+const ROLES: [(&str, [&str; 4]); 5] = [
+    ("นักวิจัย", ["หาต้นทาง", "อ่านรายงาน", "เทียบราคา", "รวมคำถาม"]),
+    ("นักพัฒนา", ["กรองข้อมูล", "แก้สคริปต์", "ย้ายงาน", "เพิ่มเทสต์"]),
+    ("นักวิเคราะห์", ["แยกตามสาขา", "หาของขายช้า", "คิดกำไร", "ดูแนวโน้ม"]),
+    ("ผู้ตรวจสอบ", ["ตรวจตัวเลข", "ตรวจสคริปต์", "ตรวจคำแปล", "ตรวจลิงก์"]),
+    ("นักออกแบบ", ["วางหน้าใหม่", "เลือกสีกราฟ", "จัดตาราง", "ทำภาพปก"]),
+];
+
+/// How each of them stands after some seconds: the phases that it went through, or how it ended.
+const COURSES: [&[(f64, &str)]; 12] = [
+    &[(2., "model"), (9., "tool")],
+    &[(1., "model"), (12., "writing"), (20., "ok")],
+    &[(3., "model"), (15., "checking")],
+    &[(2., "model")],
+    &[(1., "model"), (8., "tool"), (18., "approval")],
+    &[(2., "model"), (10., "writing"), (17., "verified"), (18., "ok")],
+    &[(4., "model"), (14., "checking"), (19., "correcting")],
+    &[(2., "model"), (7., "tool"), (11., "failed")],
+    &[(1., "model"), (13., "writing")],
+    &[(5., "retry")],
+    &[(3., "model"), (16., "partial")],
+    &[(2., "model"), (6., "tool"), (15., "ok")],
+];
+
+fn hired(s: &mut Screen, many: usize, course: impl Fn(usize) -> &'static [(f64, &'static str)]) -> Slot {
+    let mut p = play(s);
+    p.turn("ตรวจยอดขายของทุกสาขาแล้วทำรายงานให้พร้อมส่งพรุ่งนี้");
+    p.says(r#"{"assistant":{"text":"งานนี้แบ่งได้ จะให้ทีมทำพร้อมกันแล้วรวมผลให้"}}"#);
+    let mut lines = vec![];
+    for n in 0..many {
+        let (id, (role, tasks)) = (10 + n, ROLES[n % 5]);
+        let task = tasks[n / 5 % 4];
+        let agent = |phase: &str| {
+            let tool = if ["tool", "approval"].contains(&phase) {
+                r#","tool":"terminal""#
+            } else {
+                ""
+            };
+            format!(r#"{{"agent":{{"id":{id},"depth":1,"limit":32,"phase":"{phase}"{tool}}}}}"#)
+        };
+        lines.push((
+            0.,
+            format!(r#"{{"step":{{"id":{id},"state":"running","tool":"delegate","text":"L1 · {role}"}}}}"#),
+        ));
+        lines.push((
+            0.1 * n as f64,
+            format!(
+                r#"{{"agent":{{"id":{id},"depth":1,"limit":32,"phase":"start","role":"{role}","task":"{task}"}}}}"#
+            ),
+        ));
+        for (at, phase) in course(n) {
+            let line = match *phase {
+                "ok" | "failed" | "partial" => {
+                    let says = if *phase == "failed" {
+                        "ไม่มีสิทธิ์อ่านโฟลเดอร์ ยอดขาย"
+                    } else {
+                        "ทำเสร็จแล้ว สรุปไว้ในรายงาน"
+                    };
+                    format!(r#"{{"step":{{"id":{id},"state":"{phase}","output":"{says}","took":{at}}}}}"#)
+                }
+                phase => agent(phase),
+            };
+            lines.push((at + 0.3 * (n % 7) as f64, line));
+        }
+    }
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (at, line) in lines {
+        p.says_at(&line, at);
+    }
+    p.slot
+}
+
+/// A team at work.
+pub fn crew(s: &mut Screen, many: usize, view: TeamView) {
+    let slot = hired(s, many, |n| COURSES[n % 12]);
+    super::crew::stands(s, slot, view);
+}
+
+/// All are done, and the answer has come.
+pub fn crew_over(s: &mut Screen) {
+    let slot = hired(s, 8, |n| if n == 4 { COURSES[7] } else { COURSES[1] });
+    let mut p = Play { s, slot };
+    p.says(
+        r#"{"assistant":{"text":"รายงานพร้อมส่งแล้ว เหลือหน้าปกที่ทำไม่ได้ เพราะไม่มีสิทธิ์อ่านโฟลเดอร์ `ยอดขาย`"}}
+           {"done":{}}"#,
+    );
+    super::crew::stands(s, slot, TeamView::Office);
 }

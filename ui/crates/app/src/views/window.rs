@@ -9,6 +9,7 @@ use std::fmt;
 use rune::{AppSpec, Cx, El, KeyEvent, Live, LiveRegion, TextEdit, Tx, col, row};
 use waja_protocol::FromWaja;
 
+pub use super::crew::TeamView;
 use super::island::{IslandScreen, Shown};
 pub use super::panel::viewer::Unread;
 use super::setup::SetUp;
@@ -100,6 +101,7 @@ pub struct Screen {
     pub(super) decisions: BTreeMap<(Slot, u64), super::choice::Draft>,
     pub(super) folded_projects: BTreeSet<String>,
     pub(super) sidebar: side::Sidebar,
+    pub(super) crew: super::crew::Crew,
     /// The buttons that have just copied something.
     pub(super) copied: super::copied::Copied,
     /// Whether the system asks for less motion.
@@ -211,6 +213,7 @@ pub trait Host: Any {
     fn cancel_browser(&mut self, _ticket: u64) {}
     fn navigate(&mut self, _url: &str) {}
     fn save_sidebar(&mut self, _order: &SidebarOrder) {}
+    fn save_team(&mut self, _view: TeamView) {}
     fn on(&mut self, shell: &mut Shell, event: Event, tx: &mut Tx);
 
     /// Seconds on the same monotonic clock as shell events, while visible.
@@ -364,6 +367,12 @@ pub const SCENES: &[Scene] = &[
     ("window-changed", scenes::changed),
     ("window-changed-360", scenes::changed),
     ("window-changes", scenes::changes),
+    ("window-office", |s| scenes::crew(s, 32, TeamView::Office)),
+    ("window-office-few", |s| scenes::crew(s, 5, TeamView::Office)),
+    ("window-office-over", scenes::crew_over),
+    ("window-office-360", |s| scenes::crew(s, 32, TeamView::Office)),
+    ("window-monitor", |s| scenes::crew(s, 32, TeamView::Monitor)),
+    ("window-monitor-360", |s| scenes::crew(s, 5, TeamView::Monitor)),
     ("window-recap", |s| scenes::timeline(s, true, false)),
     ("window-choices", scenes::choices),
     ("window-questions", scenes::questions),
@@ -402,6 +411,8 @@ pub const SCENES: &[Scene] = &[
     ("window-setup-folder", scenes::folder),
     ("window-setup-folder-failed", scenes::folder_failed),
     ("window-settings", scenes::settings),
+    ("window-settings-look", scenes::settings_look),
+    ("window-settings-look-360", scenes::settings_look),
     ("window-settings-failed", scenes::settings_failed),
     ("window-settings-key", scenes::settings_key),
     ("window-settings-key-moves", scenes::key_moves),
@@ -441,6 +452,11 @@ impl Screen {
         self
     }
 
+    pub fn with_team(mut self, view: TeamView) -> Self {
+        self.crew.view = view;
+        self
+    }
+
     /// `home` is the folder that is written as `~`.
     pub fn new(shell: Shell, home: String, host: Option<Box<dyn Host>>) -> Screen {
         let mut look = Looks::default();
@@ -473,6 +489,7 @@ impl Screen {
             decisions: BTreeMap::new(),
             folded_projects: BTreeSet::new(),
             sidebar: side::Sidebar::default(),
+            crew: Default::default(),
             copied: Default::default(),
             inspect: Default::default(),
             reduced: Cell::new(false),
@@ -1029,7 +1046,7 @@ pub fn poll(s: &mut Screen, now: f64, tx: &mut Tx) -> bool {
     if s.host.is_none() {
         return false;
     }
-    let changed = s.copied.poll(tx) | super::choice::poll(s, tx);
+    let changed = s.copied.poll(tx) | super::choice::poll(s, tx) | super::crew::poll(s, tx);
     s.request_follow_up();
     s.request_titles();
     let zoom = s.image_preview.is_some() && s.image_zoom.poll(now, tx);
@@ -1100,6 +1117,7 @@ pub fn spec() -> AppSpec<Screen> {
         families: look::FAMILIES,
         poll: Some(poll),
         on_key: Some(on_key),
+        setup: Some(super::crew::wakes),
         ..AppSpec::new(words::TITLE, SIZE, Screen::default, window)
     }
 }

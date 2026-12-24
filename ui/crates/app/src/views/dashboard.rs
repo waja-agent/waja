@@ -30,6 +30,11 @@ pub(super) struct Options {
 }
 
 impl Options {
+    /// Tells of this worker, whatever else goes on.
+    pub(super) fn shows(&mut self, id: u64) {
+        self.selected = Some(id);
+    }
+
     pub(super) fn preview(&mut self) {
         *self = Self {
             sample: Some(example()),
@@ -138,7 +143,7 @@ fn example() -> Run {
     run
 }
 
-fn accent(on: &Ground, status: Status) -> Color {
+pub(super) fn accent(on: &Ground, status: Status) -> Color {
     match status {
         Status::Checking => Color::srgb(if on.kit.dark { 0xc6a6ff } else { 0x6931ab }),
         Status::Correcting => Color::srgb(if on.kit.dark { 0xff9c78 } else { 0xa43a14 }),
@@ -665,14 +670,14 @@ fn detail(on: &Ground, run: &Run, w: &Worker, sample: bool, chat: Option<&crate:
     }
     detail = detail
         .child(strong(lang.text("กิจกรรมล่าสุด"), on.mute).pt(8.))
-        .children(w.history.iter().rev().map(|(secs, desc)| {
+        .children(w.history.iter().rev().map(|past| {
             row()
                 .w_full()
                 .gap(10.)
                 .items_center()
-                .child(small(lang.took(*secs), on.mute).w(68.).wrap())
+                .child(small(lang.took(past.at), on.mute).w(68.).wrap())
                 .child(
-                    small(parts::honest(&lang.activity(desc)), on.ink)
+                    small(parts::honest(&lang.activity(&past.text)), on.ink)
                         .grow(1.)
                         .w(0.)
                         .wrap_anywhere(),
