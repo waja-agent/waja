@@ -4,6 +4,7 @@ use super::*;
 use rquickjs::{CatchResultExt, Context, Runtime};
 use std::{cell::Cell, sync::mpsc};
 use tokio::sync::{mpsc as events, oneshot};
+use waja_util::time::thread_time;
 
 pub(super) enum Event {
     Metadata(Vec<Value>, oneshot::Sender<Vec<Value>>),
@@ -59,9 +60,15 @@ fn request(tx: &Sender, calls: Vec<Value>) -> Result<Vec<Value>> {
     rx.blocking_recv().map_err(|_| err("Cancelled"))
 }
 
+/// How long a program may compute in one stretch. That is the time of its thread and not that of the
+/// clock, or a busy computer would stop programs that do no harm. A program cannot wait by itself: it
+/// has no timers, and the time in which it waits for an answer of Waja is not its own.
+const STRETCH: Duration = Duration::from_secs(2);
+
 struct Interpreter {
     ctx: Context,
-    deadline: Rc<Cell<Instant>>,
+    /// The time of the thread at which the stretch is over.
+    deadline: Rc<Cell<Duration>>,
 }
 
 impl Interpreter {
@@ -69,10 +76,10 @@ impl Interpreter {
         let rt = Runtime::new().map_err(err)?;
         rt.set_memory_limit(64 * 1024 * 1024);
         rt.set_max_stack_size(5 * 1024 * 1024);
-        let deadline = Rc::new(Cell::new(Instant::now() + Duration::from_secs(2)));
+        let deadline = Rc::new(Cell::new(thread_time() + STRETCH));
         let end = deadline.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
-            Instant::now() > end.get() || cancel.is_cancelled()
+            thread_time() > end.get() || cancel.is_cancelled()
         })));
         let ctx = Context::full(&rt).map_err(err)?;
         let budget = deadline.clone();
@@ -86,16 +93,14 @@ impl Interpreter {
                 }
                 let call: Option<Value> = serde_json::from_str(&s).ok();
                 let search = call.as_ref().is_some_and(session::is_search);
-                let asked = Instant::now();
                 let reply = call
                     .and_then(|call| request(&tx, vec![call]).ok())
                     .and_then(|mut replies| replies.pop())
                     .unwrap_or_else(|| json!([false, "Interrupted"]));
-                // searches are not counted as calls are, so a program gets back only the time it waited
-                budget.set(match search {
-                    true => budget.get() + asked.elapsed(),
-                    false => Instant::now() + Duration::from_secs(2),
-                });
+                // a call begins a new stretch; searches are not counted as calls are, so they do not
+                if !search {
+                    budget.set(thread_time() + STRETCH);
+                }
                 reply.to_string()
             })
             .map_err(err)?;
@@ -115,7 +120,7 @@ impl Interpreter {
         Ok(Self { ctx, deadline })
     }
     fn run(&self, cell: &Value) -> Result<(Value, String)> {
-        self.deadline.set(Instant::now() + Duration::from_secs(2));
+        self.deadline.set(thread_time() + STRETCH);
         // The complete envelope is data even when loaded from a saved chat.
         self.ctx.with(|cx| -> Result<()> {
             let init: rquickjs::Function = cx.eval("__waja.init").map_err(err)?;
@@ -204,4 +209,45 @@ fn url_parts(request: String) -> Option<String> {
         })
         .to_string(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `code` in an interpreter of its own. There a `URL` holds the thread for longer than a
+    /// program may compute, as a computer does that has other work.
+    fn run(code: &str) -> Result<Value> {
+        let (tx, _events) = events::unbounded_channel();
+        let engine = Interpreter::new(waja_util::Cancel::new(), tx)?;
+        engine.ctx.with(|cx| {
+            let slow = |request: String| {
+                std::thread::sleep(Duration::from_millis(2200));
+                url_parts(request)
+            };
+            let slow = rquickjs::Function::new(cx.clone(), slow).unwrap();
+            cx.globals().set("__url", slow).unwrap();
+        });
+        let cell = json!({"id":"chat","runId":"run","catalog":[],"servers":[],"inputs":{},"code":code,
+            "reset":false,"snapshot":false,"active":[],"answers":[],"resuming":false});
+        Ok(engine.run(&cell)?.0["value"].take())
+    }
+
+    #[test]
+    fn a_program_is_not_stopped_for_the_time_that_others_had_the_computer() {
+        let code = "const path = new URL('https://a.test/b').pathname; let n = 0; for (let i = 0; i < 1000; i++) n++; path + n";
+        assert_eq!(run(code).unwrap(), "/b1000");
+    }
+
+    #[test]
+    fn a_program_that_computes_on_and_on_is_stopped() {
+        let begun = Instant::now();
+        assert!(run("for (;;) {}").is_err());
+        assert!(begun.elapsed() >= Duration::from_secs(2));
+        // Nor can it wait without computing, where the limit would never come.
+        for code in ["Atomics", "setTimeout(() => {}, 1)"] {
+            let told = run(code).unwrap_err().to_string();
+            assert!(told.contains("Unknown identifier"), "{told}");
+        }
+    }
 }
