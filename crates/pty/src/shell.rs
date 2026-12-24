@@ -12,6 +12,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use waja_util::fs::write_atomic;
 use waja_util::id::random_hex;
@@ -26,6 +27,20 @@ fn bound(text: &mut String) {
             "\n[Terminal capture limit reached, middle omitted]\n",
         );
     }
+}
+
+/// What bash says now and then on a busy Mac when it starts a program, which runs all the same.
+static REFUSED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"bash: child setpgid \(\d+ to \d+\): Operation not permitted\r?\n").expect("valid REFUSED")
+});
+
+/// Takes the lines of [`REFUSED`] out of what a terminal showed. True when there were any.
+fn unsaid(text: &mut String) -> bool {
+    let said = cfg!(target_os = "macos") && text.contains("bash: child setpgid (") && REFUSED.is_match(text);
+    if said {
+        *text = REFUSED.replace_all(text, "").into_owned();
+    }
+    said
 }
 
 /// What a session runs: the program and its arguments, its whole environment and where it starts.
@@ -291,7 +306,8 @@ impl Shell {
     }
 
     /// Take in what arrived, without waiting: whole lines are kept for the model, the last
-    /// unfinished one is checked for the prompt. True when any bytes came.
+    /// unfinished one is checked for the prompt. True when any bytes came, but for what [`REFUSED`]
+    /// is about: that is neither output nor a sign of life.
     pub fn absorb(&self) -> bool {
         self.look();
         let (came, got) = self.read();
@@ -299,7 +315,9 @@ impl Shell {
             return false;
         }
         let mut pending = self.pending.borrow_mut();
-        let joined = std::mem::take(&mut *pending) + &came;
+        let known = pending.len();
+        let mut joined = std::mem::take(&mut *pending) + &came;
+        let got = got && (!unsaid(&mut joined) || joined.len() > known);
         let mut lines: Vec<&str> = joined.split('\n').collect();
         let last = lines.pop().unwrap_or_default();
         let mut text = self.text.borrow_mut();
