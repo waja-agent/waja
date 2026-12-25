@@ -520,12 +520,28 @@ impl Language {
                 "Research, analyze and review proposals"
             }
             "จัดทีม" => "Create team",
-            "เลือกผู้ช่วยหนึ่งคนหรือจัดทีม แต่ละคนทำงานแยกกัน แล้ว Waja สรุปผลให้" => {
-                "Pick an agent or build a team. Agents work independently and Waja summarizes the results."
+            "แต่ละตัวมีคำสั่ง ความจำ และสิทธิ์ของตัวเอง" => {
+                "Each has its own instructions, memory and permissions"
+            }
+            "ตัวหลัก" => "Main",
+            "รับทุกเรื่องที่คุณไม่ได้ระบุชื่อ และเรียกเอเจนต์อื่นเมื่องานต้องใช้" => {
+                "Takes everything you name no agent for, and calls others when the work needs them"
+            }
+            "เอเจนต์ของคุณ" => "Your agents",
+            "ทุกทักษะ" => "All skills",
+            "อ่านอย่างเดียว" => "Read only",
+            "ใช้ไม่ได้" => "Unusable",
+            "กำลังโหลดเอเจนต์" => "Loading agents",
+            "ซ่อนเอเจนต์ไว้ทั้งหมด" => "All agents are hidden",
+            "ที่ซ่อนไว้" => "Hidden",
+            "คุยต่อกับ Waja" => "Continue with Waja",
+            "Waja อาจทำได้มากกว่าเอเจนต์ตัวเดิม งานตามเวลาของแชทนี้จะถูกลบ" => {
+                "Waja may be able to do more than the former agent. The schedules of this chat will be deleted."
+            }
+            "เอเจนต์นี้ตั้งไว้เข้มกว่า" => {
+                "This agent is set stricter"
             }
             "ทีม" => "Teams",
-            "เลือกสมาชิก" => "Choose members",
-            "เอเจนต์ทั้งหมด" => "All agents",
             "ลดจำนวนเอเจนต์" => "Decrease agent count",
             "เพิ่มจำนวนเอเจนต์" => "Increase agent count",
             "แยกเมื่อทำได้" => "Auto",
@@ -762,6 +778,22 @@ impl Language {
             words::one_of(count)
         } else {
             format!("1 of {count}")
+        }
+    }
+    pub fn skills(self, count: usize) -> String {
+        if !self.english() {
+            words::skills(count)
+        } else if count == 1 {
+            "1 skill".into()
+        } else {
+            format!("{count} skills")
+        }
+    }
+    pub fn needs_approval(self, count: usize) -> String {
+        if !self.english() {
+            words::needs_approval(count)
+        } else {
+            format!("{count} awaiting approval")
         }
     }
     pub fn waits(self, count: usize) -> String {

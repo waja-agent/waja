@@ -1,7 +1,7 @@
 //! The states of the window as their pictures show them. Each is played through the shell, as `waja`
 //! and the user would bring it about. The words in them are content, not words of the screens.
 
-use waja_protocol::{Allow, ChatItem, KeyState, Query, Setup, decode_from, encode_query};
+use waja_protocol::{AgentItem, AgentSettings, Allow, ChatItem, KeyState, Query, Setup, decode_from, encode_query};
 
 use super::dashboard::Stage;
 use super::setup::Moves;
@@ -63,7 +63,82 @@ fn begin(s: &mut Screen, chats: Vec<ChatItem>) -> Play<'_> {
         r#"{"setup":{"provider":"litellm","model":"gpt-5","url":"http://localhost:4000/v1","key":"set","ready":true}}"#;
     play.answer(&effects, "setup", setup);
     play.answer(&effects, "chats", &encode_query(&Query::Chats(chats)));
+    super::crew::ready(play.s);
     play
+}
+
+/// An agent as `waja` tells of it. `more` is what else stands in its file, as JSON.
+fn agent(id: &str, name: &str, job: &str, look: [&str; 2], more: &str) -> AgentItem {
+    let [face, color] = look;
+    let file = format!(r#"{{"v":1,"name":"{name}","job":"{job}","look":{{"face":"{face}","color":"{color}"}}{more}}}"#);
+    let read = serde_json::from_str(&file).map(|file| AgentSettings::checked(&file));
+    let Ok(Ok(settings)) = read else { unreachable!("{file}") };
+    AgentItem {
+        id: id.into(),
+        settings,
+        builtin: !["sales", "writer"].contains(&id),
+        edited: false,
+        hidden: false,
+        waiting: 0,
+        broken: None,
+    }
+}
+
+/// The six that come with Waja, and two of the user.
+fn agents() -> Vec<AgentItem> {
+    let reads = r#","files":"read","skills":["check","sum"]"#;
+    vec![
+        agent(
+            "analyst",
+            "นักวิเคราะห์",
+            "แยกเป้าหมาย ขอบเขต และข้อกำหนดทางธุรกิจ",
+            ["rabbit", "brick"],
+            "",
+        ),
+        agent("lead", "หัวหน้าทีม", "วางลำดับงาน แบ่งหน้าที่ และสรุปผล", ["rabbit", "blue"], ""),
+        agent(
+            "reviewer",
+            "ผู้ตรวจสอบ",
+            "ตรวจความถูกต้อง ความเสี่ยง และกรณีพิเศษ",
+            ["fox", "slate"],
+            reads,
+        ),
+        agent(
+            "developer",
+            "นักพัฒนา",
+            "เขียนโค้ด แก้บั๊ก และทดสอบการทำงาน",
+            ["cat", "sky"],
+            "",
+        ),
+        agent(
+            "researcher",
+            "นักวิจัย",
+            "รวบรวมข้อมูล เปรียบเทียบหลักฐาน และระบุที่มา",
+            ["bear", "violet"],
+            "",
+        ),
+        agent(
+            "designer",
+            "นักออกแบบ",
+            "ออกแบบหน้าจอและลำดับการใช้งาน",
+            ["fox", "teal"],
+            "",
+        ),
+        agent(
+            "sales",
+            "เลขายอดขาย",
+            "สรุปยอดรายสาขาและบอกสาขาที่ต่ำกว่าเป้า",
+            ["rabbit", "leaf"],
+            r#","files":"read","skills":["sum"],"model":{"id":"claude-sonnet-5-5"}"#,
+        ),
+        agent(
+            "writer",
+            "คนเขียน",
+            "ร่างอีเมล ประกาศ และเอกสารภาษาไทย",
+            ["cat", "orange"],
+            r#","skills":["mail","words"]"#,
+        ),
+    ]
 }
 
 impl Play<'_> {
@@ -91,6 +166,12 @@ impl Play<'_> {
         });
         let result = told.map(str::to_string).map_err(str::to_string);
         call.map_or_else(Vec::new, |call| self.on(Event::Called { call, result }))
+    }
+
+    /// `waja` tells of these agents.
+    fn knows(&mut self, agents: Vec<AgentItem>) -> Vec<Effect> {
+        let asks = self.act(Action::LoadAgents);
+        self.answer(&asks, "agents", &encode_query(&Query::Agents(agents)))
     }
 
     /// The one command among the effects does not work.
@@ -292,6 +373,73 @@ pub fn steps(s: &mut Screen) {
         Some(chat.items.number(chat.items.iter().position(is_step)?))
     });
     p.s.unfolded.extend(last.map(|number| (slot, number)));
+}
+
+/// Chats of three agents: one works, one waits for the user, and one is done.
+fn with_agents(s: &mut Screen) -> Play<'_> {
+    let own = |id, title, agent: Option<&str>| ChatItem {
+        agent: agent.map(Into::into),
+        ..kept(id, title, FOLDER, false)
+    };
+    let chats = vec![
+        own("c1", "ยอดขายสาขาบางนา", Some("researcher")),
+        own("c2", "เทสต์ที่ไม่ผ่าน", Some("developer")),
+        own("c3", "ร่างอีเมลแจ้งสาขา", Some("writer")),
+        own("c4", "สรุปประชุมสาขาลาดพร้าว", None),
+    ];
+    let mut p = begin(s, chats);
+    p.knows(agents());
+    for (id, agent, text) in [
+        ("c1", "researcher", "หาว่าทำไมยอดเดือนนี้ลดลง"),
+        ("c2", "developer", "แก้เทสต์ที่ไม่ผ่าน"),
+    ] {
+        p.pick(id, "");
+        p.send(text);
+        p.says(&format!(
+            r#"{{"session":{{"id":"{id}","protocol":2,"features":["approve","queue"],"agent":"{agent}"}}}}
+               {{"turn":{{"why":"message"}}}}"#
+        ));
+    }
+    p.says(&ask("rm -r target/old", "change"));
+    p
+}
+
+/// The page of the agents.
+pub fn all_agents(s: &mut Screen) {
+    let mut p = with_agents(s);
+    let mut all = agents();
+    let broken = AgentItem {
+        broken: Some("agent.json: skills: must be a list of names".into()),
+        ..agent("stock", "ดูของคงคลัง", "", ["bear", "orange"], "")
+    };
+    all.push(broken);
+    for agent in all.iter_mut().filter(|agent| agent.id == "designer") {
+        agent.hidden = true;
+    }
+    p.knows(all);
+    s.studio.page = Some(View::Agents);
+}
+
+/// The same page when `waja` does not tell of them.
+pub fn no_agents(s: &mut Screen) {
+    let mut p = play(s);
+    let asks = p.act(Action::LoadAgents);
+    p.told(
+        &asks,
+        "agents",
+        Err("waja ไม่ตอบ: No such file or directory (os error 2)"),
+    );
+    s.studio.page = Some(View::Agents);
+}
+
+/// A chat whose agent was deleted.
+pub fn agent_gone(s: &mut Screen) {
+    let mut p = with_agents(s);
+    p.pick("c3", SALES);
+    let mut left = agents();
+    left.retain(|agent| agent.id != "writer");
+    let asks = p.knows(left.clone());
+    p.answer(&asks, "agents", &encode_query(&Query::Agents(left)));
 }
 
 pub fn team(s: &mut Screen) {

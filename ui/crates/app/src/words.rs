@@ -112,6 +112,16 @@ pub const NOT_READY: &str = "ยังตั้งค่าไม่ครบ";
 // The island.
 pub const WORKS: &str = "กำลังทำงาน";
 pub const NOTHING_WORKS: &str = "ว่าง";
+
+/// How many skills an agent was given.
+pub fn skills(count: usize) -> String {
+    format!("{count} ทักษะ")
+}
+
+/// How many questions of the chats of an agent wait for the user.
+pub fn needs_approval(count: usize) -> String {
+    format!("รอคุณอนุมัติ {count} เรื่อง")
+}
 pub const READY: &str = "พร้อม";
 pub const CLICK_TO_TYPE: &str = "คลิกเพื่อพิมพ์";
 /// In front of the number of steps.

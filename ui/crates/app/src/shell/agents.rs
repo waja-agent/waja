@@ -21,6 +21,9 @@ pub(super) struct Lasting {
     /// The agent that was loaded last.
     loaded: String,
     skills: Vec<SkillItem>,
+    /// The agents of chats that the list does not have, and whether they are gone. Until then `waja` is
+    /// asked once more: one may have been made in a terminal meanwhile.
+    missed: BTreeMap<String, bool>,
     /// Why the last command did not do.
     note: Option<String>,
     /// The agent that is deleted once the programs of its chats are gone.
@@ -43,6 +46,11 @@ impl Shell {
         self.lasting.details.get(id)
     }
 
+    /// Whether `waja` is asked for the list now.
+    pub fn asks_agents(&self) -> bool {
+        self.calls.asks(Question::Agents)
+    }
+
     pub fn saving_agent(&self) -> bool {
         self.calls.saves_agent()
     }
@@ -58,15 +66,15 @@ impl Shell {
         &self.lasting.skills
     }
 
-    /// Why the agent of a chat keeps it from going on. Nothing is said before the agents are told.
+    /// Why the agent of a chat keeps it from going on. Nothing is said before the agents are told, nor
+    /// while one that the list does not have is asked for once more.
     pub(super) fn agent_closes(&self, chat: &Chat) -> Option<Closed> {
         let id = chat.agent.as_deref()?;
         if self.lasting.deleting.as_deref() == Some(id) || self.calls.deletes_agent(id) {
             return Some(Closed::AgentGone); // so that no program begins meanwhile
         }
-        self.lasting.list.as_ref()?;
         match self.agent(id) {
-            None => Some(Closed::AgentGone),
+            None => (self.lasting.missed.get(id) == Some(&true)).then_some(Closed::AgentGone),
             Some(agent) => agent.broken.is_some().then_some(Closed::AgentBroken),
         }
     }
@@ -144,8 +152,30 @@ impl Shell {
         self.lasting.releasing = Some(id);
     }
 
-    /// Calls what waited for programs to end.
+    /// Asks for the list once more when it does not have the agent of a chat. Whatever comes of that, one
+    /// that is not in it then is gone.
+    fn seek_agents(&mut self, way: &mut Way) {
+        let Some(list) = &self.lasting.list else { return };
+        let there = |id: &String| list.iter().any(|agent| agent.id == *id);
+        let missed = &mut self.lasting.missed;
+        missed.retain(|id, _| !there(id));
+        if !self.calls.asks(Question::Agents) {
+            missed.values_mut().for_each(|gone| *gone = true);
+        }
+        let own = self.chats.iter().filter_map(|chat| chat.agent.as_ref());
+        let new: Vec<String> = own
+            .filter(|id| !there(id) && !missed.contains_key(*id))
+            .cloned()
+            .collect();
+        if !new.is_empty() {
+            missed.extend(new.into_iter().map(|id| (id, false)));
+            self.ask(Question::Agents, way);
+        }
+    }
+
+    /// Asks for the agents that were missed, and calls what waited for programs to end.
     pub(super) fn advance_agents(&mut self, way: &mut Way) {
+        self.seek_agents(way);
         if let Some(id) = self.lasting.deleting.take() {
             let held = |chat: &Chat| chat.agent.as_deref() == Some(id.as_str()) && chat.has_program();
             if self.chats.iter().any(held) {
@@ -192,6 +222,7 @@ impl Shell {
             if let Some(list) = &mut self.lasting.list {
                 list.retain(|agent| agent.id != id);
             }
+            self.lasting.missed.insert(id.clone(), true);
         }
         self.ask(Question::Agents, way);
         if deleted {

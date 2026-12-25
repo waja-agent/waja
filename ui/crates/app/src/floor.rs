@@ -4,7 +4,7 @@
 //! and whoever is done is in the café. All of it is in points of the drawn picture, 2000 wide.
 use std::collections::BTreeMap;
 
-use crate::swarm::{Doing, Run, Worker};
+use crate::swarm::{Doing, Run};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Area {
@@ -579,23 +579,11 @@ impl Folk {
 
 /// The roles of a team in the order they came, each with its corner.
 #[derive(Debug, Default)]
-pub(crate) struct Corners(Vec<(String, usize)>);
+struct Corners(Vec<(String, usize)>);
 
 impl Corners {
-    /// Those that the office of this team has, also while nobody looks at it.
-    pub fn of(run: &Run) -> Corners {
-        let mut corners = Corners::default();
-        corners.homes(run);
-        corners
-    }
-
     fn of_role(&self, role: &str) -> Option<usize> {
         self.0.iter().find(|(name, _)| name == role).map(|(_, corner)| *corner)
-    }
-
-    /// Which of the four figures a worker is. Each corner has its own.
-    pub fn figure(&self, w: &Worker) -> usize {
-        self.of_role(&w.role).unwrap_or((w.id % 4) as usize)
     }
 
     /// Those of the drawn signs have their corner, unless another role is there and a corner is free.

@@ -5,7 +5,7 @@ use crate::{
     look,
     swarm::{Doing, Past, Review},
     views::{
-        art, context,
+        agents, art, context,
         parts::{self, lines, small, strong},
         talk,
         window::Screen,
@@ -56,7 +56,7 @@ pub(super) fn detail(team: &Team, w: &Worker, chat: Option<&Chat>) -> El {
             .grow(1.)
             .w(0.)
             .child(
-                text(lang.text(&w.role).to_owned())
+                text(agents::name(team.s, w).to_owned())
                     .font(look::HEAD.lh(24.))
                     .color(on.ink)
                     .w_full()
@@ -269,8 +269,8 @@ fn links_of() -> El {
 
 fn link(team: &Team, w: &Worker, chosen: bool) -> El {
     let (on, id) = (team.on, w.id);
-    let role = on.lang.text(&w.role).to_owned();
-    crew::press(on, w, chosen)
+    let role = agents::name(team.s, w).to_owned();
+    crew::press(team.s, on, w, chosen)
         .key(format!("swarm-link-{id}"))
         .label(format!("L{}   #{id}  {role}", w.depth))
         .description(format!("{} · {}", parts::honest(w.duty()), crew::doing(on, w.doing)))

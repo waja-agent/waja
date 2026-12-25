@@ -1,6 +1,6 @@
 //! Team assignments and local templates. A choice edits the visible draft, never submits it.
 use super::{
-    art, chat, panel,
+    agents, art, chat, panel,
     parts::{self, Kind, icons, lines, small, strong},
     side,
     window::Screen,
@@ -66,7 +66,10 @@ pub struct Studio {
     search: TextEdit,
     saved: Vec<usize>,
     favorites: bool,
-    members: Vec<usize>,
+    /// The ids of those that are chosen for a team.
+    members: Vec<String>,
+    /// Whether the page of the agents shows those that the user has put away.
+    pub(super) shows_hidden: bool,
     swarm: SwarmOptions,
     pub embedded: bool,
     pub external_links: bool,
@@ -81,8 +84,8 @@ impl Studio {
         toggle(&mut self.saved, id)
     }
 
-    pub(super) fn preset(&mut self, ids: &[usize]) {
-        self.members = ids.to_vec();
+    pub(super) fn preset(&mut self, ids: &[&str]) {
+        self.members = ids.iter().map(|id| id.to_string()).collect();
     }
 
     pub fn collapsed(&self, s: &Screen) -> bool {
@@ -102,9 +105,12 @@ impl Screen {
         self.close_panel();
         self.menu = None;
         self.naming = None;
+        if view == View::Agents {
+            self.act(Action::LoadAgents, tx);
+        }
     }
 
-    fn assign(&mut self, ids: &[usize], tx: &mut Tx) {
+    fn assign(&mut self, ids: &[String], tx: &mut Tx) {
         let lang = self.shell.settings().language;
         let slot = self.shell.shown();
         if slot.is_some_and(|id| !self.shell.writable(id)) {
@@ -114,11 +120,7 @@ impl Screen {
         let opts = &self.studio.swarm;
         let prefix = if lang.english() { "@team" } else { "@ทีม" };
         let mode = lang.text(MODES[opts.mode]);
-        let names = ids
-            .iter()
-            .map(|&i| lang.text(PEOPLE[i].0))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let ids = ids.join(" ");
         let draft = self.shell.draft(slot);
         let task = if team_header(draft).is_some() {
             draft.split_once('\n').map_or("", |(_, task)| task)
@@ -126,7 +128,7 @@ impl Screen {
             draft
         };
         let text = format!(
-            "{prefix} {mode} {names} agents={} depth={} budget={} worktree={}\n{task}",
+            "{prefix} {mode} {ids} agents={} depth={} budget={} worktree={}\n{task}",
             opts.agents(),
             opts.depth,
             opts.budget,
@@ -159,17 +161,18 @@ impl Screen {
     }
 }
 
-pub(super) const PEOPLE: [(&str, &str); 6] = [
-    ("นักวิเคราะห์", "แยกเป้าหมาย ขอบเขต และข้อกำหนดทางธุรกิจ"),
-    ("หัวหน้าทีม", "วางลำดับงาน แบ่งหน้าที่ และสรุปผล"),
-    ("ผู้ตรวจสอบ", "ตรวจความถูกต้อง ความเสี่ยง และกรณีพิเศษ"),
-    ("นักพัฒนา", "เขียนโค้ด แก้บั๊ก และทดสอบการทำงาน"),
-    ("นักวิจัย", "รวบรวมข้อมูล เปรียบเทียบหลักฐาน และระบุที่มา"),
-    ("นักออกแบบ", "ออกแบบหน้าจอและลำดับการใช้งาน"),
-];
-pub(super) const TEAMS: [(&str, &str, [usize; 4]); 2] = [
-    ("ทีมพัฒนา", "วางแผน ลงมือเขียนโค้ด และตรวจผลงาน", [1, 3, 4, 2]),
-    ("ทีมวางแผน", "ค้นข้อมูล วิเคราะห์ และทบทวนข้อเสนอ", [1, 4, 2, 0]),
+/// The teams that come with Waja, by the ids of their members.
+pub(super) const TEAMS: [(&str, &str, [&str; 4]); 2] = [
+    (
+        "ทีมพัฒนา",
+        "วางแผน ลงมือเขียนโค้ด และตรวจผลงาน",
+        ["lead", "developer", "researcher", "reviewer"],
+    ),
+    (
+        "ทีมวางแผน",
+        "ค้นข้อมูล วิเคราะห์ และทบทวนข้อเสนอ",
+        ["lead", "researcher", "reviewer", "analyst"],
+    ),
 ];
 
 /// The members of the team that the draft chooses, or that the chat keeps for what is asked next.
@@ -184,148 +187,45 @@ pub fn roles(s: &Screen, on: &Ground, chat: Option<&Chat>, width: f32) -> Option
         .find_map(chosen)
     };
     let line = chosen(s.shell.draft(s.shell.shown())).or_else(kept)?;
-    let members = line
-        .split_whitespace()
-        .skip(1)
-        .filter_map(|name| {
-            PEOPLE
-                .iter()
-                .position(|p| p.0 == name || crate::language::Language::English.text(p.0) == name)
-        })
-        .take(6)
-        .collect::<Vec<_>>();
+    // as `waja` reads it: ids in any case, and the names from before there were agents
+    let mut members: Vec<String> = vec![];
+    for word in line.split_whitespace().skip(1) {
+        let id = agents::old(word).map_or_else(|| word.to_ascii_lowercase(), str::to_owned);
+        if agents::knows(s, &id) && !members.contains(&id) {
+            members.push(id);
+        }
+    }
     if members.is_empty() {
         return None;
     }
     let show = width > members.len() as f32 * 136. + 32.;
-    Some(row().w_full().px(16.).gap(6.).children(members.into_iter().map(|i| {
+    Some(
         row()
-            .items_center()
+            .w_full()
+            .px(16.)
             .gap(6.)
-            .py(3.)
-            .px(5.)
-            .radius(16.)
-            .fill(on.field)
-            .child(art::face(i, 22.))
-            .children(show.then(|| small(on.lang.text(PEOPLE[i].0), on.ink)))
-    })))
-}
-
-fn heading(on: &Ground, name: &str) -> El {
-    text(name).font(look::TITLE).color(on.ink).role("heading")
-}
-fn group(on: &Ground, name: &str) -> El {
-    text(name).font(look::strong(look::TEXT)).color(on.ink).role("heading")
-}
-fn card(on: &Ground, name: &str, desc: &str) -> El {
-    let fill = look::toward(on.paper, on.field, 0.45);
-    col()
-        .role("button")
-        .label(name)
-        .description(desc)
-        .focusable(true)
-        .grow(1.)
-        .w(0.)
-        .padding(16.)
-        .gap(10.)
-        .radius(12.)
-        .fill(fill)
-        .border(1., on.line)
-        .hover_fill(on.touched(fill))
-        .press_fill(on.pressed(fill))
-}
-fn faces(ids: &[usize], size: f32) -> El {
-    row().items_center().children(
-        ids.iter()
-            .enumerate()
-            .map(|(n, &i)| art::face(i, size).ml(if n == 0 { 0. } else { -size * 0.17 })),
+            .flex_wrap()
+            .children(members.iter().map(|id| {
+                let name = agents::who(s, Some(id), id).0;
+                row()
+                    .items_center()
+                    .gap(6.)
+                    .py(3.)
+                    .px(5.)
+                    .radius(16.)
+                    .fill(on.field)
+                    .child(agents::face(s, Some(id), id, 22.))
+                    .children(show.then(|| small(name.to_owned(), on.ink)))
+            })),
     )
 }
 
-fn agents(on: &Ground, width: f32) -> El {
-    let lang = on.lang;
-    let cols = if width >= 905. {
-        3
-    } else if width >= 566. {
-        2
-    } else {
-        1
-    };
-    let create = parts::button(on, Kind::First, lang.text("จัดทีม"))
-        .small()
-        .icon(&icons::NEW)
-        .on_press(|s: &mut Screen, tx: &mut Tx| {
-            s.studio.members.clear();
-            s.visit(View::Team, tx)
-        })
-        .build();
-    let mut content = col()
-        .w_full()
-        .gap(12.)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .child(heading(on, lang.text("เอเจนต์")).grow(1.))
-                .child(create),
-        )
-        .child(lines(
-            lang.text("เลือกผู้ช่วยหนึ่งคนหรือจัดทีม แต่ละคนทำงานแยกกัน แล้ว Waja สรุปผลให้"),
-            on.mute,
-        ))
-        .child(faces(&[0, 1, 2, 3, 4, 5], 36.))
-        .child(group(on, lang.text("ทีม")).mt(16.));
-    for teams in TEAMS.chunks(cols) {
-        let cards = teams.iter().map(|&(name, desc, ids)| {
-            let (name, desc) = (lang.text(name), lang.text(desc));
-            card(on, name, desc)
-                .min_h(152.)
-                .on_press(move |s: &mut Screen, tx: &mut Tx| {
-                    s.visit(View::Team, tx);
-                    s.studio.preset(&ids);
-                })
-                .child(faces(&ids, 30.))
-                .child(strong(name, on.ink))
-                .child(lines(desc, on.mute).a11y_hidden())
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .child(small(lang.text("เลือกสมาชิก"), on.mute).grow(1.).a11y_hidden())
-                        .child(parts::icon(&icons::GROW, on.mute)),
-                )
-        });
-        content = content.child(
-            row()
-                .w_full()
-                .gap(12.)
-                .children(cards)
-                .children((teams.len()..cols).map(|_| el().w(0.).grow(1.))),
-        );
-    }
-    content = content.child(group(on, lang.text("เอเจนต์ทั้งหมด")).mt(20.));
-    for start in (0..6).step_by(cols) {
-        content = content.child(row().w_full().gap(12.).children((start..start + cols).map(|i| {
-            let (name, desc) = PEOPLE[i];
-            let (name, desc) = (lang.text(name), lang.text(desc));
-            card(on, name, desc)
-                .min_h(102.)
-                .on_press(move |s: &mut Screen, tx: &mut Tx| s.assign(&[i], tx))
-                .child(
-                    row().w_full().gap(12.).items_center().child(art::face(i, 54.)).child(
-                        col()
-                            .grow(1.)
-                            .w(0.)
-                            .gap(4.)
-                            .child(group(on, name))
-                            .child(lines(desc, on.mute).a11y_hidden()),
-                    ),
-                )
-        })));
-    }
-    content
+pub(super) fn heading(on: &Ground, name: &str) -> El {
+    text(name).font(look::TITLE).color(on.ink).role("heading")
 }
-
+pub(super) fn group(on: &Ground, name: &str) -> El {
+    text(name).font(look::strong(look::TEXT)).color(on.ink).role("heading")
+}
 fn choice(on: &Ground, label: &str, active: bool, change: impl Fn(&mut SwarmOptions) + 'static) -> El {
     parts::button(on, if active { Kind::First } else { Kind::Plain }, label)
         .small()
@@ -377,29 +277,41 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
     } else {
         1
     };
+    let usable = agents::usable(s);
+    let chosen = members.iter().filter(|id| usable.contains(&id.as_str())).cloned();
+    let chosen: Vec<String> = chosen.collect();
     let mut grid = col().w_full().gap(8.);
-    for start in (0..PEOPLE.len()).step_by(cols) {
-        grid = grid.child(row().w_full().gap(8.).children((start..start + cols).map(|i| {
-            let name = lang.text(PEOPLE[i].0);
-            let active = members.contains(&i);
+    for some in usable.chunks(cols) {
+        // as wide as a member, which has room and a line at its sides
+        let missing = (some.len()..cols).map(|_| el().grow(1.).w(0.).px(11.));
+        grid = grid.child(
             row()
-                .items_center()
+                .w_full()
                 .gap(8.)
-                .role("button")
-                .label(name)
-                .focusable(true)
-                .grow(1.)
-                .w(0.)
-                .padding(10.)
-                .radius(12.)
-                .border(1., if active { on.mute } else { on.line })
-                .fill(if active { on.field } else { on.paper })
-                .hover_fill(on.touched(on.field))
-                .on_press(move |s: &mut Screen| toggle(&mut s.studio.members, i))
-                .child(art::face(i, 32.))
-                .child(strong(name, on.ink).grow(1.))
-                .child(parts::icon(if active { &icons::DONE } else { &icons::NEW }, on.ink))
-        })));
+                .children(some.iter().map(|&id| {
+                    let name = agents::who(s, Some(id), id).0;
+                    let active = chosen.iter().any(|chosen| chosen == id);
+                    let own = id.to_owned();
+                    row()
+                        .items_center()
+                        .gap(8.)
+                        .role("button")
+                        .label(name)
+                        .focusable(true)
+                        .grow(1.)
+                        .w(0.)
+                        .padding(10.)
+                        .radius(12.)
+                        .border(1., if active { on.mute } else { on.line })
+                        .fill(if active { on.field } else { on.paper })
+                        .hover_fill(on.touched(on.field))
+                        .on_press(move |s: &mut Screen| toggle(&mut s.studio.members, own.clone()))
+                        .child(agents::face(s, Some(id), id, 32.))
+                        .child(strong(name.to_owned(), on.ink).wrap().grow(1.).w(0.))
+                        .child(parts::icon(if active { &icons::DONE } else { &icons::NEW }, on.ink))
+                }))
+                .children(missing),
+        );
     }
     let modes = row().gap(6.).children(
         MODES
@@ -518,7 +430,7 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
                 .child(
                     parts::button(on, Kind::Plain, lang.text("กลับไปเลือกทีม"))
                         .small()
-                        .on_press(|s: &mut Screen| s.studio.page = Some(View::Agents))
+                        .on_press(|s: &mut Screen, tx: &mut Tx| s.visit(View::Agents, tx))
                         .build(),
                 )
                 .child(el().grow(1.))
@@ -526,14 +438,14 @@ fn team(s: &Screen, on: &Ground, width: f32) -> El {
                 .child(
                     parts::button(on, Kind::First, lang.text("ใช้ทีมนี้"))
                         .small()
-                        .off(members.is_empty())
-                        .on_press(|s: &mut Screen, tx: &mut Tx| s.assign(&s.studio.members.clone(), tx))
+                        .off(chosen.is_empty())
+                        .on_press(move |s: &mut Screen, tx: &mut Tx| s.assign(&chosen, tx))
                         .build(),
                 ),
         )
 }
-fn toggle(list: &mut Vec<usize>, id: usize) {
-    if let Some(index) = list.iter().position(|&i| i == id) {
+fn toggle<T: PartialEq>(list: &mut Vec<T>, id: T) {
+    if let Some(index) = list.iter().position(|other| *other == id) {
         list.remove(index);
     } else {
         list.push(id);
@@ -767,7 +679,7 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El 
     let wide = width - beside - 2. * pad;
     let body = match view {
         View::Dashboard => return super::dashboard::page(s, on, wide + 2. * pad, height),
-        View::Agents => agents(on, wide),
+        View::Agents => agents::page(s, on, wide),
         View::Abilities => abilities(s, on, wide),
         View::Team => team(s, on, wide),
     };
@@ -789,7 +701,7 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El 
                 .child(body.max_w(match view {
                     View::Abilities => 896.,
                     View::Team => 700.,
-                    _ => 1080.,
+                    _ => 900.,
                 }))
                 .scroll_bar_styled(on.bar()),
         )

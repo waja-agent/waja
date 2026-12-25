@@ -193,6 +193,21 @@ pub(super) fn button(s: &Screen, on: &Ground, compact: bool) -> El {
     }
 }
 
+/// The mode of the chat's agent, if that lets less happen than the one of the chat.
+fn stricter(s: &Screen) -> Option<Mode> {
+    let chat = s.shell.chat(s.shell.shown().filter(|_| s.shell.page() == Page::Chat)?);
+    let own = super::agents::of(s, chat)?.settings.approve?;
+    let settings = s.shell.settings();
+    let saved = (
+        settings.permissions.mode,
+        settings.every || settings.permissions.always_ask,
+    );
+    let (mode, every) = chat?.active_permission().unwrap_or(saved);
+    // who is asked before each command is asked at least as often as by Manual
+    let mode = if every { mode.stricter(Mode::Manual) } else { mode };
+    (mode.stricter(own) != mode).then_some(own)
+}
+
 /// In a chat each mode is one line of a menu, which tells what the mode means once the pointer rests on
 /// it. In the settings, where there is room, that stands below its name.
 pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
@@ -237,6 +252,10 @@ pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
         .px(beside)
         .pb(5.),
     );
+    if let Some(mode) = stricter(s) {
+        let says = format!("{}: {}", on.lang.text("เอเจนต์นี้ตั้งไว้เข้มกว่า"), description(mode, on).0);
+        list = list.child(lines(says, on.ink).px(beside).py(5.));
+    }
     if settings.permissions.always_ask {
         list = list.child(
             lines(on.lang.text(crate::words::ASKS_REQUIRED), on.ink)

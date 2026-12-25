@@ -12,6 +12,7 @@ use std::rc::Rc;
 use rune::{Color, Current, El, GrowthSpec, Icon, PointerPress, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{MenuEntry, MenuItem, Placement, ScrollBar};
 
+use super::agents;
 use super::chat::FIELD;
 use super::parts::{self, Kind, icons, line, small, strong};
 use super::sure::{self, Place};
@@ -552,6 +553,7 @@ struct Entry {
     /// What `waja` calls it.
     id: Option<String>,
     slot: Option<Slot>,
+    agent: Option<String>,
     title: String,
     does: Option<Does>,
     is_shown: bool,
@@ -595,6 +597,7 @@ fn all_entries(s: &Screen, filtered: bool) -> Vec<ListRow> {
                 key: format!("new-{}", chat.slot),
                 id: chat.id.clone(),
                 slot: Some(chat.slot),
+                agent: chat.agent.clone(),
                 title: if chat.is_blank() && !chat.compose.files.is_empty() {
                     if lang.english() {
                         format!("Draft · {} files", chat.compose.files.len())
@@ -620,6 +623,7 @@ fn all_entries(s: &Screen, filtered: bool) -> Vec<ListRow> {
                 key: format!("chat-{}", item.id),
                 id: Some(item.id.clone()),
                 slot: None,
+                agent: item.agent.clone(),
                 title: if item.title.trim().is_empty() {
                     lang.text(words::NEW_CHAT).into()
                 } else {
@@ -1050,11 +1054,11 @@ fn chat(s: &Screen, on: &Ground, entry: &Entry, n: usize, high: f32) -> El {
                     (false, false) => Color::TRANSPARENT,
                 })
                 .press(on.press())
-                .children(
-                    entry
-                        .pinned
-                        .then(|| rune::icon(&icons::CHAT, 16.).color(on.icon_mute()).a11y_hidden()),
-                )
+                .children(match &entry.agent {
+                    Some(id) => Some(agents::face(s, Some(id), id, 16.)),
+                    None if entry.pinned => Some(rune::icon(&icons::CHAT, 16.).color(on.icon_mute()).a11y_hidden()),
+                    None => None,
+                })
                 .child(title.grow(1.).w(0.))
                 .children(entry.does.map(|does| sign(on, does, &entry.title))),
         );

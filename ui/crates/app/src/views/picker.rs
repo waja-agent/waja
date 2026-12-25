@@ -46,15 +46,24 @@ fn current(s: &Screen) -> &str {
         .inference
         .model
         .as_deref()
-        .or_else(|| s.shell.setup().map(|v| v.model.as_str()))
-        .filter(|m| !m.is_empty())
+        .or_else(|| s.shell.usual_model(s.shell.shown()))
         .unwrap_or(lang.text(words::MODEL))
+}
+
+/// How hard the model of the chat's agent is to think.
+fn own_effort(s: &Screen) -> Option<&str> {
+    let agent = super::agents::of(s, s.shell.chat(s.shell.shown()?))?;
+    Some(agent.settings.model.effort.as_str()).filter(|effort| !effort.is_empty())
+}
+
+fn chosen_effort(s: &Screen) -> Option<&str> {
+    s.shell.composer().inference.effort.as_deref().or_else(|| own_effort(s))
 }
 
 fn effort(s: &Screen) -> &'static str {
     EFFORT
         .into_iter()
-        .find(|(e, _)| *e == s.shell.composer().inference.effort.as_deref())
+        .find(|(e, _)| *e == chosen_effort(s))
         .map_or("Auto", |(_, label)| label)
 }
 
@@ -112,7 +121,7 @@ pub(super) fn button(s: &Screen, on: &Ground, width: f32) -> El {
 
 /// How hard the model thinks, as a control of its own once it was chosen.
 pub(super) fn effort_button(s: &Screen, on: &Ground) -> Option<El> {
-    s.shell.composer().inference.effort.as_ref()?;
+    chosen_effort(s)?;
     let open = s.studio.composer == Some(Menu::Efforts);
     let button = composer::trigger(on, open, line(effort(s), on.mute))
         .label(format!("Effort · {}", effort(s)))
@@ -122,7 +131,10 @@ pub(super) fn effort_button(s: &Screen, on: &Ground) -> Option<El> {
 
 fn efforts(s: &Screen) -> impl Iterator<Item = MenuItem> {
     let now = effort(s);
-    EFFORT.into_iter().map(move |(value, label)| {
+    // without a choice of the user the one of the agent counts, so nothing is left to the model there
+    let own = own_effort(s).is_some();
+    let all = EFFORT.into_iter().filter(move |(value, _)| value.is_some() || !own);
+    all.map(move |(value, label)| {
         MenuItem::new(label)
             .checked(label == now)
             .on_select_tx(move |s: &mut Screen, tx: &mut Tx| change(s, tx, |o| o.effort = value.map(String::from)))
@@ -149,8 +161,8 @@ fn model_item(id: &str, selected: &str) -> MenuItem {
         .help(id)
         .checked(selected == id)
         .on_select_tx(move |s: &mut Screen, tx: &mut Tx| {
-            let default = s.shell.setup().is_some_and(|v| v.model == model);
-            change(s, tx, |opts| opts.model = (!default).then(|| model.clone()));
+            let usual = s.shell.usual_model(s.shell.shown()) == Some(&model);
+            change(s, tx, |opts| opts.model = (!usual).then(|| model.clone()));
         })
 }
 

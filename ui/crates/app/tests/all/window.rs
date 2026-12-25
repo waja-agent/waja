@@ -173,6 +173,7 @@ pub struct Window {
     now: Rc<Cell<f64>>,
     /// The question for the models that was asked last.
     asks_models: Option<u64>,
+    asks_agents: Option<u64>,
     /// What can be seen of the answers of each question, frame by frame.
     pub seen: Vec<Seen>,
 }
@@ -250,6 +251,7 @@ impl Window {
             titles,
             now,
             asks_models: None,
+            asks_agents: None,
             seen: vec![],
         };
         w.rt.frame(0.0);
@@ -289,9 +291,12 @@ impl Window {
                 what: Call::Query { what },
                 ..
             } = effect
-                && what == "models"
             {
-                self.asks_models = Some(*call);
+                match what.as_str() {
+                    "models" => self.asks_models = Some(*call),
+                    "agents" => self.asks_agents = Some(*call),
+                    _ => {}
+                }
             }
         }
         effects
@@ -301,6 +306,14 @@ impl Window {
     pub fn models(&mut self, result: Result<&str, &str>) {
         self.did();
         let asked = self.asks_models.take().expect("the models are asked for");
+        self.answer(asked, result);
+        self.settle();
+    }
+
+    /// `waja` tells its agents, or why it does not.
+    pub fn agents(&mut self, result: Result<&str, &str>) {
+        self.did();
+        let asked = self.asks_agents.take().expect("the agents are asked for");
         self.answer(asked, result);
         self.settle();
     }
@@ -4705,11 +4718,11 @@ fn studio_team_is_an_editable_draft_and_never_submits_itself() {
     w.button("ใช้ทีมนี้");
     let draft = w.rt.state.shell.draft(None);
     assert!(
-        draft == "@ทีม อัตโนมัติ หัวหน้าทีม นักพัฒนา ผู้ตรวจสอบ agents=4 depth=3 budget=32 worktree=auto\nทำเว็บ",
+        draft == "@ทีม อัตโนมัติ lead developer reviewer agents=4 depth=3 budget=32 worktree=auto\nทำเว็บ",
         "{draft}"
     );
     assert!(w.focused().contains("message"));
-    assert!(w.did().is_empty());
+    assert_eq!(brief(&w.did()), ["query agents"], "for the page, and nothing is sent");
     w.button("เอเจนต์");
     w.button("ทีมวางแผน");
     w.button("32 ตัว");
@@ -4724,12 +4737,12 @@ fn studio_team_is_an_editable_draft_and_never_submits_itself() {
             .draft(None)
             .ends_with("agents=31 depth=5 budget=128 worktree=required\nทำเว็บ")
     );
-    assert!(w.did().is_empty());
+    assert_eq!(brief(&w.did()), ["query agents"], "for the page, and nothing is sent");
     w.button("เอเจนต์");
     w.button("ทีมวางแผน");
     w.button("ทีละคน");
     w.button("ใช้ทีมนี้");
-    assert!(w.rt.state.shell.draft(None).starts_with("@ทีม ทีละคน หัวหน้าทีม นักวิจัย"));
+    assert!(w.rt.state.shell.draft(None).starts_with("@ทีม ทีละคน lead researcher"));
     assert!(
         w.rt.state
             .shell
@@ -7857,7 +7870,7 @@ fn the_details_of_an_earlier_team_are_its_own() {
 }
 
 /// Opens a chat of which these items were kept.
-fn opens(items: serde_json::Value) -> Window {
+pub fn opens(items: serde_json::Value) -> Window {
     let mut w = Window::new(WIDE, vec![item("a1", "One", FOLDER, false)]);
     w.rt.set_system_reduced_motion(true);
     w.act(Action::Pick { chat: "a1".into() });

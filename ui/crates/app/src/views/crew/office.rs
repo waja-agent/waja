@@ -9,7 +9,7 @@ use crate::{
     floor::{Area, Floor, Pose, Seen},
     look,
     swarm::{Doing, Run, Status},
-    views::{dashboard::accent, parts},
+    views::{agents, art, dashboard::accent, parts},
 };
 
 /// The drawn picture, in its own points. Every place in it is told in these.
@@ -91,7 +91,7 @@ struct Held {
     dark: bool,
     room: Image,
     front: Image,
-    /// Those of the four corners, in their order.
+    /// Those that the workers have, in the order of [`art::FACES_OF`].
     figures: [Image; 4],
 }
 
@@ -178,7 +178,7 @@ impl Pictures {
         self.kept(&self.small, drawn!("thumb"))
     }
 
-    /// The heads of the four figures beside each other, in the order of their corners.
+    /// The heads of the four figures beside each other, in the same order.
     fn heads(&self) -> Image {
         self.kept(&self.heads, drawn!("heads"))
     }
@@ -284,11 +284,10 @@ fn body(on: &Ground, sheet: &Image, w: &Worker, seen: &Seen, wide: f32) -> El {
 }
 
 /// The head of one of the four figures.
-pub(in crate::views) fn head(crew: &Crew, on: &Ground, figure: usize, size: f32) -> El {
+pub(in crate::views) fn head(crew: &Crew, figure: usize, size: f32) -> El {
     let left = -(figure as f32) * size;
     el().size(size, size)
         .clip_rounded(size / 2.)
-        .fill(on.said())
         .a11y_hidden()
         .child(el().size(size, size).pixels_wrap(
             crew.pictures.heads().pixels(),
@@ -391,7 +390,8 @@ pub(in crate::views) fn office(
         let across = (BODY[0] * one).max(PRESSED);
         let chosen = picked == Some(id);
         let goes = Curve::linear(seen.secs);
-        let sheet = &held.figures[floor.corner(&w.role).unwrap_or((id % 4) as usize)];
+        let (name, look) = agents::who(s, w.agent.as_deref(), &w.role);
+        let sheet = &held.figures[art::face(w.agent.as_deref().unwrap_or(&w.role), &look)];
         let shown = if meant(w) { 1. } else { 0.25 };
         let sits = matches!(seen.pose, Pose::Sit | Pose::SitSide | Pose::SitAway);
         let body = body(on, sheet, w, seen, CELL[0] * one).absolute(0., if sits { SEAT * one } else { 0. });
@@ -418,7 +418,7 @@ pub(in crate::views) fn office(
             .absolute((CELL[0] * one - across) / 2., HEAD * one)
             .size(across, BODY[1] * one)
             .role("button")
-            .label(says(on, w))
+            .label(says(s, on, w))
             .description(parts::honest(w.duty()))
             .focusable(true)
             .on_press(move |s: &mut Screen| pick.choose(s, team, id));
@@ -440,10 +440,7 @@ pub(in crate::views) fn office(
             asks.push(above);
         } else if chosen || w.doing == Doing::Ask {
             let ink = accent(on, w.status);
-            let words = [
-                (on.lang.text(&w.role).to_owned(), on.ink),
-                (doing(on, w.doing).to_owned(), ink),
-            ];
+            let words = [(name.to_owned(), on.ink), (doing(on, w.doing).to_owned(), ink)];
             names.push(
                 plate(on, &words, above, room, ink)
                     .key(format!("name-{id}"))
@@ -474,7 +471,7 @@ pub(in crate::views) fn office(
         .role("group")
         .label(tr(on, "The office of the team", "สำนักงานของทีม"))
         .children(inside)
-        .children(signs(on, floor, run, k))
+        .children(signs(s, on, floor, run, k))
         .children(names);
     if wide >= LEAST {
         inner
@@ -484,7 +481,7 @@ pub(in crate::views) fn office(
 }
 
 /// What a corner is for and how many are done there, and how many are in the two rooms.
-fn signs(on: &Ground, floor: &Floor, run: &Run, k: f32) -> Vec<El> {
+fn signs(s: &Screen, on: &Ground, floor: &Floor, run: &Run, k: f32) -> Vec<El> {
     let room = WIDE * k;
     let place = |[x, y]: [f32; 2]| [x * k, y * k + 2.];
     let mut signs = vec![];
@@ -496,7 +493,7 @@ fn signs(on: &Ground, floor: &Floor, run: &Run, k: f32) -> Vec<El> {
             .collect();
         let mut roles: Vec<&str> = vec![];
         for w in &mine {
-            let role = on.lang.text(&w.role);
+            let role = agents::name(s, w);
             if !roles.contains(&role) {
                 roles.push(role);
             }

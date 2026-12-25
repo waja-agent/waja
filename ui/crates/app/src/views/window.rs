@@ -353,10 +353,10 @@ pub const SCENES: &[Scene] = &[
         s.studio.page = Some(super::studio::View::Team);
         s.studio.preset(&super::studio::TEAMS[0].2);
     }),
-    ("window-agents", |s| {
-        scenes::new(s);
-        s.studio.page = Some(super::studio::View::Agents);
-    }),
+    ("window-agents", scenes::all_agents),
+    ("window-agents-360", scenes::all_agents),
+    ("window-agents-none", scenes::no_agents),
+    ("window-agent-gone", scenes::agent_gone),
     ("window-abilities", |s| {
         scenes::new(s);
         s.studio.page = Some(super::studio::View::Abilities);
@@ -602,6 +602,7 @@ impl Screen {
                     | Action::Pick { .. }
                     | Action::NewChat { .. }
                     | Action::NewProjectChat { .. }
+                    | Action::NewAgentChat { .. }
                     | Action::Page(Page::Chat)
             )
         );

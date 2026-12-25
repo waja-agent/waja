@@ -1,5 +1,5 @@
 //! One long lane for each worker, all on one scale of time.
-use super::{Pick, Team, Worker, accent, crew};
+use super::{Pick, Team, Worker, accent, agents, crew};
 use crate::{look, views::parts};
 use rune::{El, ScrollSpec, col, el, row, text};
 use rune_kit::ScrollBar;
@@ -81,11 +81,11 @@ pub(super) fn lanes(team: &Team, workers: &[&Worker], about: Option<u64>, wide: 
         let id = w.id;
         // a long task leaves no room for the role, which the face and the details tell too
         let duty = parts::honest(w.duty());
-        let role = on.lang.text(&w.role).to_owned();
+        let role = agents::name(team.s, w).to_owned();
         let long = |words: &str, font| rune::text::measure(words, &[], font, None).0.ceil();
         let both = long(&duty, look::medium(look::SMALL)) + long(&role, look::META);
         let role = (roles && both <= name - ROUND).then(|| text(role).font(look::META).color(on.mute));
-        crew::press(on, w, about == Some(id))
+        crew::press(team.s, on, w, about == Some(id))
             .key(format!("lane-{id}"))
             .w_full()
             .h(HIGH)

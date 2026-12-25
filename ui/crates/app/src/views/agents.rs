@@ -1,0 +1,480 @@
+//! The lasting agents: the page that lists them, and how one is called and drawn wherever it is seen.
+use super::{
+    art,
+    crew::dot,
+    dashboard::accent,
+    parts::{self, Kind, icons, lines, small, strong},
+    studio::{TEAMS, View, group, heading},
+    window::Screen,
+};
+use crate::{
+    chat::{Chat, From},
+    language::Language,
+    look::{self, Ground},
+    shell::Action,
+    swarm::{Status, Worker},
+    words,
+};
+use rune::{El, Tx, col, el, row, text};
+use waja_protocol::{AgentItem, Files, Look};
+
+/// The six that come with Waja, as chats from before there were agents call them: the id, that name, and
+/// the face and the colour. They stand in too until `waja` has told of its agents.
+pub(super) const PEOPLE: [(&str, &str, (&str, &str)); 6] = [
+    ("analyst", "นักวิเคราะห์", ("rabbit", "brick")),
+    ("lead", "หัวหน้าทีม", ("rabbit", "blue")),
+    ("reviewer", "ผู้ตรวจสอบ", ("fox", "slate")),
+    ("developer", "นักพัฒนา", ("cat", "sky")),
+    ("researcher", "นักวิจัย", ("bear", "violet")),
+    ("designer", "นักออกแบบ", ("fox", "teal")),
+];
+
+/// From this width on the page has two columns.
+const TWO: f32 = 700.;
+/// Between the two columns of agents, and between the two teams.
+const APART: f32 = 44.;
+const TEAMS_APART: f32 = 14.;
+const FACE: f32 = 44.;
+
+// ---- one agent, wherever it is seen ----
+
+/// The id of the agent that a chat from before there were agents calls so.
+pub(super) fn old(name: &str) -> Option<&'static str> {
+    let is = |own: &str| own == name || Language::English.text(own) == name;
+    PEOPLE.iter().find(|(_, own, _)| is(own)).map(|(id, ..)| *id)
+}
+
+/// What stands in the settings of an agent. Of those that come with Waja it is in the language of the user.
+fn told<'a>(s: &Screen, agent: &AgentItem, words: &'a str) -> &'a str {
+    if agent.builtin {
+        s.shell.settings().language.text(words)
+    } else {
+        words
+    }
+}
+
+fn name_of<'a>(s: &Screen, agent: &'a AgentItem) -> &'a str {
+    told(s, agent, &agent.settings.name)
+}
+
+fn job_of<'a>(s: &Screen, agent: &'a AgentItem) -> &'a str {
+    told(s, agent, &agent.settings.job)
+}
+
+/// The name and the look of an agent. `role` is what the chat calls it: without an id that tells which one it
+/// is. One that `waja` does not know keeps that name, and its face is chosen by its id.
+pub(super) fn who<'a>(s: &'a Screen, agent: Option<&str>, role: &'a str) -> (&'a str, Look) {
+    let id = agent.or_else(|| old(role));
+    if let Some(agent) = id.and_then(|id| s.shell.agent(id)) {
+        return (name_of(s, agent), agent.settings.look.clone());
+    }
+    let lang = s.shell.settings().language;
+    match PEOPLE.iter().find(|(own, ..)| Some(*own) == id) {
+        Some((_, name, (face, color))) => {
+            let (face, color) = (face.to_string(), color.to_string());
+            (lang.text(name), Look { face, color })
+        }
+        None => (lang.text(role), Look::default()),
+    }
+}
+
+pub(super) fn face(s: &Screen, agent: Option<&str>, role: &str, size: f32) -> El {
+    let (_, look) = who(s, agent, role);
+    art::agent(s, agent.unwrap_or(role), &look, size)
+}
+
+pub(super) fn name<'a>(s: &'a Screen, w: &'a Worker) -> &'a str {
+    who(s, w.agent.as_deref(), &w.role).0
+}
+
+pub(super) fn portrait(s: &Screen, w: &Worker, size: f32) -> El {
+    face(s, w.agent.as_deref(), &w.role, size)
+}
+
+/// The ids of those that a team can be made of. As for `waja`, the hidden ones are among them.
+pub(super) fn usable(s: &Screen) -> Vec<&str> {
+    let Some(all) = s.shell.agents() else {
+        return PEOPLE.iter().map(|(id, ..)| *id).collect();
+    };
+    let fit = all.iter().filter(|agent| agent.broken.is_none());
+    fit.map(|agent| agent.id.as_str()).collect()
+}
+
+/// Whether an id is one of an agent, as far as `waja` has told.
+pub(super) fn knows(s: &Screen, id: &str) -> bool {
+    s.shell.agent(id).is_some() || PEOPLE.iter().any(|(own, ..)| *own == id)
+}
+
+/// The agent of a chat, once `waja` has told of it.
+pub(super) fn of<'a>(s: &'a Screen, chat: Option<&Chat>) -> Option<&'a AgentItem> {
+    s.shell.agent(chat?.agent.as_deref()?)
+}
+
+/// Whose chat it is, below the title.
+pub(super) fn band(s: &Screen, on: &Ground, chat: Option<&Chat>) -> Option<El> {
+    let agent = of(s, chat)?;
+    let job = job_of(s, agent);
+    let line = row()
+        .key("agent")
+        .w_full()
+        .px(16.)
+        .gap(8.)
+        .items_center()
+        .child(art::agent(s, &agent.id, &agent.settings.look, 22.))
+        .child(strong(name_of(s, agent), on.ink))
+        .child(small(job, on.mute).truncate_fade().shrink().min_w(0.));
+    Some(line)
+}
+
+// ---- the page ----
+
+/// What waits for the user in the chats of an agent, and whether it works in one, also for another agent.
+fn does(s: &Screen, id: &str) -> (usize, bool) {
+    let mut does = (0, false);
+    for chat in s.shell.chats() {
+        if chat.agent.as_deref() == Some(id) {
+            let asks = chat.asks.iter().filter(|ask| ask.answered.is_none()).count();
+            does.0 += asks + usize::from(chat.choice.as_ref().is_some_and(|q| !q.sent));
+            does.1 |= chat.works();
+        }
+        let mut workers = chat.teams().flat_map(|run| &run.workers);
+        does.1 |= workers.any(|w| w.agent.as_deref() == Some(id) && w.active());
+    }
+    does
+}
+
+fn state(s: &Screen, on: &Ground, agent: &AgentItem) -> El {
+    let lang = on.lang;
+    let says = |says: &str, ink| text(says.to_owned()).font(look::META).color(ink);
+    if agent.broken.is_some() {
+        return says(lang.text("ใช้ไม่ได้"), on.bad);
+    }
+    let (ink, words) = match does(s, &agent.id) {
+        (0, false) => return says(lang.text(words::NOTHING_WORKS), on.mute),
+        (0, true) => (accent(on, Status::Active), lang.text(words::WORKS).to_owned()),
+        (waits, _) => (accent(on, Status::Approval), lang.needs_approval(waits)),
+    };
+    row().gap(6.).items_center().child(dot(ink)).child(says(&words, ink))
+}
+
+fn begins(s: &mut Screen, action: Action, tx: &mut Tx) {
+    s.act(action, tx);
+    s.back_to_field(tx);
+}
+
+fn one(s: &Screen, on: &Ground, agent: &AgentItem) -> El {
+    let lang = on.lang;
+    let (settings, name) = (&agent.settings, name_of(s, agent));
+    // the state stays in this line, however long the name is: nothing moves when it changes
+    let about = col().grow(1.).w(0.).child(
+        row()
+            .w_full()
+            .gap(8.)
+            .items_center()
+            .child(strong(name, on.ink).truncate().shrink().min_w(0.))
+            .child(state(s, on, agent)),
+    );
+    let line = row()
+        .key(agent.id.clone())
+        .role("group")
+        .label(name)
+        .grow(1.)
+        .w(0.)
+        .min_h(72.)
+        .py(6.)
+        .gap(12.)
+        // beside the first three lines, also where the job takes two
+        .items_start()
+        .child(art::agent(s, &agent.id, &settings.look, FACE).mt(8.));
+    if let Some(why) = &agent.broken {
+        return line.child(about.child(lines(parts::honest(why), on.mute).wrap_anywhere()));
+    }
+    let job = job_of(s, agent);
+    let skills = settings.skills.as_ref();
+    let mut meta = skills.map_or_else(|| lang.text("ทุกทักษะ").to_owned(), |skills| lang.skills(skills.len()));
+    if settings.files == Files::Read {
+        meta = format!("{meta} · {}", lang.text("อ่านอย่างเดียว"));
+    }
+    let id = agent.id.clone();
+    let chat = parts::button(on, Kind::Plain, lang.text(words::CHAT))
+        .low()
+        .icon(&icons::CHAT)
+        .on_press(move |s: &mut Screen, tx: &mut Tx| begins(s, Action::NewAgentChat { agent: id.clone() }, tx))
+        .build()
+        .mt(16.)
+        .label(format!("{} · {name}", lang.text(words::CHAT)));
+    let job = (!job.is_empty()).then(|| lines(job, on.mute).max_lines(2));
+    line.child(
+        about
+            .children(job)
+            .child(text(meta).font(look::META).color(on.mute).wrap().w_full()),
+    )
+    .child(chat)
+}
+
+/// So many beside each other, and the place of those that are missing in the last row.
+fn grid(columns: usize, apart: f32, below: f32, all: Vec<El>) -> El {
+    let mut all = all.into_iter().peekable();
+    let mut grid = col().w_full().gap(below);
+    while all.peek().is_some() {
+        let some: Vec<El> = all.by_ref().take(columns).collect();
+        let empty = (some.len()..columns).map(|_| el().grow(1.).w(0.));
+        grid = grid.child(row().w_full().gap(apart).children(some).children(empty));
+    }
+    grid
+}
+
+/// The places of the agents until `waja` has told of them.
+fn places(on: &Ground, columns: usize) -> El {
+    let bar = |wide: f32, high: f32| el().w(wide).h(high).radius(high / 2.).fill(on.said());
+    let one = || {
+        let face = el().size(FACE, FACE).radius(FACE / 2.).fill(on.said());
+        let words = col()
+            .gap(9.)
+            .child(bar(96., 10.))
+            .child(bar(176., 8.))
+            .child(bar(72., 8.));
+        row()
+            .grow(1.)
+            .w(0.)
+            .h(72.)
+            .gap(12.)
+            .items_center()
+            .child(face)
+            .child(words)
+    };
+    grid(columns, APART, 0., (0..PEOPLE.len()).map(|_| one()).collect())
+        .key("places")
+        .role("status")
+        .label(on.lang.text("กำลังโหลดเอเจนต์"))
+}
+
+/// Why the agents are not told, and the way to ask again.
+fn why(s: &Screen, on: &Ground) -> Option<El> {
+    let why = s.shell.agent_note()?;
+    let again = parts::button(on, Kind::Plain, on.lang.text(words::AGAIN))
+        .small()
+        .off(s.shell.asks_agents())
+        .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::LoadAgents, tx))
+        .build();
+    let line = row()
+        .key("why")
+        .w_full()
+        .py(8.)
+        .gap(10.)
+        .items_center()
+        .child(parts::icon(&icons::WARNING, on.mute))
+        .child(lines(parts::honest(why), on.ink).wrap_anywhere().grow(1.).w(0.))
+        .child(again);
+    Some(line)
+}
+
+/// A line that is pressed as a whole and leads somewhere else.
+fn card(on: &Ground, name: &str, about: &str) -> El {
+    let fill = look::toward(on.paper, on.field, 0.45);
+    row()
+        .role("button")
+        .label(name)
+        .description(about)
+        .focusable(true)
+        .hover_group()
+        .min_h(70.)
+        .px(16.)
+        .py(12.)
+        .gap(14.)
+        .items_center()
+        .radius(look::radius::FIELD)
+        .fill(fill)
+        .border(1., on.line)
+        .hover_fill(on.touched(fill))
+        .press_fill(on.pressed(fill))
+}
+
+/// Words in line with the edge of the page that are pressed. What stands behind them comes after them.
+fn quiet(on: &Ground, name: &str) -> El {
+    row()
+        .role("button")
+        .label(name)
+        .focusable(true)
+        .tab_always(true)
+        .hover_group()
+        .h(28.)
+        .gap(6.)
+        .items_center()
+        .radius(look::radius::SMALL)
+        .child(small(name.to_owned(), on.mute).group_color(on.ink))
+}
+
+fn leads(on: &Ground) -> El {
+    rune::icon(&icons::FOLD, 14.).color(on.icon_mute()).a11y_hidden()
+}
+
+fn waja(on: &Ground) -> El {
+    let about = on.lang.text("รับทุกเรื่องที่คุณไม่ได้ระบุชื่อ และเรียกเอเจนต์อื่นเมื่องานต้องใช้");
+    let main = on.lang.text("ตัวหลัก");
+    let mark = text(main)
+        .font(look::TAG)
+        .color(on.mute)
+        .px(8.)
+        .py(1.)
+        .radius(9.)
+        .fill(on.said())
+        .a11y_hidden();
+    let name = row().gap(8.).items_center().child(strong("Waja", on.ink)).child(mark);
+    card(on, "Waja", &format!("{main} · {about}"))
+        .w_full()
+        .on_press(|s: &mut Screen, tx: &mut Tx| {
+            let from = From::Window;
+            begins(s, Action::NewChat { from, cwd: None }, tx);
+        })
+        .child(art::bot(40.))
+        .child(
+            col()
+                .grow(1.)
+                .w(0.)
+                .child(name)
+                .child(lines(about, on.mute).a11y_hidden()),
+        )
+        .child(leads(on))
+}
+
+/// Faces over each other, each with a gap round it that has the ground of the card.
+fn faces(s: &Screen, on: &Ground, ids: &[&str]) -> El {
+    const SIZE: f32 = 34.;
+    const GAP: f32 = 2.;
+    let fill = look::toward(on.paper, on.field, 0.45);
+    row().items_center().children(ids.iter().enumerate().map(|(n, id)| {
+        el().size(SIZE + 2. * GAP, SIZE + 2. * GAP)
+            .center()
+            .radius(SIZE / 2. + GAP)
+            .fill(fill)
+            .group_fill(on.touched(fill))
+            .ml(if n == 0 { 0. } else { -10. - GAP })
+            .child(face(s, Some(id), id, SIZE))
+    }))
+}
+
+fn teams(s: &Screen, on: &Ground, columns: usize) -> El {
+    let lang = on.lang;
+    let make = lang.text("จัดทีม");
+    let make = quiet(on, make)
+        .on_press(|s: &mut Screen, tx: &mut Tx| {
+            s.studio.preset(&[]);
+            s.visit(View::Team, tx);
+        })
+        .child(leads(on));
+    let cards = TEAMS.iter().map(|(name, about, ids)| {
+        let (name, about) = (lang.text(name), lang.text(about));
+        card(on, name, about)
+            .grow(1.)
+            .w(0.)
+            .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                s.studio.preset(ids);
+                s.visit(View::Team, tx);
+            })
+            .child(faces(s, on, ids))
+            .child(
+                col()
+                    .grow(1.)
+                    .w(0.)
+                    .child(strong(name, on.ink))
+                    .child(lines(about, on.mute).a11y_hidden()),
+            )
+            .child(leads(on))
+    });
+    let title = counted(on, lang.text("ทีม"), Some(TEAMS.len()))
+        .child(el().grow(1.))
+        .child(make);
+    col()
+        .w_full()
+        .gap(10.)
+        .child(title)
+        .child(grid(columns, TEAMS_APART, 10., cards.collect()))
+}
+
+/// A heading, and how many there are.
+fn counted(on: &Ground, name: &str, many: Option<usize>) -> El {
+    row()
+        .w_full()
+        .gap(8.)
+        .items_center()
+        .child(group(on, name))
+        .children(many.map(|many| small(many.to_string(), on.mute)))
+}
+
+/// Those that the user has put away, folded at the end.
+fn hidden(s: &Screen, on: &Ground, columns: usize, all: &[&AgentItem]) -> El {
+    let open = s.studio.shows_hidden;
+    let name = format!("{} {}", on.lang.text("ที่ซ่อนไว้"), all.len());
+    let line = quiet(on, &name)
+        .expanded(open)
+        .on_press(|s: &mut Screen| s.studio.shows_hidden = !s.studio.shows_hidden)
+        .child(parts::arrow(on, open));
+    let all = open.then(|| grid(columns, APART, 0., all.iter().map(|agent| one(s, on, agent)).collect()));
+    col()
+        .key("hidden")
+        .w_full()
+        .items_start()
+        .gap(6.)
+        .child(line)
+        .children(all)
+}
+
+pub fn page(s: &Screen, on: &Ground, width: f32) -> El {
+    let lang = on.lang;
+    let columns = if width >= TWO { 2 } else { 1 };
+    let told = s.shell.agents();
+    let (away, own): (Vec<_>, Vec<_>) = told.unwrap_or_default().iter().partition(|agent| agent.hidden);
+    let why = why(s, on);
+    let list = match told {
+        None => why.is_none().then(|| places(on, columns)),
+        Some(_) if own.is_empty() => Some(lines(lang.text("ซ่อนเอเจนต์ไว้ทั้งหมด"), on.mute)),
+        Some(_) => {
+            let all = own.iter().map(|agent| one(s, on, agent)).collect();
+            Some(grid(columns, APART, 0., all).key("list"))
+        }
+    };
+    let title = col()
+        .w_full()
+        .child(heading(on, lang.text("เอเจนต์")))
+        .child(lines(lang.text("แต่ละตัวมีคำสั่ง ความจำ และสิทธิ์ของตัวเอง"), on.mute));
+    col()
+        .w_full()
+        .child(title)
+        .child(waja(on).mt(18.))
+        .child(
+            counted(on, lang.text("เอเจนต์ของคุณ"), told.map(|_| own.len()))
+                .mt(20.)
+                .mb(6.),
+        )
+        .children(why)
+        .children(list)
+        .child(el().w_full().h(1.).mt(16.).mb(18.).fill(on.line))
+        .child(teams(s, on, columns))
+        .children((!away.is_empty()).then(|| hidden(s, on, columns, &away).mt(18.)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use waja_protocol::AgentSettings;
+
+    #[test]
+    fn those_of_the_table_are_as_waja_has_them() {
+        macro_rules! files {
+            ($($id:literal),*) => {
+                [$(($id, include_str!(concat!("../../../../../assets/agents/", $id, "/agent.json")))),*]
+            };
+        }
+        let files = files!["analyst", "lead", "reviewer", "developer", "researcher", "designer"];
+        for ((id, name, (face, color)), (own, file)) in PEOPLE.into_iter().zip(files) {
+            let settings = AgentSettings::checked(&serde_json::from_str(file).unwrap()).unwrap();
+            assert_eq!((id, name), (own, settings.name.as_str()));
+            assert_eq!((face, color), (&*settings.look.face, &*settings.look.color));
+            for words in [name, &settings.job] {
+                assert_ne!(Language::English.text(words), words, "it is told in English too");
+            }
+            assert_eq!(old(Language::English.text(name)), Some(id));
+        }
+    }
+}

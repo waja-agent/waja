@@ -6,15 +6,14 @@ mod graph;
 mod monitor;
 
 use super::{
+    agents::{self, PEOPLE},
     art,
     crew::{self, Count, GROUPS, Pick, Times, tr},
     parts::{self, Kind, icons, small, strong},
-    studio::PEOPLE,
     window::Screen,
 };
 use crate::{
     chat::Chat,
-    floor::Corners,
     language::Language,
     look::{self, Ground},
     swarm::{Run, Status, Worker},
@@ -98,7 +97,7 @@ fn example(lang: Language) -> Run {
                 } else {
                     id as usize % 6
                 }]
-                .0
+                .1
                 .into(),
             ),
             agent: None,
@@ -212,13 +211,12 @@ struct Team<'a> {
     on: &'a Ground,
     run: &'a Run,
     sample: bool,
-    corners: Corners,
     times: Times<'a>,
 }
 
 impl Team<'_> {
     fn face(&self, w: &Worker, size: f32) -> El {
-        crew::figure(&self.s.crew, self.on, self.corners.figure(w), size)
+        agents::portrait(self.s, w, size)
     }
 }
 
@@ -286,7 +284,6 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
         on,
         run,
         sample,
-        corners: Corners::of(run),
         times: Times::of(run, now),
     };
     let meant = |w: &Worker| opts.filter.is_none_or(|group| GROUPS[group].0.contains(&w.status));
@@ -552,14 +549,13 @@ fn office(
     let lanes = if workers.is_empty() {
         nothing()
     } else {
-        let face = |w: &Worker| team.face(w, 18.);
         crew::lanes(
+            team.s,
             on,
             team.times,
             &workers,
             about,
             Pick::Dashboard,
-            face,
             wide - 2. * IN,
             22.,
         )

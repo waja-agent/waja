@@ -42,16 +42,21 @@ impl Shell {
             && slot.is_none_or(|id| self.writable(id) && self.chat(id).is_some_and(|chat| chat.asks.is_empty()))
     }
 
+    /// The model that answers when none is picked: the one of the chat's agent, or else of the setup.
+    pub(crate) fn usual_model(&self, slot: Option<Slot>) -> Option<&str> {
+        let agent = slot.and_then(|slot| self.agent(self.chat(slot)?.agent.as_deref()?));
+        let own = agent.map(|agent| agent.settings.model.id.as_str());
+        let usual = own.filter(|id| !id.is_empty()).or_else(|| Some(&self.setup()?.model))?;
+        Some(usual).filter(|id| !id.is_empty())
+    }
+
     pub(super) fn context_window(&self, slot: Slot, from: From) -> Option<u64> {
         let setup = self.setup()?;
         let model = match from {
-            From::Window => self
-                .chat(slot)?
-                .compose
-                .inference
-                .model
-                .as_ref()
-                .unwrap_or(&setup.model),
+            From::Window => {
+                let picked = self.chat(slot)?.compose.inference.model.as_deref();
+                picked.or_else(|| self.usual_model(Some(slot)))?
+            }
             From::Island => &setup.model,
         };
         self.windows.get(model).copied()

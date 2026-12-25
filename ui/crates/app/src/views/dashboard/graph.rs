@@ -1,6 +1,6 @@
 //! Graph positions are in world points. Only the camera transforms them into
 //! viewport points, so links and native button hit targets always agree.
-use super::{Ground, Screen, Team, Worker, accent, art, crew, small, strong};
+use super::{Ground, Screen, Team, Worker, accent, agents, art, crew, small, strong};
 use crate::{
     look,
     views::parts::{self, icons},
@@ -307,7 +307,7 @@ fn card(team: &Team, n: &Node<'_>, camera: Camera, selected: bool) -> El {
     let [x, y] = camera.project(n.center);
     let z = camera.scale;
     let parent = w.parent.map_or_else(|| "Waja".into(), |id| format!("#{id}"));
-    let role = lang.text(&w.role);
+    let role = agents::name(team.s, w);
     let label = if lang.english() {
         format!("#{id}  {role} · from {parent} · L{}", w.depth)
     } else {

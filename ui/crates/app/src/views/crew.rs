@@ -3,22 +3,22 @@
 //! gave the work out, and leads to all that is known of a worker.
 mod office;
 
-pub(super) use office::{head as figure, high as office_high, office, wide as office_wide};
+pub(super) use office::{head as face, high as office_high, office, wide as office_wide};
 
 use std::collections::BTreeMap;
 
 use rune::{Color, El, Icon, Tx, col, el, row, text};
 
 use super::{
-    art,
+    agents,
     dashboard::{self, Stage, accent},
     parts::{self, Kind, icons, lines, small, strong},
-    studio::{PEOPLE, View},
+    studio::View,
     window::Screen,
 };
 use crate::{
     chat::{Chat, Slot},
-    floor::{Corners, Floor},
+    floor::Floor,
     items::{Item, Items, Sent},
     look::{self, Ground},
     shell::Page,
@@ -154,8 +154,8 @@ pub(super) fn glyph(doing: Doing) -> &'static Icon {
 }
 
 /// A worker in a few words.
-fn says(on: &Ground, w: &Worker) -> String {
-    format!("{} · {}", on.lang.text(&w.role), doing(on, w.doing))
+fn says(s: &Screen, on: &Ground, w: &Worker) -> String {
+    format!("{} · {}", agents::name(s, w), doing(on, w.doing))
 }
 
 /// The teams of a chat that are shown as one each, the earliest first.
@@ -508,21 +508,6 @@ fn head(s: &Screen, on: &Ground, chat: &Chat, run: &Run, counts: &[Count], open:
     all.gap(2.).child(first.children(views)).child(told)
 }
 
-/// The portrait of a role: the figure of the office, or the face that it has everywhere else.
-fn face(s: &Screen, on: &Ground, run: &Run, w: &Worker, size: f32) -> El {
-    if s.crew.view == TeamView::Office {
-        return figure(&s.crew, on, Corners::of(run).figure(w), size);
-    }
-    portrait(&w.role, size)
-}
-
-fn portrait(role: &str, size: f32) -> El {
-    art::face(
-        PEOPLE.iter().position(|(name, _)| *name == role).unwrap_or_default(),
-        size,
-    )
-}
-
 /// So many of the last things a worker did are told, and half of them where there is little room.
 const TRAIL: usize = 5;
 
@@ -561,7 +546,7 @@ fn strip(s: &Screen, on: &Ground, run: &Run, w: &Worker, wide: f32) -> El {
         .w_full()
         .gap(8.)
         .items_center()
-        .child(strong(on.lang.text(&w.role).to_owned(), on.ink))
+        .child(strong(agents::name(s, w).to_owned(), on.ink))
         .child(strong(doing(on, w.doing), ink).truncate().shrink())
         .children(
             w.verification()
@@ -592,7 +577,7 @@ fn strip(s: &Screen, on: &Ground, run: &Run, w: &Worker, wide: f32) -> El {
         .py(10.)
         .items_start()
         .fill(on.said().alpha(0.5))
-        .child(face(s, on, run, w, 36.).mt(3.))
+        .child(agents::portrait(s, w, 36.).mt(3.))
         .child(told)
         .child(more)
 }
@@ -664,12 +649,12 @@ impl<'a> Times<'a> {
 /// The lanes of these workers, as wide as there is room, in two columns if there are many.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lanes(
+    s: &Screen,
     on: &Ground,
     times: Times,
     workers: &[&Worker],
     about: Option<u64>,
     pick: Pick,
-    face: impl Fn(&Worker) -> El,
     wide: f32,
     high: f32,
 ) -> El {
@@ -685,14 +670,14 @@ pub(super) fn lanes(
     let room = (lane - 12. - 18. - name - state - 3. * 8.).max(24.);
     let lanes = workers.iter().map(|w| {
         let id = w.id;
-        press(on, w, about == Some(id))
+        press(s, on, w, about == Some(id))
             .key(format!("lane-{id}"))
             .w(lane)
             .h(high)
             .px(6.)
             .gap(8.)
             .on_press(move |s: &mut Screen| pick.choose(s, team, id))
-            .child(face(w))
+            .child(agents::portrait(s, w, 18.))
             .child(
                 text(parts::honest(w.duty()))
                     .font(look::META)
@@ -713,11 +698,11 @@ pub(super) fn lanes(
 }
 
 /// The row of a worker, to be pressed.
-pub(super) fn press(on: &Ground, w: &Worker, chosen: bool) -> El {
+pub(super) fn press(s: &Screen, on: &Ground, w: &Worker, chosen: bool) -> El {
     row()
         .role("button")
         .label(format!("{} {}", parts::honest(w.duty()), doing(on, w.doing)))
-        .description(on.lang.text(&w.role))
+        .description(agents::name(s, w))
         .focusable(true)
         .items_center()
         .radius(look::radius::SMALL)
@@ -768,12 +753,12 @@ fn monitor(s: &Screen, on: &Ground, chat: &Chat, run: &Run, about: Option<&Worke
     let high = if run.workers.len() > 16 { 21. } else { 26. };
     let workers: Vec<&Worker> = run.workers.iter().take(LANES).collect();
     let lanes = lanes(
+        s,
         on,
         Times::of(run, now),
         &workers,
         about.map(|w| w.id),
         Pick::Card(chat.slot),
-        |w| portrait(&w.role, 18.),
         wide - 2. * IN,
         high,
     );

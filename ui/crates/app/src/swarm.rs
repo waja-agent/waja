@@ -19,7 +19,6 @@ pub(crate) struct Worker {
     pub depth: u64,
     pub role: String,
     /// The lasting agent that it is.
-    #[cfg_attr(not(test), expect(dead_code, reason = "its face is not drawn yet"))]
     pub agent: Option<String>,
     pub task: String,
     pub tree: Option<String>,

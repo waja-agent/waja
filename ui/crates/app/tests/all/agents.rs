@@ -1,11 +1,17 @@
-//! The lasting agents: what the app knows of them, and the chats that are theirs.
+//! The lasting agents: what the app knows of them, the chats that are theirs, and how both are shown.
 
+use rune::{Color, Key};
 use waja_app::chat::{From, Slot};
 use waja_app::port::Open;
 use waja_app::shell::{Action, Closed, Effect, Event};
-use waja_protocol::{AgentDetail, AgentItem, AgentSave, AgentSettings, ChatItem, Query, SkillItem, encode_query};
+use waja_app::words;
+use waja_protocol::{
+    AgentDetail, AgentItem, AgentSave, AgentSettings, ChatItem, Files, PermissionMode, Query, SkillItem, ToWaja,
+    encode_query,
+};
 
 use crate::drive::{DONE, Drive, FOLDER, OK, TURN, brief, call, chats, item, opened};
+use crate::window::{WIDE, Window};
 
 const ID: &str = "x1y2z3";
 
@@ -147,6 +153,28 @@ fn a_chat_of_an_agent_opens_with_it_once() {
 }
 
 #[test]
+fn a_message_to_an_agent_has_the_room_of_its_own_model() {
+    let mut own = agent(ID);
+    own.settings.model.id = "small".into();
+    let mut d = started(vec![], vec![own]);
+    let effects = d.act(Action::LoadModels);
+    let models = r#"{"models":["gpt-5","small"],"windows":{"gpt-5":400000,"small":32000}}"#;
+    d.answer(call(&effects, "query models"), Ok(models));
+    rested_of(&mut d, "a1", ID);
+    let room = d
+        .send(From::Window, "more")
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Send {
+                message: ToWaja::Message { compose, .. },
+                ..
+            } => compose.context_window,
+            _ => None,
+        });
+    assert_eq!(room, Some(32_000));
+}
+
+#[test]
 fn an_empty_chat_of_another_agent_is_not_taken() {
     let mut d = started(vec![], vec![agent(ID), agent("b2")]);
     let first = new_of(&mut d, ID);
@@ -169,6 +197,7 @@ fn a_chat_whose_agent_is_gone_takes_no_text_until_released() {
     d.answer(call(&effects, "query chats"), Ok(&chats(vec![of("a1", ID)])));
     let (slot, _) = d.pick("a1");
     assert_eq!(d.shell.closed(slot), None, "the agents are not told yet");
+    let effects = d.answer(call(&effects, "query agents"), Ok(&agents(vec![])));
     d.answer(call(&effects, "query agents"), Ok(&agents(vec![])));
     assert_eq!(d.shell.closed(slot), Some(Closed::AgentGone));
     assert!(d.send(From::Window, "wait").is_empty());
@@ -282,4 +311,364 @@ fn a_note_of_waja_is_shown_below_the_one_there() {
     assert_eq!(d.chat(slot).note.as_deref(), Some("One"));
     d.says(slot, r#"{"note":{"text":"Two"}}"#);
     assert_eq!(d.chat(slot).note.as_deref(), Some("One\nTwo"));
+}
+
+/// It may have been made in a terminal after the app was told of the others.
+#[test]
+fn an_agent_that_nobody_told_of_is_asked_for_once_more_before_it_counts_as_gone() {
+    let mut d = started(vec![of("a1", ID), of("b2", ID)], vec![]);
+    let (slot, effects) = d.pick("a1");
+    assert_eq!(d.shell.closed(slot), None, "it is asked for");
+    d.answer(call(&effects, "query agents"), Ok(&agents(vec![agent(ID)])));
+    assert_eq!(d.shell.closed(slot), None, "it is there after all");
+
+    let effects = d.act(Action::LoadAgents);
+    let effects = d.answer(call(&effects, "query agents"), Ok(&agents(vec![])));
+    assert_eq!(brief(&effects), ["query agents"]);
+    let effects = d.answer(call(&effects, "query agents"), Err("No way"));
+    assert!(effects.is_empty(), "not in a loop: {effects:?}");
+    assert_eq!(d.shell.closed(slot), Some(Closed::AgentGone));
+    let (other, effects) = d.pick("b2");
+    assert!(!brief(&effects).contains(&"query agents".into()), "{effects:?}");
+    assert_eq!(d.shell.closed(other), Some(Closed::AgentGone));
+    d.act(Action::LoadAgents);
+    assert_eq!(
+        d.shell.closed(slot),
+        Some(Closed::AgentGone),
+        "also while it is looked for"
+    );
+}
+
+// ---- the window ----
+
+/// One that comes with Waja, as its files have it.
+macro_rules! of_waja {
+    ($id:literal) => {{
+        let file = include_str!(concat!("../../../../../assets/agents/", $id, "/agent.json"));
+        AgentItem {
+            settings: AgentSettings::checked(&serde_json::from_str(file).unwrap()).unwrap(),
+            builtin: true,
+            ..agent($id)
+        }
+    }};
+}
+
+fn six() -> Vec<AgentItem> {
+    vec![
+        of_waja!("analyst"),
+        of_waja!("lead"),
+        of_waja!("reviewer"),
+        of_waja!("developer"),
+        of_waja!("researcher"),
+        of_waja!("designer"),
+    ]
+}
+
+/// Ann with two skills. She only reads.
+fn ann() -> AgentItem {
+    let mut ann = agent(ID);
+    ann.settings.job = "Sums up the sales".into();
+    ann.settings.look.color = "leaf".into();
+    ann.settings.skills = Some(vec!["pdf".into(), "csv".into()]);
+    ann.settings.files = Files::Read;
+    ann
+}
+
+/// The window once `waja` has told these agents.
+fn window(items: Vec<ChatItem>, list: Vec<AgentItem>) -> Window {
+    let mut w = Window::new(WIDE, items);
+    w.agents(Ok(&agents(list)));
+    w
+}
+
+fn page(w: &mut Window, list: Vec<AgentItem>) {
+    w.button("เอเจนต์");
+    w.agents(Ok(&agents(list)));
+}
+
+/// The colours of the rings round the faces that are drawn, from the top to the bottom.
+fn rings(w: &Window) -> Vec<&'static str> {
+    const TINTS: [(&str, u32); 8] = [
+        ("brick", 0xc4574f),
+        ("orange", 0xd9823b),
+        ("leaf", 0x4f9a5b),
+        ("teal", 0x2f9c95),
+        ("sky", 0x3f8fd0),
+        ("blue", 0x4a6fd6),
+        ("violet", 0x7d63c9),
+        ("slate", 0x6f7a88),
+    ];
+    let tint = |fill: Color| TINTS.iter().find(|(_, tint)| Color::srgb(*tint).hex() == fill.hex());
+    let all = w.all().into_iter();
+    all.filter_map(|e| tint(e.fill).map(|(name, _)| *name)).collect()
+}
+
+#[test]
+fn the_page_lists_the_agents_that_waja_told() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.did();
+    w.button("เอเจนต์");
+    assert!(w.has("status", "กำลังโหลดเอเจนต์"));
+    assert!(!w.has_button("แชท · Ann"));
+    let hidden = AgentItem {
+        hidden: true,
+        settings: settings("Bob"),
+        ..agent("b2")
+    };
+    let mut list = six();
+    list.extend([ann(), hidden]);
+    w.agents(Ok(&agents(list)));
+    assert!(!w.has("status", "กำลังโหลดเอเจนต์"));
+    for says in [
+        "Waja",
+        "ตัวหลัก",
+        "นักวิจัย",
+        "รวบรวมข้อมูล เปรียบเทียบหลักฐาน และระบุที่มา",
+        "Ann",
+        "Sums up the sales",
+    ] {
+        assert!(w.says_it(says), "{says}: {:?}", w.texts());
+    }
+    let count = |w: &Window, text: &str| w.texts().iter().filter(|all| *all == text).count();
+    assert_eq!(count(&w, "ทุกทักษะ"), 6);
+    assert_eq!(count(&w, "2 ทักษะ · อ่านอย่างเดียว"), 1);
+    assert_eq!(count(&w, "ว่าง"), 7);
+    assert_eq!(count(&w, "7"), 1, "so many are shown");
+    assert!(!w.says_it("Bob"));
+    w.button("ที่ซ่อนไว้ 1");
+    assert!(w.says_it("Bob") && w.has_button("แชท · Bob"));
+}
+
+#[test]
+fn the_page_tells_what_the_chats_of_an_agent_do() {
+    let mut w = window(vec![], vec![ann(), of_waja!("developer")]);
+    w.act(Action::NewAgentChat { agent: ID.into() });
+    w.types("hi");
+    w.act(Action::Send { from: From::Window });
+    let slot = w.shown();
+    w.says(slot, &session("a1", ID));
+    w.says(slot, TURN);
+    page(&mut w, vec![ann(), of_waja!("developer")]);
+    let beside = |w: &Window, says: &str, name: &str| (w.place(says)[1] - w.place(name)[1]).abs() < 4.;
+    assert!(beside(&w, "กำลังทำงาน", "Ann"));
+    let ask = r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"rm a"}}
+        {"ask":{"id":4,"step":1,"tool":"terminal","args":{"command":"rm a"},"cwd":"/home/me/Waja","reason":"change"}}"#;
+    w.says(slot, ask);
+    assert!(w.says_it("รอคุณอนุมัติ 1 เรื่อง") && !w.says_it("กำลังทำงาน"));
+    // the developer works for the team of that chat
+    w.says(
+        slot,
+        r#"{"step":{"id":2,"state":"running","tool":"delegate","text":"L1 · นักพัฒนา"}}
+        {"agent":{"id":2,"depth":1,"limit":4,"phase":"start","role":"นักพัฒนา","agent":"developer","task":"Look"}}"#,
+    );
+    assert!(beside(&w, "กำลังทำงาน", "นักพัฒนา"));
+}
+
+#[test]
+fn the_page_says_why_the_agents_are_not_told_and_asks_again() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.did();
+    w.button("เอเจนต์");
+    w.agents(Err("waja is not there"));
+    assert!(w.says_it("waja is not there"), "{:?}", w.texts());
+    assert!(!w.has("status", "กำลังโหลดเอเจนต์"));
+    w.button(words::AGAIN);
+    assert!(w.says_it("waja is not there"), "nothing jumps meanwhile");
+    w.agents(Ok(&agents(vec![ann()])));
+    assert!(!w.says_it("waja is not there") && w.has_button("แชท · Ann"));
+}
+
+#[test]
+fn the_button_of_an_agent_begins_a_chat_with_it() {
+    let mut w = window(vec![], vec![ann()]);
+    page(&mut w, vec![ann()]);
+    w.button("แชท · Ann");
+    assert_eq!(w.chat().agent.as_deref(), Some(ID));
+    assert!(!w.has_button("แชท · Ann"), "the page is closed");
+    w.types("hi");
+    assert_eq!(w.chat().draft, "hi");
+    w.button("เอเจนต์");
+    w.button("Waja");
+    assert_eq!(w.chat().agent, None);
+}
+
+#[test]
+fn a_team_is_written_with_ids_and_shown_with_faces() {
+    let mut list = six();
+    // one that is hidden can be a member, as for `waja`
+    let ann = AgentItem { hidden: true, ..ann() };
+    list.extend([ann, broken("b2")]);
+    let mut w = window(vec![], list.clone());
+    page(&mut w, list);
+    w.button("ทีมพัฒนา");
+    assert!(!w.has_button("b2"), "one that cannot be used is no member");
+    w.button("นักวิจัย");
+    w.button("Ann");
+    w.button("ใช้ทีมนี้");
+    let draft = w.rt.state.shell.draft(None).to_owned();
+    let header = format!("@ทีม อัตโนมัติ lead developer reviewer {ID} agents=4 depth=3 budget=32 worktree=auto\n");
+    assert_eq!(draft, header);
+    for name in ["หัวหน้าทีม", "นักพัฒนา", "ผู้ตรวจสอบ", "Ann"]
+    {
+        assert!(w.texts().iter().any(|text| text == name), "{name}: {:?}", w.texts());
+    }
+    assert_eq!(rings(&w), ["blue", "sky", "slate", "leaf"]);
+}
+
+#[test]
+fn an_old_team_keeps_its_faces() {
+    let member = |id: u64, role: &str| serde_json::json!({"id":id,"depth":1,"role":role,"task":"x","state":"ok","output":"y","began":0.0,"took":6.0,"did":[{"phase":"model","at":0.5}]});
+    let mut w = crate::window::opens(serde_json::json!([
+        {"user":{"text":"@ทีม พร้อมกัน นักวิจัย นักพัฒนา\nx"}},
+        {"team":{"limit":8,"members":[member(1, "นักวิจัย"), member(2, "นักพัฒนา"), member(3, "คนครัว")]}},
+        {"assistant":{"text":"done"}},
+    ]));
+    w.agents(Ok(&agents(six())));
+    assert_eq!(rings(&w)[..2], ["violet", "sky"], "the members above the chat");
+    w.wheel(4000.);
+    w.button("Agent Monitor");
+    let seen = rings(&w);
+    assert_eq!(seen[2..4], ["violet", "sky"], "{seen:?}");
+    let stranger = seen[4];
+    w.act(Action::LoadAgents);
+    w.agents(Ok(&agents(vec![ann()])));
+    assert_eq!(rings(&w)[4], stranger, "one that nobody knows has always the same");
+    assert_eq!(
+        rings(&w)[2..4],
+        ["violet", "sky"],
+        "also when waja does not tell of them"
+    );
+}
+
+#[test]
+fn a_chat_of_an_agent_shows_its_name_and_its_model() {
+    let mut own = ann();
+    own.settings.model.id = "claude-opus-5-5".into();
+    own.settings.model.effort = "high".into();
+    own.settings.approve = Some(PermissionMode::Manual);
+    let mut w = window(vec![of("a1", ID)], vec![own.clone()]);
+    assert_eq!(rings(&w), ["leaf"], "before its chat in the list");
+    w.act(Action::NewAgentChat { agent: ID.into() });
+    w.settle();
+    assert!(w.says_it("Ann") && w.says_it("Sums up the sales"));
+    assert!(w.has_button("Effort · High"));
+    w.button("Opus 5.5 · เปลี่ยนโมเดล");
+    w.models(Ok(r#"{"models":["claude-opus-5-5","gpt-5"]}"#));
+    w.press("menuitemcheckbox", "gpt-5");
+    let model = |w: &Window| w.rt.state.shell.composer().inference.model.clone();
+    assert_eq!(
+        model(&w).as_deref(),
+        Some("gpt-5"),
+        "the one of Waja is another one here"
+    );
+    w.button("gpt-5 · เปลี่ยนโมเดล");
+    w.press("menuitemcheckbox", "Opus 5.5");
+    assert_eq!(model(&w), None, "its own is followed");
+
+    w.button("Auto");
+    assert!(w.says_it("เอเจนต์นี้ตั้งไว้เข้มกว่า: Manual"), "{:?}", w.texts());
+    own.settings.approve = Some(PermissionMode::AcceptEdits);
+    w.act(Action::SetPermission(PermissionMode::Manual));
+    w.act(Action::LoadAgents);
+    w.agents(Ok(&agents(vec![own])));
+    assert!(w.has_button("Accept edits"), "the menu is still open");
+    assert!(!w.says_it("เอเจนต์นี้ตั้งไว้เข้มกว่า"), "the chat is stricter");
+}
+
+#[test]
+fn a_chat_without_its_agent_offers_to_go_on_with_waja() {
+    let mut w = window(vec![of("a1", ID)], vec![ann()]);
+    w.saved("a1", &["user hi"]);
+    w.act(Action::LoadAgents);
+    w.agents(Ok(&agents(vec![])));
+    w.agents(Ok(&agents(vec![])));
+    assert!(w.says_it("เอเจนต์ของแชทนี้ถูกลบแล้ว"), "{:?}", w.texts());
+    assert!(w.says_it("Waja อาจทำได้มากกว่าเอเจนต์ตัวเดิม งานตามเวลาของแชทนี้จะถูกลบ"));
+    w.did();
+    w.button("คุยต่อกับ Waja");
+    let effects = w.did();
+    assert_eq!(brief(&effects), ["release a1"]);
+    w.answer(call(&effects, "release a1"), Ok(OK));
+    w.types("on");
+    assert_eq!(w.chat().draft, "on");
+}
+
+#[test]
+fn a_broken_agent_says_why_and_cannot_be_chatted_with() {
+    let mut w = window(vec![of("a1", ID)], vec![broken(ID)]);
+    page(&mut w, vec![broken(ID)]);
+    assert!(w.says_it("agent.json: v: must be 1"));
+    assert!(!w.has_button("แชท · Ann"));
+    w.saved("a1", &["user hi"]);
+    assert!(w.says_it("agent.json: v: must be 1"), "{:?}", w.texts());
+    assert!(!w.has("textbox", words::MESSAGE));
+}
+
+#[test]
+fn the_page_is_used_with_the_keyboard_alone() {
+    let hidden = AgentItem {
+        hidden: true,
+        settings: settings("Bob"),
+        ..agent("b2")
+    };
+    let list = || vec![ann(), hidden.clone()];
+    let mut w = window(vec![], list());
+    page(&mut w, list());
+    let focused = |w: &Window| w.all().into_iter().find(|e| e.focused).and_then(|e| e.accessible_name);
+    let goes = |w: &mut Window, name: &str| {
+        for _ in 0..40 {
+            w.key(Key::Tab);
+            if focused(w).as_deref() == Some(name) {
+                return;
+            }
+        }
+        panic!("the keyboard does not come to {name}");
+    };
+    for name in ["Waja", "แชท · Ann", "จัดทีม", "ทีมพัฒนา", "ทีมวางแผน", "ที่ซ่อนไว้ 1"]
+    {
+        w.key(Key::Tab);
+        if focused(&w).as_deref() != Some(name) {
+            goes(&mut w, name);
+        }
+    }
+    w.key(Key::Enter);
+    w.settle();
+    w.key(Key::Tab);
+    assert_eq!(focused(&w).as_deref(), Some("แชท · Bob"));
+    w.key(Key::Enter);
+    w.settle();
+    assert_eq!(w.chat().agent.as_deref(), Some("b2"));
+    w.types_anywhere("hi");
+    assert_eq!(w.chat().draft, "hi", "the keyboard is in the field");
+}
+
+#[test]
+fn a_page_with_long_names_fits_a_small_window() {
+    let mut long = ann();
+    long.settings.name = "ผู้ช่วยสรุปยอดขายรายสาขาและภาคทั้งหมด".into();
+    long.settings.job = "รวมยอดขายของทุกสาขาในแต่ละวัน เทียบกับเป้าของเดือน แล้วบอกสาขาที่ต่ำกว่าเป้า ".repeat(2);
+    let mut bad = broken("b2");
+    bad.broken = Some("agent.json: skills: must be a list of names, each of them once".into());
+    for (width, height) in [WIDE, (360., 780.)] {
+        let mut w = Window::new((width, height), vec![]);
+        if width < WIDE.0 {
+            // there is no list beside the chat, so the way goes over the field
+            w.button("Build mode · ทีมเอเจนต์");
+            w.press("menuitem", "ทีมเอเจนต์");
+            w.agents(Ok(&agents(vec![long.clone(), bad.clone()])));
+        } else {
+            page(&mut w, vec![long.clone(), bad.clone()]);
+        }
+        for e in w.all().into_iter().filter(|e| e.role == "button") {
+            let [x, _, wide, _] = e.rect;
+            assert!(
+                x >= 0. && x + wide <= width + 0.5,
+                "{:?} at {x} + {wide}",
+                e.accessible_name
+            );
+        }
+        let [_, top, _, high] = w.place(&long.settings.name);
+        let button = w.rt.find_by_role("button", &format!("แชท · {}", long.settings.name));
+        assert!(button.unwrap().rect[1] < top + 4. * high, "beside its name");
+    }
 }

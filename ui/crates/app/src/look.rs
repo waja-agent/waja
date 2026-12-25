@@ -211,7 +211,7 @@ pub(crate) struct Tint {
 }
 
 /// How far two opaque colours stand out from each other, as WCAG 2 counts it.
-fn contrast(a: Color, b: Color) -> f32 {
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
     let light = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
     let (a, b) = (light(a), light(b));
     (a.max(b) + 0.05) / (a.min(b) + 0.05)

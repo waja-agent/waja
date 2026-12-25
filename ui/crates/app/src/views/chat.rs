@@ -82,6 +82,7 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), (narrow, touc
         .w_full()
         .h_full()
         .child(head(s, on, chat, (narrow, centered && place.is_some()), size.0, inset))
+        .children(super::agents::band(s, on, chat))
         .children(super::studio::roles(s, on, chat, size.0));
     let page = composer::drop_zone(page);
     let write = match chat.and_then(|chat| dock(s, look, chat, size)) {
@@ -574,7 +575,7 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
             .child(what)
     };
     if let Some((chat, closed)) = chat.and_then(|chat| Some((chat, s.shell.closed(chat.slot)?))) {
-        return foot(shut(&look.panel, chat.slot, closed), None);
+        return foot(shut(s, &look.panel, chat, closed, width), None);
     }
     let works = chat.is_some_and(Chat::works);
     // that a message waits is told by the hint in the field
@@ -682,8 +683,10 @@ fn field(s: &Screen, look: &Look, chat: Option<&Chat>, high: f32, width: f32) ->
 const EDITOR: f32 = 8.0;
 
 /// Where the field would be, why there is none.
-fn shut(on: &Ground, slot: Slot, closed: Closed) -> El {
-    let lang = on.lang;
+fn shut(s: &Screen, on: &Ground, chat: &Chat, closed: Closed, width: f32) -> El {
+    /// Below this width the way on stands under the words.
+    const BESIDE_FROM: f32 = 560.;
+    let (lang, slot) = (on.lang, chat.slot);
     let (icon, says) = match closed {
         Closed::Elsewhere => (&icons::TERMINAL, lang.text(words::OPEN_ELSEWHERE)),
         Closed::ToTerminal => (&icons::TERMINAL, lang.text(words::CLOSES_FOR_TERMINAL)),
@@ -692,12 +695,40 @@ fn shut(on: &Ground, slot: Slot, closed: Closed) -> El {
         Closed::AgentGone => (&icons::DELETE, lang.text("เอเจนต์ของแชทนี้ถูกลบแล้ว")),
         Closed::AgentBroken => (&icons::WARNING, lang.text("ไฟล์ของเอเจนต์ของแชทนี้ใช้ไม่ได้")),
     };
-    let again = (closed == Closed::Elsewhere).then(|| {
-        parts::button(on, Kind::Plain, lang.text(words::LOOK_AGAIN))
-            .small()
-            .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::Show { slot }, tx))
-            .build()
-    });
+    let more = match closed {
+        Closed::AgentGone => Some(lang.text("Waja อาจทำได้มากกว่าเอเจนต์ตัวเดิม งานตามเวลาของแชทนี้จะถูกลบ")),
+        Closed::AgentBroken => super::agents::of(s, Some(chat)).and_then(|agent| agent.broken.as_deref()),
+        _ => None,
+    };
+    let button = |name| parts::button(on, Kind::Plain, name).small();
+    let goes_on = match (closed, &chat.id) {
+        (Closed::Elsewhere, _) => Some(
+            button(lang.text(words::LOOK_AGAIN))
+                .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::Show { slot }, tx))
+                .build(),
+        ),
+        (Closed::AgentGone, Some(id)) => {
+            let id = id.clone();
+            let releases = move |s: &mut Screen, tx: &mut Tx| {
+                s.act(Action::Release { chat: id.clone() }, tx);
+                s.back_to_field(tx);
+            };
+            Some(button(lang.text("คุยต่อกับ Waja")).on_press(releases).build())
+        }
+        _ => None,
+    };
+    let (beside, below) = if more.is_none() || width >= BESIDE_FROM {
+        (goes_on, None)
+    } else {
+        (None, goes_on)
+    };
+    let says = col()
+        .grow(1.0)
+        .w(0.0)
+        .items_start()
+        .child(text(says).font(look::TEXT).color(on.ink).wrap().w_full())
+        .children(more.map(|more| lines(parts::honest(more), on.mute).wrap_anywhere()))
+        .children(below.map(|button| button.mt(8.)));
     row()
         .key("shut")
         .w_full()
@@ -709,6 +740,6 @@ fn shut(on: &Ground, slot: Slot, closed: Closed) -> El {
         .radius(look::radius::ROW)
         .fill(on.paper)
         .child(parts::icon(icon, on.mute))
-        .child(text(says).font(look::TEXT).color(on.ink).wrap().grow(1.0).w(0.0))
-        .children(again)
+        .child(says)
+        .children(beside)
 }

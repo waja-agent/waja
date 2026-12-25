@@ -1,6 +1,8 @@
-//! Decorative vectors for the workspace.
-use crate::look::Ground;
+//! Decorative pictures for the workspace, and the faces of the agents.
+use super::{crew, window::Screen};
+use crate::look::{self, Ground};
 use rune::{Color, El, Icon, el, icon};
+use waja_protocol::Look;
 
 /// The name of the app in squares: `#` is a stroke, `+` what it encloses.
 const WORDMARK: [&str; 7] = [
@@ -42,7 +44,7 @@ pub fn badge(i: usize, glyph: &'static Icon, size: f32) -> El {
     el().size(size, size)
         .center()
         .radius(size * 0.25)
-        .gradient(crate::look::toward(color, Color::WHITE, 0.22), color)
+        .gradient(look::toward(color, Color::WHITE, 0.22), color)
         .border(1., Color::WHITE.alpha(0.15))
         .child(icon(glyph, size * 0.6).color(Color::WHITE).a11y_hidden())
 }
@@ -56,67 +58,89 @@ pub fn bot(size: f32) -> El {
     icon(&BOT, size).a11y_hidden()
 }
 
-macro_rules! portrait {
-    ($name:literal, $bg:literal, $coat:literal, $fur:literal, $ears:literal, $details:literal) => {
-        Icon { name:concat!("waja-", $name),view:64.,body:concat!(
-            r##"<circle cx="32" cy="32" r="32" fill=""##,$bg,r##""/><path fill=""##,$coat,r##"" d="M10 55Q32 25 54 55Q32 73 10 55"/><path fill="#fff" opacity=".8" d="M21 43l11 16 11-16Z"/>"##,
-            $ears,
-            r##"<ellipse cx="32" cy="28" rx="21" ry="18" fill=""##,$fur,r##""/><path fill="#fff" opacity=".86" d="M12 27Q25 21 32 32Q40 21 52 27Q51 44 32 46Q13 44 12 27Z"/>"##,
-            $details,
-            r##"<g fill="#242439"><ellipse cx="23" cy="28" rx="3" ry="4"/><ellipse cx="41" cy="28" rx="3" ry="4"/><path d="M28 35q4-2 8 0l-4 4z"/></g><g fill="white"><circle cx="24" cy="27" r="1.3"/><circle cx="42" cy="27" r="1.3"/></g>"##
-        )}
-    };
-}
-static FACES: [Icon; 6] = [
-    portrait!(
-        "fox",
-        "#a296fc",
-        "#56384c",
-        "#ff9342",
-        r##"<path fill="#cc5424" d="M12 27L8 5L29 16M52 27L56 5L35 16"/>"##,
-        r##"<g stroke="#473429" stroke-width="2" fill="none"><circle cx="23" cy="28" r="7"/><circle cx="41" cy="28" r="7"/><path d="M30 28h4"/></g>"##
-    ),
-    portrait!(
-        "bear",
-        "#61aff3",
-        "#ff7126",
-        "#fff7db",
-        r##"<g fill="#ffe8bd"><circle cx="15" cy="16" r="10"/><circle cx="49" cy="16" r="10"/></g>"##,
-        r##"<g fill="#ffad93"><ellipse cx="18" cy="34" rx="4" ry="2"/><ellipse cx="46" cy="34" rx="4" ry="2"/></g>"##
-    ),
-    portrait!(
-        "owl",
-        "#f26165",
-        "#24384c",
-        "#f6e7d0",
-        r##"<path fill="#c39162" d="M11 28L9 7L32 16L55 7L53 28Z"/>"##,
-        r##"<g stroke="#a06438" stroke-width="2.5" fill="white"><circle cx="22" cy="28" r="9"/><circle cx="42" cy="28" r="9"/></g>"##
-    ),
-    portrait!(
-        "wolf",
-        "#43c0b5",
-        "#172c49",
-        "#596579",
-        r##"<path fill="#424561" d="M12 26L14 3L30 19M52 26L50 3L34 19"/>"##,
-        r##"<path fill="#ddd" d="M32 15l-6 16 6 6 6-6z"/>"##
-    ),
-    portrait!(
-        "panda",
-        "#6991ee",
-        "#35408a",
-        "#fff8f0",
-        r##"<g fill="#343043"><circle cx="16" cy="15" r="10"/><circle cx="48" cy="15" r="10"/></g>"##,
-        r##"<g fill="#494659"><circle cx="22" cy="28" r="7"/><circle cx="42" cy="28" r="7"/></g>"##
-    ),
-    portrait!(
-        "koala",
-        "#7fdfc7",
-        "#178478",
-        "#cecad6",
-        r##"<g fill="#b9aeb9" stroke="#fff6ec" stroke-width="3"><circle cx="13" cy="21" r="10"/><circle cx="51" cy="21" r="10"/></g>"##,
-        r##"<ellipse cx="32" cy="34" rx="4" ry="5" fill="#463748"/>"##
-    ),
+/// The faces an agent can have, in their order in `heads.webp`. The figures of the office have the same.
+pub const FACES_OF: [&str; 4] = ["rabbit", "cat", "bear", "fox"];
+
+/// The colours of the ring round a face.
+pub const TINTS: [(&str, u32); 8] = [
+    ("brick", 0xc4574f),
+    ("orange", 0xd9823b),
+    ("leaf", 0x4f9a5b),
+    ("teal", 0x2f9c95),
+    ("sky", 0x3f8fd0),
+    ("blue", 0x4a6fd6),
+    ("violet", 0x7d63c9),
+    ("slate", 0x6f7a88),
 ];
-pub fn face(index: usize, size: f32) -> El {
-    icon(&FACES[index % FACES.len()], size).a11y_hidden()
+
+/// A number for an id, always the same (FNV-1a).
+fn number(id: &str) -> usize {
+    let mix = |sum: u32, byte| (sum ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    id.bytes().fold(0x811c_9dc5, mix) as usize
+}
+
+/// Which of [`FACES_OF`] an agent has. A word that is not among them leaves the choice to the id.
+pub fn face(id: &str, look: &Look) -> usize {
+    let known = FACES_OF.iter().position(|face| *face == look.face);
+    known.unwrap_or(number(id) % FACES_OF.len())
+}
+
+fn tint(id: &str, look: &Look) -> Color {
+    let known = TINTS.iter().find(|(name, _)| *name == look.color);
+    let (_, tint) = known.unwrap_or(&TINTS[number(id) / FACES_OF.len() % TINTS.len()]);
+    Color::srgb(*tint)
+}
+
+/// The outer edge of a ring. The lighter colours are lost on white paper without it.
+fn edge(tint: Color) -> Color {
+    look::over(tint, Color::BLACK, 0.16)
+}
+
+/// The face of an agent in a ring of its colour.
+pub fn agent(s: &Screen, id: &str, look: &Look, size: f32) -> El {
+    let tint = tint(id, look);
+    let ring = ((size * 0.13).round() / 2.).max(1.5);
+    el().size(size, size)
+        .center()
+        .radius(size / 2.)
+        .fill(tint)
+        .border(1., edge(tint))
+        .a11y_hidden()
+        .child(crew::face(&s.crew, face(id, look), size - 2. * ring))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ring_stands_out_from_the_paper_and_from_a_card() {
+        for (name, tint) in TINTS {
+            let tint = Color::srgb(tint);
+            for (dark, seen) in [(false, edge(tint)), (true, tint)] {
+                let on = &look::theme(dark).window;
+                for ground in [on.paper, look::toward(on.paper, on.field, 0.45)] {
+                    let contrast = look::contrast(seen, ground);
+                    assert!(contrast >= 3., "{name} has {contrast} on {}", ground.hex());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_agent_whose_look_is_not_known_has_one_of_its_own() {
+        let look = |face: &str, color: &str| Look {
+            face: face.into(),
+            color: color.into(),
+        };
+        assert_eq!(face("ann", &look("bear", "sky")), 2);
+        assert_eq!(tint("ann", &look("bear", "sky")), Color::srgb(0x3f8fd0));
+        let ids: Vec<String> = (0..64).map(|n| format!("agent-{n}")).collect();
+        let other = look("owl", "");
+        let looks = |id: &String| (face(id, &other), tint(id, &other).hex());
+        let all: std::collections::BTreeSet<_> = ids.iter().map(looks).collect();
+        assert!(all.len() > 16, "they differ: {}", all.len());
+        let ann = (0, Color::srgb(0x7d63c9).hex());
+        assert_eq!(looks(&"ann".into()), ann, "the same in every version");
+    }
 }
