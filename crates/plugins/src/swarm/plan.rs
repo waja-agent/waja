@@ -29,7 +29,21 @@ pub struct Plan<'a> {
     pub tree: &'a str,
 }
 
+/// The team that the user asks for in this message, if it does. Each of its members has to be there.
 pub fn parse<'a>(text: &'a str, hands: &[Hand]) -> Result<Option<Plan<'a>>> {
+    read(text, hands, None)
+}
+
+/// The team that a chat kept, whose header is put in front of the message: without those of its members
+/// that are not there any more, and their ids.
+pub fn kept<'a>(text: &'a str, hands: &[Hand]) -> (Result<Option<Plan<'a>>>, Vec<String>) {
+    let mut gone = vec![];
+    let plan = read(text, hands, Some(&mut gone));
+    (plan, gone)
+}
+
+/// A member that is not there is an error, unless `gone` takes it.
+fn read<'a>(text: &'a str, hands: &[Hand], mut gone: Option<&mut Vec<String>>) -> Result<Option<Plan<'a>>> {
     let english = text.starts_with("@team ");
     let Some(header) = text.strip_prefix("@ทีม ").or_else(|| text.strip_prefix("@team ")) else {
         return Ok(None);
@@ -65,6 +79,12 @@ pub fn parse<'a>(text: &'a str, hands: &[Hand]) -> Result<Option<Plan<'a>>> {
             let named = NAMES.iter().position(|name| *name == word);
             let id = named.map_or_else(|| word.to_ascii_lowercase(), |n| BUILTIN[n].into());
             let Some(hand) = hands.iter().find(|hand| hand.id == id) else {
+                if let Some(gone) = gone.as_deref_mut() {
+                    if !gone.contains(&id) {
+                        gone.push(id);
+                    }
+                    continue;
+                }
                 return Err(Error::Runtime(if english {
                     format!("Unknown team member {word}")
                 } else {
@@ -76,15 +96,16 @@ pub fn parse<'a>(text: &'a str, hands: &[Hand]) -> Result<Option<Plan<'a>>> {
             }
         }
     }
+    // one that is gone counts too: the lead does not come in for it
+    if roles.len() + gone.map_or(0, |gone| gone.len()) > 1 {
+        roles.retain(|hand| hand.id != "lead");
+    }
     if roles.is_empty() || task.trim().is_empty() {
         return Err(Error::Runtime(if english {
             "Choose members and enter the task on the next line.".into()
         } else {
             "เลือกสมาชิกและระบุงานในบรรทัดถัดไป".into()
         }));
-    }
-    if roles.len() > 1 {
-        roles.retain(|hand| hand.id != "lead");
     }
     // Old drafts retain their one-level/shared-folder semantics.
     let legacy = !dynamic && options.is_empty();
@@ -223,6 +244,26 @@ mod tests {
         assert_eq!(names(&plan), ["หัวหน้าทีม"]);
         let plan = parse("@ทีม อัตโนมัติ หัวหน้าทีม analyst\ntest", &hands).unwrap().unwrap();
         assert_eq!(names(&plan), ["Ann"]);
+    }
+
+    #[test]
+    fn a_kept_team_is_what_is_left_of_it() {
+        let read = |members: &str| {
+            let text = format!("@ทีม พร้อมกัน {members} agents=2\ntest");
+            let (plan, gone) = kept(&text, &six());
+            let plan = plan.ok().flatten();
+            let names = plan.map(|plan| names(&plan).join(" "));
+            (names.unwrap_or_default(), gone.join(" "))
+        };
+        let told = |left: &str, gone: &str| (left.to_string(), gone.to_string());
+        assert_eq!(read("นักวิจัย analyst"), told("นักวิจัย นักวิเคราะห์", ""));
+        assert_eq!(read("helper นักวิจัย HELPER other"), told("นักวิจัย", "helper other"));
+        assert_eq!(read("helper"), told("", "helper"));
+        assert_eq!(read("lead"), told("หัวหน้าทีม", ""));
+        assert_eq!(read("lead helper"), told("", "helper"));
+        // an old name is told as the agent that it stands for
+        let (_, gone) = kept("@ทีม อัตโนมัติ นักวิจัย\ntest", &six()[..4]);
+        assert_eq!(gone, ["researcher"]);
     }
 
     #[test]

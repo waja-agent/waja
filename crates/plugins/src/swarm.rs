@@ -202,16 +202,23 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
     let kept = chat::meta(app)
         .get(KEPT)
         .and_then(Value::as_str)
+        .filter(|_| !text.trim().is_empty())
         .map(|header| format!("{header}\n{text}"));
     let hands = hands(app);
     let (plan, again) = match plan::parse(text, &hands)? {
         Some(plan) => (plan, false),
-        None => match kept.as_deref().map(|kept| plan::parse(kept, &hands)) {
-            Some(Ok(Some(plan))) => (plan, true),
-            // one of them is gone, and neither another agent nor the leader alone stands in for it
-            Some(Err(error)) if !text.trim().is_empty() => return Err(error),
-            _ => return Ok(()),
-        },
+        None => {
+            let Some(kept) = &kept else { return Ok(()) };
+            let (plan, gone) = plan::kept(kept, &hands);
+            for id in gone {
+                let said = format!("The agent {id} of this team is not there any more.");
+                agents::tell_once(app, &format!("member:{id}"), &said)?;
+            }
+            match plan {
+                Ok(Some(plan)) => (plan, true),
+                _ => return Ok(()), // nobody is left, and the leader answers alone
+            }
+        }
     };
     let cwd = app.cwd();
     let source = match plan.tree {

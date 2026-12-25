@@ -4024,31 +4024,121 @@ fn a_kept_team_of_an_old_chat_goes_on() {
     assert!(task.contains("You are the team's นักวิจัย. Work independently"), "{task}");
 }
 
+/// Reads until the turn ends well, allows what is asked for, and gives the notes of the turn.
+fn notes(front: &mut Front) -> Vec<String> {
+    let mut notes = vec![];
+    loop {
+        match front.next().expect("the end of the turn") {
+            FromWaja::Ask(ask) => {
+                front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":"once"}}).to_string());
+            }
+            FromWaja::Note { text } => notes.push(text),
+            FromWaja::Done {} => return notes,
+            FromWaja::Error { text } | FromWaja::Bad { text, .. } => panic!("{text}"),
+            _ => {}
+        }
+    }
+}
+
+/// Deletes the agent, or leaves files of it that cannot be used.
+fn lose(machine: &Machine, id: &str, deleted: bool) {
+    let folder = machine.home().join("agents").join(id);
+    if deleted {
+        std::fs::remove_dir_all(folder).unwrap();
+    } else {
+        std::fs::write(folder.join("agent.json"), "{").unwrap();
+    }
+}
+
+const HELPER_GONE: &str = "The agent helper of this team is not there any more.";
+
 #[test]
-fn a_kept_team_without_one_of_its_agents_says_who_is_gone() {
-    for gone in [true, false] {
+fn a_kept_team_goes_on_without_an_agent_that_is_gone_and_says_so_once() {
+    for deleted in [true, false] {
+        let machine = Machine::new();
+        agent(
+            &machine,
+            "reads",
+            serde_json::json!({"v":1,"name":"Reader","files":"read"}),
+        );
+        let helper = serde_json::json!({"v":1,"name":"Helper"});
+        agent(&machine, "helper", helper.clone());
+        let job = r#"{"agent":"นักวิจัย","task":"look"}"#;
+        let (url, requests) = scripted(vec![
+            waja_ai_replay::chat_text("ready").body,
+            waja_ai_replay::chat_tool_calls(&[("d", "delegate", job)]).body,
+            waja_ai_replay::chat_text("found it").body,
+            waja_ai_replay::chat_text("PASS").body,
+        ]);
+        let header = "อัตโนมัติ helper นักวิจัย agents=1 depth=3 budget=4 worktree=shared";
+        let options = ["agent=reads", "approve=all"];
+        let mut front = team_with(&machine, &url, &options, header, serde_json::json!({}));
+        assert!(notes(&mut front).is_empty());
+        let members = |request: &serde_json::Value| {
+            let tools = request["tools"].as_array().unwrap();
+            let tool = tools.iter().find(|tool| tool["function"]["name"] == "delegate");
+            tool.unwrap()["function"]["parameters"]["properties"]["agent"]["enum"].clone()
+        };
+        assert_eq!(
+            members(&requests.try_recv().unwrap()),
+            serde_json::json!(["Helper", "นักวิจัย"])
+        );
+
+        lose(&machine, "helper", deleted);
+        front.send(MESSAGE);
+        assert_eq!(notes(&mut front), [HELPER_GONE]);
+        let asked: Vec<_> = requests.try_iter().collect();
+        assert_eq!(asked.len(), 4);
+        assert_eq!(members(&asked[0]), serde_json::json!(["นักวิจัย"]));
+        assert!(last_message(&asked[3]).contains("found it"));
+        // who is left is held as ever
+        assert_eq!(workers(&machine), [worker_of("researcher", &["reads"])]);
+
+        front.send(MESSAGE);
+        assert!(notes(&mut front).is_empty(), "it is told once");
+        assert_eq!(members(&requests.try_recv().unwrap()), serde_json::json!(["นักวิจัย"]));
+
+        // the team is still the one that the user chose
+        agent(&machine, "helper", helper);
+        front.send(MESSAGE);
+        assert!(notes(&mut front).is_empty());
+        assert_eq!(
+            members(&requests.try_recv().unwrap()),
+            serde_json::json!(["Helper", "นักวิจัย"])
+        );
+        assert_eq!(front.close().0, Some(0));
+    }
+}
+
+#[test]
+fn a_leader_answers_alone_when_nobody_of_its_kept_team_is_left() {
+    // the lead was left out of a team of two, and does not stand in for the other one
+    for members in ["helper", "lead helper"] {
         let machine = Machine::new();
         agent(&machine, "helper", serde_json::json!({"v":1,"name":"Helper"}));
         let (url, requests) = scripted(vec![]);
-        let header = "อัตโนมัติ helper นักวิจัย agents=1 depth=3 budget=4 worktree=shared";
-        let mut front = team_front(&machine, &url, header);
-        assert_eq!(ends(&mut front), None);
-        assert_eq!(requests.try_iter().count(), 1);
-        let folder = machine.home().join("agents/helper");
-        if gone {
-            std::fs::remove_dir_all(folder).unwrap();
-        } else {
-            std::fs::write(folder.join("agent.json"), "{").unwrap();
+        let header = format!("อัตโนมัติ {members} agents=1 depth=3 budget=4 worktree=shared");
+        let mut front = team_front(&machine, &url, &header);
+        assert!(notes(&mut front).is_empty());
+        assert!(offered(&requests.try_recv().unwrap()).contains(&"delegate"));
+        lose(&machine, "helper", true);
+        for told in [vec![HELPER_GONE], vec![]] {
+            front.send(MESSAGE);
+            assert_eq!(notes(&mut front), told, "{members}");
+            let asked: Vec<_> = requests.try_iter().collect();
+            assert_eq!(asked.len(), 1);
+            assert!(!offered(&asked[0]).contains(&"delegate"), "{members}");
         }
-        front.send(MESSAGE);
-        assert_eq!(ends(&mut front).as_deref(), Some("ไม่พบสมาชิก helper"));
-        assert_eq!(requests.try_iter().count(), 0, "nobody answers in its place");
-        // until the user chooses another team
-        let text = "@ทีม อัตโนมัติ นักวิจัย agents=1 depth=3 budget=4 worktree=shared\ngo on";
+        assert!(workers(&machine).is_empty());
+        let meta = std::fs::read(leader_chat(&machine).join("meta.json")).unwrap();
+        let meta: serde_json::Value = serde_json::from_slice(&meta).unwrap();
+        assert_eq!(meta["team"], format!("@ทีม {header}"));
+
+        // one that the user names now has to be there
+        let text = format!("@ทีม {header}\ngo on");
         front.send(&serde_json::json!({"message":{"id":2,"text":text}}).to_string());
-        assert_eq!(ends(&mut front), None);
-        front.send(MESSAGE);
-        assert_eq!(ends(&mut front), None);
+        assert_eq!(ends(&mut front).as_deref(), Some("ไม่พบสมาชิก helper"));
+        assert_eq!(requests.try_iter().count(), 0);
         assert_eq!(front.close().0, Some(0));
     }
 }
