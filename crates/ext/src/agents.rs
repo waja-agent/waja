@@ -15,19 +15,24 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 use waja_core::config::Settings;
-use waja_core::hooks::{Plugin, Setup};
+use waja_core::hooks::{Plugin, Point, Setup};
 use waja_core::{App, kernel, ui};
 use waja_protocol::{Files, PermissionMode};
 use waja_util::{Error, Result};
 
-use crate::skills::Skill;
+use crate::skills::{self, Skill};
 use crate::tools::{self, Tool};
-use crate::{agent, chat, gate};
+use crate::{agent, chat, gate, llm};
 use files::Agent;
 
 /// The fields of the meta of a chat.
 pub(crate) const AGENT: &str = "agent";
 pub(crate) const WITHIN: &str = "within";
+/// What the chat was told that its agent lacks, so that it is told once.
+pub(crate) const TOLD_OF: &str = "agent_told";
+
+/// Says something of the agent of the chat; the body writes it.
+pub const TOLD: Point<String, ()> = Point::new("extensions.agents.told");
 
 pub const PLUGIN: Plugin = Plugin { id: "agents", setup };
 
@@ -79,7 +84,10 @@ fn setup(setup: &mut Setup) -> Result<()> {
     // An error here begins no turn, and its message is in no conversation.
     setup.wrap_async(&agent::TURN, i32::MIN, |app, call, next| {
         Box::pin(async move {
-            let _turn = Turn::begin(app)?;
+            let turn = Turn::begin(app)?;
+            if let Some(agent) = &turn.1.own {
+                tell_lacking(app, agent).await?;
+            }
             next.run(app, call).await
         })
     });
@@ -96,6 +104,21 @@ fn setup(setup: &mut Setup) -> Result<()> {
             && let Some(sections) = call.result.as_mut()
         {
             agent::put(sections, "agent", &introduction(&agent));
+        }
+        Ok(())
+    });
+    // ahead of what the user picked for the chat, which wins
+    setup.after(&llm::CURRENT, 0, |app, call| {
+        if let Some(Some((provider, model))) = call.result.as_mut()
+            && let Some(agent) = current(app)?
+        {
+            let wanted = &agent.settings.model;
+            if !wanted.id.is_empty() && !llm::discovery::unlisted(app, provider, &wanted.id) {
+                model.clone_from(&wanted.id);
+            }
+            if !wanted.effort.is_empty() && provider.api == "chat" {
+                provider.body.insert("reasoning_effort".into(), json!(wanted.effort));
+            }
         }
         Ok(())
     });
@@ -124,6 +147,42 @@ fn setup(setup: &mut Setup) -> Result<()> {
         ui::clear(app) // as for a new chat of Waja
     });
     Ok(())
+}
+
+/// Tells the chat of the model and the skills that the agent asks for and that are not there.
+async fn tell_lacking(app: &App, agent: &Agent) -> Result<()> {
+    let wanted = &agent.settings.model.id;
+    // With no model set the turn fails by itself. A model that the user picked stands, and nothing is
+    // said of the agent's.
+    if !wanted.is_empty()
+        && let Ok((provider, _)) = llm::current(app)
+        && !provider.extras.contains_key(llm::PICKED)
+        && llm::discovery::lacks(app, &provider, wanted).await
+    {
+        let said = format!("The model {wanted} of this agent is not there any more. The main model answers.");
+        tell_once(app, &format!("model:{wanted}"), &said)?;
+    }
+    for name in agent.settings.skills.iter().flatten() {
+        if !skills::exists(app, name) {
+            let said = format!("The skill {name} of this agent is not there any more.");
+            tell_once(app, &format!("skill:{name}"), &said)?;
+        }
+    }
+    Ok(())
+}
+
+/// Says `text` unless this chat was told of `key` before.
+pub fn tell_once(app: &App, key: &str, text: &str) -> Result<()> {
+    let mut told: Vec<Value> = match chat::meta(app).get(TOLD_OF) {
+        Some(Value::Array(told)) => told.clone(),
+        _ => Vec::new(),
+    };
+    if told.iter().any(|told| told == key) {
+        return Ok(());
+    }
+    TOLD.call(app, text.to_string(), |app, text| ui::write(app, &text))?;
+    told.push(key.into());
+    chat::update(app, TOLD_OF, Some(told.into()))
 }
 
 /// What the system prompt says of the agent.

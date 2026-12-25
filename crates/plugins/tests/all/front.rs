@@ -20,7 +20,7 @@ use waja_core::testing::{Lines, run};
 use waja_core::{App, kernel, paths, ui};
 use waja_ext::gate::{self, Approve};
 use waja_ext::tools::{self, Tool, ToolResult};
-use waja_ext::{agent, chat, commands as life, input, llm, session, terminal};
+use waja_ext::{agent, agents, chat, commands as life, input, llm, session, terminal};
 use waja_plugins::front::{self, Channel, Open};
 use waja_protocol::{Allow, Ask, FromWaja, Hint, Reason, Step, StepState, ToWaja, Why, decode_from, encode_to};
 use waja_util::{Cancel, Error, Result};
@@ -3391,4 +3391,94 @@ fn an_error_of_the_channel_ends_the_turn_and_is_passed_on() {
         assert_eq!(served.unwrap_err().to_string(), "torn");
         assert_eq!(wire.sent().last(), Some(&error("Interrupted")));
     });
+}
+
+/// A front end on a LiteLLM gateway that lists `main` and `own`, with a chat of an agent that asks
+/// for `model`.
+fn gateway(model: &str, replies: Vec<Reply>) -> (T, Rc<CassetteTransport>) {
+    let config = json!({
+        "provider": "litellm", "model": "main",
+        "providers": {"litellm": {"url": "http://model.test/v1", "key": "k"}},
+    });
+    let t = start_with(&TABLE, &["--isolated", "wire"], vec![], config, Some(with_wire));
+    let info = r#"{"data":[{"model_name":"main"},{"model_name":"own"}]}"#;
+    let mut cassette = script("GET", "http://model.test/v1/model/info", vec![status(200, info)]);
+    cassette.interactions.extend(script("POST", URL, replies).interactions);
+    let http = Rc::new(CassetteTransport::new(cassette));
+    llm::set_transport(&t.app, http.clone());
+    crate::support::agent(
+        &t,
+        "mine",
+        json!({"v":1,"name":"a","model":{"id":model,"effort":"low"}}),
+    );
+    (t, http)
+}
+
+/// Binds the chat that is served, which is open only once the program says so.
+async fn bound(wire: &Wire, app: &App) {
+    wire.until("the chat is open", |sent| !sent.is_empty()).await;
+    agents::bind(app, "mine", &[]).unwrap();
+}
+
+/// Sends a message for which the user picked a model and an effort, and waits for its turn.
+async fn picked(wire: &Wire, model: &str) {
+    let before = ends(&wire.sent());
+    let mut compose = waja_protocol::Compose::default();
+    compose.inference.model = Some(model.into());
+    compose.inference.effort = Some("high".into());
+    wire.say(&ToWaja::Message {
+        compose,
+        id: 2,
+        text: "picked".into(),
+        hints: vec![],
+    });
+    wire.until("the turn ends", |sent| ends(sent) > before).await;
+}
+
+/// What each request to the model asked for.
+fn models(http: &CassetteTransport) -> Vec<(Value, Value)> {
+    let bodies = http.requests().into_iter().filter_map(|request| request.body);
+    bodies
+        .map(|body| (body["model"].clone(), body["reasoning_effort"].clone()))
+        .collect()
+}
+
+fn notes(sent: &[FromWaja]) -> Vec<String> {
+    let texts = sent.iter().filter_map(|message| match message {
+        FromWaja::Note { text } => Some(text.clone()),
+        _ => None,
+    });
+    texts.collect()
+}
+
+#[test]
+fn the_model_of_an_agent_is_asked_and_the_one_picked_for_the_chat_wins() {
+    let (t, http) = gateway("own", vec![chat_text("a"), chat_text("b")]);
+    front(&t, async |wire| {
+        bound(wire, &t.app).await;
+        wire.turn("first").await;
+        picked(wire, "main").await;
+    });
+    let wanted = [(json!("own"), json!("low")), (json!("main"), json!("high"))];
+    assert_eq!(models(&http), wanted);
+    assert_eq!(notes(&t.app.state::<Wire>().sent()), Vec::<String>::new());
+}
+
+#[test]
+fn a_model_that_is_gone_gives_way_to_the_main_one_and_is_told_once() {
+    let (t, http) = gateway("gone", vec![chat_text("a"), chat_text("b"), chat_text("c")]);
+    front(&t, async |wire| {
+        bound(wire, &t.app).await;
+        picked(wire, "main").await;
+        assert_eq!(notes(&wire.sent()), Vec::<String>::new(), "the user chose a model");
+        wire.turn("first").await;
+        wire.turn("second").await;
+    });
+    let main = (json!("main"), json!("low"));
+    assert_eq!(models(&http), [(json!("main"), json!("high")), main.clone(), main]);
+    assert_eq!(
+        notes(&t.app.state::<Wire>().sent()),
+        ["The model gone of this agent is not there any more. The main model answers."]
+    );
+    assert_eq!(chat::meta(&t.app)["agent_told"], json!(["model:gone"]));
 }

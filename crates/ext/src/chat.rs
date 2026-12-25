@@ -321,7 +321,7 @@ pub fn new(app: &App, id: &str) -> Result<()> {
 fn enter(app: &App, info: Settings) {
     let state = app.state::<State>();
     let mut meta = state.meta.borrow_mut();
-    for whose in [agents::AGENT, agents::WITHIN] {
+    for whose in [agents::AGENT, agents::WITHIN, agents::TOLD_OF] {
         meta.shift_remove(whose);
     }
     meta.extend(info);

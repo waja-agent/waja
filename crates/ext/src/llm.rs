@@ -127,6 +127,9 @@ pub struct Exchange {
 /// Talks to a provider of one kind: the assistant's message for an exchange.
 pub type Api = for<'a> fn(&'a App, Exchange) -> LocalBoxFuture<'a, Result<Message>>;
 
+/// Set in the extras of the provider of [`CURRENT`] when the user picked the model.
+pub const PICKED: &str = "llm.picked";
+
 pub const CURRENT: Point<(), Option<(Provider, String)>> = Point::new("extensions.llm.current");
 pub const AUTH: Point<Provider, BTreeMap<String, String>> = Point::new("extensions.llm.auth");
 pub const FETCH: AsyncPoint<Fetch, Option<HttpResponse>> = AsyncPoint::new("extensions.llm.fetch");

@@ -320,6 +320,7 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             let inference = options.inference;
             if let Some(id) = inference.model {
                 *model = id;
+                provider.extras.insert(llm::PICKED.into(), true.into());
             }
             if provider.api == "chat" {
                 if let Some(effort) = inference.effort {

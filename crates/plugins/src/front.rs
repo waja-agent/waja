@@ -15,7 +15,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use waja_core::config::Settings;
 use waja_core::hooks::{Call, Plugin, Setup};
 use waja_core::{App, Sink, commands, kernel, plugins, ui};
-use waja_ext::{agent, chat, commands as life, gate, input, session, tools};
+use waja_ext::{agent, agents, chat, commands as life, gate, input, session, tools};
 use waja_protocol::{Compose, FromWaja, Hint, ToWaja, VERSION, Why, decode_to, encode_from, number_of};
 use waja_util::{Error, Result};
 
@@ -74,6 +74,16 @@ fn setup(setup: &mut Setup) -> Result<()> {
     });
     setup.before(&ui::CLEAR, 0, |app, call| {
         if serving(app) {
+            call.result = Some(());
+        }
+        Ok(())
+    });
+    // a front end shows it as a note, and the scrollback of the chat does not get it
+    setup.before(&agents::TOLD, 0, |app, call| {
+        if serving(app) {
+            tell(app, || FromWaja::Note {
+                text: call.args.clone(),
+            });
             call.result = Some(());
         }
         Ok(())

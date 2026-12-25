@@ -184,6 +184,23 @@ pub(crate) fn cached(app: &App, p: &Provider, model: &str) -> Capabilities {
         .unwrap_or_default()
 }
 
+/// Whether the provider says which models it has, and `model` is none of them.
+pub(crate) async fn lacks(app: &App, p: &Provider, model: &str) -> bool {
+    resolve(app, p, model).await; // asks again only when what is kept is old
+    unlisted(app, p, model)
+}
+
+/// As [`lacks`], by what is kept: nothing is asked.
+pub(crate) fn unlisted(app: &App, p: &Provider, model: &str) -> bool {
+    enabled(p)
+        && app
+            .state::<Cache>()
+            .0
+            .borrow()
+            .as_ref()
+            .is_some_and(|e| e.key == key(app, p) && !e.models.is_empty() && !e.models.contains_key(model))
+}
+
 impl Capabilities {
     /// Explicit limits can narrow a gateway's capabilities. Missing metadata
     /// can be supplied per model without enabling a known-unsupported modality.

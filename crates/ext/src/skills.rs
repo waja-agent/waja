@@ -171,6 +171,11 @@ pub fn skills(app: &App) -> BTreeMap<String, Skill> {
     found
 }
 
+/// Whether there is a skill of this name, whether or not the agent of the chat may use it.
+pub(crate) fn exists(app: &App, name: &str) -> bool {
+    app.state::<State>().skills.borrow().contains_key(name)
+}
+
 /// The skills as text for the system prompt, one per line: path of the `SKILL.md`, title,
 /// description.
 pub fn listing(app: &App) -> String {

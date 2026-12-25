@@ -5,12 +5,13 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
 use tokio::time::timeout;
-use waja_ai_replay::{chat_text, chat_tool_calls};
+use waja_ai_replay::{CassetteTransport, Reply, chat_text, chat_tool_calls, script, status};
 use waja_core::boot::Table;
 use waja_core::config::Settings;
 use waja_core::hooks::Setup;
@@ -19,12 +20,12 @@ use waja_core::testing::run;
 use waja_core::{App, commands, config};
 use waja_ext::agents::files::{self, Origin};
 use waja_ext::tools::{self, ToolResult};
-use waja_ext::{agent, agents, chat, gate, skills};
+use waja_ext::{agent, agents, chat, gate, llm, skills};
 use waja_protocol::{AgentSave, AgentSettings, Files};
 use waja_util::{Error, Result};
 
 use crate::agent::{answer, conversation, tool};
-use crate::support::{T, again, agent, start};
+use crate::support::{T, URL, again, agent, start};
 use crate::tree::write;
 use crate::workspace::hold_reads;
 
@@ -1116,4 +1117,92 @@ fn steps_of_an_agent_count_ahead_of_the_config() {
         commands::run(app, "/role short go").await.unwrap();
         assert!(last(3), "the role has one, the agent five");
     });
+}
+
+/// Answers as a LiteLLM gateway: `listed` to the question for its models, then `replies`.
+fn gateway(t: &T, listed: Vec<Reply>, replies: Vec<Reply>) -> Rc<CassetteTransport> {
+    let refused = listed.iter().map(|_| status(403, "forbidden")).collect();
+    let mut cassette = script("GET", "http://model.test/v1/model/info", listed);
+    cassette
+        .interactions
+        .extend(script("GET", "http://model.test/v1/models", refused).interactions);
+    cassette.interactions.extend(script("POST", URL, replies).interactions);
+    let http = Rc::new(CassetteTransport::new(cassette));
+    llm::set_transport(&t.app, http.clone());
+    http
+}
+
+#[test]
+fn an_unknown_list_of_models_changes_nothing() {
+    let config = json!({
+        "provider": "litellm", "model": "main",
+        "providers": {"litellm": {"url": "http://model.test/v1", "key": "k"}},
+    });
+    for (config, asks) in [(config, true), (json!({}), false)] {
+        let t = start(vec![], config, None);
+        let app = &t.app;
+        let listed = if asks { vec![status(403, "forbidden")] } else { vec![] };
+        let http = gateway(&t, listed, vec![chat_text("ok")]);
+        agent(
+            &t,
+            "mine",
+            json!({"v":1,"name":"a","model":{"id":"own","effort":"low"}}),
+        );
+        agents::bind(app, "mine", &[]).unwrap();
+        // outside a turn too, as a summary or a title would ask
+        assert_eq!(llm::current(app).unwrap().1, "own");
+        assert_eq!(run(answer(app, "go")), Outcome::Done);
+        let body = http.requests().last().unwrap().body.clone().unwrap();
+        assert_eq!(
+            (&body["model"], &body["reasoning_effort"]),
+            (&json!("own"), &json!("low"))
+        );
+        assert!(!t.world.out.text().contains("is not there any more"));
+        assert!(!chat::meta(app).contains_key("agent_told"));
+    }
+}
+
+#[test]
+fn a_skill_that_is_gone_is_told_once_and_the_turn_goes_on() {
+    let said = "The skill gone of this agent is not there any more.";
+    let t = start(vec![chat_text("one"), chat_text("two")], json!({}), None);
+    let app = &t.app;
+    write(app, ".waja/config/.waja/skills/one/SKILL.md", "One.");
+    run(kernel::run(app, vec!["help".into()])).unwrap();
+    agent(&t, "mine", json!({"v":1,"name":"a","skills":["one","gone"]}));
+    agents::bind(app, "mine", &[]).unwrap();
+    t.world.out.take();
+    assert_eq!(run(answer(app, "first")), Outcome::Done);
+    assert_eq!(run(answer(app, "second")), Outcome::Done);
+    let out = t.world.out.take();
+    assert_eq!(out.matches(said).count(), 1, "{out}");
+    assert!(!out.contains("The skill one"), "{out}");
+    assert_eq!(chat::meta(app)["agent_told"], json!(["skill:gone"]));
+
+    // a chat that is opened again was told already
+    let chat = chat::open_id(app).unwrap();
+    let t = again(t, &TABLE, &[], vec![chat_text("three")]);
+    let app = &t.app;
+    run(kernel::run(app, vec!["help".into()])).unwrap();
+    chat::load(app, &chat, false).unwrap();
+    t.world.out.take();
+    assert_eq!(run(answer(app, "third")), Outcome::Done);
+    assert!(!t.world.out.text().contains(said));
+
+    chat::new(app, "").unwrap();
+    assert!(
+        !chat::meta(app).contains_key("agent_told"),
+        "a new chat was told nothing"
+    );
+}
+
+#[test]
+fn a_chat_that_is_not_saved_is_told_once_too() {
+    let t = home();
+    chat::new(&t.app, "").unwrap();
+    for _ in 0..2 {
+        agents::tell_once(&t.app, "model:own", "Told.").unwrap();
+    }
+    assert_eq!(t.world.out.take(), "Told.\n");
+    assert!(!chat::saved(&t.app));
 }
