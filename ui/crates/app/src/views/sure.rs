@@ -449,9 +449,11 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         }
         Sure::DeleteAgent { id } => {
             goes = with_agent(s, on, id);
+            let closes = "แชทที่เปิดอยู่จะถูกปิด รวมถึงสิ่งที่ยังรันในเทอร์มินัลของแชทนั้น";
+            let closes = s.shell.deleting_closes(id).then(|| lang.text(closes));
             (
                 lang.deletes_agent(&s.agent_called(id)),
-                [Some(lang.text("คำสั่งและความจำถูกลบถาวร")), None],
+                [Some(lang.text("คำสั่งและความจำถูกลบถาวร")), closes],
                 Kind::Danger,
                 lang.text("ลบเอเจนต์"),
             )

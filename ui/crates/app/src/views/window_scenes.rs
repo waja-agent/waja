@@ -548,8 +548,11 @@ pub fn agent_memory(s: &mut Screen) {
     sales(s).s.studio.about = AgentPage::unfolded();
 }
 
+/// Its chat has done its work and is still open.
 pub fn agent_delete(s: &mut Screen) {
-    sales(s).s.sure = Some(Sure::DeleteAgent { id: "sales".into() });
+    let mut p = sales(s);
+    p.says(r#"{"done":{}}"#);
+    p.s.sure = Some(Sure::DeleteAgent { id: "sales".into() });
 }
 
 /// A chat whose agent was deleted.

@@ -661,6 +661,9 @@ impl Language {
             "คำสั่งและความจำถูกลบถาวร" => {
                 "Its instructions and memory are deleted for good"
             }
+            "แชทที่เปิดอยู่จะถูกปิด รวมถึงสิ่งที่ยังรันในเทอร์มินัลของแชทนั้น" => {
+                "Its open chats are closed, with whatever still runs in their terminals"
+            }
             "กำลังนับแชทและงานตามเวลา" => {
                 "Counting its chats and schedules"
             }

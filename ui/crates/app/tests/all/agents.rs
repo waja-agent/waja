@@ -1852,6 +1852,56 @@ fn deleting_tells_what_goes_and_what_stays() {
 }
 
 #[test]
+fn deleting_tells_that_the_open_chats_are_closed() {
+    const CLOSES: &str = "แชทที่เปิดอยู่จะถูกปิด รวมถึงสิ่งที่ยังรันในเทอร์มินัลของแชทนั้น";
+    let asks = |w: &mut Window| {
+        menu(w);
+        w.did();
+        w.press("menuitem", "ลบ");
+        reads(w, &whole(ann()));
+        assert!(w.says_it("ลบ Ann?"), "{:?}", w.texts());
+    };
+    let begins = |w: &mut Window, agent: &str, id: &str| {
+        w.act(Action::NewAgentChat { agent: agent.into() });
+        w.types("hi");
+        w.act(Action::Send { from: From::Window });
+        let slot = w.shown();
+        w.says(slot, &session(id, agent));
+        w.says(slot, TURN);
+        slot
+    };
+    // one that waja has kept is not open, and one of another agent stays
+    let mut w = opens_among(vec![of("a1", ID)], &whole(ann()));
+    let other = begins(&mut w, "lead", "b1");
+    w.says(other, DONE);
+    w.button("เอเจนต์");
+    w.button("Ann");
+    asks(&mut w);
+    assert!(!w.says_it(CLOSES), "{:?}", w.texts());
+    w.button(words::CANCEL);
+
+    // while one works nothing is deleted, and nothing closed
+    let slot = begins(&mut w, ID, "a2");
+    w.button("Ann");
+    asks(&mut w);
+    assert!(!w.says_it(CLOSES), "{:?}", w.texts());
+    w.says(slot, DONE);
+    w.settle();
+    assert!(w.says_it(CLOSES), "{:?}", w.texts());
+    w.button("ลบเอเจนต์");
+    let effects = w.did();
+    let closed: Vec<Slot> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Close { slot } => Some(*slot),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, [slot], "{effects:?}");
+    assert!(!brief(&effects).iter().any(|call| call.starts_with("agent Delete")));
+}
+
+#[test]
 fn an_agent_of_waja_can_be_reset_and_hidden_but_not_deleted() {
     let mut lead = whole(of_waja!("lead"));
     let mut w = opens(&lead);

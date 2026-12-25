@@ -71,6 +71,16 @@ impl Shell {
         waits || unseen || self.calls.orders_agent(id, what)
     }
 
+    /// Whether deleting this agent closes chats that are open: those whose program is there and idle. While
+    /// one of them works it is not deleted.
+    pub fn deleting_closes(&self, id: &str) -> bool {
+        let own = |chat: &&Chat| chat.agent.as_deref() == Some(id);
+        self.chats
+            .iter()
+            .filter(own)
+            .any(|chat| chat.has_program() && !chat.works())
+    }
+
     /// Why the last command for the agents did not do, or why they are not told.
     pub fn agent_note(&self) -> Option<&str> {
         let note = self.lasting.note.as_deref();
