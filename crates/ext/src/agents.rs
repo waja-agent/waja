@@ -27,7 +27,7 @@ use crate::{agent, chat, gate, llm};
 use files::Agent;
 
 /// The fields of the meta of a chat.
-pub(crate) const AGENT: &str = "agent";
+pub const AGENT: &str = "agent";
 pub(crate) const WITHIN: &str = "within";
 /// What the chat was told that its agent lacks, so that it is told once.
 pub(crate) const TOLD_OF: &str = "agent_told";
@@ -124,10 +124,12 @@ fn setup(setup: &mut Setup) -> Result<()> {
             && let Some(agent) = current(app)?
         {
             let wanted = &agent.settings.model;
-            if !wanted.id.is_empty() && !llm::discovery::unlisted(app, provider, &wanted.id) {
+            let gone = !wanted.id.is_empty() && llm::discovery::unlisted(app, provider, &wanted.id);
+            if !wanted.id.is_empty() && !gone {
                 model.clone_from(&wanted.id);
             }
-            if !wanted.effort.is_empty() && provider.api == "chat" {
+            // the effort was picked for the model of the agent, and goes with it
+            if !gone && !wanted.effort.is_empty() && provider.api == "chat" {
                 provider.body.insert("reasoning_effort".into(), json!(wanted.effort));
             }
         }
@@ -275,11 +277,13 @@ pub fn bind(app: &App, id: &str, within: &[String]) -> Result<()> {
     if chat::open_id(app).is_none() {
         chat::new(app, "")?;
     }
-    // the callers first: a chat that has only them is refused, and not taken for Waja
+    // in one write: a chat with only its callers could be neither used nor released
+    let mut fields = Settings::new();
     if !within.is_empty() {
-        chat::update(app, WITHIN, Some(json!(within)))?;
+        fields.insert(WITHIN.into(), json!(within));
     }
-    chat::update(app, AGENT, Some(json!(id)))?;
+    fields.insert(AGENT.into(), json!(id));
+    chat::update_all(app, fields)?;
     if chat::saved(app) {
         return Ok(());
     }

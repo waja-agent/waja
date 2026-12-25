@@ -3474,7 +3474,8 @@ fn a_model_that_is_gone_gives_way_to_the_main_one_and_is_told_once() {
         wire.turn("first").await;
         wire.turn("second").await;
     });
-    let main = (json!("main"), json!("low"));
+    // the effort of the agent was for the model that is gone
+    let main = (json!("main"), Value::Null);
     assert_eq!(models(&http), [(json!("main"), json!("high")), main.clone(), main]);
     assert_eq!(
         notes(&t.app.state::<Wire>().sent()),

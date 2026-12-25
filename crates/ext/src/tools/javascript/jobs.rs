@@ -157,16 +157,17 @@ pub(in crate::tools) async fn wait(app: &App, args: Settings) -> Result<ToolResu
     let path = directory(app)?.join(id);
     let _lease = lease(&path)?;
     let saved: Saved = load(&path)?;
-    if saved.chat != chat::open_id(app)
-        || saved.workspace != workspace(app)
-        || saved.policy != agents::policy(app)?
-        || gate::planning(app)
-    {
-        return Err(err("Resume from the original workspace and permission policy"));
+    let elsewhere = || err("Resume from the original workspace and permission policy");
+    if saved.chat != chat::open_id(app) || saved.workspace != workspace(app) || gate::planning(app) {
+        return Err(elsewhere());
     }
+    // cancelling runs nothing, so it needs not the rights that the script had
     if cancel {
         receipt::discard(&path)?;
         return Ok(ToolResult::text("Cancelled"));
+    }
+    if saved.policy != agents::policy(app)? {
+        return Err(elsewhere());
     }
     if let Some(done) = saved.result {
         receipt::discard(&path)?;

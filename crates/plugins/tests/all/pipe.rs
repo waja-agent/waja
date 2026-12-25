@@ -564,3 +564,20 @@ fn a_bad_line_while_the_turn_runs_ends_the_pipe_with_one_error_line() {
     );
     assert!(!lines.iter().any(|line| line.get("done").is_some()), "{lines:?}");
 }
+
+#[test]
+fn a_refused_pipe_leaves_no_chat_behind() {
+    let options = [
+        &["agent=nobody"][..],
+        &["agent=broken"],
+        &["agent=lead", "within=nobody"],
+        &["within=lead"],
+        &["approve=maybe"],
+    ];
+    for option in options {
+        let t = piped(&[&["--isolated", "pipe", "2"][..], option].concat(), Vec::new(), None);
+        agent(&t, "broken", json!({"v":1}));
+        assert_eq!(run_closed(&t, &[]), 1, "{option:?}");
+        assert_eq!(chat::folders(&t.app), Vec::<String>::new(), "{option:?}");
+    }
+}

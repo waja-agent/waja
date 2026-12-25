@@ -1638,3 +1638,63 @@ fn a_symlinked_folder_of_an_agent_leaves_its_target_alone() {
     assert!(!files::folder(app, "mine").unwrap().is_symlink());
     assert_eq!(fs::read_to_string(&kept).unwrap(), r#"{"v":1,"name":"mine"}"#);
 }
+
+#[test]
+fn the_effort_of_a_model_that_is_gone_is_not_sent_to_the_main_one() {
+    let config = json!({
+        "provider": "litellm", "model": "main",
+        "providers": {"litellm": {"url": "http://model.test/v1", "key": "k"}},
+    });
+    let t = start(vec![], config, None);
+    let app = &t.app;
+    let listed = json!({"data":[{"model_name":"main","model_info":{}}]}).to_string();
+    let mut cassette = script("GET", "http://model.test/v1/model/info", vec![status(200, &listed)]);
+    let answers = script("POST", URL, vec![chat_text("ok")]);
+    cassette.interactions.extend(answers.interactions);
+    let http = Rc::new(CassetteTransport::new(cassette));
+    llm::set_transport(app, http.clone());
+    let settings = json!({"v":1,"name":"a","model":{"id":"own","effort":"low"}});
+    agent(&t, "mine", settings);
+    agents::bind(app, "mine", &[]).unwrap();
+    assert_eq!(run(answer(app, "go")), Outcome::Done);
+    let body = http.requests().last().unwrap().body.clone().unwrap();
+    assert_eq!(
+        (&body["model"], &body["reasoning_effort"]),
+        (&json!("main"), &Value::Null)
+    );
+}
+
+#[test]
+fn a_waiting_script_can_be_cancelled_after_its_agent_changed() {
+    let t = start(vec![], json!({"code_mode":{"full":true}}), Some(hold_reads));
+    let app = &t.app;
+    agent(&t, "mine", json!({"v":1,"name":"a"}));
+    agents::bind(app, "mine", &[]).unwrap();
+    let chat = chat::open_id(app).unwrap();
+    fs::write(app.cwd().join("seed"), "x").unwrap();
+    let job = run(async {
+        let code = "await Bun.file('seed').text(); await Bun.write('late','x'); 1";
+        let text = call(app, "execute", json!({"code":code,"background":true})).await;
+        let job: Value = serde_json::from_str(&text).unwrap();
+        let waiting = async {
+            while !app.cwd().join("seed.waiting").exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(Duration::from_secs(60), waiting)
+            .await
+            .expect("the script reads");
+        chat::end(app).unwrap();
+        job["id"].clone()
+    });
+    agent(&t, "mine", json!({"v":1,"name":"a","job":"another"}));
+    let t = again(t, &TABLE, &[], vec![]);
+    chat::load(&t.app, &chat, false).unwrap();
+    let said = run(call(&t.app, "wait", json!({"id": job})));
+    assert!(said.contains("policy"), "{said}");
+    let said = run(call(&t.app, "wait", json!({"id": job, "cancel": true})));
+    assert_eq!(said, "Cancelled");
+    // nothing is left to wait for, and the script never went on
+    assert!(!offered(&t.app).contains("wait"));
+    assert!(!t.app.cwd().join("late").exists());
+}

@@ -25,7 +25,7 @@ use waja_util::time::local_time;
 use waja_util::{Error, Result};
 
 use crate::commands as builtins;
-use crate::{agents, input};
+use crate::{agent, agents, input};
 
 /// Inputs kept in `inputs.json`.
 pub const INPUTS: usize = 10;
@@ -207,6 +207,8 @@ struct State {
     first: RefCell<String>,
     /// The chat to open when the program runs, chosen at launch.
     open: RefCell<Option<String>>,
+    /// The new chat that the launch made for `--isolated`.
+    launched: RefCell<Option<String>>,
     /// Whether the output is recorded.
     recorded: Cell<bool>,
     /// While above zero the recorders pass text on and record nothing.
@@ -449,6 +451,12 @@ pub fn update(app: &App, key: &str, value: Option<Value>) -> Result<()> {
             None => meta.shift_remove(key),
         };
     }
+    if saved(app) { save(app) } else { Ok(()) }
+}
+
+/// As [`update`] for several fields, which reach the disk in one write.
+pub(crate) fn update_all(app: &App, fields: Settings) -> Result<()> {
+    app.state::<State>().meta.borrow_mut().extend(fields);
     if saved(app) { save(app) } else { Ok(()) }
 }
 
@@ -773,6 +781,7 @@ pub fn launch(app: &App, argv: &[String], isolate: bool, values: Settings) -> Re
     } else if isolate {
         let id = identifier();
         config::set_local(app, layer(app, &id));
+        *state.launched.borrow_mut() = Some(id.clone());
         *state.open.borrow_mut() = Some(id);
     }
     let local = config::local(app).is_some();
@@ -795,6 +804,19 @@ pub fn layer(app: &App, id: &str) -> Option<PathBuf> {
 /// Whether the program was launched with `--isolated`.
 pub fn isolated(app: &App) -> bool {
     app.state::<State>().isolated.get()
+}
+
+/// Takes away the chat that the launch made, while nothing was said in it: for a launch that is
+/// refused. A chat that was there before stays.
+pub fn discard_launched(app: &App) -> Result<()> {
+    let launched = app.state::<State>().launched.borrow().clone();
+    if let Some(id) = launched
+        && open_id(app).as_ref() == Some(&id)
+        && agent::messages(app).borrow().is_empty()
+    {
+        discard(app, &id)?;
+    }
+    Ok(())
 }
 
 /// Whether the session runs.

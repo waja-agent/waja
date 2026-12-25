@@ -188,7 +188,11 @@ async fn pipe_two(app: &App, options: Vec<&str>) -> Result<()> {
             };
             front::serve(app, Rc::new(channel), open).await
         }
-        Err(error) => Err(error),
+        Err(error) => {
+            // no front end came for the chat of this launch; why is what the error says
+            let _ = chat::discard_launched(app);
+            Err(error)
+        }
     };
     match served {
         Ok(()) => Ok(()),
