@@ -25,6 +25,7 @@ use waja_util::{Error, Result, TempDir};
 use crate::agent::{answer, conversation, tool, until};
 use crate::support::{T, start};
 
+mod agents;
 mod denials;
 mod fallback;
 mod find;

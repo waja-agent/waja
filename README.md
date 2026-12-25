@@ -319,7 +319,7 @@ These checks apply to chat tool invocations. They cannot constrain a program onc
 
 For a long task, choose **Auto**. It stops only for the steps in [the table below](#commands-that-need-a-separate-decision). Set `permissions.denyInsteadOfPrompting` to refuse those steps as well. The agent can then finish independent work and report what remains. An unattended job cannot switch to Full access mid-run.
 
-The file tools `read`, `write`, `edit`, `glob`, `grep` and `revert` reach files outside the project. Manual and Accept edits ask you for each such call. Auto asks only for files that may hold keys, the settings of the Waja app, `.git` and `.waja`, and places whose files start programs. Full access never asks. In every other mode the file tools refuse Waja's own home folder. When a path leads somewhere else through a link, the card shows the real place. Plan and Don’t ask refuse files outside the project.
+The file tools `read`, `write`, `edit`, `glob`, `grep` and `revert` reach files outside the project. Manual and Accept edits ask you for each such call. Auto asks only for files that may hold keys, the settings of the Waja app, `.git` and `.waja`, Waja's own home folder whatever its name, and places whose files start programs. Full access never asks. When a path leads somewhere else through a link, the card shows the real place. Plan and Don’t ask refuse files outside the project.
 
 Auto and Full access recognize [local inspection commands](docs/command-catalog.md) across projects in any programming language. Waja checks the whole pipeline, arguments and paths. Project builds, tests and edits can run code and still go through the selected mode's checks. See [the Waja permission guide](docs/command-research.md) for examples and limits.
 
@@ -357,6 +357,7 @@ The desktop checks every visible shell subcommand, including pipelines and `&&` 
 |---|---|
 | Secrets | Environment keys, `.env`, SSH keys, `.npmrc`, `.pypirc`, cloud and container credentials |
 | Data loss and system changes | `rm`, `find -delete`, `dd`, `diskutil`, `sudo`, `chmod`, `chown`, stopping processes and changing system services |
+| Waja itself | Every `waja` command except `waja query …` and `waja keeper status`, also behind `sh -c`, `xargs` and the like, and every path in Waja's own home folder. A worker's copy of the project lies there too and counts as a working folder. |
 | Files that start programs | Shell profiles, `LaunchAgents`, `LaunchDaemons`, `~/.config/autostart`, `~/.config/systemd` and the settings of the Waja app |
 | Repository and distribution | Access to `.git` or `.waja`, Git push, reset, clean, checkout, rebase, branch deletion, package publishing and container pruning |
 | Working folder boundary | External paths, including a new file under a symlink to another folder. Use `additionalDirectories` for other trusted roots. |
@@ -533,7 +534,7 @@ With `approve=changes` a command runs at once when it is made only of known read
 
 What was allowed can do everything you can:
 
-- A script or a program that was allowed runs with your rights and can do all that you can do. `find -exec`, `set`, `export -p`, `rgrep`, `rg -t` and reading `~/.zshrc` and the like are ordinary commands to the gate, not recognised reads of secrets. A permission "until the end of this work" (`turn`) covers them.
+- A script or a program that was allowed runs with your rights and can do all that you can do. `find -exec`, `set`, `export -p`, `rgrep`, `rg -t` and reading `~/.zshrc` and the like are ordinary commands to the gate, not recognised reads of secrets. A permission "until the end of this work" (`turn`) covers them. It covers no secret, no `waja` command but `waja query …` and `waja keeper status`, and no path in Waja's own home folder.
 
 The gate reads the text of a command, and of the disk only where the shell of the session is, where a `cd` in the command and the paths that it names lead, links included, and the names of the files below a folder that `grep -r` goes through. It looks into no file. It does not follow:
 

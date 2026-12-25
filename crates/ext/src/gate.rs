@@ -12,6 +12,7 @@ mod disk;
 pub(crate) use disk::hide_protected_totals;
 mod fallback;
 mod modes;
+mod own;
 mod project_script;
 mod routine;
 mod shell;
@@ -53,7 +54,7 @@ pub enum Reason {
     Change,
     /// It names a file that holds keys, or is seen to sweep up or print secrets.
     Secret,
-    /// A destructive, administrative or publishing operation.
+    /// A destructive, administrative or publishing operation, or one on what is Waja's own.
     Critical,
     /// A path outside the configured working folders.
     External,
@@ -244,6 +245,11 @@ const VALUED: &str = "ABCDdefm";
 #[derive(Default)]
 struct State {
     approve: Cell<Option<Approve>>,
+    /// The policy as the host set it; `None` for one that knows of [`Approve`] alone.
+    host: RefCell<Option<Permissions>>,
+    /// The modes that decide along with that of the host, see [`narrow`].
+    modes: RefCell<Vec<PermissionMode>>,
+    /// The policy that counts: that of the host in the strictest of these modes.
     permissions: RefCell<Option<Permissions>>,
     task: RefCell<String>,
     /// Whether the user allowed the rest of the turn.
@@ -308,8 +314,9 @@ fn setup(setup: &mut Setup) -> Result<()> {
     status::setup(setup);
     setup.before(&kernel::MESSAGE, -2, |app, call| {
         let state = app.state::<State>();
+        // by the host alone: the agent of this message is known only once its turn begins
         if state
-            .permissions
+            .host
             .borrow()
             .as_ref()
             .is_some_and(|p| p.mode == PermissionMode::Auto && !p.unrestricted())
@@ -365,22 +372,67 @@ fn setup(setup: &mut Setup) -> Result<()> {
 /// Turns the gate on, or off with `None`, which is how an app starts. What was allowed until the
 /// end of the turn is taken back.
 pub fn set(app: &App, approve: Option<Approve>) {
-    app.state::<State>().permissions.take();
-    app.state::<State>().task.take();
-    app.state::<State>().approve.set(approve);
-    forget(app);
+    host(app, approve, None);
 }
 
 /// Start a front-end session with a trusted host policy.
 pub fn configure(app: &App, mut policy: Permissions) {
-    set(app, Some(Approve::Changes));
     if !policy.enabled(policy.mode) {
         policy.mode = PermissionMode::Manual;
     }
-    app.state::<State>().permissions.replace(Some(policy));
+    host(app, Some(Approve::Changes), Some(policy));
 }
 
-/// The worker receives no per-turn approvals or parent transcript.
+fn host(app: &App, approve: Option<Approve>, policy: Option<Permissions>) {
+    let state = app.state::<State>();
+    state.approve.set(approve);
+    state.host.replace(policy);
+    state.task.take();
+    forget(app);
+    settle(&state);
+}
+
+/// Has these modes decide along with that of the host: the strictest counts, and with none it is the
+/// host's alone. They stay when the host changes its policy, and until the next call of this, as a script or
+/// a terminal may outlive the turn of the agent they come from.
+pub(crate) fn narrow(app: &App, modes: &[PermissionMode]) {
+    let state = app.state::<State>();
+    state.modes.replace(modes.to_vec());
+    settle(&state);
+}
+
+/// Makes the policy that counts out of that of the host and the modes beside it.
+fn settle(state: &State) {
+    let modes = state.modes.borrow();
+    let host = state.host.borrow().clone();
+    let policy = match state.approve.get() {
+        None => None, // the gate is off
+        Some(_) if modes.is_empty() => host,
+        Some(approve) => {
+            let mut policy = host.unwrap_or_else(|| Permissions {
+                mode: PermissionMode::Manual,
+                always_ask: approve == Approve::All,
+                ..Default::default()
+            });
+            let silent = policy.mode == PermissionMode::DontAsk || modes.contains(&PermissionMode::DontAsk);
+            policy.mode = modes.iter().copied().fold(policy.mode, PermissionMode::stricter);
+            // Plan asks for a read when every call is asked for, which a mode that never asks refuses
+            policy.deny_prompts |= silent && policy.mode != PermissionMode::DontAsk;
+            Some(policy)
+        }
+    };
+    if !policy.as_ref().is_some_and(may_open) {
+        state.turn_access.set(false);
+    }
+    state.permissions.replace(policy);
+}
+
+/// Whether the user may give a task Full access while it runs.
+fn may_open(p: &Permissions) -> bool {
+    p.mode == PermissionMode::Auto && !p.disable_bypass && !p.always_ask && !p.deny_prompts && !p.unrestricted()
+}
+
+/// The policy that counts now, for a worker. It receives no per-turn approvals or parent transcript.
 pub fn argument(app: &App) -> String {
     if let Some(p) = app.state::<State>().permissions.borrow().as_ref() {
         return p.argument();
@@ -408,11 +460,7 @@ pub fn policy(app: &App) -> Option<Approve> {
 /// verifies which task is active. This never answers a pending user prompt.
 pub fn set_turn_access(app: &App, enabled: bool) -> bool {
     let state = app.state::<State>();
-    if enabled
-        && state.permissions.borrow().as_ref().is_none_or(|p| {
-            p.mode != PermissionMode::Auto || p.disable_bypass || p.always_ask || p.deny_prompts || p.unrestricted()
-        })
-    {
+    if enabled && !state.permissions.borrow().as_ref().is_some_and(may_open) {
         return false;
     }
     state.turn_access.set(enabled);
@@ -497,10 +545,23 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     };
     let place = Place::new(&app.cwd(), folder.clone(), app.env("HOME").map(PathBuf::from));
     let permissions = state.permissions.borrow().clone();
+    // a policy tells by itself that every call is asked for
+    let approve = permissions.as_ref().map_or(approve, |_| Approve::Changes);
     let unrestricted = permissions.as_ref().is_some_and(|p| open(app, &state, p));
     let cwd = folder.unwrap_or_default();
+    let own = own::Own::new(app);
+    let steers = tool == "terminal" && !unrestricted && {
+        let from = if cwd.as_os_str().is_empty() {
+            app.cwd()
+        } else {
+            cwd.clone()
+        };
+        let texts = [string(args, "command"), string(args, "input")];
+        texts.iter().any(|text| own.steers(text, &from))
+    };
     let check = match &permissions {
-        Some(p) if tool == "terminal" => shell::inspect(p, &app.cwd(), &cwd, &string(args, "command")),
+        Some(p) if tool == "terminal" => shell::inspect(p, &app.cwd(), &cwd, &string(args, "command"), steers),
+        None if steers => shell::Check::Ask(Reason::Critical),
         _ => shell::Check::Normal,
     };
     let required = matches!(check, shell::Check::Require(_));
@@ -555,7 +616,7 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         Some(_) if native => tools::outside(app, tool, args)?,
         _ => Vec::new(),
     };
-    let beyond = permissions.as_ref().and_then(|p| shell::beyond(p, &outside));
+    let beyond = permissions.as_ref().and_then(|p| shell::beyond(p, &outside, &own));
     let let_through = || state.outside.borrow_mut().extend(outside.iter().cloned());
     let assessment = if native {
         match tool.as_str() {
@@ -972,6 +1033,8 @@ pub fn reason(approve: Approve, tool: &str, args: &Settings) -> Option<Reason> {
     let (command, input) = (string(args, "command"), string(args, "input"));
     if [&command, &input].into_iter().any(|text| secret(text) || sweeps(text)) {
         Some(Reason::Secret)
+    } else if [&command, &input].into_iter().any(|text| own::runs(text)) {
+        Some(Reason::Critical)
     } else if !input.is_empty() {
         Some(Reason::Input)
     } else if command.is_empty() || approve == Approve::Changes && !flag(args, "background") && known_reads(&command) {

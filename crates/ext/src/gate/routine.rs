@@ -194,7 +194,7 @@ mod tests {
             for cmd in block.split_once("~~~").unwrap().0.lines() {
                 let args = json!({"command":cmd});
                 let result = judge(Approve::Changes, "terminal", args.as_object().unwrap(), &place);
-                let check = shell::inspect(&Permissions::default(), &cwd, &cwd, cmd);
+                let check = shell::inspect(&Permissions::default(), &cwd, &cwd, cmd, false);
                 if check != shell::Check::Normal
                     || !(result.is_none() || result == Some(Reason::Change) && reads(cmd, &place))
                 {

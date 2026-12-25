@@ -16,8 +16,8 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use waja_core::config::Settings;
 use waja_core::hooks::{Plugin, Setup};
-use waja_core::{App, ui};
-use waja_protocol::Files;
+use waja_core::{App, kernel, ui};
+use waja_protocol::{Files, PermissionMode};
 use waja_util::{Error, Result};
 
 use crate::skills::Skill;
@@ -60,6 +60,9 @@ impl Turn {
         let bound = Rc::new(read(app, names(app)?)?);
         let state = app.state::<State>();
         state.turns.borrow_mut().push(bound.clone());
+        // a command may begin a turn while another runs, which loosens nothing for that one
+        let modes: Vec<_> = state.turns.borrow().iter().flat_map(|turn| turn.modes()).collect();
+        gate::narrow(app, &modes);
         Ok(Turn(state, bound))
     }
 }
@@ -79,6 +82,14 @@ fn setup(setup: &mut Setup) -> Result<()> {
             let _turn = Turn::begin(app)?;
             next.run(app, call).await
         })
+    });
+    // What is asked for ahead of the first turn is judged by the agent too: the terminals and the scripts of
+    // a chat are found by its policy. One that cannot be used is told of when a turn begins.
+    setup.after(&kernel::START, 0, |app, _| {
+        if let Ok(bound) = bound(app) {
+            gate::narrow(app, &bound.modes());
+        }
+        Ok(())
     });
     setup.after(&agent::SECTIONS, 0, |app, call| {
         if let Some(agent) = current(app)?
@@ -246,6 +257,11 @@ pub(crate) fn policy(app: &App) -> Result<String> {
 impl Bound {
     fn all(&self) -> impl Iterator<Item = &Rc<Agent>> {
         self.own.iter().chain(&self.within)
+    }
+
+    /// The modes in which the gate decides beside that of the host.
+    fn modes(&self) -> Vec<PermissionMode> {
+        self.all().filter_map(|agent| agent.settings.approve).collect()
     }
 
     fn reads_only(&self) -> bool {

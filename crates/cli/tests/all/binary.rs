@@ -692,6 +692,47 @@ fn worker_inherits_the_confirmed_command_policy_without_approval_round_trips() {
 }
 
 #[test]
+fn a_worker_is_given_the_policy_of_the_agent_that_leads() {
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    let machine = Machine::new();
+    let folder = machine.home().join("agents/careful");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("agent.json"), r#"{"v":1,"name":"a","approve":"default"}"#).unwrap();
+    let (url, _) = scripted(vec![
+        chat_tool_calls(&[("c", "terminal", r#"{"command":"touch forbidden"}"#)]).body,
+        chat_text("worker done").body,
+        chat_text("PASS").body,
+        chat_text("leader done").body,
+    ]);
+    configure(&machine, &url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "agent=careful", "approve=auto"]));
+    command
+        .current_dir(machine.root())
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    let text = "@ทีม ทีละคน นักพัฒนา worktree=shared\nตรวจโปรเจกต์";
+    front.send(&serde_json::json!({"message":{"id":1,"text":text}}).to_string());
+    let mut asked = 0;
+    loop {
+        match front.next().expect("leader response") {
+            FromWaja::Ask(ask) => {
+                assert!(ask.member.is_some(), "{ask:?}");
+                asked += 1;
+                front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":"no"}}).to_string());
+            }
+            FromWaja::Error { text } => panic!("{text}"),
+            FromWaja::Done {} => break,
+            _ => {}
+        }
+    }
+    assert_eq!(asked, 1);
+    assert_eq!(front.close().0, Some(0));
+    assert!(!machine.root().join("forbidden").exists());
+}
+
+#[test]
 fn subagent_approval_is_scoped_and_denial_reaches_only_the_child() {
     let machine = Machine::new();
     let (url, _) =

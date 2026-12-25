@@ -1,6 +1,6 @@
 //! Inspect each shell operation before the read fast path or a model decision.
 //! This is a conservative check of visible commands, not process isolation.
-use super::{Permissions, Reason, Word, commands, modes::local_edit, secret};
+use super::{Permissions, Reason, Word, commands, modes::local_edit, own, secret};
 use std::path::{Component, Path, PathBuf};
 use waja_protocol::PermissionEffect as Effect;
 
@@ -62,13 +62,18 @@ pub(super) fn resolve(path: &Path) -> Option<PathBuf> {
 }
 
 /// Why a file tool has to ask for these files outside the project, by the one that weighs most. `None`
-/// when they all are in the further working folders.
-pub(super) fn beyond(p: &Permissions, paths: &[PathBuf]) -> Option<Reason> {
+/// when they all are in the further working folders. What lies in the home of Waja is never one of those.
+pub(super) fn beyond(p: &Permissions, paths: &[PathBuf], own: &own::Own) -> Option<Reason> {
     let roots = p.directories.iter().map(Path::new).filter(|dir| dir.is_absolute());
     let roots: Vec<_> = roots.filter_map(|dir| dir.canonicalize().ok()).collect();
-    let reasons = paths
-        .iter()
-        .filter_map(|path| path_check(&roots, Path::new("/"), &path.to_string_lossy()));
+    let reasons = paths.iter().filter_map(|path| {
+        let found = path_check(&roots, Path::new("/"), &path.to_string_lossy());
+        match found {
+            Some(Reason::Secret) => found,
+            _ if own.holds(path) => Some(Reason::Critical),
+            _ => found,
+        }
+    });
     reasons.max_by_key(|reason| match reason {
         Reason::Secret => 3,
         Reason::Critical => 2,
@@ -179,6 +184,7 @@ fn critical(name: &str, args: &[Word]) -> bool {
             "delete",
             "uninstall",
         ]),
+        "waja" => !own::reads(args.iter().map(|word| word.text.as_str())),
         "find" => has(&["-delete"]),
         "rsync" => args.iter().any(|w| w.text.starts_with("--delete")),
         _ => false,
@@ -187,16 +193,20 @@ fn critical(name: &str, args: &[Word]) -> bool {
 
 // Wrappers can invoke programs whose names do not occur at a command boundary.
 // A deny list is only meaningful if we can check every command.
+#[rustfmt::skip]
+pub(super) const WRAPPERS: &[&str] = &[
+    "eval", "exec", "source", ".", "sh", "zsh", "bash", "dash", "fish", "env", "time", "xargs", "nohup", "builtin",
+    "if", "then", "do", "else", "while", "for", "!", "{", "pushd", "popd", "nice", "timeout", "watch", "parallel",
+];
+/// The options of `find` that run a command for each file.
+pub(super) const RUNS_EACH: &[&str] = &["-exec", "-execdir", "-ok", "-okdir"];
+
 fn dynamic(name: &str, args: &[Word]) -> bool {
-    const WRAPPERS: &[&str] = &[
-        "eval", "exec", "source", ".", "sh", "zsh", "bash", "dash", "fish", "env", "time", "xargs", "nohup", "builtin",
-        "if", "then", "do", "else", "while", "for", "!", "{", "pushd", "popd", "nice", "timeout", "watch", "parallel",
-    ];
     let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.text.as_str()));
     WRAPPERS.contains(&name)
         || match name {
             "command" => !args.first().is_some_and(|arg| arg.text == "-v"),
-            "find" => has(&["-exec", "-execdir", "-ok", "-okdir"]),
+            "find" => has(RUNS_EACH),
             "python" | "python3" | "ruby" | "perl" | "node" | "php" | "deno" | "bun" => {
                 has(&["-c", "-e", "-r", "--eval", "eval"])
             }
@@ -205,7 +215,18 @@ fn dynamic(name: &str, args: &[Word]) -> bool {
         }
 }
 
-pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str) -> Check {
+/// What the text of a command says to the policy. `steers` tells that it, or what is typed beside it, works
+/// on what is Waja's own, see [`own::Own::steers`]: the user decides about that alone, unless a rule denies it.
+pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str, steers: bool) -> Check {
+    match operations(p, root, cwd, command) {
+        Check::Deny => Check::Deny,
+        Check::Require(_) if steers => Check::Require(Reason::Critical),
+        _ if steers => Check::Ask(Reason::Critical),
+        found => found,
+    }
+}
+
+fn operations(p: &Permissions, root: &Path, cwd: &Path, command: &str) -> Check {
     if command.is_empty() {
         return Check::Normal;
     }
@@ -340,6 +361,10 @@ mod tests {
             "echo ok | sudo cat",
             "echo ok && 'rm' test",
             "echo ok; \"rm\" test",
+            "waja agent save",
+            "/usr/local/bin/waja resume a schedule",
+            "waja --isolated query agents",
+            "waja keeper stop",
         ] {
             let parts = commands(command).unwrap();
             assert!(
@@ -357,6 +382,8 @@ mod tests {
             "git log --oneline",
             "cargo test",
             "docker ps",
+            "waja query agents",
+            "waja keeper status",
         ] {
             let parts = commands(command).unwrap();
             let (name, args) = parts[0].words.split_first().unwrap();
