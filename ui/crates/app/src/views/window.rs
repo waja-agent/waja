@@ -631,6 +631,7 @@ impl Screen {
         let was_choosing = shown.and_then(|slot| self.shell.chat(slot)?.choice.as_ref()).is_some();
         let was_asked = self.asked();
         let (agent, worked) = (self.agent_of_page(), self.ends_work_of_page(&event));
+        let read = self.notes_of_page();
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
             if let Some(id) = worked {
@@ -659,7 +660,7 @@ impl Screen {
         }
         self.goes_on(&stage, by_user, tx);
         self.agent_form_goes_on(tx);
-        self.agent_page_goes_on(agent, tx);
+        self.agent_page_goes_on(agent, read, tx);
         self.comes_to_ask();
         if self.shell.page() != page || self.shell.shown() != shown {
             self.studio.composer = None;

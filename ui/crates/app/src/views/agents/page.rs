@@ -23,7 +23,10 @@ use crate::{
     },
     words,
 };
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use rune::{Color, El, Icon, LiveRegion, ScrollSpec, Span, TextEdit, Tx, col, el, rich, row, text};
 use rune_kit::{Menu, MenuItem, Placement, ScrollBar, TextInput};
@@ -62,8 +65,8 @@ pub(in crate::views) struct Page {
     others: BTreeMap<String, Memo>,
     /// Why the last order was not done.
     why: Option<String>,
-    /// The key of the note that was another one by the time the user decided about it.
-    changed: Option<String>,
+    /// The keys of the notes that were written anew after the user could read them.
+    changed: BTreeSet<String>,
 }
 
 /// What the user writes for the memory of an agent.
@@ -86,7 +89,7 @@ impl Page {
     /// The same, after the note with this `key` was written anew.
     pub(in crate::views) fn changed(key: &str) -> Page {
         Page {
-            changed: Some(key.into()),
+            changed: [key.into()].into(),
             ..Page::unfolded()
         }
     }
@@ -121,7 +124,8 @@ impl Screen {
             page.memory = !page.memo.typed.text.is_empty(); // so that it is seen
         }
         page.menu = false;
-        (page.why, page.changed) = (None, None);
+        page.why = None;
+        page.changed.clear();
         self.studio.agent = Some(id.into());
         self.act(Action::LoadAgent { id: id.into() }, tx);
         if by_keys {
@@ -159,9 +163,62 @@ impl Screen {
         part.then(|| id.clone())
     }
 
-    /// Something has happened, before which the agent whose page is open was called `was`.
-    pub(in crate::views) fn agent_page_goes_on(&mut self, was: Option<String>, tx: &mut Tx) {
+    /// The notes that can be read on the open page, and whose they are.
+    pub(in crate::views) fn notes_of_page(&self) -> Option<(String, Vec<AgentNote>)> {
+        let shows = self.studio.page == Some(View::Agent) && self.studio.about.memory;
+        let id = self.studio.agent.as_ref().filter(|_| shows)?;
+        Some((id.clone(), self.shell.agent_detail(id)?.notes.clone()))
+    }
+
+    /// Tells of the notes that say something else now than when they were `read`. The agent may write one
+    /// anew at any time, and the user must not decide about words that came in the place of others.
+    fn tells_of_new_words(&mut self, read: Option<(String, Vec<AgentNote>)>, tx: &mut Tx) {
+        let (Some((whose, read)), Some((id, notes))) = (read, self.notes_of_page()) else {
+            return;
+        };
+        if whose != id {
+            return;
+        }
+        let now = |old: &AgentNote| {
+            let same = |note: &&AgentNote| (&note.key, note.waiting) == (&old.key, old.waiting);
+            notes.iter().find(same)
+        };
+        // one that waited and is kept now stood there as well
+        let seen = |note: &AgentNote| {
+            read.iter()
+                .any(|old| (&old.key, &old.value) == (&note.key, &note.value))
+        };
+        let gone: Vec<&AgentNote> = read
+            .iter()
+            .filter(|old| now(old).is_some_and(|note| !seen(note)))
+            .collect();
+        let mut news = false;
+        for old in &gone {
+            news |= self.studio.about.changed.insert(old.key.clone());
+        }
+        if news {
+            let lang = self.shell.settings().language;
+            tx.announce(lang.text(CHANGED), LiveRegion::Assertive);
+        }
+        let buttons = gone
+            .iter()
+            .flat_map(|old| [true, false].map(|keeps| button_of(old, keeps)));
+        let held = tx.focused().map(str::to_owned);
+        if held.is_some_and(|held| buttons.into_iter().any(|key| key == held)) {
+            tx.focus_when_shown(MEMORY, tx.by_keys());
+        }
+    }
+
+    /// Something has happened, before which the agent whose page is open was called `was`, and its notes were
+    /// those that the user has `read`.
+    pub(in crate::views) fn agent_page_goes_on(
+        &mut self,
+        was: Option<String>,
+        read: Option<(String, Vec<AgentNote>)>,
+        tx: &mut Tx,
+    ) {
         self.memos_are_sent();
+        self.tells_of_new_words(read, tx);
         let lang = self.shell.settings().language;
         if self.studio.page == Some(View::Agent)
             && let Some(id) = &self.studio.agent
@@ -201,8 +258,9 @@ impl Screen {
         let page = &mut self.studio.about;
         if open.is_none() {
             self.studio.refused = Some(why);
-        } else if about_it && note.is_some() {
-            (page.changed, page.memory) = (note, true);
+        } else if let Some(key) = note.filter(|_| about_it) {
+            page.changed.insert(key);
+            page.memory = true;
         } else {
             page.why = Some(why);
         }
@@ -238,7 +296,16 @@ impl Screen {
         if self.shell.orders_agent(&id, &what) {
             return;
         }
-        (self.studio.about.why, self.studio.about.changed) = (None, None);
+        self.studio.about.why = None;
+        if let AgentOrder::Keep(note) | AgentOrder::Forget(note) = &what {
+            let there = self.shell.agent_detail(&id).map_or(&[][..], |detail| &detail.notes);
+            let is_there = |key: &String| there.iter().any(|note| note.key == *key);
+            // the others are still to be read
+            self.studio
+                .about
+                .changed
+                .retain(|key| *key != note.key && is_there(key));
+        }
         self.act(Action::OrderAgent { id, what }, tx);
     }
 
@@ -347,6 +414,7 @@ pub(in crate::views) fn agent(s: &Screen, on: &Ground, (wide, pad): (f32, f32)) 
                 .pb(32.)
                 .items_center()
                 .scroll(ScrollSpec::default())
+                .drawn_rect_into(&s.view)
                 .child(body)
                 .scroll_bar_styled(on.bar()),
         )
@@ -662,19 +730,33 @@ fn memory(on: &Ground, agent: &AgentItem, detail: Option<&AgentDetail>, wide: f3
         .child(rune::icon(arrow, 14.).color(on.icon_mute()).a11y_hidden())
 }
 
+/// The key of the button that keeps a note, or of the one that drops it. Another one takes its place when
+/// the note says something else.
+fn button_of(note: &AgentNote, keeps: bool) -> String {
+    let mut hash = DefaultHasher::new();
+    (&note.key, &note.value, note.waiting).hash(&mut hash);
+    format!("note-{keeps}-{:x}", hash.finish())
+}
+
 /// A button for a note, with the note in its name. It stands on `ground`, and only the one that keeps the
-/// note has a fill of its own there.
+/// note has a fill of its own there. It takes no press that was meant for what stood there before.
 fn for_note(s: &Screen, on: &Ground, id: &str, name: &'static str, ground: Color, note: &AgentNote) -> El {
     let keeps = name == KEEP;
     let what = if keeps { AgentOrder::Keep } else { AgentOrder::Forget };
     let what = what(note.clone());
     let busy = s.shell.orders_agent(id, &what);
+    let key = button_of(note, keeps);
     let name = on.lang.text(name);
     let button = parts::button(on, Kind::Plain, name);
     let short: String = note.value.chars().take(80).collect();
     let button = if keeps { button.low() } else { button.ghost() };
+    let pressed = key.clone();
     let button = button
-        .on_press(move |s: &mut Screen, tx: &mut Tx| s.orders_note(what.clone(), tx))
+        .on_press(move |s: &mut Screen, tx: &mut Tx| {
+            if s.is_meant(&pressed, tx) {
+                s.orders_note(what.clone(), tx);
+            }
+        })
         .build()
         .label(format!("{name} · {}", parts::honest(&short)));
     let button = if keeps {
@@ -685,7 +767,8 @@ fn for_note(s: &Screen, on: &Ground, id: &str, name: &'static str, ground: Color
             .hover_fill(on.touched(ground))
             .press_fill(on.pressed(ground))
     };
-    if busy { button.opacity(0.6) } else { button }
+    let button = if busy { button.opacity(0.6) } else { button };
+    s.careful(button, &key, Some(&s.view))
 }
 
 const KEEP: &str = "จำไว้";
@@ -713,10 +796,9 @@ fn notes(s: &Screen, on: &Ground, agent: &AgentItem, detail: Option<&AgentDetail
     let nothing = (detail.notes.is_empty() && off.is_none())
         .then(|| lines(lang.text("ยังไม่มีข้อที่จำไว้ ข้อที่เอเจนต์จดเองจะรอคุณยืนยันที่นี่"), on.mute));
     // at the one that waits, which is decided about first, and here when there is none any more
-    let changed = s.studio.about.changed.as_deref();
-    let is_changed = |notes: &[&AgentNote]| changed.is_some_and(|key| notes.iter().any(|note| note.key == key));
-    let (at_waiting, at_kept) = (is_changed(&waits), is_changed(&kept));
-    let went = (changed.is_some() && !at_waiting && !at_kept).then(|| is_another(on));
+    let changed = &s.studio.about.changed;
+    let went = |key: &String| detail.notes.iter().all(|note| note.key != *key);
+    let went = changed.iter().any(went).then(|| is_another(on));
     let head = |name: &'static str, ink| {
         text(lang.text(name))
             .font(look::strong(look::META))
@@ -735,7 +817,7 @@ fn notes(s: &Screen, on: &Ground, agent: &AgentItem, detail: Option<&AgentDetail
         } else {
             for_note(s, on, &agent.id, "ลืม", on.paper, note)
         };
-        let another = !at_waiting && changed == Some(note.key.as_str());
+        let another = changed.contains(&note.key) && !is_there(&waits, note);
         let row = row()
             .key(format!("kept-{}", note.key))
             .w_full()
@@ -789,7 +871,7 @@ fn waiting(s: &Screen, on: &Ground, agent: &AgentItem, note: &AgentNote, replace
             .wrap()
             .w_full()
     });
-    let another = s.studio.about.changed.as_ref() == Some(&note.key);
+    let another = s.studio.about.changed.contains(&note.key);
     let key = parts::told(on, format!("key-{}", note.key), &note.key, true)
         .font(look::META.mono())
         .color(on.mute);

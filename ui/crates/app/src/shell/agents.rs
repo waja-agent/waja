@@ -241,12 +241,13 @@ impl Shell {
 
     /// Makes a chat that `waja` knows nothing of one of Waja, when its agent is gone or broken. All that was
     /// typed for it stays.
-    pub(super) fn leave_agent(&mut self, slot: Slot) {
+    pub(super) fn leave_agent(&mut self, slot: Slot, way: &Way) {
         let shut = |chat: &Chat| chat.id.is_none() && self.agent_closes(chat).is_some();
         if !self.chat(slot).is_some_and(shut) {
             return;
         }
         let Some(chat) = self.chat_mut(slot) else { return };
+        chat.turns_to(way.now);
         if chat.has_program() {
             chat.note = Some("รอให้งานในแชทจบก่อนเลิกใช้เอเจนต์".into()); // it was begun with the agent
         } else {

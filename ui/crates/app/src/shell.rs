@@ -705,7 +705,7 @@ impl Shell {
             Action::SaveAgent { id, save } => self.save_agent(id, save, way),
             Action::OrderAgent { id, what } => self.order_agent(id, what, way),
             Action::Release { chat } => self.release(chat, way),
-            Action::LeaveAgent { slot } => self.leave_agent(slot),
+            Action::LeaveAgent { slot } => self.leave_agent(slot, way),
             Action::NewAgentChat { agent } => self.new_chat(From::Window, None, Some(agent), way),
             Action::Look { slot } => {
                 if let Some(chat) = self.chat_mut(slot) {

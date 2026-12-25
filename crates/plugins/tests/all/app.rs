@@ -3595,6 +3595,19 @@ fn one_bad_field_takes_no_other_with_it_and_loosens_nothing() {
             r#"{"v":1,"name":"Ann","model":{"id":"m","files":"read"}}"#,
             strict.clone(),
         ),
+        // also within a field that cannot be read itself
+        (
+            r#"{"v":1,"name":"Ann","model":{"id":3,"files":"read"}}"#,
+            strict.clone(),
+        ),
+        (
+            r#"{"v":1,"name":"Ann","look":{"face":"No face","skills":[]}}"#,
+            strict.clone(),
+        ),
+        (
+            r#"{"v":1,"name":"Ann","model":{"id":3}}"#,
+            json!(["edit", "", null, true]),
+        ),
         // one whose value cannot be read is not taken for one that is missing
         (
             r#"{"v":1,"name":"Ann","approve":"paln"}"#,

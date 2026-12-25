@@ -84,7 +84,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "agent",
-            description: "Change an agent: agent save [<id>] and agent remember <id> read piped input, agent delete | reset | hide | show <id>, agent keep | forget <id> <key>",
+            description: "Change an agent: agent save [<id>] and agent remember <id> read piped input, agent delete | reset | hide | show <id>, agent keep | forget <id> <key>, which take the note that was read on piped input",
             run: agents::command,
             aliases: &[],
             options: &[
@@ -93,8 +93,11 @@ fn setup(setup: &mut Setup) -> Result<()> {
                 ("reset", "Give an agent of Waja its own files back"),
                 ("hide", "Leave an agent out of the lists"),
                 ("show", "Show a hidden agent again"),
-                ("keep", "Keep a note that waits: keep <id> <key>"),
-                ("forget", "Drop a note: forget <id> <key>"),
+                (
+                    "keep",
+                    "Keep a note that waits: keep <id> <key>. With {\"value\":…,\"waiting\":…} on piped input only the one that was read; a script that sends none adds </dev/null",
+                ),
+                ("forget", "Drop a note: forget <id> <key>, with the same input as keep"),
                 ("remember", "Write a note of the memory of an agent"),
             ],
         },

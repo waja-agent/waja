@@ -613,6 +613,26 @@ fn a_chat_without_its_agent_offers_to_go_on_with_waja() {
     assert_eq!(w.chat().draft, "on");
 }
 
+/// Its program was begun with the agent, so it has to end first. What was told about that is over then.
+#[test]
+fn a_chat_that_has_left_its_agent_says_nothing_of_waiting_for_that() {
+    const WAITS: &str = "รอให้งานในแชทจบก่อนเลิกใช้เอเจนต์";
+    let mut w = window(vec![], vec![ann()]);
+    w.act(Action::NewAgentChat { agent: ID.into() });
+    w.types("Sum up the sales of May");
+    w.act(Action::Send { from: From::Window });
+    let slot = w.shown();
+    w.act(Action::LoadAgents);
+    w.agents(Ok(&agents(vec![])));
+    w.agents(Ok(&agents(vec![])));
+    w.button("คุยต่อกับ Waja");
+    assert!(w.says_it(WAITS), "{:?}", w.texts());
+    w.gone(slot, None);
+    w.button("คุยต่อกับ Waja");
+    assert_eq!(w.chat().agent, None);
+    assert!(!w.says_it(WAITS), "{:?}", w.texts());
+}
+
 /// Nothing was sent yet, so `waja` knows nothing of the chat and cannot release it.
 #[test]
 fn what_was_typed_for_an_agent_that_goes_is_there_for_waja() {
@@ -1933,6 +1953,112 @@ fn a_note_that_was_written_anew_is_shown_before_it_can_be_kept() {
     ann.notes.clear();
     reads_again(&mut w, &ann);
     assert!(w.says_it(CHANGED), "{:?}", w.texts());
+}
+
+/// A turn may end, and the note change, in the very moment in which the user goes for its button.
+#[test]
+fn a_note_that_changes_under_the_pointer_is_not_kept() {
+    const CHANGED: &str = "ข้อนี้เปลี่ยนไปแล้ว อ่านใหม่ก่อนเลือก";
+    let mut ann = whole(ann());
+    ann.notes = vec![
+        note("closing", "It is day 28", true),
+        note("other", "It is Monday", true),
+    ];
+    let mut w = window(vec![], vec![ann.item.clone()]);
+    w.act(Action::NewAgentChat { agent: ID.into() });
+    w.types("hi");
+    w.act(Action::Send { from: From::Window });
+    let slot = w.shown();
+    w.says(slot, &session("a1", ID));
+    w.button("เอเจนต์");
+    w.did();
+    w.button("Ann");
+    reads(&mut w, &ann);
+    unfolds(&mut w);
+    // what the agent has written by the end of a turn, up to the first frame that shows it
+    let writes = |w: &mut Window, ann: &mut AgentDetail, day: &str| {
+        w.says(slot, TURN);
+        w.did();
+        w.says(slot, DONE);
+        ann.notes[0].value = day.into();
+        let asked = call(&w.did(), &format!("query agent {ID}"));
+        w.answer(asked, Ok(&told(ann)));
+        w.frame();
+    };
+    let middle = |w: &Window, name: &str| {
+        let [x, y, wide, high] = w.rt.find_by_role("button", name).unwrap().visible;
+        (x + wide / 2., y + high / 2.)
+    };
+    w.announced();
+
+    // the button is down already
+    let (x, y) = middle(&w, "จำไว้ · It is day 28");
+    w.rt.pointer_move(x, y);
+    w.rt.pointer_down(x, y);
+    writes(&mut w, &mut ann, "It is day 30");
+    w.rt.pointer_up(x, y);
+    w.frame();
+    assert!(brief(&w.did()).is_empty(), "nobody has read that");
+    w.settle();
+    assert!(w.says_it("It is day 30") && w.says_it(CHANGED), "{:?}", w.texts());
+    let said = w.announced();
+    assert_eq!(said.iter().filter(|said| *said == CHANGED).count(), 1, "{said:?}");
+
+    // or it goes down right after that
+    writes(&mut w, &mut ann, "It is day 31");
+    w.click("button", "จำไว้ · It is day 31");
+    assert!(brief(&w.did()).is_empty(), "nor that");
+    w.settle();
+
+    // the other note is as it was, and one that was read is kept
+    w.button("จำไว้ · It is Monday");
+    let keeps = w.did();
+    assert_eq!(brief(&keeps), [format!("agent Keep(\"other\") {ID}")]);
+    assert!(w.says_it(CHANGED), "that was about the first one");
+    w.answer(last_call(&keeps), Ok(OK));
+    ann.notes[1].waiting = false;
+    reads_again(&mut w, &ann);
+    w.button("จำไว้ · It is day 31");
+    assert!(!w.says_it(CHANGED), "it was read");
+    let keeps = w.did();
+    assert_eq!(brief(&keeps), [format!("agent Keep(\"closing\") {ID}")]);
+    w.answer(last_call(&keeps), Ok(OK));
+    ann.notes[0].waiting = false;
+    reads_again(&mut w, &ann);
+    assert!(!w.says_it(CHANGED), "to be kept is no change: {:?}", w.texts());
+}
+
+/// The keyboard stood on a button that is not there any more.
+#[test]
+fn the_keyboard_keeps_a_place_when_its_note_changes() {
+    let mut ann = whole(ann());
+    ann.notes = vec![note("closing", "It is day 28", true)];
+    let mut w = opens(&ann);
+    unfolds(&mut w);
+    tabs_to(&mut w, "จำไว้ · It is day 28");
+    ann.notes[0].value = "It is day 30".into();
+    w.act(Action::LoadAgent { id: ID.into() });
+    reads_again(&mut w, &ann);
+    assert_eq!(focused(&w), called(&w, "ความจำ · "));
+}
+
+/// One that begins to wait is new, and has not changed.
+#[test]
+fn a_note_that_comes_over_a_kept_one_is_not_told_as_changed() {
+    const CHANGED: &str = "ข้อนี้เปลี่ยนไปแล้ว อ่านใหม่ก่อนเลือก";
+    let mut ann = whole(ann());
+    ann.notes = vec![note("closing", "It is day 25", false)];
+    let mut w = opens(&ann);
+    unfolds(&mut w);
+    ann.notes.insert(0, note("closing", "It is day 28", true));
+    w.did();
+    w.act(Action::LoadAgent { id: ID.into() });
+    reads_again(&mut w, &ann);
+    assert!(
+        w.has_button("จำไว้ · It is day 28") && !w.says_it(CHANGED),
+        "{:?}",
+        w.texts()
+    );
 }
 
 #[test]

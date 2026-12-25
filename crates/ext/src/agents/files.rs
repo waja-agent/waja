@@ -252,8 +252,10 @@ fn field_by_field(id: &str, file: Option<&Settings>) -> AgentSettings {
     for (field, value) in file.into_iter().flatten() {
         let mut alone = nothing.clone();
         alone[field] = value.clone();
-        if AgentSettings::read(&alone).is_ok() {
-            unknown |= AgentSettings::checked(&alone).is_err();
+        let wrong = AgentSettings::read(&alone).err();
+        // a file is refused for one reason more: it says something that is not known
+        unknown |= AgentSettings::checked(&alone).err().map(|wrong| wrong.to_string()) != wrong;
+        if wrong.is_none() {
             good[field] = value.clone();
         } else {
             unknown |= field == "v"; // what another version means by its fields
