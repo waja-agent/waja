@@ -3293,6 +3293,37 @@ fn a_deleted_agent_is_no_longer_among_the_hidden() {
 }
 
 #[test]
+fn an_agent_with_hundreds_of_chats_is_deleted() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    let chats: Vec<String> = (0..300).map(|n| format!("a{n}")).collect();
+    for chat in &chats {
+        let meta = json!({"agent": id, "schedules": schedules()});
+        save_chat(&world, chat, meta, &[], None, 1_700_000_000);
+    }
+    done(ask(&world, &["agent", "delete", &id]));
+    assert!(!agent_folder(&world, &id).exists());
+    for chat in &chats {
+        assert!(meta_of(&world, chat).get("schedules").is_none(), "{chat}");
+    }
+}
+
+#[test]
+fn a_released_chat_keeps_no_unattended_work() {
+    let world = World::new();
+    agent_chat(
+        &world,
+        "a1",
+        json!({"agent": "gone", "within": ["lead"], "agent_told": ["skill:x"]}),
+    );
+    done(ask(&world, &["chat", "release", "a1"]));
+    let meta = meta_of(&world, "a1");
+    for field in ["schedules", "agent", "within", "agent_told"] {
+        assert!(meta.get(field).is_none(), "{meta}");
+    }
+}
+
+#[test]
 fn a_chat_whose_agent_is_there_is_not_released() {
     let world = World::new();
     let id = id_of(&hire(&world, "Seller"));

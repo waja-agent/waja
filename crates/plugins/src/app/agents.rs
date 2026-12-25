@@ -156,22 +156,19 @@ async fn remember(app: &App, id: &str) -> Result<()> {
 fn delete(app: &App, id: &str) -> Result<()> {
     files::removable(app, id)?;
     let open = |chat: &str| Error::Runtime(format!("The chat {chat} of this agent is open. Close it first"));
-    let (workers, own): (Vec<_>, Vec<_>) = chats_of(app, id).into_iter().partition(|(_, meta)| worker(meta));
-    // a lock holds a file, and there are many workers: of those it is only asked
-    for (chat, _) in &workers {
+    let chats = chats_of(app, id);
+    for (chat, _) in &chats {
         if session::held(app, chat)? {
             return Err(open(chat));
         }
     }
-    let mut locks = Vec::new();
-    for (chat, _) in &own {
-        locks.push(session::lock(app, chat).map_err(|error| match error {
-            Error::Runtime(_) => open(chat),
+    // the schedules first: an agent that stays without them does less than before, not more. One
+    // lock at a time, as a lock holds a file and an agent may have any number of chats.
+    for (chat, _) in &chats {
+        let _lock = session::lock(app, chat).map_err(|error| match error {
+            Error::Runtime(_) => open(chat), // opened since it was asked
             other => other,
-        })?);
-    }
-    // the schedules first: an agent that stays without them does less than before, not more
-    for (chat, _) in &own {
+        })?;
         let mut meta = chat::stored(app, chat)?; // as it is now that nobody else changes it
         if meta.shift_remove(schedule::KEY).is_some() {
             chat::write_meta(app, &meta)?;
@@ -181,6 +178,7 @@ fn delete(app: &App, id: &str) -> Result<()> {
 }
 
 /// Makes a chat whose agent is gone or cannot be used one of Waja. Its messages stay as they are.
+/// Its schedules go: the user agrees to talk on, not to unattended work with the rights of Waja.
 pub(super) fn release(app: &App, chat_id: &str) -> Result<()> {
     if chat::open_id(app).as_deref() == Some(chat_id) {
         return Err(Error::Runtime(format!("The chat {chat_id} is open here")));
@@ -208,7 +206,7 @@ pub(super) fn release(app: &App, chat_id: &str) -> Result<()> {
             "The agent {own} is there. Release is for a chat whose agent is gone"
         )));
     }
-    for field in ["agent", "within", "agent_told"] {
+    for field in [schedule::KEY, "agent", "within", "agent_told"] {
         meta.shift_remove(field);
     }
     chat::write_meta(app, &meta)
