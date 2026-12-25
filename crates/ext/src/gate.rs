@@ -627,6 +627,15 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             // A Code Mode envelope has no authority. Its children are gated individually.
             "execute" | "wait" => return Ok(()),
             "mcp" if automatic && tools::integrations::auto_catalog(app, args)? => return Ok(()),
+            // What an agent notes itself waits for the user, so nobody is asked when it is noted. While
+            // planning nothing is written, as with any note.
+            "memory"
+                if string(args, "scope") == "agent"
+                    && string(args, "action") != "list"
+                    && permissions.as_ref().is_none_or(|p| p.mode != PermissionMode::Plan) =>
+            {
+                return Ok(());
+            }
             // Only the built-ins may use their own note and snapshot checks directly in Auto.
             "memory" | "revert" if automatic && matches!(beyond, None | Some(Reason::External)) => {
                 let_through();

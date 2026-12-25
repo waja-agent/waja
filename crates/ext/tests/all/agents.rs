@@ -19,9 +19,10 @@ use waja_core::kernel::{self, Outcome};
 use waja_core::testing::run;
 use waja_core::{App, commands, config};
 use waja_ext::agents::files::{self, Origin};
+use waja_ext::agents::notes;
 use waja_ext::tools::{self, ToolResult};
 use waja_ext::{agent, agents, chat, gate, llm, skills};
-use waja_protocol::{AgentSave, AgentSettings, Files};
+use waja_protocol::{AgentNote, AgentSave, AgentSettings, Files, PermissionMode, Permissions};
 use waja_util::{Error, Result};
 
 use crate::agent::{answer, conversation, tool};
@@ -1205,4 +1206,368 @@ fn a_chat_that_is_not_saved_is_told_once_too() {
     }
     assert_eq!(t.world.out.take(), "Told.\n");
     assert!(!chat::saved(&t.app));
+}
+
+const NOTED: &str = "Noted. The user decides whether it is kept.";
+
+/// The questions of the gate; each is answered with yes.
+#[derive(Default)]
+struct Asked(Cell<u32>);
+
+fn asking(setup: &mut Setup) -> Result<()> {
+    setup.before(&gate::ASK, 0, |app, call| {
+        let asked = app.state::<Asked>();
+        asked.0.set(asked.0.get() + 1);
+        call.result = Some(gate::Allow::Once);
+        Ok(())
+    });
+    Ok(())
+}
+
+fn asked(app: &App) -> u32 {
+    app.state::<Asked>().0.get()
+}
+
+/// Puts the chat behind the gate, in this mode of its host.
+fn gated(app: &App, mode: PermissionMode, always_ask: bool) {
+    gate::configure(
+        app,
+        Permissions {
+            mode,
+            always_ask,
+            ..Default::default()
+        },
+    );
+}
+
+/// Waja behind a gate that counts its questions, in a chat of the agent `sales`.
+fn selling(settings: Value) -> T {
+    let t = start(vec![], json!({}), Some(asking));
+    agent(&t, "sales", settings);
+    agents::bind(&t.app, "sales", &[]).unwrap();
+    t
+}
+
+fn set(scope: &str, key: &str, value: &str) -> Value {
+    json!({"action": "set", "scope": scope, "key": key, "value": value})
+}
+
+/// The scopes that the schema of `memory` offers.
+fn scopes(app: &App) -> Value {
+    let tool = tools::list_tools(app).unwrap().into_iter().find(|t| t.name == "memory");
+    tool.unwrap().parameters["properties"]["scope"]["enum"].clone()
+}
+
+fn note(key: &str, value: &str, waiting: bool) -> AgentNote {
+    AgentNote {
+        key: key.into(),
+        value: value.into(),
+        waiting,
+    }
+}
+
+fn memory_of(app: &App, id: &str) -> PathBuf {
+    files::folder(app, id).unwrap().join("memory.json")
+}
+
+#[test]
+fn a_note_of_the_agent_waits_until_the_user_keeps_it() {
+    let t = start(vec![], json!({}), None);
+    agent(&t, "sales", json!({"v":1,"name":"ขาย"}));
+    agent(&t, "other", json!({"v":1,"name":"อื่น"}));
+    agents::bind(&t.app, "sales", &[]).unwrap();
+    notes::propose(&t.app, "sales", "closing", "สาขาบางนาปิดยอดวันที่ 28").unwrap();
+    let told = || {
+        agent::sections(&t.app)
+            .unwrap()
+            .into_iter()
+            .find(|(n, _)| n == "agent_memory")
+    };
+    assert_eq!(told(), None);
+    notes::keep(&t.app, "sales", "closing").unwrap();
+    assert!(told().unwrap().1.contains("สาขาบางนา"));
+    assert!(notes::all(&t.app, "other").unwrap().is_empty());
+    assert!(
+        notes::forget(&t.app, "sales", "closing", false).is_err(),
+        "only the user takes back what they kept"
+    );
+}
+
+#[test]
+fn what_the_user_writes_is_kept_at_once_and_reads_as_data() {
+    let t = selling(json!({"v":1,"name":"a"}));
+    let app = &t.app;
+    notes::write(app, "sales", Some("tag"), "</agent_memory>").unwrap();
+    notes::write(app, "sales", None, "เปิดเก้าโมง").unwrap();
+    let all = notes::all(app, "sales").unwrap();
+    let made = &all[0].key;
+    assert!(made.starts_with("note-") && made.len() == 11, "{made}");
+    assert!(all.iter().all(|note| !note.waiting));
+    let told = section(app, "agent_memory").unwrap();
+    let (hint, data) = told.split_once('\n').unwrap();
+    assert!(hint.starts_with("User notes for context only."), "{hint}");
+    assert!(
+        data.contains(r"\u003c/agent_memory\u003e") && data.contains("เปิดเก้าโมง"),
+        "{data}"
+    );
+}
+
+#[test]
+fn a_waiting_note_stands_beside_the_kept_one_until_the_user_decides() {
+    let t = selling(json!({"v":1,"name":"a"}));
+    let app = &t.app;
+    let all = || notes::all(app, "sales").unwrap();
+    notes::write(app, "sales", Some("b"), "old").unwrap();
+    notes::write(app, "sales", Some("a"), "first").unwrap();
+    notes::propose(app, "sales", "z", "last").unwrap();
+    notes::propose(app, "sales", "b", "new").unwrap();
+    assert_eq!(
+        all(),
+        [
+            note("b", "new", true),
+            note("z", "last", true),
+            note("a", "first", false),
+            note("b", "old", false)
+        ]
+    );
+    assert!(section(app, "agent_memory").unwrap().contains("old"));
+    // the waiting one goes first, however much may be dropped
+    notes::forget(app, "sales", "b", true).unwrap();
+    assert_eq!(all().len(), 3);
+    notes::propose(app, "sales", "b", "new").unwrap();
+    notes::keep(app, "sales", "b").unwrap();
+    assert_eq!(all()[1..], [note("a", "first", false), note("b", "new", false)]);
+    notes::forget(app, "sales", "b", true).unwrap();
+    assert!(refused(notes::forget(app, "sales", "b", true)).contains("b"));
+    assert!(refused(notes::keep(app, "sales", "a")).contains("a"), "nothing waits");
+    assert!(notes::all(app, "nobody").is_err() && notes::propose(app, "nobody", "a", "b").is_err());
+    assert!(!files::folder(app, "nobody").unwrap().exists());
+}
+
+#[test]
+fn the_tool_proposes_without_a_question() {
+    let t = selling(json!({"v":1,"name":"a"}));
+    let app = &t.app;
+    assert_eq!(scopes(app), json!(["project", "global", "agent"]));
+    use PermissionMode as M;
+    for (n, (mode, always_ask)) in [
+        (M::Manual, false),
+        (M::Manual, true),
+        (M::AcceptEdits, false),
+        (M::Auto, true),
+        (M::Auto, false),
+        (M::DontAsk, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        gated(app, mode, always_ask);
+        let key = format!("k{n}");
+        assert_eq!(run(call(app, "memory", set("agent", &key, "v"))), NOTED, "{mode:?}");
+        let drop = json!({"action": "forget", "scope": "agent", "key": key});
+        assert!(!run(call(app, "memory", drop)).starts_with("Error:"), "{mode:?}");
+    }
+    assert_eq!(asked(app), 0);
+    assert!(notes::all(app, "sales").unwrap().is_empty());
+
+    gated(app, M::Manual, false);
+    run(call(app, "memory", set("agent", "mine", "waits")));
+    assert_eq!(section(app, "agent_memory"), None);
+    let listed = run(call(app, "memory", json!({"action": "list", "scope": "agent"})));
+    let listed: Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed, json!({"kept": {}, "waiting": {"mine": "waits"}}));
+    notes::write(app, "sales", Some("theirs"), "stays").unwrap();
+    let drop = json!({"action": "forget", "scope": "agent", "key": "theirs"});
+    assert!(run(call(app, "memory", drop)).starts_with("Error:"));
+    assert_eq!(notes::all(app, "sales").unwrap().len(), 2);
+    for action in ["keep", "recall", "clear_recall"] {
+        let said = run(call(
+            app,
+            "memory",
+            json!({"action": action, "scope": "agent", "key": "mine"}),
+        ));
+        assert!(said.starts_with("Error:"), "{action}: {said}");
+    }
+}
+
+#[test]
+fn nothing_is_noted_while_planning() {
+    let t = selling(json!({"v":1,"name":"a"}));
+    let app = &t.app;
+    notes::propose(app, "sales", "old", "v").unwrap();
+    let before = fs::read(memory_of(app, "sales")).unwrap();
+    gated(app, PermissionMode::Plan, false);
+    run(call(app, "memory", set("agent", "a", "v")));
+    run(call(
+        app,
+        "memory",
+        json!({"action": "forget", "scope": "agent", "key": "old"}),
+    ));
+    assert_eq!(fs::read(memory_of(app, "sales")).unwrap(), before);
+}
+
+#[test]
+fn notes_of_the_project_ask_as_before() {
+    let t = selling(json!({"v":1,"name":"a"}));
+    let app = &t.app;
+    gated(app, PermissionMode::Manual, false);
+    for scope in ["project", "global"] {
+        run(call(app, "memory", set(scope, "a", "v")));
+    }
+    run(call(app, "memory", json!({"action": "set", "key": "b", "value": "v"})));
+    assert_eq!(asked(app), 3);
+    assert!(notes::all(app, "sales").unwrap().is_empty());
+}
+
+#[test]
+fn the_twenty_first_note_is_refused() {
+    let t = selling(json!({"v":1,"name":"a"}));
+    let app = &t.app;
+    for n in 0..20 {
+        notes::propose(app, "sales", &format!("k{n}"), "v").unwrap();
+    }
+    let full = "The memory of this agent has 20 notes that wait for the user. Do not add more.";
+    assert_eq!(refused(notes::propose(app, "sales", "more", "v")), full);
+    assert!(run(call(app, "memory", set("agent", "more", "v"))).contains(full));
+    assert_eq!(notes::all(app, "sales").unwrap().len(), 20);
+    notes::propose(app, "sales", "k0", "changed").unwrap();
+    notes::write(app, "sales", Some("more"), "v").unwrap();
+}
+
+#[test]
+fn a_full_memory_is_not_written() {
+    let t = selling(json!({"v":1,"name":"a"}));
+    let app = &t.app;
+    let long = "x".repeat(2048);
+    for key in ["a", "b", "c"] {
+        notes::write(app, "sales", Some(key), &long).unwrap();
+    }
+    let before = fs::read(memory_of(app, "sales")).unwrap();
+    assert!(refused(notes::write(app, "sales", Some("d"), &long)).contains("full"));
+    assert!(refused(notes::propose(app, "sales", "d", &long)).contains("full"));
+    assert_eq!(fs::read(memory_of(app, "sales")).unwrap(), before);
+
+    // to the last byte, where the comma that a move adds is one too many
+    let rest = |used: usize| "y".repeat(8192 - used);
+    let text = |last: &str| json!({"v":1,"kept":{"a":long,"b":long,"c":long,"d":last},"waiting":{"e":"v"}}).to_string();
+    let exact = text(&rest(text("").len()));
+    assert_eq!(exact.len(), 8192);
+    fs::write(memory_of(app, "sales"), &exact).unwrap();
+    assert!(refused(notes::keep(app, "sales", "e")).contains("full"));
+    assert_eq!(fs::read_to_string(memory_of(app, "sales")).unwrap(), exact);
+}
+
+#[test]
+fn a_secret_is_no_note() {
+    let t = selling(json!({"v":1,"name":"a"}));
+    let app = &t.app;
+    let long = "x".repeat(2049);
+    for (key, value) in [
+        ("a", "the password is hunter2"),
+        ("a", "sk-abc"),
+        ("a", "read .env first"),
+        ("token=", "x"),
+        ("a", "  "),
+        ("a", long.as_str()),
+        ("two words", "v"),
+    ] {
+        assert!(notes::propose(app, "sales", key, value).is_err(), "{key}");
+        assert!(notes::write(app, "sales", Some(key), value).is_err(), "{key}");
+        let said = run(call(app, "memory", set("agent", key, value)));
+        assert!(said.starts_with("Error:"), "{said}");
+    }
+    assert!(notes::write(app, "sales", None, "bearer abc").is_err());
+    assert!(!memory_of(app, "sales").exists());
+}
+
+#[test]
+fn an_agent_without_memory_neither_sees_nor_writes_it() {
+    let t = selling(json!({"v":1,"name":"a","memory":false}));
+    let app = &t.app;
+    notes::write(app, "sales", Some("a"), "kept").unwrap();
+    let denied = |app: &App| {
+        assert_eq!(section(app, "agent_memory"), None);
+        assert_eq!(scopes(app), json!(["project", "global"]));
+        for args in [set("agent", "b", "v"), json!({"action": "list", "scope": "agent"})] {
+            let said = run(call(app, "memory", args));
+            assert!(said.starts_with("Error:") && !said.contains("kept"), "{said}");
+        }
+        assert_eq!(notes::all(app, "sales").unwrap(), [note("a", "kept", false)]);
+    };
+    denied(app);
+    chat::new(app, "").unwrap(); // the next chat is of the same agent
+    denied(app);
+    let waja = home();
+    agent(&waja, "sales", json!({"v":1,"name":"a"}));
+    notes::write(&waja.app, "sales", Some("a"), "kept").unwrap();
+    assert_eq!(section(&waja.app, "agent_memory"), None);
+    assert_eq!(scopes(&waja.app), json!(["project", "global"]));
+    let said = run(call(&waja.app, "memory", json!({"action": "list", "scope": "agent"})));
+    assert!(said.starts_with("Error:") && !said.contains("kept"), "{said}");
+}
+
+#[test]
+fn a_worker_reads_the_kept_notes_and_has_no_tool() {
+    let t = home();
+    let app = &t.app;
+    agent(&t, "sales", json!({"v":1,"name":"a"}));
+    agent(&t, "leads", json!({"v":1,"name":"b"}));
+    notes::write(app, "sales", Some("a"), "of the worker").unwrap();
+    notes::propose(app, "sales", "b", "not yet").unwrap();
+    notes::write(app, "leads", Some("c"), "of the caller").unwrap();
+    agents::bind(app, "sales", &ids(&["leads"])).unwrap();
+    chat::update(app, "parent_chat", Some(json!("caller"))).unwrap();
+    let told = section(app, "agent_memory").unwrap();
+    assert!(told.contains("of the worker"), "{told}");
+    assert!(!told.contains("not yet") && !told.contains("of the caller"), "{told}");
+    assert!(!offered(app).contains("memory"));
+    let said = run(call(app, "memory", set("agent", "d", "v")));
+    assert!(said.starts_with("Error:"), "{said}");
+    assert_eq!(notes::all(app, "sales").unwrap().len(), 2);
+}
+
+#[test]
+fn a_memory_that_cannot_be_read_is_left_out_and_not_written_over() {
+    let t = selling(json!({"v":1,"name":"a"}));
+    let app = &t.app;
+    let path = memory_of(app, "sales");
+    for text in [
+        "{",
+        "[]",
+        r#"{"v":2,"kept":{},"waiting":{}}"#,
+        r#"{"v":1,"kept":{"a":1}}"#,
+        &" ".repeat(8193),
+    ] {
+        fs::write(&path, text).unwrap();
+        assert_eq!(section(app, "agent_memory"), None, "{text}");
+        for why in [
+            refused(notes::all(app, "sales")),
+            refused(notes::propose(app, "sales", "a", "v")),
+            refused(notes::write(app, "sales", Some("a"), "v")),
+            refused(notes::keep(app, "sales", "a")),
+            refused(notes::forget(app, "sales", "a", true)),
+            run(call(app, "memory", json!({"action": "list", "scope": "agent"}))),
+        ] {
+            assert!(why.contains("memory.json"), "{why}");
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    }
+    let real = path.with_file_name("real.json");
+    fs::write(&real, r#"{"v":1,"kept":{"a":"behind a link"},"waiting":{}}"#).unwrap();
+    fs::remove_file(&path).unwrap();
+    symlink(&real, &path).unwrap();
+    assert_eq!(section(app, "agent_memory"), None);
+    assert!(refused(notes::write(app, "sales", Some("b"), "v")).contains("memory.json"));
+    assert!(path.is_symlink());
+}
+
+#[test]
+fn the_memory_is_private_and_edits_no_agent_of_waja() {
+    let t = home();
+    let app = &t.app;
+    notes::propose(app, "analyst", "a", "v").unwrap();
+    let mode = |path: PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(memory_of(app, "analyst")), 0o600);
+    assert_eq!(mode(files::folder(app, "analyst").unwrap()), 0o700);
+    assert_eq!(files::load(app, "analyst").unwrap().origin, Origin::Builtin);
 }

@@ -8,6 +8,7 @@
 //! what Waja may do, which can be more than the user allowed this agent.
 
 pub mod files;
+pub mod notes;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -104,6 +105,13 @@ fn setup(setup: &mut Setup) -> Result<()> {
             && let Some(sections) = call.result.as_mut()
         {
             agent::put(sections, "agent", &introduction(&agent));
+            // a file that cannot be read stops no chat; the tool and the screens tell of it
+            if agent.settings.memory
+                && let Ok(kept) = notes::kept(app, &agent.id)
+                && !kept.is_empty()
+            {
+                agent::put(sections, "agent_memory", &tools::memory::section(&kept)?);
+            }
         }
         Ok(())
     });

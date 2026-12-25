@@ -281,6 +281,12 @@ fn setup(setup: &mut Setup) -> Result<()> {
                             entry.parameters["properties"].as_object_mut().unwrap().extend(properties);
                         }
                     }
+                    if entry.name == "memory" && crate::agents::notes::writer(app)?.is_some()
+                        && let Some(scopes) = entry.parameters["properties"]["scope"]["enum"].as_array_mut()
+                    {
+                        scopes.push("agent".into());
+                        entry.description.push_str(" Scope agent holds your own notes: set only proposes one, which counts once the user keeps it, and forget takes back one that still waits.");
+                    }
                     if entry.name == "wait" {
                         entry.description.push_str(&format!(" Use wait to resume interrupted jobs. Pending IDs in this chat include {}.", pending.join(", ")));
                     }

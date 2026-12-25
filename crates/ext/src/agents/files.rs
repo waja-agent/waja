@@ -71,7 +71,7 @@ impl Raw {
     }
 }
 
-fn newer(value: &Value) -> bool {
+pub(super) fn newer(value: &Value) -> bool {
     value["v"].as_f64().is_some_and(|v| v > 1.0)
 }
 
@@ -122,7 +122,7 @@ fn there(path: &Path) -> Result<Option<Metadata>> {
 }
 
 /// A file of the user; a symlink could lead anywhere.
-fn own(path: &Path) -> Result<Option<Vec<u8>>> {
+pub(super) fn own(path: &Path) -> Result<Option<Vec<u8>>> {
     let Some(found) = there(path)? else { return Ok(None) };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     if found.is_symlink() {
@@ -269,6 +269,24 @@ fn private(folder: &Path) -> Result<()> {
         return Ok(());
     }
     create_private_dir(folder)
+}
+
+/// Where the memory of an agent that is there is kept. An agent of Waja may have no folder yet.
+pub(super) fn memory_file(app: &App, id: &str) -> Result<PathBuf> {
+    let folder = folder(app, id)?;
+    check_root(app)?;
+    match there(&folder)? {
+        Some(found) if found.is_symlink() => Err(broken("the folder is a symlink")),
+        Some(found) if !found.is_dir() => Err(broken("the folder is not a folder")),
+        None if !builtin(id) => Err(unknown(id)),
+        _ => Ok(folder.join("memory.json")),
+    }
+}
+
+/// Makes the folder of an agent, for a file of it.
+pub(super) fn private_folder(app: &App, id: &str) -> Result<()> {
+    private(&root(app))?;
+    private(&folder(app, id)?)
 }
 
 pub fn set_hidden(app: &App, id: &str, hidden: bool) -> Result<()> {
