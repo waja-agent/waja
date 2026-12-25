@@ -396,3 +396,32 @@ fn a_reset_is_refused_when_its_name_was_taken() {
     let after = files::load(&t.app, "reviewer").unwrap();
     assert_eq!((after.origin, after.hash), (Origin::Edited, renamed.hash));
 }
+
+#[test]
+fn a_reset_that_stops_half_way_keeps_the_settings() {
+    let t = home();
+    let settings = put(&t, "lead", "agent.json", r#"{"v":1,"name":"Boss","files":"read"}"#);
+    std::fs::create_dir(settings.with_file_name("AGENT.md")).unwrap();
+    assert!(files::reset(&t.app, "lead").is_err());
+    assert!(settings.is_file());
+}
+
+#[test]
+fn a_reset_does_not_delete_a_file_of_a_later_version() {
+    let t = home();
+    let text = r#"{"v":2,"name":"b"}"#;
+    let settings = put(&t, "lead", "agent.json", text);
+    let instructions = put(&t, "lead", "AGENT.md", "Theirs.");
+    let why = refused(files::reset(&t.app, "lead"));
+    assert_eq!(why, "The agent was written by a newer Waja and is not written over");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), text);
+    assert_eq!(std::fs::read_to_string(&instructions).unwrap(), "Theirs.");
+
+    // a link is removed, whatever is behind it
+    let real = settings.with_file_name("real.json");
+    std::fs::rename(&settings, &real).unwrap();
+    symlink(&real, &settings).unwrap();
+    files::reset(&t.app, "lead").unwrap();
+    assert_eq!(files::load(&t.app, "lead").unwrap().origin, Origin::Builtin);
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), text);
+}

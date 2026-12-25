@@ -75,6 +75,10 @@ fn newer(value: &Value) -> bool {
     value["v"].as_f64().is_some_and(|v| v > 1.0)
 }
 
+fn newer_written() -> Error {
+    broken("The agent was written by a newer Waja and is not written over")
+}
+
 fn builtin(id: &str) -> bool {
     BUILTIN.contains(&id)
 }
@@ -319,7 +323,7 @@ pub fn save(app: &App, id: Option<&str>, save: &AgentSave) -> Result<Agent> {
         Some(id) => {
             let present = raw(app, id)?;
             if present.newer() {
-                return Err(broken("The agent was written by a newer Waja and is not written over"));
+                return Err(newer_written());
             }
             if save.hash.as_deref() != Some(present.hash().as_str()) {
                 return Err(broken("The agent was changed since it was read; read it again"));
@@ -352,12 +356,19 @@ pub fn reset(app: &App, id: &str) -> Result<()> {
         // the files behind it are not ours to delete
         return Err(broken("the folder is a symlink"));
     }
+    // a link or what cannot be read says no version: removing it is how it is repaired
+    if let Ok(Some(text)) = own(&folder.join(SETTINGS))
+        && serde_json::from_slice(&text).is_ok_and(|value| newer(&value))
+    {
+        return Err(newer_written());
+    }
     // the name it gets back may be another's by now
     let text = shipped(id, SETTINGS).unwrap_or_default();
     let settings =
         AgentSettings::checked(&serde_json::from_slice(&text)?).map_err(|wrong| broken(wrong.to_string()))?;
     free(app, id, &settings.name)?;
-    for file in [SETTINGS, INSTRUCTIONS] {
+    // the settings last: half way, what the user restricts still holds
+    for file in [INSTRUCTIONS, SETTINGS] {
         let path = folder.join(file);
         if there(&path)?.is_some() {
             fs::remove_file(path)?;
