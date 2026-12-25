@@ -3478,6 +3478,37 @@ fn a_broken_agent_that_could_only_read_is_not_shown_as_one_that_may_write() {
 }
 
 #[test]
+fn a_broken_agent_may_write_only_when_its_file_says_so() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    let folder = agent_folder(&world, &id);
+    let shown = || {
+        let read = detail(&world, &id);
+        (read.get("broken").is_some(), read["settings"]["files"].clone())
+    };
+    let cases = [
+        (r#"{"v":1,"name":"Ann","fiels":"read"}"#, true, "read"),
+        (r#"{"v":1,"name":"Ann","files":3}"#, true, "read"),
+        (r#"{"v":1,"name":"Ann","files":null}"#, true, "read"),
+        (r#"{"v":1,"name":"Ann","power":true}"#, true, "read"),
+        (r#"{"v":1,"name":"Ann","files":"edit","power":true}"#, true, "edit"),
+        // one that can be used means what it always meant
+        (r#"{"v":1,"name":"Ann"}"#, false, "edit"),
+    ];
+    for (text, broken, files) in cases {
+        fs::write(folder.join("agent.json"), text).unwrap();
+        assert_eq!(shown(), (broken, json!(files)), "{text}");
+    }
+    // one of Waja, whose settings are those of the program
+    let lead = agent_folder(&world, "lead");
+    fs::create_dir_all(&lead).unwrap();
+    fs::write(lead.join("AGENT.md"), [0xff]).unwrap();
+    let read = detail(&world, "lead");
+    assert!(read.get("broken").is_some(), "{read}");
+    assert_eq!(read["settings"]["files"], "edit");
+}
+
+#[test]
 fn a_chat_is_released_when_only_one_who_called_its_agent_is_gone() {
     let world = World::new();
     let id = id_of(&hire(&world, "Seller"));

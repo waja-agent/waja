@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use waja_core::{App, assets, paths};
-use waja_protocol::{AgentSave, AgentSettings};
+use waja_protocol::{AgentSave, AgentSettings, Files};
 use waja_util::fs::{create_private_dir, write_atomic};
 use waja_util::hash::sha256_hex;
 use waja_util::id::{random_hex, random_id};
@@ -222,8 +222,9 @@ pub fn hash(app: &App, id: &str) -> Result<String> {
     Ok(raw(app, id)?.hash())
 }
 
-/// What can still be read of the settings of an agent that cannot be used. When nothing can, it may
-/// only read: a form repairs the agent from this, and that must not give it the right to write.
+/// What can still be read of the settings of an agent that cannot be used. Unless they say themselves
+/// that it may write, it may only read: a form repairs the agent from this, and that must not give it
+/// the right to write.
 pub fn readable(app: &App, id: &str) -> AgentSettings {
     let read = || -> Option<AgentSettings> {
         check_root(app).ok()?;
@@ -236,7 +237,12 @@ pub fn readable(app: &App, id: &str) -> AgentSettings {
             None => shipped(id, SETTINGS)?,
         };
         size(SETTINGS, &text, SETTINGS_KB).ok()?;
-        AgentSettings::read(&serde_json::from_slice(&text).ok()?).ok()
+        let value: Value = serde_json::from_slice(&text).ok()?;
+        let mut settings = AgentSettings::read(&value).ok()?;
+        if value["files"] != "edit" {
+            settings.files = Files::Read;
+        }
+        Some(settings)
     };
     read().unwrap_or_else(|| {
         let nothing = json!({"v": 1, "name": id, "files": "read"});
