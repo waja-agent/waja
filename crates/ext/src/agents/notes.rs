@@ -19,6 +19,12 @@ use crate::tools::memory::{self, MAX, Notes};
 const WAITING: usize = 20;
 const FULL: &str = "Memory is full. Forget a note first.";
 
+/// A note as the user read it before they decided about it.
+pub struct Read {
+    pub value: String,
+    pub waiting: bool,
+}
+
 #[derive(Default)]
 struct Memory {
     kept: Notes,
@@ -86,9 +92,17 @@ pub fn all(app: &App, id: &str) -> Result<Vec<AgentNote>> {
     Ok(notes(memory.waiting, true).chain(notes(memory.kept, false)).collect())
 }
 
+/// The key is an argument of `waja agent keep`, where one that begins with `-` is read as an option.
+fn check_key(key: &str) -> Result<()> {
+    if key.starts_with('-') {
+        return Err(Error::Runtime("Use a key that does not begin with -".into()));
+    }
+    memory::check_key(key)
+}
+
 /// A note of the agent itself, which waits for the user.
 pub fn propose(app: &App, id: &str, key: &str, value: &str) -> Result<()> {
-    memory::check_key(key)?;
+    check_key(key)?;
     memory::check_note(key, value)?;
     // the agent cannot forget a kept note, so it is not told to
     let full = "The memory of this agent is full. Only the user can make room.";
@@ -106,7 +120,7 @@ pub fn propose(app: &App, id: &str, key: &str, value: &str) -> Result<()> {
 /// A note of the user, kept at once; without a key it gets a new one.
 pub fn write(app: &App, id: &str, key: Option<&str>, value: &str) -> Result<()> {
     if let Some(key) = key {
-        memory::check_key(key)?;
+        check_key(key)?;
     }
     change(app, id, FULL, |memory| {
         let key = match key {
@@ -124,18 +138,38 @@ pub fn write(app: &App, id: &str, key: Option<&str>, value: &str) -> Result<()> 
     })
 }
 
-/// The user keeps a note that waits, in place of a kept one with the same key.
-pub fn keep(app: &App, id: &str, key: &str) -> Result<()> {
+impl Memory {
+    /// Refuses when the note under `key` is another one than the user read. The agent may have written it
+    /// anew since then, or another one that waits before the kept one.
+    fn is_as(&self, key: &str, read: Option<&Read>) -> Result<()> {
+        let Some(read) = read else { return Ok(()) };
+        let waits = self.waiting.get(key).map(|value| (value, true));
+        let now = waits.or_else(|| Some((self.kept.get(key)?, false)));
+        if now == Some((&read.value, read.waiting)) {
+            return Ok(());
+        }
+        Err(Error::Runtime(
+            "The note was changed since it was read; read it again".into(),
+        ))
+    }
+}
+
+/// The user keeps a note that waits, in place of a kept one with the same key: only as it was `read`, if
+/// that is given.
+pub fn keep(app: &App, id: &str, key: &str, read: Option<&Read>) -> Result<()> {
     change(app, id, FULL, |memory| {
+        memory.is_as(key, read)?;
         let value = memory.waiting.remove(key).ok_or_else(|| none_waits(key))?;
         memory.kept.insert(key.into(), value);
         Ok(())
     })
 }
 
-/// Drops the note that waits under `key`. With `kept`, when none waits, the kept one.
-pub fn forget(app: &App, id: &str, key: &str, kept: bool) -> Result<()> {
+/// Drops the note that waits under `key`. With `kept`, when none waits, the kept one. Only as it was
+/// `read`, if that is given.
+pub fn forget(app: &App, id: &str, key: &str, kept: bool, read: Option<&Read>) -> Result<()> {
     change(app, id, FULL, |memory| {
+        memory.is_as(key, read)?;
         if memory.waiting.remove(key).is_some() || kept && memory.kept.remove(key).is_some() {
             return Ok(());
         }
@@ -177,7 +211,7 @@ pub(crate) fn run(app: &App, action: &str, args: &Settings) -> Result<ToolResult
             "Noted. The user decides whether it is kept.".into()
         }
         "forget" => {
-            forget(app, &agent.id, text("key"), false)?;
+            forget(app, &agent.id, text("key"), false, None)?;
             format!("Dropped the note {} that waited", text("key"))
         }
         _ => return Err(Error::Runtime("Expected list, set or forget".into())),

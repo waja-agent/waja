@@ -1284,11 +1284,11 @@ fn a_note_of_the_agent_waits_until_the_user_keeps_it() {
             .find(|(n, _)| n == "agent_memory")
     };
     assert_eq!(told(), None);
-    notes::keep(&t.app, "sales", "closing").unwrap();
+    notes::keep(&t.app, "sales", "closing", None).unwrap();
     assert!(told().unwrap().1.contains("สาขาบางนา"));
     assert!(notes::all(&t.app, "other").unwrap().is_empty());
     assert!(
-        notes::forget(&t.app, "sales", "closing", false).is_err(),
+        notes::forget(&t.app, "sales", "closing", false, None).is_err(),
         "only the user takes back what they kept"
     );
 }
@@ -1332,14 +1332,17 @@ fn a_waiting_note_stands_beside_the_kept_one_until_the_user_decides() {
     );
     assert!(section(app, "agent_memory").unwrap().contains("old"));
     // the waiting one goes first, however much may be dropped
-    notes::forget(app, "sales", "b", true).unwrap();
+    notes::forget(app, "sales", "b", true, None).unwrap();
     assert_eq!(all().len(), 3);
     notes::propose(app, "sales", "b", "new").unwrap();
-    notes::keep(app, "sales", "b").unwrap();
+    notes::keep(app, "sales", "b", None).unwrap();
     assert_eq!(all()[1..], [note("a", "first", false), note("b", "new", false)]);
-    notes::forget(app, "sales", "b", true).unwrap();
-    assert!(refused(notes::forget(app, "sales", "b", true)).contains("b"));
-    assert!(refused(notes::keep(app, "sales", "a")).contains("a"), "nothing waits");
+    notes::forget(app, "sales", "b", true, None).unwrap();
+    assert!(refused(notes::forget(app, "sales", "b", true, None)).contains("b"));
+    assert!(
+        refused(notes::keep(app, "sales", "a", None)).contains("a"),
+        "nothing waits"
+    );
     assert!(notes::all(app, "nobody").is_err() && notes::propose(app, "nobody", "a", "b").is_err());
     assert!(!files::folder(app, "nobody").unwrap().exists());
 }
@@ -1454,7 +1457,7 @@ fn a_full_memory_is_not_written() {
     let exact = text(&rest(text("").len()));
     assert_eq!(exact.len(), 8192);
     fs::write(memory_of(app, "sales"), &exact).unwrap();
-    assert!(refused(notes::keep(app, "sales", "e")).contains("full"));
+    assert!(refused(notes::keep(app, "sales", "e", None)).contains("full"));
     assert_eq!(fs::read_to_string(memory_of(app, "sales")).unwrap(), exact);
 }
 
@@ -1491,6 +1494,24 @@ fn a_secret_is_no_note() {
     }
     assert!(notes::write(app, "sales", None, "bearer abc").is_err());
     assert!(!memory_of(app, "sales").exists());
+}
+
+/// The key becomes an argument of `waja agent keep`, where it would be read as an option.
+#[test]
+fn a_key_that_begins_like_an_option_is_no_key_of_a_note() {
+    let t = selling(json!({"v":1,"name":"a"}));
+    let app = &t.app;
+    for key in ["--session=x", "-", "-x"] {
+        assert!(refused(notes::propose(app, "sales", key, "v")).contains("-"), "{key}");
+        assert!(
+            refused(notes::write(app, "sales", Some(key), "v")).contains("-"),
+            "{key}"
+        );
+        let said = run(call(app, "memory", set("agent", key, "v")));
+        assert!(said.starts_with("Error:"), "{said}");
+    }
+    assert!(!memory_of(app, "sales").exists());
+    notes::propose(app, "sales", "closing-day", "v").unwrap();
 }
 
 #[test]
@@ -1578,8 +1599,8 @@ fn a_memory_that_cannot_be_read_is_left_out_and_not_written_over() {
             refused(notes::all(app, "sales")),
             refused(notes::propose(app, "sales", "a", "v")),
             refused(notes::write(app, "sales", Some("a"), "v")),
-            refused(notes::keep(app, "sales", "a")),
-            refused(notes::forget(app, "sales", "a", true)),
+            refused(notes::keep(app, "sales", "a", None)),
+            refused(notes::forget(app, "sales", "a", true, None)),
             run(call(app, "memory", json!({"action": "list", "scope": "agent"}))),
         ] {
             assert!(why.contains("memory.json"), "{why}");

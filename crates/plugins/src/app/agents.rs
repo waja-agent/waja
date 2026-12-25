@@ -110,8 +110,8 @@ pub(super) fn command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>>
             ["reset", id] => files::reset(app, id)?,
             ["hide", id] => files::set_hidden(app, id, true)?,
             ["show", id] => files::set_hidden(app, id, false)?,
-            ["keep", id, key] => notes::keep(app, id, key)?,
-            ["forget", id, key] => notes::forget(app, id, key, true)?,
+            ["keep", id, key] => notes::keep(app, id, key, as_read(app).await?.as_ref())?,
+            ["forget", id, key] => notes::forget(app, id, key, true, as_read(app).await?.as_ref())?,
             ["remember", id] => remember(app, id).await?,
             // no word is repeated: one of them may be what the user wrote
             _ => return Err(Error::Runtime(USAGE.into())),
@@ -122,6 +122,26 @@ pub(super) fn command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>>
 
 fn json_line(line: &str) -> Result<Value> {
     serde_json::from_str(line).map_err(|_| Error::Runtime("The input is not JSON".into()))
+}
+
+/// The note as a front end showed it, on the input. `None` where nobody gives one, as in a terminal.
+async fn as_read(app: &App) -> Result<Option<notes::Read>> {
+    if super::input_taken(app) || app.stdin().is_tty() {
+        return Ok(None);
+    }
+    let Some(line) = ui::read_line(app).await? else {
+        return Ok(None);
+    };
+    let input = json_line(&line)?;
+    match (input["value"].as_str(), input["waiting"].as_bool()) {
+        (Some(value), Some(waiting)) => Ok(Some(notes::Read {
+            value: value.into(),
+            waiting,
+        })),
+        _ => Err(Error::Runtime(
+            "A note as it was read has a value, a text, and waiting, true or false".into(),
+        )),
+    }
 }
 
 async fn save(app: &App, id: Option<&str>) -> Result<()> {

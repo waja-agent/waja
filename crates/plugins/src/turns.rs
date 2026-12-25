@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 use waja_core::App;
 use waja_core::hooks::Setup;
 use waja_core::kernel::{self, Outcome, Turn};
-use waja_ext::{agent, chat, gate, llm, tools};
+use waja_ext::{agent, agents, chat, gate, llm, tools};
 use waja_protocol::{Compose, FromWaja, Hint, Mode, Step, StepState, Why};
 use waja_util::text::shorten;
 use waja_util::{Error, Result};
@@ -319,6 +319,10 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             }
             let inference = options.inference;
             if let Some(id) = inference.model {
+                // a worker is asked with the model of its leader, which its own effort is meant for too
+                if id != *model && !chat::meta(app).contains_key("parent_chat") {
+                    agents::without_effort(provider);
+                }
                 *model = id;
                 provider.extras.insert(llm::PICKED.into(), true.into());
             }

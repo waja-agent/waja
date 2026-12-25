@@ -3396,9 +3396,14 @@ fn an_error_of_the_channel_ends_the_turn_and_is_passed_on() {
 /// A front end on a LiteLLM gateway that lists `main` and `own`, with a chat of an agent that asks
 /// for `model`.
 fn gateway(model: &str, replies: Vec<Reply>) -> (T, Rc<CassetteTransport>) {
+    gateway_with(json!({}), model, replies)
+}
+
+/// The same with what the user has set for the body of every request.
+fn gateway_with(body: Value, model: &str, replies: Vec<Reply>) -> (T, Rc<CassetteTransport>) {
     let config = json!({
         "provider": "litellm", "model": "main",
-        "providers": {"litellm": {"url": "http://model.test/v1", "key": "k"}},
+        "providers": {"litellm": {"url": "http://model.test/v1", "key": "k", "body": body}},
     });
     let t = start_with(&TABLE, &["--isolated", "wire"], vec![], config, Some(with_wire));
     let info = r#"{"data":[{"model_name":"main"},{"model_name":"own"}]}"#;
@@ -3422,10 +3427,15 @@ async fn bound(wire: &Wire, app: &App) {
 
 /// Sends a message for which the user picked a model and an effort, and waits for its turn.
 async fn picked(wire: &Wire, model: &str) {
+    picks(wire, model, Some("high")).await;
+}
+
+/// The same with this effort, or with none.
+async fn picks(wire: &Wire, model: &str, effort: Option<&str>) {
     let before = ends(&wire.sent());
     let mut compose = waja_protocol::Compose::default();
     compose.inference.model = Some(model.into());
-    compose.inference.effort = Some("high".into());
+    compose.inference.effort = effort.map(String::from);
     wire.say(&ToWaja::Message {
         compose,
         id: 2,
@@ -3462,6 +3472,33 @@ fn the_model_of_an_agent_is_asked_and_the_one_picked_for_the_chat_wins() {
     let wanted = [(json!("own"), json!("low")), (json!("main"), json!("high"))];
     assert_eq!(models(&http), wanted);
     assert_eq!(notes(&t.app.state::<Wire>().sent()), Vec::<String>::new());
+}
+
+#[test]
+fn the_effort_of_an_agent_does_not_go_to_another_model() {
+    let ask = |body: Value, model: &str| {
+        let replies = vec![chat_text("a"), chat_text("b"), chat_text("c")];
+        let (t, http) = gateway_with(body, model, replies);
+        front(&t, async |wire| {
+            bound(wire, &t.app).await;
+            picks(wire, "main", None).await;
+            picks(wire, "own", None).await;
+            wire.turn("as it is set").await;
+        });
+        models(&http)
+    };
+    let none = (json!("main"), Value::Null);
+    let own = (json!("own"), json!("low"));
+    assert_eq!(ask(json!({}), "own"), [none.clone(), own.clone(), own.clone()]);
+    // the one that the user set for the provider is not the agent's
+    let set = (json!("main"), json!("medium"));
+    assert_eq!(
+        ask(json!({"reasoning_effort": "medium"}), "own"),
+        [set, own.clone(), own]
+    );
+    // without a model of its own the effort is one for the main model
+    let main = (json!("main"), json!("low"));
+    assert_eq!(ask(json!({}), ""), [main.clone(), (json!("own"), Value::Null), main]);
 }
 
 #[test]

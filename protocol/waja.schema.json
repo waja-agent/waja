@@ -184,6 +184,10 @@
       "properties": {
         "key": { "type": "string" }, "value": { "type": "string" },
         "waiting": { "type": "boolean", "description": "The user still has to keep it." } } },
+    "agent_note_read": {
+      "description": "What agent keep and agent forget read on piped input: the note as it was shown. They change nothing when it is another one by now. Without input they take the note as it is.",
+      "type": "object", "required": ["value", "waiting"],
+      "properties": { "value": { "type": "string" }, "waiting": { "type": "boolean" } } },
     "draft_agent_input": {
       "description": "What query draft-agent reads.",
       "type": "object", "required": ["name", "job"],

@@ -3362,10 +3362,18 @@ fn notes_are_kept_forgotten_and_written_by_commands() {
     let notes = || detail(&world, &id)["notes"].clone();
     let note = |key: &str, value: &str, waiting: bool| json!({"key": key, "value": value, "waiting": waiting});
 
-    done(ask(&world, &["agent", "forget", &id, "a"]));
+    // nobody says there what they have read
+    let typed = |argv: &[&str]| {
+        world.input.set_tty(true);
+        let said = ask(&world, argv);
+        world.input.set_tty(false);
+        said
+    };
+
+    done(typed(&["agent", "forget", &id, "a"]));
     assert_eq!(notes(), json!([note("b", "other", true), note("a", "old", false)]));
-    done(ask(&world, &["agent", "keep", &id, "b"]));
-    done(ask(&world, &["agent", "forget", &id, "a"]));
+    done(typed(&["agent", "keep", &id, "b"]));
+    done(give(&world, &["agent", "forget", &id, "a"], &[]));
     assert_eq!(notes(), json!([note("b", "other", false)]));
     let line = json!({"key": "c", "value": "mine"}).to_string();
     done(give(&world, &["agent", "remember", &id], &[&line]));
@@ -3374,13 +3382,81 @@ fn notes_are_kept_forgotten_and_written_by_commands() {
     done(give(&world, &["agent", "remember", &id], &[&line]));
     assert_eq!(notes().as_array().unwrap().len(), 3);
 
-    for line in ["{}", r#"{"value": 1}"#, r#"{"key": 1, "value": "x"}"#, "hunter2"] {
+    for line in [
+        "{}",
+        r#"{"value": 1}"#,
+        r#"{"key": 1, "value": "x"}"#,
+        r#"{"key": "--session=x", "value": "x"}"#,
+        "hunter2",
+    ] {
         let said = give(&world, &["agent", "remember", &id], &[line]);
         assert!(!said.error().contains("hunter2"));
     }
-    assert!(ask(&world, &["agent", "keep", &id, "zz"]).error().contains("zz"));
-    assert!(ask(&world, &["agent", "keep", &id]).error().contains("agent keep"));
+    assert!(typed(&["agent", "keep", &id, "zz"]).error().contains("zz"));
+    assert!(typed(&["agent", "keep", &id]).error().contains("agent keep"));
     assert_eq!(notes().as_array().unwrap().len(), 3);
+}
+
+/// The page shows what it read a while ago, and the agent may write in the meantime.
+#[test]
+fn a_note_is_kept_or_dropped_only_as_it_was_read() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    let file = agent_folder(&world, &id).join("memory.json");
+    let holds = |kept: Value, waiting: Value| {
+        fs::write(&file, json!({"v": 1, "kept": kept, "waiting": waiting}).to_string()).unwrap();
+    };
+    let order = |what: &str, value: &str, waiting: bool| {
+        let read = json!({"value": value, "waiting": waiting});
+        assert_eq!(check(&load(), "agent_note_read", &read), Ok(()));
+        give(&world, &["agent", what, &id, "day"], &[&read.to_string()])
+    };
+    let refused = |said: Said| {
+        let why = said.error();
+        assert!(why.contains("The note was changed since it was read"), "{why}");
+    };
+
+    // the agent has set it again since the page was drawn
+    holds(json!({}), json!({"day": "It is day 30"}));
+    let before = fs::read(&file).unwrap();
+    refused(order("keep", "It is day 28", true));
+    refused(order("forget", "It is day 28", true));
+    assert_eq!(fs::read(&file).unwrap(), before);
+    done(order("keep", "It is day 30", true));
+    assert_eq!(read_json(&file)["kept"], json!({"day": "It is day 30"}));
+
+    // a new one has begun to wait over the kept one that was read
+    holds(json!({"day": "It is day 25"}), json!({"day": "It is day 28"}));
+    let before = fs::read(&file).unwrap();
+    refused(order("forget", "It is day 25", false));
+    assert_eq!(fs::read(&file).unwrap(), before);
+    done(order("forget", "It is day 28", true));
+    done(order("forget", "It is day 25", false));
+    assert_eq!(read_json(&file)["kept"], json!({}));
+
+    // the same words, but the user has kept them in another window, or the agent has dropped them
+    holds(json!({"day": "It is day 28"}), json!({}));
+    refused(order("keep", "It is day 28", true));
+    refused(order("forget", "It is day 28", true));
+    holds(json!({}), json!({}));
+    refused(order("keep", "It is day 28", true));
+    refused(order("forget", "It is day 28", false));
+
+    holds(json!({}), json!({"day": "It is day 28"}));
+    let before = fs::read(&file).unwrap();
+    for line in [
+        "",
+        "hunter2",
+        "[]",
+        r#"{"value":"It is day 28"}"#,
+        r#"{"value":1,"waiting":true}"#,
+    ] {
+        for what in ["keep", "forget"] {
+            let said = give(&world, &["agent", what, &id, "day"], &[line]);
+            assert!(!said.error().contains("hunter2"), "{line}");
+        }
+    }
+    assert_eq!(fs::read(&file).unwrap(), before);
 }
 
 #[test]
@@ -3467,18 +3543,88 @@ fn a_broken_agent_that_could_only_read_is_not_shown_as_one_that_may_write() {
         (&read["name"], &read["job"], &read["files"]),
         (&json!("Ann"), &json!("Look"), &json!("read"))
     );
-    for text in ["{not json", r#"{"v":1,"name":"Ann","files":"raed"}"#, r#"{"v":2}"#] {
+    let own = id.as_str();
+    for (text, name) in [
+        ("{not json", own),
+        (r#"{"v":1,"name":"Ann","files":"raed"}"#, "Ann"),
+        (r#"{"v":2}"#, own),
+        ("[]", own),
+    ] {
         let read = settings(text);
         assert_eq!(
             (&read["name"], &read["job"], &read["files"]),
-            (&json!(id), &json!(""), &json!("read")),
+            (&json!(name), &json!(""), &json!("read")),
             "{text}"
         );
     }
 }
 
+/// The form of a broken agent is filled from this, and saving it must loosen nothing without a word.
 #[test]
-fn a_broken_agent_may_write_only_when_its_file_says_so() {
+fn one_bad_field_takes_no_other_with_it_and_loosens_nothing() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    let shown = |text: &str| {
+        fs::write(agent_folder(&world, &id).join("agent.json"), text).unwrap();
+        let read = detail(&world, &id);
+        assert!(read.get("broken").is_some(), "{text}: {read}");
+        read["settings"].clone()
+    };
+    let rights = |of: &Value| json!([of["files"], of["approve"], of["skills"], of["memory"]]);
+
+    // every field but the one that the reason names
+    let text = r#"{"v":1,"name":"Ann","job":"sums","files":"edit","approve":"plan","skills":[],"memory":false,
+        "look":{"face":"cat","color":"leaf"},"model":{"id":"m","effort":"low"},"apps":{"a":{"b":"off"}},"steps":0}"#;
+    let read = shown(text);
+    let mut wanted: Value = serde_json::from_str(text).unwrap();
+    wanted["steps"] = Value::Null;
+    assert_eq!(read, wanted);
+
+    let strict = json!(["read", "plan", [], false]);
+    for (text, wanted) in [
+        // a misspelled one may be any of those that are missing
+        (
+            r#"{"v":1,"name":"Ann","files":"edit","aprove":"plan"}"#,
+            json!(["edit", "plan", [], false]),
+        ),
+        (
+            r#"{"v":1,"name":"Ann","skils":[],"memory":true}"#,
+            json!(["read", "plan", [], true]),
+        ),
+        (
+            r#"{"v":1,"name":"Ann","model":{"id":"m","files":"read"}}"#,
+            strict.clone(),
+        ),
+        // one whose value cannot be read is not taken for one that is missing
+        (
+            r#"{"v":1,"name":"Ann","approve":"paln"}"#,
+            json!(["edit", "plan", null, true]),
+        ),
+        (r#"{"v":1,"name":"Ann","skills":"pdf"}"#, json!(["edit", "", [], true])),
+        (
+            r#"{"v":1,"name":"Ann","memory":"no"}"#,
+            json!(["edit", "", null, false]),
+        ),
+        (
+            r#"{"v":1,"name":"Ann","files":"raed"}"#,
+            json!(["read", "", null, true]),
+        ),
+        // nothing here says that something was restricted
+        (r#"{"name":"Ann","steps":0}"#, json!(["edit", "", null, true])),
+        ("{}", json!(["edit", "", null, true])),
+        // what another version means by its fields is not known
+        (r#"{"v":2,"name":"Ann"}"#, strict.clone()),
+        ("{not json", strict.clone()),
+        ("[]", strict),
+    ] {
+        assert_eq!(rights(&shown(text)), wanted, "{text}");
+    }
+    assert_eq!(shown(r#"{"name":"Ann","steps":0}"#)["name"], "Ann");
+    assert_eq!(shown(r#"{"v":1,"name":"a@b","job":"sums"}"#)["name"], json!(id));
+}
+
+#[test]
+fn a_broken_agent_that_may_write_was_not_restricted_by_its_file() {
     let world = World::new();
     let id = id_of(&hire(&world, "Seller"));
     let folder = agent_folder(&world, &id);
@@ -3492,6 +3638,7 @@ fn a_broken_agent_may_write_only_when_its_file_says_so() {
         (r#"{"v":1,"name":"Ann","files":null}"#, true, "read"),
         (r#"{"v":1,"name":"Ann","power":true}"#, true, "read"),
         (r#"{"v":1,"name":"Ann","files":"edit","power":true}"#, true, "edit"),
+        (r#"{"name":"Ann","steps":0}"#, true, "edit"),
         // one that can be used means what it always meant
         (r#"{"v":1,"name":"Ann"}"#, false, "edit"),
     ];

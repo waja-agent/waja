@@ -21,6 +21,7 @@ use waja_core::{App, kernel, ui};
 use waja_protocol::{Files, PermissionMode};
 use waja_util::{Error, Result};
 
+use crate::llm::Provider;
 use crate::skills::{self, Skill};
 use crate::tools::{self, Tool};
 use crate::{agent, chat, gate, llm};
@@ -34,6 +35,10 @@ pub(crate) const TOLD_OF: &str = "agent_told";
 
 /// How what a chat is told of a model or a skill of its agent that is not there goes on.
 pub const NOT_THERE: &str = "of this agent is not there any more.";
+
+const EFFORT: &str = "reasoning_effort";
+/// In the extras of the provider: the effort that the one of the agent took the place of, or null.
+const BEFORE: &str = "agents.effort_before";
 
 /// Says something of the agent of the chat; the body writes it.
 pub const TOLD: Point<String, ()> = Point::new("extensions.agents.told");
@@ -130,7 +135,8 @@ fn setup(setup: &mut Setup) -> Result<()> {
             }
             // the effort was picked for the model of the agent, and goes with it
             if !gone && !wanted.effort.is_empty() && provider.api == "chat" {
-                provider.body.insert("reasoning_effort".into(), json!(wanted.effort));
+                let before = provider.body.insert(EFFORT.into(), json!(wanted.effort));
+                provider.extras.insert(BEFORE.into(), before.unwrap_or_default());
             }
         }
         Ok(())
@@ -160,6 +166,15 @@ fn setup(setup: &mut Setup) -> Result<()> {
         ui::clear(app) // as for a new chat of Waja
     });
     Ok(())
+}
+
+/// Leaves the effort of the agent out of [`llm::CURRENT`], for a model that it was not picked for.
+pub fn without_effort(provider: &mut Provider) {
+    match provider.extras.shift_remove(BEFORE) {
+        None => {}
+        Some(Value::Null) => drop(provider.body.shift_remove(EFFORT)),
+        Some(before) => drop(provider.body.insert(EFFORT.into(), before)),
+    }
 }
 
 /// Tells the chat of the model and the skills that the agent asks for and that are not there.

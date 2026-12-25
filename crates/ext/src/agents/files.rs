@@ -8,8 +8,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use waja_core::config::Settings;
 use waja_core::{App, assets, paths};
-use waja_protocol::{AgentSave, AgentSettings, Files};
+use waja_protocol::{AgentSave, AgentSettings};
 use waja_util::fs::{create_private_dir, write_atomic};
 use waja_util::hash::sha256_hex;
 use waja_util::id::{random_hex, random_id};
@@ -222,11 +223,10 @@ pub fn hash(app: &App, id: &str) -> Result<String> {
     Ok(raw(app, id)?.hash())
 }
 
-/// What can still be read of the settings of an agent that cannot be used. Unless they say themselves
-/// that it may write, it may only read: a form repairs the agent from this, and that must not give it
-/// the right to write.
+/// What can still be read of the settings of an agent that cannot be used: each field that is good by
+/// itself. A form repairs the agent from this, and that must not drop what the user restricted.
 pub fn readable(app: &App, id: &str) -> AgentSettings {
-    let read = || -> Option<AgentSettings> {
+    let read = || -> Option<Value> {
         check_root(app).ok()?;
         let folder = folder(app, id).ok()?;
         if folder.is_symlink() {
@@ -237,17 +237,41 @@ pub fn readable(app: &App, id: &str) -> AgentSettings {
             None => shipped(id, SETTINGS)?,
         };
         size(SETTINGS, &text, SETTINGS_KB).ok()?;
-        let value: Value = serde_json::from_slice(&text).ok()?;
-        let mut settings = AgentSettings::read(&value).ok()?;
-        if value["files"] != "edit" {
-            settings.files = Files::Read;
-        }
-        Some(settings)
+        serde_json::from_slice(&text).ok()
     };
-    read().unwrap_or_else(|| {
-        let nothing = json!({"v": 1, "name": id, "files": "read"});
-        AgentSettings::checked(&nothing).expect("an id is a name")
-    })
+    field_by_field(id, read().as_ref().and_then(Value::as_object))
+}
+
+/// A field that restricts the agent has its strictest value when that of the file cannot be read. So it
+/// has when the file does not name it and says something that is not known: that may be this field,
+/// misspelled. Else one that is missing means what it means in a file that can be used.
+fn field_by_field(id: &str, file: Option<&Settings>) -> AgentSettings {
+    let nothing = json!({"v": 1, "name": id});
+    let mut good = nothing.clone();
+    let mut unknown = file.is_none();
+    for (field, value) in file.into_iter().flatten() {
+        let mut alone = nothing.clone();
+        alone[field] = value.clone();
+        if AgentSettings::read(&alone).is_ok() {
+            unknown |= AgentSettings::checked(&alone).is_err();
+            good[field] = value.clone();
+        } else {
+            unknown |= field == "v"; // what another version means by its fields
+        }
+    }
+    let strictest = [
+        ("files", json!("read")),
+        ("approve", json!("plan")),
+        ("skills", json!([])),
+        ("memory", json!(false)),
+    ];
+    for (field, value) in strictest {
+        let named = file.is_some_and(|file| file.contains_key(field));
+        if good.get(field).is_none() && (named || unknown) {
+            good[field] = value;
+        }
+    }
+    AgentSettings::read(&good).expect("each field is good by itself, and an id is a name")
 }
 
 /// `AGENT.md` of an agent that may not be usable, as far as it can be read: empty when it cannot.
