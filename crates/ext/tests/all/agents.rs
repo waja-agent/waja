@@ -1375,7 +1375,7 @@ fn the_tool_proposes_without_a_question() {
     assert_eq!(section(app, "agent_memory"), None);
     let listed = run(call(app, "memory", json!({"action": "list", "scope": "agent"})));
     let listed: Value = serde_json::from_str(&listed).unwrap();
-    assert_eq!(listed, json!({"kept": {}, "waiting": {"mine": "waits"}}));
+    assert_eq!(listed, json!({"kept": {}, "waiting": ["mine"]}));
     notes::write(app, "sales", Some("theirs"), "stays").unwrap();
     let drop = json!({"action": "forget", "scope": "agent", "key": "theirs"});
     assert!(run(call(app, "memory", drop)).starts_with("Error:"));
@@ -1444,7 +1444,8 @@ fn a_full_memory_is_not_written() {
     }
     let before = fs::read(memory_of(app, "sales")).unwrap();
     assert!(refused(notes::write(app, "sales", Some("d"), &long)).contains("full"));
-    assert!(refused(notes::propose(app, "sales", "d", &long)).contains("full"));
+    let full = "The memory of this agent is full. Only the user can make room.";
+    assert_eq!(refused(notes::propose(app, "sales", "d", &long)), full);
     assert_eq!(fs::read(memory_of(app, "sales")).unwrap(), before);
 
     // to the last byte, where the comma that a move adds is one too many
@@ -1455,6 +1456,18 @@ fn a_full_memory_is_not_written() {
     fs::write(memory_of(app, "sales"), &exact).unwrap();
     assert!(refused(notes::keep(app, "sales", "e")).contains("full"));
     assert_eq!(fs::read_to_string(memory_of(app, "sales")).unwrap(), exact);
+}
+
+#[test]
+fn a_chat_that_was_called_has_no_memory_to_write() {
+    let t = start(vec![], json!({}), None);
+    agent(&t, "sales", json!({"v":1,"name":"a"}));
+    agent(&t, "leads", json!({"v":1,"name":"b"}));
+    agents::bind(&t.app, "sales", &ids(&["leads"])).unwrap();
+    assert_eq!(scopes(&t.app), json!(["project", "global"]));
+    let said = run(call(&t.app, "memory", set("agent", "a", "v")));
+    assert!(said.starts_with("Error:"), "{said}");
+    assert!(notes::all(&t.app, "sales").unwrap().is_empty());
 }
 
 #[test]

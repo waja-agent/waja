@@ -19,6 +19,7 @@ use crate::tools::{ToolResult, memory};
 
 const MAX: usize = 8192;
 const WAITING: usize = 20;
+const FULL: &str = "Memory is full. Forget a note first.";
 
 pub(crate) type Notes = BTreeMap<String, String>;
 
@@ -60,14 +61,15 @@ fn load(app: &App, id: &str) -> Result<(PathBuf, Memory)> {
     Ok((path, memory))
 }
 
-/// Reads, changes and writes the file while no other process does. An error leaves it as it was.
-fn change(app: &App, id: &str, how: impl FnOnce(&mut Memory) -> Result<()>) -> Result<()> {
+/// Reads, changes and writes the file while no other process does. An error leaves it as it was;
+/// `full` is the one for a change that would take it past its size.
+fn change(app: &App, id: &str, full: &str, how: impl FnOnce(&mut Memory) -> Result<()>) -> Result<()> {
     let _lock = paths::locked(app)?;
     let (path, mut memory) = load(app, id)?;
     how(&mut memory)?;
     let text = json!({"v": 1, "kept": memory.kept, "waiting": memory.waiting}).to_string();
     if text.len() > MAX {
-        return Err(Error::Runtime("Memory is full. Forget a note first.".into()));
+        return Err(Error::Runtime(full.into()));
     }
     files::private_folder(app, id)?;
     write_atomic(&path, text.as_bytes())
@@ -92,7 +94,9 @@ pub fn all(app: &App, id: &str) -> Result<Vec<AgentNote>> {
 pub fn propose(app: &App, id: &str, key: &str, value: &str) -> Result<()> {
     memory::check_key(key)?;
     memory::check_note(key, value)?;
-    change(app, id, |memory| {
+    // the agent cannot forget a kept note, so it is not told to
+    let full = "The memory of this agent is full. Only the user can make room.";
+    change(app, id, full, |memory| {
         if memory.waiting.len() >= WAITING && !memory.waiting.contains_key(key) {
             return Err(Error::Runtime(format!(
                 "The memory of this agent has {WAITING} notes that wait for the user. Do not add more."
@@ -108,7 +112,7 @@ pub fn write(app: &App, id: &str, key: Option<&str>, value: &str) -> Result<()> 
     if let Some(key) = key {
         memory::check_key(key)?;
     }
-    change(app, id, |memory| {
+    change(app, id, FULL, |memory| {
         let key = match key {
             Some(key) => key.to_string(),
             None => loop {
@@ -126,7 +130,7 @@ pub fn write(app: &App, id: &str, key: Option<&str>, value: &str) -> Result<()> 
 
 /// The user keeps a note that waits, in place of a kept one with the same key.
 pub fn keep(app: &App, id: &str, key: &str) -> Result<()> {
-    change(app, id, |memory| {
+    change(app, id, FULL, |memory| {
         let value = memory.waiting.remove(key).ok_or_else(|| none_waits(key))?;
         memory.kept.insert(key.into(), value);
         Ok(())
@@ -135,7 +139,7 @@ pub fn keep(app: &App, id: &str, key: &str) -> Result<()> {
 
 /// Drops the note that waits under `key`. With `kept`, when none waits, the kept one.
 pub fn forget(app: &App, id: &str, key: &str, kept: bool) -> Result<()> {
-    change(app, id, |memory| {
+    change(app, id, FULL, |memory| {
         if memory.waiting.remove(key).is_some() || kept && memory.kept.remove(key).is_some() {
             return Ok(());
         }
@@ -150,9 +154,10 @@ fn none_waits(key: &str) -> Error {
     Error::Runtime(format!("No note waits under the key {key}"))
 }
 
-/// The agent whose memory the model of this chat may write. A worker only reads its own.
+/// The agent whose memory the model of this chat may write. A worker, which others called, only
+/// reads its own.
 pub(crate) fn writer(app: &App) -> Result<Option<Rc<Agent>>> {
-    if chat::meta(app).contains_key("parent_chat") {
+    if chat::meta(app).contains_key("parent_chat") || !super::within(app)?.is_empty() {
         return Ok(None);
     }
     Ok(super::current(app)?.filter(|agent| agent.settings.memory))
@@ -167,7 +172,9 @@ pub(crate) fn run(app: &App, action: &str, args: &Settings) -> Result<ToolResult
     Ok(ToolResult::text(match action {
         "list" => {
             let (_, memory) = load(app, &agent.id)?;
-            serde_json::to_string_pretty(&json!({"kept": memory.kept, "waiting": memory.waiting}))?
+            // what the user has not kept reaches no later chat, so only its key is told
+            let waiting: Vec<&String> = memory.waiting.keys().collect();
+            serde_json::to_string_pretty(&json!({"kept": memory.kept, "waiting": waiting}))?
         }
         "set" => {
             propose(app, &agent.id, text("key"), text("value"))?;
