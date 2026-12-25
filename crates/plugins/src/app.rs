@@ -1,8 +1,9 @@
 //! The commands a front end runs as short processes, beside the long ones that each hold a chat.
 //! Each prints one line of JSON, a [`waja_protocol::Query`], and asks nothing. `query` prints what
-//! the front end shows. It only reads: it makes no chat, writes no file and holds no chat. `chat`
-//! and `key` change one thing and answer `ok` once it is on disk. An error changed nothing, but for
-//! the one that says that a chat is deleted and that something of its folder could not be removed.
+//! the front end shows. It only reads: it makes no chat, writes no file and holds no chat. `chat`,
+//! `agent` and `key` change one thing and answer `ok` (`agent save` the agent) once it is on disk. An
+//! error changed nothing, but for the one that says that a chat is deleted and that something of its
+//! folder could not be removed, and one of `agent delete` once the schedules are gone.
 
 use std::path::Path;
 
@@ -21,14 +22,16 @@ use crate::front;
 use crate::swarm::{self, kept::Teams};
 use crate::turns::thoughts;
 
+mod agents;
+mod draft;
 mod follow_up;
 mod steer;
 mod title;
 
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
-const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder";
-const CHAT_USAGE: &str = "It is chat rename <id> [name], chat move <id>, or chat delete <id>";
+const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | draft-agent";
+const CHAT_USAGE: &str = "It is chat rename <id> [name], chat move <id>, chat release <id>, or chat delete <id>";
 const KEY_USAGE: &str = "It is key set <provider>, with the key on piped input";
 /// The most characters of the title that a chat takes from its last input.
 const TITLE: usize = 200;
@@ -42,7 +45,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "query",
-            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder",
+            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | draft-agent",
             run: query_command,
             aliases: &[],
             options: &[
@@ -52,6 +55,13 @@ fn setup(setup: &mut Setup) -> Result<()> {
                 ("providers", "The providers to choose from"),
                 ("setup", "Whether a message can be sent"),
                 ("folder", "The project folders and their trust"),
+                ("agents", "The agents"),
+                ("agent", "Everything about one agent: agent <id>"),
+                ("skills", "The skills an agent can be given"),
+                (
+                    "draft-agent",
+                    "Draft the instructions of an agent from its name and job, on piped input",
+                ),
             ],
         },
     );
@@ -59,13 +69,33 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "chat",
-            description: "Change a saved chat: chat rename <id> [name], which is read from piped input when left out, chat move <id> to this folder, or chat delete <id>",
+            description: "Change a saved chat: chat rename <id> [name], which is read from piped input when left out, chat move <id> to this folder, chat release <id> from an agent that is gone, or chat delete <id>",
             run: chat_command,
             aliases: &[],
             options: &[
                 ("rename", "Give a chat a name"),
                 ("move", "Move a saved chat to the current folder"),
+                ("release", "Go on with Waja in a chat whose agent is gone"),
                 ("delete", "Delete a chat with all its folder holds"),
+            ],
+        },
+    );
+    commands::register(
+        setup,
+        Command {
+            name: "agent",
+            description: "Change an agent: agent save [<id>] and agent remember <id> read piped input, agent delete | reset | hide | show <id>, agent keep | forget <id> <key>",
+            run: agents::command,
+            aliases: &[],
+            options: &[
+                ("save", "Save a form as a new agent, or as the agent <id>"),
+                ("delete", "Delete an agent, its memory and the schedules of its chats"),
+                ("reset", "Give an agent of Waja its own files back"),
+                ("hide", "Leave an agent out of the lists"),
+                ("show", "Show a hidden agent again"),
+                ("keep", "Keep a note that waits: keep <id> <key>"),
+                ("forget", "Drop a note: forget <id> <key>"),
+                ("remember", "Write a note of the memory of an agent"),
             ],
         },
     );
@@ -93,6 +123,10 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["steer"] if !input_taken(app) && !app.stdin().is_tty() => return steer::propose(app).await,
             ["follow-up"] if !input_taken(app) && !app.stdin().is_tty() => return follow_up::propose(app).await,
             ["title"] if !input_taken(app) && !app.stdin().is_tty() => return title::propose(app).await,
+            ["draft-agent"] => return draft::propose(app).await,
+            ["agents"] => Query::Agents(agents::all(app)),
+            ["agent", id] => Query::Agent(Box::new(agents::detail(app, id)?)),
+            ["skills"] => Query::Skills(agents::skills(app)),
             ["chats"] => Query::Chats(chats(app)),
             ["chat", id] => Query::Chat(transcript(app, id)?),
             ["context", id] => context(app, id, None)?,
@@ -106,7 +140,11 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["setup"] => Query::Setup(setup_of(app)?),
             ["folder"] => Query::Folder(folder(app)),
             ["chat"] => return Err(wrong("query chat needs the id of a chat")),
-            [question @ ("chats" | "models" | "providers" | "setup" | "folder"), ..] => {
+            ["agent"] => return Err(wrong("query agent needs the id of an agent")),
+            [
+                question @ ("chats" | "models" | "providers" | "setup" | "folder" | "agents" | "skills"),
+                ..,
+            ] => {
                 return Err(wrong(&format!("query {question} takes nothing more")));
             }
             [] => return Err(wrong("query needs a question")),
@@ -121,9 +159,10 @@ fn chat_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
         let (verb, rest) = commands::word(&args);
         let (id, name) = commands::word(rest);
         match (verb, id, name) {
-            ("rename" | "move" | "delete", "", _) => return Err(Error::Runtime(CHAT_USAGE.into())),
+            ("rename" | "move" | "release" | "delete", "", _) => return Err(Error::Runtime(CHAT_USAGE.into())),
             ("rename", id, name) => rename(app, id, name).await?,
             ("move", id, "") => move_chat(app, id)?,
+            ("release", id, "") => agents::release(app, id)?,
             ("delete", id, "") => delete(app, id)?,
             _ => return Err(Error::Runtime(CHAT_USAGE.into())),
         }
@@ -181,7 +220,7 @@ fn chats(app: &App) -> Vec<ChatItem> {
                 cwd: text(&meta, "cwd"),
                 updated: listed.updated,
                 open: session::held(app, &listed.id).unwrap_or(true), // a lock that cannot be looked at is not free
-                agent: None,
+                agent: meta.get("agent").and_then(Value::as_str).map(str::to_string),
                 id: listed.id,
             })
         })

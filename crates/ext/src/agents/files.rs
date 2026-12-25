@@ -221,6 +221,12 @@ pub fn hash(app: &App, id: &str) -> Result<String> {
     Ok(raw(app, id)?.hash())
 }
 
+/// `AGENT.md` of an agent that may not be usable, as far as it can be read: empty when it cannot.
+pub fn instructions(app: &App, id: &str) -> String {
+    let text = raw(app, id).ok().and_then(|raw| raw.instructions);
+    String::from_utf8_lossy(&text.unwrap_or_default()).into_owned()
+}
+
 /// The agents of Waja in their order, then those of the user by name (a broken one by its id).
 /// The hidden ones are among them.
 pub fn all(app: &App) -> Vec<(String, Result<Agent>)> {
@@ -301,6 +307,10 @@ pub fn set_hidden(app: &App, id: &str, hidden: bool) -> Result<()> {
         ids.remove(id);
     }
     private(&root(app))?;
+    write_hidden(app, &ids)
+}
+
+fn write_hidden(app: &App, ids: &BTreeSet<String>) -> Result<()> {
     write_atomic(&hidden_file(app), json!({"v": 1, "ids": ids}).to_string().as_bytes())
 }
 
@@ -395,19 +405,26 @@ pub fn reset(app: &App, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Deletes an agent of the user with all its folder holds.
-pub fn remove(app: &App, id: &str) -> Result<()> {
+/// Refuses what [`remove`] does not take, for whoever changes something else first.
+pub fn removable(app: &App, id: &str) -> Result<()> {
     if builtin(id) {
         return Err(broken(
             "An agent that comes with Waja cannot be deleted; hide it instead",
         ));
     }
-    let _lock = paths::locked(app)?;
     check_root(app)?;
+    match there(&folder(app, id)?)? {
+        Some(_) => Ok(()),
+        None => Err(unknown(id)),
+    }
+}
+
+/// Deletes an agent of the user with all its folder holds.
+pub fn remove(app: &App, id: &str) -> Result<()> {
+    let _lock = paths::locked(app)?;
+    removable(app, id)?;
     let folder = folder(app, id)?;
-    let Some(found) = there(&folder)? else {
-        return Err(unknown(id));
-    };
+    let found = fs::symlink_metadata(&folder)?;
     // moved aside first, so that a delete that stops half way leaves no half of an agent
     let gone = root(app).join(format!(".gone-{}", random_hex(8)));
     fs::rename(&folder, &gone)?;
@@ -415,6 +432,12 @@ pub fn remove(app: &App, id: &str) -> Result<()> {
         fs::remove_dir_all(gone)?;
     } else {
         fs::remove_file(gone)?;
+    }
+    // the agent is gone by now: a list that cannot be changed keeps an id that no agent gets again
+    if let Ok(mut ids) = hidden(app)
+        && ids.remove(id)
+    {
+        let _ = write_hidden(app, &ids);
     }
     Ok(())
 }

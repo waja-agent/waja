@@ -18,7 +18,8 @@ use crate::{agent, chat, input};
 
 pub const PLUGIN: Plugin = Plugin { id: "schedule", setup };
 
-const KEY: &str = "schedules";
+/// The field of the meta of a chat.
+pub const KEY: &str = "schedules";
 const PACE: Duration = Duration::from_secs(1);
 const DAY: i64 = 24 * 60 * 60;
 const LIMIT: usize = 20;

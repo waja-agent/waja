@@ -2951,7 +2951,7 @@ fn a_key_is_not_read_where_the_input_is_taken() {
 
 #[test]
 fn words_that_are_no_command_name_the_forms_there_are() {
-    const CHAT: &str = "Error: It is chat rename <id> [name], chat move <id>, or chat delete <id>\n";
+    const CHAT: &str = "Error: It is chat rename <id> [name], chat move <id>, chat release <id>, or chat delete <id>\n";
     const KEY: &str = "Error: It is key set <provider>, with the key on piped input\n";
     let world = World::new();
     save_chat(&world, "one", json!({}), &["x"], None, 1_700_000_000);
@@ -3052,11 +3052,367 @@ fn the_commands_that_change_something_are_in_the_help() {
     let world = World::new();
     let help = ask(&world, &["help"]).out;
     for (command, options) in [
-        ("/chat ", "[rename | move | delete]"),
+        ("/chat ", "[rename | move | release | delete]"),
+        (
+            "/agent ",
+            "[save | delete | reset | hide | show | keep | forget | remember]",
+        ),
         ("/key ", "[set]"),
         ("/trust ", "[off | only]"),
     ] {
         let line = help.lines().find(|line| line.contains(command)).expect(command);
         assert!(line.ends_with(options), "{line}");
     }
+}
+
+// ---- agents ----
+
+/// An answer that fits the schema of the protocol.
+fn answered(said: &Said) -> Value {
+    let value = said.value();
+    assert_eq!(check(&load(), "query", &value), Ok(()), "{value}");
+    value
+}
+
+fn done(said: Said) {
+    assert_eq!(answered(&said), json!({"ok": {}}));
+}
+
+/// What `agent save` reads for an agent of this name.
+fn form(name: &str) -> Value {
+    json!({"settings": {"v": 1, "name": name, "job": "Sell"}, "instructions": "Be brief."})
+}
+
+/// Saves a new agent and gives the answer about it.
+fn hire(world: &World, name: &str) -> Value {
+    let said = give(world, &["agent", "save"], &[&form(name).to_string()]);
+    answered(&said)["agent"].clone()
+}
+
+fn id_of(agent: &Value) -> String {
+    agent["id"].as_str().unwrap().to_string()
+}
+
+fn agent_folder(world: &World, id: &str) -> PathBuf {
+    home(world).join("agents").join(id)
+}
+
+fn detail(world: &World, id: &str) -> Value {
+    answered(&query(world, &format!("agent {id}")))["agent"].clone()
+}
+
+fn schedules() -> Value {
+    json!([{"when": "daily 09:00", "text": "report", "next": 4_000_000_000_i64}])
+}
+
+fn meta_of(world: &World, id: &str) -> Value {
+    read_json(&chat_file(world, id, "meta.json"))
+}
+
+/// A chat that was said something in, of this agent, with a message for later.
+fn agent_chat(world: &World, id: &str, mut meta: Value) {
+    meta["schedules"] = schedules();
+    let said = [user("hi"), assistant("hello")];
+    save_chat(world, id, meta, &["hi"], Some(&said), 1_700_000_000);
+}
+
+#[test]
+fn deleting_an_agent_leaves_its_chats_to_be_read_and_nothing_to_run() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    agent_chat(&world, "a1", json!({"agent": id}));
+    agent_chat(&world, "w1", json!({"agent": id, "parent_chat": "a1"}));
+    let read = detail(&world, &id);
+    assert_eq!((&read["chats"], &read["schedules"]), (&json!(1), &json!(1)));
+
+    done(ask(&world, &["agent", "delete", &id]));
+    assert!(!items(&query(&world, "chat a1")).is_empty());
+    let meta = meta_of(&world, "a1");
+    assert!(meta.get("schedules").is_none(), "{meta}");
+    assert_eq!(meta["agent"], json!(id));
+    assert!(!agent_folder(&world, &id).exists());
+
+    serve(&world, "a1", vec![], async |_, front| {
+        // a turn that cannot begin ends with its error, and no `done`
+        let gone = format!("The agent {id} of this chat is gone");
+        world.input.push(&encode_to(&ToWaja::Message {
+            compose: Default::default(),
+            id: 1,
+            text: "go on".into(),
+            hints: Vec::new(),
+        }));
+        front
+            .until("the refusal", |sent| format!("{sent:?}").contains(&gone))
+            .await;
+    });
+    done(ask(&world, &["chat", "release", "a1"]));
+    let meta = meta_of(&world, "a1");
+    for field in ["agent", "within", "agent_told"] {
+        assert!(meta.get(field).is_none(), "{meta}");
+    }
+    serve(&world, "a1", vec![chat_text("Waja answers")], async |_, front| {
+        front.turn(1, "go on").await;
+        let sent = format!("{:?}", front.sent());
+        assert!(sent.contains("Waja answers"), "{sent}");
+    });
+}
+
+#[test]
+fn an_agent_is_saved_read_and_saved_again() {
+    let world = World::new();
+    let saved = hire(&world, "Seller");
+    let id = id_of(&saved);
+    assert_eq!(saved["instructions"], "Be brief.");
+    assert_eq!(saved["folder"], json!(agent_folder(&world, &id)));
+    assert_eq!(detail(&world, &id), saved);
+    let listed = answered(&query(&world, "agents"))["agents"].clone();
+    let own = listed.as_array().unwrap().last().unwrap().clone();
+    assert_eq!((&own["id"], &own["builtin"]), (&json!(id), &json!(false)));
+
+    let mut again = form("Buyer");
+    again["hash"] = saved["hash"].clone();
+    let changed = answered(&give(&world, &["agent", "save", &id], &[&again.to_string()]));
+    assert_eq!(changed["agent"]["settings"]["name"], "Buyer");
+    let stale = give(&world, &["agent", "save", &id], &[&again.to_string()]);
+    assert!(stale.error().contains("changed since it was read"), "{}", stale.error());
+    let mut odd = form("Other");
+    odd["settings"]["power"] = json!(true);
+    let refused = give(&world, &["agent", "save"], &[&odd.to_string()]);
+    assert!(refused.error().contains("power"), "{}", refused.error());
+    assert!(give(&world, &["agent", "save"], &[]).error().contains("input is empty"));
+
+    // the built-in ones: changed, hidden and given back
+    let lead = detail(&world, "lead");
+    let mut mine = form("Boss");
+    mine["hash"] = lead["hash"].clone();
+    let edited = answered(&give(&world, &["agent", "save", "lead"], &[&mine.to_string()]));
+    assert_eq!(edited["agent"]["edited"], true);
+    done(ask(&world, &["agent", "reset", "lead"]));
+    assert_eq!(detail(&world, "lead"), lead);
+    done(ask(&world, &["agent", "hide", "lead"]));
+    assert_eq!(detail(&world, "lead")["hidden"], true);
+    done(ask(&world, &["agent", "show", "lead"]));
+    assert_eq!(detail(&world, "lead")["hidden"], false);
+}
+
+#[test]
+fn a_broken_agent_does_not_hide_the_others() {
+    let world = World::new();
+    let good = id_of(&hire(&world, "Seller"));
+    let bad = id_of(&hire(&world, "Buyer"));
+    fs::write(agent_folder(&world, &bad).join("agent.json"), "{not json").unwrap();
+    fs::write(agent_folder(&world, &good).join("memory.json"), "nope").unwrap();
+    let linked = agent_folder(&world, "linked");
+    symlink(agent_folder(&world, &good), &linked).unwrap();
+
+    let listed = answered(&query(&world, "agents"))["agents"].clone();
+    let listed = listed.as_array().unwrap();
+    let one = |id: &str| listed.iter().find(|agent| agent["id"] == id).unwrap();
+    assert!(one(&good).get("broken").is_none());
+    assert_eq!(one(&good)["waiting"], 0);
+    assert!(one(&bad)["broken"].as_str().unwrap().contains("agent.json"));
+    assert_eq!(one(&bad)["settings"]["name"], json!(bad));
+    assert_eq!(one(&bad)["settings"]["job"], "");
+
+    assert_eq!(detail(&world, &good)["notes"], json!([]));
+    let read = detail(&world, &bad);
+    assert_eq!(read["instructions"], "Be brief.");
+    assert!(!read["hash"].as_str().unwrap().is_empty());
+    let read = detail(&world, "linked");
+    assert_eq!((&read["hash"], &read["instructions"]), (&json!(""), &json!("")));
+    assert!(read.get("broken").is_some());
+    assert!(query(&world, "agent nobody").error().contains("Unknown agent: nobody"));
+}
+
+/// Another process that has the chat open while this lives.
+fn held_by_another(world: &World, id: &str) -> Rc<App> {
+    let (other, _) = launch(world, &[], None, &[], None);
+    session::claim(&other, id, false).unwrap();
+    other
+}
+
+#[test]
+fn an_open_chat_keeps_its_agent_from_being_deleted() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    agent_chat(&world, "a1", json!({"agent": id}));
+    agent_chat(&world, "a2", json!({"agent": id}));
+    let _other = held_by_another(&world, "a2");
+    let said = ask(&world, &["agent", "delete", &id]);
+    assert!(
+        said.error()
+            .contains("The chat a2 of this agent is open. Close it first"),
+        "{}",
+        said.error()
+    );
+    for chat in ["a1", "a2"] {
+        assert_eq!(meta_of(&world, chat)["schedules"], schedules());
+    }
+    assert!(agent_folder(&world, &id).is_dir());
+}
+
+#[test]
+fn a_running_worker_keeps_its_agent_from_being_deleted() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    agent_chat(&world, "a1", json!({"agent": id}));
+    agent_chat(&world, "w1", json!({"agent": id, "parent_chat": "other"}));
+    let _other = held_by_another(&world, "w1");
+    let said = ask(&world, &["agent", "delete", &id]);
+    assert!(
+        said.error().contains("The chat w1 of this agent is open"),
+        "{}",
+        said.error()
+    );
+    assert_eq!(meta_of(&world, "a1")["schedules"], schedules());
+    assert!(agent_folder(&world, &id).is_dir());
+}
+
+#[test]
+fn an_agent_of_waja_is_not_deleted_and_keeps_its_schedules() {
+    let world = World::new();
+    agent_chat(&world, "a1", json!({"agent": "lead"}));
+    let said = ask(&world, &["agent", "delete", "lead"]);
+    assert!(said.error().contains("hide it instead"), "{}", said.error());
+    assert_eq!(meta_of(&world, "a1")["schedules"], schedules());
+    let said = ask(&world, &["agent", "delete", "nobody"]);
+    assert!(said.error().contains("Unknown agent: nobody"), "{}", said.error());
+}
+
+#[test]
+fn a_deleted_agent_is_no_longer_among_the_hidden() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    done(ask(&world, &["agent", "hide", &id]));
+    done(ask(&world, &["agent", "hide", "lead"]));
+    done(ask(&world, &["agent", "delete", &id]));
+    assert_eq!(
+        read_json(&home(&world).join("agents/hidden.json"))["ids"],
+        json!(["lead"])
+    );
+}
+
+#[test]
+fn a_chat_whose_agent_is_there_is_not_released() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    agent_chat(&world, "a1", json!({"agent": id}));
+    agent_chat(&world, "w1", json!({"agent": "gone", "parent_chat": "a1"}));
+    agent_chat(&world, "plain", json!({}));
+    agent_chat(&world, "a2", json!({"agent": "gone"}));
+    let refused = |chat: &str, why: &str| {
+        let before = meta_of(&world, chat);
+        let said = ask(&world, &["chat", "release", chat]);
+        assert!(said.error().contains(why), "{chat}: {}", said.error());
+        assert_eq!(meta_of(&world, chat), before);
+    };
+    refused(
+        "a1",
+        &format!("The agent {id} is there. Release is for a chat whose agent is gone"),
+    );
+    refused("w1", "worker");
+    refused("plain", "no agent");
+    let other = held_by_another(&world, "a2");
+    refused("a2", "open in another session");
+    drop(other);
+    done(ask(&world, &["chat", "release", "a2"]));
+    // an agent that is there and cannot be used counts as gone
+    fs::write(agent_folder(&world, &id).join("agent.json"), "{}").unwrap();
+    done(ask(&world, &["chat", "release", "a1"]));
+}
+
+#[test]
+fn notes_are_kept_forgotten_and_written_by_commands() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    let waiting = json!({"v": 1, "kept": {"a": "old"}, "waiting": {"a": "new", "b": "other"}});
+    fs::write(agent_folder(&world, &id).join("memory.json"), waiting.to_string()).unwrap();
+    assert_eq!(answered(&query(&world, "agents"))["agents"][6]["waiting"], 2);
+    let notes = || detail(&world, &id)["notes"].clone();
+    let note = |key: &str, value: &str, waiting: bool| json!({"key": key, "value": value, "waiting": waiting});
+
+    done(ask(&world, &["agent", "forget", &id, "a"]));
+    assert_eq!(notes(), json!([note("b", "other", true), note("a", "old", false)]));
+    done(ask(&world, &["agent", "keep", &id, "b"]));
+    done(ask(&world, &["agent", "forget", &id, "a"]));
+    assert_eq!(notes(), json!([note("b", "other", false)]));
+    let line = json!({"key": "c", "value": "mine"}).to_string();
+    done(give(&world, &["agent", "remember", &id], &[&line]));
+    assert_eq!(notes()[1], note("c", "mine", false));
+    let line = json!({"value": "no key"}).to_string();
+    done(give(&world, &["agent", "remember", &id], &[&line]));
+    assert_eq!(notes().as_array().unwrap().len(), 3);
+
+    for line in ["{}", r#"{"value": 1}"#, r#"{"key": 1, "value": "x"}"#, "hunter2"] {
+        let said = give(&world, &["agent", "remember", &id], &[line]);
+        assert!(!said.error().contains("hunter2"));
+    }
+    assert!(ask(&world, &["agent", "keep", &id, "zz"]).error().contains("zz"));
+    assert!(ask(&world, &["agent", "keep", &id]).error().contains("agent keep"));
+    assert_eq!(notes().as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn skills_are_listed_for_the_form() {
+    let world = World::new();
+    for (name, title) in [("one", "First"), ("two", "Second")] {
+        let folder = home(&world).join("config/.waja/skills").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let text = format!("---\nname: {title}\ndescription: Does {name}.\n---\nBody\n");
+        fs::write(folder.join("SKILL.md"), text).unwrap();
+    }
+    configure(&world, json!({"allowed_skills": ["two"]}));
+    assert_eq!(
+        answered(&query(&world, "skills")),
+        json!({"skills": [{"name": "two", "title": "Second", "description": "Does two."}]})
+    );
+}
+
+#[test]
+fn a_draft_is_one_request_without_tools_and_saves_nothing() {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"provider": "test", "model": "m", "providers": {"test": {"url": "http://model.test/v1", "key": "k"}}}),
+    );
+    let (app, _) = launch(&world, &["query", "draft-agent"], None, &[], None);
+    let model = Rc::new(CassetteTransport::new(script(
+        "POST",
+        "http://model.test/v1/chat/completions",
+        vec![chat_text(&format!("  {}\n", "ก".repeat(20_000)))],
+    )));
+    llm::set_transport(&app, model.clone() as Rc<dyn Transport>);
+    let input = json!({"name": "ขาย", "job": "ตอบลูกค้า"});
+    assert_eq!(check(&load(), "draft_agent_input", &input), Ok(()));
+    world.input.push(&input.to_string());
+    world.input.close();
+    let said = finish(&world, &app);
+    assert_eq!(said.code, 0, "{}", said.err);
+    let reply: Value = serde_json::from_str(&said.out).unwrap();
+    assert_eq!(check(&load(), "draft_agent_output", &reply), Ok(()));
+    // 32 KB, cut between two characters
+    assert_eq!(reply, json!({"instructions": "ก".repeat(32 * 1024 / 3)}));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let body = requests[0].body.as_ref().unwrap();
+    assert!(
+        body.get("tools")
+            .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty))
+    );
+    assert!(body["messages"][1]["content"].as_str().unwrap().contains("ตอบลูกค้า"));
+    world.input.reopen();
+    assert_eq!(query(&world, "chats").answer(), Query::Chats(vec![]));
+    assert!(!home(&world).join("agents").exists());
+    let said = give(&world, &["query", "draft-agent"], &[r#"{"job": "x"}"#]);
+    assert!(said.error().contains("name"), "{}", said.error());
+}
+
+#[test]
+fn chats_say_whose_they_are() {
+    let world = World::new();
+    save_chat(&world, "mine", json!({"agent": "lead"}), &["a"], None, 1_700_000_001);
+    save_chat(&world, "waja", json!({}), &["b"], None, 1_700_000_000);
+    let listed = answered(&query(&world, "chats"))["chats"].clone();
+    assert_eq!(listed[0]["agent"], "lead");
+    assert!(listed[1].get("agent").is_none());
 }
