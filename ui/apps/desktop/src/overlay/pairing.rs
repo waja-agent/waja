@@ -487,6 +487,7 @@ impl Session {
                 chat: None,
                 cwd: self.folder.clone(),
                 every: true,
+                agent: None,
                 permissions: Permissions {
                     mode: PermissionMode::Manual,
                     always_ask: true,

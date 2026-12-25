@@ -219,6 +219,9 @@ fn called(call: &Call) -> String {
         Call::Move { chat } => format!("move {chat}"),
         Call::Rename { chat, title } => format!("rename {chat} {title}"),
         Call::Delete { chat } => format!("delete {chat}"),
+        Call::SaveAgent { id, .. } => format!("save agent {}", id.as_deref().unwrap_or("new")),
+        Call::Agent { id, what } => format!("agent {what:?} {id}"),
+        Call::Release { chat } => format!("release {chat}"),
     }
 }
 

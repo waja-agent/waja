@@ -4,11 +4,11 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use waja_app::port::{Call, Incoming, Link, Open, Port, Secret};
+use waja_app::port::{AgentOrder, Call, Incoming, Link, Open, Port, Secret};
 use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_desktop::process::{Processes, check, threads};
-use waja_protocol::{Allow, FromWaja, ToWaja, encode_to};
+use waja_protocol::{AgentSave, AgentSettings, Allow, FromWaja, ToWaja, encode_to};
 
 use crate::{Folder, Heard, LIMIT, alive, ear, pairs, until};
 
@@ -26,6 +26,7 @@ fn processes(folder: &Folder, body: &str) -> Processes {
 
 fn new_chat(cwd: &Path) -> Open {
     Open {
+        agent: None,
         chat: None,
         cwd: cwd.display().to_string(),
         every: false,
@@ -113,6 +114,14 @@ fn lines_arrive_in_order_and_the_end_is_told() {
     assert!(!alive(&folder.pids()[0]));
 }
 
+/// The saved chat, the agent, whether every step is asked, and the arguments.
+type Form = (
+    Option<&'static str>,
+    Option<&'static str>,
+    bool,
+    &'static [&'static str],
+);
+
 #[test]
 fn a_chat_is_opened_with_its_options_in_its_folder() {
     let folder = Folder::new();
@@ -121,9 +130,16 @@ fn a_chat_is_opened_with_its_options_in_its_folder() {
     let before = std::env::current_dir().unwrap();
     let body = r#"pwd > "$here/pwd"; for arg; do printf '%s\n' "$arg"; done > "$here/args""#;
     let processes = processes(&folder, body);
-    let forms: [(Option<&str>, bool, &[&str]); 3] = [
-        (None, false, &["--isolated", "pipe", "2", "approve=auto"]),
+    let forms: [Form; 4] = [
+        (None, None, false, &["--isolated", "pipe", "2", "approve=auto"]),
         (
+            None,
+            Some("x1y2z3"),
+            false,
+            &["--isolated", "pipe", "2", "agent=x1y2z3", "approve=auto"],
+        ),
+        (
+            None,
             None,
             true,
             &[
@@ -135,13 +151,15 @@ fn a_chat_is_opened_with_its_options_in_its_folder() {
         ),
         (
             Some("k3j9x0a1bc"),
+            None,
             false,
             &["--isolated", "resume", "k3j9x0a1bc", "pipe", "2", "approve=auto"],
         ),
     ];
-    for (chat, every, args) in forms {
+    for (chat, agent, every, args) in forms {
         let (sink, heard) = ear();
         let open = Open {
+            agent: agent.map(str::to_string),
             chat: chat.map(str::to_string),
             cwd: work.display().to_string(),
             every,
@@ -619,6 +637,64 @@ fn every_call_has_its_form() {
         assert_eq!(folder.read("args").lines().collect::<Vec<_>>(), args, "{name}");
         assert_eq!(folder.read("input"), input, "{name}");
         assert_eq!(folder.read("pwd").trim_end(), folder.0.display().to_string());
+    }
+}
+
+#[test]
+fn an_agent_is_saved_over_the_input() {
+    let folder = Folder::new();
+    let body = r#"
+        for arg; do printf '%s\n' "$arg"; done > "$here/args"
+        cat > "$here/input""#;
+    let processes = processes(&folder, body);
+    let settings = AgentSettings::checked(&serde_json::json!({"v": 1, "name": "Ann"})).unwrap();
+    let save = AgentSave {
+        settings,
+        instructions: "Be brief.\nAlways.".into(),
+        hash: Some("h1".into()),
+    };
+    let text = str::to_string;
+    let order = |what| Call::Agent {
+        id: text("x1y2z3"),
+        what,
+    };
+    let json = format!("{}\n", save.value());
+    let forms: [(Call, &[&str], &str); 10] = [
+        (
+            Call::SaveAgent {
+                id: Some(text("x1y2z3")),
+                save: save.clone(),
+            },
+            &["agent", "save", "x1y2z3"],
+            &json,
+        ),
+        (Call::SaveAgent { id: None, save }, &["agent", "save"], &json),
+        (order(AgentOrder::Delete), &["agent", "delete", "x1y2z3"], ""),
+        (order(AgentOrder::Reset), &["agent", "reset", "x1y2z3"], ""),
+        (order(AgentOrder::Hide), &["agent", "hide", "x1y2z3"], ""),
+        (order(AgentOrder::Show), &["agent", "show", "x1y2z3"], ""),
+        (
+            order(AgentOrder::Keep(text("n1"))),
+            &["agent", "keep", "x1y2z3", "n1"],
+            "",
+        ),
+        (
+            order(AgentOrder::Forget(text("n1"))),
+            &["agent", "forget", "x1y2z3", "n1"],
+            "",
+        ),
+        (
+            order(AgentOrder::Remember(text("Tea,\nnot coffee"))),
+            &["agent", "remember", "x1y2z3"],
+            "{\"value\":\"Tea,\\nnot coffee\"}\n",
+        ),
+        (Call::Release { chat: text("k3j9") }, &["chat", "release", "k3j9"], ""),
+    ];
+    for (call, args, input) in forms {
+        let name = format!("{call:?}");
+        assert_eq!(called(&processes, call, &folder.0), Ok(String::new()), "{name}");
+        assert_eq!(folder.read("args").lines().collect::<Vec<_>>(), args, "{name}");
+        assert_eq!(folder.read("input"), input, "{name}");
     }
 }
 

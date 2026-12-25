@@ -83,6 +83,8 @@ pub struct Chat {
     /// Empty while nothing was said in it.
     pub title: String,
     pub cwd: String,
+    /// The lasting agent that it is a chat of; `None` is Waja itself.
+    pub agent: Option<String>,
     pub from: From,
     pub items: Items,
     /// The team of the last turn that sent one out, and those before it, the earliest first.
@@ -233,6 +235,7 @@ impl Chat {
             id: None,
             title: String::new(),
             cwd,
+            agent: None,
             from,
             items: Items::default(),
             swarm: Default::default(),
@@ -727,6 +730,8 @@ impl Chat {
             cwd: self.cwd.clone(),
             every: policy.every,
             permissions,
+            // a saved chat knows its own
+            agent: self.agent.clone().filter(|_| self.id.is_none()),
         });
     }
 
@@ -936,7 +941,10 @@ impl Chat {
             return false;
         }
         match message {
-            FromWaja::Session { id, features, .. } => {
+            FromWaja::Session {
+                id, features, agent, ..
+            } => {
+                self.agent = agent;
                 self.access = None;
                 self.program.session(&features);
                 let new = self.id.as_ref() != Some(&id);
@@ -1086,7 +1094,12 @@ impl Chat {
             }
             FromWaja::Reply { id, output, code } => return self.replied(id, output.trim(), code, way),
             FromWaja::Bad { id, text } => self.refused(id, text),
-            FromWaja::Note { .. } | FromWaja::Unknown(_) => {}
+            // below the one that is there, which may be still to be read
+            FromWaja::Note { text } => match &mut self.note {
+                Some(note) => *note = format!("{note}\n{text}"),
+                None => self.note = Some(text),
+            },
+            FromWaja::Unknown(_) => {}
         }
         false
     }

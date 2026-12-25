@@ -19,7 +19,7 @@ use crate::drive::{
 fn the_app_asks_what_there_is() {
     let mut d = Drive::new();
     let effects = d.on(Event::Started);
-    assert_eq!(brief(&effects), ["query setup", "query chats"]);
+    assert_eq!(brief(&effects), ["query setup", "query chats", "query agents"]);
     assert!(
         effects
             .iter()

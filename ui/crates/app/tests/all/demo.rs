@@ -15,6 +15,7 @@ fn open(chat: Option<&str>) -> (Box<dyn Link>, Heard) {
     let heard = Heard::default();
     let into = heard.clone();
     let open = Open {
+        agent: None,
         chat: chat.map(str::to_string),
         cwd: "/work/app".into(),
         every: false,
@@ -200,6 +201,7 @@ fn nothing_follows_the_end_when_the_sink_closes() {
             }
         });
         let open = Open {
+            agent: None,
             chat: None,
             cwd: "/work/app".into(),
             every: false,

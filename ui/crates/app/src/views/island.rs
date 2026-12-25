@@ -105,6 +105,10 @@ enum Stage {
 
 /// What it sends.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a whole agent is saved seldom, and only one at a time"
+)]
 pub enum Told {
     /// With what was on the screen.
     Touch(Touch, Island),

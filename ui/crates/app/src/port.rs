@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use rune::SecretString;
-use waja_protocol::{FromWaja, ToWaja};
+use waja_protocol::{AgentSave, FromWaja, ToWaja};
 
 /// The chat a [`Link`] is opened for.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +17,8 @@ pub struct Open {
     /// Whether `waja` asks before every call, not only before one that may change something.
     pub every: bool,
     pub permissions: waja_protocol::Permissions,
+    /// The agent of a new chat. A saved one has its own.
+    pub agent: Option<String>,
 }
 
 /// What comes from an open chat.
@@ -71,8 +73,28 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// What is done to a lasting agent.
+#[derive(Debug)]
+pub enum AgentOrder {
+    Delete,
+    /// Gives one that comes with waja its own files back.
+    Reset,
+    Hide,
+    Show,
+    /// Keeps the note of its memory with this key.
+    Keep(String),
+    /// Drops the note with this key.
+    Forget(String),
+    /// Writes a new note; this is its text.
+    Remember(String),
+}
+
 /// A short command, a program of its own beside the open chats.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a whole agent is saved seldom, and only one at a time"
+)]
 pub enum Call {
     /// `waja query <what>`, such as `chats` or `chat <id>`.
     Query {
@@ -107,6 +129,19 @@ pub enum Call {
         chat: String,
     },
     Delete {
+        chat: String,
+    },
+    /// Saves a form as a new agent, or as the agent `id`.
+    SaveAgent {
+        id: Option<String>,
+        save: AgentSave,
+    },
+    Agent {
+        id: String,
+        what: AgentOrder,
+    },
+    /// Goes on with Waja in a chat whose agent is gone or broken.
+    Release {
         chat: String,
     },
 }

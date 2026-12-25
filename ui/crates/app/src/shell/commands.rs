@@ -51,6 +51,14 @@ pub(super) enum Asked {
     Delete {
         chat: String,
     },
+    SaveAgent,
+    Agent {
+        id: String,
+        delete: bool,
+    },
+    Release {
+        chat: String,
+    },
 }
 
 impl Asked {
@@ -77,6 +85,10 @@ pub(super) enum Question {
     /// What the last request of a chat held, and the text of one piece of it.
     Request(Slot),
     Piece(Slot, u64),
+    Agents,
+    /// The agent that was loaded last.
+    Agent,
+    Skills,
 }
 
 /// The commands whose answer is still to come, by their numbers.
@@ -156,6 +168,20 @@ impl Calls {
         self.0.values().any(renames)
     }
 
+    pub fn saves_agent(&self) -> bool {
+        self.0.values().any(|asked| matches!(asked, Asked::SaveAgent))
+    }
+
+    pub fn deletes_agent(&self, id: &str) -> bool {
+        let deletes = |asked: &Asked| matches!(asked, Asked::Agent { id: agent, delete: true } if agent == id);
+        self.0.values().any(deletes)
+    }
+
+    pub fn releases(&self, id: &str) -> bool {
+        let releases = |asked: &Asked| matches!(asked, Asked::Release { chat } if chat == id);
+        self.0.values().any(releases)
+    }
+
     pub fn deletes(&self, id: &str) -> bool {
         let deletes = |asked: &Asked| matches!(asked, Asked::Delete { chat } if chat == id);
         self.0.values().any(deletes)
@@ -215,6 +241,9 @@ impl Shell {
             Question::Chats => "chats".into(),
             Question::Providers => "providers".into(),
             Question::Models => "models".into(),
+            Question::Agents => "agents".into(),
+            Question::Agent => format!("agent {}", self.loaded_agent()),
+            Question::Skills => "skills".into(),
             Question::Past(slot) => match self.chat(slot).and_then(|chat| chat.id.as_ref()) {
                 Some(id) => format!("chat {id}"),
                 None => return,
@@ -309,6 +338,9 @@ impl Shell {
                 }
                 Err(why) => self.list_note = Some(why),
             },
+            Asked::SaveAgent => self.agent_saved(result, way),
+            Asked::Agent { id, delete } => self.agent_ordered(id, delete, result, way),
+            Asked::Release { chat } => self.released(chat, result, way),
             Asked::Delete { chat } => match result.and_then(|text| done(&text)) {
                 Ok(()) => self.deleted(&chat, way),
                 Err(why) if why.starts_with(&format!("The chat {chat} is deleted, but")) => {
@@ -486,6 +518,9 @@ impl Shell {
                     chat.folders = folders;
                 }
             }
+            (question @ (Question::Agents | Question::Agent | Question::Skills), answer) => {
+                self.learn_agents(question, answer)?;
+            }
             _ => return Err(words::WAJA_NOT_UNDERSTOOD.into()),
         }
         Ok(())
@@ -538,6 +573,7 @@ impl Shell {
                 continue;
             };
             chat.named(item.title.clone(), item.cwd.clone());
+            chat.agent = item.agent.clone();
             if chat.held(call) {
                 item.open = false; // by the app itself, as far as the list can tell
             } else if item.open {
@@ -558,12 +594,12 @@ impl Shell {
 }
 
 /// An answer in JSON.
-fn read(text: &str) -> Result<Query, String> {
+pub(super) fn read(text: &str) -> Result<Query, String> {
     decode_query(text).map_err(|error| format!("{}: {error}", words::WAJA_NOT_UNDERSTOOD))
 }
 
 /// The answer of a command that changes something.
-fn done(text: &str) -> Result<(), String> {
+pub(super) fn done(text: &str) -> Result<(), String> {
     match read(text)? {
         Query::Ok {} => Ok(()),
         _ => Err(words::WAJA_NOT_UNDERSTOOD.into()),

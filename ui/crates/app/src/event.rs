@@ -1,9 +1,9 @@
 //! What goes into [`Shell::on`](crate::shell::Shell::on) and what comes out of it.
 
-use waja_protocol::{Allow, ToWaja};
+use waja_protocol::{AgentSave, Allow, ToWaja};
 
 use crate::chat::{From, Slot};
-use crate::port::{Call, Incoming, Open, Secret};
+use crate::port::{AgentOrder, Call, Incoming, Open, Secret};
 use crate::shell::{Places, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +53,10 @@ pub enum Event {
 
 /// Something the user does.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a whole agent is saved seldom, and only one at a time"
+)]
 pub enum Action {
     SetPermission(waja_protocol::PermissionMode),
     /// The user explicitly confirmed Full access for this running task.
@@ -171,6 +175,26 @@ pub enum Action {
     },
     Delete {
         chat: String,
+    },
+    LoadAgents,
+    /// Asks for everything about one agent, and for the skills it can be given.
+    LoadAgent {
+        id: String,
+    },
+    SaveAgent {
+        id: Option<String>,
+        save: AgentSave,
+    },
+    OrderAgent {
+        id: String,
+        what: AgentOrder,
+    },
+    Release {
+        chat: String,
+    },
+    /// A new chat of the window with this agent.
+    NewAgentChat {
+        agent: String,
     },
     /// Asks the program of a chat what runs in its terminals. The user is about to be asked whether it may
     /// end: see [`Chat::is_looked_at`](crate::chat::Chat::is_looked_at).

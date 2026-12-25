@@ -70,7 +70,7 @@ impl Shell {
                 id
             }
             None => {
-                self.new_chat(From::Window, None, way);
+                self.new_chat(From::Window, None, None, way);
                 let Some(id) = self.shown else { return };
                 id
             }
@@ -152,7 +152,7 @@ impl Shell {
             return;
         }
         let text = self.text_mut(field).map(std::mem::take).unwrap_or_default();
-        let slot = to.unwrap_or_else(|| self.begin(from, None, true, way));
+        let slot = to.unwrap_or_else(|| self.begin(from, None, None, true, way));
         if field == Field::New {
             let options = std::mem::take(&mut self.compose);
             if let Some(chat) = self.chat_mut(slot) {
@@ -166,13 +166,21 @@ impl Shell {
         }
     }
 
-    /// Makes a chat for a place. An empty one that was begun there is taken again.
-    fn begin(&mut self, from: From, cwd: Option<String>, reuse_draft: bool, way: &mut Way) -> Slot {
+    /// Makes a chat for a place. An empty one that was begun there for the same agent is taken again.
+    fn begin(
+        &mut self,
+        from: From,
+        cwd: Option<String>,
+        agent: Option<String>,
+        reuse_draft: bool,
+        way: &mut Way,
+    ) -> Slot {
         let cwd = cwd.unwrap_or_else(|| self.settings.folder.clone());
         let shown = self.shown;
         let empty = |chat: &&mut Chat| {
             chat.is_blank()
                 && chat.from == from
+                && chat.agent == agent
                 && chat.compose.files.is_empty()
                 && (chat.draft.trim().is_empty() || (reuse_draft && Some(chat.slot) == shown))
         };
@@ -182,7 +190,9 @@ impl Shell {
             chat.slot
         } else {
             let slot = way.number();
-            self.chats.push(Chat::new(slot, from, cwd, way.now));
+            let mut chat = Chat::new(slot, from, cwd, way.now);
+            chat.agent = agent;
+            self.chats.push(chat);
             slot
         };
         match from {
@@ -201,13 +211,13 @@ impl Shell {
             draft.compose = std::mem::take(&mut self.compose);
             self.chats.push(draft);
         }
-        self.begin(From::Window, Some(cwd), false, way);
+        self.begin(From::Window, Some(cwd), None, false, way);
     }
 
     /// Begins a chat for the user to type in. What was typed for a chat that is not there yet goes
     /// with it; what stands in the island goes there by itself.
-    pub(super) fn new_chat(&mut self, from: From, cwd: Option<String>, way: &mut Way) {
-        let slot = self.begin(from, cwd, true, way);
+    pub(super) fn new_chat(&mut self, from: From, cwd: Option<String>, agent: Option<String>, way: &mut Way) {
+        let slot = self.begin(from, cwd, agent, true, way);
         if from == From::Window && self.draft(Some(slot)).trim().is_empty() {
             let typed = std::mem::take(&mut self.draft);
             let options = std::mem::take(&mut self.compose);

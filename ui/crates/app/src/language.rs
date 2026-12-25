@@ -446,6 +446,18 @@ impl Language {
             "สร้างแชทใหม่" => "New chat",
             "ซ่อนแถบซ้าย" => "Hide sidebar",
             "กำลังย้ายแชท" => "Moving chat",
+            "เอเจนต์ของแชทนี้ถูกลบแล้ว" => {
+                "The agent of this chat is deleted"
+            }
+            "ไฟล์ของเอเจนต์ของแชทนี้ใช้ไม่ได้" => {
+                "The files of this chat’s agent can’t be used"
+            }
+            "หยุดงานของเอเจนต์นี้ก่อนลบ" => {
+                "Stop this agent’s work before deleting it"
+            }
+            "รอให้งานในแชทจบก่อนเลิกใช้เอเจนต์" => {
+                "Wait for the chat to finish before releasing it from the agent"
+            }
             "รอให้งานในแชทจบก่อนย้ายโปรเจกต์" => {
                 "Wait for this chat to finish before moving it."
             }

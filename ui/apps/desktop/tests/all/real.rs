@@ -80,6 +80,7 @@ impl Machine {
     fn open(&self, chat: Option<&str>, every: bool) -> (Box<dyn Link>, Heard) {
         let (sink, heard) = ear();
         let open = Open {
+            agent: None,
             chat: chat.map(str::to_string),
             cwd: self.work(),
             every,

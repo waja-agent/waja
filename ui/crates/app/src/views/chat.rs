@@ -510,7 +510,9 @@ fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static 
     let slot = chat.slot;
     let mut foot = col().key("foot").w_full().gap(6.0);
     if let Some(says) = &chat.note {
-        foot = foot.child(note("note-chat", lang.text(says)));
+        // one line at a time: what the app says has its English, what `waja` says stays as it is
+        let says: Vec<&str> = says.lines().map(|line| lang.text(line)).collect();
+        foot = foot.child(note("note-chat", &says.join("\n")));
     }
     if chat.copied {
         foot = foot.child(
@@ -687,6 +689,8 @@ fn shut(on: &Ground, slot: Slot, closed: Closed) -> El {
         Closed::ToTerminal => (&icons::TERMINAL, lang.text(words::CLOSES_FOR_TERMINAL)),
         Closed::Moving => (&icons::FOLDER, lang.text("กำลังย้ายแชท")),
         Closed::Deleted => (&icons::DELETE, lang.text(words::IS_DELETED)),
+        Closed::AgentGone => (&icons::DELETE, lang.text("เอเจนต์ของแชทนี้ถูกลบแล้ว")),
+        Closed::AgentBroken => (&icons::WARNING, lang.text("ไฟล์ของเอเจนต์ของแชทนี้ใช้ไม่ได้")),
     };
     let again = (closed == Closed::Elsewhere).then(|| {
         parts::button(on, Kind::Plain, lang.text(words::LOOK_AGAIN))

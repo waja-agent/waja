@@ -1,3 +1,4 @@
+mod agents;
 mod card;
 mod chat;
 mod demo;

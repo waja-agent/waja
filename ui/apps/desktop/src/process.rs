@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use waja_app::port::{Call, Done, Incoming, Link, Open, Port, Sink};
+use waja_app::port::{AgentOrder, Call, Done, Incoming, Link, Open, Port, Sink};
 use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_protocol::{ToWaja, decode_from, encode_to};
@@ -75,7 +75,10 @@ impl Port for Processes {
         let mut permissions = open.permissions;
         permissions.always_ask |= open.every;
         let policy = permissions.argument();
-        args.extend(["pipe", "2", &policy]);
+        let agent = open.agent.map(|id| format!("agent={id}"));
+        args.extend(["pipe", "2"]);
+        args.extend(agent.as_deref());
+        args.push(&policy);
         let program = Program::start(&self.program, &args, &self.env, Path::new(&open.cwd))?;
         let (lines, queue) = mpsc::channel();
         let closing = Closing::default();
@@ -198,6 +201,15 @@ impl Processes {
     /// blocks until the command has ended, for up to `limit`: then the command is ended.
     /// [`Port::call`] does the same on a thread of its own.
     pub fn run(&self, call: &Call, cwd: &str, limit: Duration) -> Result<String, String> {
+        // what the user wrote goes on the input, as one line of JSON
+        let json = match call {
+            Call::SaveAgent { save, .. } => Some(save.value().to_string()),
+            Call::Agent {
+                what: AgentOrder::Remember(value),
+                ..
+            } => Some(serde_json::json!({"value": value}).to_string()),
+            _ => None,
+        };
         let (args, input): (Vec<&str>, Option<&str>) = match call {
             Call::Query { what } => (["query"].into_iter().chain(what.split_whitespace()).collect(), None),
             Call::Provider { name, url } if url.is_empty() => (vec!["provider", name], None),
@@ -209,6 +221,24 @@ impl Processes {
             Call::Rename { chat, title } => (vec!["chat", "rename", chat], Some(title)),
             Call::Move { chat } => (vec!["chat", "move", chat], None),
             Call::Delete { chat } => (vec!["chat", "delete", chat], None),
+            Call::SaveAgent { id, .. } => {
+                let mut args = vec!["agent", "save"];
+                args.extend(id.as_deref());
+                (args, json.as_deref())
+            }
+            Call::Agent { id, what } => {
+                let args = match what {
+                    AgentOrder::Delete => vec!["agent", "delete", id],
+                    AgentOrder::Reset => vec!["agent", "reset", id],
+                    AgentOrder::Hide => vec!["agent", "hide", id],
+                    AgentOrder::Show => vec!["agent", "show", id],
+                    AgentOrder::Keep(key) => vec!["agent", "keep", id, key],
+                    AgentOrder::Forget(key) => vec!["agent", "forget", id, key],
+                    AgentOrder::Remember(_) => vec!["agent", "remember", id],
+                };
+                (args, json.as_deref())
+            }
+            Call::Release { chat } => (vec!["chat", "release", chat], None),
         };
         self.run_command(&args, input, cwd, matches!(call, Call::Move { .. }), limit)
     }

@@ -2,6 +2,7 @@
 //! changes the state and gives what is to be done. It starts no program, reads no clock and knows no
 //! screen: the screens read it, and the program that hosts them does what it asks for.
 
+mod agents;
 mod commands;
 mod fields;
 
@@ -10,7 +11,7 @@ use std::collections::BTreeMap;
 use waja_protocol::{ChatItem, KeyState, PermissionMode, ProviderItem, Setup};
 
 use crate::address;
-use crate::chat::{Chat, Slot, Trouble, Work};
+use crate::chat::{Chat, From, Slot, Trouble, Work};
 use crate::event::Way;
 pub use crate::event::{Action, Effect, Event, Page, Step};
 use crate::link;
@@ -87,6 +88,10 @@ pub enum Closed {
     /// It is about to be deleted.
     Deleted,
     Moving,
+    /// Its agent is deleted.
+    AgentGone,
+    /// The files of its agent cannot be used.
+    AgentBroken,
 }
 
 #[derive(Debug, PartialEq)]
@@ -146,6 +151,7 @@ pub struct Shell {
     settles: Option<Step>,
     /// Whether the page of the setup came for something that is missing. It goes again when nothing is.
     leads: bool,
+    lasting: agents::Lasting,
     calls: Calls,
     failed: Failed,
     /// Whether the user was told that nobody knows how `waja` is set.
@@ -186,6 +192,7 @@ impl Shell {
             makes: None,
             settles: None,
             leads: false,
+            lasting: Default::default(),
             calls: Calls::default(),
             failed: Failed::default(),
             complained: false,
@@ -233,7 +240,8 @@ impl Shell {
     /// long as it is in use, or as something is typed for it. With `None` a new one begins.
     pub fn island_chat(&self, now: f64) -> Option<Slot> {
         let chat = self.chat(self.island?)?;
-        let here = chat.trouble != Some(Trouble::OpenElsewhere) && !self.leaves(chat);
+        let shut = self.leaves(chat) || self.agent_closes(chat).is_some();
+        let here = chat.trouble != Some(Trouble::OpenElsewhere) && !shut;
         let stays = chat.in_use(now) || !self.island_draft.trim().is_empty();
         (here && stays).then_some(chat.slot)
     }
@@ -271,8 +279,10 @@ impl Shell {
             Some(Closed::Deleted)
         } else if chat.closes_for(Then::Copy) {
             Some(Closed::ToTerminal)
+        } else if chat.trouble == Some(Trouble::OpenElsewhere) {
+            Some(Closed::Elsewhere)
         } else {
-            (chat.trouble == Some(Trouble::OpenElsewhere)).then_some(Closed::Elsewhere)
+            self.agent_closes(chat)
         }
     }
 
@@ -487,6 +497,7 @@ impl Shell {
             Event::Started => {
                 self.ask(Question::Setup, &mut way);
                 self.ask(Question::Chats, &mut way);
+                self.ask(Question::Agents, &mut way);
             }
             Event::Incoming { slot, what } => self.incoming(slot, what, &mut way),
             Event::Called { call, result } => self.called(call, result, &mut way),
@@ -510,6 +521,7 @@ impl Shell {
         self.settings.apply_mode(&mut way.permissions);
         way.every = self.settings.every;
         self.advance_move(&mut way);
+        self.advance_agents(&mut way);
         let mut asks = vec![];
         let unsure = self.is_unsure();
         for chat in &mut self.chats {
@@ -618,7 +630,7 @@ impl Shell {
                     chat.say_again(id, way);
                 }
             }
-            Action::NewChat { from, cwd } => self.new_chat(from, cwd, way),
+            Action::NewChat { from, cwd } => self.new_chat(from, cwd, None, way),
             Action::NewProjectChat { cwd } => self.new_project_chat(cwd, way),
             Action::Pick { chat } => self.pick(chat, way.now, way),
             Action::Show { slot } => self.look_at(slot, way),
@@ -686,6 +698,12 @@ impl Shell {
             Action::Title { slot, title } => self.title(slot, title, way),
             Action::Move { chat, folder } => self.move_chat(chat, folder),
             Action::Delete { chat } => self.delete(chat, way),
+            Action::LoadAgents => self.ask(Question::Agents, way),
+            Action::LoadAgent { id } => self.load_agent(id, way),
+            Action::SaveAgent { id, save } => self.save_agent(id, save, way),
+            Action::OrderAgent { id, what } => self.order_agent(id, what, way),
+            Action::Release { chat } => self.release(chat, way),
+            Action::NewAgentChat { agent } => self.new_chat(From::Window, None, Some(agent), way),
             Action::Look { slot } => {
                 if let Some(chat) = self.chat_mut(slot) {
                     chat.look(way);
@@ -855,6 +873,7 @@ impl Shell {
         }
         let slot = way.number();
         let mut chat = Chat::saved(slot, id, item.title.clone(), item.cwd.clone(), way.now);
+        chat.agent = item.agent.clone();
         if item.open {
             chat.trouble = Some(Trouble::OpenElsewhere);
         }

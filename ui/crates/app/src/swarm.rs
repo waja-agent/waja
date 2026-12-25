@@ -18,6 +18,9 @@ pub(crate) struct Worker {
     pub parent: Option<u64>,
     pub depth: u64,
     pub role: String,
+    /// The lasting agent that it is.
+    #[cfg_attr(not(test), expect(dead_code, reason = "its face is not drawn yet"))]
+    pub agent: Option<String>,
     pub task: String,
     pub tree: Option<String>,
     pub history: Vec<Past>,
@@ -212,6 +215,7 @@ impl Run {
             };
             let start = Agent {
                 role: Some(member.role.clone()),
+                agent: member.agent.clone(),
                 task: Some(member.task.clone()),
                 ..event("start")
             };
@@ -315,6 +319,7 @@ impl Run {
                 parent: e.parent,
                 depth: e.depth,
                 role,
+                agent: e.agent,
                 task,
                 tree: None,
                 history: Vec::new(),
@@ -415,5 +420,32 @@ impl Run {
         let mut out = Vec::with_capacity(self.workers.len());
         append(&self.workers, None, &mut out);
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use waja_protocol::{Member, StepState};
+
+    use super::Run;
+
+    #[test]
+    fn a_restored_team_knows_which_agent_each_worker_was() {
+        let member = Member {
+            id: 1,
+            parent: None,
+            depth: 1,
+            role: "Ann".into(),
+            agent: Some("x1y2z3".into()),
+            task: "Look".into(),
+            state: StepState::Ok,
+            output: String::new(),
+            worktree: None,
+            began: None,
+            took: None,
+            did: vec![],
+        };
+        let run = Run::kept(None, vec![member], &[7]);
+        assert_eq!(run.workers[0].agent.as_deref(), Some("x1y2z3"));
     }
 }
