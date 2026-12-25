@@ -647,7 +647,7 @@ fn a_rule_that_denies_a_command_of_waja_still_does() {
 }
 
 #[test]
-fn the_agents_folder_is_critical_in_a_home_of_any_name() {
+fn a_command_on_the_agents_folder_is_critical_in_a_home_of_any_name() {
     let t = housed("data/w");
     let app = &t.app;
     let home = app.home().display().to_string();
@@ -718,27 +718,6 @@ fn the_agents_folder_is_critical_in_a_home_of_any_name() {
                 assert_eq!(result.text, REFUSED, "{mode:?} {command}");
                 assert_eq!(reasons(&t), [Reason::Critical], "{mode:?} {command}");
             }
-            for path in [
-                file.as_str(),
-                other.as_str(),
-                "../data/w/agents/a/agent.json",
-                "link/agents/a/agent.json",
-                "~/../data/w/agents/a/agent.json",
-            ] {
-                for (tool, args) in [
-                    ("write", json!({"path":path,"content":"x"})),
-                    ("edit", json!({"path":path,"old_text":"a","new_text":"b"})),
-                    (
-                        "patch",
-                        json!({"patch":format!("*** Begin Patch\n*** Add File: {path}\n+x\n*** End Patch")}),
-                    ),
-                    ("read", json!({"path":path})),
-                ] {
-                    let result = invoke(app, tool, args).await;
-                    assert_eq!(result.text, REFUSED, "{mode:?} {tool} {path}");
-                    assert_eq!(reasons(&t), [Reason::Critical], "{mode:?} {tool} {path}");
-                }
-            }
             // what lies beside it is judged as before
             let result = call(app, json!({"command":"mkdir -p beside"})).await.unwrap();
             assert_eq!(result.ok, Some(true), "{}", result.text);
@@ -753,25 +732,99 @@ fn the_agents_folder_is_critical_in_a_home_of_any_name() {
     assert_eq!(reasons(&t), [Reason::Critical]);
     assert!(!Path::new(&file).exists());
 
-    // the user may allow it, each time anew
-    fs::write(app.home().join("agents/a/AGENT.md"), "a word\n").unwrap();
-    answers(&t, &[Allow::Once]);
-    let found = run(invoke(
-        app,
-        "grep",
-        json!({"path":format!("{home}/agents"),"pattern":"word"}),
-    ));
-    assert!(found.text.contains("AGENT.md:1:a word"), "{}", found.text);
-    assert_eq!(reasons(&t), [Reason::Critical]);
-    answers(&t, &[Allow::Turn, Allow::No]);
-    run(async {
-        invoke(app, "write", json!({"path":file,"content":"x"})).await;
-        assert_eq!(fs::read_to_string(&file).unwrap(), "x");
-        let again = invoke(app, "write", json!({"path":file,"content":"y"})).await;
-        assert_eq!(again.text, REFUSED);
-    });
-    assert_eq!(fs::read_to_string(&file).unwrap(), "x");
     chat::end(app).unwrap();
+}
+
+/// Not even with a question, which is what a command gets: the user could only allow what then fails.
+#[test]
+fn the_file_tools_refuse_a_home_of_any_name_and_nobody_is_asked() {
+    type Host = fn(&App);
+    let hosts: [(&str, Host); 9] = [
+        ("auto", |app| gate::configure(app, policy(PermissionMode::Auto))),
+        ("bypass", |app| gate::configure(app, policy(PermissionMode::Bypass))),
+        ("edits", |app| gate::configure(app, policy(PermissionMode::AcceptEdits))),
+        ("manual", |app| gate::configure(app, policy(PermissionMode::Manual))),
+        ("plan", |app| gate::configure(app, policy(PermissionMode::Plan))),
+        ("silent", |app| gate::configure(app, policy(PermissionMode::DontAsk))),
+        ("every", |app| {
+            let every = Permissions {
+                always_ask: true,
+                ..Default::default()
+            };
+            gate::configure(app, every);
+        }),
+        ("changes", |app| gate::set(app, Some(Approve::Changes))),
+        ("all", |app| gate::set(app, Some(Approve::All))),
+    ];
+    for home in ["home/.waja", "data/w", "work/data/w"] {
+        let t = housed(home);
+        let app = &t.app;
+        let folder = app.home().join("agents/a");
+        let file = folder.join("agent.json");
+        fs::write(&file, "a word\n").unwrap();
+        symlink(app.home(), app.cwd().join("link")).unwrap();
+        symlink(folder.join("new.json"), app.cwd().join("dangling")).unwrap();
+        let below = |root: &str| {
+            let root = PathBuf::from(root);
+            let agent = root.join("agents/a");
+            [agent.join("agent.json"), agent.join("new.json"), agent]
+        };
+        let mut ways = vec![below(app.home().to_str().unwrap()), below("link")];
+        ways.push(below(&format!("../{home}")));
+        ways.push(below(&format!("~/../{home}")));
+        ways.push(below(&format!("nowhere/../../{home}")));
+        // macOS has a second path to every file of the user
+        let other = format!("/System/Volumes/Data{}", app.home().display());
+        if Path::new(&other).exists() {
+            ways.push(below(&other));
+        }
+        ways.push(["dangling".into(), "dangling".into(), "link/agents".into()]);
+        for (mode, host) in hosts {
+            host(app);
+            for [old, new, folder] in &ways {
+                let patch = format!("*** Begin Patch\n*** Add File: {}\n+x\n*** End Patch", new.display());
+                let beside = patch.replacen("*** Add", "*** Add File: beside\n+x\n*** Add", 1);
+                for (tool, args) in [
+                    ("read", json!({"path":old})),
+                    ("write", json!({"path":new,"content":"x"})),
+                    ("write", json!({"path":old,"content":"x"})),
+                    ("write", json!({"path":old,"operation":"delete"})),
+                    ("edit", json!({"path":old,"old_text":"word","new_text":"x"})),
+                    ("patch", json!({"patch":patch})),
+                    ("patch", json!({"patch":beside})),
+                    ("glob", json!({"path":folder,"pattern":"**/*"})),
+                    ("grep", json!({"path":folder,"pattern":"word"})),
+                ] {
+                    let case = format!("{home} {mode} {tool} {args}");
+                    let result = run(invoke(app, tool, args));
+                    let text = "Expected a regular, unprotected file inside the workspace";
+                    assert_eq!(result.text, text, "{case}");
+                    assert_eq!(reasons(&t), [], "{case}");
+                }
+            }
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "a word\n");
+        assert!(!folder.join("new.json").exists() && !made(&t, "beside"));
+
+        // Full access works there as before, and what it wrote is not taken back in another mode
+        let everything = Permissions {
+            allow_all_commands: true,
+            ..Default::default()
+        };
+        gate::configure(app, everything);
+        let new = folder.join("new.json");
+        let written = run(invoke(app, "write", json!({"path":new,"content":"x"})));
+        assert_eq!(fs::read_to_string(&new).unwrap(), "x", "{}", written.text);
+        let id = written.text.rsplit("Snapshot ").next().unwrap().trim().to_string();
+        for (mode, host) in hosts {
+            host(app);
+            let result = run(invoke(app, "revert", json!({"id":id})));
+            assert!(result.text.contains("inside the workspace"), "{mode}: {}", result.text);
+            assert_eq!(reasons(&t), [], "{mode}");
+        }
+        assert!(new.exists());
+        chat::end(app).unwrap();
+    }
 }
 
 /// The home may lie in the working folder, where edits of an agent run at once.
@@ -794,8 +847,6 @@ fn a_home_in_the_project_is_no_part_of_it() {
                     call(app, json!({"command":command})).await.unwrap();
                     assert_eq!(reasons(&t), [Reason::Critical], "{mode:?} {command}");
                 }
-                invoke(app, "write", json!({"path":file,"content":"x"})).await;
-                assert_eq!(reasons(&t), [Reason::Critical], "{mode:?}");
                 invoke(app, "write", json!({"path":"note.txt","content":"x"})).await;
                 assert_eq!(reasons(&t), [], "{mode:?}");
             });
@@ -842,8 +893,9 @@ fn a_worker_in_its_copy_below_the_home_still_edits() {
                 call(app, json!({"command":command})).await.unwrap();
                 assert_eq!(reasons(&t), [Reason::Critical], "{home} {command}");
             }
-            invoke(app, "write", json!({"path":"../../agents/a/agent.json","content":"x"})).await;
-            assert_eq!(reasons(&t), [Reason::Critical], "{home}");
+            let refused = invoke(app, "write", json!({"path":"../../agents/a/agent.json","content":"x"})).await;
+            assert!(refused.text.contains("inside the workspace"), "{}", refused.text);
+            assert_eq!(reasons(&t), [], "{home}");
         });
         assert!(!app.home().join("agents/a/agent.json").exists());
         chat::end(app).unwrap();

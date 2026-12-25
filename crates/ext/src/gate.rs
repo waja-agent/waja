@@ -612,11 +612,15 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         .is_some_and(|p| p.mode == PermissionMode::Auto && !p.always_ask)
         && !required;
     let native = tool != "terminal" && tools::native(app, tool)?;
+    if native {
+        // the file tools do not work in the home of Waja, so nobody is asked for it
+        tools::refuse_own(app, tool, args, |name| own.reached(&app.cwd(), name))?;
+    }
     let outside = match &permissions {
         Some(_) if native => tools::outside(app, tool, args)?,
         _ => Vec::new(),
     };
-    let beyond = permissions.as_ref().and_then(|p| shell::beyond(p, &outside, &own));
+    let beyond = permissions.as_ref().and_then(|p| shell::beyond(p, &outside));
     let let_through = || state.outside.borrow_mut().extend(outside.iter().cloned());
     let assessment = if native {
         match tool.as_str() {

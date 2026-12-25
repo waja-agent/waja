@@ -62,18 +62,13 @@ pub(super) fn resolve(path: &Path) -> Option<PathBuf> {
 }
 
 /// Why a file tool has to ask for these files outside the project, by the one that weighs most. `None`
-/// when they all are in the further working folders. What lies in the home of Waja is never one of those.
-pub(super) fn beyond(p: &Permissions, paths: &[PathBuf], own: &own::Own) -> Option<Reason> {
+/// when they all are in the further working folders.
+pub(super) fn beyond(p: &Permissions, paths: &[PathBuf]) -> Option<Reason> {
     let roots = p.directories.iter().map(Path::new).filter(|dir| dir.is_absolute());
     let roots: Vec<_> = roots.filter_map(|dir| dir.canonicalize().ok()).collect();
-    let reasons = paths.iter().filter_map(|path| {
-        let found = path_check(&roots, Path::new("/"), &path.to_string_lossy());
-        match found {
-            Some(Reason::Secret) => found,
-            _ if own.holds(path) => Some(Reason::Critical),
-            _ => found,
-        }
-    });
+    let reasons = paths
+        .iter()
+        .filter_map(|path| path_check(&roots, Path::new("/"), &path.to_string_lossy()));
     reasons.max_by_key(|reason| match reason {
         Reason::Secret => 3,
         Reason::Critical => 2,

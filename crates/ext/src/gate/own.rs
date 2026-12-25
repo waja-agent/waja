@@ -1,6 +1,7 @@
 //! What is Waja's own: the commands that change what it does, and its home with the agents, the settings
 //! and the chats. An agent could give itself more rights there, or set work for another chat, so no mode,
-//! rule or grant lets a call through unasked. Only Full access that covers everything does.
+//! rule or grant lets a command through unasked, and the file tools refuse it. Only Full access that covers
+//! everything does neither.
 //!
 //! It sees what a text shows and where the names in it lead by now, as the rest of the gate. A name that
 //! the shell puts together, or a program that opens the file by itself, is not seen.
@@ -104,7 +105,7 @@ impl<'a> Own<'a> {
     }
 
     /// Whether a path without links is the home or lies in it.
-    pub fn holds(&self, path: &Path) -> bool {
+    fn holds(&self, path: &Path) -> bool {
         let below = |folder: &Path| path.starts_with(folder);
         !self.copy.as_deref().is_some_and(below)
             && (below(&self.home) || self.id.is_some() && path.ancestors().any(|at| identity(at) == self.id))
@@ -186,8 +187,14 @@ impl<'a> Own<'a> {
         if word.len() > LONGEST || !path && folder.join(word).symlink_metadata().is_err() {
             return false;
         }
-        let path = self.place(folder, word).and_then(|path| real(&path, TURNS));
-        path.is_some_and(|path| self.holds(&path))
+        self.reached(folder, Path::new(word))
+    }
+
+    /// Whether a path that is named in `folder` leads into the home.
+    pub fn reached(&self, folder: &Path, name: &Path) -> bool {
+        let path = self.place(folder, &name.to_string_lossy());
+        path.and_then(|path| real(&path, TURNS))
+            .is_some_and(|path| self.holds(&path))
     }
 
     /// What a word stands for as a path. `None` when nobody can tell.

@@ -63,11 +63,10 @@ fn place(app: &App, name: &Path) -> Option<PathBuf> {
     gate::real(&named).filter(|path| !path.components().any(|part| part == Component::ParentDir))
 }
 
-/// The files outside the workspace that a call is about, where they are really. Those of Waja's own home
-/// count as outside wherever the workspace is.
-pub(crate) fn outside(app: &App, tool: &str, args: &Settings) -> Result<Vec<PathBuf>> {
+/// The files that a call is about, as it names them.
+fn names(app: &App, tool: &str, args: &Settings) -> Vec<PathBuf> {
     let text = |key: &str| args.get(key).and_then(Value::as_str);
-    let names: Vec<PathBuf> = match tool {
+    match tool {
         "read" | "write" | "edit" | "glob" | "grep" => text("path").map(PathBuf::from).into_iter().collect(),
         "patch" => {
             let headers = text("patch").unwrap_or_default().lines();
@@ -76,14 +75,30 @@ pub(crate) fn outside(app: &App, tool: &str, args: &Settings) -> Result<Vec<Path
         }
         "revert" => snapshot::names(app, args),
         _ => vec![],
-    };
+    }
+}
+
+/// Refuses a call about a file that is Waja's `own`, as the tool itself would, before anybody is asked for it.
+pub(crate) fn refuse_own(app: &App, tool: &str, args: &Settings, own: impl Fn(&Path) -> bool) -> Result<()> {
+    match names(app, tool, args).iter().any(|name| own(name)) {
+        true => Err(invalid()),
+        false => Ok(()),
+    }
+}
+
+/// The files outside the workspace that a call is about, where they are really. Those of Waja's own home
+/// are left out, as nobody is asked for them.
+pub(crate) fn outside(app: &App, tool: &str, args: &Settings) -> Result<Vec<PathBuf>> {
+    let names = names(app, tool, args);
     if names.is_empty() {
         return Ok(vec![]);
     }
     let root = app.cwd().canonicalize()?;
-    let own = own(app, &root);
+    let home = app.home().canonicalize().unwrap_or_else(|_| app.home().to_owned());
     let places = names.iter().filter_map(|name| place(app, name));
-    Ok(places.filter(|path| !path.starts_with(&root) || own(path)).collect())
+    Ok(places
+        .filter(|path| !path.starts_with(&root) && !path.starts_with(&home))
+        .collect())
 }
 
 /// A file of the workspace that is neither hidden nor protected, and that no link leads to.
@@ -132,8 +147,7 @@ pub(crate) fn home(app: &App, root: &Path) -> (PathBuf, Option<PathBuf>) {
     (home, copy)
 }
 
-/// Whether a path is one of Waja's own home, where a file tool of a chat in `root` works on nothing but
-/// what the user allowed for that call.
+/// Whether a path is one of Waja's own home, where no file tool of a chat in `root` works.
 fn own(app: &App, root: &Path) -> impl Fn(&Path) -> bool {
     let (home, copy) = home(app, root);
     move |path| path.starts_with(&home) && !copy.as_ref().is_some_and(|copy| path.starts_with(copy))
@@ -453,7 +467,6 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
     let query = if grep { Some(regex(pattern)?) } else { None };
     let cancel = kernel::cancel(app);
     let own = own(app, &root);
-    let allowed = own(&base); // the user let the call through to that very folder
     let mut dirs = vec![base.clone()];
     let mut output = Vec::new();
     let mut visited = 0;
@@ -491,7 +504,7 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
                 && !matches!(name, ".ssh" | ".gnupg" | ".aws" | ".config" | ".cache" | ".env")
                 && !name.starts_with(".env.")
                 && entry.file_type().is_ok_and(|t| t.is_file());
-            if protected(name) && !visible_dot || !allowed && own(&path) {
+            if protected(name) && !visible_dot || own(&path) {
                 continue;
             }
             let Ok(kind) = entry.file_type() else { continue };
