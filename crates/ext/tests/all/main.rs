@@ -1,4 +1,5 @@
 mod agent;
+mod agents;
 mod chat;
 mod commands;
 mod context;

@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "name": "นักวิจัย",
+  "job": "รวบรวมข้อมูล เปรียบเทียบหลักฐาน และระบุที่มา",
+  "look": {
+    "face": "bear",
+    "color": "violet"
+  },
+  "model": {
+    "id": "",
+    "effort": ""
+  },
+  "approve": "",
+  "files": "edit",
+  "skills": null,
+  "apps": {},
+  "memory": true,
+  "steps": null
+}

@@ -91,6 +91,54 @@ pub const FILES: &[(&str, &str)] = &[
         "prompts/compaction.md",
         include_str!("../../../assets/prompts/compaction.md"),
     ),
+    (
+        "agents/analyst/agent.json",
+        include_str!("../../../assets/agents/analyst/agent.json"),
+    ),
+    (
+        "agents/analyst/AGENT.md",
+        include_str!("../../../assets/agents/analyst/AGENT.md"),
+    ),
+    (
+        "agents/lead/agent.json",
+        include_str!("../../../assets/agents/lead/agent.json"),
+    ),
+    (
+        "agents/lead/AGENT.md",
+        include_str!("../../../assets/agents/lead/AGENT.md"),
+    ),
+    (
+        "agents/reviewer/agent.json",
+        include_str!("../../../assets/agents/reviewer/agent.json"),
+    ),
+    (
+        "agents/reviewer/AGENT.md",
+        include_str!("../../../assets/agents/reviewer/AGENT.md"),
+    ),
+    (
+        "agents/developer/agent.json",
+        include_str!("../../../assets/agents/developer/agent.json"),
+    ),
+    (
+        "agents/developer/AGENT.md",
+        include_str!("../../../assets/agents/developer/AGENT.md"),
+    ),
+    (
+        "agents/researcher/agent.json",
+        include_str!("../../../assets/agents/researcher/agent.json"),
+    ),
+    (
+        "agents/researcher/AGENT.md",
+        include_str!("../../../assets/agents/researcher/AGENT.md"),
+    ),
+    (
+        "agents/designer/agent.json",
+        include_str!("../../../assets/agents/designer/agent.json"),
+    ),
+    (
+        "agents/designer/AGENT.md",
+        include_str!("../../../assets/agents/designer/AGENT.md"),
+    ),
 ];
 
 /// Makes the installation folder if it is missing and returns it. Nothing is written when it

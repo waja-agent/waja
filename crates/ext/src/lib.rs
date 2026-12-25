@@ -1,6 +1,7 @@
 //! The bundled extensions of Waja, one module per file of a0lite's `extensions/`.
 
 pub mod agent;
+pub mod agents;
 pub mod background;
 pub mod chat;
 pub mod commands;

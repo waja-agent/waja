@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "name": "ผู้ตรวจสอบ",
+  "job": "ตรวจความถูกต้อง ความเสี่ยง และกรณีพิเศษ",
+  "look": {
+    "face": "fox",
+    "color": "slate"
+  },
+  "model": {
+    "id": "",
+    "effort": ""
+  },
+  "approve": "",
+  "files": "edit",
+  "skills": null,
+  "apps": {},
+  "memory": true,
+  "steps": null
+}

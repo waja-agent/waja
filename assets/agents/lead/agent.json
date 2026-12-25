@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "name": "หัวหน้าทีม",
+  "job": "วางลำดับงาน แบ่งหน้าที่ และสรุปผล",
+  "look": {
+    "face": "rabbit",
+    "color": "blue"
+  },
+  "model": {
+    "id": "",
+    "effort": ""
+  },
+  "approve": "",
+  "files": "edit",
+  "skills": null,
+  "apps": {},
+  "memory": true,
+  "steps": null
+}

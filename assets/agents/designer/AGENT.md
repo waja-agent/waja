@@ -1,0 +1,1 @@
+Design the interaction and visual layout, including edge cases.

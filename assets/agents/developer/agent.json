@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "name": "นักพัฒนา",
+  "job": "เขียนโค้ด แก้บั๊ก และทดสอบการทำงาน",
+  "look": {
+    "face": "cat",
+    "color": "sky"
+  },
+  "model": {
+    "id": "",
+    "effort": ""
+  },
+  "approve": "",
+  "files": "edit",
+  "skills": null,
+  "apps": {},
+  "memory": true,
+  "steps": null
+}

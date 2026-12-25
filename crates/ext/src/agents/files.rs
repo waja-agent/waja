@@ -1,0 +1,378 @@
+//! The files of the agents: `<home>/agents/<id>/agent.json` and `AGENT.md`. The agents of Waja
+//! are in the program; a file of the user with the same name stands in front of that one file.
+
+use std::collections::BTreeSet;
+use std::fs::{self, Metadata};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use waja_core::{App, assets, paths};
+use waja_protocol::{AgentSave, AgentSettings};
+use waja_util::fs::{create_private_dir, write_atomic};
+use waja_util::hash::sha256_hex;
+use waja_util::id::{random_hex, random_id};
+use waja_util::{Error, Result};
+
+/// The agents that come with Waja. Teams saved before there were agents name a role by its place
+/// in this order.
+pub const BUILTIN: [&str; 6] = ["analyst", "lead", "reviewer", "developer", "researcher", "designer"];
+
+const SETTINGS: &str = "agent.json";
+const INSTRUCTIONS: &str = "AGENT.md";
+const SETTINGS_KB: usize = 64;
+const INSTRUCTIONS_KB: usize = 32;
+
+/// Where the files of an agent come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    Own,
+    Builtin,
+    /// One of Waja with a file of the user in front.
+    Edited,
+}
+
+#[derive(Clone, Debug)]
+pub struct Agent {
+    pub id: String,
+    pub settings: AgentSettings,
+    pub instructions: String,
+    pub origin: Origin,
+    /// Of both files as they are in effect. The memory is left out: the agent writes it while a
+    /// form is open.
+    pub hash: String,
+}
+
+/// The files in effect, as they are: what they hold may not be usable.
+struct Raw {
+    settings: Option<Vec<u8>>,
+    instructions: Option<Vec<u8>>,
+    origin: Origin,
+}
+
+impl Raw {
+    fn hash(&self) -> String {
+        let mut all = Vec::new();
+        for part in [&self.settings, &self.instructions] {
+            let part = part.as_deref().unwrap_or_default();
+            all.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            all.extend_from_slice(part);
+        }
+        sha256_hex(&all)
+    }
+
+    /// Whether a later Waja wrote the settings.
+    fn newer(&self) -> bool {
+        let value = self
+            .settings
+            .as_deref()
+            .and_then(|text| serde_json::from_slice(text).ok());
+        value.is_some_and(|value: Value| newer(&value))
+    }
+}
+
+fn newer(value: &Value) -> bool {
+    value["v"].as_f64().is_some_and(|v| v > 1.0)
+}
+
+fn builtin(id: &str) -> bool {
+    BUILTIN.contains(&id)
+}
+
+fn broken(why: impl Into<String>) -> Error {
+    Error::Runtime(why.into())
+}
+
+fn unknown(id: &str) -> Error {
+    Error::Lookup(format!("Unknown agent: {id}"))
+}
+
+/// `[a-z][a-z0-9-]{1,31}`
+pub fn valid_id(id: &str) -> bool {
+    (2..=32).contains(&id.len())
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn root(app: &App) -> PathBuf {
+    app.home().join("agents")
+}
+
+/// The folder of the user's files of an agent, there or not.
+pub fn folder(app: &App, id: &str) -> Result<PathBuf> {
+    if !valid_id(id) {
+        return Err(unknown(id));
+    }
+    Ok(root(app).join(id))
+}
+
+/// What is at `path` itself, without following a symlink.
+fn there(path: &Path) -> Result<Option<Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// A file of the user; a symlink could lead anywhere.
+fn own(path: &Path) -> Result<Option<Vec<u8>>> {
+    let Some(found) = there(path)? else { return Ok(None) };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if found.is_symlink() {
+        return Err(broken(format!("{name} is a symlink")));
+    }
+    if !found.is_file() {
+        return Err(broken(format!("{name} is not a file")));
+    }
+    Ok(Some(fs::read(path)?))
+}
+
+fn check_root(app: &App) -> Result<()> {
+    if root(app).is_symlink() {
+        return Err(broken("the folder of the agents is a symlink"));
+    }
+    Ok(())
+}
+
+fn raw(app: &App, id: &str) -> Result<Raw> {
+    let folder = folder(app, id)?;
+    check_root(app)?;
+    let found = there(&folder)?;
+    if let Some(found) = &found {
+        if found.is_symlink() {
+            return Err(broken("the folder is a symlink"));
+        }
+        if !found.is_dir() {
+            return Err(broken("the folder is not a folder"));
+        }
+    } else if !builtin(id) {
+        return Err(unknown(id));
+    }
+    let mut settings = own(&folder.join(SETTINGS))?;
+    let mut instructions = own(&folder.join(INSTRUCTIONS))?;
+    let mut origin = Origin::Own;
+    if builtin(id) {
+        origin = if settings.is_some() || instructions.is_some() {
+            Origin::Edited
+        } else {
+            Origin::Builtin
+        };
+        let shipped = |file: &str| {
+            let path = format!("agents/{id}/{file}");
+            let found = assets::FILES.iter().find(|(asset, _)| *asset == path);
+            found.map(|(_, text)| text.as_bytes().to_vec())
+        };
+        settings = settings.or_else(|| shipped(SETTINGS));
+        instructions = instructions.or_else(|| shipped(INSTRUCTIONS));
+    }
+    Ok(Raw {
+        settings,
+        instructions,
+        origin,
+    })
+}
+
+fn size(name: &str, bytes: &[u8], kb: usize) -> Result<()> {
+    if bytes.len() > kb * 1024 {
+        return Err(broken(format!("{name} is larger than {kb} KB")));
+    }
+    Ok(())
+}
+
+fn parse(id: &str, raw: Raw) -> Result<Agent> {
+    let hash = raw.hash();
+    let settings = raw.settings.ok_or_else(|| broken(format!("{SETTINGS} is missing")))?;
+    size(SETTINGS, &settings, SETTINGS_KB)?;
+    let value = serde_json::from_slice(&settings).map_err(|e| broken(format!("{SETTINGS}: {e}")))?;
+    let settings = AgentSettings::checked(&value).map_err(|wrong| broken(format!("{SETTINGS}: {wrong}")))?;
+    let instructions = raw.instructions.unwrap_or_default();
+    size(INSTRUCTIONS, &instructions, INSTRUCTIONS_KB)?;
+    let instructions = String::from_utf8(instructions).map_err(|_| broken(format!("{INSTRUCTIONS} is not UTF-8")))?;
+    Ok(Agent {
+        id: id.into(),
+        settings,
+        instructions,
+        origin: raw.origin,
+        hash,
+    })
+}
+
+/// One that is not there is `Error::Lookup`; one that cannot be used is `Error::Runtime` with why.
+pub fn load(app: &App, id: &str) -> Result<Agent> {
+    raw(app, id)
+        .and_then(|raw| parse(id, raw))
+        .map_err(|error| match error {
+            Error::Io(error) => broken(error.to_string()),
+            other => other,
+        })
+}
+
+/// The hash of what is on disk, of files that cannot be used too.
+pub fn hash(app: &App, id: &str) -> Result<String> {
+    Ok(raw(app, id)?.hash())
+}
+
+/// The agents of Waja in their order, then those of the user by name (a broken one by its id).
+/// The hidden ones are among them.
+pub fn all(app: &App) -> Vec<(String, Result<Agent>)> {
+    let one = |id: String| {
+        let agent = load(app, &id);
+        (id, agent)
+    };
+    let mut all: Vec<_> = BUILTIN.iter().map(|id| one((*id).to_string())).collect();
+    let entries = fs::read_dir(root(app)).into_iter().flatten().flatten();
+    let mut own: Vec<_> = entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir() || kind.is_symlink()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|id| valid_id(id) && !builtin(id))
+        .map(one)
+        .collect();
+    own.sort_by_cached_key(|(id, agent)| {
+        let name = agent.as_ref().map_or(id, |agent| &agent.settings.name);
+        (name.to_lowercase(), id.clone())
+    });
+    all.append(&mut own);
+    all
+}
+
+fn hidden_file(app: &App) -> PathBuf {
+    root(app).join("hidden.json")
+}
+
+/// The ids of the agents the user does not want to see.
+pub fn hidden(app: &App) -> Result<BTreeSet<String>> {
+    check_root(app)?;
+    let Some(text) = own(&hidden_file(app))? else {
+        return Ok(BTreeSet::new());
+    };
+    let value: Value = serde_json::from_slice(&text).map_err(|e| broken(format!("hidden.json: {e}")))?;
+    if newer(&value) {
+        return Err(broken("hidden.json was written by a newer Waja"));
+    }
+    let ids = value["ids"].as_array().filter(|_| value["v"] == 1);
+    ids.and_then(|ids| ids.iter().map(|id| id.as_str().map(str::to_string)).collect())
+        .ok_or_else(|| broken("hidden.json cannot be used"))
+}
+
+/// Makes a folder that only the user can look into, unless it is there.
+fn private(folder: &Path) -> Result<()> {
+    if folder.is_dir() {
+        return Ok(());
+    }
+    create_private_dir(folder)
+}
+
+pub fn set_hidden(app: &App, id: &str, hidden: bool) -> Result<()> {
+    let _lock = paths::locked(app)?;
+    if !builtin(id) && there(&folder(app, id)?)?.is_none() {
+        return Err(unknown(id));
+    }
+    let mut ids = self::hidden(app)?;
+    if hidden {
+        ids.insert(id.into());
+    } else {
+        ids.remove(id);
+    }
+    private(&root(app))?;
+    write_atomic(&hidden_file(app), json!({"v": 1, "ids": ids}).to_string().as_bytes())
+}
+
+/// An id of six, with a digit so that it reads as no word, that no agent has.
+fn fresh(app: &App) -> Result<String> {
+    loop {
+        let id = random_id(6);
+        let digit = id.bytes().any(|b| b.is_ascii_digit());
+        if digit && valid_id(&id) && there(&folder(app, &id)?)?.is_none() {
+            return Ok(id);
+        }
+    }
+}
+
+/// Writes a form: a new agent without `id`, else a change of the one that was read as `save.hash`.
+pub fn save(app: &App, id: Option<&str>, save: &AgentSave) -> Result<Agent> {
+    // the fields are public: a value made by hand may be past the limits
+    let settings = AgentSettings::checked(&save.settings.value()).map_err(|wrong| broken(wrong.to_string()))?;
+    let text = serde_json::to_string_pretty(&settings.value())?;
+    size(SETTINGS, text.as_bytes(), SETTINGS_KB)?;
+    if save.instructions.len() > INSTRUCTIONS_KB * 1024 {
+        return Err(broken(format!("instructions: is larger than {INSTRUCTIONS_KB} KB")));
+    }
+    let _lock = paths::locked(app)?;
+    let id = match id {
+        Some(id) => {
+            let present = raw(app, id)?;
+            if present.newer() {
+                return Err(broken("The agent was written by a newer Waja and is not written over"));
+            }
+            if save.hash.as_deref() != Some(present.hash().as_str()) {
+                return Err(broken("The agent was changed since it was read; read it again"));
+            }
+            id.to_string()
+        }
+        None => {
+            check_root(app)?;
+            fresh(app)?
+        }
+    };
+    let name = settings.name.to_lowercase();
+    let taken = |(other, agent): &(String, Result<Agent>)| {
+        *other != id && agent.as_ref().is_ok_and(|a| a.settings.name.to_lowercase() == name)
+    };
+    if all(app).iter().any(taken) {
+        return Err(broken("name: another agent has this name"));
+    }
+    let folder = folder(app, &id)?;
+    private(&root(app))?;
+    private(&folder)?;
+    write_atomic(&folder.join(INSTRUCTIONS), save.instructions.as_bytes())?;
+    write_atomic(&folder.join(SETTINGS), text.as_bytes())?;
+    load(app, &id)
+}
+
+/// Gives an agent of Waja its files of the program back. Its memory stays.
+pub fn reset(app: &App, id: &str) -> Result<()> {
+    if !builtin(id) {
+        return Err(broken("Only an agent that comes with Waja can be reset"));
+    }
+    let _lock = paths::locked(app)?;
+    check_root(app)?;
+    let folder = folder(app, id)?;
+    if folder.is_symlink() {
+        // the files behind it are not ours to delete
+        return Err(broken("the folder is a symlink"));
+    }
+    for file in [SETTINGS, INSTRUCTIONS] {
+        let path = folder.join(file);
+        if there(&path)?.is_some() {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes an agent of the user with all its folder holds.
+pub fn remove(app: &App, id: &str) -> Result<()> {
+    if builtin(id) {
+        return Err(broken(
+            "An agent that comes with Waja cannot be deleted; hide it instead",
+        ));
+    }
+    let _lock = paths::locked(app)?;
+    check_root(app)?;
+    let folder = folder(app, id)?;
+    let Some(found) = there(&folder)? else {
+        return Err(unknown(id));
+    };
+    // moved aside first, so that a delete that stops half way leaves no half of an agent
+    let gone = root(app).join(format!(".gone-{}", random_hex(8)));
+    fs::rename(&folder, &gone)?;
+    if found.is_dir() {
+        fs::remove_dir_all(gone)?;
+    } else {
+        fs::remove_file(gone)?;
+    }
+    Ok(())
+}
