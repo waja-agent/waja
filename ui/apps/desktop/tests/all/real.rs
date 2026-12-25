@@ -10,14 +10,16 @@ use std::time::{Duration, Instant};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 use serde_json::{Value, json};
 use waja_app::chat::{Chat, From, Item, Sent, Slot, Work};
-use waja_app::port::{Call, Incoming, Link, Open, Port, Secret};
+use waja_app::port::{AgentOrder, Call, Incoming, Link, Open, Port, Secret};
 use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell, Step};
 use waja_app::views::window::{self, Host};
 use waja_app::{Screen, words};
 use waja_desktop::desk::Desk;
 use waja_desktop::path::children;
 use waja_desktop::process::{Processes, check};
-use waja_protocol::{Allow, FromWaja, KeyState, Query, Reason, StepState, ToWaja, decode_query};
+use waja_protocol::{
+    AgentSave, AgentSettings, Allow, FromWaja, KeyState, Query, Reason, StepState, ToWaja, decode_query,
+};
 
 use crate::{Folder, Heard, LIMIT, ear, waja};
 
@@ -78,8 +80,7 @@ impl Machine {
     }
 
     fn open(&self, chat: Option<&str>, every: bool) -> (Box<dyn Link>, Heard) {
-        let (sink, heard) = ear();
-        let open = Open {
+        self.open_with(Open {
             agent: None,
             chat: chat.map(str::to_string),
             cwd: self.work(),
@@ -88,7 +89,26 @@ impl Machine {
                 mode: waja_protocol::PermissionMode::Manual,
                 ..Default::default()
             },
-        };
+        })
+    }
+
+    /// With Full access, so that nothing but the agent keeps a call from running.
+    fn open_freely(&self, chat: Option<&str>, agent: Option<&str>) -> (Box<dyn Link>, Heard) {
+        self.open_with(Open {
+            agent: agent.map(str::to_string),
+            chat: chat.map(str::to_string),
+            cwd: self.work(),
+            every: false,
+            permissions: waja_protocol::Permissions {
+                mode: waja_protocol::PermissionMode::Bypass,
+                allow_all_commands: true,
+                ..Default::default()
+            },
+        })
+    }
+
+    fn open_with(&self, open: Open) -> (Box<dyn Link>, Heard) {
+        let (sink, heard) = ear();
         (self.waja.open(open, sink).expect("waja starts"), heard)
     }
 }
@@ -269,6 +289,106 @@ fn the_real_waja_takes_every_call() {
     assert_eq!(machine.query("chats"), Query::Chats(vec![]));
     let error = machine.run(Call::Delete { chat: id.clone() }).expect_err("it is gone");
     assert_eq!(error, format!("No chat with the id '{id}'"));
+}
+
+/// Says this in the chat, and gives all that comes until the turn has ended.
+fn says(link: &dyn Link, heard: &Heard, text: &str) -> Vec<FromWaja> {
+    link.send(&ToWaja::Message {
+        compose: Default::default(),
+        id: 1_000_000,
+        text: text.into(),
+        hints: vec![],
+    });
+    let mut all = vec![];
+    while !matches!(all.last(), Some(FromWaja::Done {} | FromWaja::Error { .. })) {
+        all.push(heard.message());
+    }
+    all
+}
+
+/// The agent is made with the form of the app, and the model tries every way to change something.
+#[test]
+fn an_agent_made_in_the_app_is_held_to_its_rights() {
+    let machine = Machine::new();
+    let patch = "*** Begin Patch\n*** Add File: patched\n+x\n*** End Patch";
+    let ways = [
+        ("write", json!({"path": "written", "content": "x"})),
+        ("patch", json!({"patch": patch})),
+        ("terminal", json!({"command": "touch touched"})),
+        (
+            "execute",
+            json!({"steps": [{"as": "a", "tool": "write", "args": {"path": "executed", "content": "x"}}]}),
+        ),
+    ];
+    let files = ["written", "patched", "touched", "executed"].map(|name| Path::new(&machine.work()).join(name));
+    let calls = ways.iter().enumerate().map(|(index, (name, args))| {
+        json!({"index": index, "id": format!("c{index}"), "type": "function",
+            "function": {"name": name, "arguments": args.to_string()}})
+    });
+    let calls = stream(json!({"tool_calls": calls.collect::<Vec<_>>()}), "tool_calls");
+    let finished = stream(json!({"role": "assistant", "content": "finished"}), "stop");
+    machine.choose(&model(vec![calls.clone(), finished.clone(), calls, finished]));
+    let steps = |said: &[FromWaja]| -> Vec<(StepState, String)> {
+        let ended = said.iter().filter_map(|line| match line {
+            FromWaja::Step(step) if step.state != StepState::Running => Some(step),
+            _ => None,
+        });
+        ended
+            .map(|step| (step.state, step.output.clone().unwrap_or_default()))
+            .collect()
+    };
+
+    // Waja itself does all of it, so it is the agent that keeps it from being done
+    let (link, heard) = machine.open_freely(None, None);
+    session(&heard);
+    let said = says(&*link, &heard, "ทำไฟล์");
+    for file in &files {
+        std::fs::remove_file(file).unwrap_or_else(|e| panic!("{}: {e}: {said:?}", file.display()));
+    }
+    link.close();
+    heard.end();
+
+    let settings = json!({"v": 1, "name": "เลขายอดขาย", "job": "สรุปยอด", "files": "read"});
+    let form = AgentSave {
+        settings: AgentSettings::checked(&settings).unwrap(),
+        instructions: "ตอบสั้น ๆ".into(),
+        hash: None,
+    };
+    let saved = machine.run(Call::SaveAgent { id: None, save: form });
+    let Ok(Query::Agent(agent)) = decode_query(&saved.expect("save the agent")) else {
+        panic!("the answer is the agent")
+    };
+    let agent = agent.item.id;
+    let (link, heard) = machine.open_freely(None, Some(&agent));
+    let chat = session(&heard);
+    let said = says(&*link, &heard, "ทำไฟล์");
+    let steps = steps(&said);
+    assert_eq!(steps.len(), ways.len(), "{said:?}");
+    for (state, output) in steps {
+        assert_eq!(state, StepState::Failed, "{output}");
+        assert!(output.contains("Unknown tool"), "{output}");
+    }
+    assert!(!files.iter().any(|file| file.exists()), "{said:?}");
+    assert_eq!(said.last(), Some(&FromWaja::Done {}));
+    link.close();
+    heard.end();
+
+    // without its agent the chat goes on with nobody: Waja may do more
+    let delete = Call::Agent {
+        id: agent.clone(),
+        what: AgentOrder::Delete,
+    };
+    machine.run(delete).expect("delete the agent");
+    let (link, heard) = machine.open_freely(Some(&chat), None);
+    assert_eq!(session(&heard), chat, "it can still be read");
+    let said = says(&*link, &heard, "ไปต่อ");
+    let gone = format!("The agent {agent} of this chat is gone");
+    assert!(
+        matches!(said.last(), Some(FromWaja::Error { text }) if text.contains(&gone)),
+        "{said:?}"
+    );
+    link.close();
+    heard.end();
 }
 
 /// The model wants this command to run.
