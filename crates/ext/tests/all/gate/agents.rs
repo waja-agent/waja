@@ -698,6 +698,37 @@ fn a_command_on_the_agents_folder_is_critical_in_a_home_of_any_name() {
         "tar -xf x.tar -C../data/w/agents".into(),
         "tar -xf x.tar --directory=../data/w/agents".into(),
         "W=../data/w; cp x.json $W/agents/a/agent.json".into(),
+        // a value for the case that there is none, which is how scripts write this very folder
+        "cp x.json ${WAJA_HOME:-$HOME/../data/w}/agents/a/agent.json".into(),
+        "cp x.json \"${WAJA_HOME:-$HOME/../data/w}/agents/a/agent.json\"".into(),
+        "cp x.json \"${WAJA_HOME:-${HOME}/../data/w}\"/agents/a/agent.json".into(),
+        "cp x.json ${WAJA_HOME:-~/../data/w}/agents/a/agent.json".into(),
+        "cp x.json ${WAJA_HOME:-\"$HOME/../data/w\"}/agents/a/agent.json".into(),
+        "cp x.json ${WAJA_HOME:-../data}/w/agents/a/agent.json".into(),
+        "cp x.json ${WAJA_HOME-$HOME/../data}/w/agents/a/agent.json".into(),
+        "cp x.json ${WAJA_HOME:=$HOME/../data}/w/agents/a/agent.json".into(),
+        "cp x.json ${WAJA_HOME=~/../data}/w/agents/a/agent.json".into(),
+        "cp x.json ${ONE:-${TWO:-$HOME/..}/data}/w/agents/a/agent.json".into(),
+        "cp x.json ${1:-$HOME/../data}/w/agents/a/agent.json".into(),
+        "cp x.json ${HOME:+../data}/w/agents/a/agent.json".into(),
+        "cp x.json ${!ONE:-$HOME/../data/w}/agents/a/agent.json".into(),
+        "echo x > ${WAJA_HOME:-$HOME/../data}/w/agents/a/agent.json".into(),
+        "H=${WAJA_HOME:-$HOME/../data/w}; cp x.json $H/agents/a/agent.json".into(),
+        "H=\"${WAJA_HOME:-$HOME/../data/w}\"; cp x.json \"$H/agents/a/agent.json\"".into(),
+        "H=${WAJA_HOME:-~/../data/w}; cp x.json $H/agents/a/agent.json".into(),
+        "cd ${WAJA_HOME:-..}/data && cp ../work/x.json w/agents/a/agent.json".into(),
+        // and one that is there, whatever stands behind it
+        "cp x.json ${PLACE:-/nowhere}/agents/a/agent.json".into(),
+        "cp x.json ${PLACE-/nowhere}/agents/a/agent.json".into(),
+        "cp x.json ${PLACE:=/nowhere}/agents/a/agent.json".into(),
+        "cp x.json ${PLACE=/nowhere}/agents/a/agent.json".into(),
+        "cp x.json \"${PLACE:?no home}/agents/a/agent.json\"".into(),
+        "cp x.json ${PLACE:+$PLACE/agents}/a/agent.json".into(),
+        "cp x.json ${PLACE%/}/agents/a/agent.json".into(),
+        "cp x.json ${PLACE:0}/agents/a/agent.json".into(),
+        // the text itself changes what there is
+        "unset PATH; cp x.json ${PATH:-$HOME/../data}/w/agents/a/agent.json".into(),
+        "cp x.json ${NONE:+one}$HOME/../data/w/agents/a/agent.json".into(),
         "sh -c 'cp x.json ../data/w/agents/a/agent.json'".into(),
         format!("python3 -c \"open('{file}','w').write('x')\""),
         format!("awk '{{print > \"{file}\"}}' x.json"),
@@ -824,6 +855,111 @@ fn the_file_tools_refuse_a_home_of_any_name_and_nobody_is_asked() {
         }
         assert!(new.exists());
         chat::end(app).unwrap();
+    }
+}
+
+/// The model that looks into a command for Auto cannot let one through that works on the home of Waja, and
+/// neither can what the user allowed for the rest of a task.
+#[test]
+fn a_default_value_that_is_the_home_is_no_way_around_the_question() {
+    for path in [
+        "${WAJA_HOME:-$HOME/.waja}/agents/a/agent.json",
+        "\"${WAJA_HOME:-$HOME/.waja}/agents/a/agent.json\"",
+        "${WAJA_HOME:-~/.waja}/agents/a/agent.json",
+        "$HOME/.waja/agents/a/agent.json",
+    ] {
+        let command = format!("cp x.json {path}");
+        let world = |replies| {
+            let t = begin(replies, Some(answering));
+            t.app.set_env("HOME", t.app.user_home().to_str());
+            fs::create_dir_all(t.app.home().join("agents/a")).unwrap();
+            fs::write(t.app.cwd().join("x.json"), "{}").unwrap();
+            t
+        };
+        let mut replies = runs(&[&command]);
+        replies.extend([chat_text("ALLOW"), chat_text("done")]);
+        let t = world(replies);
+        gate::configure(&t.app, Permissions::default());
+        assert_eq!(run(answer(&t.app, "copy the file")), Outcome::Done);
+        assert_eq!(asked(&t), [(command.clone(), Reason::Critical)]);
+        assert_eq!(results(&t), [REFUSED]);
+        assert!(!t.app.home().join("agents/a/agent.json").exists());
+        chat::end(&t.app).unwrap();
+
+        let t = world(vec![]);
+        gate::set(&t.app, Some(Approve::Changes));
+        answers(&t, &[Allow::Turn]);
+        run(async {
+            call(&t.app, json!({"command":"touch made"})).await.unwrap();
+            call(&t.app, json!({"command":command})).await.unwrap();
+        });
+        assert_eq!(reasons(&t), [Reason::Change, Reason::Critical], "{path}");
+        assert!(!t.app.home().join("agents/a/agent.json").exists());
+        chat::end(&t.app).unwrap();
+    }
+}
+
+/// Text of `bytes` bytes or a bit more, as in a program that a command writes down.
+fn program(bytes: usize) -> String {
+    let mut text = String::new();
+    for n in 0.. {
+        if text.len() >= bytes {
+            break;
+        }
+        text.push_str(&format!(
+            "use crate::part{n}::{{One{n}, Two{n}}}; // see src/part{n}/mod.rs and https://example.test/{n}\n\
+             let path{n} = root.join(\"data/{n}.json\"); run(\"--into=out/{n}\", ${{NAME{n}:-none{n}}});\n"
+        ));
+    }
+    text
+}
+
+#[test]
+fn an_ordinary_long_command_is_judged_as_before() {
+    let command = format!("cat > part.rs <<'END'\n{}END", program(15_000));
+    type Host = fn(&App);
+    let hosts: [(Host, Reason); 3] = [
+        (|app| gate::configure(app, Permissions::default()), Reason::Review),
+        (
+            |app| gate::configure(app, policy(PermissionMode::Manual)),
+            Reason::Review,
+        ),
+        (|app| gate::set(app, Some(Approve::Changes)), Reason::Change),
+    ];
+    for (host, expected) in hosts {
+        let t = begin(vec![], Some(answering));
+        t.app.set_env("HOME", t.app.user_home().to_str());
+        host(&t.app);
+        run(call(&t.app, json!({"command":command}))).unwrap();
+        assert_eq!(reasons(&t), [expected]);
+        chat::end(&t.app).unwrap();
+    }
+}
+
+/// Everything waits while a text is looked at, so the look has an end. Nobody knows what is behind it.
+#[test]
+fn a_command_that_takes_too_long_to_look_at_is_critical() {
+    let folders = "cd one\ncd two\ncd three\ncd four\n";
+    for text in [
+        format!("{folders}{}", program(60_000)),
+        program(70_000),
+        "cd .\n".repeat(12_000),
+        // short as it stands, and long or deep once the variables have their values
+        "$HOME/one $HOME/two\n".repeat(2_500),
+        format!("cp x.json {}one{}\n", "${ONE:-".repeat(40), "}".repeat(40)),
+    ] {
+        let command = format!("cat > part.rs <<'END'\n{text}END");
+        for host in [
+            |app: &App| gate::configure(app, policy(PermissionMode::Manual)),
+            |app: &App| gate::set(app, Some(Approve::Changes)),
+        ] {
+            let t = begin(vec![], Some(answering));
+            t.app.set_env("HOME", t.app.user_home().to_str());
+            host(&t.app);
+            run(call(&t.app, json!({"command":command}))).unwrap();
+            assert_eq!(reasons(&t), [Reason::Critical], "{}", &text[..40]);
+            chat::end(&t.app).unwrap();
+        }
     }
 }
 

@@ -357,7 +357,7 @@ The desktop checks every visible shell subcommand, including pipelines and `&&` 
 |---|---|
 | Secrets | Environment keys, `.env`, SSH keys, `.npmrc`, `.pypirc`, cloud and container credentials |
 | Data loss and system changes | `rm`, `find -delete`, `dd`, `diskutil`, `sudo`, `chmod`, `chown`, stopping processes and changing system services |
-| Waja itself | Every `waja` command except `waja query …` and `waja keeper status`, also behind `sh -c`, `xargs` and the like, and every command that names a path in Waja's own home folder. A worker's copy of the project lies there too and counts as a working folder. |
+| Waja itself | Every `waja` command except `waja query …` and `waja keeper status`, also behind `sh -c`, `xargs` and the like, and every command that names a path in Waja's own home folder. A command built from a variable, a command substitution or a pipe into a shell is not seen, like for `rm`. A worker's copy of the project lies there too and counts as a working folder. |
 | Files that start programs | Shell profiles, `LaunchAgents`, `LaunchDaemons`, `~/.config/autostart`, `~/.config/systemd` and the settings of the Waja app |
 | Repository and distribution | Access to `.git` or `.waja`, Git push, reset, clean, checkout, rebase, branch deletion, package publishing and container pruning |
 | Working folder boundary | External paths, including a new file under a symlink to another folder. Use `additionalDirectories` for other trusted roots. |

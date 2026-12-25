@@ -71,8 +71,15 @@ fn changes(command: &str) -> bool {
     false
 }
 
-/// A variable of the shell: `$NAME` or `${NAME}`.
-static NAME: LazyLock<Regex> = LazyLock::new(|| regex(r"\$(?:(\w+)|\{(\w+)\})"));
+/// A variable of the shell: `$NAME`, `${NAME}`, and `${NAME:-word}` with its sisters. Whatever else stands
+/// behind the name, as in `${NAME%/}`, leaves most of the value.
+static NAME: LazyLock<Regex> = LazyLock::new(|| regex(r"\$(?:(\w+)|\{(\w+)(:?[-=+?])?([^{}]*)\})"));
+
+/// The most bytes of a text that is looked at, as many as [`shell`] reads of a command.
+const LONG: usize = 65_536;
+
+/// How often one text may ask where a name leads. Everything else waits for the answers.
+const LOOKS: usize = 10_000;
 
 /// How many folders a text may go to with `cd` until nobody follows it any more, and until each `cd` is
 /// followed from the first and the last of them alone.
@@ -81,6 +88,22 @@ const CLOSELY: usize = 16;
 
 /// The most bytes of a path that a system opens.
 const LONGEST: usize = 4096;
+
+/// What was looked at for one text.
+#[derive(Default)]
+struct Looks {
+    /// The paths that do not lead into the home.
+    tried: HashSet<PathBuf>,
+    count: usize,
+}
+
+impl Looks {
+    /// Counts one more look, and whether that is one too many.
+    fn over(&mut self) -> bool {
+        self.count += 1;
+        self.count > LOOKS
+    }
+}
 
 /// The home of Waja, as a call may come upon it.
 pub(super) struct Own<'a> {
@@ -117,28 +140,74 @@ impl<'a> Own<'a> {
     }
 
     /// Whether a text names what lies in the home, wherever in it and by whatever way there. It is no parser:
-    /// every word counts as a path, in each folder that the text may have gone to by then.
+    /// every word counts as a path, in each folder that the text may have gone to by then. A text that takes
+    /// too long to follow counts as one that does.
     fn named(&self, text: &str, cwd: &Path) -> bool {
-        if real(cwd, TURNS).is_some_and(|cwd| self.holds(&cwd)) {
+        if text.len() > LONG || real(cwd, TURNS).is_some_and(|cwd| self.holds(&cwd)) {
             return true;
         }
         let text = text.replace("\\\n", "");
-        let text = NAME.replace_all(&text, |found: &Captures| {
-            let name = found.get(1).or(found.get(2)).map_or("", |name| name.as_str());
-            match name {
-                "PWD" => hide(&cwd.to_string_lossy()),
-                _ => self
-                    .app
-                    .env(name)
-                    .map_or_else(|| found[0].to_string(), |value| hide(&value)),
+        let mut texts = Vec::new();
+        for words in [false, true] {
+            let Some(text) = self.filled(&text, cwd, words) else {
+                return true;
+            };
+            // what stands in quotes is one name, or a command with names of its own
+            let whole = PAIR.replace_all(&text, |found: &Captures| hide(&found[0]));
+            let whole = whole.into_owned();
+            for text in [text, whole] {
+                if !texts.contains(&text) {
+                    texts.push(text);
+                }
             }
-        });
-        // what stands in quotes is one name, or a command with names of its own
-        let whole = PAIR.replace_all(&text, |found: &Captures| hide(&found[0]));
-        self.leads(&text, cwd) || whole != text && self.leads(&whole, cwd)
+        }
+        let mut looks = Looks::default();
+        texts.iter().any(|text| self.leads(text, cwd, &mut looks))
     }
 
-    fn leads(&self, text: &str, cwd: &Path) -> bool {
+    /// The text with the values of its variables, the innermost first, see [`Own::value`]. `None` when it
+    /// gets too long or goes too deep.
+    fn filled(&self, text: &str, cwd: &Path, words: bool) -> Option<String> {
+        let mut text = text.to_string();
+        for _ in 0..TURNS {
+            let (mut next, mut at) = (String::new(), 0);
+            for found in NAME.captures_iter(&text) {
+                let whole = found.get(0)?;
+                next.push_str(&text[at..whole.start()]);
+                next.push_str(&self.value(&found, cwd, words));
+                if next.len() > LONG {
+                    return None;
+                }
+                at = whole.end();
+            }
+            next.push_str(&text[at..]);
+            if next == text {
+                return Some(text);
+            }
+            text = next;
+        }
+        None
+    }
+
+    /// What the shell puts in the place of a variable that [`NAME`] found. With `words` it is always the word
+    /// behind the name, if there is one: the text may have set or cleared the variable itself.
+    fn value(&self, found: &Captures, cwd: &Path, words: bool) -> String {
+        let name = found.get(1).or(found.get(2)).map_or("", |name| name.as_str());
+        let value = match name {
+            "PWD" => Some(cwd.to_string_lossy().into_owned()),
+            name => self.app.env(name),
+        };
+        let sign = found.get(3).map(|sign| sign.as_str());
+        let instead = sign.is_some_and(|sign| sign.ends_with('+')); // of a value, not of none
+        match (value, sign.map(|_| &found[4])) {
+            (None, None) => found[0].to_string(),
+            (None, Some(_)) if instead && !words => String::new(),
+            (Some(value), word) if word.is_none() || !instead && !words => hide(&value),
+            (_, word) => word.unwrap_or_default().to_string(),
+        }
+    }
+
+    fn leads(&self, text: &str, cwd: &Path, looks: &mut Looks) -> bool {
         let mut folders = vec![cwd.to_path_buf()];
         let mut seen = HashSet::new();
         let mut goes = false;
@@ -148,21 +217,36 @@ impl<'a> Own<'a> {
             // `--into=path`, `-Cpath`, `host:path` and `{one,two}`
             let parts = word.split(['=', ':', ',', '{', '}']);
             let option = word.strip_prefix('-').and_then(|rest| rest.get(1..));
-            for part in parts.chain(option).chain([word.as_str(), &bare]) {
-                if part.is_empty() || !seen.insert(part.to_string()) {
+            // `:-path`, of a variable that is none of `NAME`
+            let words = parts.clone().map(|part| part.trim_start_matches(['-', '=', '+', '?']));
+            for part in parts.chain(words).chain(option).chain([word.as_str(), &bare]) {
+                // no name is as long as a text
+                if part.is_empty() || part.len() > LONGEST || !seen.insert(part.to_string()) {
                     continue;
                 }
-                if folders.iter().any(|folder| self.leads_from(folder, part)) {
-                    return true;
+                for folder in &folders {
+                    let path = self.place(folder, part);
+                    let Some(path) = path.filter(|path| !looks.tried.contains(path)) else {
+                        continue;
+                    };
+                    // most words are the name of nothing
+                    let named = part.contains('/') || part.starts_with('~');
+                    if looks.over() || (named || path.symlink_metadata().is_ok()) && self.leads_to(&path) {
+                        return true;
+                    }
+                    looks.tried.insert(path);
                 }
             }
             if goes && !word.is_empty() {
                 let last = folders.len() - 1;
                 let followed = |at: &usize| last < CLOSELY || [0, last].contains(at);
-                let there = |at: usize| real(&self.place(&folders[at], &word)?, TURNS);
-                let next: Vec<_> = (0..=last).filter(followed).filter_map(there).collect();
-                for folder in next {
-                    if !folders.contains(&folder) {
+                for at in (0..=last).filter(followed) {
+                    if looks.over() {
+                        return true;
+                    }
+                    let there = self.place(&folders[at], &word);
+                    let there = there.and_then(|path| real(&path, TURNS));
+                    if let Some(folder) = there.filter(|folder| !folders.contains(folder)) {
                         folders.push(folder);
                         seen.clear(); // the same names lead elsewhere from there
                     }
@@ -181,20 +265,14 @@ impl<'a> Own<'a> {
         false
     }
 
-    fn leads_from(&self, folder: &Path, word: &str) -> bool {
-        // most words are the name of nothing, and none is as long as a text
-        let path = word.contains('/') || word.starts_with('~');
-        if word.len() > LONGEST || !path && folder.join(word).symlink_metadata().is_err() {
-            return false;
-        }
-        self.reached(folder, Path::new(word))
-    }
-
     /// Whether a path that is named in `folder` leads into the home.
     pub fn reached(&self, folder: &Path, name: &Path) -> bool {
         let path = self.place(folder, &name.to_string_lossy());
-        path.and_then(|path| real(&path, TURNS))
-            .is_some_and(|path| self.holds(&path))
+        path.is_some_and(|path| self.leads_to(&path))
+    }
+
+    fn leads_to(&self, path: &Path) -> bool {
+        real(path, TURNS).is_some_and(|path| self.holds(&path))
     }
 
     /// What a word stands for as a path. `None` when nobody can tell.
@@ -251,11 +329,12 @@ fn real(path: &Path, turns: usize) -> Option<PathBuf> {
     real(&plain, turns)
 }
 
-/// Where the characters that end a word go while they are a part of one: a range that texts hardly use.
+/// Where the characters that end a word, or begin a variable, go while they are a part of one: a range that
+/// texts hardly use.
 const HIDDEN: u32 = 0xE000;
 
 fn hide(text: &str) -> String {
-    let ends = |c: char| splits(c) || c.is_ascii_whitespace() || "<>=:,{}".contains(c);
+    let ends = |c: char| splits(c) || c.is_ascii_whitespace() || "<>=:,{}$".contains(c);
     let hidden = |c: char| char::from_u32(HIDDEN + u32::from(c)).filter(|_| ends(c));
     text.chars().map(|c| hidden(c).unwrap_or(c)).collect()
 }
