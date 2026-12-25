@@ -83,9 +83,11 @@ const FIELDS: [&str; 11] = [
 /// A character that breaks a line or cannot be seen.
 fn unseen(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
-            | '\u{e0000}'..='\u{e007f}')
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e007f}'
+            | '\u{e0100}'..='\u{e01ef}')
 }
 
 fn string<'a>(name: &str, value: Option<&'a Value>, limit: usize) -> Result<&'a str, Wrong> {
@@ -369,13 +371,14 @@ impl AgentDetail {
 }
 
 impl AgentSave {
+    /// The input of a form, so its settings are [`AgentSettings::checked`].
     pub fn read(value: &Value) -> Result<Self, String> {
         let kind = "agent save";
         let o = value
             .as_object()
             .ok_or_else(|| format!("{kind}: the value must be an object"))?;
         Ok(Self {
-            settings: AgentSettings::read(field(kind, o, "settings")?)?,
+            settings: AgentSettings::checked(field(kind, o, "settings")?).map_err(|wrong| wrong.to_string())?,
             instructions: text(kind, o, "instructions")?,
             hash: some_text(kind, o, "hash")?,
         })

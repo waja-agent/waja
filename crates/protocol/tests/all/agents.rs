@@ -47,6 +47,32 @@ fn a_wrong_field_is_named() {
 }
 
 #[test]
+fn a_name_holds_nothing_that_shows_as_blank() {
+    for c in [
+        '\u{34f}',
+        '\u{17b4}',
+        '\u{17b5}',
+        '\u{180b}',
+        '\u{180f}',
+        '\u{2800}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{fff9}',
+        '\u{fffb}',
+        '\u{1d173}',
+        '\u{1d17a}',
+        '\u{e0100}',
+        '\u{e01ef}',
+    ] {
+        for name in [c.to_string(), format!("Sales{c}")] {
+            let error =
+                AgentSettings::checked(&json!({"v":1,"name":name})).expect_err(&name.escape_unicode().to_string());
+            assert_eq!(error.field, "name", "{c:?}");
+        }
+    }
+}
+
+#[test]
 fn each_limit_is_the_last_value_that_is_accepted() {
     let names = |n: usize| vec!["s"; n];
     for (field, fits, over) in [
@@ -147,4 +173,11 @@ fn what_is_saved_is_read_back_with_and_without_the_hash() {
             .unwrap_err()
             .contains("settings")
     );
+}
+
+#[test]
+fn a_form_with_an_unknown_setting_is_refused_by_its_name() {
+    let save = json!({"settings":{"v":1,"name":"x","provider":"y"},"instructions":""});
+    let error = AgentSave::read(&save).unwrap_err();
+    assert!(error.starts_with("provider: "), "{error}");
 }
