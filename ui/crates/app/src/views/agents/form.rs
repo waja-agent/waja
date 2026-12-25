@@ -276,10 +276,17 @@ impl Form {
         own(&self.job, &shown.job) || own(&self.instructions, &shown.instructions)
     }
 
-    /// Takes over what another agent does, but not who it is.
-    fn begins_from(&mut self, detail: AgentDetail, words: Words) {
-        self.job.replace_text_recorded(&words.job);
-        self.instructions.replace_text_recorded(&words.instructions);
+    /// Takes over what another agent does and may do, but not who it is. A field in which the user has
+    /// typed since it held the words `were` stays.
+    fn begins_from(&mut self, detail: AgentDetail, words: Words, were: &Words) {
+        for (edit, were, now) in [
+            (&mut self.job, &were.job, &words.job),
+            (&mut self.instructions, &were.instructions, &words.instructions),
+        ] {
+            if edit.text == *were {
+                edit.replace_text_recorded(now);
+            }
+        }
         self.settings = AgentSettings {
             name: String::new(),
             job: words.job.clone(),
@@ -319,6 +326,16 @@ impl Form {
         }
         (self.hash, self.broken) = (Some(detail.hash), detail.item.broken);
         self.wrong = None;
+    }
+}
+
+/// A word that is not known is as good as the one of what is shown for it, and only that one is seen here.
+fn looks_as_shown(id: &str, look: &mut Look) {
+    if !look.face.is_empty() {
+        look.face = art::FACES_OF[art::face(id, look)].into();
+    }
+    if !look.color.is_empty() {
+        look.color = art::TINTS[art::color(id, look)].0.into();
     }
 }
 
@@ -495,7 +512,7 @@ impl Screen {
         let Some(form) = &mut self.studio.form else { return };
         if form.saves && !self.shell.saving_agent() {
             form.saves = false;
-            match self.shell.take_agent_note() {
+            match self.shell.take_unsaved() {
                 None => return self.agent_is_saved(tx),
                 Some(why) => self.agent_is_not_saved(why, tx),
             }
@@ -550,9 +567,10 @@ impl Screen {
             }
             return;
         }
-        let Some(detail) = self.shell.agent_detail(id).cloned() else {
+        let Some(mut detail) = self.shell.agent_detail(id).cloned() else {
             return;
         };
+        looks_as_shown(&detail.item.id, &mut detail.item.settings.look);
         let words = Words {
             name: name_of(self, &detail.item).into(),
             job: job_of(self, &detail.item).into(),
@@ -568,13 +586,7 @@ impl Screen {
                 form.takes_newest(detail, words);
                 form.note = form.is_changed().then_some(Note::Newest);
             }
-            Some((_, Reads::Like(were))) => {
-                let now = form.words();
-                // only while nothing was typed there meanwhile
-                if (now.job, now.instructions) == (were.job, were.instructions) {
-                    form.begins_from(detail, words);
-                }
-            }
+            Some((_, Reads::Like(were))) => form.begins_from(detail, words, &were),
             None => {}
         }
     }

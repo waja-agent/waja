@@ -213,6 +213,10 @@ impl Processes {
                 what: AgentOrder::Remember(value),
                 ..
             } => Some(serde_json::json!({"value": value}).to_string()),
+            Call::Agent {
+                what: AgentOrder::Keep(note) | AgentOrder::Forget(note),
+                ..
+            } => Some(serde_json::json!({"value": note.value, "waiting": note.waiting}).to_string()),
             _ => None,
         };
         let (args, input): (Vec<&str>, Option<&str>) = match call {
@@ -237,8 +241,8 @@ impl Processes {
                     AgentOrder::Reset => vec!["agent", "reset", id],
                     AgentOrder::Hide => vec!["agent", "hide", id],
                     AgentOrder::Show => vec!["agent", "show", id],
-                    AgentOrder::Keep(key) => vec!["agent", "keep", id, key],
-                    AgentOrder::Forget(key) => vec!["agent", "forget", id, key],
+                    AgentOrder::Keep(note) => vec!["agent", "keep", id, &note.key],
+                    AgentOrder::Forget(note) => vec!["agent", "forget", id, &note.key],
                     AgentOrder::Remember(_) => vec!["agent", "remember", id],
                 };
                 (args, json.as_deref())

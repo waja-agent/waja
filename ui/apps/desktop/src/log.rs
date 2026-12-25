@@ -111,6 +111,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::SaveAgent { .. } => "save agent",
         Action::OrderAgent { .. } => "change agent",
         Action::Release { .. } => "release chat",
+        Action::LeaveAgent { .. } => "leave agent",
         Action::NewAgentChat { .. } => "new agent chat",
         Action::Look { .. } => "look",
         Action::ToTerminal { .. } => "to terminal",

@@ -310,8 +310,8 @@ fn modes(s: &Screen, on: &Ground) -> rune_kit::Menu {
     menu = menu
         .separator()
         .item(
-            MenuItem::new(lang.text("ทีมเอเจนต์"))
-                .help(lang.text("เลือกเอเจนต์หรือทีมที่บันทึกไว้"))
+            MenuItem::new(lang.text("เอเจนต์"))
+                .help(lang.text("เลือก สร้าง หรือแก้ไขเอเจนต์"))
                 .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.visit(View::Agents, tx)),
         )
         .item(

@@ -50,9 +50,14 @@ fn current(s: &Screen) -> &str {
         .unwrap_or(lang.text(words::MODEL))
 }
 
-/// How hard the model of the chat's agent is to think.
+/// How hard the model of the chat's agent is to think. That says nothing of another model that the user picked.
 fn own_effort(s: &Screen) -> Option<&str> {
-    let agent = super::agents::of(s, s.shell.chat(s.shell.shown()?))?;
+    let slot = s.shell.shown();
+    let agent = super::agents::of(s, s.shell.chat(slot?))?;
+    let picked = s.shell.composer().inference.model.as_deref();
+    if picked.is_some() && picked != s.shell.usual_model(slot) {
+        return None;
+    }
     Some(agent.settings.model.effort.as_str()).filter(|effort| !effort.is_empty())
 }
 

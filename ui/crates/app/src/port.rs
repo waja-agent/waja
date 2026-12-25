@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use rune::SecretString;
-use waja_protocol::{AgentSave, FromWaja, ToWaja};
+use waja_protocol::{AgentNote, AgentSave, FromWaja, ToWaja};
 
 /// The chat a [`Link`] is opened for.
 #[derive(Clone, Debug, PartialEq)]
@@ -81,10 +81,10 @@ pub enum AgentOrder {
     Reset,
     Hide,
     Show,
-    /// Keeps the note of its memory with this key.
-    Keep(String),
-    /// Drops the note with this key.
-    Forget(String),
+    /// Keeps this note of its memory, as the user read it. When it is another one by now nothing is changed.
+    Keep(AgentNote),
+    /// Drops this note, in the same way.
+    Forget(AgentNote),
     /// Writes a new note; this is its text.
     Remember(String),
 }

@@ -8,7 +8,7 @@ use waja_app::port::{AgentOrder, Call, Incoming, Link, Open, Port, Secret};
 use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_desktop::process::{Processes, check, threads};
-use waja_protocol::{AgentSave, AgentSettings, Allow, FromWaja, ToWaja, encode_to};
+use waja_protocol::{AgentNote, AgentSave, AgentSettings, Allow, FromWaja, ToWaja, encode_to};
 
 use crate::{Folder, Heard, LIMIT, alive, ear, pairs, until};
 
@@ -658,6 +658,11 @@ fn an_agent_is_saved_over_the_input() {
         id: text("x1y2z3"),
         what,
     };
+    let note = |value: &str, waiting| AgentNote {
+        key: text("n1"),
+        value: text(value),
+        waiting,
+    };
     let json = format!("{}\n", save.value());
     let forms: [(Call, &[&str], &str); 10] = [
         (
@@ -674,14 +679,14 @@ fn an_agent_is_saved_over_the_input() {
         (order(AgentOrder::Hide), &["agent", "hide", "x1y2z3"], ""),
         (order(AgentOrder::Show), &["agent", "show", "x1y2z3"], ""),
         (
-            order(AgentOrder::Keep(text("n1"))),
+            order(AgentOrder::Keep(note("It is \"day\" 28", true))),
             &["agent", "keep", "x1y2z3", "n1"],
-            "",
+            "{\"value\":\"It is \\\"day\\\" 28\",\"waiting\":true}\n",
         ),
         (
-            order(AgentOrder::Forget(text("n1"))),
+            order(AgentOrder::Forget(note("Tea", false))),
             &["agent", "forget", "x1y2z3", "n1"],
-            "",
+            "{\"value\":\"Tea\",\"waiting\":false}\n",
         ),
         (
             order(AgentOrder::Remember(text("Tea,\nnot coffee"))),

@@ -366,13 +366,17 @@ pub const SCENES: &[Scene] = &[
     ("window-agents", scenes::all_agents),
     ("window-agents-360", scenes::all_agents),
     ("window-agents-none", scenes::no_agents),
+    ("window-agents-refused", scenes::agents_refused),
     ("window-agent-gone", scenes::agent_gone),
+    ("window-agent-unsent", scenes::agent_unsent),
+    ("window-agent-unsent-360", scenes::agent_unsent),
     ("window-agent-new", scenes::agent_new),
     ("window-agent-new-360", scenes::agent_new),
     ("window-agent-wrong", scenes::agent_wrong),
     ("window-agent", scenes::agent_page),
     ("window-agent-360", scenes::agent_page),
     ("window-agent-memory", scenes::agent_memory),
+    ("window-agent-note-changed", scenes::agent_note_changed),
     ("window-agent-delete", scenes::agent_delete),
     ("window-abilities", |s| {
         scenes::new(s);
@@ -626,9 +630,12 @@ impl Screen {
         let (page, shown, row) = (self.shell.page(), self.shell.shown(), side::shown_row(self));
         let was_choosing = shown.and_then(|slot| self.shell.chat(slot)?.choice.as_ref()).is_some();
         let was_asked = self.asked();
-        let agent = self.agent_of_page();
+        let (agent, worked) = (self.agent_of_page(), self.ends_work_of_page(&event));
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
+            if let Some(id) = worked {
+                host.on(&mut self.shell, Event::User(Action::LoadAgent { id }), tx);
+            }
         }
         if let Some((slot, msg)) = browser_event {
             self.preview_event(slot, &msg);

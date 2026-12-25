@@ -6,11 +6,22 @@ use waja_protocol::{AgentDetail, AgentItem, AgentSave, Query, SkillItem};
 
 use super::commands::{Asked, Question, done, read};
 use super::{Closed, Shell};
-use crate::chat::Chat;
+use crate::chat::{Chat, Slot};
 use crate::event::Way;
 use crate::port::{AgentOrder, Call};
 use crate::program::Then;
+use crate::swarm::Worker;
 use crate::words;
+
+/// Why something was not done to an agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// `None` for one that was to be made.
+    pub agent: Option<String>,
+    /// `None` when a form was to be saved.
+    pub what: Option<AgentOrder>,
+    pub why: String,
+}
 
 /// What `waja` has told of the agents, and what waits to be done with them.
 #[derive(Debug, Default)]
@@ -28,8 +39,8 @@ pub(super) struct Lasting {
     saved: Option<String>,
     /// What was done to the agent that is loaded, and is not in what is known of it yet.
     unseen: Vec<AgentOrder>,
-    /// Why the last command did not do.
-    note: Option<String>,
+    /// The last command that did not do.
+    refusal: Option<Refusal>,
     /// The agent that is deleted once the programs of its chats are gone.
     deleting: Option<String>,
     /// The chat that is released once its program is gone.
@@ -81,15 +92,34 @@ impl Shell {
             .any(|chat| chat.has_program() && !chat.works())
     }
 
-    /// Why the last command for the agents did not do, or why they are not told.
-    pub fn agent_note(&self) -> Option<&str> {
-        let note = self.lasting.note.as_deref();
-        note.or_else(|| self.failed.why(Question::Agents))
+    /// Whether something goes on that this agent does: in a chat of its own, or in the team of any chat.
+    pub fn agent_works(&self, id: &str) -> bool {
+        let works = |chat: &Chat| {
+            let own = chat.agent.as_deref() == Some(id) && chat.works();
+            own || chat.workers_of(id).any(Worker::active)
+        };
+        self.chats.iter().any(works)
     }
 
-    /// Why the last command did not do, for who called for it and tells it there. It is told nowhere else then.
-    pub fn take_agent_note(&mut self) -> Option<String> {
-        self.lasting.note.take()
+    /// Why the agents are not told.
+    pub fn no_agents(&self) -> Option<&str> {
+        self.failed.why(Question::Agents)
+    }
+
+    /// The last command for an agent that did not do.
+    pub fn agent_refusal(&self) -> Option<&Refusal> {
+        self.lasting.refusal.as_ref()
+    }
+
+    /// The same, for who tells it to the user. It is told once.
+    pub fn take_agent_refusal(&mut self) -> Option<Refusal> {
+        self.lasting.refusal.take()
+    }
+
+    /// Why a form was not saved, for the form.
+    pub fn take_unsaved(&mut self) -> Option<String> {
+        let unsaved = self.lasting.refusal.take_if(|refusal| refusal.what.is_none());
+        unsaved.map(|refusal| refusal.why)
     }
 
     /// Whether `waja` is asked for the agent that was loaded last.
@@ -146,12 +176,14 @@ impl Shell {
         if self.saving_agent() {
             return; // a new one would be made twice
         }
-        self.lasting.note = None;
-        self.call_anywhere(Call::SaveAgent { id, save }, Asked::SaveAgent, way);
+        self.lasting.refusal.take_if(|old| old.what.is_none());
+        let asked = Asked::SaveAgent { id: id.clone() };
+        self.call_anywhere(Call::SaveAgent { id, save }, asked, way);
     }
 
     pub(super) fn order_agent(&mut self, id: String, what: AgentOrder, way: &mut Way) {
-        self.lasting.note = None;
+        let again = |old: &mut Refusal| old.agent.as_ref() == Some(&id) && old.what.as_ref() == Some(&what);
+        self.lasting.refusal.take_if(again);
         if matches!(what, AgentOrder::Delete) {
             self.delete_agent(id, way);
         } else {
@@ -172,12 +204,15 @@ impl Shell {
         if self.lasting.deleting.is_some() || self.orders_agent(&id, &AgentOrder::Delete) {
             return;
         }
-        let own = |chat: &Chat| chat.agent.as_deref() == Some(id.as_str());
-        if self.chats.iter().any(|chat| own(chat) && chat.works()) {
-            let why = self.settings.language.text("หยุดงานของเอเจนต์นี้ก่อนลบ");
-            self.lasting.note = Some(why.into());
+        if self.agent_works(&id) {
+            self.lasting.refusal = Some(Refusal {
+                agent: Some(id),
+                what: Some(AgentOrder::Delete),
+                why: "หยุดงานของเอเจนต์นี้ก่อนลบ".into(),
+            });
             return;
         }
+        let own = |chat: &Chat| chat.agent.as_deref() == Some(id.as_str());
         for chat in self.chats.iter_mut().filter(|chat| own(chat)) {
             chat.close(Then::Nothing, way);
         }
@@ -202,6 +237,21 @@ impl Shell {
             chat.close(Then::Nothing, way);
         }
         self.lasting.releasing = Some(id);
+    }
+
+    /// Makes a chat that `waja` knows nothing of one of Waja, when its agent is gone or broken. All that was
+    /// typed for it stays.
+    pub(super) fn leave_agent(&mut self, slot: Slot) {
+        let shut = |chat: &Chat| chat.id.is_none() && self.agent_closes(chat).is_some();
+        if !self.chat(slot).is_some_and(shut) {
+            return;
+        }
+        let Some(chat) = self.chat_mut(slot) else { return };
+        if chat.has_program() {
+            chat.note = Some("รอให้งานในแชทจบก่อนเลิกใช้เอเจนต์".into()); // it was begun with the agent
+        } else {
+            chat.agent = None;
+        }
     }
 
     /// Asks for the list once more when it does not have the agent of a chat. Whatever comes of that, one
@@ -248,7 +298,12 @@ impl Shell {
     }
 
     /// The answer of `agent save` is the agent. What failed may have changed something all the same.
-    pub(super) fn agent_saved(&mut self, result: Result<String, String>, way: &mut Way) {
+    pub(super) fn agent_saved(&mut self, form: Option<String>, result: Result<String, String>, way: &mut Way) {
+        let refusal = |why| Refusal {
+            agent: form,
+            what: None,
+            why,
+        };
         match result.and_then(|text| read(&text)) {
             Ok(Query::Agent(detail)) => {
                 let id = detail.item.id.clone();
@@ -261,11 +316,10 @@ impl Shell {
                     list.push(detail.item.clone()); // so that its page can be shown at once
                 }
                 self.lasting.saved = Some(id);
-                self.lasting.note = None; // of something else, that failed while it was saved
                 self.knows_agent(*detail);
             }
-            Ok(_) => self.lasting.note = Some(words::WAJA_NOT_UNDERSTOOD.into()),
-            Err(why) => self.lasting.note = Some(why),
+            Ok(_) => self.lasting.refusal = Some(refusal(words::WAJA_NOT_UNDERSTOOD.into())),
+            Err(why) => self.lasting.refusal = Some(refusal(why)),
         }
         self.ask(Question::Agents, way);
     }
@@ -295,7 +349,11 @@ impl Shell {
         let worked = result.is_ok();
         let deleted = worked && matches!(what, AgentOrder::Delete);
         if let Err(why) = result {
-            self.lasting.note = Some(why);
+            self.lasting.refusal = Some(Refusal {
+                agent: Some(id.clone()),
+                what: Some(what.clone()),
+                why,
+            });
         }
         if deleted {
             self.lasting.details.remove(&id);

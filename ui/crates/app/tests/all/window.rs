@@ -5385,7 +5385,8 @@ fn composer_drop_is_reviewed_before_send_and_mode_is_local_to_chat() {
     let mut w = Window::new(WIDE, vec![]);
     w.types("วิเคราะห์");
     w.button("Build mode · ทีมเอเจนต์");
-    assert!(w.has("menuitemcheckbox", "Goal mode") && w.has("menuitem", "ทีมเอเจนต์"));
+    assert!(w.has("menuitemcheckbox", "Goal mode") && w.has("menuitem", "เอเจนต์"));
+    assert!(!w.has("menuitem", "ทีมเอเจนต์"), "the page that it leads to is called so");
     w.press("menuitemcheckbox", "Plan mode");
     let [x, y, width, height] = w.rt.find_by_role("textbox", words::MESSAGE).unwrap().rect;
     w.rt.drop_files(

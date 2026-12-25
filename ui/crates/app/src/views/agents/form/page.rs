@@ -771,7 +771,7 @@ fn all_skills(s: &Screen, on: &Ground, form: &Form, menu: Menu) -> Menu {
         )
     });
     if s.shell.no_skills().is_some() {
-        menu.group_label(lang.text("โหลดรายชื่อไม่ได้ · ลองใหม่เมื่อเปิด"))
+        menu.group_label(lang.text("โหลดทักษะไม่ได้ · ลองใหม่เมื่อเปิด"))
     } else if s.shell.asks_skills() && s.shell.skills().is_empty() {
         menu.group_label(lang.text("กำลังโหลดทักษะ"))
     } else {

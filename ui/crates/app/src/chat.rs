@@ -14,7 +14,7 @@ pub use crate::items::{Item, Items, Sent};
 use crate::past::Past;
 use crate::port::Open;
 use crate::program::{Program, Refused, Renewal, Replied, Then, TurnPolicy};
-use crate::swarm::Run;
+use crate::swarm::{Run, Worker};
 
 /// The number of a chat in the app, which it has before `waja` gives it an id.
 pub type Slot = u64;
@@ -286,6 +286,12 @@ impl Chat {
     pub(crate) fn teams(&self) -> impl DoubleEndedIterator<Item = &Run> {
         let all = self.earlier.iter().chain([&self.swarm]);
         all.filter(|run| !run.workers.is_empty())
+    }
+
+    /// Those of its teams that are this lasting agent.
+    pub(crate) fn workers_of<'a>(&'a self, agent: &'a str) -> impl Iterator<Item = &'a Worker> {
+        let all = self.teams().flat_map(|run| &run.workers);
+        all.filter(move |worker| worker.agent.as_deref() == Some(agent))
     }
 
     /// Whether a turn runs, or something was sent that a turn is to begin with.

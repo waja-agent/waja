@@ -36,6 +36,16 @@ pub(super) const PEOPLE: [(&str, &str, (&str, &str)); 6] = [
     ("designer", "นักออกแบบ", ("fox", "teal")),
 ];
 
+/// What those do.
+const JOBS: [(&str, &str); 6] = [
+    ("analyst", "แยกเป้าหมาย ขอบเขต และข้อกำหนดทางธุรกิจ"),
+    ("lead", "วางลำดับงาน แบ่งหน้าที่ และสรุปผล"),
+    ("reviewer", "ตรวจความถูกต้อง ความเสี่ยง และกรณีพิเศษ"),
+    ("developer", "เขียนโค้ด แก้บั๊ก และทดสอบการทำงาน"),
+    ("researcher", "รวบรวมข้อมูล เปรียบเทียบหลักฐาน และระบุที่มา"),
+    ("designer", "ออกแบบหน้าจอและลำดับการใช้งาน"),
+];
+
 /// The button that begins a new one.
 const MAKE: &str = "make-agent";
 
@@ -56,9 +66,10 @@ pub(super) fn old(name: &str) -> Option<&'static str> {
     PEOPLE.iter().find(|(_, own, _)| is(own)).map(|(id, ..)| *id)
 }
 
-/// What stands in the settings of an agent. Of those that come with Waja it is in the language of the user.
-fn told<'a>(s: &Screen, agent: &AgentItem, words: &'a str) -> &'a str {
-    if agent.builtin {
+/// What stands in the settings of an agent. The words that came with Waja are in the language of the user,
+/// those that the user gave it are as they are.
+fn told<'a>(s: &Screen, words: &'a str, shipped: Option<&str>) -> &'a str {
+    if shipped == Some(words) {
         s.shell.settings().language.text(words)
     } else {
         words
@@ -66,11 +77,13 @@ fn told<'a>(s: &Screen, agent: &AgentItem, words: &'a str) -> &'a str {
 }
 
 fn name_of<'a>(s: &Screen, agent: &'a AgentItem) -> &'a str {
-    told(s, agent, &agent.settings.name)
+    let shipped = PEOPLE.iter().find(|(id, ..)| *id == agent.id);
+    told(s, &agent.settings.name, shipped.map(|(_, name, _)| *name))
 }
 
 fn job_of<'a>(s: &Screen, agent: &'a AgentItem) -> &'a str {
-    told(s, agent, &agent.settings.job)
+    let shipped = JOBS.iter().find(|(id, _)| *id == agent.id);
+    told(s, &agent.settings.job, shipped.map(|(_, job)| *job))
 }
 
 /// The name and the look of an agent. `role` is what the chat calls it: without an id that tells which one it
@@ -159,17 +172,12 @@ pub(super) fn band(s: &Screen, on: &Ground, chat: Option<&Chat>) -> Option<El> {
 
 /// What waits for the user in the chats of an agent, and whether it works in one, also for another agent.
 fn does(s: &Screen, id: &str) -> (usize, bool) {
-    let mut does = (0, false);
-    for chat in s.shell.chats() {
-        if chat.agent.as_deref() == Some(id) {
-            let asks = chat.asks.iter().filter(|ask| ask.answered.is_none()).count();
-            does.0 += asks + usize::from(chat.choice.as_ref().is_some_and(|q| !q.sent));
-            does.1 |= chat.works();
-        }
-        let mut workers = chat.teams().flat_map(|run| &run.workers);
-        does.1 |= workers.any(|w| w.agent.as_deref() == Some(id) && w.active());
-    }
-    does
+    let own = s.shell.chats().iter().filter(|chat| chat.agent.as_deref() == Some(id));
+    let waits = own.map(|chat| {
+        let asks = chat.asks.iter().filter(|ask| ask.answered.is_none()).count();
+        asks + usize::from(chat.choice.as_ref().is_some_and(|q| !q.sent))
+    });
+    (waits.sum(), s.shell.agent_works(id))
 }
 
 /// What it does, in the colour of that. A dot stands before it while something goes on.
@@ -334,7 +342,7 @@ fn places(on: &Ground, columns: usize) -> El {
 
 /// Why the agents are not told, and the way to ask again.
 fn why(s: &Screen, on: &Ground) -> Option<El> {
-    let why = s.shell.agent_note()?;
+    let why = s.shell.no_agents()?;
     let again = parts::button(on, Kind::Plain, on.lang.text(words::AGAIN))
         .small()
         .off(s.shell.asks_agents())
@@ -501,6 +509,20 @@ fn hidden(s: &Screen, on: &Ground, columns: usize, all: &[&AgentItem]) -> El {
         .children(open.then(|| rows(s, on, columns, all)))
 }
 
+/// What was not done to one of them. Asking for the list again would not help there.
+fn refused(s: &Screen, on: &Ground) -> Option<El> {
+    let why = s.studio.refused.as_deref()?;
+    let line = row()
+        .key("refused")
+        .w_full()
+        .py(8.)
+        .gap(10.)
+        .items_center()
+        .child(parts::icon(&icons::WARNING, on.bad))
+        .child(lines(why, on.ink).wrap_anywhere().grow(1.).w(0.));
+    Some(line)
+}
+
 /// That an agent is not there any more whose page was open.
 fn gone(s: &Screen, on: &Ground) -> Option<El> {
     let name = s.studio.gone.as_deref()?;
@@ -561,6 +583,7 @@ pub fn page(s: &Screen, on: &Ground, width: f32) -> El {
                 .mb(6.),
         )
         .children(gone(s, on))
+        .children(refused(s, on))
         .children(why)
         .children(list)
         .child(el().w_full().h(1.).mt(16.).mb(18.).fill(on.line))
@@ -581,9 +604,10 @@ mod tests {
             };
         }
         let files = files!["analyst", "lead", "reviewer", "developer", "researcher", "designer"];
-        for ((id, name, (face, color)), (own, file)) in PEOPLE.into_iter().zip(files) {
+        for (((id, name, (face, color)), job), (own, file)) in PEOPLE.into_iter().zip(JOBS).zip(files) {
             let settings = AgentSettings::checked(&serde_json::from_str(file).unwrap()).unwrap();
             assert_eq!((id, name), (own, settings.name.as_str()));
+            assert_eq!(job, (own, settings.job.as_str()));
             assert_eq!((face, color), (&*settings.look.face, &*settings.look.color));
             for words in [name, &settings.job] {
                 assert_ne!(Language::English.text(words), words, "it is told in English too");

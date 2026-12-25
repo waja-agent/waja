@@ -325,8 +325,8 @@ impl Language {
                 "Act and verify with additional model calls"
             }
             "ทีมเอเจนต์" => "Agent team",
-            "เลือกเอเจนต์หรือทีมที่บันทึกไว้" => {
-                "Choose an agent or a saved team"
+            "เลือก สร้าง หรือแก้ไขเอเจนต์" => {
+                "Choose, create or edit an agent"
             }
             "ตั้งค่า Swarm" => "Configure swarm",
             "เลือกสมาชิก จำนวนและความลึก" => {
@@ -440,6 +440,9 @@ impl Language {
             "กำลังโหลดโมเดล…" => "Loading models…",
             "โหลดรายชื่อไม่ได้ · ลองใหม่เมื่อเปิด" => {
                 "Couldn’t load models · Reopen to retry"
+            }
+            "โหลดทักษะไม่ได้ · ลองใหม่เมื่อเปิด" => {
+                "Couldn’t load skills · Reopen to retry"
             }
             "ตั้งค่าโมเดล" => "Model settings",
             "เริ่มแชท" => "Start chat",
@@ -698,6 +701,12 @@ impl Language {
             "คุยต่อกับ Waja" => "Continue with Waja",
             "Waja อาจทำได้มากกว่าเอเจนต์ตัวเดิม งานตามเวลาของแชทนี้จะถูกลบ" => {
                 "Waja may be able to do more than the former agent. The schedules of this chat will be deleted."
+            }
+            "Waja อาจทำได้มากกว่าเอเจนต์ตัวเดิม" => {
+                "Waja may be able to do more than the former agent."
+            }
+            "ข้อนี้เปลี่ยนไปแล้ว อ่านใหม่ก่อนเลือก" => {
+                "This note has changed. Read it again before you choose."
             }
             "เอเจนต์นี้ตั้งไว้เข้มกว่า" => {
                 "This agent is set stricter"

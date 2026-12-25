@@ -695,12 +695,27 @@ fn shut(s: &Screen, on: &Ground, chat: &Chat, closed: Closed, width: f32) -> El 
         Closed::AgentGone => (&icons::DELETE, lang.text("เอเจนต์ของแชทนี้ถูกลบแล้ว")),
         Closed::AgentBroken => (&icons::WARNING, lang.text("ไฟล์ของเอเจนต์ของแชทนี้ใช้ไม่ได้")),
     };
+    // a chat that `waja` does not know yet has no schedules, and all that was typed for it is here
+    let new = chat.id.is_none();
+    let may_more = lang.text("Waja อาจทำได้มากกว่าเอเจนต์ตัวเดิม");
     let more = match closed {
-        Closed::AgentGone => Some(lang.text("Waja อาจทำได้มากกว่าเอเจนต์ตัวเดิม งานตามเวลาของแชทนี้จะถูกลบ")),
-        Closed::AgentBroken => super::agents::of(s, Some(chat)).and_then(|agent| agent.broken.as_deref()),
-        _ => None,
+        Closed::AgentGone if new => vec![may_more],
+        Closed::AgentGone => vec![lang.text("Waja อาจทำได้มากกว่าเอเจนต์ตัวเดิม งานตามเวลาของแชทนี้จะถูกลบ")],
+        Closed::AgentBroken => {
+            let why = super::agents::of(s, Some(chat)).and_then(|agent| agent.broken.as_deref());
+            why.into_iter().chain(new.then_some(may_more)).collect()
+        }
+        _ => vec![],
     };
     let button = |name| parts::button(on, Kind::Plain, name).small();
+    let with_waja = || button(lang.text("คุยต่อกับ Waja"));
+    let leaves = |button: parts::Button| {
+        let leaves = move |s: &mut Screen, tx: &mut Tx| {
+            s.act(Action::LeaveAgent { slot }, tx);
+            s.back_to_field(tx);
+        };
+        button.on_press(leaves).build()
+    };
     let goes_on = match (closed, &chat.id) {
         (Closed::Elsewhere, _) => Some(
             button(lang.text(words::LOOK_AGAIN))
@@ -713,12 +728,17 @@ fn shut(s: &Screen, on: &Ground, chat: &Chat, closed: Closed, width: f32) -> El 
                 s.act(Action::Release { chat: id.clone() }, tx);
                 s.back_to_field(tx);
             };
-            Some(button(lang.text("คุยต่อกับ Waja")).on_press(releases).build())
+            Some(with_waja().on_press(releases).build())
         }
-        (Closed::AgentBroken, _) => chat.agent.as_deref().map(|agent| super::agents::edits(on, agent)),
+        (Closed::AgentGone, None) => Some(leaves(with_waja())),
+        (Closed::AgentBroken, _) => chat.agent.as_deref().map(|agent| {
+            let repairs = super::agents::edits(on, agent);
+            let both = row().gap(8.).items_center();
+            both.child(repairs).children(new.then(|| leaves(with_waja().low())))
+        }),
         _ => None,
     };
-    let (beside, below) = if more.is_none() || width >= BESIDE_FROM {
+    let (beside, below) = if more.is_empty() || width >= BESIDE_FROM {
         (goes_on, None)
     } else {
         (None, goes_on)
@@ -728,7 +748,10 @@ fn shut(s: &Screen, on: &Ground, chat: &Chat, closed: Closed, width: f32) -> El 
         .w(0.0)
         .items_start()
         .child(text(says).font(look::TEXT).color(on.ink).wrap().w_full())
-        .children(more.map(|more| lines(parts::honest(more), on.mute).wrap_anywhere()))
+        .children(
+            more.into_iter()
+                .map(|more| lines(parts::honest(more), on.mute).wrap_anywhere()),
+        )
         .children(below.map(|button| button.mt(8.)));
     row()
         .key("shut")

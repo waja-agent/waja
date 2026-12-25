@@ -51,7 +51,9 @@ pub(super) enum Asked {
     Delete {
         chat: String,
     },
-    SaveAgent,
+    SaveAgent {
+        id: Option<String>,
+    },
     Agent {
         id: String,
         what: AgentOrder,
@@ -169,7 +171,7 @@ impl Calls {
     }
 
     pub fn saves_agent(&self) -> bool {
-        self.0.values().any(|asked| matches!(asked, Asked::SaveAgent))
+        self.0.values().any(|asked| matches!(asked, Asked::SaveAgent { .. }))
     }
 
     /// Whether this is being done to an agent.
@@ -342,7 +344,7 @@ impl Shell {
                 }
                 Err(why) => self.list_note = Some(why),
             },
-            Asked::SaveAgent => self.agent_saved(result, way),
+            Asked::SaveAgent { id } => self.agent_saved(id, result, way),
             Asked::Agent { id, what } => self.agent_ordered(id, what, result, way),
             Asked::Release { chat } => self.released(chat, result, way),
             Asked::Delete { chat } => match result.and_then(|text| done(&text)) {

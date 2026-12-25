@@ -1,7 +1,7 @@
 //! A [`Shell`] with a clock, and short words for what goes in and comes out.
 
 use waja_app::chat::{self, Chat, From, Sent, Slot};
-use waja_app::port::{Call, Incoming};
+use waja_app::port::{AgentOrder, Call, Incoming};
 use waja_app::shell::{Action, Effect, Event, Settings, Shell};
 use waja_protocol::{ChatItem, FromWaja, Item, Query, ToWaja, Transcript, decode_from, encode_from, encode_query};
 
@@ -220,7 +220,11 @@ fn called(call: &Call) -> String {
         Call::Rename { chat, title } => format!("rename {chat} {title}"),
         Call::Delete { chat } => format!("delete {chat}"),
         Call::SaveAgent { id, .. } => format!("save agent {}", id.as_deref().unwrap_or("new")),
-        Call::Agent { id, what } => format!("agent {what:?} {id}"),
+        Call::Agent { id, what } => match what {
+            AgentOrder::Keep(note) => format!("agent Keep({:?}) {id}", note.key),
+            AgentOrder::Forget(note) => format!("agent Forget({:?}) {id}", note.key),
+            _ => format!("agent {what:?} {id}"),
+        },
         Call::Release { chat } => format!("release {chat}"),
     }
 }

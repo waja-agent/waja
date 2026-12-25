@@ -79,6 +79,8 @@ pub struct Studio {
     pub(super) about: agents::Page,
     /// What an agent was called that went while its page was shown. The page of the agents says it once.
     pub(super) gone: Option<String>,
+    /// What was not done to an agent, and why. The page of the agents says it once too.
+    pub(super) refused: Option<String>,
     /// The agent that is made or changed. It stays while something else is shown, with all that was typed.
     pub(super) form: Option<agents::Form>,
     /// The number of the last draft that a model was asked for.
@@ -121,7 +123,7 @@ impl Screen {
         }
         self.studio.dashboard = Default::default();
         self.studio.page = Some(view);
-        (self.studio.agent, self.studio.gone) = (None, None);
+        (self.studio.agent, self.studio.gone, self.studio.refused) = (None, None, None);
         self.studio.composer = None;
         self.close_panel();
         self.menu = None;

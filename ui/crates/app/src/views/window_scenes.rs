@@ -408,20 +408,30 @@ fn with_agents(s: &mut Screen) -> Play<'_> {
     p
 }
 
+/// An agent whose file was changed by hand.
+fn broken() -> AgentItem {
+    AgentItem {
+        broken: Some("agent.json: skills: must be a list of names".into()),
+        ..agent("stock", "ดูของคงคลัง", "", ["bear", "orange"], "")
+    }
+}
+
 /// The page of the agents.
 pub fn all_agents(s: &mut Screen) {
     let mut p = with_agents(s);
     let mut all = agents();
-    let broken = AgentItem {
-        broken: Some("agent.json: skills: must be a list of names".into()),
-        ..agent("stock", "ดูของคงคลัง", "", ["bear", "orange"], "")
-    };
-    all.push(broken);
+    all.push(broken());
     for agent in all.iter_mut().filter(|agent| agent.id == "designer") {
         agent.hidden = true;
     }
     p.knows(all);
     s.studio.page = Some(View::Agents);
+}
+
+/// The same page, after the user left the one of an agent that could not be hidden.
+pub fn agents_refused(s: &mut Screen) {
+    all_agents(s);
+    s.studio.refused = Some("เลขายอดขาย: hidden.json was written by a newer Waja".into());
 }
 
 /// The same page when `waja` does not tell of them.
@@ -548,6 +558,11 @@ pub fn agent_memory(s: &mut Screen) {
     sales(s).s.studio.about = AgentPage::unfolded();
 }
 
+/// The user has kept a note, but the agent had written another one in its place.
+pub fn agent_note_changed(s: &mut Screen) {
+    sales(s).s.studio.about = AgentPage::changed("closing-day");
+}
+
 /// Its chat has done its work and is still open.
 pub fn agent_delete(s: &mut Screen) {
     let mut p = sales(s);
@@ -563,6 +578,20 @@ pub fn agent_gone(s: &mut Screen) {
     left.retain(|agent| agent.id != "writer");
     let asks = p.knows(left.clone());
     p.answer(&asks, "agents", &encode_query(&Query::Agents(left)));
+}
+
+/// A new chat with an agent that was broken before the first message went.
+pub fn agent_unsent(s: &mut Screen) {
+    let mut p = with_agents(s);
+    p.act(Action::NewAgentChat { agent: "writer".into() });
+    p.slot = p.s.shell.shown().unwrap_or_default();
+    let (slot, text) = (Some(p.slot), "ร่างอีเมลแจ้งทุกสาขาเรื่องวันหยุดปีใหม่".into());
+    p.act(Action::Type { slot, text });
+    let mut all = agents();
+    for agent in all.iter_mut().filter(|agent| agent.id == "writer") {
+        agent.broken = broken().broken;
+    }
+    p.knows(all);
 }
 
 pub fn team(s: &mut Screen) {

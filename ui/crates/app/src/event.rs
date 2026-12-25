@@ -194,6 +194,10 @@ pub enum Action {
     Release {
         chat: String,
     },
+    /// Goes on with Waja in a chat that `waja` does not know yet, whose agent is gone or broken.
+    LeaveAgent {
+        slot: Slot,
+    },
     /// A new chat of the window with this agent.
     NewAgentChat {
         agent: String,

@@ -108,6 +108,12 @@ fn rested_of(d: &mut Drive, id: &str, agent: &str) -> Slot {
     slot
 }
 
+/// Why something was not done to an agent, or why the agents are not told.
+fn note_of(d: &Drive) -> Option<&str> {
+    let refusal = d.shell.agent_refusal().map(|refusal| refusal.why.as_str());
+    refusal.or_else(|| d.shell.no_agents())
+}
+
 #[test]
 fn the_app_asks_for_the_agents_when_it_starts() {
     let mut d = Drive::new();
@@ -116,11 +122,11 @@ fn the_app_asks_for_the_agents_when_it_starts() {
     d.answer(call(&effects, "query agents"), Ok(&agents(vec![agent(ID)])));
     assert_eq!(d.shell.agents().map(<[_]>::len), Some(1));
     assert_eq!(d.shell.agent(ID), Some(&agent(ID)));
-    assert_eq!(d.shell.agent_note(), None);
+    assert_eq!(note_of(&d), None);
     let effects = d.act(Action::LoadAgents);
     assert_eq!(brief(&effects), ["query agents"]);
     d.answer(call(&effects, "query agents"), Err("No way"));
-    assert_eq!(d.shell.agent_note(), Some("No way"));
+    assert_eq!(note_of(&d), Some("No way"));
     assert_eq!(d.shell.agent(ID), Some(&agent(ID)), "the list it had stays");
 }
 
@@ -271,7 +277,7 @@ fn deleting_is_refused_while_a_chat_works() {
         what: waja_app::port::AgentOrder::Delete,
     });
     assert!(effects.is_empty(), "nothing is closed: {effects:?}");
-    assert_eq!(d.shell.agent_note(), Some("หยุดงานของเอเจนต์นี้ก่อนลบ"));
+    assert_eq!(note_of(&d), Some("หยุดงานของเอเจนต์นี้ก่อนลบ"));
     assert!(d.shell.writable(idle) && d.shell.writable(busy));
 }
 
@@ -293,9 +299,9 @@ fn a_failed_save_leaves_a_note() {
     let effects = d.answer(call(&effects, "save agent new"), Err("name: is taken"));
     assert_eq!(brief(&effects), ["query agents"]);
     assert!(!d.shell.saving_agent());
-    assert_eq!(d.shell.agent_note(), Some("name: is taken"));
+    assert_eq!(note_of(&d), Some("name: is taken"));
     let effects = d.act(save());
-    assert_eq!(d.shell.agent_note(), None);
+    assert_eq!(note_of(&d), None);
     d.answer(call(&effects, "save agent new"), Ok(&detail(ID)));
     assert!(d.shell.agent_detail(ID).is_some());
 }
@@ -571,9 +577,13 @@ fn a_chat_of_an_agent_shows_its_name_and_its_model() {
         Some("gpt-5"),
         "the one of Waja is another one here"
     );
+    assert!(!w.has_button("Effort · High"), "that is for its own model");
     w.button("gpt-5 · เปลี่ยนโมเดล");
+    w.press("menuitem", "Effort");
+    assert!(w.has("menuitemcheckbox", "Auto"), "as in any chat: {:?}", w.texts());
     w.press("menuitemcheckbox", "Opus 5.5");
     assert_eq!(model(&w), None, "its own is followed");
+    assert!(w.has_button("Effort · High"));
 
     w.button("Auto");
     assert!(w.says_it("เอเจนต์นี้ตั้งไว้เข้มกว่า: Manual"), "{:?}", w.texts());
@@ -601,6 +611,52 @@ fn a_chat_without_its_agent_offers_to_go_on_with_waja() {
     w.answer(call(&effects, "release a1"), Ok(OK));
     w.types("on");
     assert_eq!(w.chat().draft, "on");
+}
+
+/// Nothing was sent yet, so `waja` knows nothing of the chat and cannot release it.
+#[test]
+fn what_was_typed_for_an_agent_that_goes_is_there_for_waja() {
+    const MORE: &str = "Waja อาจทำได้มากกว่าเอเจนต์ตัวเดิม";
+    let goes = |left: Vec<AgentItem>| {
+        let mut w = window(vec![], vec![ann()]);
+        w.act(Action::NewAgentChat { agent: ID.into() });
+        w.types("Sum up the sales of May");
+        let mut options = w.rt.state.shell.composer().clone();
+        options.files = vec!["/home/me/may.csv".into()];
+        let slot = Some(w.shown());
+        w.act(Action::Compose { slot, options });
+        w.act(Action::LoadAgents);
+        w.agents(Ok(&agents(left.clone())));
+        if left.is_empty() {
+            w.agents(Ok(&agents(left)));
+        }
+        assert!(!w.has("textbox", words::MESSAGE), "it goes to nobody unasked");
+        w.did();
+        w
+    };
+    let is_back = |w: &mut Window| {
+        w.button("คุยต่อกับ Waja");
+        assert!(brief(&w.did()).is_empty(), "waja knows nothing of this chat");
+        assert_eq!(w.chat().agent, None);
+        assert!(w.says_it("Sum up the sales of May"), "{:?}", w.texts());
+        assert_eq!(w.rt.state.shell.composer().files, ["/home/me/may.csv"]);
+        w.act(Action::Send { from: From::Window });
+        assert_eq!(open_of(&w.did()).agent, None);
+    };
+    let mut w = goes(vec![]);
+    assert!(w.says_it("เอเจนต์ของแชทนี้ถูกลบแล้ว") && w.says_it(MORE), "{:?}", w.texts());
+    assert!(!w.says_it("งานตามเวลา"), "such a chat has none");
+    is_back(&mut w);
+
+    // the words wait for the repair too, but the user need not make it
+    let mut w = goes(vec![broken(ID)]);
+    assert!(
+        w.says_it("agent.json: v: must be 1") && w.says_it(MORE),
+        "{:?}",
+        w.texts()
+    );
+    assert!(w.has_button("แก้ไข"));
+    is_back(&mut w);
 }
 
 #[test]
@@ -666,7 +722,7 @@ fn a_page_with_long_names_fits_a_small_window() {
         if width < WIDE.0 {
             // there is no list beside the chat, so the way goes over the field
             w.button("Build mode · ทีมเอเจนต์");
-            w.press("menuitem", "ทีมเอเจนต์");
+            w.press("menuitem", "เอเจนต์");
             w.agents(Ok(&agents(vec![long.clone(), bad.clone()])));
         } else {
             page(&mut w, vec![long.clone(), bad.clone()]);
@@ -999,6 +1055,83 @@ fn a_copy_begins_without_name_hash_or_notes() {
         hash: None,
     };
     assert_eq!((id, save), (None, copy));
+}
+
+/// Whoever copies one that only reads must not get one that may do everything.
+#[test]
+fn a_copy_may_do_what_its_agent_may_whatever_was_typed_before_it_was_read() {
+    let ann = rich();
+    for (field, typed) in [("หน้าที่", "Counts"), ("คำสั่ง", "My own words")] {
+        let mut w = Window::with_agents();
+        w.did();
+        w.rt.update(|s, tx| s.begin_agent(Some(ID), tx));
+        w.frame();
+        let effects = w.did();
+        w.fills("ชื่อ", "Eve");
+        w.fills(field, typed);
+        w.answer(call(&effects, "query skills"), Ok(&skills()));
+        w.answer(call(&effects, &format!("query agent {ID}")), Ok(&told(&ann)));
+        w.settle();
+        let (_, save) = saves(&mut w, "สร้างเอเจนต์");
+        let mut settings = ann.item.settings.clone();
+        settings.name = "Eve".into();
+        let mut instructions = "Be brief.";
+        if field == "หน้าที่" {
+            settings.job = typed.into();
+        } else {
+            instructions = typed;
+        }
+        assert_eq!(
+            (save.settings, save.instructions.as_str()),
+            (settings, instructions),
+            "{field}"
+        );
+    }
+}
+
+/// `agent.json` can be written by hand.
+#[test]
+fn a_look_that_is_not_known_is_saved_as_it_is_shown() {
+    let mut odd = whole(ann());
+    odd.item.settings.look = waja_protocol::Look {
+        face: "owl".into(),
+        color: "green".into(),
+    };
+    let faces = ["กระต่าย", "แมว", "หมี", "จิ้งจอก"];
+    let colors = ["แดงอิฐ", "ส้ม", "เขียว", "เขียวอมฟ้า", "ฟ้า", "น้ำเงิน", "ม่วง", "เทา"];
+    let codes = [
+        ["rabbit", "cat", "bear", "fox"].as_slice(),
+        &["brick", "orange", "leaf", "teal", "sky", "blue", "violet", "slate"],
+    ];
+    // the words of what has a ring in the form
+    let chosen = |w: &Window| {
+        let radios = w.all().into_iter().filter(|e| e.role == "radio");
+        let names: Vec<String> = radios
+            .filter(|e| e.border_color.is_some_and(|ring| ring != Color::TRANSPARENT))
+            .filter_map(|e| e.accessible_name)
+            .collect();
+        let at = |all: &[&str]| all.iter().position(|name| names.iter().any(|own| own == name));
+        let (face, color) = (at(&faces).unwrap(), at(&colors).unwrap());
+        waja_protocol::Look {
+            face: codes[0][face].into(),
+            color: codes[1][color].into(),
+        }
+    };
+    let own = rings(&opens(&odd));
+    let mut w = form(&odd);
+    let shown = chosen(&w);
+    assert!(own.contains(&shown.color.as_str()), "as on its page: {own:?} {shown:?}");
+    w.fills("หน้าที่", "Counts");
+    assert_eq!(saves(&mut w, words::SAVE).1.settings.look, shown);
+
+    let mut w = Window::with_agents();
+    w.did();
+    w.rt.update(|s, tx| s.begin_agent(Some(ID), tx));
+    w.frame();
+    reads(&mut w, &odd);
+    assert_eq!(chosen(&w), shown, "a copy looks as the one that it was made from");
+    w.fills("ชื่อ", "Eve");
+    assert_eq!(saves(&mut w, "สร้างเอเจนต์").1.settings.look, shown);
 }
 
 #[test]
@@ -1470,6 +1603,78 @@ fn an_agent_of_waja_keeps_its_name_when_it_is_changed_in_english() {
 }
 
 #[test]
+fn an_agent_of_waja_keeps_the_words_that_the_user_gave_it_in_english() {
+    let mut lead = whole(of_waja!("lead"));
+    (lead.item.settings.name, lead.item.edited) = ("ทีม".into(), true);
+    let mut w = Window::with_agents();
+    w.act(Action::SetLanguage(Language::English));
+    w.act(Action::LoadAgents);
+    w.agents(Ok(&agents(vec![lead.item.clone(), of_waja!("researcher")])));
+    assert!(w.has_button("ทีม") && w.has_button("Researcher"), "{:?}", w.texts());
+    assert!(
+        w.says_it("Plan, delegate and summarize the results"),
+        "its job is still that of Waja: {:?}",
+        w.texts()
+    );
+    lead.item.settings.job = "ทักษะ".into();
+    w.did();
+    w.button("ทีม");
+    reads(&mut w, &lead);
+    assert!(on_english_page(&w, "ทีม") && w.says_it("ทักษะ"), "{:?}", w.texts());
+}
+
+/// On a page of an agent all the words of the app are in English.
+fn on_english_page(w: &Window, name: &str) -> bool {
+    w.has("heading", name) && w.has("heading", "Recent chats")
+}
+
+#[test]
+fn the_pages_of_agents_say_in_english_what_is_done() {
+    let thai = |w: &Window| -> Vec<String> {
+        let names = w.all().into_iter().filter_map(|e| e.accessible_name);
+        let all = w.texts().into_iter().chain(names);
+        all.filter(|text| text.chars().any(|c| ('\u{e00}'..='\u{e7f}').contains(&c)))
+            .collect()
+    };
+    let mut ann = whole(ann());
+    ann.notes = vec![
+        note("closing", "It is day 28", true),
+        note("closing", "It is day 25", false),
+        note("other", "It is day 5", false),
+    ];
+    let mut w = window(vec![of("a1", ID)], vec![ann.item.clone()]);
+    w.act(Action::SetLanguage(Language::English));
+    w.button("Agents");
+    w.agents(Ok(&agents(vec![ann.item.clone()])));
+    assert_eq!(thai(&w), Vec::<String>::new());
+    w.did();
+    w.button("Ann");
+    reads(&mut w, &ann);
+    let memory = called(&w, "Memory · ");
+    w.button(&memory);
+    assert_eq!(thai(&w), Vec::<String>::new());
+    w.button("Agent options");
+    let all = w.all().into_iter().filter(|e| e.role == "menuitem");
+    let names: Vec<String> = all.filter_map(|e| e.accessible_name).collect();
+    assert_eq!(names, ["Duplicate", "Hide", "Delete agent"]);
+    w.key(Key::Escape);
+    w.settle();
+    w.did();
+    w.button("Edit");
+    let effects = w.did();
+    w.answer(call(&effects, "query skills"), Err("No way"));
+    w.answer(call(&effects, &format!("query agent {ID}")), Ok(&told(&ann)));
+    w.settle();
+    assert_eq!(thai(&w), Vec::<String>::new());
+    w.did();
+    w.button("Add skill");
+    let effects = w.did();
+    w.answer(call(&effects, "query skills"), Err("No way"));
+    w.settle();
+    assert!(w.says_it("load skills") && !w.says_it("load models"), "{:?}", w.texts());
+}
+
+#[test]
 fn the_form_fits_a_small_window() {
     let mut long = rich();
     long.item.settings.name = "ผู้ช่วยสรุปยอดขายรายสาขาและภาคทั้งหมด".into();
@@ -1676,6 +1881,175 @@ fn reads_again(w: &mut Window, detail: &AgentDetail) {
     w.settle();
 }
 
+/// The agent may write while its page is open, and what nobody has read must not be kept.
+#[test]
+fn a_note_that_was_written_anew_is_shown_before_it_can_be_kept() {
+    const CHANGED: &str = "ข้อนี้เปลี่ยนไปแล้ว อ่านใหม่ก่อนเลือก";
+    const WHY: &str = "The note was changed since it was read; read it again";
+    let mut ann = whole(ann());
+    ann.notes = vec![
+        note("closing", "It is day 28", true),
+        note("other", "It is Monday", false),
+    ];
+    let mut w = opens(&ann);
+    unfolds(&mut w);
+    w.did();
+    w.button("จำไว้ · It is day 28");
+    let keeps = w.did();
+    let sent = format!("{keeps:?}");
+    assert!(
+        sent.contains("It is day 28") && sent.contains("waiting: true"),
+        "{sent}"
+    );
+    w.announced();
+    w.answer(last_call(&keeps), Err(WHY));
+    ann.notes[0].value = "It is day 30".into();
+    reads_again(&mut w, &ann);
+    assert!(w.says_it(CHANGED) && !w.says_it(WHY), "{:?}", w.texts());
+    assert!(w.announced().iter().any(|said| said == CHANGED));
+    let near = (w.place(CHANGED)[1] - w.place("It is day 30")[1]).abs();
+    assert!(near < 60., "at the note: {near}");
+    w.act(Action::SetLanguage(Language::English));
+    w.settle();
+    assert!(w.says_it("This note has changed. Read it again before you choose."));
+    w.act(Action::SetLanguage(Language::Thai));
+    w.settle();
+    w.button("จำไว้ · It is day 30");
+    assert!(!w.says_it(CHANGED), "it was read");
+    let again = w.did();
+    w.answer(last_call(&again), Ok(OK));
+
+    // one that is not there any more has no place of its own
+    ann.notes.remove(0);
+    reads_again(&mut w, &ann);
+    w.button("ลืม · It is Monday");
+    let forgets = w.did();
+    let sent = format!("{forgets:?}");
+    assert!(
+        sent.contains("It is Monday") && sent.contains("waiting: false"),
+        "{sent}"
+    );
+    w.answer(last_call(&forgets), Err(WHY));
+    ann.notes.clear();
+    reads_again(&mut w, &ann);
+    assert!(w.says_it(CHANGED), "{:?}", w.texts());
+}
+
+#[test]
+fn the_open_page_is_read_again_when_a_turn_of_its_agent_ends() {
+    let asked = format!("query agent {ID}");
+    let mut ann = whole(ann());
+    ann.notes = vec![note("closing", "It is day 28", true)];
+    let mut w = window(vec![], vec![ann.item.clone(), of_waja!("lead")]);
+    let begins = |w: &mut Window, agent: &str, id: &str| {
+        w.act(Action::NewAgentChat { agent: agent.into() });
+        w.types("hi");
+        w.act(Action::Send { from: From::Window });
+        let slot = w.shown();
+        w.says(slot, &session(id, agent));
+        w.says(slot, TURN);
+        slot
+    };
+    let own = begins(&mut w, ID, "a1");
+    let other = begins(&mut w, "lead", "b1");
+    w.button("เอเจนต์");
+    w.did();
+    w.button("Ann");
+    reads(&mut w, &ann);
+    unfolds(&mut w);
+    w.fills("เพิ่มสิ่งที่ให้จำ", "Bang Na is new");
+    w.did();
+    w.says(other, DONE);
+    assert!(!brief(&w.did()).contains(&asked), "it had no part in that");
+    w.says(own, DONE);
+    ann.notes[0].value = "It is day 30".into();
+    reads_again(&mut w, &ann);
+    assert!(w.has_button("จำไว้ · It is day 30") && !w.says_it("It is day 28"));
+    assert!(
+        w.says_it("Bang Na is new"),
+        "what is being typed stays: {:?}",
+        w.texts()
+    );
+    w.key(Key::Text("er".into()));
+    assert!(
+        w.says_it("Bang Na is newer"),
+        "and so does the keyboard: {:?}",
+        w.texts()
+    );
+
+    // its work in the team of another chat, however that ends
+    let works = format!(
+        r#"{TURN}
+        {{"step":{{"id":2,"state":"running","tool":"delegate","text":"L1 · Ann"}}}}
+        {{"agent":{{"id":2,"depth":1,"limit":4,"phase":"start","role":"Ann","agent":"{ID}","task":"Look"}}}}"#
+    );
+    w.says(other, &works);
+    w.did();
+    w.says(other, r#"{"error":{"text":"No way"}}"#);
+    assert!(brief(&w.did()).contains(&asked));
+    w.says(own, TURN);
+    w.did();
+    w.gone(own, None);
+    assert!(brief(&w.did()).contains(&asked));
+
+    // nobody sees it
+    w.button("เอเจนต์");
+    w.says(other, TURN);
+    w.did();
+    w.says(other, DONE);
+    assert!(!brief(&w.did()).contains(&asked));
+}
+
+/// The page of another of the agents, from the one that is open.
+fn turns_to(w: &mut Window, detail: &AgentDetail) {
+    w.button("เอเจนต์");
+    w.did();
+    w.button(&detail.item.settings.name);
+    reads(w, detail);
+}
+
+#[test]
+fn what_was_typed_for_the_memory_waits_for_its_agent() {
+    const FIELD: &str = "เพิ่มสิ่งที่ให้จำ";
+    const WORDS: &str = "Bang Na closes on day 28";
+    const WHY: &str = "Memory is full. Forget a note first.";
+    let (ann, lead) = (whole(ann()), whole(of_waja!("lead")));
+    let mut w = opens(&ann);
+    unfolds(&mut w);
+    w.fills(FIELD, WORDS);
+    turns_to(&mut w, &lead);
+    unfolds(&mut w);
+    assert!(!w.says_it(WORDS), "it is not for this one");
+    turns_to(&mut w, &ann);
+    assert!(w.says_it(WORDS), "{:?}", w.texts());
+
+    // it fails while the page of another one is open
+    w.did();
+    w.button("เพิ่มข้อนี้");
+    let first = w.did();
+    turns_to(&mut w, &lead);
+    w.announced();
+    w.answer(last_call(&first), Err(WHY));
+    w.settle();
+    let told = format!("Ann: {WHY}");
+    assert!(w.texts().contains(&told), "whose it is: {:?}", w.texts());
+    assert!(w.announced().contains(&told));
+    turns_to(&mut w, &ann);
+    assert!(w.says_it(WORDS) && !w.says_it(WHY), "{:?}", w.texts());
+
+    // and it does not stay once it is kept, wherever the user is by then
+    w.did();
+    w.button("เพิ่มข้อนี้");
+    let again = w.did();
+    turns_to(&mut w, &lead);
+    w.answer(last_call(&again), Ok(OK));
+    turns_to(&mut w, &ann);
+    if !w.has("textbox", FIELD) {
+        unfolds(&mut w);
+    }
+    assert!(!w.says_it(WORDS), "{:?}", w.texts());
+}
+
 #[test]
 fn a_note_that_waits_over_a_kept_one_is_shown_with_it() {
     let mut ann = whole(ann());
@@ -1809,9 +2183,9 @@ fn deleting_tells_what_goes_and_what_stays() {
     let mut ann = whole(ann());
     (ann.chats, ann.schedules) = (12, 2);
     let mut w = opens(&ann);
-    assert_eq!(menu(&mut w), ["ทำสำเนา", "ซ่อน", "ลบ"]);
+    assert_eq!(menu(&mut w), ["ทำสำเนา", "ซ่อน", "ลบเอเจนต์"]);
     w.did();
-    w.press("menuitem", "ลบ");
+    w.press("menuitem", "ลบเอเจนต์");
     assert!(w.says_it("ลบ Ann?"), "{:?}", w.texts());
     assert_eq!(focused(&w), words::CANCEL);
     let asks = w.did();
@@ -1833,7 +2207,7 @@ fn deleting_tells_what_goes_and_what_stays() {
     assert!(brief(&w.did()).is_empty() && on_page(&w, "Ann"));
 
     menu(&mut w);
-    w.press("menuitem", "ลบ");
+    w.press("menuitem", "ลบเอเจนต์");
     (ann.chats, ann.schedules) = (0, 2);
     reads(&mut w, &ann);
     assert!(w.says_it("งานตามเวลา 2 งานถูกลบ") && !w.says_it("ใบยังอ่านได้"));
@@ -1857,7 +2231,7 @@ fn deleting_tells_that_the_open_chats_are_closed() {
     let asks = |w: &mut Window| {
         menu(w);
         w.did();
-        w.press("menuitem", "ลบ");
+        w.press("menuitem", "ลบเอเจนต์");
         reads(w, &whole(ann()));
         assert!(w.says_it("ลบ Ann?"), "{:?}", w.texts());
     };
@@ -1886,7 +2260,7 @@ fn deleting_tells_that_the_open_chats_are_closed() {
     asks(&mut w);
     assert!(!w.says_it(CLOSES), "{:?}", w.texts());
     w.says(slot, DONE);
-    w.settle();
+    reads_again(&mut w, &whole(ann())); // what the turn has left is counted too
     assert!(w.says_it(CLOSES), "{:?}", w.texts());
     w.button("ลบเอเจนต์");
     let effects = w.did();
@@ -1941,7 +2315,7 @@ fn a_deletion_that_fails_says_why_and_the_agent_stays() {
     let deletes = |w: &mut Window| {
         menu(w);
         w.did();
-        w.press("menuitem", "ลบ");
+        w.press("menuitem", "ลบเอเจนต์");
         reads(w, &whole(ann()));
         w.button("ลบเอเจนต์");
         w.did()
@@ -1964,6 +2338,64 @@ fn a_deletion_that_fails_says_why_and_the_agent_stays() {
     let effects = deletes(&mut w);
     assert!(effects.is_empty(), "{effects:?}");
     assert!(on_page(&w, "Ann") && w.says_it("หยุดงานของเอเจนต์นี้ก่อนลบ"));
+}
+
+#[test]
+fn an_order_that_fails_behind_the_list_is_told_there_once() {
+    const WHY: &str = "hidden.json was written by a newer Waja";
+    let mut list = six();
+    list.push(ann());
+    let mut w = opens(&whole(ann()));
+    menu(&mut w);
+    w.did();
+    w.press("menuitem", "ซ่อน");
+    let hides = w.did();
+    w.button("เอเจนต์");
+    w.answer(last_call(&hides), Err(WHY));
+    w.settle();
+    assert!(w.texts().contains(&format!("Ann: {WHY}")), "{:?}", w.texts());
+    assert!(
+        !w.has_button(words::AGAIN),
+        "that would ask for the list, which did not fail"
+    );
+    w.agents(Ok(&agents(list)));
+    assert!(w.says_it(WHY), "the list says nothing about it");
+    w.button("เครื่องมือ");
+    w.button("เอเจนต์");
+    assert!(!w.says_it(WHY), "it is told once");
+
+    // a list that is not told either has the button, with its own reason
+    w.agents(Err("No way"));
+    assert!(w.says_it("No way") && w.has_button(words::AGAIN));
+}
+
+/// `waja` would refuse it too, but only after the chats of the agent were closed.
+#[test]
+fn an_agent_that_works_in_the_team_of_another_chat_is_not_deleted() {
+    let mut d = started(vec![], vec![agent(ID), agent("b2")]);
+    let idle = rested_of(&mut d, "a1", ID);
+    new_of(&mut d, "b2");
+    let leader = opened(&d.send(From::Window, "long"));
+    d.says(leader, &session("b1", "b2"));
+    d.says(leader, TURN);
+    d.says(
+        leader,
+        r#"{"step":{"id":2,"state":"running","tool":"delegate","text":"L1 · Ann"}}"#,
+    );
+    let begins = format!(
+        r#"{{"agent":{{"id":2,"depth":1,"limit":4,"phase":"start","role":"Ann","agent":"{ID}","task":"Look"}}}}"#
+    );
+    d.says(leader, &begins);
+    let delete = || Action::OrderAgent {
+        id: ID.into(),
+        what: waja_app::port::AgentOrder::Delete,
+    };
+    let effects = d.act(delete());
+    assert!(effects.is_empty(), "nothing is closed: {effects:?}");
+    assert_eq!(note_of(&d), Some("หยุดงานของเอเจนต์นี้ก่อนลบ"));
+    assert!(d.shell.writable(idle));
+    d.says(leader, r#"{"step":{"id":2,"state":"ok","output":"y","took":1.0}}"#);
+    assert_eq!(brief(&d.act(delete())), ["close"], "its part is done");
 }
 
 #[test]
@@ -1992,7 +2424,7 @@ fn a_broken_agent_has_a_page_with_its_reason() {
         !w.has_button(&format!("แชท · {ID}")) && !w.says_it("ทุกทักษะ"),
         "its settings are not known"
     );
-    assert_eq!(menu(&mut w), ["ลบ"]);
+    assert_eq!(menu(&mut w), ["ลบเอเจนต์"]);
     w.key(Key::Escape);
     w.settle();
     w.did();
