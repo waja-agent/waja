@@ -2,6 +2,7 @@
 //! whatever else is shown, until it is saved or the user throws it away.
 mod page;
 
+pub(super) use page::{broken, effort, instructions, title};
 pub(in crate::views) use page::{overlay, page};
 
 use super::{MAKE, job_of, name_of};
@@ -124,6 +125,8 @@ enum Popup {
 pub(in crate::views) struct Form {
     /// `None` until a new one is saved.
     id: Option<String>,
+    /// The agent whose page the way back leads to. Without one it leads to the list.
+    back: Option<String>,
     /// Of the files that were read. What is saved takes their place only while they are the same.
     hash: Option<String>,
     /// What is chosen, and all that is not on the screen. Its words are in the fields.
@@ -169,6 +172,7 @@ fn nothing() -> AgentSettings {
 impl Form {
     fn new(id: Option<String>) -> Form {
         Form {
+            back: id.clone(),
             id,
             hash: None,
             settings: nothing(),
@@ -358,7 +362,10 @@ impl Screen {
             return;
         }
         self.visit(View::Agents, tx);
-        self.studio.form = Some(Form::new(None));
+        self.studio.form = Some(Form {
+            back: like.clone(),
+            ..Form::new(None)
+        });
         match like {
             Some(id) => self.read_agent(id, Reads::Like(Words::default()), tx),
             None => self.act(Action::LoadSkills, tx),
@@ -388,11 +395,19 @@ impl Screen {
         self.read_agent(id.to_owned(), Reads::Whole { at, by_keys }, tx);
     }
 
-    /// Back to the page of the agents. What is not saved is asked for first.
+    /// Back to the page of the agent, or to that of all agents. What is not saved is asked for first.
     pub(in crate::views) fn leave_agent_form(&mut self, tx: &mut Tx) {
         if self.has_unsaved_agent() {
             self.sure = Some(Sure::Leave(Go::Out));
             return;
+        }
+        let back = self.studio.form.take().and_then(|form| form.back);
+        self.goes_back(back, tx);
+    }
+
+    fn goes_back(&mut self, to: Option<String>, tx: &mut Tx) {
+        if let Some(id) = to.filter(|id| self.shell.agent(id).is_some()) {
+            return self.open_agent(&id, tx.by_keys(), tx);
         }
         self.visit(View::Agents, tx);
         if tx.by_keys() {
@@ -439,9 +454,9 @@ impl Screen {
 
     /// The user does not want what is in the form, and goes on to where they were going.
     pub(in crate::views) fn throw_agent_away(&mut self, go: Go, tx: &mut Tx) {
-        self.studio.form = None;
+        let back = self.studio.form.take().and_then(|form| form.back);
         match go {
-            Go::Out => self.leave_agent_form(tx),
+            Go::Out => self.goes_back(back, tx),
             Go::Visit(view) => self.visit(view, tx),
             Go::Do(action) => {
                 self.act(*action, tx);
@@ -493,8 +508,8 @@ impl Screen {
         let by_keys = self.studio.form.take().is_some_and(|form| form.by_keys);
         let lang = self.shell.settings().language;
         tx.announce(lang.text("บันทึกเอเจนต์แล้ว"), LiveRegion::Polite);
-        if seen && by_keys {
-            tx.focus_when_shown(MAKE, true);
+        if seen && let Some(id) = self.shell.saved_agent().map(str::to_owned) {
+            self.open_agent(&id, by_keys, tx);
         }
     }
 
@@ -814,7 +829,7 @@ impl Screen {
 }
 
 /// The ways to approve that an agent can have, the freest first.
-const WAYS: [(Option<PermissionMode>, &str); 4] = [
+pub(super) const WAYS: [(Option<PermissionMode>, &str); 4] = [
     (None, "ตามแชท"),
     (Some(PermissionMode::AcceptEdits), "แก้ไฟล์ได้ ถามเรื่องอื่น"),
     (Some(PermissionMode::Manual), "ถามก่อนแก้"),

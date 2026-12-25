@@ -2,10 +2,11 @@
 //! and the user would bring it about. The words in them are content, not words of the screens.
 
 use waja_protocol::{
-    AgentItem, AgentSettings, Allow, ChatItem, KeyState, Query, Setup, SkillItem, decode_from, encode_query,
+    AgentDetail, AgentItem, AgentNote, AgentSettings, Allow, ChatItem, KeyState, Query, Setup, SkillItem, decode_from,
+    encode_query,
 };
 
-use super::agents::Form;
+use super::agents::{Form, Page as AgentPage};
 use super::dashboard::Stage;
 use super::setup::Moves;
 use super::studio::View;
@@ -464,11 +465,12 @@ fn new_agent(s: &mut Screen, name: &str) -> Form {
         ["rabbit", "leaf"],
         r#","skills":["skill-0"],"approve":"default""#,
     );
-    let told = "อ่านไฟล์ยอดขายล่าสุดในโฟลเดอร์งาน แล้วสรุปยอดของแต่ละสาขาเทียบกับเป้า\n\n\
-                เรียงสาขาที่ต่ำกว่าเป้ามากที่สุดขึ้นก่อน บอกตัวเลขพร้อมชื่อไฟล์ที่ใช้ทุกครั้ง\n\n\
-                ถ้าข้อมูลของสาขาไหนขาด ให้บอกว่าขาด ห้ามเดาตัวเลข";
-    Form::picture(made.settings, told)
+    Form::picture(made.settings, TOLD)
 }
+
+const TOLD: &str = "อ่านไฟล์ยอดขายล่าสุดในโฟลเดอร์งาน แล้วสรุปยอดของแต่ละสาขาเทียบกับเป้า\n\n\
+                    เรียงสาขาที่ต่ำกว่าเป้ามากที่สุดขึ้นก่อน บอกตัวเลขพร้อมชื่อไฟล์ที่ใช้ทุกครั้ง\n\n\
+                    ถ้าข้อมูลของสาขาไหนขาด ให้บอกว่าขาด ห้ามเดาตัวเลข";
 
 /// The form in which an agent is made.
 pub fn agent_new(s: &mut Screen) {
@@ -480,6 +482,74 @@ pub fn agent_new(s: &mut Screen) {
 pub fn agent_wrong(s: &mut Screen) {
     let form = new_agent(s, "นักวิจัย");
     s.studio.form = Some(form.wrong_name(s.shell.settings().language));
+}
+
+/// The page of an agent of the user, that works in one of its chats.
+fn sales(s: &mut Screen) -> Play<'_> {
+    let own = |id, title, cwd, agent: &str| ChatItem {
+        agent: Some(agent.into()),
+        ..kept(id, title, cwd, false)
+    };
+    let chats = vec![
+        own("c1", "สรุปยอดวันที่ 24 ธันวาคม", FOLDER, "sales"),
+        own("c2", "เทสต์ที่ไม่ผ่าน", FOLDER, "developer"),
+        own("c3", "เทียบยอดกับปีก่อน", FOLDER, "sales"),
+        own("c4", "ยอดสาขาที่เปิดใหม่", "/Users/me/สาขาใหม่", "sales"),
+    ];
+    let mut p = begin(s, chats);
+    p.pick("c1", "");
+    p.send("สรุปยอดของเมื่อวาน");
+    p.says(
+        r#"{"session":{"id":"c1","protocol":2,"features":["approve","queue"],"agent":"sales"}}
+           {"turn":{"why":"message"}}"#,
+    );
+    p.knows(agents());
+    let asks = p.act(Action::LoadAgent { id: "sales".into() });
+    let skill = SkillItem {
+        name: "sum".into(),
+        title: "วิเคราะห์ข้อมูล".into(),
+        description: String::new(),
+    };
+    p.answer(&asks, "skills", &encode_query(&Query::Skills(vec![skill])));
+    let note = |key: &str, value: &str, waiting| AgentNote {
+        key: key.into(),
+        value: value.into(),
+        waiting,
+    };
+    let sales = agents().into_iter().find(|agent| agent.id == "sales");
+    let Some(item) = sales.map(|agent| AgentItem { waiting: 1, ..agent }) else {
+        unreachable!()
+    };
+    let detail = AgentDetail {
+        item,
+        instructions: TOLD.into(),
+        hash: "0".into(),
+        notes: vec![
+            note("closing-day", "สาขาบางนาปิดยอดวันที่ 28 ของทุกเดือน ไม่ใช่สิ้นเดือน", true),
+            note("closing-day", "ทุกสาขาปิดยอดวันสิ้นเดือน", false),
+            note("note-k3f9xq", "ส่งสรุปเป็นตาราง เรียงสาขาที่ต่ำกว่าเป้ามากที่สุดขึ้นก่อน", false),
+        ],
+        chats: 3,
+        schedules: 1,
+        folder: format!("{HOME}/.waja/agents/sales"),
+    };
+    p.answer(&asks, "agent sales", &encode_query(&Query::Agent(Box::new(detail))));
+    p.s.studio.page = Some(View::Agent);
+    p.s.studio.agent = Some("sales".into());
+    p
+}
+
+pub fn agent_page(s: &mut Screen) {
+    sales(s);
+}
+
+/// With what it remembers, of which some waits for the user.
+pub fn agent_memory(s: &mut Screen) {
+    sales(s).s.studio.about = AgentPage::unfolded();
+}
+
+pub fn agent_delete(s: &mut Screen) {
+    sales(s).s.sure = Some(Sure::DeleteAgent { id: "sales".into() });
 }
 
 /// A chat whose agent was deleted.

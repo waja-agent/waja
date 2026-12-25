@@ -8,7 +8,7 @@ use super::{Quit, Shell};
 use crate::address;
 use crate::chat::{Chat, Slot, Trouble};
 use crate::event::{Effect, Page, Step, Way};
-use crate::port::{Call, Secret};
+use crate::port::{AgentOrder, Call, Secret};
 use crate::words;
 
 /// How long to wait before a question that had no answer is asked again, at first and then.
@@ -54,7 +54,7 @@ pub(super) enum Asked {
     SaveAgent,
     Agent {
         id: String,
-        delete: bool,
+        what: AgentOrder,
     },
     Release {
         chat: String,
@@ -172,9 +172,10 @@ impl Calls {
         self.0.values().any(|asked| matches!(asked, Asked::SaveAgent))
     }
 
-    pub fn deletes_agent(&self, id: &str) -> bool {
-        let deletes = |asked: &Asked| matches!(asked, Asked::Agent { id: agent, delete: true } if agent == id);
-        self.0.values().any(deletes)
+    /// Whether this is being done to an agent.
+    pub fn orders_agent(&self, id: &str, order: &AgentOrder) -> bool {
+        let orders = |asked: &Asked| matches!(asked, Asked::Agent { id: agent, what } if agent == id && what == order);
+        self.0.values().any(orders)
     }
 
     pub fn releases(&self, id: &str) -> bool {
@@ -296,6 +297,9 @@ impl Shell {
         match asked {
             Asked::Question(_) if self.quit != Quit::No => {}
             Asked::Question(question) => {
+                if question == Question::Agent {
+                    self.agent_is_told();
+                }
                 let known = result.and_then(|text| read(&text));
                 match known.and_then(|answer| self.learn(question, call, answer, way)) {
                     Ok(()) => self.failed.remove(question),
@@ -339,7 +343,7 @@ impl Shell {
                 Err(why) => self.list_note = Some(why),
             },
             Asked::SaveAgent => self.agent_saved(result, way),
-            Asked::Agent { id, delete } => self.agent_ordered(id, delete, result, way),
+            Asked::Agent { id, what } => self.agent_ordered(id, what, result, way),
             Asked::Release { chat } => self.released(chat, result, way),
             Asked::Delete { chat } => match result.and_then(|text| done(&text)) {
                 Ok(()) => self.deleted(&chat, way),

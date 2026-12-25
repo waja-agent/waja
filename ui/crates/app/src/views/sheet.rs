@@ -222,10 +222,11 @@ fn others(on: &Ground) -> El {
                 round(Kind::Plain, say::CLOSE, &icons::CLOSE).small().off(true),
             ]
             .map(Button::build)
-            .into(),
+            .into_iter()
+            .chain([44.0, 32.0, 20.0].map(|size| parts::mark(on, size)))
+            .collect(),
         ))
         .child(drawn)
-        .child(line([44.0, 32.0, 20.0].map(|size| parts::mark(on, size)).into()))
 }
 
 /// The buttons of what stands in the place of the field, on its ground.

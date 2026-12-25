@@ -457,8 +457,10 @@ fn every_scene_can_be_read_and_pressed() {
                 assert!(style.size >= least, "{name}: {path} has {} points", style.size);
             }
             // these are there to show how a text ends that is too long
-            // and a card in the graph has one line of its task, which the details tell whole
-            let too_long = name.contains("-title") || path.contains("/swarm-node-");
+            // a card in the graph has one line of its task, which the details tell whole
+            // and the page of an agent has the first line of its instructions, which the form tells whole
+            let too_long =
+                name.contains("-title") || path.contains("/swarm-node-") || path.contains("/row-Instructions/");
             assert!(!e.text_cut || too_long, "{name}: {path} is cut");
             let [x, y, w, h] = e.rect;
             let inside = x >= 0.0 && y >= 0.0 && x + w <= width + 0.5 && y + h <= height + 0.5;

@@ -627,6 +627,48 @@ impl Language {
                 "What you changed is still yours. Everything else is up to date."
             }
             "บันทึกเอเจนต์แล้ว" => "Agent saved",
+            "ตัวเลือกเอเจนต์" => "Agent options",
+            "ทำสำเนา" => "Duplicate",
+            "ซ่อน" => "Hide",
+            "แสดง" => "Show",
+            "คืนค่าเดิม" => "Reset",
+            "ซ่อนอยู่" => "Hidden",
+            "ตั้งไว้แบบนี้" => "How it is set up",
+            "ยังไม่ได้เขียน" => "Not written yet",
+            "ไม่มีทักษะ" => "No skills",
+            "แก้ไฟล์และรันคำสั่งได้" => "Can edit files and run commands",
+            "ค่าหลักของ Waja" => "The default of Waja",
+            "ความจำ" => "Memory",
+            "ยังไม่มี" => "Nothing yet",
+            "กำลังโหลดความจำ" => "Loading memory",
+            "เอเจนต์นี้ไม่อ่านและไม่จดความจำ เปิดได้เมื่อกดแก้ไข" => {
+                "This agent neither reads nor writes memory. Turn it on under Edit."
+            }
+            "ยังไม่มีข้อที่จำไว้ ข้อที่เอเจนต์จดเองจะรอคุณยืนยันที่นี่" => {
+                "Nothing is remembered yet. What the agent notes itself waits for you here."
+            }
+            "รอคุณยืนยัน" => "Waiting for you",
+            "จำไว้แล้ว" => "Remembered",
+            "จำไว้" => "Keep",
+            "ไม่จำ" => "Don’t keep",
+            "ลืม" => "Forget",
+            "มาแทนข้อที่จำไว้" => "Replaces what it remembers",
+            "มีข้อใหม่รออยู่" => "A new one is waiting",
+            "เพิ่มสิ่งที่ให้จำ" => "Add something to remember",
+            "เพิ่มข้อนี้" => "Add",
+            "งานล่าสุด" => "Recent chats",
+            "ยังไม่มีแชท" => "No chats yet",
+            "คำสั่งและความจำถูกลบถาวร" => {
+                "Its instructions and memory are deleted for good"
+            }
+            "กำลังนับแชทและงานตามเวลา" => {
+                "Counting its chats and schedules"
+            }
+            "ลบเอเจนต์" => "Delete agent",
+            "สิ่งที่คุณแก้ไว้จะหายไป และเอเจนต์กลับเป็นอย่างที่มากับ Waja" => {
+                "Your changes are lost, and the agent is again as it came with Waja"
+            }
+            "ความจำยังอยู่" => "Its memory stays",
             "ทิ้งสิ่งที่แก้ไว้ไหม" => "Discard your changes?",
             "สิ่งที่พิมพ์และเลือกไว้ในฟอร์มของเอเจนต์จะหายไป" => {
                 "What you typed and chose in the form of the agent will be lost."
@@ -924,6 +966,70 @@ impl Language {
     /// The heading over the form of an agent with this name.
     pub fn edits(self, name: &str) -> String {
         format!("{} {name}", self.text("แก้ไข"))
+    }
+    /// That an agent with this name is not there any more.
+    pub fn is_gone(self, name: &str) -> String {
+        if self.english() {
+            format!("{name} was deleted")
+        } else {
+            format!("{name} ถูกลบแล้ว")
+        }
+    }
+    pub fn deletes_agent(self, name: &str) -> String {
+        if self.english() {
+            format!("Delete {name}?")
+        } else {
+            format!("ลบ {name}?")
+        }
+    }
+    pub fn resets_agent(self, name: &str) -> String {
+        if self.english() {
+            format!("Reset {name}?")
+        } else {
+            format!("คืนค่าเดิมของ {name}?")
+        }
+    }
+    /// What becomes of so many chats when their agent is deleted.
+    pub fn chats_stay(self, count: u64) -> String {
+        match (self.english(), count) {
+            (true, 1) => "1 chat can still be read, but not continued until you choose to continue it with Waja".into(),
+            (true, _) => format!(
+                "{count} chats can still be read, but not continued until you choose to continue them with Waja"
+            ),
+            (false, _) => format!("แชท {count} ใบยังอ่านได้ แต่คุยต่อไม่ได้จนกว่าคุณเลือกคุยต่อกับ Waja"),
+        }
+    }
+    pub fn schedules_go(self, count: u64) -> String {
+        match (self.english(), count) {
+            (true, 1) => "1 scheduled task is deleted".into(),
+            (true, _) => format!("{count} scheduled tasks are deleted"),
+            (false, _) => format!("งานตามเวลา {count} งานถูกลบ"),
+        }
+    }
+    /// How much an agent remembers.
+    pub fn kept_notes(self, count: usize) -> String {
+        match (self.english(), count) {
+            (true, 1) => "1 note".into(),
+            (true, _) => format!("{count} notes"),
+            (false, _) => format!("จำไว้ {count} ข้อ"),
+        }
+    }
+    pub fn waiting_notes(self, count: u64) -> String {
+        if self.english() {
+            format!("{count} waiting")
+        } else {
+            format!("รอยืนยัน {count}")
+        }
+    }
+    /// What stands before and after the folder of an agent. That of one that is still as it came with Waja
+    /// is not there yet.
+    pub fn kept_in(self, as_it_came: bool) -> (&'static str, &'static str) {
+        match (self.english(), as_it_came) {
+            (true, false) => ("Kept in ", ". Edit it in Terminal or keep it in Git."),
+            (true, true) => ("Comes with Waja. Once you change it, it is kept in ", "."),
+            (false, false) => ("เก็บที่ ", " แก้ในเทอร์มินัลหรือเก็บใน Git ได้"),
+            (false, true) => ("มากับ Waja เมื่อคุณแก้ไข ไฟล์จะเก็บที่ ", ""),
+        }
     }
     pub fn needs_approval(self, count: usize) -> String {
         if !self.english() {

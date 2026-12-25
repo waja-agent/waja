@@ -11,6 +11,7 @@ use super::window::Screen;
 use crate::card;
 use crate::chat::{Chat, Slot, Trouble};
 use crate::look::{self, Ground};
+use crate::port::AgentOrder;
 use crate::shell::Action;
 use crate::words;
 
@@ -56,6 +57,13 @@ pub enum Sure {
         /// Whether the chat works or something runs in its terminals, so that this stops it.
         stops: bool,
     },
+    DeleteAgent {
+        id: String,
+    },
+    /// That an agent of Waja is again as it came.
+    ResetAgent {
+        id: String,
+    },
     /// To go on without what was typed for an agent, which is lost then.
     Leave(Go),
     /// That something takes the place of what was typed for an agent.
@@ -85,6 +93,8 @@ impl Sure {
             Sure::Delete { .. } => "delete-now",
             Sure::ToTerminal { stops: false, .. } => "copy-command",
             Sure::ToTerminal { stops: true, .. } => "stop-and-copy",
+            Sure::DeleteAgent { .. } => "delete-agent",
+            Sure::ResetAgent { .. } => "reset-agent",
             Sure::Leave(_) => "throw-away",
             Sure::Replace(_) => "replace-words",
             Sure::Quit { .. } => "quit-now",
@@ -96,6 +106,7 @@ impl Sure {
         match self {
             Sure::Delete { id } | Sure::ToTerminal { id, .. } => Some(id),
             Sure::Quit { .. } | Sure::FullAccess(_) | Sure::Leave(_) | Sure::Replace(_) => None,
+            Sure::DeleteAgent { .. } | Sure::ResetAgent { .. } => None,
         }
     }
 }
@@ -124,11 +135,12 @@ impl Screen {
         self.menu.as_ref().filter(|menu| self.knows(&menu.id))
     }
 
-    /// What is asked in a dialog, while there is the chat or the form that it is about.
+    /// What is asked in a dialog, while there is the chat, the agent or the form that it is about.
     fn asks(&self) -> Option<&Sure> {
         self.sure.as_ref().filter(|sure| match sure {
             Sure::Leave(_) => self.has_unsaved_agent(), // it may have been saved meanwhile
             Sure::Replace(_) => self.sees_agent_form(),
+            Sure::DeleteAgent { id } | Sure::ResetAgent { id } => self.shell.agent(id).is_some(),
             _ => sure.chat().is_none_or(|id| self.knows(id)),
         })
     }
@@ -270,6 +282,8 @@ impl Screen {
             Some(Sure::FullAccess(None)) => self.act(Action::SetPermission(waja_protocol::PermissionMode::Bypass), tx),
             Some(Sure::Delete { id }) => self.act(Action::Delete { chat: id }, tx),
             Some(Sure::ToTerminal { id, stops }) => self.hand_over(id, stops, tx),
+            Some(Sure::DeleteAgent { id }) => self.does_to_agent(id, AgentOrder::Delete, tx),
+            Some(Sure::ResetAgent { id }) => self.does_to_agent(id, AgentOrder::Reset, tx),
             Some(Sure::Leave(go)) => self.throw_agent_away(go, tx),
             Some(Sure::Replace(with)) => self.replace_words(with, tx),
             Some(Sure::Quit { .. }) => self.act(Action::Quit, tx),
@@ -401,6 +415,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let works = of.is_some_and(Chat::works);
     // a chat that works says so, and that tells enough
     let open = (!works && of.is_some_and(Chat::leaves_open)).then_some(lang.text(words::OPEN_STOPS));
+    let mut goes = vec![];
     let (title, says, kind, name) = match sure {
         Sure::FullAccess(_) => {
             let (title, label) = if lang.english() {
@@ -431,6 +446,23 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             };
             let says = [Some(lang.text(words::TERMINAL_MEANS)), Some(more)];
             (lang.text(words::TERMINAL_ASKS).to_string(), says, Kind::First, name)
+        }
+        Sure::DeleteAgent { id } => {
+            goes = with_agent(s, on, id);
+            (
+                lang.deletes_agent(&s.agent_called(id)),
+                [Some(lang.text("คำสั่งและความจำถูกลบถาวร")), None],
+                Kind::Danger,
+                lang.text("ลบเอเจนต์"),
+            )
+        }
+        Sure::ResetAgent { id } => {
+            let says = [
+                Some(lang.text("สิ่งที่คุณแก้ไว้จะหายไป และเอเจนต์กลับเป็นอย่างที่มากับ Waja")),
+                Some(lang.text("ความจำยังอยู่")),
+            ];
+            let title = lang.resets_agent(&s.agent_called(id));
+            (title, says, Kind::Danger, lang.text("คืนค่าเดิม"))
         }
         Sure::Leave(_) => (
             lang.text("ทิ้งสิ่งที่แก้ไว้ไหม").into(),
@@ -473,7 +505,9 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let cancel = parts::button(on, Kind::Plain, not)
         .on_press(|s: &mut Screen| s.sure = None)
         .build();
-    let does_it = parts::button(on, kind, name);
+    // what goes with an agent is told first, as it is now
+    let waits = matches!(sure, Sure::DeleteAgent { .. }) && (s.shell.asks_agent() || s.shell.no_agent().is_some());
+    let does_it = parts::button(on, kind, name).off(waits);
     let full = matches!(sure, Sure::FullAccess(_));
     let does_it = if full { does_it.icon(&icons::WARNING) } else { does_it }
         .on_press(move |s: &mut Screen, tx: &mut Tx| s.do_it(key, tx))
@@ -500,6 +534,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             .gap(8.)
             .children(chat.map(|title| parts::strong(title, on.mute).truncate_middle().w_full()))
             .children(says.into_iter().flatten().map(line))
+            .children(goes.iter().map(|says| line(says)))
             .child(actions)
     };
     // a dialog keeps its presses and its keys to itself
@@ -515,6 +550,20 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         .on_close(|s: &mut Screen| s.sure = None)
         .child(body)
         .build(&on.kit, over);
+}
+
+/// What goes with an agent that is deleted and what stays, or why that is not known.
+fn with_agent(s: &Screen, on: &Ground, id: &str) -> Vec<String> {
+    let lang = on.lang;
+    if let Some(why) = s.shell.no_agent().filter(|_| !s.shell.asks_agent()) {
+        return vec![parts::honest(why)];
+    }
+    let Some(detail) = s.shell.agent_detail(id) else {
+        return vec![lang.text("กำลังนับแชทและงานตามเวลา").into()];
+    };
+    let chats = (detail.chats > 0).then(|| lang.chats_stay(detail.chats));
+    let schedules = (detail.schedules > 0).then(|| lang.schedules_go(detail.schedules));
+    chats.into_iter().chain(schedules).collect()
 }
 
 impl Screen {

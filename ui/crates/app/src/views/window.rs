@@ -370,6 +370,10 @@ pub const SCENES: &[Scene] = &[
     ("window-agent-new", scenes::agent_new),
     ("window-agent-new-360", scenes::agent_new),
     ("window-agent-wrong", scenes::agent_wrong),
+    ("window-agent", scenes::agent_page),
+    ("window-agent-360", scenes::agent_page),
+    ("window-agent-memory", scenes::agent_memory),
+    ("window-agent-delete", scenes::agent_delete),
     ("window-abilities", |s| {
         scenes::new(s);
         s.studio.page = Some(super::studio::View::Abilities);
@@ -622,6 +626,7 @@ impl Screen {
         let (page, shown, row) = (self.shell.page(), self.shell.shown(), side::shown_row(self));
         let was_choosing = shown.and_then(|slot| self.shell.chat(slot)?.choice.as_ref()).is_some();
         let was_asked = self.asked();
+        let agent = self.agent_of_page();
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
         }
@@ -647,6 +652,7 @@ impl Screen {
         }
         self.goes_on(&stage, by_user, tx);
         self.agent_form_goes_on(tx);
+        self.agent_page_goes_on(agent, tx);
         self.comes_to_ask();
         if self.shell.page() != page || self.shell.shown() != shown {
             self.studio.composer = None;

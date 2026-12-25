@@ -55,7 +55,7 @@ fn beside(wide: f32) -> usize {
 const MODELS: usize = 4;
 
 /// The word for what an agent is told. For a chat the same word is one line for a shell.
-fn instructions(lang: Language) -> &'static str {
+pub(in crate::views::agents) fn instructions(lang: Language) -> &'static str {
     if lang.english() {
         "Instructions"
     } else {
@@ -102,7 +102,7 @@ pub(in crate::views) fn page(s: &Screen, on: &Ground, form: &Form, (wide, pad): 
         } else {
             col().w_full().gap(24.).child(fields).child(card)
         };
-        body.children(form.broken.as_deref().map(|why| broken(on, why, form.is_lost())))
+        body.children(form.broken.as_deref().map(|why| broken(on, why, !form.is_lost())))
             .child(columns)
     };
     col()
@@ -247,9 +247,8 @@ fn unread(on: &Ground, form: &Form) -> El {
         .child(again)
 }
 
-/// Why the files of the agent cannot be used, and what saving does then. Over files that are `lost` nothing
-/// is saved.
-fn broken(on: &Ground, why: &str, lost: bool) -> El {
+/// Why the files of the agent cannot be used, and what saving would do then, if that is the next thing here.
+pub(in crate::views::agents) fn broken(on: &Ground, why: &str, saves: bool) -> El {
     let lang = on.lang;
     let named = |(file, _): &(&str, &str)| file.contains('.') && !file.contains(char::is_whitespace);
     let (file, why) = why.split_once(": ").filter(named).unwrap_or(("agent.json", why));
@@ -271,7 +270,7 @@ fn broken(on: &Ground, why: &str, lost: bool) -> El {
                 .grow(1.)
                 .w(0.)
                 .child(lines(why, on.ink).wrap_anywhere())
-                .children((!lost).then(|| lines(means, on.ink))),
+                .children(saves.then(|| lines(means, on.ink))),
         )
 }
 
@@ -626,13 +625,13 @@ fn drops(on: &Ground, key: &'static str, name: &str, value: String, open: bool, 
     Menu::new(key).open(open).trigger(button).build_trigger(&on.kit)
 }
 
-fn effort(code: &str) -> &str {
+pub(in crate::views::agents) fn effort(code: &str) -> &str {
     let known = EFFORT.iter().find(|(effort, _)| effort.unwrap_or_default() == code);
     known.map_or(code, |(_, name)| name)
 }
 
 /// What a skill is called. One that is not there any more keeps its name.
-fn title<'a>(s: &'a Screen, name: &'a str) -> &'a str {
+pub(in crate::views::agents) fn title<'a>(s: &'a Screen, name: &'a str) -> &'a str {
     let skill = s.shell.skills().iter().find(|skill| skill.name == name);
     skill
         .map(|skill| skill.title.as_str())

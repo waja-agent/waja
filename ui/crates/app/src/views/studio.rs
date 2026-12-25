@@ -17,6 +17,8 @@ use rune_kit::{ScrollBar, TextInput};
 #[derive(Clone, Copy, PartialEq)]
 pub enum View {
     Agents,
+    /// The page of the agent that [`Studio::agent`] names.
+    Agent,
     Abilities,
     Team,
     Dashboard,
@@ -71,6 +73,12 @@ pub struct Studio {
     members: Vec<String>,
     /// Whether the page of the agents shows those that the user has put away.
     pub(super) shows_hidden: bool,
+    /// The agent whose page is shown.
+    pub(super) agent: Option<String>,
+    /// What the user does on that page.
+    pub(super) about: agents::Page,
+    /// What an agent was called that went while its page was shown. The page of the agents says it once.
+    pub(super) gone: Option<String>,
     /// The agent that is made or changed. It stays while something else is shown, with all that was typed.
     pub(super) form: Option<agents::Form>,
     /// The number of the last draft that a model was asked for.
@@ -113,11 +121,12 @@ impl Screen {
         }
         self.studio.dashboard = Default::default();
         self.studio.page = Some(view);
+        (self.studio.agent, self.studio.gone) = (None, None);
         self.studio.composer = None;
         self.close_panel();
         self.menu = None;
         self.naming = None;
-        if view == View::Agents {
+        if matches!(view, View::Agents | View::Agent) {
             self.act(Action::LoadAgents, tx);
         }
     }
@@ -689,12 +698,18 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El 
         side::WIDE + 2. * super::panel::SHELL
     };
     let wide = width - beside - 2. * pad;
+    let room = if matches!(view, View::Agents | View::Agent) {
+        agents::ROOM
+    } else {
+        0.
+    };
     let body = match view {
         View::Dashboard => return super::dashboard::page(s, on, wide + 2. * pad, height),
         View::Agents if let Some(form) = &s.studio.form => {
             return agents::form_page(s, on, form, (wide, pad), height);
         }
-        View::Agents => agents::page(s, on, wide),
+        View::Agent if let Some(page) = agents::agent(s, on, (wide, pad)) => return page,
+        View::Agents | View::Agent => agents::page(s, on, wide),
         View::Abilities => abilities(s, on, wide),
         View::Team => team(s, on, wide),
     };
@@ -708,7 +723,7 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El 
                 .w_full()
                 .grow(1.)
                 .min_h(0.)
-                .px(pad)
+                .px(pad - room)
                 .pt(10.)
                 .pb(32.)
                 .items_center()
@@ -716,7 +731,7 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El 
                 .child(body.max_w(match view {
                     View::Abilities => 896.,
                     View::Team => 700.,
-                    _ => 900.,
+                    _ => 900. + 2. * room,
                 }))
                 .scroll_bar_styled(on.bar()),
         )

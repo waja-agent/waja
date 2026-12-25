@@ -40,8 +40,13 @@ use super::studio::View;
 pub fn side(s: &Screen, look: &Look, dark: bool, width: f32) -> El {
     let lang = look.window.lang;
     let on = &look.side;
+    // the page of one agent belongs to that of all
+    let page = s
+        .studio
+        .page
+        .map(|page| if page == View::Agent { View::Agents } else { page });
     let go = |name, icon, view| {
-        entry(on, name, icon, 0, s.studio.page == Some(view), false)
+        entry(on, name, icon, 0, page == Some(view), false)
             .on_press(move |s: &mut Screen, tx: &mut Tx| s.visit(view, tx))
     };
     let home = s.shell.page() == Page::Chat && s.studio.page.is_none();

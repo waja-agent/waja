@@ -74,7 +74,7 @@ impl fmt::Debug for Secret {
 }
 
 /// What is done to a lasting agent.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentOrder {
     Delete,
     /// Gives one that comes with waja its own files back.

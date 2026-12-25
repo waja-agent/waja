@@ -24,6 +24,10 @@ pub(super) struct Lasting {
     /// The agents of chats that the list does not have, and whether they are gone. Until then `waja` is
     /// asked once more: one may have been made in a terminal meanwhile.
     missed: BTreeMap<String, bool>,
+    /// The agent that was saved last.
+    saved: Option<String>,
+    /// What was done to the agent that is loaded, and is not in what is known of it yet.
+    unseen: Vec<AgentOrder>,
     /// Why the last command did not do.
     note: Option<String>,
     /// The agent that is deleted once the programs of its chats are gone.
@@ -53,6 +57,18 @@ impl Shell {
 
     pub fn saving_agent(&self) -> bool {
         self.calls.saves_agent()
+    }
+
+    /// The agent that was saved last. A new one has got its id by that.
+    pub fn saved_agent(&self) -> Option<&str> {
+        self.lasting.saved.as_deref()
+    }
+
+    /// Whether this is being done to an agent, or is done and `waja` has not told yet what came of it.
+    pub fn orders_agent(&self, id: &str, what: &AgentOrder) -> bool {
+        let waits = matches!(what, AgentOrder::Delete) && self.lasting.deleting.as_deref() == Some(id);
+        let unseen = self.lasting.loaded == id && self.lasting.unseen.contains(what);
+        waits || unseen || self.calls.orders_agent(id, what)
     }
 
     /// Why the last command for the agents did not do, or why they are not told.
@@ -93,7 +109,7 @@ impl Shell {
     /// while one that the list does not have is asked for once more.
     pub(super) fn agent_closes(&self, chat: &Chat) -> Option<Closed> {
         let id = chat.agent.as_deref()?;
-        if self.lasting.deleting.as_deref() == Some(id) || self.calls.deletes_agent(id) {
+        if self.orders_agent(id, &AgentOrder::Delete) {
             return Some(Closed::AgentGone); // so that no program begins meanwhile
         }
         match self.agent(id) {
@@ -108,6 +124,9 @@ impl Shell {
     }
 
     pub(super) fn load_agent(&mut self, id: String, way: &mut Way) {
+        if self.lasting.loaded != id {
+            self.lasting.unseen.clear();
+        }
         self.lasting.loaded = id;
         self.ask(Question::Agent, way);
         self.ask(Question::Skills, way);
@@ -133,14 +152,14 @@ impl Shell {
     fn call_agent(&mut self, id: String, what: AgentOrder, way: &mut Way) {
         let asked = Asked::Agent {
             id: id.clone(),
-            delete: matches!(what, AgentOrder::Delete),
+            what: what.clone(),
         };
         self.call_anywhere(Call::Agent { id, what }, asked, way);
     }
 
     /// `waja` does not delete an agent while one of its chats is open, so their programs end first.
     fn delete_agent(&mut self, id: String, way: &mut Way) {
-        if self.lasting.deleting.is_some() || self.calls.deletes_agent(&id) {
+        if self.lasting.deleting.is_some() || self.orders_agent(&id, &AgentOrder::Delete) {
             return;
         }
         let own = |chat: &Chat| chat.agent.as_deref() == Some(id.as_str());
@@ -226,7 +245,14 @@ impl Shell {
                 if self.lasting.loaded == id {
                     self.calls.forget(Question::Agent); // an answer still to come is older
                 }
-                self.lasting.details.insert(id, *detail);
+                if let Some(list) = &mut self.lasting.list
+                    && !list.iter().any(|agent| agent.id == id)
+                {
+                    list.push(detail.item.clone()); // so that its page can be shown at once
+                }
+                self.lasting.saved = Some(id);
+                self.lasting.note = None; // of something else, that failed while it was saved
+                self.knows_agent(*detail);
             }
             Ok(_) => self.lasting.note = Some(words::WAJA_NOT_UNDERSTOOD.into()),
             Err(why) => self.lasting.note = Some(why),
@@ -234,9 +260,30 @@ impl Shell {
         self.ask(Question::Agents, way);
     }
 
-    pub(super) fn agent_ordered(&mut self, id: String, delete: bool, result: Result<String, String>, way: &mut Way) {
+    /// Keeps all that was told of an agent, which is at least as new as what the list has of it.
+    fn knows_agent(&mut self, detail: AgentDetail) {
+        let mut list = self.lasting.list.iter_mut().flatten();
+        if let Some(agent) = list.find(|agent| agent.id == detail.item.id) {
+            agent.clone_from(&detail.item);
+        }
+        self.lasting.details.insert(detail.item.id.clone(), detail);
+    }
+
+    /// What was done to the agent that is loaded can be seen now, or it cannot be read.
+    pub(super) fn agent_is_told(&mut self) {
+        self.lasting.unseen.clear();
+    }
+
+    pub(super) fn agent_ordered(
+        &mut self,
+        id: String,
+        what: AgentOrder,
+        result: Result<String, String>,
+        way: &mut Way,
+    ) {
         let result = result.and_then(|text| done(&text));
-        let deleted = delete && result.is_ok();
+        let worked = result.is_ok();
+        let deleted = worked && matches!(what, AgentOrder::Delete);
         if let Err(why) = result {
             self.lasting.note = Some(why);
         }
@@ -251,6 +298,7 @@ impl Shell {
         if deleted {
             self.ask(Question::Chats, way);
         } else if self.lasting.loaded == id {
+            self.lasting.unseen.extend(worked.then_some(what));
             self.ask(Question::Agent, way); // what was read of it may be old now
         }
     }
@@ -279,9 +327,7 @@ impl Shell {
     pub(super) fn learn_agents(&mut self, question: Question, answer: Query) -> Result<(), String> {
         match (question, answer) {
             (Question::Agents, Query::Agents(list)) => self.lasting.list = Some(list),
-            (Question::Agent, Query::Agent(detail)) => {
-                self.lasting.details.insert(detail.item.id.clone(), *detail);
-            }
+            (Question::Agent, Query::Agent(detail)) => self.knows_agent(*detail),
             (Question::Skills, Query::Skills(skills)) => self.lasting.skills = skills,
             _ => return Err(words::WAJA_NOT_UNDERSTOOD.into()),
         }
