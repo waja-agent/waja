@@ -1,8 +1,26 @@
-use super::ROLES;
+use super::Hand;
+use waja_ext::agents::files::BUILTIN;
 use waja_util::{Error, Result};
 
+/// What headers called the agents of Waja before there were agents, in the order of [`BUILTIN`]. The
+/// names stand for these also when the user has given them others.
+const NAMES: [&str; 6] = ["นักวิเคราะห์", "หัวหน้าทีม", "ผู้ตรวจสอบ", "นักพัฒนา", "นักวิจัย", "นักออกแบบ"];
+
+/// The ids of those that a worker may send out, as its leader gives them with a comma between them, and
+/// whether they are the digits of a leader from before agents: the places in [`BUILTIN`].
+pub fn members(team: &str) -> (Vec<&str>, bool) {
+    let old = team.bytes().all(|b| b.is_ascii_digit());
+    let id = |digit: u8| BUILTIN.get(usize::from(digit - b'0')).copied().unwrap_or_default();
+    let ids = if old {
+        team.bytes().map(id).collect()
+    } else {
+        team.split(',').collect()
+    };
+    (ids, old)
+}
+
 pub struct Plan<'a> {
-    pub roles: Vec<&'static str>,
+    pub roles: Vec<Hand>,
     pub task: &'a str,
     pub dynamic: bool,
     pub agents: usize,
@@ -11,7 +29,7 @@ pub struct Plan<'a> {
     pub tree: &'a str,
 }
 
-pub fn parse(text: &str) -> Result<Option<Plan<'_>>> {
+pub fn parse<'a>(text: &'a str, hands: &[Hand]) -> Result<Option<Plan<'a>>> {
     let english = text.starts_with("@team ");
     let Some(header) = text.strip_prefix("@ทีม ").or_else(|| text.strip_prefix("@team ")) else {
         return Ok(None);
@@ -44,21 +62,17 @@ pub fn parse(text: &str) -> Result<Option<Plan<'_>>> {
                 }));
             }
         } else {
-            // Preserve the worker role IDs used by existing sessions and the relay.
-            let aliases = ["Analyst", "Lead", "Reviewer", "Developer", "Researcher", "Designer"];
-            let Some((role, _)) = ROLES
-                .into_iter()
-                .zip(aliases)
-                .find_map(|(role, alias)| (role.0 == word || alias.eq_ignore_ascii_case(word)).then_some(role))
-            else {
+            let named = NAMES.iter().position(|name| *name == word);
+            let id = named.map_or_else(|| word.to_ascii_lowercase(), |n| BUILTIN[n].into());
+            let Some(hand) = hands.iter().find(|hand| hand.id == id) else {
                 return Err(Error::Runtime(if english {
                     format!("Unknown team member {word}")
                 } else {
                     format!("ไม่พบสมาชิก {word}")
                 }));
             };
-            if !roles.contains(&role) {
-                roles.push(role);
+            if !roles.contains(hand) {
+                roles.push(hand.clone());
             }
         }
     }
@@ -70,7 +84,7 @@ pub fn parse(text: &str) -> Result<Option<Plan<'_>>> {
         }));
     }
     if roles.len() > 1 {
-        roles.retain(|name| *name != "หัวหน้าทีม");
+        roles.retain(|hand| hand.id != "lead");
     }
     // Old drafts retain their one-level/shared-folder semantics.
     let legacy = !dynamic && options.is_empty();
@@ -121,20 +135,44 @@ pub fn parse(text: &str) -> Result<Option<Plan<'_>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use waja_protocol::ModelChoice;
+
+    fn hand(id: &str, name: &str) -> Hand {
+        Hand {
+            id: id.into(),
+            name: name.into(),
+            job: String::new(),
+            model: ModelChoice::default(),
+        }
+    }
+
+    /// The agents of Waja, with the names of the old roles.
+    fn six() -> Vec<Hand> {
+        BUILTIN
+            .into_iter()
+            .zip(NAMES)
+            .map(|(id, name)| hand(id, name))
+            .collect()
+    }
+
+    fn names<'a>(plan: &'a Plan<'_>) -> Vec<&'a str> {
+        plan.roles.iter().map(|hand| hand.name.as_str()).collect()
+    }
+
     #[test]
     fn english_headers_keep_the_same_worker_roles_and_limits() {
-        let p=parse("@team Auto Lead Analyst Reviewer Developer Researcher Designer agents=32 depth=5 budget=64 worktree=required\nCheck changes").unwrap().unwrap();
-        assert_eq!(p.roles, ["นักวิเคราะห์", "ผู้ตรวจสอบ", "นักพัฒนา", "นักวิจัย", "นักออกแบบ"]);
+        let p=parse("@team Auto Lead Analyst Reviewer Developer Researcher Designer agents=32 depth=5 budget=64 worktree=required\nCheck changes", &six()).unwrap().unwrap();
+        assert_eq!(names(&p), ["นักวิเคราะห์", "ผู้ตรวจสอบ", "นักพัฒนา", "นักวิจัย", "นักออกแบบ"]);
         assert!(p.dynamic);
         assert_eq!((p.agents, p.depth, p.task), (32, 5, "Check changes"));
         assert_eq!(
-            parse("@team Sequential Developer Reviewer agents=8\nPlan")
+            parse("@team Sequential Developer Reviewer agents=8\nPlan", &six())
                 .unwrap()
                 .unwrap()
                 .agents,
             1
         );
-        assert!(parse("@team Parallel Analyst depth=6\nCheck").is_err());
+        assert!(parse("@team Parallel Analyst depth=6\nCheck", &six()).is_err());
     }
 
     #[test]
@@ -150,13 +188,52 @@ mod tests {
             "worktree=yes",
             "extra=1",
         ] {
-            assert!(parse(&format!("@ทีม อัตโนมัติ นักวิจัย {bad}\ntest")).is_err());
+            assert!(parse(&format!("@ทีม อัตโนมัติ นักวิจัย {bad}\ntest"), &six()).is_err());
         }
-        let old = parse("@ทีม พร้อมกัน นักวิจัย\ntest").unwrap().unwrap();
+        let old = parse("@ทีม พร้อมกัน นักวิจัย\ntest", &six()).unwrap().unwrap();
         assert_eq!((old.agents, old.depth, old.budget, old.tree), (4, 1, 16, "shared"));
-        let new = parse("@ทีม อัตโนมัติ นักวิจัย agents=32 depth=5 budget=128\ntest")
+        let new = parse("@ทีม อัตโนมัติ นักวิจัย agents=32 depth=5 budget=128\ntest", &six())
             .unwrap()
             .unwrap();
         assert_eq!((new.agents, new.depth, new.budget, new.tree), (32, 5, 128, "auto"));
+    }
+
+    #[test]
+    fn an_id_of_any_agent_joins_a_team() {
+        let mut hands = six();
+        hands.push(hand("k3x9ab", "เลขา ยอดขาย"));
+        let plan = parse("@ทีม อัตโนมัติ k3x9ab นักวิจัย DEVELOPER K3X9AB developer\ntest", &hands);
+        let plan = plan.unwrap().unwrap();
+        let ids: Vec<_> = plan.roles.iter().map(|hand| hand.id.as_str()).collect();
+        assert_eq!(ids, ["k3x9ab", "researcher", "developer"]);
+        assert_eq!(names(&plan)[0], "เลขา ยอดขาย");
+        // the name that the user gave is no word of a header: it may have a blank in it
+        for (header, why) in [
+            ("@ทีม อัตโนมัติ เลขา\ntest", "ไม่พบสมาชิก เลขา"),
+            ("@team Auto nobody\ntest", "Unknown team member nobody"),
+        ] {
+            assert_eq!(parse(header, &hands).err().unwrap().to_string(), why);
+        }
+        // an old name stands for the agent, whatever it is called now
+        hands[0].name = "Ann".into();
+        let plan = parse("@ทีม อัตโนมัติ นักวิเคราะห์\ntest", &hands).unwrap().unwrap();
+        assert_eq!(names(&plan), ["Ann"]);
+        // the leader leads others, under any name
+        let plan = parse("@ทีม อัตโนมัติ lead\ntest", &hands).unwrap().unwrap();
+        assert_eq!(names(&plan), ["หัวหน้าทีม"]);
+        let plan = parse("@ทีม อัตโนมัติ หัวหน้าทีม analyst\ntest", &hands).unwrap().unwrap();
+        assert_eq!(names(&plan), ["Ann"]);
+    }
+
+    #[test]
+    fn the_old_digits_of_a_member_are_the_six_roles() {
+        let (_, team) = "abc:03".split_once(':').unwrap();
+        assert_eq!(members(team), (vec!["analyst", "developer"], true));
+        assert_eq!(members("012345"), (BUILTIN.to_vec(), true));
+        assert_eq!(members("developer,k3x9ab"), (vec!["developer", "k3x9ab"], false));
+        for wrong in ["6", "0,3", "analyst,"] {
+            let (ids, _) = members(wrong);
+            assert!(!ids.iter().all(|id| six().iter().any(|hand| hand.id == *id)), "{wrong}");
+        }
     }
 }

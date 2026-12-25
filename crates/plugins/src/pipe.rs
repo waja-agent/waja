@@ -211,8 +211,8 @@ fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
     let mut open = front::Open::default();
     let (mut agent, mut within) = (None, None);
     for option in options {
-        if let Some(parent) = option.strip_prefix("member=") {
-            crate::swarm::mark_worker(app, parent)?;
+        if let Some(given) = option.strip_prefix("member=") {
+            crate::swarm::mark_worker(app, given)?;
             continue;
         }
         if let Some(id) = option.strip_prefix("agent=") {

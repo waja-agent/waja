@@ -226,7 +226,7 @@ impl Team {
         }
         let waiting = Waiting {
             copy,
-            role: work.role.to_owned(),
+            role: work.hand.name.clone(),
             files: changed.files,
             ok,
         };

@@ -236,7 +236,7 @@ fn role(message: &Settings) -> &str {
 fn items(app: &App, file: &Path, all: &[Settings], times: Option<&Value>) -> Result<Vec<Item>> {
     let mut recorded = agent::recorded(file, all);
     let mut marks = agent::compaction::markers(file, all).into_iter().peekable();
-    let mut teams = Teams::read(file, all);
+    let mut teams = Teams::read(app, file, all);
     let mut found = Vec::new();
     let mut at = 0;
     while at < all.len() {

@@ -3792,3 +3792,344 @@ fn thirty_two_workers_and_a_chain_of_five_run_in_a_folder_without_git() {
     assert_eq!(copies.len(), 36, "each worker of each level has a copy of its own");
     assert_eq!(std::fs::read_dir(machine.home().join("worktrees")).unwrap().count(), 0);
 }
+
+/// Writes the settings of an agent of the user.
+fn agent(machine: &Machine, id: &str, settings: serde_json::Value) {
+    let folder = machine.home().join("agents").join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("agent.json"), settings.to_string()).unwrap();
+}
+
+/// As [`team_front`], with these options of `pipe 2` and these fields beside the text of the message.
+fn team_with(machine: &Machine, url: &str, options: &[&str], header: &str, more: serde_json::Value) -> Front {
+    configure(machine, url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2"]));
+    command
+        .args(options)
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    let mut message = more;
+    message["id"] = 1.into();
+    message["text"] = format!("@ทีม {header}\nตรวจโปรเจกต์").into();
+    front.send(&serde_json::json!({ "message": message }).to_string());
+    assert_eq!(front.next(), Some(FromWaja::Turn { why: Why::Message }));
+    front
+}
+
+/// The agent of each worker and those within whom it was called, in no order.
+fn workers(machine: &Machine) -> Vec<(String, Vec<String>)> {
+    let chats = std::fs::read_dir(machine.home().join("chats")).unwrap();
+    let metas = chats.map(|chat| std::fs::read(chat.unwrap().path().join("meta.json")).unwrap());
+    let metas = metas.map(|meta| serde_json::from_slice::<serde_json::Value>(&meta).unwrap());
+    let mut workers: Vec<_> = metas
+        .filter(|meta| !meta["parent_chat"].is_null())
+        .map(|meta| {
+            let within = meta["within"].as_array().into_iter().flatten();
+            let within = within.map(|id| id.as_str().unwrap().to_owned()).collect();
+            (meta["agent"].as_str().unwrap_or("nobody").to_owned(), within)
+        })
+        .collect();
+    workers.sort();
+    workers
+}
+
+fn worker_of(agent: &str, within: &[&str]) -> (String, Vec<String>) {
+    (agent.into(), within.iter().map(|id| id.to_string()).collect())
+}
+
+/// A developer works for the leader that `leader` opens, and the model has it write. `script` is what the
+/// model says, with the developer from its reply `first` on. It is held to those `within` whom it was called.
+fn cannot_write_for_a_reader(leader: &[&str], mode: &str, script: Vec<String>, first: usize, within: &[&str]) {
+    let machine = Machine::new();
+    agent(&machine, "boss", serde_json::json!({"v":1,"name":"Boss"}));
+    agent(
+        &machine,
+        "reads",
+        serde_json::json!({"v":1,"name":"Reader","files":"read"}),
+    );
+    let (url, requests) = scripted(script);
+    let header = format!("{mode} นักพัฒนา agents=1 depth=3 worktree=shared");
+    let options = [leader, &["approve=all"]].concat();
+    let mut front = team_with(&machine, &url, &options, &header, serde_json::json!({}));
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    assert!(!machine.root().join("made").exists(), "the worker wrote a file");
+    let requests: Vec<_> = requests.try_iter().collect();
+    let tools = offered(&requests[first]);
+    assert!(tools.contains(&"read") && !tools.contains(&"write"), "{tools:?}");
+    let said = last_message(&requests[first + 1]);
+    assert!(said.contains("Unknown tool"), "{said}");
+    assert_eq!(workers(&machine), [worker_of("developer", within)]);
+}
+
+fn hand_over_a_write() -> Vec<String> {
+    let write = serde_json::json!({"path":"made","content":"from the worker\n"});
+    hand_over("write", ("write", write))
+}
+
+#[test]
+fn a_worker_is_held_to_its_agent_and_to_the_one_that_called_it() {
+    cannot_write_for_a_reader(&["agent=reads"], "อัตโนมัติ", hand_over_a_write(), 1, &["reads"]);
+}
+
+#[test]
+fn a_team_that_starts_by_itself_is_held_to_the_agent_of_its_leader() {
+    // nobody calls a tool for it, so the tools of the leader say nothing of it
+    let script = hand_over_a_write().split_off(1);
+    cannot_write_for_a_reader(&["agent=reads"], "พร้อมกัน", script, 0, &["reads"]);
+}
+
+#[test]
+fn a_worker_is_held_to_those_who_called_its_leader() {
+    let leader = ["agent=boss", "within=reads"];
+    cannot_write_for_a_reader(&leader, "อัตโนมัติ", hand_over_a_write(), 1, &["reads", "boss"]);
+}
+
+#[test]
+fn a_worker_is_held_to_each_of_those_who_called_the_one_that_called_it() {
+    let machine = Machine::new();
+    agent(&machine, "boss", serde_json::json!({"v":1,"name":"Boss"}));
+    agent(
+        &machine,
+        "reads",
+        serde_json::json!({"v":1,"name":"Reader","files":"read"}),
+    );
+    let mut script = hand_over_a_write();
+    let look = r#"{"agent":"Reader","task":"look"}"#;
+    script.insert(0, waja_ai_replay::chat_tool_calls(&[("l", "delegate", look)]).body);
+    for text in ["looked", "PASS"] {
+        script.push(waja_ai_replay::chat_text(text).body);
+    }
+    let (url, requests) = scripted(script);
+    let header = "อัตโนมัติ reads Developer agents=1 depth=3 budget=4 worktree=shared";
+    let options = ["agent=boss", "approve=all"];
+    let mut events = vec![];
+    let front = team_with(&machine, &url, &options, header, serde_json::json!({}));
+    let steps = observe_swarm(front, &mut events);
+    assert!(!machine.root().join("made").exists(), "{steps:?}");
+    let requests: Vec<_> = requests.try_iter().collect();
+    let said = last_message(&requests[3]);
+    assert!(said.contains("Unknown tool"), "{said}");
+    assert_eq!(
+        workers(&machine),
+        [
+            worker_of("developer", &["boss", "reads"]),
+            worker_of("reads", &["boss"])
+        ]
+    );
+
+    // who each of them is, is told once, and kept
+    let (starts, others): (Vec<_>, Vec<_>) = events.iter().partition(|event| event.phase == "start");
+    let who = |id: &Option<String>, role: &str| (id.clone().unwrap(), role.to_owned());
+    let told: Vec<_> = starts.iter().map(|e| who(&e.agent, e.role.as_ref().unwrap())).collect();
+    let both = [("reads", "Reader"), ("developer", "นักพัฒนา")].map(|(id, name)| (id.to_owned(), name.to_owned()));
+    assert_eq!(told, both);
+    assert!(others.iter().all(|event| event.agent.is_none()));
+    let items = told_again(&machine, &leader_chat(&machine));
+    let kept: Vec<_> = teams(&items)[0].iter().map(|m| who(&m.agent, &m.role)).collect();
+    assert_eq!(kept, both);
+}
+
+#[test]
+fn a_chain_of_one_agent_names_it_once_among_those_who_called() {
+    let machine = Machine::new();
+    let job = r#"{"agent":"นักพัฒนา","task":"go on"}"#;
+    let mut script = vec![waja_ai_replay::chat_tool_calls(&[("d", "delegate", job)]).body; 3];
+    for text in ["3", "PASS", "2", "PASS", "1", "PASS"] {
+        script.push(waja_ai_replay::chat_text(text).body);
+    }
+    let (url, _requests) = scripted(script);
+    let header = "อัตโนมัติ นักพัฒนา agents=1 depth=3 budget=3 worktree=shared";
+    let mut front = team_front(&machine, &url, header);
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    let nested = worker_of("developer", &["developer"]);
+    assert_eq!(workers(&machine), [worker_of("developer", &[]), nested.clone(), nested]);
+}
+
+#[test]
+fn the_model_of_a_worker_wins_over_the_one_of_the_leader() {
+    use serde_json::json;
+    let machine = Machine::new();
+    for (id, model) in [
+        ("own-both", json!({"id":"mine","effort":"low"})),
+        ("own-model", json!({"id":"mine"})),
+        ("own-effort", json!({"effort":"low"})),
+    ] {
+        agent(&machine, id, json!({"v":1,"name":id,"model":model}));
+    }
+    // the first of them is corrected, and stays with its model
+    let replies = ["bad", "WRONG", "good", "PASS", "a", "PASS", "b", "PASS", "c", "PASS"];
+    let (url, requests) = scripted(replies.map(|text| waja_ai_replay::chat_text(text).body).into());
+    let header = "ทีละคน own-both own-model own-effort นักพัฒนา agents=1 depth=3 budget=4 worktree=shared";
+    let picked = json!({"model":"picked","effort":"high"});
+    let mut front = team_with(&machine, &url, &["approve=all"], header, picked);
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    let requests: Vec<_> = requests.try_iter().collect();
+    let asked: Vec<_> = requests
+        .iter()
+        .map(|request| (request["model"].as_str().unwrap(), request["reasoning_effort"].as_str()))
+        .collect();
+    let leader = ("picked", Some("high"));
+    assert_eq!(
+        asked,
+        [
+            ("mine", Some("low")),
+            leader, // which reviews each of them
+            ("mine", Some("low")),
+            leader,
+            ("mine", None),
+            leader,
+            ("picked", Some("low")),
+            leader,
+            leader, // the developer has no model of its own
+            leader,
+            leader
+        ]
+    );
+}
+
+#[test]
+fn a_kept_team_of_an_old_chat_goes_on() {
+    let machine = Machine::new();
+    let (url, _requests) = scripted(vec![]);
+    configure(&machine, &url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=all"]));
+    command.env("CUSTOM_API_KEY", "test").stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(MESSAGE);
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    let chat = leader_chat(&machine);
+    let file = chat.join("meta.json");
+    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    meta["team"] = "@ทีม อัตโนมัติ นักวิจัย agents=1 depth=3 budget=4 worktree=shared".into();
+    std::fs::write(&file, meta.to_string()).unwrap();
+
+    let job = r#"{"agent":"นักวิจัย","task":"look"}"#;
+    let mut replies = vec![waja_ai_replay::chat_tool_calls(&[("d", "delegate", job)]).body];
+    replies.extend(["found it", "PASS"].map(|text| waja_ai_replay::chat_text(text).body));
+    let requests = resumes(&machine, &chat, MESSAGE, Why::Message, replies);
+    assert_eq!(requests.len(), 4);
+    assert!(last_message(&requests[3]).contains("found it"));
+    assert_eq!(workers(&machine), [worker_of("researcher", &[])]);
+    let system = requests[1]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("Gather evidence, compare sources"), "{system}");
+    // its duty is with its agent now, and not in its task
+    let task = requests[1]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    assert!(task.contains("You are the team's นักวิจัย. Work independently"), "{task}");
+}
+
+#[test]
+fn a_kept_team_without_one_of_its_agents_says_who_is_gone() {
+    for gone in [true, false] {
+        let machine = Machine::new();
+        agent(&machine, "helper", serde_json::json!({"v":1,"name":"Helper"}));
+        let (url, requests) = scripted(vec![]);
+        let header = "อัตโนมัติ helper นักวิจัย agents=1 depth=3 budget=4 worktree=shared";
+        let mut front = team_front(&machine, &url, header);
+        assert_eq!(ends(&mut front), None);
+        assert_eq!(requests.try_iter().count(), 1);
+        let folder = machine.home().join("agents/helper");
+        if gone {
+            std::fs::remove_dir_all(folder).unwrap();
+        } else {
+            std::fs::write(folder.join("agent.json"), "{").unwrap();
+        }
+        front.send(MESSAGE);
+        assert_eq!(ends(&mut front).as_deref(), Some("ไม่พบสมาชิก helper"));
+        assert_eq!(requests.try_iter().count(), 0, "nobody answers in its place");
+        // until the user chooses another team
+        let text = "@ทีม อัตโนมัติ นักวิจัย agents=1 depth=3 budget=4 worktree=shared\ngo on";
+        front.send(&serde_json::json!({"message":{"id":2,"text":text}}).to_string());
+        assert_eq!(ends(&mut front), None);
+        front.send(MESSAGE);
+        assert_eq!(ends(&mut front), None);
+        assert_eq!(front.close().0, Some(0));
+    }
+}
+
+#[test]
+fn members_with_one_name_are_told_apart_and_only_as_the_tool_shows_them() {
+    let machine = Machine::new();
+    // the third is called what the second would be told apart by
+    for (id, name, job) in [
+        ("twin-a", "Twin", "first"),
+        ("twin-b", "Twin", "second"),
+        ("twin-c", "Twin (twin-b)", "third"),
+    ] {
+        agent(&machine, id, serde_json::json!({"v":1,"name":name,"job":job}));
+    }
+    std::fs::write(machine.home().join("agents/hidden.json"), r#"{"v":1,"ids":["twin-b"]}"#).unwrap();
+    let jobs = ["twin-b", "Twin (twin-b)"].map(|name| serde_json::json!({"agent":name,"task":"go"}).to_string());
+    let mut script: Vec<_> = jobs
+        .iter()
+        .map(|job| waja_ai_replay::chat_tool_calls(&[("d", "delegate", job.as_str())]).body)
+        .collect();
+    script.extend(["done", "PASS"].map(|text| waja_ai_replay::chat_text(text).body));
+    let (url, requests) = scripted(script);
+    let header = "อัตโนมัติ twin-c twin-b twin-a agents=1 depth=3 budget=4 worktree=shared";
+    let mut front = team_front(&machine, &url, header);
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    let requests: Vec<_> = requests.try_iter().collect();
+    let tools = requests[0]["tools"].as_array().unwrap();
+    for name in ["delegate", "delegate_many"] {
+        let tool = &tools.iter().find(|tool| tool["function"]["name"] == name).unwrap()["function"];
+        let job = &tool["parameters"]["properties"];
+        let who = if name == "delegate" {
+            &job["agent"]
+        } else {
+            &job["tasks"]["items"]["properties"]["agent"]
+        };
+        assert_eq!(
+            who["enum"],
+            serde_json::json!(["Twin (twin-b) (twin-c)", "Twin (twin-b)", "Twin"])
+        );
+        let description = tool["description"].as_str().unwrap();
+        assert!(
+            description.ends_with("\nTwin (twin-b) (twin-c): third\nTwin (twin-b): second\nTwin: first"),
+            "{description}"
+        );
+    }
+    assert!(last_message(&requests[1]).contains("Unknown team member"));
+    assert_eq!(workers(&machine), [worker_of("twin-b", &[])]);
+}
+
+#[test]
+fn a_leader_from_before_agents_is_asked_for_its_members_by_their_names() {
+    let machine = Machine::new();
+    let job = r#"{"agent":"นักพัฒนา","task":"go"}"#;
+    let (url, requests) = scripted(vec![waja_ai_replay::chat_tool_calls(&[("d", "delegate", job)]).body]);
+    configure(&machine, &url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "member=0123456789:03", "approve=all"]));
+    command.env("CUSTOM_API_KEY", "test").stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    front.send(MESSAGE);
+    // no message of the protocol: only a leader understands it
+    let asked = loop {
+        let line = front.lines.recv_timeout(LIMIT).expect("the worker asks its leader");
+        if let Some(asked) = line.strip_prefix("@waja-worker ") {
+            break serde_json::from_str::<serde_json::Value>(asked).unwrap();
+        }
+        if let Ok(FromWaja::Ask(ask)) = decode_from(&line) {
+            front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":"once"}}).to_string());
+        }
+    };
+    assert_eq!(asked, serde_json::json!([1, [["นักพัฒนา", "go"]]]));
+    front.send(r#"@waja-worker [1,"it is done"]"#);
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    let requests: Vec<_> = requests.try_iter().collect();
+    assert!(
+        requests[0]["tools"]
+            .to_string()
+            .contains(r#""enum":["นักวิเคราะห์","นักพัฒนา"]"#)
+    );
+    assert_eq!(last_message(&requests[1]), "it is done");
+}

@@ -7,31 +7,33 @@ use tokio::sync::oneshot;
 const TAG: &str = "@waja-worker ";
 #[derive(Default)]
 pub(crate) struct Relay {
-    roles: RefCell<Vec<&'static str>>,
+    hands: RefCell<Vec<Hand>>,
+    /// Whether the leader is a Waja from before agents, which knows its members by their names.
+    old: std::cell::Cell<bool>,
     pending: RefCell<BTreeMap<u64, oneshot::Sender<String>>>,
 }
 
 impl Relay {
-    pub fn init(&self, ids: &str) -> Result<()> {
-        let roles = ids
-            .chars()
-            .map(|c| {
-                c.to_digit(10)
-                    .and_then(|id| ROLES.get(id as usize))
-                    .map(|r| r.0)
-                    .ok_or_else(|| Error::Runtime("Invalid member roles".into()))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        self.roles.replace(roles);
+    pub fn init(&self, app: &App, team: &str) -> Result<()> {
+        if team.is_empty() {
+            return Ok(());
+        }
+        let hands = hands(app);
+        let (ids, old) = plan::members(team);
+        let found = ids.iter().map(|id| hands.iter().find(|hand| hand.id == *id).cloned());
+        let found: Option<Vec<_>> = found.collect();
+        self.hands
+            .replace(found.ok_or_else(|| Error::Runtime("Invalid member roles".into()))?);
+        self.old.set(old);
         Ok(())
     }
 
-    pub fn roles(&self) -> Vec<&'static str> {
-        self.roles.borrow().clone()
+    pub fn hands(&self) -> Vec<Hand> {
+        self.hands.borrow().clone()
     }
 
     pub fn receive(&self, line: &str) -> Result<bool> {
-        if self.roles.borrow().is_empty() {
+        if self.hands.borrow().is_empty() {
             return Ok(false);
         }
         let Some(raw) = line.strip_prefix(TAG) else {
@@ -50,7 +52,9 @@ impl Relay {
             .id;
         let (send, receive) = oneshot::channel();
         self.pending.borrow_mut().insert(id, send);
-        let tasks = tasks.iter().map(|j| (j.role, &j.task)).collect::<Vec<_>>();
+        let old = self.old.get();
+        let who = |hand: &Hand| if old { hand.name.clone() } else { hand.id.clone() };
+        let tasks = tasks.iter().map(|j| (who(&j.hand), &j.task)).collect::<Vec<_>>();
         app.terminal().write(&format!("{TAG}{}\n", json!([id, tasks])));
         let stop = kernel::cancel(app);
         let result = tokio::select! {

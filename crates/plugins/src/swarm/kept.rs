@@ -1,6 +1,6 @@
 //! What the members of a team did, kept with the chat of their leader: one line for each turn that sent
 //! some out. The conversation has only their reports, and those only for the leader.
-use super::{KEPT, LEADS, Work, plan};
+use super::{Hand, KEPT, LEADS, Work, hands, plan};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -49,8 +49,8 @@ impl Members {
                 id: work.step,
                 parent: work.parent_step,
                 depth: work.depth as u64,
-                role: work.role.into(),
-                agent: None,
+                role: work.hand.name.clone(),
+                agent: Some(work.hand.id.clone()),
                 task: work.task.into(),
                 state: StepState::Unknown,
                 output: String::new(),
@@ -141,10 +141,12 @@ pub(crate) struct Teams {
     known: bool,
     /// Where the team of this turn is that only its reports tell of.
     told: Option<usize>,
+    /// Who the header of such a team may name.
+    hands: Vec<Hand>,
 }
 
 impl Teams {
-    pub fn read(file: &Path, all: &[Settings]) -> Self {
+    pub fn read(app: &App, file: &Path, all: &[Settings]) -> Self {
         let mut kept: BTreeMap<usize, Vec<Item>> = BTreeMap::new();
         let log = std::fs::read_to_string(file.with_file_name(TEAMS)).unwrap_or_default();
         for line in log.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
@@ -165,6 +167,7 @@ impl Teams {
             due: vec![],
             known: false,
             told: None,
+            hands: hands(app),
         }
     }
 
@@ -173,7 +176,8 @@ impl Teams {
         let mut sent = self.kept.remove(&at).unwrap_or_default();
         (self.known, self.told) = (!sent.is_empty(), None);
         items.append(&mut sent);
-        self.add(|| with_message(message), items);
+        let reported = with_message(message, &self.hands);
+        self.add(|| reported, items);
     }
 
     /// The calls of the reply at this place are told next.
@@ -264,8 +268,8 @@ fn called(function: &Value, output: &str) -> Vec<Member> {
 }
 
 /// The members that went out with this message of the user.
-fn with_message(message: &Settings) -> Vec<Member> {
-    let Some(Ok(Some(plan))) = said(message).map(plan::parse) else {
+fn with_message(message: &Settings, hands: &[Hand]) -> Vec<Member> {
+    let Some(Ok(Some(plan))) = said(message).map(|text| plan::parse(text, hands)) else {
         return vec![];
     };
     let parts = message["content"].as_array().into_iter().flatten();
@@ -274,6 +278,6 @@ fn with_message(message: &Settings) -> Vec<Member> {
         .find(|text| text.starts_with(LEADS))
         .and_then(|text| text.lines().last());
     told(reports.unwrap_or_default(), |n| {
-        Some((plan.roles.get(n)?.to_string(), plan.task.into()))
+        Some((plan.roles.get(n)?.name.clone(), plan.task.into()))
     })
 }
