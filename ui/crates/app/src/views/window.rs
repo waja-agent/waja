@@ -9,6 +9,7 @@ use std::fmt;
 use rune::{AppSpec, Cx, El, KeyEvent, Live, LiveRegion, TextEdit, Tx, col, row};
 use waja_protocol::FromWaja;
 
+use super::agents::Go;
 pub use super::crew::TeamView;
 use super::dashboard::Stage;
 use super::island::{IslandScreen, Shown};
@@ -202,6 +203,11 @@ pub trait Host: Any {
     }
     /// Asks the model for a name of the chat. It comes back with [`Screen::title_received`], or never.
     fn title(&mut self, _slot: Slot, _cwd: &str, _user: &str) {}
+    /// Asks the model to draft the instructions of an agent from its name and its job. It comes back with
+    /// [`Screen::agent_drafted`] and this number. False where no model can be asked.
+    fn draft_agent(&mut self, _number: u64, _cwd: &str, _name: &str, _job: &str) -> bool {
+        false
+    }
     fn preview_file(&self, _path: &str, _root: Option<&str>) {}
     fn appearance(&self) -> Option<bool> {
         None
@@ -220,6 +226,10 @@ pub trait Host: Any {
     /// Seconds on the same monotonic clock as shell events, while visible.
     fn visible_time(&self) -> Option<f64> {
         None
+    }
+    /// Closes the window in the way of the host. False where it has none of its own.
+    fn close_window(&mut self) -> bool {
+        false
     }
     /// The user wants an app that could not be used to be tried again.
     fn tries_again(&mut self) {}
@@ -357,6 +367,9 @@ pub const SCENES: &[Scene] = &[
     ("window-agents-360", scenes::all_agents),
     ("window-agents-none", scenes::no_agents),
     ("window-agent-gone", scenes::agent_gone),
+    ("window-agent-new", scenes::agent_new),
+    ("window-agent-new-360", scenes::agent_new),
+    ("window-agent-wrong", scenes::agent_wrong),
     ("window-abilities", |s| {
         scenes::new(s);
         s.studio.page = Some(super::studio::View::Abilities);
@@ -553,6 +566,9 @@ impl Screen {
 
     /// Takes in what happened, also what the user does in the window.
     pub fn on(&mut self, event: Event, tx: &mut Tx) {
+        if matches!(event, Event::User(Action::AskQuit)) && self.asks_to_throw_away(tx) {
+            return;
+        }
         match &event {
             Event::User(Action::Stop { slot })
             | Event::Incoming {
@@ -595,18 +611,9 @@ impl Screen {
             Event::Incoming { slot, what } => Some((*slot, News::of(what), self.failed(*slot))),
             _ => None,
         };
-        let shows = matches!(
-            &event,
-            Event::User(
-                Action::Show { .. }
-                    | Action::Pick { .. }
-                    | Action::NewChat { .. }
-                    | Action::NewProjectChat { .. }
-                    | Action::NewAgentChat { .. }
-                    | Action::Page(Page::Chat)
-            )
-        );
-        if shows || matches!(&event, Event::User(Action::Page(_))) {
+        let goes = matches!(&event, Event::User(action) if goes(action));
+        let shows = goes && !matches!(&event, Event::User(Action::Page(Page::Needs | Page::Setup)));
+        if goes {
             self.studio.page = None;
             self.studio.composer = None;
             self.lists = false;
@@ -639,6 +646,7 @@ impl Screen {
             self.studio.composer = None;
         }
         self.goes_on(&stage, by_user, tx);
+        self.agent_form_goes_on(tx);
         self.comes_to_ask();
         if self.shell.page() != page || self.shell.shown() != shown {
             self.studio.composer = None;
@@ -716,6 +724,10 @@ impl Screen {
     /// The user does something.
     pub(super) fn act(&mut self, action: Action, tx: &mut Tx) {
         self.note = None;
+        if goes(&action) && self.sees_agent_form() && self.has_unsaved_agent() {
+            self.sure = Some(Sure::Leave(Go::Do(Box::new(action))));
+            return;
+        }
         self.on(Event::User(action), tx);
     }
 
@@ -862,6 +874,19 @@ impl Screen {
     fn island(&mut self, shown: Shown) {
         self.picture = Picture::Island(Box::new(island_scenes::screen(shown)));
     }
+}
+
+/// Whether the window shows something else then.
+fn goes(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Show { .. }
+            | Action::Pick { .. }
+            | Action::NewChat { .. }
+            | Action::NewProjectChat { .. }
+            | Action::NewAgentChat { .. }
+            | Action::Page(_)
+    )
 }
 
 /// What came from `waja`, for a screen reader.
@@ -1037,6 +1062,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     let mut over = vec![];
     setup::overlay(s, on, cx, &mut over);
     super::composer::overlay(s, on, &mut over);
+    super::agents::overlay(s, on, &mut over);
     side::overlay(s, on, &mut over);
     sure::menu(s, on, &mut over);
     super::updates::dialog(s, on, &mut over);
@@ -1085,6 +1111,9 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if event.key == rune::Key::Escape && setup::escape(s, tx) {
+        return true;
+    }
+    if event.key == rune::Key::Escape && s.escapes_agent_form(tx) {
         return true;
     }
     if event.key == rune::Key::Escape && s.studio.panes.full {

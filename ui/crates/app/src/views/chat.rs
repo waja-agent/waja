@@ -715,6 +715,7 @@ fn shut(s: &Screen, on: &Ground, chat: &Chat, closed: Closed, width: f32) -> El 
             };
             Some(button(lang.text("คุยต่อกับ Waja")).on_press(releases).build())
         }
+        (Closed::AgentBroken, _) => chat.agent.as_deref().map(|agent| super::agents::edits(on, agent)),
         _ => None,
     };
     let (beside, below) = if more.is_none() || width >= BESIDE_FROM {

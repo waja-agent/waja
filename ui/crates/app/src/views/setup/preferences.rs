@@ -2,7 +2,9 @@
 mod devices;
 mod qr;
 use super::{Draw, NOTHING, Screen};
+use crate::views::agents::Go;
 use crate::views::parts::{self, Kind, icons, lines, small, strong};
+use crate::views::sure::Sure;
 use crate::views::{
     side::{self, order::ChatSort},
     updates, voice,
@@ -241,6 +243,10 @@ fn tr(on: &Ground, en: &'static str, th: &'static str) -> &'static str {
 }
 
 pub(in crate::views) fn appearance(s: &mut Screen, tx: &mut Tx) {
+    if s.sees_agent_form() && s.has_unsaved_agent() {
+        s.sure = Some(Sure::Leave(Go::Appearance));
+        return;
+    }
     s.act(Action::Page(Page::Setup), tx);
     Appearance.select(s, tx);
 }
@@ -560,6 +566,28 @@ pub(in crate::views) fn overlay(s: &Screen, on: &Ground, cx: &rune::Cx<Screen>, 
     menu.build_overlay(&on.kit, over);
 }
 
+/// What turns something on and off. `hint` is for who does not see the words beside it.
+pub(in crate::views) fn switch(on: &Ground, name: &str, hint: &str, enabled: bool) -> El {
+    let track = row()
+        .size(28., 18.)
+        .radius(5.)
+        .padding(2.)
+        .fill(if enabled { on.selection() } else { on.edge })
+        .children(enabled.then(|| el().grow(1.)))
+        .child(el().size(14., 14.).radius(3.).fill(rune::Color::WHITE));
+    el().size(36., 32.)
+        .center()
+        .role("switch")
+        .label(name)
+        .description(hint)
+        .checked(enabled)
+        .focusable(true)
+        .tab_always(true)
+        .radius(6.)
+        .hover_fill(on.touched(on.paper))
+        .child(track)
+}
+
 impl Draw<'_> {
     fn header(&self) -> El {
         let (s, on) = (self.s, self.on);
@@ -661,28 +689,7 @@ impl Draw<'_> {
         enabled: bool,
         press: impl Fn(&mut Screen) + 'static,
     ) -> El {
-        let on = self.on;
-        let knob = el().size(14., 14.).radius(3.).fill(self.s.look.of(false).window.paper);
-        let track = row()
-            .size(28., 18.)
-            .radius(5.)
-            .padding(2.)
-            .fill(if enabled { on.selection() } else { on.edge })
-            .children(enabled.then(|| el().grow(1.)))
-            .child(knob);
-        let button = el()
-            .size(36., 32.)
-            .center()
-            .role("switch")
-            .label(name)
-            .description(hint)
-            .checked(enabled)
-            .focusable(true)
-            .tab_always(true)
-            .radius(6.)
-            .hover_fill(on.touched(on.paper))
-            .on_press(press)
-            .child(track);
+        let button = switch(self.on, name, hint, enabled).on_press(press);
         self.setting(name, hint, button)
     }
 

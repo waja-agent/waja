@@ -85,15 +85,29 @@ pub fn face(id: &str, look: &Look) -> usize {
     known.unwrap_or(number(id) % FACES_OF.len())
 }
 
+/// Which of [`TINTS`] it has, in the same way.
+pub fn color(id: &str, look: &Look) -> usize {
+    let known = TINTS.iter().position(|(name, _)| *name == look.color);
+    known.unwrap_or(number(id) / FACES_OF.len() % TINTS.len())
+}
+
 fn tint(id: &str, look: &Look) -> Color {
-    let known = TINTS.iter().find(|(name, _)| *name == look.color);
-    let (_, tint) = known.unwrap_or(&TINTS[number(id) / FACES_OF.len() % TINTS.len()]);
-    Color::srgb(*tint)
+    Color::srgb(TINTS[color(id, look)].1)
 }
 
 /// The outer edge of a ring. The lighter colours are lost on white paper without it.
 fn edge(tint: Color) -> Color {
     look::over(tint, Color::BLACK, 0.16)
+}
+
+/// One of [`TINTS`] as a disc that is so wide.
+pub fn disc(color: usize, size: f32) -> El {
+    let tint = Color::srgb(TINTS[color].1);
+    el().size(size, size)
+        .radius(size / 2.)
+        .fill(tint)
+        .border(1., edge(tint))
+        .a11y_hidden()
 }
 
 /// The face of an agent in a ring of its colour.

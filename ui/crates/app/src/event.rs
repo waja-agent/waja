@@ -181,6 +181,8 @@ pub enum Action {
     LoadAgent {
         id: String,
     },
+    /// Asks for the skills that an agent can be given.
+    LoadSkills,
     SaveAgent {
         id: Option<String>,
         save: AgentSave,

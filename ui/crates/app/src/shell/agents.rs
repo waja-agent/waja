@@ -57,13 +57,36 @@ impl Shell {
 
     /// Why the last command for the agents did not do, or why they are not told.
     pub fn agent_note(&self) -> Option<&str> {
-        let questions = [Question::Agents, Question::Agent, Question::Skills];
         let note = self.lasting.note.as_deref();
-        note.or_else(|| questions.iter().find_map(|question| self.failed.why(*question)))
+        note.or_else(|| self.failed.why(Question::Agents))
+    }
+
+    /// Why the last command did not do, for who called for it and tells it there. It is told nowhere else then.
+    pub fn take_agent_note(&mut self) -> Option<String> {
+        self.lasting.note.take()
+    }
+
+    /// Whether `waja` is asked for the agent that was loaded last.
+    pub fn asks_agent(&self) -> bool {
+        self.calls.asks(Question::Agent)
+    }
+
+    /// Why that one was not told.
+    pub fn no_agent(&self) -> Option<&str> {
+        self.failed.why(Question::Agent)
     }
 
     pub fn skills(&self) -> &[SkillItem] {
         &self.lasting.skills
+    }
+
+    pub fn asks_skills(&self) -> bool {
+        self.calls.asks(Question::Skills)
+    }
+
+    /// Why the skills were not told.
+    pub fn no_skills(&self) -> Option<&str> {
+        self.failed.why(Question::Skills)
     }
 
     /// Why the agent of a chat keeps it from going on. Nothing is said before the agents are told, nor

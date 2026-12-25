@@ -15,6 +15,7 @@ use waja_app::views::window::{self, Host};
 use waja_app::{SCENES, Screen, words};
 use waja_protocol::{self as protocol, ChatItem, FromWaja, Query, ToWaja, Transcript, decode_from, encode_query};
 
+use crate::agents::{agents, six};
 use crate::drive::{
     DONE, FOLDER, NO_MODEL, NOTHING, OK, SERVER, SETUP, TURN, WAJA, brief, call, chats, item, kept, opened, session,
 };
@@ -64,6 +65,10 @@ impl Host for Fake {
     }
     fn reveal(&self, path: &str) -> bool {
         self.replies.borrow_mut().push(format!("reveal {path}"));
+        true
+    }
+    fn draft_agent(&mut self, number: u64, _cwd: &str, name: &str, job: &str) -> bool {
+        self.replies.borrow_mut().push(format!("draft {number} {name} | {job}"));
         true
     }
     fn follow_up(&mut self, _slot: Slot, _number: u64, _cwd: &str, user: &str, answer: &str) -> bool {
@@ -269,6 +274,16 @@ impl Window {
         let mut w = Window::new(WIDE, vec![]);
         let slot = w.begin("a1");
         (w, slot)
+    }
+
+    /// The page of the agents, once `waja` has told of the six that come with it.
+    pub fn with_agents() -> Window {
+        let six = agents(six());
+        let mut w = Window::new(WIDE, vec![]);
+        w.agents(Ok(&six));
+        w.button("เอเจนต์");
+        w.agents(Ok(&six));
+        w
     }
 
     // ---- what happens ----
@@ -542,6 +557,24 @@ impl Window {
         self.key(Key::Text(text.into()));
     }
 
+    /// Clears the field with this name and types there.
+    pub fn fills(&mut self, name: &str, text: &str) {
+        self.press("textbox", name);
+        let cmd = Mods {
+            cmd: true,
+            ..Mods::default()
+        };
+        self.key_with(Key::Command('a'), cmd);
+        self.key(Key::Backspace);
+        self.types_anywhere(text);
+        self.settle();
+    }
+
+    /// What the host was asked for since this was last asked.
+    pub fn asked_host(&mut self) -> Vec<String> {
+        self.replies.borrow_mut().drain(..).collect()
+    }
+
     /// A screen reader presses it.
     pub fn told_to_press(&mut self, role: &str, name: &str) {
         let click = rune::a11y::Action::Click;
@@ -610,6 +643,17 @@ impl Window {
     pub fn announced(&mut self) -> Vec<String> {
         self.rt.take_announcements().into_iter().map(|(text, _)| text).collect()
     }
+}
+
+/// The number of the last command that was called.
+pub fn last_call(effects: &[Effect]) -> u64 {
+    let mut calls = effects.iter().filter_map(|effect| match effect {
+        Effect::Call { call, .. } => Some(*call),
+        _ => None,
+    });
+    calls
+        .next_back()
+        .unwrap_or_else(|| panic!("nothing is called: {effects:?}"))
 }
 
 fn shift() -> Mods {

@@ -1,8 +1,11 @@
 //! The states of the window as their pictures show them. Each is played through the shell, as `waja`
 //! and the user would bring it about. The words in them are content, not words of the screens.
 
-use waja_protocol::{AgentItem, AgentSettings, Allow, ChatItem, KeyState, Query, Setup, decode_from, encode_query};
+use waja_protocol::{
+    AgentItem, AgentSettings, Allow, ChatItem, KeyState, Query, Setup, SkillItem, decode_from, encode_query,
+};
 
+use super::agents::Form;
 use super::dashboard::Stage;
 use super::setup::Moves;
 use super::studio::View;
@@ -430,6 +433,53 @@ pub fn no_agents(s: &mut Screen) {
         Err("waja ไม่ตอบ: No such file or directory (os error 2)"),
     );
     s.studio.page = Some(View::Agents);
+}
+
+/// A new agent, as far as the user has come with it.
+fn new_agent(s: &mut Screen, name: &str) -> Form {
+    let mut p = with_agents(s);
+    let mut all = agents();
+    all.retain(|agent| agent.id != "sales");
+    p.knows(all);
+    let asks = p.act(Action::LoadSkills);
+    let skill = |n: usize| SkillItem {
+        name: format!("skill-{n}"),
+        title: if n == 0 {
+            "วิเคราะห์ข้อมูล".into()
+        } else {
+            format!("ทักษะ {n}")
+        },
+        description: String::new(),
+    };
+    p.answer(
+        &asks,
+        "skills",
+        &encode_query(&Query::Skills((0..13).map(skill).collect())),
+    );
+    s.studio.page = Some(View::Agents);
+    let made = agent(
+        "sales",
+        name,
+        "สรุปยอดรายสาขาและบอกสาขาที่ต่ำกว่าเป้า",
+        ["rabbit", "leaf"],
+        r#","skills":["skill-0"],"approve":"default""#,
+    );
+    let told = "อ่านไฟล์ยอดขายล่าสุดในโฟลเดอร์งาน แล้วสรุปยอดของแต่ละสาขาเทียบกับเป้า\n\n\
+                เรียงสาขาที่ต่ำกว่าเป้ามากที่สุดขึ้นก่อน บอกตัวเลขพร้อมชื่อไฟล์ที่ใช้ทุกครั้ง\n\n\
+                ถ้าข้อมูลของสาขาไหนขาด ให้บอกว่าขาด ห้ามเดาตัวเลข";
+    Form::picture(made.settings, told)
+}
+
+/// The form in which an agent is made.
+pub fn agent_new(s: &mut Screen) {
+    let form = new_agent(s, "เลขายอดขาย");
+    s.studio.form = Some(form);
+}
+
+/// The same with a name that another one has.
+pub fn agent_wrong(s: &mut Screen) {
+    let form = new_agent(s, "นักวิจัย");
+    s.studio.form = Some(form.wrong_name(s.shell.settings().language));
 }
 
 /// A chat whose agent was deleted.

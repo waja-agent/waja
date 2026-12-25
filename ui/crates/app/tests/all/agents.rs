@@ -1,17 +1,19 @@
 //! The lasting agents: what the app knows of them, the chats that are theirs, and how both are shown.
 
-use rune::{Color, Key};
+use rune::{Color, ElementInfo, Key};
 use waja_app::chat::{From, Slot};
-use waja_app::port::Open;
+use waja_app::language::Language;
+use waja_app::port::{Call, Open};
 use waja_app::shell::{Action, Closed, Effect, Event};
+use waja_app::views::agents::Field;
 use waja_app::words;
 use waja_protocol::{
-    AgentDetail, AgentItem, AgentSave, AgentSettings, ChatItem, Files, PermissionMode, Query, SkillItem, ToWaja,
-    encode_query,
+    AgentDetail, AgentItem, AgentNote, AgentSave, AgentSettings, ChatItem, Files, ModelChoice, PermissionMode, Query,
+    SkillItem, ToWaja, encode_query,
 };
 
 use crate::drive::{DONE, Drive, FOLDER, OK, TURN, brief, call, chats, item, opened};
-use crate::window::{WIDE, Window};
+use crate::window::{WIDE, Window, last_call};
 
 const ID: &str = "x1y2z3";
 
@@ -38,20 +40,28 @@ fn broken(id: &str) -> AgentItem {
     }
 }
 
-fn agents(list: Vec<AgentItem>) -> String {
+pub fn agents(list: Vec<AgentItem>) -> String {
     encode_query(&Query::Agents(list))
 }
 
-fn detail(id: &str) -> String {
-    encode_query(&Query::Agent(Box::new(AgentDetail {
-        item: agent(id),
+fn whole(item: AgentItem) -> AgentDetail {
+    AgentDetail {
+        item,
         instructions: "Be brief.".into(),
         hash: "h1".into(),
         notes: vec![],
         chats: 0,
         schedules: 0,
         folder: "/home/me/.waja/agents/a".into(),
-    })))
+    }
+}
+
+fn told(detail: &AgentDetail) -> String {
+    encode_query(&Query::Agent(Box::new(detail.clone())))
+}
+
+fn detail(id: &str) -> String {
+    told(&whole(agent(id)))
 }
 
 fn of(id: &str, agent: &str) -> ChatItem {
@@ -353,7 +363,7 @@ macro_rules! of_waja {
     }};
 }
 
-fn six() -> Vec<AgentItem> {
+pub fn six() -> Vec<AgentItem> {
     vec![
         of_waja!("analyst"),
         of_waja!("lead"),
@@ -670,5 +680,837 @@ fn a_page_with_long_names_fits_a_small_window() {
         let [_, top, _, high] = w.place(&long.settings.name);
         let button = w.rt.find_by_role("button", &format!("แชท · {}", long.settings.name));
         assert!(button.unwrap().rect[1] < top + 4. * high, "beside its name");
+    }
+}
+
+// ---- the form ----
+
+fn skills() -> String {
+    let skill = |name: &str, title: &str| SkillItem {
+        name: name.into(),
+        title: title.into(),
+        description: "Reads them".into(),
+    };
+    encode_query(&Query::Skills(vec![skill("pdf", "PDF"), skill("csv", "Tables")]))
+}
+
+/// `waja` tells everything of the agent that it was asked for.
+fn reads(w: &mut Window, detail: &AgentDetail) {
+    let effects = w.did();
+    let asked = call(&effects, &format!("query agent {}", detail.item.id));
+    w.answer(call(&effects, "query skills"), Ok(&skills()));
+    w.answer(asked, Ok(&told(detail)));
+    w.settle();
+}
+
+/// The form of an agent among the six and itself, with the keyboard at a field.
+fn form_at(detail: &AgentDetail, at: Option<Field>) -> Window {
+    let mut list = six();
+    list.push(detail.item.clone());
+    let mut w = window(vec![], list);
+    w.did();
+    w.rt.update(|s, tx| s.edit_agent(&detail.item.id, at, tx));
+    w.frame();
+    reads(&mut w, detail);
+    w
+}
+
+fn form(detail: &AgentDetail) -> Window {
+    form_at(detail, None)
+}
+
+/// What is to be saved, and as which agent.
+fn saved(effects: &[Effect]) -> Option<(Option<String>, AgentSave)> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Call {
+            what: Call::SaveAgent { id, save },
+            ..
+        } => Some((id.clone(), save.clone())),
+        _ => None,
+    })
+}
+
+/// Presses the button that saves, and gives what comes of that.
+fn saves(w: &mut Window, name: &str) -> (Option<String>, AgentSave) {
+    w.did();
+    w.button(name);
+    let effects = w.did();
+    saved(&effects).unwrap_or_else(|| panic!("nothing is saved: {:?} {:?}", brief(&effects), w.texts()))
+}
+
+fn at(w: &Window) -> Option<ElementInfo> {
+    w.all().into_iter().find(|e| e.focused)
+}
+
+/// What has the keyboard, by its name.
+fn focused(w: &Window) -> String {
+    at(w).and_then(|e| e.accessible_name).unwrap_or_default()
+}
+
+/// Goes on with Tab until this has the keyboard.
+fn tabs_to(w: &mut Window, name: &str) {
+    for _ in 0..80 {
+        if focused(w) == name {
+            return;
+        }
+        w.key(Key::Tab);
+    }
+    panic!("the keyboard does not come to {name}");
+}
+
+fn drafted(w: &mut Window, number: u64, result: Result<&str, &str>) {
+    let result = result.map(str::to_string).map_err(str::to_string);
+    w.rt.update(|s, tx| s.agent_drafted(number, result, tx));
+    w.settle();
+}
+
+/// The window is to be closed. Gives whether the user is asked first.
+fn asks_to_close(w: &mut Window) -> bool {
+    let mut asks = false;
+    w.rt.update(|s, _| asks = s.asks_to_close());
+    w.settle();
+    asks
+}
+
+const LEAVE: &str = "ทิ้งสิ่งที่แก้ไว้ไหม";
+
+#[test]
+fn only_a_name_is_needed() {
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    assert!(w.has("heading", "สร้างเอเจนต์"));
+    assert_eq!(focused(&w), "ชื่อ", "the first field has the keyboard");
+    w.types_anywhere("  เลขายอดขาย ");
+    let (id, save) = saves(&mut w, "สร้างเอเจนต์");
+    let nothing_else = AgentSave {
+        settings: settings("เลขายอดขาย"),
+        instructions: String::new(),
+        hash: None,
+    };
+    assert_eq!((id, save), (None, nothing_else));
+}
+
+#[test]
+fn a_saved_agent_is_seen_on_the_page() {
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    w.fills("ชื่อ", "Ann");
+    w.did();
+    w.button("สร้างเอเจนต์");
+    let effects = w.did();
+    w.answer(call(&effects, "save agent new"), Ok(&detail(ID)));
+    let mut list = six();
+    list.push(ann());
+    w.agents(Ok(&agents(list)));
+    assert!(w.has_button("แชท · Ann") && !w.has("textbox", "ชื่อ"), "{:?}", w.texts());
+}
+
+#[test]
+fn a_save_that_fails_keeps_what_was_typed() {
+    for why in [
+        "name: another agent has this name",
+        "The agent was changed since it was read",
+        words::WAJA_TOO_SLOW,
+    ] {
+        let mut w = Window::with_agents();
+        w.button("สร้างเอเจนต์");
+        w.fills("ชื่อ", "เลขายอดขาย");
+        w.fills("คำสั่ง", "สรุปยอดของแต่ละสาขา");
+        w.button("สร้างเอเจนต์");
+        let effects = w.did();
+        w.answer(last_call(&effects), Err(why));
+        assert!(
+            w.says_it("เลขายอดขาย") && w.says_it("สรุปยอดของแต่ละสาขา"),
+            "{why}: {:?}",
+            w.texts()
+        );
+        assert!(w.has_button("สร้างเอเจนต์"));
+    }
+}
+
+#[test]
+fn why_a_save_failed_is_told_above_the_button_and_nowhere_else() {
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    w.fills("ชื่อ", "Ann");
+    w.button("สร้างเอเจนต์");
+    let effects = w.did();
+    w.announced();
+    w.answer(last_call(&effects), Err("No room on the disk"));
+    w.settle();
+    let button = w.rt.find_by_role("button", "สร้างเอเจนต์").unwrap();
+    assert!(w.place("No room on the disk")[1] < button.rect[1]);
+    assert!(w.announced().iter().any(|said| said.contains("No room on the disk")));
+    w.button("ยกเลิก");
+    w.button("ทิ้ง");
+    assert!(w.has_button("แชท · นักวิจัย") && !w.says_it("No room on the disk"));
+}
+
+#[test]
+fn what_is_refused_beside_the_fields_is_told_above_the_button() {
+    let mut w = Window::with_agents();
+    w.did();
+    w.button("สร้างเอเจนต์");
+    let effects = w.did();
+    let odd = SkillItem {
+        name: "a/b".into(),
+        title: "Odd".into(),
+        description: String::new(),
+    };
+    w.answer(
+        call(&effects, "query skills"),
+        Ok(&encode_query(&Query::Skills(vec![odd]))),
+    );
+    w.fills("ชื่อ", "Eve");
+    w.button("เพิ่มทักษะ");
+    w.did();
+    w.settle();
+    w.press("menuitemcheckbox", "Odd");
+    w.key(Key::Escape);
+    w.button("สร้างเอเจนต์");
+    assert!(saved(&w.did()).is_none());
+    assert!(
+        w.says_it("skills: must be a list of up to 100 names without /"),
+        "{:?}",
+        w.texts()
+    );
+    assert!(w.says_it("Eve"));
+}
+
+#[test]
+fn a_save_runs_once_and_the_fields_stay_meanwhile() {
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    w.fills("ชื่อ", "Ann");
+    w.button("สร้างเอเจนต์");
+    let first = w.did();
+    assert!(saved(&first).is_some());
+    assert!(!w.has_button("สร้างเอเจนต์"), "the button says that it is busy");
+    w.button(words::SAVES);
+    w.press("textbox", "ชื่อ");
+    w.types_anywhere("x");
+    w.press("switch", "ความจำของตัวเอง");
+    assert!(saved(&w.did()).is_none());
+    w.answer(call(&first, "save agent new"), Err("No"));
+    let (_, save) = saves(&mut w, "สร้างเอเจนต์");
+    assert_eq!(save.settings, settings("Ann"));
+}
+
+#[test]
+fn a_wrong_field_is_told_at_the_field() {
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    w.fills("หน้าที่", "สรุปยอด");
+    let long = "ก".repeat(41);
+    for (field, text, says) in [
+        ("ชื่อ", "", "ต้องมีชื่อ"),
+        ("ชื่อ", long.as_str(), "ชื่อยาวได้ไม่เกิน 40 ตัวอักษร"),
+        ("ชื่อ", "a@b", "ชื่อใช้ @ หรืออักขระที่มองไม่เห็นไม่ได้"),
+        ("หน้าที่", &"ก".repeat(201), "หน้าที่ยาวได้ไม่เกิน 200 ตัวอักษร"),
+    ] {
+        w.fills("ชื่อ", "Ann");
+        w.fills(field, text);
+        assert!(!w.says_it(says), "nothing is told before it is asked for");
+        w.did();
+        w.announced();
+        w.button("สร้างเอเจนต์");
+        assert!(saved(&w.did()).is_none(), "{says}");
+        let of = w.rt.find_by_role("textbox", field).unwrap();
+        let [_, y, _, high] = of.rect;
+        let told = w.place(says)[1];
+        assert!(told >= y + high - 12. && told < y + high + 24., "{says}: {told} {y}");
+        assert_eq!(focused(&w), field);
+        assert!(w.announced().iter().any(|said| said == says), "{says}");
+        w.types_anywhere("x");
+        assert!(!w.says_it(says), "it goes as soon as the field is changed");
+    }
+}
+
+#[test]
+fn a_name_that_another_agent_has_is_not_sent() {
+    let hidden = AgentItem {
+        hidden: true,
+        settings: settings("Bob"),
+        ..agent("b2")
+    };
+    let mut list = six();
+    list.extend([ann(), hidden, broken("bad")]);
+    let mut w = window(vec![], list.clone());
+    page(&mut w, list);
+    w.button("สร้างเอเจนต์");
+    for name in ["นักวิจัย", " bob ", "ANN"] {
+        w.fills("ชื่อ", name);
+        w.did();
+        w.button("สร้างเอเจนต์");
+        assert!(saved(&w.did()).is_none(), "{name}");
+        assert!(w.says_it("มีเอเจนต์ชื่อนี้แล้ว"), "{name}");
+        assert_eq!(focused(&w), "ชื่อ");
+    }
+    let mut w = form(&whole(ann()));
+    w.fills("หน้าที่", "Counts");
+    assert_eq!(
+        saves(&mut w, words::SAVE).1.settings.name,
+        "Ann",
+        "its own name is free"
+    );
+}
+
+/// Ann with everything that an agent can have.
+fn rich() -> AgentDetail {
+    let mut rich = whole(ann());
+    rich.item.settings.apps = serde_json::from_str(r#"{"drive":{"delete":"off"}}"#).unwrap();
+    rich.item.settings.steps = Some(12);
+    rich.item.settings.model = ModelChoice {
+        id: "gpt-5".into(),
+        effort: "high".into(),
+    };
+    rich.item.settings.approve = Some(PermissionMode::Plan);
+    rich.item.settings.memory = false;
+    rich.notes = vec![AgentNote {
+        key: "n1".into(),
+        value: "A note of Ann".into(),
+        waiting: false,
+    }];
+    rich
+}
+
+#[test]
+fn a_copy_begins_without_name_hash_or_notes() {
+    let ann = rich();
+    let mut w = Window::with_agents();
+    w.did();
+    w.rt.update(|s, tx| s.begin_agent(Some(ID), tx));
+    w.frame();
+    reads(&mut w, &ann);
+    assert!(w.has("heading", "สร้างเอเจนต์") && w.says_it("Be brief."));
+    assert!(!w.says_it("A note of Ann"));
+    assert_eq!(focused(&w), "ชื่อ");
+    w.button("สร้างเอเจนต์");
+    assert!(w.says_it("ต้องมีชื่อ"), "the name is not copied");
+    w.fills("ชื่อ", "Eve");
+    let (id, save) = saves(&mut w, "สร้างเอเจนต์");
+    let mut settings = ann.item.settings.clone();
+    settings.name = "Eve".into();
+    let copy = AgentSave {
+        settings,
+        instructions: "Be brief.".into(),
+        hash: None,
+    };
+    assert_eq!((id, save), (None, copy));
+}
+
+#[test]
+fn beginning_from_an_agent_asks_before_it_replaces_what_was_typed() {
+    let mut developer = whole(of_waja!("developer"));
+    developer.instructions = "Write code.".into();
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    w.fills("ชื่อ", "Eve");
+    w.did();
+    w.button("นักวิเคราะห์");
+    let mut analyst = whole(of_waja!("analyst"));
+    analyst.instructions = "Find the goal.".into();
+    reads(&mut w, &analyst);
+    assert!(
+        w.says_it("Find the goal.") && w.says_it("Eve"),
+        "nothing was typed there"
+    );
+    w.fills("คำสั่ง", "My own words");
+    w.did();
+    w.button("เอเจนต์ตัวอื่น");
+    w.press("menuitem", "นักพัฒนา");
+    assert!(w.says_it("แทนที่หน้าที่และคำสั่งที่มีอยู่ไหม"), "{:?}", w.texts());
+    assert!(brief(&w.did()).is_empty());
+    w.button("ยกเลิก");
+    assert!(w.says_it("My own words"));
+    w.button("เอเจนต์ตัวอื่น");
+    w.press("menuitem", "นักพัฒนา");
+    w.button("แทนที่");
+    reads(&mut w, &developer);
+    assert!(w.says_it("Write code.") && w.says_it("Eve") && !w.says_it("My own words"));
+}
+
+#[test]
+fn what_the_form_does_not_show_is_kept() {
+    let ann = rich();
+    let mut w = form(&ann);
+    assert!(w.has("heading", "แก้ไข Ann"));
+    assert!(!w.says_it("เริ่มจาก"), "that is for a new one");
+    w.fills("หน้าที่", "Counts");
+    let (id, save) = saves(&mut w, words::SAVE);
+    let mut settings = ann.item.settings.clone();
+    settings.job = "Counts".into();
+    assert_eq!(id.as_deref(), Some(ID));
+    assert_eq!(save.hash.as_deref(), Some("h1"));
+    assert_eq!((save.settings, save.instructions), (settings, "Be brief.".into()));
+}
+
+#[test]
+fn what_is_chosen_beside_the_fields_is_saved() {
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    let effects = w.did();
+    w.answer(call(&effects, "query skills"), Ok(&skills()));
+    w.fills("ชื่อ", "Eve");
+    w.press("radio", "หมี");
+    w.press("radio", "ม่วง");
+    w.button("ค่าหลัก · โมเดล");
+    w.models(Ok(r#"{"models":["gpt-5","small"]}"#));
+    w.press("menuitemradio", "small");
+    assert!(w.has_button("small · โมเดล"), "{:?}", w.texts());
+    w.button("เพิ่มทักษะ");
+    w.press("menuitemcheckbox", "PDF");
+    w.press("menuitemcheckbox", "Tables");
+    w.key(Key::Escape);
+    w.settle();
+    assert!(w.says_it("2 จาก 2"));
+    w.button("เอาออก · PDF");
+    w.press("switch", "แก้ไฟล์และรันคำสั่ง");
+    w.press("switch", "ความจำของตัวเอง");
+    w.button("ตามแชท · การอนุมัติ");
+    w.press("menuitemradio", "ถามก่อนแก้");
+    let mut wanted = settings("Eve");
+    wanted.look = waja_protocol::Look {
+        face: "bear".into(),
+        color: "violet".into(),
+    };
+    wanted.model.id = "small".into();
+    wanted.skills = Some(vec!["csv".into()]);
+    wanted.files = Files::Read;
+    wanted.memory = false;
+    wanted.approve = Some(PermissionMode::Manual);
+    assert_eq!(saves(&mut w, "สร้างเอเจนต์").1.settings, wanted);
+}
+
+#[test]
+fn taking_the_last_skill_away_leaves_none_and_not_all() {
+    let mut ann = whole(ann());
+    ann.item.settings.skills = Some(vec!["pdf".into()]);
+    let mut w = form(&ann);
+    w.button("เอาออก · PDF");
+    assert_eq!(saves(&mut w, words::SAVE).1.settings.skills, Some(vec![]));
+}
+
+#[test]
+fn leaving_with_changes_asks_first() {
+    type Way = (&'static str, fn(&mut Window), fn(&Window) -> bool);
+    let ways: [Way; 6] = [
+        ("back", |w| w.button("กลับ"), |w| w.has_button("แชท · Ann")),
+        ("cancel", |w| w.button("ยกเลิก"), |w| w.has_button("แชท · Ann")),
+        ("escape", |w| w.key(Key::Escape), |w| w.has_button("แชท · Ann")),
+        ("the page itself", |w| w.button("เอเจนต์"), |w| w.has_button("แชท · Ann")),
+        ("tools", |w| w.button("เครื่องมือ"), |w| w.has("heading", "เครื่องมือ")),
+        (
+            "a new chat",
+            |w| w.button("สร้างแชทใหม่"),
+            |w| w.has("textbox", words::MESSAGE),
+        ),
+    ];
+    for (name, leaves, is_there) in ways {
+        let mut w = form(&whole(ann()));
+        leaves(&mut w);
+        w.settle();
+        assert!(!w.says_it(LEAVE) && is_there(&w), "{name}: nothing was changed");
+
+        let mut w = form(&whole(ann()));
+        w.fills("คำสั่ง", "My own words");
+        leaves(&mut w);
+        w.settle();
+        assert!(w.says_it(LEAVE), "{name}: {:?}", w.texts());
+        w.button("แก้ต่อ");
+        assert!(!w.says_it(LEAVE) && w.says_it("My own words"), "{name}");
+        leaves(&mut w);
+        w.settle();
+        w.button("ทิ้ง");
+        assert!(is_there(&w) && !w.says_it("My own words"), "{name}: {:?}", w.texts());
+        w.rt.update(|s, tx| s.edit_agent(ID, None, tx));
+        w.frame();
+        reads(&mut w, &whole(ann()));
+        assert!(
+            w.says_it("Be brief.") && !w.says_it("My own words"),
+            "{name}: it is gone"
+        );
+    }
+}
+
+#[test]
+fn the_app_does_not_close_or_quit_over_what_was_typed() {
+    let mut w = form(&whole(ann()));
+    assert!(!asks_to_close(&mut w), "nothing was changed");
+    w.fills("คำสั่ง", "My own words");
+    assert!(asks_to_close(&mut w));
+    assert!(w.says_it(LEAVE));
+    w.button("แก้ต่อ");
+
+    // the island shows a chat over it: what was typed waits
+    w.act(Action::NewAgentChat { agent: ID.into() });
+    w.settle();
+    assert!(!w.says_it("My own words") && !w.says_it(LEAVE));
+    w.did();
+    w.act(Action::AskQuit);
+    w.settle();
+    let effects = w.did();
+    assert!(!brief(&effects).contains(&"quit".into()), "{:?}", brief(&effects));
+    assert!(brief(&effects).contains(&"show".into()), "the question can be seen");
+    assert!(w.says_it(LEAVE) && w.says_it("My own words"), "{:?}", w.texts());
+    w.button("ทิ้ง");
+    assert!(brief(&w.did()).contains(&"quit".into()));
+}
+
+#[test]
+fn what_was_typed_waits_while_the_island_shows_something_else() {
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    w.fills("ชื่อ", "Eve");
+    w.act(Action::NewAgentChat { agent: ID.into() });
+    w.settle();
+    assert!(!w.has("textbox", "ชื่อ"));
+    w.button("เอเจนต์");
+    assert!(w.has("textbox", "ชื่อ") && w.says_it("Eve"), "{:?}", w.texts());
+}
+
+#[test]
+fn a_draft_fills_the_instructions() {
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    w.asked_host();
+    w.button("ให้ Waja ช่วยร่าง");
+    assert!(w.says_it("ต้องมีชื่อหรือหน้าที่ก่อน"));
+    assert!(w.asked_host().is_empty());
+    w.fills("ชื่อ", "Eve");
+    w.fills("หน้าที่", "Counts");
+    w.button("ให้ Waja ช่วยร่าง");
+    assert_eq!(w.asked_host(), ["draft 1 Eve | Counts"], "nothing else goes out");
+    assert!(!w.has_button("ให้ Waja ช่วยร่าง") && w.has_button("กำลังร่าง"));
+    w.button("กำลังร่าง");
+    assert!(w.asked_host().is_empty(), "once");
+    drafted(&mut w, 1, Ok("Count the sales."));
+    assert!(w.says_it("Count the sales.") && w.has_button("ให้ Waja ช่วยร่าง"));
+    w.button("ให้ Waja ช่วยร่าง");
+    assert!(w.says_it("แทนที่คำสั่งที่มีอยู่ไหม"));
+    assert!(w.asked_host().is_empty());
+    w.button("แทนที่");
+    assert_eq!(w.asked_host(), ["draft 2 Eve | Counts"]);
+    drafted(&mut w, 2, Ok("Count them all."));
+    assert!(w.says_it("Count them all.") && !w.says_it("Count the sales."));
+}
+
+#[test]
+fn a_job_alone_is_enough_for_a_draft() {
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    w.fills("หน้าที่", "Counts");
+    w.asked_host();
+    w.button("ให้ Waja ช่วยร่าง");
+    let asked = w.asked_host();
+    let (name, job) = asked[0].strip_prefix("draft 1 ").unwrap().split_once(" | ").unwrap();
+    assert_eq!(job, "Counts");
+    let request = serde_json::json!({"v": 1, "name": name, "job": job});
+    assert!(
+        AgentSettings::checked(&request).is_ok(),
+        "waja takes none without a name"
+    );
+    drafted(&mut w, 1, Ok("Count the sales."));
+    assert!(w.says_it("Count the sales."));
+    w.button("สร้างเอเจนต์");
+    assert!(w.says_it("ต้องมีชื่อ"), "it gives the agent no name");
+}
+
+#[test]
+fn a_draft_never_replaces_what_was_typed_meanwhile() {
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    w.fills("ชื่อ", "Eve");
+    w.button("ให้ Waja ช่วยร่าง");
+    w.fills("คำสั่ง", "My own words");
+    assert!(w.has_button("ให้ Waja ช่วยร่าง"), "it waits for no draft any more");
+    drafted(&mut w, 1, Ok("Count the sales."));
+    assert!(w.says_it("My own words") && !w.says_it("Count the sales."));
+
+    // nor does it come into the next form
+    w.button("ให้ Waja ช่วยร่าง");
+    w.button("แทนที่");
+    w.button("กลับ");
+    w.button("ทิ้ง");
+    w.button("สร้างเอเจนต์");
+    w.fills("ชื่อ", "Eve");
+    w.button("ให้ Waja ช่วยร่าง");
+    drafted(&mut w, 2, Ok("The old one."));
+    assert!(!w.says_it("The old one.") && w.has_button("กำลังร่าง"));
+    drafted(&mut w, 3, Ok("The new one."));
+    assert!(w.says_it("The new one."));
+}
+
+#[test]
+fn an_empty_or_failed_draft_changes_nothing_and_is_told_near_the_button() {
+    let mut w = Window::with_agents();
+    w.button("สร้างเอเจนต์");
+    w.fills("ชื่อ", "Eve");
+    w.fills("คำสั่ง", "My own words");
+    let says = ["โมเดลไม่ได้ส่งร่างมา ลองอีกครั้ง", "ร่างไม่ได้: No key"];
+    for (n, result) in [(1, Ok(" \n")), (2, Err("No key"))] {
+        w.button("ให้ Waja ช่วยร่าง");
+        w.button("แทนที่");
+        w.announced();
+        drafted(&mut w, n, result);
+        let said = says[n as usize - 1];
+        assert!(w.says_it("My own words") && w.says_it(said), "{:?}", w.texts());
+        assert!(w.announced().iter().any(|all| all == said));
+        let button = w.rt.find_by_role("button", "ให้ Waja ช่วยร่าง").unwrap();
+        assert!((w.place(said)[1] - button.rect[1]).abs() < 48.);
+    }
+}
+
+#[test]
+fn a_change_from_elsewhere_can_be_read_again() {
+    let mut w = form(&whole(ann()));
+    w.fills("คำสั่ง", "My own words");
+    w.button(words::SAVE);
+    let effects = w.did();
+    let why = "The agent was changed since it was read; read it again";
+    w.answer(call(&effects, &format!("save agent {ID}")), Err(why));
+    w.settle();
+    assert!(w.says_it("มีการแก้เอเจนต์นี้จากที่อื่น") && !w.says_it(why));
+    w.did();
+    w.button("อ่านค่าล่าสุด");
+    let mut newest = whole(ann());
+    newest.item.settings.job = "Counts everything".into();
+    newest.instructions = "Be loud.".into();
+    newest.hash = "h2".into();
+    reads(&mut w, &newest);
+    assert!(!w.says_it("มีการแก้เอเจนต์นี้จากที่อื่น"));
+    assert!(w.says_it("Counts everything"), "what the user left alone is the newest");
+    assert!(w.says_it("My own words"), "what was typed stays");
+    let (_, save) = saves(&mut w, words::SAVE);
+    assert_eq!(save.hash.as_deref(), Some("h2"));
+    assert_eq!(
+        (save.settings.job.as_str(), save.instructions.as_str()),
+        ("Counts everything", "My own words")
+    );
+}
+
+#[test]
+fn a_broken_agent_is_written_anew_when_the_user_says_so() {
+    let mut bad = whole(broken(ID));
+    bad.item.settings = settings(ID);
+    let mut w = window(vec![of("a1", ID)], vec![bad.item.clone()]);
+    page(&mut w, vec![bad.item.clone()]);
+    w.did();
+    w.button("แก้ไข · x1y2z3");
+    reads(&mut w, &bad);
+    assert!(w.says_it("agent.json ใช้ไม่ได้: v: must be 1"), "{:?}", w.texts());
+    assert!(w.says_it("เมื่อบันทึก Waja จะเขียนไฟล์ใหม่ตามที่เห็นในหน้านี้"));
+    assert!(saved(&w.did()).is_none(), "nothing is saved by itself");
+    let (id, save) = saves(&mut w, words::SAVE);
+    assert_eq!((id.as_deref(), save.hash.as_deref()), (Some(ID), Some("h1")));
+
+    // the way there from a chat that cannot go on
+    let mut w = window(vec![of("a1", ID)], vec![bad.item.clone()]);
+    w.saved("a1", &["user hi"]);
+    w.did();
+    w.button("แก้ไข");
+    bad.hash = String::new();
+    reads(&mut w, &bad);
+    assert!(w.says_it("agent.json ใช้ไม่ได้: v: must be 1"));
+    assert!(!w.has_button(words::SAVE), "there is nothing to save it over");
+    assert!(w.says_it("อ่านไฟล์ของเอเจนต์นี้ไม่ได้ จึงบันทึกทับไม่ได้"));
+    assert!(!w.says_it("เมื่อบันทึก Waja จะเขียนไฟล์ใหม่ตามที่เห็นในหน้านี้"));
+}
+
+#[test]
+fn escape_closes_what_lies_over_the_form_and_not_the_form() {
+    let lists = |w: &Window| w.all().iter().any(|e| e.role == "menu");
+    let mut w = form(&whole(ann()));
+    w.fills("คำสั่ง", "My own words");
+    for opens in ["ค่าหลัก · โมเดล", "ตามแชท · การอนุมัติ", "เพิ่มทักษะ"]
+    {
+        w.button(opens);
+        w.settle();
+        assert!(lists(&w), "{opens}");
+        w.key(Key::Escape);
+        w.settle();
+        assert!(!lists(&w) && !w.says_it(LEAVE), "{opens}");
+    }
+    w.key(Key::Escape);
+    w.settle();
+    assert!(w.says_it(LEAVE));
+    w.key(Key::Escape);
+    w.settle();
+    assert!(!w.says_it(LEAVE) && w.says_it("My own words"));
+}
+
+#[test]
+fn a_draft_does_not_change_what_is_being_saved() {
+    let mut w = form(&whole(ann()));
+    w.fills("คำสั่ง", "");
+    w.button("ให้ Waja ช่วยร่าง");
+    let asked = w.asked_host();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    w.button(words::SAVE);
+    let did = w.did();
+    assert!(saved(&did).is_some());
+    drafted(&mut w, 1, Ok("A draft"));
+    w.answer(last_call(&did), Err("The disk is full"));
+    assert!(
+        !w.says_it("A draft") && w.says_it("The disk is full"),
+        "{:?}",
+        w.texts()
+    );
+}
+
+#[test]
+fn a_form_that_cannot_be_read_says_why_and_asks_again() {
+    let mut w = window(vec![], vec![ann()]);
+    w.did();
+    w.rt.update(|s, tx| s.edit_agent(ID, None, tx));
+    w.frame();
+    let effects = w.did();
+    w.answer(call(&effects, &format!("query agent {ID}")), Err("No way"));
+    w.settle();
+    assert!(w.says_it("No way") && !w.has("textbox", "ชื่อ"));
+    w.button(words::AGAIN);
+    reads(&mut w, &whole(ann()));
+    assert!(!w.says_it("No way") && w.says_it("Be brief."));
+}
+
+#[test]
+fn the_form_opens_at_a_field() {
+    for (field, name) in [
+        (Field::Name, "ชื่อ"),
+        (Field::Job, "หน้าที่"),
+        (Field::Instructions, "คำสั่ง"),
+        (Field::Model, "ค่าหลัก · โมเดล"),
+        (Field::Skills, "เพิ่มทักษะ"),
+        (Field::Files, "แก้ไฟล์และรันคำสั่ง"),
+        (Field::Memory, "ความจำของตัวเอง"),
+        (Field::Approve, "ตามแชท · การอนุมัติ"),
+    ] {
+        let w = form_at(&whole(ann()), Some(field));
+        assert_eq!(focused(&w), name);
+        let [_, y, _, high] = at(&w).unwrap().visible;
+        assert!(high > 0. && y < WIDE.1, "{name} is seen");
+    }
+}
+
+#[test]
+fn the_form_is_used_with_the_keyboard_alone() {
+    let mut w = Window::with_agents();
+    tabs_to(&mut w, "สร้างเอเจนต์");
+    w.key(Key::Enter);
+    w.settle();
+    let effects = w.did();
+    w.answer(call(&effects, "query skills"), Ok(&skills()));
+    assert_eq!(focused(&w), "ชื่อ");
+    w.types_anywhere("Eve");
+    w.key(Key::Tab);
+    assert_eq!(focused(&w), "หน้าที่");
+    w.types_anywhere("Counts");
+    tabs_to(&mut w, "คำสั่ง");
+    w.types_anywhere("One");
+    w.key(Key::Enter);
+    w.types_anywhere("Two");
+    w.key(Key::Tab);
+    tabs_to(&mut w, "ค่าหลัก · โมเดล");
+    tabs_to(&mut w, "เพิ่มทักษะ");
+    w.key(Key::Enter);
+    w.settle();
+    w.key(Key::Down);
+    w.key(Key::Enter);
+    w.key(Key::Escape);
+    w.settle();
+    assert_eq!(focused(&w), "เพิ่มทักษะ", "the menu gives the keyboard back");
+    tabs_to(&mut w, "แก้ไฟล์และรันคำสั่ง");
+    w.key(Key::Text(" ".into()));
+    // the faces and the colours are one stop each, and the arrows choose
+    tabs_to(&mut w, "กระต่าย");
+    for name in ["แมว", "หมี"] {
+        w.key(Key::Right);
+        assert_eq!(focused(&w), name);
+    }
+    w.key(Key::Tab);
+    assert_ne!(focused(&w), "จิ้งจอก", "one stop");
+    tabs_to(&mut w, "แดงอิฐ");
+    w.key(Key::Left);
+    assert_eq!(focused(&w), "เทา", "round the end");
+    w.did();
+    tabs_to(&mut w, "สร้างเอเจนต์");
+    w.key(Key::Enter);
+    w.settle();
+    let (_, save) = saved(&w.did()).expect("it is saved");
+    let mut wanted = settings("Eve");
+    wanted.job = "Counts".into();
+    wanted.look = waja_protocol::Look {
+        face: "bear".into(),
+        color: "slate".into(),
+    };
+    wanted.files = Files::Read;
+    wanted.skills = Some(vec!["pdf".into()]);
+    assert_eq!((save.settings, save.instructions), (wanted, "One\nTwo".into()));
+}
+
+#[test]
+fn an_agent_of_waja_keeps_its_name_when_it_is_changed_in_english() {
+    let mut w = Window::with_agents();
+    w.act(Action::SetLanguage(Language::English));
+    w.did();
+    w.rt.update(|s, tx| s.edit_agent("researcher", None, tx));
+    w.frame();
+    reads(&mut w, &whole(of_waja!("researcher")));
+    assert!(
+        w.has("heading", "Edit Researcher") && !w.says_it("นักวิจัย"),
+        "{:?}",
+        w.texts()
+    );
+    w.fills("Instructions", "Find it.");
+    assert_eq!(saves(&mut w, "Save").1.settings, of_waja!("researcher").settings);
+}
+
+#[test]
+fn the_form_fits_a_small_window() {
+    let mut long = rich();
+    long.item.settings.name = "ผู้ช่วยสรุปยอดขายรายสาขาและภาคทั้งหมด".into();
+    long.item.settings.model.id = "a-provider/with-a-model-that-has-a-very-long-name-2026-12-25".into();
+    long.item.settings.skills = Some(vec![
+        "a-skill-with-a-name-that-is-longer-than-the-window-is-wide".into(),
+    ]);
+    long.instructions = "ถ้าข้อมูลของสาขาไหนขาด ให้บอกว่าขาด ห้ามเดาตัวเลข\n".repeat(60);
+    for language in [Language::Thai, Language::English] {
+        for (width, height) in [WIDE, (900., 700.), (360., 780.), (360., 480.)] {
+            let mut list = six();
+            list.push(long.item.clone());
+            let mut w = Window::new((width, height), vec![]);
+            w.agents(Ok(&agents(list)));
+            w.act(Action::SetLanguage(language));
+            for new in [false, true] {
+                w.did();
+                w.rt.update(|s, tx| {
+                    if new {
+                        s.begin_agent(Some(ID), tx);
+                    } else {
+                        s.edit_agent(ID, None, tx);
+                    }
+                });
+                w.frame();
+                reads(&mut w, &long);
+                for e in w.all() {
+                    if ["button", "textbox", "switch", "radio"].contains(&e.role) {
+                        let [x, _, wide, _] = e.rect;
+                        let name = e.accessible_name;
+                        assert!(
+                            x >= 0. && x + wide <= width + 0.5,
+                            "{name:?} at {x} + {wide} of {width}"
+                        );
+                    }
+                }
+                let save = match (language, new) {
+                    (Language::Thai, true) => "สร้างเอเจนต์",
+                    (Language::Thai, false) => words::SAVE,
+                    (Language::English, true) => "Create agent",
+                    (Language::English, false) => "Save",
+                };
+                let [_, y, _, high] = w.rt.find_by_role("button", save).unwrap().visible;
+                assert!(high >= 28. && y + high <= height, "{save} is always seen");
+            }
+        }
     }
 }

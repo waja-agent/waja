@@ -169,4 +169,10 @@ pub trait Port: Send + Sync {
     fn title(&self, _cwd: &str, _user: &str, _done: Done) -> bool {
         false
     }
+
+    /// The instructions of an agent, drafted from its name and its job alone, as stateless as
+    /// [`Port::follow_up`]. Nothing is saved.
+    fn draft_agent(&self, _cwd: &str, _name: &str, _job: &str, _done: Done) -> bool {
+        false
+    }
 }

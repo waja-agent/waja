@@ -699,6 +699,27 @@ fn an_agent_is_saved_over_the_input() {
 }
 
 #[test]
+fn a_draft_of_an_agent_is_asked_for_with_its_name_and_job() {
+    let folder = Folder::new();
+    let body = r#"
+        for arg; do printf '%s\n' "$arg"; done > "$here/args"
+        cat > "$here/input"
+        pwd > "$here/pwd"
+        echo '{"instructions":"Be brief."}'"#;
+    let processes = processes(&folder, body);
+    let (sent, answers) = mpsc::channel();
+    let done = Box::new(move |answer| sent.send(answer).unwrap());
+    let cwd = folder.0.display().to_string();
+    assert!(processes.draft_agent(&cwd, "Ann", "Sums up \"all\"", done));
+    let answer = answers.recv_timeout(LIMIT).expect("an answer in time");
+    assert_eq!(answer, Ok(r#"{"instructions":"Be brief."}"#.into()));
+    assert_eq!(folder.read("args"), "query\ndraft-agent\n");
+    let input: serde_json::Value = serde_json::from_str(&folder.read("input")).unwrap();
+    assert_eq!(input, serde_json::json!({"name": "Ann", "job": "Sums up \"all\""}));
+    assert_eq!(folder.read("pwd").trim_end(), cwd);
+}
+
+#[test]
 fn a_key_is_on_no_command_line() {
     const KEY: &str = "sk-test-0123456789";
     let folder = Folder::new();

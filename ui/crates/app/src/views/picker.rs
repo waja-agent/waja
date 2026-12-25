@@ -16,7 +16,7 @@ use waja_protocol::Inference;
 
 const KEY: &str = "model-picker";
 const EFFORTS: &str = "effort-picker";
-const EFFORT: [(Option<&str>, &str); 5] = [
+pub(super) const EFFORT: [(Option<&str>, &str); 5] = [
     (None, "Auto"),
     (Some("low"), "Low"),
     (Some("medium"), "Medium"),

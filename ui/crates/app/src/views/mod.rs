@@ -1,4 +1,4 @@
-mod agents;
+pub mod agents;
 mod art;
 pub mod chat;
 mod choice;

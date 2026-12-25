@@ -4,6 +4,7 @@
 use rune::{El, Key, KeyEvent, PointerPress, TextEdit, Tx, col, row, text};
 use rune_kit::{Dialog, MenuItem, Placement, TextInput};
 
+use super::agents::Go;
 use super::parts::{self, Kind, icons};
 use super::still;
 use super::window::Screen;
@@ -55,10 +56,23 @@ pub enum Sure {
         /// Whether the chat works or something runs in its terminals, so that this stops it.
         stops: bool,
     },
+    /// To go on without what was typed for an agent, which is lost then.
+    Leave(Go),
+    /// That something takes the place of what was typed for an agent.
+    Replace(With),
     /// To quit, while so many chats work, or something runs in the terminals of others.
     Quit {
         working: usize,
         open: bool,
+    },
+}
+
+/// What takes the place of the words in the form of an agent.
+pub enum With {
+    Draft,
+    /// What this other agent has.
+    Agent {
+        id: String,
     },
 }
 
@@ -71,6 +85,8 @@ impl Sure {
             Sure::Delete { .. } => "delete-now",
             Sure::ToTerminal { stops: false, .. } => "copy-command",
             Sure::ToTerminal { stops: true, .. } => "stop-and-copy",
+            Sure::Leave(_) => "throw-away",
+            Sure::Replace(_) => "replace-words",
             Sure::Quit { .. } => "quit-now",
         }
     }
@@ -79,7 +95,7 @@ impl Sure {
     fn chat(&self) -> Option<&str> {
         match self {
             Sure::Delete { id } | Sure::ToTerminal { id, .. } => Some(id),
-            Sure::Quit { .. } | Sure::FullAccess(_) => None,
+            Sure::Quit { .. } | Sure::FullAccess(_) | Sure::Leave(_) | Sure::Replace(_) => None,
         }
     }
 }
@@ -108,11 +124,13 @@ impl Screen {
         self.menu.as_ref().filter(|menu| self.knows(&menu.id))
     }
 
-    /// What is asked in a dialog, while there is the chat that it is about.
+    /// What is asked in a dialog, while there is the chat or the form that it is about.
     fn asks(&self) -> Option<&Sure> {
-        self.sure
-            .as_ref()
-            .filter(|sure| sure.chat().is_none_or(|id| self.knows(id)))
+        self.sure.as_ref().filter(|sure| match sure {
+            Sure::Leave(_) => self.has_unsaved_agent(), // it may have been saved meanwhile
+            Sure::Replace(_) => self.sees_agent_form(),
+            _ => sure.chat().is_none_or(|id| self.knows(id)),
+        })
     }
 
     /// The button of the dialog that is open.
@@ -212,7 +230,7 @@ impl Screen {
     /// Do not carry a quit or permission confirmation across window closes.
     pub(super) fn asks_quit_no_more(&mut self) {
         self.sure
-            .take_if(|sure| matches!(sure, Sure::Quit { .. } | Sure::FullAccess(_)));
+            .take_if(|sure| matches!(sure, Sure::Quit { .. } | Sure::FullAccess(_) | Sure::Leave(_)));
     }
 
     pub(super) fn ask_before_deleting(&mut self, tx: &mut Tx) {
@@ -252,6 +270,8 @@ impl Screen {
             Some(Sure::FullAccess(None)) => self.act(Action::SetPermission(waja_protocol::PermissionMode::Bypass), tx),
             Some(Sure::Delete { id }) => self.act(Action::Delete { chat: id }, tx),
             Some(Sure::ToTerminal { id, stops }) => self.hand_over(id, stops, tx),
+            Some(Sure::Leave(go)) => self.throw_agent_away(go, tx),
+            Some(Sure::Replace(with)) => self.replace_words(with, tx),
             Some(Sure::Quit { .. }) => self.act(Action::Quit, tx),
             None => {}
         }
@@ -412,6 +432,20 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             let says = [Some(lang.text(words::TERMINAL_MEANS)), Some(more)];
             (lang.text(words::TERMINAL_ASKS).to_string(), says, Kind::First, name)
         }
+        Sure::Leave(_) => (
+            lang.text("ทิ้งสิ่งที่แก้ไว้ไหม").into(),
+            [Some(lang.text("สิ่งที่พิมพ์และเลือกไว้ในฟอร์มของเอเจนต์จะหายไป")), None],
+            Kind::Danger,
+            lang.text("ทิ้ง"),
+        ),
+        Sure::Replace(with) => {
+            let (title, says) = match with {
+                With::Draft => ("แทนที่คำสั่งที่มีอยู่ไหม", "ร่างจาก Waja จะมาแทนคำสั่งในช่องนี้"),
+                With::Agent { .. } => ("แทนที่หน้าที่และคำสั่งที่มีอยู่ไหม", "ค่าของเอเจนต์ที่เลือกจะมาแทนสิ่งที่พิมพ์ไว้ ชื่อยังอยู่"),
+            };
+            let says = [Some(lang.text(says)), None];
+            (lang.text(title).into(), says, Kind::First, lang.text("แทนที่"))
+        }
         Sure::Quit { working: 0, .. } => (
             lang.text(words::OPEN_STOPS).into(),
             [None, None],
@@ -432,6 +466,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let chat = sure.chat().and_then(|id| s.title_of(id));
     let not = match sure {
         Sure::Quit { .. } => lang.text(words::QUIT_NOT),
+        Sure::Leave(_) => lang.text("แก้ต่อ"),
         _ => lang.text(words::CANCEL),
     };
     let line = |says: &str| text(says).font(look::TEXT).color(on.ink).wrap().w_full();

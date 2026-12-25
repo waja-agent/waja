@@ -1,4 +1,9 @@
 //! The lasting agents: the page that lists them, and how one is called and drawn wherever it is seen.
+mod form;
+
+pub use form::Field;
+pub(super) use form::{Form, Go, overlay, page as form_page};
+
 use super::{
     art,
     crew::dot,
@@ -28,6 +33,9 @@ pub(super) const PEOPLE: [(&str, &str, (&str, &str)); 6] = [
     ("researcher", "นักวิจัย", ("bear", "violet")),
     ("designer", "นักออกแบบ", ("fox", "teal")),
 ];
+
+/// The button that begins a new one.
+const MAKE: &str = "make-agent";
 
 /// From this width on the page has two columns.
 const TWO: f32 = 700.;
@@ -187,7 +195,13 @@ fn one(s: &Screen, on: &Ground, agent: &AgentItem) -> El {
         .items_start()
         .child(art::agent(s, &agent.id, &settings.look, FACE).mt(8.));
     if let Some(why) = &agent.broken {
-        return line.child(about.child(lines(parts::honest(why), on.mute).wrap_anywhere()));
+        return line
+            .child(about.child(lines(parts::honest(why), on.mute).wrap_anywhere()))
+            .child(
+                edits(on, &agent.id)
+                    .mt(16.)
+                    .label(format!("{} · {name}", lang.text(EDIT))),
+            );
     }
     let job = job_of(s, agent);
     let skills = settings.skills.as_ref();
@@ -210,6 +224,18 @@ fn one(s: &Screen, on: &Ground, agent: &AgentItem) -> El {
             .child(text(meta).font(look::META).color(on.mute).wrap().w_full()),
     )
     .child(chat)
+}
+
+const EDIT: &str = "แก้ไข";
+
+/// The way to the form of an agent that cannot be used: there the user sees why, and writes its files anew.
+pub(super) fn edits(on: &Ground, id: &str) -> El {
+    let id = id.to_owned();
+    parts::button(on, Kind::Plain, on.lang.text(EDIT))
+        .low()
+        .icon(&icons::RENAME)
+        .on_press(move |s: &mut Screen, tx: &mut Tx| s.edit_agent(&id, None, tx))
+        .build()
 }
 
 /// So many beside each other, and the place of those that are missing in the last row.
@@ -434,10 +460,24 @@ pub fn page(s: &Screen, on: &Ground, width: f32) -> El {
             Some(grid(columns, APART, 0., all).key("list"))
         }
     };
-    let title = col()
+    let make = parts::button(on, Kind::First, lang.text("สร้างเอเจนต์"))
+        .small()
+        .icon(&icons::NEW)
+        .on_press(|s: &mut Screen, tx: &mut Tx| s.begin_agent(None, tx))
+        .build()
+        .key(MAKE);
+    let title = row()
         .w_full()
-        .child(heading(on, lang.text("เอเจนต์")))
-        .child(lines(lang.text("แต่ละตัวมีคำสั่ง ความจำ และสิทธิ์ของตัวเอง"), on.mute));
+        .gap(16.)
+        .items_center()
+        .child(
+            col()
+                .grow(1.)
+                .w(0.)
+                .child(heading(on, lang.text("เอเจนต์")))
+                .child(lines(lang.text("แต่ละตัวมีคำสั่ง ความจำ และสิทธิ์ของตัวเอง"), on.mute)),
+        )
+        .child(make);
     col()
         .w_full()
         .child(title)

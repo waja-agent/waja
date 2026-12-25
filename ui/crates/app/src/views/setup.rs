@@ -5,7 +5,7 @@
 //! and so does whatever else happens to the field.
 
 mod preferences;
-pub(super) use preferences::{appearance, escape, overlay};
+pub(super) use preferences::{appearance, escape, overlay, switch};
 
 use std::borrow::Cow;
 use std::rc::Rc;

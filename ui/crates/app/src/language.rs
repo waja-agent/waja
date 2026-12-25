@@ -528,6 +528,122 @@ impl Language {
                 "Takes everything you name no agent for, and calls others when the work needs them"
             }
             "เอเจนต์ของคุณ" => "Your agents",
+            "สร้างเอเจนต์" => "Create agent",
+            "แก้ไข" => "Edit",
+            "เริ่มจาก" => "Start from",
+            "เอเจนต์ตัวอื่น" => "Other agents",
+            "ตัวละคร" => "Character",
+            "กระต่าย" => "Rabbit",
+            "แมว" => "Cat",
+            "หมี" => "Bear",
+            "จิ้งจอก" => "Fox",
+            "สี" => "Color",
+            "แดงอิฐ" => "Brick red",
+            "ส้ม" => "Orange",
+            "เขียว" => "Green",
+            "เขียวอมฟ้า" => "Teal",
+            "ฟ้า" => "Sky blue",
+            "น้ำเงิน" => "Blue",
+            "ม่วง" => "Violet",
+            "เทา" => "Gray",
+            "ชื่อ" => "Name",
+            "หน้าที่" => "Job",
+            "หนึ่งบรรทัด เอเจนต์ตัวอื่นอ่านบรรทัดนี้ก่อนส่งงานให้" => {
+                "One line. Other agents read it before they hand over work."
+            }
+            "ใช้กับทุกแชทของเอเจนต์นี้" => {
+                "Used in every chat with this agent"
+            }
+            "ให้ Waja ช่วยร่าง" => "Draft with Waja",
+            "ส่งชื่อกับหน้าที่ไปให้โมเดลของคุณร่างคำสั่ง" => {
+                "Sends the name and the job to your model, which drafts the instructions"
+            }
+            "กำลังร่าง" => "Drafting",
+            "ร่างคำสั่งแล้ว" => "The instructions are drafted",
+            "ร่างไม่ได้" => "Couldn’t draft",
+            "โมเดลไม่ได้ส่งร่างมา ลองอีกครั้ง" => {
+                "The model sent no draft. Try again."
+            }
+            "ต้องมีชื่อหรือหน้าที่ก่อน" => {
+                "Enter a name or a job first"
+            }
+            "เอเจนต์ใหม่" => "New agent",
+            "ต้องมีชื่อ" => "Enter a name",
+            "มีเอเจนต์ชื่อนี้แล้ว" => "Another agent has this name",
+            "ชื่อยาวได้ไม่เกิน 40 ตัวอักษร" => {
+                "Names can have up to 40 characters"
+            }
+            "ชื่อใช้ @ หรืออักขระที่มองไม่เห็นไม่ได้" => {
+                "Names can’t have @ or invisible characters"
+            }
+            "หน้าที่ยาวได้ไม่เกิน 200 ตัวอักษร" => {
+                "Jobs can have up to 200 characters"
+            }
+            "หน้าที่ต้องอยู่ในบรรทัดเดียว" => {
+                "Use a single line for the job"
+            }
+            "คำสั่งยาวเกิน 32 KB" => "Instructions can have up to 32 KB",
+            "ทำอะไรได้บ้าง" => "What it can do",
+            "ค่าหลัก" => "Default",
+            "ตามค่าหลักของ Waja" => "The default of Waja",
+            "เลือกไว้ให้เอเจนต์นี้" => "Chosen for this agent",
+            "ทักษะ" => "Skills",
+            "เพิ่มทักษะ" => "Add skill",
+            "เอาออก" => "Remove",
+            "กำลังโหลดทักษะ" => "Loading skills",
+            "แก้ไฟล์และรันคำสั่ง" => "Edit files and run commands",
+            "เมื่อคุณเลือกอนุญาตทุกคำสั่ง ตัวนี้รันได้ทุกอย่างที่บัญชีของคุณทำได้" => {
+                "When you allow every command, it can run anything that your account can."
+            }
+            "ความจำของตัวเอง" => "Its own memory",
+            "จำข้ามแชท ข้อที่จดเองรอคุณยืนยันก่อน" => {
+                "Kept across chats. What it notes itself waits for you."
+            }
+            "การอนุมัติ" => "Approval",
+            "ตามโหมดของแชท หรือเข้มกว่าได้" => {
+                "As the mode of the chat, or stricter"
+            }
+            "ตามแชท" => "As the chat",
+            "แก้ไฟล์ได้ ถามเรื่องอื่น" => "Accept edits",
+            "ถามก่อนแก้" => "Asks before edits",
+            "วางแผนอย่างเดียว" => "Plans only",
+            "ค่าในช่องนี้บังคับจริงใน Core สิ่งที่ปิดไว้ โมเดลจะไม่เห็นและเรียกใช้ไม่ได้" => {
+                "Waja enforces these itself. What is off, the model neither sees nor can call."
+            }
+            "ต้องใส่แค่ชื่อ ที่เหลือแก้ทีหลังได้" => {
+                "Only a name is needed. You can change the rest later."
+            }
+            "เมื่อบันทึก Waja จะเขียนไฟล์ใหม่ตามที่เห็นในหน้านี้" => {
+                "When you save, Waja writes the file anew with what you see here."
+            }
+            "อ่านไฟล์ของเอเจนต์นี้ไม่ได้ จึงบันทึกทับไม่ได้" => {
+                "The files of this agent can’t be read, so nothing can be saved over them."
+            }
+            "มีการแก้เอเจนต์นี้จากที่อื่น" => {
+                "This agent was changed somewhere else"
+            }
+            "อ่านค่าล่าสุด" => "Load the latest",
+            "ช่องที่คุณแก้ไว้ยังเป็นของคุณ ช่องอื่นเป็นค่าล่าสุดแล้ว" => {
+                "What you changed is still yours. Everything else is up to date."
+            }
+            "บันทึกเอเจนต์แล้ว" => "Agent saved",
+            "ทิ้งสิ่งที่แก้ไว้ไหม" => "Discard your changes?",
+            "สิ่งที่พิมพ์และเลือกไว้ในฟอร์มของเอเจนต์จะหายไป" => {
+                "What you typed and chose in the form of the agent will be lost."
+            }
+            "ทิ้ง" => "Discard",
+            "แก้ต่อ" => "Keep editing",
+            "แทนที่คำสั่งที่มีอยู่ไหม" => "Replace the instructions?",
+            "ร่างจาก Waja จะมาแทนคำสั่งในช่องนี้" => {
+                "The draft from Waja will take their place."
+            }
+            "แทนที่หน้าที่และคำสั่งที่มีอยู่ไหม" => {
+                "Replace the job and the instructions?"
+            }
+            "ค่าของเอเจนต์ที่เลือกจะมาแทนสิ่งที่พิมพ์ไว้ ชื่อยังอยู่" => {
+                "Those of the agent you chose will take the place of what you typed. The name stays."
+            }
+            "แทนที่" => "Replace",
             "ทุกทักษะ" => "All skills",
             "อ่านอย่างเดียว" => "Read only",
             "ใช้ไม่ได้" => "Unusable",
@@ -788,6 +904,26 @@ impl Language {
         } else {
             format!("{count} skills")
         }
+    }
+    /// So many of all there are.
+    pub fn some_of(self, some: usize, all: usize) -> String {
+        if self.english() {
+            format!("{some} of {all}")
+        } else {
+            format!("{some} จาก {all}")
+        }
+    }
+    /// That a file with this name cannot be used.
+    pub fn cannot_use(self, file: &str) -> String {
+        if self.english() {
+            format!("{file} can’t be used")
+        } else {
+            format!("{file} ใช้ไม่ได้")
+        }
+    }
+    /// The heading over the form of an agent with this name.
+    pub fn edits(self, name: &str) -> String {
+        format!("{} {name}", self.text("แก้ไข"))
     }
     pub fn needs_approval(self, count: usize) -> String {
         if !self.english() {

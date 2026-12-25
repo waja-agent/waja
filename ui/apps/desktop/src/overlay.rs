@@ -24,6 +24,7 @@ use waja_app::views::island::{self, IslandScreen, Rect, Told};
 use waja_app::views::unfit::Unfit;
 use waja_app::views::voice::{Control, Voice};
 use waja_app::views::window::{self, Host};
+use waja_app::words;
 
 use crate::desk::{Desk, Do, Post};
 use crate::keep::{self, Kept};
@@ -166,6 +167,9 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         .on_close_request(|s, _| {
             if s.voice.active() {
                 s.control(Control::Cancel);
+            }
+            if s.asks_to_close() {
+                return CloseResponse::Defer; // it closes once the user has said so
             }
             if glass(s).is_some_and(|(_, glass)| glass.folds()) {
                 CloseResponse::Defer // it closes below the shape
@@ -681,6 +685,26 @@ impl Host for Glass {
                 }
             }),
         );
+    }
+    fn draft_agent(&mut self, number: u64, cwd: &str, name: &str, job: &str) -> bool {
+        let Some(port) = &self.pair_port else { return false };
+        let app = self.app.clone();
+        port.draft_agent(
+            cwd,
+            name,
+            job,
+            Box::new(move |result| {
+                let draft = result.and_then(|line| {
+                    let answer: Option<serde_json::Value> = serde_json::from_str(&line).ok();
+                    let draft = answer.and_then(|answer| answer["instructions"].as_str().map(str::to_owned));
+                    draft.ok_or_else(|| words::WAJA_NOT_UNDERSTOOD.into())
+                });
+                app.update(move |s, tx| s.agent_drafted(number, draft, tx));
+            }),
+        )
+    }
+    fn close_window(&mut self) -> bool {
+        self.folds()
     }
     fn preview_file(&self, path: &str, root: Option<&str>) {
         if let Some(path) = media::file(path, root, false) {

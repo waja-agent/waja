@@ -700,6 +700,7 @@ impl Shell {
             Action::Delete { chat } => self.delete(chat, way),
             Action::LoadAgents => self.ask(Question::Agents, way),
             Action::LoadAgent { id } => self.load_agent(id, way),
+            Action::LoadSkills => self.ask(Question::Skills, way),
             Action::SaveAgent { id, save } => self.save_agent(id, save, way),
             Action::OrderAgent { id, what } => self.order_agent(id, what, way),
             Action::Release { chat } => self.release(chat, way),

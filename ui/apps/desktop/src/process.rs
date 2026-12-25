@@ -119,6 +119,11 @@ impl Port for Processes {
     fn title(&self, cwd: &str, user: &str, done: Done) -> bool {
         self.predict("title", &serde_json::json!({"user": user}), cwd, done)
     }
+
+    fn draft_agent(&self, cwd: &str, name: &str, job: &str, done: Done) -> bool {
+        let input = serde_json::json!({"name": name, "job": job});
+        self.predict("draft-agent", &input, cwd, done)
+    }
 }
 
 impl Processes {

@@ -107,6 +107,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::Delete { .. } => "delete",
         Action::LoadAgents => "load agents",
         Action::LoadAgent { .. } => "load agent",
+        Action::LoadSkills => "load skills",
         Action::SaveAgent { .. } => "save agent",
         Action::OrderAgent { .. } => "change agent",
         Action::Release { .. } => "release chat",

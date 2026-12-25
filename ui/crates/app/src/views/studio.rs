@@ -3,6 +3,7 @@ use super::{
     agents, art, chat, panel,
     parts::{self, Kind, icons, lines, small, strong},
     side,
+    sure::Sure,
     window::Screen,
 };
 use crate::{
@@ -70,6 +71,10 @@ pub struct Studio {
     members: Vec<String>,
     /// Whether the page of the agents shows those that the user has put away.
     pub(super) shows_hidden: bool,
+    /// The agent that is made or changed. It stays while something else is shown, with all that was typed.
+    pub(super) form: Option<agents::Form>,
+    /// The number of the last draft that a model was asked for.
+    pub(super) drafts: u64,
     swarm: SwarmOptions,
     pub embedded: bool,
     pub external_links: bool,
@@ -96,6 +101,13 @@ impl Studio {
 }
 impl Screen {
     pub(super) fn visit(&mut self, view: View, tx: &mut Tx) {
+        if self.sees_agent_form() && self.has_unsaved_agent() {
+            self.sure = Some(Sure::Leave(agents::Go::Visit(view)));
+            return;
+        }
+        if !self.has_unsaved_agent() {
+            self.studio.form = None;
+        }
         if self.shell.page() != Page::Chat {
             self.act(Action::Page(Page::Chat), tx);
         }
@@ -679,6 +691,9 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El 
     let wide = width - beside - 2. * pad;
     let body = match view {
         View::Dashboard => return super::dashboard::page(s, on, wide + 2. * pad, height),
+        View::Agents if let Some(form) = &s.studio.form => {
+            return agents::form_page(s, on, form, (wide, pad), height);
+        }
         View::Agents => agents::page(s, on, wide),
         View::Abilities => abilities(s, on, wide),
         View::Team => team(s, on, wide),

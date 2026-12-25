@@ -141,6 +141,7 @@ impl Screen {
         self.sure.is_some()
             || self.voice.active()
             || self.shell.has_unsent_input()
+            || self.has_unsaved_agent()
             // AskQuit refreshes terminal status since a previous command may have finished.
             || self.shell.chats().iter().any(|c| c.works())
     }
