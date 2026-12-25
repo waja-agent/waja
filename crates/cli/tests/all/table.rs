@@ -7,6 +7,7 @@ fn the_registration_order_is_pinned() {
         modules,
         [
             "context",
+            "agents",
             "skills",
             "header",
             "input",

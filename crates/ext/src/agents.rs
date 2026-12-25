@@ -1,3 +1,271 @@
 //! Lasting agents: who they are and what each may do.
+//!
+//! A chat belongs to an agent from its first message to its end: `agent` in its meta, and `within`
+//! names those who called it if it is a worker. This is the one place that says what such a chat
+//! may use. A chat without an agent is Waja itself, and nothing here touches it.
+//!
+//! An agent that is gone or broken is an error wherever it is asked for. It never falls back to
+//! what Waja may do, which can be more than the user allowed this agent.
 
 pub mod files;
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use serde_json::{Value, json};
+use waja_core::config::Settings;
+use waja_core::hooks::{Plugin, Setup};
+use waja_core::{App, ui};
+use waja_protocol::Files;
+use waja_util::{Error, Result};
+
+use crate::skills::Skill;
+use crate::tools::{self, Tool};
+use crate::{agent, chat, gate};
+use files::Agent;
+
+/// The fields of the meta of a chat.
+pub(crate) const AGENT: &str = "agent";
+pub(crate) const WITHIN: &str = "within";
+
+pub const PLUGIN: Plugin = Plugin { id: "agents", setup };
+
+/// What the meta of the open chat says, before any file is read.
+#[derive(Clone, PartialEq)]
+struct Names {
+    chat: String,
+    own: Option<String>,
+    within: Vec<String>,
+}
+
+/// The agents that decide for a chat, all of them usable.
+struct Bound {
+    names: Names,
+    own: Option<Rc<Agent>>,
+    within: Vec<Rc<Agent>>,
+}
+
+#[derive(Default)]
+struct State {
+    /// What the turns that run began with, the last one innermost.
+    turns: RefCell<Vec<Rc<Bound>>>,
+}
+
+/// Holds what a turn began with; it counts no longer when this is dropped, however the turn ends.
+struct Turn(Rc<State>, Rc<Bound>);
+
+impl Turn {
+    fn begin(app: &App) -> Result<Turn> {
+        let bound = Rc::new(read(app, names(app)?)?);
+        let state = app.state::<State>();
+        state.turns.borrow_mut().push(bound.clone());
+        Ok(Turn(state, bound))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.turns.borrow_mut().retain(|bound| !Rc::ptr_eq(bound, &self.1));
+    }
+}
+
+fn setup(setup: &mut Setup) -> Result<()> {
+    // The outermost layer of a turn, so that nothing of one comes ahead of it: not the role a request
+    // of another chat gets, and not a summary on demand, which runs none of the hooks before a turn.
+    // An error here begins no turn, and its message is in no conversation.
+    setup.wrap_async(&agent::TURN, i32::MIN, |app, call, next| {
+        Box::pin(async move {
+            let _turn = Turn::begin(app)?;
+            next.run(app, call).await
+        })
+    });
+    setup.after(&agent::SECTIONS, 0, |app, call| {
+        if let Some(agent) = current(app)?
+            && let Some(sections) = call.result.as_mut()
+        {
+            agent::put(sections, "agent", &introduction(&agent));
+        }
+        Ok(())
+    });
+    // behind all that adds a tool
+    setup.after(&tools::LIST_TOOLS, i32::MAX, |app, call| {
+        let bound = bound(app)?;
+        if let Some(list) = call.result.as_mut() {
+            list.retain(|tool| bound.offers(tool));
+        }
+        Ok(())
+    });
+    // Behind all that refuses a change, so that a refusal leaves no chat. A new chat after one of an
+    // agent is again one of that agent: with none it would be Waja, which may do more.
+    setup.before(&chat::CHANGE, i32::MAX, |app, call| {
+        if !call.args.id.is_empty() {
+            return Ok(());
+        }
+        let names = names(app)?;
+        let Some(own) = names.own else { return Ok(()) };
+        let mut more = Settings::new();
+        more.insert(AGENT.into(), own.into());
+        if !names.within.is_empty() {
+            more.insert(WITHIN.into(), names.within.into());
+        }
+        call.args.id = chat::make(app, more)?;
+        ui::clear(app) // as for a new chat of Waja
+    });
+    Ok(())
+}
+
+/// What the system prompt says of the agent.
+fn introduction(agent: &Agent) -> String {
+    let mut text = format!("You are \"{}\", an agent of Waja.", agent.settings.name);
+    if !agent.settings.job.trim().is_empty() {
+        text.push_str(&format!(" Your job: {}", agent.settings.job));
+    }
+    if !agent.instructions.trim().is_empty() {
+        text.push_str(&format!("\n\n{}", agent.instructions));
+    }
+    text
+}
+
+fn names(app: &App) -> Result<Names> {
+    let meta = chat::meta(app);
+    let chat = chat::open_id(app).unwrap_or_default();
+    let invalid = || Error::Runtime(format!("Invalid agent for chat {chat}"));
+    let own = match meta.get(AGENT) {
+        None => None,
+        Some(Value::String(id)) => Some(id.clone()),
+        Some(_) => return Err(invalid()),
+    };
+    let within: Vec<String> = match meta.get(WITHIN) {
+        None => Vec::new(),
+        Some(list) => serde_json::from_value(list.clone()).map_err(|_| invalid())?,
+    };
+    if own.is_none() && !within.is_empty() {
+        return Err(invalid());
+    }
+    Ok(Names { chat, own, within })
+}
+
+/// `Error::Lookup` when there is none with this id.
+fn usable(app: &App, id: &str) -> Result<Rc<Agent>> {
+    files::load(app, id).map(Rc::new).map_err(|error| match error {
+        Error::Lookup(_) => error,
+        why => Error::Runtime(format!("The agent {id} cannot be used: {why}")),
+    })
+}
+
+fn read(app: &App, names: Names) -> Result<Bound> {
+    let one = |id: &String| {
+        usable(app, id).map_err(|error| match error {
+            Error::Lookup(_) => Error::Runtime(format!(
+                "The agent {id} of this chat is gone. Run waja chat release {} to go on with Waja",
+                names.chat
+            )),
+            other => other,
+        })
+    };
+    let own = names.own.as_ref().map(one).transpose()?;
+    let within = names.within.iter().map(one).collect::<Result<_>>()?;
+    Ok(Bound { names, own, within })
+}
+
+/// Who decides now: what the turn that runs began with, else as the files are. The names are read
+/// each time, as another chat may be open by now.
+fn bound(app: &App) -> Result<Rc<Bound>> {
+    let names = names(app)?;
+    let state = app.state::<State>();
+    let kept = state.turns.borrow().iter().rfind(|bound| bound.names == names).cloned();
+    match kept {
+        Some(bound) => Ok(bound),
+        None => read(app, names).map(Rc::new),
+    }
+}
+
+/// Binds the open chat, or a new one when none is open, to the agent `id`, for good. `within` are
+/// those who called it as a worker, from the leader down.
+pub fn bind(app: &App, id: &str, within: &[String]) -> Result<()> {
+    let meta = chat::meta(app);
+    if !agent::messages(app).borrow().is_empty() || meta.contains_key(AGENT) || meta.contains_key(WITHIN) {
+        return Err(Error::Runtime("An agent requires a fresh chat".into()));
+    }
+    for id in within.iter().map(String::as_str).chain([id]) {
+        usable(app, id)?;
+    }
+    if chat::open_id(app).is_none() {
+        chat::new(app, "")?;
+    }
+    // the callers first: a chat that has only them is refused, and not taken for Waja
+    if !within.is_empty() {
+        chat::update(app, WITHIN, Some(json!(within)))?;
+    }
+    chat::update(app, AGENT, Some(json!(id)))?;
+    if chat::saved(app) {
+        return Ok(());
+    }
+    chat::save(app) // a reload goes on only with a chat that is on disk, and else opens one of Waja
+}
+
+/// The agent of the open chat; `None` is Waja itself. One that is gone or broken is an error.
+pub fn current(app: &App) -> Result<Option<Rc<Agent>>> {
+    Ok(bound(app)?.own.clone())
+}
+
+/// Those who called this worker, from the leader down.
+pub fn within(app: &App) -> Result<Vec<Rc<Agent>>> {
+    Ok(bound(app)?.within.clone())
+}
+
+/// Whether the agent, or one of those who called it, may only read.
+pub fn reads_only(app: &App) -> Result<bool> {
+    Ok(bound(app)?.reads_only())
+}
+
+/// Leaves the skills that the agent may use, and so may each of those who called it. None is left
+/// while one of them cannot be used; why is told by whoever asks for the tools or the prompt.
+pub(crate) fn keep_skills(app: &App, found: &mut BTreeMap<String, Skill>) {
+    match bound(app) {
+        Ok(bound) => found.retain(|name, _| {
+            let mut chosen = bound.all().filter_map(|agent| agent.settings.skills.as_ref());
+            chosen.all(|skills| skills.contains(name))
+        }),
+        Err(_) => found.clear(),
+    }
+}
+
+/// The policy of a script that outlives its turn: that of the gate, and what the agents were. With
+/// another one it does not go on.
+pub(crate) fn policy(app: &App) -> Result<String> {
+    let mut policy = gate::argument(app);
+    for agent in bound(app)?.all() {
+        policy.push(' ');
+        policy.push_str(&agent.hash);
+    }
+    Ok(policy)
+}
+
+impl Bound {
+    fn all(&self) -> impl Iterator<Item = &Rc<Agent>> {
+        self.own.iter().chain(&self.within)
+    }
+
+    fn reads_only(&self) -> bool {
+        self.all().any(|agent| agent.settings.files == Files::Read)
+    }
+
+    /// Whether the model may be given this tool. One that only reads gets what is known to read, and
+    /// nothing that merely has the name of it. The tools that ask the user and hand work to others come
+    /// from outside this crate, so they are known by their names alone.
+    fn offers(&self, tool: &Tool) -> bool {
+        let name = tool.name.as_str();
+        if self.own.is_some() && name == "mcp" {
+            return false; // no agent has an app yet
+        }
+        !self.reads_only()
+            || tools::plan_reader(tool)
+            || matches!(name, "ask_user" | "delegate" | "delegate_many")
+            || (matches!(
+                name,
+                "read_output" | "todo" | "skill" | "reference" | "websearch" | "memory"
+            ) && tools::builtin(tool))
+    }
+}

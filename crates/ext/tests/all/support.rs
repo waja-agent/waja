@@ -121,6 +121,13 @@ fn launch(
     (app, model)
 }
 
+/// Gives the home of `t` the agent `id` with these settings, as a user would by hand.
+pub fn agent(t: &T, id: &str, settings: Value) {
+    let folder = t.app.home().join("agents").join(id);
+    std::fs::create_dir_all(&folder).expect("make the folder of the agent");
+    std::fs::write(folder.join("agent.json"), settings.to_string()).expect("write the agent");
+}
+
 /// Whether nobody holds the lock of the chat `id`.
 pub fn lock_free(app: &App, id: &str) -> bool {
     let file = app.home().join("locks").join(format!("{id}.lock"));

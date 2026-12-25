@@ -8,7 +8,7 @@ use waja_core::hooks::{Extras, Plugin, Setup};
 use waja_core::{App, config, kernel, paths, plugins};
 use waja_util::Result;
 
-use crate::agent;
+use crate::{agent, agents};
 
 /// How many characters of a description are kept.
 pub const DESCRIPTION: usize = 500;
@@ -164,9 +164,11 @@ pub fn discover(app: &App) -> BTreeMap<String, Skill> {
     found
 }
 
-/// The skills by folder name; empty until a run starts.
+/// The skills by folder name that this chat may use; empty until a run starts.
 pub fn skills(app: &App) -> BTreeMap<String, Skill> {
-    app.state::<State>().skills.borrow().clone()
+    let mut found = app.state::<State>().skills.borrow().clone();
+    agents::keep_skills(app, &mut found);
+    found
 }
 
 /// The skills as text for the system prompt, one per line: path of the `SKILL.md`, title,

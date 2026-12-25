@@ -285,7 +285,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
                         entry.description.push_str(&format!(" Use wait to resume interrupted jobs. Pending IDs in this chat include {}.", pending.join(", ")));
                     }
                     if entry.name == "execute" {
-                        if !worker && integrations::available(app,"mcp")? {
+                        if !worker && crate::agents::current(app)?.is_none() && integrations::available(app,"mcp")? {
                             let names=integrations::names(app)?;
                             if !names.is_empty(){
                                 entry.description.push_str(&format!(" In JavaScript these MCP servers are available via tools[server][name](args): {}.",names.join(", ")));

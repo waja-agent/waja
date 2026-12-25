@@ -31,6 +31,7 @@ use waja_core::hooks::Plugin;
 /// The modules in registration order.
 pub static MODULES: &[Plugin] = &[
     context::PLUGIN,
+    agents::PLUGIN,
     skills::PLUGIN,
     header::PLUGIN,
     input::PLUGIN,

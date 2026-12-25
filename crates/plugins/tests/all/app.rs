@@ -2325,7 +2325,7 @@ fn a_chat_is_renamed_also_while_it_is_open() {
     save_chat(
         &world,
         "one",
-        json!({"zeta": {"b": 1, "a": [2.5, null]}, "title": "Old", "agent": "x"}),
+        json!({"zeta": {"b": 1, "a": [2.5, null]}, "title": "Old", "agent": "lead"}),
         &["first input"],
         Some(&[user("hi"), assistant("hello")]),
         1_700_000_001,

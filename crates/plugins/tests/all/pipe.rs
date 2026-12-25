@@ -15,9 +15,10 @@ use waja_core::testing::run;
 use waja_core::{App, ui};
 use waja_ext::tools::{self, Tool, ToolResult};
 use waja_ext::{agent, chat, session};
+use waja_protocol::{FromWaja, decode_from};
 use waja_util::{Error, Result};
 
-use crate::support::{T, again, start_with};
+use crate::support::{T, again, agent, start_with};
 
 const TABLE: Table = Table {
     modules: waja_ext::MODULES,
@@ -212,7 +213,7 @@ fn check_names_the_protocol() {
 #[test]
 fn pipe_two_refuses_an_option_it_does_not_know() {
     let message = r#"{"message": {"id": 1, "text": "never read"}}"#;
-    for option in ["approve=maybe", "approve", "approve=", "agent=x", "3"] {
+    for option in ["approve=maybe", "approve", "approve=", "agents=x", "3"] {
         let t = piped(&["--isolated", "pipe", "2", option], Vec::new(), None);
         assert_eq!(run_closed(&t, &[message]), 1, "{option}");
         assert_eq!(t.world.out.text(), "", "{option}");
@@ -229,6 +230,101 @@ fn pipe_two_refuses_an_option_it_does_not_know() {
     assert_eq!(run_closed(&t, &[message]), 1);
     assert!(t.world.err.text().contains(REFUSED), "{:?}", t.world.err.text());
     assert_eq!(t.world.out.text(), "");
+}
+
+/// The agent of the session that `pipe 2` tells of first, and the id of its chat.
+fn session_of(t: &T) -> (String, Option<String>) {
+    let out = t.world.out.take();
+    match decode_from(out.lines().next().expect("a first line")) {
+        Ok(FromWaja::Session { id, agent, .. }) => (id, agent),
+        other => panic!("the session comes first: {other:?}"),
+    }
+}
+
+#[test]
+fn pipe_opens_a_chat_of_an_agent_and_says_so() {
+    let options = ["within=lead,analyst", "approve=all", "agent=reads"];
+    let t = piped(&[&["--isolated", "pipe", "2"][..], &options].concat(), vec![], None);
+    agent(&t, "reads", json!({"v":1,"name":"a","files":"read"}));
+    assert_eq!(run_closed(&t, &[]), 0, "{}", t.world.err.text());
+    let (id, whose) = session_of(&t);
+    assert_eq!(whose.as_deref(), Some("reads"));
+    let file = chat::folder(&t.app, &id).unwrap().join("meta.json");
+    let meta: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        (&meta["agent"], &meta["within"]),
+        (&json!("reads"), &json!(["lead", "analyst"]))
+    );
+    assert!(
+        !tools::list_tools(&t.app)
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name == "write")
+    );
+
+    // it stays with its agent, also when that is gone, and takes no other
+    std::fs::remove_dir_all(t.app.home().join("agents/reads")).unwrap();
+    t.world.input.reopen();
+    let t = again(
+        t,
+        &TABLE,
+        &["--isolated", "resume", &id, "pipe", "2"],
+        vec![chat_text("never")],
+    );
+    let code = run_closed(&t, &[r#"{"message": {"id": 1, "text": "go on"}}"#]);
+    assert_eq!(code, 0, "{}", t.world.err.text());
+    assert!(t.model.requests().is_empty(), "the model is not asked");
+    let said = t.world.out.text();
+    assert_eq!(session_of(&t).1.as_deref(), Some("reads"));
+    assert!(
+        said.contains("The agent reads of this chat is gone. Run waja chat release"),
+        "{said}"
+    );
+    t.world.input.reopen();
+    let t = again(
+        t,
+        &TABLE,
+        &["--isolated", "resume", &id, "pipe", "2", "agent=lead"],
+        vec![],
+    );
+    assert_eq!(run_closed(&t, &[]), 1);
+    assert!(
+        t.world.err.text().contains("An agent requires a fresh chat"),
+        "{}",
+        t.world.err.text()
+    );
+
+    let t = piped(&["--isolated", "pipe", "2"], vec![], None);
+    assert_eq!(run_closed(&t, &[]), 0);
+    assert_eq!(session_of(&t).1, None);
+}
+
+#[test]
+fn pipe_two_opens_nothing_for_an_agent_it_cannot_bind() {
+    let message = r#"{"message": {"id": 1, "text": "never read"}}"#;
+    for (options, why) in [
+        (vec!["agent=nobody"], "Unknown agent: nobody"),
+        (vec!["agent="], "Unknown agent: "),
+        (vec!["agent=lead", "within=nobody"], "Unknown agent: nobody"),
+        (vec!["agent=lead", "within="], "Unknown agent: "),
+        (vec!["agent=lead", "within=analyst,"], "Unknown agent: "),
+        (vec!["within=lead"], "within=lead needs agent=<id>"),
+        (
+            vec!["agent=lead", "agent=analyst"],
+            "agent is given twice, the second is agent=analyst",
+        ),
+        (
+            vec!["agent=lead", "within=lead", "within=analyst"],
+            "within is given twice, the second is within=analyst",
+        ),
+    ] {
+        let t = piped(&[&["--isolated", "pipe", "2"][..], &options].concat(), vec![], None);
+        assert_eq!(run_closed(&t, &[message]), 1, "{options:?}");
+        assert_eq!(t.world.out.text(), "", "{options:?}");
+        assert!(t.world.err.text().contains(why), "{options:?}: {}", t.world.err.text());
+        assert!(!chat::meta(&t.app).contains_key("agent"), "{options:?}");
+        assert!(t.model.requests().is_empty());
+    }
 }
 
 #[test]

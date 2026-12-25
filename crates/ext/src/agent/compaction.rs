@@ -887,6 +887,7 @@ impl Budget {
 /// A manual request is its own cancellable turn. There is no pending user task
 /// to pin, so include the complete final answer in the handoff.
 pub async fn manual(app: &App) -> Result<()> {
+    crate::agents::current(app)?; // the model is not asked for a chat that cannot go on
     let saved = active(app);
     let from = saved.as_ref().map_or(1, |c| c.cut);
     let all = messages(app);

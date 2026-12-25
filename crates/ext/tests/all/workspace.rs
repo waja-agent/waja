@@ -2344,7 +2344,8 @@ fn javascript_background_uses_and_publishes_the_saved_repl() {
     });
 }
 
-fn hold_reads(setup: &mut waja_core::hooks::Setup) -> waja_util::Result<()> {
+/// A read of `<path>` waits, with `<path>.waiting` beside it, until `<path>.ready` is there.
+pub(crate) fn hold_reads(setup: &mut waja_core::hooks::Setup) -> waja_util::Result<()> {
     setup.before_async(&tools::INVOKE, 0, |app, call| {
         Box::pin(async move {
             if call.args.0 == "read" {

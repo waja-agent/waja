@@ -1,7 +1,7 @@
 //! Durable jobs resume at a completed tool boundary. Never repeat an
 //! interrupted external operation whose outcome could not be recorded.
 use super::*;
-use crate::gate;
+use crate::{agents, gate};
 use waja_util::lock::FileLock;
 #[derive(Default)]
 struct Jobs(std::cell::RefCell<std::collections::BTreeMap<String, Rc<Job>>>);
@@ -45,7 +45,7 @@ impl Journal {
     pub fn before(&self, app: &App, record: &Record, checkpoint: bool) -> Result<()> {
         if self.initial.chat != chat::open_id(app)
             || self.initial.workspace != workspace(app)
-            || self.initial.policy != gate::argument(app)
+            || self.initial.policy != agents::policy(app)?
             || gate::planning(app)
         {
             return Err(err("Workspace or policy changed during job"));
@@ -159,7 +159,7 @@ pub(in crate::tools) async fn wait(app: &App, args: Settings) -> Result<ToolResu
     let saved: Saved = load(&path)?;
     if saved.chat != chat::open_id(app)
         || saved.workspace != workspace(app)
-        || saved.policy != gate::argument(app)
+        || saved.policy != agents::policy(app)?
         || gate::planning(app)
     {
         return Err(err("Resume from the original workspace and permission policy"));
@@ -221,7 +221,7 @@ pub(in crate::tools) async fn run(app: &App, mut args: Settings) -> Result<ToolR
     let initial = Saved {
         workspace: workspace(app),
         chat: chat::open_id(app),
-        policy: gate::argument(app),
+        policy: agents::policy(app)?,
         task: gate::task(app),
         turn: crate::tools::FILE_TURN
             .try_with(Clone::clone)
@@ -301,7 +301,7 @@ pub(crate) fn resolve(app: &App, args: &str) -> Result<()> {
     let _lease = lease(&path)?;
     let saved: Saved = load(&path)?;
     if saved.chat != chat::open_id(app)
-        || saved.policy != gate::argument(app)
+        || saved.policy != agents::policy(app)?
         || saved.workspace != workspace(app)
         || saved.result.is_some()
     {

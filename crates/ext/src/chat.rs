@@ -25,7 +25,7 @@ use waja_util::time::local_time;
 use waja_util::{Error, Result};
 
 use crate::commands as builtins;
-use crate::input;
+use crate::{agents, input};
 
 /// Inputs kept in `inputs.json`.
 pub const INPUTS: usize = 10;
@@ -307,13 +307,24 @@ pub fn new(app: &App, id: &str) -> Result<()> {
     }
     let info = fresh(app, &id);
     let state = app.state::<State>();
-    state.meta.borrow_mut().extend(info);
+    enter(app, info);
     if config::local(app).is_some() {
         let overrides = state.overrides.borrow().clone();
         config::save(app, overrides, true)?;
         save(app)?;
     }
     Ok(())
+}
+
+/// Makes `info` the meta of the open chat. The fields that only the chat before it has stay, but for
+/// whose that one was: it says nothing of this chat.
+fn enter(app: &App, info: Settings) {
+    let state = app.state::<State>();
+    let mut meta = state.meta.borrow_mut();
+    for whose in [agents::AGENT, agents::WITHIN] {
+        meta.shift_remove(whose);
+    }
+    meta.extend(info);
 }
 
 /// Adds a piece of scrollback to the chat, and to its file once the chat is saved.
@@ -533,7 +544,7 @@ fn read(app: &App, load: &Load) -> Result<()> {
         write_atomic(&path.join("scrollback.jsonl"), text.as_bytes())?;
     }
     let state = app.state::<State>();
-    state.meta.borrow_mut().extend(info);
+    enter(app, info);
     *state.events.borrow_mut() = rows;
     input::set_history(app, inputs);
     state.saved.set(true);
@@ -794,19 +805,34 @@ pub fn running(app: &App) -> bool {
 /// A new chat with only the settings and secrets of the layer `source`: its `config.json` and its
 /// `.env`. Returns its id. On failure nothing of it is left.
 pub fn clone(app: &App, source: &Path) -> Result<String> {
+    create(app, Some(source), Settings::new())
+}
+
+/// A new, empty chat on disk with the fields `more` in its meta. As one that follows the open chat
+/// it gets the layer of that one, if it has its own, as [`clone`] copies it. Returns its id. On
+/// failure nothing of it is left.
+pub fn make(app: &App, more: Settings) -> Result<String> {
+    create(app, config::local(app).as_deref(), more)
+}
+
+fn create(app: &App, source: Option<&Path>, more: Settings) -> Result<String> {
     let id = identifier();
     let root = folder(app, &id)?;
     create_private_dir(&root)?;
-    let copied = (|| -> Result<()> {
-        let settings = fs::read_to_string(source.join("config.json"))?;
-        write_atomic(&root.join("config.json"), settings.as_bytes())?;
-        let secrets = source.join(".env");
-        if secrets.is_file() {
-            write_atomic(&root.join(".env"), fs::read_to_string(secrets)?.as_bytes())?;
+    let made = (|| -> Result<()> {
+        if let Some(source) = source {
+            let settings = fs::read_to_string(source.join("config.json"))?;
+            write_atomic(&root.join("config.json"), settings.as_bytes())?;
+            let secrets = source.join(".env");
+            if secrets.is_file() {
+                write_atomic(&root.join(".env"), fs::read_to_string(secrets)?.as_bytes())?;
+            }
         }
-        write(app, &fresh(app, &id), &[], Some(&[]))
+        let mut info = fresh(app, &id);
+        info.extend(more);
+        write(app, &info, &[], Some(&[]))
     })();
-    if let Err(error) = copied {
+    if let Err(error) = made {
         let _ = fs::remove_dir_all(&root); // the error that matters is the one returned
         return Err(error);
     }

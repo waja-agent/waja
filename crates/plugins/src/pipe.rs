@@ -17,7 +17,7 @@ use waja_core::config::Settings;
 use waja_core::hooks::{Plugin, Setup};
 use waja_core::kernel::{self, Outcome, Turn};
 use waja_core::{App, Sink, Source, ui};
-use waja_ext::{agent, chat, gate, input, progress, session, tools};
+use waja_ext::{agent, agents, chat, gate, input, progress, session, tools};
 use waja_util::{Error, Result};
 
 use crate::front;
@@ -59,7 +59,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             aliases: &[],
             options: &[(
                 "2",
-                "Many turns, for a front end: pipe 2 [approve=auto|default|acceptEdits|plan|dontAsk|bypassPermissions|changes|all]",
+                "Many turns, for a front end: pipe 2 [agent=<id>] [approve=auto|default|acceptEdits|plan|dontAsk|bypassPermissions|changes|all]",
             )],
         },
     );
@@ -200,21 +200,35 @@ async fn pipe_two(app: &App, options: Vec<&str>) -> Result<()> {
     }
 }
 
-/// The options of `pipe 2`, which count for this process alone.
+/// The options of `pipe 2`, which count for this process alone, but for the agent of a new chat and,
+/// for a worker, those `within` whom it was called: they are kept with the chat.
 fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
     if !chat::isolated(app) {
         return Err(Error::Runtime(REFUSED.into()));
     }
+    let twice =
+        |name: &str, option: &str| Err(Error::Runtime(format!("{name} is given twice, the second is {option}")));
     let mut open = front::Open::default();
+    let (mut agent, mut within) = (None, None);
     for option in options {
         if let Some(parent) = option.strip_prefix("member=") {
             crate::swarm::mark_worker(app, parent)?;
             continue;
         }
+        if let Some(id) = option.strip_prefix("agent=") {
+            if agent.replace(id).is_some() {
+                return twice("agent", option);
+            }
+            continue;
+        }
+        if let Some(ids) = option.strip_prefix("within=") {
+            if within.replace(ids).is_some() {
+                return twice("within", option);
+            }
+            continue;
+        }
         if open.approve.is_some() || open.permissions.is_some() {
-            return Err(Error::Runtime(format!(
-                "approve is given twice, the second is {option}"
-            )));
+            return twice("approve", option);
         }
         if let Some(name) = option.strip_prefix("approve=")
             && let Some(mode) = waja_protocol::PermissionMode::parse(name)
@@ -239,11 +253,19 @@ fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
             "approve=all" => gate::Approve::All,
             _ => {
                 return Err(Error::Runtime(format!(
-                    "Unknown option {option}. It is pipe 2 [approve=auto|default|acceptEdits|plan|dontAsk|bypassPermissions|changes|all]"
+                    "Unknown option {option}. It is pipe 2 [agent=<id>] [approve=auto|default|acceptEdits|plan|dontAsk|bypassPermissions|changes|all]"
                 )));
             }
         };
         open.approve = Some(approve);
+    }
+    match (agent, within) {
+        (Some(id), within) => {
+            let within = within.map_or_else(Vec::new, |ids| ids.split(',').map(str::to_string).collect());
+            agents::bind(app, id, &within)?;
+        }
+        (None, Some(ids)) => return Err(Error::Runtime(format!("within={ids} needs agent=<id>"))),
+        (None, None) => {}
     }
     Ok(open)
 }

@@ -1,5 +1,5 @@
-//! How many replies one turn may ask the model for: `steps` in the config, or of the role that
-//! runs. There is no limit unless one is set.
+//! How many replies one turn may ask the model for: `steps` in the config, of the agent of the chat,
+//! or of the role that runs, the last one first. There is no limit unless one is set.
 use serde_json::Value;
 use waja_core::{App, config};
 use waja_util::{Error, Result};
@@ -23,7 +23,11 @@ pub(super) struct Steps {
 
 impl Steps {
     pub(super) fn current(app: &App) -> Result<Self> {
-        let limit = match super::roles::steps() {
+        let own = match super::roles::steps() {
+            Some(own) => Some(own),
+            None => crate::agents::current(app)?.and_then(|agent| agent.settings.steps),
+        };
+        let limit = match own {
             Some(own) => Some(own),
             None => limit(config::load(app)?.get("steps"))?,
         };

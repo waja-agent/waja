@@ -180,13 +180,14 @@ pub async fn serve(app: &App, channel: Rc<dyn Channel>, open: Open) -> Result<()
     }
     app.set_stdout(Rc::new(chat::Recorder::new(app, Rc::new(Nowhere), "out")));
     kernel::start(app).await?;
-    let id = chat::meta(app).get("id").and_then(Value::as_str).map(str::to_string);
+    let meta = chat::meta(app);
+    let field = |name: &str| meta.get(name).and_then(Value::as_str).map(str::to_string);
     turns::begin_session(app);
     tell(app, || FromWaja::Session {
-        id: id.unwrap_or_default(),
+        id: field("id").unwrap_or_default(),
         protocol: VERSION,
         features: FEATURES.iter().map(|name| name.to_string()).collect(),
-        agent: None,
+        agent: field("agent"), // also of one that is gone
     });
     let (queue, lines) = unbounded_channel();
     let served = tokio::select! {
