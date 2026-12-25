@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use waja_core::config::Settings;
 use waja_core::{App, paths};
 use waja_protocol::AgentNote;
-use waja_util::fs::write_atomic;
 use waja_util::id::random_id;
 use waja_util::{Error, Result};
 
@@ -72,7 +71,7 @@ fn change(app: &App, id: &str, full: &str, how: impl FnOnce(&mut Memory) -> Resu
         return Err(Error::Runtime(full.into()));
     }
     files::private_folder(app, id)?;
-    write_atomic(&path, text.as_bytes())
+    files::write_private(&path, text.as_bytes())
 }
 
 /// What the user kept: all of the memory that a prompt may hold.

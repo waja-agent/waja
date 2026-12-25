@@ -8,7 +8,7 @@ use waja_core::{App, ui};
 use waja_ext::agents::files::{self, Origin};
 use waja_ext::agents::notes;
 use waja_ext::{chat, schedule, session, skills};
-use waja_protocol::{AgentDetail, AgentItem, AgentSave, AgentSettings, Query, SkillItem, encode_query};
+use waja_protocol::{AgentDetail, AgentItem, AgentSave, Query, SkillItem, encode_query};
 use waja_util::{Error, Result};
 
 const USAGE: &str = "It is agent save [<id>], agent delete | reset | hide | show <id>, agent keep | forget <id> <key>, or agent remember <id>";
@@ -28,7 +28,7 @@ fn item(app: &App, id: &str, agent: Result<files::Agent>) -> AgentItem {
     let (settings, edited, broken) = match agent {
         Ok(agent) => (agent.settings, agent.origin == Origin::Edited, None),
         // only files of the user can be wrong, so a broken one of Waja was edited
-        Err(why) => (named(id), builtin, Some(why.to_string())),
+        Err(why) => (files::readable(app, id), builtin, Some(why.to_string())),
     };
     let waiting = notes::all(app, id).map_or(0, |notes| notes.iter().filter(|note| note.waiting).count());
     AgentItem {
@@ -40,11 +40,6 @@ fn item(app: &App, id: &str, agent: Result<files::Agent>) -> AgentItem {
         broken,
         id: id.into(),
     }
-}
-
-/// The settings shown of an agent whose own cannot be used: its id for a name, and nothing set.
-fn named(id: &str) -> AgentSettings {
-    AgentSettings::checked(&serde_json::json!({"v": 1, "name": id})).expect("an id is a name")
 }
 
 pub(super) fn all(app: &App) -> Vec<AgentItem> {
@@ -169,7 +164,11 @@ fn delete(app: &App, id: &str) -> Result<()> {
             Error::Runtime(_) => open(chat), // opened since it was asked
             other => other,
         })?;
-        let mut meta = chat::stored(app, chat)?; // as it is now that nobody else changes it
+        // as it is now that nobody else changes it; another program may have deleted it
+        let mut meta = match chat::stored(app, chat) {
+            Err(Error::Lookup(_)) => continue,
+            stored => stored?,
+        };
         if meta.shift_remove(schedule::KEY).is_some() {
             chat::write_meta(app, &meta)?;
         }

@@ -1584,3 +1584,57 @@ fn the_memory_is_private_and_edits_no_agent_of_waja() {
     assert_eq!(mode(files::folder(app, "analyst").unwrap()), 0o700);
     assert_eq!(files::load(app, "analyst").unwrap().origin, Origin::Builtin);
 }
+
+#[test]
+fn nothing_of_a_symlinked_folder_of_agents_is_listed() {
+    let t = home();
+    let elsewhere = t.app.cwd().join("elsewhere");
+    fs::create_dir_all(elsewhere.join("mine")).unwrap();
+    fs::write(elsewhere.join("mine/agent.json"), r#"{"v":1,"name":"a"}"#).unwrap();
+    symlink(&elsewhere, t.app.home().join("agents")).unwrap();
+    let ids: Vec<_> = files::all(&t.app).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, files::BUILTIN);
+}
+
+#[test]
+fn what_is_written_again_is_private_again() {
+    let t = home();
+    let app = &t.app;
+    let made = files::save(app, None, &form("Sales", "x", None)).unwrap();
+    notes::write(app, &made.id, Some("a"), "v").unwrap();
+    let folder = files::folder(app, &made.id).unwrap();
+    let parts = ["agent.json", "AGENT.md", "memory.json"].map(|file| folder.join(file));
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let open = |path: &Path, bits| fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
+    let loosen = || {
+        open(&folder, 0o755);
+        parts.iter().for_each(|path| open(path, 0o644));
+    };
+
+    loosen();
+    files::save(app, Some(&made.id), &form("Sales", "y", Some(&made.hash))).unwrap();
+    assert_eq!(mode(&folder), 0o700);
+    assert_eq!((mode(&parts[0]), mode(&parts[1])), (0o600, 0o600));
+
+    loosen();
+    notes::write(app, &made.id, Some("b"), "v").unwrap();
+    assert_eq!((mode(&folder), mode(&parts[2])), (0o700, 0o600));
+}
+
+#[test]
+fn a_symlinked_folder_of_an_agent_leaves_its_target_alone() {
+    let t = home();
+    let app = &t.app;
+    let target = t.app.cwd().join("target");
+    fs::create_dir_all(&target).unwrap();
+    let kept = target.join("agent.json");
+    fs::write(&kept, r#"{"v":1,"name":"mine"}"#).unwrap();
+    fs::create_dir_all(app.home().join("agents")).unwrap();
+    for id in ["analyst", "mine"] {
+        symlink(&target, files::folder(app, id).unwrap()).unwrap();
+    }
+    assert_eq!(refused(files::reset(app, "analyst")), "the folder is a symlink");
+    files::remove(app, "mine").unwrap();
+    assert!(!files::folder(app, "mine").unwrap().is_symlink());
+    assert_eq!(fs::read_to_string(&kept).unwrap(), r#"{"v":1,"name":"mine"}"#);
+}

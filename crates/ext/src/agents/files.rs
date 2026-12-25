@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, Metadata};
 use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -221,6 +222,28 @@ pub fn hash(app: &App, id: &str) -> Result<String> {
     Ok(raw(app, id)?.hash())
 }
 
+/// What can still be read of the settings of an agent that cannot be used. When nothing can, it may
+/// only read: a form repairs the agent from this, and that must not give it the right to write.
+pub fn readable(app: &App, id: &str) -> AgentSettings {
+    let read = || -> Option<AgentSettings> {
+        check_root(app).ok()?;
+        let folder = folder(app, id).ok()?;
+        if folder.is_symlink() {
+            return None;
+        }
+        let text = match own(&folder.join(SETTINGS)).ok()? {
+            Some(text) => text,
+            None => shipped(id, SETTINGS)?,
+        };
+        size(SETTINGS, &text, SETTINGS_KB).ok()?;
+        AgentSettings::read(&serde_json::from_slice(&text).ok()?).ok()
+    };
+    read().unwrap_or_else(|| {
+        let nothing = json!({"v": 1, "name": id, "files": "read"});
+        AgentSettings::checked(&nothing).expect("an id is a name")
+    })
+}
+
 /// `AGENT.md` of an agent that may not be usable, as far as it can be read: empty when it cannot.
 pub fn instructions(app: &App, id: &str) -> String {
     let text = raw(app, id).ok().and_then(|raw| raw.instructions);
@@ -235,7 +258,9 @@ pub fn all(app: &App) -> Vec<(String, Result<Agent>)> {
         (id, agent)
     };
     let mut all: Vec<_> = BUILTIN.iter().map(|id| one((*id).to_string())).collect();
-    let entries = fs::read_dir(root(app)).into_iter().flatten().flatten();
+    // what a symlink leads to is nothing of ours to list
+    let entries = check_root(app).ok().and_then(|()| fs::read_dir(root(app)).ok());
+    let entries = entries.into_iter().flatten().flatten();
     let mut own: Vec<_> = entries
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir() || kind.is_symlink()))
         .filter_map(|entry| entry.file_name().into_string().ok())
@@ -269,12 +294,22 @@ pub fn hidden(app: &App) -> Result<BTreeSet<String>> {
         .ok_or_else(|| broken("hidden.json cannot be used"))
 }
 
-/// Makes a folder that only the user can look into, unless it is there.
+/// Makes a folder that only the user can look into, or makes the one that is there so.
 fn private(folder: &Path) -> Result<()> {
     if folder.is_dir() {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
         return Ok(());
     }
     create_private_dir(folder)
+}
+
+/// As [`write_atomic`], for a file that only the user can read, also when the one there was not so.
+pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    // the new file takes the rights of the old one
+    if there(path)?.is_some_and(|found| found.is_file()) {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    write_atomic(path, bytes)
 }
 
 /// Where the memory of an agent that is there is kept. An agent of Waja may have no folder yet.
@@ -367,8 +402,8 @@ pub fn save(app: &App, id: Option<&str>, save: &AgentSave) -> Result<Agent> {
     let folder = folder(app, &id)?;
     private(&root(app))?;
     private(&folder)?;
-    write_atomic(&folder.join(INSTRUCTIONS), save.instructions.as_bytes())?;
-    write_atomic(&folder.join(SETTINGS), text.as_bytes())?;
+    write_private(&folder.join(INSTRUCTIONS), save.instructions.as_bytes())?;
+    write_private(&folder.join(SETTINGS), text.as_bytes())?;
     load(app, &id)
 }
 

@@ -3447,3 +3447,64 @@ fn chats_say_whose_they_are() {
     assert_eq!(listed[0]["agent"], "lead");
     assert!(listed[1].get("agent").is_none());
 }
+
+#[test]
+fn a_broken_agent_that_could_only_read_is_not_shown_as_one_that_may_write() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    let file = agent_folder(&world, &id).join("agent.json");
+    let settings = |text: &str| {
+        fs::write(&file, text).unwrap();
+        let read = detail(&world, &id);
+        assert!(read.get("broken").is_some(), "{read}");
+        let listed = answered(&query(&world, "agents"))["agents"][6].clone();
+        assert_eq!(listed["settings"], read["settings"]);
+        read["settings"].clone()
+    };
+    // what can still be read of it is shown
+    let read = settings(r#"{"v":1,"name":"Ann","job":"Look","files":"read","power":true}"#);
+    assert_eq!(
+        (&read["name"], &read["job"], &read["files"]),
+        (&json!("Ann"), &json!("Look"), &json!("read"))
+    );
+    for text in ["{not json", r#"{"v":1,"name":"Ann","files":"raed"}"#, r#"{"v":2}"#] {
+        let read = settings(text);
+        assert_eq!(
+            (&read["name"], &read["job"], &read["files"]),
+            (&json!(id), &json!(""), &json!("read")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_chat_is_released_when_only_one_who_called_its_agent_is_gone() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    agent_chat(&world, "a1", json!({"agent": id, "within": ["gone"]}));
+    done(ask(&world, &["chat", "release", "a1"]));
+    assert!(meta_of(&world, "a1").get("agent").is_none());
+}
+
+#[test]
+fn a_chat_that_goes_while_its_agent_is_deleted_does_not_stop_it() {
+    let world = World::new();
+    let id = id_of(&hire(&world, "Seller"));
+    let chats: Vec<String> = (100..400).map(|n| format!("a{n}")).collect();
+    for chat in &chats {
+        let meta = json!({"agent": id, "schedules": schedules()});
+        save_chat(&world, chat, meta, &[], None, 1_700_000_000);
+    }
+    let first = chat_file(&world, "a100", "meta.json");
+    let last = chat_file(&world, "a399", "meta.json");
+    // another program, which deletes the last chat once the deletion has begun
+    let other = std::thread::spawn(move || {
+        while fs::read_to_string(&first).unwrap().contains("schedules") {
+            std::thread::yield_now();
+        }
+        fs::remove_file(&last).unwrap();
+    });
+    done(ask(&world, &["agent", "delete", &id]));
+    other.join().unwrap();
+    assert!(!agent_folder(&world, &id).exists());
+}
