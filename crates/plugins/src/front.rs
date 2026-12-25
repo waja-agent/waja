@@ -186,6 +186,7 @@ pub async fn serve(app: &App, channel: Rc<dyn Channel>, open: Open) -> Result<()
         id: id.unwrap_or_default(),
         protocol: VERSION,
         features: FEATURES.iter().map(|name| name.to_string()).collect(),
+        agent: None,
     });
     let (queue, lines) = unbounded_channel();
     let served = tokio::select! {

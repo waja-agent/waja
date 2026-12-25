@@ -61,7 +61,7 @@
 {"done":{}}
 {"reply":{"id":6,"output":"No running terminals\n","code":0}}
 {"reply":{"id":7,"output":"Error: This needs a new program, which a front end starts itself\n","code":1}}
-{"session":{"id":"cbikc7qezr","protocol":2,"features":["approve","queue","turn_access"]}}
+{"session":{"id":"cbikc7qezr","protocol":2,"features":["approve","queue","turn_access"],"agent":"x1y2z3"}}
 {"turn":{"why":"message"}}
 {"usage":{"prompt_tokens":815,"completion_tokens":19,"total_tokens":834}}
 {"step":{"id":1,"state":"running","tool":"terminal","text":"ls"}}
@@ -73,7 +73,7 @@
 {"usage":{"prompt_tokens":860,"completion_tokens":12,"total_tokens":872}}
 {"assistant":{"text":"มีไฟล์เดียวครับ"}}
 {"done":{}}
-{"agent":{"id":15,"parent":7,"depth":2,"limit":32,"phase":"start","role":"นักวิจัย","task":"ตรวจแหล่งข้อมูล"}}
+{"agent":{"id":15,"parent":7,"depth":2,"limit":32,"phase":"start","role":"นักวิจัย","agent":"researcher","task":"ตรวจแหล่งข้อมูล"}}
 {"agent":{"id":15,"parent":7,"depth":2,"limit":32,"phase":"checkout","worktree":"/worktrees/abc"}}
 {"agent":{"id":15,"parent":7,"depth":2,"limit":32,"phase":"tool","tool":"terminal"}}
 {"turn":{"why":"message"}}
@@ -126,3 +126,4 @@
 {"usage":{}}
 {"assistant":{"text":"notes.txt"}}
 {"done":{}}
+{"note":{"text":"The model m2 of this agent is not there any more. The main model answers."}}

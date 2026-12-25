@@ -218,6 +218,7 @@ impl World {
                         id,
                         protocol: 2,
                         features: vec![],
+                        agent: None,
                     });
                 }
                 self.programs.insert(slot, program);
@@ -316,6 +317,7 @@ impl World {
                             cwd: FOLDER.into(),
                             updated: 1,
                             open: held(self, id),
+                            agent: None,
                         };
                         Query::Chats(self.saved.keys().map(item).collect())
                     }

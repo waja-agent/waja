@@ -40,6 +40,19 @@ impl PermissionMode {
         }
         Self::ALL.into_iter().find(|mode| mode.code() == name)
     }
+
+    /// Of two modes, the one that lets less happen unasked.
+    pub fn stricter(self, other: Self) -> Self {
+        let rank = |mode| match mode {
+            Self::Bypass => 0,
+            Self::Auto => 1,
+            Self::AcceptEdits => 2,
+            Self::Manual => 3,
+            Self::DontAsk => 4,
+            Self::Plan => 5,
+        };
+        if rank(other) > rank(self) { other } else { self }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

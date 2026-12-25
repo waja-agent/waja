@@ -518,6 +518,7 @@ impl Team {
                 limit: self.pool.limit() as u64,
                 phase: phase.into(),
                 role: (phase == "start").then(|| work.role.to_owned()),
+                agent: None,
                 task: (phase == "start").then(|| work.task.to_owned()),
                 tool,
                 worktree: tree.map(|p| p.display().to_string()),

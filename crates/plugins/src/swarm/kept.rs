@@ -50,6 +50,7 @@ impl Members {
                 parent: work.parent_step,
                 depth: work.depth as u64,
                 role: work.role.into(),
+                agent: None,
                 task: work.task.into(),
                 state: StepState::Unknown,
                 output: String::new(),
@@ -235,6 +236,7 @@ fn told(output: &str, job: impl Fn(usize) -> Option<(String, String)>) -> Vec<Me
             parent: None,
             depth: 1,
             role,
+            agent: None,
             task,
             state: match report["ok"].as_bool() {
                 Some(true) => StepState::Ok,

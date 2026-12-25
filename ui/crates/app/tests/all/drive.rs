@@ -257,6 +257,7 @@ pub fn item(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
         cwd: cwd.into(),
         updated: 1_800_000_000,
         open,
+        agent: None,
     }
 }
 

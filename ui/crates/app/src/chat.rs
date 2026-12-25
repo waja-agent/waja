@@ -1086,7 +1086,7 @@ impl Chat {
             }
             FromWaja::Reply { id, output, code } => return self.replied(id, output.trim(), code, way),
             FromWaja::Bad { id, text } => self.refused(id, text),
-            FromWaja::Unknown(_) => {}
+            FromWaja::Note { .. } | FromWaja::Unknown(_) => {}
         }
         false
     }

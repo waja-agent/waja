@@ -6,6 +6,7 @@
 
 use serde_json::{Map, Value};
 
+mod agents;
 mod permissions;
 pub use permissions::{Effect as PermissionEffect, PermissionMode, Permissions, ShellRule};
 mod choice;
@@ -13,6 +14,9 @@ mod context;
 mod query;
 mod sample;
 mod team;
+pub use agents::{
+    AgentDetail, AgentItem, AgentNote, AgentSave, AgentSettings, Files, Look, ModelChoice, SkillItem, Wrong,
+};
 pub use choice::{Answer, Choice, OptionItem, Reply, Selection};
 pub use context::{Held, Piece, PieceText, Share};
 pub use sample::Sample;
@@ -31,6 +35,8 @@ pub enum FromWaja {
         id: String,
         protocol: u32,
         features: Vec<String>,
+        /// The agent whose chat this is.
+        agent: Option<String>,
     },
     Turn {
         why: Why,
@@ -96,6 +102,10 @@ pub enum FromWaja {
         id: u64,
         output: String,
         code: i32,
+    },
+    /// Something about the chat that the user should know.
+    Note {
+        text: String,
     },
     /// A line that cannot be used, and why.
     Bad {
@@ -378,6 +388,8 @@ pub struct Agent {
     pub limit: u64,
     pub phase: String,
     pub role: Option<String>,
+    /// The lasting agent that the worker is.
+    pub agent: Option<String>,
     pub task: Option<String>,
     pub tool: Option<String>,
     pub worktree: Option<String>,
@@ -499,6 +511,7 @@ const FROM_KINDS: &[&str] = &[
     "waiting",
     "reply",
     "bad",
+    "note",
 ];
 const TO_KINDS: &[&str] = &[
     "message",
@@ -646,6 +659,7 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
                 id: text(kind, o, "id")?,
                 protocol,
                 features,
+                agent: some_text(kind, o, "agent")?,
             }
         }
         "turn" => FromWaja::Turn {
@@ -684,6 +698,7 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
             limit: number(kind, o, "limit")?,
             phase: text(kind, o, "phase")?,
             role: some_text(kind, o, "role")?,
+            agent: some_text(kind, o, "agent")?,
             task: some_text(kind, o, "task")?,
             tool: some_text(kind, o, "tool")?,
             worktree: some_text(kind, o, "worktree")?,
@@ -743,6 +758,9 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
                 .as_i64()
                 .and_then(|c| i32::try_from(c).ok())
                 .ok_or_else(|| "reply: field code must be an integer".to_string())?,
+        },
+        "note" => FromWaja::Note {
+            text: text(kind, o, "text")?,
         },
         "bad" => FromWaja::Bad {
             id: some_number(kind, o, "id")?,
@@ -897,10 +915,16 @@ fn allow_word(a: Allow) -> &'static str {
 pub fn encode_from(message: &FromWaja) -> String {
     let mut o = Object::new();
     let kind = match message {
-        FromWaja::Session { id, protocol, features } => {
+        FromWaja::Session {
+            id,
+            protocol,
+            features,
+            agent,
+        } => {
             put(&mut o, "id", id.as_str());
             put(&mut o, "protocol", *protocol);
             put(&mut o, "features", features.clone());
+            put_some(&mut o, "agent", agent);
             "session"
         }
         FromWaja::Turn { why } => {
@@ -941,6 +965,7 @@ pub fn encode_from(message: &FromWaja) -> String {
             put(&mut o, "limit", a.limit);
             put(&mut o, "phase", a.phase.as_str());
             put_some(&mut o, "role", &a.role);
+            put_some(&mut o, "agent", &a.agent);
             put_some(&mut o, "task", &a.task);
             put_some(&mut o, "tool", &a.tool);
             put_some(&mut o, "worktree", &a.worktree);
@@ -1013,6 +1038,10 @@ pub fn encode_from(message: &FromWaja) -> String {
             put(&mut o, "output", output.as_str());
             put(&mut o, "code", *code);
             "reply"
+        }
+        FromWaja::Note { text } => {
+            put(&mut o, "text", text.as_str());
+            "note"
         }
         FromWaja::Bad { id, text } => {
             put_some(&mut o, "id", id);

@@ -720,6 +720,7 @@ fn two_turns_in_one_program() {
         id: chat::meta(&t.app)["id"].as_str().unwrap().into(),
         protocol: 2,
         features: front::FEATURES.iter().map(|name| name.to_string()).collect(),
+        agent: None,
     }];
     wanted.extend(answered(Why::Message, "a"));
     wanted.extend(answered(Why::Message, "b"));

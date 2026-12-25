@@ -150,6 +150,48 @@
       "required": ["said", "means"],
       "properties": { "said": { "type": "string" }, "means": { "type": "string" } }
     },
+    "agent_settings": {
+      "description": "What is set for a lasting agent, as agent.json holds it. A form writes every field; a file may leave out all but v and name.",
+      "type": "object", "required": ["v", "name"],
+      "properties": {
+        "v": { "const": 1 },
+        "name": { "type": "string", "description": "1 to 40 characters, without @, line breaks and invisible characters" },
+        "job": { "type": "string", "description": "One line of at most 200 characters" },
+        "look": { "type": "object", "properties": {
+          "face": { "type": "string" }, "color": { "type": "string" } } },
+        "model": { "type": "object", "description": "Empty words leave the choice to the config.", "properties": {
+          "id": { "type": "string" }, "effort": { "type": "string" } } },
+        "approve": { "enum": ["", "acceptEdits", "default", "plan"], "description": "It can only make the mode of a chat stricter; empty follows the chat." },
+        "files": { "enum": ["edit", "read"] },
+        "skills": { "description": "null is every skill that is on.", "oneOf": [
+          { "type": "array", "items": { "type": "string" } }, { "const": null } ] },
+        "apps": { "type": "object", "description": "By app, the tools that are held stricter than the app sets them: ask or off." },
+        "memory": { "type": "boolean" },
+        "steps": { "description": "Steps of a turn; null is what the config says.", "oneOf": [
+          { "type": "integer" }, { "const": null } ] } } },
+    "agent_item": {
+      "type": "object", "required": ["id", "settings", "builtin", "edited", "hidden", "waiting"],
+      "properties": {
+        "id": { "type": "string" },
+        "settings": { "$ref": "#/$defs/agent_settings" },
+        "builtin": { "type": "boolean", "description": "It comes with waja." },
+        "edited": { "type": "boolean", "description": "It comes with waja and was changed." },
+        "hidden": { "type": "boolean" },
+        "waiting": { "type": "integer", "description": "How many notes of its memory wait for the user." },
+        "broken": { "type": "string", "description": "Why its files cannot be used; missing when they can." } } },
+    "agent_note": {
+      "type": "object", "required": ["key", "value", "waiting"],
+      "properties": {
+        "key": { "type": "string" }, "value": { "type": "string" },
+        "waiting": { "type": "boolean", "description": "The user still has to keep it." } } },
+    "draft_agent_input": {
+      "description": "What query draft-agent reads.",
+      "type": "object", "required": ["name", "job"],
+      "properties": { "name": { "type": "string" }, "job": { "type": "string" } } },
+    "draft_agent_output": {
+      "description": "What query draft-agent answers. Nothing is saved.",
+      "type": "object", "required": ["instructions"],
+      "properties": { "instructions": { "type": "string" } } },
     "from_waja": {
       "type": "object",
       "minProperties": 1,
@@ -159,7 +201,8 @@
           "properties": {
             "id": { "type": "string" },
             "protocol": { "type": "integer" },
-            "features": { "type": "array", "items": { "type": "string" } } } } } },
+            "features": { "type": "array", "items": { "type": "string" } },
+            "agent": { "type": "string", "description": "The agent whose chat this is." } } } } },
         { "required": ["turn"], "properties": { "turn": {
           "type": "object", "required": ["why"],
           "properties": { "why": { "$ref": "#/$defs/why" } } } } },
@@ -196,6 +239,7 @@
             "limit": { "type": "integer", "description": "Current concurrency limit from 1 to 32" },
             "phase": { "type": "string", "description": "start, checkout, model, writing, tool, approval, children, resume, retry, checking_local, checking, correcting, verified, rejected, review_error or cleanup" },
             "role": { "type": "string" },
+            "agent": { "type": "string", "description": "The lasting agent that the worker is." },
             "task": { "type": "string" },
             "tool": { "type": "string" },
             "worktree": { "type": "string", "description": "The folder of the worker's own copy of the project: a Git worktree, or a clone of a folder without Git" } } } } },
@@ -251,6 +295,9 @@
             "id": { "type": "integer" },
             "output": { "type": "string" },
             "code": { "type": "integer" } } } } },
+        { "required": ["note"], "properties": { "note": {
+          "description": "Something about the chat that the user should know, such as that the model of its agent is not there.",
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["bad"], "properties": { "bad": {
           "description": "A line that waja got and cannot use; text says why. With an id it is the message, answer or command with that id that was refused: the front end's own number, or for an answer that of the question. Without one the line had none that could be read.",
           "type": "object", "required": ["text"],
@@ -360,6 +407,7 @@
         "parent": { "type": "integer", "description": "The worker that sent it out, a member before it. Missing for one of the leader." },
         "depth": { "type": "integer", "description": "Worker level from 1 to 5" },
         "role": { "type": "string" },
+        "agent": { "type": "string", "description": "The lasting agent that it was." },
         "task": { "type": "string" },
         "state": { "$ref": "#/$defs/step_state", "description": "Recorded outcome, if known." },
         "output": { "type": "string", "description": "Its report, or why there is none" },
@@ -386,7 +434,8 @@
               "title": { "type": "string" },
               "cwd": { "type": "string" },
               "updated": { "type": "integer" },
-              "open": { "type": "boolean" } } } } } },
+              "open": { "type": "boolean" },
+              "agent": { "type": "string", "description": "The agent whose chat it is." } } } } } },
         { "required": ["chat"], "properties": { "chat": {
           "type": "object", "required": ["id", "title", "cwd", "items"],
           "properties": {
@@ -432,6 +481,32 @@
           "type": "object", "required": ["at", "text"],
           "properties": { "at": { "type": "integer" }, "text": { "type": "string" },
             "output": { "type": "string" } } } } },
+        { "required": ["agents"], "properties": { "agents": {
+          "type": "array", "items": { "$ref": "#/$defs/agent_item" } } } },
+        { "required": ["agent"], "properties": { "agent": {
+          "description": "The answer to query agent <id> and to agent save: the fields of agent_item and everything else about the agent.",
+          "type": "object", "required": ["id", "settings", "builtin", "edited", "hidden", "waiting", "instructions", "hash", "notes", "chats", "schedules", "folder"],
+          "properties": {
+            "id": { "type": "string" },
+            "settings": { "$ref": "#/$defs/agent_settings" },
+            "builtin": { "type": "boolean" },
+            "edited": { "type": "boolean" },
+            "hidden": { "type": "boolean" },
+            "waiting": { "type": "integer" },
+            "broken": { "type": "string" },
+            "instructions": { "type": "string" },
+            "hash": { "type": "string", "description": "Of what was read; agent save takes it back and refuses when the agent was changed since." },
+            "notes": { "type": "array", "items": { "$ref": "#/$defs/agent_note" } },
+            "chats": { "type": "integer" },
+            "schedules": { "type": "integer" },
+            "folder": { "type": "string" } } } } },
+        { "required": ["skills"], "properties": { "skills": {
+          "type": "array", "items": {
+            "type": "object", "required": ["name", "title", "description"],
+            "properties": {
+              "name": { "type": "string" },
+              "title": { "type": "string" },
+              "description": { "type": "string" } } } } } },
         { "required": ["ok"], "properties": { "ok": { "type": "object" } } }
       ]
     }

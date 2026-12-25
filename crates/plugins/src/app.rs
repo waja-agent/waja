@@ -181,6 +181,7 @@ fn chats(app: &App) -> Vec<ChatItem> {
                 cwd: text(&meta, "cwd"),
                 updated: listed.updated,
                 open: session::held(app, &listed.id).unwrap_or(true), // a lock that cannot be looked at is not free
+                agent: None,
                 id: listed.id,
             })
         })

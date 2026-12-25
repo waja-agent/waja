@@ -6,7 +6,10 @@
 
 use serde_json::{Map, Value};
 
-use crate::{Member, Object, Piece, PieceText, Plan, Sample, Share, StepState, field, parse, some_text, text};
+use crate::{
+    AgentDetail, AgentItem, Member, Object, Piece, PieceText, Plan, Sample, Share, SkillItem, StepState, field, parse,
+    some_text, text,
+};
 
 /// One answer of `waja query` or of a command that changes something.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +24,10 @@ pub enum Query {
     Context(String, Vec<Piece>),
     /// The text of one of them.
     Piece(PieceText),
+    Agents(Vec<AgentItem>),
+    Agent(Box<AgentDetail>),
+    /// The skills that an agent can be given.
+    Skills(Vec<SkillItem>),
     /// What was asked for is done, and kept.
     Ok {},
     /// A kind this version does not know; its name.
@@ -37,6 +44,8 @@ pub struct ChatItem {
     pub updated: i64,
     /// Whether a running session holds the chat.
     pub open: bool,
+    /// The agent whose chat it is.
+    pub agent: Option<String>,
 }
 
 /// What a chat said, from its start.
@@ -206,6 +215,9 @@ const KINDS: &[&str] = &[
     "folder",
     "context",
     "piece",
+    "agents",
+    "agent",
+    "skills",
     "ok",
 ];
 const ITEM_KINDS: &[&str] = &["user", "thought", "assistant", "step", "compacted", "team"];
@@ -228,7 +240,7 @@ fn list<T>(kind: &str, value: &Value, read: impl Fn(&Object) -> Result<T, String
     array(kind, value)?.iter().map(|row| read(object(kind, row)?)).collect()
 }
 
-fn flag(kind: &str, o: &Object, name: &str) -> Result<bool, String> {
+pub(crate) fn flag(kind: &str, o: &Object, name: &str) -> Result<bool, String> {
     field(kind, o, name)?
         .as_bool()
         .ok_or_else(|| format!("{kind}: field {name} must be true or false"))
@@ -254,6 +266,7 @@ fn chat_item(o: &Object) -> Result<ChatItem, String> {
             .as_i64()
             .ok_or_else(|| "chats: field updated must be an integer".to_string())?,
         open: flag(kind, o, "open")?,
+        agent: some_text(kind, o, "agent")?,
     })
 }
 
@@ -395,6 +408,9 @@ pub fn decode_query(line: &str) -> Result<Query, String> {
             Query::Context(text(kind, o, "id")?, pieces.collect::<Result<_, _>>()?)
         }
         "piece" => Query::Piece(PieceText::read(object(kind, value)?)?),
+        "agents" => Query::Agents(list(kind, value, |o| AgentItem::read(kind, o))?),
+        "agent" => Query::Agent(Box::new(AgentDetail::read(kind, object(kind, value)?)?)),
+        "skills" => Query::Skills(list(kind, value, |o| SkillItem::read(kind, o))?),
         "ok" => object(kind, value).map(|_| Query::Ok {})?,
         _ => unreachable!("kind is one of KINDS"),
     })
@@ -496,13 +512,17 @@ pub fn encode_query(answer: &Query) -> String {
             chats
                 .iter()
                 .map(|c| {
-                    row(&[
+                    let mut chat = row(&[
                         ("id", c.id.as_str().into()),
                         ("title", c.title.as_str().into()),
                         ("cwd", c.cwd.as_str().into()),
                         ("updated", c.updated.into()),
                         ("open", c.open.into()),
-                    ])
+                    ]);
+                    if let Some(agent) = &c.agent {
+                        chat["agent"] = agent.as_str().into();
+                    }
+                    chat
                 })
                 .collect::<Vec<_>>()
                 .into(),
@@ -578,6 +598,9 @@ pub fn encode_query(answer: &Query) -> String {
             ]),
         ),
         Query::Piece(piece) => ("piece", piece.value()),
+        Query::Agents(agents) => ("agents", agents.iter().map(AgentItem::value).collect()),
+        Query::Agent(detail) => ("agent", detail.value()),
+        Query::Skills(skills) => ("skills", skills.iter().map(SkillItem::value).collect()),
         Query::Ok {} => ("ok", Value::Object(Map::new())),
         Query::Unknown(name) => (name.as_str(), Value::Object(Map::new())),
     };

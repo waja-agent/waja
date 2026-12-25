@@ -14,6 +14,8 @@ pub struct Member {
     pub parent: Option<u64>,
     pub depth: u64,
     pub role: String,
+    /// The lasting agent that the worker was.
+    pub agent: Option<String>,
     pub task: String,
     pub state: StepState,
     pub output: String,
@@ -53,6 +55,7 @@ impl Member {
             parent: some_number(KIND, o, "parent")?,
             depth: number(KIND, o, "depth")?,
             role: text(KIND, o, "role")?,
+            agent: some_text(KIND, o, "agent")?,
             task: text(KIND, o, "task")?,
             state: o
                 .get("state")
@@ -77,6 +80,9 @@ impl Member {
         }
         body["depth"] = self.depth.into();
         body["role"] = self.role.as_str().into();
+        if let Some(agent) = &self.agent {
+            body["agent"] = agent.as_str().into();
+        }
         body["task"] = self.task.as_str().into();
         if self.state != StepState::Unknown {
             body["state"] = self.state.code().into();

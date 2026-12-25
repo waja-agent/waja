@@ -86,6 +86,7 @@ fn lines_arrive_in_order_and_the_end_is_told() {
         id: "k3j9x0a1bc".into(),
         protocol: 2,
         features: vec!["approve".into()],
+        agent: None,
     };
     assert_eq!(heard.message(), session);
     assert_eq!(heard.message(), delta("สวัสดี"), "lines that are no message are dropped");

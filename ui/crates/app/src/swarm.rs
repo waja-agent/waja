@@ -205,6 +205,7 @@ impl Run {
                 limit: limit.unwrap_or(1),
                 phase: phase.into(),
                 role: None,
+                agent: None,
                 task: None,
                 tool: None,
                 worktree: None,

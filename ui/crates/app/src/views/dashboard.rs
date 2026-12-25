@@ -101,6 +101,7 @@ fn example(lang: Language) -> Run {
                 .0
                 .into(),
             ),
+            agent: None,
             task: Some(lang.text(tasks[(id as usize - 1) % tasks.len()]).into()),
             tool: None,
             worktree: None,
