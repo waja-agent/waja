@@ -12,8 +12,9 @@ use waja_util::{
     hash::sha256_hex,
 };
 
-type Notes = BTreeMap<String, String>;
-const MAX: usize = 8192;
+pub(crate) type Notes = BTreeMap<String, String>;
+/// No memory, of Waja or of an agent, is written or read past this.
+pub(crate) const MAX: usize = 8192;
 
 fn file(app: &App, scope: &str) -> Result<PathBuf> {
     let name = match scope {

@@ -1514,7 +1514,28 @@ fn an_agent_without_memory_neither_sees_nor_writes_it() {
     agent(&waja, "sales", json!({"v":1,"name":"a"}));
     notes::write(&waja.app, "sales", Some("a"), "kept").unwrap();
     assert_eq!(section(&waja.app, "agent_memory"), None);
-    assert_eq!(scopes(&waja.app), json!(["project", "global"]));
+    // to Waja itself the tool is, word for word, what it was before there were agents
+    let tools = tools::list_tools(&waja.app).unwrap();
+    let tool = tools.into_iter().find(|t| t.name == "memory").unwrap();
+    assert_eq!(
+        tool.description,
+        "List, set or forget user-requested notes across chats. Use recall for learned project facts or clear_recall to forget them. Default project scope. Never store secrets."
+    );
+    let text = json!({"type": "string"});
+    assert_eq!(
+        tool.parameters,
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "set", "forget", "recall", "clear_recall"]},
+                "scope": {"type": "string", "enum": ["project", "global"]},
+                "key": text,
+                "value": text,
+            },
+            "required": ["action"],
+            "additionalProperties": false,
+        })
+    );
     let said = run(call(&waja.app, "memory", json!({"action": "list", "scope": "agent"})));
     assert!(said.starts_with("Error:") && !said.contains("kept"), "{said}");
 }
@@ -1697,4 +1718,42 @@ fn a_waiting_script_can_be_cancelled_after_its_agent_changed() {
     // nothing is left to wait for, and the script never went on
     assert!(!offered(&t.app).contains("wait"));
     assert!(!t.app.cwd().join("late").exists());
+}
+
+#[test]
+fn an_agent_that_only_plans_writes_no_note_whatever_the_host_allows() {
+    for mode in [
+        PermissionMode::Auto,
+        PermissionMode::Manual,
+        PermissionMode::AcceptEdits,
+    ] {
+        // the mode of the agent joins that of the host as a turn begins
+        let set = set("agent", "a", "v").to_string();
+        let drop = json!({"action": "forget", "scope": "agent", "key": "old"}).to_string();
+        let calls = chat_tool_calls(&[("s", "memory", &set), ("f", "memory", &drop)]);
+        let t = start(vec![calls, chat_text("ok")], json!({}), Some(asking));
+        let app = &t.app;
+        agent(&t, "sales", json!({"v":1,"name":"a","approve":"plan"}));
+        agents::bind(app, "sales", &[]).unwrap();
+        notes::propose(app, "sales", "old", "v").unwrap();
+        let before = fs::read(memory_of(app, "sales")).unwrap();
+        gated(app, mode, false);
+        assert_eq!(run(answer(app, "go")), Outcome::Done);
+        assert_eq!(fs::read(memory_of(app, "sales")).unwrap(), before, "{mode:?}");
+        assert_eq!(asked(app), 0, "{mode:?}");
+    }
+}
+
+#[test]
+fn a_host_that_only_says_what_to_ask_for_is_not_asked_for_a_note() {
+    for approve in [gate::Approve::Changes, gate::Approve::All] {
+        let t = selling(json!({"v":1,"name":"a"}));
+        let app = &t.app;
+        gate::set(app, Some(approve));
+        assert_eq!(run(call(app, "memory", set("agent", "a", "v"))), NOTED);
+        assert_eq!(asked(app), 0);
+        // the same host asks for a note of the project
+        run(call(app, "memory", set("project", "a", "v")));
+        assert_eq!(asked(app), 1);
+    }
 }

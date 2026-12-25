@@ -1,7 +1,6 @@
 //! The memory of an agent: `<home>/agents/<id>/memory.json`. What the agent notes itself waits for
 //! the user. Until they keep it, it is in no prompt.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -14,13 +13,11 @@ use waja_util::{Error, Result};
 
 use super::files::{self, Agent};
 use crate::chat;
-use crate::tools::{ToolResult, memory};
+use crate::tools::ToolResult;
+use crate::tools::memory::{self, MAX, Notes};
 
-const MAX: usize = 8192;
 const WAITING: usize = 20;
 const FULL: &str = "Memory is full. Forget a note first.";
-
-pub(crate) type Notes = BTreeMap<String, String>;
 
 #[derive(Default)]
 struct Memory {
