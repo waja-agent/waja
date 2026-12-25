@@ -32,6 +32,9 @@ pub(crate) const WITHIN: &str = "within";
 /// What the chat was told that its agent lacks, so that it is told once.
 pub(crate) const TOLD_OF: &str = "agent_told";
 
+/// How what a chat is told of a model or a skill of its agent that is not there goes on.
+pub const NOT_THERE: &str = "of this agent is not there any more.";
+
 /// Says something of the agent of the chat; the body writes it.
 pub const TOLD: Point<String, ()> = Point::new("extensions.agents.told");
 
@@ -167,12 +170,12 @@ async fn tell_lacking(app: &App, agent: &Agent) -> Result<()> {
         && !provider.extras.contains_key(llm::PICKED)
         && llm::discovery::lacks(app, &provider, wanted).await
     {
-        let said = format!("The model {wanted} of this agent is not there any more. The main model answers.");
+        let said = format!("The model {wanted} {NOT_THERE} The main model answers.");
         tell_once(app, &format!("model:{wanted}"), &said)?;
     }
     for name in agent.settings.skills.iter().flatten() {
         if !skills::exists(app, name) {
-            let said = format!("The skill {name} of this agent is not there any more.");
+            let said = format!("The skill {name} {NOT_THERE}");
             tell_once(app, &format!("skill:{name}"), &said)?;
         }
     }

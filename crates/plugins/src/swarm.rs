@@ -204,6 +204,10 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
         .and_then(Value::as_str)
         .filter(|_| !text.trim().is_empty())
         .map(|header| format!("{header}\n{text}"));
+    // the files of the agents are read only for a team
+    if !plan::headed(text) && kept.is_none() {
+        return Ok(());
+    }
     let hands = hands(app);
     let (plan, again) = match plan::parse(text, &hands)? {
         Some(plan) => (plan, false),
@@ -221,7 +225,9 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
         }
     };
     let cwd = app.cwd();
-    let source = match plan.tree {
+    // what a leader may only read, its workers may not change: no copies, and nothing to land
+    let tree = if agents::reads_only(app)? { "shared" } else { plan.tree };
+    let source = match tree {
         "shared" => None,
         tree => match Source::open(&cwd, app.home(), app.started_env()).await {
             // outside Git a single worker at a time has nobody to be kept apart from
@@ -245,7 +251,7 @@ async fn prepare(app: &App, text: &str) -> Result<()> {
             Err(_) => None,
         },
     };
-    let agents = if source.is_none() && plan.tree == "auto" {
+    let agents = if source.is_none() && tree == "auto" {
         1
     } else {
         plan.agents
@@ -948,6 +954,11 @@ impl Team {
                 }
                 FromWaja::Done {} => return Err(Error::Runtime("Worker returned no answer".into())),
                 FromWaja::Error { text } | FromWaja::Bad { text, .. } => return Err(Error::Runtime(text)),
+                // what a worker lacks, the user hears in the chat they read, once
+                FromWaja::Note { text } if text.contains(agents::NOT_THERE) => {
+                    let key = format!("note:{}:{text}", work.hand.id);
+                    agents::tell_once(app, &key, &format!("{}: {text}", work.hand.name))?;
+                }
                 _ => {}
             }
         }

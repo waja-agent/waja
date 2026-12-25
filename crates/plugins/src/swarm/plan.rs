@@ -29,21 +29,40 @@ pub struct Plan<'a> {
     pub tree: &'a str,
 }
 
+/// What a header says of a member that is not there.
+enum Missing<'a> {
+    /// It is an error.
+    Refused,
+    /// The team goes on without it, and its id is put here.
+    Left(&'a mut Vec<String>),
+    /// It keeps its place, called as it was written, to read back what a team did.
+    Written,
+}
+
+/// Whether the message begins with the header of a team.
+pub fn headed(text: &str) -> bool {
+    text.starts_with("@ทีม ") || text.starts_with("@team ")
+}
+
 /// The team that the user asks for in this message, if it does. Each of its members has to be there.
 pub fn parse<'a>(text: &'a str, hands: &[Hand]) -> Result<Option<Plan<'a>>> {
-    read(text, hands, None)
+    read(text, hands, Missing::Refused)
+}
+
+/// The team of a message as it went out, each member in its place.
+pub fn past<'a>(text: &'a str, hands: &[Hand]) -> Option<Plan<'a>> {
+    read(text, hands, Missing::Written).ok().flatten()
 }
 
 /// The team that a chat kept, whose header is put in front of the message: without those of its members
 /// that are not there any more, and their ids.
 pub fn kept<'a>(text: &'a str, hands: &[Hand]) -> (Result<Option<Plan<'a>>>, Vec<String>) {
     let mut gone = vec![];
-    let plan = read(text, hands, Some(&mut gone));
+    let plan = read(text, hands, Missing::Left(&mut gone));
     (plan, gone)
 }
 
-/// A member that is not there is an error, unless `gone` takes it.
-fn read<'a>(text: &'a str, hands: &[Hand], mut gone: Option<&mut Vec<String>>) -> Result<Option<Plan<'a>>> {
+fn read<'a>(text: &'a str, hands: &[Hand], mut missing: Missing<'_>) -> Result<Option<Plan<'a>>> {
     let english = text.starts_with("@team ");
     let Some(header) = text.strip_prefix("@ทีม ").or_else(|| text.strip_prefix("@team ")) else {
         return Ok(None);
@@ -78,27 +97,45 @@ fn read<'a>(text: &'a str, hands: &[Hand], mut gone: Option<&mut Vec<String>>) -
         } else {
             let named = NAMES.iter().position(|name| *name == word);
             let id = named.map_or_else(|| word.to_ascii_lowercase(), |n| BUILTIN[n].into());
-            let Some(hand) = hands.iter().find(|hand| hand.id == id) else {
-                if let Some(gone) = gone.as_deref_mut() {
-                    if !gone.contains(&id) {
-                        gone.push(id);
+            let hand = match hands.iter().find(|hand| hand.id == id) {
+                Some(hand) => hand.clone(),
+                None => match &mut missing {
+                    Missing::Refused => {
+                        return Err(Error::Runtime(if english {
+                            format!("Unknown team member {word}")
+                        } else {
+                            format!("ไม่พบสมาชิก {word}")
+                        }));
                     }
-                    continue;
-                }
-                return Err(Error::Runtime(if english {
-                    format!("Unknown team member {word}")
-                } else {
-                    format!("ไม่พบสมาชิก {word}")
-                }));
+                    Missing::Left(gone) => {
+                        if !gone.contains(&id) {
+                            gone.push(id);
+                        }
+                        continue;
+                    }
+                    Missing::Written => Hand {
+                        id,
+                        name: word.into(),
+                        job: String::new(),
+                        model: Default::default(),
+                    },
+                },
             };
-            if !roles.contains(hand) {
-                roles.push(hand.clone());
+            if !roles.iter().any(|other: &Hand| other.id == hand.id) {
+                roles.push(hand);
             }
         }
     }
     // one that is gone counts too: the lead does not come in for it
-    if roles.len() + gone.map_or(0, |gone| gone.len()) > 1 {
+    let left = match &missing {
+        Missing::Left(gone) => gone.len(),
+        _ => 0,
+    };
+    if roles.len() + left > 1 {
         roles.retain(|hand| hand.id != "lead");
+        if let Missing::Left(gone) = &mut missing {
+            gone.retain(|id| id != "lead");
+        }
     }
     if roles.is_empty() || task.trim().is_empty() {
         return Err(Error::Runtime(if english {
@@ -261,6 +298,9 @@ mod tests {
         assert_eq!(read("helper"), told("", "helper"));
         assert_eq!(read("lead"), told("หัวหน้าทีม", ""));
         assert_eq!(read("lead helper"), told("", "helper"));
+        // the lead is no member of a team of several, so nobody misses it there
+        let (_, gone) = kept("@ทีม อัตโนมัติ หัวหน้าทีม analyst\ntest", &six()[..1]);
+        assert!(gone.is_empty(), "{gone:?}");
         // an old name is told as the agent that it stands for
         let (_, gone) = kept("@ทีม อัตโนมัติ นักวิจัย\ntest", &six()[..4]);
         assert_eq!(gone, ["researcher"]);

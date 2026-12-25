@@ -217,11 +217,11 @@ impl Teams {
 }
 
 /// The members of a chat from before teams were kept, as far as the reports to their leader tell.
-fn told(output: &str, job: impl Fn(usize) -> Option<(String, String)>) -> Vec<Member> {
+fn told(output: &str, job: impl Fn(usize) -> Option<(String, Option<String>, String)>) -> Vec<Member> {
     let output: Value = serde_json::from_str(output).unwrap_or_default();
     let reports = output["reports"].as_array().into_iter().flatten().enumerate();
     let member = |(n, report): (usize, &Value)| {
-        let (role, task) = job(n)?;
+        let (role, agent, task) = job(n)?;
         let did = |phase: &str| Did {
             phase: phase.into(),
             tool: None,
@@ -240,7 +240,7 @@ fn told(output: &str, job: impl Fn(usize) -> Option<(String, String)>) -> Vec<Me
             parent: None,
             depth: 1,
             role,
-            agent: None,
+            agent,
             task,
             state: match report["ok"].as_bool() {
                 Some(true) => StepState::Ok,
@@ -263,13 +263,13 @@ fn called(function: &Value, output: &str) -> Vec<Member> {
     let args: Value = serde_json::from_str(args).unwrap_or_default();
     told(output, |n| {
         let job = args.get("tasks").map_or(&args, |tasks| &tasks[n]);
-        Some((job["agent"].as_str()?.into(), job["task"].as_str()?.into()))
+        Some((job["agent"].as_str()?.into(), None, job["task"].as_str()?.into()))
     })
 }
 
 /// The members that went out with this message of the user.
 fn with_message(message: &Settings, hands: &[Hand]) -> Vec<Member> {
-    let Some(Ok(Some(plan))) = said(message).map(|text| plan::parse(text, hands)) else {
+    let Some(plan) = said(message).and_then(|text| plan::past(text, hands)) else {
         return vec![];
     };
     let parts = message["content"].as_array().into_iter().flatten();
@@ -278,6 +278,9 @@ fn with_message(message: &Settings, hands: &[Hand]) -> Vec<Member> {
         .find(|text| text.starts_with(LEADS))
         .and_then(|text| text.lines().last());
     told(reports.unwrap_or_default(), |n| {
-        Some((plan.roles.get(n)?.name.clone(), plan.task.into()))
+        let role = plan.roles.get(n)?;
+        // one that is not there keeps what the header says of it, and no id
+        let there = hands.iter().any(|hand| hand.id == role.id);
+        Some((role.name.clone(), there.then(|| role.id.clone()), plan.task.into()))
     })
 }

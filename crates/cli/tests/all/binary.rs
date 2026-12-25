@@ -4223,3 +4223,86 @@ fn a_leader_from_before_agents_is_asked_for_its_members_by_their_names() {
     );
     assert_eq!(last_message(&requests[1]), "it is done");
 }
+
+#[test]
+fn the_user_hears_once_what_a_worker_lacks() {
+    let machine = Machine::new();
+    let helper = serde_json::json!({"v":1,"name":"Helper","skills":["nothing"]});
+    agent(&machine, "helper", helper);
+    let job = r#"{"agent":"Helper","task":"look"}"#;
+    let delegate = waja_ai_replay::chat_tool_calls(&[("d", "delegate", job)]).body;
+    let mut script = vec![];
+    for report in ["one", "two"] {
+        script.push(delegate.clone());
+        script.extend([report, "PASS"].map(|text| waja_ai_replay::chat_text(text).body));
+    }
+    let (url, _requests) = scripted(script);
+    let header = "อัตโนมัติ helper agents=1 depth=3 budget=4 worktree=shared";
+    let mut front = team_with(&machine, &url, &["approve=all"], header, serde_json::json!({}));
+    assert_eq!(
+        notes(&mut front),
+        ["Helper: The skill nothing of this agent is not there any more."]
+    );
+    assert_eq!(front.close().0, Some(0));
+    assert_eq!(workers(&machine).len(), 2);
+}
+
+#[test]
+fn a_leader_that_only_reads_makes_no_copies_and_is_not_told_to_land() {
+    let machine = Machine::new();
+    agent(
+        &machine,
+        "reads",
+        serde_json::json!({"v":1,"name":"Reader","files":"read"}),
+    );
+    let project = project(&machine, false);
+    let (url, requests) = scripted(vec![]);
+    configure(&machine, &url);
+    let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "agent=reads", "approve=all"]));
+    command
+        .current_dir(&project)
+        .env("CUSTOM_API_KEY", "test")
+        .stdin(Stdio::piped());
+    let mut front = Front::spawn(command);
+    session_id(front.next());
+    let text = "@ทีม อัตโนมัติ นักพัฒนา agents=2 depth=3 budget=4 worktree=required\nตรวจโปรเจกต์";
+    front.send(&serde_json::json!({"message":{"id":1,"text":text}}).to_string());
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    let request = requests.try_recv().unwrap();
+    let tools = offered(&request);
+    assert!(tools.contains(&"delegate") && !tools.contains(&"land"), "{tools:?}");
+    // all that the turn told the leader of its team
+    let told = request["messages"].to_string();
+    assert!(told.contains("Workers share the source directory"), "{told}");
+    assert!(!told.contains("Delegate file changes"), "{told}");
+}
+
+#[test]
+fn an_old_team_is_told_with_the_ids_of_those_who_are_there() {
+    let machine = Machine::new();
+    agent(&machine, "helper", serde_json::json!({"v":1,"name":"Helper"}));
+    let replies = ["first", "PASS", "second", "PASS", "both"].map(|text| waja_ai_replay::chat_text(text).body);
+    let (url, _requests) = scripted(replies.into());
+    let header = "พร้อมกัน helper นักวิจัย agents=1 depth=3 budget=4 worktree=shared";
+    let mut front = team_front(&machine, &url, header);
+    assert_eq!(ends(&mut front), None);
+    assert_eq!(front.close().0, Some(0));
+    let chat = leader_chat(&machine);
+    // as of a chat from before teams were kept
+    std::fs::remove_file(chat.join("teams.jsonl")).unwrap();
+    let who = |chat: &Path| {
+        let items = told_again(&machine, chat);
+        let members = teams(&items)[0].iter();
+        members
+            .map(|member| (member.agent.clone(), member.role.clone(), member.output.clone()))
+            .collect::<Vec<_>>()
+    };
+    let one = |agent: Option<&str>, role: &str, output: &str| (agent.map(str::to_owned), role.into(), output.into());
+    let researcher = one(Some("researcher"), "นักวิจัย", "second");
+    assert_eq!(who(&chat), [one(Some("helper"), "Helper", "first"), researcher.clone()]);
+    for deleted in [false, true] {
+        lose(&machine, "helper", deleted);
+        assert_eq!(who(&chat), [one(None, "helper", "first"), researcher.clone()]);
+    }
+}
