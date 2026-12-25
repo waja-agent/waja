@@ -381,3 +381,18 @@ fn an_agent_of_waja_cannot_be_deleted_but_hidden() {
     assert_eq!(left, ["hidden.json"]);
     assert!(matches!(files::remove(&t.app, &made.id), Err(Error::Lookup(_))));
 }
+
+#[test]
+fn a_reset_is_refused_when_its_name_was_taken() {
+    let t = home();
+    let shipped = files::load(&t.app, "reviewer").unwrap();
+    let renamed = files::save(&t.app, Some("reviewer"), &form("Critic", "Mine.", Some(&shipped.hash))).unwrap();
+    files::save(&t.app, None, &form(&shipped.settings.name, "", None)).unwrap();
+
+    assert_eq!(
+        refused(files::reset(&t.app, "reviewer")),
+        "name: another agent has this name"
+    );
+    let after = files::load(&t.app, "reviewer").unwrap();
+    assert_eq!((after.origin, after.hash), (Origin::Edited, renamed.hash));
+}

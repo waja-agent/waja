@@ -137,6 +137,13 @@ fn check_root(app: &App) -> Result<()> {
     Ok(())
 }
 
+/// A file of an agent of Waja as it is in the program.
+fn shipped(id: &str, file: &str) -> Option<Vec<u8>> {
+    let path = format!("agents/{id}/{file}");
+    let found = assets::FILES.iter().find(|(asset, _)| *asset == path);
+    found.map(|(_, text)| text.as_bytes().to_vec())
+}
+
 fn raw(app: &App, id: &str) -> Result<Raw> {
     let folder = folder(app, id)?;
     check_root(app)?;
@@ -160,13 +167,8 @@ fn raw(app: &App, id: &str) -> Result<Raw> {
         } else {
             Origin::Builtin
         };
-        let shipped = |file: &str| {
-            let path = format!("agents/{id}/{file}");
-            let found = assets::FILES.iter().find(|(asset, _)| *asset == path);
-            found.map(|(_, text)| text.as_bytes().to_vec())
-        };
-        settings = settings.or_else(|| shipped(SETTINGS));
-        instructions = instructions.or_else(|| shipped(INSTRUCTIONS));
+        settings = settings.or_else(|| shipped(id, SETTINGS));
+        instructions = instructions.or_else(|| shipped(id, INSTRUCTIONS));
     }
     Ok(Raw {
         settings,
@@ -291,6 +293,18 @@ fn fresh(app: &App) -> Result<String> {
     }
 }
 
+/// Refuses a name that an agent other than `id` has, in any case of its letters.
+fn free(app: &App, id: &str, name: &str) -> Result<()> {
+    let name = name.to_lowercase();
+    let taken = |(other, agent): &(String, Result<Agent>)| {
+        other != id && agent.as_ref().is_ok_and(|a| a.settings.name.to_lowercase() == name)
+    };
+    if all(app).iter().any(taken) {
+        return Err(broken("name: another agent has this name"));
+    }
+    Ok(())
+}
+
 /// Writes a form: a new agent without `id`, else a change of the one that was read as `save.hash`.
 pub fn save(app: &App, id: Option<&str>, save: &AgentSave) -> Result<Agent> {
     // the fields are public: a value made by hand may be past the limits
@@ -317,13 +331,7 @@ pub fn save(app: &App, id: Option<&str>, save: &AgentSave) -> Result<Agent> {
             fresh(app)?
         }
     };
-    let name = settings.name.to_lowercase();
-    let taken = |(other, agent): &(String, Result<Agent>)| {
-        *other != id && agent.as_ref().is_ok_and(|a| a.settings.name.to_lowercase() == name)
-    };
-    if all(app).iter().any(taken) {
-        return Err(broken("name: another agent has this name"));
-    }
+    free(app, &id, &settings.name)?;
     let folder = folder(app, &id)?;
     private(&root(app))?;
     private(&folder)?;
@@ -344,6 +352,11 @@ pub fn reset(app: &App, id: &str) -> Result<()> {
         // the files behind it are not ours to delete
         return Err(broken("the folder is a symlink"));
     }
+    // the name it gets back may be another's by now
+    let text = shipped(id, SETTINGS).unwrap_or_default();
+    let settings =
+        AgentSettings::checked(&serde_json::from_slice(&text)?).map_err(|wrong| broken(wrong.to_string()))?;
+    free(app, id, &settings.name)?;
     for file in [SETTINGS, INSTRUCTIONS] {
         let path = folder.join(file);
         if there(&path)?.is_some() {
