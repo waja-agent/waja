@@ -646,7 +646,11 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
                 // no turn was told of, so the front end would wait for these messages for ever
                 Err(error) if state.began.get() == before && !matches!(error, Error::Exit(_)) => {
                     next_request(app);
-                    tell(app, || FromWaja::Turn { why: Why::Queue });
+                    tell(app, || FromWaja::Turn {
+                        why: Why::Queue,
+                        at: None,
+                        text: None,
+                    });
                     tell(app, || FromWaja::Error {
                         text: error.to_string(),
                     });
@@ -683,7 +687,11 @@ fn began(app: &App) {
         queued_at_start: state.queue.borrow().len(),
     });
     next_request(app);
-    tell(app, || FromWaja::Turn { why: start.why });
+    tell(app, || FromWaja::Turn {
+        why: start.why,
+        at: None,
+        text: None,
+    });
     let app = app.rc();
     tokio::task::spawn_local(async move {
         turn.wait().await;

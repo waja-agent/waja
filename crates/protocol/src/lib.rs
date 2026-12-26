@@ -11,6 +11,7 @@ mod permissions;
 pub use permissions::{Effect as PermissionEffect, PermissionMode, Permissions, ShellRule};
 mod choice;
 mod context;
+pub mod keeper;
 mod query;
 mod sample;
 mod team;
@@ -40,6 +41,10 @@ pub enum FromWaja {
     },
     Turn {
         why: Why,
+        /// How many messages the chat had before it: `query chat <id> until=<at>` gives that past.
+        at: Option<u64>,
+        /// With [`Why::Schedule`]: the message that was sent.
+        text: Option<String>,
     },
     /// A piece of what the model thinks before it answers or calls a tool. It is never part of an
     /// answer. The thought is over when anything else of the turn comes.
@@ -106,6 +111,10 @@ pub enum FromWaja {
     /// Something about the chat that the user should know.
     Note {
         text: String,
+    },
+    /// The answer to [`ToWaja::Due`]: whether the message of a schedule is sent now.
+    Due {
+        sent: bool,
     },
     /// A line that cannot be used, and why.
     Bad {
@@ -279,6 +288,8 @@ pub enum ToWaja {
         id: u64,
         line: String,
     },
+    /// The time of the chat's schedule has come and there is room for it.
+    Due {},
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -422,6 +433,8 @@ pub enum Why {
     Background,
     Continue,
     Compact,
+    /// A message that the chat sends by itself.
+    Schedule,
     Unknown,
 }
 
@@ -512,6 +525,7 @@ const FROM_KINDS: &[&str] = &[
     "reply",
     "bad",
     "note",
+    "due",
 ];
 const TO_KINDS: &[&str] = &[
     "message",
@@ -522,6 +536,7 @@ const TO_KINDS: &[&str] = &[
     "continue",
     "compact",
     "command",
+    "due",
 ];
 
 // ---- reading ----
@@ -605,6 +620,7 @@ fn why(s: &str) -> Why {
         "background" => Why::Background,
         "continue" => Why::Continue,
         "compact" => Why::Compact,
+        "schedule" => Why::Schedule,
         _ => Why::Unknown,
     }
 }
@@ -632,8 +648,11 @@ fn allow(s: &str) -> Allow {
 }
 
 pub fn decode_from(line: &str) -> Result<FromWaja, String> {
-    let message = parse(line)?;
-    let Some((kind, body)) = kind_of(&message, FROM_KINDS) else {
+    from_object(&parse(line)?)
+}
+
+fn from_object(message: &Object) -> Result<FromWaja, String> {
+    let Some((kind, body)) = kind_of(message, FROM_KINDS) else {
         return match message.keys().next() {
             Some(name) => Ok(FromWaja::Unknown(name.clone())),
             None => Err("a message needs a kind".into()),
@@ -664,6 +683,8 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
         }
         "turn" => FromWaja::Turn {
             why: why(word(kind, o, "why")?),
+            at: some_number(kind, o, "at")?,
+            text: some_text(kind, o, "text")?,
         },
         "thinking" => FromWaja::Thinking {
             text: text(kind, o, "text")?,
@@ -762,6 +783,9 @@ pub fn decode_from(line: &str) -> Result<FromWaja, String> {
         "note" => FromWaja::Note {
             text: text(kind, o, "text")?,
         },
+        "due" => FromWaja::Due {
+            sent: query::flag(kind, o, "sent")?,
+        },
         "bad" => FromWaja::Bad {
             id: some_number(kind, o, "id")?,
             text: text(kind, o, "text")?,
@@ -791,8 +815,11 @@ fn hints(o: &Object) -> Result<Vec<Hint>, String> {
 }
 
 pub fn decode_to(line: &str) -> Result<ToWaja, String> {
-    let message = parse(line)?;
-    let Some((kind, body)) = kind_of(&message, TO_KINDS) else {
+    to_object(&parse(line)?)
+}
+
+fn to_object(message: &Object) -> Result<ToWaja, String> {
+    let Some((kind, body)) = kind_of(message, TO_KINDS) else {
         return Err(match message.keys().next() {
             Some(name) => format!("unknown kind {name}"),
             None => "a message needs a kind".into(),
@@ -837,6 +864,7 @@ pub fn decode_to(line: &str) -> Result<ToWaja, String> {
             }
         }
         "continue" => ToWaja::Continue {},
+        "due" => ToWaja::Due {},
         "compact" => {
             let compose = Compose::decode(o)?;
             ToWaja::Compact {
@@ -857,15 +885,17 @@ pub fn decode_to(line: &str) -> Result<ToWaja, String> {
 pub fn number_of(line: &str) -> Option<u64> {
     let message = parse(line).ok()?;
     let (kind, body) = kind_of(&message, TO_KINDS)?;
-    number(kind, body.ok()?, "id").ok().filter(|_| kind != "continue")
+    number(kind, body.ok()?, "id")
+        .ok()
+        .filter(|_| !matches!(kind, "continue" | "due"))
 }
 
 // ---- writing ----
 
-fn wrap(kind: &str, body: Object) -> String {
+fn wrap(kind: &str, body: Object) -> Value {
     let mut message = Object::new();
     message.insert(kind.to_string(), Value::Object(body));
-    Value::Object(message).to_string()
+    Value::Object(message)
 }
 
 fn put(o: &mut Object, name: &str, value: impl Into<Value>) {
@@ -885,6 +915,7 @@ fn why_word(w: Why) -> &'static str {
         Why::Background => "background",
         Why::Continue => "continue",
         Why::Compact => "compact",
+        Why::Schedule => "schedule",
         Why::Unknown => "unknown",
     }
 }
@@ -913,6 +944,10 @@ fn allow_word(a: Allow) -> &'static str {
 
 /// One line, no line feed.
 pub fn encode_from(message: &FromWaja) -> String {
+    from_value(message).to_string()
+}
+
+fn from_value(message: &FromWaja) -> Value {
     let mut o = Object::new();
     let kind = match message {
         FromWaja::Session {
@@ -927,8 +962,10 @@ pub fn encode_from(message: &FromWaja) -> String {
             put_some(&mut o, "agent", agent);
             "session"
         }
-        FromWaja::Turn { why } => {
+        FromWaja::Turn { why, at, text } => {
             put(&mut o, "why", why_word(*why));
+            put_some(&mut o, "at", at);
+            put_some(&mut o, "text", text);
             "turn"
         }
         FromWaja::Thinking { text } => {
@@ -1043,6 +1080,10 @@ pub fn encode_from(message: &FromWaja) -> String {
             put(&mut o, "text", text.as_str());
             "note"
         }
+        FromWaja::Due { sent } => {
+            put(&mut o, "sent", *sent);
+            "due"
+        }
         FromWaja::Bad { id, text } => {
             put_some(&mut o, "id", id);
             put(&mut o, "text", text.as_str());
@@ -1070,6 +1111,10 @@ fn encode_model(o: &mut Object, inference: &Inference, context_window: Option<u6
 
 /// One line, no line feed. Empty `hints` are not written.
 pub fn encode_to(message: &ToWaja) -> String {
+    to_value(message).to_string()
+}
+
+fn to_value(message: &ToWaja) -> Value {
     let mut o = Object::new();
     let kind = match message {
         ToWaja::Message {
@@ -1137,6 +1182,7 @@ pub fn encode_to(message: &ToWaja) -> String {
             "turn_access"
         }
         ToWaja::Continue {} => "continue",
+        ToWaja::Due {} => "due",
         ToWaja::Compact {
             inference,
             context_window,

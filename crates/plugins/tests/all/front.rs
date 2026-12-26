@@ -301,7 +301,11 @@ fn at(sent: &[FromWaja], wanted: &FromWaja) -> usize {
 }
 
 fn turn(why: Why) -> FromWaja {
-    FromWaja::Turn { why }
+    FromWaja::Turn {
+        why,
+        at: None,
+        text: None,
+    }
 }
 
 fn error(text: &str) -> FromWaja {

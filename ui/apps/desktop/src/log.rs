@@ -83,6 +83,7 @@ fn incoming(what: &Incoming) -> Option<&'static str> {
         FromWaja::Bad { .. } => "incoming bad",
         FromWaja::Agent(_) => "incoming agent",
         FromWaja::Note { .. } => "incoming note",
+        FromWaja::Due { .. } => "incoming due",
         FromWaja::Unknown(_) => "incoming unknown",
     })
 }

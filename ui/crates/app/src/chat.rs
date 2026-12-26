@@ -957,7 +957,7 @@ impl Chat {
                 self.id = Some(id);
                 return new;
             }
-            FromWaja::Turn { why } => self.begin(why, way),
+            FromWaja::Turn { why, .. } => self.begin(why, way),
             FromWaja::Thinking { text } => {
                 self.model_has_it();
                 self.items.think(&text, way.now);
@@ -1105,7 +1105,7 @@ impl Chat {
                 Some(note) => *note = format!("{note}\n{text}"),
                 None => self.note = Some(text),
             },
-            FromWaja::Unknown(_) => {}
+            FromWaja::Due { .. } | FromWaja::Unknown(_) => {} // the keeper asks and hears that
         }
         false
     }

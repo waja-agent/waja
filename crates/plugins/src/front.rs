@@ -293,6 +293,10 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             }
             turns::start(app, Why::Continue, None).await
         }
+        ToWaja::Due {} => {
+            tell(app, || FromWaja::Due { sent: false });
+            Ok(())
+        }
         ToWaja::BrowserResult { id, ok, text } => {
             crate::browser::reply(app, id, ok, text);
             Ok(())

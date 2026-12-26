@@ -159,7 +159,8 @@ impl Run {
         let message = match message {
             ToWaja::Message { id, .. } => Some(*id),
             ToWaja::Continue {} | ToWaja::Compact { .. } => None,
-            ToWaja::BrowserResult { .. }
+            ToWaja::Due {}
+            | ToWaja::BrowserResult { .. }
             | ToWaja::Choose { .. }
             | ToWaja::Command { .. }
             | ToWaja::Answer { .. }
@@ -367,7 +368,7 @@ impl Program {
                 }
                 None
             }
-            Why::Background | Why::Unknown => None,
+            Why::Background | Why::Schedule | Why::Unknown => None,
         }
     }
 

@@ -1,0 +1,17 @@
+{"status":{}}
+{"stop_all":{}}
+{"hello":{"version":"0.9.0","nonce":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"}}
+{"proof":{"mac":"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"}}
+{"list":{}}
+{"open":{"number":1,"cwd":"/work","every":false,"permissions":{"defaultMode":"default","permissions":{}}}}
+{"open":{"number":2,"chat":"k3j9x0a1bc","agent":"x1y2z3","cwd":"/work/app","every":true,"permissions":{"defaultMode":"acceptEdits","permissions":{"disableBypassPermissionsMode":"disable","additionalDirectories":["/data"],"rules":[{"action":"shell","resource":"git push *","effect":"ask"}],"allow":["Bash(make check)"]}}}}
+{"attach":{"number":3,"key":7,"at":12}}
+{"attach":{"number":4,"key":8}}
+{"chat":{"number":3,"line":{"answer":{"id":4,"allow":"once"}}}}
+{"chat":{"number":3,"line":{"message":{"id":5,"text":"ทำต่อเลย"}}}}
+{"close":{"number":4}}
+{"settings":{"minutes":60,"tokens":1000000,"awake":true}}
+{"settings":{"awake":false}}
+{"schedules":{}}
+{"detach":{}}
+{"end":{}}

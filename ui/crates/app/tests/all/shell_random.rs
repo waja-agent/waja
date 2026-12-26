@@ -318,6 +318,7 @@ impl World {
                             updated: 1,
                             open: held(self, id),
                             agent: None,
+                            holder: None,
                         };
                         Query::Chats(self.saved.keys().map(item).collect())
                     }
@@ -740,6 +741,7 @@ impl World {
                         program.begin(Why::Continue);
                     }
                 }
+                ToWaja::Due {} => panic!("only the keeper says that"),
                 ToWaja::Compact { .. } => panic!("no manual compaction in this model"),
                 ToWaja::BrowserResult { .. } => panic!("no browser in this model"),
                 ToWaja::Choose { .. } => panic!("no choices in this model"),
@@ -802,7 +804,11 @@ impl Program {
 
     fn begin(&mut self, why: Why) {
         self.turn = Some(Turn::default());
-        self.out.push_back(FromWaja::Turn { why });
+        self.out.push_back(FromWaja::Turn {
+            why,
+            at: None,
+            text: None,
+        });
     }
 
     /// The turn takes the next message of those that join it.

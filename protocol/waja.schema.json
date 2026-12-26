@@ -131,7 +131,8 @@
         "endX":{"type":"integer"}, "endY":{"type":"integer"}
       }
     },
-    "why": { "type": "string", "enum": ["message", "queue", "background", "continue", "compact"] },
+    "why": { "type": "string", "enum": ["message", "queue", "background", "continue", "compact", "schedule"] },
+    "ceiling": { "type": "string", "enum": ["time", "tokens"], "description": "What stopped a turn while no app was there: its minutes or its tokens." },
     "plan": {
       "description": "What the model means to do, step by step. Without items there is no plan any more.",
       "type": "object", "required": ["items"],
@@ -209,7 +210,10 @@
             "agent": { "type": "string", "description": "The agent whose chat this is." } } } } },
         { "required": ["turn"], "properties": { "turn": {
           "type": "object", "required": ["why"],
-          "properties": { "why": { "$ref": "#/$defs/why" } } } } },
+          "properties": {
+            "why": { "$ref": "#/$defs/why" },
+            "at": { "type": "integer", "description": "How many messages the chat had before this turn. query chat <id> until=<at> gives the past up to there." },
+            "text": { "type": "string", "description": "With why schedule: the message that was sent." } } } } },
         { "required": ["thinking"], "properties": { "thinking": {
           "description": "A piece of what the model thinks before it answers or calls a tool, where the provider tells it. It is never part of an answer. The thought is over when anything else of the turn comes.",
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
@@ -302,6 +306,9 @@
         { "required": ["note"], "properties": { "note": {
           "description": "Something about the chat that the user should know, such as that the model of its agent is not there.",
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+        { "required": ["due"], "properties": { "due": {
+          "description": "The answer to due: whether the message of a schedule is sent now. A turn with why schedule follows when it is.",
+          "type": "object", "required": ["sent"], "properties": { "sent": { "type": "boolean" } } } } },
         { "required": ["bad"], "properties": { "bad": {
           "description": "A line that waja got and cannot use; text says why. With an id it is the message, answer or command with that id that was refused: the front end's own number, or for an answer that of the question. Without one the line had none that could be read.",
           "type": "object", "required": ["text"],
@@ -349,6 +356,9 @@
           "properties":{"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh"]},"fast":{"type":"boolean"},"context_window":{"type":"integer"}}
         }} },
         { "required": ["continue"], "properties": { "continue": { "type": "object" } } },
+        { "required": ["due"], "properties": { "due": {
+          "description": "From the keeper: the time of the chat's schedule has come and there is room for it. Waja looks at the schedule itself and answers with due.",
+          "type": "object" } } },
         { "required": ["command"], "properties": { "command": {
           "type": "object", "required": ["id", "line"],
           "properties": { "id": { "type": "integer" }, "line": { "type": "string" } } } } }
@@ -439,6 +449,7 @@
               "cwd": { "type": "string" },
               "updated": { "type": "integer" },
               "open": { "type": "boolean" },
+              "holder": { "type": "string", "enum": ["terminal", "keeper"], "description": "Who holds a chat that is open." },
               "agent": { "type": "string", "description": "The agent whose chat it is." } } } } } },
         { "required": ["chat"], "properties": { "chat": {
           "type": "object", "required": ["id", "title", "cwd", "items"],
@@ -511,7 +522,146 @@
               "name": { "type": "string" },
               "title": { "type": "string" },
               "description": { "type": "string" } } } } } },
+        { "required": ["schedules"], "properties": { "schedules": {
+          "description": "The answer to query schedules: every message that a chat sends by itself, the next one first. A chat can have several.",
+          "type": "array", "items": {
+            "type": "object", "required": ["chat", "title", "cwd", "when", "text", "next"],
+            "properties": {
+              "chat": { "type": "string" },
+              "title": { "type": "string" },
+              "agent": { "type": "string", "description": "The agent whose chat it is." },
+              "cwd": { "type": "string" },
+              "when": { "type": "string", "description": "As it was set, such as every 30m." },
+              "text": { "type": "string", "description": "The message that is sent." },
+              "next": { "type": "integer", "description": "Unix seconds of the next time." },
+              "missed": { "type": "object", "description": "The last time that was passed over.", "required": ["at", "why"],
+                "properties": {
+                  "at": { "type": "integer" },
+                  "why": { "type": "string", "description": "terminal: a terminal held the chat. late: more than 12 hours had gone by. Anything else is what waja said." } } },
+              "last": { "type": "object", "description": "The last round that was sent.", "required": ["at", "tokens"],
+                "properties": { "at": { "type": "integer" }, "tokens": { "type": "integer" } } } } } } } },
         { "required": ["ok"], "properties": { "ok": { "type": "object" } } }
+      ]
+    },
+    "keeper_settings": {
+      "type": "object", "required": ["awake"],
+      "properties": {
+        "minutes": { "type": "integer", "description": "The longest a turn may work while no app is there, without the time it waits for an answer. Missing: no ceiling." },
+        "tokens": { "type": "integer", "description": "The most it may use, helpers included, without what the provider had cached. Missing: no ceiling." },
+        "awake": { "type": "boolean", "description": "Whether a computer on mains power stays awake while there is work." } }
+    },
+    "held": {
+      "description": "A chat that the keeper holds. A field that cannot be read is an error, since it says what the chat may do.",
+      "type": "object", "required": ["key", "cwd", "every", "permissions", "working", "waiting", "last_id", "generation"],
+      "properties": {
+        "key": { "type": "integer", "description": "The keeper's own number of the chat, good for as long as it is held." },
+        "chat": { "type": "string", "description": "Its id. Missing until the chat has one." },
+        "agent": { "type": "string" },
+        "cwd": { "type": "string" },
+        "every": { "type": "boolean", "description": "Whether it asks before every step." },
+        "permissions": { "$ref": "#/$defs/permission_settings" },
+        "working": { "type": "boolean" },
+        "waiting": { "type": "integer", "description": "How many questions wait for the user." },
+        "at": { "type": "integer", "description": "The place of the last turn, as the turn told it. Missing before the first one." },
+        "last_id": { "type": "integer", "description": "The highest number an app gave to a line of this chat." },
+        "generation": { "type": "integer", "description": "How many turn and read came before what attach gives. turn_access counts on from here." },
+        "limit": { "$ref": "#/$defs/ceiling" } }
+    },
+    "to_keeper": {
+      "description": "From the app to waja --keeper. Before the proof only status, stop_all, hello and proof are taken.",
+      "type": "object",
+      "minProperties": 1,
+      "oneOf": [
+        { "required": ["status"], "properties": { "status": { "type": "object" } } },
+        { "required": ["stop_all"], "properties": { "stop_all": {
+          "description": "Stop every turn, end every terminal, also one with an owner of its own, and close every chat.",
+          "type": "object" } } },
+        { "required": ["hello"], "properties": { "hello": {
+          "type": "object", "required": ["version", "nonce"],
+          "properties": { "version": { "type": "string" }, "nonce": { "type": "string", "description": "32 random bytes in hex, new for every connection." } } } } },
+        { "required": ["proof"], "properties": { "proof": {
+          "type": "object", "required": ["mac"], "properties": { "mac": { "type": "string" } } } } },
+        { "required": ["list"], "properties": { "list": { "type": "object" } } },
+        { "required": ["open"], "properties": { "open": {
+          "description": "Start waja for a chat. The app chooses the number, which has a meaning in this connection only.",
+          "type": "object", "required": ["number", "cwd", "every", "permissions"],
+          "properties": {
+            "number": { "type": "integer" },
+            "chat": { "type": "string", "description": "A saved chat to go on with." },
+            "agent": { "type": "string" },
+            "cwd": { "type": "string" },
+            "every": { "type": "boolean" },
+            "permissions": { "$ref": "#/$defs/permission_settings" } } } } },
+        { "required": ["attach"], "properties": { "attach": {
+          "description": "Take over a chat that is held. at is the place up to which the app has read the past, as held told it.",
+          "type": "object", "required": ["number", "key"],
+          "properties": { "number": { "type": "integer" }, "key": { "type": "integer" }, "at": { "type": "integer" } } } } },
+        { "required": ["chat"], "properties": { "chat": {
+          "type": "object", "required": ["number", "line"],
+          "properties": { "number": { "type": "integer" }, "line": { "$ref": "#/$defs/to_waja" } } } } },
+        { "required": ["close"], "properties": { "close": {
+          "description": "End the waja of a chat.",
+          "type": "object", "required": ["number"], "properties": { "number": { "type": "integer" } } } } },
+        { "required": ["detach"], "properties": { "detach": { "description": "Hang up. The work goes on.", "type": "object" } } },
+        { "required": ["end"], "properties": { "end": {
+          "description": "Close every chat as when an app quits. A terminal with an owner of its own stays.",
+          "type": "object" } } },
+        { "required": ["settings"], "properties": { "settings": { "$ref": "#/$defs/keeper_settings" } } },
+        { "required": ["schedules"], "properties": { "schedules": {
+          "description": "A schedule was set, taken away, or its chat or agent is gone: look again.",
+          "type": "object" } } }
+      ]
+    },
+    "from_keeper": {
+      "type": "object",
+      "minProperties": 1,
+      "oneOf": [
+        { "required": ["status"], "properties": { "status": {
+          "description": "How many chats work and how many questions wait. Never which.",
+          "type": "object", "required": ["version", "working", "waiting"],
+          "properties": { "version": { "type": "string" }, "working": { "type": "integer" }, "waiting": { "type": "integer" } } } } },
+        { "required": ["hello"], "properties": { "hello": {
+          "type": "object", "required": ["version", "nonce", "mac"],
+          "properties": { "version": { "type": "string" }, "nonce": { "type": "string" }, "mac": { "type": "string" } } } } },
+        { "required": ["refused"], "properties": { "refused": {
+          "description": "The proof does not fit the key. The connection ends.",
+          "type": "object", "required": ["version", "working", "waiting"],
+          "properties": { "version": { "type": "string" }, "working": { "type": "integer" }, "waiting": { "type": "integer" } } } } },
+        { "required": ["welcome"], "properties": { "welcome": {
+          "type": "object", "required": ["version", "chats"],
+          "properties": { "version": { "type": "string" }, "chats": { "type": "array", "items": { "$ref": "#/$defs/held" } } } } } },
+        { "required": ["chats"], "properties": { "chats": {
+          "type": "object", "required": ["chats"],
+          "properties": { "chats": { "type": "array", "items": { "$ref": "#/$defs/held" } } } } } },
+        { "required": ["chat"], "properties": { "chat": {
+          "type": "object", "required": ["number", "line"],
+          "properties": { "number": { "type": "integer" }, "line": { "$ref": "#/$defs/from_waja" } } } } },
+        { "required": ["sent"], "properties": { "sent": {
+          "description": "In what attach gives: a line that an app sent to the chat before.",
+          "type": "object", "required": ["number", "line"],
+          "properties": { "number": { "type": "integer" }, "line": { "$ref": "#/$defs/to_waja" } } } } },
+        { "required": ["caught"], "properties": { "caught": {
+          "description": "What attach gives is over; what follows happens now.",
+          "type": "object", "required": ["number"], "properties": { "number": { "type": "integer" } } } } },
+        { "required": ["moved"], "properties": { "moved": {
+          "description": "The place of attach is not the one of the last turn any more, which is at. Nothing was taken over: read the past again and attach once more.",
+          "type": "object", "required": ["number"],
+          "properties": { "number": { "type": "integer" }, "at": { "type": "integer" } } } } },
+        { "required": ["limit"], "properties": { "limit": {
+          "description": "The turn was stopped because it came to a ceiling.",
+          "type": "object", "required": ["number", "why"],
+          "properties": { "number": { "type": "integer" }, "why": { "$ref": "#/$defs/ceiling" } } } } },
+        { "required": ["gone"], "properties": { "gone": {
+          "description": "The waja of a chat has ended; said is what it said last on stderr.",
+          "type": "object", "required": ["number"],
+          "properties": { "number": { "type": "integer" }, "said": { "type": "string" } } } } },
+        { "required": ["stopped"], "properties": { "stopped": { "description": "The answer to stop_all and to end.", "type": "object" } } },
+        { "required": ["replaced"], "properties": { "replaced": { "description": "Another app has taken the place of this one.", "type": "object" } } },
+        { "required": ["retired"], "properties": { "retired": {
+          "description": "This keeper is of another version than the app and has no work, so it ends; a new one can start.",
+          "type": "object" } } },
+        { "required": ["failed"], "properties": { "failed": {
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } }
       ]
     }
   }

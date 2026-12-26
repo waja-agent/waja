@@ -319,7 +319,7 @@ fn pipe_two_talks_over_real_pipes() {
     let id = session_id(front.next());
     assert_eq!(id.len(), 10);
     front.send(MESSAGE);
-    assert_eq!(front.next(), Some(FromWaja::Turn { why: Why::Message }));
+    assert_eq!(front.next(), Some(turn(Why::Message)));
     assert_eq!(front.next(), Some(FromWaja::Error { text: NO_MODEL.into() }));
     assert_eq!(
         front.child.try_wait().unwrap(),
@@ -416,7 +416,7 @@ fn a_closed_port_is_told_and_can_be_stopped() {
     let mut front = Front::start(&machine, &["--isolated", "pipe", "2"]);
     session_id(front.next());
     front.send(MESSAGE);
-    assert_eq!(front.next(), Some(FromWaja::Turn { why: Why::Message }));
+    assert_eq!(front.next(), Some(turn(Why::Message)));
     match front.next() {
         Some(FromWaja::Waiting { text }) => assert!(
             text.starts_with("custom cannot be reached at http://127.0.0.1:1/v1: "),
@@ -527,7 +527,7 @@ fn stdout_holds_only_the_protocol() {
     while !matches!(said.last(), Some(FromWaja::Error { .. })) {
         said.push(front.next().expect("the turn ends"));
     }
-    assert_eq!(said[0], FromWaja::Turn { why: Why::Message });
+    assert_eq!(said[0], turn(Why::Message));
     let (code, rest, err) = front.close();
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(rest, [], "decode_from took every line of stdout");
@@ -571,7 +571,7 @@ fn team_with_policy(machine: &Machine, url: &str, header: &str, cwd: &Path, poli
     let mut front = Front::spawn(command);
     session_id(front.next());
     front.send(&serde_json::json!({"message":{"id":1,"text":format!("@ทีม {header}\nตรวจโปรเจกต์")}}).to_string());
-    assert_eq!(front.next(), Some(FromWaja::Turn { why: Why::Message }));
+    assert_eq!(front.next(), Some(turn(Why::Message)));
     front
 }
 
@@ -890,6 +890,14 @@ fn goes_on(machine: &Machine, chat: &Path, replies: Vec<String>) -> Vec<serde_js
     resumes(machine, chat, r#"{"continue":{}}"#, Why::Continue, replies)
 }
 
+fn turn(why: Why) -> FromWaja {
+    FromWaja::Turn {
+        why,
+        at: None,
+        text: None,
+    }
+}
+
 fn resumes(machine: &Machine, chat: &Path, line: &str, why: Why, replies: Vec<String>) -> Vec<serde_json::Value> {
     let (url, requests) = scripted(replies);
     configure(machine, &url);
@@ -903,7 +911,7 @@ fn resumes(machine: &Machine, chat: &Path, line: &str, why: Why, replies: Vec<St
     let mut front = Front::spawn(command);
     assert_eq!(session_id(front.next()), id);
     front.send(line);
-    assert_eq!(front.next(), Some(FromWaja::Turn { why }));
+    assert_eq!(front.next(), Some(turn(why)));
     assert_eq!(ends(&mut front), None);
     assert_eq!(front.close().0, Some(0));
     requests.try_iter().collect()
@@ -2805,7 +2813,7 @@ fn manual_compaction_is_an_independent_request_and_keeps_usage_on_resume() {
     assert_eq!(compact_turn(&mut front, 1, &first, 64000), ["chat", "ack"]);
     let request = r#"{"compact":{"model":"m2","context_window":64000}}"#;
     front.send(request);
-    assert!(matches!(front.next(), Some(FromWaja::Turn { why: Why::Compact })));
+    assert!(matches!(front.next(), Some(FromWaja::Turn { why: Why::Compact, .. })));
     assert_eq!(compact_result(&mut front), ["running", "compaction", "completed"]);
     front.send(request);
     assert_eq!(compact_result(&mut front), ["unchanged"]);
@@ -3814,7 +3822,7 @@ fn team_with(machine: &Machine, url: &str, options: &[&str], header: &str, more:
     message["id"] = 1.into();
     message["text"] = format!("@ทีม {header}\nตรวจโปรเจกต์").into();
     front.send(&serde_json::json!({ "message": message }).to_string());
-    assert_eq!(front.next(), Some(FromWaja::Turn { why: Why::Message }));
+    assert_eq!(front.next(), Some(turn(Why::Message)));
     front
 }
 

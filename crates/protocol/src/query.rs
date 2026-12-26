@@ -7,8 +7,8 @@
 use serde_json::{Map, Value};
 
 use crate::{
-    AgentDetail, AgentItem, Member, Object, Piece, PieceText, Plan, Sample, Share, SkillItem, StepState, field, parse,
-    some_text, text,
+    AgentDetail, AgentItem, Member, Object, Piece, PieceText, Plan, Sample, Share, SkillItem, StepState, field, number,
+    parse, put, put_some, some_text, text,
 };
 
 /// One answer of `waja query` or of a command that changes something.
@@ -28,6 +28,8 @@ pub enum Query {
     Agent(Box<AgentDetail>),
     /// The skills that an agent can be given.
     Skills(Vec<SkillItem>),
+    /// What the chats send by themselves, the next one first.
+    Schedules(Vec<ScheduleItem>),
     /// What was asked for is done, and kept.
     Ok {},
     /// A kind this version does not know; its name.
@@ -46,6 +48,39 @@ pub struct ChatItem {
     pub open: bool,
     /// The agent whose chat it is.
     pub agent: Option<String>,
+    /// Who holds it when it is open: `terminal` or `keeper`.
+    pub holder: Option<String>,
+}
+
+/// A message that a chat sends by itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScheduleItem {
+    pub chat: String,
+    pub title: String,
+    pub agent: Option<String>,
+    pub cwd: String,
+    /// `every 30m`, `at 09:00` or `daily 09:00`.
+    pub when: String,
+    pub text: String,
+    /// Unix seconds.
+    pub next: i64,
+    pub missed: Option<Missed>,
+    pub last: Option<LastRound>,
+}
+
+/// The last time that was passed over.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Missed {
+    pub at: i64,
+    /// `terminal`, `late`, or what waja said.
+    pub why: String,
+}
+
+/// The last round that was sent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LastRound {
+    pub at: i64,
+    pub tokens: u64,
 }
 
 /// What a chat said, from its start.
@@ -218,6 +253,7 @@ const KINDS: &[&str] = &[
     "agents",
     "agent",
     "skills",
+    "schedules",
     "ok",
 ];
 const ITEM_KINDS: &[&str] = &["user", "thought", "assistant", "step", "compacted", "team"];
@@ -256,18 +292,77 @@ fn key_state(kind: &str, o: &Object, name: &str) -> Result<KeyState, String> {
     })
 }
 
+fn time(kind: &str, o: &Object, name: &str) -> Result<i64, String> {
+    field(kind, o, name)?
+        .as_i64()
+        .ok_or_else(|| format!("{kind}: field {name} must be an integer"))
+}
+
 fn chat_item(o: &Object) -> Result<ChatItem, String> {
     let kind = "chats";
     Ok(ChatItem {
         id: text(kind, o, "id")?,
         title: text(kind, o, "title")?,
         cwd: text(kind, o, "cwd")?,
-        updated: field(kind, o, "updated")?
-            .as_i64()
-            .ok_or_else(|| "chats: field updated must be an integer".to_string())?,
+        updated: time(kind, o, "updated")?,
         open: flag(kind, o, "open")?,
         agent: some_text(kind, o, "agent")?,
+        holder: some_text(kind, o, "holder")?,
     })
+}
+
+fn schedule_item(o: &Object) -> Result<ScheduleItem, String> {
+    let kind = "schedules";
+    let part = |name: &str| o.get(name).map(|part| object(kind, part)).transpose();
+    Ok(ScheduleItem {
+        chat: text(kind, o, "chat")?,
+        title: text(kind, o, "title")?,
+        agent: some_text(kind, o, "agent")?,
+        cwd: text(kind, o, "cwd")?,
+        when: text(kind, o, "when")?,
+        text: text(kind, o, "text")?,
+        next: time(kind, o, "next")?,
+        missed: match part("missed")? {
+            Some(o) => Some(Missed {
+                at: time(kind, o, "at")?,
+                why: text(kind, o, "why")?,
+            }),
+            None => None,
+        },
+        last: match part("last")? {
+            Some(o) => Some(LastRound {
+                at: time(kind, o, "at")?,
+                tokens: number(kind, o, "tokens")?,
+            }),
+            None => None,
+        },
+    })
+}
+
+fn schedule_value(item: &ScheduleItem) -> Value {
+    let mut o = Object::new();
+    put(&mut o, "chat", item.chat.as_str());
+    put(&mut o, "title", item.title.as_str());
+    put_some(&mut o, "agent", &item.agent);
+    put(&mut o, "cwd", item.cwd.as_str());
+    put(&mut o, "when", item.when.as_str());
+    put(&mut o, "text", item.text.as_str());
+    put(&mut o, "next", item.next);
+    if let Some(missed) = &item.missed {
+        put(
+            &mut o,
+            "missed",
+            row(&[("at", missed.at.into()), ("why", missed.why.as_str().into())]),
+        );
+    }
+    if let Some(last) = &item.last {
+        put(
+            &mut o,
+            "last",
+            row(&[("at", last.at.into()), ("tokens", last.tokens.into())]),
+        );
+    }
+    Value::Object(o)
 }
 
 /// The item of a transcript; `None` for a kind this version does not know.
@@ -411,6 +506,7 @@ pub fn decode_query(line: &str) -> Result<Query, String> {
         "agents" => Query::Agents(list(kind, value, |o| AgentItem::read(kind, o))?),
         "agent" => Query::Agent(Box::new(AgentDetail::read(kind, object(kind, value)?)?)),
         "skills" => Query::Skills(list(kind, value, |o| SkillItem::read(kind, o))?),
+        "schedules" => Query::Schedules(list(kind, value, schedule_item)?),
         "ok" => object(kind, value).map(|_| Query::Ok {})?,
         _ => unreachable!("kind is one of KINDS"),
     })
@@ -522,6 +618,9 @@ pub fn encode_query(answer: &Query) -> String {
                     if let Some(agent) = &c.agent {
                         chat["agent"] = agent.as_str().into();
                     }
+                    if let Some(holder) = &c.holder {
+                        chat["holder"] = holder.as_str().into();
+                    }
                     chat
                 })
                 .collect::<Vec<_>>()
@@ -601,6 +700,7 @@ pub fn encode_query(answer: &Query) -> String {
         Query::Agents(agents) => ("agents", agents.iter().map(AgentItem::value).collect()),
         Query::Agent(detail) => ("agent", detail.value()),
         Query::Skills(skills) => ("skills", skills.iter().map(SkillItem::value).collect()),
+        Query::Schedules(items) => ("schedules", items.iter().map(schedule_value).collect()),
         Query::Ok {} => ("ok", Value::Object(Map::new())),
         Query::Unknown(name) => (name.as_str(), Value::Object(Map::new())),
     };

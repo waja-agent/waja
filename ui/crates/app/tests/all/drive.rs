@@ -191,6 +191,7 @@ fn word(effect: &Effect) -> Option<String> {
             } => format!("turn access {generation} {enabled}"),
             ToWaja::Answer { id, allow } => format!("answer {id} {allow:?}"),
             ToWaja::Continue {} => "continue".into(),
+            ToWaja::Due {} => "due".into(),
             ToWaja::Compact { .. } => "compact".into(),
             ToWaja::Command { line, .. } => format!("command {line}"),
         },
@@ -265,6 +266,7 @@ pub fn item(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
         updated: 1_800_000_000,
         open,
         agent: None,
+        holder: None,
     }
 }
 

@@ -47,6 +47,7 @@ fn kept(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
         updated: 1_800_000_000,
         open,
         agent: None,
+        holder: None,
     }
 }
 

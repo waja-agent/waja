@@ -1,0 +1,546 @@
+//! The messages between the app and the keeper, which owns the chats and goes on when the app is
+//! gone. They have the shape of the messages of waja: one JSON object a line with one key, the kind.
+//! The lines of a chat go inside, with the number that the app gave the chat.
+//!
+//! What says what a chat may do is read whole or not at all. Everywhere else a reader skips the
+//! fields and kinds it does not know.
+
+use serde_json::Value;
+
+use crate::query::flag;
+use crate::{
+    FromWaja, Object, Permissions, ToWaja, field, from_object, from_value, kind_of, number, parse, put, put_some,
+    some_number, some_text, text, to_object, to_value, wrap,
+};
+
+/// What the keeper does while no app is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeeperSettings {
+    /// The longest a turn may work, without the time it waits for an answer. `None` is no ceiling.
+    pub minutes: Option<u64>,
+    /// The most it may use, with its helpers. `None` is no ceiling.
+    pub tokens: Option<u64>,
+    /// Whether a computer on mains power stays awake while there is work.
+    pub awake: bool,
+}
+
+impl Default for KeeperSettings {
+    fn default() -> Self {
+        Self {
+            minutes: Some(60),
+            tokens: Some(1_000_000),
+            awake: true,
+        }
+    }
+}
+
+/// What stopped a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ceiling {
+    Time,
+    Tokens,
+}
+
+/// A chat that the keeper holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    /// The keeper's own number of the chat, good for as long as it is held.
+    pub key: u64,
+    pub chat: Option<String>,
+    pub agent: Option<String>,
+    pub cwd: String,
+    pub every: bool,
+    pub permissions: Permissions,
+    pub working: bool,
+    /// How many questions wait for the user.
+    pub waiting: u64,
+    /// The place of the last turn, `None` before the first one.
+    pub at: Option<u64>,
+    /// The highest number an app gave to a line of this chat.
+    pub last_id: u64,
+    /// How many `turn` and `read` came before what an attach gives; `turn_access` counts on from it.
+    pub generation: u64,
+    pub limit: Option<Ceiling>,
+}
+
+/// A chat that the app wants to be started.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenChat {
+    /// Chosen by the app; it has a meaning in one connection only.
+    pub number: u64,
+    pub chat: Option<String>,
+    pub agent: Option<String>,
+    pub cwd: String,
+    pub every: bool,
+    pub permissions: Permissions,
+}
+
+/// From the app. Before the proof only `status`, `stop_all`, `hello` and `proof` are taken.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToKeeper {
+    Status {},
+    StopAll {},
+    Hello {
+        version: String,
+        nonce: String,
+    },
+    Proof {
+        mac: String,
+    },
+    List {},
+    Open(OpenChat),
+    /// Takes over a chat that is held, when `at` is still the place of its last turn.
+    Attach {
+        number: u64,
+        key: u64,
+        at: Option<u64>,
+    },
+    Chat {
+        number: u64,
+        line: ToWaja,
+    },
+    Close {
+        number: u64,
+    },
+    /// Hangs up. The work goes on.
+    Detach {},
+    /// Closes every chat as when an app quits.
+    End {},
+    Settings(KeeperSettings),
+    /// Something about a schedule has changed.
+    Schedules {},
+    /// A kind this version does not know; its name.
+    Unknown(String),
+}
+
+/// From the keeper.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FromKeeper {
+    /// How much there is to do, never what.
+    Status {
+        version: String,
+        working: u64,
+        waiting: u64,
+    },
+    Hello {
+        version: String,
+        nonce: String,
+        mac: String,
+    },
+    /// The proof does not fit the key.
+    Refused {
+        version: String,
+        working: u64,
+        waiting: u64,
+    },
+    Welcome {
+        version: String,
+        chats: Vec<Held>,
+    },
+    Chats(Vec<Held>),
+    Chat {
+        number: u64,
+        line: FromWaja,
+    },
+    /// In what an attach gives: a line that an app sent before.
+    Sent {
+        number: u64,
+        line: ToWaja,
+    },
+    /// What an attach gives is over.
+    Caught {
+        number: u64,
+    },
+    /// Nothing was taken over: the last turn begins at `at` now.
+    Moved {
+        number: u64,
+        at: Option<u64>,
+    },
+    Limit {
+        number: u64,
+        why: Ceiling,
+    },
+    Gone {
+        number: u64,
+        said: Option<String>,
+    },
+    Stopped {},
+    Replaced {},
+    Retired {},
+    Failed {
+        text: String,
+    },
+    /// A kind this version does not know; its name.
+    Unknown(String),
+}
+
+const TO_KINDS: &[&str] = &[
+    "status",
+    "stop_all",
+    "hello",
+    "proof",
+    "list",
+    "open",
+    "attach",
+    "chat",
+    "close",
+    "detach",
+    "end",
+    "settings",
+    "schedules",
+];
+const FROM_KINDS: &[&str] = &[
+    "status", "hello", "refused", "welcome", "chats", "chat", "sent", "caught", "moved", "limit", "gone", "stopped",
+    "replaced", "retired", "failed",
+];
+
+// ---- reading ----
+
+impl Ceiling {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Time => "time",
+            Self::Tokens => "tokens",
+        }
+    }
+
+    fn read(kind: &str, o: &Object, name: &str) -> Result<Option<Self>, String> {
+        Ok(match some_text(kind, o, name)?.as_deref() {
+            None => None,
+            Some("time") => Some(Self::Time),
+            Some("tokens") => Some(Self::Tokens),
+            Some(_) => return Err(format!("{kind}: field {name} must be time or tokens")),
+        })
+    }
+}
+
+/// [`Permissions::read`] takes the freest mode for what is missing and passes over what it does not
+/// know. Between the app and the keeper that would be a chat that may do more than the user chose, so
+/// here what was read has to say all that was written.
+fn permissions(kind: &str, o: &Object) -> Result<Permissions, String> {
+    let written = field(kind, o, "permissions")?;
+    let read = Permissions::read(written);
+    if read.json() != *written {
+        return Err(format!("{kind}: field permissions cannot be read"));
+    }
+    Ok(read)
+}
+
+fn permissions_value(permissions: &Permissions) -> Value {
+    // as waja would read them, so that what contradicts itself is written in one way
+    Permissions::read(&permissions.json()).json()
+}
+
+fn held(kind: &str, value: &Value) -> Result<Held, String> {
+    let o = value
+        .as_object()
+        .ok_or_else(|| format!("{kind}: a chat must be an object"))?;
+    Ok(Held {
+        key: number(kind, o, "key")?,
+        chat: some_text(kind, o, "chat")?,
+        agent: some_text(kind, o, "agent")?,
+        cwd: text(kind, o, "cwd")?,
+        every: flag(kind, o, "every")?,
+        permissions: permissions(kind, o)?,
+        working: flag(kind, o, "working")?,
+        waiting: number(kind, o, "waiting")?,
+        at: some_number(kind, o, "at")?,
+        last_id: number(kind, o, "last_id")?,
+        generation: number(kind, o, "generation")?,
+        limit: Ceiling::read(kind, o, "limit")?,
+    })
+}
+
+fn chats(kind: &str, o: &Object) -> Result<Vec<Held>, String> {
+    let list = field(kind, o, "chats")?
+        .as_array()
+        .ok_or_else(|| format!("{kind}: field chats must be an array"))?;
+    list.iter().map(|chat| held(kind, chat)).collect()
+}
+
+/// The kind of a message and its value, or the name of a kind that is not known.
+enum Said<'a> {
+    Known(&'a str, &'a Object),
+    Unknown(String),
+}
+
+fn said<'a>(message: &'a Object, known: &[&str]) -> Result<Said<'a>, String> {
+    match kind_of(message, known) {
+        Some((kind, body)) => Ok(Said::Known(kind, body?)),
+        None => match message.keys().next() {
+            Some(name) => Ok(Said::Unknown(name.clone())),
+            None => Err("a message needs a kind".into()),
+        },
+    }
+}
+
+/// The line of a chat inside a message.
+fn inside<'a>(kind: &str, o: &'a Object) -> Result<&'a Object, String> {
+    field(kind, o, "line")?
+        .as_object()
+        .ok_or_else(|| format!("{kind}: field line must be an object"))
+}
+
+pub fn decode_to_keeper(line: &str) -> Result<ToKeeper, String> {
+    let message = parse(line)?;
+    let (kind, o) = match said(&message, TO_KINDS)? {
+        Said::Known(kind, o) => (kind, o),
+        Said::Unknown(name) => return Ok(ToKeeper::Unknown(name)),
+    };
+    Ok(match kind {
+        "status" => ToKeeper::Status {},
+        "stop_all" => ToKeeper::StopAll {},
+        "hello" => ToKeeper::Hello {
+            version: text(kind, o, "version")?,
+            nonce: text(kind, o, "nonce")?,
+        },
+        "proof" => ToKeeper::Proof {
+            mac: text(kind, o, "mac")?,
+        },
+        "list" => ToKeeper::List {},
+        "open" => ToKeeper::Open(OpenChat {
+            number: number(kind, o, "number")?,
+            chat: some_text(kind, o, "chat")?,
+            agent: some_text(kind, o, "agent")?,
+            cwd: text(kind, o, "cwd")?,
+            every: flag(kind, o, "every")?,
+            permissions: permissions(kind, o)?,
+        }),
+        "attach" => ToKeeper::Attach {
+            number: number(kind, o, "number")?,
+            key: number(kind, o, "key")?,
+            at: some_number(kind, o, "at")?,
+        },
+        "chat" => ToKeeper::Chat {
+            number: number(kind, o, "number")?,
+            line: to_object(inside(kind, o)?)?,
+        },
+        "close" => ToKeeper::Close {
+            number: number(kind, o, "number")?,
+        },
+        "detach" => ToKeeper::Detach {},
+        "end" => ToKeeper::End {},
+        "settings" => ToKeeper::Settings(KeeperSettings {
+            minutes: some_number(kind, o, "minutes")?,
+            tokens: some_number(kind, o, "tokens")?,
+            awake: flag(kind, o, "awake")?,
+        }),
+        "schedules" => ToKeeper::Schedules {},
+        _ => unreachable!("kind is one of TO_KINDS"),
+    })
+}
+
+pub fn decode_from_keeper(line: &str) -> Result<FromKeeper, String> {
+    let message = parse(line)?;
+    let (kind, o) = match said(&message, FROM_KINDS)? {
+        Said::Known(kind, o) => (kind, o),
+        Said::Unknown(name) => return Ok(FromKeeper::Unknown(name)),
+    };
+    Ok(match kind {
+        "status" => FromKeeper::Status {
+            version: text(kind, o, "version")?,
+            working: number(kind, o, "working")?,
+            waiting: number(kind, o, "waiting")?,
+        },
+        "hello" => FromKeeper::Hello {
+            version: text(kind, o, "version")?,
+            nonce: text(kind, o, "nonce")?,
+            mac: text(kind, o, "mac")?,
+        },
+        "refused" => FromKeeper::Refused {
+            version: text(kind, o, "version")?,
+            working: number(kind, o, "working")?,
+            waiting: number(kind, o, "waiting")?,
+        },
+        "welcome" => FromKeeper::Welcome {
+            version: text(kind, o, "version")?,
+            chats: chats(kind, o)?,
+        },
+        "chats" => FromKeeper::Chats(chats(kind, o)?),
+        "chat" => FromKeeper::Chat {
+            number: number(kind, o, "number")?,
+            line: from_object(inside(kind, o)?)?,
+        },
+        "sent" => FromKeeper::Sent {
+            number: number(kind, o, "number")?,
+            line: to_object(inside(kind, o)?)?,
+        },
+        "caught" => FromKeeper::Caught {
+            number: number(kind, o, "number")?,
+        },
+        "moved" => FromKeeper::Moved {
+            number: number(kind, o, "number")?,
+            at: some_number(kind, o, "at")?,
+        },
+        "limit" => FromKeeper::Limit {
+            number: number(kind, o, "number")?,
+            why: Ceiling::read(kind, o, "why")?.ok_or("limit: missing field why")?,
+        },
+        "gone" => FromKeeper::Gone {
+            number: number(kind, o, "number")?,
+            said: some_text(kind, o, "said")?,
+        },
+        "stopped" => FromKeeper::Stopped {},
+        "replaced" => FromKeeper::Replaced {},
+        "retired" => FromKeeper::Retired {},
+        "failed" => FromKeeper::Failed {
+            text: text(kind, o, "text")?,
+        },
+        _ => unreachable!("kind is one of FROM_KINDS"),
+    })
+}
+
+// ---- writing ----
+
+fn held_value(held: &Held) -> Value {
+    let mut o = Object::new();
+    put(&mut o, "key", held.key);
+    put_some(&mut o, "chat", &held.chat);
+    put_some(&mut o, "agent", &held.agent);
+    put(&mut o, "cwd", held.cwd.as_str());
+    put(&mut o, "every", held.every);
+    put(&mut o, "permissions", permissions_value(&held.permissions));
+    put(&mut o, "working", held.working);
+    put(&mut o, "waiting", held.waiting);
+    put_some(&mut o, "at", &held.at);
+    put(&mut o, "last_id", held.last_id);
+    put(&mut o, "generation", held.generation);
+    put_some(&mut o, "limit", &held.limit.map(Ceiling::name));
+    Value::Object(o)
+}
+
+fn put_status(o: &mut Object, version: &str, working: u64, waiting: u64) {
+    put(o, "version", version);
+    put(o, "working", working);
+    put(o, "waiting", waiting);
+}
+
+/// One line, no line feed.
+pub fn encode_to_keeper(message: &ToKeeper) -> String {
+    let mut o = Object::new();
+    let kind = match message {
+        ToKeeper::Status {} => "status",
+        ToKeeper::StopAll {} => "stop_all",
+        ToKeeper::Hello { version, nonce } => {
+            put(&mut o, "version", version.as_str());
+            put(&mut o, "nonce", nonce.as_str());
+            "hello"
+        }
+        ToKeeper::Proof { mac } => {
+            put(&mut o, "mac", mac.as_str());
+            "proof"
+        }
+        ToKeeper::List {} => "list",
+        ToKeeper::Open(chat) => {
+            put(&mut o, "number", chat.number);
+            put_some(&mut o, "chat", &chat.chat);
+            put_some(&mut o, "agent", &chat.agent);
+            put(&mut o, "cwd", chat.cwd.as_str());
+            put(&mut o, "every", chat.every);
+            put(&mut o, "permissions", permissions_value(&chat.permissions));
+            "open"
+        }
+        ToKeeper::Attach { number, key, at } => {
+            put(&mut o, "number", *number);
+            put(&mut o, "key", *key);
+            put_some(&mut o, "at", at);
+            "attach"
+        }
+        ToKeeper::Chat { number, line } => {
+            put(&mut o, "number", *number);
+            put(&mut o, "line", to_value(line));
+            "chat"
+        }
+        ToKeeper::Close { number } => {
+            put(&mut o, "number", *number);
+            "close"
+        }
+        ToKeeper::Detach {} => "detach",
+        ToKeeper::End {} => "end",
+        ToKeeper::Settings(settings) => {
+            put_some(&mut o, "minutes", &settings.minutes);
+            put_some(&mut o, "tokens", &settings.tokens);
+            put(&mut o, "awake", settings.awake);
+            "settings"
+        }
+        ToKeeper::Schedules {} => "schedules",
+        ToKeeper::Unknown(name) => name.as_str(),
+    };
+    wrap(kind, o).to_string()
+}
+
+/// One line, no line feed.
+pub fn encode_from_keeper(message: &FromKeeper) -> String {
+    let mut o = Object::new();
+    let kind = match message {
+        FromKeeper::Status {
+            version,
+            working,
+            waiting,
+        } => {
+            put_status(&mut o, version, *working, *waiting);
+            "status"
+        }
+        FromKeeper::Hello { version, nonce, mac } => {
+            put(&mut o, "version", version.as_str());
+            put(&mut o, "nonce", nonce.as_str());
+            put(&mut o, "mac", mac.as_str());
+            "hello"
+        }
+        FromKeeper::Refused {
+            version,
+            working,
+            waiting,
+        } => {
+            put_status(&mut o, version, *working, *waiting);
+            "refused"
+        }
+        FromKeeper::Welcome { version, chats } => {
+            put(&mut o, "version", version.as_str());
+            put(&mut o, "chats", chats.iter().map(held_value).collect::<Vec<_>>());
+            "welcome"
+        }
+        FromKeeper::Chats(chats) => {
+            put(&mut o, "chats", chats.iter().map(held_value).collect::<Vec<_>>());
+            "chats"
+        }
+        FromKeeper::Chat { number, line } => {
+            put(&mut o, "number", *number);
+            put(&mut o, "line", from_value(line));
+            "chat"
+        }
+        FromKeeper::Sent { number, line } => {
+            put(&mut o, "number", *number);
+            put(&mut o, "line", to_value(line));
+            "sent"
+        }
+        FromKeeper::Caught { number } => {
+            put(&mut o, "number", *number);
+            "caught"
+        }
+        FromKeeper::Moved { number, at } => {
+            put(&mut o, "number", *number);
+            put_some(&mut o, "at", at);
+            "moved"
+        }
+        FromKeeper::Limit { number, why } => {
+            put(&mut o, "number", *number);
+            put(&mut o, "why", why.name());
+            "limit"
+        }
+        FromKeeper::Gone { number, said } => {
+            put(&mut o, "number", *number);
+            put_some(&mut o, "said", said);
+            "gone"
+        }
+        FromKeeper::Stopped {} => "stopped",
+        FromKeeper::Replaced {} => "replaced",
+        FromKeeper::Retired {} => "retired",
+        FromKeeper::Failed { text } => {
+            put(&mut o, "text", text.as_str());
+            "failed"
+        }
+        FromKeeper::Unknown(name) => name.as_str(),
+    };
+    wrap(kind, o).to_string()
+}

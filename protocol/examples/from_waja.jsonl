@@ -127,3 +127,7 @@
 {"assistant":{"text":"notes.txt"}}
 {"done":{}}
 {"note":{"text":"The model m2 of this agent is not there any more. The main model answers."}}
+{"due":{"sent":true}}
+{"turn":{"why":"schedule","at":34,"text":"สรุปข่าวเช้า"}}
+{"done":{}}
+{"due":{"sent":false}}

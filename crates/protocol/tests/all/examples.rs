@@ -17,7 +17,7 @@ fn turn_access_needs_an_explicit_boolean_and_positive_generation() {
     }
 }
 
-fn lines(file: &str) -> Vec<(String, Value)> {
+pub fn lines(file: &str) -> Vec<(String, Value)> {
     let text = std::fs::read_to_string(protocol_dir().join("examples").join(file)).expect("read examples");
     let out: Vec<_> = text
         .lines()
@@ -28,10 +28,12 @@ fn lines(file: &str) -> Vec<(String, Value)> {
     out
 }
 
-const FILES: [(&str, &str); 3] = [
+const FILES: [(&str, &str); 5] = [
     ("from_waja.jsonl", "from_waja"),
     ("to_waja.jsonl", "to_waja"),
     ("query.jsonl", "query"),
+    ("to_keeper.jsonl", "to_keeper"),
+    ("from_keeper.jsonl", "from_keeper"),
 ];
 
 #[test]
@@ -81,7 +83,7 @@ fn every_enum_value_of_the_schema_has_an_example() {
             strings(&v, &mut shown);
         }
     }
-    for name in ["why", "step_state", "reason", "allow", "key_state"] {
+    for name in ["why", "step_state", "reason", "allow", "key_state", "ceiling"] {
         for option in schema["$defs"][name]["enum"].as_array().unwrap() {
             assert!(
                 shown.contains(option.as_str().unwrap()),
@@ -123,7 +125,11 @@ fn unknown_fields_kinds_and_values_are_passed_over() {
     assert_eq!(decode_from(r#"{"hologram":{},"done":{}}"#), Ok(FromWaja::Done {}));
     assert_eq!(
         decode_from(r#"{"turn":{"why":"dream"}}"#),
-        Ok(FromWaja::Turn { why: Why::Unknown })
+        Ok(FromWaja::Turn {
+            why: Why::Unknown,
+            at: None,
+            text: None
+        })
     );
     assert_eq!(
         decode_from(r#"{"step":{"id":1,"state":"paused"}}"#),

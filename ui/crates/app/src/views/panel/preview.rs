@@ -338,6 +338,7 @@ impl Screen {
         match msg {
             FromWaja::Turn {
                 why: Why::Message | Why::Queue,
+                ..
             }
             | FromWaja::Read { .. } => {
                 self.studio.panes.request = None;
