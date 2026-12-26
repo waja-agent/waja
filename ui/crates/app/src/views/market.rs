@@ -1,15 +1,20 @@
-//! The marketplace: the apps that agents work with, how one is connected, and what is set for its tools.
+//! The marketplace: the apps that agents work with, how one is connected and what is set for its tools, and the
+//! skills that agents are given.
 mod app;
 mod apps;
+mod review;
+mod skills;
+mod write;
 
 pub(super) use app::page as app_page;
-pub(super) use apps::{ROOM, page};
+pub(super) use review::dialog;
+pub(super) use write::{Form, page as skill_page};
 
 use super::{
     agents,
     parts::{self, icons, small},
     setup::{self, bare},
-    studio::View,
+    studio::{View, heading},
     sure::Sure,
     window::Screen,
 };
@@ -20,8 +25,9 @@ use crate::{
     shell::{Action, AppOrder, AppRefusal},
     words,
 };
-use rune::{Color, El, FocusGroupAxis, FocusGroupMove, LiveRegion, SecretInput, TextEdit, Tx, el, row, text};
-use waja_protocol::{AppItem, AppSet, AppState, Asks, Level, SignIn};
+use rune::{Color, El, FocusGroupAxis, FocusGroupMove, LiveRegion, SecretInput, TextEdit, Tx, col, el, row, text};
+use skills::Skills;
+use waja_protocol::{AppItem, AppSet, AppState, Asks, Checked, Level, SignIn};
 
 /// The longest name that the user can give an app, as `waja` has it.
 const TITLE: usize = 80;
@@ -36,9 +42,26 @@ const URL: &str = "app-url";
 /// The button that adds an app at an address of the user.
 const ADD: &str = "add-app";
 
+/// So far beyond its words a row is pressed. The page has this room at both of its sides.
+pub(super) const ROOM: f32 = 8.;
+/// How high a row of a list is.
+const HIGH: f32 = 60.;
+
+/// What the page of the marketplace shows.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Tab {
+    #[default]
+    Apps,
+    Skills,
+}
+
+const TABS: [(&str, Tab); 2] = [("แอป", Tab::Apps), ("ทักษะ", Tab::Skills)];
+
 /// What the user does in the marketplace.
 #[derive(Default)]
 pub(super) struct Market {
+    pub(super) tab: Tab,
+    pub(super) skills: Skills,
     /// The app whose page is shown.
     app: Option<String>,
     /// The key that is typed for that app. It goes when the page does.
@@ -68,6 +91,38 @@ impl Market {
             types_key: true,
             odd_key: Some(words::KEY_ODD),
             ..Market::shows(app)
+        }
+    }
+
+    /// For a picture of the window: the skills, with this in the field.
+    pub(super) fn looks_for(text: &str) -> Market {
+        Market {
+            tab: Tab::Skills,
+            skills: Skills::looks_for(text),
+            ..Default::default()
+        }
+    }
+
+    /// For a picture of the window: the package that was found goes to this agent.
+    pub(super) fn gives_to(mut self, agent: &str) -> Market {
+        self.skills = self.skills.gives_to(agent);
+        self
+    }
+
+    /// For a picture of the window: this file of what was found is read.
+    pub(super) fn reads(mut self, found: &Checked, path: &str) -> Market {
+        if let Some(file) = skills::opened(found, path) {
+            self.skills = self.skills.reads(file);
+        }
+        self
+    }
+
+    /// For a picture of the window: the form of a skill.
+    pub(super) fn writes(form: Form) -> Market {
+        Market {
+            tab: Tab::Skills,
+            skills: Skills::writes(form),
+            ..Default::default()
         }
     }
 
@@ -104,6 +159,7 @@ enum Part {
 pub(super) struct Before {
     refusal: Option<AppRefusal>,
     disconnects: bool,
+    skills: skills::Before,
 }
 
 /// What an app is called, in the language of the user if Waja has it so.
@@ -415,6 +471,7 @@ impl Screen {
                 .and_then(|app| self.shell.app_refusal(app.as_deref()))
                 .cloned(),
             disconnects: app.flatten().is_some_and(|id| self.shell.disconnects_app(&id)),
+            skills: self.before_skills(),
         }
     }
 
@@ -427,6 +484,7 @@ impl Screen {
         if let Some(id) = self.shell.take_connected_app() {
             self.app_is_connected(&id, tx);
         }
+        self.skills_go_on(&before.skills, tx);
         let Some(app) = self.app_in_view() else { return };
         let app = app.as_deref();
         let now = self.shell.app_refusal(app).cloned();
@@ -485,6 +543,118 @@ impl Screen {
 }
 
 // ---- what is drawn in more than one place ----
+
+/// The page of the marketplace. `wide` is the room between its two sides.
+pub(super) fn page(s: &Screen, on: &Ground, wide: f32) -> El {
+    match s.studio.market.tab {
+        Tab::Apps => apps::page(s, on, wide),
+        Tab::Skills => skills::page(s, on, wide.min(900.)),
+    }
+}
+
+/// Above every list: what it is about, and the way to the others.
+fn head(s: &Screen, on: &Ground, says: &str, button: Option<El>, wide: f32) -> El {
+    let tabs = one_of(
+        on,
+        "market-tab",
+        "Marketplace",
+        &TABS,
+        s.studio.market.tab,
+        Screen::chooses_tab,
+    );
+    let words = col()
+        .child(heading(on, "Marketplace"))
+        .child(parts::lines(says.to_owned(), on.mute));
+    if wide >= 520. {
+        let words = words.grow(1.).w(0.);
+        let line = row().w_full().gap(12.).items_center().child(words).child(tabs);
+        return line.children(button);
+    }
+    let below = row()
+        .w_full()
+        .gap(8.)
+        .items_center()
+        .child(tabs)
+        .child(el().grow(1.))
+        .children(button);
+    col().w_full().gap(12.).child(words.w_full()).child(below)
+}
+
+/// A short word on a ground of its colour.
+fn tag(on: &Ground, word: &str, ink: Color) -> El {
+    row()
+        .h(20.)
+        .px(8.)
+        .items_center()
+        .radius(10.)
+        .fill(look::toward(on.paper, ink, 0.14))
+        .child(text(word.to_owned()).font(look::TAG).color(ink))
+}
+
+/// What is drawn of an app or a skill in a list.
+struct Entry {
+    key: String,
+    name: String,
+    /// What a screen reader tells beside the name.
+    heard: String,
+    lead: El,
+    /// Whether it comes with Waja.
+    ours: bool,
+    tag: Option<El>,
+    below: (String, Color),
+    after: Option<El>,
+    button: Option<El>,
+}
+
+/// A row of a list. All of it does the same but the button at its end.
+fn entry(on: &Ground, one: Entry, press: impl Fn(&mut Screen, &mut Tx) + 'static) -> El {
+    let (below, ink) = one.below;
+    let words = col()
+        .grow(1.)
+        .w(0.)
+        .a11y_hidden()
+        .child(
+            row()
+                .w_full()
+                .gap(6.)
+                .items_center()
+                .child(parts::strong(one.name.clone(), on.ink).truncate().shrink().min_w(0.))
+                .children(one.ours.then(|| seal(on)))
+                .children(one.tag),
+        )
+        .child(text(below).font(look::SMALL).color(ink).truncate().w_full());
+    let leads = row()
+        .key(one.key.clone())
+        .role("button")
+        .label(one.name.clone())
+        .description(one.heard)
+        .focusable(true)
+        .tab_always(true)
+        .grow(1.)
+        .w(0.)
+        .h(HIGH)
+        .px(ROOM)
+        .gap(12.)
+        .items_center()
+        .radius(look::radius::ROW)
+        .hover_fill(on.touched(on.paper))
+        .press_fill(on.pressed(on.paper))
+        .on_press(press)
+        .child(one.lead)
+        .child(words)
+        .children(one.after)
+        .children(one.button.is_none().then(|| agents::leads(on)));
+    row()
+        .key(format!("row-{}", one.key))
+        .role("group")
+        .label(one.name)
+        .grow(1.)
+        .w(0.)
+        .gap(12. - ROOM)
+        .items_center()
+        .child(leads)
+        .children(one.button)
+}
 
 /// The colours of the apps of Waja. Others get one of them by their id.
 const TINTS: [(&str, u32); 11] = [

@@ -79,12 +79,23 @@ pub(super) enum Asked {
     DisconnectApp {
         id: String,
     },
+    /// A package that is looked at: there is one at a time.
+    Check,
+    News,
+    AddPackage,
+    SaveSkill,
+    RemoveSkill {
+        name: String,
+    },
 }
 
 impl Asked {
     /// Whether it only asks. Nobody waits for the answer when the app quits.
     fn is_question(&self) -> bool {
-        matches!(self, Asked::Question(_) | Asked::App { .. } | Asked::RefreshApp { .. })
+        matches!(
+            self,
+            Asked::Question(_) | Asked::App { .. } | Asked::RefreshApp { .. } | Asked::Check | Asked::News
+        )
     }
 
     /// The step of the setup that it was called for.
@@ -116,6 +127,9 @@ pub(super) enum Question {
     Skills,
     Schedules,
     Apps,
+    Library,
+    /// The skill that was loaded last.
+    Skill,
 }
 
 /// The commands whose answer is still to come, by their numbers.
@@ -229,6 +243,11 @@ impl Calls {
             .retain(|_, asked| !matches!(asked, Asked::App { id } if id == app));
     }
 
+    /// What is still to come of the package that is looked at is not wanted any more.
+    pub fn forget_check(&mut self) {
+        self.0.retain(|_, asked| !matches!(asked, Asked::Check));
+    }
+
     pub fn deletes(&self, id: &str) -> bool {
         let deletes = |asked: &Asked| matches!(asked, Asked::Delete { chat } if chat == id);
         self.0.values().any(deletes)
@@ -293,6 +312,8 @@ impl Shell {
             Question::Skills => "skills".into(),
             Question::Schedules => "schedules".into(),
             Question::Apps => "apps".into(),
+            Question::Library => "library".into(),
+            Question::Skill => format!("skill {}", self.loaded_skill()),
             Question::Past(slot) => match self.chat(slot).and_then(|chat| chat.id.as_ref()) {
                 Some(id) => match self.chat(slot).and_then(Chat::beginning) {
                     Some(at) => format!("chat {id} until={at}"),
@@ -409,6 +430,11 @@ impl Shell {
             Asked::RefreshApp { id, sets } => self.app_refreshed(id, sets, result, way),
             Asked::SetApp { id, set } => self.app_was_set(id, &set, result, way),
             Asked::DisconnectApp { id } => self.app_disconnected(id, result, way),
+            Asked::Check => self.package_checked(result),
+            Asked::News => self.news_told(result),
+            Asked::AddPackage => self.package_added(result, way),
+            Asked::SaveSkill => self.skill_saved(result, way),
+            Asked::RemoveSkill { name } => self.skill_removed(&name, result, way),
             Asked::Delete { chat } => match result.and_then(|text| done(&text)) {
                 Ok(()) => self.deleted(&chat, way),
                 Err(why) if why.starts_with(&format!("The chat {chat} is deleted, but")) => {
@@ -564,6 +590,8 @@ impl Shell {
             (Question::Providers, Query::Providers(providers)) => self.providers = providers,
             (Question::Schedules, Query::Schedules(all)) => self.learn_schedules(all),
             (Question::Apps, Query::Apps(apps)) => self.learn_apps(apps),
+            (Question::Library, Query::Library(items)) => self.learn_library(items, way),
+            (Question::Skill, Query::Skill(skill)) => self.learn_skill(*skill),
             (Question::Models, Query::Models(models, windows)) => {
                 self.models = Some(models);
                 self.windows = windows;

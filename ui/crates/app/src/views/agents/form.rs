@@ -384,10 +384,21 @@ impl Screen {
         self.studio.form.as_ref().is_some_and(Form::is_changed)
     }
 
+    /// Whether something was typed in a form of an agent or a skill that would be lost.
+    pub(in crate::views) fn has_unsaved(&self) -> bool {
+        self.has_unsaved_agent() || self.has_unsaved_skill()
+    }
+
+    /// Whether it is lost when the window shows something else.
+    pub(in crate::views) fn asks_before_leaving(&self) -> bool {
+        let agent = self.sees_agent_form() && self.has_unsaved_agent();
+        agent || self.sees_skill_form() && self.has_unsaved_skill()
+    }
+
     /// Makes a new agent, or a copy of the one with the id `like`.
     pub fn begin_agent(&mut self, like: Option<&str>, tx: &mut Tx) {
         let like = like.map(str::to_owned);
-        if self.has_unsaved_agent() {
+        if self.has_unsaved_agent() || self.asks_before_leaving() {
             self.sure = Some(Sure::Leave(Go::New { like }));
             return;
         }
@@ -406,6 +417,11 @@ impl Screen {
 
     /// Changes an agent. The keyboard comes to the field `at`, or to the first one.
     pub fn edit_agent(&mut self, id: &str, at: Option<Field>, tx: &mut Tx) {
+        if self.sees_skill_form() && self.has_unsaved_skill() {
+            let id = id.to_owned();
+            self.sure = Some(Sure::Leave(Go::Edit { id, at }));
+            return;
+        }
         if self.has_unsaved_agent() {
             let here = |form: &Form| form.id.as_deref() == Some(id);
             if !self.studio.form.as_ref().is_some_and(here) {
@@ -464,7 +480,7 @@ impl Screen {
 
     /// The window is to be closed. Gives whether the user is asked first.
     pub fn asks_to_close(&mut self) -> bool {
-        let asks = self.sees_agent_form() && self.has_unsaved_agent();
+        let asks = self.asks_before_leaving();
         if asks {
             self.sure = Some(Sure::Leave(Go::Close));
         }
@@ -474,20 +490,31 @@ impl Screen {
     /// The app is to be quit, and with it goes what was typed. Gives whether the user is asked first; the
     /// window shows what it is about.
     pub(in crate::views) fn asks_to_throw_away(&mut self, tx: &mut Tx) -> bool {
-        let asks = self.has_unsaved_agent();
+        let asks = self.has_unsaved();
         if asks {
             let page = Action::Page(crate::shell::Page::Chat);
             self.on(crate::shell::Event::User(page), tx); // it comes to the front, also when it was closed
-            self.studio.page = Some(View::Agents);
+            if !self.asks_before_leaving() {
+                let agent = self.has_unsaved_agent();
+                self.studio.page = Some(if agent { View::Agents } else { View::Market });
+            }
             self.sure = Some(Sure::Leave(Go::Quit));
         }
         asks
     }
 
     /// The user does not want what is in the form, and goes on to where they were going.
-    pub(in crate::views) fn throw_agent_away(&mut self, go: Go, tx: &mut Tx) {
-        let back = self.studio.form.take().and_then(|form| form.back);
+    pub(in crate::views) fn throw_away(&mut self, go: Go, tx: &mut Tx) {
+        // only what is seen: the other form may hold something too
+        let skill = self.sees_skill_form();
+        let back = if skill {
+            self.closes_skill(tx);
+            None
+        } else {
+            self.studio.form.take().and_then(|form| form.back)
+        };
         match go {
+            Go::Out if skill => {}
             Go::Out => self.goes_back(back, tx),
             Go::Visit(view) => self.visit(view, tx),
             Go::Do(action) => {

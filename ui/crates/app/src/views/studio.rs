@@ -107,13 +107,17 @@ impl Studio {
 }
 impl Screen {
     pub(super) fn visit(&mut self, view: View, tx: &mut Tx) {
-        if self.sees_agent_form() && self.has_unsaved_agent() {
+        if self.asks_before_leaving() {
             self.sure = Some(Sure::Leave(agents::Go::Visit(view)));
             return;
         }
         if !self.has_unsaved_agent() {
             self.studio.form = None;
         }
+        if !self.has_unsaved_skill() {
+            self.studio.market.skills.form = None;
+        }
+        self.drops_check(tx);
         if self.shell.page() != Page::Chat {
             self.act(Action::Page(Page::Chat), tx);
         }
@@ -130,6 +134,9 @@ impl Screen {
         }
         if view == View::Market {
             self.act(Action::LoadApps, tx);
+            if self.studio.market.tab == market::Tab::Skills {
+                self.act(Action::LoadLibrary, tx);
+            }
         }
     }
 
@@ -550,6 +557,9 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El 
         View::Agent if let Some(page) = agents::agent(s, on, (wide, pad)) => return page,
         View::Agents | View::Agent => agents::page(s, on, wide),
         View::App if let Some(page) = market::app_page(s, on, (wide, pad)) => return page,
+        View::Market if let Some(form) = &s.studio.market.skills.form => {
+            return market::skill_page(s, on, form, (wide, pad), height);
+        }
         View::Market | View::App => market::page(s, on, wide),
         View::Team => team(s, on, wide),
     };

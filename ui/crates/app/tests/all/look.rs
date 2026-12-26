@@ -484,8 +484,12 @@ fn every_scene_can_be_read_and_pressed() {
             // these are there to show how a text ends that is too long
             // a card in the graph has one line of its task, which the details tell whole
             // and the page of an agent has the first line of its instructions, which the form tells whole
-            let too_long =
-                name.contains("-title") || path.contains("/swarm-node-") || path.contains("/row-Instructions/");
+            // and a skill in the marketplace has one line of what it is for, which its own page tells whole
+            let skill = ["/open-skill-", "/#!look-at-"].iter().any(|key| path.contains(key));
+            let too_long = name.contains("-title")
+                || path.contains("/swarm-node-")
+                || path.contains("/row-Instructions/")
+                || skill && path.ends_with("/#1/#1");
             assert!(!e.text_cut || too_long, "{name}: {path} is cut");
             let [x, y, w, h] = e.rect;
             let inside = x >= 0.0 && y >= 0.0 && x + w <= width + 0.5 && y + h <= height + 0.5;

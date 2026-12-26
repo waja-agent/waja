@@ -253,7 +253,7 @@ fn tr(on: &Ground, en: &'static str, th: &'static str) -> &'static str {
 }
 
 pub(in crate::views) fn appearance(s: &mut Screen, tx: &mut Tx) {
-    if s.sees_agent_form() && s.has_unsaved_agent() {
+    if s.asks_before_leaving() {
         s.sure = Some(Sure::Leave(Go::Appearance));
         return;
     }

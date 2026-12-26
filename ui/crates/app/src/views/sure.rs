@@ -69,7 +69,11 @@ pub enum Sure {
     DisconnectApp {
         id: String,
     },
-    /// To go on without what was typed for an agent, which is lost then.
+    /// That a skill goes.
+    DeleteSkill {
+        name: String,
+    },
+    /// To go on without what was typed for an agent or a skill, which is lost then.
     Leave(Go),
     /// That something takes the place of what was typed for an agent.
     Replace(With),
@@ -98,6 +102,7 @@ impl Sure {
             Sure::DeleteAgent { .. } => &["delete-agent"],
             Sure::ResetAgent { .. } => &["reset-agent"],
             Sure::DisconnectApp { .. } => &["disconnect-app"],
+            Sure::DeleteSkill { .. } => &["delete-skill"],
             Sure::Leave(_) => &["throw-away"],
             Sure::Replace(_) => &["replace-words"],
             Sure::Background(asks) => asks.buttons(tie),
@@ -109,7 +114,8 @@ impl Sure {
         match self {
             Sure::Delete { id } | Sure::ToTerminal { id, .. } => Some(id),
             Sure::Background(_) | Sure::FullAccess(_) | Sure::Leave(_) | Sure::Replace(_) => None,
-            Sure::DeleteAgent { .. } | Sure::ResetAgent { .. } | Sure::DisconnectApp { .. } => None,
+            Sure::DeleteAgent { .. } | Sure::ResetAgent { .. } => None,
+            Sure::DisconnectApp { .. } | Sure::DeleteSkill { .. } => None,
         }
     }
 }
@@ -141,10 +147,11 @@ impl Screen {
     /// What is asked in a dialog, while there is the chat, the agent or the form that it is about.
     fn asks(&self) -> Option<&Sure> {
         self.sure.as_ref().filter(|sure| match sure {
-            Sure::Leave(_) => self.has_unsaved_agent(), // it may have been saved meanwhile
+            Sure::Leave(_) => self.has_unsaved(), // it may have been saved meanwhile
             Sure::Replace(_) => self.sees_agent_form(),
             Sure::DeleteAgent { id } | Sure::ResetAgent { id } => self.shell.agent(id).is_some(),
             Sure::DisconnectApp { id } => self.shell.app(id).is_some_and(super::market::is_there),
+            Sure::DeleteSkill { .. } => self.sees_skill_form(),
             Sure::Background(asks) => asks.holds(self.shell.tie()),
             _ => sure.chat().is_none_or(|id| self.knows(id)),
         })
@@ -287,7 +294,8 @@ impl Screen {
             Some(Sure::DeleteAgent { id }) => self.does_to_agent(id, AgentOrder::Delete, tx),
             Some(Sure::ResetAgent { id }) => self.does_to_agent(id, AgentOrder::Reset, tx),
             Some(Sure::DisconnectApp { id }) => self.disconnects(id, tx),
-            Some(Sure::Leave(go)) => self.throw_agent_away(go, tx),
+            Some(Sure::DeleteSkill { name }) => self.deletes_skill(name, tx),
+            Some(Sure::Leave(go)) => self.throw_away(go, tx),
             Some(Sure::Replace(with)) => self.replace_words(with, tx),
             Some(Sure::Background(asks)) => self.answers(asks, key, tx),
             None => {}
@@ -488,9 +496,27 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             let title = lang.disconnects_app(&parts::honest(name));
             (title, [Some(lang.text(says)), None], Kind::Danger, lang.text("เลิกเชื่อม"))
         }
+        Sure::DeleteSkill { name } => {
+            let (title, copy, who) = s.skill_goes(name);
+            goes = vec![copy];
+            goes.extend((!who.is_empty()).then(|| lang.app_is_used_by(&who.join(" · "))));
+            (
+                lang.deletes_skill(&title),
+                [None, None],
+                Kind::Danger,
+                lang.text("ลบทักษะ"),
+            )
+        }
         Sure::Leave(_) => (
             lang.text("ทิ้งสิ่งที่แก้ไว้ไหม").into(),
-            [Some(lang.text("สิ่งที่พิมพ์และเลือกไว้ในฟอร์มของเอเจนต์จะหายไป")), None],
+            [
+                Some(lang.text(if s.sees_skill_form() {
+                    "สิ่งที่พิมพ์ไว้ในฟอร์มของทักษะจะหายไป"
+                } else {
+                    "สิ่งที่พิมพ์และเลือกไว้ในฟอร์มของเอเจนต์จะหายไป"
+                })),
+                None,
+            ],
             Kind::Danger,
             lang.text("ทิ้ง"),
         ),

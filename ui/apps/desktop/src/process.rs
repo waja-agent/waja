@@ -30,6 +30,8 @@ const SPEAKS: &str = "waja pipe 2";
 pub(crate) const GRACE: Duration = Duration::from_secs(3);
 /// How long a short command may take: `query models` waits for the provider.
 const CALL: Duration = Duration::from_secs(60);
+/// How long the source of a package may take: a repository is read, and it may be far away.
+const FAR: Duration = Duration::from_secs(120);
 /// How long an app may take to be connected. `waja` itself waits three minutes for the user to sign in.
 const SIGN_IN: Duration = Duration::from_secs(300);
 /// How long to wait before a `waja` that did not start is started again.
@@ -103,8 +105,8 @@ impl Port for Processes {
 
     fn call(&self, call: Call, cwd: &str, done: Done) {
         let work = (call, cwd.to_string(), done);
-        // the server of an app may take its time, and nothing that was set waits for it
-        let back = if matches!(work.0, Call::Query { .. } | Call::RefreshApp { .. }) {
+        // a server may take its time, and nothing that was set waits for it
+        let back = if work.0.only_asks() {
             self.run_beside(work)
         } else {
             self.run_in_turn(work)
@@ -176,7 +178,7 @@ impl Processes {
     }
 
     fn work(&self, (call, cwd, done): Work) {
-        done(self.run(&call, &cwd, CALL));
+        done(self.run(&call, &cwd, if call.goes_far() { FAR } else { CALL }));
     }
 
     /// Runs a command on a thread of its own. Without one, who gets the answer comes back.
@@ -318,6 +320,10 @@ impl Processes {
                 Some(serde_json::json!({"cwd": cwd, "when": when, "text": text}).to_string())
             }
             Call::SetApp { set, .. } => Some(set.value().to_string()),
+            Call::CheckPackage { source } => Some(serde_json::json!({"source": source}).to_string()),
+            Call::CheckUpdate { id } => Some(serde_json::json!({"id": id}).to_string()),
+            Call::AddPackage { add, .. } => Some(add.value().to_string()),
+            Call::SaveSkill { save, .. } => Some(save.value().to_string()),
             _ => None,
         };
         let (args, input): (Vec<&str>, Option<&str>) = match call {
@@ -354,6 +360,16 @@ impl Processes {
             Call::SetApp { id, .. } => (vec!["app", "set", id], json.as_deref()),
             Call::DisconnectApp { id } => (vec!["app", "disconnect", id], None),
             Call::RefreshApp { id } => (vec!["app", "refresh", id], None),
+            Call::CheckPackage { .. } | Call::CheckUpdate { .. } => (vec!["library", "check"], json.as_deref()),
+            Call::News => (vec!["library", "news"], None),
+            Call::AddPackage { number, .. } => (vec!["library", "add", number], json.as_deref()),
+            Call::RemovePackage { id } => (vec!["library", "remove", id], None),
+            Call::SaveSkill { name, .. } => {
+                let mut args = vec!["skill", "save"];
+                args.extend(name.as_deref());
+                (args, json.as_deref())
+            }
+            Call::DeleteSkill { name } => (vec!["skill", "delete", name], None),
         };
         self.run_command(&args, input, cwd, matches!(call, Call::Move { .. }), limit)
     }

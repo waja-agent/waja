@@ -259,6 +259,13 @@ fn called(call: &Call) -> String {
         Call::SetApp { id, .. } => format!("set app {id}"),
         Call::DisconnectApp { id } => format!("disconnect app {id}"),
         Call::RefreshApp { id } => format!("refresh app {id}"),
+        Call::CheckPackage { source } => format!("check {source}"),
+        Call::CheckUpdate { id } => format!("check update {id}"),
+        Call::News => "news".into(),
+        Call::AddPackage { number, .. } => format!("add {number}"),
+        Call::RemovePackage { id } => format!("remove {id}"),
+        Call::SaveSkill { name, .. } => format!("save skill {}", name.as_deref().unwrap_or("new")),
+        Call::DeleteSkill { name } => format!("delete skill {name}"),
         Call::SaveAgent { id, .. } => format!("save agent {}", id.as_deref().unwrap_or("new")),
         Call::Agent { id, what } => match what {
             AgentOrder::Keep(note) => format!("agent Keep({:?}) {id}", note.key),

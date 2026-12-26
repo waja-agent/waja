@@ -462,6 +462,11 @@ impl Window {
         }
     }
 
+    /// So many seconds pass for the shell, in which nothing happens.
+    pub fn later(&mut self, seconds: f64) {
+        self.now.set(self.now.get() + seconds);
+    }
+
     /// Nothing moves any more, and a question takes a press.
     pub fn settle(&mut self) {
         for frames in 0..120 {
@@ -629,7 +634,9 @@ impl Window {
     }
 
     pub fn says_it(&self, text: &str) -> bool {
-        self.texts().iter().any(|all| all.contains(text))
+        // where a long name may break is no part of it
+        let seen = |all: &String| all.replace('\u{200b}', "").contains(text);
+        self.texts().iter().any(seen)
     }
 
     /// Where a text stands, top and bottom.

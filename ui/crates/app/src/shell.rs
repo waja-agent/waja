@@ -6,6 +6,7 @@ mod agents;
 mod commands;
 mod fields;
 mod held;
+mod library;
 mod market;
 mod schedules;
 
@@ -24,6 +25,7 @@ use crate::words;
 pub use agents::Refusal;
 use commands::{Asked, Calls, Failed, Question};
 use fields::Field;
+pub use library::{Check, Wanted};
 pub use market::{AppOrder, AppRefusal, Connecting};
 use schedules::Scheduled;
 pub use schedules::Whose;
@@ -207,6 +209,7 @@ pub struct Shell {
     leads: bool,
     lasting: agents::Lasting,
     market: market::Market,
+    library: library::Library,
     tie: Tie,
     /// Whether there is a keeper in this build: it was told how the app stands to it.
     was_tied: bool,
@@ -259,6 +262,7 @@ impl Shell {
             leads: false,
             lasting: Default::default(),
             market: Default::default(),
+            library: Default::default(),
             tie: Tie::Alone,
             was_tied: false,
             others: vec![],
@@ -825,6 +829,14 @@ impl Shell {
             Action::SetApp { id, set } => self.set_app(id, set, way),
             Action::DisconnectApp { id } => self.disconnect_app(id, way),
             Action::KnowApps => self.settings.knows_apps = true,
+            Action::LoadLibrary => self.load_library(way),
+            Action::LookForNews => self.look_for_news(way),
+            Action::CheckPackage(what) => self.check_package(what, way),
+            Action::DropCheck => self.drop_check(),
+            Action::AddPackage(add) => self.add_package(add, way),
+            Action::LoadSkill { name } => self.load_skill(name, way),
+            Action::SaveSkill { name, save } => self.save_skill(name, save, way),
+            Action::RemoveSkill { name } => self.remove_skill(name, way),
             Action::LeaveAgent { slot } => self.leave_agent(slot, way),
             Action::NewAgentChat { agent } => self.new_chat(From::Window, None, Some(agent), way),
             Action::Look { slot } => {

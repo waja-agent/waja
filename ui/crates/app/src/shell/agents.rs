@@ -140,6 +140,11 @@ impl Shell {
         self.calls.asks(Question::Skills)
     }
 
+    /// One that is gone is not shown until the list is told again.
+    pub(super) fn forget_skill(&mut self, name: &str) {
+        self.lasting.skills.retain(|skill| skill.name != name);
+    }
+
     /// Why the skills were not told.
     pub fn no_skills(&self) -> Option<&str> {
         self.failed.why(Question::Skills)

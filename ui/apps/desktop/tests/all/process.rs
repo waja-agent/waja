@@ -8,7 +8,9 @@ use waja_app::port::{AgentOrder, Call, ConnectApp, Incoming, Link, NewSchedule, 
 use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_desktop::process::{Processes, check, threads};
-use waja_protocol::{AgentNote, AgentSave, AgentSettings, Allow, AppSet, FromWaja, Level, ToWaja, encode_to};
+use waja_protocol::{
+    Add, AgentNote, AgentSave, AgentSettings, Allow, AppSet, FromWaja, Level, SkillSave, ToWaja, encode_to,
+};
 
 use crate::{Folder, Heard, LIMIT, alive, ear, pairs, until};
 
@@ -1016,6 +1018,96 @@ fn what_is_set_for_an_app_goes_over_the_input() {
         (Call::RefreshApp { id: id() }, &["app", "refresh", "linear"], ""),
     ];
     goes_out(&processes, &folder, forms);
+}
+
+#[test]
+fn what_is_done_with_packages_goes_over_the_input() {
+    let folder = Folder::new();
+    let processes = processes(
+        &folder,
+        r#"for arg; do printf '%s\n' "$arg"; done > "$here/args"; cat > "$here/input""#,
+    );
+    let link = "https://github.com/ann/skills/tree/main/pdf";
+    let add = Add {
+        hash: "9f86d0".into(),
+        agents: vec!["office".into()],
+        files: None,
+        keep: Some(true),
+    };
+    let save = SkillSave {
+        title: "รายงาน".into(),
+        says: "ทุก\nสัปดาห์".into(),
+        text: "# Steps\n".into(),
+        hash: Some("abc".into()),
+    };
+    let form = "{\"title\":\"รายงาน\",\"says\":\"ทุก\\nสัปดาห์\",\"text\":\"# Steps\\n\",\"hash\":\"abc\"}\n";
+    let forms: [(Call, &[&str], &str); 7] = [
+        (
+            Call::CheckPackage { source: link.into() },
+            &["library", "check"],
+            &format!("{{\"source\":\"{link}\"}}\n"),
+        ),
+        (
+            Call::CheckUpdate { id: "skill/pdf".into() },
+            &["library", "check"],
+            "{\"id\":\"skill/pdf\"}\n",
+        ),
+        (Call::News, &["library", "news"], ""),
+        (
+            Call::AddPackage {
+                number: "0123".into(),
+                add,
+            },
+            &["library", "add", "0123"],
+            "{\"hash\":\"9f86d0\",\"agents\":[\"office\"],\"keep\":true}\n",
+        ),
+        (
+            Call::RemovePackage { id: "skill/pdf".into() },
+            &["library", "remove", "skill/pdf"],
+            "",
+        ),
+        (
+            Call::SaveSkill {
+                name: Some("my report".into()),
+                save,
+            },
+            &["skill", "save", "my report"],
+            form,
+        ),
+        (
+            Call::DeleteSkill {
+                name: "my report".into(),
+            },
+            &["skill", "delete", "my report"],
+            "",
+        ),
+    ];
+    goes_out(&processes, &folder, forms);
+}
+
+#[test]
+fn a_change_does_not_wait_for_a_repository() {
+    let folder = Folder::new();
+    let body = r#"
+        if [ "$1" = library ]; then
+            while [ ! -e "$here/go" ]; do sleep 0.05; done
+        fi
+        echo "$1 $2""#;
+    let processes = processes(&folder, body);
+    let (sent, answers) = mpsc::channel();
+    let source = "https://github.com/ann/skills".to_string();
+    for call in [Call::CheckPackage { source }, Call::News] {
+        let sent = sent.clone();
+        let done = Box::new(move |answer| sent.send(answer).unwrap());
+        processes.call(call, &folder.0.display().to_string(), done);
+    }
+    let model = Call::Model { id: "gpt-5".into() };
+    assert_eq!(called(&processes, model, &folder.0), Ok("model gpt-5".into()));
+    assert!(answers.try_recv().is_err());
+    std::fs::write(folder.file("go"), "").unwrap();
+    let mut both: Vec<_> = (0..2).map(|_| answers.recv_timeout(LIMIT).unwrap().unwrap()).collect();
+    both.sort();
+    assert_eq!(both, ["library check", "library news"]);
 }
 
 #[test]

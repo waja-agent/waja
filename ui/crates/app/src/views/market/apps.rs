@@ -1,11 +1,14 @@
 //! The page of the marketplace that lists the apps, and the form for one at an address of the user.
-use super::{ADD, CONNECT, GIVE_UP, NAME, Own, Part, URL, asks, faces, is_there, reason, says, seal, tile, title};
+use super::{
+    ADD, CONNECT, Entry, GIVE_UP, HIGH, NAME, Own, Part, ROOM, URL, asks, entry, faces, head, is_there, reason, says,
+    tile, title,
+};
 use crate::{
     look::{self, Ground},
     shell::{Action, Connecting},
     swarm::Status,
     views::{
-        agents::{grid, leads},
+        agents::grid,
         dashboard::accent,
         parts::{self, Kind, icons, lines, small, strong},
         studio::{group, heading},
@@ -13,25 +16,22 @@ use crate::{
     },
     words,
 };
-use rune::{Color, El, Key, KeyEvent, Tx, col, el, row, text};
+use rune::{Color, El, Key, KeyEvent, Tx, col, el, row};
 use rune_kit::TextInput;
 use waja_protocol::{AppItem, AppState};
 
 /// From this width on the page has two columns.
-const TWO: f32 = 700.;
-const APART: f32 = 44.;
-const TILE: f32 = 40.;
-const HIGH: f32 = 60.;
-/// So far beyond its words a row is pressed. The page has this room at both of its sides.
-pub(in crate::views) const ROOM: f32 = 8.;
+pub(super) const TWO: f32 = 700.;
+pub(super) const APART: f32 = 44.;
+pub(super) const TILE: f32 = 40.;
 /// From this width on a row has room for the faces of those that have the app.
-const FACES: f32 = 380.;
+pub(super) const FACES: f32 = 380.;
 /// The widest form, and how far its way back stands to the left of its fields.
 const FORM: f32 = 520.;
 const LEFT: f32 = 6.;
 
 /// `wide` is the room between the two sides of the page.
-pub(in crate::views) fn page(s: &Screen, on: &Ground, wide: f32) -> El {
+pub(super) fn page(s: &Screen, on: &Ground, wide: f32) -> El {
     match &s.studio.market.own {
         Some(own) => col().w_full().px(ROOM - LEFT).child(form(s, on, own)),
         None => list(s, on, wide.min(900.)),
@@ -82,20 +82,9 @@ fn list(s: &Screen, on: &Ground, wide: f32) -> El {
             .build()
             .key(ADD)
     });
-    let head = row()
-        .w_full()
-        .gap(16.)
-        .items_center()
-        .child(
-            col()
-                .grow(1.)
-                .w(0.)
-                .child(heading(on, "Marketplace"))
-                .child(lines(lang.text("เชื่อมบริการที่เอเจนต์ใช้ทำงาน"), on.mute)),
-        )
-        .children(add);
+    let head = head(s, on, lang.text("เชื่อมบริการที่เอเจนต์ใช้ทำงาน"), add, wide);
     let why = why(s, on);
-    let waits = (told.is_none() && why.is_none()).then(|| places(on, columns));
+    let waits = (told.is_none() && why.is_none()).then(|| places(on, columns, "กำลังโหลดแอป"));
     let above = [Some(head), note(s, on), why, waits];
     col()
         .w_full()
@@ -110,7 +99,7 @@ fn list(s: &Screen, on: &Ground, wide: f32) -> El {
 }
 
 /// How a part of the page is called, and how many there are.
-fn counted(on: &Ground, name: &str, many: usize) -> El {
+pub(super) fn counted(on: &Ground, name: &str, many: usize) -> El {
     row()
         .w_full()
         .gap(8.)
@@ -119,8 +108,8 @@ fn counted(on: &Ground, name: &str, many: usize) -> El {
         .child(small(many.to_string(), on.mute))
 }
 
-/// The places of the apps until `waja` has told of them.
-fn places(on: &Ground, columns: usize) -> El {
+/// The places of the rows until `waja` has told of them. `says` is what a screen reader tells.
+pub(super) fn places(on: &Ground, columns: usize, says: &str) -> El {
     let bar = |wide: f32, high: f32| el().w(wide).h(high).radius(high / 2.).fill(on.said());
     let one = || {
         row()
@@ -135,7 +124,7 @@ fn places(on: &Ground, columns: usize) -> El {
     grid(columns, APART, 4., (0..6).map(|_| one()).collect())
         .key("places")
         .role("status")
-        .label(on.lang.text("กำลังโหลดแอป"))
+        .label(on.lang.text(says))
 }
 
 /// Why the apps are not told, and the way to ask again.
@@ -224,7 +213,7 @@ fn one(s: &Screen, on: &Ground, app: &AppItem, wide: f32) -> El {
     if !has_room {
         below.clone_from(&told);
     }
-    let who = used.filter(|_| has_room).map(|used| {
+    let after = used.filter(|_| has_room).map(|used| {
         row()
             .gap(9.)
             .items_center()
@@ -232,52 +221,19 @@ fn one(s: &Screen, on: &Ground, app: &AppItem, wide: f32) -> El {
             .child(small(used, on.mute))
             .a11y_hidden()
     });
-    let words = col()
-        .grow(1.)
-        .w(0.)
-        .a11y_hidden()
-        .child(
-            row()
-                .w_full()
-                .gap(6.)
-                .items_center()
-                .child(strong(name.clone(), on.ink).truncate().shrink().min_w(0.))
-                .children(app.builtin.then(|| seal(on))),
-        )
-        .child(text(below).font(look::SMALL).color(ink).truncate().w_full());
     let id = app.id.clone();
-    let goes_on = button.is_none();
-    let leads = row()
-        .key(format!("open-app-{id}"))
-        .role("button")
-        .label(name.clone())
-        .description(heard)
-        .focusable(true)
-        .tab_always(true)
-        .grow(1.)
-        .w(0.)
-        .h(HIGH)
-        .px(ROOM)
-        .gap(12.)
-        .items_center()
-        .radius(look::radius::ROW)
-        .hover_fill(on.touched(on.paper))
-        .press_fill(on.pressed(on.paper))
-        .on_press(move |s: &mut Screen, tx: &mut Tx| s.open_app(&id, tx.by_keys(), tx))
-        .child(tile(app, TILE))
-        .child(words)
-        .children(who)
-        .children(goes_on.then(|| leads(on)));
-    row()
-        .key(app.id.clone())
-        .role("group")
-        .label(name)
-        .grow(1.)
-        .w(0.)
-        .gap(12. - ROOM)
-        .items_center()
-        .child(leads)
-        .children(button)
+    let row = Entry {
+        key: format!("open-app-{id}"),
+        name,
+        heard,
+        lead: tile(app, TILE),
+        ours: app.builtin,
+        tag: None,
+        below: (below, ink),
+        after,
+        button,
+    };
+    entry(on, row, move |s, tx| s.open_app(&id, tx.by_keys(), tx))
 }
 
 /// The button that connects an app, if that is what is to be done with it.

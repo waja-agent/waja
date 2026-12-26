@@ -2,7 +2,7 @@
 use super::{
     BACK, CONNECT, KEY,
     apps::{refused, waiting},
-    asks, is_there, one_of, reason, says, seal, tile, title,
+    asks, is_there, one_of, reason, says, seal, tag, tile, title,
 };
 use crate::{
     look::{self, Ground},
@@ -117,13 +117,7 @@ fn mark(on: &Ground, app: &AppItem) -> Option<El> {
         AppState::Broken => ("ใช้ไม่ได้", on.bad),
         AppState::Off => return None,
     };
-    let mark = row()
-        .h(20.)
-        .px(8.)
-        .items_center()
-        .radius(10.)
-        .fill(look::toward(on.paper, ink, 0.14))
-        .child(text(on.lang.text(word)).font(look::TAG).color(ink));
+    let mark = tag(on, on.lang.text(word), ink);
     Some(mark)
 }
 

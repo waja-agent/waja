@@ -3,13 +3,14 @@
 
 use waja_protocol::keeper::Ceiling;
 use waja_protocol::{
-    AgentDetail, AgentItem, AgentNote, AgentSettings, Allow, AppDetail, AppItem, AppState, AppTool, Asks, ChatItem,
-    KeyState, LastRound, Level, Missed, Query, ScheduleItem, Setup, SignIn, SkillItem, decode_from, encode_query,
+    AgentDetail, AgentItem, AgentNote, AgentSettings, Allow, AppDetail, AppItem, AppState, AppTool, Asks, Change,
+    ChatItem, Checked, FoundFile, How, KeyState, Kind, LastRound, Level, LibraryItem, Missed, Query, ScheduleItem,
+    Setup, SignIn, SkillItem, Source, decode_from, encode_query,
 };
 
 use super::agents::{Form, Page as AgentPage};
 use super::dashboard::Stage;
-use super::market::Market;
+use super::market::{Form as SkillForm, Market};
 use super::setup::Moves;
 use super::studio::View;
 use super::sure::{Place, Sure};
@@ -17,7 +18,7 @@ use super::unfit::Unfit;
 use super::window::{Screen, TeamView};
 use crate::chat::{From, Item, Slot};
 use crate::port::{Call, ConnectApp, Incoming, Secret, Tie, Tied};
-use crate::shell::{Action, Effect, Event, Page, Settings, Shell, Step};
+use crate::shell::{Action, Effect, Event, Page, Settings, Shell, Step, Wanted};
 use crate::words;
 
 const HOME: &str = "/Users/me";
@@ -653,6 +654,195 @@ pub fn market_add_app(s: &mut Screen) {
     with_apps(s);
     s.studio.page = Some(View::Market);
     s.studio.market = Market::adds("ระบบขาย", "https://sales.example.com/mcp");
+}
+
+const LINK: &str = "https://github.com/example/skills/tree/main/pdf";
+
+fn on_github(folder: &str) -> Source {
+    Source::Git {
+        url: "https://github.com/example/skills".into(),
+        branch: None,
+        folder: folder.into(),
+        commit: "5b26318d7b0e4f2f9a1c3d5e7f9b1d3f5a7c9e1b".into(),
+    }
+}
+
+/// The skills that come with Waja, and two of somebody else that are installed.
+fn packages() -> Vec<LibraryItem> {
+    let ours = [
+        (
+            "meeting-tasks",
+            "สรุปงานจากประชุม",
+            "ดึงข้อตกลง งาน ผู้รับผิดชอบ และกำหนดส่งจากบันทึกประชุม",
+            "general",
+        ),
+        (
+            "project-plan",
+            "วางแผนโปรเจกต์",
+            "แบ่งเป้าหมายเป็นขั้นตอน ลำดับ ความเสี่ยง และสิ่งที่ต้องทำก่อน",
+            "general",
+        ),
+        (
+            "summarize-documents",
+            "สรุปเอกสาร",
+            "สรุปเอกสารยาวให้ตัดสินใจได้โดยไม่ต้องอ่านทั้งหมด",
+            "general",
+        ),
+        (
+            "compare-sources",
+            "ค้นคว้าและเทียบแหล่งข้อมูล",
+            "ค้นหลายแหล่ง เทียบสิ่งที่ต่างกัน และบอกว่าแน่ใจแค่ไหน",
+            "general",
+        ),
+        (
+            "find-root-cause",
+            "หาต้นเหตุของปัญหา",
+            "หาให้เจอว่าโปรแกรมพังเพราะอะไรก่อนลงมือแก้",
+            "code",
+        ),
+        ("write-tests", "เขียนเทสต์", "เขียนเทสต์ที่ล้มเมื่อโปรแกรมทำงานผิดจริง", "code"),
+    ];
+    let item = |name: &str, title: &str, says: &str, group: &str, source| LibraryItem {
+        id: format!("skill/{name}"),
+        kind: Kind::Skill,
+        name: name.into(),
+        title: title.into(),
+        says: says.into(),
+        english: None,
+        group: group.into(),
+        version: "1".into(),
+        source,
+        installed: group == "yours",
+        edited: name == "sheets",
+        newer: (name == "pdf").then(|| "1.4.0".into()),
+        failed: None,
+    };
+    let ours = ours.map(|(name, title, says, group)| {
+        let id = format!("skill/{name}");
+        item(name, title, says, group, Source::Waja { id })
+    });
+    let theirs = ["pdf", "sheets"].map(|name| item(name, name, "", "yours", on_github(name)));
+    ours.into_iter().chain(theirs).collect()
+}
+
+/// What is behind [`LINK`].
+fn pdf() -> Checked {
+    let file = |path: &str, size, text: Option<&str>| FoundFile {
+        path: path.into(),
+        size,
+        runs: path.ends_with(".py"),
+        text: text.map(Into::into),
+    };
+    let script = "import sys\n\nfrom pypdf import PdfReader\n\n\ndef pages(path):\n    \"\"\"The text of every page.\"\"\"\n    \
+                  for page in PdfReader(path).pages:\n        yield page.extract_text()\n\n\nfor text in pages(sys.argv[1]):\n    \
+                  print(text)\n";
+    Checked {
+        number: "0123456789abcdef".into(),
+        hash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08".into(),
+        kind: Kind::Skill,
+        name: "pdf".into(),
+        title: "PDF".into(),
+        says: "Read, split and fill in PDF files. Use when the user gives a PDF or wants one.".into(),
+        version: "1.4.0".into(),
+        source: on_github("pdf"),
+        files: vec![
+            file("SKILL.md", 3_480, Some("# PDF\n")),
+            file("references/forms.md", 6_210, Some("# Forms\n")),
+            file("scripts/fill_form.py", 2_904, Some(script)),
+            file("scripts/read_pages.py", 268, Some(script)),
+        ],
+        apps: vec![],
+        settings: None,
+        replaces: None,
+        changes: vec![],
+        edited: false,
+        same: None,
+    }
+}
+
+fn with_skills(s: &mut Screen) -> Play<'_> {
+    let mut p = with_apps(s);
+    let skill = |name: &str, title: &str, says: &str| SkillItem {
+        name: name.into(),
+        title: title.into(),
+        description: says.into(),
+        yours: true,
+    };
+    let skills = vec![
+        skill("pdf", "PDF", "Read, split and fill in PDF files."),
+        skill("sum", "สรุปยอดรายสาขา", "รวมยอดจากไฟล์ของแต่ละสาขา และบอกสาขาที่ต่ำกว่าเป้า"),
+        skill("sheets", "Spreadsheets", "Open, change and check spreadsheets."),
+    ];
+    let asks = p.act(Action::LoadLibrary);
+    p.answer(&asks, "library", &encode_query(&Query::Library(packages())));
+    p.answer(&asks, "skills", &encode_query(&Query::Skills(skills)));
+    p.s.studio.page = Some(View::Market);
+    p
+}
+
+/// This is looked at, and that comes of it.
+fn looks_at(p: &mut Play, what: Wanted, found: Result<&Checked, &str>) {
+    let result = found.map(|found| encode_query(&Query::Checked(Box::new(found.clone()))));
+    for effect in p.act(Action::CheckPackage(what)) {
+        if let Effect::Call { call, .. } = effect {
+            let result = result.clone().map_err(Into::into);
+            p.on(Event::Called { call, result });
+        }
+    }
+}
+
+pub fn market_skills(s: &mut Screen) {
+    with_skills(s);
+    s.studio.market = Market::looks_for("");
+}
+
+pub fn market_review(s: &mut Screen) {
+    let mut p = with_skills(s);
+    looks_at(&mut p, Wanted::Source(LINK.into()), Ok(&pdf()));
+    s.studio.market = Market::looks_for(LINK).gives_to("writer");
+}
+
+pub fn market_review_file(s: &mut Screen) {
+    let mut p = with_skills(s);
+    let found = pdf();
+    looks_at(&mut p, Wanted::Source(LINK.into()), Ok(&found));
+    s.studio.market = Market::looks_for(LINK).reads(&found, "scripts/read_pages.py");
+}
+
+pub fn market_refused(s: &mut Screen) {
+    let mut p = with_skills(s);
+    let why = "The package seems to hold a key or a password: scripts/upload.py";
+    looks_at(&mut p, Wanted::Source(LINK.into()), Err(why));
+    s.studio.market = Market::looks_for(LINK);
+}
+
+/// There is a newer one of what the user has changed.
+pub fn market_update_edited(s: &mut Screen) {
+    let mut p = with_skills(s);
+    let change = |path: &str, how| Change { path: path.into(), how };
+    let found = Checked {
+        replaces: Some("skill/pdf".into()),
+        edited: true,
+        changes: vec![
+            change("SKILL.md", How::Changed),
+            change("scripts/fill_form.py", How::Added),
+            change("scripts/forms.py", How::Removed),
+        ],
+        ..pdf()
+    };
+    looks_at(&mut p, Wanted::Update("skill/pdf".into()), Ok(&found));
+    s.studio.market = Market::looks_for("");
+}
+
+pub fn skill_form(s: &mut Screen) {
+    with_skills(s);
+    let text = "# สรุปยอดรายสัปดาห์\n\n1. อ่านไฟล์ยอดขายของทุกสาขาในโฟลเดอร์ที่ผู้ใช้บอก\n2. รวมยอดตามสาขา และเทียบกับสัปดาห์ก่อน\n\
+                3. บอกสาขาที่ต่ำกว่าเป้า พร้อมตัวเลขที่ต่างกัน\n\nถ้าไฟล์ของสาขาใดไม่มี ให้บอกชื่อสาขานั้น อย่าเดายอด\n";
+    s.studio.market = Market::writes(SkillForm::picture([
+        "สรุปยอดรายสัปดาห์",
+        "รวมยอดขายของทุกสาขา ใช้เมื่อผู้ใช้ขอรายงานประจำสัปดาห์",
+        text,
+    ]));
 }
 
 /// The form of an agent that has an app of which it may do less than others.

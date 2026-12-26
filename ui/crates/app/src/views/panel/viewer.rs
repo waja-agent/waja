@@ -131,7 +131,7 @@ impl Screen {
 }
 
 /// The text as a change in which all of it came, which is how the chat draws the lines of a file.
-fn whole(path: &str, text: &str) -> Option<Arc<[FileDiff]>> {
+pub(in crate::views) fn whole(path: &str, text: &str) -> Option<Arc<[FileDiff]>> {
     let count = text.lines().count();
     let name: String = name(path).chars().filter(|c| !c.is_control()).collect();
     let mut change = String::with_capacity(text.len() + count + 64);

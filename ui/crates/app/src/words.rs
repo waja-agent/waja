@@ -149,6 +149,28 @@ pub fn disconnects_app(name: &str) -> String {
 pub fn app_is_used_by(names: &str) -> String {
     format!("เอเจนต์ที่ใช้อยู่: {names}")
 }
+/// That a package was added.
+pub fn is_added(name: &str) -> String {
+    format!("เพิ่ม {name} แล้ว")
+}
+/// The source of a package has a newer one.
+pub fn has_newer(version: &str) -> String {
+    format!("มีรุ่นใหม่ {version}")
+}
+pub fn version_of(version: &str) -> String {
+    format!("รุ่น {version}")
+}
+/// How many files of a package can run.
+pub fn has_scripts(count: usize) -> String {
+    format!("มีสคริปต์ {count} ไฟล์ อ่านก่อนเพิ่ม")
+}
+pub fn deletes_skill(name: &str) -> String {
+    format!("ลบทักษะ {name} ไหม")
+}
+/// Where what the user had is kept.
+pub fn copy_is_at(folder: &str) -> String {
+    format!("สำเนาอยู่ที่ {folder}")
+}
 /// The server of an app did not tell its tools, so those of the last time are shown.
 pub fn not_refreshed(why: &str) -> String {
     format!("อ่านเครื่องมือล่าสุดจากแอปไม่ได้: {why}")

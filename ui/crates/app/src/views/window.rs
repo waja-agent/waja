@@ -402,6 +402,14 @@ pub const SCENES: &[Scene] = &[
     ("window-market-connecting", scenes::market_connecting),
     ("window-market-key", scenes::market_key),
     ("window-market-add-app", scenes::market_add_app),
+    ("window-market-skills", scenes::market_skills),
+    ("window-market-skills-360", scenes::market_skills),
+    ("window-market-review", scenes::market_review),
+    ("window-market-review-360", scenes::market_review),
+    ("window-market-review-file", scenes::market_review_file),
+    ("window-market-refused", scenes::market_refused),
+    ("window-market-update-edited", scenes::market_update_edited),
+    ("window-skill-form", scenes::skill_form),
     ("window-new-chat-examples", scenes::new),
     ("window-browser", |s| {
         scenes::new(s);
@@ -782,7 +790,7 @@ impl Screen {
     /// The user does something.
     pub(super) fn act(&mut self, action: Action, tx: &mut Tx) {
         self.note = None;
-        if goes(&action) && self.sees_agent_form() && self.has_unsaved_agent() {
+        if goes(&action) && self.asks_before_leaving() {
             self.sure = Some(Sure::Leave(Go::Do(Box::new(action))));
             return;
         }
@@ -1132,6 +1140,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     sure::menu(s, on, &mut over);
     super::schedule::dialog(s, on, &mut over);
     super::updates::dialog(s, on, &mut over);
+    super::market::dialog(s, on, cx.window_size(), &mut over);
     sure::dialog(s, on, &mut over);
     super::context::raw::dialog(s, on, cx.window_size(), &mut over);
     super::image_preview::dialog(s, on, cx.window_size(), cx.is_reduced_motion(), &mut over);
@@ -1179,7 +1188,7 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == rune::Key::Escape && setup::escape(s, tx) {
         return true;
     }
-    if event.key == rune::Key::Escape && s.escapes_agent_form(tx) {
+    if event.key == rune::Key::Escape && (s.escapes_agent_form(tx) || s.escapes_skill(tx)) {
         return true;
     }
     if event.key == rune::Key::Escape && s.studio.panes.full {

@@ -1,11 +1,11 @@
 //! What goes into [`Shell::on`](crate::shell::Shell::on) and what comes out of it.
 
 use waja_protocol::keeper::KeeperSettings;
-use waja_protocol::{AgentSave, Allow, AppSet, ToWaja};
+use waja_protocol::{Add, AgentSave, Allow, AppSet, SkillSave, ToWaja};
 
 use crate::chat::{From, Slot};
 use crate::port::{AgentOrder, Call, ConnectApp, Incoming, Open, ScheduleOrder, Secret, Tied};
-use crate::shell::{Background, Places, Settings, Whose};
+use crate::shell::{Background, Places, Settings, Wanted, Whose};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -231,6 +231,28 @@ pub enum Action {
     },
     /// The user has read that Waja asks before the tools of apps are used.
     KnowApps,
+    /// Asks which packages and which skills there are, and now and then whether there are newer ones.
+    LoadLibrary,
+    /// Asks the sources of the packages again whether they have newer ones.
+    LookForNews,
+    /// Looks at a package. Nothing is added by that.
+    CheckPackage(Wanted),
+    /// Gives up what is looked at.
+    DropCheck,
+    /// Adds what was looked at.
+    AddPackage(Add),
+    /// Asks for everything about one skill.
+    LoadSkill {
+        name: String,
+    },
+    /// Saves a form as a new skill, or as the skill `name`.
+    SaveSkill {
+        name: Option<String>,
+        save: SkillSave,
+    },
+    RemoveSkill {
+        name: String,
+    },
     /// Goes on with Waja in a chat that `waja` does not know yet, whose agent is gone or broken.
     LeaveAgent {
         slot: Slot,

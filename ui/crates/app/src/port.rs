@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rune::SecretString;
 use waja_protocol::keeper::{Ceiling, Held, KeeperSettings, Rights};
-use waja_protocol::{AgentNote, AgentSave, AppSet, FromWaja, ToWaja};
+use waja_protocol::{Add, AgentNote, AgentSave, AppSet, FromWaja, SkillSave, ToWaja};
 
 /// The chat a [`Link`] is opened for.
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +201,45 @@ pub enum Call {
     RefreshApp {
         id: String,
     },
+    /// Looks at a package and holds it, without adding it: a link, a folder of this computer, or `waja:<id>` for
+    /// what comes with Waja.
+    CheckPackage {
+        source: String,
+    },
+    /// The same for what is installed, where it came from.
+    CheckUpdate {
+        id: String,
+    },
+    /// Asks the sources of the installed packages whether they have newer ones.
+    News,
+    /// Adds the package that is held under this number.
+    AddPackage {
+        number: String,
+        add: Add,
+    },
+    RemovePackage {
+        id: String,
+    },
+    /// Saves a form as a new skill, or as the skill `name`.
+    SaveSkill {
+        name: Option<String>,
+        save: SkillSave,
+    },
+    DeleteSkill {
+        name: String,
+    },
+}
+
+impl Call {
+    /// Whether it changes nothing that the user has set, so that nothing has to wait for it.
+    pub fn only_asks(&self) -> bool {
+        matches!(self, Call::Query { .. } | Call::RefreshApp { .. }) || self.goes_far()
+    }
+
+    /// Whether it asks somebody who may be far away, for more than a few words.
+    pub fn goes_far(&self) -> bool {
+        matches!(self, Call::CheckPackage { .. } | Call::CheckUpdate { .. } | Call::News)
+    }
 }
 
 /// The app that is to be connected, or to be signed in to again: one that `waja` knows by its `id`, or one
@@ -240,7 +279,7 @@ pub trait Port: Send + Sync {
     /// says why the program cannot be started; nothing goes to `sink` then.
     fn open(&self, open: Open, sink: Sink) -> Result<Box<dyn Link>, String>;
     /// Runs a command in the folder `cwd` and returns at once. Those that change something, all but
-    /// [`Call::Query`] and [`Call::RefreshApp`], run one after another, in the order they were called.
+    /// [`Call::only_asks`], run one after another, in the order they were called.
     /// `done` is called once, whatever happens, and may be called before this returns.
     fn call(&self, call: Call, cwd: &str, done: Done);
 

@@ -374,6 +374,98 @@ impl Language {
             "เชื่อมใหม่" => "Reconnect",
             "เลิกเชื่อม" => "Disconnect",
             "มากับ Waja" => "Comes with Waja",
+            "คำแนะนำที่สอนเอเจนต์ให้ทำงานแบบหนึ่ง" => {
+                "Guides that teach an agent one way to work"
+            }
+            "ค้นหาทักษะ หรือวางลิงก์ GitHub" => {
+                "Search skills or paste a GitHub link"
+            }
+            "ตรวจลิงก์นี้" => "Check this link",
+            "ดูว่ามีอะไรข้างในก่อน ยังไม่เพิ่มอะไร" => {
+                "See what is inside first. Nothing is added yet"
+            }
+            "ทักษะของคุณ" => "Your skills",
+            "งานทั่วไป" => "General",
+            "พัฒนาโปรแกรม" => "Programming",
+            "ภายนอก" => "External",
+            "ที่มา" => "Source",
+            "เขียนทักษะ" => "Write a skill",
+            "ไม่พบทักษะที่ตรงกัน" => "No matching skill",
+            "กำลังตรวจ" => "Checking",
+            "เพิ่มไม่ได้:" => "Can’t be added:",
+            "ดูรุ่นใหม่ไม่ได้" => "Couldn’t look for newer versions",
+            "ยังไม่มีใครใช้" => "Nobody uses it",
+            "อัปเดต" => "Update",
+            "ภายนอก ยังไม่มีใครตรวจ" => "External, reviewed by nobody",
+            "ไฟล์ที่จะเพิ่ม" => "Files to add",
+            "ไฟล์ที่เหมือนเดิม" => "Unchanged files",
+            "สิ่งที่เปลี่ยน" => "What changes",
+            "แก้" => "Changed",
+            "ดู" => "View",
+            "รันโค้ดได้" => "Can run code",
+            "ตรวจแล้ว" => "Checked",
+            "ไม่พบคีย์หรือรหัสผ่านในไฟล์" => {
+                "No keys or passwords found in the files"
+            }
+            "ไม่มีไฟล์ที่ชี้ออกนอกโฟลเดอร์" => {
+                "No files that point outside the folder"
+            }
+            "บอกว่าต้องใช้" => "Says it needs",
+            "ยังไม่ได้เชื่อม" => "Not connected",
+            "ให้ใครใช้" => "Who gets it",
+            "ได้อยู่แล้ว ใช้ทุกทักษะ" => {
+                "Have it already, as they use every skill"
+            }
+            "ทักษะไม่ให้สิทธิ์ใหม่กับเอเจนต์" => {
+                "A skill gives an agent no new rights"
+            }
+            "อัปเดตทักษะ" => "Update skill",
+            "เก็บของฉัน" => "Keep mine",
+            "ใช้ของใหม่" => "Use the new one",
+            "คุณแก้ไว้" => "You changed it",
+            "ถ้าใช้ของใหม่ ของเดิมจะถูกเก็บเป็นสำเนา" => {
+                "If you use the new one, a copy of yours is kept"
+            }
+            "ตรวจใหม่" => "Check again",
+            "มีทักษะนี้อยู่แล้ว" => "You have this skill already",
+            "เป็นรุ่นล่าสุดแล้ว" => "This is the newest version",
+            "เปิดไม่ได้ ไม่ใช่ข้อความหรือยาวเกิน 64 KB" => {
+                "Can’t be shown. It is not text, or longer than 64 KB"
+            }
+            "ชื่อนี้มีอักขระที่ไฟล์เก็บไม่ได้" => {
+                "This name has characters that the file can’t keep"
+            }
+            "คำอธิบายนี้มีอักขระที่ไฟล์เก็บไม่ได้" => {
+                "This description has characters that the file can’t keep"
+            }
+            "คำอธิบายยาวได้ไม่เกิน 500 ตัวอักษร" => {
+                "A description has at most 500 characters"
+            }
+            "คำแนะนำยาวเกิน 64 KB" => "The instructions are longer than 64 KB",
+            "มีการแก้ทักษะนี้จากที่อื่น" => {
+                "This skill was changed elsewhere"
+            }
+            "บันทึกทักษะแล้ว" => "Skill saved",
+            "ลบทักษะแล้ว" => "Skill deleted",
+            "ลบทักษะ" => "Delete skill",
+            "ไฟล์ยังเหมือนตอนที่เพิ่ม เพิ่มใหม่ได้จากที่เดิม" => {
+                "Its files are as they were added. You can add it again from the same place"
+            }
+            "เอเจนต์อ่านบรรทัดนี้เพื่อเลือกว่าจะใช้ทักษะเมื่อไร" => {
+                "Agents read this line to choose when to use the skill"
+            }
+            "ขั้นตอนที่เอเจนต์ทำตามเมื่อใช้ทักษะนี้" => {
+                "The steps an agent follows when it uses this skill"
+            }
+            "คำแนะนำ" => "Instructions",
+            "คำอธิบาย" => "Description",
+            "ทักษะนี้มาจากที่อื่น แก้ที่นี่ไม่ได้" => {
+                "This skill comes from elsewhere and can’t be changed here"
+            }
+            "ไฟล์อื่นในทักษะ:" => "Other files of the skill:",
+            "สิ่งที่พิมพ์ไว้ในฟอร์มของทักษะจะหายไป" => {
+                "What you typed for the skill will be lost"
+            }
             "ถามก่อนทุกอย่าง" => "Asks before everything",
             "ถามก่อนเขียน" => "Asks before writing",
             "ถามก่อนบางอย่าง" => "Asks before some things",
@@ -1152,6 +1244,52 @@ impl Language {
             words::app_is_used_by(names)
         } else {
             format!("Agents using it: {names}")
+        }
+    }
+    /// The word on a button that adds something. The same word stands for more of something elsewhere.
+    pub fn add(self) -> &'static str {
+        if self.english() { "Add" } else { "เพิ่ม" }
+    }
+    pub fn is_added(self, name: &str) -> String {
+        if !self.english() {
+            words::is_added(name)
+        } else {
+            format!("{name} is added")
+        }
+    }
+    pub fn has_newer(self, version: &str) -> String {
+        if !self.english() {
+            words::has_newer(version)
+        } else {
+            format!("Newer version {version}")
+        }
+    }
+    pub fn version_of(self, version: &str) -> String {
+        if !self.english() {
+            words::version_of(version)
+        } else {
+            format!("Version {version}")
+        }
+    }
+    pub fn has_scripts(self, count: usize) -> String {
+        match (self.english(), count) {
+            (false, _) => words::has_scripts(count),
+            (true, 1) => "1 script. Read it before you add it".into(),
+            (true, _) => format!("{count} scripts. Read them before you add them"),
+        }
+    }
+    pub fn deletes_skill(self, name: &str) -> String {
+        if !self.english() {
+            words::deletes_skill(name)
+        } else {
+            format!("Delete the skill {name}?")
+        }
+    }
+    pub fn copy_is_at(self, folder: &str) -> String {
+        if !self.english() {
+            words::copy_is_at(folder)
+        } else {
+            format!("A copy is kept in {folder}")
         }
     }
     pub fn not_refreshed(self, why: &str) -> String {
