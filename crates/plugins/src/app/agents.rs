@@ -12,6 +12,7 @@ use waja_protocol::{AgentDetail, AgentItem, AgentSave, Query, SkillItem, encode_
 use waja_util::{Error, Result};
 
 use super::schedules;
+use crate::rooms::files as rooms;
 
 const USAGE: &str = "It is agent save [<id>], agent delete | reset | hide | show <id>, agent keep | forget <id> <key>, agent remember <id>, or agent schedule <id>";
 
@@ -64,6 +65,11 @@ fn worker(meta: &Settings) -> bool {
     meta.contains_key("parent_chat")
 }
 
+/// Whether it stands in the list of the user: no worker has it, and no room.
+pub(super) fn listed(meta: &Settings) -> bool {
+    !worker(meta) && chat::alone("", meta).is_ok()
+}
+
 pub(super) fn detail(app: &App, id: &str) -> Result<AgentDetail> {
     let agent = files::load(app, id);
     if let Err(error @ Error::Lookup(_)) = agent {
@@ -74,10 +80,8 @@ pub(super) fn detail(app: &App, id: &str) -> Result<AgentDetail> {
         // an empty hash saves over nothing: what cannot be hashed cannot be told apart
         Err(_) => (files::instructions(app, id), files::hash(app, id).unwrap_or_default()),
     };
-    let own: Vec<_> = chats_of(app, id)
-        .into_iter()
-        .filter(|(_, meta)| !worker(meta))
-        .collect();
+    let own: Vec<_> = chats_of(app, id).into_iter().filter(|(_, meta)| listed(meta)).collect();
+    let (leads, rooms) = rooms::of(app, id);
     let later = |meta: &Settings| meta.get(schedule::KEY).and_then(Value::as_array).map_or(0, Vec::len);
     Ok(AgentDetail {
         item: item(app, id, agent),
@@ -86,8 +90,8 @@ pub(super) fn detail(app: &App, id: &str) -> Result<AgentDetail> {
         notes: notes::all(app, id).unwrap_or_default(),
         chats: own.len() as u64,
         schedules: own.iter().map(|(_, meta)| later(meta) as u64).sum(),
-        rooms: 0,
-        leads: Vec::new(),
+        rooms: rooms as u64,
+        leads,
         folder: files::folder(app, id)?.display().to_string(),
     })
 }
@@ -181,10 +185,18 @@ async fn remember(app: &App, id: &str) -> Result<()> {
     notes::write(app, id, key, value)
 }
 
-/// Deletes an agent with its memory and the schedules of its chats. The chats stay, to be read.
-/// Nothing is changed while one of them is open.
+/// Deletes an agent with its memory and the schedules of its chats, and takes it out of its rooms. The
+/// chats stay, to be read. Nothing is changed while one of them is open, or while it is the one of others
+/// that answers what calls nobody.
 fn delete(app: &App, id: &str) -> Result<()> {
     files::removable(app, id)?;
+    let (leads, _) = rooms::of(app, id);
+    if !leads.is_empty() {
+        return Err(Error::Runtime(format!(
+            "Choose who else answers in {} first",
+            leads.join(", ")
+        )));
+    }
     let open = |chat: &str| Error::Runtime(format!("The chat {chat} of this agent is open. Close it first"));
     let chats = chats_of(app, id);
     for (chat, _) in &chats {
@@ -208,6 +220,7 @@ fn delete(app: &App, id: &str) -> Result<()> {
             chat::write_meta(app, &meta)?;
         }
     }
+    rooms::without(app, id)?;
     files::remove(app, id)
 }
 
@@ -225,6 +238,7 @@ pub(super) fn release(app: &App, chat_id: &str) -> Result<()> {
             "The chat {chat_id} is one of a worker and is not released"
         )));
     }
+    chat::alone(chat_id, &meta)?;
     let Some(own) = meta.get("agent") else {
         return Err(Error::Runtime(format!("The chat {chat_id} has no agent")));
     };

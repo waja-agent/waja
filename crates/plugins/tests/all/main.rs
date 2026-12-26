@@ -15,3 +15,4 @@ mod keeper_kept;
 mod keeper_log;
 mod keeper_meter;
 mod pipe;
+mod rooms;

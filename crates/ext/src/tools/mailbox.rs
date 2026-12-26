@@ -16,11 +16,13 @@ fn denied() -> Error {
     Error::Runtime("Invalid or unavailable same-project session request".into())
 }
 pub(super) fn enabled(app: &App) -> Result<bool> {
-    Ok(!chat::meta(app).contains_key("parent_chat")
+    let meta = chat::meta(app);
+    Ok(!meta.contains_key("parent_chat")
+        && chat::alone("", &meta).is_ok()
         && config::read(&paths::personal(app, None).join("config.json"))?.get("session_messaging")
             == Some(&Value::Bool(true)))
 }
-fn target(app: &App, id: &str) -> Result<PathBuf> {
+pub(super) fn target(app: &App, id: &str) -> Result<PathBuf> {
     let base = chat::folder(app, id)?;
     if !chat::is_id(id)
         || base.is_symlink()
@@ -31,6 +33,7 @@ fn target(app: &App, id: &str) -> Result<PathBuf> {
     }
     let meta = chat::stored(app, id)?;
     if meta.contains_key("parent_chat")
+        || chat::alone(id, &meta).is_err()
         || PathBuf::from(required(&meta, "cwd")?).canonicalize()? != app.cwd().canonicalize()?
     {
         return Err(denied());

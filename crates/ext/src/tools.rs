@@ -235,6 +235,11 @@ pub const RUN: AsyncPoint<Value, String> = AsyncPoint::new("extensions.tools.run
 
 pub const PLUGIN: Plugin = Plugin { id: "tools", setup };
 
+/// Whether another chat of the project can leave a message for this one.
+pub fn takes_mail(app: &App, chat: &str) -> bool {
+    mailbox::target(app, chat).is_ok()
+}
+
 fn setup(setup: &mut Setup) -> Result<()> {
     store::setup(setup);
     memory::setup(setup);

@@ -1,10 +1,10 @@
 //! The commands a front end runs as short processes, beside the long ones that each hold a chat.
 //! Each prints one line of JSON, a [`waja_protocol::Query`], and asks nothing. `query` prints what
 //! the front end shows. It only reads: it makes no chat, writes no file and holds no chat. `chat`,
-//! `agent`, `app`, `library`, `skill` and `key` change one thing and answer `ok` (`agent save` the agent, `app` the
-//! app, `library add` the package, `skill save` the skill) once it is on disk; `app connect` prints the page to visit before that when the user has to sign in. An
+//! `agent`, `app`, `library`, `skill`, `room` and `key` change one thing and answer `ok` (`agent save` the agent, `app` the
+//! app, `library add` the package, `skill save` the skill, `room save` the room) once it is on disk; `app connect` prints the page to visit before that when the user has to sign in. An
 //! error changed nothing, but for the one that says that a chat is deleted and that something of its
-//! folder could not be removed, and one of `agent delete` once the schedules are gone.
+//! folder could not be removed, the same of a room, and one of `agent delete` once the schedules are gone.
 
 use std::path::Path;
 
@@ -29,13 +29,14 @@ mod apps;
 mod draft;
 mod follow_up;
 mod library;
+mod rooms;
 mod schedules;
 mod steer;
 mod title;
 
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
-const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | skill <name> | schedules | apps | app <id> | library | draft-agent";
+const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | skill <name> | schedules | rooms | room <id> [before=<line>] | apps | app <id> | library | draft-agent";
 const CHAT_USAGE: &str =
     "It is chat rename <id> [name], chat move <id>, chat release <id>, chat schedule <id>, or chat delete <id>";
 const KEY_USAGE: &str = "It is key set <provider>, with the key on piped input";
@@ -51,7 +52,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "query",
-            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | skill <name> | schedules | apps | app <id> | library | draft-agent",
+            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | skill <name> | schedules | rooms | room <id> [before=<line>] | apps | app <id> | library | draft-agent",
             run: query_command,
             aliases: &[],
             options: &[
@@ -66,6 +67,8 @@ fn setup(setup: &mut Setup) -> Result<()> {
                 ("skills", "The skills an agent can be given"),
                 ("skill", "Everything about one skill: skill <name>"),
                 ("schedules", "What the chats send by themselves"),
+                ("rooms", "The rooms where several agents answer"),
+                ("room", "What was said last in one room: room <id>"),
                 ("apps", "The apps that can be used, and those that can be connected"),
                 ("app", "Everything about one app: app <id>"),
                 (
@@ -117,6 +120,22 @@ fn setup(setup: &mut Setup) -> Result<()> {
                 (
                     "schedule",
                     "Make a chat of an agent that sends a message by itself: {\"cwd\":…,\"when\":…,\"text\":…} on piped input",
+                ),
+            ],
+        },
+    );
+    commands::register(
+        setup,
+        Command {
+            name: "room",
+            description: "Change a room: room save [<id>], which reads {\"name\":…,\"folder\":…,\"agents\":[…],\"lead\":…} on piped input, or room delete <id>",
+            run: rooms::command,
+            aliases: &[],
+            options: &[
+                ("save", "Save a form as a new room, or as the room <id>"),
+                (
+                    "delete",
+                    "Delete a room with the chats of its agents; the files in its folder stay",
                 ),
             ],
         },
@@ -205,6 +224,12 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             }
             ["library"] => Query::Library(waja_ext::library::listed(app)?),
             ["schedules"] => Query::Schedules(schedules::all(app)),
+            ["rooms"] => Query::Rooms(rooms::all(app)),
+            ["room", id] => rooms::detail(app, id, u64::MAX)?,
+            ["room", id, before] => match before.strip_prefix("before=").map(str::parse) {
+                Some(Ok(before)) => rooms::detail(app, id, before)?,
+                _ => return Err(wrong("After the id of a room comes before=<number of a line>")),
+            },
             ["apps"] => Query::Apps(waja_ext::apps::all(app)?),
             ["app", id] => Query::App(Box::new(waja_ext::apps::detail(app, id)?)),
             ["chats"] => Query::Chats(chats(app)),
@@ -226,10 +251,11 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["chat"] => return Err(wrong("query chat needs the id of a chat")),
             ["agent"] => return Err(wrong("query agent needs the id of an agent")),
             ["app"] => return Err(wrong("query app needs the id of an app")),
+            ["room"] => return Err(wrong("query room needs the id of a room")),
             ["skill"] => return Err(wrong("query skill needs the name of a skill")),
             [
                 question @ ("chats" | "models" | "providers" | "setup" | "folder" | "agents" | "skills" | "schedules"
-                | "apps" | "library"),
+                | "rooms" | "apps" | "library"),
                 ..,
             ] => {
                 return Err(wrong(&format!("query {question} takes nothing more")));
@@ -299,16 +325,18 @@ fn title(meta: &Settings, last: &str) -> String {
 /// The saved chats, the latest first. One that cannot be read is left out, as `chat::chats` does.
 fn chats(app: &App) -> Vec<ChatItem> {
     let kept = Kept::read(app.home());
-    chat::chats(app)
+    let saved = chat::chats(app).into_iter();
+    let saved: Vec<_> = saved
+        .filter_map(|listed| Some((chat::stored(app, &listed.id).ok()?, listed)))
+        .collect();
+    let mut threads = crate::rooms::files::by_chat(saved.iter().map(|(meta, _)| meta));
+    saved
         .into_iter()
-        .filter_map(|listed| {
-            let meta = chat::stored(app, &listed.id).ok()?;
-            if meta.contains_key("parent_chat") {
-                return None;
-            }
+        .filter(|(meta, _)| agents::listed(meta))
+        .map(|(meta, listed)| {
             // a lock that cannot be looked at is not free
             let holder = session::holder(app, &listed.id).unwrap_or(Some(session::Holder::Terminal));
-            Some(ChatItem {
+            ChatItem {
                 title: title(&meta, &listed.last),
                 cwd: text(&meta, "cwd"),
                 updated: listed.updated,
@@ -322,9 +350,9 @@ fn chats(app: &App) -> Vec<ChatItem> {
                     };
                     name.to_string()
                 }),
-                threads: Vec::new(),
+                threads: threads.remove(&listed.id).unwrap_or_default(),
                 id: listed.id,
-            })
+            }
         })
         .collect()
 }
@@ -660,6 +688,7 @@ fn move_chat(app: &App, id: &str) -> Result<()> {
     chat::stored(app, id)?;
     let _lock = session::lock(app, id)?;
     let mut meta = chat::stored(app, id)?;
+    chat::alone(id, &meta)?;
     meta.insert("cwd".into(), app.cwd().to_string_lossy().into_owned().into());
     chat::write_meta(app, &meta)
 }

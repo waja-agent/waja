@@ -66,6 +66,7 @@ pub(super) fn change(app: &App, id: &str, given: &Value) -> Result<()> {
     if meta.contains_key("parent_chat") {
         return Err(Error::Runtime(format!("The chat {id} is one of a worker")));
     }
+    chat::alone(id, &meta)?;
     let mut entries = schedule::of(&meta);
     match (message(&given["add"]), message(&given["remove"])) {
         (Some((when, text)), None) => schedule::add(&mut entries, when, text, app.now())?,

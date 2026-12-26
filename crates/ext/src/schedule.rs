@@ -233,6 +233,8 @@ fn show(app: &App) -> Result<()> {
 }
 
 fn command(app: &App, args: &str) -> Result<()> {
+    let meta = chat::meta(app);
+    chat::alone(&chat::open_id(app).unwrap_or_default(), &meta)?;
     let wrong = || Error::Runtime(HOW.into());
     let (kind, rest) = word(args.trim());
     let (value, text) = word(rest);

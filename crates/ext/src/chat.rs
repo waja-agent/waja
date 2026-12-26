@@ -29,6 +29,12 @@ use crate::{agent, agents, input};
 
 /// Inputs kept in `inputs.json`.
 pub const INPUTS: usize = 10;
+/// In the meta of the chat that an agent has in a room: `{"id": <room>, "read": <the last line of the
+/// board that it knows>}`.
+pub const ROOM: &str = "room";
+/// In the meta of a thread: `{"room" or "chat": <id>, "seq", "title", "state", "says"}`, where it began,
+/// and how it stands.
+pub const THREAD: &str = "thread";
 /// Units of an age, largest first, in seconds.
 const UNITS: [(&str, u64); 7] = [
     ("y", 31_536_000),
@@ -323,7 +329,7 @@ pub fn new(app: &App, id: &str) -> Result<()> {
 fn enter(app: &App, info: Settings) {
     let state = app.state::<State>();
     let mut meta = state.meta.borrow_mut();
-    for whose in [agents::AGENT, agents::WITHIN, agents::TOLD_OF] {
+    for whose in [agents::AGENT, agents::WITHIN, agents::TOLD_OF, ROOM, THREAD] {
         meta.shift_remove(whose);
     }
     meta.extend(info);
@@ -387,6 +393,23 @@ pub fn write(app: &App, info: &Settings, inputs: &[String], scrollback: Option<&
 pub fn write_meta(app: &App, info: &Settings) -> Result<()> {
     let file = place(app, info)?.join("meta.json");
     write_atomic(&file, serde_json::to_string_pretty(info)?.as_bytes())
+}
+
+/// The room that a chat belongs to, as the one of a member or as a thread. Whoever runs the room begins
+/// each of its turns.
+pub fn in_room(meta: &Settings) -> Option<String> {
+    let within = |key: &str, id: &str| meta.get(key)?.get(id)?.as_str().map(str::to_string);
+    within(ROOM, "id").or_else(|| within(THREAD, "room"))
+}
+
+/// Refuses a chat that is no chat of its own: one of a room, or a thread.
+pub fn alone(id: &str, meta: &Settings) -> Result<()> {
+    let of = match (in_room(meta), meta.contains_key(THREAD)) {
+        (Some(_), _) => "belongs to a room",
+        (None, true) => "is a thread",
+        (None, false) => return Ok(()),
+    };
+    Err(Error::Runtime(format!("The chat {id} {of}")))
 }
 
 /// The meta of a saved chat. A folder whose `meta.json` names another chat is none.

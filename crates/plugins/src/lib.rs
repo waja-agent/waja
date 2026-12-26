@@ -8,6 +8,7 @@ pub mod gemini;
 pub mod keeper;
 pub mod pipe;
 mod questions;
+pub mod rooms;
 mod swarm;
 mod turns;
 
