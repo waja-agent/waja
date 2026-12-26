@@ -309,6 +309,55 @@ impl Language {
                 "This build of Waja can’t continue after you quit, because it isn’t signed with a certificate. Work stops when the app is closed."
             }
             words::NO_ROOMS => "This build of Waja has no rooms",
+            "ห้อง" => "Rooms",
+            "สร้างห้อง" => "New room",
+            "แก้ห้อง" => "Edit room",
+            "ลบห้อง" => "Delete room",
+            "หยุดห้อง" => "Stop room",
+            "กำลังลบห้อง" => "Deleting the room",
+            "เมนูของห้อง" => "Room menu",
+            "ไม่มีห้องนี้แล้ว" => "This room is gone",
+            "มีบรรทัดใหม่" => "New lines",
+            "งานที่ทำอยู่ในห้องจะหยุด" => "The work in the room stops",
+            "บทสนทนาของเอเจนต์ในห้องและเธรดถูกลบด้วย ไฟล์ในโฟลเดอร์งานไม่ถูกแตะ" => {
+                "The conversations of its agents and its threads are deleted too. Files in the working folder stay."
+            }
+            "ห้องหยุดอยู่ ข้อความล่าสุดของคุณยังไม่ได้คำตอบ" => {
+                "The room has stopped. Your last message has no answer yet."
+            }
+            "ห้องหยุดเมื่อปิดแอป" => "The room stops when the app closes",
+            "ไฟล์ของห้องนี้ใช้ไม่ได้ อ่านได้อย่างเดียว" => {
+                "The file of this room cannot be used. You can only read here."
+            }
+            "ไม่มีเอเจนต์ในห้องแล้ว อ่านได้อย่างเดียว" => {
+                "No agent is left in this room. You can only read here."
+            }
+            "ข้อความถึงห้อง" => "Message to the room",
+            "ส่งถึงห้อง พิมพ์ @ เพื่อเลือกคนรับ" => {
+                "Message the room. Type @ to choose who gets it."
+            }
+            "เลือกคนรับ" => "Who gets it",
+            "ยังไม่มีใครพูดอะไรในห้องนี้" => {
+                "Nobody has said anything here yet"
+            }
+            "ถาม" => "asks",
+            "ตอบ" => "answers",
+            "แจ้งไว้" => "tells",
+            "รอคิว" => "Waiting for its turn",
+            "ดูก่อนหน้านี้" => "Show earlier",
+            "ชื่อห้อง" => "Room name",
+            "เอเจนต์ (ไม่เกิน 8)" => "Agents (8 at most)",
+            "ตอบเมื่อไม่ได้เรียกใคร" => "Answers when nobody is called",
+            "เปลี่ยนโฟลเดอร์ของห้องที่สร้างแล้วไม่ได้" => {
+                "The folder of a room cannot be changed once it is made"
+            }
+            "ห้องต้องมีชื่อ" => "A room needs a name",
+            "ชื่อห้องยาวเกิน 80 ตัวอักษร" => {
+                "The name of the room is longer than 80 characters"
+            }
+            "เลือกเอเจนต์อย่างน้อยหนึ่งตัว" => {
+                "Choose at least one agent"
+            }
             words::ROOMS_AFTER_OLDER => "Rooms are back when the work left from the earlier version is done",
             words::ROOMS_BEGIN => "The background keeper is starting. Try again in a moment.",
             words::NO_KEEPER => {
@@ -1403,6 +1452,72 @@ impl Language {
         } else {
             format!("{name} ถูกลบแล้ว")
         }
+    }
+    pub fn deletes_room(self, name: &str) -> String {
+        if self.english() {
+            format!("Delete the room {name}?")
+        } else {
+            format!("ลบห้อง {name}?")
+        }
+    }
+    /// Why the rooms are not in the list.
+    pub fn no_rooms(self, why: &str) -> String {
+        if self.english() {
+            format!("Rooms could not be loaded: {why}")
+        } else {
+            format!("โหลดห้องไม่ได้: {why}")
+        }
+    }
+    /// How many agents are in a room.
+    pub fn agents_there(self, count: usize) -> String {
+        match (self.english(), count) {
+            (true, 1) => "1 agent".into(),
+            (true, n) => format!("{n} agents"),
+            (false, n) => format!("เอเจนต์ {n} ตัว"),
+        }
+    }
+    /// Who gets a message to a room, and how many others.
+    pub fn goes_to(self, name: &str, others: usize) -> String {
+        match (self.english(), others) {
+            (true, 0) => format!("To {name}"),
+            (true, n) => format!("To {name} and {n} more"),
+            (false, 0) => format!("ถึง {name}"),
+            (false, n) => format!("ถึง {name} และอีก {n}"),
+        }
+    }
+    pub fn answers_first(self, name: &str) -> String {
+        if self.english() {
+            format!("{name} answers unless you call somebody with @")
+        } else {
+            format!("{name} ตอบเมื่อคุณไม่ได้เรียกใครด้วย @")
+        }
+    }
+    pub fn is_working(self, name: &str) -> String {
+        if self.english() {
+            format!("{name} is working")
+        } else {
+            format!("{name} กำลังทำ")
+        }
+    }
+    /// That an agent waits until another one is done with the files of the room.
+    pub fn waits_for_files(self, name: &str) -> String {
+        if self.english() {
+            format!("Waiting for {name} to finish with the files")
+        } else {
+            format!("รอ {name} ทำไฟล์เสร็จ")
+        }
+    }
+    /// That an agent waits for the user, and how many others wait behind it.
+    pub fn waits_in_front(self, others: u64) -> String {
+        match (self.english(), others) {
+            (_, 0) => self.text(words::NEEDS_YOU).into(),
+            (true, 1) => "Needs your answer. 1 more waits behind it.".into(),
+            (true, n) => format!("Needs your answer. {n} more wait behind it."),
+            (false, n) => format!("รอคุณตอบ มีอีก {n} ตัวรออยู่ข้างหลัง"),
+        }
+    }
+    pub fn failed_because(self, why: &str) -> String {
+        format!("{}: {why}", self.text(words::FAILED))
     }
     pub fn deletes_agent(self, name: &str) -> String {
         if self.english() {

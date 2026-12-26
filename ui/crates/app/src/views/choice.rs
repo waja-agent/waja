@@ -258,7 +258,7 @@ pub(super) fn poll(s: &mut Screen, tx: &mut Tx) -> bool {
     let Some((id, due)) = s.decisions.iter().find_map(|(id, draft)| Some((*id, draft.due?))) else {
         return false;
     };
-    if s.shell.shown() != Some(id.0) || s.shell.page() != Page::Chat || current(s, id).is_none() {
+    if !s.sees(id.0) || current(s, id).is_none() {
         if let Some(draft) = s.decisions.get_mut(&id) {
             draft.due = None;
         }

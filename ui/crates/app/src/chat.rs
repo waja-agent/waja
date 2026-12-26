@@ -108,6 +108,11 @@ pub struct Chat {
     pub cwd: String,
     /// The lasting agent that it is a chat of; `None` is Waja itself.
     pub agent: Option<String>,
+    /// The room that it belongs to, also as a thread.
+    pub room: Option<String>,
+    pub thread: bool,
+    /// The chat that it began from as a thread, when it did not begin in a room.
+    pub parent: Option<String>,
     pub from: From,
     pub items: Items,
     /// The team of the last turn that sent one out, and those before it, the earliest first.
@@ -265,6 +270,9 @@ impl Chat {
             title: String::new(),
             cwd,
             agent: None,
+            room: None,
+            thread: false,
+            parent: None,
             from,
             items: Items::default(),
             swarm: Default::default(),
@@ -313,6 +321,11 @@ impl Chat {
     }
 
     // ---- what it is like ----
+
+    /// Whether it belongs to a room or to another chat, so that no list has it.
+    pub fn is_apart(&self) -> bool {
+        self.room.is_some() || self.parent.is_some()
+    }
 
     /// The teams that it sent out, the earliest first.
     pub(crate) fn teams(&self) -> impl DoubleEndedIterator<Item = &Run> {

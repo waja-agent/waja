@@ -402,7 +402,10 @@ impl Shell {
     /// Takes in what `waja` told of the agents.
     pub(super) fn learn_agents(&mut self, question: Question, answer: Query) -> Result<(), String> {
         match (question, answer) {
-            (Question::Agents, Query::Agents(list)) => self.lasting.list = Some(list),
+            (Question::Agents, Query::Agents(list)) => {
+                self.lasting.list = Some(list);
+                self.name_members();
+            }
             (Question::Agent, Query::Agent(detail)) => self.knows_agent(*detail),
             (Question::Skills, Query::Skills(skills)) => self.lasting.skills = skills,
             _ => return Err(words::WAJA_NOT_UNDERSTOOD.into()),

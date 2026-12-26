@@ -292,6 +292,7 @@ impl World {
             }
             Effect::SchedulesChanged => {}
             Effect::ConnectApp { .. } | Effect::StopConnect { .. } => panic!("{told}: nobody connects an app"),
+            Effect::Room(order) => panic!("{told}: there is no room for {order:?}"),
             Effect::StopAll => {
                 assert!(self.keeps && told.contains("Quit"), "{told}");
                 self.keeper.clear();

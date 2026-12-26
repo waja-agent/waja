@@ -1,6 +1,8 @@
 //! The states of the window as their pictures show them. Each is played through the shell, as `waja`
 //! and the user would bring it about. The words in them are content, not words of the screens.
 
+pub mod rooms;
+
 use waja_protocol::keeper::Ceiling;
 use waja_protocol::{
     AgentDetail, AgentItem, AgentNote, AgentSettings, Allow, AppDetail, AppItem, AppState, AppTool, Asks, Change,

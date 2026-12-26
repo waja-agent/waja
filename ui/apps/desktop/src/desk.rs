@@ -9,10 +9,11 @@ use std::thread;
 use waja_app::card::{Card, card};
 use waja_app::chat::Slot;
 use waja_app::island::{Hands, Island, LEAVE, Touch, is_open, island, until};
-use waja_app::port::{Incoming, Link, Port};
+use waja_app::port::{Incoming, Link, Port, RoomNews};
 use waja_app::shell::{Action, Effect, Event, Places, Settings, Shell};
 use waja_app::views::island::{FOLD, Shown};
 use waja_app::words;
+use waja_protocol::keeper::ToKeeper;
 
 use crate::folder;
 use crate::log::{self, Log};
@@ -170,6 +171,8 @@ impl Desk {
         port.allows(&shell.settings().rights());
         let post = self.post.clone();
         port.watch(Arc::new(move |tied| post(Event::Tied(tied))));
+        let post = self.post.clone();
+        port.watch_rooms(Arc::new(move |news| post(Event::Rooms(news))));
         let alone = !port.may_have_keeper();
         self.port = Some(port);
         let mut out = vec![];
@@ -365,8 +368,17 @@ impl Desk {
             }
             (Effect::StopAll, Some(port)) => port.stop_all(),
             (Effect::SchedulesChanged, Some(port)) => port.schedules_changed(),
-            // only a port tells of a keeper
-            (Effect::Attach { .. } | Effect::HangUp | Effect::StopAll | Effect::SchedulesChanged, None) => {}
+            (Effect::Room(order), Some(port)) => {
+                if let Err(text) = port.room(&order) {
+                    let room = room_of(&order);
+                    post(Event::Rooms(RoomNews::Refused { room, text }));
+                }
+            }
+            // only a port tells of a keeper and of who runs the rooms
+            (
+                Effect::Attach { .. } | Effect::HangUp | Effect::StopAll | Effect::SchedulesChanged | Effect::Room(_),
+                None,
+            ) => {}
             (Effect::Send { slot, message }, _) => {
                 if let Some(link) = self.links.get(&slot) {
                     link.send(&message);
@@ -519,5 +531,17 @@ impl Desk {
             Island::Ask { slot, ask } => self.hands.panel || (self.hands.called(ask) && is_open(shell, slot, ask)),
             _ => false,
         }
+    }
+}
+
+/// The room that an order is for.
+fn room_of(order: &ToKeeper) -> Option<String> {
+    match order {
+        ToKeeper::RoomSay { room, .. }
+        | ToKeeper::RoomGoOn { room, .. }
+        | ToKeeper::RoomStop { room }
+        | ToKeeper::RoomClose { room } => Some(room.clone()),
+        ToKeeper::RoomThread(thread) => thread.room.clone(),
+        _ => None,
     }
 }

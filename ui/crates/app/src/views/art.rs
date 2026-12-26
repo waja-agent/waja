@@ -77,7 +77,8 @@ pub fn color(id: &str, look: &Look) -> usize {
     known.unwrap_or(number(id) / FACES_OF.len() % TINTS.len())
 }
 
-fn tint(id: &str, look: &Look) -> Color {
+/// The colour of the ring round its face.
+pub fn tint(id: &str, look: &Look) -> Color {
     Color::srgb(TINTS[color(id, look)].1)
 }
 

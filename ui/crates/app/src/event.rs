@@ -1,15 +1,17 @@
 //! What goes into [`Shell::on`](crate::shell::Shell::on) and what comes out of it.
 
-use waja_protocol::keeper::KeeperSettings;
-use waja_protocol::{Add, AgentSave, Allow, AppSet, SkillSave, ToWaja};
+use waja_protocol::keeper::{KeeperSettings, ToKeeper};
+use waja_protocol::{Add, AgentSave, Allow, AppSet, RoomSave, SkillSave, ToWaja};
 
 use crate::chat::{From, Slot};
-use crate::port::{AgentOrder, Call, ConnectApp, Incoming, Open, ScheduleOrder, Secret, Tied};
+use crate::port::{AgentOrder, Call, ConnectApp, Incoming, Open, RoomNews, ScheduleOrder, Secret, Tied};
 use crate::shell::{Background, Places, Settings, Wanted, Whose};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Chat,
+    /// The room that was opened last.
+    Room,
     /// Everything that waits for an answer.
     Needs,
     Setup,
@@ -56,6 +58,8 @@ pub enum Event {
     Tied(Tied),
     /// This app has no keeper, and none will come.
     NoKeeper,
+    /// What there is to tell of the rooms, also why an [`Effect::Room`] was not carried out.
+    Rooms(RoomNews),
     User(Action),
     /// Time went by. Once a second is enough.
     Tick,
@@ -257,6 +261,40 @@ pub enum Action {
     NewAgentChat {
         agent: String,
     },
+    LoadRooms,
+    /// Shows a room in the window.
+    OpenRoom {
+        room: String,
+    },
+    /// Asks for the lines before those that are there.
+    EarlierLines {
+        room: String,
+    },
+    /// Saves a form as a new room, or as the room `id`.
+    SaveRoom {
+        id: Option<String>,
+        save: RoomSave,
+    },
+    /// Ends all that goes on in a room, and deletes it.
+    DeleteRoom {
+        room: String,
+    },
+    /// The text of the field of a room is this now.
+    TypeInRoom {
+        room: String,
+        text: String,
+    },
+    /// Sends it to those that it calls. It stays in the field until it stands on the board.
+    SayInRoom {
+        room: String,
+    },
+    StopRoom {
+        room: String,
+    },
+    /// Those that still owe an answer begin again.
+    GoOnRoom {
+        room: String,
+    },
     /// Asks the program of a chat what runs in its terminals. The user is about to be asked whether it may
     /// end: see [`Chat::is_looked_at`](crate::chat::Chat::is_looked_at).
     Look {
@@ -400,6 +438,9 @@ pub enum Effect {
     },
     /// The keeper is to look at the schedules again.
     SchedulesChanged,
+    /// Says something about the rooms to whoever runs them, as [`Port::room`](crate::port::Port::room) does
+    /// it. When nobody was told, the reason comes back as [`RoomNews::Refused`].
+    Room(ToKeeper),
     /// Leaves the keeper alone with the chats: no link closes its chat from now on.
     HangUp,
     /// Has the keeper end every chat, also those that are not here.

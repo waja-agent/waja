@@ -25,6 +25,10 @@ pub(super) enum Menu {
     Mode,
     /// The other ways to say yes to the request with this number.
     Allow(u64),
+    /// Who is to answer in a room.
+    To,
+    /// What can be done with a room.
+    Room,
 }
 
 pub(super) const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
@@ -236,7 +240,7 @@ pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         Some(Menu::Models(_) | Menu::Efforts) => super::picker::overlay(s, on, over),
         Some(Menu::Permissions) => super::permissions::overlay(s, on, over),
         Some(Menu::Allow(ask)) => super::dock::overlay(s, on, ask, over),
-        None => {}
+        Some(Menu::To | Menu::Room) | None => {} // the page of the room draws them
     }
 }
 

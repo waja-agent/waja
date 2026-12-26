@@ -3,7 +3,7 @@
 use waja_app::chat::{self, Chat, From, Sent, Slot};
 use waja_app::port::{AgentOrder, Call, Incoming, Tie, Tied};
 use waja_app::shell::{Action, Effect, Event, Settings, Shell};
-use waja_protocol::keeper::Held;
+use waja_protocol::keeper::{Held, ToKeeper};
 use waja_protocol::{ChatItem, FromWaja, Item, Query, ToWaja, Transcript, decode_from, encode_from, encode_query};
 
 pub const FOLDER: &str = "/home/me/Waja";
@@ -211,6 +211,7 @@ fn word(effect: &Effect) -> Option<String> {
         Effect::Attach { key, at: None, .. } => format!("attach {key}"),
         Effect::Attach { key, at: Some(at), .. } => format!("attach {key} at {at}"),
         Effect::SchedulesChanged => return None,
+        Effect::Room(order) => ordered(order),
         Effect::HangUp => "hang up".into(),
         Effect::StopAll => "stop all".into(),
         Effect::Send { message, .. } => match message {
@@ -245,6 +246,18 @@ fn word(effect: &Effect) -> Option<String> {
         Effect::AskToTerminal { .. } => "ask to terminal".into(),
         Effect::Quit => "quit".into(),
     })
+}
+
+/// What is said about the rooms.
+fn ordered(order: &ToKeeper) -> String {
+    match order {
+        ToKeeper::RoomSay { room, text, to, .. } => format!("say in {room} to {}: {text}", to.join(" ")),
+        ToKeeper::RoomGoOn { room, .. } => format!("go on in room {room}"),
+        ToKeeper::RoomStop { room } => format!("stop room {room}"),
+        ToKeeper::RoomClose { room } => format!("close room {room}"),
+        ToKeeper::RoomsChanged {} => "rooms changed".into(),
+        other => format!("{other:?}"),
+    }
 }
 
 fn called(call: &Call) -> String {

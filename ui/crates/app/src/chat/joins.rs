@@ -43,6 +43,7 @@ impl Chat {
         self.renumber(held.last_id, way);
         self.program = Program::held(&held.permissions, held.every);
         self.agent = held.agent;
+        (self.room, self.thread, self.parent) = (held.room, held.thread, held.parent);
         self.limit = held.limit.map(|why| Limit::of(why, &way.keeper));
         self.trouble.take_if(|trouble| *trouble == Trouble::OpenElsewhere);
         self.used = way.now;

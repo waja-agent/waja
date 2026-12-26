@@ -7,7 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use waja_app::port::Incoming;
+use waja_app::port::{Incoming, RoomNews};
 use waja_app::shell::{Action, Event};
 use waja_protocol::FromWaja;
 
@@ -55,6 +55,14 @@ pub fn kind(event: &Event) -> Option<&'static str> {
         Event::FolderMade { result: Err(_), .. } => "folder made: failed",
         Event::Tied(_) => "tied",
         Event::NoKeeper => "no keeper",
+        Event::Rooms(news) => match news {
+            RoomNews::In(_) => "rooms in",
+            RoomNews::Now(_) => return None,
+            RoomNews::Line { .. } => "room line",
+            RoomNews::Closed { .. } => "room closed",
+            RoomNews::Refused { .. } => "room refused",
+            RoomNews::ThreadBegan { .. } => "thread began",
+        },
         Event::User(action) => return user(action),
         Event::Tick => return None,
     })
@@ -99,12 +107,22 @@ fn incoming(what: &Incoming) -> Option<&'static str> {
 
 fn user(action: &Action) -> Option<&'static str> {
     Some(match action {
-        Action::Compose { .. } | Action::Type { .. } | Action::TypeIsland { .. } => return None,
+        Action::Compose { .. } | Action::Type { .. } | Action::TypeIsland { .. } | Action::TypeInRoom { .. } => {
+            return None;
+        }
         Action::Send { .. } | Action::SendVoice { .. } => "send",
         Action::SendAgain { .. } => "send again",
         Action::NewChat { .. } | Action::NewProjectChat { .. } => "new chat",
         Action::Pick { .. } => "pick",
         Action::Show { .. } => "show",
+        Action::LoadRooms => "load rooms",
+        Action::OpenRoom { .. } => "open room",
+        Action::EarlierLines { .. } => "earlier lines",
+        Action::SaveRoom { .. } => "save room",
+        Action::DeleteRoom { .. } => "delete room",
+        Action::SayInRoom { .. } => "say in room",
+        Action::StopRoom { .. } => "stop room",
+        Action::GoOnRoom { .. } => "go on in room",
         Action::SetChatFolder { .. } => "set chat folder",
         Action::Renew { .. } => "renew",
         Action::BrowserResult { .. } => "browser result",

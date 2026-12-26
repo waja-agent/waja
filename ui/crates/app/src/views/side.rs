@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 use rune::{Color, Current, El, GrowthSpec, Icon, PointerPress, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{MenuEntry, MenuItem, Placement, ScrollBar};
+use waja_protocol::Doing;
 
 use super::agents;
 use super::chat::FIELD;
@@ -20,7 +21,7 @@ use super::window::Screen;
 use crate::card;
 use crate::chat::{Chat, From, Slot, Trouble};
 use crate::look::{self, Ground, Look};
-use crate::shell::{Action, Page};
+use crate::shell::{Action, Page, RoomView};
 use crate::words;
 
 pub(super) const WIDE: f32 = 240.0;
@@ -401,7 +402,7 @@ fn projects(s: &Screen, on: &Ground, high: f32) -> El {
         )
 }
 
-fn working(on: &Ground) -> El {
+pub(super) fn working(on: &Ground) -> El {
     rune_kit::Spinner::new()
         .size(14.)
         .color(on.icon_mute())
@@ -533,6 +534,8 @@ fn options(s: &Screen, on: &Ground, open: Options, over: &mut Vec<El>) {
 /// A row of the list: a chat that `waja` has kept, or one that only the app has.
 enum ListRow {
     Pinned,
+    Rooms,
+    Room(RoomEntry),
     Projects,
     Recents(bool),
     Shortcut { key: String, path: String, target: Target },
@@ -544,12 +547,71 @@ impl ListRow {
     fn key(&self) -> &str {
         match self {
             Self::Pinned => "pinned",
+            Self::Rooms => "rooms",
+            Self::Room(entry) => &entry.key,
             Self::Projects => "projects",
             Self::Recents(_) => "recents",
             Self::Shortcut { key, .. } | Self::Project { key, .. } => key,
             Self::Chat(entry) => &entry.key,
         }
     }
+}
+
+struct RoomEntry {
+    key: String,
+    id: String,
+    name: String,
+    sign: Option<RoomSign>,
+    is_shown: bool,
+}
+
+/// What goes on in a room, or that somebody wrote there since it was seen.
+#[derive(Clone, Copy, PartialEq)]
+enum RoomSign {
+    Waits,
+    Works,
+    News,
+}
+
+fn room_sign(s: &Screen, room: &RoomView) -> Option<RoomSign> {
+    let id = room.item.id.as_str();
+    let mut now = room.now.iter().flat_map(|now| &now.agents);
+    let asks = |chat: &Chat| chat.room.as_deref() == Some(id) && card::waits(chat);
+    let seen = s.sidebar.order.rooms.get(id).copied().unwrap_or_default();
+    if now.clone().any(|now| now.doing == Doing::Waits) || s.shell.chats().iter().any(asks) {
+        Some(RoomSign::Waits)
+    } else if now.next().is_some() {
+        Some(RoomSign::Works)
+    } else {
+        (room.item.last > seen).then_some(RoomSign::News)
+    }
+}
+
+/// The rooms below their head, once `waja` has told of them.
+fn rooms(s: &Screen, filter: Option<Does>) -> Vec<ListRow> {
+    if !s.shell.knows_rooms() {
+        return vec![];
+    }
+    let shown = s.shell.open_room();
+    let all = s.shell.rooms().iter().filter_map(|item| s.shell.room(&item.id));
+    let all = all.map(|room| RoomEntry {
+        key: format!("room-{}", room.item.id),
+        id: room.item.id.clone(),
+        name: parts::honest(&room.item.name),
+        sign: room_sign(s, &room),
+        is_shown: shown == Some(room.item.id.as_str()),
+    });
+    let fits = |entry: &RoomEntry| match filter {
+        None => true,
+        Some(Does::Waits) => entry.sign == Some(RoomSign::Waits),
+        Some(Does::Works) => entry.sign == Some(RoomSign::Works),
+        Some(Does::InTerminal) => false,
+    };
+    let mut rows: Vec<ListRow> = all.filter(fits).map(ListRow::Room).collect();
+    if filter.is_none() || !rows.is_empty() {
+        rows.insert(0, ListRow::Rooms);
+    }
+    rows
 }
 
 struct Entry {
@@ -718,6 +780,7 @@ fn all_entries(s: &Screen, filtered: bool) -> Vec<ListRow> {
         rows.push(ListRow::Pinned);
         rows.extend(pinned.into_values());
     }
+    rows.extend(rooms(s, s.sidebar.filter.filter(|_| filtered)));
     rows.push(ListRow::Projects);
     s.sidebar.order.arrange(&mut groups);
     if filtered && s.sidebar.order.flat {
@@ -778,7 +841,11 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
     let entries: Rc<[ListRow]> = entries(s).into();
     let shown = entries
         .iter()
-        .find(|row| matches!(row,ListRow::Chat(entry) if entry.is_shown))
+        .find(|row| match row {
+            ListRow::Chat(entry) => entry.is_shown,
+            ListRow::Room(entry) => entry.is_shown,
+            _ => false,
+        })
         .map(|row| row.key().to_owned());
     let keys = Rc::clone(&entries);
     let surface = on.paper;
@@ -805,6 +872,8 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
                         .pl(8.)
                         .items_center()
                         .child(line(lang.text("ปักหมุดไว้"), on.heading())),
+                    ListRow::Rooms => rooms_head(on, high),
+                    ListRow::Room(entry) => room(s, on, entry, high),
                     ListRow::Projects => projects(s, on, high),
                     ListRow::Recents(busy) => recents(s, on, *busy, high),
                     ListRow::Shortcut { path, target, .. } => shortcut(s, on, path, target, n, high),
@@ -813,7 +882,7 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
                 };
                 let line = order::target(line, s, on, &entries, n, high).position_in_set(n + 1, entries.len());
                 // the first row of a group stands away from the group above it
-                let first = n > 0 && matches!(entries[n], ListRow::Project { .. } | ListRow::Projects);
+                let first = n > 0 && matches!(entries[n], ListRow::Project { .. } | ListRow::Projects | ListRow::Rooms);
                 let after_head = first && matches!(entries[n - 1], ListRow::Projects);
                 let above = if first && !after_head { 18. - GAP } else { 0. };
                 col().w_full().pt(above).pb(GAP).child(line)
@@ -825,6 +894,10 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
         .shell
         .list_note()
         .map(|why| el().w_full().pb(8.0).child(parts::why(on, "note-list", why, 10.0)));
+    let no_rooms = s.shell.no_rooms().map(|why| {
+        let why = lang.no_rooms(&parts::honest(lang.text(why)));
+        el().w_full().pb(8.0).child(parts::why(on, "note-rooms", &why, 10.0))
+    });
     let scroll = col()
         .key("chats-view")
         .w_full()
@@ -839,7 +912,13 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
         .min_h(0.0)
         // the rows have buttons at the edge, which the bar would cover
         .child(scroll.scroll_bar_styled(on.bar().scroll_only()));
-    col().w_full().grow(1.0).min_h(0.0).children(note).child(scroll)
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .children(note)
+        .children(no_rooms)
+        .child(scroll)
 }
 
 pub(super) fn project_name<'a>(s: &Screen, on: &Ground, path: &'a str) -> &'a str {
@@ -925,7 +1004,7 @@ impl Screen {
     /// nobody sees covers nothing.
     pub(super) fn list_menu(&self) -> Option<Options> {
         let hidden = if self.narrow.get() {
-            !self.lists || self.shell.page() != Page::Chat
+            !self.lists || !matches!(self.shell.page(), Page::Chat | Page::Room)
         } else {
             self.studio.collapsed(self)
         };
@@ -1011,6 +1090,79 @@ fn project(s: &Screen, on: &Ground, path: &str, n: usize, high: f32) -> El {
         .child(item.source(n, toggle))
         .children((!pinned).then(|| pin(on, key, name, false).group_opacity(0., 1.)))
         .child(new_chat.group_opacity(0., 1.))
+}
+
+fn rooms_head(on: &Ground, high: f32) -> El {
+    let lang = on.lang;
+    let name = line(lang.text("ห้อง"), on.heading()).role("heading");
+    row()
+        .w_full()
+        .h(high)
+        .pl(8.)
+        .pr(2.)
+        .items_center()
+        .child(name.grow(1.).w(0.))
+        .child(
+            action_button(on, "new-room".into(), lang.text("สร้างห้อง").into(), &icons::NEW)
+                .on_press(|s: &mut Screen, tx: &mut Tx| s.new_room(tx)),
+        )
+}
+
+fn room(s: &Screen, on: &Ground, entry: &RoomEntry, high: f32) -> El {
+    let lang = on.lang;
+    let hover = s.sidebar.drag.is_none() && s.sidebar.hover.as_ref() == Some(&entry.key);
+    let news = entry.sign == Some(RoomSign::News);
+    let ink = if entry.is_shown || hover || news {
+        on.ink
+    } else {
+        on.mute
+    };
+    let dot = |colour: Color| el().size(7., 7.).radius(3.5).fill(colour).a11y_hidden();
+    let sign = entry.sign.map(|sign| match sign {
+        RoomSign::Waits => (dot(on.wait), lang.text(words::NEEDS_YOU)),
+        RoomSign::Works => (working(on).a11y_hidden(), lang.text(words::WORKS)),
+        RoomSign::News => (dot(on.selection()), lang.text("มีบรรทัดใหม่")),
+    });
+    let label = match &sign {
+        Some((_, says)) => format!("{} {says}", entry.name),
+        None => entry.name.clone(),
+    };
+    let id = entry.id.clone();
+    let (key, mounted) = (entry.key.clone(), entry.key.clone());
+    row()
+        .key(format!("open-room-{}", entry.id))
+        .role("option")
+        .label(label)
+        .focus_selected(entry.is_shown)
+        .focusable(true)
+        .w_full()
+        .h(high)
+        .px(8.)
+        .gap(8.)
+        .items_center()
+        .radius(look::radius::CONTROL)
+        .fill(match (entry.is_shown, hover) {
+            (true, _) => on.press(),
+            (false, true) => on.hover(),
+            (false, false) => Color::TRANSPARENT,
+        })
+        .press(on.press())
+        .on_press(move |s: &mut Screen, tx: &mut Tx| s.open_room(&id, tx))
+        .on_hover_change(move |s: &mut Screen, over: bool, _: &mut Tx| {
+            if over {
+                s.sidebar.hover = Some(key.clone());
+            } else if s.sidebar.hover.as_ref() == Some(&key) {
+                s.sidebar.hover = None;
+            }
+        })
+        .on_unmount(move |s: &mut Screen, _: &mut Tx| {
+            if s.sidebar.hover.as_ref() == Some(&mounted) {
+                s.sidebar.hover = None;
+            }
+        })
+        .child(rune::icon(&icons::ROOM, 16.).color(on.icon_mute()).a11y_hidden())
+        .child(line(entry.name.clone(), ink).truncate_fade().grow(1.).w(0.))
+        .children(sign.map(|(mark, _)| mark))
 }
 
 fn chat(s: &Screen, on: &Ground, entry: &Entry, n: usize, high: f32) -> El {

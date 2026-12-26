@@ -143,7 +143,7 @@ impl Screen {
             || self.shell.has_unsent_input()
             || self.has_unsaved()
             // QuitToUpdate refreshes terminal status since a previous command may have finished.
-            || self.shell.chats().iter().any(|c| c.works())
+            || self.shell.at_work() > 0
     }
 
     fn update(&mut self) {

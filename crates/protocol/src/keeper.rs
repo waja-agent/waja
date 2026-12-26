@@ -131,7 +131,8 @@ pub struct NewThread {
     /// One of `room` and `chat`.
     pub room: Option<String>,
     pub chat: Option<String>,
-    /// The line, or how many messages the chat had.
+    /// The line, or how many messages the chat had. 0 for a chat: up to where the quote stands last, or all of
+    /// it when it stands nowhere.
     pub seq: u64,
     /// The message of the chat. A line of a room is read from its board.
     pub quote: Option<String>,

@@ -364,6 +364,7 @@ fn settings_come_back_as_they_were_kept() {
         .chats
         .insert("/work/Alpha".into(), vec!["b".into(), "a".into()]);
     kept.sidebar.flat_chats = vec!["a".into(), "c".into(), "b".into()];
+    kept.sidebar.rooms.insert("r1".into(), 7);
     kept.sidebar.flat = true;
     kept.sidebar.sort = waja_app::views::window::ChatSort::Manual;
     keep::write(&path, &kept).unwrap();

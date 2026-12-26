@@ -89,6 +89,7 @@ pub struct Screen {
     /// The folder that is written as `~`.
     pub home: String,
     pub(super) field: Field,
+    pub(super) room: super::room::Room,
     pub(super) follow_ups: super::follow_up::FollowUps,
     pub(super) titles: super::title::Titles,
     /// How often the host came to know more files by their names.
@@ -138,7 +139,7 @@ pub struct Screen {
     still: Still,
     /// When the window was last drawn, and what it showed then.
     drawn: f64,
-    showed: (Page, Option<Slot>, bool),
+    showed: (Page, Option<Slot>, Option<String>, bool),
     /// Where those that scroll are seen: in the conversation, or on the page of what waits.
     pub(super) view: Live<Place>,
     /// The link whose address a screen reader has told last.
@@ -379,6 +380,14 @@ pub const SCENES: &[Scene] = &[
         s.studio.page = Some(super::studio::View::Team);
         s.studio.preset(&super::studio::TEAMS[0].2);
     }),
+    ("window-room", scenes::rooms::room),
+    ("window-room-720", scenes::rooms::room),
+    ("window-room-mention", scenes::rooms::mention),
+    ("window-room-asks", scenes::rooms::asks),
+    ("window-room-rests", scenes::rooms::rests),
+    ("window-room-new", scenes::rooms::new),
+    ("window-room-empty", scenes::rooms::empty),
+    ("window-room-delete", scenes::rooms::delete),
     ("window-agents", scenes::all_agents),
     ("window-agents-360", scenes::all_agents),
     ("window-agents-none", scenes::no_agents),
@@ -558,6 +567,7 @@ impl Screen {
             unfit: None,
             home,
             field: Field::default(),
+            room: Default::default(),
             follow_ups: Default::default(),
             titles: Default::default(),
             names_known: 0,
@@ -589,7 +599,7 @@ impl Screen {
             set_up: SetUp::default(),
             still: Still::default(),
             drawn: 0.0,
-            showed: (Page::Chat, None, false),
+            showed: (Page::Chat, None, None, false),
             view: Live::new([0.0; 4]),
             told: None,
             note: None,
@@ -681,6 +691,8 @@ impl Screen {
         }
         let (stage, by_user) = (self.stage(), matches!(event, Event::User(_)));
         let (page, shown, row) = (self.shell.page(), self.shell.shown(), side::shown_row(self));
+        let room = self.shell.open_room().map(str::to_owned);
+        let said = self.said_in_room(&event);
         let was_choosing = shown.and_then(|slot| self.shell.chat(slot)?.choice.as_ref()).is_some();
         let was_asked = self.asked();
         let (agent, worked) = (self.agent_of_page(), self.ends_work_of_page(&event));
@@ -719,7 +731,9 @@ impl Screen {
         self.comes_to_ask();
         self.background_goes_on();
         self.schedules_go_on(tx);
-        if self.shell.page() != page || self.shell.shown() != shown {
+        self.room_form_goes_on(tx);
+        let other_room = self.shell.open_room() != room.as_deref();
+        if self.shell.page() != page || self.shell.shown() != shown || other_room {
             self.studio.composer = None;
             self.image_preview = None;
             self.cancel_control(None);
@@ -734,7 +748,10 @@ impl Screen {
             tx.scroll_into_view_in("chats-view", key);
         }
         let shell = &self.shell;
-        if shows && let Some(chat) = shell.shown().and_then(|slot| shell.chat(slot)) {
+        if shows
+            && shell.page() == Page::Chat
+            && let Some(chat) = shell.shown().and_then(|slot| shell.chat(slot))
+        {
             self.folded_projects.remove(&chat.cwd);
         }
         self.decisions.retain(|(slot, id), _| {
@@ -753,6 +770,12 @@ impl Screen {
             && let Some(says) = self.news(slot, news, failed)
         {
             tx.announce(says, LiveRegion::Polite);
+        }
+        if let Some(says) = said {
+            tx.announce(says, LiveRegion::Polite);
+        }
+        if shows && self.shell.page() == Page::Room && !tx.by_keys() {
+            tx.focus_when_shown(super::room::FIELD, false);
         }
         // whoever opens a chat with the keyboard may be on the way to the next one
         let slot = self.shell.shown();
@@ -823,7 +846,7 @@ impl Screen {
     fn news(&self, slot: Slot, news: News, failed: Option<String>) -> Option<String> {
         let lang = self.shell.settings().language;
         let chat = self.shell.chat(slot).filter(|chat| chat.from == From::Window)?;
-        let seen = self.shell.page() == Page::Chat && self.shell.shown() == Some(slot);
+        let seen = chat.room.is_none() && self.sees(slot); // what is said in a room is told from its board
         match news {
             News::Answer(text) if seen => Some(card::plain(&text)).filter(|text| !text.is_empty()),
             News::Question => {
@@ -872,9 +895,11 @@ impl Screen {
     /// Looks where the buttons are.
     fn look(&mut self, tx: &Tx) {
         let now = tx.clock();
-        let shows = (self.shell.page(), self.shell.shown(), self.lists);
-        if std::mem::replace(&mut self.showed, shows) != shows {
+        let room = self.shell.open_room().map(str::to_owned);
+        let shows = (self.shell.page(), self.shell.shown(), room, self.lists);
+        if self.showed != shows {
             self.still.turns(now);
+            self.showed = shows;
         }
         let asks = self.sure_buttons();
         let lies_over = self.studio.composer.is_some()
@@ -882,10 +907,10 @@ impl Screen {
             || self.open_menu().is_some()
             || asks.is_some()
             || !tx.window_visible();
-        let forms = &self.studio.schedule;
+        let (forms, room) = (&self.studio.schedule, self.room.covers());
         self.still.look(self.drawn, now, |key| {
             let covered = lies_over && !asks.is_some_and(|asks| asks.contains(&key)) && !dock::in_list(key);
-            covered || forms.covers(key)
+            covered || forms.covers(key) || room
         });
         self.drawn = now;
     }
@@ -928,6 +953,9 @@ impl Screen {
 
     /// Something is done, and what comes next is a message. Only a key shows where the keyboard is.
     pub(super) fn back_to_field(&self, tx: &mut Tx) {
+        if self.shell.page() == Page::Room {
+            return tx.focus_when_shown(super::room::FIELD, tx.by_keys());
+        }
         let chat = self.shell.shown().and_then(|slot| self.shell.chat(slot));
         if let Some(q) = chat.and_then(|chat| chat.choice.as_ref()) {
             super::choice::takes_keys(self, (chat.map_or(0, |chat| chat.slot), q.id), tx);
@@ -943,7 +971,7 @@ impl Screen {
     pub(super) fn leaves_button(&self, tx: &mut Tx) {
         match self.shell.page() {
             _ if !tx.by_keys() => {}
-            Page::Chat => self.back_to_field(tx),
+            Page::Chat | Page::Room => self.back_to_field(tx),
             Page::Needs => tx.focus_when_shown(needs::PAGE, false),
             Page::Setup => {}
         }
@@ -963,6 +991,7 @@ fn goes(action: &Action) -> bool {
             | Action::NewChat { .. }
             | Action::NewProjectChat { .. }
             | Action::NewAgentChat { .. }
+            | Action::OpenRoom { .. }
             | Action::Page(_)
     )
 }
@@ -1102,7 +1131,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
         let dark = look.window.kit.dark;
         let size = cx.window_size();
         let page = match s.shell.page() {
-            Page::Chat if narrow && s.lists => side::lists(s, look, dark),
+            Page::Chat | Page::Room if narrow && s.lists => side::lists(s, look, dark),
             Page::Chat if let Some(view) = s.studio.page => {
                 let top = if !narrow {
                     2. * super::panel::SHELL
@@ -1114,6 +1143,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
                 super::studio::page(s, on, view, size.0, size.1 - top)
             }
             Page::Chat => super::panel::layout(s, look, size, narrow, cx.hover_none()),
+            Page::Room => super::room::page(s, look, size),
             Page::Needs => needs::page(s, look, size),
             Page::Setup => setup::page(s, dark, size.0, narrow),
         };
@@ -1140,10 +1170,12 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     let mut over = vec![];
     setup::overlay(s, on, cx, &mut over);
     super::composer::overlay(s, on, &mut over);
+    super::room::overlay(s, on, &mut over);
     super::agents::overlay(s, on, &mut over);
     side::overlay(s, on, &mut over);
     sure::menu(s, on, &mut over);
     super::schedule::dialog(s, on, &mut over);
+    super::room::dialog(s, on, &mut over);
     super::updates::dialog(s, on, &mut over);
     super::market::dialog(s, on, cx.window_size(), &mut over);
     sure::dialog(s, on, &mut over);
@@ -1170,7 +1202,8 @@ pub fn poll(s: &mut Screen, now: f64, tx: &mut Tx) -> bool {
     s.request_titles();
     let zoom = s.image_preview.is_some() && s.image_zoom.poll(now, tx);
     let counts = s.count(tx);
-    s.poll_updates(tx) || changed || zoom || counts
+    let reads = s.reads_room();
+    s.poll_updates(tx) || changed || zoom || counts || reads
 }
 
 /// The keys that nothing in the window has taken.

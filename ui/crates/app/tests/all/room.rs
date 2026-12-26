@@ -1,0 +1,1063 @@
+//! Rooms: what the app knows of them, what it sends for them, and how they are shown.
+
+use waja_app::port::{Incoming, RoomNews, RoomsIn, Tie, Tied};
+use waja_app::shell::{Action, Effect, Event, Page};
+use waja_app::words;
+use waja_protocol::keeper::{Held, ToKeeper};
+use waja_protocol::{
+    AgentItem, AgentNow, AgentSettings, Allow, BoardLine, Doing, LineEnd, LineKind, PermissionMode, Query, RoomDetail,
+    RoomItem, RoomNow, RoomSave, encode_query,
+};
+
+use rune::Key;
+use rune::a11y::Role;
+
+use crate::agents::{agent, agents};
+use crate::drive::{DONE, Drive, FOLDER, OK, SETUP, TURN, brief, call, chats, held, item};
+use crate::window::{WIDE, Window, sidebar_drag};
+
+const ROOM: &str = "r1";
+const ASK: &str = r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"rm a"}}
+    {"ask":{"id":4,"step":1,"tool":"terminal","args":{"command":"rm a"},"cwd":"/home/me/Waja","reason":"change"}}"#;
+
+/// The chat of the first agent.
+const SESSION: &str = r#"{"session":{"id":"c-ann","protocol":2,"features":["approve","queue"],"agent":"ann"}}"#;
+
+// ---- what `waja` and the keeper tell ----
+
+fn named(id: &str, name: &str) -> AgentItem {
+    let settings = serde_json::json!({"v": 1, "name": name});
+    AgentItem {
+        settings: AgentSettings::checked(&settings).unwrap(),
+        ..agent(id)
+    }
+}
+
+/// Three agents. What comes with Waja is called as the user speaks.
+fn cast() -> Vec<AgentItem> {
+    vec![named("ann", "แอน"), named("ben", "เบน"), named("t1", "นักแปล")]
+}
+
+fn room(id: &str, agents: &[&str]) -> RoomItem {
+    RoomItem {
+        id: id.into(),
+        name: format!("ห้อง {id}"),
+        folder: FOLDER.into(),
+        agents: agents.iter().map(|id| id.to_string()).collect(),
+        lead: agents.first().map(|id| id.to_string()),
+        updated: 1_800_000_000,
+        last: 0,
+        rests: false,
+        threads: vec![],
+        broken: None,
+    }
+}
+
+fn rooms(all: &[RoomItem]) -> String {
+    encode_query(&Query::Rooms(all.to_vec()))
+}
+
+fn told(item: &RoomItem, lines: &[BoardLine], earlier: bool) -> String {
+    encode_query(&Query::Room(Box::new(RoomDetail {
+        item: item.clone(),
+        lines: lines.to_vec(),
+        earlier,
+    })))
+}
+
+/// Something that `from` says to `to`; nobody is the user.
+fn line(seq: u64, from: &str, to: &[&str], text: &str) -> BoardLine {
+    BoardLine {
+        seq,
+        at: 1_800_000_000 + seq as i64,
+        from: (!from.is_empty()).then(|| from.into()),
+        to: to.iter().map(|id| id.to_string()).collect(),
+        kind: if from.is_empty() {
+            LineKind::Message
+        } else {
+            LineKind::Reply
+        },
+        text: text.into(),
+        about: None,
+        thread: None,
+        title: None,
+        end: None,
+        on: Some(format!("2027-01-15 09:{seq:02}")),
+    }
+}
+
+fn works(agent: &str) -> AgentNow {
+    AgentNow {
+        agent: agent.into(),
+        chat: Some(format!("c-{agent}")),
+        thread: false,
+        doing: Doing::Works,
+        behind: None,
+        holds_up: 0,
+    }
+}
+
+fn now(agents: Vec<AgentNow>) -> RoomNow {
+    RoomNow {
+        room: ROOM.into(),
+        turns: 1,
+        rests: false,
+        agents,
+    }
+}
+
+/// The chat of an agent in the room.
+fn member(key: u64, agent: &str) -> Held {
+    Held {
+        agent: Some(agent.into()),
+        room: Some(ROOM.into()),
+        ..held(key, &format!("c-{agent}"), Some(0))
+    }
+}
+
+// ---- the shell ----
+
+impl Drive {
+    fn news(&mut self, news: RoomNews) -> Vec<Effect> {
+        self.on(Event::Rooms(news))
+    }
+
+    /// The board of the room, as the seqs of its lines.
+    fn board(&self) -> Vec<u64> {
+        let room = self.shell.room(ROOM).expect("the room is there");
+        room.lines.iter().map(|line| line.seq).collect()
+    }
+
+    fn types_in_room(&mut self, text: &str) {
+        let effects = self.act(Action::TypeInRoom {
+            room: ROOM.into(),
+            text: text.into(),
+        });
+        assert!(effects.is_empty(), "{effects:?}");
+    }
+
+    fn says_in_room(&mut self, text: &str) -> Vec<Effect> {
+        self.types_in_room(text);
+        self.act(Action::SayInRoom { room: ROOM.into() })
+    }
+
+    fn draft(&self) -> &str {
+        self.shell.room(ROOM).unwrap().draft
+    }
+
+    fn to(&self) -> Vec<String> {
+        self.shell.room(ROOM).unwrap().to
+    }
+
+    fn note(&self) -> Option<&str> {
+        self.shell.room(ROOM).unwrap().note
+    }
+}
+
+/// The app has begun, the keeper runs the rooms, and this one is open with these lines.
+fn opened(item: RoomItem, lines: &[BoardLine]) -> Drive {
+    let mut d = Drive::new();
+    let effects = d.on(Event::Started);
+    d.answer(call(&effects, "query setup"), Ok(SETUP));
+    d.answer(call(&effects, "query chats"), Ok(&chats(vec![])));
+    d.answer(call(&effects, "query agents"), Ok(&agents(cast())));
+    d.tied(vec![]);
+    let effects = d.news(RoomNews::In(RoomsIn::Keeper));
+    d.answer(call(&effects, "query rooms"), Ok(&rooms(std::slice::from_ref(&item))));
+    let effects = d.act(Action::OpenRoom { room: item.id.clone() });
+    let detail = told(&item, lines, false);
+    d.answer(call(&effects, &format!("query room {}", item.id)), Ok(&detail));
+    assert_eq!(d.shell.open_room(), Some(item.id.as_str()));
+    d
+}
+
+fn two() -> Drive {
+    opened(room(ROOM, &["ann", "ben"]), &[])
+}
+
+fn orders(effects: &[Effect]) -> Vec<&ToKeeper> {
+    let orders = effects.iter().filter_map(|effect| match effect {
+        Effect::Room(order) => Some(order),
+        _ => None,
+    });
+    orders.collect()
+}
+
+#[test]
+fn who_will_answer_is_shown_before_it_is_sent() {
+    let mut d = opened(room(ROOM, &["ann", "ben", "t1"]), &[]);
+    assert_eq!(d.to(), ["ann"], "who answers when nobody is called");
+    d.types_in_room("ดูให้หน่อย");
+    assert_eq!(d.to(), ["ann"]);
+    d.types_in_room("ถาม @เบน และ @นักแปล ที");
+    assert_eq!(d.to(), ["ben", "t1"]);
+    let effects = d.act(Action::SayInRoom { room: ROOM.into() });
+    let [ToKeeper::RoomSay { room, text, to, rights }] = orders(&effects)[..] else {
+        panic!("{:?}", brief(&effects))
+    };
+    assert_eq!((room.as_str(), text.as_str()), (ROOM, "ถาม @เบน และ @นักแปล ที"));
+    assert_eq!(to, &["ben", "t1"]);
+    assert_eq!(rights, &d.shell.settings().rights());
+    // in English the ones that come with Waja have other names, and both do
+    d.act(Action::SetLanguage(waja_app::language::Language::English));
+    for name in ["Translator", "นักแปล", "t1"] {
+        d.types_in_room(&format!("ask @{name} now"));
+        assert_eq!(d.to(), ["t1"], "{name}");
+    }
+}
+
+/// What the user chooses at the field counts from the next message on.
+#[test]
+fn a_message_has_the_rights_of_now() {
+    let mut d = two();
+    d.act(Action::SetPermission(PermissionMode::Auto));
+    let effects = d.says_in_room("ทำเลย");
+    let [ToKeeper::RoomSay { rights, .. }] = orders(&effects)[..] else {
+        panic!()
+    };
+    assert_eq!(rights.permissions.mode, PermissionMode::Auto);
+}
+
+#[test]
+fn a_line_comes_once_from_the_past_and_the_present() {
+    let mut d = two();
+    let news = |line| RoomNews::Line {
+        room: ROOM.into(),
+        line,
+    };
+    d.news(news(line(1, "", &["ann"], "หนึ่ง")));
+    d.news(news(line(2, "ann", &[], "สอง")));
+    d.news(news(line(2, "ann", &[], "สอง")));
+    assert_eq!(d.board(), [1, 2]);
+    // one is missing, so the board is read again, and what came meanwhile stays
+    let effects = d.news(news(line(4, "ann", &[], "สี่")));
+    let asked = call(&effects, "query room r1");
+    d.news(news(line(5, "ann", &[], "ห้า")));
+    let all: Vec<BoardLine> = (1..=4).map(|seq| line(seq, "ann", &[], "x")).collect();
+    d.answer(asked, Ok(&told(&room(ROOM, &["ann", "ben"]), &all, false)));
+    assert_eq!(d.board(), [1, 2, 3, 4, 5]);
+    // one that nobody has open is only counted
+    let effects = d.news(RoomNews::Line {
+        room: "r2".into(),
+        line: line(9, "ann", &[], "x"),
+    });
+    assert_eq!(brief(&effects), ["query rooms"], "it is a new one");
+}
+
+#[test]
+fn earlier_lines_are_read_when_they_are_wanted() {
+    let item = room(ROOM, &["ann"]);
+    let mut d = opened(item.clone(), &[line(8, "ann", &[], "x"), line(9, "ann", &[], "x")]);
+    assert!(!d.shell.room(ROOM).unwrap().earlier);
+    let effects = d.act(Action::OpenRoom { room: ROOM.into() });
+    d.answer(
+        call(&effects, "query room r1"),
+        Ok(&told(&item, &[line(8, "ann", &[], "x")], true)),
+    );
+    assert!(d.shell.room(ROOM).unwrap().earlier);
+    let effects = d.act(Action::EarlierLines { room: ROOM.into() });
+    assert_eq!(brief(&effects), ["query room r1 before=8"]);
+    assert!(d.act(Action::EarlierLines { room: ROOM.into() }).is_empty(), "once");
+    let before = [line(6, "ann", &[], "x"), line(7, "ann", &[], "x")];
+    d.answer(
+        call(&effects, "query room r1 before=8"),
+        Ok(&told(&item, &before, false)),
+    );
+    assert_eq!(d.board(), [6, 7, 8, 9]);
+    assert!(!d.shell.room(ROOM).unwrap().earlier);
+}
+
+#[test]
+fn a_message_that_is_refused_stays_in_the_field() {
+    let mut d = two();
+    let effects = d.says_in_room("ลองดู");
+    assert_eq!(brief(&effects), ["say in r1 to ann: ลองดู"]);
+    assert!(d.shell.room(ROOM).unwrap().sends);
+    assert_eq!(d.draft(), "ลองดู", "until it stands on the board");
+    assert!(d.act(Action::SayInRoom { room: ROOM.into() }).is_empty(), "once");
+    d.news(RoomNews::Refused {
+        room: Some(ROOM.into()),
+        text: "The disk is full".into(),
+    });
+    assert_eq!((d.draft(), d.note()), ("ลองดู", Some("The disk is full")));
+    // and once more
+    let effects = d.act(Action::SayInRoom { room: ROOM.into() });
+    assert_eq!((orders(&effects).len(), d.note()), (1, None));
+    d.news(RoomNews::Line {
+        room: ROOM.into(),
+        line: line(1, "", &["ann"], "ลองดู"),
+    });
+    assert_eq!((d.draft(), d.shell.room(ROOM).unwrap().sends), ("", false));
+}
+
+/// Whoever has it may be gone before it stands on the board.
+#[test]
+fn a_message_that_was_on_its_way_is_found_on_the_board_or_stays() {
+    for arrived in [true, false] {
+        let mut d = two();
+        d.says_in_room("ลองดู");
+        d.news(RoomNews::Now(vec![]));
+        let effects = d.news(RoomNews::In(RoomsIn::Keeper));
+        assert_eq!(brief(&effects), ["query rooms", "query room r1"]);
+        let lines = arrived.then(|| line(1, "", &["ann"], "ลองดู"));
+        let detail = told(&room(ROOM, &["ann", "ben"]), lines.as_slice(), false);
+        d.answer(call(&effects, "query room r1"), Ok(&detail));
+        assert!(!d.shell.room(ROOM).unwrap().sends);
+        assert_eq!(d.draft(), if arrived { "" } else { "ลองดู" });
+    }
+}
+
+#[test]
+fn nothing_is_sent_to_a_keeper_that_knows_no_rooms() {
+    let mut d = two();
+    d.news(RoomNews::In(RoomsIn::Nowhere(words::ROOMS_AFTER_OLDER.into())));
+    let effects = d.says_in_room("ลองดู");
+    assert!(orders(&effects).is_empty(), "{effects:?}");
+    assert_eq!((d.draft(), d.note()), ("ลองดู", Some(words::ROOMS_AFTER_OLDER)));
+    assert_eq!(d.shell.rooms_in(), &RoomsIn::Nowhere(words::ROOMS_AFTER_OLDER.into()));
+    // nobody runs it, so nobody has to close it
+    assert_eq!(
+        brief(&d.act(Action::DeleteRoom { room: ROOM.into() })),
+        ["delete room r1"]
+    );
+}
+
+#[test]
+fn the_chats_of_a_room_are_not_in_the_list() {
+    let mut d = two();
+    let effects = d.tied(vec![member(7, "ann")]);
+    assert_eq!(brief(&effects), ["query chat c-ann until=0"]);
+    let effects = d.answer(
+        call(&effects, "query chat c-ann until=0"),
+        Ok(&crate::drive::kept("c-ann", &[])),
+    );
+    assert_eq!(brief(&effects), ["attach 7 at 0"]);
+    let slot = d.shell.chats()[0].slot;
+    d.says(slot, SESSION);
+    d.says(slot, TURN);
+    d.caught(slot, Some(1.0));
+    d.says(slot, ASK);
+    assert!(d.shell.unlisted().is_empty());
+    assert_eq!(d.shell.chats()[0].asks.len(), 1, "what it asks is here");
+    assert_eq!(d.shell.chats()[0].title, "ห้อง r1 · แอน");
+    // it is no chat of its own: it leads to its room
+    d.act(Action::NewChat {
+        from: waja_app::chat::From::Window,
+        cwd: None,
+    });
+    assert_eq!(d.shell.open_room(), None);
+    d.act(Action::Show { slot });
+    assert_eq!(d.shell.open_room(), Some(ROOM));
+    let effects = d.gone(slot, None);
+    assert!(
+        d.shell.chats().iter().all(|chat| chat.room.is_none()),
+        "nothing is left"
+    );
+    assert!(
+        !brief(&effects).iter().any(|what| what.starts_with("query chat")),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn the_list_of_chats_is_not_asked_for_again_and_again() {
+    let mut d = two();
+    let mut all = vec![member(7, "ann"), member(8, "ben")];
+    for _ in 0..3 {
+        let effects = d.tied(all.clone());
+        assert!(
+            !brief(&effects).contains(&"query chats".to_string()),
+            "{:?}",
+            brief(&effects)
+        );
+    }
+    // one that the user has is still looked for
+    all.push(held(9, "a1", None));
+    assert!(brief(&d.tied(all)).contains(&"query chats".to_string()));
+}
+
+#[test]
+fn a_room_at_rest_can_go_on() {
+    let mut item = room(ROOM, &["ann", "ben"]);
+    item.rests = true;
+    let mut d = opened(item, &[line(1, "", &["ann"], "ทำ")]);
+    assert!(d.shell.room(ROOM).unwrap().rests());
+    let effects = d.act(Action::GoOnRoom { room: ROOM.into() });
+    let rights = d.shell.settings().rights();
+    let wanted = ToKeeper::RoomGoOn {
+        room: ROOM.into(),
+        rights,
+    };
+    assert_eq!(orders(&effects), [&wanted]);
+    d.news(RoomNews::Now(vec![now(vec![works("ann")])]));
+    assert!(!d.shell.room(ROOM).unwrap().rests());
+    assert_eq!(brief(&d.act(Action::StopRoom { room: ROOM.into() })), ["stop room r1"]);
+    d.news(RoomNews::Now(vec![RoomNow {
+        rests: true,
+        ..now(vec![])
+    }]));
+    assert!(d.shell.room(ROOM).unwrap().rests());
+    d.news(RoomNews::Now(vec![]));
+    assert!(!d.shell.room(ROOM).unwrap().rests(), "everybody has answered");
+}
+
+#[test]
+fn a_room_is_closed_before_it_is_deleted() {
+    let mut d = two();
+    let delete = || Action::DeleteRoom { room: ROOM.into() };
+    assert_eq!(brief(&d.act(delete())), ["close room r1"]);
+    assert!(d.act(delete()).is_empty(), "once");
+    assert!(
+        orders(&d.says_in_room("อีกอย่าง")).is_empty(),
+        "it takes nothing any more"
+    );
+    let effects = d.news(RoomNews::Closed { room: ROOM.into() });
+    assert_eq!(brief(&effects), ["delete room r1"]);
+    let effects = d.answer(call(&effects, "delete room r1"), Ok(OK));
+    assert_eq!(brief(&effects), ["query rooms", "rooms changed"]);
+    assert!(d.shell.room(ROOM).is_none());
+    assert_eq!(d.shell.open_room(), None);
+}
+
+/// Whoever was to close it is gone, and the next one has not heard of that.
+#[test]
+fn a_room_that_was_to_be_deleted_is_closed_by_the_next_one() {
+    let mut d = two();
+    d.act(Action::DeleteRoom { room: ROOM.into() });
+    let effects = d.news(RoomNews::In(RoomsIn::App));
+    assert_eq!(orders(&effects), [&ToKeeper::RoomClose { room: ROOM.into() }]);
+    d.news(RoomNews::Refused {
+        room: Some(ROOM.into()),
+        text: "No".into(),
+    });
+    assert_eq!(d.note(), Some("No"));
+    assert_eq!(
+        brief(&d.act(Action::DeleteRoom { room: ROOM.into() })),
+        ["close room r1"]
+    );
+}
+
+#[test]
+fn a_room_that_is_saved_is_told_to_who_runs_it() {
+    let mut d = two();
+    let save = RoomSave {
+        name: "รายงาน".into(),
+        folder: FOLDER.into(),
+        agents: vec!["ann".into()],
+        lead: "ann".into(),
+    };
+    let action = || Action::SaveRoom {
+        id: None,
+        save: save.clone(),
+    };
+    let effects = d.act(action());
+    assert_eq!(brief(&effects), ["save room new"]);
+    assert!(d.shell.saving_room() && d.act(action()).is_empty(), "once");
+    let made = room("n1", &["ann"]);
+    let effects = d.answer(call(&effects, "save room new"), Ok(&told(&made, &[], false)));
+    assert_eq!(brief(&effects), ["query rooms", "rooms changed"]);
+    assert_eq!(d.shell.saved_room(), Some("n1"));
+    assert!(d.shell.room("n1").is_some(), "its page can be shown at once");
+    let effects = d.act(action());
+    d.answer(call(&effects, "save room new"), Err("name: is empty"));
+    assert_eq!(d.shell.take_unsaved_room().as_deref(), Some("name: is empty"));
+}
+
+#[test]
+fn quitting_with_a_busy_room_asks_first() {
+    let mut d = two();
+    let agents = vec![
+        works("ann"),
+        AgentNow {
+            doing: Doing::Queued,
+            behind: Some("ann".into()),
+            ..works("ben")
+        },
+    ];
+    d.news(RoomNews::Now(vec![now(agents)]));
+    // its chat counts once
+    let effects = d.tied(vec![member(7, "ann")]);
+    d.answer(
+        call(&effects, "query chat c-ann until=0"),
+        Ok(&crate::drive::kept("c-ann", &[])),
+    );
+    let mut asked = d.act(Action::AskQuit);
+    asked.extend(d.wait(1.0)); // for what runs in the terminals
+    assert!(brief(&asked).contains(&"ask quit 2".to_string()), "{:?}", brief(&asked));
+}
+
+/// Without a keeper the room ends with the app, and that is asked in the same way.
+#[test]
+fn a_room_of_the_app_alone_ends_with_it() {
+    let mut d = Drive::new();
+    d.started(vec![]);
+    d.news(RoomNews::In(RoomsIn::App));
+    d.news(RoomNews::Now(vec![now(vec![works("ann")])]));
+    assert_eq!(brief(&d.act(Action::AskQuit)), ["ask quit 1"]);
+    assert_eq!(brief(&d.act(Action::Quit)), ["quit"]);
+}
+
+/// The names of these chats are those of their rooms.
+#[test]
+fn a_room_and_its_chats_stay_apart_from_what_the_user_does_with_chats() {
+    let mut d = two();
+    let effects = d.tied(vec![member(7, "ann")]);
+    d.answer(
+        call(&effects, "query chat c-ann until=0"),
+        Ok(&crate::drive::kept("c-ann", &[])),
+    );
+    let slot = d.shell.chats()[0].slot;
+    d.says(slot, SESSION);
+    d.says(slot, TURN);
+    d.caught(slot, Some(1.0));
+    let effects = d.says(slot, DONE);
+    assert!(
+        !brief(&effects).contains(&"query chats".to_string()),
+        "{:?}",
+        brief(&effects)
+    );
+    let title = |d: &mut Drive| {
+        d.act(Action::Title {
+            slot,
+            title: "ชื่ออื่น".into(),
+        })
+    };
+    assert!(title(&mut d).is_empty());
+    assert_eq!(d.shell.chat(slot).unwrap().title, "ห้อง r1 · แอน");
+}
+
+// ---- the window ----
+
+const FIELD: &str = "room-message";
+const NAMES: &str = "เลือกคนรับ";
+
+/// The window with this room open, and the keyboard in its field.
+fn seen_at(size: (f32, f32), item: &RoomItem, lines: &[BoardLine]) -> Window {
+    let mut w = Window::new(size, vec![item_of_a_chat()]);
+    w.agents(Ok(&agents(cast())));
+    w.on(Event::Rooms(RoomNews::In(RoomsIn::Keeper)));
+    let effects = w.did();
+    w.answer(call(&effects, "query rooms"), Ok(&rooms(std::slice::from_ref(item))));
+    w.act(Action::OpenRoom { room: item.id.clone() });
+    let effects = w.did();
+    let detail = told(item, lines, false);
+    w.answer(call(&effects, &format!("query room {}", item.id)), Ok(&detail));
+    w.settle();
+    w
+}
+
+fn item_of_a_chat() -> waja_protocol::ChatItem {
+    item("a1", "แชทเดิม", FOLDER, false)
+}
+
+fn seen(item: &RoomItem, lines: &[BoardLine]) -> Window {
+    seen_at(WIDE, item, lines)
+}
+
+fn three() -> RoomItem {
+    room(ROOM, &["ann", "ben", "t1"])
+}
+
+impl Window {
+    fn rooms(&mut self, news: RoomNews) {
+        self.on(Event::Rooms(news));
+        self.settle();
+    }
+
+    /// What was ordered of whoever runs the rooms since this was last asked.
+    fn ordered(&mut self) -> Vec<String> {
+        let effects = self.did();
+        let orders: Vec<Effect> = effects
+            .into_iter()
+            .filter(|effect| matches!(effect, Effect::Room(_)))
+            .collect();
+        brief(&orders)
+    }
+
+    /// The names in the list that opens behind an `@`.
+    fn names(&self) -> Vec<String> {
+        if !self.has("listbox", NAMES) {
+            return vec![];
+        }
+        let own = |e: &rune::ElementInfo| e.key.as_ref().is_some_and(|key| key.starts_with("name-of-"));
+        let all = self.all().into_iter().filter(own);
+        all.filter_map(|e| e.accessible_name).collect()
+    }
+
+    fn written(&self) -> String {
+        self.rt.state.shell.room(ROOM).unwrap().draft.to_string()
+    }
+
+    /// The chat of a member has come from the keeper and has a turn.
+    fn member_works(&mut self, key: u64, agent: &str, more: &str) -> waja_app::chat::Slot {
+        let held = vec![member(key, agent)];
+        self.on(Event::Tied(Tied { tie: Tie::Kept, held }));
+        let effects = self.did();
+        let past = call(&effects, &format!("query chat c-{agent} until=0"));
+        self.answer(past, Ok(&crate::drive::kept(&format!("c-{agent}"), &[])));
+        let chats = self.rt.state.shell.chats();
+        let slot = chats
+            .iter()
+            .find(|chat| chat.agent.as_deref() == Some(agent))
+            .unwrap()
+            .slot;
+        self.says(slot, &SESSION.replace("ann", agent));
+        self.says(slot, TURN);
+        let what = Incoming::Caught { worked: Some(1.0) };
+        self.on(Event::Incoming { slot, what });
+        self.says(slot, more);
+        self.did();
+        slot
+    }
+}
+
+/// Who says what to whom, and when, in the order of the board.
+#[test]
+fn the_board_tells_who_says_what_to_whom() {
+    let lines = [
+        line(1, "", &["ann"], "เทียบยอดให้หน่อย"),
+        BoardLine {
+            kind: LineKind::Question,
+            ..line(2, "ann", &["ben"], "ยอดนี้หักคืนแล้วหรือยัง")
+        },
+        BoardLine {
+            about: Some(2),
+            ..line(3, "ben", &["ann"], "ยังไม่ได้หัก")
+        },
+        BoardLine {
+            kind: LineKind::Inform,
+            ..line(4, "ben", &["ann", "t1"], "ไฟล์อยู่ในโฟลเดอร์เดิม")
+        },
+        line(5, "ann", &[], "สรุปแล้ว"),
+        BoardLine {
+            end: Some(LineEnd::Failed),
+            ..line(6, "ben", &[], "โมเดลไม่ตอบ")
+        },
+        BoardLine {
+            end: Some(LineEnd::Stopped),
+            ..line(7, "ann", &[], "")
+        },
+    ];
+    let w = seen(&three(), &lines);
+    let heads: Vec<String> = w
+        .all()
+        .into_iter()
+        .filter(|e| e.key.as_ref().is_some_and(|key| key.starts_with("line-head-")))
+        .filter_map(|e| e.accessible_name)
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            "แอน ถาม @เบน 09:02",
+            "เบน ตอบ @แอน 09:03",
+            "เบน แจ้งไว้ @แอน @นักแปล 09:04",
+            "แอน 09:05",
+            "เบน 09:06",
+            "แอน 09:07",
+        ]
+    );
+    for says in ["เทียบยอดให้หน่อย", "ยังไม่ได้หัก", "ไม่สำเร็จ: โมเดลไม่ตอบ", "หยุดแล้ว"]
+    {
+        assert!(w.says_it(says), "{says}: {:?}", w.texts());
+    }
+    let mine = w.place("เทียบยอดให้หน่อย");
+    assert!(
+        mine[0] > w.place("สรุปแล้ว")[0] + 200.,
+        "what the user wrote is at the right"
+    );
+}
+
+#[test]
+fn the_names_are_picked_with_the_keyboard_alone() {
+    let mut w = seen(&three(), &[]);
+    assert!(w.focused().contains(FIELD), "{}", w.focused());
+    assert!(w.has_button("ถึง แอน"), "who answers when nobody is called");
+    w.types_anywhere("@");
+    assert_eq!(w.names(), ["แอน", "เบน", "นักแปล"]);
+    // Escape closes it, and nothing of the text goes
+    w.key(Key::Escape);
+    assert_eq!((w.names().len(), w.written().as_str()), (0, "@"));
+    w.key(Key::Backspace);
+    w.types_anywhere("@");
+    w.key(Key::Down);
+    w.key(Key::Enter);
+    w.settle();
+    assert_eq!((w.names().len(), w.written().as_str()), (0, "@เบน "));
+    assert!(w.has_button("ถึง เบน"));
+    assert!(w.ordered().is_empty(), "nothing is sent by that");
+    // what is typed behind the sign looks for a name
+    w.types_anywhere("และ @นัก");
+    assert_eq!(w.names(), ["นักแปล"]);
+    w.key(Key::Enter);
+    w.settle();
+    assert_eq!(w.written(), "@เบน และ @นักแปล ");
+    assert!(w.has_button("ถึง เบน และอีก 1"));
+    w.types_anywhere("ดูให้หน่อย");
+    w.key(Key::Enter);
+    assert_eq!(w.ordered(), ["say in r1 to ben t1: @เบน และ @นักแปล ดูให้หน่อย"]);
+}
+
+/// A name that is written out calls its agent already, and Enter sends.
+#[test]
+fn a_name_that_is_typed_whole_needs_no_list() {
+    let mut w = seen(&three(), &[]);
+    w.types_anywhere("@เบน");
+    assert!(w.names().is_empty());
+    w.key(Key::Enter);
+    assert_eq!(w.ordered(), ["say in r1 to ben: @เบน"]);
+}
+
+#[test]
+fn who_is_to_answer_can_be_chosen_at_the_field() {
+    let mut w = seen(&three(), &[]);
+    w.types_anywhere("ดูให้หน่อย");
+    w.button("ถึง แอน");
+    w.press("menuitemcheckbox", "นักแปล");
+    assert_eq!(w.written(), "@นักแปล ดูให้หน่อย");
+    assert!(w.has_button("ถึง นักแปล"));
+    assert!(w.focused().contains(FIELD), "{}", w.focused());
+}
+
+#[test]
+fn a_question_of_a_member_is_answered_in_the_room() {
+    let mut w = seen(&three(), &[line(1, "", &["ann"], "ลบไฟล์ a")]);
+    // the question may be there before it is told what the room does
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    let slot = w.member_works(7, "ann", ASK);
+    assert!(!w.says_it("แอน กำลังทำ"), "{:?}", w.texts());
+    w.wait(1.0);
+    w.button(words::ALLOW_ONCE);
+    let effects = w.did();
+    let answered = effects.iter().any(|effect| {
+        matches!(effect, Effect::Send { slot: to, message: waja_protocol::ToWaja::Answer { id: 4, allow: Allow::Once } } if *to == slot)
+    });
+    assert!(answered, "{effects:?}");
+    assert_eq!(w.rt.state.shell.open_room(), Some(ROOM));
+}
+
+/// What waits for the user leads to the room.
+#[test]
+fn what_waits_for_the_user_leads_to_the_room() {
+    let mut w = seen(&three(), &[]);
+    w.member_works(7, "ann", ASK);
+    w.act(Action::Page(Page::Needs));
+    w.settle();
+    w.button("ห้อง r1 · แอน");
+    assert_eq!(w.rt.state.shell.open_room(), Some(ROOM));
+}
+
+#[test]
+fn who_waits_for_the_files_says_for_whom() {
+    let mut w = seen(&three(), &[]);
+    let queued = |agent: &str, behind: Option<&str>| AgentNow {
+        doing: Doing::Queued,
+        behind: behind.map(Into::into),
+        ..works(agent)
+    };
+    let waits = |others| AgentNow {
+        doing: Doing::Waits,
+        holds_up: others,
+        ..works("ann")
+    };
+    w.rooms(RoomNews::Now(vec![now(vec![
+        waits(2),
+        queued("ben", Some("ann")),
+        queued("t1", None),
+    ])]));
+    for says in ["รอคุณตอบ มีอีก 2 ตัวรออยู่ข้างหลัง", "รอ แอน ทำไฟล์เสร็จ", "รอคิว"]
+    {
+        assert!(w.says_it(says), "{says}: {:?}", w.texts());
+    }
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    assert!(w.says_it("แอน กำลังทำ"), "{:?}", w.texts());
+}
+
+/// The one button at the field stops the room until there is something to send.
+#[test]
+fn a_room_that_works_is_stopped_at_the_field() {
+    let mut w = seen(&three(), &[]);
+    assert!(!w.has_button("หยุดห้อง"));
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    w.button("หยุดห้อง");
+    assert_eq!(w.ordered(), ["stop room r1"]);
+    w.types_anywhere("อีกอย่าง");
+    assert!(!w.has_button("หยุดห้อง"));
+    w.button(words::SEND);
+    assert_eq!(w.ordered(), ["say in r1 to ann: อีกอย่าง"]);
+    // Escape is no way to stop it by accident
+    w.key(Key::Escape);
+    assert!(w.ordered().is_empty());
+}
+
+#[test]
+fn a_room_that_rests_has_a_button_to_go_on() {
+    let mut item = three();
+    item.rests = true;
+    let mut w = seen(&item, &[line(1, "", &["ann"], "ทำ")]);
+    w.button("ทำต่อ");
+    assert_eq!(w.ordered(), ["go on in room r1"]);
+    w.rooms(RoomNews::Now(vec![now(vec![works("ann")])]));
+    assert!(!w.has_button("ทำต่อ"));
+}
+
+#[test]
+fn a_room_without_agents_is_only_read() {
+    let mut item = room(ROOM, &[]);
+    item.last = 1;
+    let w = seen(&item, &[line(1, "", &["ann"], "ที่เคยคุยไว้")]);
+    assert!(w.says_it("ที่เคยคุยไว้") && w.says_it("ไม่มีเอเจนต์ในห้องแล้ว อ่านได้อย่างเดียว"));
+    assert!(!w.has("textbox", "ข้อความถึงห้อง"));
+}
+
+/// Where the rooms run in the app they stop with it, and that is told.
+#[test]
+fn a_room_of_the_app_says_that_it_stops_with_it() {
+    let mut w = seen(&three(), &[]);
+    let says = "ห้องหยุดเมื่อปิดแอป";
+    assert!(!w.says_it(says));
+    w.rooms(RoomNews::In(RoomsIn::App));
+    assert!(w.says_it(says));
+}
+
+fn nine() -> Vec<AgentItem> {
+    (1..=9).map(|n| named(&format!("a{n}"), &format!("ตัวที่ {n}"))).collect()
+}
+
+/// Those of the check boxes or the radio buttons that are on, by their names.
+fn checked(w: &mut Window, role: rune::a11y::Role) -> Vec<String> {
+    let tree = w.rt.accessibility_tree();
+    let own = tree.nodes.iter().filter(|(_, node)| node.role() == role);
+    let on = own.filter(|(_, node)| node.toggled().is_some_and(|is| format!("{is:?}") == "True"));
+    on.filter_map(|(_, node)| Some(node.label()?.to_string())).collect()
+}
+
+#[test]
+fn the_ninth_agent_cannot_be_picked() {
+    let mut w = seen(&three(), &[]);
+    w.act(Action::LoadAgents);
+    w.agents(Ok(&agents(nine())));
+    w.button("สร้างห้อง");
+    assert!(w.has("dialog", "สร้างห้อง"));
+    for n in 1..=8 {
+        w.chooses("checkbox", n);
+    }
+    assert_eq!(checked(&mut w, Role::CheckBox).len(), 8);
+    let ninth = w.rt.find_by_role("checkbox", "ตัวที่ 9").unwrap();
+    assert!(ninth.disabled, "the room is full");
+    w.chooses("checkbox", 9);
+    assert_eq!(checked(&mut w, Role::CheckBox).len(), 8);
+    w.chooses("checkbox", 1);
+    w.chooses("checkbox", 9);
+    assert_eq!(checked(&mut w, Role::CheckBox).len(), 8);
+    // who answers when nobody is called is one of them, first the one that was chosen first
+    assert_eq!(checked(&mut w, Role::RadioButton), ["ตัวที่ 2"]);
+    w.chooses("radio", 9);
+    w.fills("ชื่อห้อง", "รายงานเดือนนี้");
+    w.first_of_dialog("สร้างห้อง");
+    let effects = w.did();
+    let save = effects.iter().find_map(|effect| match effect {
+        Effect::Call {
+            what: waja_app::port::Call::SaveRoom { id: None, save },
+            ..
+        } => Some(save.clone()),
+        _ => None,
+    });
+    let save = save.unwrap_or_else(|| panic!("{:?}", brief(&effects)));
+    let wanted = ["a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"].map(String::from);
+    assert_eq!((save.agents, save.lead.as_str()), (wanted.to_vec(), "a9"));
+    assert_eq!((save.name.as_str(), save.folder.as_str()), ("รายงานเดือนนี้", FOLDER));
+}
+
+impl Window {
+    /// Presses one of [`nine`], which may have to be scrolled to.
+    fn chooses(&mut self, role: &str, n: usize) {
+        self.rt.update(|_, tx| tx.scroll_into_view(format!("{role}-a{n}")));
+        self.settle();
+        self.press(role, &format!("ตัวที่ {n}"));
+    }
+
+    /// The button with this name in the dialog, and not the one that opened it.
+    fn first_of_dialog(&mut self, name: &str) {
+        let all = self.rt.find_all_by_role("button", name);
+        let [x, y, w, h] = all.last().unwrap_or_else(|| panic!("no {name}")).visible;
+        let (x, y) = (x + w / 2., y + h / 2.);
+        self.rt.pointer_move(x, y);
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
+        self.settle();
+    }
+}
+
+#[test]
+fn a_room_that_is_made_opens_and_one_that_is_not_says_why() {
+    let mut w = seen(&three(), &[]);
+    w.button("สร้างห้อง");
+    w.first_of_dialog("สร้างห้อง");
+    assert!(w.says_it("ห้องต้องมีชื่อ"), "{:?}", w.texts());
+    w.fills("ชื่อห้อง", "ใหม่");
+    w.first_of_dialog("สร้างห้อง");
+    assert!(w.says_it("เลือกเอเจนต์อย่างน้อยหนึ่งตัว"), "{:?}", w.texts());
+    w.press("checkbox", "เบน");
+    w.first_of_dialog("สร้างห้อง");
+    let save = call(&w.did(), "save room new");
+    w.answer(save, Err("The folder /x is not there"));
+    w.settle();
+    assert!(w.has("dialog", "สร้างห้อง"), "what was typed stays");
+    assert!(w.says_it("The folder /x is not there"));
+    w.first_of_dialog("สร้างห้อง");
+    let made = RoomItem {
+        name: "ใหม่".into(),
+        ..room("n1", &["ben"])
+    };
+    let save = call(&w.did(), "save room new");
+    w.answer(save, Ok(&told(&made, &[], false)));
+    w.settle();
+    assert!(!w.has("dialog", "สร้างห้อง"));
+    assert_eq!(w.rt.state.shell.open_room(), Some("n1"));
+}
+
+/// The chats of a room work in its folder, so that stays.
+#[test]
+fn a_room_is_changed_where_it_is() {
+    let mut w = seen(&three(), &[]);
+    w.button("แก้ห้อง");
+    assert_eq!(checked(&mut w, Role::CheckBox), ["แอน", "เบน", "นักแปล"]);
+    assert!(!w.has_button(words::CHOOSE_FOLDER));
+    w.press("checkbox", "แอน");
+    assert_eq!(checked(&mut w, Role::RadioButton), ["เบน"], "somebody answers");
+    w.button(words::SAVE);
+    assert!(brief(&w.did()).contains(&"save room r1".to_string()));
+}
+
+#[test]
+fn a_room_is_deleted_only_after_a_question() {
+    let mut w = seen(&three(), &[]);
+    w.button("เมนูของห้อง");
+    w.press("menuitem", "ลบห้อง");
+    assert!(w.has("alertdialog", "ลบห้อง ห้อง r1?"));
+    assert!(w.says_it("บทสนทนาของเอเจนต์ในห้องและเธรดถูกลบด้วย ไฟล์ในโฟลเดอร์งานไม่ถูกแตะ"));
+    w.wait(1.0);
+    w.button("ลบห้อง");
+    assert_eq!(w.ordered(), ["close room r1"]);
+}
+
+/// The rooms stand above the projects. A mark tells that somebody wrote there, or that one waits.
+#[test]
+fn the_rooms_are_in_the_list_beside_the_page() {
+    let mut w = seen(&three(), &[line(1, "", &["ann"], "หนึ่ง")]);
+    let effects = {
+        w.on(Event::Rooms(RoomNews::In(RoomsIn::Keeper)));
+        w.did()
+    };
+    let other = RoomItem {
+        name: "เว็บจองโต๊ะ".into(),
+        ..room("r2", &["ben"])
+    };
+    w.answer(call(&effects, "query rooms"), Ok(&rooms(&[three(), other])));
+    w.settle();
+    assert!(w.place("ห้อง")[1] < w.place("โปรเจกต์")[1]);
+    let options = |w: &Window| -> Vec<(String, bool)> {
+        let all = w.all().into_iter().filter(|e| e.role == "option");
+        let rooms = all.filter(|e| e.key.as_ref().is_some_and(|key| key.starts_with("open-room-")));
+        rooms
+            .filter_map(|e| Some((e.accessible_name?, e.item_selected)))
+            .collect()
+    };
+    let shown = |name: &str, selected| (name.to_string(), selected);
+    assert_eq!(options(&w), [shown("ห้อง r1", true), shown("เว็บจองโต๊ะ", false)]);
+    w.rooms(RoomNews::Line {
+        room: "r2".into(),
+        line: line(1, "ben", &[], "เสร็จแล้ว"),
+    });
+    assert_eq!(options(&w)[1].0, "เว็บจองโต๊ะ มีบรรทัดใหม่");
+    // what is said in the one that is seen is no news
+    w.rooms(RoomNews::Line {
+        room: ROOM.into(),
+        line: line(2, "ann", &[], "สอง"),
+    });
+    assert_eq!(options(&w)[0].0, "ห้อง r1");
+    // but in a window that is closed nobody sees it
+    w.hidden.set(true);
+    w.rooms(RoomNews::Line {
+        room: ROOM.into(),
+        line: line(3, "ann", &[], "สาม"),
+    });
+    assert_eq!(options(&w)[0].0, "ห้อง r1 มีบรรทัดใหม่");
+    w.hidden.set(false);
+    w.settle();
+    assert_eq!(options(&w)[0].0, "ห้อง r1");
+    w.press("option", "เว็บจองโต๊ะ มีบรรทัดใหม่");
+    assert_eq!(options(&w), [shown("ห้อง r1", false), shown("เว็บจองโต๊ะ", true)]);
+    w.member_works(7, "ann", ASK);
+    assert_eq!(options(&w)[0].0, "ห้อง r1 รอคุณตอบ");
+    w.act(Action::Page(Page::Chat));
+    w.settle();
+    assert_eq!(options(&w)[1].0, "เว็บจองโต๊ะ", "it was read");
+}
+
+/// The page has no room for the list of chats beside it, and everything can be done all the same.
+#[test]
+fn a_narrow_window_has_the_whole_room() {
+    let lines = [line(1, "", &["ann"], "ทำ"), line(2, "ann", &[], "เสร็จ")];
+    let mut w = seen_at((720., 780.), &three(), &lines);
+    for button in ["แก้ห้อง", "เมนูของห้อง", "ถึง แอน"] {
+        let place =
+            w.rt.find_by_role("button", button)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .visible;
+        assert!(
+            place[2] > 0. && place[0] >= 0. && place[0] + place[2] <= 720.,
+            "{button} {place:?}"
+        );
+    }
+    w.types_anywhere("ต่อเลย");
+    w.key(Key::Enter);
+    assert_eq!(w.ordered(), ["say in r1 to ann: ต่อเลย"]);
+    w.button(words::ALL_CHATS);
+    assert!(w.has("option", "ห้อง r1"), "the rooms are in the list there too");
+    w.press("option", "ห้อง r1");
+    assert!(w.has("textbox", "ข้อความถึงห้อง"));
+}
+
+#[test]
+fn text_of_a_room_stays_while_another_page_is_shown() {
+    let mut w = seen(&three(), &[]);
+    w.types_anywhere("ยังไม่ส่ง");
+    w.act(Action::Page(Page::Chat));
+    w.settle();
+    assert!(!w.has("textbox", "ข้อความถึงห้อง"));
+    w.press("option", "ห้อง r1");
+    assert_eq!(w.written(), "ยังไม่ส่ง");
+    assert!(w.focused().contains(FIELD), "{}", w.focused());
+}
+
+/// The head of the projects is where the first pin is made, also when the rooms stand above it.
+#[test]
+fn a_chat_is_pinned_and_let_go_again_below_the_rooms() {
+    let mut w = seen(&three(), &[]);
+    sidebar_drag(&mut w, "แชทเดิม", "โปรเจกต์", false, false);
+    assert!(w.says_it("ปักหมุดไว้"));
+    assert!(w.place("แชทเดิม")[1] < w.place("ห้อง")[1], "the pins are above the rooms");
+    sidebar_drag(&mut w, "แชทเดิม", "โปรเจกต์", true, false);
+    assert!(!w.says_it("ปักหมุดไว้"));
+    assert!(w.place("แชทเดิม")[1] > w.place("โปรเจกต์")[1]);
+}
+
+/// A screen reader is told what is said in the room that is seen, once, and not what goes on in the chats.
+#[test]
+fn what_is_said_in_the_room_is_read_out() {
+    let mut w = seen(&three(), &[]);
+    let slot = w.member_works(7, "ann", "");
+    w.announced();
+    w.says(slot, r#"{"assistant":{"text":"คิดอยู่"}}"#);
+    let told = w.announced();
+    assert!(told.is_empty(), "{told:?}");
+    let line = line(1, "ann", &["ben"], "**เสร็จ** แล้ว");
+    w.rooms(RoomNews::Line {
+        room: ROOM.into(),
+        line,
+    });
+    let told = w.announced();
+    assert_eq!(w.rt.state.shell.chat(slot).unwrap().items.len(), 1);
+    assert!(told.contains(&"แอน: เสร็จ แล้ว".to_string()), "{told:?}");
+}

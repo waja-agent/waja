@@ -5,6 +5,7 @@ use waja_protocol::ChatItem;
 use waja_protocol::keeper::Held;
 
 use super::commands::Question;
+use super::rooms::is_apart;
 use super::{Quit, Shell};
 use crate::chat::{Chat, From};
 use crate::event::{Effect, Way};
@@ -33,7 +34,7 @@ impl Shell {
         held.retain(|held| held.number.is_none() && !self.chats.iter().any(|chat| chat.is_held_as(held.key)));
         let unknown = |held: &Held| {
             let listed = |id: &String| self.list.iter().any(|item| item.id == *id);
-            held.chat.as_ref().is_some_and(|id| !listed(id))
+            !is_apart(held) && held.chat.as_ref().is_some_and(|id| !listed(id))
         };
         if changed || held.iter().any(unknown) {
             self.ask(Question::Chats, way);
@@ -80,6 +81,7 @@ impl Shell {
                 self.ask(Question::Past(slot), way);
             }
         }
+        self.name_members();
         self.chats.iter_mut().for_each(|chat| chat.attach(way));
     }
 
@@ -105,6 +107,9 @@ impl Shell {
         self.stop_connects(way);
         self.wanted = None;
         let kept = self.tie == Tie::Kept;
+        if !kept {
+            self.chats.retain(|chat| !chat.is_apart()); // they end with whoever runs the rooms
+        }
         for chat in &mut self.chats {
             if kept {
                 chat.leaves_it_there();

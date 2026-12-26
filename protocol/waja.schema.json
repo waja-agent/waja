@@ -886,7 +886,7 @@
           "properties": {
             "room": { "type": "string" },
             "chat": { "type": "string" },
-            "seq": { "type": "integer", "description": "The line, or how many messages the chat had." },
+            "seq": { "type": "integer", "description": "The line, or how many messages the chat had. 0 for a chat: up to where the quote stands last, or all of it when it stands nowhere." },
             "quote": { "type": "string", "description": "The message of the chat. A line of a room is read from its board." },
             "agent": { "type": "string" },
             "title": { "type": "string" },
@@ -963,7 +963,7 @@
         { "required": ["failed"], "properties": { "failed": {
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
         { "required": ["rooms"], "properties": { "rooms": {
-          "description": "What happens in the rooms now, all of those in which something does or somebody still owes an answer. It comes with every change.",
+          "description": "What happens in the rooms now, all of those in which something does or somebody still owes an answer. It comes with every change. Only rooms that have done something since this keeper began are among them: query rooms tells of the others.",
           "type": "object", "required": ["rooms"],
           "properties": { "rooms": { "type": "array", "items": { "$ref": "#/$defs/room_now" } } } } } },
         { "required": ["room_line"], "properties": { "room_line": {

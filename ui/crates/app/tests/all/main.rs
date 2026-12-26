@@ -13,6 +13,7 @@ mod market;
 mod nested;
 mod parts;
 mod port;
+mod room;
 mod schedule;
 mod setup;
 mod shell;

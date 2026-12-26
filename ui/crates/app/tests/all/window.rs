@@ -30,6 +30,8 @@ const ASK: &str = r#"{"step":{"id":1,"state":"running","tool":"terminal","text":
 struct Fake {
     replies: Rc<RefCell<Vec<String>>>,
     now: Rc<Cell<f64>>,
+    /// Whether the window is closed.
+    hidden: Rc<Cell<bool>>,
     heard: Rc<RefCell<Vec<Effect>>>,
     /// What each program answers at once when it is asked what runs in its terminals. Nothing when it
     /// hangs.
@@ -68,7 +70,7 @@ impl Host for Fake {
             .collect()
     }
     fn visible_time(&self) -> Option<f64> {
-        Some(self.now.get())
+        (!self.hidden.get()).then(|| self.now.get())
     }
     fn read_file(&self, path: &str) -> bool {
         self.replies.borrow_mut().push(format!("read {path}"));
@@ -194,6 +196,7 @@ pub struct Window {
     files: Rc<RefCell<Vec<String>>>,
     titles: Rc<RefCell<Vec<String>>>,
     now: Rc<Cell<f64>>,
+    pub hidden: Rc<Cell<bool>>,
     /// The question for the models that was asked last.
     asks_models: Option<u64>,
     asks_agents: Option<u64>,
@@ -234,6 +237,7 @@ impl Window {
         let (heard, tried) = (Rc::default(), Rc::default());
         let runs = Rc::new(Cell::new(NOTHING));
         let now = Rc::new(Cell::new(1000.0));
+        let hidden = Rc::new(Cell::new(false));
         let replies = Rc::default();
         let predict = Rc::new(Cell::new(false));
         let notifies = Rc::new(Cell::new(false));
@@ -242,6 +246,7 @@ impl Window {
         let host = Fake {
             replies: Rc::clone(&replies),
             now: Rc::clone(&now),
+            hidden: Rc::clone(&hidden),
             heard: Rc::clone(&heard),
             runs: Rc::clone(&runs),
             tried: Rc::clone(&tried),
@@ -281,6 +286,7 @@ impl Window {
             files,
             titles,
             now,
+            hidden,
             asks_models: None,
             asks_agents: None,
             seen: vec![],
@@ -7041,7 +7047,7 @@ fn sidebar_close_requires_confirmation_and_chat_menu_can_pin() {
     assert!(!w.says_it("ปักหมุดไว้"));
 }
 
-fn sidebar_drag(w: &mut Window, name: &str, target: &str, after: bool, cancel: bool) {
+pub fn sidebar_drag(w: &mut Window, name: &str, target: &str, after: bool, cancel: bool) {
     let [x, y, _, h] = w.place(name);
     let [_, end, _, height] = w.place(target);
     let start = y + h * 0.5;

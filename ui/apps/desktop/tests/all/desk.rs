@@ -11,14 +11,16 @@ use waja_app::card::Card;
 use waja_app::chat::{From, Sent, Slot, Trouble};
 use waja_app::island::{ACT, FRESH, Island, LEAVE, SAY, Touch};
 use waja_app::look;
-use waja_app::port::{Call, ConnectApp, Done, Incoming, Link, Open, Port, ScheduleOrder, Sink, Tie, Tied};
+use waja_app::port::{
+    Call, ConnectApp, Done, Incoming, Link, Open, Port, RoomNews, RoomsIn, ScheduleOrder, Sink, Tie, Tied,
+};
 use waja_app::shell::{Action, Background, Event, Page, Settings, Shell, Step, Whose};
 use waja_app::views::island::{self, FOLD, IslandScreen, Told};
 use waja_app::words;
 use waja_desktop::desk::{Desk, Do};
 use waja_desktop::folder;
-use waja_protocol::keeper::{Held, KeeperSettings, Rights};
-use waja_protocol::{Allow, PermissionMode, ToWaja, decode_from, encode_to};
+use waja_protocol::keeper::{Held, KeeperSettings, Rights, ToKeeper, encode_to_keeper};
+use waja_protocol::{Allow, PermissionMode, Query, RoomItem, ToWaja, decode_from, encode_query, encode_to};
 
 use crate::{Folder, until};
 
@@ -40,6 +42,8 @@ struct Asked {
     broken: Option<String>,
     /// Takes what the keeper holds.
     tell: Option<Tell>,
+    /// Takes what happens in the rooms.
+    tell_rooms: Option<TellRooms>,
     /// How the keeper was set, each time.
     set: Vec<KeeperSettings>,
     /// What a chat may do, each time.
@@ -51,6 +55,7 @@ struct Asked {
 type Visit = Box<dyn FnOnce(String) + Send>;
 
 type Tell = Arc<dyn Fn(Tied) + Send + Sync>;
+type TellRooms = Arc<dyn Fn(RoomNews) + Send + Sync>;
 
 #[derive(Clone, Default)]
 struct Fake(Arc<Mutex<Asked>>);
@@ -106,6 +111,19 @@ impl Port for Fake {
 
     fn watch(&self, tell: Tell) {
         self.0.lock().unwrap().tell = Some(tell);
+    }
+
+    fn watch_rooms(&self, tell: TellRooms) {
+        self.0.lock().unwrap().tell_rooms = Some(tell);
+    }
+
+    fn room(&self, order: &ToKeeper) -> Result<(), String> {
+        let mut asked = self.0.lock().unwrap();
+        if let Some(why) = &asked.broken {
+            return Err(why.clone());
+        }
+        asked.said.push(format!("room <- {}", encode_to_keeper(order)));
+        Ok(())
     }
 
     fn attach(&self, key: u64, at: Option<u64>, sink: Sink) -> Result<Box<dyn Link>, String> {
@@ -2199,4 +2217,53 @@ fn the_keeper_hears_what_a_chat_may_do_as_soon_as_it_is_chosen() {
     let rights = last(&b);
     assert_eq!((rights.every, rights.permissions.mode), (false, PermissionMode::Manual));
     assert!(!rights.permissions.allow_all_commands);
+}
+
+/// Whoever runs the rooms is heard, and what the user does there goes to them or comes back with why not.
+#[test]
+fn the_rooms_go_through_the_desk() {
+    let item = RoomItem {
+        id: "r1".into(),
+        name: "Shop".into(),
+        folder: "/w".into(),
+        agents: vec!["ann".into()],
+        lead: Some("ann".into()),
+        updated: 1_800_000_000,
+        last: 0,
+        rests: false,
+        threads: vec![],
+        broken: None,
+    };
+    let mut b = Bench::started();
+    let tell = b
+        .waja
+        .0
+        .lock()
+        .unwrap()
+        .tell_rooms
+        .clone()
+        .expect("the rooms are watched");
+    tell(RoomNews::In(RoomsIn::Keeper));
+    b.run();
+    b.answer("rooms", Ok(&encode_query(&Query::Rooms(vec![item]))));
+    let room = || "r1".to_string();
+    b.act(Action::OpenRoom { room: room() });
+    let says = |b: &mut Bench| {
+        let text = "look".to_string();
+        b.act(Action::TypeInRoom { room: room(), text });
+        b.said();
+        b.act(Action::SayInRoom { room: room() });
+    };
+    b.waja.0.lock().unwrap().broken = Some("The keeper is gone".into());
+    says(&mut b);
+    let view = b.shell.room("r1").unwrap();
+    assert_eq!((view.draft, view.note), ("look", Some("The keeper is gone")));
+    b.waja.0.lock().unwrap().broken = None;
+    says(&mut b);
+    let said = b.said();
+    let order = said
+        .iter()
+        .find(|said| said.starts_with("room <- "))
+        .expect("it is ordered");
+    assert!(order.contains("room_say") && order.contains("look"), "{order}");
 }

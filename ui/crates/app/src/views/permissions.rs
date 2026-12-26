@@ -215,7 +215,7 @@ fn stricter(s: &Screen) -> Option<Mode> {
 /// In a chat each mode is one line of a menu, which tells what the mode means once the pointer rests on
 /// it. In the settings, where there is room, that stands below its name.
 pub(super) fn menu(s: &Screen, on: &Ground, high: f32) -> El {
-    let short = s.shell.page() == Page::Chat;
+    let short = matches!(s.shell.page(), Page::Chat | Page::Room);
     let en = on.lang.english();
     let settings = s.shell.settings();
     let current = target(s);
@@ -337,9 +337,9 @@ pub(super) fn choice(on: &Ground, short: bool) -> El {
     }
 }
 
-/// The same list right above its button, in a chat.
+/// The same list right above its button, in a chat and in a room.
 pub(super) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
-    if s.shell.page() != Page::Chat {
+    if !matches!(s.shell.page(), Page::Chat | Page::Room) {
         return;
     }
     super::composer::list(KEY)

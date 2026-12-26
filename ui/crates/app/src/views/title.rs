@@ -20,7 +20,7 @@ impl Screen {
         let mut wanted = vec![];
         for chat in self.shell.chats() {
             // before it has an id nothing can be named, and a chat that was only read keeps its name
-            if chat.id.is_none() || chat.turn.is_none() || self.titles.done.contains(&chat.slot) {
+            if chat.id.is_none() || chat.is_apart() || chat.turn.is_none() || self.titles.done.contains(&chat.slot) {
                 continue;
             }
             let mut said = chat.items.iter().filter_map(|item| match item {

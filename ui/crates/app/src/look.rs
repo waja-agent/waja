@@ -662,6 +662,11 @@ impl Ground {
         if self.kit.dark { self.field } else { self.paper }
     }
 
+    /// The colour of an agent for its name in a text.
+    pub(crate) fn called(&self, tint: Color) -> Color {
+        readable(tint, self.paper, self.ink, 4.5)
+    }
+
     /// What lies a little higher than its ground: the field, a card.
     pub(crate) fn raised(&self, what: El) -> El {
         self.lifted(what, 2.0)

@@ -135,6 +135,12 @@ pub fn read(path: &Path, folder: &str) -> Kept {
             projects: strings(&order["projects"]),
             empty_projects: strings(&order["emptyProjects"]),
             flat_chats: strings(&order["flatChats"]),
+            rooms: all["roomsRead"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(id, last)| Some((id.clone(), last.as_u64()?)))
+                .collect(),
             chats: order["chats"]
                 .as_object()
                 .into_iter()
@@ -230,6 +236,9 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
             ChatSort::Title => "title",
         };
         all["sidebarOrder"] = json!({"projects":order.projects,"emptyProjects":order.empty_projects,"chats":order.chats,"flatChats":order.flat_chats,"flat":order.flat,"sort":sort});
+    }
+    if !order.rooms.is_empty() {
+        all["roomsRead"] = json!(order.rooms);
     }
     if !kept.places.is_empty() {
         all["places"] = json!(kept.places);

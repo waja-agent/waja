@@ -193,7 +193,7 @@ impl Sample {
                 });
             }
             Effect::KeepPlaces(_) | Effect::ShowWindow | Effect::AskQuit { .. } | Effect::Quit => {}
-            Effect::Attach { .. } | Effect::HangUp | Effect::StopAll | Effect::SchedulesChanged => {} // it has no keeper
+            Effect::Attach { .. } | Effect::HangUp | Effect::StopAll | Effect::SchedulesChanged | Effect::Room(_) => {} // it has no keeper
         }
     }
 }

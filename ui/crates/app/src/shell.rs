@@ -8,6 +8,7 @@ mod fields;
 mod held;
 mod library;
 mod market;
+mod rooms;
 mod schedules;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +28,7 @@ use commands::{Asked, Calls, Failed, Question};
 use fields::Field;
 pub use library::{Added, Check, Wanted};
 pub use market::{AppOrder, AppRefusal, Connecting};
+pub use rooms::RoomView;
 use schedules::Scheduled;
 pub use schedules::Whose;
 use waja_protocol::keeper::{Held, KeeperSettings, Rights};
@@ -210,6 +212,7 @@ pub struct Shell {
     lasting: agents::Lasting,
     market: market::Market,
     library: library::Library,
+    rooms: rooms::Rooms,
     tie: Tie,
     /// Whether there is a keeper in this build: it was told how the app stands to it.
     was_tied: bool,
@@ -263,6 +266,7 @@ impl Shell {
             lasting: Default::default(),
             market: Default::default(),
             library: Default::default(),
+            rooms: Default::default(),
             tie: Tie::Alone,
             was_tied: false,
             others: vec![],
@@ -395,7 +399,9 @@ impl Shell {
         let listed = |chat: &Chat| self.list.iter().any(|item| Some(&item.id) == chat.id.as_ref());
         let empty = |chat: &Chat| chat.is_blank() && chat.draft.trim().is_empty() && chat.compose.files.is_empty();
         let chats = self.chats.iter().rev();
-        chats.filter(|chat| !listed(chat) && !empty(chat)).collect()
+        chats
+            .filter(|chat| !listed(chat) && !empty(chat) && !chat.is_apart())
+            .collect()
     }
 
     /// The saved chats, the latest first. `open` says that another program has it, not the app.
@@ -586,6 +592,7 @@ impl Shell {
             Event::FolderMade { path, result } => self.folder_made(path, result, &mut way),
             Event::Tied(tied) => self.tied(tied, &mut way),
             Event::NoKeeper => self.scheduled.no_keeper = true,
+            Event::Rooms(news) => self.room_news(news, &mut way),
             Event::User(action) => self.act(action, &mut way),
             Event::Tick => {
                 for question in self.failed.due(now) {
@@ -661,7 +668,9 @@ impl Shell {
                     self.unite(slot, way);
                     let Some(chat) = self.chat_mut(slot) else { return };
                     let unknown = shown == Some(slot) && chat.asks_for_its_past();
-                    self.ask(Question::Chats, way);
+                    if !chat.is_apart() {
+                        self.ask(Question::Chats, way);
+                    }
                     if unknown {
                         self.ask(Question::Past(slot), way); // it could not be read before
                     }
@@ -685,6 +694,10 @@ impl Shell {
                 let Some(chat) = self.chat_mut(slot) else { return };
                 let cut = chat.work != Work::Idle;
                 let Some(gone) = chat.gone(said, way) else { return };
+                if chat.is_apart() {
+                    self.chats.retain(|chat| chat.slot != slot); // the keeper tells of it when it is there again
+                    return;
+                }
                 if gone.past {
                     self.ask(Question::Past(slot), way);
                 }
@@ -839,6 +852,15 @@ impl Shell {
             Action::RemoveSkill { name } => self.remove_skill(name, way),
             Action::LeaveAgent { slot } => self.leave_agent(slot, way),
             Action::NewAgentChat { agent } => self.new_chat(From::Window, None, Some(agent), way),
+            Action::LoadRooms => self.ask(Question::Rooms, way),
+            Action::OpenRoom { room } => self.open_the_room(room, way),
+            Action::EarlierLines { room } => self.read_earlier(room, way),
+            Action::SaveRoom { id, save } => self.save_room(id, save, way),
+            Action::DeleteRoom { room } => self.delete_room(room, way),
+            Action::TypeInRoom { room, text } => self.type_in_room(&room, text),
+            Action::SayInRoom { room } => self.say_in_room(room, way),
+            Action::StopRoom { room } => self.stop_room(room, way),
+            Action::GoOnRoom { room } => self.go_on_in_room(room, way),
             Action::Look { slot } => {
                 if let Some(chat) = self.chat_mut(slot) {
                     chat.look(way);
@@ -979,6 +1001,12 @@ impl Shell {
     fn look_at(&mut self, slot: Slot, way: &mut Way) {
         let Some(chat) = self.chat_mut(slot) else { return };
         chat.turns_to(way.now);
+        if let Some(room) = chat.room.clone() {
+            return self.open_the_room(room, way);
+        }
+        if let Some(parent) = chat.parent.clone() {
+            return self.pick(parent, way.now, way);
+        }
         let elsewhere = chat.trouble == Some(Trouble::OpenElsewhere);
         if elsewhere {
             chat.forget_its_past(); // it goes on there
@@ -1178,7 +1206,7 @@ impl Shell {
         if title.is_empty() || title.contains(char::is_control) || title.chars().count() > TITLE {
             return;
         }
-        let unnamed = self.chat(slot).filter(|chat| chat.is_unnamed());
+        let unnamed = self.chat(slot).filter(|chat| chat.is_unnamed() && !chat.is_apart());
         let Some(id) = unnamed.and_then(|chat| chat.id.clone()) else {
             return;
         };
@@ -1264,16 +1292,22 @@ impl Shell {
             updates,
             tells,
         });
-        if tells && !self.chats.iter().any(Chat::works) && !self.calls.asks(Question::Schedules) {
+        if tells && self.at_work() == 0 && !self.calls.asks(Question::Schedules) {
             self.ask(Question::Schedules, way);
         }
+    }
+
+    /// How many turns run or are about to, in the chats and in the rooms.
+    pub fn at_work(&self) -> usize {
+        let own = self.chats.iter().filter(|chat| chat.room.is_none() && chat.works());
+        own.count() + self.turns_of_rooms()
     }
 
     /// It is known now what goes on, or would end with the app.
     fn quit_or_ask(&mut self, leaves: Leaves, way: &mut Way) {
         self.asks_quit = None;
         let told = !self.calls.asks(Question::Schedules); // what was known before may be old
-        let working = self.chats.iter().filter(|chat| chat.works()).count();
+        let working = self.at_work();
         let open = self.chats.iter().any(|chat| chat.leaves_open() && !chat.works());
         let works = working > 0 || open;
         // without a keeper the user was never asked what they have chosen

@@ -47,7 +47,7 @@ use changed::Changed;
 /// How wide the conversation gets. The field below it is as wide.
 pub(super) const ANSWER: f32 = 696.0;
 /// How much of that a message of the user may take, and the room at both sides of its words.
-const SAID: f32 = 0.82;
+pub(super) const SAID: f32 = 0.82;
 const BESIDE: f32 = 12.0;
 /// A message of more lines than this is folded, and so many of them are seen then.
 const LONG: usize = 12;
@@ -813,6 +813,25 @@ fn has_blocks(says: &str) -> bool {
 
 /// `wide` is how wide the conversation is. The buttons of a run are below its last message, and come up
 /// with the pointer over any of them.
+/// What the user wrote, and whether something in it needs all the width.
+pub(super) fn own_words(on: &Ground, says: &str, ink: rune::Color, native: bool) -> (El, bool) {
+    let kept = sums(says);
+    if has_markdown(&kept) {
+        let words = written(&kept, false, native)
+            .hard_breaks(true)
+            .render(&on.bubble().text(ink));
+        return (words, has_blocks(&kept));
+    }
+    let words = text(says)
+        .font(look::BUBBLE)
+        .color(ink)
+        .wrap()
+        .wrap_anywhere()
+        .selectable(true)
+        .selection_color(on.kit.selection());
+    (words, false)
+}
+
 fn user(
     s: &Screen,
     on: &Ground,
@@ -841,21 +860,7 @@ fn user(
     let key = (slot, number);
     let long = is_long(says, wide * SAID - 2. * BESIDE);
     let folded = long && !s.open_prompts.contains(&key);
-    let kept = sums(says);
-    let marked = has_markdown(&kept);
-    let words = if marked {
-        written(&kept, false, s.studio.embedded)
-            .hard_breaks(true)
-            .render(&on.bubble().text(ink))
-    } else {
-        text(says)
-            .font(look::BUBBLE)
-            .color(ink)
-            .wrap()
-            .wrap_anywhere()
-            .selectable(true)
-            .selection_color(on.kit.selection())
-    };
+    let (words, blocks) = own_words(on, says, ink, s.studio.embedded);
     let words = if folded {
         let fade = el()
             .h(FOLD_FADE)
@@ -919,7 +924,7 @@ fn user(
     } else {
         bubble
     };
-    let bubble = if marked && has_blocks(&kept) {
+    let bubble = if blocks {
         row().w_full().justify_end().child(bubble.max_w_frac(1.0).shrink())
     } else {
         bubble.max_w_frac(1.0)

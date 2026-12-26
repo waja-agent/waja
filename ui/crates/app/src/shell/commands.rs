@@ -87,6 +87,15 @@ pub(super) enum Asked {
     RemoveSkill {
         name: String,
     },
+    /// The last lines of a room, or those before the line `before`. Several rooms can be asked for at a time.
+    Room {
+        id: String,
+        before: Option<u64>,
+    },
+    SaveRoom,
+    DeleteRoom {
+        id: String,
+    },
 }
 
 impl Asked {
@@ -94,7 +103,12 @@ impl Asked {
     fn is_question(&self) -> bool {
         matches!(
             self,
-            Asked::Question(_) | Asked::App { .. } | Asked::RefreshApp { .. } | Asked::Check | Asked::News
+            Asked::Question(_)
+                | Asked::App { .. }
+                | Asked::RefreshApp { .. }
+                | Asked::Check
+                | Asked::News
+                | Asked::Room { .. }
         )
     }
 
@@ -130,6 +144,7 @@ pub(super) enum Question {
     Library,
     /// The skill that was loaded last.
     Skill,
+    Rooms,
 }
 
 /// The commands whose answer is still to come, by their numbers.
@@ -248,6 +263,26 @@ impl Calls {
         self.0.retain(|_, asked| !matches!(asked, Asked::Check));
     }
 
+    pub fn reads_room(&self, room: &str) -> bool {
+        let reads = |asked: &Asked| matches!(asked, Asked::Room { id, .. } if id == room);
+        self.0.values().any(reads)
+    }
+
+    /// The lines of this room that are still to come do not count.
+    pub fn forget_room(&mut self, room: &str) {
+        self.0
+            .retain(|_, asked| !matches!(asked, Asked::Room { id, .. } if id == room));
+    }
+
+    pub fn saves_room(&self) -> bool {
+        self.0.values().any(|asked| matches!(asked, Asked::SaveRoom))
+    }
+
+    pub fn deletes_room(&self, room: &str) -> bool {
+        let deletes = |asked: &Asked| matches!(asked, Asked::DeleteRoom { id } if id == room);
+        self.0.values().any(deletes)
+    }
+
     pub fn deletes(&self, id: &str) -> bool {
         let deletes = |asked: &Asked| matches!(asked, Asked::Delete { chat } if chat == id);
         self.0.values().any(deletes)
@@ -314,6 +349,7 @@ impl Shell {
             Question::Apps => "apps".into(),
             Question::Library => "library".into(),
             Question::Skill => format!("skill {}", self.loaded_skill()),
+            Question::Rooms => "rooms".into(),
             Question::Past(slot) => match self.chat(slot).and_then(|chat| chat.id.as_ref()) {
                 Some(id) => match self.chat(slot).and_then(Chat::beginning) {
                     Some(at) => format!("chat {id} until={at}"),
@@ -435,6 +471,9 @@ impl Shell {
             Asked::AddPackage => self.package_added(result, way),
             Asked::SaveSkill => self.skill_saved(result, way),
             Asked::RemoveSkill { name } => self.skill_removed(&name, result, way),
+            Asked::Room { id, before } => self.room_told(id, before, result),
+            Asked::SaveRoom => self.room_saved(result, way),
+            Asked::DeleteRoom { id } => self.room_deleted(id, result, way),
             Asked::Delete { chat } => match result.and_then(|text| done(&text)) {
                 Ok(()) => self.deleted(&chat, way),
                 Err(why) if why.starts_with(&format!("The chat {chat} is deleted, but")) => {
@@ -592,6 +631,7 @@ impl Shell {
             (Question::Apps, Query::Apps(apps)) => self.learn_apps(apps),
             (Question::Library, Query::Library(items)) => self.learn_library(items, way),
             (Question::Skill, Query::Skill(skill)) => self.learn_skill(*skill),
+            (Question::Rooms, Query::Rooms(rooms)) => self.learn_rooms(rooms),
             (Question::Models, Query::Models(models, windows)) => {
                 self.models = Some(models);
                 self.windows = windows;

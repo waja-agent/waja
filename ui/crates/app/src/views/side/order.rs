@@ -21,6 +21,8 @@ pub struct SidebarOrder {
     pub empty_projects: Vec<String>,
     pub chats: BTreeMap<String, Vec<String>>,
     pub flat_chats: Vec<String>,
+    /// How far each room was read: the number of its last line that was seen.
+    pub rooms: BTreeMap<String, u64>,
     pub flat: bool,
     pub sort: ChatSort,
 }
@@ -321,9 +323,10 @@ pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], 
             };
             item
         }
-        ListRow::Recents(_) => return row,
+        ListRow::Recents(_) | ListRow::Rooms | ListRow::Room(_) => return row,
         ListRow::Pinned | ListRow::Projects => {
-            let restore = n != 0;
+            // without a pin the head of the projects is where one is put
+            let restore = matches!(entries[n], ListRow::Projects) && matches!(entries[0], ListRow::Pinned);
             if let Some(drag) = &sidebar.drag
                 && (drag.item.group == Group::Pins) == restore
             {
