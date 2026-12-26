@@ -38,7 +38,7 @@ cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && ca
 
 ## Mac app
 
-Download the macOS arm64 DMG and its SHA256SUMS file from [GitHub Releases](https://github.com/waja-agent/waja/releases/latest). Verify the download with `shasum -a 256 -c SHA256SUMS` in the download folder. Open the image and drag Waja into Applications. The v0.2.3 build is ad hoc signed and has no Apple notarization. macOS may prevent it from opening.
+Download the macOS arm64 DMG and its SHA256SUMS file from [GitHub Releases](https://github.com/waja-agent/waja/releases/latest). Verify the download with `shasum -a 256 -c SHA256SUMS` in the download folder. Open the image and drag Waja into Applications. The v0.2.4 build is ad hoc signed and has no Apple notarization. macOS may prevent it from opening.
 
 Click the version at the bottom of the sidebar or in **Settings** to open **About Waja**. The Mac app checks public GitHub Releases at launch and every 12 hours. You can also choose **Check for Updates** or read **What’s New**.
 
