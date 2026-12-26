@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use waja_app::language::Language;
-use waja_app::shell::{Places, Settings};
+use waja_app::shell::{Background, Leave, Places, Settings};
 use waja_app::views::window::{ChatSort, SidebarOrder, TeamView};
 use waja_protocol::PermissionMode;
+use waja_protocol::keeper::KeeperSettings;
 
 use crate::screen::Frame;
 
@@ -68,6 +69,28 @@ fn normalize_grants(settings: &mut Settings, quiet: bool) {
     }
 }
 
+/// What goes on without the app. Only `null` is no ceiling: what is missing or wrong is as at the first start.
+fn background(kept: &Value) -> Background {
+    let first = Background::default();
+    let most = |name: &str, first: Option<u64>| match &kept[name] {
+        Value::Null if kept.get(name).is_some() => None,
+        most => most.as_u64().filter(|most| *most > 0).or(first),
+    };
+    Background {
+        leave: match kept["leave"].as_str() {
+            Some("keep") => Leave::Keep,
+            Some("stop") => Leave::Stop,
+            _ => Leave::Ask,
+        },
+        told: kept["told"] == true,
+        keeper: KeeperSettings {
+            minutes: most("minutes", first.keeper.minutes),
+            tokens: most("tokens", first.keeper.tokens),
+            awake: kept["awake"].as_bool().unwrap_or(first.keeper.awake),
+        },
+    }
+}
+
 /// What stands in the file. What cannot be read there is as at the first start, with `folder`, and the
 /// file stays as it is. What is not known there does not matter.
 pub fn read(path: &Path, folder: &str) -> Kept {
@@ -86,6 +109,7 @@ pub fn read(path: &Path, folder: &str) -> Kept {
         },
         folder: own.unwrap_or(folder).into(),
         compact_at: waja_protocol::Compose::percent(&all["compactAt"]),
+        background: background(&all["background"]),
         every: all["every"] == true,
         allow_all_full_access: all["allowAllFullAccess"] == true,
         permissions: waja_protocol::Permissions::read(&all),
@@ -149,6 +173,7 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
         allow_all_full_access,
         permissions,
         compact_at,
+        background,
         made,
         language,
     } = settings;
@@ -164,6 +189,21 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     }
     if let Some(percent) = compact_at {
         all["compactAt"] = json!(percent);
+    }
+    if background != Background::default() {
+        let Background { leave, told, keeper } = background;
+        let leave = match leave {
+            Leave::Ask => "ask",
+            Leave::Keep => "keep",
+            Leave::Stop => "stop",
+        };
+        all["background"] = json!({
+            "leave": leave,
+            "told": told,
+            "minutes": keeper.minutes,
+            "tokens": keeper.tokens,
+            "awake": keeper.awake,
+        });
     }
     all.as_object_mut()
         .unwrap()

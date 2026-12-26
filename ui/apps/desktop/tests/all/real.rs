@@ -541,6 +541,7 @@ impl App<'_> {
             language: waja_app::language::Language::Thai,
             folder: machine.work(),
             compact_at: None,
+            background: Default::default(),
             every: false,
             allow_all_full_access: false,
             permissions: Default::default(),
@@ -586,7 +587,7 @@ impl App<'_> {
                 }
                 Effect::Copy(text) => self.copied = Some(text),
                 Effect::Quit => self.quits = true,
-                Effect::AskQuit { working, open } => self.asked = Some((working, open)),
+                Effect::AskQuit { working, open, .. } => self.asked = Some((working, open)),
                 _ => {}
             }
         }
@@ -829,6 +830,7 @@ impl Whole {
             language: waja_app::language::Language::Thai,
             folder: format!("{home}/Waja"),
             compact_at: None,
+            background: Default::default(),
             every: false,
             allow_all_full_access: false,
             permissions: Default::default(),

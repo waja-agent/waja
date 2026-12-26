@@ -1,5 +1,7 @@
 //! Every word on a screen.
 
+use waja_protocol::keeper::Ceiling;
+
 pub const TITLE: &str = "Waja";
 /// The name of the place where a command stands, for a screen reader.
 pub const COMMAND: &str = "คำสั่ง";
@@ -334,8 +336,70 @@ pub const WAJA_DOES_NOT_START: &str = "ยังเริ่ม Waja ไม่�
 pub const QUIT: &str = "ออกจาก Waja";
 pub const QUIT_NOW: &str = "ปิด";
 pub const QUIT_NOT: &str = "กลับไป";
-pub fn quit_stops(working: usize) -> String {
-    format!("มี {working} งานกำลังทำ ปิดแล้วงานจะหยุด")
+pub fn at_work(working: usize) -> String {
+    format!("มี {working} งานกำลังทำ")
+}
+
+// What goes on when the app is gone.
+pub const APP_GONE_STOPS: &str = "ปิดแอพแล้วงานจะหยุด";
+pub const GO_ON_BEHIND: &str = "ทำต่อเบื้องหลัง";
+pub const STOP_ALL: &str = "หยุดทั้งหมด";
+pub const STOP_ALL_CLOSES: &str = "มีโปรแกรมที่เปิดไว้ หยุดทั้งหมดจะปิดโปรแกรมนั้นด้วย";
+pub const STILL_OPEN: &str = "มีโปรแกรมที่เปิดไว้ยังทำงานอยู่";
+pub const KEEP_ANSWER: &str = "จำคำตอบนี้";
+pub const SYSTEM_ASKS_TITLE: &str = "ให้ Waja แจ้งเตือนไหม";
+pub const SYSTEM_ASKS: &str = "ตอบคำถามของ macOS ก่อน แล้ว Waja จะปิดเอง งานทำต่อเบื้องหลัง";
+pub const SCHEDULES_GO_ON: &str = "งานตามเวลายังทำต่อหลังปิด Waja";
+pub const CLOSE_WAJA: &str = "ปิด Waja";
+pub fn lost(working: u64) -> String {
+    format!("มี {working} งานเดินอยู่ แต่ Waja ยืนยันตัวกับงานเหล่านั้นไม่ได้")
+}
+pub const LOST_GOES_ON: &str = "Waja ดูหรือตอบงานเหล่านี้ไม่ได้ จนกว่างานจะจบหรือถูกหยุด";
+pub const LOST_WAITS: &str = "Waja ยืนยันตัวกับตัวดูแลงานไม่ได้";
+pub const WAIT_FOR_END: &str = "รอจนจบ";
+pub const STOP_ALL_ASKS: &str = "หยุดงานทั้งหมดไหม";
+pub const STOPS_LOST: &str = "งานที่เดินอยู่จะหยุดกลางทาง โปรแกรมที่งานเปิดไว้จะปิดด้วย";
+pub const STOP_ALL_NOW: &str = "หยุดเลย";
+pub const WHEN_QUITTING: &str = "เมื่อออกจาก Waja";
+pub const WHEN_QUITTING_MEANS: &str = "ใช้เมื่อมีงานกำลังทำ";
+pub const ASK_EACH_TIME: &str = "ถามทุกครั้ง";
+pub const BEGIN_WITH_COMPUTER: &str = "เริ่มพร้อมเครื่อง";
+pub const BEGIN_WITH_COMPUTER_MEANS: &str = "งานตามเวลาทำต่อหลังเปิดเครื่องใหม่ โดยไม่ต้องเปิดแอพ";
+pub const ALLOW_IN_SYSTEM: &str = "macOS ยังไม่อนุญาต เปิดสิทธิ์ให้ Waja ที่ System Settings › General › Login Items";
+pub const LOGIN_NOT_KNOWN: &str = "ถาม macOS เรื่องนี้ไม่ได้ เปิดหน้านี้ใหม่เพื่อลองอีกครั้ง";
+pub const STAY_AWAKE: &str = "กันเครื่องหลับเมื่อเสียบปลั๊ก";
+pub const STAY_AWAKE_MEANS: &str = "เฉพาะตอนมีงานเบื้องหลัง ถ้าใช้แบตเตอรี่ เครื่องหลับตามปกติ";
+pub const CEILINGS: &str = "เพดานต่อหนึ่งคำขอ ใช้เฉพาะตอนปิดแอพ";
+pub const TIME_CEILING: &str = "เพดานเวลา";
+pub const TIME_CEILING_MEANS: &str = "หยุดงานเมื่อทำนานถึงเพดาน ไม่นับเวลาที่รอคำตอบ";
+pub const TOKEN_CEILING: &str = "เพดานโทเคน";
+pub const TOKEN_CEILING_MEANS: &str = "หยุดงานเมื่อใช้โทเคนถึงเพดาน รวมของผู้ช่วยทุกตัว";
+pub const TOKENS: &str = "โทเคน";
+pub const WRONG_CEILING: &str = "ใส่จำนวนเต็มตั้งแต่ 1 ขึ้นไป";
+pub const ONLY_SIGNED: &str = "Waja ชุดนี้ทำงานต่อหลังปิดแอพไม่ได้ เพราะไม่ได้เซ็นด้วยใบรับรอง งานจะหยุดเมื่อปิดแอพ";
+pub const NO_KEEPER: &str = "เริ่มตัวดูแลงานไม่ได้ งานจะหยุดเมื่อปิดแอพ เปิด Waja ใหม่เพื่อลองอีกครั้ง";
+/// Why a turn ended while no app was there. The number is missing when the user has taken the ceiling away
+/// since.
+pub fn ceiling(why: Ceiling, most: Option<u64>) -> String {
+    match (why, most.map(whole)) {
+        (Ceiling::Time, Some(most)) => format!("หยุดเพราะถึงเพดาน {most} นาที"),
+        (Ceiling::Tokens, Some(most)) => format!("หยุดเพราะถึงเพดาน {most} โทเคน"),
+        (Ceiling::Time, None) => "หยุดเพราะถึงเพดานเวลา".into(),
+        (Ceiling::Tokens, None) => "หยุดเพราะถึงเพดานโทเคน".into(),
+    }
+}
+
+/// A number with a comma after each thousand.
+pub(crate) fn whole(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 pub const SHORTCUT: &str = "ปุ่มลัด";

@@ -22,7 +22,7 @@ use crate::words;
 pub use agents::Refusal;
 use commands::{Asked, Calls, Failed, Question};
 use fields::Field;
-use waja_protocol::keeper::Held;
+use waja_protocol::keeper::{Held, KeeperSettings};
 
 /// The first number the app gives. Smaller ones are those of the questions of `waja`: what it
 /// refuses comes back with the number of either.
@@ -30,6 +30,8 @@ const FIRST: u64 = 1_000_000;
 /// How long a chat that the user wants to see waits for the id of another one. A program says it at
 /// once, unless it hangs.
 const SAYS_ITS_ID: f64 = 3.0;
+/// How long the app waits to hear what is to be done at a time before it quits without that.
+const TELLS_SCHEDULES: f64 = 1.0;
 /// The most characters of a title, as `waja` has it.
 const TITLE: usize = 80;
 
@@ -47,8 +49,28 @@ pub struct Settings {
     /// User-selected percentage. None uses the core default or configuration.
     pub compact_at: Option<u8>,
     pub permissions: waja_protocol::Permissions,
+    pub background: Background,
     /// Whether the user has confirmed the folder. It was made then; before, it may not be there.
     pub made: bool,
+}
+
+/// What becomes of the work when the user quits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Leave {
+    /// They are asked each time.
+    #[default]
+    Ask,
+    Keep,
+    Stop,
+}
+
+/// How the work goes on when the app is gone, on a computer where there is a keeper.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Background {
+    pub leave: Leave,
+    /// Whether the user knows that what is to be done at a time is done without the app too.
+    pub told: bool,
+    pub keeper: KeeperSettings,
 }
 
 impl Settings {
@@ -95,6 +117,14 @@ pub enum Closed {
     AgentGone,
     /// The files of its agent cannot be used.
     AgentBroken,
+}
+
+/// That the user wants to quit.
+#[derive(Clone, Copy, Debug)]
+struct Leaves {
+    since: f64,
+    /// To begin again as another version.
+    updates: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -158,8 +188,12 @@ pub struct Shell {
     leads: bool,
     lasting: agents::Lasting,
     tie: Tie,
+    /// Whether there is a keeper in this build: it was told how the app stands to it.
+    was_tied: bool,
     /// What the keeper holds and the app has not taken over yet.
     others: Vec<Held>,
+    /// How much is to be done at a time, as far as it was asked for before the app quits.
+    schedules: usize,
     /// The folders whose trust was taken back since the app is there. A program that the keeper holds may
     /// have begun before that.
     distrusted: BTreeSet<String>,
@@ -167,8 +201,8 @@ pub struct Shell {
     failed: Failed,
     /// Whether the user was told that nobody knows how `waja` is set.
     complained: bool,
-    /// Whether the user is to be asked about quitting, as soon as it is known what runs.
-    asks_quit: bool,
+    /// The user wants to quit, since then. They may be asked about it, as soon as it is known what runs.
+    asks_quit: Option<Leaves>,
     quit: Quit,
 }
 
@@ -205,12 +239,14 @@ impl Shell {
             leads: false,
             lasting: Default::default(),
             tie: Tie::Alone,
+            was_tied: false,
             others: vec![],
+            schedules: 0,
             distrusted: BTreeSet::new(),
             calls: Calls::default(),
             failed: Failed::default(),
             complained: false,
-            asks_quit: false,
+            asks_quit: None,
             quit: Quit::No,
         }
     }
@@ -486,7 +522,9 @@ impl Shell {
     pub fn until(&self) -> Option<f64> {
         let wanted = self.wanted.as_ref().map(|(_, since)| since + SAYS_ITS_ID);
         let chats = self.chats.iter().filter_map(Chat::until);
-        let times = chats.chain(wanted).chain(self.failed.until());
+        let schedules = self.asks_quit.filter(|_| self.calls.asks(Question::Schedules));
+        let quits = schedules.map(|leaves| leaves.since + TELLS_SCHEDULES);
+        let times = chats.chain(wanted).chain(quits).chain(self.failed.until());
         times.min_by(f64::total_cmp).filter(|_| self.quit == Quit::No)
     }
 
@@ -503,6 +541,7 @@ impl Shell {
             every: self.settings.every,
             compact_at: self.settings.compact_at,
             permissions: self.settings.permissions.clone(),
+            keeper: self.settings.background.keeper.clone(),
             next: self.next,
             effects: vec![],
         };
@@ -527,8 +566,11 @@ impl Shell {
                 }
             }
         }
-        if self.asks_quit && !self.chats.iter().any(Chat::is_looked_at) {
-            self.quit_or_ask(&mut way);
+        if let Some(leaves) = self.asks_quit
+            && !self.chats.iter().any(Chat::is_looked_at)
+            && (now >= leaves.since + TELLS_SCHEDULES || !self.calls.asks(Question::Schedules))
+        {
+            self.quit_or_ask(leaves, &mut way);
         }
         if let Some((id, since)) = self.wanted.take() {
             self.pick(id, since, &mut way);
@@ -587,7 +629,7 @@ impl Shell {
                 }
             }
             Incoming::Sent(message) => chat.was_sent(message),
-            Incoming::Limit(limit) => chat.stopped_at(limit),
+            Incoming::Limit(why) => chat.stopped_at(why, way),
             Incoming::Moved { at } => {
                 if chat.moved(at, way) {
                     self.ask(Question::Past(slot), way);
@@ -833,11 +875,13 @@ impl Shell {
                 self.page = page;
                 way.effects.push(Effect::ShowWindow);
             }
-            Action::AskQuit => {
-                for chat in &mut self.chats {
-                    chat.look(way);
+            Action::AskQuit => self.wants_to_quit(false, way),
+            Action::QuitToUpdate => self.wants_to_quit(true, way),
+            Action::SetBackground(background) => self.settings.background = background,
+            Action::StopAll => {
+                if matches!(self.tie, Tie::Refused { .. }) {
+                    way.effects.push(Effect::StopAll);
                 }
-                self.asks_quit = true;
             }
             Action::Quit => self.close_all(way),
             Action::QuitKeeping => self.leave(way),
@@ -1150,15 +1194,42 @@ impl Shell {
         }
     }
 
-    /// It is known now what would end with the app.
-    fn quit_or_ask(&mut self, way: &mut Way) {
-        self.asks_quit = false;
+    /// Finds out what goes on, or would end with the app.
+    fn wants_to_quit(&mut self, updates: bool, way: &mut Way) {
+        for chat in &mut self.chats {
+            chat.look(way);
+        }
+        self.asks_quit.get_or_insert(Leaves {
+            since: way.now,
+            updates,
+        });
+        let background = &self.settings.background;
+        let tells = self.tie == Tie::Kept && !updates && !background.told && background.leave != Leave::Stop;
+        self.schedules = 0;
+        if tells && !self.chats.iter().any(Chat::works) && !self.calls.asks(Question::Schedules) {
+            self.ask(Question::Schedules, way);
+        }
+    }
+
+    /// It is known now what goes on, or would end with the app.
+    fn quit_or_ask(&mut self, leaves: Leaves, way: &mut Way) {
+        self.asks_quit = None;
+        self.calls.forget(Question::Schedules);
         let working = self.chats.iter().filter(|chat| chat.works()).count();
         let open = self.chats.iter().any(|chat| chat.leaves_open() && !chat.works());
-        if working > 0 || open {
-            way.effects.push(Effect::AskQuit { working, open });
-        } else {
-            self.leave(way); // the keeper goes on with what is to come
+        let works = working > 0 || open;
+        // without a keeper the user was never asked what they have chosen
+        let chosen = self.tie == Tie::Kept && !leaves.updates;
+        let schedules = self.schedules;
+        match self.settings.background.leave {
+            Leave::Stop if chosen => self.close_all(way),
+            Leave::Keep if chosen && works => self.leave(way),
+            _ if works || schedules > 0 => way.effects.push(Effect::AskQuit {
+                working,
+                open,
+                schedules: if works { 0 } else { schedules },
+            }),
+            _ => self.leave(way), // the keeper goes on with what is to come
         }
     }
 }

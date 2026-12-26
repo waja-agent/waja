@@ -36,6 +36,7 @@ struct Fake {
     /// How often the app was to be tried again.
     tried: Rc<Cell<usize>>,
     predict: Rc<Cell<bool>>,
+    notifies: Rc<Cell<bool>>,
     images: rune::ImageCache,
     /// The files there are, by their whole paths.
     files: Rc<RefCell<Vec<String>>>,
@@ -44,6 +45,13 @@ struct Fake {
 }
 
 impl Host for Fake {
+    fn login(&mut self, on: Option<bool>) {
+        self.replies.borrow_mut().push(format!("login {on:?}"));
+    }
+    fn ask_to_notify(&mut self) -> bool {
+        self.replies.borrow_mut().push("ask to notify".into());
+        self.notifies.get()
+    }
     fn title(&mut self, _slot: Slot, _cwd: &str, user: &str) {
         self.titles.borrow_mut().push(user.to_owned());
     }
@@ -174,6 +182,8 @@ pub struct Window {
     runs: Rc<Cell<&'static str>>,
     tried: Rc<Cell<usize>>,
     predict: Rc<Cell<bool>>,
+    /// Whether the system asks the user when the app wants to notify.
+    pub notifies: Rc<Cell<bool>>,
     files: Rc<RefCell<Vec<String>>>,
     titles: Rc<RefCell<Vec<String>>>,
     now: Rc<Cell<f64>>,
@@ -219,6 +229,7 @@ impl Window {
         let now = Rc::new(Cell::new(1000.0));
         let replies = Rc::default();
         let predict = Rc::new(Cell::new(false));
+        let notifies = Rc::new(Cell::new(false));
         let (files, titles) = (Rc::default(), Rc::default());
         let host = Fake {
             replies: Rc::clone(&replies),
@@ -227,6 +238,7 @@ impl Window {
             runs: Rc::clone(&runs),
             tried: Rc::clone(&tried),
             predict: Rc::clone(&predict),
+            notifies: Rc::clone(&notifies),
             files: Rc::clone(&files),
             titles: Rc::clone(&titles),
             images: rune::ImageCache::new(std::sync::Arc::new(|| {})),
@@ -235,6 +247,7 @@ impl Window {
             language: waja_app::language::Language::Thai,
             folder: FOLDER.into(),
             compact_at: None,
+            background: Default::default(),
             every: false,
             allow_all_full_access: false,
             permissions: Default::default(),
@@ -253,6 +266,7 @@ impl Window {
             runs,
             tried,
             predict,
+            notifies,
             files,
             titles,
             now,
@@ -686,7 +700,7 @@ fn a_conversation_is_shown_in_order() {
 }
 
 /// The chat is on the screen, and the keeper begins to tell what was said there without the app.
-fn kept_chat(w: &mut Window, id: &str) -> Slot {
+pub fn kept_chat(w: &mut Window, id: &str) -> Slot {
     let held = vec![held(7, id, Some(0))];
     w.on(Event::Tied(Tied { tie: Tie::Kept, held }));
     let effects = w.did();
@@ -3368,7 +3382,7 @@ fn dialogs() -> [AsksFirst; 4] {
         AsksFirst {
             window: working,
             opens: |w| {
-                w.rt.update(|s, _| s.ask_to_quit(1, false));
+                w.rt.update(|s, _| s.ask_to_quit(1, false, 0));
                 w.frame();
             },
             does_it: words::QUIT_NOW,
@@ -3412,15 +3426,15 @@ fn what_was_left_running_is_told_before_it_ends() {
         assert_eq!(asked, [if told { "ask quit 0 and what is open" } else { "close" }]);
     }
     let mut w = left(SERVER);
-    w.rt.update(|s, _| s.ask_to_quit(0, true));
+    w.rt.update(|s, _| s.ask_to_quit(0, true, 0));
     w.settle();
     assert!(w.says_it(words::OPEN_STOPS));
     w.button(words::QUIT_NOW);
     assert_eq!(brief(&w.did()), ["close"]);
     let mut w = left(SERVER);
-    w.rt.update(|s, _| s.ask_to_quit(2, true));
+    w.rt.update(|s, _| s.ask_to_quit(2, true, 0));
     w.settle();
-    assert!(w.says_it(&words::quit_stops(2)) && w.says_it(words::OPEN_STOPS));
+    assert!(w.says_it(&words::at_work(2)) && w.says_it(words::OPEN_STOPS));
 }
 
 /// A program that hangs is waited for no longer than a second, and then the dialog is drawn although
@@ -7504,7 +7518,7 @@ fn updates_recheck_terminals_and_cancel_the_handoff_if_a_process_is_running() {
     w.button("อัปเดต");
     w.rt.update(|s, tx| s.update_ready(Box::new(|| panic!("unexpected install")), tx));
     assert_eq!(brief(&w.did()), ["ask quit 0 and what is open"]);
-    w.rt.update(|s, _| s.ask_to_quit(0, true));
+    w.rt.update(|s, _| s.ask_to_quit(0, true, 0));
     w.settle();
     assert!(!w.rt.state.shell.ends());
     assert!(w.has_button("อัปเดตเป็น 99.10.0"));

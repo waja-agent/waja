@@ -5,13 +5,14 @@ use rune::{El, Key, KeyEvent, PointerPress, TextEdit, Tx, col, row, text};
 use rune_kit::{Dialog, MenuItem, Placement, TextInput};
 
 use super::agents::Go;
+use super::background::{self, Asks};
 use super::parts::{self, Kind, icons};
 use super::still;
 use super::window::Screen;
 use crate::card;
 use crate::chat::{Chat, Slot, Trouble};
 use crate::look::{self, Ground};
-use crate::port::AgentOrder;
+use crate::port::{AgentOrder, Tie};
 use crate::shell::Action;
 use crate::words;
 
@@ -68,11 +69,8 @@ pub enum Sure {
     Leave(Go),
     /// That something takes the place of what was typed for an agent.
     Replace(With),
-    /// To quit, while so many chats work, or something runs in the terminals of others.
-    Quit {
-        working: usize,
-        open: bool,
-    },
+    /// What becomes of the work when the app is gone.
+    Background(Asks),
 }
 
 /// What takes the place of the words in the form of an agent.
@@ -85,19 +83,19 @@ pub enum With {
 }
 
 impl Sure {
-    /// The name of the button that does it. Each question has its own, so that a press that was meant for
+    /// The names of the buttons that do it. Each question has its own, so that a press that was meant for
     /// one does not do the other.
-    fn button(&self) -> &'static str {
+    fn buttons(&self, tie: Tie) -> &'static [&'static str] {
         match self {
-            Sure::FullAccess(_) => "enable-full-access",
-            Sure::Delete { .. } => "delete-now",
-            Sure::ToTerminal { stops: false, .. } => "copy-command",
-            Sure::ToTerminal { stops: true, .. } => "stop-and-copy",
-            Sure::DeleteAgent { .. } => "delete-agent",
-            Sure::ResetAgent { .. } => "reset-agent",
-            Sure::Leave(_) => "throw-away",
-            Sure::Replace(_) => "replace-words",
-            Sure::Quit { .. } => "quit-now",
+            Sure::FullAccess(_) => &["enable-full-access"],
+            Sure::Delete { .. } => &["delete-now"],
+            Sure::ToTerminal { stops: false, .. } => &["copy-command"],
+            Sure::ToTerminal { stops: true, .. } => &["stop-and-copy"],
+            Sure::DeleteAgent { .. } => &["delete-agent"],
+            Sure::ResetAgent { .. } => &["reset-agent"],
+            Sure::Leave(_) => &["throw-away"],
+            Sure::Replace(_) => &["replace-words"],
+            Sure::Background(asks) => asks.buttons(tie),
         }
     }
 
@@ -105,7 +103,7 @@ impl Sure {
     fn chat(&self) -> Option<&str> {
         match self {
             Sure::Delete { id } | Sure::ToTerminal { id, .. } => Some(id),
-            Sure::Quit { .. } | Sure::FullAccess(_) | Sure::Leave(_) | Sure::Replace(_) => None,
+            Sure::Background(_) | Sure::FullAccess(_) | Sure::Leave(_) | Sure::Replace(_) => None,
             Sure::DeleteAgent { .. } | Sure::ResetAgent { .. } => None,
         }
     }
@@ -141,13 +139,14 @@ impl Screen {
             Sure::Leave(_) => self.has_unsaved_agent(), // it may have been saved meanwhile
             Sure::Replace(_) => self.sees_agent_form(),
             Sure::DeleteAgent { id } | Sure::ResetAgent { id } => self.shell.agent(id).is_some(),
+            Sure::Background(asks) => asks.holds(self.shell.tie()),
             _ => sure.chat().is_none_or(|id| self.knows(id)),
         })
     }
 
-    /// The button of the dialog that is open.
-    pub(super) fn sure_button(&self) -> Option<&'static str> {
-        self.asks().map(Sure::button)
+    /// The buttons of the dialog that is open.
+    pub(super) fn sure_buttons(&self) -> Option<&'static [&'static str]> {
+        self.asks().map(|sure| sure.buttons(self.shell.tie()))
     }
 
     fn is_elsewhere(&self, id: &str) -> bool {
@@ -202,13 +201,6 @@ impl Screen {
 
     // ---- what is asked first ----
 
-    /// The shell wants to know whether to quit while so many chats work, or something runs in others.
-    pub fn ask_to_quit(&mut self, working: usize, open: bool) {
-        if !self.pause_update_for_work() {
-            self.sure = Some(Sure::Quit { working, open });
-        }
-    }
-
     /// Asks this as soon as it is known whether something runs in the terminals of its chat.
     fn asks_soon(&mut self, sure: Sure, tx: &mut Tx) {
         let slot = sure.chat().and_then(|id| self.chat_of(id)).map(|chat| chat.slot);
@@ -241,8 +233,12 @@ impl Screen {
 
     /// Do not carry a quit or permission confirmation across window closes.
     pub(super) fn asks_quit_no_more(&mut self) {
-        self.sure
-            .take_if(|sure| matches!(sure, Sure::Quit { .. } | Sure::FullAccess(_) | Sure::Leave(_)));
+        self.sure.take_if(|sure| {
+            matches!(
+                sure,
+                Sure::Background(Asks::Quit { .. } | Asks::Notify) | Sure::FullAccess(_) | Sure::Leave(_)
+            )
+        });
     }
 
     pub(super) fn ask_before_deleting(&mut self, tx: &mut Tx) {
@@ -263,7 +259,7 @@ impl Screen {
         self.sure = id.map(|id| Sure::ToTerminal { id, stops: true });
     }
 
-    fn do_it(&mut self, key: &str, tx: &mut Tx) {
+    pub(super) fn do_it(&mut self, key: &str, tx: &mut Tx) {
         if !self.is_meant(key, tx) {
             return;
         }
@@ -286,7 +282,7 @@ impl Screen {
             Some(Sure::ResetAgent { id }) => self.does_to_agent(id, AgentOrder::Reset, tx),
             Some(Sure::Leave(go)) => self.throw_agent_away(go, tx),
             Some(Sure::Replace(with)) => self.replace_words(with, tx),
-            Some(Sure::Quit { .. }) => self.act(Action::Quit, tx),
+            Some(Sure::Background(asks)) => self.answers(asks, key, tx),
             None => {}
         }
     }
@@ -480,26 +476,11 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             let says = [Some(lang.text(says)), None];
             (lang.text(title).into(), says, Kind::First, lang.text("แทนที่"))
         }
-        Sure::Quit { working: 0, .. } => (
-            lang.text(words::OPEN_STOPS).into(),
-            [None, None],
-            Kind::Danger,
-            lang.text(words::QUIT_NOW),
-        ),
-        Sure::Quit { working, open } => {
-            let says = [open.then_some(lang.text(words::OPEN_STOPS)), None];
-            (
-                lang.quit_stops(*working),
-                says,
-                Kind::Danger,
-                lang.text(words::QUIT_NOW),
-            )
-        }
+        Sure::Background(asks) => return background::dialog(s, on, asks, over),
     };
-    let key = sure.button();
+    let key = sure.buttons(s.shell.tie())[0];
     let chat = sure.chat().and_then(|id| s.title_of(id));
     let not = match sure {
-        Sure::Quit { .. } => lang.text(words::QUIT_NOT),
         Sure::Leave(_) => lang.text("แก้ต่อ"),
         _ => lang.text(words::CANCEL),
     };

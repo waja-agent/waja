@@ -147,7 +147,8 @@ fn start_keeper() {
     let mut env = children(of);
     env.push(user_path());
     let (executable, program) = programs();
-    Keeper::new(Processes::new(program, env), native, executable, Default::default()).start();
+    let set = keep::read(&settings(), "").settings.background.keeper;
+    Keeper::new(Processes::new(program, env), native, executable, set).start();
 }
 
 /// macOS starts this one itself when the user logs in. What it would start never hears that the user logs out

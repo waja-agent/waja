@@ -1,10 +1,11 @@
 //! What goes into [`Shell::on`](crate::shell::Shell::on) and what comes out of it.
 
+use waja_protocol::keeper::KeeperSettings;
 use waja_protocol::{AgentSave, Allow, ToWaja};
 
 use crate::chat::{From, Slot};
 use crate::port::{AgentOrder, Call, Incoming, Open, Secret, Tied};
-use crate::shell::{Places, Settings};
+use crate::shell::{Background, Places, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -261,6 +262,13 @@ pub enum Action {
     Page(Page),
     /// The user wants to quit. When something works or was left running they are asked first.
     AskQuit,
+    /// The same, to begin again as another version. What the user has chosen for quitting is not meant for
+    /// it: work is asked about, and nothing else.
+    QuitToUpdate,
+    /// What goes on when the app is gone.
+    SetBackground(Background),
+    /// Ends the work that goes on although nobody can talk with it. Nothing happens to any other.
+    StopAll,
     /// Quits, and nothing goes on.
     Quit,
     /// Quits, and the keeper goes on. Without one it is [`Action::Quit`].
@@ -316,10 +324,12 @@ pub enum Effect {
     /// They are to be there when the app starts again: see [`Shell::with_places`](crate::shell::Shell).
     KeepPlaces(Places),
     /// Asks the user whether to quit while so many chats are `working`, or something runs on in the
-    /// terminals of others that was left `open` there, and then for [`Action::Quit`].
+    /// terminals of others that was left `open` there, and then for [`Action::Quit`] or, with a keeper,
+    /// [`Action::QuitKeeping`]. When neither is so it only tells them that so many `schedules` go on.
     AskQuit {
         working: usize,
         open: bool,
+        schedules: usize,
     },
     /// Asks the user whether to stop the chat, and then for [`Action::ToTerminalNow`].
     AskToTerminal {
@@ -340,6 +350,8 @@ pub(crate) struct Way {
     pub every: bool,
     pub compact_at: Option<u8>,
     pub permissions: waja_protocol::Permissions,
+    /// What the keeper does while no app is there.
+    pub keeper: KeeperSettings,
     /// The next number; none is given twice.
     pub next: u64,
     pub effects: Vec<Effect>,

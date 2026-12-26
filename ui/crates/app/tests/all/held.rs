@@ -1,13 +1,13 @@
 //! The chats that went on without the app: how it takes them over, and how it leaves them.
 
-use waja_app::chat::{Chat, From, Item, Sent, Slot, Trouble, Work};
+use waja_app::chat::{Chat, From, Item, Limit, Sent, Slot, Trouble, Work};
 use waja_app::port::{Incoming, Tie, Tied};
-use waja_app::shell::{Action, Effect, Event};
+use waja_app::shell::{Action, Background, Effect, Event, Leave};
 use waja_protocol::keeper::{Ceiling, Held};
 use waja_protocol::{Allow, PermissionMode, Permissions, ToWaja};
 
 use crate::drive::{
-    DONE, Drive, FOLDER, NOTHING, OK, TURN, brief, call, chats, held, item, kept, opened, reply, session,
+    DONE, Drive, FOLDER, NOTHING, OK, TURN, brief, call, chats, held, item, kept, opened, reply, schedules, session,
 };
 
 const ASK: &str =
@@ -395,7 +395,16 @@ fn what_stopped_a_turn_is_told_until_the_next_one() {
     d.says(slot, r#"{"error":{"text":"Interrupted"}}"#);
     d.incoming(slot, Incoming::Limit(Ceiling::Tokens));
     d.caught(slot, Some(9.0));
-    assert_eq!((d.chat(slot).limit, d.chat(slot).broken), (Some(Ceiling::Tokens), true));
+    let limit = Limit {
+        why: Ceiling::Tokens,
+        most: Some(1_000_000),
+    };
+    assert_eq!((d.chat(slot).limit, d.chat(slot).broken), (Some(limit), true));
+    // what the user sets then is for the next turn
+    let mut background = d.shell.settings().background.clone();
+    background.keeper.tokens = None;
+    d.act(Action::SetBackground(background));
+    assert_eq!(d.chat(slot).limit, Some(limit));
     assert_eq!(brief(&d.act(Action::GoOn { slot })), ["continue"]);
     d.says(slot, r#"{"turn":{"why":"continue"}}"#);
     assert_eq!(d.chat(slot).limit, None);
@@ -451,6 +460,90 @@ fn hanging_up_closes_no_chat() {
     let mut d = Drive::new();
     d.tied(vec![]);
     let effects = d.act(Action::AskQuit);
+    let effects = d.answer(call(&effects, "query schedules"), Ok(&schedules(0)));
+    assert_eq!(brief(&effects), ["hang up", "quit"]);
+}
+
+/// The user chooses this once and for all.
+fn chooses(d: &mut Drive, leave: Leave) {
+    let mut background = d.shell.settings().background.clone();
+    background.leave = leave;
+    assert_eq!(brief(&d.act(Action::SetBackground(background))), ["keep"]);
+}
+
+#[test]
+fn a_kept_answer_is_not_asked_again_and_can_be_changed() {
+    let working = || {
+        let mut d = Drive::new();
+        d.tied(vec![]);
+        d.working("a1");
+        d
+    };
+    for (leave, comes) in [(Leave::Keep, vec!["hang up", "quit"]), (Leave::Stop, vec!["stop all"])] {
+        let mut d = working();
+        chooses(&mut d, leave);
+        assert_eq!(brief(&d.act(Action::AskQuit)), comes);
+        let mut d = working();
+        chooses(&mut d, leave);
+        chooses(&mut d, Leave::Ask);
+        assert_eq!(brief(&d.act(Action::AskQuit)), ["ask quit 1"]);
+        // it was an answer to another question than the one that is asked without a keeper
+        let mut d = Drive::new();
+        d.working("a1");
+        chooses(&mut d, leave);
+        assert_eq!(brief(&d.act(Action::AskQuit)), ["ask quit 1"]);
+    }
+    // to stop all is meant for what comes at its time too
+    let mut d = Drive::new();
+    d.tied(vec![]);
+    chooses(&mut d, Leave::Stop);
+    assert_eq!(brief(&d.act(Action::AskQuit)), ["stop all", "quit"]);
+}
+
+#[test]
+fn quitting_with_schedules_tells_once() {
+    let mut d = Drive::new();
+    d.tied(vec![]);
+    let effects = d.act(Action::AskQuit);
+    assert_eq!(brief(&effects), ["query schedules"]);
+    let effects = d.answer(call(&effects, "query schedules"), Ok(&schedules(2)));
+    assert_eq!(brief(&effects), ["tell of 2 schedules"]);
+    let told = Background {
+        told: true,
+        ..Default::default()
+    };
+    d.act(Action::SetBackground(told));
+    assert_eq!(brief(&d.act(Action::AskQuit)), ["hang up", "quit"]);
+    // nobody is kept from quitting by a question that has no answer
+    for fails in [true, false] {
+        let mut d = Drive::new();
+        d.tied(vec![]);
+        let effects = d.act(Action::AskQuit);
+        assert_eq!(d.shell.until(), Some(d.now + 1.0));
+        let effects = match fails {
+            true => d.answer(call(&effects, "query schedules"), Err("no")),
+            false => {
+                assert!(d.wait(0.9).is_empty());
+                d.wait(0.2)
+            }
+        };
+        assert_eq!(brief(&effects), ["hang up", "quit"]);
+    }
+    // without a keeper nothing comes at its time, and there is nothing to tell
+    assert_eq!(brief(&Drive::new().act(Action::AskQuit)), ["quit"]);
+}
+
+/// Another version is not put in the place of one that works, whatever the user has chosen for quitting.
+#[test]
+fn an_update_waits_for_work_and_not_for_schedules() {
+    let mut d = Drive::new();
+    d.tied(vec![]);
+    let slot = d.working("a1");
+    chooses(&mut d, Leave::Keep);
+    assert_eq!(brief(&d.act(Action::QuitToUpdate)), ["ask quit 1"]);
+    d.says(slot, DONE);
+    let effects = d.act(Action::QuitToUpdate);
+    let effects = d.says(slot, &reply(&effects, "terminals", NOTHING));
     assert_eq!(brief(&effects), ["hang up", "quit"]);
 }
 

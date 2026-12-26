@@ -129,6 +129,8 @@ pub struct Screen {
     pub(super) menu: Option<Menu>,
     pub(super) naming: Option<Naming>,
     pub(super) sure: Option<Sure>,
+    /// Whether the user was told of the work that nobody can talk with now.
+    pub(super) lost_told: bool,
     /// What is to be asked once it is known what runs in the terminals of its chat.
     pub(super) soon: Option<Sure>,
     pub(super) set_up: SetUp,
@@ -155,6 +157,14 @@ pub trait Host: Any {
         false
     }
     fn keep_awake(&mut self, _awake: bool) -> bool {
+        false
+    }
+    /// Has the work begin when the user logs in, or not, or only asks how it is. The answer comes with
+    /// [`Screen::login_is`].
+    fn login(&mut self, _on: Option<bool>) {}
+    /// Lets the system ask the user, once, whether Waja may notify. When it asks now, this is true and
+    /// [`Screen::may_notify`] comes after the answer.
+    fn ask_to_notify(&mut self) -> bool {
         false
     }
     fn bookmarks(&mut self, _source: &str, _thai: bool) {}
@@ -265,6 +275,7 @@ impl Default for Screen {
             language: crate::language::Language::English,
             folder: String::new(),
             compact_at: None,
+            background: Default::default(),
             every: false,
             allow_all_full_access: false,
             permissions: Default::default(),
@@ -451,6 +462,13 @@ pub const SCENES: &[Scene] = &[
     ("window-settings-key-moves", scenes::key_moves),
     ("window-quit", scenes::quit),
     ("window-quit-open", scenes::quit_open),
+    ("window-quit-working", scenes::quit_working),
+    ("window-quit-schedules", scenes::quit_schedules),
+    ("window-key-lost", scenes::key_lost),
+    ("window-chat-ceiling", scenes::ceiling),
+    ("window-settings-background", scenes::settings_background),
+    ("window-settings-background-wrong", scenes::settings_background_wrong),
+    ("window-settings-background-360", scenes::settings_background_wrong),
     ("window-broken", |s| s.unfit = Some(Unfit::Files)),
     ("window-not-started", scenes::not_started),
     ("window-answer-760", scenes::answer),
@@ -538,6 +556,7 @@ impl Screen {
             menu: None,
             naming: None,
             sure: None,
+            lost_told: false,
             soon: None,
             set_up: SetUp::default(),
             still: Still::default(),
@@ -668,6 +687,7 @@ impl Screen {
         self.agent_form_goes_on(tx);
         self.agent_page_goes_on(agent, read, tx);
         self.comes_to_ask();
+        self.background_goes_on();
         if self.shell.page() != page || self.shell.shown() != shown {
             self.studio.composer = None;
             self.image_preview = None;
@@ -820,14 +840,14 @@ impl Screen {
         if std::mem::replace(&mut self.showed, shows) != shows {
             self.still.turns(now);
         }
-        let asks = self.sure_button();
+        let asks = self.sure_buttons();
         let lies_over = self.studio.composer.is_some()
             || self.list_menu().is_some()
             || self.open_menu().is_some()
             || asks.is_some()
             || !tx.window_visible();
         self.still.look(self.drawn, now, |key| {
-            lies_over && asks != Some(key) && !dock::in_list(key)
+            lies_over && !asks.is_some_and(|asks| asks.contains(&key)) && !dock::in_list(key)
         });
         self.drawn = now;
     }

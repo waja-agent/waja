@@ -10,7 +10,7 @@ mod joins;
 use std::collections::BTreeMap;
 
 use joins::Joins;
-use waja_protocol::keeper::Ceiling;
+use waja_protocol::keeper::{Ceiling, KeeperSettings};
 use waja_protocol::{self as protocol, Allow, FolderItem, FromWaja, StepState, ToWaja, Transcript, Why};
 
 use crate::event::Way;
@@ -79,6 +79,25 @@ struct TurnAccess {
     all: bool,
 }
 
+/// A ceiling that stopped a turn while no app was there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub why: Ceiling,
+    /// How much that was: minutes or tokens. It is what is set when the app hears of it, as the keeper tells
+    /// only what it was.
+    pub most: Option<u64>,
+}
+
+impl Limit {
+    pub(crate) fn of(why: Ceiling, set: &KeeperSettings) -> Limit {
+        let most = match why {
+            Ceiling::Time => set.minutes,
+            Ceiling::Tokens => set.tokens,
+        };
+        Limit { why, most }
+    }
+}
+
 #[derive(Debug)]
 pub struct Chat {
     pub slot: Slot,
@@ -118,7 +137,7 @@ pub struct Chat {
     /// Whether the last turn broke off, so that there is something to go on with.
     pub broken: bool,
     /// What stopped its last turn, when it came to a ceiling while no app was there.
-    pub limit: Option<Ceiling>,
+    pub limit: Option<Limit>,
     /// The project folders at and above `cwd`, as far as they were asked for.
     pub folders: Vec<FolderItem>,
     spoken: Vec<u64>,
@@ -1323,7 +1342,7 @@ impl Chat {
             self.swarm = self.earlier.pop().unwrap_or_default();
             self.items.undone = told.undone;
             self.items.context = told.context;
-            self.limit = told.limit;
+            self.limit = told.limit.map(|why| Limit::of(why, &way.keeper));
             self.request = Request::default();
         }
         self.named(told.title, told.cwd);

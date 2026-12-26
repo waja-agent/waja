@@ -12,12 +12,12 @@ use waja_app::chat::{From, Sent, Slot, Trouble};
 use waja_app::island::{ACT, FRESH, Island, LEAVE, SAY, Touch};
 use waja_app::look;
 use waja_app::port::{Call, Done, Incoming, Link, Open, Port, Sink, Tie, Tied};
-use waja_app::shell::{Action, Event, Page, Settings, Shell, Step};
+use waja_app::shell::{Action, Background, Event, Page, Settings, Shell, Step};
 use waja_app::views::island::{self, FOLD, IslandScreen, Told};
 use waja_app::words;
 use waja_desktop::desk::{Desk, Do};
 use waja_desktop::folder;
-use waja_protocol::keeper::Held;
+use waja_protocol::keeper::{Held, KeeperSettings};
 use waja_protocol::{Allow, ToWaja, decode_from, encode_to};
 
 use crate::{Folder, until};
@@ -40,6 +40,8 @@ struct Asked {
     broken: Option<String>,
     /// Takes what the keeper holds.
     tell: Option<Tell>,
+    /// How the keeper was set, each time.
+    set: Vec<KeeperSettings>,
 }
 
 type Tell = Arc<dyn Fn(Tied) + Send + Sync>;
@@ -79,6 +81,10 @@ impl Port for Fake {
         }
         asked.sinks.push(sink);
         Ok(Box::new(FakeLink(self.0.clone(), asked.sinks.len() - 1)))
+    }
+
+    fn keep(&self, settings: &KeeperSettings) {
+        self.0.lock().unwrap().set.push(settings.clone());
     }
 
     fn hang_up(&self) {
@@ -142,6 +148,7 @@ impl Bench {
             language: waja_app::language::Language::Thai,
             folder: "/home/me/Waja".into(),
             compact_at: None,
+            background: Default::default(),
             every: false,
             allow_all_full_access: false,
             permissions: Default::default(),
@@ -479,7 +486,11 @@ fn brief(what: &Do) -> String {
         Do::Copy(text) => format!("copy {text}"),
         Do::OpenLink(url) => format!("link {url}"),
         Do::AskToTerminal(slot) => format!("ask to terminal {slot}"),
-        Do::AskToQuit { working, open } => format!("ask to quit {working} {open}"),
+        Do::AskToQuit {
+            working,
+            open,
+            schedules,
+        } => format!("ask to quit {working} {open} {schedules}"),
         Do::KeepPlaces(places) => format!("keep {places:?}"),
         Do::Window => "window".into(),
         Do::Keep(settings) => format!("keep {} {}", settings.folder, settings.every),
@@ -769,7 +780,7 @@ fn quitting_asks_in_the_window_while_something_works() {
     b.did();
     b.act(Action::AskQuit);
     let did = b.did();
-    assert!(did.contains(&"ask to quit 1 false".to_string()), "{did:?}");
+    assert!(did.contains(&"ask to quit 1 false 0".to_string()), "{did:?}");
     assert!(did.contains(&"window".to_string()) && !did.contains(&"quit".to_string()));
     assert_ne!(b.shows(), Island::Panel, "the window has the keyboard");
     assert!(!b.said().contains(&"0 closes".to_string()), "nobody has said yes");
@@ -2045,4 +2056,23 @@ fn nothing_is_drawn_again_when_nothing_is_new() {
         allow,
     });
     assert_eq!(b.did(), ["show Ask"], "its buttons are off");
+}
+
+/// Before it begins, as it may start the keeper, and again at once when the user sets it.
+#[test]
+fn the_keeper_hears_how_it_is_set() {
+    let mut b = Bench::started();
+    let set = |b: &Bench| b.waja.0.lock().unwrap().set.clone();
+    assert_eq!(set(&b), [KeeperSettings::default()]);
+    let keeper = KeeperSettings {
+        minutes: None,
+        tokens: Some(500),
+        awake: false,
+    };
+    let background = Background {
+        keeper: keeper.clone(),
+        ..b.shell.settings().background.clone()
+    };
+    b.act(Action::SetBackground(background));
+    assert_eq!(set(&b).last(), Some(&keeper));
 }

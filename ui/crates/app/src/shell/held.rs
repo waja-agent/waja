@@ -20,7 +20,13 @@ impl Shell {
         self.tie
     }
 
+    /// Whether this build has a keeper at all, also when there is none now.
+    pub fn was_tied(&self) -> bool {
+        self.was_tied
+    }
+
     pub(super) fn tied(&mut self, tied: Tied, way: &mut Way) {
+        self.was_tied = true;
         let changed = std::mem::replace(&mut self.tie, tied.tie) != tied.tie;
         let mut held = tied.held;
         held.retain(|held| held.number.is_none() && !self.chats.iter().any(|chat| chat.is_held_as(held.key)));

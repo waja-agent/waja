@@ -31,6 +31,10 @@ struct Kept {
     /// The Keychain is locked.
     locked: bool,
     made: usize,
+    /// Whether the user has answered whether Waja may notify.
+    answered: bool,
+    /// Whether the keeper begins when the user logs in.
+    begins: bool,
     asked: Vec<Value>,
 }
 
@@ -53,6 +57,17 @@ impl System {
 
     fn unlock(&self) {
         self.0.lock().unwrap().locked = false;
+    }
+
+    /// The user answers the system.
+    fn answers(&self) {
+        self.0.lock().unwrap().answered = true;
+    }
+
+    /// How often it was asked for this.
+    fn asked(&self, what: &str) -> usize {
+        let kept = self.0.lock().unwrap();
+        kept.asked.iter().filter(|request| request.get(what).is_some()).count()
     }
 
     pub fn made(&self) -> usize {
@@ -84,6 +99,13 @@ impl System {
 
 impl Kept {
     fn answer(&mut self, request: &Value) -> Value {
+        if request.get("notify_answered").is_some() {
+            return json!({"ok": self.answered});
+        }
+        if let Some(login) = request.get("login") {
+            self.begins = login["on"].as_bool().unwrap_or(self.begins);
+            return json!({"on": self.begins});
+        }
         let Some(key) = request.get("key") else {
             return json!({"ok": true});
         };
@@ -599,4 +621,49 @@ fn what_needs_no_window_ends_by_itself() {
         assert!(ended.stdout.is_empty() && ended.stderr.is_empty(), "{args:?} {ended:?}");
     }
     assert!(!folder.file(".waja").exists());
+}
+
+/// The question of the system would go with the app, so the app waits for the answer.
+#[test]
+fn the_system_asks_about_notifications_once() {
+    let system = System::with_key(KEY);
+    let begins = || {
+        let stage = Stage::new(&system, &format!("echo '{WELCOME}'; {LISTENS}"), NONE);
+        assert_eq!(stage.tie(), Tie::Kept);
+        stage
+    };
+    let stage = begins();
+    let (answers, answered) = mpsc::channel();
+    let asks = |stage: &Stage| {
+        let answers = answers.clone();
+        stage.keeper().ask_to_notify(Box::new(move || _ = answers.send(())))
+    };
+    assert!(asks(&stage));
+    until("the system asks", || system.asked("ask_to_notify") == 1);
+    assert!(
+        answered.recv_timeout(Duration::from_millis(500)).is_err(),
+        "nobody has answered"
+    );
+    system.answers();
+    answered.recv_timeout(LIMIT).expect("the user has answered");
+    assert!(!asks(&stage), "it does not ask again");
+    drop(stage);
+    // nor when the app begins anew
+    assert!(!asks(&begins()));
+    assert_eq!(system.asked("ask_to_notify"), 1);
+}
+
+#[test]
+fn whether_it_begins_at_login_is_known_by_the_system_alone() {
+    let system = System::with_key(KEY);
+    let stage = Stage::new(&system, &format!("echo '{WELCOME}'; {LISTENS}"), NONE);
+    let (tells, told) = mpsc::channel();
+    let login = |on| {
+        let tells = tells.clone();
+        stage.keeper().login(on, Box::new(move |how| _ = tells.send(how)));
+        told.recv_timeout(LIMIT).expect("it answers")
+    };
+    assert_eq!(login(None), Ok(false));
+    assert_eq!(login(Some(true)), Ok(true));
+    assert_eq!(login(None), Ok(true));
 }

@@ -63,7 +63,7 @@ type Does = (&'static str, fn(&mut Window));
 /// How `waja` answers while the app is set up.
 impl Window {
     /// Answers what was asked: with this setup, and with these providers.
-    fn tells(&mut self, setup: &str) -> Vec<Effect> {
+    pub fn tells(&mut self, setup: &str) -> Vec<Effect> {
         self.told(setup, &providers())
     }
 

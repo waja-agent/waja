@@ -1,6 +1,7 @@
 //! The states of the window as their pictures show them. Each is played through the shell, as `waja`
 //! and the user would bring it about. The words in them are content, not words of the screens.
 
+use waja_protocol::keeper::Ceiling;
 use waja_protocol::{
     AgentDetail, AgentItem, AgentNote, AgentSettings, Allow, ChatItem, KeyState, Query, Setup, SkillItem, decode_from,
     encode_query,
@@ -14,7 +15,7 @@ use super::sure::{Place, Sure};
 use super::unfit::Unfit;
 use super::window::{Screen, TeamView};
 use crate::chat::{From, Item, Slot};
-use crate::port::{Call, Incoming, Secret};
+use crate::port::{Call, Incoming, Secret, Tie, Tied};
 use crate::shell::{Action, Effect, Event, Page, Settings, Shell, Step};
 use crate::words;
 
@@ -56,6 +57,7 @@ fn begin(s: &mut Screen, chats: Vec<ChatItem>) -> Play<'_> {
         language: crate::language::Language::Thai,
         folder: FOLDER.into(),
         compact_at: None,
+        background: Default::default(),
         every: false,
         allow_all_full_access: false,
         permissions: Default::default(),
@@ -1002,7 +1004,60 @@ pub fn to_terminal(s: &mut Screen) {
 
 pub fn quit(s: &mut Screen) {
     works(s);
-    s.ask_to_quit(2, false);
+    s.ask_to_quit(2, false, 0);
+}
+
+fn tied(s: &mut Screen, tie: Tie) {
+    s.shell.on(Event::Tied(Tied { tie, held: vec![] }), 0.0);
+}
+
+/// With a keeper the work can go on.
+pub fn quit_working(s: &mut Screen) {
+    works(s);
+    tied(s, Tie::Kept);
+    s.ask_to_quit(2, false, 0);
+}
+
+pub fn quit_schedules(s: &mut Screen) {
+    answer(s);
+    tied(s, Tie::Kept);
+    s.ask_to_quit(0, false, 3);
+}
+
+/// A keeper works that was started with a key that is not there any more.
+pub fn key_lost(s: &mut Screen) {
+    answer(s);
+    tied(s, Tie::Refused { working: 2, waiting: 0 });
+    s.background_goes_on();
+}
+
+/// A turn that took too long while no app was there.
+pub fn ceiling(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ตรวจลิงก์ทุกหน้าในเว็บของร้าน แล้วแก้ลิงก์ที่เสีย");
+    p.says(
+        r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"python3 check_links.py --all"}}
+           {"step":{"id":1,"state":"ok","took":41.0,"output":"ตรวจแล้ว 1,204 หน้า เสีย 37 ลิงก์"}}
+           {"assistant":{"text":"เจอลิงก์เสีย 37 ลิงก์ กำลังแก้ทีละหน้า แก้แล้ว 22 ลิงก์"}}"#,
+    );
+    let (slot, what) = (p.slot, Incoming::Limit(Ceiling::Time));
+    p.on(Event::Incoming { slot, what });
+    p.says(r#"{"error":{"text":"Interrupted"}}"#);
+}
+
+pub fn settings_background(s: &mut Screen) {
+    settings(s);
+    tied(s, Tie::Kept);
+    s.set_up.nav.background();
+    s.background_goes_on();
+    s.login_is(Ok(true));
+}
+
+/// The user has typed what is no number, and has not allowed Waja to begin with the computer.
+pub fn settings_background_wrong(s: &mut Screen) {
+    settings_background(s);
+    s.login_is(Err("approval".into()));
+    s.types_tokens("0");
 }
 
 pub fn not_started(s: &mut Screen) {
@@ -1012,7 +1067,7 @@ pub fn not_started(s: &mut Screen) {
 /// Nothing works, and a server that a chat has started runs on.
 pub fn quit_open(s: &mut Screen) {
     answer(s);
-    s.ask_to_quit(0, true);
+    s.ask_to_quit(0, true, 0);
 }
 
 pub fn name(s: &mut Screen) {
@@ -1113,6 +1168,7 @@ fn set_up<'a>(s: &'a mut Screen, done: Done, models: Option<Result<&str, &str>>)
         language: crate::language::Language::Thai,
         folder: FOLDER.into(),
         compact_at: None,
+        background: Default::default(),
         every: false,
         allow_all_full_access: false,
         permissions: Default::default(),

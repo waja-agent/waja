@@ -1,5 +1,6 @@
 pub mod agents;
 mod art;
+mod background;
 pub mod chat;
 mod choice;
 mod composer;

@@ -1,4 +1,5 @@
 mod agents;
+mod background;
 mod card;
 mod chat;
 mod demo;

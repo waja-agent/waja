@@ -394,7 +394,9 @@ pub fn painted_fields<S: 'static>(rt: &Runtime<S>) -> Vec<Field> {
         })
     };
     // Rune's box around the words has the same role as the words in it: the inner one is taken.
-    let boxes = || all.iter().filter(|e| e.role == "textbox");
+    // One that is scrolled out of sight has no line: what is found there is that of a box around it.
+    let seen = |e: &&ElementInfo| e.visible[2] > 0.0 && e.visible[3] > 0.0;
+    let boxes = || all.iter().filter(|e| e.role == "textbox").filter(seen);
     boxes()
         .filter(|e| !boxes().any(|o| o.path.starts_with(&format!("{}/", e.path))))
         .map(|input| {

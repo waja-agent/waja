@@ -217,6 +217,17 @@ pub trait Port: Send + Sync {
     /// What the keeper does while no app is there.
     fn keep(&self, _settings: &KeeperSettings) {}
 
+    /// Has the keeper begin when the user logs in, or not, or with `None` only asks how it is. The system knows
+    /// it, and `told` gets it or why that is not known. The word `approval` says that the user has to allow it
+    /// in the settings of the system.
+    fn login(&self, _on: Option<bool>, _told: Box<dyn FnOnce(Result<bool, String>) + Send>) {}
+
+    /// Lets the system ask the user, once, whether Waja may notify. When it asks now, this is true and
+    /// `answered` is called after the answer.
+    fn ask_to_notify(&self, _answered: Box<dyn FnOnce() + Send>) -> bool {
+        false
+    }
+
     /// Something about a schedule has changed.
     fn schedules_changed(&self) {}
 

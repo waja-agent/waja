@@ -31,6 +31,7 @@ impl Drive {
             language: waja_app::language::Language::Thai,
             folder: FOLDER.into(),
             compact_at: None,
+            background: Default::default(),
             every: false,
             allow_all_full_access: false,
             permissions: Default::default(),
@@ -231,7 +232,10 @@ fn word(effect: &Effect) -> Option<String> {
         Effect::Keep(_) => "keep".into(),
         Effect::KeepPlaces(_) => return None,
         Effect::ShowWindow => "show".into(),
-        Effect::AskQuit { working, open: false } => format!("ask quit {working}"),
+        Effect::AskQuit { schedules, .. } if *schedules > 0 => format!("tell of {schedules} schedules"),
+        Effect::AskQuit {
+            working, open: false, ..
+        } => format!("ask quit {working}"),
         Effect::AskQuit { working, .. } => format!("ask quit {working} and what is open"),
         Effect::AskToTerminal { .. } => "ask to terminal".into(),
         Effect::Quit => "quit".into(),
@@ -315,6 +319,22 @@ pub fn item(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
         agent: None,
         holder: None,
     }
+}
+
+/// So many messages that are to be sent at a time.
+pub fn schedules(count: usize) -> String {
+    let item = waja_protocol::ScheduleItem {
+        chat: "a1".into(),
+        title: "One".into(),
+        agent: None,
+        cwd: FOLDER.into(),
+        when: "daily 09:00".into(),
+        text: "look".into(),
+        next: 1_800_000_000,
+        missed: None,
+        last: None,
+    };
+    encode_query(&Query::Schedules(vec![item; count]))
 }
 
 pub fn chats(items: Vec<ChatItem>) -> String {

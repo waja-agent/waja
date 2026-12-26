@@ -253,6 +253,19 @@ static void askToNotify(void) {
                       completionHandler:^(BOOL granted, NSError *error) { (void)granted, (void)error; }];
 }
 
+/// Whether the user has said by now if Waja may notify. A system that does not tell is not waited for.
+static BOOL notifyAnswered(void) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block BOOL answered = YES;
+    [UNUserNotificationCenter.currentNotificationCenter
+        getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            answered = settings.authorizationStatus != UNAuthorizationStatusNotDetermined;
+            dispatch_semaphore_signal(done);
+        }];
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC))) return YES;
+    return answered;
+}
+
 static NSDictionary *login(id on) {
     SMAppService *agent = [SMAppService agentServiceWithPlistName:Agent];
     NSError *error = nil;
@@ -280,6 +293,7 @@ static NSDictionary *answerTo(NSDictionary *request) {
         askToNotify();
         return @{@"ok" : @YES};
     }
+    if (request[@"notify_answered"]) return @{@"ok" : @(notifyAnswered())};
     if ([request[@"login"] isKindOfClass:NSDictionary.class]) return login(request[@"login"][@"on"]);
     return @{@"ok" : @NO};
 }

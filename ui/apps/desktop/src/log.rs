@@ -142,6 +142,9 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::OpenLink { .. } => "open link",
         Action::Page(_) => "page",
         Action::AskQuit => "ask quit",
+        Action::QuitToUpdate => "ask quit for an update",
+        Action::SetBackground(_) => "set background",
+        Action::StopAll => "stop all",
         Action::Quit => "quit",
         Action::QuitKeeping => "quit and keep",
     })

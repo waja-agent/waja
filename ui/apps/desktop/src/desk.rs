@@ -46,6 +46,8 @@ pub enum Do {
     AskToQuit {
         working: usize,
         open: bool,
+        /// How many schedules go on without the app, when nothing else is asked.
+        schedules: usize,
     },
     /// The window comes to the front, wherever it is.
     Window,
@@ -159,6 +161,8 @@ impl Desk {
         if shell.ends() {
             return vec![]; // too late
         }
+        // it may start the keeper as soon as it is watched
+        port.keep(&shell.settings().background.keeper);
         let post = self.post.clone();
         port.watch(Arc::new(move |tied| post(Event::Tied(tied))));
         self.port = Some(port);
@@ -371,11 +375,30 @@ impl Desk {
                     answer(Err(error.to_string()));
                 }
             }
-            (Effect::Keep(settings), _) => out.push(Do::Keep(settings)),
+            (Effect::Keep(settings), port) => {
+                if let Some(port) = port {
+                    port.keep(&settings.background.keeper);
+                }
+                out.push(Do::Keep(settings));
+            }
             (Effect::Copy(text), _) => out.push(Do::Copy(text)),
             (Effect::ShowWindow, _) => out.push(Do::Window),
             (Effect::KeepPlaces(places), _) => out.push(Do::KeepPlaces(places)),
-            (Effect::AskQuit { working, open }, _) => out.extend([Do::AskToQuit { working, open }, Do::Window]),
+            (
+                Effect::AskQuit {
+                    working,
+                    open,
+                    schedules,
+                },
+                _,
+            ) => out.extend([
+                Do::AskToQuit {
+                    working,
+                    open,
+                    schedules,
+                },
+                Do::Window,
+            ]),
             (Effect::OpenLink(url), _) => out.push(Do::OpenLink(url)),
             (Effect::AskToTerminal { slot }, _) => out.push(Do::AskToTerminal(slot)),
             (Effect::Quit, _) => {

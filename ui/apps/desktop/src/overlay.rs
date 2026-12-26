@@ -602,6 +602,17 @@ impl Host for Glass {
             }
         }
     }
+    fn login(&mut self, on: Option<bool>) {
+        let app = self.app.clone();
+        if let Some(port) = &self.pair_port {
+            port.login(on, Box::new(move |told| app.update(move |s, _| s.login_is(told))));
+        }
+    }
+    fn ask_to_notify(&mut self) -> bool {
+        let app = self.app.clone();
+        let answered = Box::new(move || app.update(|s, tx| s.may_notify(tx)));
+        self.pair_port.as_ref().is_some_and(|port| port.ask_to_notify(answered))
+    }
     fn keep_awake(&mut self, awake: bool) -> bool {
         self.awake = awake.then(pairing::keep_awake).flatten();
         self.awake.is_some() == awake
@@ -849,7 +860,11 @@ impl Glass {
                 }
             }
             Do::AskToTerminal(slot) => self.app.update(move |s, _| s.ask_to_terminal(slot)),
-            Do::AskToQuit { working, open } => self.app.update(move |s, _| s.ask_to_quit(working, open)),
+            Do::AskToQuit {
+                working,
+                open,
+                schedules,
+            } => self.app.update(move |s, _| s.ask_to_quit(working, open, schedules)),
             Do::Window => {} // done before the others
             Do::Keep(settings) => {
                 let language = settings.language;

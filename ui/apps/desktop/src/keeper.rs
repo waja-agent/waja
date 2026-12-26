@@ -5,8 +5,10 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -30,6 +32,9 @@ const COMES: Duration = Duration::from_secs(3);
 const START: Duration = Duration::from_secs(25);
 /// How long a command of the keeper may take: it ends its chats before it answers.
 const COMMAND: Duration = Duration::from_secs(40);
+/// How long the user has to answer whether Waja may notify, and how often it is looked whether they have.
+const ANSWER: Duration = Duration::from_secs(120);
+const ANSWERED: Duration = Duration::from_millis(300);
 /// What stands around the line of a chat.
 const AROUND: usize = 1024;
 
@@ -44,6 +49,8 @@ struct Shared {
     native: Native,
     /// The program of the app, which the keeper calls when there is something to tell.
     app: PathBuf,
+    /// Whether the user has answered the system about notifications.
+    answered: AtomicBool,
     now: Mutex<Now>,
     /// Something has changed that the thread waits for.
     changed: Condvar,
@@ -111,6 +118,7 @@ impl Keeper {
             processes,
             native,
             app,
+            answered: AtomicBool::new(false),
             now: Mutex::new(Now {
                 settings,
                 tell: None,
@@ -218,6 +226,28 @@ impl Port for Keeper {
         now.say(&ToKeeper::Settings(settings.clone()));
     }
 
+    fn login(&self, on: Option<bool>, told: Box<dyn FnOnce(Result<bool, String>) + Send>) {
+        let shared = self.0.clone();
+        let _ = spawn(move || told(shared.native.login(on)));
+    }
+
+    fn ask_to_notify(&self, answered: Box<dyn FnOnce() + Send>) -> bool {
+        if self.0.answered.load(Ordering::Relaxed) {
+            return false;
+        }
+        let shared = self.0.clone();
+        let asks = move || {
+            shared.native.ask_to_notify();
+            let until = Instant::now() + ANSWER;
+            while !shared.native.notify_answered() && Instant::now() < until {
+                thread::sleep(ANSWERED);
+            }
+            shared.answered.store(true, Ordering::Relaxed);
+            answered();
+        };
+        spawn(asks).is_ok()
+    }
+
     fn schedules_changed(&self) {
         self.0.now().say(&ToKeeper::Schedules {});
     }
@@ -284,6 +314,7 @@ impl Shared {
 
     /// Keeps a link to the keeper as long as that is of use.
     fn run(self: Arc<Self>) {
+        self.answered.store(self.native.notify_answered(), Ordering::Relaxed);
         let mut broke: Option<Instant> = None;
         loop {
             let end = match self.key() {

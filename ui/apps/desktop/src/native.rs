@@ -112,6 +112,11 @@ impl Native {
         self.does("ask_to_notify", json!({}));
     }
 
+    /// Whether the user has said by now if Waja may notify.
+    pub fn notify_answered(&self) -> bool {
+        self.does("notify_answered", json!({}))
+    }
+
     /// Whether the keeper begins when the user logs in, after that was changed or, with `None`, as it is. The
     /// user can change it in System Settings too.
     pub fn login(&self, on: Option<bool>) -> Result<bool, String> {

@@ -81,6 +81,7 @@ fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End
         language: waja_app::language::Language::Thai,
         folder: "/home/me/Waja".into(),
         compact_at: None,
+        background: Default::default(),
         every: false,
         allow_all_full_access: false,
         permissions: Default::default(),

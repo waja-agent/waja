@@ -4,7 +4,7 @@
 
 use waja_protocol::keeper::{Ceiling, Held};
 
-use super::{Chat, Pending, ToWaja, Trouble, Turn, Way, Why, Work};
+use super::{Chat, Limit, Pending, ToWaja, Trouble, Turn, Way, Why, Work};
 use crate::event::Effect;
 use crate::program::Program;
 
@@ -43,7 +43,7 @@ impl Chat {
         self.renumber(held.last_id, way);
         self.program = Program::held(&held.permissions, held.every);
         self.agent = held.agent;
-        self.limit = held.limit;
+        self.limit = held.limit.map(|why| Limit::of(why, &way.keeper));
         self.trouble.take_if(|trouble| *trouble == Trouble::OpenElsewhere);
         self.used = way.now;
         self.joins = Some(Joins {
@@ -151,8 +151,8 @@ impl Chat {
         }
     }
 
-    pub(crate) fn stopped_at(&mut self, limit: Ceiling) {
-        self.limit = Some(limit);
+    pub(crate) fn stopped_at(&mut self, why: Ceiling, way: &Way) {
+        self.limit = Some(Limit::of(why, &way.keeper));
     }
 
     /// What is told of a turn when its program begins to tell.

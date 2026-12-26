@@ -142,7 +142,7 @@ impl Screen {
             || self.voice.active()
             || self.shell.has_unsent_input()
             || self.has_unsaved_agent()
-            // AskQuit refreshes terminal status since a previous command may have finished.
+            // QuitToUpdate refreshes terminal status since a previous command may have finished.
             || self.shell.chats().iter().any(|c| c.works())
     }
 
@@ -175,7 +175,7 @@ impl Screen {
             return;
         }
         self.updates.install = Some(Install::Ready(handoff));
-        self.act(Action::AskQuit, tx);
+        self.act(Action::QuitToUpdate, tx);
     }
 
     pub(super) fn pause_update_for_work(&mut self) -> bool {

@@ -12,7 +12,7 @@ use rune::{AppSpec, Env, Runtime};
 use serde_json::{Value, json};
 use waja_app::chat::From;
 use waja_app::port::{Incoming, Secret};
-use waja_app::shell::{Action, Event, Page, Settings, Shell};
+use waja_app::shell::{Action, Background, Event, Leave, Page, Settings, Shell};
 use waja_app::views::island::{self, FADES, FOLDS, IslandScreen, OPENS, Rect, grow};
 use waja_app::views::island_scenes;
 use waja_app::views::unfit::Unfit;
@@ -27,6 +27,7 @@ use waja_desktop::process::{Processes, check};
 use waja_desktop::screen::{Place, Screen, frame};
 use waja_desktop::tray;
 use waja_protocol::decode_from;
+use waja_protocol::keeper::KeeperSettings;
 
 use crate::overlay::{ISLAND, Seen, WINDOW, key, play};
 use crate::{Folder, alive, pairs};
@@ -301,6 +302,7 @@ fn kept(folder: &str) -> Kept {
             language: waja_app::language::Language::Thai,
             folder: folder.into(),
             compact_at: None,
+            background: Default::default(),
             every: true,
             allow_all_full_access: false,
             permissions: Default::default(),
@@ -316,6 +318,7 @@ fn defaults() -> Kept {
         language: waja_app::language::Language::English,
         folder: "/home/me/Waja".into(),
         compact_at: None,
+        background: Default::default(),
         every: false,
         allow_all_full_access: false,
         permissions: Default::default(),
@@ -343,6 +346,15 @@ fn settings_come_back_as_they_were_kept() {
         assert_eq!(keep::read(&path, "/home/me/Waja").team, view);
     }
     kept.settings.compact_at = Some(72);
+    kept.settings.background = Background {
+        leave: Leave::Keep,
+        told: true,
+        keeper: KeeperSettings {
+            minutes: None,
+            tokens: Some(2_500),
+            awake: false,
+        },
+    };
     kept.sidebar.pins = vec!["chat-abc".into(), "project-/work/รายงาน".into()];
     kept.sidebar.projects = vec!["/work/Alpha".into(), "/other/Alpha".into()];
     kept.sidebar
@@ -362,6 +374,33 @@ fn settings_come_back_as_they_were_kept() {
     let names = std::fs::read_dir(path.parent().unwrap()).unwrap();
     assert_eq!(names.count(), 1);
     assert_eq!(mode(&path), 0o600);
+}
+
+#[test]
+fn an_older_settings_file_asks() {
+    let folder = Folder::new();
+    let path = folder.file("settings.json");
+    let read = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        keep::read(&path, "/home/me/Waja").settings.background
+    };
+    let first = Background::default();
+    assert_eq!((first.leave, first.told), (Leave::Ask, false));
+    assert_eq!(
+        (first.keeper.minutes, first.keeper.tokens, first.keeper.awake),
+        (Some(60), Some(1_000_000), true)
+    );
+    assert_eq!(read(r#"{"folder":"/x","language":"th"}"#), first);
+    // no ceiling is what the user has to have chosen
+    for wrong in ["0", "-1", "1.5", "\"60\"", "{}"] {
+        let read = read(&format!(
+            r#"{{"background":{{"leave":7,"minutes":{wrong},"tokens":{wrong}}}}}"#
+        ));
+        assert_eq!(read, first, "{wrong}");
+    }
+    let none = read(r#"{"background":{"leave":"stop","minutes":null}}"#);
+    assert_eq!((none.leave, none.keeper.minutes), (Leave::Stop, None));
+    assert_eq!(none.keeper.tokens, Some(1_000_000));
 }
 
 #[test]
@@ -529,6 +568,7 @@ impl Real {
             language: waja_app::language::Language::Thai,
             folder: folder.0.display().to_string(),
             compact_at: None,
+            background: Default::default(),
             every: false,
             allow_all_full_access: false,
             permissions: Default::default(),
@@ -616,7 +656,8 @@ while read -r line; do :; done"#
     assert!(
         asked.contains(&Do::AskToQuit {
             working: 3,
-            open: false
+            open: false,
+            schedules: 0,
         }) && asked.contains(&Do::Window),
         "{asked:?}"
     );
@@ -645,6 +686,7 @@ fn the_log_holds_kinds_and_times_only() {
         language: waja_app::language::Language::Thai,
         folder: "/home/ความลับ".into(),
         compact_at: None,
+        background: Default::default(),
         every: false,
         allow_all_full_access: false,
         permissions: Default::default(),
@@ -770,6 +812,7 @@ fn app(folder: &Folder, window: Option<[f64; 4]>) -> rune::App<waja_app::Screen>
         language: waja_app::language::Language::Thai,
         folder: "/home/me/Waja".into(),
         compact_at: None,
+        background: Default::default(),
         every: false,
         allow_all_full_access: false,
         permissions: Default::default(),
@@ -924,7 +967,7 @@ fn quitting_with_work_asks_in_the_window() {
         key(2.0, "Enter"),
         json!({ "t": 4.0, "window": WINDOW, "quit_request": true }),
     ];
-    let asks = words::quit_stops(1);
+    let asks = words::at_work(1);
     let seen = |more: &[Value], at: f64| play(WINDOW, app(&folder, None), &json!([&works[..], more].concat()), at);
     let asked = seen(&[], 7.0);
     assert!(window(&asked, WINDOW).0, "the window comes with the question");

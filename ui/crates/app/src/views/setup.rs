@@ -4,7 +4,7 @@
 //! The key is in the field while it is typed, and nowhere else in the app. The button takes it out,
 //! and so does whatever else happens to the field.
 
-mod preferences;
+pub(super) mod preferences;
 pub(super) use preferences::{appearance, escape, overlay, switch};
 
 use std::borrow::Cow;
@@ -44,7 +44,7 @@ const LIST: f32 = 264.0;
 /// pressed.
 #[derive(Debug, Default)]
 pub struct SetUp {
-    nav: preferences::Navigation,
+    pub(super) nav: preferences::Navigation,
     /// The step that the user has unfolded. Without it, it is the one that is missing.
     pub(super) open: Option<Step>,
     /// The provider that is marked in the list, by its name.

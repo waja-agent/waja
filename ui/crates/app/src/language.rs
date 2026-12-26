@@ -1,5 +1,7 @@
 //! Language is part of each shell, shared by its window and island.
 //! Only pass UI labels here, never chat content, paths or command output.
+use waja_protocol::keeper::Ceiling;
+
 use crate::words;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
@@ -230,6 +232,50 @@ impl Language {
             words::QUIT => "Quit Waja",
             words::QUIT_NOW => "Quit",
             words::QUIT_NOT => "Go back",
+            words::APP_GONE_STOPS => "The work stops when the app is closed.",
+            words::GO_ON_BEHIND => "Continue in background",
+            words::STOP_ALL => "Stop everything",
+            words::STOP_ALL_CLOSES => "A program was left open. Stopping everything closes it too.",
+            words::STILL_OPEN => "A program that was left open is still running",
+            words::KEEP_ANSWER => "Remember this answer",
+            words::SYSTEM_ASKS_TITLE => "Let Waja notify you?",
+            words::SYSTEM_ASKS => {
+                "Answer the question from macOS first. Waja then quits by itself, and the work continues in the background."
+            }
+            words::SCHEDULES_GO_ON => "Scheduled work continues after you quit Waja",
+            words::CLOSE_WAJA => "Quit Waja",
+            words::LOST_GOES_ON => "You can’t see or answer this work until it ends or is stopped.",
+            words::LOST_WAITS => "Waja can’t verify itself to its background keeper",
+            words::WAIT_FOR_END => "Wait until it ends",
+            words::STOP_ALL_ASKS => "Stop all work?",
+            words::STOPS_LOST => "Running work stops partway. Programs it left open are closed too.",
+            words::STOP_ALL_NOW => "Stop now",
+            words::WHEN_QUITTING => "When you quit Waja",
+            words::WHEN_QUITTING_MEANS => "Applies while something is running.",
+            words::ASK_EACH_TIME => "Ask every time",
+            words::BEGIN_WITH_COMPUTER => "Start at login",
+            words::BEGIN_WITH_COMPUTER_MEANS => "Scheduled work continues after a restart, without opening the app.",
+            words::ALLOW_IN_SYSTEM => {
+                "macOS hasn’t allowed it yet. Turn on Waja in System Settings › General › Login Items."
+            }
+            words::LOGIN_NOT_KNOWN => "Couldn’t ask macOS about this. Open this page again to retry.",
+            words::STAY_AWAKE => "Stay awake on power",
+            words::STAY_AWAKE_MEANS => "Only while there is background work. On battery, the computer sleeps as usual.",
+            words::CEILINGS => "Limits per request, only while the app is closed",
+            words::TIME_CEILING => "Time limit",
+            words::TIME_CEILING_MEANS => {
+                "Stops work that takes this long. Time spent waiting for your answer doesn’t count."
+            }
+            words::TOKEN_CEILING => "Token limit",
+            words::TOKEN_CEILING_MEANS => "Stops work that uses this many tokens, including those of all helpers.",
+            words::TOKENS => "tokens",
+            words::WRONG_CEILING => "Enter a whole number from 1 up",
+            words::ONLY_SIGNED => {
+                "This build of Waja can’t continue after you quit, because it isn’t signed with a certificate. Work stops when the app is closed."
+            }
+            words::NO_KEEPER => {
+                "Couldn’t start the background keeper. Work stops when the app is closed. Reopen Waja to try again."
+            }
             words::SHORTCUT => "Keyboard shortcut",
             words::SHORTCUT_WORKS => "Tap Option+Space to speak. Hold it and release to send.",
             words::SHORTCUT_FAILED => "Option+Space is unavailable. Click the island instead.",
@@ -1141,14 +1187,40 @@ impl Language {
             format!("Use {id}")
         }
     }
-    pub fn quit_stops(self, working: usize) -> String {
+    pub fn at_work(self, working: usize) -> String {
         if !self.english() {
-            words::quit_stops(working)
+            words::at_work(working)
         } else if working == 1 {
-            "Quitting will stop 1 active task.".into()
+            "1 task is running".into()
         } else {
-            format!("Quitting will stop {working} active tasks.")
+            format!("{working} tasks are running")
         }
+    }
+    pub fn lost(self, working: u64) -> String {
+        if !self.english() {
+            words::lost(working)
+        } else if working == 1 {
+            "1 task is running, but Waja can’t verify itself to it".into()
+        } else {
+            format!("{working} tasks are running, but Waja can’t verify itself to them")
+        }
+    }
+    pub fn ceiling(self, why: Ceiling, most: Option<u64>) -> String {
+        if !self.english() {
+            return words::ceiling(why, most);
+        }
+        let unit = match (why, most) {
+            (Ceiling::Time, Some(1)) => "minute",
+            (Ceiling::Time, Some(_)) => "minutes",
+            (Ceiling::Tokens, Some(1)) => "token",
+            (Ceiling::Tokens, Some(_)) => "tokens",
+            (Ceiling::Time, None) => return "Stopped at the time limit".into(),
+            (Ceiling::Tokens, None) => return "Stopped at the token limit".into(),
+        };
+        format!(
+            "Stopped at the limit of {} {unit}",
+            words::whole(most.unwrap_or_default())
+        )
     }
     pub fn commands(self, count: usize) -> String {
         if !self.english() {

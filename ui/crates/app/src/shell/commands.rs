@@ -91,6 +91,7 @@ pub(super) enum Question {
     /// The agent that was loaded last.
     Agent,
     Skills,
+    Schedules,
 }
 
 /// The commands whose answer is still to come, by their numbers.
@@ -247,6 +248,7 @@ impl Shell {
             Question::Agents => "agents".into(),
             Question::Agent => format!("agent {}", self.loaded_agent()),
             Question::Skills => "skills".into(),
+            Question::Schedules => "schedules".into(),
             Question::Past(slot) => match self.chat(slot).and_then(|chat| chat.id.as_ref()) {
                 Some(id) => match self.chat(slot).and_then(Chat::beginning) {
                     Some(at) => format!("chat {id} until={at}"),
@@ -506,6 +508,7 @@ impl Shell {
                 }
             }
             (Question::Providers, Query::Providers(providers)) => self.providers = providers,
+            (Question::Schedules, Query::Schedules(all)) => self.schedules = all.len(),
             (Question::Models, Query::Models(models, windows)) => {
                 self.models = Some(models);
                 self.windows = windows;

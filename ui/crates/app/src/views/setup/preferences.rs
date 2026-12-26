@@ -6,13 +6,14 @@ use crate::views::agents::Go;
 use crate::views::parts::{self, Kind, icons, lines, small, strong};
 use crate::views::sure::Sure;
 use crate::views::{
+    background,
     side::{self, order::ChatSort},
     updates, voice,
 };
 use crate::{
     card,
     look::{self, Ground},
-    shell::{Action, Page, Step},
+    shell::{Action, Leave, Page, Step},
     words,
 };
 use rune::{El, Icon, ScrollSpec, TextEdit, Tx, col, el, row, text};
@@ -20,7 +21,7 @@ use rune_kit::{Menu, MenuItem, ScrollBar, TextInput};
 use waja_protocol::KeyState;
 
 #[derive(Default, Debug)]
-pub(super) struct Navigation {
+pub(in crate::views) struct Navigation {
     current: Section,
     pair_remote: bool,
     copied: bool,
@@ -29,6 +30,7 @@ pub(super) struct Navigation {
     projects: TextEdit,
     menu: bool,
     popup: Option<Popup>,
+    pub(in crate::views) background: background::Page,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +45,7 @@ enum Section {
     Worktrees,
     Tools,
     Permissions,
+    Background,
     Pairing,
     Browser,
     About,
@@ -168,6 +171,13 @@ impl Section {
                 ],
                 keywords: "links web bookmarks import chrome safari edge waja ลิงก์ เว็บ นำเข้า บุ๊กมาร์ก",
             },
+            Background => Info {
+                id: "background",
+                icon: &icons::RUNNING,
+                title: ["Background work", "ทำงานเบื้องหลัง"],
+                subtitle: ["What goes on after you quit Waja.", "งานที่ทำต่อหลังออกจาก Waja"],
+                keywords: "quit close keeper schedule limit ceiling tokens login start awake sleep ออก ปิดแอพ เพดาน โทเคน เวลา เริ่มพร้อมเครื่อง หลับ ตามเวลา",
+            },
             About => Info {
                 id: "about",
                 icon: &icons::INFO,
@@ -184,7 +194,7 @@ impl Section {
     }
 
     fn matches(self, s: &Screen) -> bool {
-        if (self == Browser && !s.studio.embedded) || (self == Pairing && !s.desktop) {
+        if (self == Browser && !s.studio.embedded) || (matches!(self, Pairing | Background) && !s.desktop) {
             return false;
         }
         if s.set_up.nav.query.text.trim().is_empty() {
@@ -218,13 +228,24 @@ impl Section {
             s.set_up.done();
         }
         tx.scroll_to_y("setup", 0.);
+        s.background_goes_on();
     }
+}
+
+/// Whether the page about what goes on without the app is there.
+pub(in crate::views) fn sees_background(s: &Screen) -> bool {
+    s.shell.page() == Page::Setup && !s.shell.leads() && s.set_up.nav.current == Background
 }
 
 impl Navigation {
     /// For a picture of the window.
     pub(super) fn look(&mut self) {
         self.current = Appearance;
+    }
+
+    /// For a picture of the window.
+    pub(in crate::views) fn background(&mut self) {
+        self.current = Background;
     }
 
     pub(super) fn follow(&mut self, step: Step) {
@@ -342,7 +363,7 @@ fn navigation(s: &Screen, on: &Ground, compact: bool) -> El {
     for sections in [
         &[General, Appearance, Shortcuts][..],
         &[Providers, Models, Tools, Projects, Worktrees][..],
-        &[Permissions, Pairing, Browser][..],
+        &[Permissions, Background, Pairing, Browser][..],
         &[About][..],
     ] {
         let items: Vec<_> = sections
@@ -447,6 +468,7 @@ enum Popup {
     Sort,
     Language,
     Color,
+    Leave,
 }
 
 impl Popup {
@@ -455,6 +477,7 @@ impl Popup {
             Self::Sort => "settings-sort",
             Self::Language => "settings-language",
             Self::Color => "settings-color",
+            Self::Leave => "settings-leave",
         }
     }
 
@@ -463,6 +486,7 @@ impl Popup {
             Self::Sort => on.lang.text("เรียงแชทตาม"),
             Self::Language => tr(on, "Language", "ภาษา"),
             Self::Color => tr(on, "Color scheme", "ธีมสี"),
+            Self::Leave => on.lang.text(words::WHEN_QUITTING),
         }
     }
 
@@ -485,6 +509,9 @@ impl Popup {
                 ChatSort::Title => words::NAME,
                 ChatSort::Manual => "เรียงเอง",
             }),
+            Self::Leave => on
+                .lang
+                .text(background::leave_name(s.shell.settings().background.leave)),
         }
     }
 
@@ -559,6 +586,15 @@ pub(in crate::views) fn overlay(s: &Screen, on: &Ground, cx: &rune::Cx<Screen>, 
                 menu = menu.item(item(on.lang.text(label)).on_select(move |s: &mut Screen| {
                     s.set_appearance(mode);
                     s.set_up.nav.popup = None;
+                }));
+            }
+        }
+        Popup::Leave => {
+            for leave in [Leave::Ask, Leave::Keep, Leave::Stop] {
+                let name = on.lang.text(background::leave_name(leave));
+                menu = menu.item(item(name).on_select_tx(move |s: &mut Screen, tx: &mut Tx| {
+                    s.set_up.nav.popup = None;
+                    s.chooses_leave(leave, tx);
                 }));
             }
         }
@@ -1047,6 +1083,7 @@ impl Draw<'_> {
                 Some(setup) => self.group(self.set_title(), vec![self.step(1, Step::Model, setup)]),
                 None => lines(on.lang.text(words::SETUP_IS_READ), on.mute),
             },
+            Background => self.background(Popup::Leave.button(s, on)),
             Pairing => self.pairing(),
             Browser => self.browser(),
             About => {

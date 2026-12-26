@@ -461,7 +461,10 @@ pub(crate) fn failed(lang: Language, chat: &Chat) -> Option<Failed> {
         Some(Trouble::OpenElsewhere) => (lang.text(words::FAILED), lang.text(words::OPEN_ELSEWHERE).into(), None),
         None if chat.broken => (
             lang.text(words::STEP_STOPPED),
-            lang.text(words::INTERRUPTED).into(),
+            match chat.limit {
+                Some(limit) => lang.ceiling(limit.why, limit.most),
+                None => lang.text(words::INTERRUPTED).into(),
+            },
             go_on(lang.text(words::GO_ON)),
         ),
         None => return None,
