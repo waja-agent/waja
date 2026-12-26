@@ -470,6 +470,7 @@
             "compact_at":{"type":"integer","description":"Automatic compaction threshold as a percentage from 1 to 100. Default 85."},
             "context_window":{"type":"integer","description":"The positive input capacity advertised for this turn's model."},
             "questions": {"type":"boolean","description":"The client can answer interactive choices for this turn."},
+            "request": {"type":"string","description":"For a worker: what the user asked for, when its task may be in the words of another agent. What it may do is judged by it."},
             "files": { "type": "array", "items": { "type": "string" }, "description": "Up to eight local absolute paths explicitly attached by the user" },
             "hints": { "type": "array", "items": { "$ref": "#/$defs/hint" } } } } } },
         { "required": ["browser_result"], "properties":{"browser_result":{

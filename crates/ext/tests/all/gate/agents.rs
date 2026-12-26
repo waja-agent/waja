@@ -361,6 +361,42 @@ fn a_script_that_outlives_its_turn_keeps_the_policy_of_its_agent() {
     }
 }
 
+/// In a room several turns stand on the same words of the user.
+#[test]
+fn full_access_of_one_turn_is_not_for_a_script_of_another_with_the_same_words() {
+    fn setup(setup: &mut Setup) -> Result<()> {
+        answering(setup)?;
+        crate::workspace::hold_reads(setup)
+    }
+    let code = "await Bun.file('seed').text(); await tools.terminal({command:\"sh -c 'touch late'\"}); 1";
+    let begins = json!({"code": code, "background": true}).to_string();
+    let replies = vec![
+        chat_tool_calls(&[("e", "execute", &begins)]),
+        chat_text("one"),
+        chat_text("two"),
+        chat_text("ASK"),
+    ];
+    let t = start(replies, json!({"code_mode":{"full":true}}), Some(setup));
+    let app = &t.app;
+    app.set_env("PATH", Some("/usr/bin:/bin"));
+    gate::configure(app, Permissions::default());
+    fs::write(app.cwd().join("seed"), "x").unwrap();
+    run(async {
+        assert_eq!(answer(app, "go").await, Outcome::Done);
+        assert_eq!(answer(app, "go").await, Outcome::Done);
+        assert!(gate::set_turn_access(app, true));
+        fs::write(app.cwd().join("seed.ready"), "").unwrap();
+        let kept = waja_ext::agent::messages(app).borrow().clone();
+        let begun = kept.iter().find(|message| message["role"] == "tool").unwrap();
+        let begun: Value = serde_json::from_str(begun["content"].as_str().unwrap()).unwrap();
+        let done = invoke(app, "wait", json!({"id": begun["id"]})).await;
+        assert_eq!(done.ok, Some(false), "{}", done.text);
+    });
+    assert_eq!(reasons(&t), [Reason::Review]);
+    assert!(!made(&t, "late"));
+    chat::end(app).unwrap();
+}
+
 /// A command such as `/build` can begin a turn while another one runs.
 #[test]
 fn a_turn_that_begins_meanwhile_loosens_nothing_for_the_one_that_runs() {

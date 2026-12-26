@@ -109,6 +109,11 @@ pub fn scripted(replies: Vec<String>) -> (String, mpsc::Receiver<serde_json::Val
                 .find_map(|line| line.strip_prefix("content-length:"))
                 .and_then(|n| n.trim().parse::<usize>().ok())
                 .unwrap_or(0);
+            if length == 0 {
+                // it looks for the list of models, which this one has not
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                continue;
+            }
             let mut body = vec![0u8; length];
             let _ = stream.read_exact(&mut body);
             let _ = asked.send(serde_json::from_slice(&body).unwrap());

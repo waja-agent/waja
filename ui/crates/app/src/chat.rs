@@ -561,6 +561,7 @@ impl Chat {
                 } else {
                     std::mem::take(&mut self.compose.files)
                 },
+                request: None,
             }
         } else {
             waja_protocol::Compose {

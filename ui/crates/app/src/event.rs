@@ -63,10 +63,6 @@ pub enum Event {
 
 /// Something the user does.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a whole agent is saved seldom, and only one at a time"
-)]
 pub enum Action {
     SetPermission(waja_protocol::PermissionMode),
     /// The user explicitly confirmed Full access for this running task.

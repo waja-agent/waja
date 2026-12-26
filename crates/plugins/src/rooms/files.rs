@@ -340,7 +340,7 @@ fn text(app: &App, room: &str) -> Result<String> {
     }
 }
 
-fn last(app: &App, room: &str) -> Result<Option<BoardLine>> {
+pub(super) fn last(app: &App, room: &str) -> Result<Option<BoardLine>> {
     backwards(&text(app, room)?).next().transpose()
 }
 

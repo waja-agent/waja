@@ -258,6 +258,8 @@ struct State {
     /// The policy that counts: that of the host in the strictest of these modes.
     permissions: RefCell<Option<Permissions>>,
     task: RefCell<String>,
+    /// Which turn it is: another one may stand on the same words.
+    turn: Cell<u64>,
     /// Whether the user allowed the rest of the turn.
     allowed: Cell<bool>,
     /// An ordinary tool grant alone never opts the user into inline scripts.
@@ -281,10 +283,7 @@ pub(crate) fn lets(app: &App, path: &std::path::Path) -> bool {
 /// Whether everything runs without a question: the permissions of the session say so, or the user gave
 /// this task Full access while it ran. A job of an earlier task has no part in the latter.
 fn open(app: &App, state: &State, p: &Permissions) -> bool {
-    p.unrestricted()
-        || state.turn_access.get()
-            && p.can_allow_all_commands()
-            && !JOB_TASK.try_with(|of| *of != task(app)).unwrap_or(false)
+    p.unrestricted() || state.turn_access.get() && p.can_allow_all_commands() && !of_another_turn(app)
 }
 
 /// Where a path leads once its links are followed. Its last parts may not exist yet.
@@ -320,6 +319,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
     status::setup(setup);
     setup.before(&kernel::MESSAGE, -2, |app, call| {
         let state = app.state::<State>();
+        state.turn.set(state.turn.get() + 1);
         // by the host alone: the agent of this message is known only once its turn begins
         if state
             .host
@@ -452,9 +452,27 @@ pub fn argument(app: &App) -> String {
 
 // Detached programs are judged against their initiating request, including
 // when the user has already moved to another turn.
-tokio::task_local! {pub(crate) static JOB_TASK:String;}
-pub(crate) fn task(app: &App) -> String {
+tokio::task_local! {pub(crate) static JOB_TASK:JobTask;}
+
+/// What a detached program was begun for.
+pub(crate) struct JobTask {
+    pub task: String,
+    /// The turn that began it. `None` when that was in a program that is gone.
+    pub turn: Option<u64>,
+}
+
+/// What the user asked for with the message of this turn, when calls are judged by it.
+pub fn task(app: &App) -> String {
     app.state::<State>().task.borrow().clone()
+}
+
+pub(crate) fn turn(app: &App) -> u64 {
+    app.state::<State>().turn.get()
+}
+
+/// Whether this is a detached program that another turn began. What the user gave this turn is not for it.
+fn of_another_turn(app: &App) -> bool {
+    JOB_TASK.try_with(|job| job.turn != Some(turn(app))).unwrap_or(false)
 }
 
 /// What the user asked for, when the message of the turn that has begun is not in their words. It counts until

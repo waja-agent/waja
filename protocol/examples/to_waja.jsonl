@@ -14,6 +14,7 @@
 {"message":{"id":27,"text":"continue the task","context_window":32768}}
 {"compact":{"model":"m1","context_window":64000}}
 {"message":{"compact_at":75,"id":5,"text":"continue the report"}}
+{"message":{"request":"เทียบยอดธันวา","id":12,"text":"Task: หายอดธันวาในไฟล์"}}
 {"due":{}}
 {"room":{"id":1,"cause":"user","text":"สรุปยอดธันวา","request":"สรุปยอดธันวา","upto":8}}
 {"room":{"id":2,"cause":"question","text":"ยอดนี้ถูกไหม","from":"x1y2z3","request":"สรุปยอดธันวา","about":[9],"upto":9}}

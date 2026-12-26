@@ -231,14 +231,40 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             && std::mem::take(&mut told.entering)
         {
             // what another agent said is not what the user asked for
-            if let Some(called) = &told.room {
-                gate::asked_for(app, &called.request);
+            let called = told.room.as_ref().map(|called| called.request.as_str());
+            let given = told
+                .message
+                .as_ref()
+                .and_then(|message| message.options.request.as_deref());
+            let given = given.filter(|_| chat::meta(app).contains_key("parent_chat"));
+            if let Some(request) = called.or(given) {
+                gate::asked_for(app, request);
             }
             if told.access {
                 told.access = gate::set_turn_access(app, true);
             }
         }
         Ok(())
+    });
+    // What a room says is never a command. Around the one that would run it, which passes over what a command
+    // says by itself.
+    setup.wrap_async(&kernel::MESSAGE, -10_001, |app, call, next| {
+        Box::pin(async move {
+            let called = app
+                .state::<State>()
+                .told
+                .borrow()
+                .as_ref()
+                .is_some_and(|told| told.room.is_some());
+            match called {
+                true => {
+                    waja_core::commands::INVOKED
+                        .scope("room".into(), next.run(app, call))
+                        .await
+                }
+                false => next.run(app, call).await,
+            }
+        })
     });
     // A visible update is ordinary assistant content alongside a real tool call.
     // It streams and replays through the same path as the final answer.

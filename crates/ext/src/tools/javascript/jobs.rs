@@ -30,6 +30,8 @@ struct Saved {
 pub(super) struct Journal {
     pub(super) path: Option<PathBuf>,
     initial: Saved,
+    /// The turn of this process that began it, see [`gate::JobTask`].
+    begun: Option<u64>,
     pub full: bool,
     pub prior: Option<Record>,
 }
@@ -37,7 +39,10 @@ impl Journal {
     async fn execute(&self, app: &App, args: Settings) -> Result<ToolResult> {
         gate::JOB_TASK
             .scope(
-                self.initial.task.clone(),
+                gate::JobTask {
+                    task: self.initial.task.clone(),
+                    turn: self.begun,
+                },
                 crate::tools::FILE_TURN.scope(self.initial.turn.clone(), program(app, args, Some(self))),
             )
             .await
@@ -187,6 +192,7 @@ pub(in crate::tools) async fn wait(app: &App, args: Settings) -> Result<ToolResu
         full: saved.full,
         prior: saved.prior.clone(),
         initial: saved,
+        begun: None,
     };
     let done = journal.execute(app, args).await;
     if done.is_ok() {
@@ -239,6 +245,7 @@ pub(in crate::tools) async fn run(app: &App, mut args: Settings) -> Result<ToolR
     let journal = Journal {
         path: disk.clone(),
         initial,
+        begun: Some(gate::turn(app)),
         full,
         prior: None,
     };

@@ -335,6 +335,7 @@ pub fn attachments(s: &mut Screen) {
             mode: waja_protocol::Mode::Plan,
             inference: Default::default(),
             files: vec!["/Users/me/รายงาน.csv".into(), "/Users/me/ตัวอย่าง.png".into()],
+            request: None,
         },
     });
 }

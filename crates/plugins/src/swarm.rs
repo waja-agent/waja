@@ -526,6 +526,10 @@ impl Work<'_> {
         if !own.id.is_empty() || !own.effort.is_empty() {
             options.inference.effort = None;
         }
+        // the leader may have the task from another agent
+        if chat::in_room(&chat::meta(app)).is_some() {
+            options.request = Some(gate::task(app));
+        }
         options
     }
 }

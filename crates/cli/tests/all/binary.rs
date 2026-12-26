@@ -543,6 +543,74 @@ fn worker_inherits_the_confirmed_command_policy_without_approval_round_trips() {
     }
 }
 
+/// In a room the task may come from another agent, so a worker is judged by what the user asked for.
+#[test]
+fn a_worker_of_a_room_is_told_the_words_of_the_user() {
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    let machine = Machine::new();
+    let command = r#"{"command":"sh -c 'touch made'"}"#;
+    let (url, requests) = scripted(vec![
+        chat_text("hello").body,
+        chat_tool_calls(&[("c", "terminal", command)]).body,
+        chat_text("ALLOW").body,
+        chat_text("worker done").body,
+        chat_text("PASS").body,
+        chat_text("leader done").body,
+    ]);
+    configure(&machine, &url);
+    let start = |args: &[&str]| {
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        let mut command = machine.waja(&args);
+        command.env("CUSTOM_API_KEY", "test").stdin(Stdio::piped());
+        Front::spawn(command)
+    };
+    let until_done = |front: &mut Front| {
+        loop {
+            match front.next().expect("the turn ends") {
+                FromWaja::Done {} => break,
+                line @ (FromWaja::Error { .. } | FromWaja::Bad { .. } | FromWaja::Ask(_)) => panic!("{line:?}"),
+                _ => {}
+            }
+        }
+    };
+    let mut front = start(&["--isolated", "pipe", "2"]);
+    let id = session_id(front.next());
+    front.send(MESSAGE);
+    until_done(&mut front);
+    assert_eq!(front.close().0, Some(0));
+
+    let asked = "@ทีม ทีละคน นักพัฒนา worktree=shared\nตรวจโปรเจกต์";
+    let room = machine.home().join("rooms/r1");
+    std::fs::create_dir_all(&room).unwrap();
+    let saved = serde_json::json!({"v":1,"name":"ห้อง","folder":machine.root(),"agents":["mine"],"lead":"mine"});
+    std::fs::write(room.join("room.json"), saved.to_string()).unwrap();
+    let line = serde_json::json!({"v":1,"seq":1,"at":1,"to":["mine"],"kind":"message","text":asked});
+    std::fs::write(room.join("board.jsonl"), format!("{line}\n")).unwrap();
+    let file = machine.home().join("chats").join(&id).join("meta.json");
+    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    meta["room"] = serde_json::json!({"id":"r1","read":0});
+    std::fs::write(&file, meta.to_string()).unwrap();
+
+    let mut front = start(&["--isolated", "resume", &id, "pipe", "2", "keeper", "approve=auto"]);
+    session_id(front.next());
+    let turn = serde_json::json!({"room":{"id":1,"cause":"user","text":asked,"request":asked,"about":[1],"upto":1}});
+    front.send(&turn.to_string());
+    until_done(&mut front);
+    assert_eq!(front.close().0, Some(0));
+    assert!(machine.root().join("made").exists());
+    let judged: Vec<serde_json::Value> = requests
+        .try_iter()
+        .filter(|body| {
+            body["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|said| said.contains("permission classifier"))
+        })
+        .map(|body| serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap())
+        .collect();
+    assert_eq!(judged.len(), 1);
+    assert_eq!(judged[0]["user_request"], asked);
+}
+
 #[test]
 fn a_worker_is_given_the_policy_of_the_agent_that_leads() {
     use waja_ai_replay::{chat_text, chat_tool_calls};

@@ -188,6 +188,9 @@ pub struct Compose {
     pub inference: Inference,
     pub mode: Mode,
     pub files: Vec<String>,
+    /// For a worker: what the user asked for, when its task may be in the words of another agent. What it may
+    /// do is judged by it.
+    pub request: Option<String>,
 }
 
 impl Compose {
@@ -286,6 +289,10 @@ impl Compose {
                 .map(|value| value.as_bool().ok_or("message: expected a questions flag"))
                 .transpose()?
                 .unwrap_or(false),
+            request: o
+                .get("request")
+                .map(|value| value.as_str().map(String::from).ok_or("message: expected a request"))
+                .transpose()?,
         })
     }
 }
@@ -1207,6 +1214,7 @@ fn to_value(message: &ToWaja) -> Value {
             if compose.questions {
                 put(&mut o, "questions", true);
             }
+            put_some(&mut o, "request", &compose.request);
             match compose.mode {
                 Mode::Build => {}
                 Mode::Plan => put(&mut o, "mode", "plan"),

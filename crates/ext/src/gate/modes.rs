@@ -130,13 +130,13 @@ async fn judged(app: &App, q: &Question) -> Result<bool> {
     // Wake all in-flight checks, but recheck the flag after every wake
     // in case the user already switched back to Auto.
     let granted = async {
-        while !state.turn_access.get() || super::JOB_TASK.try_with(|t| t != &super::task(app)).unwrap_or(false) {
+        while !state.turn_access.get() || super::of_another_turn(app) {
             state.access_granted.notified().await;
         }
     };
     let checked = async {
         let task = super::JOB_TASK
-            .try_with(Clone::clone)
+            .try_with(|job| job.task.clone())
             .unwrap_or_else(|_| super::task(app));
         classify(app, &task, q).await
     };

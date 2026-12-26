@@ -111,13 +111,14 @@ fn fitting(names: &Names, lines: &[BoardLine], about: &[u64], most: usize) -> (V
     let mut out: Option<(usize, u64)> = None;
     let mut kept = Vec::new();
     for (line, wakes, text) in shown.iter().rev() {
-        full |= !wakes && size(text) > left;
+        // the newest one is told whatever its length
+        full |= !wakes && size(text) > left && !kept.is_empty();
         if !wakes && full {
             out = Some((out.map_or(1, |(n, _)| n + 1), line.seq));
             continue;
         }
         if !wakes {
-            left -= size(text);
+            left = left.saturating_sub(size(text));
         }
         kept.push(serde_json::from_str(text).unwrap_or_default());
     }
@@ -186,9 +187,15 @@ pub fn told(app: &App, turn: &RoomTurn) -> Result<Told> {
     };
     let room = room.ok_or_else(|| Error::Runtime("This chat is in no room".into()))?;
     let own = meta.get(AGENT).and_then(Value::as_str);
-    let known = read(&meta);
+    let last = files::last(app, &room.id)?.map_or(0, |line| line.seq);
+    let upto = turn.upto.min(last);
+    // a board that is shorter than that is another one
+    let known = Some(read(&meta)).filter(|read| *read <= last).unwrap_or_default();
     let first = turn.about.iter().copied().min().unwrap_or(u64::MAX).min(known + 1);
-    let mut lines = files::lines(app, &room.id, first, turn.upto)?;
+    let mut lines = files::lines(app, &room.id, first, upto)?;
+    if turn.cause == RoomCause::Question && !lines.iter().any(|line| turn.about.contains(&line.seq)) {
+        return Err(Error::Runtime("The question is not on the board".into()));
+    }
     lines.retain(|line| {
         let wakes = turn.about.contains(&line.seq);
         match turn.cause {
@@ -213,7 +220,7 @@ pub fn told(app: &App, turn: &RoomTurn) -> Result<Told> {
     Ok(Told {
         text,
         beside: beside.into_iter().collect(),
-        read: turn.upto.max(known),
+        read: upto.max(known),
     })
 }
 
