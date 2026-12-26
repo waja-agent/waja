@@ -3,6 +3,9 @@
 
 pub mod check;
 pub mod source;
+mod store;
+
+pub use store::{Move, Record, add, edited, records, remove, settle};
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -12,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use waja_core::{App, assets};
+use waja_core::{App, assets, paths};
 use waja_protocol::{Checked, FoundFile, Source};
 use waja_util::fs::{create_private_dir, write_atomic};
 use waja_util::id::random_hex;
@@ -20,7 +23,7 @@ use waja_util::remote::{Mode, Remote};
 use waja_util::{Error, Result};
 
 use crate::tools::store::private;
-use check::{BYTES, FILES, File, Refused, check, is_script, left_out};
+use check::{BYTES, FILES, File, Found, Refused, check, is_script, left_out};
 use source::{Asked, asked, split};
 
 /// How long a package is held that nobody adds.
@@ -39,9 +42,9 @@ pub async fn stage(app: &App, text: &str) -> Result<Checked> {
             };
             let there = there.canonicalize().ok().filter(|there| there.is_dir());
             let there = there.ok_or_else(|| Error::Runtime(format!("There is no folder {}", path.display())))?;
-            let files = walk(&there)?;
+            let files = walk(&there, false)?;
             let path = there.display().to_string();
-            Held::new(app)?.shows(Source::Folder { path }, &files)
+            Held::new(app)?.shows(app, Source::Folder { path }, &files)
         }
         Asked::Waja(id) => {
             let folder = format!("library/{}/", id.replacen('/', "s/", 1));
@@ -56,7 +59,7 @@ pub async fn stage(app: &App, text: &str) -> Result<Checked> {
             if files.is_empty() {
                 return Err(Error::Lookup(format!("Unknown package: {id}")));
             }
-            Held::new(app)?.shows(Source::Waja { id }, &files)
+            Held::new(app)?.shows(app, Source::Waja { id }, &files)
         }
     }
 }
@@ -87,6 +90,7 @@ pub async fn stage_from(app: &App, url: &str, rest: &str, protocol: &str) -> Res
     fs::remove_dir_all(store)?;
     let url = url.to_owned();
     held.shows(
+        app,
         Source::Git {
             url,
             branch,
@@ -117,8 +121,9 @@ async fn place(remote: &Remote, rest: &str) -> Result<(Option<String>, String, S
     )))
 }
 
-/// Every file below a folder. A link is refused and not followed.
-fn walk(root: &Path) -> Result<Vec<File>> {
+/// Every file below a folder. A link is refused and not followed. The repository that the user keeps of a folder
+/// comes with it only for `history`.
+fn walk(root: &Path, history: bool) -> Result<Vec<File>> {
     let mut files: Vec<File> = Vec::new();
     let mut folders = vec![(root.to_owned(), String::new())];
     let (mut seen, mut bytes) = (0, 0);
@@ -126,8 +131,7 @@ fn walk(root: &Path) -> Result<Vec<File>> {
         for entry in fs::read_dir(folder)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            // a repository of the user around the package is no part of it
-            if left_out(&name) || name == ".git" {
+            if left_out(&name) || name == ".git" && !history {
                 continue;
             }
             let path = format!("{above}{name}");
@@ -214,6 +218,7 @@ impl Held {
     fn new(app: &App) -> Result<Held> {
         private(&app.home().join("library"))?;
         private(&stages(app))?;
+        settle(app)?;
         sweep(app)?;
         let number = random_hex(8);
         let folder = stages(app).join(&number);
@@ -226,29 +231,32 @@ impl Held {
     }
 
     /// Looks through the files, writes them down and tells what they are.
-    fn shows(mut self, source: Source, files: &[File]) -> Result<Checked> {
+    fn shows(mut self, app: &App, source: Source, files: &[File]) -> Result<Checked> {
         let found = check(files)?;
         let folder = self.folder.join("files");
         write(&folder, files)?;
         // what the disk has made of them is what would be installed
-        if check::hash(&walk(&folder)?) != found.hash {
+        if check::hash(&walk(&folder, true)?) != found.hash {
             return Err(Refused::Broken("this disk does not keep it as it is".into()).into());
         }
         let commit = match &source {
             Source::Git { commit, .. } => &commit[..7],
             _ => "",
         };
-        let or_place = |name: String| if name.is_empty() { place_name(&source) } else { name };
-        let title = or_place(found.title);
+        let name = called(&found, &source);
+        let against = store::against(app, found.kind, &name, &source, files)?;
+        let title = if found.title.is_empty() {
+            place_name(&source)
+        } else {
+            found.title
+        };
         let mut shown: Vec<FoundFile> = files.iter().map(shown).collect();
         shown.sort_by(|a, b| a.path.cmp(&b.path));
         let checked = Checked {
             number: self.number.clone(),
             hash: found.hash,
             kind: found.kind,
-            name: Some(found.name)
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| check::slug(&place_name(&source))),
+            name,
             title,
             says: found.says,
             version: found.version.unwrap_or_else(|| commit.into()),
@@ -256,16 +264,23 @@ impl Held {
             files: shown,
             apps: found.apps,
             settings: found.settings,
-            replaces: None,
-            changes: vec![],
-            edited: false,
-            same: None,
+            replaces: against.replaces,
+            changes: against.changes,
+            edited: against.edited,
+            same: against.same,
         };
-        let told = json!({"v": 1, "checked": checked.value()});
+        let told = json!({"v": 1, "checked": checked.value(), "was": against.was});
         write_atomic(&self.folder.join("check.json"), told.to_string().as_bytes())?;
         self.stays = true;
         Ok(checked)
     }
+}
+
+/// The name for the folder of a package: its own, or that of the place it was in.
+fn called(found: &Found, source: &Source) -> String {
+    let names = [found.name.clone(), check::slug(&place_name(source))];
+    let name = names.into_iter().find(|name| !name.is_empty());
+    name.unwrap_or_else(|| found.kind.code().into())
 }
 
 /// How the place is called that a package was in, for one that does not say it itself.
@@ -302,6 +317,17 @@ fn is_old(folder: &Path) -> bool {
 
 /// A package that is still held, as it was shown.
 pub fn checked(app: &App, number: &str) -> Result<Checked> {
+    Ok(note(app, number)?.checked)
+}
+
+/// What is written down beside a package that is held.
+struct Note {
+    checked: Checked,
+    /// The hash of what it would replace, as it was then.
+    was: Option<String>,
+}
+
+fn note(app: &App, number: &str) -> Result<Note> {
     let gone = || Error::Runtime("The check is too old. Check it again".into());
     let folder = stages(app).join(number);
     let named = number.len() == 16 && number.bytes().all(|b| b.is_ascii_hexdigit());
@@ -311,7 +337,10 @@ pub fn checked(app: &App, number: &str) -> Result<Checked> {
     let text = fs::read(folder.join("check.json")).map_err(|_| gone())?;
     let value: Value = serde_json::from_slice(&text)?;
     let checked = value["checked"].as_object().ok_or_else(gone)?;
-    Checked::read("checked", checked).map_err(Error::Runtime)
+    Ok(Note {
+        checked: Checked::read("checked", checked).map_err(Error::Runtime)?,
+        was: value["was"].as_str().map(str::to_owned),
+    })
 }
 
 /// Whether the place for packages is there, and is no link to another one.
@@ -329,6 +358,8 @@ fn leads_nowhere(app: &App) -> Result<bool> {
 
 /// Removes the packages that nobody has added within an hour.
 pub fn sweep(app: &App) -> Result<()> {
+    // one that is being added just now is not taken away under it
+    let _lock = paths::locked(app)?;
     if !leads_nowhere(app)? {
         return Ok(());
     }

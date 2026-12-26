@@ -8,7 +8,7 @@ use waja_core::hooks::{Extras, Plugin, Setup};
 use waja_core::{App, config, kernel, paths, plugins};
 use waja_util::Result;
 
-use crate::{agent, agents};
+use crate::{agent, agents, library};
 
 /// How many characters of a description are kept.
 pub const DESCRIPTION: usize = 500;
@@ -116,6 +116,8 @@ pub fn frontmatter(text: &str) -> BTreeMap<String, String> {
 
 /// Top-level skills by folder name. Closer roots win over farther ones and plugins.
 pub fn discover(app: &App) -> BTreeMap<String, Skill> {
+    // one that was being changed when a program was stopped is there again; else it is looked at as it is
+    let _ = library::settle(app);
     let mut folders = plugins::folders(app, "skills");
     folders.extend(
         paths::roots(app, None, true)

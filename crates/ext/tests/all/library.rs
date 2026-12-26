@@ -10,14 +10,16 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use serde_json::json;
-use waja_core::testing::run;
+use waja_core::App;
+use waja_core::boot::Table;
+use waja_core::testing::{World, run};
 use waja_ext::library::check::{File, Refused, check};
 use waja_ext::library::source::{Asked, asked, split};
-use waja_ext::library::{self};
-use waja_protocol::{Checked, Files, Kind, Source};
+use waja_ext::library::{self, Move};
+use waja_protocol::{Add, Checked, Files, How, Kind, Source};
 use waja_util::{Result, TempDir};
 
-use crate::support::{T, start};
+use crate::support::{T, again, start};
 
 const SKILL: &str = "---\nname: PDF Tools\ndescription: Read a PDF.\n---\nOpen the file.\n";
 
@@ -587,4 +589,523 @@ fn live_a_folder_of_a_repository_on_github() {
     assert_eq!(checked.kind, Kind::Agent);
     let names: Vec<_> = checked.files.iter().map(|file| &*file.path).collect();
     assert_eq!(names, ["AGENT.md", "agent.json"]);
+}
+
+// ---- adding, updating and removing ----
+
+/// Everything below the home that an operation may leave behind, by its path.
+type State = BTreeMap<String, Vec<u8>>;
+
+fn state(t: &T) -> State {
+    fn walk(root: &Path, folder: &Path, all: &mut State) {
+        for entry in fs::read_dir(folder).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            if path.is_dir() && !path.is_symlink() {
+                walk(root, &path, all);
+            } else {
+                let name = path.strip_prefix(root).unwrap().display().to_string();
+                all.insert(name, fs::read(&path).unwrap_or_default());
+            }
+        }
+    }
+    let mut all = State::new();
+    for folder in ["config/.waja/skills", "agents", "library/kept", "library/old"] {
+        walk(t.app.home(), &t.app.home().join(folder), &mut all);
+    }
+    for file in ["library.json", "library/change.json"] {
+        if let Ok(text) = fs::read_to_string(t.app.home().join(file)) {
+            // the same for every temporary home
+            let text = text.replace(t.app.user_home().to_str().unwrap(), "~");
+            all.insert(file.into(), text.into_bytes());
+        }
+    }
+    all
+}
+
+/// The folder that the user gives, with a skill in it.
+fn source(t: &T, folder: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = t.app.user_home().join(folder);
+    let _ = fs::remove_dir_all(&root);
+    for (path, text) in files {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    root
+}
+
+const ONE: [(&str, &str); 2] = [("SKILL.md", SKILL), ("scripts/read.py", "print(1)\n")];
+const TWO: [(&str, &str); 3] = [
+    ("SKILL.md", SKILL),
+    ("scripts/read.py", "print(2)\n"),
+    ("notes.md", "new"),
+];
+
+fn holds(t: &T, folder: &Path) -> Checked {
+    run(library::stage(&t.app, folder.to_str().unwrap())).unwrap()
+}
+
+fn yes(checked: &Checked) -> Add {
+    Add {
+        hash: checked.hash.clone(),
+        ..Default::default()
+    }
+}
+
+fn adds(t: &T, folder: &str, files: &[(&str, &str)]) -> String {
+    let checked = holds(t, &source(t, folder, files));
+    library::add(&t.app, &checked.number, &yes(&checked)).unwrap()
+}
+
+fn skill(t: &T, name: &str) -> PathBuf {
+    t.app.home().join("config/.waja/skills").join(name)
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Work {
+    Add,
+    Update,
+    UpdateEdited,
+    KeepEdited,
+    Remove,
+    RemoveEdited,
+}
+
+impl Work {
+    fn before(self) -> T {
+        let t = home();
+        if !matches!(self, Work::Add) {
+            assert_eq!(adds(&t, "from", &ONE), "skill/pdf-tools");
+        }
+        if matches!(self, Work::UpdateEdited | Work::KeepEdited | Work::RemoveEdited) {
+            fs::write(skill(&t, "pdf-tools/SKILL.md"), "mine").unwrap();
+        }
+        t
+    }
+
+    fn moves(self, t: &T) -> Move {
+        if matches!(self, Work::Remove | Work::RemoveEdited) {
+            return Move::removes(&t.app, "skill/pdf-tools").unwrap();
+        }
+        let checked = holds(t, &source(t, "from", &TWO));
+        let keep = match self {
+            Work::UpdateEdited => Some(false),
+            Work::KeepEdited => Some(true),
+            _ => None,
+        };
+        let add = Add { keep, ..yes(&checked) };
+        Move::adds(&t.app, &checked.number, &add).unwrap()
+    }
+}
+
+#[test]
+fn a_stop_at_any_step_leaves_the_old_or_the_new_and_nothing_between() {
+    for work in [
+        Work::Add,
+        Work::Update,
+        Work::UpdateEdited,
+        Work::KeepEdited,
+        Work::Remove,
+        Work::RemoveEdited,
+    ] {
+        let after = {
+            let t = work.before();
+            let moves = work.moves(&t);
+            (0..Move::STEPS).for_each(|step| moves.step(&t.app, step).unwrap());
+            state(&t)
+        };
+        assert!(!after.contains_key("library/change.json"), "{work:?}");
+        let mut seen = [false; 2];
+        for stop in 0..=Move::STEPS {
+            let t = work.before();
+            let before = state(&t);
+            assert_ne!(before, after, "{work:?}");
+            let moves = work.moves(&t);
+            (0..stop).for_each(|step| moves.step(&t.app, step).unwrap());
+            // a day later, when nothing is held any more
+            let _ = fs::remove_dir_all(t.app.home().join("library/stage"));
+            library::settle(&t.app).unwrap();
+            let now = state(&t);
+            let ended = [now == before, now == after];
+            assert!(ended.contains(&true), "{work:?} {stop}: {:?}", now.keys());
+            seen = [seen[0] | ended[0], seen[1] | ended[1]];
+            library::settle(&t.app).unwrap();
+            assert_eq!(state(&t), now, "settled is settled");
+        }
+        assert_eq!(seen, [true; 2], "{work:?}");
+    }
+}
+
+#[test]
+fn a_stop_while_it_is_settled_is_settled_too() {
+    for work in [Work::Update, Work::UpdateEdited, Work::RemoveEdited] {
+        let t = work.before();
+        let before = state(&t);
+        let moves = work.moves(&t);
+        moves.step(&t.app, 0).unwrap();
+        moves.step(&t.app, 1).unwrap();
+        // what is put back has come to its place, and the note of it is still there
+        fs::rename(
+            t.app.home().join("library/old").join(moves.number()),
+            skill(&t, "pdf-tools"),
+        )
+        .unwrap();
+        library::settle(&t.app).unwrap();
+        assert_eq!(state(&t), before, "{work:?}");
+    }
+}
+
+#[test]
+fn a_skill_is_added_updated_and_removed() {
+    let t = home();
+    assert_eq!(adds(&t, "from", &ONE), "skill/pdf-tools");
+    assert_eq!(read(&skill(&t, "pdf-tools/scripts/read.py")), "print(1)\n");
+    let record = &library::records(&t.app).unwrap()["skill/pdf-tools"];
+    assert_eq!(record.files.len(), 2);
+    assert_eq!(record.at, t.app.now());
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&t.app.home().join("library.json")), 0o600);
+
+    let checked = holds(&t, &source(&t, "from", &TWO));
+    assert_eq!(checked.replaces.as_deref(), Some("skill/pdf-tools"));
+    assert_eq!((checked.edited, checked.same.as_deref()), (false, None));
+    let changes: Vec<_> = checked
+        .changes
+        .iter()
+        .map(|change| (&*change.path, change.how))
+        .collect();
+    assert_eq!(changes, [("notes.md", How::Added), ("scripts/read.py", How::Changed)]);
+    library::add(&t.app, &checked.number, &yes(&checked)).unwrap();
+    assert_eq!(read(&skill(&t, "pdf-tools/scripts/read.py")), "print(2)\n");
+    assert_eq!(held(&t), [] as [PathBuf; 0], "nothing is held of what was added");
+
+    let checked = holds(&t, &source(&t, "from", &ONE));
+    let changes: Vec<_> = checked
+        .changes
+        .iter()
+        .map(|change| (&*change.path, change.how))
+        .collect();
+    assert_eq!(changes, [("notes.md", How::Removed), ("scripts/read.py", How::Changed)]);
+
+    library::remove(&t.app, "skill/pdf-tools").unwrap();
+    assert!(!skill(&t, "pdf-tools").exists());
+    assert!(library::records(&t.app).unwrap().is_empty());
+    assert!(!t.app.home().join("library/kept").exists(), "nobody changed it");
+    let error = library::remove(&t.app, "skill/pdf-tools").unwrap_err().to_string();
+    assert_eq!(error, "Unknown package: skill/pdf-tools");
+}
+
+#[test]
+fn only_what_was_shown_is_added() {
+    let refused = "The package is not the one that was shown. Check it again";
+    let t = home();
+    let from = source(&t, "from", &ONE);
+    let before = state(&t);
+    type Change = fn(&Path);
+    let changes: [Change; 4] = [
+        |files| fs::write(files.join("scripts/read.py"), "print(3)\n").unwrap(),
+        |files| fs::write(files.join("more.md"), "a").unwrap(),
+        |files| fs::remove_file(files.join("scripts/read.py")).unwrap(),
+        |files| fs::set_permissions(files.join("SKILL.md"), fs::Permissions::from_mode(0o700)).unwrap(),
+    ];
+    for change in changes {
+        let checked = holds(&t, &from);
+        change(&t.app.home().join("library/stage").join(&checked.number).join("files"));
+        let error = library::add(&t.app, &checked.number, &yes(&checked)).unwrap_err();
+        assert_eq!(error.to_string(), refused);
+    }
+    let checked = holds(&t, &from);
+    let other = Add {
+        hash: "0".repeat(64),
+        ..Default::default()
+    };
+    let error = library::add(&t.app, &checked.number, &other).unwrap_err();
+    assert_eq!(error.to_string(), refused);
+    assert_eq!(state(&t), before);
+    // the name comes from the files, and not from the note beside them
+    let note = t
+        .app
+        .home()
+        .join("library/stage")
+        .join(&checked.number)
+        .join("check.json");
+    fs::write(&note, read(&note).replace("\"pdf-tools\"", "\"../../../agents/lead\"")).unwrap();
+    let id = library::add(&t.app, &checked.number, &yes(&checked)).unwrap();
+    assert_eq!(id, "skill/pdf-tools");
+}
+
+#[test]
+fn the_same_package_twice_is_kept_once() {
+    let t = home();
+    adds(&t, "from", &ONE);
+    let before = state(&t);
+    let checked = holds(&t, &source(&t, "another", &ONE));
+    assert_eq!(checked.same.as_deref(), Some("skill/pdf-tools"));
+    assert_eq!(adds(&t, "another", &ONE), "skill/pdf-tools");
+    assert_eq!(state(&t), before);
+    // one that the user has put there by hand is known from then on
+    let t = home();
+    fs::create_dir_all(skill(&t, "pdf-tools")).unwrap();
+    fs::write(skill(&t, "pdf-tools/SKILL.md"), SKILL).unwrap();
+    assert_eq!(adds(&t, "from", &ONE[..1]), "skill/pdf-tools");
+    assert_eq!(library::records(&t.app).unwrap().len(), 1);
+    assert!(!library::edited(&t.app, "skill/pdf-tools").unwrap());
+}
+
+#[test]
+fn another_package_of_the_same_name_gets_a_number() {
+    let t = home();
+    fs::create_dir_all(skill(&t, "pdf-tools")).unwrap();
+    fs::write(skill(&t, "pdf-tools/SKILL.md"), "made by hand").unwrap();
+    assert_eq!(adds(&t, "from", &ONE), "skill/pdf-tools-2");
+    assert_eq!(adds(&t, "other", &TWO), "skill/pdf-tools-3");
+    assert_eq!(read(&skill(&t, "pdf-tools/SKILL.md")), "made by hand");
+    for n in 4..=20 {
+        fs::create_dir_all(skill(&t, &format!("pdf-tools-{n}"))).unwrap();
+        fs::write(skill(&t, &format!("pdf-tools-{n}/SKILL.md")), "made by hand").unwrap();
+    }
+    let checked = holds(&t, &source(&t, "third", &TWO[..2]));
+    let error = library::add(&t.app, &checked.number, &yes(&checked)).unwrap_err();
+    assert_eq!(error.to_string(), "There are too many packages called pdf-tools");
+}
+
+#[test]
+fn what_the_user_changed_is_never_written_over() {
+    let t = home();
+    adds(&t, "from", &ONE);
+    let mine = skill(&t, "pdf-tools/SKILL.md");
+    fs::write(&mine, "mine").unwrap();
+    fs::write(skill(&t, "pdf-tools/own.md"), "my own").unwrap();
+    assert!(library::edited(&t.app, "skill/pdf-tools").unwrap());
+    let checked = holds(&t, &source(&t, "from", &TWO));
+    assert!(checked.edited);
+    // it must be said
+    let error = library::add(&t.app, &checked.number, &yes(&checked)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "You have changed this package. Say whether your changes stay"
+    );
+    assert_eq!(read(&mine), "mine");
+    let keep = |keep| Add {
+        keep: Some(keep),
+        ..yes(&checked)
+    };
+    library::add(&t.app, &checked.number, &keep(true)).unwrap();
+    assert_eq!(read(&mine), "mine");
+    assert!(library::records(&t.app).unwrap()["skill/pdf-tools"].skipped.is_some());
+    // now the new one, twice on one day
+    for (n, files) in [(1, TWO.as_slice()), (2, ONE.as_slice())] {
+        fs::write(&mine, format!("mine {n}")).unwrap();
+        let checked = holds(&t, &source(&t, "from", files));
+        let add = Add {
+            keep: Some(false),
+            ..yes(&checked)
+        };
+        library::add(&t.app, &checked.number, &add).unwrap();
+        assert_eq!(read(&mine), SKILL);
+        assert!(library::records(&t.app).unwrap()["skill/pdf-tools"].skipped.is_none());
+    }
+    fs::write(&mine, "mine 3").unwrap();
+    library::remove(&t.app, "skill/pdf-tools").unwrap();
+    let kept = t.app.home().join("library/kept");
+    let mut names: Vec<_> = fs::read_dir(&kept)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    names.sort();
+    let texts: Vec<_> = names.iter().map(|folder| read(&folder.join("SKILL.md"))).collect();
+    assert_eq!(texts, ["mine 1", "mine 2", "mine 3"]);
+    assert_eq!(read(&names[0].join("own.md")), "my own");
+    let day = names[0].file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(
+        day.starts_with("pdf-tools-2027-01-1") && day.len() == "pdf-tools-2027-01-15".len(),
+        "{day}"
+    );
+}
+
+#[test]
+fn a_change_after_the_review_asks_for_another_review() {
+    let t = home();
+    adds(&t, "from", &ONE);
+    let checked = holds(&t, &source(&t, "from", &TWO));
+    assert!(!checked.edited);
+    fs::write(skill(&t, "pdf-tools/SKILL.md"), "mine").unwrap();
+    for keep in [None, Some(false), Some(true)] {
+        let add = Add { keep, ..yes(&checked) };
+        let error = library::add(&t.app, &checked.number, &add).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "What is installed was changed since the check. Check it again"
+        );
+    }
+    assert_eq!(read(&skill(&t, "pdf-tools/SKILL.md")), "mine");
+}
+
+#[test]
+fn what_a_computer_makes_by_itself_is_no_change() {
+    let t = home();
+    adds(&t, "from", &ONE);
+    let folder = skill(&t, "pdf-tools");
+    fs::create_dir_all(folder.join("scripts/__pycache__")).unwrap();
+    fs::write(folder.join("scripts/__pycache__/read.cpython-313.pyc"), "a").unwrap();
+    fs::write(folder.join(".DS_Store"), "a").unwrap();
+    assert!(!library::edited(&t.app, "skill/pdf-tools").unwrap());
+    // the history that somebody began to keep of it is theirs
+    fs::create_dir_all(folder.join(".git")).unwrap();
+    fs::write(folder.join(".git/HEAD"), "a").unwrap();
+    assert!(library::edited(&t.app, "skill/pdf-tools").unwrap());
+    fs::remove_dir_all(folder.join(".git")).unwrap();
+    symlink("/etc/passwd", folder.join("link")).unwrap();
+    assert!(library::edited(&t.app, "skill/pdf-tools").unwrap());
+}
+
+#[test]
+fn one_that_the_user_threw_away_can_be_added_again() {
+    let t = home();
+    adds(&t, "from", &ONE);
+    fs::remove_dir_all(skill(&t, "pdf-tools")).unwrap();
+    let checked = holds(&t, &source(&t, "from", &TWO));
+    assert_eq!((checked.edited, checked.changes.len()), (false, 0));
+    assert_eq!(
+        library::add(&t.app, &checked.number, &yes(&checked)).unwrap(),
+        "skill/pdf-tools"
+    );
+    assert_eq!(read(&skill(&t, "pdf-tools/notes.md")), "new");
+    fs::remove_dir_all(skill(&t, "pdf-tools")).unwrap();
+    library::remove(&t.app, "skill/pdf-tools").unwrap();
+    assert!(library::records(&t.app).unwrap().is_empty());
+}
+
+/// Another program on the same home.
+fn beside(home: &Path) -> std::rc::Rc<App> {
+    let world = World::new();
+    let mut boot = world.boot();
+    boot.home = home.to_owned();
+    App::new(boot)
+}
+
+#[test]
+fn two_programs_that_add_at_once_both_end_well() {
+    let t = home();
+    let one = holds(&t, &source(&t, "one", &ONE));
+    let same = holds(&t, &source(&t, "same", &ONE));
+    let other = holds(&t, &source(&t, "other", &TWO));
+    let ids: Vec<String> = std::thread::scope(|scope| {
+        let all = [&one, &same, &other].map(|checked| {
+            let home = t.app.home().to_owned();
+            scope.spawn(move || library::add(&beside(&home), &checked.number, &yes(checked)).unwrap())
+        });
+        all.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    assert_eq!(ids[0], ids[1]);
+    assert_ne!(ids[0], ids[2]);
+    let records = library::records(&t.app).unwrap();
+    let names: Vec<_> = records.keys().map(String::as_str).collect();
+    assert_eq!(names, ["skill/pdf-tools", "skill/pdf-tools-2"]);
+    for id in names {
+        assert!(!library::edited(&t.app, id).unwrap(), "{id}");
+    }
+}
+
+#[test]
+fn a_newer_library_file_is_not_written_over() {
+    for text in ["{\"v\":2,\"items\":{}}", "{", "{\"v\":1,\"items\":{\"skill/a\":{}}}"] {
+        let t = home();
+        let checked = holds(&t, &source(&t, "from", &ONE));
+        let file = t.app.home().join("library.json");
+        fs::write(&file, text).unwrap();
+        let error = library::add(&t.app, &checked.number, &yes(&checked)).unwrap_err();
+        assert!(error.to_string().starts_with("library.json"), "{error}");
+        assert!(library::remove(&t.app, "skill/a").is_err());
+        assert_eq!(read(&file), text);
+        assert!(!skill(&t, "pdf-tools").exists());
+    }
+}
+
+#[test]
+fn a_note_of_a_newer_waja_is_left_to_it() {
+    let t = home();
+    let checked = holds(&t, &source(&t, "from", &ONE));
+    let note = t.app.home().join("library/change.json");
+    fs::write(&note, "{\"v\":2}").unwrap();
+    assert!(library::settle(&t.app).is_err());
+    assert!(library::add(&t.app, &checked.number, &yes(&checked)).is_err());
+    assert_eq!(read(&note), "{\"v\":2}");
+}
+
+#[test]
+fn a_place_that_is_a_link_or_somebody_elses_is_left_alone() {
+    let t = home();
+    let elsewhere = source(&t, "elsewhere", &ONE);
+    fs::create_dir_all(skill(&t, "")).unwrap();
+    symlink(&elsewhere, skill(&t, "pdf-tools")).unwrap();
+    let checked = holds(&t, &source(&t, "from", &TWO));
+    let error = library::add(&t.app, &checked.number, &yes(&checked)).unwrap_err();
+    assert!(error.to_string().ends_with("pdf-tools is a symlink"), "{error}");
+    // one that was installed and has become a link
+    let t = home();
+    adds(&t, "from", &ONE);
+    fs::rename(skill(&t, "pdf-tools"), t.app.user_home().join("moved")).unwrap();
+    symlink(t.app.user_home().join("moved"), skill(&t, "pdf-tools")).unwrap();
+    assert!(library::remove(&t.app, "skill/pdf-tools").is_err());
+    assert!(t.app.user_home().join("moved/SKILL.md").exists());
+    // somebody takes the place while the old one is away
+    let t = Work::UpdateEdited.before();
+    let moves = Work::UpdateEdited.moves(&t);
+    moves.step(&t.app, 0).unwrap();
+    moves.step(&t.app, 1).unwrap();
+    fs::create_dir_all(skill(&t, "pdf-tools")).unwrap();
+    fs::write(skill(&t, "pdf-tools/SKILL.md"), "somebody else").unwrap();
+    assert!(moves.step(&t.app, 2).is_err());
+    library::settle(&t.app).unwrap();
+    assert_eq!(read(&skill(&t, "pdf-tools/SKILL.md")), "somebody else");
+    let all = state(&t);
+    let kept: Vec<_> = all
+        .iter()
+        .filter(|(name, _)| name.starts_with("library/kept/"))
+        .collect();
+    assert!(
+        kept.iter().any(|(_, text)| *text == b"mine"),
+        "what was away is not lost: {:?}",
+        all.keys()
+    );
+}
+
+/// Nobody may delete what is in such a folder. The next change must not wait for that forever.
+#[test]
+fn an_old_package_that_cannot_be_deleted_holds_nothing_up() {
+    let t = home();
+    adds(&t, "from", &ONE);
+    let scripts = skill(&t, "pdf-tools/scripts");
+    fs::set_permissions(&scripts, fs::Permissions::from_mode(0o500)).unwrap();
+    assert_eq!(adds(&t, "from", &TWO), "skill/pdf-tools");
+    assert_eq!(read(&skill(&t, "pdf-tools/notes.md")), "new");
+    library::remove(&t.app, "skill/pdf-tools").unwrap();
+    assert!(!t.app.home().join("library/change.json").exists());
+    // so that the temporary home can go
+    for entry in fs::read_dir(t.app.home().join("library/old")).unwrap() {
+        let scripts = entry.unwrap().path().join("scripts");
+        fs::set_permissions(scripts, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+#[test]
+fn a_run_settles_what_was_left() {
+    let mut t = Work::Update.before();
+    let before = state(&t);
+    let moves = Work::Update.moves(&t);
+    moves.step(&t.app, 0).unwrap();
+    moves.step(&t.app, 1).unwrap();
+    assert!(!skill(&t, "pdf-tools").exists());
+    let table = Table {
+        modules: waja_ext::MODULES,
+        plugins: &[],
+    };
+    t = again(t, &table, &[], vec![]);
+    waja_ext::skills::discover(&t.app);
+    assert_eq!(state(&t), before);
 }
