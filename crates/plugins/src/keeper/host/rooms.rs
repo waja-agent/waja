@@ -31,6 +31,9 @@ const LEFT: &str = "It is not in the room any more";
 const IN_THE_ROOM: &str = "Write in the room. What stands here only would be read by nobody else there";
 const WRITES: &str = "Somebody changes files in the room now. Wait until that is done, or stop the room";
 const NOT_YOURS: &str = "Only whoever runs the room says that";
+/// The commands that the app may give in the chat of a room. Most others begin a turn, or ask the model: that
+/// would go on beside the others, and nobody would read what comes of it.
+const COMMANDS: [&str; 3] = ["stop", "terminals", "revert"];
 
 fn wrong(why: impl Into<String>) -> Error {
     Error::Runtime(why.into())
@@ -103,7 +106,8 @@ struct Live {
     room: Room,
     board: Board,
     talk: Talk,
-    rights: Rights,
+    /// What came with each message of the user that something still comes of, by its line.
+    rights: BTreeMap<u64, Rights>,
     /// The chats of its agents.
     chats: BTreeMap<String, String>,
     /// Whether the user was told that its board cannot be written.
@@ -113,17 +117,25 @@ struct Live {
 }
 
 impl Live {
-    fn open(app: &App, id: &str, rights: &Rights) -> Result<Live> {
+    fn open(app: &App, id: &str) -> Result<Live> {
         let room = files::load(app, id)?;
         Ok(Live {
             board: Board::open(app, id)?,
             talk: Talk::new(room.lead.clone()),
             room,
-            rights: rights.clone(),
+            rights: BTreeMap::new(),
             chats: BTreeMap::new(),
             broken: false,
             owes: None,
         })
+    }
+
+    /// What comes of this message of the user has these rights, and no others, whatever is said later.
+    fn allows(&mut self, seq: u64, rights: &Rights) {
+        if !self.talk.goes_on() {
+            self.rights.clear();
+        }
+        self.rights.insert(seq, rights.clone());
     }
 
     /// The chat of an agent, which is looked for once: that reads the metas of all chats.
@@ -239,14 +251,15 @@ impl Host {
     }
 
     /// Whether this keeper runs the room, as it is saved by now. It does from here on.
-    fn runs_room(&mut self, id: &str, rights: &Rights) -> Result<()> {
+    fn runs_room(&mut self, id: &str) -> Result<()> {
         if self.ends {
             return Err(wrong("The keeper is about to end"));
         }
         if self.rooms.closes.contains(id) {
             return Err(wrong("The room is about to close"));
         }
-        if self.rooms.live.contains_key(id) {
+        if let Some(live) = self.rooms.live.get_mut(id) {
+            live.broken = false; // what is lost of this order is news
             return self.read_room(id);
         }
         files::load(&self.app, id)?; // without a room there is no place for the lock
@@ -255,7 +268,7 @@ impl Host {
             self.rooms.lock = Some(lock.ok_or_else(|| wrong("Another Waja runs the rooms"))?);
         }
         // opening a board may write to it
-        let live = Live::open(&self.app, id, rights)?;
+        let live = Live::open(&self.app, id)?;
         self.rooms.live.insert(id.into(), live);
         Ok(())
     }
@@ -267,7 +280,7 @@ impl Host {
         if text.len() > files::LINE {
             return Err(wrong(format!("A message has at most {} KB", files::LINE / 1024)));
         }
-        self.runs_room(room, rights)?;
+        self.runs_room(room)?;
         let live = self.rooms.live.get_mut(room).expect("it runs");
         let mut called: Vec<String> = Vec::new();
         let to = match to.is_empty() {
@@ -285,11 +298,11 @@ impl Host {
         if called.is_empty() {
             return Err(wrong("Nobody is in the room any more"));
         }
-        live.rights = rights.clone();
         let line = line(None, called.clone(), LineKind::Message, text);
         if let Some(seq) = self.put(room, line)
             && let Some(live) = self.rooms.live.get_mut(room)
         {
+            live.allows(seq, rights);
             live.talk.user(seq, &called);
         }
         Ok(())
@@ -297,7 +310,7 @@ impl Host {
 
     /// Those who still owe the user an answer begin again.
     fn room_goes_on(&mut self, room: &str, rights: &Rights) -> Result<()> {
-        self.runs_room(room, rights)?;
+        self.runs_room(room)?;
         let app = self.app.clone();
         let live = self.rooms.live.get_mut(room).expect("it runs");
         if live.talk.goes_on() {
@@ -309,7 +322,7 @@ impl Host {
         if left.is_empty() {
             return Err(wrong("Who owes the answer is not in the room any more"));
         }
-        live.rights = rights.clone();
+        live.allows(seq, rights);
         live.talk.user(seq, &left);
         self.rooms.look = true;
         Ok(())
@@ -400,6 +413,7 @@ impl Host {
         let part = chat.part.as_ref()?;
         match line {
             ToWaja::Message { .. } | ToWaja::Continue {} | ToWaja::Compact { .. } if !part.thread => Some(IN_THE_ROOM),
+            ToWaja::Command { line, .. } if !COMMANDS.contains(&name(line)) => Some(IN_THE_ROOM),
             ToWaja::Command { line, .. } if changes(line) => {
                 let room = part.room.as_deref()?;
                 places::holder(room, &self.seats()).map(|_| WRITES)
@@ -449,6 +463,8 @@ impl Host {
                 return;
             }
             FromWaja::Room { id, order } => return self.room_asked(key, *id, order.clone()),
+            // its words may be what it said while it waited for somebody who will not answer any more
+            FromWaja::Done {} if turn.stopped => (End::Stopped, turn.said.take()),
             FromWaja::Done {} => (End::Said, turn.said.take()),
             FromWaja::Error { text } if text == "Interrupted" => {
                 let why = limit.map(|limit| match limit {
@@ -613,7 +629,7 @@ impl Host {
                 room: part.room.clone()?,
                 agent: part.agent.clone(),
                 chat: chat.open.chat.clone()?,
-                writes: part.writes || changes,
+                writes: part.writes || changes || part.turn.is_none(),
                 waits: chat.log.waiting() > 0,
                 by_user: part.turn.is_none(),
             })
@@ -696,7 +712,10 @@ impl Host {
         let begin = places::plan(&self.seats(), &wishes, places);
         self.rooms.waits = blocked.into_iter().map(|(wish, _)| wish).collect();
         for (at, (wish, go)) in free.into_iter().enumerate() {
-            let begun = begin.contains(&at) && self.begin_turn(&wish, &go);
+            // one that began a moment ago may have been the last that may, or have stopped the room
+            let live = self.rooms.live.get(&wish.room);
+            let ready = live.is_some_and(|live| live.talk.ready().iter().any(|now| now.task == go.task));
+            let begun = begin.contains(&at) && ready && self.begin_turn(&wish, &go);
             if !begun {
                 self.rooms.waits.push(wish);
             }
@@ -722,7 +741,9 @@ impl Host {
             .get(&wish.room)
             .ok_or_else(|| wrong("The room is gone"))?;
         let turn = live.turn(&self.app, go, id)?;
-        let rights = self.kept.narrowed(&live.rights);
+        let rights = live.rights.get(&go.request);
+        let rights = rights.ok_or_else(|| wrong("Nobody knows what it may do"))?;
+        let rights = self.kept.narrowed(rights);
         let cwd = live.room.folder.display().to_string();
         let own = |chat: &&mut Chat| chat.open.chat.as_ref() == Some(&wish.chat);
         match self.chats.values_mut().find(own) {
@@ -849,8 +870,12 @@ fn stop(chat: &mut Chat, last: &mut u64) {
 
 /// Whether a command may change more than what it says of itself. The words are read as the program reads them.
 fn changes(line: &str) -> bool {
+    !["stop", "terminals"].contains(&name(line))
+}
+
+fn name(line: &str) -> &str {
     let name = line.split_whitespace().next().unwrap_or_default();
-    !["stop", "terminals"].contains(&name.trim_start_matches(['/', '-']))
+    name.trim_start_matches(['/', '-'])
 }
 
 fn line(from: Option<&str>, to: Vec<String>, kind: LineKind, text: String) -> BoardLine {

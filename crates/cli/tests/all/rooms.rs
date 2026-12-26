@@ -656,6 +656,12 @@ fn a_full_disk_stops_the_room_and_says_so() {
         (2, 3),
         "nothing begins that is not on the board"
     );
+    assert_eq!(
+        app.refused().len(),
+        2,
+        "each message that is lost is told: {:?}",
+        app.refused()
+    );
     allow(0o600);
     app.say("ได้แล้ว", &["ann"]);
     app.until_lines(5);
@@ -839,21 +845,136 @@ fn undo_is_refused_while_one_writes() {
 fn a_command_that_goes_on_in_the_chat_of_a_member_has_the_files() {
     let stage = stage(&TWO);
     let mut app = stage.app_with(json!({}));
-    app.say("ชอบสีเขียว", &["ann", "ben"]);
-    app.until_lines(3);
+    app.say("เริ่ม", &["ben"]);
+    app.until_lines(2);
     app.until_quiet();
     app.attach(3, "ben");
-    // it asks the model, which takes its time
-    let (held, go) = in_two("[]", "");
-    stage.says("?", vec![held]);
-    app.link
-        .chat(3, json!({"command": {"id": 5, "line": "memory refresh"}}));
-    stage.home.until("the model is asked", |_| stage.asked("?") == 1);
+    // its program takes its time
+    let children = std::process::Command::new("pgrep")
+        .args(["-P", &stage.home.pid()])
+        .output();
+    let children = text(&children.unwrap().stdout);
+    let ben: Vec<u32> = children.lines().map(|pid| pid.parse().unwrap()).collect();
+    assert_eq!(ben.len(), 1);
+    kill(ben[0], "-STOP");
+    app.link.chat(3, json!({"command": {"id": 5, "line": "revert turn 1"}}));
     app.say("เขียน", &["ann"]);
     app.until("behind it", |app| app.saw_behind("ann", "ben"));
-    assert_eq!(stage.asked("ann"), 1);
+    assert_eq!(stage.asked("ann"), 0);
+    kill(ben[0], "-CONT");
+    app.until_lines(4);
+}
+
+/// A turn that did not come from the board would work beside the others, and nobody would read its words.
+#[test]
+fn a_command_begins_no_turn_in_the_chat_of_a_member() {
+    let stage = stage(&TWO);
+    let mut app = stage.app_with(json!({}));
+    app.say("เริ่ม", &["ann"]);
+    app.until_lines(2);
+    app.until_quiet();
+    app.attach(3, "ann");
+    let lines = [
+        "continue",
+        "/continue more",
+        "init agents",
+        "memory refresh",
+        "goal x",
+        "reload",
+    ];
+    for (at, line) in lines.iter().enumerate() {
+        app.link.chat(3, json!({"command": {"id": at + 10, "line": line}}));
+    }
+    for (id, line) in [(30, "terminals"), (31, "stop")] {
+        app.link.chat(3, json!({"command": {"id": id, "line": line}}));
+    }
+    app.until("answered", |app| {
+        app.chat(3)
+            .iter()
+            .any(|line| matches!(line, FromWaja::Reply { id: 31, .. }))
+    });
+    assert_eq!(app.bad(3).len(), lines.len(), "{:?}", app.bad(3));
+    app.listen(Duration::from_millis(300));
+    assert_eq!((stage.asked("ann"), stage.asked("?")), (1, 0));
+}
+
+/// Another message with more rights says nothing about what was asked for before.
+#[test]
+fn a_task_has_the_rights_of_its_own_message() {
+    let stage = stage(&TWO);
+    let (held, go) = in_two("กำลัง", "เขียน");
+    stage.says("ann", vec![held]);
+    stage.says("ben", vec![runs("touch asked")]);
+    let mut app = stage.app();
+    app.say("หนึ่ง", &["ann"]);
+    app.until_works("ann");
+    app.say_with("สอง", &["ben"], allowing(asks()));
+    app.until("behind it", |app| app.saw_behind("ben", "ann"));
+    app.say("สาม", &["ann"]);
+    app.until_lines(3);
     go.send(()).unwrap();
-    app.until_lines(5);
+    app.until("a question", |app| {
+        app.doing("ben").is_some_and(|now| now.doing == Doing::Waits)
+    });
+    assert!(!stage.home.machine.root().join("asked").exists());
+}
+
+/// The keeper is held until both are there for it: the stop, and behind it the end of the turn.
+#[test]
+fn words_that_cross_a_stop_are_no_answer() {
+    let stage = stage(&TWO);
+    let (held, _go) = in_two("กำลัง", "");
+    let (ends, go) = in_two("ถาม", "เบนแล้ว");
+    stage.says("ann", vec![asks_the_room("ben", "ช่วยที"), ends]);
+    stage.says("ben", vec![held]);
+    let mut app = stage.app();
+    app.say("เริ่ม", &["ann"]);
+    app.until_lines(2);
+    stage.home.until("ann goes on", |_| stage.asked("ann") == 2);
+    let pid: u32 = stage.home.pid().parse().unwrap();
+    kill(pid, "-STOP");
+    app.link.say(&ToKeeper::RoomStop {
+        room: stage.room.clone(),
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    go.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    kill(pid, "-CONT");
+    app.until("at rest", |app| app.now().is_some_and(|now| now.agents.is_empty()));
+    let lines = app.lines();
+    // the two may still come in the other order, and then they are words on the way
+    let answers = |line: &&BoardLine| line.about == Some(1) && line.end.is_none();
+    assert_eq!(lines.iter().find(answers), None, "{lines:?}");
+    assert!(app.now().is_some_and(|now| now.rests), "ann owes the user an answer");
+}
+
+/// Two that ask one agent again and again: with each of its answers two turns can begin at once.
+#[test]
+fn no_message_has_more_turns_than_it_may() {
+    let stage = stage(&["ann", "ben", "cat"].map(|id| (id, Files::Read)));
+    for own in ["ann", "ben"] {
+        stage.plays(own, |body| match goes_on(body) {
+            true => says("ถามแล้ว"),
+            false => asks_the_room("cat", "ช่วยดูหน่อย"),
+        });
+    }
+    stage.plays("cat", |_| {
+        let (reply, go) = in_two("ดูแล้ว", "");
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250)); // the other one has asked by then
+            let _ = go.send(());
+        });
+        reply
+    });
+    let mut app = stage.app();
+    app.say("คุยกันให้จบ", &["ann", "ben"]);
+    app.until("the end is summed up", |app| {
+        let sums = |line: &BoardLine| line.about == Some(1) && line.from.is_some();
+        app.lines().last().is_some_and(sums) && app.now().is_none_or(|now| now.agents.is_empty())
+    });
+    let asked = stage.cast.asked.lock().unwrap();
+    let turns = asked.iter().filter(|(_, body)| !goes_on(body)).count();
+    assert_eq!(turns, 13, "twelve, and one to sum up");
 }
 
 #[test]

@@ -179,3 +179,26 @@ fn a_round_has_no_more_rights_than_the_user_gives_by_now() {
     std::fs::write(&path, broken.to_string()).unwrap();
     assert_eq!(Kept::read(home.path()).used("a").1.mode, PermissionMode::Manual);
 }
+
+/// What the user allows by now holds also where nothing can be kept.
+#[test]
+fn a_file_of_a_later_version_keeps_no_rights_wide() {
+    let home = home();
+    let file = home.path().join("keeper.json");
+    std::fs::write(&file, r#"{"v":9}"#).unwrap();
+    let mut kept = Kept::read(home.path());
+    let rights = |mode| Rights {
+        every: false,
+        permissions: Permissions {
+            mode,
+            ..Permissions::default()
+        },
+    };
+    let (free, asks) = (rights(PermissionMode::Bypass), rights(PermissionMode::Manual));
+    kept.allows(&asks);
+    assert_eq!(kept.narrowed(&free), asks);
+    assert!(kept.exceeds(false, &free.permissions));
+    kept.allows(&free);
+    assert_eq!(kept.narrowed(&free), free);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"v":9}"#);
+}

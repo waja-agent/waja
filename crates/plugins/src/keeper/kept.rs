@@ -17,6 +17,8 @@ pub struct Kept {
     file: Map<String, Value>,
     /// Whether the file may be written.
     ours: bool,
+    /// What the user allows by now, as the app has said it. It holds whatever becomes of the file.
+    allowed: Option<Rights>,
 }
 
 impl Kept {
@@ -32,6 +34,7 @@ impl Kept {
             path: Some(path),
             ours: missing || file.is_some(),
             file: file.unwrap_or_default(),
+            allowed: None,
         }
     }
 
@@ -41,6 +44,7 @@ impl Kept {
             path: None,
             file: Map::new(),
             ours: true,
+            allowed: None,
         }
     }
 
@@ -95,6 +99,7 @@ impl Kept {
 
     /// The user lets a chat do this by now.
     pub fn allows(&mut self, now: &Rights) {
+        self.allowed = Some(now.clone());
         let written = json!({"every": now.every, "permissions": normal(&now.permissions)});
         if self.ours && self.file.get("now") != Some(&written) {
             self.file.insert("v".into(), VERSION.into());
@@ -114,6 +119,9 @@ impl Kept {
 
     /// What cannot be read allows the least.
     fn now(&self) -> Option<Rights> {
+        if self.allowed.is_some() {
+            return self.allowed.clone();
+        }
         let written = self.file.get("now")?;
         Some(rights(written).unwrap_or_else(careful))
     }
