@@ -1,10 +1,16 @@
 //! Skills: the frontmatter, the discovery across roots, plugins and trust, the listing.
 
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+
 use serde_json::json;
 use waja_core::boot::Table;
 use waja_core::testing::run;
 use waja_core::{config, kernel, paths};
+use waja_ext::library;
 use waja_ext::skills::{self, DESCRIPTION};
+use waja_protocol::{Add, SkillSave};
+use waja_util::Error;
 
 use crate::support::{again, again_in, start};
 use crate::tree::{go, write, write_bytes};
@@ -266,4 +272,214 @@ fn every_part_of_a_config_root_works_from_deep_inside_nested_roots() {
         .map(|file| std::fs::read_to_string(file).unwrap())
         .collect();
     assert_eq!(texts, ["project", "work", "home"]);
+}
+
+// ---- those that the user writes ----
+
+fn form(title: &str, says: &str, text: &str, hash: Option<&str>) -> SkillSave {
+    SkillSave {
+        title: title.into(),
+        says: says.into(),
+        text: text.into(),
+        hash: hash.map(str::to_owned),
+    }
+}
+
+const OWN: &str = ".waja/config/.waja/skills";
+
+#[test]
+fn a_skill_is_written_read_changed_and_deleted() {
+    let t = start(Vec::new(), json!({}), None);
+    let app = &t.app;
+    let text = "# Bills\n\n---\n\nRead `a: b`.\n";
+    let name = skills::save(app, None, &form(" Read  bills ", "When a bill: comes", text, None)).unwrap();
+    assert_eq!(name, "read-bills");
+    let file = app.user_home().join(OWN).join("read-bills/SKILL.md");
+    let written = fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        written,
+        format!("---\nname: Read bills\ndescription: When a bill: comes\n---\n\n{text}")
+    );
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    let folder = file.parent().unwrap();
+    assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
+
+    write(app, &format!("{OWN}/read-bills/references/a.md"), "a");
+    let detail = skills::detail(app, "read-bills").unwrap();
+    assert_eq!((detail.item.title.as_str(), detail.item.yours), ("Read bills", true));
+    assert_eq!(detail.item.description, "When a bill: comes");
+    assert_eq!(detail.text, text);
+    assert_eq!(detail.files, ["SKILL.md", "references/a.md"]);
+    assert_eq!(detail.folder, folder.display().to_string());
+
+    let change = form("Read all bills", "", "Do it.", Some(&detail.hash));
+    assert_eq!(
+        skills::save(app, Some("read-bills"), &change).unwrap(),
+        "read-bills",
+        "the name stays"
+    );
+    let now = skills::detail(app, "read-bills").unwrap();
+    assert_eq!(
+        (now.item.title.as_str(), now.text.as_str()),
+        ("Read all bills", "Do it.")
+    );
+    // what was read before that is old
+    let error = skills::save(app, Some("read-bills"), &change).unwrap_err().to_string();
+    assert_eq!(error, "The skill was changed since it was read; read it again");
+    let blind = form("a", "", "", None);
+    assert!(skills::save(app, Some("read-bills"), &blind).is_err());
+
+    skills::delete(app, "read-bills").unwrap();
+    assert!(!folder.exists() && skills::detail(app, "read-bills").is_err());
+    let kept: Vec<_> = fs::read_dir(app.home().join("library/kept")).unwrap().collect();
+    let kept = kept[0].as_ref().unwrap().path();
+    assert!(
+        fs::read_to_string(kept.join("SKILL.md")).unwrap().ends_with("Do it."),
+        "there is a copy"
+    );
+}
+
+#[test]
+fn what_else_stands_above_the_text_of_a_skill_is_kept() {
+    let t = start(Vec::new(), json!({}), None);
+    let app = &t.app;
+    let old = "---\nversion: 1.2\nname: >\n  Old\n  name\ndescription: old\nlicense: MIT\nmore:\n  - a\n---\nText.";
+    let file = write(app, &format!("{OWN}/My Skill/SKILL.md"), old);
+    let detail = skills::detail(app, "My Skill").unwrap();
+    assert_eq!(
+        (detail.item.title.as_str(), detail.text.as_str()),
+        ("Old name", "Text.")
+    );
+    skills::save(app, Some("My Skill"), &form("New", "new", "More.", Some(&detail.hash))).unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "---\nname: New\ndescription: new\nversion: 1.2\nlicense: MIT\nmore:\n  - a\n---\n\nMore."
+    );
+    skills::delete(app, "My Skill").unwrap();
+    assert!(!file.exists());
+    // one without any lines above
+    let file = write(app, &format!("{OWN}/bare/SKILL.md"), "--- not closed\nText.");
+    let detail = skills::detail(app, "bare").unwrap();
+    assert_eq!(detail.text, "--- not closed\nText.");
+    skills::save(app, Some("bare"), &form("Bare", "", &detail.text, Some(&detail.hash))).unwrap();
+    assert!(
+        fs::read_to_string(&file)
+            .unwrap()
+            .ends_with("---\n\n--- not closed\nText.")
+    );
+    assert_eq!(skills::detail(app, "bare").unwrap().text, "--- not closed\nText.");
+}
+
+#[test]
+fn a_new_skill_gets_a_name_that_is_free() {
+    let t = start(Vec::new(), json!({}), None);
+    let app = &t.app;
+    let save = |title: &str| skills::save(app, None, &form(title, "", "x", None));
+    assert_eq!(save("Bills").unwrap(), "bills");
+    assert_eq!(save("bills!").unwrap(), "bills-2");
+    let thai = save("อ่านบิล").unwrap();
+    assert!(thai.starts_with("skill-") && thai.len() > 10, "{thai}");
+    assert_eq!(skills::detail(app, &thai).unwrap().item.title, "อ่านบิล");
+    // a skill nearer to the work would hide it
+    write(app, "work/.waja/skills/notes/SKILL.md", "x");
+    paths::set_trust(app, &go(app, "work"), true).unwrap();
+    assert_eq!(save("Notes").unwrap(), "notes-2");
+}
+
+#[test]
+fn what_cannot_be_kept_as_it_is_is_refused_and_nothing_is_written() {
+    let t = start(Vec::new(), json!({}), None);
+    let app = &t.app;
+    let long = "x".repeat(64 * 1024);
+    for (title, says, text, why) in [
+        ("  ", "", "x", "A skill needs a name"),
+        (&"n".repeat(81)[..], "", "x", "The name is longer than 80 characters"),
+        (
+            "n",
+            &"d".repeat(501)[..],
+            "x",
+            "The description is longer than 500 characters",
+        ),
+        ("a --- b", "", "x", "The name cannot be written down as it is"),
+        (">", "", "x", "The name cannot be written down as it is"),
+        (
+            "n",
+            "say \"hi\"",
+            "x",
+            "The description cannot be written down as it is",
+        ),
+        ("a\u{202e}b", "", "x", "The name cannot be written down as it is"),
+        ("n", "", &long[..], "The skill is larger than 64 KB"),
+    ] {
+        let error = skills::save(app, None, &form(title, says, text, None)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            why,
+            "{:?}",
+            title.chars().take(9).collect::<String>()
+        );
+    }
+    assert!(!app.user_home().join(OWN).exists());
+}
+
+#[test]
+fn a_skill_of_a_project_is_not_changed_or_deleted() {
+    let t = start(Vec::new(), json!({}), None);
+    let app = &t.app;
+    let file = write(
+        app,
+        "work/.waja/skills/theirs/SKILL.md",
+        "---\nname: Theirs\n---\nText.",
+    );
+    let linked = write(app, "elsewhere/SKILL.md", "Text.");
+    fs::create_dir_all(app.user_home().join(OWN)).unwrap();
+    symlink(linked.parent().unwrap(), app.user_home().join(OWN).join("linked")).unwrap();
+    paths::set_trust(app, &go(app, "work"), true).unwrap();
+    let detail = skills::detail(app, "theirs").unwrap();
+    assert!(!detail.item.yours && detail.text == "Text.");
+    for name in ["theirs", "linked"] {
+        let hash = skills::detail(app, name).unwrap().hash;
+        for error in [
+            skills::save(app, Some(name), &form("Mine", "", "Mine.", Some(&hash))).unwrap_err(),
+            skills::delete(app, name).unwrap_err(),
+        ] {
+            let error = error.to_string();
+            assert!(
+                error.contains("not one of yours") || error.contains("is a symlink"),
+                "{error}"
+            );
+        }
+    }
+    assert!(file.exists() && linked.exists());
+    for name in ["gone", "../skills/theirs", "", "."] {
+        assert!(matches!(skills::detail(app, name), Err(Error::Lookup(_))), "{name}");
+        assert!(matches!(skills::delete(app, name), Err(Error::Lookup(_))), "{name}");
+    }
+}
+
+#[test]
+fn one_that_was_installed_is_changed_and_deleted_like_the_others() {
+    let t = start(Vec::new(), json!({}), None);
+    let app = &t.app;
+    let checked = run(library::stage(app, "waja:skill/write-tests")).unwrap();
+    let hash = checked.hash;
+    library::add(
+        app,
+        &checked.number,
+        &Add {
+            hash,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let detail = skills::detail(app, "write-tests").unwrap();
+    skills::save(app, Some("write-tests"), &form("Mine", "", "Mine.", Some(&detail.hash))).unwrap();
+    assert!(library::edited(app, "skill/write-tests").unwrap());
+    skills::delete(app, "write-tests").unwrap();
+    assert!(
+        library::records(app).unwrap().is_empty(),
+        "the library knows that it is gone"
+    );
+    let kept: Vec<_> = fs::read_dir(app.home().join("library/kept")).unwrap().collect();
+    assert_eq!(kept.len(), 1);
 }

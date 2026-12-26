@@ -31,6 +31,7 @@ mod fallback;
 mod find;
 mod outside;
 mod routine;
+mod skills;
 mod split_find;
 mod unrestricted;
 

@@ -562,17 +562,20 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     }
     let cwd = folder.unwrap_or_default();
     let own = own::Own::new(app);
-    let steers = tool == "terminal" && !unrestricted && {
-        let from = if cwd.as_os_str().is_empty() {
-            app.cwd()
-        } else {
-            cwd.clone()
-        };
-        let texts = [string(args, "command"), string(args, "input")];
-        texts.iter().any(|text| own.steers(text, &from))
-    };
+    let (mut steers, mut skill) = (false, false);
+    if tool == "terminal" && !unrestricted {
+        let known = !cwd.as_os_str().is_empty();
+        let from = if known { cwd.clone() } else { app.cwd() };
+        let (command, input) = (string(args, "command"), string(args, "input"));
+        steers = [&command, &input].into_iter().any(|text| own.steers(text, &from));
+        skill = steers && known && input.is_empty() && own.runs_skill(&command, &from);
+        steers &= !skill;
+    }
     let check = match &permissions {
-        Some(p) if tool == "terminal" => shell::inspect(p, &app.cwd(), &cwd, &string(args, "command"), steers),
+        Some(p) if tool == "terminal" => {
+            let command = string(args, "command");
+            shell::inspect(p, &app.cwd(), &cwd, &command, steers, skill.then_some(&own))
+        }
         None if steers => shell::Check::Ask(Reason::Critical),
         _ => shell::Check::Normal,
     };

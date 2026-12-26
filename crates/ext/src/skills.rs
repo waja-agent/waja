@@ -2,13 +2,17 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use waja_core::hooks::{Extras, Plugin, Setup};
 use waja_core::{App, config, kernel, paths, plugins};
 use waja_util::Result;
 
 use crate::{agent, agents, library};
+
+mod own;
+
+pub use own::{delete, detail, save};
 
 /// How many characters of a description are kept.
 pub const DESCRIPTION: usize = 500;
@@ -27,6 +31,8 @@ pub struct Skill {
 #[derive(Default)]
 struct State {
     skills: RefCell<BTreeMap<String, Skill>>,
+    /// The only names that the config lets through, if it says so.
+    allowed: RefCell<Option<Vec<String>>>,
 }
 
 pub const PLUGIN: Plugin = Plugin { id: "skills", setup };
@@ -43,11 +49,14 @@ fn setup(setup: &mut Setup) -> Result<()> {
     });
     setup.before(&kernel::RUN, 0, |app, _| {
         let mut found = discover(app);
-        if let Some(allowed) = config::load(app)?.get("allowed_skills") {
-            let names: Vec<String> = serde_json::from_value(allowed.clone())?;
+        let allowed = config::load(app)?.get("allowed_skills").cloned();
+        let allowed: Option<Vec<String>> = allowed.map(serde_json::from_value).transpose()?;
+        if let Some(names) = &allowed {
             found.retain(|key, _| names.contains(key));
         }
-        *app.state::<State>().skills.borrow_mut() = found;
+        let state = app.state::<State>();
+        *state.skills.borrow_mut() = found;
+        *state.allowed.borrow_mut() = allowed;
         Ok(())
     });
     Ok(())
@@ -118,6 +127,11 @@ pub fn frontmatter(text: &str) -> BTreeMap<String, String> {
 pub fn discover(app: &App) -> BTreeMap<String, Skill> {
     // one that was being changed when a program was stopped is there again; else it is looked at as it is
     let _ = library::settle(app);
+    found(app)
+}
+
+/// As [`discover`], for whoever is changing one.
+pub(crate) fn found(app: &App) -> BTreeMap<String, Skill> {
     let mut folders = plugins::folders(app, "skills");
     folders.extend(
         paths::roots(app, None, true)
@@ -127,55 +141,73 @@ pub fn discover(app: &App) -> BTreeMap<String, Skill> {
     );
     let mut found = BTreeMap::new();
     for folder in folders {
-        let mut children: Vec<PathBuf> = std::fs::read_dir(&folder)
-            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
-            .unwrap_or_default();
-        children.sort();
-        for child in children {
-            let path = child.join("SKILL.md");
-            let Some(name) = child.file_name().map(|name| name.to_string_lossy().into_owned()) else {
-                continue;
-            };
-            if !path.is_file() {
-                continue;
-            }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue; // not text: left out
-            };
-            let meta = frontmatter(&text);
-            let title = meta
-                .get("name")
-                .filter(|name| !name.is_empty())
-                .unwrap_or(&name)
-                .clone();
-            let description = meta
-                .get("description")
-                .map(|description| description.chars().take(DESCRIPTION).collect())
-                .unwrap_or_default();
-            found.insert(
-                name,
-                Skill {
-                    path,
-                    title,
-                    description,
-                    extras: Extras::new(),
-                },
-            );
-        }
+        within(&folder, &mut found);
     }
     found
 }
 
-/// The skills by folder name that this chat may use; empty until a run starts.
+/// Adds the skills in a folder, each in place of one that has its name.
+fn within(folder: &Path, found: &mut BTreeMap<String, Skill>) {
+    let mut children: Vec<PathBuf> = std::fs::read_dir(folder)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    children.sort();
+    for child in children {
+        let path = child.join("SKILL.md");
+        let Some(name) = child.file_name().map(|name| name.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue; // not text: left out
+        };
+        let meta = frontmatter(&text);
+        let title = meta
+            .get("name")
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&name)
+            .clone();
+        let description = meta
+            .get("description")
+            .map(|description| description.chars().take(DESCRIPTION).collect())
+            .unwrap_or_default();
+        found.insert(
+            name,
+            Skill {
+                path,
+                title,
+                description,
+                extras: Extras::new(),
+            },
+        );
+    }
+}
+
+/// The skills that only the agent of this chat has. Nobody has given them to those that it calls.
+fn of_agent(app: &App) -> BTreeMap<String, Skill> {
+    let mut found = BTreeMap::new();
+    if let Some(folder) = agents::own_skills(app) {
+        within(&folder, &mut found);
+    }
+    if let Some(allowed) = &*app.state::<State>().allowed.borrow() {
+        found.retain(|key, _| allowed.contains(key));
+    }
+    found
+}
+
+/// The skills by folder name that this chat may use; empty until a run starts, but for those of its agent.
 pub fn skills(app: &App) -> BTreeMap<String, Skill> {
     let mut found = app.state::<State>().skills.borrow().clone();
     agents::keep_skills(app, &mut found);
+    found.extend(of_agent(app));
     found
 }
 
 /// Whether there is a skill of this name, whether or not the agent of the chat may use it.
 pub(crate) fn exists(app: &App, name: &str) -> bool {
-    app.state::<State>().skills.borrow().contains_key(name)
+    app.state::<State>().skills.borrow().contains_key(name) || of_agent(app).contains_key(name)
 }
 
 /// The skills as text for the system prompt, one per line: path of the `SKILL.md`, title,

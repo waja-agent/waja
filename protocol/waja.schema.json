@@ -191,7 +191,8 @@
         "source": { "$ref": "#/$defs/source" },
         "installed": { "type": "boolean" },
         "edited": { "type": "boolean", "description": "Whether its files are not those that were installed." },
-        "newer": { "type": "string", "description": "The version or commit that its source has now." } }
+        "newer": { "type": "string", "description": "The version or commit that its source has now. Nothing in the package may have changed by it." },
+        "failed": { "type": "string", "description": "Why its source could not be asked for a newer one." } }
     },
     "skill_item": {
       "type": "object", "required": ["name", "title", "description"],

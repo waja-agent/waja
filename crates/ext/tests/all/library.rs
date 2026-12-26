@@ -16,7 +16,7 @@ use waja_core::testing::{World, run};
 use waja_ext::library::check::{File, Refused, check};
 use waja_ext::library::source::{Asked, asked, split};
 use waja_ext::library::{self, Move};
-use waja_protocol::{Add, Checked, Files, How, Kind, Source};
+use waja_protocol::{Add, Checked, Files, How, Kind, LibraryItem, Source};
 use waja_util::{Result, TempDir};
 
 use crate::support::{T, again, start};
@@ -1108,4 +1108,286 @@ fn a_run_settles_what_was_left() {
     t = again(t, &table, &[], vec![]);
     waja_ext::skills::discover(&t.app);
     assert_eq!(state(&t), before);
+}
+
+// ---- what there is, and what is new ----
+
+#[test]
+fn every_skill_of_waja_passes_its_own_check() {
+    let t = home();
+    let listed = library::listed(&t.app).unwrap();
+    let ids: Vec<_> = listed.iter().map(|item| item.id.as_str()).collect();
+    let skills = [
+        "skill/meeting-tasks",
+        "skill/project-plan",
+        "skill/summarize-documents",
+        "skill/compare-sources",
+        "skill/find-root-cause",
+        "skill/write-tests",
+    ];
+    assert_eq!(ids, skills);
+    for item in &listed {
+        assert!(!item.installed && !item.edited && item.newer.is_none(), "{}", item.id);
+        assert!(["general", "code"].contains(&item.group.as_str()), "{}", item.id);
+        let english = item.english.as_ref().unwrap();
+        for text in [&item.title, &item.says, &english.title, &english.says, &item.version] {
+            assert!(!text.is_empty(), "{}", item.id);
+        }
+        assert_eq!(item.source, Source::Waja { id: item.id.clone() });
+        let checked = run(library::stage(&t.app, &format!("waja:{}", item.id))).unwrap();
+        assert_eq!(
+            format!("skill/{}", checked.name),
+            item.id,
+            "it is installed under its own name"
+        );
+        assert_eq!(
+            (checked.title, checked.version),
+            (english.title.clone(), item.version.clone())
+        );
+        assert!(
+            checked.says.contains("Use "),
+            "it says when it is for: {}",
+            checked.says
+        );
+        let files: Vec<_> = checked.files.iter().map(|file| &*file.path).collect();
+        assert_eq!(files, ["SKILL.md"]);
+        assert!(
+            checked.files[0].size <= 6 * 1024 && !checked.files[0].runs,
+            "{}",
+            item.id
+        );
+    }
+    // nothing lies there that the list does not name
+    let named = |path: &str| {
+        skills
+            .iter()
+            .any(|id| path == format!("{}/SKILL.md", id.replacen('/', "s/", 1)))
+    };
+    let lies = waja_core::assets::LIBRARY.iter().map(|(path, _)| *path);
+    assert!(lies.filter(|path| *path != "index.json").all(named));
+}
+
+#[test]
+fn the_library_is_listed_without_the_net() {
+    let t = home();
+    let repository = Repository::new(&[plain("SKILL.md", SKILL.replace("PDF Tools", "Far"))]);
+    let far = from(&t, &repository, "main/pack").unwrap();
+    library::add(&t.app, &far.number, &yes(&far)).unwrap();
+    drop(repository);
+    adds(&t, "from", &ONE);
+    let ours = run(library::stage(&t.app, "waja:skill/write-tests")).unwrap();
+    library::add(&t.app, &ours.number, &yes(&ours)).unwrap();
+    fs::write(skill(&t, "pdf-tools/SKILL.md"), "---\nname: Mine\n---\n").unwrap();
+
+    let listed = library::listed(&t.app).unwrap();
+    assert_eq!(listed.len(), 8);
+    let one = |id: &str| listed.iter().find(|item| item.id == id).unwrap();
+    let tests = one("skill/write-tests");
+    assert!(tests.installed && !tests.edited && tests.newer.is_none());
+    assert_eq!((tests.title.as_str(), tests.group.as_str()), ("เขียนเทสต์", "code"));
+    assert!(!one("skill/meeting-tasks").installed);
+    let far = one("skill/far");
+    assert!(far.installed && !far.edited && far.newer.is_none() && far.failed.is_none());
+    assert_eq!(
+        (far.name.as_str(), far.title.as_str(), far.says.as_str()),
+        ("far", "Far", "Read a PDF.")
+    );
+    assert_eq!((far.group.as_str(), far.version.len()), ("yours", 7));
+    let mine = one("skill/pdf-tools");
+    assert!(mine.edited && mine.english.is_none());
+    assert_eq!((mine.title.as_str(), mine.says.as_str()), ("Mine", ""), "as it is now");
+    // one that is gone is told by its name
+    fs::remove_dir_all(skill(&t, "pdf-tools")).unwrap();
+    let listed = library::listed(&t.app).unwrap();
+    let mine = listed.iter().find(|item| item.id == "skill/pdf-tools").unwrap();
+    assert!(mine.edited && mine.title == "pdf-tools");
+}
+
+/// Changes the note of what is installed, as an earlier Waja would have written it.
+fn rewrite(t: &T, id: &str, change: impl FnOnce(&mut serde_json::Value)) {
+    let file = t.app.home().join("library.json");
+    let mut value: serde_json::Value = serde_json::from_str(&read(&file)).unwrap();
+    change(&mut value["items"][id]);
+    fs::write(file, value.to_string()).unwrap();
+}
+
+#[test]
+fn a_skill_of_waja_that_is_older_is_told_and_renewed() {
+    let t = home();
+    let id = "skill/write-tests";
+    let ours = run(library::stage(&t.app, "waja:skill/write-tests")).unwrap();
+    library::add(&t.app, &ours.number, &yes(&ours)).unwrap();
+    let old = "---\nname: Write tests\nversion: 0\n---\nOld.\n";
+    fs::write(skill(&t, "write-tests/SKILL.md"), old).unwrap();
+    rewrite(&t, id, |item| {
+        item["files"]["SKILL.md"] = waja_util::hash::sha256_hex(old.as_bytes()).into();
+        item["version"] = "0".into();
+    });
+    let one = |t: &T| -> LibraryItem {
+        let listed = library::listed(&t.app).unwrap().into_iter();
+        listed.into_iter().find(|item| item.id == id).unwrap()
+    };
+    let item = one(&t);
+    assert_eq!((item.version.as_str(), item.newer.as_deref()), ("0", Some("1")));
+    assert!(!item.edited);
+    assert_eq!(run(library::news(&t.app, "file")).unwrap(), [item]);
+    // the user stays with the old one
+    fs::write(skill(&t, "write-tests/SKILL.md"), "mine").unwrap();
+    let checked = run(library::again(&t.app, id, "file")).unwrap();
+    let keep = Some(true);
+    library::add(&t.app, &checked.number, &Add { keep, ..yes(&checked) }).unwrap();
+    assert!(one(&t).newer.is_none() && one(&t).edited);
+    assert!(run(library::news(&t.app, "file")).unwrap().is_empty());
+    // and takes the new one after all
+    let checked = run(library::again(&t.app, id, "file")).unwrap();
+    assert_eq!(checked.replaces.as_deref(), Some(id));
+    let keep = Some(false);
+    library::add(&t.app, &checked.number, &Add { keep, ..yes(&checked) }).unwrap();
+    assert_eq!((one(&t).version.as_str(), one(&t).edited), ("1", false));
+}
+
+#[test]
+fn news_of_one_source_that_fails_does_not_hide_the_others() {
+    let t = home();
+    let named = |name: &str| [plain("SKILL.md", SKILL.replace("PDF Tools", name))];
+    let add = |repository: &Repository, rest: &str| {
+        let checked = from(&t, repository, rest).unwrap();
+        library::add(&t.app, &checked.number, &yes(&checked)).unwrap()
+    };
+    let (gone, moves, stays) = ("Gone", "Moves", "Stays");
+    let [gone, moves, stays] = [gone, moves, stays].map(|name| Repository::new(&named(name)));
+    let pinned = Repository::new(&named("Pinned"));
+    let commit = pinned.git(&["rev-parse", "refs/heads/main"], b"");
+    add(&gone, "main/pack");
+    add(&moves, "main/pack");
+    add(&stays, "main/pack");
+    add(&pinned, &format!("{commit}/pack"));
+    assert!(run(library::news(&t.app, "file")).unwrap().is_empty());
+
+    drop(gone);
+    let mut more = named("Moves").to_vec();
+    more.push(plain("notes.md", "new"));
+    let newest = moves.commit("main", &more);
+    pinned.commit("main", &more);
+    let news = run(library::news(&t.app, "file")).unwrap();
+    let ids: Vec<_> = news.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["skill/gone", "skill/moves"]);
+    assert!(news[0].newer.is_none() && !news[0].failed.as_ref().unwrap().is_empty());
+    assert_eq!((news[1].newer.as_deref(), &news[1].failed), (Some(&newest[..7]), &None));
+
+    let checked = run(library::again(&t.app, "skill/moves", "file")).unwrap();
+    assert_eq!(checked.replaces.as_deref(), Some("skill/moves"));
+    assert_eq!(checked.changes.len(), 1);
+    // the version that the user did not want is no news
+    fs::write(skill(&t, "moves/SKILL.md"), "mine").unwrap();
+    let checked = run(library::again(&t.app, "skill/moves", "file")).unwrap();
+    let keep = Some(true);
+    library::add(&t.app, &checked.number, &Add { keep, ..yes(&checked) }).unwrap();
+    let news = run(library::news(&t.app, "file")).unwrap();
+    assert_eq!(news.len(), 1, "{news:?}");
+    // a branch that is gone is a reason as well
+    stays.git(&["update-ref", "-d", "refs/heads/main"], b"");
+    let news = run(library::news(&t.app, "file")).unwrap();
+    assert!(news[1].failed.as_ref().unwrap().contains("no branch"), "{news:?}");
+    assert!(held(&t).len() <= 8, "what was only looked at is not held");
+}
+
+#[test]
+fn a_package_is_looked_at_again_only_where_it_came_from() {
+    let t = home();
+    let id = adds(&t, "from", &ONE);
+    source(&t, "from", &TWO);
+    let checked = run(library::again(&t.app, &id, "https")).unwrap();
+    assert_eq!(checked.replaces.as_ref(), Some(&id));
+    assert_eq!(checked.changes.len(), 2);
+    for unknown in ["skill/other", "skill/../x", "pdf"] {
+        let error = run(library::again(&t.app, unknown, "https")).unwrap_err();
+        assert!(matches!(error, waja_util::Error::Lookup(_)), "{unknown}: {error}");
+    }
+    // a source that no user could have given
+    for url in [
+        "https://example.com/a/b",
+        "https://name:word@github.com/a/b",
+        "file:///tmp/a",
+        "--upload-pack=x",
+    ] {
+        rewrite(&t, &id, |item| {
+            item["source"] = json!({"from":"git","url":url,"branch":"main","folder":"x","commit":"a".repeat(40)});
+        });
+        let error = run(library::again(&t.app, &id, "https")).unwrap_err().to_string();
+        assert!(error.starts_with("Give a link such as"), "{url}: {error}");
+        let news = run(library::news(&t.app, "https")).unwrap();
+        assert!(
+            news[0].failed.as_ref().unwrap().starts_with("Give a link such as"),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn a_new_skill_is_given_to_the_agents_that_were_chosen() {
+    let t = home();
+    crate::support::agent(&t, "few", json!({"v":1,"name":"a","skills":["one"],"files":"read"}));
+    crate::support::agent(&t, "none", json!({"v":1,"name":"b","skills":[]}));
+    crate::support::agent(&t, "all", json!({"v":1,"name":"c"}));
+    let skills = |id: &str| waja_ext::agents::files::load(&t.app, id).unwrap().settings.skills;
+    let listed = |names: &[&str]| Some(names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+    let checked = holds(&t, &source(&t, "from", &ONE));
+    let given = |agents: &[&str]| Add {
+        agents: agents.iter().map(|id| id.to_string()).collect(),
+        ..yes(&checked)
+    };
+    // one that is not there: nothing is done
+    let error = library::add(&t.app, &checked.number, &given(&["few", "gone"])).unwrap_err();
+    assert!(matches!(error, waja_util::Error::Lookup(_)), "{error}");
+    assert!(!skill(&t, "pdf-tools").exists());
+    assert_eq!(skills("few"), listed(&["one"]));
+
+    let id = library::add(&t.app, &checked.number, &given(&["few", "all", "reviewer"])).unwrap();
+    assert_eq!(id, "skill/pdf-tools");
+    assert_eq!(skills("few"), listed(&["one", "pdf-tools"]));
+    assert_eq!(skills("none"), listed(&[]), "it was not chosen");
+    assert_eq!(skills("all"), None, "it has every skill");
+    assert_eq!(skills("reviewer"), None);
+    assert!(
+        !t.app.home().join("agents/reviewer").exists(),
+        "and is not written for that"
+    );
+    let few = waja_ext::agents::files::load(&t.app, "few").unwrap().settings;
+    assert_eq!(
+        (few.files, few.name.as_str()),
+        (Files::Read, "a"),
+        "nothing else of it changes"
+    );
+    // twice is once
+    let checked = holds(&t, &t.app.user_home().join("from"));
+    let agents = vec!["few".to_string()];
+    library::add(
+        &t.app,
+        &checked.number,
+        &Add {
+            agents,
+            ..yes(&checked)
+        },
+    )
+    .unwrap();
+    assert_eq!(skills("few"), listed(&["one", "pdf-tools"]));
+}
+
+/// The skills of the user are not all in the folder of the packages. One of the same name would speak in place of
+/// theirs, also to an agent that was given only that name.
+#[test]
+fn a_package_does_not_hide_a_skill_that_the_user_has_elsewhere() {
+    let t = home();
+    let theirs = t.app.user_home().join(".agents/skills/pdf-tools");
+    fs::create_dir_all(&theirs).unwrap();
+    fs::write(theirs.join("SKILL.md"), "Theirs.").unwrap();
+    assert_eq!(adds(&t, "from", &ONE), "skill/pdf-tools-2");
+    let found = waja_ext::skills::discover(&t.app);
+    assert_eq!(found["pdf-tools"].path, theirs.join("SKILL.md"));
+    assert!(found.contains_key("pdf-tools-2"));
+    // the same once more is still the same, and an update stays in its place
+    let checked = holds(&t, &t.app.user_home().join("from"));
+    assert_eq!(checked.same.as_deref(), Some("skill/pdf-tools-2"));
+    assert_eq!(adds(&t, "from", &TWO), "skill/pdf-tools-2");
 }

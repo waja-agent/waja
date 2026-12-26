@@ -22,8 +22,8 @@ use waja_core::{App, commands, config, kernel, paths};
 use waja_ext::tools::{self, Tool, ToolResult};
 use waja_ext::{chat, llm, session};
 use waja_protocol::{
-    FolderItem, FromWaja, Item, KeyState, Level, Query, StepState, ToWaja, decode_from, decode_query, encode_query,
-    encode_to,
+    Checked, FolderItem, FromWaja, Item, KeyState, Level, LibraryItem, Query, SkillDetail, StepState, ToWaja,
+    decode_from, decode_query, encode_query, encode_to,
 };
 use waja_util::time::local_time;
 use waja_util::{FileLock, Result};
@@ -4020,6 +4020,171 @@ fn apps_are_listed_set_and_taken_out_with_commands() {
         (&["app", "refresh", "box"], "", "not connected"),
         (&["query", "app"], "", "needs the id"),
         (&["query", "apps", "all"], "", "takes nothing more"),
+    ] {
+        let lines = [input];
+        let said = give(&world, argv, if input.is_empty() { &[] } else { &lines });
+        assert!(said.error().contains(why), "{argv:?}: {}", said.error());
+        assert!(!said.err.contains("secret"), "{}", said.err);
+    }
+}
+
+// ---- packages and skills ----
+
+fn library(said: &Said) -> Vec<LibraryItem> {
+    match said.answer() {
+        Query::Library(items) => items,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn checked(said: &Said) -> Checked {
+    match said.answer() {
+        Query::Checked(checked) => *checked,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn skill(said: &Said) -> SkillDetail {
+    match said.answer() {
+        Query::Skill(detail) => *detail,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A folder with a skill that has a script.
+fn package(world: &World, name: &str) -> PathBuf {
+    let folder = world.boot().user_home.join(name);
+    fs::create_dir_all(folder.join("scripts")).unwrap();
+    fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: Bills\ndescription: Read bills.\n---\nRead.",
+    )
+    .unwrap();
+    fs::write(folder.join("scripts/read.py"), "print(1)\n").unwrap();
+    folder
+}
+
+#[test]
+fn what_the_user_wrote_comes_on_the_input() {
+    let world = World::new();
+    let folder = package(&world, "my skills/for bills");
+    let source = json!({"source": folder}).to_string();
+    let said = give(&world, &["library", "check"], &[&source]);
+    answered(&said);
+    let found = checked(&said);
+    assert_eq!((found.name.as_str(), found.files.len()), ("bills", 2));
+    assert!(found.files[1].runs);
+    assert_eq!(
+        library(&query(&world, "library"))
+            .iter()
+            .filter(|item| item.installed)
+            .count(),
+        0
+    );
+
+    let few = home(&world).join("agents/few");
+    fs::create_dir_all(&few).unwrap();
+    fs::write(few.join("agent.json"), r#"{"v":1,"name":"Few","skills":[]}"#).unwrap();
+    let add = json!({"hash": found.hash, "agents": ["few"]}).to_string();
+    let said = give(&world, &["library", "add", &found.number], &[&add]);
+    answered(&said);
+    let added = library(&said);
+    assert_eq!(added.len(), 1);
+    assert_eq!((added[0].id.as_str(), added[0].installed), ("skill/bills", true));
+    let Query::Agent(agent) = query(&world, "agent few").answer() else {
+        panic!("no agent")
+    };
+    assert_eq!(agent.item.settings.skills, Some(vec!["bills".to_string()]));
+
+    let now = skill(&query(&world, "skill bills"));
+    assert_eq!((now.text.as_str(), now.item.yours), ("Read.", true));
+    let form = json!({"title": "Bills", "says": "Mine.", "text": "Read all.", "hash": now.hash}).to_string();
+    let said = give(&world, &["skill", "save", "bills"], &[&form]);
+    answered(&said);
+    assert_eq!(skill(&said), skill(&query(&world, "skill bills")));
+    let again = checked(&give(&world, &["library", "check"], &[r#"{"id":"skill/bills"}"#]));
+    assert!(again.edited && again.replaces.as_deref() == Some("skill/bills"));
+    assert_eq!(library(&give(&world, &["library", "news"], &[])), []);
+
+    assert_eq!(
+        give(&world, &["library", "remove", "skill/bills"], &[]).answer(),
+        Query::Ok {}
+    );
+    assert!(query(&world, "skill bills").error().contains("Unknown skill: bills"));
+}
+
+#[test]
+fn a_skill_is_written_and_deleted_with_commands() {
+    let world = World::new();
+    let form = json!({"title": "อ่าน บิล", "says": "เมื่อมีบิล", "text": "อ่าน\nแล้วสรุป"}).to_string();
+    let made = skill(&give(&world, &["skill", "save"], &[&form]));
+    assert_eq!(
+        (made.item.title.as_str(), made.text.as_str()),
+        ("อ่าน บิล", "อ่าน\nแล้วสรุป")
+    );
+    let Query::Skills(all) = query(&world, "skills").answer() else {
+        panic!("no skills")
+    };
+    assert_eq!(all, std::slice::from_ref(&made.item));
+    // a folder that the user named by hand
+    let folder = home(&world).join("config/.waja/skills");
+    fs::rename(folder.join(&made.item.name), folder.join("My Bills")).unwrap();
+    assert_eq!(skill(&query(&world, "skill My Bills")).text, made.text);
+    assert_eq!(
+        give(&world, &["skill", "delete", "My Bills"], &[]).answer(),
+        Query::Ok {}
+    );
+    let Query::Skills(all) = query(&world, "skills").answer() else {
+        panic!("no skills")
+    };
+    assert!(all.is_empty());
+}
+
+#[test]
+fn a_wrong_command_for_packages_and_skills_says_what_it_is() {
+    let world = World::new();
+    for (argv, input, why) in [
+        (&["library"][..], "", "It is library check"),
+        (
+            &["library", "check", "https://sk-secret@github.com/a/b"],
+            "",
+            "It is library check",
+        ),
+        (&["library", "check"], "{}", "To check a package give"),
+        (
+            &["library", "check"],
+            r#"{"source":["sk-secret"]}"#,
+            "To check a package give",
+        ),
+        (
+            &["library", "check"],
+            r#"{"source":"https://sk-secret@github.com/a/b"}"#,
+            "Give a link such as",
+        ),
+        (
+            &["library", "check"],
+            r#"{"source":"/not/there"}"#,
+            "There is no folder /not/there",
+        ),
+        (
+            &["library", "check"],
+            r#"{"id":"skill/none"}"#,
+            "Unknown package: skill/none",
+        ),
+        (&["library", "add", "0123456789abcdef"], r#"{"hash":"a"}"#, "too old"),
+        (&["library", "add", "../../x"], r#"{"hash":"a"}"#, "too old"),
+        (&["library", "add", "0123456789abcdef"], "{}", "library add"),
+        (&["library", "remove", "skill/none"], "", "Unknown package"),
+        (&["skill"], "", "It is skill save"),
+        (&["skill", "delete"], "", "It is skill save"),
+        (&["skill", "delete", "none"], "", "Unknown skill: none"),
+        (
+            &["skill", "save"],
+            r#"{"title":"","says":"","text":""}"#,
+            "A skill needs a name",
+        ),
+        (&["query", "skill"], "", "needs the name"),
+        (&["query", "library", "all"], "", "takes nothing more"),
     ] {
         let lines = [input];
         let said = give(&world, argv, if input.is_empty() { &[] } else { &lines });

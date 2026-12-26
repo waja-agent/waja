@@ -12,6 +12,7 @@ pub mod notes;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
@@ -336,6 +337,14 @@ pub(crate) fn keep_skills(app: &App, found: &mut BTreeMap<String, Skill>) {
         }),
         Err(_) => found.clear(),
     }
+}
+
+/// The folder with the skills that only the agent of this chat has. A link in its place is not followed.
+pub(crate) fn own_skills(app: &App) -> Option<PathBuf> {
+    let agent = current(app).ok()??;
+    let folder = files::folder(app, &agent.id).ok()?.join("skills");
+    let linked = [folder.parent()?, &folder].into_iter().any(Path::is_symlink);
+    (!linked).then_some(folder)
 }
 
 /// Whether this chat may use an app at all: its agent names it, and so does each of those who called it.

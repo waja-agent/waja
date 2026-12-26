@@ -212,8 +212,17 @@ fn dynamic(name: &str, args: &[Word]) -> bool {
 
 /// What the text of a command says to the policy. `steers` tells that it, or what is typed beside it, works
 /// on what is Waja's own, see [`own::Own::steers`]: the user decides about that alone, unless a rule denies it.
-pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str, steers: bool) -> Check {
-    match operations(p, root, cwd, command) {
+/// `skill` is given for a command that works on a skill, see [`own::Own::runs_skill`]: what it names of the home
+/// lies outside the project and is nothing more than that.
+pub(super) fn inspect(
+    p: &Permissions,
+    root: &Path,
+    cwd: &Path,
+    command: &str,
+    steers: bool,
+    skill: Option<&own::Own>,
+) -> Check {
+    match operations(p, root, cwd, command, skill) {
         Check::Deny => Check::Deny,
         Check::Require(_) if steers => Check::Require(Reason::Critical),
         _ if steers => Check::Ask(Reason::Critical),
@@ -221,7 +230,15 @@ pub(super) fn inspect(p: &Permissions, root: &Path, cwd: &Path, command: &str, s
     }
 }
 
-fn operations(p: &Permissions, root: &Path, cwd: &Path, command: &str) -> Check {
+fn operations(p: &Permissions, root: &Path, cwd: &Path, command: &str, skill: Option<&own::Own>) -> Check {
+    let path_check = |roots: &[PathBuf], cwd: &Path, arg: &str| {
+        let ours = skill.is_some_and(|own| own.reached(cwd, Path::new(arg)));
+        if ours {
+            Some(Reason::External)
+        } else {
+            path_check(roots, cwd, arg)
+        }
+    };
     if command.is_empty() {
         return Check::Normal;
     }

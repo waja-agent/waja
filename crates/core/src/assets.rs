@@ -143,7 +143,33 @@ pub const FILES: &[(&str, &str)] = &[
 
 /// What can be added to Waja, relative to `assets/library`. It is read from the program and never installed:
 /// which tools of an app only read must not be up to a file that a model could change.
-pub const LIBRARY: &[(&str, &str)] = &[("index.json", include_str!("../../../assets/library/index.json"))];
+pub const LIBRARY: &[(&str, &str)] = &[
+    ("index.json", include_str!("../../../assets/library/index.json")),
+    (
+        "skills/compare-sources/SKILL.md",
+        include_str!("../../../assets/library/skills/compare-sources/SKILL.md"),
+    ),
+    (
+        "skills/find-root-cause/SKILL.md",
+        include_str!("../../../assets/library/skills/find-root-cause/SKILL.md"),
+    ),
+    (
+        "skills/meeting-tasks/SKILL.md",
+        include_str!("../../../assets/library/skills/meeting-tasks/SKILL.md"),
+    ),
+    (
+        "skills/project-plan/SKILL.md",
+        include_str!("../../../assets/library/skills/project-plan/SKILL.md"),
+    ),
+    (
+        "skills/summarize-documents/SKILL.md",
+        include_str!("../../../assets/library/skills/summarize-documents/SKILL.md"),
+    ),
+    (
+        "skills/write-tests/SKILL.md",
+        include_str!("../../../assets/library/skills/write-tests/SKILL.md"),
+    ),
+];
 
 /// Makes the installation folder if it is missing and returns it. Nothing is written when it
 /// exists. The files go to a hidden folder beside it first, so a reader never sees half of them.

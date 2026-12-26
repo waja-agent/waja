@@ -1,8 +1,8 @@
 //! The commands a front end runs as short processes, beside the long ones that each hold a chat.
 //! Each prints one line of JSON, a [`waja_protocol::Query`], and asks nothing. `query` prints what
 //! the front end shows. It only reads: it makes no chat, writes no file and holds no chat. `chat`,
-//! `agent`, `app` and `key` change one thing and answer `ok` (`agent save` the agent, `app` the app) once it
-//! is on disk; `app connect` prints the page to visit before that when the user has to sign in. An
+//! `agent`, `app`, `library`, `skill` and `key` change one thing and answer `ok` (`agent save` the agent, `app` the
+//! app, `library add` the package, `skill save` the skill) once it is on disk; `app connect` prints the page to visit before that when the user has to sign in. An
 //! error changed nothing, but for the one that says that a chat is deleted and that something of its
 //! folder could not be removed, and one of `agent delete` once the schedules are gone.
 
@@ -28,13 +28,14 @@ mod agents;
 mod apps;
 mod draft;
 mod follow_up;
+mod library;
 mod schedules;
 mod steer;
 mod title;
 
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
-const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | schedules | apps | app <id> | draft-agent";
+const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | skill <name> | schedules | apps | app <id> | library | draft-agent";
 const CHAT_USAGE: &str =
     "It is chat rename <id> [name], chat move <id>, chat release <id>, chat schedule <id>, or chat delete <id>";
 const KEY_USAGE: &str = "It is key set <provider>, with the key on piped input";
@@ -50,7 +51,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "query",
-            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | schedules | apps | app <id> | draft-agent",
+            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | skill <name> | schedules | apps | app <id> | library | draft-agent",
             run: query_command,
             aliases: &[],
             options: &[
@@ -63,9 +64,14 @@ fn setup(setup: &mut Setup) -> Result<()> {
                 ("agents", "The agents"),
                 ("agent", "Everything about one agent: agent <id>"),
                 ("skills", "The skills an agent can be given"),
+                ("skill", "Everything about one skill: skill <name>"),
                 ("schedules", "What the chats send by themselves"),
                 ("apps", "The apps that can be used, and those that can be connected"),
                 ("app", "Everything about one app: app <id>"),
+                (
+                    "library",
+                    "The packages that come with Waja, and those that are installed",
+                ),
                 (
                     "draft-agent",
                     "Draft the instructions of an agent from its name and job, on piped input",
@@ -136,6 +142,37 @@ fn setup(setup: &mut Setup) -> Result<()> {
     commands::register(
         setup,
         Command {
+            name: "library",
+            description: "Add and remove packages: library check reads {\"source\":…}, a link to a folder on GitHub or a folder here, or {\"id\":…} on piped input, library news, library add <number> reads {\"hash\":…}, library remove <id>",
+            run: library::command,
+            aliases: &[],
+            options: &[
+                ("check", "Read a package and hold it for an hour, without installing it"),
+                ("news", "Ask where the installed packages came from for newer ones"),
+                ("add", "Install a package that is held, as it was shown"),
+                (
+                    "remove",
+                    "Remove an installed package; what was changed in it is kept beside",
+                ),
+            ],
+        },
+    );
+    commands::register(
+        setup,
+        Command {
+            name: "skill",
+            description: "Change a skill of your own: skill save [<name>], which reads {\"title\":…,\"says\":…,\"text\":…} on piped input, or skill delete <name>",
+            run: library::skill,
+            aliases: &[],
+            options: &[
+                ("save", "Save a form as a new skill, or as the skill <name>"),
+                ("delete", "Delete a skill; a copy is kept beside"),
+            ],
+        },
+    );
+    commands::register(
+        setup,
+        Command {
             name: "key",
             description: "Keep the key of a provider, read from piped input: key set <provider>",
             run: key_command,
@@ -161,6 +198,12 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["agents"] => Query::Agents(agents::all(app)),
             ["agent", id] => Query::Agent(Box::new(agents::detail(app, id)?)),
             ["skills"] => Query::Skills(agents::skills(app)),
+            // the name of a folder that the user made may have spaces
+            ["skill", _, ..] => {
+                let (_, name) = commands::word(args.trim());
+                Query::Skill(Box::new(waja_ext::skills::detail(app, name.trim())?))
+            }
+            ["library"] => Query::Library(waja_ext::library::listed(app)?),
             ["schedules"] => Query::Schedules(schedules::all(app)),
             ["apps"] => Query::Apps(waja_ext::apps::all(app)?),
             ["app", id] => Query::App(Box::new(waja_ext::apps::detail(app, id)?)),
@@ -183,9 +226,10 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["chat"] => return Err(wrong("query chat needs the id of a chat")),
             ["agent"] => return Err(wrong("query agent needs the id of an agent")),
             ["app"] => return Err(wrong("query app needs the id of an app")),
+            ["skill"] => return Err(wrong("query skill needs the name of a skill")),
             [
                 question @ ("chats" | "models" | "providers" | "setup" | "folder" | "agents" | "skills" | "schedules"
-                | "apps"),
+                | "apps" | "library"),
                 ..,
             ] => {
                 return Err(wrong(&format!("query {question} takes nothing more")));

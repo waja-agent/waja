@@ -563,5 +563,79 @@
         "query-docs"
       ]
     }
+  ],
+  "skills": [
+    {
+      "id": "meeting-tasks",
+      "title": {
+        "th": "สรุปงานจากประชุม",
+        "en": "Meeting tasks"
+      },
+      "says": {
+        "th": "ดึงข้อตกลง งาน ผู้รับผิดชอบ และกำหนดส่งจากบันทึกประชุม",
+        "en": "Take the decisions, tasks, owners and dates out of meeting notes"
+      },
+      "group": "general"
+    },
+    {
+      "id": "project-plan",
+      "title": {
+        "th": "วางแผนโปรเจกต์",
+        "en": "Project plan"
+      },
+      "says": {
+        "th": "แบ่งเป้าหมายเป็นขั้นตอน ลำดับ ความเสี่ยง และสิ่งที่ต้องทำก่อน",
+        "en": "Turn a goal into steps, an order, risks and a first action"
+      },
+      "group": "general"
+    },
+    {
+      "id": "summarize-documents",
+      "title": {
+        "th": "สรุปเอกสาร",
+        "en": "Summarize documents"
+      },
+      "says": {
+        "th": "สรุปเอกสารยาวให้ตัดสินใจได้โดยไม่ต้องอ่านทั้งหมด",
+        "en": "Sum up long documents so that you can decide without reading them"
+      },
+      "group": "general"
+    },
+    {
+      "id": "compare-sources",
+      "title": {
+        "th": "ค้นคว้าและเทียบแหล่งข้อมูล",
+        "en": "Compare sources"
+      },
+      "says": {
+        "th": "ค้นหลายแหล่ง เทียบสิ่งที่ต่างกัน และบอกว่าแน่ใจแค่ไหน",
+        "en": "Look in several sources, compare them and say how sure the answer is"
+      },
+      "group": "general"
+    },
+    {
+      "id": "find-root-cause",
+      "title": {
+        "th": "หาต้นเหตุของปัญหา",
+        "en": "Find root cause"
+      },
+      "says": {
+        "th": "หาให้เจอว่าโปรแกรมพังเพราะอะไรก่อนลงมือแก้",
+        "en": "Find out why a program fails before anything is changed"
+      },
+      "group": "code"
+    },
+    {
+      "id": "write-tests",
+      "title": {
+        "th": "เขียนเทสต์",
+        "en": "Write tests"
+      },
+      "says": {
+        "th": "เขียนเทสต์ที่ล้มเมื่อโปรแกรมทำงานผิดจริง",
+        "en": "Write tests that fail once the behaviour is broken"
+      },
+      "group": "code"
+    }
   ]
 }

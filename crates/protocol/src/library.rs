@@ -97,8 +97,10 @@ pub struct LibraryItem {
     pub source: Source,
     pub installed: bool,
     pub edited: bool,
-    /// The version or the commit that its source has now.
+    /// The version or the commit that its source has now. Nothing in the package may have changed by it.
     pub newer: Option<String>,
+    /// Why its source could not be asked for a newer one.
+    pub failed: Option<String>,
 }
 
 /// What `library add` reads.
@@ -263,6 +265,7 @@ impl LibraryItem {
             installed: flag(kind, o, "installed")?,
             edited: flag(kind, o, "edited")?,
             newer: some_text(kind, o, "newer")?,
+            failed: some_text(kind, o, "failed")?,
         })
     }
 
@@ -282,8 +285,10 @@ impl LibraryItem {
         if let Some(english) = &self.english {
             body["english"] = english.value();
         }
-        if let Some(newer) = &self.newer {
-            body["newer"] = newer.as_str().into();
+        for (name, text) in [("newer", &self.newer), ("failed", &self.failed)] {
+            if let Some(text) = text {
+                body[name] = text.as_str().into();
+            }
         }
         body
     }

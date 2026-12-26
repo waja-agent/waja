@@ -2,10 +2,13 @@
 //! of Waja, looked through, and shown. Nothing of it is run, and nothing of it is installed by that.
 
 pub mod check;
+mod list;
 pub mod source;
 mod store;
 
+pub use list::{again, listed, news};
 pub use store::{Move, Record, add, edited, records, remove, settle};
+pub(crate) use store::{free_skill, keep_beside, unchanged};
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -15,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use waja_core::{App, assets, paths};
+use waja_core::{App, paths};
 use waja_protocol::{Checked, FoundFile, Source};
 use waja_util::fs::{create_private_dir, write_atomic};
 use waja_util::id::random_hex;
@@ -47,19 +50,9 @@ pub async fn stage(app: &App, text: &str) -> Result<Checked> {
             Held::new(app)?.shows(app, Source::Folder { path }, &files)
         }
         Asked::Waja(id) => {
-            let folder = format!("library/{}/", id.replacen('/', "s/", 1));
-            let files = assets::FILES.iter().filter_map(|(path, text)| {
-                Some(File {
-                    path: path.strip_prefix(&folder)?.into(),
-                    runs: false,
-                    bytes: text.as_bytes().to_vec(),
-                })
-            });
-            let files: Vec<File> = files.collect();
-            if files.is_empty() {
-                return Err(Error::Lookup(format!("Unknown package: {id}")));
-            }
-            Held::new(app)?.shows(app, Source::Waja { id }, &files)
+            let ours = list::ours().iter().find(|ours| ours.id == id);
+            let ours = ours.ok_or_else(|| Error::Lookup(format!("Unknown package: {id}")))?;
+            Held::new(app)?.shows(app, Source::Waja { id }, &ours.files)
         }
     }
 }
@@ -113,12 +106,14 @@ async fn place(remote: &Remote, rest: &str) -> Result<(Option<String>, String, S
         return Ok((Some(branch), folder, commit));
     }
     let (first, folder) = rest.split_once('/').unwrap_or((rest, ""));
-    if matches!(first.len(), 40 | 64) && first.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if list::is_commit(first) {
         return Ok((Some(first.into()), folder.into(), first.into()));
     }
-    Err(Error::Runtime(format!(
-        "The repository has no branch and no tag for this link: {rest}"
-    )))
+    Err(no_name(rest))
+}
+
+fn no_name(rest: &str) -> Error {
+    Error::Runtime(format!("The repository has no branch and no tag for this link: {rest}"))
 }
 
 /// Every file below a folder. A link is refused and not followed. The repository that the user keeps of a folder
@@ -166,6 +161,11 @@ fn walk(root: &Path, history: bool) -> Result<Vec<File>> {
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
+}
+
+/// The names of the files below a folder.
+pub(crate) fn names_in(root: &Path) -> Result<Vec<String>> {
+    Ok(walk(root, false)?.into_iter().map(|file| file.path).collect())
 }
 
 /// Writes the files into a new folder. A name that the disk takes for one that is there already is refused, however

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use waja_core::{App, paths};
-use waja_protocol::{Add, Change, How, Kind, Source};
+use waja_protocol::{Add, AgentSave, Change, How, Kind, Source};
 use waja_util::fs::{read_optional, set_private, write_atomic};
 use waja_util::hash::sha256_hex;
 use waja_util::id::random_hex;
@@ -18,6 +18,8 @@ use waja_util::{Error, Result};
 
 use super::check::{self, File, check};
 use super::{Note, called, note, stages, walk};
+use crate::agents::files;
+use crate::skills;
 use crate::tools::store::private;
 
 const FILE: &str = "library.json";
@@ -117,7 +119,7 @@ fn write_note(app: &App, name: &str, value: &Value) -> Result<()> {
 // ---- where a package is, and what is there now ----
 
 /// The kind and the name in an id. The name is that of one folder.
-fn parts(id: &str) -> Result<(Kind, &str)> {
+pub(super) fn parts(id: &str) -> Result<(Kind, &str)> {
     let unknown = || Error::Lookup(format!("Unknown package: {id}"));
     let (kind, name) = id.split_once('/').ok_or_else(unknown)?;
     let kind = match kind {
@@ -132,11 +134,11 @@ fn parts(id: &str) -> Result<(Kind, &str)> {
     Ok((kind, name))
 }
 
-fn id_of(kind: Kind, name: &str) -> String {
+pub(super) fn id_of(kind: Kind, name: &str) -> String {
     format!("{}/{name}", kind.code())
 }
 
-fn place_of(app: &App, id: &str) -> Result<PathBuf> {
+pub(super) fn place_of(app: &App, id: &str) -> Result<PathBuf> {
     let (kind, name) = parts(id)?;
     Ok(match kind {
         Kind::Skill => paths::personal(app, None).join("skills").join(name),
@@ -154,22 +156,22 @@ fn there(path: &Path) -> Result<Option<Metadata>> {
     }
 }
 
-fn sums(files: &[File]) -> BTreeMap<String, String> {
+pub(super) fn sums(files: &[File]) -> BTreeMap<String, String> {
     let sum = |file: &File| (file.path.clone(), sha256_hex(&file.bytes));
     files.iter().map(sum).collect()
 }
 
 /// What is in the place of a package now.
-struct Now {
+pub(super) struct Now {
     /// `None` when it holds what no package can hold, such as a link.
-    files: Option<Vec<File>>,
+    pub files: Option<Vec<File>>,
     /// Tells one state of it from another.
     hash: String,
 }
 
 impl Now {
     /// `None` when nothing is there.
-    fn of(place: &Path) -> Result<Option<Now>> {
+    pub fn of(place: &Path) -> Result<Option<Now>> {
         if there(place)?.is_none() {
             return Ok(None);
         }
@@ -185,7 +187,7 @@ impl Now {
         }))
     }
 
-    fn holds(&self, sums_then: &BTreeMap<String, String>) -> bool {
+    pub fn holds(&self, sums_then: &BTreeMap<String, String>) -> bool {
         self.files.as_ref().is_some_and(|files| sums(files) == *sums_then)
     }
 }
@@ -198,6 +200,17 @@ pub fn edited(app: &App, id: &str) -> Result<bool> {
         .ok_or_else(|| Error::Lookup(format!("Unknown package: {id}")))?;
     let now = Now::of(&place_of(app, id)?)?;
     Ok(!now.is_some_and(|now| now.holds(&record.files)))
+}
+
+/// The installed skill that a file is of, by its id, and the name of the file there. `None` unless every file of the
+/// skill is as it was installed, as one can load another; also when nobody can tell. `path` has no links in it.
+pub(crate) fn unchanged(app: &App, path: &Path) -> Option<(String, String)> {
+    let skills = paths::personal(app, None).join("skills").canonicalize().ok()?;
+    let (name, file) = path.strip_prefix(skills).ok()?.to_str()?.split_once('/')?;
+    let id = id_of(Kind::Skill, name);
+    let record = records(app).ok()?.remove(&id)?;
+    let now = Now::of(&place_of(app, &id).ok()?).ok()??;
+    (record.files.contains_key(file) && now.holds(&record.files)).then(|| (id, file.into()))
 }
 
 // ---- a package beside what is installed ----
@@ -229,9 +242,10 @@ pub(super) fn against(app: &App, kind: Kind, name: &str, source: &Source, files:
         .find(|(id, record)| of_kind(id) && is_same_source(&record.source, source));
     let hash = check::hash(files);
     let Some((id, record)) = replaced else {
+        let elsewhere = elsewhere(app, kind);
         let same = names(kind, name).find_map(|id| match Now::of(&place_of(app, &id).ok()?) {
             Ok(Some(now)) => (now.hash == hash).then_some(Some(id)),
-            Ok(None) => Some(None), // the first that is free
+            Ok(None) => (!elsewhere.contains(&id)).then_some(None), // the first that is free
             Err(_) => None,
         });
         return Ok(Against {
@@ -357,7 +371,9 @@ impl Move {
             return Ok(still(id, old));
         }
         let goes = against.was.is_some();
-        let kept = (goes && against.edited).then(|| to_keep(app, &id)).transpose()?;
+        let kept = (goes && against.edited)
+            .then(|| to_keep(app, parts(&id)?.1))
+            .transpose()?;
         record.skipped = None;
         Ok(Move {
             comes: true,
@@ -380,7 +396,7 @@ impl Move {
             number: random_hex(8),
             comes: false,
             goes: now.is_some(),
-            kept: edited.then(|| to_keep(app, id)).transpose()?,
+            kept: edited.then(|| to_keep(app, parts(id)?.1)).transpose()?,
             record: None,
         })
     }
@@ -510,7 +526,7 @@ impl Move {
             // somebody else has taken the place
             let folder = app.home().join("library/kept");
             private(&folder)?;
-            fs::rename(self.old(app), folder.join(to_keep(app, &self.id)?))?;
+            fs::rename(self.old(app), folder.join(to_keep(app, parts(&self.id)?.1)?))?;
         }
         Ok(fs::remove_file(app.home().join(CHANGE))?)
     }
@@ -524,19 +540,45 @@ pub(super) fn marked(record: &Record) -> String {
     }
 }
 
+/// The ids of the skills that the user has in another place, such as `~/.agents` or a plugin. A package of the same
+/// name would speak in their place, or they in its.
+fn elsewhere(app: &App, kind: Kind) -> BTreeSet<String> {
+    match kind {
+        Kind::Skill => skills::found(app).keys().map(|name| id_of(kind, name)).collect(),
+        Kind::Agent => BTreeSet::new(),
+    }
+}
+
 /// The first id of this name that nothing has.
 fn free(app: &App, kind: Kind, name: &str) -> Result<String> {
+    let elsewhere = elsewhere(app, kind);
     for id in names(kind, name) {
-        if there(&place_of(app, &id)?)?.is_none() {
+        if there(&place_of(app, &id)?)?.is_none() && !elsewhere.contains(&id) {
             return Ok(id);
         }
     }
     Err(wrong(format!("There are too many packages called {name}")))
 }
 
+/// The folder for a new skill of this title. The caller has the lock of the home.
+pub(crate) fn free_skill(app: &App, title: &str) -> Result<PathBuf> {
+    let name = Some(check::slug(title)).filter(|name| !name.is_empty());
+    let name = name.unwrap_or_else(|| format!("skill-{}", random_hex(3)));
+    place_of(app, &free(app, Kind::Skill, &name)?)
+}
+
+/// Moves a skill that the library knows nothing of out of the way, to a copy that is kept. The caller has the lock.
+pub(crate) fn keep_beside(app: &App, place: &Path) -> Result<()> {
+    let name = check::slug(&place.file_name().unwrap_or_default().to_string_lossy());
+    let name = if name.is_empty() { "skill" } else { &name };
+    let folder = app.home().join("library/kept");
+    private(&app.home().join("library"))?;
+    private(&folder)?;
+    Ok(fs::rename(place, folder.join(to_keep(app, name)?))?)
+}
+
 /// A name in `library/kept` that nothing has: that of the package, and the day.
-fn to_keep(app: &App, id: &str) -> Result<String> {
-    let (_, name) = parts(id)?;
+fn to_keep(app: &App, name: &str) -> Result<String> {
     let day = local_time(app.now());
     let first = format!("{name}-{:04}-{:02}-{:02}", day.year, day.month, day.day);
     let more = (2..).map(|n| format!("{first}-{n}"));
@@ -545,14 +587,40 @@ fn to_keep(app: &App, id: &str) -> Result<String> {
     all.find(is_free).ok_or_else(|| wrong("no name is free"))
 }
 
-/// Installs a package that is held, or puts it in place of the one from the same source. Gives its id.
+/// Installs a package that is held, or puts it in place of the one from the same source. Gives its id. The agents
+/// that were chosen get a skill once it is there.
 pub fn add(app: &App, number: &str, add: &Add) -> Result<String> {
-    let _lock = paths::locked(app)?;
-    settled(app)?;
-    let change = Move::adds(app, number, add)?;
-    carry_out(app, &change)?;
+    for id in &add.agents {
+        files::load(app, id)?;
+    }
+    let change = {
+        let _lock = paths::locked(app)?;
+        settled(app)?;
+        let change = Move::adds(app, number, add)?;
+        carry_out(app, &change)?;
+        change
+    };
     let _ = fs::remove_dir_all(stages(app).join(number));
+    if let (Kind::Skill, name) = parts(&change.id)? {
+        add.agents.iter().try_for_each(|id| gives(app, id, name))?;
+    }
     Ok(change.id)
+}
+
+/// Lets an agent use a skill. One that has every skill, or this one, stays as it is.
+fn gives(app: &App, id: &str, skill: &str) -> Result<()> {
+    let agent = files::load(app, id)?;
+    let mut settings = agent.settings;
+    match &mut settings.skills {
+        Some(skills) if !skills.iter().any(|name| name == skill) => skills.push(skill.into()),
+        _ => return Ok(()),
+    }
+    let save = AgentSave {
+        settings,
+        instructions: agent.instructions,
+        hash: Some(agent.hash),
+    };
+    files::save(app, Some(id), &save).map(|_| ())
 }
 
 /// Removes a package. What the user has changed in it is kept beside.

@@ -50,7 +50,7 @@ fn assets_name_no_other_product() {
 fn a_change_of_the_assets_raises_the_version() {
     const PINNED: (&str, &str) = (
         "0.2.5",
-        "e23189f5c7643a2fa3575a7a4fc8420d0784dda8f0eae1c40faacfa8e6c5ddbc",
+        "047d079f9988da6f2c0272faf429237e0d1d48df32cc27a5f0a66be9c7963257",
     );
     let mut all = Vec::new();
     for (path, text) in FILES.iter().chain(LIBRARY) {

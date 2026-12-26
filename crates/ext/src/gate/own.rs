@@ -14,8 +14,8 @@ use std::sync::LazyLock;
 use regex_lite::{Captures, Regex};
 use waja_core::App;
 
-use super::{AHEAD, PAIR, QUOTES, regex, shell, splits};
-use crate::tools;
+use super::{AHEAD, PAIR, QUOTES, Word, commands, known_read, regex, shell, splits};
+use crate::{library, tools};
 
 /// Whether a command of Waja only reads, by the words behind its name. All others count as a change, as
 /// `waja resume <id> schedule` sets work for another chat too.
@@ -69,6 +69,18 @@ fn changes(command: &str) -> bool {
         value = word.starts_with('-') || word.ends_with(['<', '>']);
     }
     false
+}
+
+/// What runs the script that is named right behind it.
+const RUNNERS: [&str; 7] = ["python3", "node", "bash", "sh", "zsh", "ruby", "perl"];
+
+/// Whether the shell gives a word on as it stands. A pattern may do for names in this folder, and below it.
+fn settled(word: &Word) -> bool {
+    let bare = word.bare();
+    let pattern = bare.contains(['*', '?', '[']);
+    let leads_out = word.text.starts_with(['/', '~']) || word.text.contains("..");
+    let literal_home = word.quoted == 0 && word.text.starts_with('~');
+    !word.text.contains(['$', '`']) && !bare.contains(['{', '}']) && !(pattern && leads_out) && !literal_home
 }
 
 /// A variable of the shell: `$NAME`, `${NAME}`, and `${NAME:-word}` with its sisters. Whatever else stands
@@ -137,6 +149,59 @@ impl<'a> Own<'a> {
     /// Whether a command that begins in `cwd` changes Waja, or works on what lies in its home.
     pub fn steers(&self, text: &str, cwd: &Path) -> bool {
         !text.is_empty() && (runs(text) || self.named(text, cwd))
+    }
+
+    /// Whether a text is one plain command that runs a script of an installed skill, or only reads files of such
+    /// skills, and comes upon nothing else of Waja. The skills must be as they were installed. Such a command is
+    /// judged like any other; that allows nothing by itself.
+    pub fn runs_skill(&self, text: &str, cwd: &Path) -> bool {
+        let at_home = real(cwd, TURNS).is_none_or(|cwd| self.holds(&cwd));
+        if at_home || text.len() > LONG || runs(text) {
+            return false;
+        }
+        let all = commands(text.trim()).unwrap_or_default();
+        let [command] = all.as_slice() else {
+            return false;
+        };
+        let words = &command.words;
+        command.end.is_empty() && words.iter().all(settled) && (self.is_script(words, cwd) || self.is_read(words, cwd))
+    }
+
+    /// The unchanged skill that a word names a file of, and the name of the file there.
+    fn of_skill(&self, word: &Word, cwd: &Path) -> Option<(String, String)> {
+        let path = real(&self.place(cwd, &word.text)?, TURNS)?;
+        library::unchanged(self.app, &path)
+    }
+
+    fn is_script(&self, words: &[Word], cwd: &Path) -> bool {
+        let runner = words.first().is_some_and(|word| RUNNERS.contains(&word.text.as_str()));
+        let Some((script, others)) = words.get(usize::from(runner)..).and_then(<[_]>::split_first) else {
+            return false;
+        };
+        let Some((skill, _)) = self.of_skill(script, cwd) else {
+            return false;
+        };
+        // a script may come upon the files beside it anyway
+        let same = |word: &Word| self.of_skill(word, cwd).is_some_and(|(of, _)| of == skill);
+        others.iter().all(|word| !self.named(&word.text, cwd) || same(word))
+    }
+
+    /// A known read, once the files of skills go by their names in the skill: a folder that is hidden makes it none.
+    fn is_read(&self, words: &[Word], cwd: &Path) -> bool {
+        let plain = |word: &Word| {
+            let text = if self.named(&word.text, cwd) {
+                self.of_skill(word, cwd)?.1
+            } else {
+                word.text.clone()
+            };
+            Some(Word {
+                quoted: word.quoted.min(text.len()),
+                text,
+                single_quoted: word.single_quoted,
+            })
+        };
+        let words: Option<Vec<Word>> = words.iter().map(plain).collect();
+        words.is_some_and(|words| known_read(&words))
     }
 
     /// Whether a text names what lies in the home, wherever in it and by whatever way there. It is no parser:

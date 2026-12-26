@@ -695,6 +695,66 @@ fn an_agent_sees_only_its_skills_in_the_prompt_and_in_the_tool() {
 }
 
 #[test]
+fn a_skill_of_an_agent_is_its_own() {
+    let t = home();
+    let app = &t.app;
+    for name in ["one", "two"] {
+        write(
+            app,
+            &format!(".waja/config/.waja/skills/{name}/SKILL.md"),
+            "Of everybody.",
+        );
+    }
+    agent(&t, "mine", json!({"v":1,"name":"a","skills":["two","own"]}));
+    agent(&t, "other", json!({"v":1,"name":"b"}));
+    agent(&t, "few", json!({"v":1,"name":"c","skills":["one"]}));
+    for name in ["two", "own", "more"] {
+        let text = format!("---\nname: My {name}\n---\nOf the agent.");
+        write(app, &format!(".waja/agents/mine/skills/{name}/SKILL.md"), &text);
+    }
+    run(kernel::run(app, vec!["help".into()])).unwrap();
+    let seen = || -> Vec<(String, String)> {
+        let all = skills::skills(app).into_iter();
+        all.map(|(name, skill)| (name, skill.title)).collect()
+    };
+    let named = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+        all.iter()
+            .map(|(name, title)| (name.to_string(), title.to_string()))
+            .collect()
+    };
+    let own = named(&[("more", "My more"), ("own", "My own"), ("two", "My two")]);
+    let global = named(&[("one", "one"), ("two", "two")]);
+    assert_eq!(seen(), global, "Waja itself");
+
+    agents::bind(app, "mine", &[]).unwrap();
+    assert_eq!(seen(), own, "the one of the agent goes before another of its name");
+    let prompt = section(app, "skills").unwrap();
+    assert!(prompt.contains("agents/mine/skills/own/SKILL.md | My own"), "{prompt}");
+    let said = run(call(app, "skill", json!({"name": "two"})));
+    assert!(said.contains("Of the agent."), "{said}");
+
+    chat::new(app, "").unwrap();
+    agents::bind(app, "other", &ids(&["mine"])).unwrap();
+    assert_eq!(seen(), named(&[("two", "two")]), "one that it calls gets none of them");
+    chat::new(app, "").unwrap();
+    agents::bind(app, "mine", &ids(&["few"])).unwrap();
+    assert_eq!(seen(), own, "it has them whoever calls it");
+}
+
+#[test]
+fn an_agent_is_not_told_that_its_own_skill_is_gone() {
+    let t = start(vec![chat_text("one")], json!({}), None);
+    let app = &t.app;
+    agent(&t, "mine", json!({"v":1,"name":"a","skills":["own","gone"]}));
+    write(app, ".waja/agents/mine/skills/own/SKILL.md", "Mine.");
+    agents::bind(app, "mine", &[]).unwrap();
+    assert_eq!(run(answer(app, "hello")), Outcome::Done);
+    let out = t.world.out.text();
+    assert!(out.contains("The skill gone of this agent"), "{out}");
+    assert!(!out.contains("The skill own"), "{out}");
+}
+
+#[test]
 fn the_instructions_stand_in_the_prompt_and_a_change_is_told_with_the_next_message() {
     let t = start(
         vec![chat_text("one"), chat_text("two"), chat_text("three")],
