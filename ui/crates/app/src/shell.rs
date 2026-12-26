@@ -25,7 +25,7 @@ use commands::{Asked, Calls, Failed, Question};
 use fields::Field;
 use schedules::Scheduled;
 pub use schedules::Whose;
-use waja_protocol::keeper::{Held, KeeperSettings};
+use waja_protocol::keeper::{Held, KeeperSettings, Rights};
 
 /// The first number the app gives. Smaller ones are those of the questions of `waja`: what it
 /// refuses comes back with the number of either.
@@ -92,6 +92,16 @@ impl Settings {
         self.permissions.mode = mode;
         if mode == PermissionMode::Bypass {
             self.allow_all_full_access = self.permissions.can_allow_all_commands();
+        }
+    }
+
+    /// What a chat may do that is opened now.
+    pub fn rights(&self) -> Rights {
+        let mut permissions = self.permissions.clone();
+        self.apply_mode(&mut permissions);
+        Rights {
+            every: self.every,
+            permissions,
         }
     }
 
@@ -1222,7 +1232,7 @@ impl Shell {
             chat.look(way);
         }
         let background = &self.settings.background;
-        let tells = self.tie == Tie::Kept && !updates && !background.told && background.leave != Leave::Stop;
+        let tells = self.tie == Tie::Kept && !updates && !background.told;
         self.asks_quit.get_or_insert(Leaves {
             since: way.now,
             updates,
@@ -1248,7 +1258,7 @@ impl Shell {
             0
         };
         match self.settings.background.leave {
-            Leave::Stop if chosen => self.close_all(way),
+            Leave::Stop if chosen && works => self.close_all(way),
             Leave::Keep if chosen && works => self.leave(way),
             _ if works || schedules > 0 => way.effects.push(Effect::AskQuit {
                 working,

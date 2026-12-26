@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
-use waja_protocol::keeper::Ceiling;
+use waja_protocol::keeper::{Ceiling, Rights};
 use waja_protocol::{LastRound, Missed, PermissionMode, Permissions};
 use waja_util::fs::write_atomic;
 
@@ -38,30 +38,27 @@ impl Kept {
         self.file.get("chats").map_or(&Value::Null, |chats| &chats[chat])
     }
 
-    /// Whether it asks before every call, and what else it may do.
+    /// Whether it asks before every call, and what else it may do: as the app had it last, and no more than the
+    /// user allows by now.
     pub fn used(&self, chat: &str) -> (bool, Permissions) {
-        self.known(chat).unwrap_or_else(|| {
-            let careful = Permissions {
-                mode: PermissionMode::Manual,
-                ..Permissions::default()
-            };
-            (false, careful)
-        })
+        let used = self.known(chat).unwrap_or_else(careful);
+        let rights = match self.now() {
+            Some(now) => used.narrowed(&now),
+            None => used,
+        };
+        (rights.every, rights.permissions)
     }
 
-    /// The mode of that, when an app had the chat. One that asks before every call is told as the one that
+    /// The mode in which the app had the chat last. One that asks before every call is told as the one that
     /// asks before every change, which lets no more happen.
     pub fn mode(&self, chat: &str) -> Option<PermissionMode> {
-        let (every, permissions) = self.known(chat)?;
+        let Rights { every, permissions } = self.known(chat)?;
         let asks = every || permissions.always_ask;
         Some(if asks { PermissionMode::Manual } else { permissions.mode })
     }
 
-    fn known(&self, chat: &str) -> Option<(bool, Permissions)> {
-        let chat = self.chat(chat);
-        let (every, written) = (chat["every"].as_bool()?, &chat["permissions"]);
-        let read = Permissions::read(written);
-        (normal(&read) == *written).then_some((every, read))
+    fn known(&self, chat: &str) -> Option<Rights> {
+        rights(self.chat(chat))
     }
 
     pub fn missed(&self, chat: &str) -> Option<Missed> {
@@ -83,6 +80,31 @@ impl Kept {
 
     pub fn limit(&self, chat: &str) -> Option<Ceiling> {
         Ceiling::of(self.chat(chat)["limit"]["why"].as_str()?)
+    }
+
+    /// The user lets a chat do this by now.
+    pub fn allows(&mut self, now: &Rights) {
+        let written = json!({"every": now.every, "permissions": normal(&now.permissions)});
+        if self.ours && self.file.get("now") != Some(&written) {
+            self.file.insert("v".into(), VERSION.into());
+            self.file.insert("now".into(), written);
+            self.write();
+        }
+    }
+
+    /// Whether a program that was started with these rights lets more happen than the user allows by now.
+    pub fn exceeds(&self, every: bool, permissions: &Permissions) -> bool {
+        let rights = Rights {
+            every,
+            permissions: permissions.clone(),
+        };
+        self.now().is_some_and(|now| rights.exceeds(&now))
+    }
+
+    /// What cannot be read allows the least.
+    fn now(&self) -> Option<Rights> {
+        let written = self.file.get("now")?;
+        Some(rights(written).unwrap_or_else(careful))
     }
 
     /// The app has opened a chat with these rights.
@@ -153,6 +175,25 @@ impl Kept {
                 (Value::from(self.file.clone()).to_string() + "\n").as_bytes(),
             );
         }
+    }
+}
+
+/// The rights in an object. They are read whole or not at all.
+fn rights(written: &Value) -> Option<Rights> {
+    let (every, written) = (written["every"].as_bool()?, &written["permissions"]);
+    let permissions = Permissions::read(written);
+    (normal(&permissions) == *written).then_some(Rights { every, permissions })
+}
+
+/// It asks before every change.
+fn careful() -> Rights {
+    let permissions = Permissions {
+        mode: PermissionMode::Manual,
+        ..Permissions::default()
+    };
+    Rights {
+        every: false,
+        permissions,
     }
 }
 

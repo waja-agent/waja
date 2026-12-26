@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use waja_ai_replay::{chat_text, chat_tool_calls};
 use waja_plugins::keeper::wire::{self, Hello, Key, Session, Side};
 use waja_protocol::keeper::{
-    Ceiling, FromKeeper, Held, KeeperSettings, OpenChat, ToKeeper, decode_from_keeper, decode_to_keeper,
+    Ceiling, FromKeeper, Held, KeeperSettings, OpenChat, Rights, ToKeeper, decode_from_keeper, decode_to_keeper,
     encode_from_keeper, encode_to_keeper,
 };
 use waja_protocol::{FromWaja, PermissionMode, Permissions, Query, ToWaja, Why, decode_query};
@@ -257,6 +257,17 @@ impl Link {
         self.say(&ToKeeper::Open(OpenChat {
             number,
             chat: None,
+            agent: None,
+            cwd: home.machine.root().display().to_string(),
+            every: false,
+            permissions,
+        }));
+    }
+
+    fn open_saved(&mut self, home: &Home, number: u64, chat: &str, permissions: Permissions) {
+        self.say(&ToKeeper::Open(OpenChat {
+            number,
+            chat: Some(chat.into()),
             agent: None,
             cwd: home.machine.root().display().to_string(),
             every: false,
@@ -1216,6 +1227,47 @@ fn an_older_keeper_retires_once_it_has_no_work() {
     link.leave();
 }
 
+/// A chat that waits for an answer may keep an old one there for days.
+#[test]
+fn an_older_keeper_sends_rounds_as_long_as_it_has_to_stay() {
+    let (reply, go) = in_two("one ", "two");
+    let home = Home::new(vec![reply]);
+    let old = json!({"test": {"version": "0.0.1", "idle": SOON}});
+    let mut link = Link::with(&home, KEY, old);
+    link.welcome();
+    link.open(&home, 1, asks());
+    link.message(1, 1, "go");
+    link.hear(1, is_delta);
+    link.leave();
+    let before = home.pid();
+    let mut link = Link::start(&home);
+    link.welcome();
+    sends(&home, "a1", "every 30m", "look", 0);
+    link.say(&ToKeeper::Schedules {});
+    home.until("the round goes out", |home| home.said("a1").len() == 2);
+    assert_eq!(home.pid(), before);
+    go.send(()).unwrap();
+    home.until("the next one is there", |home| {
+        home.socket().exists() && home.keeper("status").1.contains(env!("CARGO_PKG_VERSION"))
+    });
+}
+
+#[test]
+fn an_older_keeper_does_not_stay_for_a_round_that_is_to_come() {
+    let home = Home::new(vec![]);
+    sends(&home, "a1", "every 30m", "look", 25);
+    let mut link = Link::with(&home, KEY, json!({"test": {"version": "0.0.1", "idle": SOON}}));
+    link.welcome();
+    home.until("the keeper has it", Home::is_open);
+    link.leave();
+    let link = Link::start(&home);
+    home.until("the next one is there", |home| {
+        home.socket().exists() && home.keeper("status").1.contains(env!("CARGO_PKG_VERSION"))
+    });
+    home.until("and it has the chat", Home::is_open);
+    link.leave();
+}
+
 #[test]
 fn two_links_at_once_start_one_keeper() {
     let home = Home::new(vec![]);
@@ -1542,6 +1594,121 @@ fn a_chat_that_waits_for_its_round_is_free_for_the_app() {
         "{said:?}"
     );
     assert_eq!(home.schedules(), [], "it comes once");
+}
+
+/// The keeper ends its own program of the chat first. What the user says until then has to wait.
+#[test]
+fn what_is_said_to_a_chat_that_waits_for_its_round_is_not_lost() {
+    let home = Home::new(vec![at_once(chat_text("done").body)]);
+    sends(&home, "soon", "at 09:00", "go", 25);
+    let mut link = Link::start(&home);
+    link.welcome();
+    home.until("the keeper has it", Home::is_open);
+    link.open_saved(&home, 1, "soon", asks());
+    link.message(1, 1, "hello");
+    let said = link.hear(1, is_done);
+    assert!(
+        said.iter()
+            .any(|line| matches!(line, FromWaja::Turn { why: Why::Message, .. })),
+        "{said:?}"
+    );
+    assert_eq!(home.said("soon"), ["user: hello", "model: done"]);
+    link.say(&ToKeeper::Close { number: 1 });
+    assert_eq!(link.next(), Some(FromKeeper::Gone { number: 1, said: None }));
+    // and neither is that the chat is to be closed
+    home.until("the keeper has it again", Home::is_open);
+    link.open_saved(&home, 2, "soon", asks());
+    link.say(&ToKeeper::Close { number: 2 });
+    loop {
+        match link.next() {
+            Some(FromKeeper::Gone { number, said }) => break assert_eq!((number, said), (2, None)),
+            Some(FromKeeper::Chat { .. }) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    link.leave();
+}
+
+/// The same when the user quits right after it, and another app comes with numbers of its own.
+#[test]
+fn what_is_said_just_before_the_app_goes_is_not_lost() {
+    for comes_back in [false, true] {
+        let home = Home::new(vec![at_once(chat_text("done").body)]);
+        sends(&home, "soon", "at 09:00", "go", 25);
+        let mut link = Link::start(&home);
+        link.welcome();
+        home.until("the keeper has it", Home::is_open);
+        link.open_saved(&home, 1, "soon", asks());
+        link.message(1, 1, "hello");
+        link.leave();
+        let other = comes_back.then(|| {
+            let mut link = Link::start(&home);
+            link.open(&home, 1, asks());
+            link
+        });
+        home.until("it has its answer", |home| home.said("soon").len() >= 2);
+        assert_eq!(home.said("soon")[..2], ["user: hello", "model: done"]);
+        drop(other);
+    }
+}
+
+/// The user has chosen a mode that asks, and has said nothing in the chat since.
+#[test]
+fn a_round_may_do_no_more_than_the_user_allows_by_now() {
+    let home = Home::new(vec![runs("echo made > made"), runs("echo made > made")]);
+    let mut link = Link::with(&home, KEY, json!({"test": {"idle": SOON}}));
+    link.welcome();
+    let unasked = Permissions {
+        allow_all_commands: true,
+        ..everything()
+    };
+    let rights = |permissions: &Permissions| {
+        ToKeeper::Rights(Rights {
+            every: false,
+            permissions: permissions.clone(),
+        })
+    };
+    sends(&home, "free", "every 30m", "go", 1000);
+    link.say(&rights(&unasked));
+    link.open_saved(&home, 1, "free", unasked.clone());
+    link.hear(1, is_session);
+    // its program is still there with the rights that it had: the round waits until that is gone
+    link.say(&rights(&asks()));
+    sends(&home, "free", "every 30m", "go", 0);
+    link.say(&ToKeeper::Schedules {});
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(home.keeper("status").1.trim_end(), counts(0, 0));
+    link.say(&ToKeeper::Close { number: 1 });
+    link.leave();
+    home.until("it asks", |home| home.keeper("status").1.trim_end() == counts(1, 1));
+    assert!(!home.machine.root().join("made").exists());
+}
+
+/// A chat that is open for its round when the user chooses is opened anew.
+#[test]
+fn a_chat_that_waits_for_its_round_gets_the_new_rights() {
+    let home = Home::new(vec![runs("echo made > made")]);
+    let mut link = Link::with(&home, KEY, json!({"test": {"idle": SOON}}));
+    link.welcome();
+    let unasked = Permissions {
+        allow_all_commands: true,
+        ..everything()
+    };
+    sends(&home, "free", "every 30m", "go", 1000);
+    link.open_saved(&home, 1, "free", unasked);
+    link.hear(1, is_session);
+    link.say(&ToKeeper::Close { number: 1 });
+    assert_eq!(link.next(), Some(FromKeeper::Gone { number: 1, said: None }));
+    sends(&home, "free", "every 30m", "go", 5);
+    link.say(&ToKeeper::Schedules {});
+    home.until("the keeper has it", Home::is_open);
+    link.say(&ToKeeper::Rights(Rights {
+        every: false,
+        permissions: asks(),
+    }));
+    link.leave();
+    home.until("it asks", |home| home.keeper("status").1.trim_end() == counts(1, 1));
+    assert!(!home.machine.root().join("made").exists());
 }
 
 #[test]

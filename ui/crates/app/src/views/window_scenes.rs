@@ -1012,10 +1012,11 @@ fn tied(s: &mut Screen, tie: Tie) {
     s.shell.on(Event::Tied(Tied { tie, held: vec![] }), 0.0);
 }
 
-/// With a keeper the work can go on.
+/// With a keeper the work can go on. To stop it ends what comes at its time too.
 pub fn quit_working(s: &mut Screen) {
     works(s);
     tied(s, Tie::Kept);
+    sends(s, vec![by_itself("c2", "daily 09:00", "สรุปข่าว", "2026-12-27 09:00")]);
     s.ask_to_quit(2, false, 0);
 }
 
@@ -1120,7 +1121,7 @@ pub fn schedule_wrong(s: &mut Screen) {
     s.schedule_wrong("ส่งรายงานปิดวันให้หัวหน้าสาขา", "25:00");
 }
 
-/// A chat that sends something by itself.
+/// A chat that sends something by itself. One round was passed over.
 pub fn chat_schedule(s: &mut Screen) {
     let mut p = play(s);
     p.turn("ดูว่ามีออเดอร์ค้างเกิน 2 ชั่วโมงไหม");
@@ -1139,6 +1140,11 @@ pub fn chat_schedule(s: &mut Screen) {
             .unwrap_or_default();
     let mut one = by_itself(&id, "every 30m", "ดูว่ามีออเดอร์ค้างเกิน 2 ชั่วโมงไหม", "2026-12-26 14:30");
     one.agent = None;
+    one.missed = Some(Missed {
+        at: 0,
+        why: "terminal".into(),
+        on: Some("2026-12-26 13:30".into()),
+    });
     sends(s, vec![one]);
 }
 

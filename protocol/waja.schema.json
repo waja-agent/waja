@@ -612,6 +612,10 @@
           "description": "Close every chat as when an app quits. A terminal with an owner of its own stays.",
           "type": "object" } } },
         { "required": ["settings"], "properties": { "settings": { "$ref": "#/$defs/keeper_settings" } } },
+        { "required": ["rights"], "properties": { "rights": {
+          "description": "What a chat may do that the app would open now. A round that goes out by itself gets no more than this, and no more than its chat had when the app used it last.",
+          "type": "object", "required": ["every", "permissions"],
+          "properties": { "every": { "type": "boolean" }, "permissions": { "$ref": "#/$defs/permission_settings" } } } } },
         { "required": ["schedules"], "properties": { "schedules": {
           "description": "A schedule was set, taken away, or its chat or agent is gone: look again.",
           "type": "object" } } }

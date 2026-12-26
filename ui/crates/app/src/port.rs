@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use rune::SecretString;
-use waja_protocol::keeper::{Ceiling, Held, KeeperSettings};
+use waja_protocol::keeper::{Ceiling, Held, KeeperSettings, Rights};
 use waja_protocol::{AgentNote, AgentSave, FromWaja, ToWaja};
 
 /// The chat a [`Link`] is opened for.
@@ -247,6 +247,9 @@ pub trait Port: Send + Sync {
 
     /// What the keeper does while no app is there.
     fn keep(&self, _settings: &KeeperSettings) {}
+
+    /// What a chat may do that the app would open now. No round that goes out by itself gets more.
+    fn allows(&self, _now: &Rights) {}
 
     /// Has the keeper begin when the user logs in, or not, or with `None` only asks how it is. The system knows
     /// it, and `told` gets it or why that is not known. The word `approval` says that the user has to allow it

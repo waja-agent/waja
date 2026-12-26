@@ -201,6 +201,15 @@ struct Notes {
     at: Option<Instant>,
 }
 
+/// A chat that the app has opened and that has no program yet, with what the app has said to it since.
+struct Later {
+    /// Whether the app that opened it is gone.
+    alone: bool,
+    open: OpenChat,
+    said: Vec<ToWaja>,
+    closes: bool,
+}
+
 /// A message that a chat has to send, with the folder of the chat.
 struct Plan {
     round: Round,
@@ -229,7 +238,7 @@ struct Host {
     writers: Vec<JoinHandle<()>>,
     chats: BTreeMap<u64, Chat>,
     /// Chats to be opened once the program that has them has ended.
-    later: Vec<(u64, OpenChat)>,
+    later: Vec<Later>,
     last_key: u64,
     last_command: u64,
     /// Since when there is nothing to do.
@@ -365,7 +374,11 @@ impl Host {
             self.writers.retain(|writer| !writer.is_finished());
             self.writers.push(link.writer);
         }
-        self.later.clear();
+        // what was said to a chat is done without the app too
+        self.later.retain(|later| !later.said.is_empty() && !later.closes);
+        for later in &mut self.later {
+            later.alone = true;
+        }
         self.retires = false; // nobody would start the next one
         self.notes = Notes {
             known: self.count().1,
@@ -392,11 +405,15 @@ impl Host {
                         chat.log.sent(&line);
                         chat.program.send(encode_to(&line));
                     }
+                } else if let Some(later) = self.later(number) {
+                    later.said.push(line);
                 }
             }
             ToKeeper::Close { number } => {
                 if let Some(chat) = self.numbered(number) {
                     chat.close();
+                } else if let Some(later) = self.later(number) {
+                    later.closes = true;
                 }
             }
             ToKeeper::Detach {} => self.hang_up(),
@@ -412,6 +429,16 @@ impl Host {
             }
             ToKeeper::Schedules {} => self.look = Instant::now(),
             ToKeeper::Settings(settings) => self.settings = settings,
+            ToKeeper::Rights(now) => {
+                self.kept.allows(&now);
+                // one that waits for its round is opened anew, with what is left of its rights
+                for chat in self.chats.values_mut().filter(|chat| chat.awaits && chat.there()) {
+                    if self.kept.exceeds(chat.open.every, &chat.open.permissions) {
+                        chat.close();
+                    }
+                }
+                self.look = Instant::now();
+            }
             ToKeeper::Hello { .. } | ToKeeper::Proof { .. } | ToKeeper::Unknown(_) => {}
         }
     }
@@ -421,6 +448,12 @@ impl Host {
         self.chats
             .values_mut()
             .find(|chat| chat.number == Some(number) && chat.there())
+    }
+
+    /// The one that is opened with this number once the program that has its chat is gone.
+    fn later(&mut self, number: u64) -> Option<&mut Later> {
+        let mut later = self.later.iter_mut();
+        later.find(|later| !later.alone && later.open.number == number)
     }
 
     fn attach(&mut self, number: u64, key: u64, at: Option<u64>) {
@@ -456,8 +489,12 @@ impl Host {
         }
         let closes = |chat: &Chat| !chat.there() && open.chat.is_some() && chat.open.chat == open.chat;
         if self.chats.values().any(closes) {
-            let link = self.link.as_ref().map_or(0, |link| link.number);
-            return self.later.push((link, open));
+            return self.later.push(Later {
+                alone: false,
+                open,
+                said: Vec::new(),
+                closes: false,
+            });
         }
         let number = open.number;
         let started = match self.numbered(number) {
@@ -529,6 +566,7 @@ impl Host {
     }
 
     fn hear(&mut self, key: u64, line: FromWaja) {
+        let begins = self.begins();
         let Some(chat) = self.chats.get_mut(&key) else { return };
         if let FromWaja::Reply { id, output, code } = &line
             && *id > OWN
@@ -538,7 +576,7 @@ impl Host {
                     chat.doing = Doing::Holds;
                     chat.runs = *code != 0 || something_runs(output);
                     chat.look = Instant::now() + self.times.idle;
-                    let wanted = self.link.is_some() && !self.retires || chat.awaits;
+                    let wanted = self.link.is_some() && !self.retires || chat.awaits && begins;
                     if !chat.runs && !chat.log.busy() && !wanted {
                         chat.close();
                     }
@@ -621,9 +659,33 @@ impl Host {
         if let Some(number) = chat.number {
             self.say(&FromKeeper::Gone { number, said });
         }
-        for (link, open) in std::mem::take(&mut self.later) {
-            if self.is_there(link) {
-                self.open(open); // which may have to wait for another one
+        for later in std::mem::take(&mut self.later) {
+            if later.alone {
+                self.open_alone(later);
+                continue;
+            }
+            let number = later.open.number;
+            self.open(later.open); // which may have to wait for another one
+            for line in later.said {
+                self.obey(ToKeeper::Chat { number, line });
+            }
+            if later.closes {
+                self.obey(ToKeeper::Close { number });
+            }
+        }
+    }
+
+    /// Opens a chat for an app that is gone. The number that it gave means nothing any more: the app that is
+    /// there now may have given it to another chat.
+    fn open_alone(&mut self, later: Later) {
+        if self.start(later.open, true).is_err() {
+            return; // there is nobody to tell
+        }
+        if let Some(chat) = self.chats.get_mut(&self.last_key) {
+            chat.number = None;
+            for line in later.said {
+                chat.log.sent(&line);
+                chat.program.send(encode_to(&line));
             }
         }
     }
@@ -639,6 +701,13 @@ impl Host {
     }
 
     // ---- the rounds ----
+
+    /// Whether rounds go out. One that is to make room for the next keeper leaves them to that, unless it has to
+    /// stay: a chat may wait for its user for days.
+    fn begins(&self) -> bool {
+        let stays = |chat: &Chat| !chat.awaits && (chat.log.busy() || chat.runs);
+        !self.ends && (!self.retires || self.chats.values().any(stays))
+    }
 
     /// Reads what the chats have to send, opens those whose time comes, and tells those whose time has come.
     fn rounds(&mut self, now: Instant) {
@@ -680,9 +749,11 @@ impl Host {
     /// The chats that are open here, and those whose round comes and that something else has open.
     fn states(&self, rounds: &[Round], time: i64) -> Vec<State> {
         let here = self.chats.values().filter_map(|chat| {
+            // no round goes to a program that may do more than the user allows by now: it waits until that is gone
+            let exceeds = self.kept.exceeds(chat.open.every, &chat.open.permissions);
             Some(State {
                 chat: chat.open.chat.clone()?,
-                working: chat.log.busy() || !chat.there(),
+                working: chat.log.busy() || !chat.there() || exceeds,
                 waiting: chat.log.waiting() > 0,
                 begun_by_keeper: chat.round.is_some(),
                 elsewhere: false,
@@ -807,14 +878,13 @@ impl Host {
             link.writer.abort();
             self.hang_up();
         }
-        let begins = !self.ends && !self.retires;
-        if begins && self.look <= now {
+        if self.look <= now && self.begins() {
             self.rounds(now);
         }
         self.measure();
         self.tell_user(now);
         self.stay_awake();
-        let leaves = self.link.is_none() || self.retires;
+        let (leaves, begins) = (self.link.is_none() || self.retires, self.begins());
         for chat in self.chats.values_mut() {
             let awaits = chat.awaits && begins;
             match chat.doing {

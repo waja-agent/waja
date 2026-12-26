@@ -156,3 +156,27 @@ fn a_ceiling_can_be_off() {
     assert_eq!(m.left(&settings(None, None), min(1)), None);
     assert_eq!(m.reached(&settings(None, Some(5)), min(1)), Some(Ceiling::Tokens));
 }
+
+/// Otherwise a command that is left behind in each turn would keep a chat at work for ever.
+#[test]
+fn a_turn_that_a_command_begins_goes_on_with_the_count() {
+    let again = || said(json!({"turn": {"why": "background"}}));
+    let mut m = working_alone();
+    m.heard(&usage(600_000, 0, 0, None), min(40));
+    m.heard(&done(), min(40));
+    m.heard(&again(), min(500));
+    assert_eq!(m.tokens(), 0, "what is told of a turn is its own");
+    assert_eq!(m.reached(&KeeperSettings::default(), min(519)), None);
+    assert_eq!(m.left(&KeeperSettings::default(), min(519)), Some(min(1)));
+    assert_eq!(m.reached(&KeeperSettings::default(), min(520)), Some(Ceiling::Time));
+    m.heard(&usage(400_000, 0, 0, None), min(510));
+    assert_eq!(m.reached(&KeeperSettings::default(), min(510)), Some(Ceiling::Tokens));
+    // one that was stopped at its ceiling is stopped again at once
+    m.heard(&done(), min(521));
+    m.heard(&again(), min(600));
+    assert!(m.reached(&KeeperSettings::default(), min(600)).is_some());
+    // what somebody has asked for begins anew
+    m.heard(&done(), min(601));
+    m.heard(&turn(), min(700));
+    assert_eq!(m.reached(&KeeperSettings::default(), min(759)), None);
+}

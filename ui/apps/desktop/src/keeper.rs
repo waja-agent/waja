@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use waja_app::language::Language;
 use waja_app::port::{Call, Done, Incoming, Link, Open, Port, Secret, Sink, Tie, Tied};
 use waja_protocol::ToWaja;
-use waja_protocol::keeper::{FromKeeper, KeeperSettings, OpenChat, ToKeeper, decode_from_keeper, encode_to_keeper};
+use waja_protocol::keeper::{
+    FromKeeper, KeeperSettings, OpenChat, Rights, ToKeeper, decode_from_keeper, encode_to_keeper,
+};
 
 use crate::native::{Denied, Key, Native};
 use crate::process::{Closing, GRACE, Lines, MOST, Processes, Program, not_started, spawn, write};
@@ -58,6 +60,8 @@ struct Shared {
 
 struct Now {
     settings: KeeperSettings,
+    /// What a chat may do that the app would open now, once that is known.
+    rights: Option<Rights>,
     tell: Option<Tell>,
     stands: Stands,
     /// The way to the thread that writes to the link.
@@ -121,6 +125,7 @@ impl Keeper {
             answered: AtomicBool::new(false),
             now: Mutex::new(Now {
                 settings,
+                rights: None,
                 tell: None,
                 stands: Stands::Begins,
                 lines: None,
@@ -224,6 +229,14 @@ impl Port for Keeper {
         let mut now = self.0.now();
         now.settings = settings.clone();
         now.say(&ToKeeper::Settings(settings.clone()));
+    }
+
+    fn allows(&self, rights: &Rights) {
+        let mut now = self.0.now();
+        if now.rights.as_ref() != Some(rights) {
+            now.rights = Some(rights.clone());
+            now.say(&ToKeeper::Rights(rights.clone()));
+        }
     }
 
     fn login(&self, on: Option<bool>, told: Box<dyn FnOnce(Result<bool, String>) + Send>) {
@@ -655,6 +668,9 @@ impl Now {
         self.stands = Stands::Kept;
         // the link told it only to a keeper that it has started
         self.say(&ToKeeper::Settings(self.settings.clone()));
+        if let Some(rights) = &self.rights {
+            self.say(&ToKeeper::Rights(rights.clone()));
+        }
         for (number, way) in std::mem::take(&mut self.chats) {
             let way = match way {
                 Way::Waits {

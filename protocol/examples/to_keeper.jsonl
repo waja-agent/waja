@@ -12,6 +12,7 @@
 {"close":{"number":4}}
 {"settings":{"minutes":60,"tokens":1000000,"awake":true}}
 {"settings":{"awake":false}}
+{"rights":{"every":false,"permissions":{"defaultMode":"default","permissions":{"allow":["cargo test"]}}}}
 {"schedules":{}}
 {"detach":{}}
 {"end":{}}

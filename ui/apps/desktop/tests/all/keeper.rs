@@ -14,8 +14,8 @@ use waja_app::port::{Call, Incoming, Open, Port, Tie, Tied};
 use waja_desktop::keeper::{Keeper, note};
 use waja_desktop::native::{Denied, Native};
 use waja_desktop::process::Processes;
-use waja_protocol::ToWaja;
-use waja_protocol::keeper::KeeperSettings;
+use waja_protocol::keeper::{KeeperSettings, Rights, ToKeeper, decode_to_keeper};
+use waja_protocol::{PermissionMode, ToWaja};
 
 use crate::{Folder, LIMIT, ear, pairs, until};
 
@@ -268,6 +268,36 @@ fn a_keeper_that_is_there_is_told_how_it_is_set() {
     until("it is told", || !stage.lines("said").is_empty());
     let told: Value = serde_json::from_str(&stage.lines("said")[0]).unwrap();
     assert_eq!(told, json!({"settings": {"minutes": 5, "awake": false}}));
+}
+
+#[test]
+fn a_keeper_that_is_there_is_told_what_a_chat_may_do() {
+    let stage = Stage::new(
+        &System::with_key(KEY),
+        &format!("sleep 0.3; echo '{WELCOME}'; {LISTENS}"),
+        NONE,
+    );
+    let rights = |mode| Rights {
+        every: false,
+        permissions: waja_protocol::Permissions {
+            mode,
+            ..Default::default()
+        },
+    };
+    until("the link has begun", || !stage.lines("boot").is_empty());
+    stage.keeper().allows(&rights(PermissionMode::Bypass));
+    stage.keeper().allows(&rights(PermissionMode::Auto));
+    assert_eq!(stage.tie(), Tie::Kept);
+    until("it is told", || !stage.said().is_empty());
+    stage.keeper().allows(&rights(PermissionMode::Manual));
+    until("it is told again", || stage.said().len() == 2);
+    let told: Vec<ToKeeper> = stage
+        .said()
+        .iter()
+        .map(|line| decode_to_keeper(line).unwrap())
+        .collect();
+    let wanted = [PermissionMode::Auto, PermissionMode::Manual].map(|mode| ToKeeper::Rights(rights(mode)));
+    assert_eq!(told, wanted);
 }
 
 /// What [`a_child_of_the_app_has_only_its_three_files`] looks at, in a process where nothing else goes on:

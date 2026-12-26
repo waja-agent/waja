@@ -3,6 +3,7 @@
 
 use rune::Key;
 use waja_app::chat::{Item, Slot, Trouble};
+use waja_app::language::Language;
 use waja_app::port::{Call, NewSchedule, ScheduleOrder, Tie, Tied};
 use waja_app::shell::{Action, Effect, Event, Whose};
 use waja_app::words;
@@ -252,6 +253,23 @@ fn a_round_has_the_mode_that_the_chat_had_last() {
     d.tied(vec![]);
     d.rested("a1");
     assert_eq!(d.shell.round_mode("a1"), Some(PermissionMode::Auto));
+    // and no round does more than the user allows by now, whether its program is there or not
+    d.act(Action::SetPermission(PermissionMode::Manual));
+    assert_eq!(d.shell.round_mode("a1"), Some(PermissionMode::Manual));
+    let mut d = started(
+        vec![with(Some("bypassPermissions")), item("a2", "Two", FOLDER, false)],
+        &[],
+    );
+    d.tied(vec![]);
+    assert_eq!(d.shell.round_mode("a1"), Some(PermissionMode::Auto));
+    d.act(Action::SetPermission(PermissionMode::DontAsk));
+    assert_eq!(d.shell.round_mode("a1"), Some(PermissionMode::DontAsk));
+    assert_eq!(
+        d.shell.round_mode("a2"),
+        Some(PermissionMode::DontAsk),
+        "nobody had it, and it does not ask"
+    );
+    assert_eq!(d.shell.new_round_mode(), Some(PermissionMode::DontAsk));
     // without a keeper the app begins it, as it would now
     let mut d = started(vec![with(Some("plan"))], &[]);
     d.on(Event::NoKeeper);
@@ -417,6 +435,11 @@ fn tells(w: &mut Window, plans: &[ScheduleItem]) {
     w.settle();
 }
 
+/// A chat has something to send.
+pub fn has_one(w: &mut Window) {
+    tells(w, &[plan("a1", AGAIN, "look")]);
+}
+
 /// The page of Ann, for whom these messages are sent.
 fn page(chats: Vec<ChatItem>, plans: &[ScheduleItem]) -> Window {
     let mut w = Window::new(WIDE, chats);
@@ -456,7 +479,7 @@ fn a_schedule_is_set_from_the_page_of_an_agent() {
     assert!(w.says_it("งานตามเวลา"));
     w.button("ตั้งงานตามเวลา");
     assert!(w.has("dialog", "ตั้งงานตามเวลา"));
-    assert!(w.says_it("ถามก่อนแก้ จนกว่าคุณเปิดแชทแล้วเลือกโหมดอื่น"), "{:?}", w.texts());
+    assert!(w.says_it("ถามก่อนแก้ จนกว่าคุณส่งข้อความในแชทนั้นด้วยโหมดอื่น"), "{:?}", w.texts());
     w.fills(TEXT, "Sum up the sales");
     w.fills(CLOCK, "7:05");
     w.did();
@@ -667,9 +690,51 @@ fn without_a_keeper_the_form_says_when_it_is_done() {
     const ONLY: &str = "ทำเฉพาะตอนเปิด Waja";
     let (mut w, _) = form_of_a_chat();
     assert!(!w.says_it(ONLY), "a keeper may come");
+    assert!(w.says_it("ใช้โหมดล่าสุดของแชทนี้: Auto"), "{:?}", w.texts());
     w.on(Event::NoKeeper);
     w.settle();
     assert!(w.says_it(ONLY));
+    // nobody keeps the mode of the chat then, and the form does not say so
+    assert!(w.says_it("ใช้โหมดของ Waja ตอนถึงรอบ ตอนนี้: Auto"), "{:?}", w.texts());
+    w.act(Action::SetPermission(PermissionMode::Manual));
+    w.settle();
+    assert!(!w.says_it("ใช้โหมดล่าสุดของแชทนี้: Auto") && w.says_it("ใช้โหมดของ Waja ตอนถึงรอบ ตอนนี้: Manual"));
+}
+
+/// A chat without an agent has no other place for it.
+#[test]
+fn a_missed_round_is_told_in_its_chat() {
+    const WHY: &str = "ข้ามรอบ 26 ธ.ค. 09:00: แชทเปิดอยู่ในเทอร์มินัล";
+    for size in [WIDE, (360., 640.)] {
+        let mut w = Window::new(size, vec![]);
+        let slot = w.begin("a1");
+        w.says(slot, DONE);
+        let mut plans = vec![plan("a1", AGAIN, "look"), plan("a1", "every 2h", "listen")];
+        for plan in &mut plans {
+            plan.missed = Some(Missed {
+                at: 1,
+                why: "terminal".into(),
+                on: Some("2026-12-26 09:00".into()),
+            });
+        }
+        tells(&mut w, &plans);
+        assert!(w.says_it(WHY), "{:?}", w.texts());
+        let of_strip = |e: &rune::ElementInfo| e.accessible_name.as_deref().is_some_and(|name| name.contains(WHY));
+        let strip = w.all().into_iter().find(of_strip).expect("a screen reader hears it");
+        assert!(strip.rect[0] + strip.rect[2] <= size.0 + 0.5, "{:?}", strip.rect);
+        assert!(
+            w.all().iter().all(|e| !e.text_cut || e.text.as_deref() != Some(WHY)),
+            "it is whole"
+        );
+        w.rt.click("schedule-strip");
+        w.settle();
+        let told = w.texts().iter().filter(|text| **text == WHY).count();
+        assert_eq!(told, 2, "above the field, and once in the form: it is about the chat");
+        plans.iter_mut().for_each(|plan| plan.missed = None);
+        w.did();
+        tells(&mut w, &plans);
+        assert!(!w.says_it(WHY));
+    }
 }
 
 #[test]
@@ -685,7 +750,11 @@ fn a_scheduled_message_has_a_tag() {
 
 #[test]
 fn the_form_is_never_cut() {
-    for (wide, high) in [WIDE, (360., 640.)] {
+    let sizes = [WIDE, (720., 700.), (360., 640.)];
+    for (language, (wide, high)) in [Language::Thai, Language::English]
+        .into_iter()
+        .flat_map(|language| sizes.map(|size| (language, size)))
+    {
         let mut w = Window::new((wide, high), vec![]);
         let slot = w.begin("a1");
         w.says(slot, DONE);
@@ -693,21 +762,80 @@ fn the_form_is_never_cut() {
             .map(|n| plan("a1", &format!("every {}m", n + 1), &"long ".repeat(50)))
             .collect();
         tells(&mut w, &plans);
-        w.button("รอบถัดไป 27 ธ.ค. 09:00");
+        w.act(Action::SetLanguage(language));
+        w.settle();
+        w.button(match language {
+            Language::Thai => "รอบถัดไป 27 ธ.ค. 09:00",
+            Language::English => "Next round 27 Dec 09:00",
+        });
         w.rt.click("schedule-every");
         w.settle();
         for e in w.all() {
-            if ["button", "textbox", "radio"].contains(&e.role) && e.visible[2] > 0. {
+            if (["button", "textbox", "radio"].contains(&e.role) || e.text.is_some()) && e.visible[2] > 0. {
                 let [x, _, w, _] = e.rect;
                 assert!(
                     x >= 0. && x + w <= wide + 0.5,
-                    "{:?} at {x} + {w} of {wide}",
-                    e.accessible_name
+                    "{:?} {:?} at {x} + {w} of {wide}",
+                    e.accessible_name,
+                    e.text
                 );
             }
         }
         w.rt.click("schedule-set");
         w.settle();
-        assert!(w.says_it("พิมพ์ข้อความก่อน"));
+        assert!(w.says_it(match language {
+            Language::Thai => "พิมพ์ข้อความก่อน",
+            Language::English => "Enter a message first",
+        }));
     }
+}
+
+#[test]
+fn it_is_set_and_taken_away_with_the_keyboard_alone() {
+    fn tabs_to(w: &mut Window, name: &str) {
+        let is_there = |w: &Window| {
+            let on = w.all().into_iter().find(|e| e.focused);
+            on.and_then(|e| e.accessible_name).as_deref() == Some(name)
+        };
+        for _ in 0..80 {
+            if is_there(w) {
+                return;
+            }
+            w.key(Key::Tab);
+        }
+        panic!("the keyboard does not come to {name}");
+    }
+    let mut w = page(vec![], &[of_ann("a1", AGAIN, "look")]);
+    tabs_to(&mut w, "ตั้งงานตามเวลา");
+    w.key(Key::Enter);
+    w.settle();
+    // it begins in the message
+    w.key(Key::Text("Sum up".into()));
+    tabs_to(&mut w, "ทุกวัน");
+    w.key(Key::Right);
+    w.settle();
+    tabs_to(&mut w, COUNT);
+    tabs_to(&mut w, SET);
+    w.did();
+    w.key(Key::Enter);
+    w.settle();
+    let wanted = Call::ScheduleAgent {
+        id: ID.into(),
+        order: NewSchedule {
+            cwd: FOLDER.into(),
+            when: "every 30m".into(),
+            text: "Sum up".into(),
+        },
+    };
+    assert_eq!(calls(&w.did()), [format!("{wanted:?}")]);
+
+    let mut w = page(vec![], &[of_ann("a1", AGAIN, "look")]);
+    tabs_to(&mut w, "เอาออก ทุกวัน 09:00");
+    w.key(Key::Enter);
+    w.settle();
+    let wanted = Call::Schedule {
+        chat: "a1".into(),
+        order: remove(AGAIN, "look"),
+    };
+    assert_eq!(calls(&w.did()), [format!("{wanted:?}")]);
 }

@@ -17,8 +17,8 @@ use waja_app::views::island::{self, FOLD, IslandScreen, Told};
 use waja_app::words;
 use waja_desktop::desk::{Desk, Do};
 use waja_desktop::folder;
-use waja_protocol::keeper::{Held, KeeperSettings};
-use waja_protocol::{Allow, ToWaja, decode_from, encode_to};
+use waja_protocol::keeper::{Held, KeeperSettings, Rights};
+use waja_protocol::{Allow, PermissionMode, ToWaja, decode_from, encode_to};
 
 use crate::{Folder, until};
 
@@ -42,6 +42,8 @@ struct Asked {
     tell: Option<Tell>,
     /// How the keeper was set, each time.
     set: Vec<KeeperSettings>,
+    /// What a chat may do, each time.
+    rights: Vec<Rights>,
 }
 
 type Tell = Arc<dyn Fn(Tied) + Send + Sync>;
@@ -89,6 +91,10 @@ impl Port for Fake {
 
     fn keep(&self, settings: &KeeperSettings) {
         self.0.lock().unwrap().set.push(settings.clone());
+    }
+
+    fn allows(&self, now: &Rights) {
+        self.0.lock().unwrap().rights.push(now.clone());
     }
 
     fn hang_up(&self) {
@@ -2105,4 +2111,19 @@ fn the_keeper_hears_how_it_is_set() {
     };
     b.act(Action::SetBackground(background));
     assert_eq!(set(&b).last(), Some(&keeper));
+}
+
+/// A round goes out without the app. It has to know by then that the user has chosen a mode that asks.
+#[test]
+fn the_keeper_hears_what_a_chat_may_do_as_soon_as_it_is_chosen() {
+    let mut b = Bench::started();
+    let last = |b: &Bench| b.waja.0.lock().unwrap().rights.last().cloned().unwrap();
+    assert_eq!(last(&b).permissions.mode, PermissionMode::Auto);
+    b.act(Action::SetPermission(PermissionMode::Bypass));
+    let rights = last(&b);
+    assert!(!rights.every && rights.permissions.unrestricted());
+    b.act(Action::SetPermission(PermissionMode::Manual));
+    let rights = last(&b);
+    assert_eq!((rights.every, rights.permissions.mode), (false, PermissionMode::Manual));
+    assert!(!rights.permissions.allow_all_commands);
 }

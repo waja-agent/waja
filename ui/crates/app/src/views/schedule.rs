@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{Color, El, FocusGroupMove, LiveRegion, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Dialog, ScrollBar, TextArea, TextAreaMetrics, TextInput};
-use waja_protocol::{PermissionMode, ScheduleItem};
+use waja_protocol::ScheduleItem;
 
 use super::chat::folder_dialog;
 use super::parts::{self, Kind, icons, lines, small, strong};
@@ -436,15 +436,17 @@ fn mode(s: &Screen, on: &Ground, target: &Target) -> String {
     let lang = on.lang;
     let mode = match target {
         Target::Chat(id) => s.shell.round_mode(id),
-        Target::Agent(_) if s.shell.sends_alone() => Some(s.shell.next_mode()),
-        Target::Agent(_) => None,
+        Target::Agent(_) => s.shell.new_round_mode(),
     };
-    match (mode, target) {
-        (None, _) => lang.text(words::SCHEDULE_ASKS).to_owned(),
-        (Some(mode), Target::Chat(_)) => format!("{} {}", lang.text(words::SCHEDULE_MODE), mode_name(mode, on)),
-        (Some(PermissionMode::Manual), _) => lang.text(words::SCHEDULE_ASKS).to_owned(),
-        (Some(mode), _) => format!("{} {}", lang.text(words::SCHEDULE_NEW_MODE), mode_name(mode, on)),
-    }
+    let Some(mode) = mode else {
+        return lang.text(words::SCHEDULE_ASKS).to_owned();
+    };
+    let says = match target {
+        _ if s.shell.sends_alone() => words::SCHEDULE_NOW_MODE,
+        Target::Chat(_) => words::SCHEDULE_MODE,
+        Target::Agent(_) => words::SCHEDULE_NEW_MODE,
+    };
+    format!("{} {}", lang.text(says), mode_name(mode, on))
 }
 
 pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
@@ -569,10 +571,15 @@ pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             .collect(),
         Target::Agent(_) => vec![],
     };
+    let missed = match &form.target {
+        Target::Chat(id) => missed_in(s, lang, id),
+        Target::Agent(_) => None,
+    };
     let plans = (!plans.is_empty()).then(|| {
         part()
             .gap(2.)
             .child(small(lang.text(words::SCHEDULED_ALREADY), on.mute))
+            .children(missed.map(|says| lines(says, on.bad).wrap_anywhere().w_full()))
             .child(
                 // however many there are, the form is seen
                 col()
@@ -659,15 +666,20 @@ pub(super) fn strip(s: &Screen, on: &Ground, id: &str, room: f32) -> Option<El> 
     let lang = on.lang;
     let next = s.shell.schedules_of(id).min_by_key(|plan| plan.next)?;
     let says = next_round(lang, next).unwrap_or_else(|| lang.sent_when(&next.when));
+    let missed = missed_in(s, lang, id);
     let id = id.to_owned();
+    let label = [Some(says.clone()), missed.clone()].into_iter().flatten();
     let line = row()
         .key("schedule-strip")
         .role("button")
-        .label(says.clone())
+        .label(label.collect::<Vec<_>>().join(" · "))
+        .shrink()
+        .min_w(0.)
         .focusable(true)
         .tab_always(true)
-        .h(28.)
+        .min_h(28.)
         .px(INSIDE)
+        .py(4.)
         .gap(7.)
         .items_center()
         .radius(look::radius::CONTROL)
@@ -675,8 +687,40 @@ pub(super) fn strip(s: &Screen, on: &Ground, id: &str, room: f32) -> Option<El> 
         .press_fill(on.pressed(on.paper))
         .on_press(move |s: &mut Screen, tx: &mut Tx| s.schedules_chat(id.clone(), tx))
         .child(parts::icon(&icons::CLOCK, on.icon_mute()))
-        .child(small(says, on.mute).a11y_hidden());
+        .child(
+            // where there is no room for both, the second one goes below
+            row()
+                .shrink()
+                .min_w(0.)
+                .gap(7.)
+                .flex_wrap()
+                .child(small(says, on.mute).a11y_hidden())
+                // the form tells one whole that is longer
+                .children(missed.map(|says| {
+                    small(says, on.bad)
+                        .wrap()
+                        .wrap_anywhere()
+                        .max_lines(2)
+                        .min_w(0.)
+                        .a11y_hidden()
+                })),
+        );
     Some(row().w_full().px((room - INSIDE).max(0.)).child(line))
+}
+
+/// Why the last round of a chat did not go out. It is known of the chat, not of one of its messages.
+fn missed_in(s: &Screen, lang: Language, chat: &str) -> Option<String> {
+    s.shell.schedules_of(chat).find_map(|plan| missed(lang, plan))
+}
+
+fn missed(lang: Language, plan: &ScheduleItem) -> Option<String> {
+    let missed = plan.missed.as_ref()?;
+    let why = match missed.why.as_str() {
+        "terminal" => lang.text(words::MISSED_TERMINAL).to_owned(),
+        "late" => lang.text(words::MISSED_LATE).to_owned(),
+        why => parts::honest(why),
+    };
+    Some(lang.missed(missed.on.as_deref(), &why))
 }
 
 /// When it goes out next, as far as `waja` has told it.
@@ -756,14 +800,7 @@ fn line(s: &Screen, on: &Ground, plan: &ScheduleItem) -> El {
         .flatten()
         .collect();
     let about = about.join(" · ");
-    let missed = plan.missed.as_ref().map(|missed| {
-        let why = match missed.why.as_str() {
-            "terminal" => lang.text(words::MISSED_TERMINAL).to_owned(),
-            "late" => lang.text(words::MISSED_LATE).to_owned(),
-            why => parts::honest(why),
-        };
-        lang.missed(missed.on.as_deref(), &why)
-    });
+    let missed = missed(lang, plan);
     let described = [Some(about.clone()), missed.clone()].into_iter().flatten();
     let chat = plan.chat.clone();
     let words = col()

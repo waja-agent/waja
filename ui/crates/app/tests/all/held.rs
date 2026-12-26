@@ -493,11 +493,22 @@ fn a_kept_answer_is_not_asked_again_and_can_be_changed() {
         chooses(&mut d, leave);
         assert_eq!(brief(&d.act(Action::AskQuit)), ["ask quit 1"]);
     }
-    // to stop all is meant for what comes at its time too
+}
+
+/// The answer is about work that goes on. When there is none, what comes at its time is not to end without
+/// a word.
+#[test]
+fn a_kept_stop_leaves_schedules_alone_when_nothing_works() {
     let mut d = Drive::new();
     d.tied(vec![]);
     chooses(&mut d, Leave::Stop);
-    assert_eq!(brief(&d.act(Action::AskQuit)), ["stop all", "quit"]);
+    let effects = d.act(Action::AskQuit);
+    let effects = d.answer(call(&effects, "query schedules"), Ok(&schedules(2)));
+    assert_eq!(brief(&effects), ["tell of 2 schedules"]);
+    let mut background = d.shell.settings().background.clone();
+    background.told = true;
+    d.act(Action::SetBackground(background));
+    assert_eq!(brief(&d.act(Action::AskQuit)), ["hang up", "quit"]);
 }
 
 #[test]

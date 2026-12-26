@@ -219,3 +219,52 @@ fn due_has_no_number() {
     assert_eq!(number_of(r#"{"due":{"id":7}}"#), None);
     assert_eq!(encode_from(&FromWaja::Due { sent: false }), r#"{"due":{"sent":false}}"#);
 }
+
+fn rights(mode: PermissionMode) -> Rights {
+    Rights {
+        every: false,
+        permissions: Permissions {
+            mode,
+            ..Permissions::default()
+        },
+    }
+}
+
+/// What a round may do is the least of what its chat had and what the user allows by now.
+#[test]
+fn rights_are_narrowed_and_never_widened() {
+    use PermissionMode::{AcceptEdits, Auto, Bypass, DontAsk, Manual, Plan};
+    let all = |mode| {
+        let mut rights = rights(mode);
+        rights.permissions.allow_all_commands = true;
+        rights
+    };
+    for (had, now, gets) in [
+        (all(Bypass), rights(Manual), rights(Manual)),
+        (all(Bypass), rights(Auto), rights(Auto)),
+        (rights(Manual), all(Bypass), rights(Manual)),
+        (rights(Auto), all(Auto), rights(Auto)),
+        (rights(AcceptEdits), rights(Auto), rights(AcceptEdits)),
+        (rights(Auto), rights(Plan), rights(Plan)),
+        (rights(DontAsk), rights(Manual), rights(DontAsk)),
+        (all(Bypass), all(Bypass), all(Bypass)),
+    ] {
+        assert_eq!(had.narrowed(&now), gets, "{had:?} and {now:?}");
+        assert_eq!(had.exceeds(&now), had != gets, "{had:?} and {now:?}");
+    }
+    // whoever is asked for everything by one of the two is asked for everything
+    for (had, now) in [(true, false), (false, true), (true, true)] {
+        let every = |every| Rights { every, ..rights(Auto) };
+        assert!(every(had).narrowed(&every(now)).every);
+        assert_eq!(every(had).exceeds(&every(now)), !had);
+    }
+    // the rules hold for all chats, so they are those of now, and so is a mode that may not be used any more
+    let mut now = rights(Bypass);
+    now.permissions.disable_auto = true;
+    now.permissions.allow = vec!["cargo test".into()];
+    let gets = rights(Auto).narrowed(&now);
+    assert_eq!(
+        (gets.permissions.mode, &gets.permissions.allow),
+        (Manual, &now.permissions.allow)
+    );
+}

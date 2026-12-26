@@ -163,6 +163,7 @@ impl Desk {
         }
         // it may start the keeper as soon as it is watched
         port.keep(&shell.settings().background.keeper);
+        port.allows(&shell.settings().rights());
         let post = self.post.clone();
         port.watch(Arc::new(move |tied| post(Event::Tied(tied))));
         let alone = !port.may_have_keeper();
@@ -383,6 +384,7 @@ impl Desk {
             (Effect::Keep(settings), port) => {
                 if let Some(port) = port {
                     port.keep(&settings.background.keeper);
+                    port.allows(&settings.rights());
                 }
                 out.push(Do::Keep(settings));
             }

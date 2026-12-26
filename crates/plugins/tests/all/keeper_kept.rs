@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 use waja_plugins::keeper::kept::Kept;
-use waja_protocol::keeper::Ceiling;
+use waja_protocol::keeper::{Ceiling, Rights};
 use waja_protocol::{LastRound, Missed, PermissionMode, Permissions};
 use waja_util::TempDir;
 
@@ -144,4 +144,38 @@ fn a_chat_that_cannot_be_read_is_asked_for_everything() {
         (json!(2), json!(1))
     );
     assert_eq!(Kept::read(home.path()).used("c"), (false, strict()));
+}
+
+#[test]
+fn a_round_has_no_more_rights_than_the_user_gives_by_now() {
+    let home = home();
+    let of = |mode| Permissions {
+        mode,
+        ..Permissions::default()
+    };
+    let now = |mode| Rights {
+        every: false,
+        permissions: of(mode),
+    };
+    let mut kept = Kept::read(home.path());
+    kept.uses("a", false, &of(PermissionMode::Bypass));
+    kept.uses("b", false, &of(PermissionMode::Manual));
+    assert_eq!(kept.used("a").1.mode, PermissionMode::Bypass, "nobody has said more");
+    kept.allows(&now(PermissionMode::AcceptEdits));
+    for kept in [&kept, &Kept::read(home.path())] {
+        assert_eq!(kept.used("a").1.mode, PermissionMode::AcceptEdits);
+        assert_eq!(kept.used("b").1.mode, PermissionMode::Manual);
+        assert_eq!(kept.used("c").1.mode, PermissionMode::Manual);
+        // what is told of a chat is how it was used
+        assert_eq!(kept.mode("a"), Some(PermissionMode::Bypass));
+    }
+    // back to what it was: the chat has what it had
+    kept.allows(&now(PermissionMode::Bypass));
+    assert_eq!(Kept::read(home.path()).used("a").1.mode, PermissionMode::Bypass);
+    // what cannot be read allows the least
+    let path = home.path().join("keeper.json");
+    let mut broken = file(&home);
+    broken["now"] = json!({"every": false, "permissions": {}});
+    std::fs::write(&path, broken.to_string()).unwrap();
+    assert_eq!(Kept::read(home.path()).used("a").1.mode, PermissionMode::Manual);
 }

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use waja_protocol::keeper::{Ceiling, KeeperSettings};
-use waja_protocol::{FromWaja, Sample};
+use waja_protocol::{FromWaja, Sample, Why};
 
 #[derive(Default)]
 pub struct Meter {
@@ -38,12 +38,16 @@ impl Meter {
     /// A line that the chat said.
     pub fn heard(&mut self, line: &FromWaja, now: Duration) {
         match line {
-            FromWaja::Turn { .. } => {
+            FromWaja::Turn { why, .. } => {
                 self.working = true;
                 self.turn = Some((now, None));
                 self.open.clear();
                 self.tokens = 0;
-                return self.begin(now);
+                // nobody has asked for one that the end of a command begins: it goes on with the count, or
+                // a chat that leaves a command behind in each turn would work for ever
+                if *why != Why::Background {
+                    return self.begin(now);
+                }
             }
             FromWaja::Done {} | FromWaja::Error { .. } => {
                 self.working = false;

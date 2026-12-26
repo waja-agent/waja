@@ -237,12 +237,18 @@ pub(super) fn dialog(s: &Screen, on: &Ground, asks: &Asks, over: &mut Vec<El>) {
             if kept {
                 remembers = Some(remembering(on, *remember));
                 let closes = if *open { say(words::STOP_ALL_CLOSES) } else { None };
+                let schedules = !s.shell.schedules().is_empty();
+                let stands = if schedules {
+                    say(words::STOP_ALL_SCHEDULES)
+                } else {
+                    None
+                };
                 let buttons = vec![
                     does(KEEP, Kind::First, words::GO_ON_BEHIND).autofocus(),
                     does(STOP, Kind::Danger, words::STOP_ALL),
                     not(words::QUIT_NOT),
                 ];
-                (title, [closes, None], buttons)
+                (title, [closes, stands], buttons)
             } else {
                 let works = if *working > 0 { say(words::APP_GONE_STOPS) } else { None };
                 let open = if *open && *working > 0 {
@@ -433,7 +439,12 @@ impl Draw<'_> {
         let set = &s.shell.settings().background.keeper;
         let quits = self.setting(
             lang.text(words::WHEN_QUITTING),
-            lang.text(words::WHEN_QUITTING_MEANS),
+            &match s.shell.settings().background.leave {
+                Leave::Stop => [words::WHEN_QUITTING_MEANS, words::STOP_ALL_SCHEDULES]
+                    .map(|says| lang.text(says))
+                    .join(" "),
+                _ => lang.text(words::WHEN_QUITTING_MEANS).to_owned(),
+            },
             leave,
         );
         let awake = set.awake;

@@ -93,23 +93,33 @@ impl Shell {
         self.tie == Tie::Alone && (self.was_tied || self.scheduled.no_keeper)
     }
 
-    /// The mode that a round of this chat has. `None` when nobody had the chat in the app: it asks before it
+    /// The mode that a round of this chat has: the one that the app had it in last, and no more than the user
+    /// allows by now, as the keeper sees to it. `None` when nobody had the chat in the app: it asks before it
     /// changes anything then.
     pub fn round_mode(&self, chat: &str) -> Option<PermissionMode> {
-        let now = |(mode, every): (PermissionMode, bool)| if every { PermissionMode::Manual } else { mode };
-        let here = self.slot_of(chat).and_then(|slot| self.chat(slot));
-        if let Some(active) = here.and_then(Chat::active_permission) {
-            return Some(now(active));
-        }
         if self.sends_alone() {
             return Some(self.next_mode());
         }
-        let item = self.list.iter().find(|item| item.id == chat)?;
-        item.mode.as_deref().and_then(PermissionMode::parse)
+        let used = |(mode, every): (PermissionMode, bool)| if every { PermissionMode::Manual } else { mode };
+        let here = self.slot_of(chat).and_then(|slot| self.chat(slot));
+        let last = here.and_then(Chat::active_permission).map(used).or_else(|| {
+            let item = self.list.iter().find(|item| item.id == chat)?;
+            PermissionMode::parse(item.mode.as_deref()?)
+        });
+        match last {
+            Some(last) => Some(last.stricter(self.next_mode())),
+            None => self.new_round_mode(),
+        }
+    }
+
+    /// The same for a chat that the app has not opened yet.
+    pub fn new_round_mode(&self) -> Option<PermissionMode> {
+        let (next, asks) = (self.next_mode(), PermissionMode::Manual);
+        (self.sends_alone() || asks.stricter(next) != asks).then_some(next)
     }
 
     /// The mode of a chat that the app opens now.
-    pub fn next_mode(&self) -> PermissionMode {
+    fn next_mode(&self) -> PermissionMode {
         let set = &self.settings;
         match set.every || set.permissions.always_ask {
             true => PermissionMode::Manual,

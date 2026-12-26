@@ -398,3 +398,23 @@ fn all_of_it_works_with_the_keyboard_alone() {
     w.key(Key::Text(" ".into()));
     assert!(!keeper(&w).awake);
 }
+
+/// The keeper ends with all of it, and nothing comes at its time until the app is there again.
+#[test]
+fn to_stop_all_says_that_schedules_stand_still() {
+    let mut w = working(Tie::Kept);
+    asks(&mut w, 1, false, 0);
+    assert!(!w.says_it(words::STOP_ALL_SCHEDULES), "there are none");
+    w.button(words::QUIT_NOT);
+    crate::schedule::has_one(&mut w);
+    asks(&mut w, 1, true, 0);
+    assert!(w.says_it(words::STOP_ALL_SCHEDULES) && w.says_it(words::STOP_ALL_CLOSES));
+    // whoever keeps that answer reads it on the page
+    let mut w = page(Tie::Kept);
+    assert!(!w.says_it(words::STOP_ALL_SCHEDULES));
+    let mut background = w.rt.state.shell.settings().background.clone();
+    background.leave = Leave::Stop;
+    w.act(Action::SetBackground(background));
+    w.settle();
+    assert!(w.says_it(words::STOP_ALL_SCHEDULES), "{:?}", w.texts());
+}

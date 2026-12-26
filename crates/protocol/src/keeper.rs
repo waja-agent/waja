@@ -9,8 +9,8 @@ use serde_json::Value;
 
 use crate::query::flag;
 use crate::{
-    FromWaja, Object, Permissions, ToWaja, field, from_object, from_value, kind_of, number, parse, put, put_some,
-    some_number, some_text, text, to_object, to_value, wrap,
+    FromWaja, Object, PermissionMode, Permissions, ToWaja, field, from_object, from_value, kind_of, number, parse, put,
+    put_some, some_number, some_text, text, to_object, to_value, wrap,
 };
 
 /// What the keeper does while no app is there.
@@ -31,6 +31,48 @@ impl Default for KeeperSettings {
             tokens: Some(1_000_000),
             awake: true,
         }
+    }
+}
+
+/// What a chat may do without asking.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rights {
+    /// Whether it asks before every call.
+    pub every: bool,
+    pub permissions: Permissions,
+}
+
+impl Rights {
+    /// The least of these and those of `now`. The rules of the user hold for all chats, so they are the ones
+    /// of now.
+    pub fn narrowed(&self, now: &Rights) -> Rights {
+        let (had, now, every) = (&self.permissions, &now.permissions, self.every || now.every);
+        let mut permissions = Permissions {
+            mode: had.mode.stricter(now.mode),
+            always_ask: had.always_ask || now.always_ask,
+            deny_prompts: had.deny_prompts || now.deny_prompts,
+            allow_all_commands: had.allow_all_commands && now.allow_all_commands,
+            ..now.clone()
+        };
+        if !permissions.enabled(permissions.mode) {
+            permissions.mode = PermissionMode::Manual;
+        }
+        permissions.allow_all_commands &= permissions.can_allow_all_commands();
+        Rights { every, permissions }
+    }
+
+    /// Whether they let more happen unasked than the user allows by now.
+    pub fn exceeds(&self, now: &Rights) -> bool {
+        let of = |rights: &Rights| {
+            let p = &rights.permissions;
+            (
+                rights.every || p.always_ask,
+                p.mode,
+                p.deny_prompts,
+                p.unrestricted() && !rights.every,
+            )
+        };
+        of(&self.narrowed(now)) != of(self)
     }
 }
 
@@ -109,6 +151,8 @@ pub enum ToKeeper {
     /// Closes every chat as when an app quits.
     End {},
     Settings(KeeperSettings),
+    /// What a chat may do that the app would open now. No round gets more than that.
+    Rights(Rights),
     /// Something about a schedule has changed.
     Schedules {},
     /// A kind this version does not know; its name.
@@ -191,6 +235,8 @@ const TO_KINDS: &[&str] = &[
     "detach",
     "end",
     "settings",
+    "rights",
+    "rights",
     "schedules",
 ];
 const FROM_KINDS: &[&str] = &[
@@ -334,6 +380,10 @@ pub fn decode_to_keeper(line: &str) -> Result<ToKeeper, String> {
             tokens: some_number(kind, o, "tokens")?,
             awake: flag(kind, o, "awake")?,
         }),
+        "rights" => ToKeeper::Rights(Rights {
+            every: flag(kind, o, "every")?,
+            permissions: permissions(kind, o)?,
+        }),
         "schedules" => ToKeeper::Schedules {},
         _ => unreachable!("kind is one of TO_KINDS"),
     })
@@ -473,6 +523,11 @@ pub fn encode_to_keeper(message: &ToKeeper) -> String {
             put_some(&mut o, "tokens", &settings.tokens);
             put(&mut o, "awake", settings.awake);
             "settings"
+        }
+        ToKeeper::Rights(rights) => {
+            put(&mut o, "every", rights.every);
+            put(&mut o, "permissions", permissions_value(&rights.permissions));
+            "rights"
         }
         ToKeeper::Schedules {} => "schedules",
         ToKeeper::Unknown(name) => name.as_str(),
