@@ -434,7 +434,7 @@ fn search(s: &Screen, on: &Ground, hint: &str, button: Option<El>) -> El {
         on,
         "skill-from",
         lang.text("ที่มา"),
-        &FROM,
+        &FROM.map(|(word, from)| (lang.text(word), from)),
         skills.from,
         |s, from, _| {
             s.studio.market.skills.from = from;

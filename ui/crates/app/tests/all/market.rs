@@ -2,6 +2,7 @@
 
 use rune::{Key, Mods};
 use waja_app::chat::From;
+use waja_app::language::Language;
 use waja_app::port::{Call, ConnectApp};
 use waja_app::shell::{Action, Effect, Event};
 use waja_app::words;
@@ -494,6 +495,15 @@ fn an_app_whose_sign_in_has_run_out_is_connected_again() {
     w.button("เชื่อมใหม่");
     assert_eq!(connects(&w.did()).1.id.as_deref(), Some("notion"));
     assert!(w.has("radio", "อนุญาต · Search"), "its tools stay");
+}
+
+/// `ปิด` is a level, a button that closes a window, and one that ends Waja; each has a word of its own in English.
+#[test]
+fn a_tool_that_is_off_is_not_told_to_quit() {
+    let mut w = opens(&whole(notion()));
+    w.act(Action::SetLanguage(Language::English));
+    assert!(is(&w, "Allow", "Search") && is(&w, "Ask first", "Update") && is(&w, "Off", "Move"));
+    assert!(!w.says_it("Quit"), "{:?}", w.texts());
 }
 
 #[test]

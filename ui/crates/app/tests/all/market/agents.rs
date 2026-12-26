@@ -1,5 +1,6 @@
 //! Whole agents in the marketplace: what one of them may do is told before it is added, and it gets no app by that.
 
+use waja_app::language::Language;
 use waja_app::port::Call;
 use waja_app::shell::{Action, Effect};
 use waja_app::words;
@@ -287,6 +288,9 @@ fn what_an_agent_wants_and_what_it_gets_is_told_before_it_is_added() {
         w.says_it("example/agents/bills · 5b26318"),
         "one that has no version is told once"
     );
+    w.act(Action::SetLanguage(Language::English));
+    assert!(w.has_button("Close") && !w.has_button("Quit"), "{:?}", w.texts());
+    w.act(Action::SetLanguage(Language::Thai));
     // what the package says is only where the choice begins
     assert!(on(&w, CHANGES));
     w.press("switch", CHANGES);

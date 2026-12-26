@@ -576,7 +576,7 @@ fn head(s: &Screen, on: &Ground, says: &str, button: Option<El>, wide: f32) -> E
         on,
         "market-tab",
         "Marketplace",
-        &TABS,
+        &TABS.map(|(word, tab)| (on.lang.text(word), tab)),
         s.studio.market.tab,
         Screen::chooses_tab,
     );
@@ -725,7 +725,7 @@ pub(super) fn one_of<T: Copy + PartialEq + 'static>(
     on: &Ground,
     key: &str,
     name: &str,
-    all: &[(&'static str, T)],
+    all: &[(&str, T)],
     now: T,
     choose: impl Fn(&mut Screen, T, &mut Tx) + Clone + 'static,
 ) -> El {
@@ -733,7 +733,6 @@ pub(super) fn one_of<T: Copy + PartialEq + 'static>(
     let (moves, values) = (choose.clone(), all.iter().map(|(_, one)| *one).collect::<Vec<T>>());
     let radios = all.iter().enumerate().map(|(n, (word, one))| {
         let (is, one, choose) = (*one == now, *one, choose.clone());
-        let word = on.lang.text(word);
         let (fill, ink) = if is {
             (on.paper, on.ink)
         } else {

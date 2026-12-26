@@ -202,7 +202,8 @@ pub(super) fn dialog(s: &Screen, on: &Ground, asks: &Asks, over: &mut Vec<El>) {
     let say = |words| Some(lang.text(words).to_string());
     let kept = s.shell.tie() == Tie::Kept;
     let does = |key: &'static str, kind, name: &'static str| {
-        let button = parts::button(on, kind, lang.text(name))
+        let name = if key == QUIT { lang.quit_now() } else { lang.text(name) };
+        let button = parts::button(on, kind, name)
             .on_press(move |s: &mut Screen, tx: &mut Tx| s.do_it(key, tx))
             .build();
         s.careful(button, key, None)

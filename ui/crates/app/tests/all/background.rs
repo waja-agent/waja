@@ -2,6 +2,7 @@
 //! they set.
 
 use rune::{Key, Mods};
+use waja_app::language::Language;
 use waja_app::port::{Incoming, Tie, Tied};
 use waja_app::shell::{Action, Event, Leave, Page};
 use waja_app::{Screen, words};
@@ -117,6 +118,15 @@ fn an_answer_is_kept_when_the_user_says_so() {
             assert_eq!(checked(&w, words::KEEP_ANSWER), Some(false));
         }
     }
+}
+
+#[test]
+fn the_button_that_ends_waja_says_so_in_english_too() {
+    let mut w = working(Tie::Alone);
+    asks(&mut w, 1, false, 0);
+    assert!(w.has_button(words::QUIT_NOW));
+    w.act(Action::SetLanguage(Language::English));
+    assert!(w.has_button("Quit") && !w.has_button("Close"), "{:?}", w.texts());
 }
 
 /// The system asks only while the app is there, and its question would go with it.

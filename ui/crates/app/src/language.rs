@@ -1,5 +1,6 @@
 //! Language is part of each shell, shared by its window and island.
 //! Only pass UI labels here, never chat content, paths or command output.
+use waja_protocol::Level;
 use waja_protocol::keeper::Ceiling;
 
 use crate::words;
@@ -263,7 +264,7 @@ impl Language {
             words::WAJA_BROKEN => "Waja files are missing or incompatible. Reinstall Waja.",
             words::WAJA_DOES_NOT_START => "Couldn’t start Waja",
             words::QUIT => "Quit Waja",
-            words::QUIT_NOW => "Quit",
+            "ปิด" => "Close",
             words::QUIT_NOT => "Go back",
             words::APP_GONE_STOPS => "The work stops when the app is closed.",
             words::GO_ON_BEHIND => "Continue in background",
@@ -536,8 +537,6 @@ impl Language {
                 "Sign in in the browser, then come back here"
             }
             "เปิดเบราว์เซอร์อีกครั้ง" => "Open the browser again",
-            "อนุญาต" => "Allow",
-            "ถามก่อน" => "Ask first",
             "ตามแอป" => "As the app",
             "อ่าน" => "Read",
             "เขียน" => "Write",
@@ -1304,6 +1303,20 @@ impl Language {
             words::has_newer(version)
         } else {
             format!("Newer version {version}")
+        }
+    }
+    /// `ปิด` closes a window for the most part, and has other words where it ends Waja or switches a tool off.
+    pub fn quit_now(self) -> &'static str {
+        if self.english() { "Quit" } else { words::QUIT_NOW }
+    }
+    pub fn level(self, level: Level) -> &'static str {
+        match (self.english(), level) {
+            (false, Level::Allow) => "อนุญาต",
+            (false, Level::Ask) => "ถามก่อน",
+            (false, Level::Off) => "ปิด",
+            (true, Level::Allow) => "Allow",
+            (true, Level::Ask) => "Ask first",
+            (true, Level::Off) => "Off",
         }
     }
     /// How many skills an agent brings, and the names of the apps it needs.

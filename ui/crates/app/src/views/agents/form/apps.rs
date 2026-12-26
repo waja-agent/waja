@@ -208,9 +208,9 @@ fn tools(s: &Screen, on: &Ground, form: &Form, app: &AppItem) -> El {
         let title = parts::honest(&tool.title);
         let asks = level == Level::Allow;
         let all = [
-            Some(("ตามแอป", None)),
-            asks.then_some(("ถามก่อน", Some(Level::Ask))),
-            Some(("ปิด", Some(Level::Off))),
+            Some((lang.text("ตามแอป"), None)),
+            asks.then_some((lang.level(Level::Ask), Some(Level::Ask))),
+            Some((lang.level(Level::Off), Some(Level::Off))),
         ];
         let all: Vec<_> = all.into_iter().flatten().collect();
         // one that asks as the app does is no stricter

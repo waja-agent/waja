@@ -30,7 +30,7 @@ const BESIDE: f32 = 288.;
 /// From this width on a level stands beside its tool.
 const LEVEL_BESIDE: f32 = 420.;
 
-const LEVELS: [(&str, Level); 3] = [("อนุญาต", Level::Allow), ("ถามก่อน", Level::Ask), ("ปิด", Level::Off)];
+const LEVELS: [Level; 3] = [Level::Allow, Level::Ask, Level::Off];
 const LATER: &str = "เครื่องมือที่เพิ่มมาทีหลัง";
 
 /// `wide` is the room between the two sides of the page, which are `pad` wide each. `None` when the app is
@@ -318,7 +318,8 @@ fn one(s: &Screen, on: &Ground, app: &AppItem, tool: Option<&AppTool>, wide: f32
     let key = tool.map_or_else(|| "later".to_owned(), |tool| format!("tool-{}", tool.name));
     let own = tool.map(|tool| tool.name.clone());
     let level = s.shell.app_level(&app.id, own.as_deref()).unwrap_or(Level::Ask);
-    let levels = one_of(on, &key, &name, &LEVELS, level, move |s, level, tx| {
+    let words = LEVELS.map(|level| (on.lang.level(level), level));
+    let levels = one_of(on, &key, &name, &words, level, move |s, level, tx| {
         s.sets_level(own.as_deref(), level, tx)
     });
     let words = col()
