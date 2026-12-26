@@ -190,15 +190,21 @@ fn size(name: &str, bytes: &[u8], kb: usize) -> Result<()> {
     Ok(())
 }
 
+/// What the two files of an agent say, or why they cannot be used.
+pub(crate) fn understood(settings: &[u8], instructions: &[u8]) -> Result<(AgentSettings, String)> {
+    size(SETTINGS, settings, SETTINGS_KB)?;
+    let value = serde_json::from_slice(settings).map_err(|e| broken(format!("{SETTINGS}: {e}")))?;
+    let settings = AgentSettings::checked(&value).map_err(|wrong| broken(format!("{SETTINGS}: {wrong}")))?;
+    size(INSTRUCTIONS, instructions, INSTRUCTIONS_KB)?;
+    let instructions = std::str::from_utf8(instructions);
+    let instructions = instructions.map_err(|_| broken(format!("{INSTRUCTIONS} is not UTF-8")))?;
+    Ok((settings, instructions.to_owned()))
+}
+
 fn parse(id: &str, raw: Raw) -> Result<Agent> {
     let hash = raw.hash();
     let settings = raw.settings.ok_or_else(|| broken(format!("{SETTINGS} is missing")))?;
-    size(SETTINGS, &settings, SETTINGS_KB)?;
-    let value = serde_json::from_slice(&settings).map_err(|e| broken(format!("{SETTINGS}: {e}")))?;
-    let settings = AgentSettings::checked(&value).map_err(|wrong| broken(format!("{SETTINGS}: {wrong}")))?;
-    let instructions = raw.instructions.unwrap_or_default();
-    size(INSTRUCTIONS, &instructions, INSTRUCTIONS_KB)?;
-    let instructions = String::from_utf8(instructions).map_err(|_| broken(format!("{INSTRUCTIONS} is not UTF-8")))?;
+    let (settings, instructions) = understood(&settings, raw.instructions.as_deref().unwrap_or_default())?;
     Ok(Agent {
         id: id.into(),
         settings,

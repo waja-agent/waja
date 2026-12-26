@@ -12,6 +12,7 @@ pub mod gate;
 pub mod ground;
 pub mod header;
 pub mod input;
+pub mod library;
 pub mod llm;
 pub mod model;
 pub mod progress;

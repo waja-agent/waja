@@ -10,6 +10,7 @@ mod gate;
 mod harness;
 mod header;
 mod input;
+mod library;
 mod litellm;
 mod llm;
 mod model;

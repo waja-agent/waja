@@ -10,13 +10,9 @@ use std::{
     fs,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    process::Stdio,
     time::Duration,
 };
-use tokio::{
-    process::Command,
-    sync::{Mutex, MutexGuard},
-};
+use tokio::sync::{Mutex, MutexGuard};
 
 pub(crate) struct Repository {
     root: PathBuf,
@@ -40,27 +36,8 @@ async fn git(cwd: &Path, env: &[(String, String)], args: &[&str]) -> Result<Stri
 }
 
 async fn git_bytes(cwd: &Path, env: &[(String, String)], args: &[&str]) -> Result<Vec<u8>> {
-    let mut command = Command::new("git");
-    command
-        .current_dir(cwd)
-        .env_clear()
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "submodule.recurse=false",
-        ])
-        .args(args)
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(Duration::from_secs(90), command.output())
-        .await
-        .map_err(|_| Error::Runtime("Git worktree timed out".into()))??;
+    let mut command = crate::git::command(cwd, env.iter().map(|(name, value)| (name, value)));
+    let output = crate::git::in_time(command.args(args).output(), "Git worktree timed out").await??;
     if !output.status.success() {
         return Err(Error::Runtime(format!(
             "Git worktree: {}",

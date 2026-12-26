@@ -157,6 +157,7 @@
       "oneOf": [
         { "required": ["id"], "properties": { "from": { "const": "waja" }, "id": { "type": "string" } } },
         { "required": ["url", "folder", "commit"], "properties": { "from": { "const": "git" }, "url": { "type": "string" },
+          "branch": { "type": "string", "description": "The branch, the tag or the commit that the link names. Missing: the branch that the repository shows by itself." },
           "folder": { "type": "string", "description": "The folder in the repository; empty for all of it." }, "commit": { "type": "string" } } },
         { "required": ["path"], "properties": { "from": { "const": "folder" }, "path": { "type": "string" } } } ]
     },

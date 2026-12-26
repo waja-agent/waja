@@ -4,5 +4,6 @@ mod fs;
 mod hash;
 mod id;
 mod lock;
+mod remote;
 mod text;
 mod time;

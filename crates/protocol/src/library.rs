@@ -27,9 +27,10 @@ words! {
 pub enum Source {
     /// It comes with Waja.
     Waja { id: String },
-    /// `folder` is empty for the whole repository.
+    /// `branch` is what the link names: a branch, a tag or a commit. `folder` is empty for the whole repository.
     Git {
         url: String,
+        branch: Option<String>,
         folder: String,
         commit: String,
     },
@@ -143,6 +144,7 @@ impl Source {
             },
             "git" => Self::Git {
                 url: text(kind, o, "url")?,
+                branch: some_text(kind, o, "branch")?,
                 folder: text(kind, o, "folder")?,
                 commit: text(kind, o, "commit")?,
             },
@@ -156,8 +158,19 @@ impl Source {
     pub fn value(&self) -> Value {
         match self {
             Self::Waja { id } => json!({"from": "waja", "id": id}),
-            Self::Git { url, folder, commit } => {
-                json!({"from": "git", "url": url, "folder": folder, "commit": commit})
+            Self::Git {
+                url,
+                branch,
+                folder,
+                commit,
+            } => {
+                let mut source = json!({"from": "git", "url": url});
+                if let Some(branch) = branch {
+                    source["branch"] = branch.as_str().into();
+                }
+                source["folder"] = folder.as_str().into();
+                source["commit"] = commit.as_str().into();
+                source
             }
             Self::Folder { path } => json!({"from": "folder", "path": path}),
         }
@@ -165,7 +178,7 @@ impl Source {
 }
 
 impl Checked {
-    pub(crate) fn read(kind: &str, o: &Object) -> Result<Self, String> {
+    pub fn read(kind: &str, o: &Object) -> Result<Self, String> {
         let file = |o: &Object| {
             Ok(FoundFile {
                 path: text(kind, o, "path")?,
@@ -200,7 +213,7 @@ impl Checked {
         })
     }
 
-    pub(crate) fn value(&self) -> Value {
+    pub fn value(&self) -> Value {
         let file = |file: &FoundFile| {
             let mut one = json!({"path": file.path, "size": file.size, "runs": file.runs});
             if let Some(text) = &file.text {

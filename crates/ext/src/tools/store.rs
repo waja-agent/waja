@@ -2,7 +2,10 @@
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::Duration;
+
+use regex_lite::Regex;
 
 use super::{LIMIT, ToolResult, required};
 use crate::chat;
@@ -97,6 +100,52 @@ pub(crate) fn sensitive(text: &str) -> bool {
     ]
     .iter()
     .any(|marker| lower.contains(marker))
+        || holds_key(text)
+}
+
+/// Whether a text holds a key itself, and not only words about one. A form that is known counts when what follows
+/// it has the length of a real one.
+pub(crate) fn holds_key(text: &str) -> bool {
+    // looked for first, as most texts have none of them
+    const SIGNS: [&str; 13] = [
+        "sk-",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "github_pat_",
+        "AKIA",
+        "AIza",
+        "xox",
+        "PRIVATE KEY",
+        "earer",
+        "EARER",
+    ];
+    static KEY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:^|[^A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{32,}|gh[oprsu]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}",
+            r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[a-z]-[0-9A-Za-z-]{24,})",
+            r"|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\\n|\s)*[A-Za-z0-9+/]{40}",
+            r#"|(?i:authorization["']?\s*[:=]\s*["']?bearer)\s+[A-Za-z0-9._~+/-]{20,}"#,
+            r#"|(?i:aws_secret_access_key)["']?\s*[:=]\s*["']?[A-Za-z0-9/+]{40}"#,
+        ))
+        .expect("a valid pattern")
+    });
+    let lower = || text.to_ascii_lowercase().contains("aws_secret_access_key");
+    if !SIGNS.iter().any(|sign| text.contains(sign)) && !lower() {
+        return false;
+    }
+    // what stands in for a key in a guide says so, or has hardly a digit
+    let stands_in = |found: &str| {
+        let loose = found.contains("sk-") || found.to_ascii_lowercase().contains("bearer");
+        let digits = found.bytes().filter(u8::is_ascii_digit).count();
+        let filled = ["EXAMPLE", "xxxxxxxx", "XXXXXXXX"]
+            .iter()
+            .any(|fill| found.contains(fill));
+        filled || loose && digits < 3
+    };
+    KEY.find_iter(text).any(|found| !stands_in(found.as_str()))
 }
 
 pub(super) fn fits(text: &str) -> bool {
