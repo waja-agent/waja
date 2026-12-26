@@ -122,6 +122,13 @@ pub fn skills(count: usize) -> String {
 pub fn needs_approval(count: usize) -> String {
     format!("รอคุณอนุมัติ {count} เรื่อง")
 }
+/// In a notification: how many questions wait, and how many chats are done.
+pub fn wait_for_you(count: u64) -> String {
+    format!("{count} เรื่องรอคุณอนุมัติ")
+}
+pub fn are_done(count: u64) -> String {
+    format!("{count} งานเสร็จแล้ว")
+}
 pub const READY: &str = "พร้อม";
 pub const CLICK_TO_TYPE: &str = "คลิกเพื่อพิมพ์";
 /// In front of the number of steps.

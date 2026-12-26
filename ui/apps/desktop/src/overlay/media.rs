@@ -1,6 +1,7 @@
 // Only explicit composer paths may be outside the project. Recheck at click
 // time and never pass model text to a shell or execute a generated file.
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 pub(super) fn file(raw: &str, root: Option<&str>, picture: bool) -> Option<PathBuf> {
     let mut path = PathBuf::from(raw);
@@ -40,12 +41,9 @@ pub(super) fn save_image(path: &str, root: Option<&str>, dest: &Path) -> std::io
 pub(super) fn preview(path: PathBuf) {
     std::thread::spawn(move || {
         #[cfg(target_os = "macos")]
-        let _ = std::process::Command::new("/usr/bin/qlmanage")
-            .arg("-p")
-            .arg(path)
-            .output();
+        let _ = crate::process::output(Command::new("/usr/bin/qlmanage").arg("-p").arg(path));
         #[cfg(not(target_os = "macos"))]
-        let _ = std::process::Command::new("xdg-open").arg(path).output();
+        let _ = crate::process::output(Command::new("xdg-open").arg(path));
     });
 }
 
@@ -53,11 +51,9 @@ pub(super) fn preview(path: PathBuf) {
 pub(super) fn reveal(path: PathBuf) -> bool {
     let shows = move || {
         #[cfg(target_os = "macos")]
-        let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(path).output();
+        let _ = crate::process::output(Command::new("/usr/bin/open").arg("-R").arg(path));
         #[cfg(not(target_os = "macos"))]
-        let _ = std::process::Command::new("xdg-open")
-            .arg(path.parent().unwrap_or(&path))
-            .output();
+        let _ = crate::process::output(Command::new("xdg-open").arg(path.parent().unwrap_or(&path)));
     };
     std::thread::Builder::new().spawn(shows).is_ok()
 }

@@ -133,6 +133,13 @@ impl Desk {
         }
     }
 
+    /// The computer is turned off, or the user logs out: the keeper is not to go on either.
+    pub fn end(&self) {
+        if let Some(port) = &self.port {
+            port.end();
+        }
+    }
+
     /// Writes down from now on what kinds of events there are, and when.
     pub fn log(&mut self, log: Log) {
         self.log = Some(log);

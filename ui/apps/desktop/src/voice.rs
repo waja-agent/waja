@@ -126,7 +126,7 @@ impl Audio {
                     "x-apple.systempreferences:com.apple.preference.sound?input"
                 };
                 thread::spawn(move || {
-                    let _ = Command::new("/usr/bin/open").env_clear().arg(page).status();
+                    let _ = crate::process::output(Command::new("/usr/bin/open").env_clear().arg(page));
                 });
             }
             Control::Key(key) if key == v.settings.key && !v.shortcut_error => {}
@@ -217,12 +217,13 @@ fn capture(
     commands: Receiver<&'static str>,
     post: impl Fn(Value) + Send + Sync,
 ) -> io::Result<()> {
-    let mut child = Command::new(helper)
+    let mut command = Command::new(helper);
+    command
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    let mut child = crate::process::start(&mut command)?;
     let mut input = child.stdin.take().unwrap();
     let output = child.stdout.take().unwrap();
     let result = thread::scope(|scope| {

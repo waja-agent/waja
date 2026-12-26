@@ -196,6 +196,9 @@ fn build(kept: Kept, waja: String, home: String, clock: Clock, audio: Option<Aud
         // the menu of the app, Cmd+Q, the Dock and the menu bar; who turns the computer off has said so
         .on_quit_request_with_reason(|s, reason, tx| {
             if reason.is_session_end() {
+                if let Some((_, glass)) = glass(s) {
+                    glass.desk.end();
+                }
                 return QuitResponse::Quit;
             }
             // the page that says why the app did not start draws no question, and nothing runs behind it
@@ -1167,14 +1170,14 @@ impl Controller {
             self.child = None;
         }
         if self.child.is_none() {
-            self.child = Command::new(&self.path)
+            let mut command = Command::new(&self.path);
+            command
                 .env_clear()
                 .envs(crate::path::children(|name| std::env::var(name).ok()))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok();
+                .stderr(Stdio::null());
+            self.child = crate::process::start(&mut command).ok();
         }
         if let Some(input) = self.child.as_mut().and_then(|c| c.stdin.as_mut()) {
             let draft = draft.chars().take(2048).collect::<String>();

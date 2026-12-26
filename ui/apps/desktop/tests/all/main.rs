@@ -2,6 +2,7 @@
 //! its own and with no environment but the one the test names.
 
 mod desk;
+mod keeper;
 mod life;
 mod overlay;
 mod path;
@@ -126,6 +127,11 @@ impl Heard {
             Incoming::Message(message) => message,
             other => panic!("a message, not {other:?}"),
         }
+    }
+
+    /// Whether nothing more has been said by now.
+    fn is_silent(&self) -> bool {
+        self.0.try_recv().is_err()
     }
 
     /// What is still said, up to the end and the reason it gives. Nothing comes behind the end, and

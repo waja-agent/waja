@@ -32,8 +32,15 @@ static NSEvent *editingKey(NSEvent *event) {
         isARepeat:event.isARepeat keyCode:event.keyCode] ?: event;
 }
 
+/// What macOS or the keeper starts to do one small thing. It has no window, so it needs no browser.
+static BOOL hasNoWindow(void) {
+    NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
+    return arguments.count > 1 && [@[ @"--notify", @"--start-keeper", @"--login" ] containsObject:arguments[1]];
+}
+
 __attribute__((constructor)) static void installBrowser(void) {
     @autoreleasepool {
+        if (hasNoWindow()) return;
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp
             handler:^NSEvent *(NSEvent *event) { return editingKey(event); }];
         NSString *path = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"WajaBrowser.dylib"];

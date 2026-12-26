@@ -4,29 +4,33 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 use serde_json::{Value, json};
 use waja_app::chat::{Chat, From, Item, Sent, Slot, Work};
-use waja_app::port::{AgentOrder, Call, Incoming, Link, Open, Port, Secret};
+use waja_app::port::{AgentOrder, Call, Incoming, Link, Open, Port, Secret, Tie, Tied};
 use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell, Step};
 use waja_app::views::window::{self, Host};
 use waja_app::{Screen, words};
 use waja_desktop::desk::Desk;
+use waja_desktop::keeper::Keeper;
 use waja_desktop::path::children;
 use waja_desktop::process::{Processes, check};
 use waja_protocol::{
     AgentSave, AgentSettings, Allow, FromWaja, KeyState, Query, Reason, StepState, ToWaja, decode_query,
 };
 
-use crate::{Folder, Heard, LIMIT, ear, waja};
+use crate::keeper::System;
+use crate::{Folder, Heard, LIMIT, ear, until, waja};
 
 /// A user's machine: `HOME` is the folder, where `work` is a project.
 struct Machine {
     folder: Folder,
     waja: Processes,
+    env: Vec<(String, String)>,
 }
 
 impl Machine {
@@ -51,8 +55,8 @@ impl Machine {
         };
         let mut all = children(of);
         all.push(("PATH".into(), "/usr/bin:/bin".into()));
-        let waja = Processes::new(waja(), all);
-        Machine { folder, waja }
+        let waja = Processes::new(waja(), all.clone());
+        Machine { folder, waja, env: all }
     }
 
     fn work(&self) -> String {
@@ -1036,4 +1040,289 @@ fn the_key_of_one_server_goes_to_no_other_one() {
         !requests.is_empty() && requests.iter().all(|(_, is_right)| *is_right),
         "only the new key: {requests:?}"
     );
+}
+
+// ---- with the keeper ----
+
+const KEY: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+
+/// The app with its keeper, on this machine.
+struct Away {
+    keeper: Keeper,
+    tied: mpsc::Receiver<Tied>,
+}
+
+impl Away {
+    fn new(processes: Processes, system: &System) -> Away {
+        let keeper = Keeper::new(processes, system.native(&waja()), "/none".into(), Default::default());
+        let (tells, tied) = mpsc::channel();
+        let tells = Mutex::new(tells);
+        keeper.watch(Arc::new(move |now| _ = tells.lock().unwrap().send(now)));
+        Away { keeper, tied }
+    }
+
+    fn tied(&self) -> Tied {
+        self.tied.recv_timeout(LIMIT).expect("it tells how it stands")
+    }
+
+    /// Starts a turn that goes on until there is a file `go`, and then makes a file `made`.
+    fn works(&self, cwd: String) -> (Box<dyn Link>, Heard) {
+        let (sink, heard) = ear();
+        let open = Open {
+            agent: None,
+            chat: None,
+            cwd,
+            every: false,
+            permissions: waja_protocol::Permissions {
+                mode: waja_protocol::PermissionMode::Bypass,
+                allow_all_commands: true,
+                ..Default::default()
+            },
+        };
+        let link = self.keeper.open(open, sink).expect("it is opened");
+        link.send(&ToWaja::Message {
+            compose: Default::default(),
+            id: 1_000_000,
+            text: "wait and make it".into(),
+            hints: vec![],
+        });
+        while !matches!(heard.message(), FromWaja::Step(_)) {}
+        (link, heard)
+    }
+
+    /// Takes over the only chat there is, and hears it to the end of its turn.
+    fn takes_over(&self, held: &Tied) -> (Box<dyn Link>, Vec<Incoming>) {
+        let chat = &held.held[0];
+        let (sink, heard) = ear();
+        let link = self.keeper.attach(chat.key, chat.at, sink).expect("it is there");
+        let mut all = vec![];
+        while !matches!(
+            all.last(),
+            Some(Incoming::Message(FromWaja::Done {} | FromWaja::Error { .. }))
+        ) {
+            all.push(heard.next());
+        }
+        (link, all)
+    }
+}
+
+/// A machine whose keeper ends with the test.
+struct Kept(Machine);
+
+impl Kept {
+    fn new() -> Kept {
+        let machine = Machine::new();
+        let command = "until [ -e go ]; do sleep 0.05; done; touch made";
+        let call = json!({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+            "function": {"name": "terminal", "arguments": json!({"command": command}).to_string()}}]});
+        machine.choose(&model(vec![
+            stream(call, "tool_calls"),
+            stream(json!({"role": "assistant", "content": "made it"}), "stop"),
+        ]));
+        Kept(machine)
+    }
+
+    fn app(&self, system: &System) -> Away {
+        Away::new(self.0.waja.clone(), system)
+    }
+
+    fn go(&self) {
+        std::fs::write(self.0.folder.file("work/go"), "").unwrap();
+    }
+
+    /// The process of the keeper: it runs in its home.
+    fn pid(&self) -> Option<String> {
+        let output = |program: &str, args: &[&str]| {
+            let output = Command::new(program).args(args).env_clear().output().unwrap();
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let home = format!("n{}\n", self.0.folder.file("home").display());
+        let all = output("/usr/bin/pgrep", &["-x", "waja"]);
+        let mut all = all.lines().map(str::to_string);
+        all.find(|pid| output("/usr/sbin/lsof", &["-a", "-p", pid, "-d", "cwd", "-Fn"]).contains(&home))
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let env = self.0.env.iter().map(|(name, value)| (name, value));
+        let mut stop = Command::new(waja());
+        let _ = stop.args(["keeper", "stop"]).env_clear().envs(env).output();
+    }
+}
+
+#[test]
+fn work_goes_on_while_the_app_is_away() {
+    let (machine, system) = (Kept::new(), System::with_key(KEY));
+    let app = machine.app(&system);
+    assert_eq!(
+        app.tied(),
+        Tied {
+            tie: Tie::Kept,
+            held: vec![]
+        }
+    );
+    let (link, _heard) = app.works(machine.0.work());
+    app.keeper.hang_up();
+    drop((link, app));
+    machine.go();
+    let made = machine.0.folder.file("work/made");
+    until("the work is done without the app", || made.exists());
+
+    let app = machine.app(&system);
+    let tied = app.tied();
+    assert_eq!((tied.tie, tied.held.len()), (Tie::Kept, 1));
+    let (link, all) = app.takes_over(&tied);
+    assert!(
+        matches!(&all[0], Incoming::Message(FromWaja::Session { .. })),
+        "{all:?}"
+    );
+    assert!(
+        all.iter()
+            .any(|what| matches!(what, Incoming::Sent(ToWaja::Message { text, .. }) if text == "wait and make it"))
+    );
+    let text = "made it".to_string();
+    assert!(
+        all.contains(&Incoming::Message(FromWaja::Assistant { text })),
+        "{all:?}"
+    );
+    // and an app that quits with all that works leaves nothing
+    drop(link);
+    app.keeper.stop_all();
+    until("the keeper has ended", || machine.pid().is_none());
+}
+
+/// What [`an_app_that_dies_leaves_its_work`] kills. Without its folder it is no test.
+#[test]
+fn acts_as_an_app() {
+    let Ok(folder) = std::env::var("WAJA_TEST_APP") else {
+        return;
+    };
+    let env: Vec<(String, String)> =
+        serde_json::from_str(&std::fs::read_to_string(format!("{folder}/env")).unwrap()).unwrap();
+    let app = Away::new(Processes::new(waja(), env), &System::with_key(KEY));
+    let _chat = app.works(format!("{folder}/work"));
+    std::fs::write(format!("{folder}/ready"), "").unwrap();
+    std::thread::sleep(LIMIT);
+}
+
+#[test]
+fn an_app_that_dies_leaves_its_work() {
+    let machine = Kept::new();
+    let folder = &machine.0.folder;
+    std::fs::write(folder.file("env"), json!(machine.0.env).to_string()).unwrap();
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "real::acts_as_an_app"])
+        .env("WAJA_TEST_APP", &folder.0)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    until("it works there", || folder.file("ready").exists());
+    app.kill().unwrap();
+    app.wait().unwrap();
+    machine.go();
+    until("the work is done without it", || folder.file("work/made").exists());
+    let app = machine.app(&System::with_key(KEY));
+    let tied = app.tied();
+    let (_link, all) = app.takes_over(&tied);
+    assert!(
+        all.iter()
+            .any(|what| matches!(what, Incoming::Message(FromWaja::Assistant { text }) if text == "made it"))
+    );
+}
+
+#[test]
+fn a_dead_keeper_is_started_again_once() {
+    let (machine, system) = (Kept::new(), System::with_key(KEY));
+    let app = machine.app(&system);
+    assert_eq!(app.tied().tie, Tie::Kept);
+    let (_link, heard) = app.works(machine.0.work());
+    let kill = |pid: String| assert!(Command::new("/bin/kill").args(["-9", &pid]).status().unwrap().success());
+    let first = machine.pid().expect("it runs");
+    kill(first.clone());
+    assert_eq!(heard.end().1, None, "the chat has ended with it");
+    let again = app.tied();
+    assert_eq!(
+        again,
+        Tied {
+            tie: Tie::Kept,
+            held: vec![]
+        }
+    );
+    let second = machine.pid().expect("another one runs");
+    assert_ne!(first, second);
+    kill(second);
+    assert_eq!(app.tied().tie, Tie::Alone);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(machine.pid(), None);
+    // from now on a chat is a program of the app
+    let (sink, heard) = ear();
+    let open = Open {
+        agent: None,
+        chat: None,
+        cwd: machine.0.work(),
+        every: false,
+        permissions: Default::default(),
+    };
+    let link = app.keeper.open(open, sink).unwrap();
+    session(&heard);
+    link.close();
+    assert_eq!(heard.end(), (vec![], None));
+    // one that was killed leaves its socket, and the next one takes it away when it ends
+    let next = Keeper::new(
+        machine.0.waja.clone(),
+        system.native(&waja()),
+        "/none".into(),
+        Default::default(),
+    );
+    assert!(next.start());
+}
+
+#[test]
+fn another_key_is_told_as_refused_with_counts() {
+    let machine = Kept::new();
+    let app = machine.app(&System::with_key(KEY));
+    app.tied();
+    let (link, _heard) = app.works(machine.0.work());
+    app.keeper.hang_up();
+    drop((link, app));
+    let other = machine.app(&System::with_key(&KEY.replace('4', "5")));
+    assert_eq!(
+        other.tied(),
+        Tied {
+            tie: Tie::Refused { working: 1, waiting: 0 },
+            held: vec![]
+        }
+    );
+    other.keeper.stop_all();
+    assert_eq!(
+        other.tied(),
+        Tied {
+            tie: Tie::Kept,
+            held: vec![]
+        },
+        "the next one has its key"
+    );
+    machine.go();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !machine.0.folder.file("work/made").exists(),
+        "what ran in the terminal has ended too"
+    );
+}
+
+/// For what is to be done at a time, before the user opens the app.
+#[test]
+fn a_keeper_starts_without_a_chat_and_without_an_app() {
+    let (machine, system) = (Kept::new(), System::with_key(KEY));
+    let keeper = Keeper::new(
+        machine.0.waja.clone(),
+        system.native(&waja()),
+        "/none".into(),
+        Default::default(),
+    );
+    assert!(keeper.start());
+    let pid = machine.pid().expect("it runs");
+    assert!(keeper.start(), "one that is there already is as good");
+    assert_eq!(machine.pid(), Some(pid));
 }

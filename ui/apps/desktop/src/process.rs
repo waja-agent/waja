@@ -6,12 +6,12 @@
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
-use std::net::Shutdown;
+use std::net::{Ipv4Addr, Shutdown, TcpListener};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -27,7 +27,7 @@ use waja_protocol::{ToWaja, decode_from, encode_to};
 const SPEAKS: &str = "waja pipe 2";
 
 /// How long the program of a chat has to end once its input is closed.
-const GRACE: Duration = Duration::from_secs(3);
+pub(crate) const GRACE: Duration = Duration::from_secs(3);
 /// How long a short command may take: `query models` waits for the provider.
 const CALL: Duration = Duration::from_secs(60);
 /// How long to wait before a `waja` that did not start is started again.
@@ -42,7 +42,7 @@ const HELD: usize = 4 * 1024 * 1024;
 const LEFT: Duration = Duration::from_secs(1);
 
 /// The most bytes of one line of a chat, and of the output of a short command.
-const MOST: usize = 64 * 1024 * 1024;
+pub(crate) const MOST: usize = 64 * 1024 * 1024;
 /// The most bytes of a line on stderr that is looked at.
 const MOST_SAID: usize = 64 * 1024;
 
@@ -195,6 +195,11 @@ impl Processes {
         next
     }
 
+    /// The program and all that it gets as its environment.
+    pub(crate) fn starts(&self) -> (&Path, &[(String, String)]) {
+        (&self.program, &self.env)
+    }
+
     /// The home the programs get.
     fn home(&self) -> Option<&Path> {
         let home = self.env.iter().find(|(name, _)| name == "HOME");
@@ -252,7 +257,7 @@ impl Processes {
         self.run_command(&args, input, cwd, matches!(call, Call::Move { .. }), limit)
     }
 
-    fn run_command(
+    pub(crate) fn run_command(
         &self,
         args: &[&str],
         input: Option<&str>,
@@ -321,7 +326,7 @@ fn speaks(program: &Path, until: Instant) -> Result<bool, String> {
     Ok(answer?.lines().last() == Some(SPEAKS))
 }
 
-fn not_started(error: std::io::Error) -> String {
+pub(crate) fn not_started(error: std::io::Error) -> String {
     format!("{}: {error}", words::WAJA_NOT_STARTED)
 }
 
@@ -336,7 +341,7 @@ pub fn threads() -> usize {
 }
 
 /// Starts a thread. The system may have none to give: then `work` is dropped with all it holds.
-fn spawn(work: impl FnOnce() + Send + 'static) -> std::io::Result<JoinHandle<()>> {
+pub(crate) fn spawn(work: impl FnOnce() + Send + 'static) -> std::io::Result<JoinHandle<()>> {
     struct Running;
     impl Drop for Running {
         fn drop(&mut self) {
@@ -354,7 +359,7 @@ fn spawn(work: impl FnOnce() + Send + 'static) -> std::io::Result<JoinHandle<()>
 // ---- an open chat ----
 
 /// When the chat was told to end, by the app or by itself. Its program has [`GRACE`] from then on.
-type Closing = Arc<OnceLock<Instant>>;
+pub(crate) type Closing = Arc<OnceLock<Instant>>;
 
 struct Chat {
     /// The way to the thread that writes; `None` is the end of the input.
@@ -383,7 +388,7 @@ impl Drop for Chat {
 
 /// Writes the lines of a chat and then closes its input. A program that does not take them any more
 /// cannot be talked to, so it is to end.
-fn write(mut input: &UnixStream, lines: Receiver<Option<String>>, closing: &Closing) {
+pub(crate) fn write(mut input: &UnixStream, lines: Receiver<Option<String>>, closing: &Closing) {
     while let Ok(Some(line)) = lines.recv() {
         if input.write_all(line.as_bytes()).is_err() {
             closing.get_or_init(Instant::now);
@@ -417,9 +422,9 @@ fn read(mut program: Program, closing: &Closing, sink: &Sink) -> Option<String> 
 // ---- a program ----
 
 /// A child, and the ends of its streams that are on this side.
-struct Program {
+pub(crate) struct Program {
     child: Child,
-    input: Arc<UnixStream>,
+    pub(crate) input: Arc<UnixStream>,
     output: UnixStream,
     errors: Arc<UnixStream>,
     /// Gives the reason on stderr, once that has ended.
@@ -428,30 +433,63 @@ struct Program {
     late: bool,
 }
 
+/// A new socket is kept from the children of the app only a moment after it was made. A child that starts in
+/// that moment holds it too, and hands it on to what an agent runs: a way to another chat, or to all of them.
+/// So no socket is made while a program starts.
+static STARTS: Mutex<()> = Mutex::new(());
+
 /// A stream of a child: this side, and the one the child gets.
 pub(crate) fn stream() -> std::io::Result<(UnixStream, Stdio)> {
+    let _alone = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
     let (here, there) = UnixStream::pair()?;
     Ok((here, OwnedFd::from(there).into()))
 }
 
+/// Makes a door for others, in the same way.
+pub(crate) fn listen(at: (Ipv4Addr, u16)) -> std::io::Result<TcpListener> {
+    let _alone = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
+    TcpListener::bind(at)
+}
+
+/// Starts a program. Every one that the app needs is started here.
+pub(crate) fn start(command: &mut Command) -> std::io::Result<Child> {
+    let _alone = STARTS.lock().unwrap_or_else(PoisonError::into_inner);
+    command.spawn()
+}
+
+/// Runs a program to its end, with nothing to read, and gives what it printed.
+pub(crate) fn output(command: &mut Command) -> std::io::Result<Output> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    start(command)?.wait_with_output()
+}
+
 impl Program {
-    fn start(program: &Path, args: &[&str], env: &[(String, String)], cwd: &Path) -> Result<Program, String> {
+    pub(crate) fn start(
+        program: &Path,
+        args: &[&str],
+        env: &[(String, String)],
+        cwd: &Path,
+    ) -> Result<Program, String> {
         let (input, stdin) = stream().map_err(not_started)?;
         let (output, stdout) = stream().map_err(not_started)?;
         let (errors, stderr) = stream().map_err(not_started)?;
-        let child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .env_clear()
             .envs(env.iter().map(|(name, value)| (name, value)))
             .current_dir(cwd)
             .stdin(stdin)
             .stdout(stdout)
-            .stderr(stderr)
-            .spawn()
-            .map_err(|error| match cwd.is_dir() {
-                true => not_started(error),
-                false => words::FOLDER_NOT_THERE.to_string(),
-            })?;
+            .stderr(stderr);
+        let child = start(&mut command).map_err(|error| match cwd.is_dir() {
+            true => not_started(error),
+            false => words::FOLDER_NOT_THERE.to_string(),
+        })?;
+        drop(command); // it holds the ends that are the child's
         let errors = Arc::new(errors);
         let (sent, reason) = mpsc::channel();
         let from = errors.clone();
@@ -472,7 +510,7 @@ impl Program {
 
     /// Hands on the output until it ends, or the program has ended and all that it wrote is read.
     /// When the time that `until` gives is over, the program is ended.
-    fn listen(&mut self, until: impl Fn() -> Option<Instant>, mut heard: impl FnMut(&[u8])) {
+    pub(crate) fn listen(&mut self, until: impl Fn() -> Option<Instant>, mut heard: impl FnMut(&[u8])) {
         let mut buffer = vec![0; 64 * 1024];
         let mut ended = false;
         let (mut bytes, mut time) = (HELD, LEFT);
@@ -505,7 +543,7 @@ impl Program {
     }
 
     /// Waits for the program to end, until its time is over; then it is ended.
-    fn end(&mut self, until: Instant) -> Option<ExitStatus> {
+    pub(crate) fn end(&mut self, until: Instant) -> Option<ExitStatus> {
         loop {
             match self.child.try_wait() {
                 Ok(None) if !left(until).is_zero() => thread::sleep(Duration::from_millis(5)),
@@ -606,14 +644,14 @@ fn last_error(mut errors: &UnixStream) -> Option<String> {
 }
 
 /// Puts lines together from what is read piece by piece. One that is longer than `most` is dropped.
-struct Lines {
+pub(crate) struct Lines {
     line: Vec<u8>,
     most: usize,
     dropped: bool,
 }
 
 impl Lines {
-    fn new(most: usize) -> Lines {
+    pub(crate) fn new(most: usize) -> Lines {
         Lines {
             line: Vec::new(),
             most,
@@ -622,7 +660,7 @@ impl Lines {
     }
 
     /// Takes the next piece and gives each line that is whole with it, without its line feed.
-    fn take(&mut self, bytes: &[u8], mut whole: impl FnMut(&[u8])) {
+    pub(crate) fn take(&mut self, bytes: &[u8], mut whole: impl FnMut(&[u8])) {
         for piece in bytes.split_inclusive(|byte| *byte == b'\n') {
             let (text, ends) = match piece.strip_suffix(b"\n") {
                 Some(text) => (text, true),
@@ -641,7 +679,7 @@ impl Lines {
     }
 
     /// Gives the line that has no line feed behind it.
-    fn end(&mut self, mut whole: impl FnMut(&[u8])) {
+    pub(crate) fn end(&mut self, mut whole: impl FnMut(&[u8])) {
         if !self.dropped {
             whole(&self.line);
         }

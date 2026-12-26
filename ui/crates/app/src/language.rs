@@ -1050,6 +1050,20 @@ impl Language {
             format!("{count} awaiting approval")
         }
     }
+    pub fn wait_for_you(self, count: u64) -> String {
+        match (self.english(), count) {
+            (false, _) => words::wait_for_you(count),
+            (true, 1) => "1 request waits for you".into(),
+            (true, _) => format!("{count} requests wait for you"),
+        }
+    }
+    pub fn are_done(self, count: u64) -> String {
+        match (self.english(), count) {
+            (false, _) => words::are_done(count),
+            (true, 1) => "1 task is done".into(),
+            (true, _) => format!("{count} tasks are done"),
+        }
+    }
     pub fn waits(self, count: usize) -> String {
         if !self.english() {
             words::waits(count)

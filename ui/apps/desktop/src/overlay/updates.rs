@@ -21,27 +21,25 @@ pub(super) fn check(app: AppHandle<Screen>) -> bool {
 }
 
 fn latest() -> Option<Release> {
-    let response = Command::new("/usr/bin/curl")
-        .env_clear()
-        .args([
-            "-q",
-            "-fsS",
-            "--proto",
-            "=https",
-            "--connect-timeout",
-            "5",
-            "--max-time",
-            "15",
-            "--max-filesize",
-            "524288",
-            "-A",
-            concat!("waja/", env!("CARGO_PKG_VERSION")),
-            "-H",
-            "Accept: application/vnd.github+json",
-            LATEST,
-        ])
-        .output()
-        .ok()?;
+    let mut command = Command::new("/usr/bin/curl");
+    command.env_clear().args([
+        "-q",
+        "-fsS",
+        "--proto",
+        "=https",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "15",
+        "--max-filesize",
+        "524288",
+        "-A",
+        concat!("waja/", env!("CARGO_PKG_VERSION")),
+        "-H",
+        "Accept: application/vnd.github+json",
+        LATEST,
+    ]);
+    let response = crate::process::output(&mut command).ok()?;
     if !response.status.success() {
         return None;
     }
@@ -83,7 +81,7 @@ pub(super) fn install(app: AppHandle<Screen>, release: &Release) -> bool {
     thread::Builder::new()
         .name("waja-update".into())
         .spawn(move || {
-            let Ok(mut child) = command.spawn() else {
+            let Ok(mut child) = crate::process::start(&mut command) else {
                 app.update(|s, _| s.update_failed(false));
                 return;
             };

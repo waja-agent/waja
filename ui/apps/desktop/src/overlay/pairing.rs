@@ -30,14 +30,13 @@ impl Drop for ChildGuard {
     }
 }
 pub(super) fn keep_awake() -> Option<ChildGuard> {
-    Command::new("/usr/bin/caffeinate")
+    let mut command = Command::new("/usr/bin/caffeinate");
+    command
         .args(["-d", "-w", &std::process::id().to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()
-        .map(ChildGuard)
+        .stderr(Stdio::null());
+    crate::process::start(&mut command).ok().map(ChildGuard)
 }
 
 enum Tunnel {
@@ -115,9 +114,8 @@ fn private_url(line: &str, port: u16) -> Option<String> {
 #[cfg(target_os = "macos")]
 fn local_address() -> io::Result<Ipv4Addr> {
     for index in 0..8 {
-        if let Ok(output) = Command::new("/usr/sbin/ipconfig")
-            .args(["getifaddr", &format!("en{index}")])
-            .output()
+        let mut command = Command::new("/usr/sbin/ipconfig");
+        if let Ok(output) = crate::process::output(command.args(["getifaddr", &format!("en{index}")]))
             && output.status.success()
             && let Ok(ip) = String::from_utf8_lossy(&output.stdout).trim().parse::<Ipv4Addr>()
             && ip.is_private()
@@ -159,14 +157,13 @@ fn https(tunnel: &Mutex<Option<Tunnel>>, rx: &mpsc::Receiver<()>, listener: &Tcp
         if rx.try_recv() == Err(mpsc::TryRecvError::Disconnected) {
             return Err(invalid());
         }
-        let mut child = ChildGuard(
-            Command::new(cli)
-                .args(["serve", &format!("--https={public}"), &format!("http://{addr}")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()?,
-        );
+        let mut command = Command::new(cli);
+        command
+            .args(["serve", &format!("--https={public}"), &format!("http://{addr}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = ChildGuard(crate::process::start(&mut command)?);
         let out = child.0.stdout.take().ok_or_else(invalid)?;
         *guard = Some(Tunnel::Https(child));
         thread::Builder::new().name("waja-serve".into()).spawn(move || {
@@ -189,7 +186,7 @@ fn serve(
     notify: &impl Fn(Pairing),
 ) -> io::Result<Pairing> {
     let ip = if remote { Ipv4Addr::LOCALHOST } else { local_address()? };
-    let listener = TcpListener::bind((ip, 0))?;
+    let listener = crate::process::listen((ip, 0))?;
     listener.set_nonblocking(true)?;
     let url = if remote {
         https(tunnel, &rx, &listener)?

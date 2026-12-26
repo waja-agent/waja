@@ -2,7 +2,9 @@
 //! downloads never have names that the recognizer opens.
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+
+use crate::process::output;
 const LOMA: &str = "https://huggingface.co/lomasub/lomasub-open-onnx/resolve/dbddd3ea9c46022ef552192d2c35de3c7db7a1cf";
 const VAD: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
 type File = (&'static str, &'static str, &'static str, &'static str);
@@ -37,12 +39,9 @@ const DISK: &str = "เปิดโฟลเดอร์โมเดลไม่
 const BAD: &str = "ไฟล์โมเดลไม่ผ่านการตรวจสอบและถูกลบแล้ว กดดาวน์โหลดอีกครั้ง";
 
 fn check(path: &Path, sha: &str) -> Result<(), &'static str> {
-    let out = Command::new("/usr/bin/shasum")
-        .env_clear()
-        .args(["-a", "256"])
-        .arg(path)
-        .output()
-        .map_err(|_| DISK)?;
+    let mut command = Command::new("/usr/bin/shasum");
+    command.env_clear().args(["-a", "256"]).arg(path);
+    let out = output(&mut command).map_err(|_| DISK)?;
     if !out.status.success() {
         return Err(DISK);
     }
@@ -70,7 +69,8 @@ pub fn prepare(dir: &Path, download: bool) -> Result<bool, &'static str> {
         if partial.is_symlink() {
             return Err(DISK);
         }
-        let status = Command::new("/usr/bin/curl")
+        let mut command = Command::new("/usr/bin/curl");
+        command
             .env_clear()
             .args([
                 "-q",
@@ -88,12 +88,10 @@ pub fn prepare(dir: &Path, download: bool) -> Result<bool, &'static str> {
                 "-o",
             ])
             .arg(&partial)
-            .arg(format!("{base}/{source}"))
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|_| DISK)?;
-        if !status.success() {
-            if status.code() == Some(33) {
+            .arg(format!("{base}/{source}"));
+        let out = output(&mut command).map_err(|_| DISK)?;
+        if !out.status.success() {
+            if out.status.code() == Some(33) {
                 let _ = fs::remove_file(partial);
             }
             return Err("ดาวน์โหลดไม่สำเร็จ ตรวจสอบการเชื่อมต่อแล้วกดดาวน์โหลดเพื่อทำต่อ");

@@ -66,6 +66,8 @@ mkdir -p "$control/Contents/MacOS" "$control/Contents/Resources"
 cp "$work/icon.icns" "$work/Assets.car" "$control/Contents/Resources/"
 sed "s/@VERSION@/$version/g" apps/desktop/Control/Info.plist >"$control/Contents/Info.plist"
 plutil -lint "$control/Contents/Info.plist" >/dev/null
+mkdir -p "$app/Contents/Library/LaunchAgents"
+cp apps/desktop/app.waja.keeper.plist "$app/Contents/Library/LaunchAgents/"
 mkdir -p "$app/Contents/Resources/th.lproj" "$control/Contents/Resources/th.lproj"
 cp apps/desktop/InfoPlist.th.strings "$app/Contents/Resources/th.lproj/InfoPlist.strings"
 cp apps/desktop/Control/InfoPlist.th.strings "$control/Contents/Resources/th.lproj/InfoPlist.strings"
@@ -85,7 +87,8 @@ cp crates/app/assets/OpenMono-OFL.txt "$licenses/OpenMono.txt"
 cp crates/speech/THIRD-PARTY-NOTICES.txt "$licenses/Speech.txt"
 python3 scripts/notices.py "$licenses/Rust.txt"
 
-# a certificate gets the hardened runtime; an ad-hoc signature does not need it
+# A certificate gets the hardened runtime, and only such an app gets the key of the keeper, see Keeper.m. An
+# ad-hoc one could keep no foreign code away from it, so its work ends with the app.
 options=()
 [ "$sign" = "-" ] || options=(--options runtime)
 scripts/cef-bundle.sh "$app" "$cef" "$sign"

@@ -9,7 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::process::stream;
+use crate::process::{start, stream};
 
 /// The `PATH` when the shell of the user gives none.
 pub const USUAL: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
@@ -74,15 +74,14 @@ pub fn path(shell: &Path, limit: Duration) -> Option<String> {
             command.env(name, value);
         }
     }
-    let mut child = command
+    command
         .env("SHELL", shell)
         .env("TERM", "dumb")
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(stdout)
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = start(&mut command).ok()?;
     drop(command); // it holds the end of the output that is the shell's
     let path = marked(&output, until);
     if path.is_none() || !ended(&mut child, until) {

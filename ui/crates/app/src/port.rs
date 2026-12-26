@@ -69,7 +69,8 @@ pub enum Tie {
     /// The keeper holds them.
     Kept,
     /// There is a keeper, and it does not know this app: so much goes on there. The programs that the app
-    /// starts now end with it.
+    /// starts now end with it. Once that keeper has ended, by itself or by [`Port::stop_all`], another one
+    /// takes its place.
     Refused { working: u64, waiting: u64 },
 }
 
@@ -212,9 +213,6 @@ pub trait Port: Send + Sync {
 
     /// Ends every chat as when a program without a keeper quits.
     fn end(&self) {}
-
-    /// Begins again with a new key, once the keeper that did not know this app has ended.
-    fn renew(&self) {}
 
     /// What the keeper does while no app is there.
     fn keep(&self, _settings: &KeeperSettings) {}

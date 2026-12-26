@@ -88,6 +88,10 @@ impl Port for Fake {
     fn stop_all(&self) {
         self.0.lock().unwrap().said.push("stop all".into());
     }
+
+    fn end(&self) {
+        self.0.lock().unwrap().said.push("end".into());
+    }
 }
 
 impl Link for FakeLink {
@@ -540,6 +544,11 @@ fn a_kept_chat_is_taken_over_and_left_alone() {
     assert_eq!(b.said(), ["stop all"]);
     b.gone(0, None);
     assert!(b.did().contains(&"quit".to_string()));
+
+    // the computer is turned off: nothing is to go on there
+    let b = with_a_kept_chat(None);
+    b.desk.end();
+    assert_eq!(b.said(), ["end"]);
 }
 
 #[test]
