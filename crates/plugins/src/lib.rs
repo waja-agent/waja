@@ -5,6 +5,7 @@ pub mod app;
 mod browser;
 pub mod front;
 pub mod gemini;
+pub mod keeper;
 pub mod pipe;
 mod questions;
 mod swarm;

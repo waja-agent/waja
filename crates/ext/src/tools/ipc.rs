@@ -15,7 +15,7 @@ use waja_util::{Error, FileLock, Result, posix::effective_uid};
 fn err(s: &str) -> Error {
     Error::Runtime(s.into())
 }
-pub(crate) fn check(dir: &Path) -> Result<()> {
+pub fn check(dir: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(dir)?;
     if !meta.is_dir() || meta.uid() != effective_uid() || meta.mode() & 0o077 != 0 {
         return Err(err("Unsafe local socket directory"));
@@ -24,7 +24,7 @@ pub(crate) fn check(dir: &Path) -> Result<()> {
 }
 /// `None` for what is missing. An owner removes its files as it ends, so what
 /// was there a moment ago may be gone at the next step.
-pub(crate) fn found<T>(looked: Result<T>) -> Result<Option<T>> {
+pub fn found<T>(looked: Result<T>) -> Result<Option<T>> {
     match looked {
         Ok(v) => Ok(Some(v)),
         Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -37,7 +37,7 @@ pub(crate) fn vanished(e: &Error) -> bool {
 }
 /// The lease of an owner that starts, in the folder it makes when there is none.
 /// `None` when another owner has it.
-pub(crate) async fn take(dir: &Path) -> Result<Option<FileLock>> {
+pub async fn take(dir: &Path) -> Result<Option<FileLock>> {
     let lease = || {
         super::store::private(dir)?;
         check(dir)?;
@@ -58,7 +58,7 @@ pub(crate) async fn take(dir: &Path) -> Result<Option<FileLock>> {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
-pub(crate) fn peer(stream: &UnixStream) -> Result<()> {
+pub fn peer(stream: &UnixStream) -> Result<()> {
     if stream.peer_cred()?.uid() != effective_uid() {
         return Err(err("Local peer owner mismatch"));
     }

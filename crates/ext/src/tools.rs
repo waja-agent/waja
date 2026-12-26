@@ -17,7 +17,7 @@ mod files;
 mod format;
 pub(crate) mod integrations;
 pub use integrations::{McpPool, pool_host};
-pub(crate) mod ipc;
+pub mod ipc;
 mod javascript;
 pub use javascript::worker as job_worker;
 pub(crate) use javascript::{code_jobs, resolve_job};

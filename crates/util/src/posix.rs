@@ -30,6 +30,20 @@ pub fn interrupts() -> Result<LocalBoxStream<'static, ()>> {
     Ok(stream.boxed_local())
 }
 
+/// One item per SIGTERM and SIGHUP, neither of which ends the process any more: it is asked to end
+/// and does it itself. Must be called inside a tokio runtime.
+pub fn endings() -> Result<LocalBoxStream<'static, ()>> {
+    let both = (signal(SignalKind::terminate())?, signal(SignalKind::hangup())?);
+    let stream = futures_util::stream::unfold(both, |(mut term, mut hup)| async move {
+        let told = tokio::select! {
+            told = term.recv() => told,
+            told = hup.recv() => told,
+        };
+        told.map(|()| ((), (term, hup)))
+    });
+    Ok(stream.boxed_local())
+}
+
 pub fn stdin_is_tty() -> bool {
     rustix::termios::isatty(rustix::stdio::stdin())
 }
@@ -74,5 +88,16 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "WAJA_T=1\n");
+    }
+
+    #[tokio::test]
+    async fn an_end_that_is_asked_for_is_told_and_does_not_end_the_process() {
+        let mut endings = endings().unwrap();
+        let me = rustix::process::getpid();
+        for signal in [rustix::process::Signal::TERM, rustix::process::Signal::HUP] {
+            rustix::process::kill_process(me, signal).unwrap();
+            let told = tokio::time::timeout(std::time::Duration::from_secs(5), endings.next()).await;
+            assert_eq!(told, Ok(Some(())), "{signal:?}");
+        }
     }
 }

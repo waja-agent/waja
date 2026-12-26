@@ -9,4 +9,5 @@ mod anthropic;
 mod app;
 mod front;
 mod gemini;
+mod keeper;
 mod pipe;

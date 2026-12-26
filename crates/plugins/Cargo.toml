@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 futures-util = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 waja-ai = { path = "../ai" }
 waja-core = { path = "../core" }
 waja-ext = { path = "../ext" }
