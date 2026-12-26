@@ -55,7 +55,7 @@ const NO_BROWSER: &str = "Waja is closed, so its browser is not there";
 /// The keeper of a home, whose socket lies in the folder that ends with `scope`. It ends at once when the
 /// home has one.
 pub async fn serve(app: &App, scope: &str) -> Result<()> {
-    let boot = Boot::read(app).await?;
+    let (key, boot) = Boot::read(app).await?;
     let dir = wire::folder(app.home())?;
     if !dir.as_os_str().as_encoded_bytes().ends_with(scope.as_bytes()) {
         return Err(Error::Runtime("This is not the scope of the home".into()));
@@ -69,7 +69,7 @@ pub async fn serve(app: &App, scope: &str) -> Result<()> {
     let listener = UnixListener::bind(&socket)?;
     let (events, mut happens) = unbounded_channel();
     let door = Door {
-        key: boot.key.clone(),
+        key,
         version: boot.version.clone(),
         proof: boot.times.proof,
         events: events.clone(),
@@ -78,7 +78,7 @@ pub async fn serve(app: &App, scope: &str) -> Result<()> {
     let unproven = door.unproven.clone();
     let listens = spawn_local(accept(listener, Rc::new(door)));
     let mut place = Place::new(dir, boot.times.idle)?;
-    let mut host = Host::new(app, boot, events);
+    let mut host = Host::new(app, boot, events, Duty::All);
     host.pass(Instant::now()); // who started it may be gone by now
     while !host.over(Instant::now()) {
         let next = host.next().min(place.look);
@@ -110,6 +110,15 @@ pub async fn serve(app: &App, scope: &str) -> Result<()> {
 }
 
 // ---- the chats ----
+
+/// What there is to do for it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Duty {
+    All,
+    /// Only the rooms, for the one app that has started it, and with which it ends. That app sees to the
+    /// schedules, and tells the user itself what there is to tell.
+    Rooms,
+}
 
 /// What the keeper does with a chat.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -225,8 +234,9 @@ struct Plan {
     cwd: String,
 }
 
-struct Host {
+pub(super) struct Host {
     app: Rc<App>,
+    duty: Duty,
     waja: PathBuf,
     env: Vec<(String, String)>,
     version: String,
@@ -267,12 +277,13 @@ struct Host {
 }
 
 impl Host {
-    fn new(app: &App, boot: Boot, events: Events) -> Self {
+    pub(super) fn new(app: &App, boot: Boot, events: Events, duty: Duty) -> Self {
         let mut env = boot.env;
         env.retain(|(name, _)| name != "WAJA_HOME"); // the chats have the home of the keeper
         env.push(("WAJA_HOME".into(), app.home().display().to_string()));
         Self {
             app: app.rc(),
+            duty,
             waja: app.program().to_path_buf(),
             env,
             version: boot.version,
@@ -296,7 +307,10 @@ impl Host {
             askers: Vec::new(),
             stopper: None,
             clock: Clock::default(),
-            kept: Kept::read(app.home()),
+            kept: match duty {
+                Duty::All => Kept::read(app.home()),
+                Duty::Rooms => Kept::in_memory(),
+            },
             plans: Vec::new(),
             look: Instant::now(),
             rooms: Rooms::default(),
@@ -309,7 +323,7 @@ impl Host {
         }
     }
 
-    fn take(&mut self, event: Event) {
+    pub(super) fn take(&mut self, event: Event) {
         match event {
             Event::Count(asked) => {
                 let _ = asked.send(self.count());
@@ -320,7 +334,7 @@ impl Host {
             }
             Event::Joined(link, version) => self.join(link, &version),
             Event::Said(from, line) if self.is_there(from) => self.obey(line),
-            Event::Left(from) if self.is_there(from) => self.hang_up(),
+            Event::Left(from) if self.is_there(from) => self.leaves(),
             Event::Said(..) | Event::Left(_) => {}
             Event::Heard(key, line) => self.hear(key, line),
             Event::Ended(key, said) => self.ended(key, said),
@@ -378,6 +392,14 @@ impl Host {
     fn held(&self) -> Vec<Held> {
         let there = self.chats.iter().filter(|(_, chat)| chat.is_told());
         there.map(|(key, chat)| chat.held(*key)).collect()
+    }
+
+    /// The app is gone. What has only the rooms goes with it.
+    fn leaves(&mut self) {
+        self.hang_up();
+        if self.duty == Duty::Rooms {
+            self.end(false);
+        }
     }
 
     /// The app is gone, or another one has taken its place. The work goes on.
@@ -448,7 +470,7 @@ impl Host {
                     later.closes = true;
                 }
             }
-            ToKeeper::Detach {} => self.hang_up(),
+            ToKeeper::Detach {} => self.leaves(),
             ToKeeper::StopAll {} => self.end(true),
             ToKeeper::End {} => self.end(false),
             ToKeeper::Status {} => {
@@ -759,7 +781,7 @@ impl Host {
     /// stay: a chat may wait for its user for days.
     fn begins(&self) -> bool {
         let stays = |chat: &Chat| !chat.awaits && (chat.log.busy() || chat.runs);
-        !self.ends && (!self.retires || self.chats.values().any(stays))
+        self.duty == Duty::All && !self.ends && (!self.retires || self.chats.values().any(stays))
     }
 
     /// Reads what the chats have to send, opens those whose time comes, and tells those whose time has come.
@@ -903,7 +925,7 @@ impl Host {
 
     /// Closes every chat, and then the keeper ends. With `terminals` those with an owner of their own end
     /// too, which would go on otherwise.
-    fn end(&mut self, terminals: bool) {
+    pub(super) fn end(&mut self, terminals: bool) {
         if !self.ends {
             self.stopper = self.link.as_ref().map(|link| link.number);
         }
@@ -925,12 +947,12 @@ impl Host {
     }
 
     /// What is to be done because of the time, or because of what has just happened.
-    fn pass(&mut self, now: Instant) {
+    pub(super) fn pass(&mut self, now: Instant) {
         if let Some(link) = &self.link
             && link.waiting.get() > BEHIND
         {
             link.writer.abort();
-            self.hang_up();
+            self.leaves();
         }
         if self.look <= now && self.begins() {
             self.rounds(now);
@@ -1027,8 +1049,8 @@ impl Host {
     }
 
     /// When there is something to be done without anything happening.
-    fn next(&self) -> Instant {
-        let begins = !self.ends && !self.retires;
+    pub(super) fn next(&self) -> Instant {
+        let begins = self.duty == Duty::All && !self.ends && !self.retires;
         let leaves = self.link.is_none() || self.retires;
         let chats = self.chats.values().filter_map(|chat| match chat.doing {
             Doing::Holds if (leaves || chat.is_left()) && !(chat.awaits && begins) && !chat.log.busy() => {
@@ -1049,13 +1071,13 @@ impl Host {
         all.min().unwrap_or(far)
     }
 
-    fn over(&self, now: Instant) -> bool {
+    pub(super) fn over(&self, now: Instant) -> bool {
         let idle = self.idle.is_some_and(|since| since + self.times.idle <= now);
         self.chats.is_empty() && (self.ends || self.retires || idle)
     }
 
     /// Tells all who wait for it that the keeper has ended. What is given ends when they have been told.
-    fn farewell(mut self) -> Vec<JoinHandle<()>> {
+    pub(super) fn farewell(mut self) -> Vec<JoinHandle<()>> {
         // an app that came later wants a keeper, and its link starts the next one
         let knows = self.stopper.is_some_and(|number| self.is_there(number));
         self.say(&match self.ends && knows {

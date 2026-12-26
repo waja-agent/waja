@@ -203,7 +203,15 @@ impl Stage {
     }
 
     fn app_with(&self, more: Value) -> App {
-        let mut link = Link::with(&self.home, KEY, more);
+        self.app_over(Link::with(&self.home, KEY, more))
+    }
+
+    /// An app whose rooms end with it.
+    fn alone(&self) -> App {
+        self.app_over(Link::rooms(&self.home, json!({})))
+    }
+
+    fn app_over(&self, mut link: Link) -> App {
         let held = match link.next() {
             Some(FromKeeper::Welcome { chats, rooms: true, .. }) => chats,
             other => panic!("{other:?}"),
@@ -975,4 +983,133 @@ fn an_app_that_opened_the_chat_of_a_member_is_no_hindrance() {
     app.say("สอง", &["ann"]);
     app.until_lines(4);
     assert!(stage.home.machine.root().join("two").exists());
+}
+
+// ---- where there is no keeper ----
+
+#[test]
+fn rooms_work_on_a_pipe_of_the_app() {
+    let stage = stage(&TWO);
+    stage.says(
+        "ann",
+        vec![asks_the_room("ben", "ช่วยที"), says("ถามแล้ว"), says("ได้ครบแล้ว")],
+    );
+    let mut app = stage.alone();
+    assert_eq!(app.held, []);
+    app.say("เริ่ม", &["ann"]);
+    let lines = app.until_lines(5);
+    app.until_quiet();
+    assert_eq!(lines[4].text, "ได้ครบแล้ว");
+    assert_eq!(stage.board(), lines);
+    // the chats are held as those of a keeper are, so that a question can be answered
+    app.attach(3, "ann");
+    app.link.message(3, 1, "ข้างนอกห้อง");
+    app.until("refused", |app| app.bad(3).len() == 1);
+    // what the user allows by now is known here alone, and counts from the next turn on
+    app.link.say(&ToKeeper::Rights(allowing(asks())));
+    stage.says("ann", vec![runs("touch two")]);
+    app.say("สอง", &["ann"]);
+    app.until("a question", |app| {
+        app.doing("ann").is_some_and(|now| now.doing == Doing::Waits)
+    });
+    assert!(!stage.home.machine.root().join("two").exists());
+}
+
+#[test]
+fn rooms_on_a_pipe_open_no_socket_and_get_no_key() {
+    let stage = stage(&TWO);
+    let mut app = stage.alone();
+    app.say("เริ่ม", &["ann"]);
+    app.until_lines(2);
+    assert!(stage.home.is_gone(), "there is a folder for a socket");
+    assert!(stage.home.keeper("status").1.contains("not running"));
+    // one that is given a key is not the one that was meant
+    let mut link = Link::rooms(&stage.home, json!({"key": KEY}));
+    assert!(link.next().is_none());
+    let output = link.child.wait().unwrap();
+    assert_eq!(output.code(), Some(1));
+}
+
+#[test]
+fn rooms_on_a_pipe_send_no_schedule_and_write_no_keeper_file() {
+    let stage = stage(&TWO);
+    let mut app = stage.alone();
+    app.link.say(&ToKeeper::Rights(unasked()));
+    app.say("เริ่ม", &["ann"]);
+    app.until_lines(2);
+    app.until_quiet();
+    // a chat whose message has been due for a moment
+    let order = json!({"cwd": stage.home.machine.root(), "when": "every 1m", "text": "นัด"});
+    stage
+        .command(&["agent", "schedule", "ben"], &order.to_string())
+        .unwrap();
+    let chat = stage
+        .home
+        .chats()
+        .into_iter()
+        .find(|chat| chat.agent.as_deref() == Some("ben"));
+    let meta = stage
+        .home
+        .machine
+        .home()
+        .join("chats")
+        .join(chat.unwrap().id)
+        .join("meta.json");
+    let mut written: Value = serde_json::from_str(&std::fs::read_to_string(&meta).unwrap()).unwrap();
+    let next = written.pointer_mut("/schedules/0/next").expect("when it is sent next");
+    *next = json!(next.as_i64().unwrap() - 70);
+    std::fs::write(&meta, written.to_string()).unwrap();
+    app.link.say(&ToKeeper::Schedules {});
+    app.listen(Duration::from_secs(1));
+    assert_eq!(stage.asked("?"), 0, "the app sends what is due");
+    assert!(!stage.home.machine.home().join("keeper.json").exists());
+}
+
+#[test]
+fn chats_of_a_room_end_with_the_app() {
+    let stage = stage(&TWO);
+    // it ends neither by itself nor when it is asked to
+    stage.says("ann", vec![runs("trap '' TERM HUP INT; echo $$ > pid; sleep 300")]);
+    let mut app = stage.alone();
+    app.say("เริ่ม", &["ann"]);
+    stage.home.until("it runs", |_| !stage.read("pid").is_empty());
+    let locks = stage.home.machine.home().join("locks");
+    let free = || {
+        let files = std::fs::read_dir(&locks).unwrap();
+        files
+            .map(|file| file.unwrap().path())
+            .all(|file| FileLock::try_exclusive(&file).unwrap().is_some())
+    };
+    assert!(!free());
+    app.link.leave();
+    within(Duration::from_secs(4), "every chat of the room has ended", free);
+    let last = stage.board().pop().unwrap();
+    assert_eq!((last.from.as_deref(), last.end), (Some("ann"), Some(LineEnd::Stopped)));
+    // somebody else may run the rooms now, and nothing goes on by itself
+    let mut app = stage.app();
+    app.listen(Duration::from_millis(500));
+    assert_eq!(stage.asked("ann"), 1);
+    app.goes_on();
+    app.until_lines(1);
+}
+
+#[test]
+fn the_app_and_the_keeper_do_not_both_write_a_board() {
+    let stage = stage(&TWO);
+    let mut alone = stage.alone();
+    alone.say("หนึ่ง", &["ann"]);
+    alone.until_lines(2);
+    let mut kept = stage.app();
+    kept.say("สอง", &["ann"]);
+    kept.until("refused", |app| app.refused().len() == 1);
+    assert!(kept.refused()[0].contains("Another Waja"), "{:?}", kept.refused());
+    assert_eq!(stage.board().len(), 2);
+    alone.link.leave();
+    stage.home.until("the other one is gone", |_| {
+        FileLock::try_exclusive(&stage.home.machine.home().join("rooms/.lock"))
+            .unwrap()
+            .is_some()
+    });
+    kept.say("สาม", &["ann"]);
+    kept.until_lines(2);
 }

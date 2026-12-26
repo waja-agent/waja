@@ -205,12 +205,24 @@ impl Link {
         for (name, value) in more.as_object().unwrap() {
             first[name] = value.clone();
         }
-        let mut child = home
-            .machine
-            .waja(&os(&["--keeper-link"]))
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
+        Link::of(home, "--keeper-link", &first)
+    }
+
+    /// `waja --rooms`, as an app without a keeper has it.
+    pub fn rooms(home: &Home, more: Value) -> Link {
+        let root = home.machine.root().display().to_string();
+        let mut first = json!({
+            "env": [["HOME", root], ["PATH", "/usr/bin:/bin"], ["CUSTOM_API_KEY", "test"], ["WAJA_APP_BROWSER", "1"]],
+            "settings": {"minutes": 60, "tokens": 1_000_000, "awake": false},
+        });
+        for (name, value) in more.as_object().unwrap() {
+            first[name] = value.clone();
+        }
+        Link::of(home, "--rooms", &first)
+    }
+
+    fn of(home: &Home, what: &'static str, first: &Value) -> Link {
+        let mut child = home.machine.waja(&os(&[what])).stdin(Stdio::piped()).spawn().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (sent, lines) = mpsc::channel();
         std::thread::spawn(move || {

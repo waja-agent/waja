@@ -10,12 +10,15 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use waja_app::language::Language;
-use waja_app::port::{Call, Incoming, Open, Port, Tie, Tied};
+use waja_app::port::{Call, Incoming, Open, Port, RoomNews, RoomsIn, Tie, Tied};
+use waja_app::words;
 use waja_desktop::keeper::{Keeper, note};
 use waja_desktop::native::{Denied, Native};
 use waja_desktop::process::Processes;
-use waja_protocol::keeper::{KeeperSettings, Rights, ToKeeper, decode_to_keeper};
-use waja_protocol::{PermissionMode, ToWaja};
+use waja_protocol::keeper::{
+    FromKeeper, Held, KeeperSettings, Rights, ToKeeper, decode_to_keeper, encode_from_keeper, encode_to_keeper,
+};
+use waja_protocol::{BoardLine, LineKind, PermissionMode, RoomNow, ToWaja};
 
 use crate::{Folder, LIMIT, ear, pairs, until};
 
@@ -154,17 +157,26 @@ struct Stage {
     folder: Folder,
     keeper: Option<Keeper>,
     tied: mpsc::Receiver<Tied>,
+    news: mpsc::Receiver<RoomNews>,
 }
 
 impl Stage {
     /// A `waja` that does this as the link, and tells `status` of the keeper. As a chat it writes down what it
     /// is told.
     fn new(system: &System, link: &str, status: &str) -> Stage {
+        Stage::with(Some(system), link, status, LISTENS_INSIDE)
+    }
+
+    /// The same, where the program that runs the rooms of the app alone does `inside`. Without a system there
+    /// is never a keeper.
+    fn with(system: Option<&System>, link: &str, status: &str, inside: &str) -> Stage {
         let folder = Folder::new();
         let body = format!(
             r#"case "$1 $2" in
 "--keeper-link ") read -r boot; printf '%s\n' "$boot" >> "$here/boot"; printf '%s\n' "$*" >> "$here/args"; /usr/bin/env >> "$here/env"
 {link} ;;
+"--rooms ") read -r boot; printf '%s\n' "$boot" >> "$here/inside"
+{inside} ;;
 "keeper status") {status} ;;
 "keeper stop") echo stopped >> "$here/stops"; touch "$here/stopped"; echo 'The keeper has ended' ;;
 *) echo $$ >> "$here/starts"; while read -r line; do printf '%s\n' "$line" >> "$here/own"; done ;;
@@ -172,15 +184,23 @@ esac"#
         );
         let env = pairs(&[("PATH", "/usr/bin:/bin"), ("HOME", &folder.0.display().to_string())]);
         let waja = folder.script("waja", &body);
-        let native = system.native(&waja);
-        let keeper = Keeper::new(Processes::new(waja, env), native, "/Waja".into(), Default::default());
+        let native = system.map(|system| system.native(&waja));
+        let processes = Processes::new(waja, env);
+        let keeper = match native {
+            Some(native) => Keeper::new(processes, native, "/Waja".into(), Default::default()),
+            None => Keeper::without(processes, Default::default()),
+        };
         let (tells, tied) = mpsc::channel();
         let tells = Mutex::new(tells);
+        let (hears, news) = mpsc::channel();
+        let hears = Mutex::new(hears);
+        keeper.watch_rooms(Arc::new(move |new| _ = hears.lock().unwrap().send(new)));
         keeper.watch(Arc::new(move |tied| _ = tells.lock().unwrap().send(tied)));
         Stage {
             folder,
             keeper: Some(keeper),
             tied,
+            news,
         }
     }
 
@@ -190,6 +210,16 @@ esac"#
 
     fn tie(&self) -> Tie {
         self.tied.recv_timeout(LIMIT).expect("it tells how it stands").tie
+    }
+
+    /// What is told of the rooms next.
+    fn news(&self) -> RoomNews {
+        self.news.recv_timeout(LIMIT).expect("it tells of the rooms")
+    }
+
+    /// Hears of the rooms until it is this.
+    fn hears(&self, what: &RoomNews) {
+        while self.news() != *what {}
     }
 
     fn cwd(&self) -> String {
@@ -209,6 +239,9 @@ esac"#
     }
 }
 
+/// The same for the one that runs the rooms of the app alone.
+const LISTENS_INSIDE: &str = r#"echo '{"welcome":{"version":"1","chats":[],"rooms":true}}'
+while read -r line; do printf '%s\n' "$line" >> "$here/inside-said"; done; touch "$here/inside-gone""#;
 const NONE: &str = "echo 'The keeper is not running'";
 /// Writes down what the app says until it hangs up.
 const LISTENS: &str = r#"while read -r line; do printf '%s\n' "$line" >> "$here/said"; done; touch "$here/hung-up""#;
@@ -696,4 +729,258 @@ fn whether_it_begins_at_login_is_known_by_the_system_alone() {
     assert_eq!(login(None), Ok(false));
     assert_eq!(login(Some(true)), Ok(true));
     assert_eq!(login(None), Ok(true));
+}
+
+// ---- the rooms ----
+
+const WITH_ROOMS: &str = r#"{"welcome":{"version":"1","chats":[],"rooms":true}}"#;
+
+fn in_room(text: &str) -> ToKeeper {
+    ToKeeper::RoomSay {
+        room: "r1".into(),
+        text: text.into(),
+        to: vec!["ann".into()],
+        rights: Rights {
+            every: false,
+            permissions: Default::default(),
+        },
+    }
+}
+
+fn held(key: u64) -> Held {
+    Held {
+        key,
+        number: None,
+        chat: Some("20261227-100000-ab12".into()),
+        agent: Some("ann".into()),
+        cwd: "/".into(),
+        every: false,
+        permissions: Default::default(),
+        working: true,
+        waiting: 0,
+        at: Some(2),
+        last_id: 0,
+        generation: 1,
+        limit: None,
+        room: Some("r1".into()),
+        thread: false,
+        parent: None,
+    }
+}
+
+/// A line of shell that says these.
+fn echo(lines: &[FromKeeper]) -> String {
+    let echo = |line| format!("printf '%s\\n' '{}'\n", encode_from_keeper(line));
+    lines.iter().map(echo).collect()
+}
+
+#[test]
+fn a_keeper_that_runs_rooms_gets_what_is_said_there() {
+    let line = BoardLine {
+        seq: 1,
+        at: 5,
+        from: None,
+        to: vec!["ann".into()],
+        kind: LineKind::Message,
+        text: "hello".into(),
+        about: None,
+        thread: None,
+        title: None,
+        end: None,
+        on: None,
+    };
+    let now = RoomNow {
+        room: "r1".into(),
+        turns: 1,
+        rests: true,
+        agents: vec![],
+    };
+    let (room, text) = (Some("r1".to_string()), "no".to_string());
+    let says = echo(&[
+        FromKeeper::RoomLine {
+            room: "r1".into(),
+            line: line.clone(),
+        },
+        FromKeeper::Rooms(vec![now.clone()]),
+        FromKeeper::RoomRefused {
+            room: room.clone(),
+            text: text.clone(),
+        },
+        FromKeeper::RoomClosed { room: "r1".into() },
+    ]);
+    let link = format!("echo '{WITH_ROOMS}'; {says}{LISTENS}");
+    let stage = Stage::new(&System::with_key(KEY), &link, NONE);
+    assert_eq!(stage.tie(), Tie::Kept);
+    stage.hears(&RoomNews::In(RoomsIn::Keeper));
+    let all: Vec<RoomNews> = (0..4).map(|_| stage.news()).collect();
+    let wanted = [
+        RoomNews::Line {
+            room: "r1".into(),
+            line,
+        },
+        RoomNews::Now(vec![now]),
+        RoomNews::Refused { room, text },
+        RoomNews::Closed { room: "r1".into() },
+    ];
+    assert_eq!(all, wanted);
+    assert_eq!(stage.keeper().room(&in_room("hello")), Ok(()));
+    until("it is told", || stage.said().len() == 1);
+    assert_eq!(stage.said(), [encode_to_keeper(&in_room("hello"))]);
+    assert!(stage.lines("inside").is_empty(), "no other program runs them");
+}
+
+/// What it does not know it would drop without a word, and the message would be lost.
+#[test]
+fn an_older_keeper_gets_no_order_of_a_room() {
+    let stage = Stage::new(&System::with_key(KEY), &format!("echo '{WELCOME}'; {LISTENS}"), NONE);
+    assert_eq!(stage.tie(), Tie::Kept);
+    stage.hears(&RoomNews::In(RoomsIn::Nowhere(words::ROOMS_AFTER_OLDER.into())));
+    let refused = stage.keeper().room(&in_room("hello"));
+    assert_eq!(refused, Err(words::ROOMS_AFTER_OLDER.to_string()));
+    stage.keeper().schedules_changed();
+    until("only that is said", || !stage.said().is_empty());
+    assert_eq!(stage.said(), [r#"{"schedules":{}}"#]);
+    assert!(stage.lines("inside").is_empty());
+}
+
+#[test]
+fn a_keeper_that_nobody_can_talk_with_runs_no_room_of_the_app() {
+    let status = "echo 'Waja keeper 0.2.4: 1 working, 0 waiting'";
+    let stage = Stage::new(&System::with_key(KEY).foreign(), "exit 1", status);
+    stage.hears(&RoomNews::In(RoomsIn::Nowhere(words::LOST_WAITS.into())));
+    let refused = stage.keeper().room(&in_room("hello"));
+    assert_eq!(refused, Err(words::LOST_WAITS.to_string()));
+    assert!(stage.lines("inside").is_empty());
+}
+
+#[test]
+fn the_program_for_rooms_begins_with_the_first_order() {
+    // it breaks behind the second one
+    let inside = r#"n=0; while read -r line; do printf '%s\n' "$line" >> "$here/inside-said"
+case "$line" in *room_say*) n=$((n + 1)) ;; esac; [ $n = 2 ] && exit 1; done"#;
+    let stage = Stage::with(None, "", NONE, inside);
+    assert!(!stage.keeper().may_have_keeper());
+    assert_eq!(stage.news(), RoomNews::In(RoomsIn::App));
+    let rights = Rights {
+        every: true,
+        permissions: Default::default(),
+    };
+    stage.keeper().allows(&rights);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(stage.lines("inside").is_empty() && stage.lines("boot").is_empty());
+
+    assert_eq!(stage.keeper().room(&in_room("one")), Ok(()));
+    until("it is told", || stage.lines("inside-said").len() == 2);
+    let boot: Value = serde_json::from_str(&stage.lines("inside")[0]).unwrap();
+    assert!(boot.get("key").is_none(), "{boot}");
+    assert!(
+        boot["env"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(["PATH", "/usr/bin:/bin"]))
+    );
+    assert_eq!(boot["settings"]["minutes"], 60);
+    let said = [&ToKeeper::Rights(rights), &in_room("one")].map(encode_to_keeper);
+    assert_eq!(stage.lines("inside-said"), said);
+
+    assert_eq!(stage.keeper().room(&in_room("two")), Ok(()));
+    // nothing goes on there any more, and the next order begins another one
+    stage.hears(&RoomNews::Now(vec![]));
+    stage.hears(&RoomNews::In(RoomsIn::App));
+    assert_eq!(stage.lines("inside").len(), 1);
+    assert_eq!(stage.keeper().room(&in_room("three")), Ok(()));
+    until("another one is told", || stage.lines("inside-said").len() == 5);
+    assert_eq!(stage.lines("inside").len(), 2);
+}
+
+#[test]
+fn a_held_chat_of_a_room_is_attached_where_it_is_held() {
+    let attached = r#"read -r _; read -r line; printf '%s\n' "$line" >> "$here/inside-said"
+echo '{"chat":{"number":2,"line":{"turn":{"why":"room"}}}}'"#;
+    let inside = format!(
+        "echo '{WITH_ROOMS}'\n{}{attached}\n{LISTENS_INSIDE}",
+        echo(&[FromKeeper::Chats(vec![held(7)])])
+    );
+    let stage = Stage::with(Some(&System::with_key(KEY)), "exit 1", NONE, &inside);
+    assert_eq!(stage.tie(), Tie::Alone);
+    stage.hears(&RoomNews::In(RoomsIn::App));
+    let (sink, _) = ear();
+    assert!(
+        stage.keeper().attach(7, Some(2), sink).is_err(),
+        "nobody holds a chat yet"
+    );
+    stage.keeper().room(&in_room("hello")).unwrap();
+    let mut tied = stage.tied.recv_timeout(LIMIT).unwrap();
+    while tied.held.is_empty() {
+        tied = stage.tied.recv_timeout(LIMIT).unwrap();
+    }
+    assert_eq!((tied.tie, tied.held), (Tie::Alone, vec![held(7)]));
+    let (sink, heard) = ear();
+    let chat = stage.keeper().attach(7, Some(2), sink).unwrap();
+    assert!(matches!(heard.next(), Incoming::Message(_)));
+    chat.send(&says(4, "hello"));
+    drop(chat);
+    until("all is said", || stage.lines("inside-said").len() == 3);
+    let said = stage.lines("inside-said");
+    assert_eq!(said[0], r#"{"attach":{"number":2,"key":7,"at":2}}"#);
+    assert!(
+        said[1].contains("message") && said[2] == r#"{"close":{"number":2}}"#,
+        "{said:?}"
+    );
+    assert!(stage.lines("starts").is_empty(), "no other program has the chat");
+}
+
+#[test]
+fn without_a_key_rooms_end_with_the_app_and_say_so() {
+    let mut stage = Stage::with(None, "", NONE, LISTENS_INSIDE);
+    assert_eq!(stage.news(), RoomNews::In(RoomsIn::App));
+    let keeper = stage.keeper.take().unwrap();
+    keeper.room(&in_room("hello")).unwrap();
+    until("it is told", || !stage.lines("inside-said").is_empty());
+    keeper.hang_up();
+    until("its input has ended", || stage.folder.file("inside-gone").exists());
+    assert!(keeper.room(&in_room("more")).is_err());
+    assert_eq!(stage.lines("inside").len(), 1);
+}
+
+/// They would go with the app, although the user was told that the work goes on.
+#[test]
+fn rooms_of_the_app_alone_make_way_for_a_keeper() {
+    let status = r#"[ -e "$here/stopped" ] && echo 'The keeper is not running' || echo 'Waja keeper 0.2.4: 1 working, 0 waiting'"#;
+    let link = format!(r#"[ -e "$here/stopped" ] || exit 1; echo '{WITH_ROOMS}'; {LISTENS}"#);
+    // it works until the test says so
+    let inside = format!(
+        r#"echo '{WITH_ROOMS}'; read -r line; printf '%s\n' "$line" >> "$here/inside-said"
+echo '{{"rooms":{{"rooms":[{{"room":"r1","turns":1,"agents":[{{"agent":"ann","doing":"works"}}]}}]}}}}'
+while [ ! -e "$here/quiet" ]; do sleep 0.05; done
+echo '{{"rooms":{{"rooms":[]}}}}'; {LISTENS_INSIDE}"#
+    );
+    let stage = Stage::with(Some(&System::with_key(KEY)), &link, status, &inside);
+    assert_eq!(stage.tie(), Tie::Refused { working: 1, waiting: 0 });
+    let (sink, heard) = ear();
+    let chat = stage.keeper().open(new_chat(&stage.cwd()), sink).unwrap();
+    until("it is a program of the app", || stage.lines("starts").len() == 1);
+    stage.keeper().stop_all();
+    until("there is no keeper", || stage.tie() == Tie::Alone);
+    stage.hears(&RoomNews::In(RoomsIn::App));
+    stage.keeper().room(&in_room("hello")).unwrap();
+    until("it is told", || !stage.lines("inside-said").is_empty());
+    chat.close();
+    assert_eq!(heard.next(), Incoming::Gone { said: None });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !stage.folder.file("inside-gone").exists(),
+        "it does not wait for the rooms"
+    );
+    std::fs::write(stage.folder.file("quiet"), "").unwrap();
+    stage.hears(&RoomNews::Now(vec![]));
+    // it looks again when a chat has ended, and else after some time
+    let (sink, heard) = ear();
+    stage.keeper().open(new_chat(&stage.cwd()), sink).unwrap().close();
+    assert_eq!(heard.next(), Incoming::Gone { said: None });
+    stage.hears(&RoomNews::In(RoomsIn::Keeper));
+    assert!(stage.folder.file("inside-gone").exists());
+    stage.keeper().room(&in_room("to the keeper")).unwrap();
+    until("the keeper is told", || stage.said().len() == 1);
+    assert_eq!(stage.lines("inside-said").len(), 1);
 }

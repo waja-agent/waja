@@ -9,7 +9,7 @@ use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_desktop::process::{Processes, check, threads};
 use waja_protocol::{
-    Add, AgentNote, AgentSave, AgentSettings, Allow, AppSet, FromWaja, Level, SkillSave, ToWaja, encode_to,
+    Add, AgentNote, AgentSave, AgentSettings, Allow, AppSet, FromWaja, Level, RoomSave, SkillSave, ToWaja, encode_to,
 };
 
 use crate::{Folder, Heard, LIMIT, alive, ear, pairs, until};
@@ -1081,6 +1081,33 @@ fn what_is_done_with_packages_goes_over_the_input() {
             &["skill", "delete", "my report"],
             "",
         ),
+    ];
+    goes_out(&processes, &folder, forms);
+}
+
+#[test]
+fn what_is_done_with_rooms_goes_over_the_input() {
+    let folder = Folder::new();
+    let processes = processes(
+        &folder,
+        r#"for arg; do printf '%s\n' "$arg"; done > "$here/args"; cat > "$here/input""#,
+    );
+    let save = RoomSave {
+        name: "งานขาย".into(),
+        folder: "/Users/ann/sales".into(),
+        agents: vec!["ann".into(), "ben".into()],
+        lead: "ben".into(),
+    };
+    let form = "{\"name\":\"งานขาย\",\"folder\":\"/Users/ann/sales\",\"agents\":[\"ann\",\"ben\"],\"lead\":\"ben\"}\n";
+    let new = Call::SaveRoom {
+        id: None,
+        save: save.clone(),
+    };
+    let id = Some("abc".to_string());
+    let forms: [(Call, &[&str], &str); 3] = [
+        (new, &["room", "save"], form),
+        (Call::SaveRoom { id, save }, &["room", "save", "abc"], form),
+        (Call::DeleteRoom { id: "abc".into() }, &["room", "delete", "abc"], ""),
     ];
     goes_out(&processes, &folder, forms);
 }

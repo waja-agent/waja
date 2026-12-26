@@ -13,6 +13,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, spawn_local};
 use tokio::time::{Instant, timeout_at};
+use waja_core::App;
 use waja_ext::tools::ipc;
 use waja_protocol::FromWaja;
 use waja_protocol::keeper::{FromKeeper, ToKeeper, decode_to_keeper, encode_from_keeper};
@@ -270,6 +271,26 @@ pub(super) struct Link {
 }
 
 impl Link {
+    /// The one to an app that has started this process, over its output.
+    pub fn plain(app: &App, number: u64) -> Self {
+        let (out, mut queue) = unbounded_channel::<String>();
+        let waiting = Rc::new(Cell::new(0));
+        let (app, waits) = (app.rc(), waiting.clone());
+        let writer = spawn_local(async move {
+            while let Some(line) = queue.recv().await {
+                waits.set(waits.get() - line.len());
+                app.terminal().write(&(line + "\n"));
+            }
+        });
+        Self {
+            number,
+            out,
+            waiting,
+            writer,
+            _stay: oneshot::channel().0,
+        }
+    }
+
     pub fn say(&self, line: &FromKeeper) {
         let line = encode_from_keeper(line);
         self.waiting.set(self.waiting.get() + line.len());

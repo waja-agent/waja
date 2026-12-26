@@ -324,6 +324,7 @@ impl Processes {
             Call::CheckUpdate { id } => Some(serde_json::json!({"id": id}).to_string()),
             Call::AddPackage { add, .. } => Some(add.value().to_string()),
             Call::SaveSkill { save, .. } => Some(save.value().to_string()),
+            Call::SaveRoom { save, .. } => Some(save.value().to_string()),
             _ => None,
         };
         let (args, input): (Vec<&str>, Option<&str>) = match call {
@@ -370,6 +371,12 @@ impl Processes {
                 (args, json.as_deref())
             }
             Call::DeleteSkill { name } => (vec!["skill", "delete", name], None),
+            Call::SaveRoom { id, .. } => {
+                let mut args = vec!["room", "save"];
+                args.extend(id.as_deref());
+                (args, json.as_deref())
+            }
+            Call::DeleteRoom { id } => (vec!["room", "delete", id], None),
         };
         self.run_command(&args, input, cwd, matches!(call, Call::Move { .. }), limit)
     }

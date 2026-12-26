@@ -308,6 +308,9 @@ impl Language {
             words::ONLY_SIGNED => {
                 "This build of Waja can’t continue after you quit, because it isn’t signed with a certificate. Work stops when the app is closed."
             }
+            words::NO_ROOMS => "This build of Waja has no rooms",
+            words::ROOMS_AFTER_OLDER => "Rooms are back when the work left from the earlier version is done",
+            words::ROOMS_BEGIN => "The background keeper is starting. Try again in a moment.",
             words::NO_KEEPER => {
                 "Couldn’t start the background keeper. Work stops when the app is closed. Reopen Waja to try again."
             }

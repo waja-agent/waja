@@ -5,8 +5,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use rune::SecretString;
-use waja_protocol::keeper::{Ceiling, Held, KeeperSettings, Rights};
-use waja_protocol::{Add, AgentNote, AgentSave, AppSet, FromWaja, SkillSave, ToWaja};
+use waja_protocol::keeper::{Ceiling, Held, KeeperSettings, Rights, ToKeeper};
+use waja_protocol::{Add, AgentNote, AgentSave, AppSet, BoardLine, FromWaja, RoomNow, RoomSave, SkillSave, ToWaja};
+
+use crate::words;
 
 /// The chat a [`Link`] is opened for.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +81,44 @@ pub enum Tie {
 pub struct Tied {
     pub tie: Tie,
     pub held: Vec<Held>,
+}
+
+/// Who runs the rooms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomsIn {
+    /// The keeper: they go on when the app is gone.
+    Keeper,
+    /// A program of the app, with which they end.
+    App,
+    /// Nobody now, for this reason.
+    Nowhere(String),
+}
+
+/// What there is to tell of the rooms.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RoomNews {
+    /// Who runs them from now on. Whoever ran them before is gone: what the rooms are is to be read again.
+    In(RoomsIn),
+    /// All those in which something goes on, or somebody still owes an answer.
+    Now(Vec<RoomNow>),
+    Line {
+        room: String,
+        line: BoardLine,
+    },
+    Closed {
+        room: String,
+    },
+    /// An order was not carried out.
+    Refused {
+        room: Option<String>,
+        text: String,
+    },
+    /// A thread that the user began has its chat now.
+    ThreadBegan {
+        room: Option<String>,
+        chat: Option<String>,
+        thread: String,
+    },
 }
 
 /// The key of a provider or of an app on its way to `waja`. It is not printed, and it is wiped out of the memory
@@ -228,6 +268,15 @@ pub enum Call {
     DeleteSkill {
         name: String,
     },
+    /// Saves a form as a new room, or as the room `id`.
+    SaveRoom {
+        id: Option<String>,
+        save: RoomSave,
+    },
+    /// Deletes a room that nobody runs, with the chats in it.
+    DeleteRoom {
+        id: String,
+    },
 }
 
 impl Call {
@@ -310,6 +359,15 @@ pub trait Port: Send + Sync {
     /// said since then goes to `sink`, up to [`Incoming::Caught`].
     fn attach(&self, _key: u64, _at: Option<u64>, _sink: Sink) -> Result<Box<dyn Link>, String> {
         Err("There is no keeper".into())
+    }
+
+    /// Tells from now on who runs the rooms, and what happens in them.
+    fn watch_rooms(&self, _tell: Arc<dyn Fn(RoomNews) + Send + Sync>) {}
+
+    /// Says something about the rooms to whoever runs them, which [`RoomNews`] answers. An error says why
+    /// nobody was told.
+    fn room(&self, _order: &ToKeeper) -> Result<(), String> {
+        Err(words::NO_ROOMS.into())
     }
 
     /// Leaves the keeper alone with the chats. No link closes its chat any more.

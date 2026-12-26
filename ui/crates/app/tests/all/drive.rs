@@ -267,6 +267,8 @@ fn called(call: &Call) -> String {
         Call::RemovePackage { id } => format!("remove {id}"),
         Call::SaveSkill { name, .. } => format!("save skill {}", name.as_deref().unwrap_or("new")),
         Call::DeleteSkill { name } => format!("delete skill {name}"),
+        Call::SaveRoom { id, .. } => format!("save room {}", id.as_deref().unwrap_or("new")),
+        Call::DeleteRoom { id } => format!("delete room {id}"),
         Call::SaveAgent { id, .. } => format!("save agent {}", id.as_deref().unwrap_or("new")),
         Call::Agent { id, what } => match what {
             AgentOrder::Keep(note) => format!("agent Keep({:?}) {id}", note.key),

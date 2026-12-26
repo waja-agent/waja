@@ -1,10 +1,12 @@
 //! The keeper: a waja that owns the chats of the app, so that work goes on when the app is gone. The app
-//! talks with it through a link of its own, see [`link`]; `waja keeper` asks it what needs no key.
+//! talks with it through a link of its own, see [`link`]; `waja keeper` asks it what needs no key. An app
+//! that has no keeper gets its rooms run by a child of its own, see [`inside`].
 
 mod boot;
 pub mod clock;
 mod door;
 pub mod host;
+pub mod inside;
 pub mod kept;
 mod lines;
 pub mod link;

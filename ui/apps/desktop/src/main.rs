@@ -88,7 +88,7 @@ fn main() {
         let processes = Processes::new(program, env);
         let port: Arc<dyn Port> = match native.ok().and_then(|native| native.join().ok()?) {
             Some(native) => Arc::new(Keeper::new(processes, native, executable, Default::default())),
-            None => Arc::new(processes),
+            None => Arc::new(Keeper::without(processes, Default::default())),
         };
         overlay::begin(&started, port);
     };

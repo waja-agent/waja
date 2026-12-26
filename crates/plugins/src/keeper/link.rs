@@ -19,7 +19,7 @@ use waja_util::{Error, Result, child};
 
 use super::boot::Boot;
 use super::lines::{Line, Lines};
-use super::wire::{self, BEFORE_PROOF, Hello, SIGNED, Session, Side};
+use super::wire::{self, BEFORE_PROOF, Hello, Key, SIGNED, Session, Side};
 
 /// How long a keeper has to be there once it was started. A busy Mac takes its time with a new program.
 const START: Duration = Duration::from_secs(15);
@@ -106,7 +106,7 @@ pub async fn ask(home: &Path, line: &ToKeeper) -> Result<Option<FromKeeper>> {
 type Met = Option<(Way, Session, FromKeeper)>;
 
 /// Both prove that they have the key, the keeper first.
-async fn meet(mut way: Way, boot: &Boot) -> Result<Met> {
+async fn meet(mut way: Way, key: &Key, boot: &Boot) -> Result<Met> {
     let mine = Hello::new(&boot.version);
     let hello = ToKeeper::Hello {
         version: mine.version.clone(),
@@ -119,7 +119,7 @@ async fn meet(mut way: Way, boot: &Boot) -> Result<Met> {
     if !theirs.sound() {
         return Err(Error::Runtime("The keeper's hello is not sound".into()));
     }
-    let mut session = Session::new(&boot.key, &mine, &theirs, Side::App);
+    let mut session = Session::new(key, &mine, &theirs, Side::App);
     if !session.proves(&mac) {
         return Ok(None);
     }
@@ -140,12 +140,12 @@ async fn meet(mut way: Way, boot: &Boot) -> Result<Met> {
 }
 
 /// Meets the keeper, and starts it when there is none.
-async fn reach(app: &App, boot: &Boot) -> Result<Met> {
+async fn reach(app: &App, key: &Key, boot: &Boot) -> Result<Met> {
     let until = Instant::now() + START;
     let mut started: Option<Child> = None;
     loop {
         let last = match Way::new(app.home()).await? {
-            Some(way) => match timeout(ANSWER, meet(way, boot)).await {
+            Some(way) => match timeout(ANSWER, meet(way, key, boot)).await {
                 Ok(Ok(met)) => return Ok(met),
                 Ok(Err(error)) => error, // it ended at that moment, as a rule
                 Err(_) => silent(),
@@ -187,9 +187,9 @@ fn all_gone(app: &App, numbers: &mut BTreeSet<u64>) {
 
 /// Serves the app on the input and output of this process.
 pub async fn serve(app: &App) -> Result<()> {
-    let boot = Boot::read(app).await?;
+    let (key, boot) = Boot::read(app).await?;
     let mut numbers = BTreeSet::new();
-    match pass(app, &boot, &mut numbers).await {
+    match pass(app, &key, &boot, &mut numbers).await {
         Ok(()) => Ok(()),
         Err(error) => {
             all_gone(app, &mut numbers);
@@ -205,11 +205,11 @@ pub async fn serve(app: &App) -> Result<()> {
 }
 
 /// Passes on what the two say until one of them is gone. `numbers` are the chats that the app has.
-async fn pass(app: &App, boot: &Boot, numbers: &mut BTreeSet<u64>) -> Result<()> {
+async fn pass(app: &App, key: &Key, boot: &Boot, numbers: &mut BTreeSet<u64>) -> Result<()> {
     let input = app.stdin(); // the one reader of the input
     let mut said = input.read_line(); // one wait for all of them: a line that was begun is not lost
     for _ in 0..RETIRED {
-        let Some((mut way, mut session, first)) = reach(app, boot).await? else {
+        let Some((mut way, mut session, first)) = reach(app, key, boot).await? else {
             return refused(app).await;
         };
         if matches!(first, FromKeeper::Retired {}) {

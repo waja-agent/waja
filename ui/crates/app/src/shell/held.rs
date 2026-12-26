@@ -26,7 +26,8 @@ impl Shell {
     }
 
     pub(super) fn tied(&mut self, tied: Tied, way: &mut Way) {
-        self.was_tied = true;
+        // without a keeper it is told only of the chats of the rooms
+        self.was_tied |= !self.scheduled.no_keeper;
         let changed = std::mem::replace(&mut self.tie, tied.tie) != tied.tie;
         let mut held = tied.held;
         held.retain(|held| held.number.is_none() && !self.chats.iter().any(|chat| chat.is_held_as(held.key)));

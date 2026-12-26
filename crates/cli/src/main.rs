@@ -132,6 +132,12 @@ async fn run(process: Process) -> i32 {
             Err(error) => failed(&error),
         };
     }
+    if boot.argv == ["--rooms"] {
+        return match waja_plugins::keeper::inside::serve(&App::new(boot)).await {
+            Ok(()) => 0,
+            Err(error) => failed(&error),
+        };
+    }
     if boot.argv == ["--mcp-pool-host"] || boot.argv == ["--job-call"] {
         let external = boot.argv == ["--job-call"];
         let app = App::new(boot);

@@ -12,7 +12,8 @@ use waja_util::fs::write_atomic;
 const VERSION: u64 = 1;
 
 pub struct Kept {
-    path: PathBuf,
+    /// `None` for what is known as long as this process lives, and no longer.
+    path: Option<PathBuf>,
     file: Map<String, Value>,
     /// Whether the file may be written.
     ours: bool,
@@ -28,9 +29,18 @@ impl Kept {
             _ => None,
         });
         Self {
-            path,
+            path: Some(path),
             ours: missing || file.is_some(),
             file: file.unwrap_or_default(),
+        }
+    }
+
+    /// Without a file: nothing is known yet, and nothing is written.
+    pub fn in_memory() -> Self {
+        Self {
+            path: None,
+            file: Map::new(),
+            ours: true,
         }
     }
 
@@ -170,11 +180,10 @@ impl Kept {
 
     /// What cannot be written now is with the next change; until then it holds for this keeper alone.
     fn write(&self) {
-        if self.ours {
-            let _ = write_atomic(
-                &self.path,
-                (Value::from(self.file.clone()).to_string() + "\n").as_bytes(),
-            );
+        if self.ours
+            && let Some(path) = &self.path
+        {
+            let _ = write_atomic(path, (Value::from(self.file.clone()).to_string() + "\n").as_bytes());
         }
     }
 }

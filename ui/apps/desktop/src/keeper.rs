@@ -1,6 +1,6 @@
 //! The way to `waja` through the keeper, which holds the chats and goes on with them when the app is gone.
 //! The app talks with it through one child, the link. The short commands are programs of their own as ever,
-//! and so is each chat while there is no keeper.
+//! and so is each chat while there is no keeper. See [`rooms`] for the rooms.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use waja_app::language::Language;
-use waja_app::port::{Call, ConnectApp, Done, Incoming, Link, Open, Port, Secret, Sink, Tie, Tied};
+use waja_app::port::{Call, ConnectApp, Done, Incoming, Link, Open, Port, RoomsIn, Secret, Sink, Tie, Tied};
 use waja_protocol::ToWaja;
 use waja_protocol::keeper::{
     FromKeeper, KeeperSettings, OpenChat, Rights, ToKeeper, decode_from_keeper, encode_to_keeper,
@@ -21,6 +21,9 @@ use waja_protocol::keeper::{
 
 use crate::native::{Denied, Key, Native};
 use crate::process::{Closing, GRACE, Lines, MOST, Processes, Program, not_started, spawn, write};
+use rooms::{Inside, TellRooms};
+
+mod rooms;
 
 /// A link that ends twice within this time is not started a third time.
 const AGAIN: Duration = Duration::from_secs(60);
@@ -32,6 +35,8 @@ const FLUSH: Duration = Duration::from_secs(2);
 const COMES: Duration = Duration::from_secs(3);
 /// How long the link may take to tell that the keeper is there, when that is all it is started for.
 const START: Duration = Duration::from_secs(25);
+/// How long the program that runs the rooms has beyond [`GRACE`], which each of its chats has.
+const LEAVES: Duration = Duration::from_secs(2);
 /// How long a command of the keeper may take: it ends its chats before it answers.
 const COMMAND: Duration = Duration::from_secs(40);
 /// How long the user has to answer whether Waja may notify, and how often it is looked whether they have.
@@ -48,7 +53,8 @@ pub struct Keeper(Arc<Shared>);
 
 struct Shared {
     processes: Processes,
-    native: Native,
+    /// `None` in a build that never has a keeper.
+    native: Option<Native>,
     /// The program of the app, which the keeper calls when there is something to tell.
     app: PathBuf,
     /// Whether the user has answered the system about notifications.
@@ -73,6 +79,15 @@ struct Now {
     last: u64,
     /// The user wants all of it to end.
     stops: bool,
+    /// What was told last of how the app stands to the keeper.
+    tie: Tie,
+    /// Whether the keeper runs rooms.
+    has_rooms: bool,
+    /// The program that runs them for this app alone.
+    inside: Option<Inside>,
+    tell_rooms: Option<TellRooms>,
+    /// What was told last of who runs them.
+    told_in: Option<RoomsIn>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -98,6 +113,8 @@ enum Way {
     Kept {
         sink: Sink,
         closes: bool,
+        /// Whether the one that runs the rooms of the app alone has it, and not the keeper.
+        inside: bool,
     },
     Runs(Box<dyn Link>),
 }
@@ -118,6 +135,19 @@ enum End {
 impl Keeper {
     /// Nothing begins before [`Port::watch`].
     pub fn new(processes: Processes, native: Native, app: PathBuf, settings: KeeperSettings) -> Keeper {
+        Keeper::with(processes, Some(native), app, settings)
+    }
+
+    /// For a build that gets no key: each chat is a program of the app, and the rooms are another one.
+    pub fn without(processes: Processes, settings: KeeperSettings) -> Keeper {
+        Keeper::with(processes, None, PathBuf::new(), settings)
+    }
+
+    fn with(processes: Processes, native: Option<Native>, app: PathBuf, settings: KeeperSettings) -> Keeper {
+        let stands = match &native {
+            Some(_) => Stands::Begins,
+            None => Stands::Apart,
+        };
         Keeper(Arc::new(Shared {
             processes,
             native,
@@ -127,12 +157,17 @@ impl Keeper {
                 settings,
                 rights: None,
                 tell: None,
-                stands: Stands::Begins,
+                stands,
                 lines: None,
                 flushed: None,
                 chats: BTreeMap::new(),
                 last: 0,
                 stops: false,
+                tie: Tie::Alone,
+                has_rooms: false,
+                inside: None,
+                tell_rooms: None,
+                told_in: None,
             }),
             changed: Condvar::new(),
         }))
@@ -161,12 +196,16 @@ impl Keeper {
 }
 
 impl Port for Keeper {
+    fn may_have_keeper(&self) -> bool {
+        self.0.native.is_some()
+    }
+
     fn open(&self, open: Open, sink: Sink) -> Result<Box<dyn Link>, String> {
         let mut now = self.0.now();
         let number = now.number();
         if now.stands == Stands::Kept {
             now.say(&opens(number, open));
-            now.chats.insert(number, Way::Kept { sink, closes: false });
+            now.chats.insert(number, Way::kept(sink, false));
             return Ok(self.0.link(number));
         }
         let begins = now.stands == Stands::Begins;
@@ -203,6 +242,9 @@ impl Port for Keeper {
 
     fn watch(&self, tell: Tell) {
         self.0.now().tell = Some(tell);
+        if self.0.native.is_none() {
+            return;
+        }
         let shared = self.0.clone();
         if spawn(move || shared.run()).is_err() {
             self.0.apart(Tie::Alone);
@@ -211,13 +253,23 @@ impl Port for Keeper {
 
     fn attach(&self, key: u64, at: Option<u64>, sink: Sink) -> Result<Box<dyn Link>, String> {
         let mut now = self.0.now();
-        if now.stands != Stands::Kept {
-            return Err(String::new()); // that the keeper is gone was told
+        let inside = now.stands == Stands::Apart && now.inside.is_some();
+        if now.stands != Stands::Kept && !inside {
+            return Err(String::new()); // that nobody holds it any more was told
         }
         let number = now.number();
-        now.say(&ToKeeper::Attach { number, key, at });
-        now.chats.insert(number, Way::Kept { sink, closes: false });
+        now.say_where(inside, &ToKeeper::Attach { number, key, at });
+        now.chats.insert(number, Way::kept(sink, inside));
         Ok(self.0.link(number))
+    }
+
+    fn watch_rooms(&self, tell: TellRooms) {
+        self.0.now().tell_rooms = Some(tell);
+        self.0.tell_rooms_in();
+    }
+
+    fn room(&self, order: &ToKeeper) -> Result<(), String> {
+        self.0.room(order)
     }
 
     fn hang_up(&self) {
@@ -238,31 +290,36 @@ impl Port for Keeper {
     fn keep(&self, settings: &KeeperSettings) {
         let mut now = self.0.now();
         now.settings = settings.clone();
-        now.say(&ToKeeper::Settings(settings.clone()));
+        now.say_all(&ToKeeper::Settings(settings.clone()));
     }
 
     fn allows(&self, rights: &Rights) {
         let mut now = self.0.now();
         if now.rights.as_ref() != Some(rights) {
             now.rights = Some(rights.clone());
-            now.say(&ToKeeper::Rights(rights.clone()));
+            now.say_all(&ToKeeper::Rights(rights.clone()));
         }
     }
 
     fn login(&self, on: Option<bool>, told: Box<dyn FnOnce(Result<bool, String>) + Send>) {
         let shared = self.0.clone();
-        let _ = spawn(move || told(shared.native.login(on)));
+        let _ = spawn(move || {
+            if let Some(native) = &shared.native {
+                told(native.login(on));
+            }
+        });
     }
 
     fn ask_to_notify(&self, answered: Box<dyn FnOnce() + Send>) -> bool {
-        if self.0.answered.load(Ordering::Relaxed) {
+        if self.0.native.is_none() || self.0.answered.load(Ordering::Relaxed) {
             return false;
         }
         let shared = self.0.clone();
         let asks = move || {
-            shared.native.ask_to_notify();
+            let Some(native) = &shared.native else { return };
+            native.ask_to_notify();
             let until = Instant::now() + ANSWER;
-            while !shared.native.notify_answered() && Instant::now() < until {
+            while !native.notify_answered() && Instant::now() < until {
                 thread::sleep(ANSWERED);
             }
             shared.answered.store(true, Ordering::Relaxed);
@@ -302,6 +359,30 @@ impl Now {
             let _ = lines.send(Some(encode_to_keeper(what) + "\n"));
         }
     }
+
+    /// Says it to the one that holds a chat.
+    fn say_where(&self, inside: bool, what: &ToKeeper) {
+        match &self.inside {
+            Some(runs) if inside => runs.say(what),
+            _ if inside => {}
+            _ => self.say(what),
+        }
+    }
+
+    fn say_all(&self, what: &ToKeeper) {
+        self.say(what);
+        self.say_where(true, what);
+    }
+}
+
+impl Way {
+    fn kept(sink: Sink, inside: bool) -> Way {
+        Way::Kept {
+            sink,
+            closes: false,
+            inside,
+        }
+    }
 }
 
 fn opens(number: u64, open: Open) -> ToKeeper {
@@ -337,7 +418,8 @@ impl Shared {
 
     /// Keeps a link to the keeper as long as that is of use.
     fn run(self: Arc<Self>) {
-        self.answered.store(self.native.notify_answered(), Ordering::Relaxed);
+        let answered = self.native.as_ref().is_some_and(Native::notify_answered);
+        self.answered.store(answered, Ordering::Relaxed);
         let mut broke: Option<Instant> = None;
         loop {
             let end = match self.key() {
@@ -368,7 +450,8 @@ impl Shared {
     fn key(&self) -> Result<Key, End> {
         let home = home(self.processes.starts().1);
         let none = End::Broken { met: false };
-        match self.native.key(&home, false) {
+        let Some(native) = &self.native else { return Err(none) };
+        match native.key(&home, false) {
             Ok(key) => return Ok(key),
             Err(Denied::Now) => return Err(none), // it may be a good one, so it stays, and so does its keeper
             Err(Denied::Foreign) => {}
@@ -376,7 +459,7 @@ impl Shared {
         match self.counts() {
             Ok(Some(counts)) => Err(End::Refused(counts)),
             // nothing is lost with a key that opens nothing
-            Ok(None) => self.native.key(&home, true).map_err(|_| none),
+            Ok(None) => native.key(&home, true).map_err(|_| none),
             Err(_) => Err(none),
         }
     }
@@ -390,15 +473,20 @@ impl Shared {
         self.processes.run_command(&["keeper", what], None, "/", false, COMMAND)
     }
 
+    /// How the keeper is set, as the first line of a program has it.
+    fn settings(&self) -> Value {
+        let settings = encode_to_keeper(&ToKeeper::Settings(self.now().settings.clone()));
+        let settings: Value = serde_json::from_str(&settings).unwrap_or_default();
+        settings["settings"].clone()
+    }
+
     /// The link, started with a first line that holds the key. It is in no argument and no variable.
     fn program(&self, key: Key, only_start: bool) -> Result<Program, String> {
         let env = self.processes.starts().1;
-        let settings = encode_to_keeper(&ToKeeper::Settings(self.now().settings.clone()));
-        let settings: Value = serde_json::from_str(&settings).unwrap_or_default();
         let rest = json!({
             "env": env,
             "app": self.app,
-            "settings": settings["settings"],
+            "settings": self.settings(),
             "only_start": only_start,
         })
         .to_string();
@@ -456,10 +544,13 @@ impl Shared {
             if now.stands == Stands::Kept {
                 now.stands = Stands::Begins;
             }
-            (now.gone(), now.stands == Stands::Left)
+            (now.gone(false), now.stands == Stands::Left)
         };
         for sink in gone {
             sink(Incoming::Gone { said: None });
+        }
+        if met && !left {
+            self.rooms_end();
         }
         match end {
             _ if left => End::Left,
@@ -471,8 +562,8 @@ impl Shared {
     /// The keeper tells something. When the link has nothing more to do for it, why.
     fn hears(&self, line: FromKeeper) -> Option<End> {
         match line {
-            FromKeeper::Welcome { chats, .. } => {
-                if !self.now().begins() {
+            FromKeeper::Welcome { chats, rooms, .. } => {
+                if !self.now().begins(rooms) {
                     return Some(End::Left);
                 }
                 self.changed.notify_all();
@@ -480,17 +571,9 @@ impl Shared {
                     tie: Tie::Kept,
                     held: chats,
                 });
+                self.tell_rooms_in();
             }
             FromKeeper::Chats(held) => self.tell(Tied { tie: Tie::Kept, held }),
-            FromKeeper::Chat { number, line } => self.says(number, Incoming::Message(line)),
-            FromKeeper::Sent { number, line } => self.says(number, Incoming::Sent(line)),
-            FromKeeper::Caught { number, worked } => {
-                let worked = worked.map(|worked| Duration::from_millis(worked).as_secs_f64());
-                self.says(number, Incoming::Caught { worked });
-            }
-            FromKeeper::Limit { number, why } => self.says(number, Incoming::Limit(why)),
-            FromKeeper::Moved { number, at } => self.lets_go(number, Incoming::Moved { at }),
-            FromKeeper::Gone { number, said } => self.lets_go(number, Incoming::Gone { said }),
             FromKeeper::Refused { working, waiting, .. } => return Some(End::Refused((working, waiting))),
             FromKeeper::Replaced {} => return Some(End::Replaced),
             FromKeeper::Stopped {} => {
@@ -506,13 +589,25 @@ impl Shared {
             // it ends now, and what it was to say is only what its end says too
             FromKeeper::Failed { .. } => {}
             FromKeeper::Status { .. } | FromKeeper::Hello { .. } | FromKeeper::Unknown(_) => {}
-            FromKeeper::Rooms(_)
-            | FromKeeper::RoomLine { .. }
-            | FromKeeper::RoomClosed { .. }
-            | FromKeeper::RoomRefused { .. }
-            | FromKeeper::ThreadBegan { .. } => {} // no app asks for a room yet
+            line => self.passes_on(line),
         }
         None
+    }
+
+    /// What is told of a chat or of the rooms, in the same way by the keeper and by the program of the app.
+    fn passes_on(&self, line: FromKeeper) {
+        match line {
+            FromKeeper::Chat { number, line } => self.says(number, Incoming::Message(line)),
+            FromKeeper::Sent { number, line } => self.says(number, Incoming::Sent(line)),
+            FromKeeper::Caught { number, worked } => {
+                let worked = worked.map(|worked| Duration::from_millis(worked).as_secs_f64());
+                self.says(number, Incoming::Caught { worked });
+            }
+            FromKeeper::Limit { number, why } => self.says(number, Incoming::Limit(why)),
+            FromKeeper::Moved { number, at } => self.lets_go(number, Incoming::Moved { at }),
+            FromKeeper::Gone { number, said } => self.lets_go(number, Incoming::Gone { said }),
+            line => self.tells_of_rooms(line),
+        }
     }
 
     fn says(&self, number: u64, what: Incoming) {
@@ -567,19 +662,23 @@ impl Shared {
 
     /// From now on each chat is a program of the app, with those that have waited.
     fn apart(self: &Arc<Self>, tie: Tie) {
-        let waiting = {
+        let (waiting, held) = {
             let mut now = self.now();
             if now.stands == Stands::Left {
                 return;
             }
+            now.tie = tie;
             // what is opened when they are apart already is on its way
             let already = std::mem::replace(&mut now.stands, Stands::Apart) == Stands::Apart;
             let waits = |way: &Way| !already && matches!(way, Way::Waits { .. });
             let waiting = now.chats.iter().filter(|(_, way)| waits(way));
-            waiting.map(|(number, _)| *number).collect::<Vec<_>>()
+            let waiting = waiting.map(|(number, _)| *number).collect::<Vec<_>>();
+            let held = now.inside.as_ref().map(|inside| inside.held.clone());
+            (waiting, held.unwrap_or_default())
         };
         self.changed.notify_all();
-        self.tell(Tied { tie, held: vec![] });
+        self.tell(Tied { tie, held });
+        self.tell_rooms_in();
         for number in waiting {
             let sink = match self.now().chats.get(&number) {
                 Some(Way::Waits { sink, .. }) => sink.clone(),
@@ -644,6 +743,9 @@ impl Shared {
             let kept = now.stands == Stands::Kept;
             now.stands = Stands::Left;
             now.chats.retain(|_, way| matches!(way, Way::Runs(_)));
+            if let Some(inside) = &now.inside {
+                inside.close();
+            }
             let lines = now.lines.take();
             if let Some(lines) = lines.filter(|_| kept) {
                 let _ = lines.send(None);
@@ -671,16 +773,23 @@ impl Now {
         if self.stands == Stands::Left || runs || begun {
             return false;
         }
+        // the same with the rooms: they end first, and only once nothing goes on there
+        if let Some(inside) = &self.inside {
+            if inside.rests() {
+                inside.close();
+            }
+            return false;
+        }
         self.stands = Stands::Begins;
         true
     }
 
     /// The keeper is there, and gets the chats that have waited for it. False when the app is about to end.
-    fn begins(&mut self) -> bool {
+    fn begins(&mut self, rooms: bool) -> bool {
         if self.stands == Stands::Left {
             return false;
         }
-        self.stands = Stands::Kept;
+        (self.stands, self.tie, self.has_rooms) = (Stands::Kept, Tie::Kept, rooms);
         // the link told it only to a keeper that it has started
         self.say(&ToKeeper::Settings(self.settings.clone()));
         if let Some(rights) = &self.rights {
@@ -701,7 +810,8 @@ impl Now {
                     if closes {
                         self.say(&ToKeeper::Close { number });
                     }
-                    Way::Kept { sink, closes }
+                    let inside = false;
+                    Way::Kept { sink, closes, inside }
                 }
                 way => way,
             };
@@ -710,11 +820,11 @@ impl Now {
         true
     }
 
-    /// Those whose chat has ended with the keeper.
-    fn gone(&mut self) -> Vec<Sink> {
+    /// Those whose chat has ended with the keeper, or with the program that runs the rooms of the app.
+    fn gone(&mut self, with: bool) -> Vec<Sink> {
         let mut gone = vec![];
         self.chats.retain(|_, way| match way {
-            Way::Kept { sink, .. } => {
+            Way::Kept { sink, inside, .. } if *inside == with => {
                 gone.push(sink.clone());
                 false
             }
@@ -736,27 +846,29 @@ impl Link for Chat {
         match now.chats.get_mut(&self.number) {
             Some(Way::Waits { said, .. }) => said.push(message.clone()),
             Some(Way::Runs(link)) => link.send(message),
-            Some(Way::Kept { closes: false, .. }) => now.say(&ToKeeper::Chat {
-                number: self.number,
-                line: message.clone(),
-            }),
+            Some(Way::Kept {
+                closes: false, inside, ..
+            }) => {
+                let (inside, number, line) = (*inside, self.number, message.clone());
+                now.say_where(inside, &ToKeeper::Chat { number, line });
+            }
             _ => {}
         }
     }
 
     fn close(&self) {
         let mut now = self.shared.now();
-        let closed = match now.chats.get_mut(&self.number) {
+        let (closed, inside) = match now.chats.get_mut(&self.number) {
             Some(Way::Waits { closes, .. }) => {
                 *closes = true;
                 return;
             }
             Some(Way::Runs(link)) => return link.close(),
-            Some(Way::Kept { closes, .. }) => std::mem::replace(closes, true),
+            Some(Way::Kept { closes, inside, .. }) => (std::mem::replace(closes, true), *inside),
             None => return,
         };
         if !closed {
-            now.say(&ToKeeper::Close { number: self.number });
+            now.say_where(inside, &ToKeeper::Close { number: self.number });
         }
     }
 }

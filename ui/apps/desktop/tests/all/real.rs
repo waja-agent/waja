@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 use serde_json::{Value, json};
 use waja_app::chat::{Chat, From, Item, Sent, Slot, Work};
-use waja_app::port::{AgentOrder, Call, Incoming, Link, Open, Port, Secret, Tie, Tied};
+use waja_app::port::{AgentOrder, Call, Incoming, Link, Open, Port, RoomNews, RoomsIn, Secret, Tie, Tied};
 use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell, Step};
 use waja_app::views::window::{self, Host};
 use waja_app::{Screen, words};
@@ -19,8 +19,10 @@ use waja_desktop::desk::Desk;
 use waja_desktop::keeper::Keeper;
 use waja_desktop::path::children;
 use waja_desktop::process::{Processes, check};
+use waja_protocol::keeper::{Rights, ToKeeper};
 use waja_protocol::{
-    AgentSave, AgentSettings, Allow, FromWaja, KeyState, Query, Reason, StepState, ToWaja, decode_query,
+    AgentSave, AgentSettings, Allow, FromWaja, KeyState, LineEnd, Query, Reason, RoomSave, StepState, ToWaja,
+    decode_query,
 };
 
 use crate::keeper::System;
@@ -1329,4 +1331,75 @@ fn a_keeper_starts_without_a_chat_and_without_an_app() {
     let pid = machine.pid().expect("it runs");
     assert!(keeper.start(), "one that is there already is as good");
     assert_eq!(machine.pid(), Some(pid));
+}
+
+/// A build without a key: a room works as long as the app is there, and what was asked for then stands still
+/// on its board.
+#[test]
+fn a_room_of_an_app_without_a_keeper_works_and_ends_with_it() {
+    let kept = Kept::new();
+    let machine = &kept.0;
+    let agents = ["Ann", "Ben"].map(|name| {
+        let settings = json!({"v": 1, "name": name, "files": "edit"});
+        let save = AgentSave {
+            settings: AgentSettings::checked(&settings).unwrap(),
+            instructions: String::new(),
+            hash: None,
+        };
+        let saved = machine.run(Call::SaveAgent { id: None, save });
+        match decode_query(&saved.expect("save an agent")) {
+            Ok(Query::Agent(agent)) => agent.item.id,
+            other => panic!("{other:?}"),
+        }
+    });
+    let save = RoomSave {
+        name: "ห้องขาย".into(),
+        folder: machine.work(),
+        lead: agents[1].clone(),
+        agents: agents.to_vec(),
+    };
+    let room = decode_query(&machine.run(Call::SaveRoom { id: None, save }).unwrap());
+    let Ok(Query::Room(room)) = room else {
+        panic!("the room: {room:?}")
+    };
+    let room = room.item.id;
+    let keeper = Keeper::without(machine.waja.clone(), Default::default());
+    let (tells, news) = mpsc::channel();
+    let tells = Mutex::new(tells);
+    keeper.watch_rooms(Arc::new(move |new| _ = tells.lock().unwrap().send(new)));
+    keeper.watch(Arc::new(|_| {}));
+    let next = || news.recv_timeout(LIMIT).expect("it tells of the rooms");
+    assert_eq!(next(), RoomNews::In(RoomsIn::App));
+    let rights = Rights {
+        every: false,
+        permissions: waja_protocol::Permissions {
+            mode: waja_protocol::PermissionMode::Bypass,
+            allow_all_commands: true,
+            ..Default::default()
+        },
+    };
+    let (text, to) = ("ทำให้เสร็จ".to_string(), vec![agents[0].clone()]);
+    let order = ToKeeper::RoomSay {
+        room: room.clone(),
+        text,
+        to,
+        rights,
+    };
+    keeper.room(&order).unwrap();
+    let line = |new: &RoomNews| matches!(new, RoomNews::Line { line, .. } if line.from.is_none());
+    while !line(&next()) {}
+    while !matches!(next(), RoomNews::Now(rooms) if rooms.iter().any(|room| room.agents[0].agent == agents[0])) {}
+    keeper.hang_up();
+    let answered = || match machine.query(&format!("room {room}")) {
+        Query::Room(room) => (room.lines.len() == 2).then_some(room),
+        other => panic!("{other:?}"),
+    };
+    until("it has ended", || answered().is_some());
+    let detail = answered().unwrap();
+    assert_eq!(detail.lines[1].end, Some(LineEnd::Stopped));
+    assert!(detail.item.rests && !machine.folder.file("work/made").exists());
+    until("nobody runs it", || {
+        let room = Call::DeleteRoom { id: room.clone() };
+        machine.run(room).is_ok()
+    });
 }

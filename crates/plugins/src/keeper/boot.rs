@@ -13,7 +13,6 @@ use waja_util::{Error, Result};
 use super::wire::Key;
 
 pub struct Boot {
-    pub key: Key,
     /// All that the programs of the chats get.
     pub env: Vec<(String, String)>,
     /// The program of the app, which shows what there is to tell.
@@ -26,6 +25,11 @@ pub struct Boot {
     pub version: String,
     /// The line, for the keeper that is started with it.
     line: String,
+}
+
+/// What is wrong with the line is not said: it may hold the key.
+fn unfit() -> Error {
+    Error::Runtime("The first line is not what the app sends".into())
 }
 
 /// How long the keeper waits for this and that. Only a debug build takes others from the boot line.
@@ -50,16 +54,32 @@ impl Default for Times {
 }
 
 impl Boot {
-    /// Reads the first line of the input.
-    pub async fn read(app: &App) -> Result<Self> {
-        let line = ui::read_line(app).await?;
-        let read = line.and_then(|line| Self::of(line, app.version()));
-        // what is wrong with it is not said: the line holds the key
-        read.ok_or_else(|| Error::Runtime("The first line is not what the app sends".into()))
+    /// Reads the first line of the input, with the key.
+    pub async fn read(app: &App) -> Result<(Key, Self)> {
+        let read = Self::first(app).await?;
+        let read = read.and_then(|(line, value)| {
+            let key = Key::from_hex(value["key"].as_str()?)?;
+            Some((key, Self::of(line, &value, app.version())?))
+        });
+        read.ok_or_else(unfit)
     }
 
-    fn of(line: String, version: &str) -> Option<Self> {
-        let value: Value = serde_json::from_str(&line).ok()?;
+    /// The same for a program that is to have no key. A line with one is not for it.
+    pub async fn without_key(app: &App) -> Result<Self> {
+        let read = Self::first(app).await?.filter(|(_, value)| value.get("key").is_none());
+        let read = read.and_then(|(line, value)| Self::of(line, &value, app.version()));
+        read.ok_or_else(unfit)
+    }
+
+    async fn first(app: &App) -> Result<Option<(String, Value)>> {
+        let line = ui::read_line(app).await?;
+        Ok(line.and_then(|line| {
+            let value = serde_json::from_str(&line).ok()?;
+            Some((line, value))
+        }))
+    }
+
+    fn of(line: String, value: &Value, version: &str) -> Option<Self> {
         let env = value["env"]
             .as_array()?
             .iter()
@@ -74,7 +94,6 @@ impl Boot {
         };
         let usual = Times::default();
         Some(Self {
-            key: Key::from_hex(value["key"].as_str()?)?,
             env: env.collect::<Option<_>>()?,
             app: value["app"].as_str().map(PathBuf::from),
             settings: match decode_to_keeper(&json!({"settings": value["settings"]}).to_string()) {
