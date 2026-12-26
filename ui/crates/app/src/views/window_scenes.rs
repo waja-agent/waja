@@ -465,6 +465,7 @@ fn new_agent(s: &mut Screen, name: &str) -> Form {
             format!("ทักษะ {n}")
         },
         description: String::new(),
+        yours: false,
     };
     p.answer(
         &asks,
@@ -523,6 +524,7 @@ fn sales(s: &mut Screen) -> Play<'_> {
         name: "sum".into(),
         title: "วิเคราะห์ข้อมูล".into(),
         description: String::new(),
+        yours: false,
     };
     p.answer(&asks, "skills", &encode_query(&Query::Skills(vec![skill])));
     let note = |key: &str, value: &str, waiting| AgentNote {

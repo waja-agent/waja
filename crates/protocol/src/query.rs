@@ -8,8 +8,8 @@ use crate::keeper::Ceiling;
 use serde_json::{Map, Value};
 
 use crate::{
-    AgentDetail, AgentItem, Member, Object, Piece, PieceText, Plan, Sample, Share, SkillItem, StepState, field, number,
-    parse, put, put_some, some_text, text,
+    AgentDetail, AgentItem, AppDetail, AppItem, Checked, LibraryItem, Member, Object, Piece, PieceText, Plan, Sample,
+    Share, SkillDetail, SkillItem, StepState, field, number, parse, put, put_some, some_text, text,
 };
 
 /// One answer of `waja query` or of a command that changes something.
@@ -29,6 +29,18 @@ pub enum Query {
     Agent(Box<AgentDetail>),
     /// The skills that an agent can be given.
     Skills(Vec<SkillItem>),
+    Skill(Box<SkillDetail>),
+    /// The apps that are connected, and those that come with Waja.
+    Apps(Vec<AppItem>),
+    App(Box<AppDetail>),
+    /// The page to open so that the user signs in to an app. The answer comes behind it.
+    Visit {
+        url: String,
+    },
+    /// The packages that come with Waja and those that are installed.
+    Library(Vec<LibraryItem>),
+    /// A package that is held for an hour and not installed.
+    Checked(Box<Checked>),
     /// What the chats send by themselves, the next one first.
     Schedules(Vec<ScheduleItem>),
     /// What was asked for is done, and kept.
@@ -263,6 +275,12 @@ const KINDS: &[&str] = &[
     "agents",
     "agent",
     "skills",
+    "skill",
+    "apps",
+    "app",
+    "visit",
+    "library",
+    "checked",
     "schedules",
     "ok",
 ];
@@ -521,6 +539,14 @@ pub fn decode_query(line: &str) -> Result<Query, String> {
         "agents" => Query::Agents(list(kind, value, |o| AgentItem::read(kind, o))?),
         "agent" => Query::Agent(Box::new(AgentDetail::read(kind, object(kind, value)?)?)),
         "skills" => Query::Skills(list(kind, value, |o| SkillItem::read(kind, o))?),
+        "skill" => Query::Skill(Box::new(SkillDetail::read(kind, object(kind, value)?)?)),
+        "apps" => Query::Apps(list(kind, value, |o| AppItem::read(kind, o))?),
+        "app" => Query::App(Box::new(AppDetail::read(kind, object(kind, value)?)?)),
+        "visit" => Query::Visit {
+            url: text(kind, object(kind, value)?, "url")?,
+        },
+        "library" => Query::Library(list(kind, value, |o| LibraryItem::read(kind, o))?),
+        "checked" => Query::Checked(Box::new(Checked::read(kind, object(kind, value)?)?)),
         "schedules" => Query::Schedules(list(kind, value, schedule_item)?),
         "ok" => object(kind, value).map(|_| Query::Ok {})?,
         _ => unreachable!("kind is one of KINDS"),
@@ -721,6 +747,12 @@ pub fn encode_query(answer: &Query) -> String {
         Query::Agents(agents) => ("agents", agents.iter().map(AgentItem::value).collect()),
         Query::Agent(detail) => ("agent", detail.value()),
         Query::Skills(skills) => ("skills", skills.iter().map(SkillItem::value).collect()),
+        Query::Skill(detail) => ("skill", detail.value()),
+        Query::Apps(apps) => ("apps", apps.iter().map(AppItem::value).collect()),
+        Query::App(detail) => ("app", detail.value()),
+        Query::Visit { url } => ("visit", row(&[("url", url.as_str().into())])),
+        Query::Library(items) => ("library", items.iter().map(LibraryItem::value).collect()),
+        Query::Checked(checked) => ("checked", checked.value()),
         Query::Schedules(items) => ("schedules", items.iter().map(schedule_value).collect()),
         Query::Ok {} => ("ok", Value::Object(Map::new())),
         Query::Unknown(name) => (name.as_str(), Value::Object(Map::new())),

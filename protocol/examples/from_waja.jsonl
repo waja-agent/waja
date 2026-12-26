@@ -122,6 +122,10 @@
 {"step":{"id":11,"state":"ok","took":0.01,"output":"1 of 3 done"}}
 {"step":{"id":12,"state":"running","tool":"terminal","text":"wc -l notes.txt","about":"Count the lines of the notes"}}
 {"step":{"id":12,"state":"ok","took":0.02,"output":"1 notes.txt"}}
+{"step":{"id":13,"state":"running","tool":"mcp","text":"notion tools/call"}}
+{"ask":{"id":6,"step":13,"tool":"mcp","args":{"server":"notion","method":"tools/call","params":{"name":"notion-update-page","arguments":{"page":"Notes"}}},"cwd":"/work/app","reason":"app"}}
+{"asked":{"id":6,"allow":"once"}}
+{"step":{"id":13,"state":"ok","took":0.6,"output":"Updated"}}
 {"delta":{"text":"notes.txt"}}
 {"usage":{}}
 {"assistant":{"text":"notes.txt"}}

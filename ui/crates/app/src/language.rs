@@ -86,6 +86,7 @@ impl Language {
             words::WHY_SECRET => "May expose secrets from files or environment variables",
             words::WHY_INPUT => "Sends input to a running program",
             words::WHY_EVERY => "Always ask is on",
+            words::WHY_APP => "Set to ask before this tool of the app is used",
             words::WHY_UNKNOWN => "Unknown reason in this version",
             words::RUNS => "Command to run",
             words::TYPES => "Input to send",

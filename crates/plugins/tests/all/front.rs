@@ -1228,7 +1228,8 @@ fn stop_is_heard_while_another_command_is_answered() {
 /// `member` is of a version to come.
 #[test]
 fn the_examples_are_what_this_program_sends() {
-    let t = start_with(&TABLE, &[], Vec::new(), json!({}), None);
+    let notion = json!({"mcp": {"notion": {"url": "https://mcp.notion.com/mcp"}}});
+    let t = start_with(&TABLE, &[], Vec::new(), notion, None);
     tools::offer_todo(&t.app, true); // as in the chat of a front end
     let tools: Vec<String> = tools::schemas(&t.app)
         .unwrap()

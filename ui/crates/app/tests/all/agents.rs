@@ -147,6 +147,7 @@ fn an_agent_is_loaded_with_the_skills_and_an_old_answer_does_not_count() {
         name: "pdf".into(),
         title: "PDF".into(),
         description: "Reads them".into(),
+        yours: false,
     };
     let told = encode_query(&Query::Skills(vec![skill.clone()]));
     d.answer(call(&new, "query skills"), Ok(&told));
@@ -768,6 +769,7 @@ fn skills() -> String {
         name: name.into(),
         title: title.into(),
         description: "Reads them".into(),
+        yours: false,
     };
     encode_query(&Query::Skills(vec![skill("pdf", "PDF"), skill("csv", "Tables")]))
 }
@@ -934,6 +936,7 @@ fn what_is_refused_beside_the_fields_is_told_above_the_button() {
         name: "a/b".into(),
         title: "Odd".into(),
         description: String::new(),
+        yours: false,
     };
     w.answer(
         call(&effects, "query skills"),

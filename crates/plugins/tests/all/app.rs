@@ -3472,7 +3472,7 @@ fn skills_are_listed_for_the_form() {
     configure(&world, json!({"allowed_skills": ["two"]}));
     assert_eq!(
         answered(&query(&world, "skills")),
-        json!({"skills": [{"name": "two", "title": "Second", "description": "Does two."}]})
+        json!({"skills": [{"name": "two", "title": "Second", "description": "Does two.", "yours": true}]})
     );
 }
 

@@ -297,6 +297,8 @@ pub struct SkillItem {
     pub name: String,
     pub title: String,
     pub description: String,
+    /// Whether it is in the folder of the user, who may change it.
+    pub yours: bool,
 }
 
 impl AgentItem {
@@ -399,10 +401,15 @@ impl SkillItem {
             name: text(kind, o, "name")?,
             title: text(kind, o, "title")?,
             description: text(kind, o, "description")?,
+            yours: o.contains_key("yours") && flag(kind, o, "yours")?,
         })
     }
 
     pub(crate) fn value(&self) -> Value {
-        json!({"name": self.name, "title": self.title, "description": self.description})
+        let mut body = json!({"name": self.name, "title": self.title, "description": self.description});
+        if self.yours {
+            body["yours"] = true.into();
+        }
+        body
     }
 }

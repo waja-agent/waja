@@ -143,7 +143,62 @@
             "text": { "type": "string" },
             "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"] } } } } } },
     "step_state": { "type": "string", "enum": ["running", "ok", "failed", "open", "skipped", "blocked", "partial", "stopped"], "description": "Skipped means the call could not be confirmed or was unsupported. Blocked means a permission rule or the user prevented it. Neither ran. Partial means a completed operation produced usable results with gaps. Stopped means the call was interrupted and can include output captured before cancellation. Failed indicates an actual error." },
-    "reason": { "type": "string", "enum": ["change", "secret", "input", "every", "critical", "external", "review", "project_script"] },
+    "reason": { "type": "string", "enum": ["change", "secret", "input", "every", "critical", "external", "review", "project_script", "app"], "description": "app: the user has set that this tool of an app is asked for each time." },
+    "level": { "type": "string", "enum": ["allow", "ask", "off"], "description": "What the user has set for a tool of an app." },
+    "sign_in": { "type": "string", "enum": ["browser", "key", "none"], "description": "How an app lets Waja in: in the browser, or with a key that the user makes there." },
+    "app_state": { "type": "string", "enum": ["off", "ready", "sign_in", "broken"], "description": "off: not connected. sign_in: connected, and the sign-in has run out. broken: why says what is wrong." },
+    "package": { "type": "string", "enum": ["skill", "agent"] },
+    "change": { "type": "string", "enum": ["added", "changed", "removed"] },
+    "words": { "type": "object", "required": ["title", "says"], "description": "The same in English, for what comes with Waja.",
+      "properties": { "title": { "type": "string" }, "says": { "type": "string" } } },
+    "source": {
+      "description": "Where a package comes from.",
+      "type": "object", "required": ["from"],
+      "oneOf": [
+        { "required": ["id"], "properties": { "from": { "const": "waja" }, "id": { "type": "string" } } },
+        { "required": ["url", "folder", "commit"], "properties": { "from": { "const": "git" }, "url": { "type": "string" },
+          "folder": { "type": "string", "description": "The folder in the repository; empty for all of it." }, "commit": { "type": "string" } } },
+        { "required": ["path"], "properties": { "from": { "const": "folder" }, "path": { "type": "string" } } } ]
+    },
+    "app_item": {
+      "type": "object", "required": ["id", "title", "says", "host", "group", "builtin", "sign_in", "state", "agents"],
+      "properties": {
+        "id": { "type": "string", "description": "The name of the server in the config." },
+        "title": { "type": "string" },
+        "says": { "type": "string", "description": "What it is for." },
+        "english": { "$ref": "#/$defs/words" },
+        "host": { "type": "string" },
+        "group": { "type": "string" },
+        "builtin": { "type": "boolean", "description": "Whether it is in the list that comes with Waja, at the address that the list has." },
+        "sign_in": { "$ref": "#/$defs/sign_in" },
+        "state": { "$ref": "#/$defs/app_state" },
+        "why": { "type": "string" },
+        "agents": { "type": "array", "items": { "type": "string" }, "description": "The ids of the agents that have it." } }
+    },
+    "library_item": {
+      "type": "object", "required": ["id", "kind", "name", "title", "says", "group", "version", "source", "installed", "edited"],
+      "properties": {
+        "id": { "type": "string", "description": "The kind and the name, such as skill/pdf." },
+        "kind": { "$ref": "#/$defs/package" },
+        "name": { "type": "string", "description": "The name of the skill, or the id of the agent once it is installed." },
+        "title": { "type": "string" },
+        "says": { "type": "string" },
+        "english": { "$ref": "#/$defs/words" },
+        "group": { "type": "string" },
+        "version": { "type": "string" },
+        "source": { "$ref": "#/$defs/source" },
+        "installed": { "type": "boolean" },
+        "edited": { "type": "boolean", "description": "Whether its files are not those that were installed." },
+        "newer": { "type": "string", "description": "The version or commit that its source has now." } }
+    },
+    "skill_item": {
+      "type": "object", "required": ["name", "title", "description"],
+      "properties": {
+        "name": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "yours": { "type": "boolean", "description": "Whether it is in the folder of the user, who may change it. Missing: no." } }
+    },
     "allow": { "type": "string", "enum": ["once", "turn", "no"] },
     "key_state": { "type": "string", "enum": ["set", "missing", "not_needed"] },
     "hint": {
@@ -518,12 +573,81 @@
             "schedules": { "type": "integer" },
             "folder": { "type": "string" } } } } },
         { "required": ["skills"], "properties": { "skills": {
-          "type": "array", "items": {
-            "type": "object", "required": ["name", "title", "description"],
-            "properties": {
-              "name": { "type": "string" },
-              "title": { "type": "string" },
-              "description": { "type": "string" } } } } } },
+          "type": "array", "items": { "$ref": "#/$defs/skill_item" } } } },
+        { "required": ["skill"], "properties": { "skill": {
+          "description": "The answer to query skill <name> and to skill save: the fields of skill_item and what its folder holds.",
+          "type": "object", "required": ["name", "title", "description", "text", "hash", "files", "folder"],
+          "properties": {
+            "name": { "type": "string" },
+            "title": { "type": "string" },
+            "description": { "type": "string" },
+            "yours": { "type": "boolean" },
+            "text": { "type": "string", "description": "What it tells the model, without the lines above it." },
+            "hash": { "type": "string", "description": "Of what was read; skill save takes it back and refuses when the skill was changed since." },
+            "files": { "type": "array", "items": { "type": "string" } },
+            "folder": { "type": "string" } } } } },
+        { "required": ["apps"], "properties": { "apps": {
+          "description": "The answer to query apps: those that are connected, and those that come with Waja.",
+          "type": "array", "items": { "$ref": "#/$defs/app_item" } } } },
+        { "required": ["app"], "properties": { "app": {
+          "description": "The answer to query app <id> and to the commands that change an app: the fields of app_item and its tools.",
+          "type": "object", "required": ["id", "title", "says", "host", "group", "builtin", "sign_in", "state", "agents", "tools", "other"],
+          "properties": {
+            "id": { "type": "string" },
+            "title": { "type": "string" },
+            "says": { "type": "string" },
+            "english": { "$ref": "#/$defs/words" },
+            "host": { "type": "string" },
+            "group": { "type": "string" },
+            "builtin": { "type": "boolean" },
+            "sign_in": { "$ref": "#/$defs/sign_in" },
+            "state": { "$ref": "#/$defs/app_state" },
+            "why": { "type": "string" },
+            "agents": { "type": "array", "items": { "type": "string" } },
+            "tools": { "type": "array", "items": {
+              "type": "object", "required": ["name", "title", "says", "reads", "level"],
+              "properties": {
+                "name": { "type": "string" },
+                "title": { "type": "string" },
+                "says": { "type": "string", "description": "In the words of the server." },
+                "reads": { "type": "boolean", "description": "Whether Waja knows that it only reads. What the server says of that is not taken." },
+                "level": { "$ref": "#/$defs/level" } } } },
+            "other": { "$ref": "#/$defs/level", "description": "For a tool that comes later." },
+            "seen": { "type": "integer", "description": "Unix seconds of when the tools were read from the server." },
+            "help": { "type": "string", "description": "The page of its maker that tells how to get in." } } } } },
+        { "required": ["visit"], "properties": { "visit": {
+          "description": "The first line of app connect when the user has to sign in: the page to open. The answer comes behind it.",
+          "type": "object", "required": ["url"], "properties": { "url": { "type": "string" } } } } },
+        { "required": ["library"], "properties": { "library": {
+          "description": "The answer to query library: the packages that come with Waja and those that are installed.",
+          "type": "array", "items": { "$ref": "#/$defs/library_item" } } } },
+        { "required": ["checked"], "properties": { "checked": {
+          "description": "The answer to library check: a package that is held for an hour and not installed. Nothing of it has run.",
+          "type": "object", "required": ["number", "hash", "kind", "name", "title", "says", "version", "source", "files", "apps", "changes", "edited"],
+          "properties": {
+            "number": { "type": "string", "description": "What library add takes." },
+            "hash": { "type": "string", "description": "Of every file; library add takes it back and refuses when a file is not the one that was shown." },
+            "kind": { "$ref": "#/$defs/package" },
+            "name": { "type": "string" },
+            "title": { "type": "string" },
+            "says": { "type": "string" },
+            "version": { "type": "string" },
+            "source": { "$ref": "#/$defs/source" },
+            "files": { "type": "array", "items": {
+              "type": "object", "required": ["path", "size", "runs"],
+              "properties": {
+                "path": { "type": "string" },
+                "size": { "type": "integer" },
+                "runs": { "type": "boolean", "description": "Whether it can run as a program." },
+                "text": { "type": "string", "description": "What it holds. Missing: it is not text, or too long to be shown." } } } },
+            "apps": { "type": "array", "items": { "type": "string" }, "description": "The apps it says it needs. It gets none of them by that." },
+            "settings": { "$ref": "#/$defs/agent_settings" },
+            "replaces": { "type": "string", "description": "The id of what is installed from the same source." },
+            "changes": { "type": "array", "description": "Against what is installed.", "items": {
+              "type": "object", "required": ["path", "how"],
+              "properties": { "path": { "type": "string" }, "how": { "$ref": "#/$defs/change" } } } },
+            "edited": { "type": "boolean", "description": "Whether the user has changed what it replaces." },
+            "same": { "type": "string", "description": "The id of what is installed and holds the same." } } } } },
         { "required": ["schedules"], "properties": { "schedules": {
           "description": "The answer to query schedules: every message that a chat sends by itself, the next one first. A chat can have several.",
           "type": "array", "items": {

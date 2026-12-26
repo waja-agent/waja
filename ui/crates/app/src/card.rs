@@ -372,6 +372,7 @@ pub(crate) fn question(lang: Language, chat: &Chat, id: u64, home: &str, named: 
             Reason::ProjectScript => words::WHY_SCRIPT,
             Reason::Input => words::WHY_INPUT,
             Reason::Every => words::WHY_EVERY,
+            Reason::App => words::WHY_APP,
             Reason::Unknown => words::WHY_UNKNOWN,
         },
         notes: notes.map(|(_, note)| note).collect(),
@@ -388,7 +389,7 @@ pub(crate) fn question(lang: Language, chat: &Chat, id: u64, home: &str, named: 
         // a reason that this version does not know may be one that is asked about each time
         whole_turn: !matches!(
             ask.what.reason,
-            Reason::Secret | Reason::Unknown | Reason::Critical | Reason::External | Reason::Review
+            Reason::Secret | Reason::Unknown | Reason::Critical | Reason::External | Reason::Review | Reason::App
         ),
         open: ask.answered.is_none() && matches!(chat.work, Work::Busy { .. }),
         answered: ask.answered,

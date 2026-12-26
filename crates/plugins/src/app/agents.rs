@@ -4,7 +4,7 @@
 use futures_util::future::LocalBoxFuture;
 use serde_json::Value;
 use waja_core::config::Settings;
-use waja_core::{App, ui};
+use waja_core::{App, paths, ui};
 use waja_ext::agents::files::{self, Origin};
 use waja_ext::agents::notes;
 use waja_ext::{chat, schedule, session, skills};
@@ -92,12 +92,14 @@ pub(super) fn detail(app: &App, id: &str) -> Result<AgentDetail> {
 
 /// The skills that are on, whichever agent may use them.
 pub(super) fn skills(app: &App) -> Vec<SkillItem> {
+    let own = paths::personal(app, None).join("skills");
     let skills = skills::skills(app).into_iter();
     skills
         .map(|(name, skill)| SkillItem {
             name,
             title: skill.title,
             description: skill.description,
+            yours: skill.path.starts_with(&own),
         })
         .collect()
 }

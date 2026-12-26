@@ -234,6 +234,7 @@ fn a_question_holds_all_that_a_person_decides_by() {
         ("project_script", words::WHY_SCRIPT, true),
         ("input", words::WHY_INPUT, true),
         ("every", words::WHY_EVERY, true),
+        ("app", words::WHY_APP, false),
         ("something new", words::WHY_UNKNOWN, false),
     ] {
         let q = k.question(slot, "terminal", r#"{"command":"cat .env"}"#, "", reason);

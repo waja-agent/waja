@@ -84,7 +84,19 @@ fn every_enum_value_of_the_schema_has_an_example() {
             strings(&v, &mut shown);
         }
     }
-    for name in ["why", "step_state", "reason", "allow", "key_state", "ceiling"] {
+    for name in [
+        "why",
+        "step_state",
+        "reason",
+        "allow",
+        "key_state",
+        "ceiling",
+        "level",
+        "sign_in",
+        "app_state",
+        "package",
+        "change",
+    ] {
         for option in schema["$defs"][name]["enum"].as_array().unwrap() {
             assert!(
                 shown.contains(option.as_str().unwrap()),

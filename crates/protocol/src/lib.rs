@@ -7,19 +7,23 @@
 use serde_json::{Map, Value};
 
 mod agents;
+mod apps;
 mod permissions;
 pub use permissions::{Effect as PermissionEffect, PermissionMode, Permissions, ShellRule};
 mod choice;
 mod context;
 pub mod keeper;
+mod library;
 mod query;
 mod sample;
 mod team;
 pub use agents::{
     AgentDetail, AgentItem, AgentNote, AgentSave, AgentSettings, Files, Look, ModelChoice, SkillItem, Wrong,
 };
+pub use apps::{AppDetail, AppItem, AppSet, AppState, AppTool, Level, SignIn, Words};
 pub use choice::{Answer, Choice, OptionItem, Reply, Selection};
 pub use context::{Held, Piece, PieceText, Share};
+pub use library::{Add, Change, Checked, FoundFile, How, Kind, LibraryItem, SkillDetail, SkillSave, Source};
 pub use sample::Sample;
 pub use team::{Did, Member};
 
@@ -516,6 +520,8 @@ pub enum Reason {
     ProjectScript,
     Input,
     Every,
+    /// The user has set that this tool of an app is asked for each time.
+    App,
     Unknown,
 }
 
@@ -660,6 +666,7 @@ fn reason(s: &str) -> Reason {
         "project_script" => Reason::ProjectScript,
         "input" => Reason::Input,
         "every" => Reason::Every,
+        "app" => Reason::App,
         _ => Reason::Unknown,
     }
 }
@@ -955,6 +962,7 @@ fn reason_word(r: Reason) -> &'static str {
         Reason::ProjectScript => "project_script",
         Reason::Input => "input",
         Reason::Every => "every",
+        Reason::App => "app",
         Reason::Unknown => "unknown",
     }
 }
