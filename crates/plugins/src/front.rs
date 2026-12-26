@@ -53,6 +53,8 @@ pub struct Open {
     /// What the user is asked for before it runs; with `None` nothing is.
     pub approve: Option<gate::Approve>,
     pub permissions: Option<waja_protocol::Permissions>,
+    /// Whether the front end is the keeper, which others are told, see [`session::holder`].
+    pub keeper: bool,
 }
 
 #[derive(Default)]
@@ -190,6 +192,9 @@ pub async fn serve(app: &App, channel: Rc<dyn Channel>, open: Open) -> Result<()
     }
     app.set_stdout(Rc::new(chat::Recorder::new(app, Rc::new(Nowhere), "out")));
     kernel::start(app).await?;
+    if open.keeper {
+        session::held_by_keeper(app)?;
+    }
     let meta = chat::meta(app);
     let field = |name: &str| meta.get(name).and_then(Value::as_str).map(str::to_string);
     turns::begin_session(app);

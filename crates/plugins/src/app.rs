@@ -131,7 +131,11 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["agent", id] => Query::Agent(Box::new(agents::detail(app, id)?)),
             ["skills"] => Query::Skills(agents::skills(app)),
             ["chats"] => Query::Chats(chats(app)),
-            ["chat", id] => Query::Chat(transcript(app, id)?),
+            ["chat", id] => Query::Chat(transcript(app, id, usize::MAX)?),
+            ["chat", id, until] => match until.strip_prefix("until=").map(str::parse) {
+                Some(Ok(until)) => Query::Chat(transcript(app, id, until)?),
+                _ => return Err(wrong("After the id of a chat comes until=<number of messages>")),
+            },
             ["context", id] => context(app, id, None)?,
             ["context", id, place] => match place.parse() {
                 Ok(place) => context(app, id, Some(place))?,
@@ -218,20 +222,29 @@ fn chats(app: &App) -> Vec<ChatItem> {
             if meta.contains_key("parent_chat") {
                 return None;
             }
+            // a lock that cannot be looked at is not free
+            let holder = session::holder(app, &listed.id).unwrap_or(Some(session::Holder::Terminal));
             Some(ChatItem {
                 title: title(&meta, &listed.last),
                 cwd: text(&meta, "cwd"),
                 updated: listed.updated,
-                open: session::held(app, &listed.id).unwrap_or(true), // a lock that cannot be looked at is not free
+                open: holder.is_some(),
                 agent: meta.get("agent").and_then(Value::as_str).map(str::to_string),
-                holder: None,
+                holder: holder.map(|holder| {
+                    let name = match holder {
+                        session::Holder::Terminal => "terminal",
+                        session::Holder::Keeper => "keeper",
+                    };
+                    name.to_string()
+                }),
                 id: listed.id,
             })
         })
         .collect()
 }
 
-fn transcript(app: &App, id: &str) -> Result<Transcript> {
+/// What a chat said in its first `until` messages.
+fn transcript(app: &App, id: &str, until: usize) -> Result<Transcript> {
     let meta = chat::stored(app, id)?;
     let last = chat::chats(app)
         .into_iter()
@@ -245,7 +258,7 @@ fn transcript(app: &App, id: &str) -> Result<Transcript> {
         id: id.to_string(),
         title: title(&meta, &last),
         cwd: text(&meta, "cwd"),
-        items: items(app, &file, &all, meta.get("work_times"))?,
+        items: items(app, &file, &all, meta.get("work_times"), until)?,
         undone: tools::undone(app, id),
         context: request.map_or_else(Vec::new, |request| sent::shares(&request.sent(app.home()).parts())),
     })
@@ -275,12 +288,14 @@ fn role(message: &Settings) -> &str {
 }
 
 /// What a chat said, read without its lock. A result stands with the call of the reply directly
-/// before it: ids repeat in a chat, and in a reply.
-fn items(app: &App, file: &Path, all: &[Settings], times: Option<&Value>) -> Result<Vec<Item>> {
+/// before it: ids repeat in a chat, and in a reply. Only what the first `until` messages said is told,
+/// though what is kept beside the messages is looked up with all of them.
+fn items(app: &App, file: &Path, all: &[Settings], times: Option<&Value>, until: usize) -> Result<Vec<Item>> {
     let mut recorded = agent::recorded(file, all);
     let mut marks = agent::compaction::markers(file, all).into_iter().peekable();
     let mut teams = Teams::read(app, file, all);
     let mut found = Vec::new();
+    let all = &all[..until.min(all.len())];
     let mut at = 0;
     while at < all.len() {
         let message = &all[at];

@@ -211,6 +211,32 @@ fn check_names_the_protocol() {
 }
 
 #[test]
+fn keeper_is_refused_outside_pipe_two() {
+    let t = piped(&["--isolated", "pipe", "keeper"], Vec::new(), None);
+    assert_eq!(run_closed(&t, &[]), 1);
+    assert_eq!(t.world.out.text(), "");
+    assert!(
+        t.world.err.text().contains("keeper needs pipe 2"),
+        "{:?}",
+        t.world.err.text()
+    );
+    let t = piped(&["--isolated", "pipe", "2", "keeper", "keeper"], Vec::new(), None);
+    assert_eq!(run_closed(&t, &[]), 1);
+    assert!(
+        t.world.err.text().contains("keeper is given twice"),
+        "{:?}",
+        t.world.err.text()
+    );
+}
+
+#[test]
+fn pipe_two_serves_the_keeper() {
+    let t = piped(&["--isolated", "pipe", "2", "keeper", "approve=all"], vec![], None);
+    assert_eq!(run_closed(&t, &[]), 0, "{}", t.world.err.text());
+    assert_eq!(session_of(&t).1, None);
+}
+
+#[test]
 fn pipe_two_refuses_an_option_it_does_not_know() {
     let message = r#"{"message": {"id": 1, "text": "never read"}}"#;
     for option in ["approve=maybe", "approve", "approve=", "agents=x", "3"] {

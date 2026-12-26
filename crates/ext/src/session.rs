@@ -24,6 +24,8 @@ pub const RECEIVE: AsyncPoint<Settings, Value> = AsyncPoint::new("extensions.ses
 /// How often, and how long apart, [`lock`] tries again for a chat that looks held: about 100 ms.
 const CLAIM_TRIES: u32 = 10;
 const CLAIM_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+/// What the lock file of a chat holds while the keeper has it.
+const KEEPER: &str = "keeper";
 /// Bytes one message may have.
 pub const LIMIT: usize = 16 * 1024 * 1024;
 
@@ -35,6 +37,14 @@ static COLOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").e
 tokio::task_local! {
     /// The output of a command from outside, while it runs.
     static CAPTURED: Rc<RefCell<String>>;
+}
+
+/// Who holds a chat that is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Terminal,
+    /// The waja that owns the chats of the app, see `waja keeper`.
+    Keeper,
 }
 
 #[derive(Default)]
@@ -210,7 +220,29 @@ pub fn lock(app: &App, id: &str) -> Result<FileLock> {
         std::thread::sleep(CLAIM_PAUSE);
         lock = FileLock::try_exclusive(&lock_file(app, id))?;
     }
-    lock.ok_or_else(|| Error::Runtime(format!("The chat {id} is open in another session")))
+    let lock = lock.ok_or_else(|| Error::Runtime(format!("The chat {id} is open in another session")))?;
+    lock.say("")?; // a keeper that crashed left its word there
+    Ok(lock)
+}
+
+/// Says to others, see [`holder`], that this app holds its chat for the keeper.
+pub fn held_by_keeper(app: &App) -> Result<()> {
+    match &*app.state::<State>().held.borrow() {
+        Some((_, lock)) => lock.say(KEEPER),
+        None => Err(Error::Runtime("No chat is open".into())),
+    }
+}
+
+/// Who holds the chat `id`, this app included; `None` when nobody does.
+pub fn holder(app: &App, id: &str) -> Result<Option<Holder>> {
+    if !held(app, id)? {
+        return Ok(None);
+    }
+    let word = std::fs::read(lock_file(app, id)).unwrap_or_default();
+    Ok(Some(match word == KEEPER.as_bytes() {
+        true => Holder::Keeper,
+        false => Holder::Terminal,
+    }))
 }
 
 /// Whether some process holds the chat `id`, this one included. It looks with a shared lock, which
@@ -244,8 +276,9 @@ fn serve(app: &App) -> Result<()> {
 
 fn leave(app: &App) {
     let state = app.state::<State>();
-    let held = state.held.take();
-    drop(held);
+    if let Some((_, lock)) = state.held.take() {
+        let _ = lock.say(""); // who takes it next says it again anyway
+    }
     state.served.set(false);
     app.set_env("WAJA_SESSION", None);
 }

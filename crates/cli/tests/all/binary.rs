@@ -319,7 +319,7 @@ fn pipe_two_talks_over_real_pipes() {
     let id = session_id(front.next());
     assert_eq!(id.len(), 10);
     front.send(MESSAGE);
-    assert_eq!(front.next(), Some(turn(Why::Message)));
+    begins(front.next(), Why::Message);
     assert_eq!(front.next(), Some(FromWaja::Error { text: NO_MODEL.into() }));
     assert_eq!(
         front.child.try_wait().unwrap(),
@@ -416,7 +416,7 @@ fn a_closed_port_is_told_and_can_be_stopped() {
     let mut front = Front::start(&machine, &["--isolated", "pipe", "2"]);
     session_id(front.next());
     front.send(MESSAGE);
-    assert_eq!(front.next(), Some(turn(Why::Message)));
+    begins(front.next(), Why::Message);
     match front.next() {
         Some(FromWaja::Waiting { text }) => assert!(
             text.starts_with("custom cannot be reached at http://127.0.0.1:1/v1: "),
@@ -527,7 +527,7 @@ fn stdout_holds_only_the_protocol() {
     while !matches!(said.last(), Some(FromWaja::Error { .. })) {
         said.push(front.next().expect("the turn ends"));
     }
-    assert_eq!(said[0], turn(Why::Message));
+    begins(Some(said[0].clone()), Why::Message);
     let (code, rest, err) = front.close();
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(rest, [], "decode_from took every line of stdout");
@@ -571,7 +571,7 @@ fn team_with_policy(machine: &Machine, url: &str, header: &str, cwd: &Path, poli
     let mut front = Front::spawn(command);
     session_id(front.next());
     front.send(&serde_json::json!({"message":{"id":1,"text":format!("@ทีม {header}\nตรวจโปรเจกต์")}}).to_string());
-    assert_eq!(front.next(), Some(turn(Why::Message)));
+    begins(front.next(), Why::Message);
     front
 }
 
@@ -890,11 +890,15 @@ fn goes_on(machine: &Machine, chat: &Path, replies: Vec<String>) -> Vec<serde_js
     resumes(machine, chat, r#"{"continue":{}}"#, Why::Continue, replies)
 }
 
-fn turn(why: Why) -> FromWaja {
-    FromWaja::Turn {
-        why,
-        at: None,
-        text: None,
+/// A turn begins, for this reason and at a place that it tells.
+fn begins(said: Option<FromWaja>, wanted: Why) {
+    match said {
+        Some(FromWaja::Turn {
+            why,
+            at: Some(_),
+            text: None,
+        }) => assert_eq!(why, wanted),
+        other => panic!("no turn: {other:?}"),
     }
 }
 
@@ -911,7 +915,7 @@ fn resumes(machine: &Machine, chat: &Path, line: &str, why: Why, replies: Vec<St
     let mut front = Front::spawn(command);
     assert_eq!(session_id(front.next()), id);
     front.send(line);
-    assert_eq!(front.next(), Some(turn(why)));
+    begins(front.next(), why);
     assert_eq!(ends(&mut front), None);
     assert_eq!(front.close().0, Some(0));
     requests.try_iter().collect()
@@ -2767,6 +2771,63 @@ fn compaction_keeps_the_transcript_while_resuming_with_a_short_prompt() {
     }
 }
 
+/// Where a compaction stands does not move the places of the turns: the past until a turn has the
+/// compactions before it, and not the one that the turn itself made.
+#[test]
+fn a_compacted_chat_keeps_its_places() {
+    let machine = Machine::new();
+    let (url, _requests) = scripted(
+        ["ack", &handoff("HIDDEN: code orchid"), "orchid", "again"]
+            .map(|t| waja_ai_replay::chat_text(t).body)
+            .into(),
+    );
+    configure(&machine, &url);
+    let (mut front, id) = compact_front(&machine, None);
+    let mut places = Vec::new();
+    let mut say = |id: u64, prompt: &str, window: u64| {
+        front.send(&serde_json::json!({"message":{"id":id,"text":prompt,"context_window":window}}).to_string());
+        loop {
+            match front.next().expect("the turn goes on") {
+                FromWaja::Turn { at, .. } => places.push(at.expect("a place")),
+                FromWaja::Done {} => break,
+                FromWaja::Error { text } | FromWaja::Bad { text, .. } => panic!("{text}"),
+                _ => {}
+            }
+        }
+    };
+    say(1, &"project code orchid ".repeat(540), 64000);
+    say(2, "two", 2048);
+    say(3, "three", 64000);
+    assert_eq!(front.close().0, Some(0));
+    let until = |more: String| {
+        let query = machine
+            .waja(&os(&["query", "chat"]))
+            .arg(&id)
+            .args(more.split_whitespace())
+            .output()
+            .unwrap();
+        let Query::Chat(told) = decode_query(text(&query.stdout).trim_end()).unwrap() else {
+            panic!("missing chat")
+        };
+        told.items
+    };
+    let whole = until(String::new());
+    let compacted = |items: &[waja_protocol::Item]| {
+        items
+            .iter()
+            .filter(|item| matches!(item, waja_protocol::Item::Compacted))
+            .count()
+    };
+    assert_eq!((whole.len(), compacted(&whole)), (7, 1));
+    let told: Vec<_> = places.iter().map(|at| until(format!("until={at}"))).collect();
+    assert_eq!(told[0], []);
+    assert_eq!((told[1].len(), compacted(&told[1])), (2, 0), "the second turn made it");
+    assert_eq!((told[2].len(), compacted(&told[2])), (5, 1));
+    for past in &told {
+        assert_eq!(past[..], whole[..past.len()]);
+    }
+}
+
 #[test]
 fn compaction_rejects_a_tool_instead_of_a_summary_and_keeps_the_original() {
     let machine = Machine::new();
@@ -3822,7 +3883,7 @@ fn team_with(machine: &Machine, url: &str, options: &[&str], header: &str, more:
     message["id"] = 1.into();
     message["text"] = format!("@ทีม {header}\nตรวจโปรเจกต์").into();
     front.send(&serde_json::json!({ "message": message }).to_string());
-    assert_eq!(front.next(), Some(turn(Why::Message)));
+    begins(front.next(), Why::Message);
     front
 }
 

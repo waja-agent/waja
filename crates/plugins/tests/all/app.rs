@@ -243,7 +243,7 @@ fn chats_are_listed_newest_first() {
         said.value(),
         json!({"chats": [
             {"id": "newer", "title": "Named by the user", "cwd": "/work/b", "updated": 1_700_000_100, "open": false},
-            {"id": "older", "title": "the last", "cwd": "/work/a", "updated": 1_700_000_000, "open": true},
+            {"id": "older", "title": "the last", "cwd": "/work/a", "updated": 1_700_000_000, "open": true, "holder": "terminal"},
             {"id": "quiet", "title": "", "cwd": "/work", "updated": 1_600_000_000, "open": false},
         ]})
     );
@@ -3698,4 +3698,52 @@ fn a_chat_that_goes_while_its_agent_is_deleted_does_not_stop_it() {
     done(ask(&world, &["agent", "delete", &id]));
     other.join().unwrap();
     assert!(!agent_folder(&world, &id).exists());
+}
+
+#[test]
+fn a_chat_tells_who_holds_it() {
+    let world = World::new();
+    for id in ["mine", "kept", "stale", "nobody"] {
+        save_chat(&world, id, json!({}), &["hi"], Some(&[user("hi")]), 1_800_000_000);
+    }
+    let (terminal, _) = launch(&world, &[], None, &[], None);
+    session::claim(&terminal, "mine", false).unwrap();
+    let (keeper, _) = launch(&world, &[], None, &[], None);
+    session::claim(&keeper, "kept", false).unwrap();
+    session::held_by_keeper(&keeper).unwrap();
+    // a keeper that crashed leaves its word behind, and nobody holds the chat
+    fs::write(home(&world).join("locks/stale.lock"), "keeper").unwrap();
+    let holders = || -> BTreeMap<String, (bool, Option<String>)> {
+        let Ok(Query::Chats(chats)) = decode_query(query(&world, "chats").out.trim()) else {
+            panic!("the chats")
+        };
+        chats.into_iter().map(|c| (c.id, (c.open, c.holder))).collect()
+    };
+    let told = holders();
+    assert_eq!(told["mine"], (true, Some("terminal".into())));
+    assert_eq!(told["kept"], (true, Some("keeper".into())));
+    assert_eq!(told["stale"], (false, None));
+    assert_eq!(told["nobody"], (false, None));
+    // the next one that takes the chat is not taken for the one that left the word
+    let (next, _) = launch(&world, &[], None, &[], None);
+    session::claim(&next, "stale", false).unwrap();
+    assert_eq!(holders()["stale"], (true, Some("terminal".into())));
+}
+
+#[test]
+fn until_is_a_number_of_messages() {
+    let world = World::new();
+    let messages = [user("one"), assistant("1"), user("two"), assistant("2")];
+    save_chat(&world, "c", json!({}), &["one"], Some(&messages), 1_800_000_000);
+    let items = |what: &str| match decode_query(query(&world, what).out.trim()) {
+        Ok(Query::Chat(told)) => told.items.len(),
+        other => panic!("{what}: {other:?}"),
+    };
+    let counts = [0, 1, 2, 3, 4, 5].map(|n| items(&format!("chat c until={n}")));
+    assert_eq!(counts, [0, 1, 2, 3, 4, 4]);
+    for bad in ["until=", "until=-1", "until=x", "until", "2", "until=1 until=2"] {
+        let said = query(&world, &format!("chat c {bad}"));
+        assert_ne!(said.code, 0, "{bad}");
+        assert!(said.out.is_empty() && !said.err.is_empty(), "{bad}");
+    }
 }

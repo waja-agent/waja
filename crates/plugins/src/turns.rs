@@ -646,11 +646,7 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
                 // no turn was told of, so the front end would wait for these messages for ever
                 Err(error) if state.began.get() == before && !matches!(error, Error::Exit(_)) => {
                     next_request(app);
-                    tell(app, || FromWaja::Turn {
-                        why: Why::Queue,
-                        at: None,
-                        text: None,
-                    });
+                    tell(app, || begins(app, Why::Queue));
                     tell(app, || FromWaja::Error {
                         text: error.to_string(),
                     });
@@ -658,6 +654,15 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
                 started => or_bad(app, started, || None)?,
             }
         }
+    }
+}
+
+/// A turn at the place where the conversation stands now, which no message of it has entered yet.
+fn begins(app: &App, why: Why) -> FromWaja {
+    FromWaja::Turn {
+        why,
+        at: Some(agent::messages(app).borrow().len() as u64),
+        text: None,
     }
 }
 
@@ -687,11 +692,7 @@ fn began(app: &App) {
         queued_at_start: state.queue.borrow().len(),
     });
     next_request(app);
-    tell(app, || FromWaja::Turn {
-        why: start.why,
-        at: None,
-        text: None,
-    });
+    tell(app, || begins(app, start.why));
     let app = app.rc();
     tokio::task::spawn_local(async move {
         turn.wait().await;

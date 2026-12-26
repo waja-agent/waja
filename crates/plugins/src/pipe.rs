@@ -59,7 +59,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
             aliases: &[],
             options: &[(
                 "2",
-                "Many turns, for a front end: pipe 2 [agent=<id>] [approve=auto|default|acceptEdits|plan|dontAsk|bypassPermissions|changes|all]",
+                "Many turns, for a front end: pipe 2 [agent=<id>] [keeper] [approve=auto|default|acceptEdits|plan|dontAsk|bypassPermissions|changes|all]",
             )],
         },
     );
@@ -146,6 +146,9 @@ fn pipe_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             }
             return pipe_two(app, options).await;
         }
+        if args.split_whitespace().any(|word| word == "keeper") {
+            return Err(Error::Runtime("keeper needs pipe 2".into())); // one turn is not kept
+        }
         if !chat::isolated(app) {
             return Err(Error::Runtime(REFUSED.into()));
         }
@@ -231,6 +234,12 @@ fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
             }
             continue;
         }
+        if *option == "keeper" {
+            if std::mem::replace(&mut open.keeper, true) {
+                return twice("keeper", option);
+            }
+            continue;
+        }
         if open.approve.is_some() || open.permissions.is_some() {
             return twice("approve", option);
         }
@@ -257,7 +266,7 @@ fn front_options(app: &App, options: &[&str]) -> Result<front::Open> {
             "approve=all" => gate::Approve::All,
             _ => {
                 return Err(Error::Runtime(format!(
-                    "Unknown option {option}. It is pipe 2 [agent=<id>] [approve=auto|default|acceptEdits|plan|dontAsk|bypassPermissions|changes|all]"
+                    "Unknown option {option}. It is pipe 2 [agent=<id>] [keeper] [approve=auto|default|acceptEdits|plan|dontAsk|bypassPermissions|changes|all]"
                 )));
             }
         };

@@ -45,6 +45,9 @@ struct Wire {
     schema: OnceCell<Value>,
     approve: Cell<Option<Approve>>,
     permissions: RefCell<Option<waja_protocol::Permissions>>,
+    keeper: Cell<bool>,
+    /// The id of the chat, for after its end.
+    chat: RefCell<String>,
     /// Whether the command `slow` or `work` runs, and what they and the tool `hold` wait for.
     slow: Cell<bool>,
     go: Cancel,
@@ -95,6 +98,10 @@ impl Wire {
         // optional per-exchange extension before removing it from the comparison.
         let mut events = self.sent.borrow().clone();
         for event in &mut events {
+            // where a turn begins is told by every one and compared on its own, see `places`
+            if let FromWaja::Turn { at, .. } = event {
+                assert!(at.take().is_some(), "a turn tells its place");
+            }
             if let FromWaja::Usage(map) = event
                 && let Some(value) = map.remove("waja")
             {
@@ -109,6 +116,15 @@ impl Wire {
             }
         }
         events
+    }
+
+    /// The place that each turn told.
+    fn places(&self) -> Vec<u64> {
+        let place = |message: &FromWaja| match message {
+            FromWaja::Turn { at, .. } => *at,
+            _ => None,
+        };
+        self.sent.borrow().iter().filter_map(place).collect()
     }
 
     fn say(&self, message: &ToWaja) {
@@ -345,7 +361,13 @@ fn wire_command(app: &App, _args: String) -> LocalBoxFuture<'_, Result<()>> {
         let wire = app.state::<Wire>();
         let approve = wire.approve.get();
         let permissions = wire.permissions.take();
-        front::serve(app, wire, Open { approve, permissions }).await
+        let keeper = wire.keeper.get();
+        let open = Open {
+            approve,
+            permissions,
+            keeper,
+        };
+        front::serve(app, wire, open).await
     })
 }
 
@@ -3523,4 +3545,97 @@ fn a_model_that_is_gone_gives_way_to_the_main_one_and_is_told_once() {
         ["The model gone of this agent is not there any more. The main model answers."]
     );
     assert_eq!(chat::meta(&t.app)["agent_told"], json!(["model:gone"]));
+}
+
+/// What `query chat <id>` tells, asked by another program while this one goes on.
+async fn past(t: &T, more: &str) -> waja_protocol::Transcript {
+    let id = chat::meta(&t.app)["id"].as_str().unwrap().to_string();
+    let argv = ["query", "chat", &id, more];
+    let argv: Vec<&str> = argv.into_iter().filter(|word| !word.is_empty()).collect();
+    let other = beside(t, &TABLE, &argv);
+    assert_eq!(kernel::run(&other, other.argv()).await.expect("a code"), 0);
+    match waja_protocol::decode_query(t.world.out.take().trim()) {
+        Ok(waja_protocol::Query::Chat(told)) => told,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn texts(past: &waja_protocol::Transcript) -> Vec<String> {
+    let text = |item: &waja_protocol::Item| match item {
+        waja_protocol::Item::User { text } | waja_protocol::Item::Assistant { text, .. } => text.clone(),
+        waja_protocol::Item::Step { tool, .. } => format!("({tool})"),
+        other => format!("{other:?}"),
+    };
+    past.items.iter().map(text).collect()
+}
+
+#[test]
+fn the_past_until_a_turn_and_the_turn_make_the_whole() {
+    let t = wired(vec![
+        chat_tool_calls(&[("c1", "fine", "{}")]),
+        chat_text("คำตอบแรก"),
+        chat_tool_calls(&[("c2", "hold", "{}")]),
+        chat_text("คำตอบที่สอง"),
+    ]);
+    front(&t, async |wire| {
+        wire.turn("คำถามแรก").await;
+        wire.message("คำถามที่สอง");
+        wire.running("hold").await;
+        let places = wire.places();
+        assert_eq!(places.len(), 2);
+        let first = past(&t, &format!("until={}", places[0])).await;
+        assert_eq!(texts(&first), [""; 0], "nothing came before the first turn");
+        let before = past(&t, &format!("until={}", places[1])).await;
+        assert_eq!(texts(&before), ["คำถามแรก", "(fine)", "คำตอบแรก"]);
+        let whole = past(&t, "").await;
+        assert_eq!(texts(&whole)[..4], ["คำถามแรก", "(fine)", "คำตอบแรก", "คำถามที่สอง"]);
+        assert_eq!(past(&t, "until=999").await, whole, "more than there is");
+        wire.go.cancel();
+        wire.ends(2).await;
+        assert_eq!(
+            past(&t, &format!("until={}", places[1])).await.items,
+            before.items,
+            "it stays"
+        );
+    });
+}
+
+#[test]
+fn every_kind_of_turn_tells_its_place() {
+    let t = wired(vec![chat_text("a"), chat_text("b"), chat_text("c")]);
+    front(&t, async |wire| {
+        wire.turn("หนึ่ง").await;
+        wire.say(&ToWaja::Continue {});
+        wire.ends(2).await;
+        kernel::answer(&t.app, "จากเบื้องหลัง", false).await.unwrap();
+        wire.ends(3).await;
+        let places = wire.places();
+        assert_eq!(places.len(), 3);
+        assert!(
+            places.is_sorted() && places[0] < places[1] && places[1] < places[2],
+            "{places:?}"
+        );
+        let until = async |n: usize| texts(&past(&t, &format!("until={}", places[n])).await);
+        assert_eq!(until(1).await, ["หนึ่ง", "a"]);
+        assert_eq!(until(2).await.last().unwrap(), "b");
+    });
+}
+
+#[test]
+fn a_chat_that_the_keeper_holds_says_so_while_it_is_held() {
+    let t = wired(vec![]);
+    t.app.state::<Wire>().keeper.set(true);
+    front(&t, async |wire| {
+        wire.until("the session begins", |sent| !sent.is_empty()).await;
+        let id = chat::meta(&t.app)["id"].as_str().unwrap().to_string();
+        let other = beside(&t, &TABLE, &[]);
+        assert_eq!(session::holder(&other, &id).unwrap(), Some(session::Holder::Keeper));
+        assert_eq!(session::holder(&t.app, &id).unwrap(), Some(session::Holder::Keeper));
+        t.app.state::<Wire>().chat.replace(id);
+    });
+    let id = t.app.state::<Wire>().chat.borrow().clone();
+    let other = beside(&t, &TABLE, &[]);
+    assert_eq!(session::holder(&other, &id).unwrap(), None, "it was let go");
+    session::claim(&other, &id, false).unwrap();
+    assert_eq!(session::holder(&t.app, &id).unwrap(), Some(session::Holder::Terminal));
 }

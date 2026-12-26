@@ -2,7 +2,7 @@ use crate::error::Result;
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
 use std::fs::{File, OpenOptions};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 /// An advisory `flock` on a file or directory; released on drop.
@@ -57,6 +57,14 @@ impl FileLock {
             Err(Errno::WOULDBLOCK) => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// What the holder of the lock `path` has to say about itself; nobody else writes the file. It is
+    /// there as long as it is not taken back, so it counts only while the lock is held.
+    pub fn say(&self, word: &str) -> Result<()> {
+        self.file.set_len(0)?;
+        self.file.write_all_at(word.as_bytes(), 0)?;
+        Ok(())
     }
 
     /// `None` when another holder has the lock.
