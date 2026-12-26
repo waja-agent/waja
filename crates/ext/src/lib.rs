@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod agents;
+pub mod apps;
 pub mod background;
 pub mod chat;
 pub mod commands;
