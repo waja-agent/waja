@@ -253,7 +253,9 @@ fn setup(setup: &mut Setup) -> Result<()> {
                     "review_diff" => crate::agent::roles::reviewing(),
                     "skill" => !crate::skills::skills(app).is_empty(),
                     "reference" => !worker && !crate::skills::references(app).is_empty(),
-                    "mcp" | "websearch" => !worker && integrations::available(app, &tool.name)?,
+                    // a worker has the apps of its agent, and a copy of Waja has none
+                    "mcp" => (!worker || crate::agents::current(app)?.is_some()) && integrations::available(app, "mcp")?,
+                    "websearch" => !worker && integrations::available(app, "websearch")?,
                     "session" => !worker && mailbox::enabled(app)?,
                     "wait" => !pending.is_empty(),
                     "todo" => todo::enabled(app)?,
@@ -291,7 +293,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
                         entry.description.push_str(&format!(" Use wait to resume interrupted jobs. Pending IDs in this chat include {}.", pending.join(", ")));
                     }
                     if entry.name == "execute" {
-                        if !worker && crate::agents::current(app)?.is_none() && integrations::available(app,"mcp")? {
+                        if !worker || crate::agents::current(app)?.is_some() {
                             let names=integrations::names(app)?;
                             if !names.is_empty(){
                                 entry.description.push_str(&format!(" In JavaScript these MCP servers are available via tools[server][name](args): {}.",names.join(", ")));

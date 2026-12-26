@@ -2,7 +2,7 @@
 //! registered service and operation, but can never supply an endpoint or key.
 use super::{Tool, ToolResult, required, store};
 use crate::apps::{self, Apps};
-use crate::{agent::roles, gate, llm};
+use crate::{agent::roles, agents, gate, llm};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, time::Duration};
@@ -117,7 +117,19 @@ fn key(app: &App, spec: &Value) -> Option<String> {
         }
     }
 }
+/// Whether there is a server of this name, whoever may use it.
+pub(crate) fn connected(app: &App, name: &str) -> Result<bool> {
+    Ok(every_server(app, &registry(app)?).contains_key(name))
+}
+
+/// The servers that the model may use in this chat.
 fn servers<'a>(app: &App, cfg: &'a Value) -> BTreeMap<String, &'a Value> {
+    let mut found = every_server(app, cfg);
+    found.retain(|name, _| agents::has_app(app, name));
+    found
+}
+
+fn every_server<'a>(app: &App, cfg: &'a Value) -> BTreeMap<String, &'a Value> {
     cfg["mcp"]
         .as_object()
         .into_iter()
@@ -170,12 +182,17 @@ impl AppCall {
 }
 
 /// Lists tell what a server has. Everything else but a tool follows what is set for tools that are not known.
-fn wanted(app: &App, server: &str, spec: &Value, method: &str, tool: Option<&str>) -> Result<AppCall> {
+/// The agent of the chat binds its model, and not the user.
+fn wanted(app: &App, who: Who, server: &str, spec: &Value, method: &str, tool: Option<&str>) -> Result<AppCall> {
     let (apps, at) = (Apps::read(app)?, apps::address(spec));
     let (level, reads) = match tool {
         Some(tool) => (apps.level(server, &at, tool), apps.reads(server, &at, tool)),
         None if method.ends_with("/list") || method == "ping" => (Level::Allow, true),
         None => (apps.other(server, &at), false),
+    };
+    let level = match who {
+        Who::Model => agents::app_level(app, server, tool, level)?,
+        Who::User => level,
     };
     Ok(AppCall {
         server: server.into(),
@@ -203,7 +220,7 @@ pub(crate) fn app_call(app: &App, tool: &str, args: &Settings) -> Result<Option<
     };
     let list = servers(app, &cfg);
     let spec = list.get(server).ok_or_else(|| err("MCP server unavailable"))?;
-    let mut call = wanted(app, server, spec, method, name)?;
+    let mut call = wanted(app, Who::Model, server, spec, method, name)?;
     // the cursor goes to the server as it is, so in a list nothing may stand beside or in it
     let plain = |(name, value): (&String, &Value)| match name.as_str() {
         "server" | "method" => true,
@@ -212,9 +229,29 @@ pub(crate) fn app_call(app: &App, tool: &str, args: &Settings) -> Result<Option<
     };
     if tool == "mcp" && name.is_none() && call.reads && !args.iter().all(plain) {
         let apps = Apps::read(app)?;
-        (call.level, call.reads) = (apps.other(server, &apps::address(spec)), false);
+        let level = apps.other(server, &apps::address(spec));
+        (call.level, call.reads) = (agents::app_level(app, server, None, level)?, false);
     }
     Ok(Some(call))
+}
+
+/// Refuses what is switched off, and what has to be asked for when the gate stands and has not let it through.
+fn admit(app: &App, who: Who, call: &AppCall) -> Result<()> {
+    let refused = match call.level {
+        Level::Off => true,
+        Level::Ask => who == Who::Model && gate::policy(app).is_some() && !gate::passed(call),
+        Level::Allow => false,
+    };
+    if !refused {
+        return Ok(());
+    }
+    let (what, server) = (call.what(), &call.server);
+    Err(err(&format!("The user has not allowed {what} of the app {server}")))
+}
+
+/// As [`admit`], for a call that another process makes: that one knows neither the chat nor its agent.
+pub(super) fn admit_elsewhere(app: &App, tool: &str, args: &Settings) -> Result<()> {
+    app_call(app, tool, args)?.map_or(Ok(()), |call| admit(app, Who::Model, &call))
 }
 
 /// The search provider that a call names, or the first one there is.
@@ -304,7 +341,7 @@ pub(crate) async fn discover(app: &App, server: &str) -> Result<()> {
 pub(crate) fn commands(app: &App) -> Result<BTreeMap<String, (String, String)>> {
     let cfg = registry(app)?;
     let mut out = BTreeMap::new();
-    for (name, s) in servers(app, &cfg) {
+    for (name, s) in every_server(app, &cfg) {
         if let Some(names) = app.state::<Catalog>().0.borrow().get(&name) {
             for prompt in names {
                 out.insert(format!("{name}-{prompt}"), (name.clone(), prompt.clone()));

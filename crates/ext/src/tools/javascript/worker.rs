@@ -37,8 +37,9 @@ pub(in crate::tools) async fn dispatch(app: &App, name: &str, args: &Settings) -
                 return Ok(Some(ToolResult::blocked(reason)));
             }
         }
-        "fetch" | "websearch" => {}
-        "mcp" if !integrations::pooled(app, args)? => {}
+        "fetch" => {}
+        "websearch" => integrations::admit_elsewhere(app, name, args)?,
+        "mcp" if !integrations::pooled(app, args)? => integrations::admit_elsewhere(app, name, args)?,
         _ => return Ok(None),
     }
     let request = serde_json::to_string(&Request {

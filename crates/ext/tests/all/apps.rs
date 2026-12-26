@@ -12,11 +12,11 @@ use waja_core::hooks::Setup;
 use waja_core::testing::run;
 use waja_ext::apps::{self, Apps, Shipped};
 use waja_ext::gate::{self, Allow, Reason};
-use waja_ext::tools;
+use waja_ext::{agents, chat, tools};
 use waja_protocol::{Level, PermissionMode, Permissions};
 use waja_util::Result;
 
-use crate::support::{T, start};
+use crate::support::{T, agent, start};
 
 const HERE: &str = "https://a.test/mcp";
 
@@ -247,10 +247,13 @@ impl Desk {
     fn with(replies: Vec<Reply>) -> Self {
         let folder = std::env::temp_dir().join(format!("waja-apps-{}", waja_util::id::random_hex(8)));
         std::fs::create_dir_all(&folder).unwrap();
-        let log = folder.join("log");
+        let (log, spare) = (folder.join("log"), folder.join("spare"));
         let config = json!({
             "code_mode": {"full": true}, // so that a script in the background may use an app
-            "mcp": {"servers": {"box": {"type": "local", "command": ["/bin/sh", "-c", SERVER, log]}}},
+            "mcp": {"servers": {
+                "box": {"type": "local", "command": ["/bin/sh", "-c", SERVER, log]},
+                "spare": {"type": "local", "command": ["/bin/sh", "-c", SERVER, spare]},
+            }},
             "websearch": {"providers": {"index": {"type": "mcp", "server": "box", "tool": "drop"}}},
         });
         Self {
@@ -312,6 +315,20 @@ impl Desk {
     async fn call(&self, name: &str, args: Value) -> String {
         let call = json!({"function": {"name": name, "arguments": args.to_string()}});
         tools::run(self.app(), call).await.unwrap()
+    }
+
+    /// Makes the chat one of an agent with these apps.
+    fn agent(&self, apps: Value) {
+        agent(&self.t, "mine", json!({"v": 1, "name": "Mine", "apps": apps}));
+        agents::bind(self.app(), "mine", &[]).unwrap();
+    }
+
+    /// The servers that the model is told of.
+    fn told(&self) -> Vec<String> {
+        let all = tools::list_tools(self.app()).unwrap();
+        let tool = all.into_iter().find(|tool| tool.name == "mcp");
+        let names = tool.map(|tool| tool.parameters["properties"]["server"]["enum"].clone());
+        names.map_or(vec![], |names| serde_json::from_value(names).unwrap())
     }
 
     async fn mcp(&self, tool: &str) -> String {
@@ -624,4 +641,135 @@ fn the_question_names_the_app_and_its_tool() {
             "{way:?}"
         );
     }
+}
+
+// ---- the apps of an agent ----
+
+#[test]
+fn an_agent_uses_only_the_apps_it_names() {
+    let list = |server: &str| json!({"server": server, "method": "tools/list"});
+    for (apps, told) in [
+        (json!({}), vec![]),
+        (json!({"spare": {}}), vec!["spare"]),
+        (json!({"box": {}, "gone": {}}), vec!["box"]),
+        (json!({"box": {}, "spare": {}}), vec!["box", "spare"]),
+    ] {
+        let desk = Desk::new();
+        assert_eq!(desk.told(), ["box", "spare"], "Waja itself has them all");
+        desk.agent(apps);
+        assert_eq!(desk.told(), told);
+        run(async {
+            for gate in [None, Some("bypassPermissions")] {
+                desk.gate(gate);
+                for server in ["box", "spare"] {
+                    let said = desk.call("mcp", list(server)).await;
+                    assert_eq!(!said.starts_with("Error:"), told.contains(&server), "{server}: {said}");
+                }
+            }
+            // the search goes through the app `box`
+            desk.gate(None);
+            desk.call("websearch", json!({"query": "rust ownership"})).await;
+        });
+        assert_eq!(desk.calls("tools/call"), usize::from(told.contains(&"box")));
+    }
+}
+
+#[test]
+fn an_agent_makes_a_level_stricter_and_never_looser() {
+    for user in [Level::Allow, Level::Ask, Level::Off] {
+        for own in [None, Some(Level::Ask), Some(Level::Off)] {
+            let desk = Desk::new();
+            desk.set("drop", user);
+            desk.agent(json!({"box": own.map_or(json!({}), |own| json!({"drop": own.code()}))}));
+            desk.gate(Some("bypassPermissions"));
+            let level = own.map_or(user, |own| own.max(user));
+            let (asked, calls) = match level {
+                Level::Allow => (vec![], 1),
+                Level::Ask => (vec![Reason::App], 0),
+                Level::Off => (vec![], 0),
+            };
+            run(async {
+                desk.mcp("drop").await;
+                let seen = (desk.asked(), desk.calls("tools/call"));
+                assert_eq!(seen, (asked, calls), "{user:?} {own:?}");
+                // in a terminal nobody is asked, and what is off stays off
+                desk.gate(None);
+                let said = desk.mcp("drop").await;
+                assert_eq!(
+                    said.starts_with("Error:"),
+                    level == Level::Off,
+                    "{user:?} {own:?}: {said}"
+                );
+                let args = json!({"server": "box", "method": "tools/list"});
+                let list = desk.call("mcp", args).await;
+                assert_eq!(!list.contains("drop"), level == Level::Off, "{user:?} {own:?}: {list}");
+            });
+        }
+    }
+}
+
+#[test]
+fn an_agent_that_only_reads_may_have_an_app() {
+    let desk = Desk::new();
+    desk.set("find", Level::Allow);
+    let settings = json!({"v": 1, "name": "Mine", "files": "read", "apps": {"box": {}}});
+    agent(&desk.t, "mine", settings);
+    agents::bind(desk.app(), "mine", &[]).unwrap();
+    assert_eq!(desk.told(), ["box"]);
+    desk.gate(Some("default"));
+    run(desk.mcp("find"));
+    assert_eq!((desk.asked(), desk.calls("tools/call")), (vec![], 1));
+    run(desk.mcp("drop"));
+    assert_eq!((desk.asked(), desk.calls("tools/call")), (vec![Reason::App], 1));
+}
+
+#[test]
+fn a_worker_gets_no_app_that_its_caller_lacks() {
+    let both = json!({"box": {}, "spare": {}});
+    for (lead, told, calls) in [
+        (json!({}), vec![], 0),
+        (json!({"spare": {}}), vec!["spare"], 0),
+        (json!({"box": {"drop": "off"}}), vec!["box"], 0),
+        (both.clone(), vec!["box", "spare"], 1),
+    ] {
+        let desk = Desk::new();
+        agent(&desk.t, "mine", json!({"v": 1, "name": "Mine", "apps": both}));
+        agent(&desk.t, "lead", json!({"v": 1, "name": "Lead", "apps": lead}));
+        agents::bind(desk.app(), "mine", &["lead".into()]).unwrap();
+        chat::update(desk.app(), "parent_chat", Some(json!("caller"))).unwrap();
+        assert_eq!(desk.told(), told);
+        desk.gate(None);
+        run(desk.mcp("drop"));
+        assert_eq!(desk.calls("tools/call"), calls, "{lead}");
+        // a search of a worker stays closed, whatever it goes through
+        let said = run(desk.call("websearch", json!({"query": "rust ownership"})));
+        assert!(said.starts_with("Error:"), "{said}");
+    }
+    // a worker that is a copy of Waja has none
+    let desk = Desk::new();
+    chat::new(desk.app(), "").unwrap();
+    chat::update(desk.app(), "parent_chat", Some(json!("caller"))).unwrap();
+    assert_eq!(desk.told(), [""; 0]);
+}
+
+#[test]
+fn the_script_of_an_agent_sees_its_own_servers_only() {
+    let desk = Desk::new();
+    desk.agent(json!({"spare": {}}));
+    desk.gate(None);
+    let all = tools::list_tools(desk.app()).unwrap();
+    let execute = all.into_iter().find(|tool| tool.name == "execute").unwrap();
+    assert!(execute.description.contains("spare") && !execute.description.contains("box,"));
+    let code = "return [typeof tools.box, typeof tools.spare].join()";
+    let said = run(desk.call("execute", json!({"code": code})));
+    assert!(said.contains("undefined,function"), "{said}");
+}
+
+#[test]
+fn a_command_of_the_user_sees_every_app_in_the_chat_of_an_agent() {
+    let desk = Desk::new();
+    desk.agent(json!({}));
+    run(waja_core::commands::run(desk.app(), "/mcp list")).unwrap();
+    let said = desk.t.world.out.take();
+    assert!(said.contains("box") && said.contains("spare"), "{said}");
 }

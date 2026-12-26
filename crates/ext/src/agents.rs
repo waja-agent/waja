@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use waja_core::config::Settings;
 use waja_core::hooks::{Plugin, Point, Setup};
 use waja_core::{App, kernel, ui};
-use waja_protocol::{Files, PermissionMode};
+use waja_protocol::{Files, Level, PermissionMode};
 use waja_util::{Error, Result};
 
 use crate::llm::Provider;
@@ -33,7 +33,7 @@ pub(crate) const WITHIN: &str = "within";
 /// What the chat was told that its agent lacks, so that it is told once.
 pub(crate) const TOLD_OF: &str = "agent_told";
 
-/// How what a chat is told of a model or a skill of its agent that is not there goes on.
+/// How what a chat is told of a model, a skill or an app of its agent that is not there goes on.
 pub const NOT_THERE: &str = "of this agent is not there any more.";
 
 const EFFORT: &str = "reasoning_effort";
@@ -177,7 +177,7 @@ pub fn without_effort(provider: &mut Provider) {
     }
 }
 
-/// Tells the chat of the model and the skills that the agent asks for and that are not there.
+/// Tells the chat of the model, the skills and the apps that the agent asks for and that are not there.
 async fn tell_lacking(app: &App, agent: &Agent) -> Result<()> {
     let wanted = &agent.settings.model.id;
     // With no model set the turn fails by itself. A model that the user picked stands, and nothing is
@@ -194,6 +194,12 @@ async fn tell_lacking(app: &App, agent: &Agent) -> Result<()> {
         if !skills::exists(app, name) {
             let said = format!("The skill {name} {NOT_THERE}");
             tell_once(app, &format!("skill:{name}"), &said)?;
+        }
+    }
+    for name in agent.settings.apps.keys() {
+        if !tools::integrations::connected(app, name)? {
+            let said = format!("The app {name} {NOT_THERE}");
+            tell_once(app, &format!("app:{name}"), &said)?;
         }
     }
     Ok(())
@@ -332,6 +338,25 @@ pub(crate) fn keep_skills(app: &App, found: &mut BTreeMap<String, Skill>) {
     }
 }
 
+/// Whether this chat may use an app at all: its agent names it, and so does each of those who called it.
+/// Waja itself uses every app. None is used while one of them cannot be read.
+pub(crate) fn has_app(app: &App, server: &str) -> bool {
+    bound(app).is_ok_and(|bound| bound.all().all(|agent| agent.settings.apps.contains_key(server)))
+}
+
+/// What holds for an app once each of these agents had its say: it can only make `level` stricter.
+/// `tool` is `None` for a request that calls none.
+pub(crate) fn app_level(app: &App, server: &str, tool: Option<&str>, level: Level) -> Result<Level> {
+    Ok(bound(app)?.all().fold(level, |level, agent| {
+        let Some(tools) = agent.settings.apps.get(server) else {
+            return Level::Off;
+        };
+        // the settings were checked: a rule is ask or off
+        let rule = tool.and_then(|tool| tools[tool].as_str()).and_then(Level::of);
+        rule.map_or(level, |rule| level.max(rule))
+    }))
+}
+
 /// The policy of a script that outlives its turn: that of the gate, and what the agents were. With
 /// another one it does not go on.
 pub(crate) fn policy(app: &App) -> Result<String> {
@@ -362,15 +387,12 @@ impl Bound {
     /// from outside this crate, so they are known by their names alone.
     fn offers(&self, tool: &Tool) -> bool {
         let name = tool.name.as_str();
-        if self.own.is_some() && name == "mcp" {
-            return false; // no agent has an app yet
-        }
         !self.reads_only()
             || tools::plan_reader(tool)
             || matches!(name, "ask_user" | "delegate" | "delegate_many")
             || (matches!(
                 name,
-                "read_output" | "todo" | "skill" | "reference" | "websearch" | "memory"
+                "read_output" | "todo" | "skill" | "reference" | "websearch" | "memory" | "mcp"
             ) && tools::builtin(tool))
     }
 }

@@ -9,7 +9,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use waja_protocol::{FromWaja, Query, Why, decode_from, decode_query};
+use waja_protocol::{FromWaja, Query, Reason, Why, decode_from, decode_query};
 
 use crate::machine::{
     LIMIT, Machine, alive, bare, configure, finish, kill, os, scripted, terminal_monitor, text, written,
@@ -3946,6 +3946,126 @@ fn notes(front: &mut Front) -> Vec<String> {
             FromWaja::Error { text } | FromWaja::Bad { text, .. } => panic!("{text}"),
             _ => {}
         }
+    }
+}
+
+/// Adds the app `box` to the config, and gives the file in which its server writes down what it gets.
+fn app_box(machine: &Machine) -> PathBuf {
+    const SERVER: &str = r#"while IFS= read -r line; do
+        printf '%s\n' "$line" >> "$0"
+        id=${line#*\"id\":}; id=${id%%[,\}]*}
+        case "$line" in
+          *server/discover*) printf '{"jsonrpc":"2.0","id":%s,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}\n' "$id";;
+          *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}]}}\n' "$id";;
+        esac
+    done"#;
+    let log = machine.root().join("box.log");
+    let file = machine.home().join("config/.waja/config.json");
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    config["code_mode"] = serde_json::json!({"full": true});
+    config["mcp"]["servers"]["box"] = serde_json::json!({"type": "local", "command": ["/bin/sh", "-c", SERVER, log]});
+    std::fs::write(file, config.to_string()).unwrap();
+    log
+}
+
+/// The tools of the app that were called.
+fn called(log: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let lines = text
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+    lines
+        .filter(|line| line["method"] == "tools/call")
+        .map(|line| line["params"]["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_request_of_a_worker_for_an_app_reaches_the_user() {
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    for allow in ["once", "no"] {
+        let machine = Machine::new();
+        let settings = serde_json::json!({"v":1,"name":"Sales","apps":{"box":{}}});
+        agent(&machine, "sales", settings);
+        let call = r#"{"server":"box","method":"tools/call","name":"find","arguments":{}}"#;
+        let (url, _) = scripted(vec![
+            chat_tool_calls(&[("c", "mcp", call)]).body,
+            chat_text("worker done").body,
+            chat_text("PASS").body,
+            chat_text("leader done").body,
+        ]);
+        configure(&machine, &url);
+        let log = app_box(&machine);
+        let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "approve=bypassPermissions"]));
+        command
+            .current_dir(machine.root())
+            .env("CUSTOM_API_KEY", "test")
+            .stdin(Stdio::piped());
+        let mut front = Front::spawn(command);
+        session_id(front.next());
+        let text = "@ทีม ทีละคน sales worktree=shared\nตรวจโปรเจกต์";
+        front.send(&serde_json::json!({"message":{"id":1,"text":text}}).to_string());
+        let mut asked = 0;
+        loop {
+            match front.next().expect("leader response") {
+                FromWaja::Ask(ask) => {
+                    assert!(ask.member.is_some(), "{ask:?}");
+                    assert_eq!((ask.tool.as_str(), ask.reason), ("mcp", Reason::App));
+                    assert_eq!(
+                        (&ask.args["server"], &ask.args["name"]),
+                        (&"box".into(), &"find".into())
+                    );
+                    asked += 1;
+                    front.send(&serde_json::json!({"answer":{"id":ask.id,"allow":allow}}).to_string());
+                }
+                FromWaja::Error { text } => panic!("{text}"),
+                FromWaja::Done {} => break,
+                _ => {}
+            }
+        }
+        assert_eq!(asked, 1);
+        assert_eq!(front.close().0, Some(0));
+        assert_eq!(called(&log).len(), usize::from(allow == "once"));
+    }
+}
+
+/// A script in the background calls an app from a process of its own, which knows nothing of the chat.
+#[test]
+fn an_agent_holds_to_its_apps_where_another_process_calls_them() {
+    use waja_ai_replay::{chat_text, chat_tool_calls};
+    for (own, there) in [("off", vec!["find"]), ("ask", vec!["drop", "find"])] {
+        let machine = Machine::new();
+        let settings = serde_json::json!({"v":1,"name":"Mine","apps":{"box":{"drop":own}}});
+        agent(&machine, "mine", settings);
+        let code = "try { await tools.box.drop({}) } catch (e) {} await tools.box.find({})";
+        let script = serde_json::json!({"code": code, "background": true}).to_string();
+        let (url, _) = scripted(vec![
+            chat_tool_calls(&[("c", "execute", &script)]).body,
+            chat_text("it runs").body,
+        ]);
+        configure(&machine, &url);
+        let log = app_box(&machine);
+        // nobody is asked, as in a terminal
+        let mut command = machine.waja(&os(&["--isolated", "pipe", "2", "agent=mine"]));
+        command
+            .current_dir(machine.root())
+            .env("CUSTOM_API_KEY", "test")
+            .stdin(Stdio::piped());
+        let mut front = Front::spawn(command);
+        session_id(front.next());
+        front.send(MESSAGE);
+        assert_eq!(ends(&mut front), None);
+        let deadline = Instant::now() + LIMIT;
+        while !called(&log).contains(&"find".to_owned()) {
+            assert!(
+                Instant::now() < deadline,
+                "the script does not call: {:?}",
+                called(&log)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(called(&log), there);
+        assert_eq!(front.close().0, Some(0));
     }
 }
 

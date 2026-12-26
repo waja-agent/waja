@@ -672,29 +672,19 @@ impl Connection {
     }
 }
 
-/// The one way to a server. What the user has switched off does not go through, and neither does what has
-/// to be asked for when the gate stands and has not let it through.
+/// The one way to a server, for what [`admit`] lets through.
 pub(super) async fn invoke(app: &App, who: Who, server: &str, method: &str, params: Value) -> Result<Value> {
     let cfg = registry(app)?;
-    let s = servers(app, &cfg)
-        .remove(server)
-        .ok_or_else(|| err("MCP server unavailable"))?;
+    let mut list = match who {
+        Who::Model => servers(app, &cfg),
+        Who::User => every_server(app, &cfg),
+    };
+    let s = list.remove(server).ok_or_else(|| err("MCP server unavailable"))?;
     if method == "tools/call" && !allowed(s, &params["name"]) {
         return Err(err("MCP tool outside the configured allowlist"));
     }
     let tool = params["name"].as_str().filter(|_| method == "tools/call");
-    let call = wanted(app, server, s, method, tool)?;
-    let refused = match call.level {
-        Level::Off => true,
-        Level::Ask => who == Who::Model && gate::policy(app).is_some() && !gate::passed(&call),
-        Level::Allow => false,
-    };
-    if refused {
-        return Err(err(&format!(
-            "The user has not allowed {} of the app {server}",
-            call.what()
-        )));
-    }
+    admit(app, who, &wanted(app, who, server, s, method, tool)?)?;
     let cancel = kernel::cancel(app);
     let work = async {
         let mut headers = custom_headers(app, s.get("headers"), true)?;
@@ -723,10 +713,10 @@ pub(super) async fn invoke(app: &App, who: Who, server: &str, method: &str, para
         if method == "tools/list"
             && let Some(items) = data["tools"].as_array_mut()
         {
-            let (apps, at) = (Apps::read(app)?, apps::address(s));
             items.retain(|item| {
                 let name = item["name"].as_str().unwrap_or_default();
-                apps.level(server, &at, name) != Level::Off
+                let call = wanted(app, who, server, s, "tools/call", Some(name));
+                call.is_ok_and(|call| call.level != Level::Off)
             });
         }
         // Record what this client actually saw, including replies forwarded
@@ -870,7 +860,7 @@ pub(crate) fn setup(setup: &mut Setup) {
             run: |app, args| {
                 Box::pin(async move {
                     let cfg = registry(app)?;
-                    let mut list = servers(app, &cfg);
+                    let mut list = every_server(app, &cfg);
                     let (action, name) = commands::word(&args);
                     let name = name.trim();
                     if action.is_empty() || action == "list" {

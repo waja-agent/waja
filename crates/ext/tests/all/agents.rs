@@ -645,12 +645,12 @@ fn waja_itself_is_bound_to_nobody() {
 }
 
 #[test]
-fn an_agent_has_no_mcp_server_and_is_told_of_none() {
+fn an_agent_without_apps_has_no_server_and_is_told_of_none() {
     let t = start(vec![], everything(), None);
     let app = &t.app;
     let told = |app: &App| Value::from(tools::schemas(app).unwrap()).to_string().contains("hidden");
     assert!(offered(app).contains("mcp") && told(app));
-    agent(&t, "edits", json!({"v":1,"name":"a","apps":{"hidden":{}}}));
+    agent(&t, "edits", json!({"v":1,"name":"a"}));
     agents::bind(app, "edits", &[]).unwrap();
     let names = offered(app);
     assert!(!names.contains("mcp") && names.contains("execute") && names.contains("write"));
@@ -1161,6 +1161,19 @@ fn an_unknown_list_of_models_changes_nothing() {
         assert!(!t.world.out.text().contains("is not there any more"));
         assert!(!chat::meta(app).contains_key("agent_told"));
     }
+}
+
+#[test]
+fn an_app_that_is_gone_is_told_once() {
+    let said = "The app gone of this agent is not there any more.";
+    let t = start(vec![chat_text("one"), chat_text("two")], everything(), None);
+    agent(&t, "mine", json!({"v":1,"name":"a","apps":{"hidden":{},"gone":{}}}));
+    agents::bind(&t.app, "mine", &[]).unwrap();
+    assert_eq!(run(answer(&t.app, "first")), Outcome::Done);
+    assert_eq!(run(answer(&t.app, "second")), Outcome::Done);
+    let out = t.world.out.take();
+    assert_eq!(out.matches(said).count(), 1, "{out}");
+    assert!(!out.contains("The app hidden"), "{out}");
 }
 
 #[test]
