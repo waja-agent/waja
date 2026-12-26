@@ -30,6 +30,9 @@ use super::log::Log;
 use super::meter::Meter;
 use super::program::{Program, Said};
 use super::wire;
+use rooms::{Part, Rooms};
+
+mod rooms;
 
 /// The most bytes that wait for an app. One that takes nothing any more is not there.
 const BEHIND: usize = 256 * 1024 * 1024;
@@ -148,6 +151,8 @@ struct Chat {
     /// When the round began that it does.
     round: Option<i64>,
     meter: Meter,
+    /// What it is in a room, or as a thread.
+    part: Option<Part>,
 }
 
 impl Chat {
@@ -186,9 +191,9 @@ impl Chat {
             last_id: self.log.last_id(),
             generation: self.log.generation(),
             limit: self.limit,
-            room: None,
-            thread: false,
-            parent: None,
+            room: self.part.as_ref().and_then(|part| part.room.clone()),
+            thread: self.part.as_ref().is_some_and(|part| part.thread),
+            parent: self.part.as_ref().and_then(|part| part.parent.clone()),
         }
     }
 }
@@ -258,6 +263,7 @@ struct Host {
     /// What the chats have to send, as it was read last, and when to read it again.
     plans: Vec<Plan>,
     look: Instant,
+    rooms: Rooms,
 }
 
 impl Host {
@@ -293,6 +299,7 @@ impl Host {
             kept: Kept::read(app.home()),
             plans: Vec::new(),
             look: Instant::now(),
+            rooms: Rooms::default(),
         }
     }
 
@@ -346,9 +353,10 @@ impl Host {
             self.say(&FromKeeper::Welcome {
                 version: self.version.clone(),
                 chats: self.held(),
-                rooms: false,
+                rooms: true,
             });
             self.others_changed();
+            self.tell_rooms();
         }
     }
 
@@ -393,6 +401,9 @@ impl Host {
             chat.meter.alone(time);
             chat.number = None;
             chat.look = Instant::now();
+            if chat.part.is_some() {
+                chat.look += self.times.idle; // its room may need it again
+            }
         }
     }
 
@@ -402,10 +413,19 @@ impl Host {
             ToKeeper::Open(open) => self.open(open),
             ToKeeper::Attach { number, key, at } => self.attach(number, key, at),
             ToKeeper::Chat { number, line } => {
+                if let Some(why) = self.refuses(number, &line) {
+                    let id = match line {
+                        ToWaja::Message { id, .. } | ToWaja::Command { id, .. } => Some(id),
+                        _ => None,
+                    };
+                    let line = FromWaja::Bad { id, text: why.into() };
+                    return self.say(&FromKeeper::Chat { number, line });
+                }
                 if let Some(chat) = self.numbered(number) {
                     // it has an answer by now
                     let late = matches!(line, ToWaja::Answer { id, .. } if !chat.log.asks(id));
                     if !late {
+                        Self::room_command(chat, &line);
                         chat.log.sent(&line);
                         chat.program.send(encode_to(&line));
                     }
@@ -414,8 +434,16 @@ impl Host {
                 }
             }
             ToKeeper::Close { number } => {
+                let idle = self.times.idle;
                 if let Some(chat) = self.numbered(number) {
-                    chat.close();
+                    if chat.part.is_none() {
+                        chat.close();
+                        return;
+                    }
+                    // what it does there goes on, and it ends when that is done
+                    chat.number = None;
+                    chat.look = Instant::now() + idle;
+                    self.say(&FromKeeper::Gone { number, said: None });
                 } else if let Some(later) = self.later(number) {
                     later.closes = true;
                 }
@@ -448,7 +476,7 @@ impl Host {
             | ToKeeper::RoomGoOn { .. }
             | ToKeeper::RoomStop { .. }
             | ToKeeper::RoomClose { .. }
-            | ToKeeper::RoomsChanged {} => {} // the welcome has told that there are none
+            | ToKeeper::RoomsChanged {} => self.room_order(line),
             ToKeeper::Hello { .. } | ToKeeper::Proof { .. } | ToKeeper::Unknown(_) => {}
         }
     }
@@ -528,6 +556,11 @@ impl Host {
         if !cwd.is_dir() {
             return Err(Error::Runtime(format!("The folder {} is not there", open.cwd)));
         }
+        let part = open.chat.as_ref().and_then(|id| Part::of(&self.app, id));
+        let room = part.as_ref().and_then(|part| part.room.as_ref());
+        if room.is_some_and(|room| self.rooms.is_closing(room)) {
+            return Err(Error::Runtime("The room is about to close".into()));
+        }
         let mut args = vec!["--isolated".to_string()];
         if let Some(id) = &open.chat {
             args.extend(["resume".into(), id.clone()]);
@@ -570,6 +603,7 @@ impl Host {
             told: None,
             round: None,
             meter,
+            part,
         };
         self.chats.insert(key, chat);
         Ok(())
@@ -586,7 +620,8 @@ impl Host {
                     chat.doing = Doing::Holds;
                     chat.runs = *code != 0 || something_runs(output);
                     chat.look = Instant::now() + self.times.idle;
-                    let wanted = self.link.is_some() && !self.retires || chat.awaits && begins;
+                    let there = self.link.is_some() && !self.retires && !chat.is_left();
+                    let wanted = there || chat.awaits && begins;
                     if !chat.runs && !chat.log.busy() && !wanted {
                         chat.close();
                     }
@@ -622,7 +657,9 @@ impl Host {
                     self.kept.sends(id, &LastRound { at, tokens });
                     self.look = Instant::now();
                 }
-                if self.link.is_none() && !self.ends {
+                // of a room it is told when all in it have done theirs
+                let own = chat.part.as_ref().is_none_or(|part| !part.works());
+                if self.link.is_none() && !self.ends && own {
                     self.notes.done.insert(key);
                 }
             }
@@ -648,13 +685,18 @@ impl Host {
             }
             _ => {}
         }
-        if let Some(number) = chat.number {
+        let number = chat.number;
+        self.room_heard(key, &line);
+        if let Some(number) = number {
             self.say(&FromKeeper::Chat { number, line });
         }
     }
 
     fn ended(&mut self, key: u64, said: Option<String>) {
-        let Some(chat) = self.chats.remove(&key) else { return };
+        let Some(mut chat) = self.chats.remove(&key) else {
+            return;
+        };
+        self.room_ended(&mut chat, said.as_deref());
         if chat.told.is_some() {
             self.say(&FromKeeper::Chats(self.held()));
         }
@@ -693,7 +735,8 @@ impl Host {
         }
         if let Some(chat) = self.chats.get_mut(&self.last_key) {
             chat.number = None;
-            for line in later.said {
+            // nobody is there to be told what is refused in a room
+            for line in later.said.into_iter().filter(|_| chat.part.is_none()) {
                 chat.log.sent(&line);
                 chat.program.send(encode_to(&line));
             }
@@ -765,7 +808,7 @@ impl Host {
                 chat: chat.open.chat.clone()?,
                 working: chat.log.busy() || !chat.there() || exceeds,
                 waiting: chat.log.waiting() > 0,
-                begun_by_keeper: chat.round.is_some(),
+                begun_by_keeper: chat.round.is_some() || chat.part.as_ref().is_some_and(Part::works),
                 elsewhere: false,
             })
         });
@@ -866,6 +909,7 @@ impl Host {
         }
         self.ends = true;
         self.later.clear();
+        self.stop_rooms();
         for chat in self.chats.values_mut() {
             match chat.doing {
                 Doing::Holds | Doing::Asks(_) if terminals => {
@@ -892,11 +936,13 @@ impl Host {
             self.rounds(now);
         }
         self.measure();
+        self.rooms_pass();
         self.tell_user(now);
         self.stay_awake();
         let (leaves, begins) = (self.link.is_none() || self.retires, self.begins());
         for chat in self.chats.values_mut() {
             let awaits = chat.awaits && begins;
+            let leaves = leaves || chat.is_left();
             match chat.doing {
                 Doing::Holds if leaves && !awaits && !chat.log.busy() && chat.look <= now => {
                     chat.doing = Doing::Asks(Self::command(chat, &mut self.last_command, "terminals"));
@@ -922,6 +968,7 @@ impl Host {
     /// Stops the turns that have come to a ceiling.
     fn measure(&mut self) {
         let time = self.began.elapsed();
+        let mut rest = Vec::new();
         for chat in self
             .chats
             .values_mut()
@@ -930,11 +977,17 @@ impl Host {
             let Some(why) = chat.meter.reached(&self.settings, time) else {
                 continue;
             };
-            Self::command(chat, &mut self.last_command, "stop");
             chat.limit = Some(why);
             if let Some(id) = &chat.open.chat {
                 self.kept.limits(id, Some((self.app.now(), why)));
             }
+            match chat.part.as_ref().and_then(|part| part.room.clone()) {
+                Some(room) => rest.push((room, why)),
+                None => _ = Self::command(chat, &mut self.last_command, "stop"),
+            }
+        }
+        for (room, why) in rest {
+            self.rest_room(&room, why);
         }
     }
 
@@ -978,7 +1031,9 @@ impl Host {
         let begins = !self.ends && !self.retires;
         let leaves = self.link.is_none() || self.retires;
         let chats = self.chats.values().filter_map(|chat| match chat.doing {
-            Doing::Holds if leaves && !(chat.awaits && begins) && !chat.log.busy() => Some(chat.look),
+            Doing::Holds if (leaves || chat.is_left()) && !(chat.awaits && begins) && !chat.log.busy() => {
+                Some(chat.look)
+            }
             Doing::Stops { until, .. } => Some(until),
             Doing::Kills { over, .. } => Some(over),
             _ => None,

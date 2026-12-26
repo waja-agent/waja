@@ -7,6 +7,8 @@ mod binary;
 mod e2e;
 mod harness;
 mod keeper;
+mod link;
 mod machine;
+mod rooms;
 mod structure;
 mod table;

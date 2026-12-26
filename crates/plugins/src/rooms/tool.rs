@@ -17,12 +17,31 @@ use waja_protocol::{FromWaja, RoomOrder};
 use waja_util::{Error, Result};
 
 use super::files::{self, Room};
+use super::talk::Cut;
 use super::told::{self, Names};
 use crate::front::{LAST, kept, tell};
 
 pub(crate) const NAME: &str = "room";
+/// What the tool says when the order was done.
+pub(crate) const SENT: &str = "Sent. End your part now, the answer will wake you.";
+pub(crate) const INFORMED: &str = "Noted. They read it when they are called next.";
 /// How long the room may take to answer.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// What the tool says of a question that was only noted.
+pub(crate) fn noted(why: Cut) -> String {
+    format!("Noted without waking them: {}.", reason(why))
+}
+
+fn reason(why: Cut) -> &'static str {
+    match why {
+        Cut::Back => "they wait for your answer",
+        Cut::Same => "you have asked them three times for this message of the user",
+        Cut::Deep => "too many questions stand on each other",
+        Cut::Turns => "this message of the user has had all its turns",
+        Cut::SumUp => "you sum up now and wake nobody",
+    }
+}
 
 #[derive(Default)]
 struct State {

@@ -41,11 +41,7 @@ impl Kept {
     /// Whether it asks before every call, and what else it may do: as the app had it last, and no more than the
     /// user allows by now.
     pub fn used(&self, chat: &str) -> (bool, Permissions) {
-        let used = self.known(chat).unwrap_or_else(careful);
-        let rights = match self.now() {
-            Some(now) => used.narrowed(&now),
-            None => used,
-        };
+        let rights = self.narrowed(&self.known(chat).unwrap_or_else(careful));
         (rights.every, rights.permissions)
     }
 
@@ -55,6 +51,11 @@ impl Kept {
         let Rights { every, permissions } = self.known(chat)?;
         let asks = every || permissions.always_ask;
         Some(if asks { PermissionMode::Manual } else { permissions.mode })
+    }
+
+    /// These rights, and no more than the user allows by now.
+    pub fn narrowed(&self, rights: &Rights) -> Rights {
+        self.now().map_or_else(|| rights.clone(), |now| rights.narrowed(&now))
     }
 
     fn known(&self, chat: &str) -> Option<Rights> {

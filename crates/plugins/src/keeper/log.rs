@@ -61,6 +61,8 @@ pub struct Log {
     asked: BTreeSet<u64>,
     /// Whether it asked for something that has no number, and has heard nothing of it yet.
     expects: bool,
+    /// The number of the turn of a room that it was asked for last.
+    room: Option<u64>,
 }
 
 impl Default for Log {
@@ -82,6 +84,7 @@ impl Log {
             working: false,
             asked: BTreeSet::new(),
             expects: false,
+            room: None,
         }
     }
 
@@ -104,7 +107,8 @@ impl Log {
                 self.last_id = self.last_id.max(*id);
                 self.asked.insert(*id);
             }
-            ToWaja::Continue {} | ToWaja::Compact { .. } | ToWaja::Due {} | ToWaja::Room(_) => self.expects = true,
+            ToWaja::Continue {} | ToWaja::Compact { .. } | ToWaja::Due {} => self.expects = true,
+            ToWaja::Room(turn) => (self.expects, self.room) = (true, Some(turn.id)),
             // that waja has it is certain, so nobody is asked again
             ToWaja::Answer { id, .. } => self.closed(|open| matches!(open, FromWaja::Ask(ask) if ask.id == *id)),
             // this one may be refused; the chat tells when it was taken
@@ -122,6 +126,7 @@ impl Log {
                 }
             }
             FromWaja::Turn { .. } | FromWaja::Due { .. } | FromWaja::Bad { id: None, .. } => self.expects = false,
+            FromWaja::Bad { id, .. } if *id == self.room => self.expects = false,
             FromWaja::Reply { id, .. } | FromWaja::Bad { id: Some(id), .. } => {
                 self.asked.remove(id);
             }

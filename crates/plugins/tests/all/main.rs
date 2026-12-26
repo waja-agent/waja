@@ -16,4 +16,5 @@ mod keeper_log;
 mod keeper_meter;
 mod pipe;
 mod rooms;
+mod rooms_places;
 mod rooms_talk;

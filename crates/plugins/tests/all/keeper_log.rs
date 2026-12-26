@@ -383,3 +383,23 @@ fn an_answer_that_is_longer_than_the_log_is_kept_whole() {
     log.heard(&FromWaja::Usage(Map::new()));
     assert_eq!(text(&log.replay(5)).len(), 40 * piece.len());
 }
+
+#[test]
+fn a_turn_of_a_room_is_to_come_until_it_begins_or_is_refused() {
+    let line = json!({"room": {"id": 90, "cause": "sum_up", "text": "", "request": "x", "upto": 1}});
+    let asked = decode_to(&line.to_string()).unwrap();
+    let bad = |id: Option<u64>| FromWaja::Bad { id, text: "no".into() };
+    for (said, goes_on) in [
+        (turn(Why::Room, 0), true),
+        (bad(Some(90)), false),
+        (bad(None), false),
+        (bad(Some(4)), true), // of something else
+    ] {
+        let mut log = Log::default();
+        assert!(!log.goes_on());
+        log.sent(&asked);
+        assert!(log.goes_on() && log.busy());
+        log.heard(&said);
+        assert_eq!(log.goes_on(), goes_on, "{said:?}");
+    }
+}
