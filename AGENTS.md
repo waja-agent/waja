@@ -30,6 +30,7 @@ cargo build -p waja-cli && cd ui && cargo fmt --check && cargo clippy --workspac
 - All tests run offline with a temporary home. Live tests run only when `WAJA_LIVE=1`.
 - MIT license; keep the Agent Zero, s.r.o copyright line in `LICENSE`.
 - The key of the keeper is in the Keychain and on the stdin of `waja --keeper-link` and `waja --keeper` only: never in a file, an argument, the environment or a log.
+- Keys and tokens of apps are in `mcp-auth/` of the home and come on stdin only: never in `config.json`, an argument, the environment, an error or a log.
 - Do not present Waja as Agent Zero: no `a0` preset, no `HTTP-Referer`, `X-Title` or `X-OpenRouter-Categories` headers.
 - A change under assets/ raises the workspace version (pinned by a test): an installed home keeps its assets per version.
 - `ui/`: shipped direct dependencies only from `ui/deps-allow.txt`. Anything else needs the user's approval.

@@ -144,7 +144,7 @@ Summaries use the selected model, and a tool it calls does not run. When the las
 
 The trigger uses the last reported input count plus estimated additions, or a local estimate when counts are unavailable. Set `context_window` to a positive token limit in Waja's config to override the model capacity. Without a client hint, Waja looks up capacity in the provider's model list as the chat grows and falls back to 32,768 tokens if unavailable. A very large individual request or attachment may still exceed the window. Summaries can omit details, especially from large outputs and old images.
 
-In a wide window, choose [Agents](ui/shots/window-agents-dark.png) for one assistant or [Create team](ui/shots/window-team-dark.png) for a team. Add the task below the editable team line and press **Send**. The choice applies to this message. Removing the team line leaves an ordinary chat message. [Marketplace](ui/shots/window-market-apps-dark.png) connects apps such as Notion and Linear, and sets for each of their tools whether agents may use it, ask first, or not see it at all. A new chat shows eight example tasks. Under **Appearance** you can change the theme and hide the chat wallpaper. Appearance choices last until the app quits.
+In a wide window, choose [Agents](ui/shots/window-agents-dark.png) for one assistant or [Create team](ui/shots/window-team-dark.png) for a team. Add the task below the editable team line and press **Send**. The choice applies to this message. Removing the team line leaves an ordinary chat message. [Marketplace](ui/shots/window-market-apps-dark.png) connects apps such as Notion and Linear, and sets for each of their tools whether agents may use it, ask first, or not see it at all. It also adds [agents](ui/shots/window-market-agents-dark.png) and [skills](ui/shots/window-market-skills-dark.png) from a link to GitHub or a folder, and [shows every file](ui/shots/window-market-review-dark.png) before anything is installed. That check does not tell whether the instructions in them are good: read them first. A new chat shows eight example tasks. Under **Appearance** you can change the theme and hide the chat wallpaper. Appearance choices last until the app quits.
 
 Open the [+ menu](ui/shots/window-add-dark.png) for quick prompts, pictures and files, or drop files onto the chat. Review the list and remove unwanted items before pressing Send. Waja reads up to 8 regular files on submission (8 MiB total, including up to 256 KiB of UTF-8 text). It sends text and PNG, JPEG, GIF or WebP images to the provider as part of the chat and keeps them in the conversation history. Images require a compatible model. Other binary files are referenced by local path, which the provider will see. Only attach material you intend to share.
 
@@ -284,7 +284,7 @@ The picker has four modes: **Manual**, **Accept edits**, **Auto** and **Full acc
 
 #### Full access
 
-Select **Full access** in chat or in **Settings → Permissions** and confirm once. Waja then runs every command and reads, writes or deletes any file without permission prompts or approval checks, inside and outside the project. The desktop app remembers the choice after a restart and does not ask again. It applies to new messages in all chats and their workers. Running and queued tasks keep their original permissions, except the task you confirm it for. Choose another mode to turn it off. The agent can still ask what you want when a decision is yours.
+Select **Full access** in chat or in **Settings → Permissions** and confirm once. Waja then runs every command and reads, writes or deletes any file without permission prompts or approval checks, inside and outside the project. The desktop app remembers the choice after a restart and does not ask again. It applies to new messages in all chats and their workers. Running and queued tasks keep their original permissions, except the task you confirm it for. Choose another mode to turn it off. The agent can still ask what you want when a decision is yours. A tool of an app that is set to ask first in the Marketplace still asks. A terminal command can change that setting, and Full access lets such a command through.
 
 **Risk of data loss or disclosure.** The agent and its workers can run arbitrary programs, send data and read, overwrite or delete any file your account can access, including outside the project. Only use this in an environment you trust. System permissions, command failures, cancellation and separate Waja Control confirmations still apply.
 
@@ -507,11 +507,18 @@ Short commands run once and print one line of JSON on stdout (they are not part 
 
 ```bash
 waja query chats | chat <id> [until=<at>] | context <id> [<place>] | models | providers | setup | folder
-waja query agents | agent <id> | skills | schedules
+waja query agents | agent <id> | skills | skill <name> | schedules | apps | app <id> | library
 echo "New name" | waja chat rename <id>
 waja chat delete <id>
 echo '{"add":{"when":"daily 09:00","text":"..."}}' | waja chat schedule <id>    # or {"remove":{...}} with the same fields
 echo '{"cwd":"/work/app","when":"every 2h","text":"..."}' | waja agent schedule <id>   # in a new chat of the agent
+echo '{}' | waja app connect <id>                      # {"key":"..."} for one with a key, {"url":"https://...","title":"..."} without an id
+echo '{"tools":{"find":"allow"},"other":"ask"}' | waja app set <id>      # allow | ask | off
+waja app refresh | disconnect <id>
+echo '{"source":"https://github.com/..."}' | waja library check          # looks at a skill or an agent, and adds nothing
+echo '{"hash":"..."}' | waja library add <number>      # what was looked at, within an hour
+waja library news | remove <id>
+echo '{"title":"...","says":"...","text":"..."}' | waja skill save [<name>]    # and: waja skill delete <name>
 waja keeper status | stop                             # what goes on without the app
 printf '%s\n' "$KEY" | waja key set <provider>      # the key comes on stdin, never as an argument
 waja trust only <folder>                              # and: waja trust off only <folder>; for a project folder (one with AGENTS.md, .waja or .agents/skills) at or above the folder it is run in
