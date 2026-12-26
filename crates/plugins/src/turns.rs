@@ -18,7 +18,7 @@ use waja_core::hooks::Setup;
 use waja_core::kernel::{self, Outcome, Turn};
 use waja_ext::schedule::{self, Entry};
 use waja_ext::{agent, agents, chat, gate, llm, tools};
-use waja_protocol::{Compose, FromWaja, Hint, Item, Mode, Step, StepState, Why};
+use waja_protocol::{Compose, FromWaja, Hint, Item, Mode, Step, StepState, ThreadState, Why};
 use waja_util::text::shorten;
 use waja_util::{Error, Result};
 
@@ -62,6 +62,8 @@ struct Told {
     queued_at_start: usize,
     /// What the room called it for, until that is in the conversation.
     room: Option<Called>,
+    /// What the model said last.
+    said: Option<String>,
 }
 
 /// What a turn in a room is begun with beside its message.
@@ -555,6 +557,11 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
     });
     setup.after(&agent::SAY, 0, |app, call| {
         if call.error.is_none() {
+            if let Some(told) = app.state::<State>().told.borrow_mut().as_mut()
+                && !call.args.trim().is_empty()
+            {
+                told.said = Some(call.args.clone());
+            }
             tell(app, || FromWaja::Assistant {
                 text: call.args.clone(),
             });
@@ -816,7 +823,11 @@ fn began(app: &App) {
         joining: 0,
         queued_at_start: state.queue.borrow().len(),
         room: start.room,
+        said: None,
     });
+    if start.why != Why::Compact {
+        stands(app, ThreadState::Open, None);
+    }
     next_request(app);
     tell(app, || begins(app, start.why, text, from));
     let app = app.rc();
@@ -918,6 +929,25 @@ fn remember_time(app: &App, ms: u64, samples: &[waja_protocol::Sample]) {
     let _ = chat::update(app, "work_times", Some(times));
 }
 
+/// Keeps in a thread how it stands, for the card of it that stands elsewhere. What it said before stays when
+/// there is nothing new.
+fn stands(app: &App, state: ThreadState, says: Option<&str>) {
+    let Some(mut began) = chat::meta(app).remove(chat::THREAD) else {
+        return;
+    };
+    began["state"] = state.code().into();
+    if let Some(says) = says.and_then(rooms::files::brief) {
+        began["says"] = says.into();
+    }
+    // the turn is not to fail for its card
+    let _ = chat::update(app, chat::THREAD, Some(began));
+}
+
+/// A thread whose first turn cannot begin has failed.
+pub(crate) fn unbegun(app: &App, error: &Error) {
+    stands(app, ThreadState::Failed, Some(&error.to_string()));
+}
+
 /// Also of a turn that failed: its steps are kept as well.
 fn remember_thoughts(app: &App, thoughts: &thoughts::Thoughts) {
     let mut meta = chat::meta(app);
@@ -965,6 +995,14 @@ pub(crate) fn ended(app: &App) {
         }
     }
     if let Some(told) = told {
+        if !told.manual_compaction {
+            let (state, says) = match &outcome {
+                Outcome::Done => (ThreadState::Done, told.said.as_deref()),
+                Outcome::Interrupted => (ThreadState::Stopped, told.said.as_deref()),
+                Outcome::Failed(text) => (ThreadState::Failed, Some(text.as_str())),
+            };
+            stands(app, state, says);
+        }
         remember_thoughts(app, &told.thoughts);
         // before the end is told: the keeper then looks when the next round is
         if let Some(entry) = &told.entry {

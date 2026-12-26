@@ -146,7 +146,8 @@ fn role(app: &App, name: &str) -> Result<Role> {
 
 #[derive(Default)]
 struct Receiving(std::cell::Cell<bool>);
-pub(crate) fn receiving(app: &App) -> bool {
+/// Whether the turn answers a request of another chat.
+pub fn receiving(app: &App) -> bool {
     app.state::<Receiving>().0.get()
 }
 

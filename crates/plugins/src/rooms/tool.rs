@@ -25,12 +25,18 @@ pub(crate) const NAME: &str = "room";
 /// What the tool says when the order was done.
 pub(crate) const SENT: &str = "Sent. End your part now, the answer will wake you.";
 pub(crate) const INFORMED: &str = "Noted. They read it when they are called next.";
+pub(crate) const STARTED: &str = "Started. Its result will be on the board.";
 /// How long the room may take to answer.
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// What the tool says of a question that was only noted.
 pub(crate) fn noted(why: Cut) -> String {
     format!("Noted without waking them: {}.", reason(why))
+}
+
+/// What the tool says of a thread that was not begun.
+pub(crate) fn unbegun(why: Cut) -> String {
+    format!("No thread begins: {}", reason(why))
 }
 
 fn reason(why: Cut) -> &'static str {

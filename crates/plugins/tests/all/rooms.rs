@@ -11,7 +11,9 @@ use waja_core::boot::{self, Table};
 use waja_core::testing::{World, run};
 use waja_ext::{chat, schedule, session};
 use waja_plugins::rooms::files::{self, Board, NewThread, Of};
-use waja_protocol::{BoardLine, LineEnd, LineKind, Query, RoomDetail, RoomItem, RoomSave, ThreadState, decode_query};
+use waja_protocol::{
+    BoardLine, Item, LineEnd, LineKind, Query, RoomDetail, RoomItem, RoomSave, ThreadState, decode_query,
+};
 
 const TABLE: Table = Table {
     modules: waja_ext::MODULES,
@@ -435,6 +437,105 @@ fn a_thread_of_a_chat_stands_with_its_chat() {
         (thread.as_str(), 4, ThreadState::Open)
     );
     assert_eq!((told.title.as_str(), told.agent.as_str()), ("เทียบปีก่อน", "researcher"));
+}
+
+/// A chat of an agent that said these, the user first.
+fn talked(app: &App, says: &[&str]) -> String {
+    let mut more = waja_core::config::Settings::new();
+    more.insert("agent".into(), "researcher".into());
+    let id = chat::make(app, more).unwrap();
+    let roles = ["user", "assistant"].iter().cycle();
+    let said = says.iter().zip(roles);
+    let said = said.map(|(text, role)| json!({"role": role, "content": text}));
+    let rows = std::iter::once(json!({"role": "system", "content": "x"})).chain(said);
+    let file = chat::folder(app, &id).unwrap().join("messages.jsonl");
+    fs::write(file, rows.map(|row| chat::line(&row)).collect::<String>()).unwrap();
+    id
+}
+
+#[test]
+fn the_place_of_a_thread_in_its_chat_is_kept() {
+    let m = with_a_room(&["researcher"]);
+    let chat = talked(&m.app, &["หนึ่ง", "ยอดลด", "สอง", "ยอดลด", "สาม", "จบ"]);
+    let place = |said: &str| files::place(&m.app, &chat, said).unwrap();
+    assert_eq!((place("หนึ่ง"), place("จบ")), (2, 7));
+    assert_eq!(place("ยอดลด"), 5, "the last one that said it");
+    assert_eq!((place("ไม่มีใครพูด"), place("x")), (7, 7), "else at the end");
+    let begin = |seq: u64, title: &str| {
+        let thread = NewThread {
+            of: Of::Chat(&chat, seq),
+            agent: "analyst",
+            title,
+        };
+        files::new_thread(&m.app, &thread).unwrap()
+    };
+    begin(5, "ก");
+    begin(99, "ข"); // of a chat that was cut since
+    let told = |more: &[&str]| {
+        let argv: Vec<&str> = ["query", "chat", &chat].iter().chain(more).copied().collect();
+        let Query::Chat(told) = m.answer(&argv, None) else {
+            panic!()
+        };
+        let items = told.items.into_iter().map(|item| match item {
+            Item::User { text } | Item::Assistant { text, .. } => text,
+            Item::Thread(thread) => format!("[{}]", thread.title),
+            other => panic!("{other:?}"),
+        });
+        items.collect::<Vec<_>>()
+    };
+    assert_eq!(told(&[]), ["หนึ่ง", "ยอดลด", "สอง", "ยอดลด", "[ก]", "สาม", "จบ", "[ข]"]);
+    // what is told live is behind it, so none may be missing here
+    assert_eq!(told(&["until=3"]), ["หนึ่ง", "ยอดลด", "[ก]", "[ข]"]);
+}
+
+#[test]
+fn a_deleted_chat_takes_its_threads() {
+    let m = with_a_room(&["researcher"]);
+    let (chat, other) = (talked(&m.app, &["หนึ่ง"]), talked(&m.app, &["สอง"]));
+    let thread = |parent: &str| {
+        let thread = NewThread {
+            of: Of::Chat(parent, 1),
+            agent: "analyst",
+            title: "ก",
+        };
+        files::new_thread(&m.app, &thread).unwrap()
+    };
+    let (first, second, stays) = (thread(&chat), thread(&chat), thread(&other));
+    let open = session::lock(&m.app, &second).unwrap();
+    let said = m.refused(&["chat", "delete", &chat], None);
+    assert!(said.contains("thread") && said.contains("open"), "{said}");
+    assert_eq!(chat::folders(&m.app).len(), 5, "nothing is changed");
+    drop(open);
+    assert_eq!(m.answer(&["chat", "delete", &chat], None), Query::Ok {});
+    let mut left = vec![other, stays];
+    left.sort();
+    assert_eq!(chat::folders(&m.app), left);
+    assert!(!left.contains(&first));
+}
+
+/// The chat of Waja itself has no agent that could begin beside it.
+#[test]
+fn a_thread_begins_from_a_chat_of_an_agent_and_from_no_thread() {
+    let m = with_a_room(&["researcher"]);
+    let plain = chat::make(&m.app, Default::default()).unwrap();
+    let own = talked(&m.app, &["หนึ่ง"]);
+    let begin = |parent: &str| {
+        let thread = NewThread {
+            of: Of::Chat(parent, 1),
+            agent: "analyst",
+            title: "ก",
+        };
+        files::new_thread(&m.app, &thread)
+    };
+    let thread = begin(&own).unwrap();
+    assert!(begin(&plain).unwrap_err().to_string().contains("of an agent"));
+    assert!(begin(&thread).unwrap_err().to_string().contains("is a thread"));
+    assert!(
+        begin(&m.member("researcher"))
+            .unwrap_err()
+            .to_string()
+            .contains("belongs to a room")
+    );
 }
 
 #[test]

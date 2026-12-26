@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use waja_core::config::Settings;
 use waja_core::{App, paths};
 use waja_ext::agents::{AGENT, files as agents};
-use waja_ext::chat;
+use waja_ext::{agent, chat, session};
 use waja_protocol::{BoardLine, LineEnd, LineKind, RoomSave, ThreadItem, ThreadState};
 use waja_util::fs::{append_line, create_private_dir, set_private, write_atomic};
 use waja_util::id::{random_hex, random_id};
@@ -68,7 +68,7 @@ fn board_file(app: &App, id: &str) -> Result<PathBuf> {
 }
 
 /// Makes a folder that only the user can look into, or makes the one that is there so.
-fn private(folder: &Path) -> Result<()> {
+pub(super) fn private(folder: &Path) -> Result<()> {
     if folder.is_symlink() {
         return Err(wrong(format!("{} is a symlink", folder.display())));
     }
@@ -312,7 +312,8 @@ impl Board {
     }
 }
 
-fn cut(mut text: String) -> String {
+/// As much of a text as a line of the board holds.
+pub(super) fn cut(mut text: String) -> String {
     if text.len() > LINE {
         let end = (0..=LINE - CUT.len()).rev().find(|at| text.is_char_boundary(*at));
         text.truncate(end.unwrap_or_default());
@@ -521,6 +522,9 @@ pub fn new_thread(app: &App, thread: &NewThread<'_>) -> Result<String> {
         Of::Chat(id, seq) => {
             let parent = chat::stored(app, id)?;
             chat::alone(id, &parent)?; // a thread begins none
+            if !parent.contains_key(AGENT) {
+                return Err(wrong(format!("The chat {id} is not one of an agent")));
+            }
             let cwd = parent.get("cwd").cloned().unwrap_or_default();
             (cwd, json!({"chat": id, "seq": seq}))
         }
@@ -533,6 +537,32 @@ pub fn new_thread(app: &App, thread: &NewThread<'_>) -> Result<String> {
     more.insert(AGENT.into(), thread.agent.into());
     more.insert(chat::THREAD.into(), began);
     chat::make(app, more)
+}
+
+/// How many messages a chat had once this was said in it. One that is not found stands at the end.
+pub fn place(app: &App, id: &str, said: &str) -> Result<u64> {
+    let file = chat::folder(app, id)?.join("messages.jsonl");
+    let (all, _) = agent::stored(&file, id)?;
+    let is = |message: &Settings| match message.get("content") {
+        Some(Value::String(text)) => text == said,
+        Some(Value::Array(parts)) => parts.first().is_some_and(|part| part["text"] == said),
+        _ => false,
+    };
+    let shown = |message: &Settings| matches!(message["role"].as_str(), Some("user" | "assistant"));
+    let at = all.iter().rposition(|message| shown(message) && is(message));
+    Ok(at.map_or(all.len(), |at| at + 1) as u64)
+}
+
+/// Writes into a thread how it stands, for a program of it that cannot do it any more.
+pub fn stands(app: &App, thread: &str, state: ThreadState, says: &str) -> Result<()> {
+    let _lock = session::lock(app, thread)?;
+    let mut meta = chat::stored(app, thread)?;
+    if let Some(began) = meta.get_mut(chat::THREAD) {
+        began["state"] = state.code().into();
+        began["says"] = brief(says).into();
+        chat::write_meta(app, &meta)?;
+    }
+    Ok(())
 }
 
 /// The threads that began from chats, by the chat that they began from, in the order in which they did.

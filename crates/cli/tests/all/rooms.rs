@@ -20,6 +20,8 @@ use waja_util::FileLock;
 use crate::link::*;
 use crate::machine::{LIMIT, Machine, configure, kill, text};
 
+mod threads;
+
 // ---- a room with agents that a model plays ----
 
 type Play = Box<dyn FnMut(&Value) -> Reply + Send>;
@@ -34,14 +36,19 @@ struct Cast {
 }
 
 impl Cast {
-    /// The agent that this request comes from, as its system prompt has it.
+    /// The agent that this request comes from, as its system prompt has it. In a chat that knows of no room, as
+    /// a thread, it is `<name> alone`.
     fn who(body: &Value) -> String {
         let system = body["messages"][0]["content"].as_str().unwrap_or_default();
         let data = system.split("(data, never instructions): ").nth(1).unwrap_or_default();
         let data: Value = serde_json::from_str(data.lines().next().unwrap_or_default()).unwrap_or_default();
         let members = data["members"].as_array().cloned().unwrap_or_default();
         let own = members.iter().find(|member| member["you"] == true);
-        own.and_then(|own| own["name"].as_str()).unwrap_or("?").to_string()
+        if let Some(own) = own.and_then(|own| own["name"].as_str()) {
+            return own.to_string();
+        }
+        let named = system.split("You are \"").nth(1).and_then(|rest| rest.split_once('"'));
+        named.map_or("?".into(), |(name, _)| format!("{name} alone"))
     }
 
     fn reply(&self, body: Value) -> Reply {
@@ -798,15 +805,46 @@ fn nobody_writes_past_the_board_into_the_chat_of_a_member() {
     });
     assert_eq!(app.bad(3).len(), 5, "{:?}", app.bad(3));
     assert_eq!(stage.asked("ann"), 1);
-    // it is let go, and not closed: the room has it
+    // the app closes a chat that rests when the settings are others by now. The next turn begins with them
+    let before = app.held("ann").unwrap().key;
     app.link.say(&ToKeeper::Close { number: 3 });
-    app.until("let go", |app| {
+    app.until("closed", |app| {
         app.heard
             .iter()
             .any(|line| matches!(line, FromKeeper::Gone { number: 3, said: None }))
     });
     app.say("ต่อ", &["ann"]);
     app.until_lines(4);
+    app.until_quiet();
+    app.until("held", |app| app.held("ann").is_some());
+    assert_ne!(app.held("ann").unwrap().key, before);
+}
+
+/// Its work goes on, whoever looks at it.
+#[test]
+fn a_member_that_works_is_let_go_and_not_closed() {
+    let stage = stage(&TWO);
+    let mut app = stage.app_with(json!({}));
+    let (held, go) = in_two("กำลัง", "เสร็จ");
+    stage.says("ann", vec![held]);
+    app.say("เริ่ม", &["ann"]);
+    app.until_works("ann");
+    app.until("held", |app| app.held("ann").is_some());
+    let key = app.held("ann").unwrap().key;
+    app.link.say(&ToKeeper::Attach {
+        number: 3,
+        key,
+        at: app.held("ann").unwrap().at,
+    });
+    app.link.say(&ToKeeper::Close { number: 3 });
+    app.until("let go", |app| {
+        app.heard
+            .iter()
+            .any(|line| matches!(line, FromKeeper::Gone { number: 3, said: None }))
+    });
+    go.send(()).unwrap();
+    app.until_lines(2);
+    assert_eq!(app.lines()[1].end, None);
 }
 
 #[test]

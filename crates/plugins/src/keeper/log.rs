@@ -116,6 +116,13 @@ impl Log {
         }
     }
 
+    /// A line that the app wants to send, and that waits outside until it may.
+    pub fn waits(&mut self, line: &ToWaja) {
+        if let ToWaja::Message { id, .. } = line {
+            self.last_id = self.last_id.max(*id);
+        }
+    }
+
     /// A line that the chat said.
     pub fn heard(&mut self, line: &FromWaja) {
         match line {

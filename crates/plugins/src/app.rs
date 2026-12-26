@@ -16,7 +16,9 @@ use waja_core::hooks::{Plugin, Setup};
 use waja_core::{App, paths, ui};
 use waja_ext::agent::sent::{self, Stored};
 use waja_ext::{agent, background, chat, llm, model, session, tools};
-use waja_protocol::{ChatItem, FolderItem, Item, KeyState, ProviderItem, Query, StepState, Transcript, encode_query};
+use waja_protocol::{
+    ChatItem, FolderItem, Item, KeyState, ProviderItem, Query, StepState, ThreadItem, Transcript, encode_query,
+};
 use waja_util::{Error, Result};
 
 use crate::front;
@@ -373,10 +375,20 @@ fn transcript(app: &App, id: &str, until: usize) -> Result<Transcript> {
         title: title(&meta, &last),
         cwd: text(&meta, "cwd"),
         limit: Kept::read(app.home()).limit(id),
-        items: items(app, &file, &all, meta.get("work_times"), until)?,
+        items: items(app, &file, &all, meta.get("work_times"), until, threads_of(app, id))?,
         undone: tools::undone(app, id),
         context: request.map_or_else(Vec::new, |request| sent::shares(&request.sent(app.home()).parts())),
     })
+}
+
+/// The threads that began from a chat, in the order in which they did.
+fn threads_of(app: &App, id: &str) -> Vec<ThreadItem> {
+    let metas: Vec<Settings> = chat::folders(app)
+        .iter()
+        .filter_map(|id| chat::stored(app, id).ok())
+        .collect();
+    let mut threads = crate::rooms::files::by_chat(metas.iter());
+    threads.remove(id).unwrap_or_default()
 }
 
 /// What the last request of a chat held: its pieces, or the text of the one at a place.
@@ -404,8 +416,17 @@ fn role(message: &Settings) -> &str {
 
 /// What a chat said, read without its lock. A result stands with the call of the reply directly
 /// before it: ids repeat in a chat, and in a reply. Only what the first `until` messages said is told,
-/// though what is kept beside the messages is looked up with all of them.
-fn items(app: &App, file: &Path, all: &[Settings], times: Option<&Value>, until: usize) -> Result<Vec<Item>> {
+/// though what is kept beside the messages is looked up with all of them. A thread stands behind the message
+/// that it began from.
+fn items(
+    app: &App,
+    file: &Path,
+    all: &[Settings],
+    times: Option<&Value>,
+    until: usize,
+    threads: Vec<ThreadItem>,
+) -> Result<Vec<Item>> {
+    let mut threads = threads.into_iter().peekable();
     let mut recorded = agent::recorded(file, all);
     let mut marks = agent::compaction::markers(file, all).into_iter().peekable();
     let mut teams = Teams::read(app, file, all);
@@ -489,7 +510,11 @@ fn items(app: &App, file: &Path, all: &[Settings], times: Option<&Value>, until:
                 Item::Compacted
             });
         }
+        while let Some(thread) = threads.next_if(|thread| thread.seq <= at as u64) {
+            found.push(Item::Thread(thread));
+        }
     }
+    found.extend(threads.map(Item::Thread)); // none is lost with a message that is not told
     Ok(found)
 }
 
@@ -705,7 +730,16 @@ fn delete(app: &App, id: &str) -> Result<()> {
     chat::stored(app, id)?; // no lock file for what is no chat
     let _lock = session::lock(app, id)?;
     chat::stored(app, id)?; // it may be gone by now
-    match chat::discard(app, id)? {
+    // its threads go with it: nothing else leads to them
+    let threads = threads_of(app, id);
+    let locks: Result<Vec<_>> = threads.iter().map(|thread| session::lock(app, &thread.chat)).collect();
+    let _locks = locks.map_err(|_| Error::Runtime(format!("A thread of the chat {id} is open")))?;
+    let mut left: Vec<String> = Vec::new();
+    for thread in &threads {
+        left.extend(chat::discard(app, &thread.chat)?);
+    }
+    left.extend(chat::discard(app, id)?);
+    match (!left.is_empty()).then(|| left.join(", and ")) {
         None => Ok(()),
         Some(left) => Err(Error::Runtime(format!("The chat {id} is deleted, but {left}"))),
     }

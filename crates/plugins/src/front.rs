@@ -72,6 +72,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
     turns::setup(setup)?;
     questions::setup(setup);
     rooms::tool::setup(setup);
+    rooms::results::setup(setup);
     // the input is the channel's, and there is no screen
     setup.before(&ui::READ, 0, |app, call| {
         if serving(app) {
@@ -346,8 +347,14 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             if turns::waiting(app) {
                 return Err(Error::Runtime(BUSY.into()));
             }
-            let told = rooms::told::told(app, &turn)?;
-            turns::called(app, told, turn.request).await
+            let begun = match rooms::told::told(app, &turn) {
+                Ok(told) => turns::called(app, told, turn.request).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = &begun {
+                turns::unbegun(app, error);
+            }
+            begun
         }
         ToWaja::RoomResult { id, ok, text } => {
             rooms::tool::reply(app, id, ok, text);

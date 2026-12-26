@@ -31,6 +31,7 @@ use crate::schema;
 use crate::support::{T, URL, again, beside, lock_free, run_paused, start_with};
 
 mod rooms;
+mod threads;
 
 const TABLE: Table = Table {
     modules: waja_ext::MODULES,

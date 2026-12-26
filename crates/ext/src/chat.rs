@@ -228,7 +228,7 @@ pub fn identifier() -> String {
 
 /// Whether `id` can name a chat folder: not empty, alphanumeric only. Check before building a
 /// path from an id.
-pub(crate) fn is_id(id: &str) -> bool {
+pub fn is_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(char::is_alphanumeric)
 }
 

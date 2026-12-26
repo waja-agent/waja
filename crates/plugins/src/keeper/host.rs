@@ -33,6 +33,7 @@ use super::wire;
 use rooms::{Part, Rooms};
 
 mod rooms;
+mod threads;
 
 /// The most bytes that wait for an app. One that takes nothing any more is not there.
 const BEHIND: usize = 256 * 1024 * 1024;
@@ -170,6 +171,11 @@ impl Chat {
         matches!(self.doing, Doing::Holds | Doing::Asks(_))
     }
 
+    /// Whether it has nothing to do, and nothing waits for it.
+    fn rests(&self) -> bool {
+        !self.log.busy() && self.part.as_ref().is_none_or(|part| part.said.is_empty())
+    }
+
     fn close(&mut self) {
         self.doing = Doing::Closes;
         self.program.close();
@@ -194,15 +200,15 @@ impl Chat {
             cwd: self.open.cwd.clone(),
             every: self.open.every,
             permissions: self.open.permissions.clone(),
-            working: self.log.busy(),
+            working: !self.rests(),
             waiting: self.log.waiting(),
             at: self.log.at(),
             last_id: self.log.last_id(),
             generation: self.log.generation(),
             limit: self.limit,
             room: self.part.as_ref().and_then(|part| part.room.clone()),
-            thread: self.part.as_ref().is_some_and(|part| part.thread),
-            parent: self.part.as_ref().and_then(|part| part.parent.clone()),
+            thread: self.part.as_ref().is_some_and(|part| part.thread.is_some()),
+            parent: self.part.as_ref().and_then(|part| part.thread.as_ref()?.parent.clone()),
         }
     }
 }
@@ -343,7 +349,7 @@ impl Host {
 
     /// How many chats work, and how many questions wait.
     fn count(&self) -> (u64, u64) {
-        let working = self.chats.values().filter(|chat| chat.log.busy() || chat.runs).count();
+        let working = self.chats.values().filter(|chat| !chat.rests() || chat.runs).count();
         (working as u64, self.chats.values().map(|chat| chat.log.waiting()).sum())
     }
 
@@ -435,12 +441,18 @@ impl Host {
             ToKeeper::Open(open) => self.open(open),
             ToKeeper::Attach { number, key, at } => self.attach(number, key, at),
             ToKeeper::Chat { number, line } => {
-                if let Some(why) = self.refuses(number, &line) {
+                let refused = self.refuses(number, &line).map(rooms::wrong);
+                let taken = refused.map_or_else(|| self.thread_takes(number, &line), Err);
+                if matches!(taken, Ok(true)) {
+                    return;
+                }
+                if let Err(why) = taken {
                     let id = match line {
                         ToWaja::Message { id, .. } | ToWaja::Command { id, .. } => Some(id),
                         _ => None,
                     };
-                    let line = FromWaja::Bad { id, text: why.into() };
+                    let text = why.to_string();
+                    let line = FromWaja::Bad { id, text };
                     return self.say(&FromKeeper::Chat { number, line });
                 }
                 if let Some(chat) = self.numbered(number) {
@@ -458,7 +470,8 @@ impl Host {
             ToKeeper::Close { number } => {
                 let idle = self.times.idle;
                 if let Some(chat) = self.numbered(number) {
-                    if chat.part.is_none() {
+                    // in a room too: whoever is called again is opened with the settings and rights of then
+                    if chat.rests() {
                         chat.close();
                         return;
                     }
@@ -531,6 +544,11 @@ impl Host {
         let worked = worked.map(|worked| worked.as_millis() as u64);
         for line in &said {
             self.say(line);
+        }
+        let waits = self.chats[&key].part.iter().flat_map(|part| &part.said);
+        for line in waits {
+            let line = line.clone();
+            self.say(&FromKeeper::Sent { number, line });
         }
         if let Some(why) = limit {
             self.say(&FromKeeper::Limit { number, why });
@@ -644,7 +662,7 @@ impl Host {
                     chat.look = Instant::now() + self.times.idle;
                     let there = self.link.is_some() && !self.retires && !chat.is_left();
                     let wanted = there || chat.awaits && begins;
-                    if !chat.runs && !chat.log.busy() && !wanted {
+                    if !chat.runs && chat.rests() && !wanted {
                         chat.close();
                     }
                 }
@@ -758,7 +776,8 @@ impl Host {
         if let Some(chat) = self.chats.get_mut(&self.last_key) {
             chat.number = None;
             // nobody is there to be told what is refused in a room
-            for line in later.said.into_iter().filter(|_| chat.part.is_none()) {
+            let alone = chat.part.as_ref().is_none_or(|part| part.room.is_none());
+            for line in later.said.into_iter().filter(|_| alone) {
                 chat.log.sent(&line);
                 chat.program.send(encode_to(&line));
             }
@@ -966,7 +985,7 @@ impl Host {
             let awaits = chat.awaits && begins;
             let leaves = leaves || chat.is_left();
             match chat.doing {
-                Doing::Holds if leaves && !awaits && !chat.log.busy() && chat.look <= now => {
+                Doing::Holds if leaves && !awaits && chat.rests() && chat.look <= now => {
                     chat.doing = Doing::Asks(Self::command(chat, &mut self.last_command, "terminals"));
                 }
                 Doing::Stops { over, .. } | Doing::Kills { over, .. } if over <= now => chat.close(),
@@ -1053,9 +1072,7 @@ impl Host {
         let begins = self.duty == Duty::All && !self.ends && !self.retires;
         let leaves = self.link.is_none() || self.retires;
         let chats = self.chats.values().filter_map(|chat| match chat.doing {
-            Doing::Holds if (leaves || chat.is_left()) && !(chat.awaits && begins) && !chat.log.busy() => {
-                Some(chat.look)
-            }
+            Doing::Holds if (leaves || chat.is_left()) && !(chat.awaits && begins) && chat.rests() => Some(chat.look),
             Doing::Stops { until, .. } => Some(until),
             Doing::Kills { over, .. } => Some(over),
             _ => None,
