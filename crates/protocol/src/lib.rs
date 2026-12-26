@@ -177,6 +177,31 @@ pub struct Compose {
 impl Compose {
     pub const DEFAULT_COMPACT_AT: u8 = 85;
 
+    /// Whether a message with this text is a goal, or goes on with one.
+    pub fn is_goal(&self, text: &str) -> bool {
+        self.mode == Mode::Goal || (self.mode == Mode::Build && text == "/goal resume")
+    }
+
+    /// Whether two messages ask for the same. Each brings files of its own.
+    pub fn same(&self, other: &Self) -> bool {
+        let bare = |one: &Self| Self {
+            files: Vec::new(),
+            ..one.clone()
+        };
+        bare(self) == bare(other)
+    }
+
+    /// How many of the messages that wait in a chat the next turn takes: the first, and those right behind
+    /// it that ask for the same. A goal has a turn of its own. Of each comes what it asks for, and whether
+    /// it is a goal.
+    pub fn joined<'a>(mut waiting: impl Iterator<Item = (&'a Self, bool)>) -> usize {
+        match waiting.next() {
+            None => 0,
+            Some((_, true)) => 1,
+            Some((first, false)) => 1 + waiting.take_while(|(one, goal)| !goal && one.same(first)).count(),
+        }
+    }
+
     pub fn percent(value: &Value) -> Option<u8> {
         value.as_u64().filter(|n| (1..=100).contains(n)).map(|n| n as u8)
     }

@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use waja_protocol::keeper::FromKeeper;
-use waja_protocol::{FromWaja, Step, StepState, ToWaja, Why, encode_from, encode_to};
+use waja_protocol::{Compose, FromWaja, Step, StepState, ToWaja, Why, encode_from, encode_to};
 
 /// The most bytes that are kept of a chat, but for what may not be left out.
 pub const LOG: usize = 8 * 1024 * 1024;
@@ -115,6 +115,12 @@ impl Log {
     /// A line that the chat said.
     pub fn heard(&mut self, line: &FromWaja) {
         match line {
+            // nobody knows which line it was: they are read in their order
+            FromWaja::Bad { id: None, .. } if !self.expects => {
+                if let Some(first) = self.mail().find(|mail| **mail == Mail::Sent) {
+                    *first = Mail::Over;
+                }
+            }
             FromWaja::Turn { .. } | FromWaja::Due { .. } | FromWaja::Bad { id: None, .. } => self.expects = false,
             FromWaja::Reply { id, .. } | FromWaja::Bad { id: Some(id), .. } => {
                 self.asked.remove(id);
@@ -169,9 +175,14 @@ impl Log {
         self.working
     }
 
-    /// Whether a turn runs or is to come, or anything that the app asked for has no answer yet.
+    /// Whether a turn runs or is to come.
+    pub fn goes_on(&self) -> bool {
+        self.working || self.expects || self.has_mail()
+    }
+
+    /// The same, or whether anything that the app asked for has no answer yet.
     pub fn busy(&self) -> bool {
-        self.working || self.expects || !self.asked.is_empty() || self.questions().next().is_some() || self.has_mail()
+        self.goes_on() || !self.asked.is_empty() || self.questions().next().is_some()
     }
 
     /// Whether a message has no turn yet.
@@ -238,19 +249,23 @@ impl Log {
             Line::Heard(FromWaja::Queued { id }) => waiting.contains(id),
             Line::Heard(line) => matches!(line, FromWaja::Ask(_) | FromWaja::Choice { .. }),
         });
-        let mut sent = self.entries.iter_mut().filter_map(|entry| match &mut entry.line {
-            Line::Sent(_, _, mail) => Some(mail),
-            Line::Heard(_) => None,
-        });
         match why {
             Why::Message => {
-                if let Some(first) = sent.find(|mail| **mail == Mail::Sent) {
+                if let Some(first) = self.mail().find(|mail| **mail == Mail::Sent) {
                     *first = Mail::Over;
                 }
             }
-            Why::Queue => sent
-                .filter(|mail| **mail == Mail::Queued)
-                .for_each(|mail| *mail = Mail::Due),
+            Why::Queue => {
+                let queue = self.entries.iter().filter_map(|entry| match &entry.line {
+                    Line::Sent(_, ToWaja::Message { text, compose, .. }, Mail::Queued) => {
+                        Some((compose, compose.is_goal(text)))
+                    }
+                    _ => None,
+                });
+                let count = Compose::joined(queue);
+                let queue = self.mail().filter(|mail| **mail == Mail::Queued);
+                queue.take(count).for_each(|mail| *mail = Mail::Due);
+            }
             _ => {}
         }
         self.at = at;
@@ -267,6 +282,14 @@ impl Log {
                 *mail = Mail::Over;
             }
         }
+    }
+
+    /// How far the messages have come, in their order.
+    fn mail(&mut self) -> impl Iterator<Item = &mut Mail> {
+        self.entries.iter_mut().filter_map(|entry| match &mut entry.line {
+            Line::Sent(_, _, mail) => Some(mail),
+            Line::Heard(_) => None,
+        })
     }
 
     fn mark(&mut self, wanted: u64, now: Mail) {

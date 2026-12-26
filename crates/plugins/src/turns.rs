@@ -70,13 +70,9 @@ pub(crate) struct Message {
     ids: Vec<u64>,
 }
 
-fn is_goal(mode: Mode, text: &str) -> bool {
-    mode == Mode::Goal || (mode == Mode::Build && text == "/goal resume")
-}
-
 impl Message {
     fn joins(&self, options: &Compose) -> bool {
-        self.options == *options && !is_goal(self.options.mode, &self.text)
+        self.options.same(options) && !self.options.is_goal(&self.text)
     }
 
     pub(crate) async fn new(text: String, hints: &[Hint], mut compose: Compose) -> Result<Message> {
@@ -407,7 +403,7 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
             } else {
                 let front = agent::goal::Front {
                     // Swarm already reviews workers. Only the leader owns the goal.
-                    enabled: !chat::meta(app).contains_key("parent_chat") && is_goal(options(app).mode, &call.args),
+                    enabled: !chat::meta(app).contains_key("parent_chat") && options(app).is_goal(&call.args),
                     queued: |app| {
                         let state = app.state::<State>();
                         state
@@ -631,9 +627,7 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
         let left: Vec<_> = {
             let mut queue = state.queue.borrow_mut();
             // Each goal has one objective and a separate review budget.
-            let count = queue.first().map_or(0, |first| {
-                queue.iter().take_while(|m| m.joins(&first.options)).count().max(1)
-            });
+            let count = Compose::joined(queue.iter().map(|m| (&m.options, m.options.is_goal(&m.text))));
             queue.drain(..count).collect()
         };
         if waiting(app) {

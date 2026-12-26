@@ -4,6 +4,7 @@
 use waja_app::chat::{From, Sent, Slot, Trouble};
 use waja_app::shell::{Action, Closed, Effect, Event, Page};
 use waja_app::words;
+use waja_protocol::{Compose, Mode};
 
 use crate::drive::{DONE, Drive, FOLDER, NO_MODEL, OK, SETUP, TURN, brief, call, chats, item, kept, opened, session};
 
@@ -491,6 +492,34 @@ fn messages_of_the_queue_are_kept_as_one() {
         d.answer(call(&effects, "query chat a1"), Ok(&kept("a1", &lines)));
         assert_eq!(d.sent(slot)[1..], [("two", first), ("three", sent)], "{lines:?}");
     }
+}
+
+/// The next turn takes only the messages that ask for the same. The other one still waits, and is not
+/// told as lost.
+#[test]
+fn a_message_that_does_not_join_the_next_turn_waits_for_its_own() {
+    let mut d = Drive::new();
+    let slot = d.working("a1");
+    for (text, mode) in [("plan it", Mode::Plan), ("build it", Mode::Build)] {
+        let options = Compose {
+            mode,
+            ..Compose::default()
+        };
+        d.act(Action::Compose {
+            slot: Some(slot),
+            options,
+        });
+        d.send(From::Window, text);
+        d.says(slot, &format!(r#"{{"queued":{{"id":{}}}}}"#, d.number(slot, text)));
+    }
+    d.says(slot, DONE);
+    d.says(slot, r#"{"turn":{"why":"queue"}}"#);
+    d.says(slot, r#"{"error":{"text":"custom answered 500"}}"#);
+    assert_eq!(d.sent(slot)[1..], [("plan it", Sent::Lost), ("build it", Sent::Queued)]);
+    d.says(slot, r#"{"turn":{"why":"queue"}}"#);
+    d.says(slot, &format!(r#"{{"read":{{"id":{}}}}}"#, d.number(slot, "build it")));
+    d.says(slot, DONE);
+    assert_eq!(d.sent(slot)[2], ("build it", Sent::Read));
 }
 
 #[test]

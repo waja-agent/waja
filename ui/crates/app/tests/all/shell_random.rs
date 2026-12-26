@@ -7,7 +7,7 @@ use waja_app::chat::{Chat, From, Item, Sent, Slot, Trouble, Work};
 use waja_app::port::{Call, Incoming};
 use waja_app::shell::{Action, Effect, Event, Page};
 use waja_protocol::{
-    self as protocol, Allow, Ask, ChatItem, FromWaja, Query, Reason, Step, StepState, ToWaja, Transcript, Why,
+    self as protocol, Allow, Ask, ChatItem, Compose, FromWaja, Query, Reason, Step, StepState, ToWaja, Transcript, Why,
     encode_query,
 };
 
@@ -54,7 +54,7 @@ struct Program {
     turn: Option<Turn>,
     /// What the turn took and is not kept yet: that was told, and is done a moment later.
     taken: Vec<String>,
-    queue: VecDeque<(u64, String)>,
+    queue: VecDeque<(u64, String, Compose)>,
     /// The messages of the queue that the turn still takes, one after another.
     joining: usize,
     steps: u64,
@@ -720,13 +720,13 @@ impl World {
         }
         match program.inbox.pop_front() {
             Some(message) if self.dice.once_in(2) || program.closed => match message {
-                ToWaja::Message { id, text, .. } => {
+                ToWaja::Message { id, text, compose, .. } => {
                     if self.dice.once_in(20) {
                         let id = self.dice.once_in(2).then_some(id);
                         let text = "Line too long".into();
                         program.out.push_back(FromWaja::Bad { id, text });
                     } else if program.turn.is_some() || !program.queue.is_empty() {
-                        program.queue.push_back((id, text));
+                        program.queue.push_back((id, text, compose));
                         program.out.push_back(FromWaja::Queued { id });
                     } else {
                         program.begin(Why::Message);
@@ -776,13 +776,15 @@ impl World {
             None if program.turn.is_some() => program.go_on(&mut self.dice),
             None if !program.queue.is_empty() => {
                 program.begin(Why::Queue);
-                let queue = std::mem::take(&mut program.queue);
+                let queue = program.queue.iter();
+                let count = Compose::joined(queue.map(|(_, text, compose)| (compose, compose.is_goal(text))));
+                let queue: Vec<_> = program.queue.drain(..count).collect();
                 if self.dice.once_in(5) {
                     program.turn = None; // it fails at once, and nobody read them
                     let text = "custom answered 500".into();
                     program.out.push_back(FromWaja::Error { text });
                 } else {
-                    for (id, text) in queue {
+                    for (id, text, _) in queue {
                         program.taken.push(text); // as one message
                         program.out.push_back(FromWaja::Read { id });
                     }
@@ -814,7 +816,7 @@ impl Program {
     /// The turn takes the next message of those that join it.
     fn join(&mut self) {
         if self.joining > 0
-            && let Some((id, text)) = self.queue.pop_front()
+            && let Some((id, text, _)) = self.queue.pop_front()
         {
             self.joining -= 1;
             self.taken = vec![text];

@@ -1,7 +1,7 @@
 //! The program of one chat, as far as the app knows it: whether there is one, and what was sent to
 //! it that it has not dealt with yet. It knows messages by their numbers alone.
 
-use waja_protocol::{PermissionMode, ToWaja, Why};
+use waja_protocol::{Compose, Mode, PermissionMode, ToWaja, Why};
 
 use crate::chat::{IN_USE, Slot};
 use crate::event::{Effect, Way};
@@ -84,7 +84,9 @@ enum Settings {
 struct Mail {
     /// The number of a message; `None` for `continue`.
     message: Option<u64>,
-    plan: bool,
+    /// What it asks for, and whether it is a goal.
+    compose: Compose,
+    goal: bool,
     stage: Stage,
 }
 
@@ -155,10 +157,9 @@ pub(crate) enum Refused {
 
 impl Run {
     fn note(&mut self, message: &ToWaja) {
-        let plan = matches!(message, ToWaja::Message { compose, .. } if compose.mode == waja_protocol::Mode::Plan);
-        let message = match message {
-            ToWaja::Message { id, .. } => Some(*id),
-            ToWaja::Continue {} | ToWaja::Compact { .. } => None,
+        let (message, compose, goal) = match message {
+            ToWaja::Message { id, text, compose, .. } => (Some(*id), compose.clone(), compose.is_goal(text)),
+            ToWaja::Continue {} | ToWaja::Compact { .. } => (None, Compose::default(), false),
             ToWaja::Due {}
             | ToWaja::BrowserResult { .. }
             | ToWaja::Choose { .. }
@@ -169,7 +170,12 @@ impl Run {
             }
         };
         let stage = Stage::Sent;
-        self.mail.push(Mail { message, plan, stage });
+        self.mail.push(Mail {
+            message,
+            compose,
+            goal,
+            stage,
+        });
     }
 
     /// Takes the first out of the mail for which `is` holds.
@@ -341,7 +347,7 @@ impl Program {
             return false;
         };
         run.generation += 1;
-        run.plan |= mail.plan;
+        run.plan |= mail.compose.mode == Mode::Plan;
         true
     }
 
@@ -358,14 +364,15 @@ impl Program {
         match why {
             Why::Message => {
                 let mail = run.take(|mail| mail.stage == Stage::Sent && mail.message.is_some())?;
-                run.plan = mail.plan;
+                run.plan = mail.compose.mode == Mode::Plan;
                 mail.message
             }
             Why::Continue | Why::Compact => run.take(|mail| mail.message.is_none())?.message,
             Why::Queue => {
-                for mail in run.mail.iter_mut().filter(|mail| mail.stage == Stage::Queued) {
-                    mail.stage = Stage::Due;
-                }
+                let queue = run.mail.iter().filter(|mail| mail.stage == Stage::Queued);
+                let count = Compose::joined(queue.map(|mail| (&mail.compose, mail.goal)));
+                let queue = run.mail.iter_mut().filter(|mail| mail.stage == Stage::Queued);
+                queue.take(count).for_each(|mail| mail.stage = Stage::Due);
                 None
             }
             Why::Background | Why::Schedule | Why::Unknown => None,

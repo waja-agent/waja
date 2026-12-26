@@ -25,6 +25,8 @@ use super::wire::{self, BEFORE_PROOF, Hello, SIGNED, Session, Side};
 const START: Duration = Duration::from_secs(15);
 /// How long one that is there has to answer before the proof.
 const ANSWER: Duration = Duration::from_secs(5);
+/// How long it has to stop everything.
+const STOP: Duration = Duration::from_secs(30);
 /// How often one after another may retire before that is taken for a fault.
 const RETIRED: usize = 3;
 const GONE: &str = "The keeper is gone";
@@ -79,16 +81,25 @@ fn gone() -> Error {
     Error::Runtime(GONE.into())
 }
 
+fn silent() -> Error {
+    Error::Runtime("The keeper does not answer".into())
+}
+
 /// Asks the keeper of a home something that needs no key; `None` when there is none.
 pub async fn ask(home: &Path, line: &ToKeeper) -> Result<Option<FromKeeper>> {
     let Some(mut way) = Way::new(home).await? else {
         return Ok(None);
     };
-    Ok(match way.ask(line).await {
-        Ok(answer) => Some(answer),
-        Err(_) if Way::new(home).await?.is_none() => None, // it ended at that moment
-        Err(error) => return Err(error),
-    })
+    let limit = match line {
+        ToKeeper::StopAll {} => STOP,
+        _ => ANSWER,
+    };
+    let answer = timeout(limit, way.ask(line)).await;
+    match answer.unwrap_or_else(|_| Err(silent())) {
+        Ok(answer) => Ok(Some(answer)),
+        Err(_) if Way::new(home).await?.is_none() => Ok(None), // it ended at that moment
+        Err(error) => Err(error),
+    }
 }
 
 /// A keeper that has the key too, with what it said first; `None` for one that has another key.
@@ -112,6 +123,11 @@ async fn meet(mut way: Way, boot: &Boot) -> Result<Met> {
     if !session.proves(&mac) {
         return Ok(None);
     }
+    if boot.only_start {
+        // it is there. With a proof this would be the app, and the one that is connected would lose it.
+        let status = way.ask(&ToKeeper::Status {}).await?;
+        return Ok(Some((way, session, status)));
+    }
     way.lines.allow(SIGNED);
     let proof = ToKeeper::Proof { mac: session.proof() };
     way.write(&encode_to_keeper(&proof)).await?;
@@ -132,7 +148,7 @@ async fn reach(app: &App, boot: &Boot) -> Result<Met> {
             Some(way) => match timeout(ANSWER, meet(way, boot)).await {
                 Ok(Ok(met)) => return Ok(met),
                 Ok(Err(error)) => error, // it ended at that moment, as a rule
-                Err(_) => Error::Runtime("The keeper does not answer".into()),
+                Err(_) => silent(),
             },
             None => {
                 // One that was started and ended found another one at the door, which may end by now.
@@ -163,6 +179,12 @@ fn tell(app: &App, line: &FromKeeper) {
     app.terminal().write(&(encode_from_keeper(line) + "\n"));
 }
 
+fn all_gone(app: &App, numbers: &mut BTreeSet<u64>) {
+    for number in std::mem::take(numbers) {
+        tell(app, &FromKeeper::Gone { number, said: None });
+    }
+}
+
 /// Serves the app on the input and output of this process.
 pub async fn serve(app: &App) -> Result<()> {
     let boot = Boot::read(app).await?;
@@ -170,9 +192,7 @@ pub async fn serve(app: &App) -> Result<()> {
     match pass(app, &boot, &mut numbers).await {
         Ok(()) => Ok(()),
         Err(error) => {
-            for number in numbers {
-                tell(app, &FromKeeper::Gone { number, said: None });
-            }
+            all_gone(app, &mut numbers);
             tell(
                 app,
                 &FromKeeper::Failed {
@@ -204,8 +224,11 @@ async fn pass(app: &App, boot: &Boot, numbers: &mut BTreeSet<u64>) -> Result<()>
                 line = way.line() => {
                     let line = line.ok_or_else(gone)?;
                     let line = decode_from_keeper(session.open(&line)?).map_err(Error::Runtime)?;
-                    if let FromKeeper::Gone { number, .. } = &line {
-                        numbers.remove(number);
+                    match &line {
+                        FromKeeper::Gone { number, .. } => _ = numbers.remove(number),
+                        // it had no chat any more, and did not hear of those that were opened since
+                        FromKeeper::Retired {} => all_gone(app, numbers),
+                        _ => {}
                     }
                     tell(app, &line);
                     match line {
@@ -227,7 +250,8 @@ async fn pass(app: &App, boot: &Boot, numbers: &mut BTreeSet<u64>) -> Result<()>
                     {
                         numbers.insert(*number);
                     }
-                    way.write(&session.seal(&line)).await?;
+                    // when it has hung up, why is among the lines that it said
+                    let _ = way.write(&session.seal(&line)).await;
                 }
             }
         }

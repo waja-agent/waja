@@ -170,6 +170,54 @@ fn a_message_that_was_read_refused_or_dropped_does_not_wait() {
     }
 }
 
+/// The next turn takes only the messages that ask for the same as the first of them, and a goal alone.
+#[test]
+fn a_message_that_does_not_join_the_next_turn_waits_for_its_own() {
+    let of = |id: u64, text: &str, mode: &str| {
+        decode_to(&json!({"message": {"id": id, "text": text, "mode": mode}}).to_string()).unwrap()
+    };
+    let mut log = working_log();
+    let all = [
+        of(2, "plan it", "plan"),
+        of(3, "and this", "plan"),
+        of(4, "build it", "build"),
+        of(5, "/goal resume", "build"),
+        of(6, "last", "build"),
+    ];
+    for (id, message) in (2..).zip(&all) {
+        log.sent(message);
+        log.heard(&queued(id));
+    }
+    log.heard(&done());
+    for (at, waits) in [
+        (2, vec!["plan it", "and this", "build it", "/goal resume", "last"]),
+        (4, vec!["build it", "/goal resume", "last"]),
+        (6, vec!["/goal resume", "last"]),
+        (8, vec!["last"]),
+    ] {
+        assert!(log.busy(), "those that wait have turns to come");
+        log.heard(&turn(Why::Queue, at));
+        assert_eq!(texts_sent(&log.replay(5)), waits);
+        // nobody read them: what was to join this turn is dropped
+        log.heard(&FromWaja::Error { text: "no".into() });
+    }
+    assert!(!log.busy());
+}
+
+/// As a line that is too long to be read: nobody can say which one it was.
+#[test]
+fn what_is_refused_without_a_number_is_the_first_that_nothing_was_said_of() {
+    let mut log = working_log();
+    log.sent(&message(2, "waits"));
+    log.heard(&queued(2));
+    log.sent(&message(3, "too long"));
+    log.heard(&from(json!({"bad": {"text": "The line is too long"}})));
+    log.heard(&done());
+    log.heard(&turn(Why::Queue, 2));
+    log.heard(&done());
+    assert!(!log.busy());
+}
+
 #[test]
 fn a_question_is_told_until_it_is_answered_or_its_turn_ends() {
     let mut log = working_log();

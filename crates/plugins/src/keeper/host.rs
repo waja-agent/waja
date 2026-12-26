@@ -4,7 +4,8 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -80,20 +81,28 @@ pub async fn serve(app: &App, scope: &str) -> Result<()> {
     };
     let unproven = door.unproven.clone();
     let listens = spawn_local(accept(listener, Rc::new(door)));
+    let mut place = Place::new(dir, boot.times.idle)?;
     let mut host = Host::new(app, boot, events);
+    host.pass(Instant::now()); // who started it may be gone by now
     while !host.over(Instant::now()) {
-        let next = host.next();
+        let next = host.next().min(place.look);
         tokio::select! {
             Some(event) = happens.recv() => host.take(event),
             Some(()) = endings.next() => host.end(false),
             () = sleep_until(next) => {}
         }
-        host.pass(Instant::now());
+        let now = Instant::now();
+        if place.is_lost(now) && host.link.is_none() {
+            host.end(false); // nobody can answer or stop anything here
+        }
+        host.pass(now);
     }
     // who hears that it has ended may start the next one at once
     listens.abort();
-    let _ = std::fs::remove_file(&socket);
-    let _ = std::fs::remove_dir(&dir);
+    if place.is_there() {
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_dir(&place.dir);
+    }
     drop(lease);
     let end = Instant::now() + FAREWELL;
     let _ = timeout_at(end, futures_util::future::join_all(host.farewell())).await;
@@ -102,6 +111,50 @@ pub async fn serve(app: &App, scope: &str) -> Result<()> {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     Ok(())
+}
+
+/// The folder of the socket. When it is moved or removed nobody finds the keeper any more, and the next app
+/// starts another one at the same place.
+struct Place {
+    dir: PathBuf,
+    /// The device and the number of the folder.
+    id: (u64, u64),
+    every: Duration,
+    look: Instant,
+    /// Whether it was gone the last time.
+    gone: bool,
+}
+
+impl Place {
+    fn new(dir: PathBuf, every: Duration) -> Result<Self> {
+        let id = Self::id(&dir)?;
+        Ok(Self {
+            dir,
+            id,
+            every,
+            look: Instant::now() + every,
+            gone: false,
+        })
+    }
+
+    fn id(dir: &Path) -> Result<(u64, u64)> {
+        let folder = std::fs::symlink_metadata(dir)?;
+        Ok((folder.dev(), folder.ino()))
+    }
+
+    fn is_there(&self) -> bool {
+        Self::id(&self.dir).is_ok_and(|id| id == self.id)
+    }
+
+    /// Looks from time to time. What was moved may come back, so it is lost when it is gone twice.
+    fn is_lost(&mut self, now: Instant) -> bool {
+        if self.look > now {
+            return false;
+        }
+        self.look = now + self.every;
+        let gone = !self.is_there();
+        std::mem::replace(&mut self.gone, gone) && gone
+    }
 }
 
 // ---- those who come ----
@@ -167,20 +220,23 @@ async fn meet(stream: UnixStream, number: u64, door: Rc<Door>, unproven: Unprove
             _ = &mut left => return,
             line = lines.next() => line,
         };
-        let said = match &line {
-            Ok(Some(Line::Whole(line))) => heard(&session, line),
+        let signed = match &line {
+            Ok(Some(Line::Whole(line))) => signed(&session, line),
             _ => None,
         };
-        let Some(said) = said else { break };
-        let _ = door.events.send(Event::Said(number, said));
+        let Some(line) = signed else { break };
+        // an app of a later version may say what cannot be read here
+        if let Ok(said) = decode_to_keeper(&line) {
+            let _ = door.events.send(Event::Said(number, said));
+        }
     }
     let _ = door.events.send(Event::Left(number));
 }
 
-/// What the app said in a line that it signed; `None` for any other line.
-fn heard(session: &std::cell::RefCell<Session>, line: &[u8]) -> Option<ToKeeper> {
+/// What is in a line that the app signed; `None` for any other line.
+fn signed(session: &std::cell::RefCell<Session>, line: &[u8]) -> Option<String> {
     let line = str::from_utf8(line).ok()?;
-    decode_to_keeper(session.borrow_mut().open(line).ok()?).ok()
+    Some(session.borrow_mut().open(line).ok()?.to_string())
 }
 
 /// Talks with somebody until it has proved that it has the key, which gives the version of its app.
@@ -209,8 +265,8 @@ async fn proved(
             ToKeeper::StopAll {} => {
                 let (stopped, done) = oneshot::channel();
                 door.events.send(Event::StopAll(stopped)).ok()?;
-                done.await.ok()?;
-                let _ = say(to, &FromKeeper::Stopped {}).await;
+                done.await.ok()?; // as long as it takes
+                say(to, &FromKeeper::Stopped {}, Instant::now() + FAREWELL).await;
                 return None;
             }
             ToKeeper::Hello { version, nonce } if begun.is_none() => {
@@ -239,12 +295,12 @@ async fn proved(
                     working,
                     waiting,
                 };
-                let _ = say(to, &refused).await;
+                say(to, &refused, until).await;
                 return None;
             }
             _ => return None,
         };
-        say(to, &answer).await.ok()?;
+        say(to, &answer, until).await?;
     }
 }
 
@@ -254,8 +310,10 @@ async fn count(door: &Door) -> Option<(u64, u64)> {
     told.await.ok()
 }
 
-async fn say(to: &mut unix::OwnedWriteHalf, line: &FromKeeper) -> std::io::Result<()> {
-    to.write_all((encode_from_keeper(line) + "\n").as_bytes()).await
+/// `None` when it was not taken by then: who proves nothing may also be one who does not listen.
+async fn say(to: &mut unix::OwnedWriteHalf, line: &FromKeeper, until: Instant) -> Option<()> {
+    let line = encode_from_keeper(line) + "\n";
+    timeout_at(until, to.write_all(line.as_bytes())).await.ok()?.ok()
 }
 
 /// Signs the lines in their order and sends them, until there are no more.
@@ -301,10 +359,16 @@ enum Doing {
     Holds,
     /// It asked whether a command still runs, with this number.
     Asks(u64),
-    /// It stopped the turn, which has until then to end.
-    Stops(Instant),
+    /// It stopped the turn, which has until then to end. All of the end has until `over`.
+    Stops {
+        until: Instant,
+        over: Instant,
+    },
     /// It ends the terminals, with this number.
-    Kills(u64, Instant),
+    Kills {
+        asked: u64,
+        over: Instant,
+    },
     /// Its input is closed.
     Closes,
 }
@@ -331,6 +395,11 @@ impl Chat {
     fn close(&mut self) {
         self.doing = Doing::Closes;
         self.program.close();
+    }
+
+    fn stops(&mut self, over: Instant) {
+        let until = over.min(Instant::now() + STOPS);
+        self.doing = Doing::Stops { until, over };
     }
 
     fn held(&self, key: u64) -> Held {
@@ -617,7 +686,9 @@ impl Host {
                         chat.close();
                     }
                 }
-                Doing::Kills(asked, _) if asked == *id => chat.close(),
+                // a message that still waits gets its turn, which may start another one
+                Doing::Kills { asked, over } if asked == *id && chat.log.goes_on() => chat.stops(over),
+                Doing::Kills { asked, .. } if asked == *id => chat.close(),
                 _ => {}
             }
             return;
@@ -631,6 +702,10 @@ impl Host {
             FromWaja::Turn { .. } => {
                 chat.runs = false; // nobody knows what it starts
                 chat.look = Instant::now();
+                if let Doing::Stops { over, .. } | Doing::Kills { over, .. } = chat.doing {
+                    Self::command(chat, &mut self.last_command, "stop");
+                    chat.stops(over);
+                }
             }
             FromWaja::Browser { id, .. } if chat.number.is_none() => {
                 chat.program.send(encode_to(&ToWaja::BrowserResult {
@@ -684,7 +759,7 @@ impl Host {
                     if chat.log.busy() {
                         Self::command(chat, &mut self.last_command, "stop");
                     }
-                    chat.doing = Doing::Stops(Instant::now() + STOPS);
+                    chat.stops(Instant::now() + STOPS + KILLS);
                 }
                 _ if !terminals => chat.close(),
                 _ => {}
@@ -706,11 +781,11 @@ impl Host {
                 Doing::Holds if leaves && !chat.log.busy() && chat.look <= now => {
                     chat.doing = Doing::Asks(Self::command(chat, &mut self.last_command, "terminals"));
                 }
-                Doing::Stops(until) if !chat.log.working() || until <= now => {
-                    let number = Self::command(chat, &mut self.last_command, "terminals kill all");
-                    chat.doing = Doing::Kills(number, now + KILLS);
+                Doing::Stops { over, .. } | Doing::Kills { over, .. } if over <= now => chat.close(),
+                Doing::Stops { until, over } if !chat.log.goes_on() || until <= now => {
+                    let asked = Self::command(chat, &mut self.last_command, "terminals kill all");
+                    chat.doing = Doing::Kills { asked, over };
                 }
-                Doing::Kills(_, until) if until <= now => chat.close(),
                 _ => {}
             }
         }
@@ -725,7 +800,8 @@ impl Host {
         let leaves = self.link.is_none() || self.retires;
         let chats = self.chats.values().filter_map(|chat| match chat.doing {
             Doing::Holds if leaves && !chat.log.busy() => Some(chat.look),
-            Doing::Stops(until) | Doing::Kills(_, until) => Some(until),
+            Doing::Stops { until, .. } => Some(until),
+            Doing::Kills { over, .. } => Some(over),
             _ => None,
         });
         let idle = self.idle.map(|since| since + self.times.idle);
