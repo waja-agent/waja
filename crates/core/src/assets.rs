@@ -141,6 +141,10 @@ pub const FILES: &[(&str, &str)] = &[
     ),
 ];
 
+/// What can be added to Waja, relative to `assets/library`. It is read from the program and never installed:
+/// which tools of an app only read must not be up to a file that a model could change.
+pub const LIBRARY: &[(&str, &str)] = &[("index.json", include_str!("../../../assets/library/index.json"))];
+
 /// Makes the installation folder if it is missing and returns it. Nothing is written when it
 /// exists. The files go to a hidden folder beside it first, so a reader never sees half of them.
 pub fn materialize(app: &App) -> Result<PathBuf> {

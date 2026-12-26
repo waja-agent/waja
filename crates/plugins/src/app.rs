@@ -1,7 +1,8 @@
 //! The commands a front end runs as short processes, beside the long ones that each hold a chat.
 //! Each prints one line of JSON, a [`waja_protocol::Query`], and asks nothing. `query` prints what
 //! the front end shows. It only reads: it makes no chat, writes no file and holds no chat. `chat`,
-//! `agent` and `key` change one thing and answer `ok` (`agent save` the agent) once it is on disk. An
+//! `agent`, `app` and `key` change one thing and answer `ok` (`agent save` the agent, `app` the app) once it
+//! is on disk; `app connect` prints the page to visit before that when the user has to sign in. An
 //! error changed nothing, but for the one that says that a chat is deleted and that something of its
 //! folder could not be removed, and one of `agent delete` once the schedules are gone.
 
@@ -24,6 +25,7 @@ use crate::swarm::{self, kept::Teams};
 use crate::turns::thoughts;
 
 mod agents;
+mod apps;
 mod draft;
 mod follow_up;
 mod schedules;
@@ -32,7 +34,7 @@ mod title;
 
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
-const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | schedules | draft-agent";
+const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | schedules | apps | app <id> | draft-agent";
 const CHAT_USAGE: &str =
     "It is chat rename <id> [name], chat move <id>, chat release <id>, chat schedule <id>, or chat delete <id>";
 const KEY_USAGE: &str = "It is key set <provider>, with the key on piped input";
@@ -48,7 +50,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "query",
-            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | schedules | draft-agent",
+            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | schedules | apps | app <id> | draft-agent",
             run: query_command,
             aliases: &[],
             options: &[
@@ -62,6 +64,8 @@ fn setup(setup: &mut Setup) -> Result<()> {
                 ("agent", "Everything about one agent: agent <id>"),
                 ("skills", "The skills an agent can be given"),
                 ("schedules", "What the chats send by themselves"),
+                ("apps", "The apps that can be used, and those that can be connected"),
+                ("app", "Everything about one app: app <id>"),
                 (
                     "draft-agent",
                     "Draft the instructions of an agent from its name and job, on piped input",
@@ -114,6 +118,24 @@ fn setup(setup: &mut Setup) -> Result<()> {
     commands::register(
         setup,
         Command {
+            name: "app",
+            description: "Change the apps: app connect [<id>] reads {}, {\"key\":…} or {\"url\":…,\"title\":…} on piped input, app refresh | disconnect <id>, app set <id> reads what holds for its tools",
+            run: apps::command,
+            aliases: &[],
+            options: &[
+                ("connect", "Connect an app, or sign in to it again"),
+                ("refresh", "Ask an app for its tools again"),
+                ("disconnect", "Take an app out, with its sign-in"),
+                (
+                    "set",
+                    "Set what holds for the tools of an app, and the agents that have it",
+                ),
+            ],
+        },
+    );
+    commands::register(
+        setup,
+        Command {
             name: "key",
             description: "Keep the key of a provider, read from piped input: key set <provider>",
             run: key_command,
@@ -140,6 +162,8 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["agent", id] => Query::Agent(Box::new(agents::detail(app, id)?)),
             ["skills"] => Query::Skills(agents::skills(app)),
             ["schedules"] => Query::Schedules(schedules::all(app)),
+            ["apps"] => Query::Apps(waja_ext::apps::all(app)?),
+            ["app", id] => Query::App(Box::new(waja_ext::apps::detail(app, id)?)),
             ["chats"] => Query::Chats(chats(app)),
             ["chat", id] => Query::Chat(transcript(app, id, usize::MAX)?),
             ["chat", id, until] => match until.strip_prefix("until=").map(str::parse) {
@@ -158,8 +182,10 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["folder"] => Query::Folder(folder(app)),
             ["chat"] => return Err(wrong("query chat needs the id of a chat")),
             ["agent"] => return Err(wrong("query agent needs the id of an agent")),
+            ["app"] => return Err(wrong("query app needs the id of an app")),
             [
-                question @ ("chats" | "models" | "providers" | "setup" | "folder" | "agents" | "skills" | "schedules"),
+                question @ ("chats" | "models" | "providers" | "setup" | "folder" | "agents" | "skills" | "schedules"
+                | "apps"),
                 ..,
             ] => {
                 return Err(wrong(&format!("query {question} takes nothing more")));

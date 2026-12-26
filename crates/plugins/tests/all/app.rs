@@ -22,7 +22,8 @@ use waja_core::{App, commands, config, kernel, paths};
 use waja_ext::tools::{self, Tool, ToolResult};
 use waja_ext::{chat, llm, session};
 use waja_protocol::{
-    FolderItem, FromWaja, Item, KeyState, Query, StepState, ToWaja, decode_from, decode_query, encode_query, encode_to,
+    FolderItem, FromWaja, Item, KeyState, Level, Query, StepState, ToWaja, decode_from, decode_query, encode_query,
+    encode_to,
 };
 use waja_util::time::local_time;
 use waja_util::{FileLock, Result};
@@ -3965,4 +3966,64 @@ fn a_schedule_of_an_agent_has_a_chat_of_its_own() {
         chats,
         "nothing is left of what was refused"
     );
+}
+
+// ---- the apps ----
+
+#[test]
+fn apps_are_listed_set_and_taken_out_with_commands() {
+    let world = World::new();
+    configure(
+        &world,
+        json!({"mcp": {"servers": {"box": {"url": "https://box.test/mcp", "title": "Box"}}}}),
+    );
+    let Query::Apps(all) = query(&world, "apps").answer() else {
+        panic!("no apps")
+    };
+    assert!(all.iter().any(|app| app.id == "notion" && app.builtin));
+    assert_eq!(
+        all.last().map(|app| (app.id.as_str(), app.title.as_str())),
+        Some(("box", "Box"))
+    );
+    let detail = |said: &Said| match said.answer() {
+        Query::App(detail) => *detail,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(detail(&query(&world, "app box")).other, Level::Ask);
+
+    let set = json!({"tools": {"drop": "off"}, "other": "allow"}).to_string();
+    let now = detail(&give(&world, &["app", "set", "box"], &[&set]));
+    assert_eq!(now, detail(&query(&world, "app box")));
+    assert_eq!(now.other, Level::Allow);
+    assert_eq!(give(&world, &["app", "disconnect", "box"], &[]).answer(), Query::Ok {});
+    assert!(query(&world, "app box").error().contains("There is no app box"));
+
+    for (argv, input, why) in [
+        (&["app"][..], "", "It is app connect"),
+        (&["app", "sell", "sk-secret"], "", "It is app connect"),
+        (&["app", "connect", "a", "sk-secret"], "", "It is app connect"),
+        (
+            &["app", "connect", "github"],
+            r#"{"token":"sk-secret"}"#,
+            "give an object",
+        ),
+        (
+            &["app", "connect", "github"],
+            r#"{"key":["sk-secret"]}"#,
+            "give an object",
+        ),
+        (&["app", "connect", "github"], "sk-secret", "not JSON"),
+        (&["app", "connect", "github"], r#"{"key":""}"#, "one line"),
+        (&["app", "connect"], "{}", "needs an address"),
+        (&["app", "set", "notion"], "{}", "not connected"),
+        (&["app", "set", "box"], r#"{"other":"always"}"#, "allow, ask or off"),
+        (&["app", "refresh", "box"], "", "not connected"),
+        (&["query", "app"], "", "needs the id"),
+        (&["query", "apps", "all"], "", "takes nothing more"),
+    ] {
+        let lines = [input];
+        let said = give(&world, argv, if input.is_empty() { &[] } else { &lines });
+        assert!(said.error().contains(why), "{argv:?}: {}", said.error());
+        assert!(!said.err.contains("secret"), "{}", said.err);
+    }
 }

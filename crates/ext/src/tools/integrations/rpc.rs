@@ -114,7 +114,7 @@ async fn send_request(app: &App, req: HttpRequest, modern: bool) -> Result<HttpR
         .await
         .map_err(|_| err("MCP service connection failed"))?;
     if response.status == 401 {
-        return Err(err("MCP needs authorization. Use /mcp auth <server>"));
+        return Err(err(UNAUTHORIZED));
     }
     if !(200..300).contains(&response.status) && !(modern && matches!(response.status, 400 | 404 | 405)) {
         return Err(err(&format!("Service returned HTTP {}", response.status)));
@@ -687,29 +687,8 @@ pub(super) async fn invoke(app: &App, who: Who, server: &str, method: &str, para
     admit(app, who, &wanted(app, who, server, s, method, tool)?)?;
     let cancel = kernel::cancel(app);
     let work = async {
-        let mut headers = custom_headers(app, s.get("headers"), true)?;
-        let mut token = key(app, s).ok_or_else(|| err("Missing MCP credentials"))?;
-        if token.is_empty()
-            && s["type"] != "local"
-            && s["oauth"] != false
-            && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
-        {
-            token = oauth::access(app, server, s).await?;
-        }
-        if !token.is_empty() {
-            headers.push(("Authorization".into(), format!("Bearer {token}")))
-        }
-        let target = Destination {
-            app,
-            server,
-            config: s,
-            headers: &headers,
-            token: &token,
-        };
         let first_page = params.get("cursor").is_none();
-        let mut data = dispatch(target, method, params, false)
-            .await?
-            .ok_or_else(|| err("Unexpected legacy handoff"))?;
+        let mut data = reach(app, server, s, method, params).await?;
         if method == "tools/list"
             && let Some(items) = data["tools"].as_array_mut()
         {
@@ -737,6 +716,60 @@ pub(super) async fn invoke(app: &App, who: Who, server: &str, method: &str, para
         out=work=>out,
     }
 }
+
+/// Asks a server for something, with what opens it.
+async fn reach(app: &App, server: &str, s: &Value, method: &str, params: Value) -> Result<Value> {
+    let mut headers = custom_headers(app, s.get("headers"), true)?;
+    let mut token = key(app, s).ok_or_else(|| err("Missing MCP credentials"))?;
+    if token.is_empty()
+        && s["type"] != "local"
+        && s["oauth"] != false
+        && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
+    {
+        token = oauth::access(app, server, s).await?;
+    }
+    if !token.is_empty() {
+        headers.push(("Authorization".into(), format!("Bearer {token}")))
+    }
+    let target = Destination {
+        app,
+        server,
+        config: s,
+        headers: &headers,
+        token: &token,
+    };
+    dispatch(target, method, params, false)
+        .await?
+        .ok_or_else(|| err("Unexpected legacy handoff"))
+}
+
+/// The tools of a server that need not be in the config yet, as it tells of them. Nobody shares the
+/// connection, as another process would look the server up in the config.
+pub(crate) async fn tools_of(app: &App, server: &str, spec: &Value) -> Result<Vec<Value>> {
+    let mut spec = spec.clone();
+    spec["pool"] = json!(false);
+    let work = async {
+        let (mut tools, mut params) = (Vec::new(), json!({}));
+        for _ in 0..PAGES {
+            let mut page = reach(app, server, &spec, "tools/list", params).await?;
+            let Some(items) = page["tools"].as_array_mut() else {
+                return Err(err("Invalid tools list"));
+            };
+            tools.append(items);
+            let Some(cursor) = page["nextCursor"].as_str().filter(|cursor| !cursor.is_empty()) else {
+                break;
+            };
+            params = json!({"cursor": cursor});
+        }
+        Ok(tools)
+    };
+    let cancel = kernel::cancel(app);
+    tokio::select! {
+        _=cancel.cancelled()=>Err(Error::Interrupted{partial:None}),
+        tools=work=>tools,
+    }
+}
+const PAGES: usize = 32;
 
 pub(super) fn shareable(s: &Value) -> bool {
     (s["protocol"] == "auto" || s["protocol"] == MODERN || (s["type"] == "local" && s["protocol"].is_null()))
@@ -895,7 +928,9 @@ pub(crate) fn setup(setup: &mut Setup) {
                             detach(app, &format!("{}:{}", name, app.cwd().display()));
                             app.state::<Catalog>().0.borrow_mut().remove(name);
                             if action == "auth" {
-                                oauth::login(app, name, s).await?
+                                let visit =
+                                    |url: &str| ui::write(app, &format!("Authorize Waja in your browser\n{url}"));
+                                oauth::login(app, name, s, &visit).await?
                             }
                             if action == "logout" {
                                 oauth::logout(app, name, s)?

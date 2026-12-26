@@ -357,6 +357,8 @@ mod tests {
             "echo ok && 'rm' test",
             "echo ok; \"rm\" test",
             "waja agent save",
+            "waja app set notion",
+            "waja app connect",
             "/usr/local/bin/waja resume a schedule",
             "waja --isolated query agents",
             "waja keeper stop",

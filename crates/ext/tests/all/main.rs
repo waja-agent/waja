@@ -3,6 +3,7 @@ mod agents;
 mod apps;
 mod chat;
 mod commands;
+mod connect;
 mod context;
 mod cwd;
 mod gate;

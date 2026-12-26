@@ -2,14 +2,23 @@
 //! their tools. `<home>/apps.json` keeps that per server and per address, so that a server which now leads
 //! somewhere else starts anew.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use serde_json::{Map, Value, json};
+use waja_core::assets::LIBRARY;
 use waja_core::{App, paths};
 use waja_protocol::{Level, SignIn};
 use waja_util::fs::{read_optional, set_private, write_atomic};
 use waja_util::hash::sha256_hex;
 use waja_util::{Error, Result};
+
+mod connect;
+mod list;
+
+pub use connect::{Connect, connect, disconnect, refresh};
+pub use list::{all, detail, set};
 
 const FILE: &str = "apps.json";
 
@@ -45,9 +54,34 @@ impl Default for Shipped {
     }
 }
 
-/// The apps that come with Waja.
-pub fn shipped() -> Vec<Shipped> {
-    Vec::new()
+/// The apps that come with Waja. The list is part of the program.
+pub fn shipped() -> &'static [Shipped] {
+    static ALL: LazyLock<Vec<Shipped>> = LazyLock::new(|| {
+        let (_, text) = LIBRARY
+            .iter()
+            .find(|(name, _)| *name == "index.json")
+            .unwrap_or(&("", ""));
+        let index: Value = serde_json::from_str(text).unwrap_or_default();
+        let apps = index["apps"].as_array().into_iter().flatten();
+        apps.map(Shipped::read).collect()
+    });
+    &ALL
+}
+
+impl Shipped {
+    fn read(app: &Value) -> Self {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        Self {
+            id: text(&app["id"]),
+            title: text(&app["title"]),
+            says: [text(&app["says"]["th"]), text(&app["says"]["en"])],
+            group: text(&app["group"]),
+            url: text(&app["url"]),
+            sign_in: app["sign_in"].as_str().and_then(SignIn::of).unwrap_or(SignIn::Browser),
+            docs: text(&app["docs"]),
+            reads: app["reads"].as_array().into_iter().flatten().map(text).collect(),
+        }
+    }
 }
 
 /// What is kept of one server.
@@ -79,7 +113,7 @@ pub struct SeenTool {
 /// What is set for every app.
 pub struct Apps {
     entries: BTreeMap<String, Entry>,
-    known: Vec<Shipped>,
+    known: Cow<'static, [Shipped]>,
 }
 
 /// Where a server is. One on this computer is known by its command.
@@ -108,12 +142,12 @@ impl Apps {
             Some(text) => Self::parse(&text, shipped()),
             None => Ok(Apps {
                 entries: BTreeMap::new(),
-                known: shipped(),
+                known: shipped().into(),
             }),
         }
     }
 
-    pub fn parse(text: &str, known: Vec<Shipped>) -> Result<Apps> {
+    pub fn parse(text: &str, known: impl Into<Cow<'static, [Shipped]>>) -> Result<Apps> {
         let value: Value = serde_json::from_str(text).map_err(unreadable)?;
         if value["v"] != 1 {
             return Err(unreadable("it is of another version"));
@@ -129,7 +163,7 @@ impl Apps {
         });
         Ok(Apps {
             entries: entries.collect::<Result<_>>()?,
-            known,
+            known: known.into(),
         })
     }
 

@@ -1,5 +1,5 @@
 use waja_core::App;
-use waja_core::assets::{FILES, materialize};
+use waja_core::assets::{FILES, LIBRARY, materialize};
 use waja_core::paths;
 use waja_core::testing::World;
 
@@ -23,7 +23,7 @@ fn assets_are_written_once() {
 #[test]
 fn assets_name_no_other_product() {
     assert_eq!(FILES.len(), 37);
-    for (path, text) in FILES {
+    for (path, text) in FILES.iter().chain(LIBRARY) {
         let lower = text.to_lowercase();
         for word in ["agent zero", "a0lite", "a0 lite"] {
             assert!(!lower.contains(word), "{path} names {word}");
@@ -49,11 +49,11 @@ fn assets_name_no_other_product() {
 #[test]
 fn a_change_of_the_assets_raises_the_version() {
     const PINNED: (&str, &str) = (
-        "0.2.4",
-        "385f56dfa39c85c5e82e93082166a72062e9f5b201c76673915b78e84bea90b9",
+        "0.2.5",
+        "e23189f5c7643a2fa3575a7a4fc8420d0784dda8f0eae1c40faacfa8e6c5ddbc",
     );
     let mut all = Vec::new();
-    for (path, text) in FILES {
+    for (path, text) in FILES.iter().chain(LIBRARY) {
         for part in [path.as_bytes(), text.as_bytes()] {
             all.extend_from_slice(&(part.len() as u64).to_be_bytes());
             all.extend_from_slice(part);

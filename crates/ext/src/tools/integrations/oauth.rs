@@ -7,7 +7,6 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
 };
-use waja_core::ui;
 use waja_util::{
     fs::{read_optional, set_private, write_atomic},
     hash::sha256_hex,
@@ -35,17 +34,82 @@ pub(super) fn base64(input: &[u8], urlsafe: bool) -> String {
         out
     }
 }
-fn file(app: &App, name: &str, s: &Value) -> Result<PathBuf> {
-    let dir = app.home().join("mcp-auth");
-    store::private(&dir)?;
+fn place(app: &App, name: &str, s: &Value) -> Result<PathBuf> {
     let digest = sha256_hex(serde_json::to_string(&(name, &s["url"], &s["oauth"]))?.as_bytes());
-    let path = dir.join(digest);
+    Ok(app.home().join("mcp-auth").join(digest))
+}
+fn file(app: &App, name: &str, s: &Value) -> Result<PathBuf> {
+    store::private(&app.home().join("mcp-auth"))?;
+    let path = place(app, name, s)?;
     if path.is_symlink() {
         return Err(err("Invalid MCP token file"));
     }
     Ok(path)
 }
-pub(super) fn logout(app: &App, name: &str, s: &Value) -> Result<()> {
+/// What is there to open a server with.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Pass {
+    None,
+    /// It opens the server, or can be changed for one that does.
+    Good,
+    /// It opened the server once.
+    Gone,
+}
+
+/// Looks at what is kept for a server, and whether that is a key of the user. It writes nothing.
+pub(crate) fn kept(app: &App, name: &str, s: &Value) -> Result<(Pass, bool)> {
+    let path = place(app, name, s)?;
+    if path.is_symlink() {
+        return Ok((Pass::Gone, false));
+    }
+    let Some(text) = read_optional(&path)? else {
+        return Ok((Pass::None, false));
+    };
+    let saved: Value = serde_json::from_str(&text).unwrap_or_default();
+    let lasts = saved["expires"].as_i64().unwrap_or(0) > app.now() + 30;
+    let good = field(&saved, "refresh_token").is_ok() || field(&saved, "access_token").is_ok() && lasts;
+    Ok((if good { Pass::Good } else { Pass::Gone }, saved["key"] == true))
+}
+
+/// Keeps a key that the user made with the maker of a server, as a sign-in that lasts.
+pub(crate) fn keep_key(app: &App, name: &str, s: &Value, key: &str) -> Result<()> {
+    keep(
+        app,
+        name,
+        s,
+        &json!({"key": true, "access_token": key, "expires": i64::MAX}),
+    )
+}
+
+/// Notes that what is kept opens nothing any more, and drops it.
+pub(crate) fn expire(app: &App, name: &str, s: &Value) -> Result<()> {
+    let (_, key) = kept(app, name, s)?;
+    keep(app, name, s, &json!({"key": key}))
+}
+
+fn keep(app: &App, name: &str, s: &Value, saved: &Value) -> Result<()> {
+    let path = file(app, name, s)?;
+    write_atomic(&path, &serde_json::to_vec(saved)?)?;
+    set_private(&path)
+}
+
+/// What is kept for a server as it is, for [`put_back`].
+pub(crate) fn whole(app: &App, name: &str, s: &Value) -> Result<Option<String>> {
+    read_optional(&place(app, name, s)?)
+}
+
+pub(crate) fn put_back(app: &App, name: &str, s: &Value, before: Option<String>) -> Result<()> {
+    match before {
+        None => logout(app, name, s),
+        Some(text) => {
+            let path = file(app, name, s)?;
+            write_atomic(&path, text.as_bytes())?;
+            set_private(&path)
+        }
+    }
+}
+
+pub(crate) fn logout(app: &App, name: &str, s: &Value) -> Result<()> {
     let path = file(app, name, s)?;
     if path.exists() {
         std::fs::remove_file(path)?
@@ -193,17 +257,30 @@ pub(super) async fn access(app: &App, name: &str, s: &Value) -> Result<String> {
     if saved["expires"].as_i64().unwrap_or(0) > app.now() + 30 {
         return Ok(field(&saved, "access_token")?.into());
     }
-    let refresh = field(&saved, "refresh_token")
-        .map_err(|_| err("Authorization expired. Run /mcp auth <server>"))?
-        .to_owned();
-    exchange(
-        app,
-        s,
-        &path,
-        saved,
-        &[("grant_type", "refresh_token"), ("refresh_token", &refresh)],
-    )
-    .await
+    renewed(app, s, &path, saved).await
+}
+
+/// Changes what is kept for a server for something newer, before it ends by itself.
+pub(crate) async fn renew(app: &App, name: &str, s: &Value) -> Result<()> {
+    let path = file(app, name, s)?;
+    let text = read_optional(&path)?.ok_or_else(|| err(UNAUTHORIZED))?;
+    renewed(app, s, &path, serde_json::from_str(&text)?).await.map(drop)
+}
+
+async fn renewed(app: &App, s: &Value, path: &std::path::Path, saved: Value) -> Result<String> {
+    let refresh = field(&saved, "refresh_token").map_err(|_| err(EXPIRED))?.to_owned();
+    let grant = [("grant_type", "refresh_token"), ("refresh_token", refresh.as_str())];
+    exchange(app, s, path, saved, &grant).await.map_err(|error| {
+        // so is a grant refused that the maker or the user took back
+        let refused = ["HTTP 400", "HTTP 403"]
+            .iter()
+            .any(|code| error.to_string().ends_with(code));
+        if refused || needs_sign_in(&error) {
+            err(EXPIRED)
+        } else {
+            error
+        }
+    })
 }
 
 async fn callback(listener: TcpListener, redirect: &Url, state: &str) -> Result<String> {
@@ -211,19 +288,21 @@ async fn callback(listener: TcpListener, redirect: &Url, state: &str) -> Result<
         let (mut socket, _) = listener.accept().await?;
         let mut buf = Vec::new();
         let read = async {
-            let mut byte = [0];
-            while buf.len() < 8192 && socket.read(&mut byte).await? != 0 {
-                if byte[0] == b'\n' {
-                    break;
+            // all of it: a socket closed with something unread is reset, and the browser shows no page
+            let mut part = [0; 1024];
+            while buf.len() < 65536 && !buf.windows(4).any(|end| end == b"\r\n\r\n") {
+                match socket.read(&mut part).await? {
+                    0 => break,
+                    n => buf.extend_from_slice(&part[..n]),
                 }
-                buf.push(byte[0])
             }
             Result::Ok(())
         };
         if !matches!(tokio::time::timeout(Duration::from_secs(3), read).await, Ok(Ok(()))) {
             continue;
         }
-        let line = String::from_utf8_lossy(&buf);
+        let request = String::from_utf8_lossy(&buf);
+        let line = request.lines().next().unwrap_or_default();
         let target = line
             .strip_prefix("GET ")
             .and_then(|v| v.split_whitespace().next())
@@ -248,7 +327,8 @@ async fn callback(listener: TcpListener, redirect: &Url, state: &str) -> Result<
     }
 }
 
-pub(super) async fn login(app: &App, name: &str, s: &Value) -> Result<()> {
+/// Lets the user sign in at the page that `visit` is given.
+pub(crate) async fn login(app: &App, name: &str, s: &Value, visit: &dyn Fn(&str) -> Result<()>) -> Result<()> {
     let opts = &s["oauth"];
     if s["type"] == "local" || opts == false {
         return Err(err("OAuth is disabled for this service"));
@@ -298,7 +378,7 @@ pub(super) async fn login(app: &App, name: &str, s: &Value) -> Result<()> {
     if let Some(scope) = opts["scope"].as_str() {
         auth.query_pairs_mut().append_pair("scope", scope);
     }
-    ui::write(app, &format!("Authorize Waja in your browser\n{auth}"))?;
+    visit(auth.as_str())?;
     let cancel = kernel::cancel(app);
     let code = tokio::select! {
         _=cancel.cancelled()=>return Err(Error::Interrupted{partial:None}),

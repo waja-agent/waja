@@ -2,6 +2,7 @@
 #[path = "../../../ext/tests/all/support.rs"]
 mod support;
 
+mod apps;
 mod binary;
 mod e2e;
 mod harness;

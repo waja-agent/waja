@@ -16,19 +16,33 @@ use waja_protocol::Level;
 use waja_util::{Error, Result};
 
 mod modern;
-mod oauth;
+pub(crate) mod oauth;
 pub use rpc::{McpPool, pool_host};
-mod rpc;
+pub(crate) mod rpc;
 use rpc::invoke;
 pub(super) use rpc::setup;
 const LIMIT: usize = 2 * 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(30);
+/// What a server says that lets nobody in without a sign-in, and what is said once that has ended.
+const UNAUTHORIZED: &str = "MCP needs authorization. Use /mcp auth <server>";
+const EXPIRED: &str = "Authorization expired. Run /mcp auth <server>";
+/// Whether only the user can go on, by signing in.
+pub(crate) fn needs_sign_in(error: &Error) -> bool {
+    [UNAUTHORIZED, EXPIRED].contains(&error.to_string().as_str())
+}
 fn err(msg: &str) -> Error {
     Error::Runtime(msg.into())
 }
+/// The file in which the servers stand.
+pub(crate) fn config_file(app: &App) -> std::path::PathBuf {
+    paths::personal(app, None).join("config.json")
+}
 fn registry(app: &App) -> Result<Value> {
-    let path = paths::personal(app, None).join("config.json");
-    let mut cfg = Value::Object(config::read(&path)?);
+    Ok(whole(config::read(&config_file(app))?))
+}
+/// The config with its servers in one place, and all that is left out of them filled in.
+fn whole(cfg: Settings) -> Value {
+    let mut cfg = Value::Object(cfg);
     if let Some(mut servers) = cfg["mcp"]["servers"].as_object().cloned() {
         for spec in servers.values_mut().filter(|s| s.is_object()) {
             if let Some(t) = cfg["mcp"]["timeout"].as_object() {
@@ -49,8 +63,17 @@ fn registry(app: &App) -> Result<Value> {
             defaults(spec);
         }
     }
-    Ok(cfg)
+    cfg
 }
+
+/// The servers of a config as they are used, also those that cannot be.
+pub(crate) fn specs(cfg: Settings) -> Settings {
+    let mut servers = whole(cfg)["mcp"].as_object().cloned().unwrap_or_default();
+    servers.retain(|name, _| !RESERVED.contains(&name.as_str()));
+    servers
+}
+/// What stands beside the servers under `mcp`, and is none.
+pub(crate) const RESERVED: [&str; 2] = ["servers", "timeout"];
 
 fn defaults(spec: &mut Value) {
     if spec.get("codemode").is_some() {
@@ -98,7 +121,7 @@ pub(crate) fn namespaces(app: &App, code: bool) -> Result<Vec<String>> {
         .filter_map(|(n, s)| ((s["codemode"] != false) == code).then_some(n))
         .collect())
 }
-fn endpoint(url: &str) -> bool {
+pub(crate) fn endpoint(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };
@@ -108,7 +131,8 @@ fn endpoint(url: &str) -> bool {
         && !url.contains(char::is_whitespace)
         && (scheme == "https" || scheme == "http" && matches!(host.split(':').next(), Some("localhost" | "127.0.0.1")))
 }
-fn key(app: &App, spec: &Value) -> Option<String> {
+/// What opens the server besides a sign-in: empty when the config has none, `None` when it cannot be used.
+pub(crate) fn key(app: &App, spec: &Value) -> Option<String> {
     match spec.get("key") {
         None => Some(String::new()),
         Some(s) => {
