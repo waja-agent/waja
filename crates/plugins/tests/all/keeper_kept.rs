@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 use waja_plugins::keeper::kept::Kept;
+use waja_protocol::keeper::Ceiling;
 use waja_protocol::{LastRound, Missed, PermissionMode, Permissions};
 use waja_util::TempDir;
 
@@ -65,6 +66,23 @@ fn what_became_of_the_rounds_is_told_until_the_next_one() {
     kept.misses("a", &missed);
     let read = Kept::read(home.path());
     assert_eq!((read.missed("a"), read.last("a")), (Some(missed), Some(last)));
+}
+
+#[test]
+fn a_ceiling_is_told_until_the_next_turn() {
+    let home = home();
+    let mut kept = Kept::read(home.path());
+    kept.limits("a", Some((100, Ceiling::Time)));
+    assert_eq!(Kept::read(home.path()).limit("a"), Some(Ceiling::Time));
+    kept.limits("a", Some((200, Ceiling::Tokens)));
+    assert_eq!(Kept::read(home.path()).limit("a"), Some(Ceiling::Tokens));
+    kept.limits("a", None);
+    assert_eq!(Kept::read(home.path()).limit("a"), None);
+    kept.limits("b", None);
+    assert!(
+        file(&home)["chats"].get("b").is_none(),
+        "nothing is written of a chat that never had one"
+    );
 }
 
 #[test]

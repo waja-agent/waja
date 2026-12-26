@@ -2,17 +2,15 @@
 //! they say, and keeps it for an app that comes later. All that happens comes to the loop as an event, one
 //! after another, and nothing else changes what it holds.
 
-use std::cell::Cell;
-use std::collections::BTreeMap;
-use std::os::unix::fs::MetadataExt;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use tokio::io::AsyncWriteExt;
-use tokio::net::{UnixListener, UnixStream, unix};
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::net::UnixListener;
+use tokio::process::Child;
+use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, spawn_local};
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -20,20 +18,19 @@ use waja_core::App;
 use waja_ext::schedule::{self, Entry, LATE};
 use waja_ext::tools::ipc;
 use waja_ext::{chat, session};
-use waja_protocol::keeper::{Ceiling, FromKeeper, Held, OpenChat, ToKeeper, decode_to_keeper, encode_from_keeper};
+use waja_protocol::keeper::{Ceiling, FromKeeper, Held, KeeperSettings, OpenChat, ToKeeper};
 use waja_protocol::{FromWaja, LastRound, Missed, ToWaja, Why, decode_from, encode_to};
-use waja_util::{Error, Result, posix};
+use waja_util::{Error, Result, child, posix};
 
 use super::boot::{Boot, Times};
 use super::clock::{AHEAD, Clock, Do, Round, State};
+use super::door::{Door, Event, Events, FAREWELL, Link, Place, accept};
 use super::kept::Kept;
-use super::lines::{Line, Lines};
 use super::log::Log;
+use super::meter::Meter;
 use super::program::{Program, Said};
-use super::wire::{self, BEFORE_PROOF, Hello, Key, SIGNED, Session, Side};
+use super::wire;
 
-/// How many connections may have proved nothing yet.
-const UNPROVEN: usize = 8;
 /// The most bytes that wait for an app. One that takes nothing any more is not there.
 const BEHIND: usize = 256 * 1024 * 1024;
 /// The numbers of the commands that the keeper gives by itself begin here, far above those of an app.
@@ -41,29 +38,16 @@ const OWN: u64 = 1 << 52;
 /// How long a turn that is stopped has to end, and the terminals behind it.
 const STOPS: Duration = Duration::from_secs(3);
 const KILLS: Duration = Duration::from_secs(10);
-/// How long what was said last has to reach the app when the keeper ends.
-const FAREWELL: Duration = Duration::from_secs(1);
 /// How often the schedules of the chats are read, whatever is said of them. The clock of the timers stands
 /// still while the computer sleeps, so this is also how late a round may be after that.
 const LOOK: Duration = Duration::from_secs(60);
 /// When to look again after a chat had nothing to send though its time has come.
 const AGAIN: Duration = Duration::from_secs(5);
+/// What the program of the app gets of the environment that the app gave for the chats. The keys of the
+/// user are there too, and are not for it.
+const FOR_APP: &[&str] = &["HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG", "WAJA_HOME"];
 /// What a request for the browser of the app gets while there is no app.
 const NO_BROWSER: &str = "Waja is closed, so its browser is not there";
-
-enum Event {
-    /// Somebody who has proved nothing asks how much there is to do.
-    Count(oneshot::Sender<(u64, u64)>),
-    /// And that all of it stops.
-    StopAll(oneshot::Sender<()>),
-    Joined(Link, String),
-    Said(u64, ToKeeper),
-    Left(u64),
-    Heard(u64, FromWaja),
-    Ended(u64, Option<String>),
-}
-
-type Events = UnboundedSender<Event>;
 
 /// The keeper of a home, whose socket lies in the folder that ends with `scope`. It ends at once when the
 /// home has one.
@@ -122,244 +106,6 @@ pub async fn serve(app: &App, scope: &str) -> Result<()> {
     Ok(())
 }
 
-/// The folder of the socket. When it is moved or removed nobody finds the keeper any more, and the next app
-/// starts another one at the same place.
-struct Place {
-    dir: PathBuf,
-    /// The device and the number of the folder.
-    id: (u64, u64),
-    every: Duration,
-    look: Instant,
-    /// Whether it was gone the last time.
-    gone: bool,
-}
-
-impl Place {
-    fn new(dir: PathBuf, every: Duration) -> Result<Self> {
-        let id = Self::id(&dir)?;
-        Ok(Self {
-            dir,
-            id,
-            every,
-            look: Instant::now() + every,
-            gone: false,
-        })
-    }
-
-    fn id(dir: &Path) -> Result<(u64, u64)> {
-        let folder = std::fs::symlink_metadata(dir)?;
-        Ok((folder.dev(), folder.ino()))
-    }
-
-    fn is_there(&self) -> bool {
-        Self::id(&self.dir).is_ok_and(|id| id == self.id)
-    }
-
-    /// Looks from time to time. What was moved may come back, so it is lost when it is gone twice.
-    fn is_lost(&mut self, now: Instant) -> bool {
-        if self.look > now {
-            return false;
-        }
-        self.look = now + self.every;
-        let gone = !self.is_there();
-        std::mem::replace(&mut self.gone, gone) && gone
-    }
-}
-
-// ---- those who come ----
-
-struct Door {
-    key: Key,
-    version: String,
-    proof: Duration,
-    events: Events,
-    unproven: Rc<Cell<usize>>,
-}
-
-/// Counts a connection as long as it has proved nothing.
-struct Unproven(Rc<Cell<usize>>);
-
-impl Drop for Unproven {
-    fn drop(&mut self) {
-        self.0.set(self.0.get() - 1);
-    }
-}
-
-async fn accept(listener: UnixListener, door: Rc<Door>) {
-    let mut number = 0;
-    loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            // too many files are open, as a rule; that passes
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            continue;
-        };
-        if ipc::peer(&stream).is_err() || door.unproven.get() >= UNPROVEN {
-            continue;
-        }
-        door.unproven.set(door.unproven.get() + 1);
-        let counted = Unproven(door.unproven.clone());
-        number += 1;
-        spawn_local(meet(stream, number, door.clone(), counted));
-    }
-}
-
-async fn meet(stream: UnixStream, number: u64, door: Rc<Door>, unproven: Unproven) {
-    let (from, mut to) = stream.into_split();
-    let mut lines = Lines::new(from, BEFORE_PROOF);
-    let Some((session, version)) = proved(&mut lines, &mut to, &door).await else {
-        return;
-    };
-    drop(unproven);
-    lines.allow(SIGNED);
-    let session = Rc::new(std::cell::RefCell::new(session));
-    let (out, queue) = unbounded_channel();
-    let waiting = Rc::new(Cell::new(0));
-    let (stay, mut left) = oneshot::channel();
-    let link = Link {
-        number,
-        out,
-        waiting: waiting.clone(),
-        writer: spawn_local(tell(to, queue, session.clone(), waiting)),
-        _stay: stay,
-    };
-    let _ = door.events.send(Event::Joined(link, version));
-    loop {
-        let line = tokio::select! {
-            biased;
-            _ = &mut left => return,
-            line = lines.next() => line,
-        };
-        let signed = match &line {
-            Ok(Some(Line::Whole(line))) => signed(&session, line),
-            _ => None,
-        };
-        let Some(line) = signed else { break };
-        // an app of a later version may say what cannot be read here
-        if let Ok(said) = decode_to_keeper(&line) {
-            let _ = door.events.send(Event::Said(number, said));
-        }
-    }
-    let _ = door.events.send(Event::Left(number));
-}
-
-/// What is in a line that the app signed; `None` for any other line.
-fn signed(session: &std::cell::RefCell<Session>, line: &[u8]) -> Option<String> {
-    let line = str::from_utf8(line).ok()?;
-    Some(session.borrow_mut().open(line).ok()?.to_string())
-}
-
-/// Talks with somebody until it has proved that it has the key, which gives the version of its app.
-/// `None` when it did not, or wanted something else.
-async fn proved(
-    lines: &mut Lines<unix::OwnedReadHalf>,
-    to: &mut unix::OwnedWriteHalf,
-    door: &Door,
-) -> Option<(Session, String)> {
-    let until = Instant::now() + door.proof;
-    let mut begun: Option<(Session, String)> = None;
-    loop {
-        let line = match timeout_at(until, lines.next()).await {
-            Ok(Ok(Some(Line::Whole(line)))) => line,
-            _ => return None,
-        };
-        let answer = match decode_to_keeper(str::from_utf8(&line).ok()?).ok()? {
-            ToKeeper::Status {} => {
-                let (working, waiting) = count(door).await?;
-                FromKeeper::Status {
-                    version: door.version.clone(),
-                    working,
-                    waiting,
-                }
-            }
-            ToKeeper::StopAll {} => {
-                let (stopped, done) = oneshot::channel();
-                door.events.send(Event::StopAll(stopped)).ok()?;
-                done.await.ok()?; // as long as it takes
-                say(to, &FromKeeper::Stopped {}, Instant::now() + FAREWELL).await;
-                return None;
-            }
-            ToKeeper::Hello { version, nonce } if begun.is_none() => {
-                let theirs = Hello { version, nonce };
-                if !theirs.sound() {
-                    return None;
-                }
-                let mine = Hello::new(&door.version);
-                let session = Session::new(&door.key, &theirs, &mine, Side::Keeper);
-                let mac = session.proof();
-                begun = Some((session, theirs.version));
-                FromKeeper::Hello {
-                    version: mine.version,
-                    nonce: mine.nonce,
-                    mac,
-                }
-            }
-            ToKeeper::Proof { mac } => {
-                let (session, version) = begun.take()?;
-                if session.proves(&mac) {
-                    return Some((session, version));
-                }
-                let (working, waiting) = count(door).await?;
-                let refused = FromKeeper::Refused {
-                    version: door.version.clone(),
-                    working,
-                    waiting,
-                };
-                say(to, &refused, until).await;
-                return None;
-            }
-            _ => return None,
-        };
-        say(to, &answer, until).await?;
-    }
-}
-
-async fn count(door: &Door) -> Option<(u64, u64)> {
-    let (asked, told) = oneshot::channel();
-    door.events.send(Event::Count(asked)).ok()?;
-    told.await.ok()
-}
-
-/// `None` when it was not taken by then: who proves nothing may also be one who does not listen.
-async fn say(to: &mut unix::OwnedWriteHalf, line: &FromKeeper, until: Instant) -> Option<()> {
-    let line = encode_from_keeper(line) + "\n";
-    timeout_at(until, to.write_all(line.as_bytes())).await.ok()?.ok()
-}
-
-/// Signs the lines in their order and sends them, until there are no more.
-async fn tell(
-    mut to: unix::OwnedWriteHalf,
-    mut queue: UnboundedReceiver<String>,
-    session: Rc<std::cell::RefCell<Session>>,
-    waiting: Rc<Cell<usize>>,
-) {
-    while let Some(line) = queue.recv().await {
-        let sealed = session.borrow_mut().seal(&line) + "\n";
-        if to.write_all(sealed.as_bytes()).await.is_err() {
-            break; // the reader sees it too
-        }
-        waiting.set(waiting.get() - line.len());
-    }
-}
-
-/// The app that is there. When it is dropped nothing more is read of it, and what waits for it is still
-/// sent.
-struct Link {
-    number: u64,
-    out: UnboundedSender<String>,
-    /// The bytes that wait.
-    waiting: Rc<Cell<usize>>,
-    writer: JoinHandle<()>,
-    _stay: oneshot::Sender<()>,
-}
-
-impl Link {
-    fn say(&self, line: &FromKeeper) {
-        let line = encode_from_keeper(line);
-        self.waiting.set(self.waiting.get() + line.len());
-        let _ = self.out.send(line);
-    }
-}
-
 // ---- the chats ----
 
 /// What the keeper does with a chat.
@@ -401,6 +147,7 @@ struct Chat {
     told: Option<Held>,
     /// When the round began that it does.
     round: Option<i64>,
+    meter: Meter,
 }
 
 impl Chat {
@@ -437,6 +184,17 @@ impl Chat {
     }
 }
 
+/// What there is to tell a user who has no app open: how much, never what.
+#[derive(Default)]
+struct Notes {
+    /// How many questions the user knows of.
+    known: u64,
+    /// The chats that came to the end of a turn since the last time.
+    done: BTreeSet<u64>,
+    /// When it is told.
+    at: Option<Instant>,
+}
+
 /// A message that a chat has to send, with the folder of the chat.
 struct Plan {
     round: Round,
@@ -450,6 +208,15 @@ struct Host {
     env: Vec<(String, String)>,
     version: String,
     times: Times,
+    /// Where the time of the meters begins.
+    began: Instant,
+    settings: KeeperSettings,
+    /// The program of the app.
+    shows: Option<PathBuf>,
+    notes: Notes,
+    /// Whether the computer is to stay awake, and what keeps it.
+    wakes: bool,
+    awake: Option<Child>,
     events: Events,
     link: Option<Link>,
     /// Those of links that are gone, which may still have something to send.
@@ -486,6 +253,12 @@ impl Host {
             env,
             version: boot.version,
             times: boot.times,
+            began: Instant::now(),
+            settings: boot.settings,
+            shows: boot.app,
+            notes: Notes::default(),
+            wakes: false,
+            awake: None,
             events,
             link: None,
             writers: Vec::new(),
@@ -545,6 +318,10 @@ impl Host {
         self.say(&FromKeeper::Replaced {});
         self.hang_up();
         self.link = Some(link);
+        let time = self.began.elapsed();
+        for chat in self.chats.values_mut() {
+            chat.meter.attended(time);
+        }
         self.retires = version != self.version;
         // one that is about to end says so, and the link starts the next one
         if !(self.ends || self.retires && self.chats.is_empty()) {
@@ -584,7 +361,13 @@ impl Host {
         }
         self.later.clear();
         self.retires = false; // nobody would start the next one
+        self.notes = Notes {
+            known: self.count().1,
+            ..Notes::default()
+        };
+        let time = self.began.elapsed();
         for chat in self.chats.values_mut() {
+            chat.meter.alone(time);
             chat.number = None;
             chat.look = Instant::now();
         }
@@ -622,7 +405,8 @@ impl Host {
                 });
             }
             ToKeeper::Schedules {} => self.look = Instant::now(),
-            ToKeeper::Settings(_) | ToKeeper::Hello { .. } | ToKeeper::Proof { .. } | ToKeeper::Unknown(_) => {}
+            ToKeeper::Settings(settings) => self.settings = settings,
+            ToKeeper::Hello { .. } | ToKeeper::Proof { .. } | ToKeeper::Unknown(_) => {}
         }
     }
 
@@ -707,6 +491,10 @@ impl Host {
         };
         let program = Program::start(&self.waja, &args, &self.env, cwd, hear)?;
         self.last_key = key;
+        let mut meter = Meter::default();
+        if self.link.is_none() {
+            meter.alone(self.began.elapsed());
+        }
         let chat = Chat {
             number: by_app.then_some(open.number),
             open,
@@ -720,6 +508,7 @@ impl Host {
             awaits: !by_app,
             told: None,
             round: None,
+            meter,
         };
         self.chats.insert(key, chat);
         Ok(())
@@ -749,6 +538,7 @@ impl Host {
         }
         let waited = chat.log.waiting();
         chat.log.heard(&line);
+        chat.meter.heard(&line, self.began.elapsed());
         if chat.round.is_some() && chat.log.waiting() != waited {
             self.look = Instant::now(); // there is room for another one, or less
         }
@@ -766,12 +556,20 @@ impl Host {
             FromWaja::Due { sent: false } => self.look = Instant::now() + AGAIN,
             FromWaja::Done {} | FromWaja::Error { .. } => {
                 if let (Some(at), Some(id)) = (chat.round.take(), &chat.open.chat) {
-                    self.kept.sends(id, &LastRound { at, tokens: 0 });
+                    let tokens = chat.meter.tokens();
+                    self.kept.sends(id, &LastRound { at, tokens });
                     self.look = Instant::now();
+                }
+                if self.link.is_none() && !self.ends {
+                    self.notes.done.insert(key);
                 }
             }
             FromWaja::Turn { why, .. } => {
                 chat.round = (*why == Why::Schedule).then(|| self.app.now());
+                chat.limit = None;
+                if let Some(id) = &chat.open.chat {
+                    self.kept.limits(id, None); // also one of an earlier keeper
+                }
                 chat.runs = false; // nobody knows what it starts
                 chat.look = Instant::now();
                 if let Doing::Stops { over, .. } | Doing::Kills { over, .. } = chat.doing {
@@ -997,6 +795,9 @@ impl Host {
         if begins && self.look <= now {
             self.rounds(now);
         }
+        self.measure();
+        self.tell_user(now);
+        self.stay_awake();
         let leaves = self.link.is_none() || self.retires;
         for chat in self.chats.values_mut() {
             let awaits = chat.awaits && begins;
@@ -1022,6 +823,60 @@ impl Host {
         }
     }
 
+    /// Stops the turns that have come to a ceiling.
+    fn measure(&mut self) {
+        let time = self.began.elapsed();
+        for chat in self
+            .chats
+            .values_mut()
+            .filter(|chat| chat.there() && chat.limit.is_none())
+        {
+            let Some(why) = chat.meter.reached(&self.settings, time) else {
+                continue;
+            };
+            Self::command(chat, &mut self.last_command, "stop");
+            chat.limit = Some(why);
+            if let Some(id) = &chat.open.chat {
+                self.kept.limits(id, Some((self.app.now(), why)));
+            }
+        }
+    }
+
+    /// Has the app say how much waits and how much is done, when that is news and no app is there.
+    fn tell_user(&mut self, now: Instant) {
+        if self.link.is_some() || self.ends {
+            return;
+        }
+        let waiting = self.count().1;
+        let notes = &mut self.notes;
+        notes.known = notes.known.min(waiting);
+        if waiting == notes.known && notes.done.is_empty() {
+            notes.at = None; // it was answered, or there is nothing
+            return;
+        }
+        if *notes.at.get_or_insert(now + self.times.notes) > now {
+            return;
+        }
+        let done = std::mem::take(&mut notes.done).len() as u64;
+        (notes.known, notes.at) = (waiting, None);
+        if let Some(app) = &self.shows {
+            let env = self.env.iter().filter(|(name, _)| FOR_APP.contains(&name.as_str()));
+            let env: Vec<_> = env.cloned().collect();
+            let _ = child::notify(app, &env, waiting, done); // the work goes on without it
+        }
+    }
+
+    /// Who waits for the user does not work.
+    fn stay_awake(&mut self) {
+        let mut chats = self.chats.values();
+        let works = chats.any(|chat| chat.log.goes_on() && chat.log.waiting() == 0);
+        let wakes = self.settings.awake && works;
+        if wakes != self.wakes {
+            self.wakes = wakes;
+            self.awake = wakes.then(child::awake).flatten();
+        }
+    }
+
     /// When there is something to be done without anything happening.
     fn next(&self) -> Instant {
         let begins = !self.ends && !self.retires;
@@ -1034,8 +889,13 @@ impl Host {
         });
         let idle = self.idle.map(|since| since + self.times.idle);
         let far = Instant::now() + Duration::from_secs(24 * 60 * 60);
+        let time = self.began.elapsed();
+        let limits = self.chats.values().filter(|chat| chat.limit.is_none());
+        let limits = limits.filter_map(|chat| chat.meter.left(&self.settings, time));
+        let limits = limits.filter_map(|left| Instant::now().checked_add(left));
         let look = begins.then_some(self.look);
-        chats.chain(idle).chain(look).min().unwrap_or(far)
+        let all = chats.chain(idle).chain(look).chain(limits).chain(self.notes.at);
+        all.min().unwrap_or(far)
     }
 
     fn over(&self, now: Instant) -> bool {

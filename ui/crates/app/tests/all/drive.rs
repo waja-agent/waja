@@ -315,6 +315,7 @@ pub fn kept(id: &str, lines: &[&str]) -> String {
         _ => panic!("user or said, not {line}"),
     };
     encode_query(&Query::Chat(Transcript {
+        limit: None,
         id: id.into(),
         title: format!("The {id}"),
         cwd: FOLDER.into(),

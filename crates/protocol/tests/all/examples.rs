@@ -1,6 +1,7 @@
 use crate::schema::{check, load, protocol_dir};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use waja_protocol::keeper::Ceiling;
 use waja_protocol::*;
 
 #[test]
@@ -390,6 +391,26 @@ fn a_kept_chat_tells_the_team_that_worked_in_a_turn() {
     }
 }
 
+/// One that this version does not know hides no chat.
+#[test]
+fn a_chat_tells_what_stopped_its_last_turn() {
+    let line = |limit: &str| format!(r#"{{"chat":{{"id":"a","title":"t","cwd":"/","items":[]{limit}}}}}"#);
+    let limit = |line: &str| match decode_query(line) {
+        Ok(Query::Chat(chat)) => chat.limit,
+        other => panic!("{other:?}"),
+    };
+    for (told, read) in [
+        ("", None),
+        (r#","limit":"time""#, Some(Ceiling::Time)),
+        (r#","limit":"tokens""#, Some(Ceiling::Tokens)),
+    ] {
+        let line = line(told);
+        assert_eq!(limit(&line), read);
+        assert_eq!(encode_query(&decode_query(&line).unwrap()), line);
+    }
+    assert_eq!(limit(&line(r#","limit":"moon""#)), None);
+}
+
 #[test]
 fn an_answer_is_read_into_its_types() {
     let chat = r#"{"chat":{"id":"a1","title":"t","cwd":"/w","items":[
@@ -423,6 +444,7 @@ fn an_answer_is_read_into_its_types() {
                 },
             ],
             undone: Default::default(),
+            limit: None,
             context: vec![],
         }))
     );

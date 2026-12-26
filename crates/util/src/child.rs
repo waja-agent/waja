@@ -188,6 +188,38 @@ fn start_service(program: &Path, home: &Path, cwd: &Path, args: &[&str]) -> Resu
     Ok(())
 }
 
+/// Keeps a computer on mains power from sleeping as long as the answer is held, and no longer than this
+/// process lives. `None` where the system has no program for it.
+pub fn awake() -> Option<Child> {
+    Command::new("/usr/bin/caffeinate")
+        .args(["-s", "-w", &std::process::id().to_string()])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()
+}
+
+/// Has the app tell the user how much waits and how much is done. It ends by itself.
+pub fn notify(program: &Path, env: &[(String, String)], waiting: u64, done: u64) -> Result<()> {
+    let mut child = Command::new(program)
+        .arg("--notify")
+        .args([format!("waiting={waiting}"), format!("done={done}")])
+        .env_clear()
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    tokio::task::spawn_local(async move {
+        let _ = child.wait().await;
+    });
+    Ok(())
+}
+
 /// The request is delivered over an inherited pipe, never argv or a file.
 /// Closing the CLI does not signal the worker. Its lifetime is bounded by
 /// its job receipt, and an explicit cancellation removes that receipt.

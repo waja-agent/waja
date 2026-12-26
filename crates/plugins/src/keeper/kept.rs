@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use waja_protocol::keeper::Ceiling;
 use waja_protocol::{LastRound, Missed, PermissionMode, Permissions};
 use waja_util::fs::write_atomic;
 
@@ -70,6 +71,10 @@ impl Kept {
         })
     }
 
+    pub fn limit(&self, chat: &str) -> Option<Ceiling> {
+        Ceiling::of(self.chat(chat)["limit"]["why"].as_str()?)
+    }
+
     /// The app has opened a chat with these rights.
     pub fn uses(&mut self, chat: &str, every: bool, permissions: &Permissions) {
         self.change(chat, |chat| {
@@ -90,6 +95,17 @@ impl Kept {
         self.change(chat, |chat| {
             chat.shift_remove("missed");
             chat.insert("last".into(), json!({"at": last.at, "tokens": last.tokens}));
+        });
+    }
+
+    /// What stopped the last turn of a chat, and when; `None` once another one begins.
+    pub fn limits(&mut self, chat: &str, limit: Option<(i64, Ceiling)>) {
+        if limit.is_none() && self.limit(chat).is_none() {
+            return;
+        }
+        self.change(chat, |chat| match limit {
+            Some((at, why)) => _ = chat.insert("limit".into(), json!({"at": at, "why": why.name()})),
+            None => _ = chat.shift_remove("limit"),
         });
     }
 

@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use waja_ai_replay::{chat_text, chat_tool_calls};
 use waja_plugins::keeper::wire::{self, Hello, Key, Session, Side};
 use waja_protocol::keeper::{
-    FromKeeper, Held, OpenChat, ToKeeper, decode_from_keeper, decode_to_keeper, encode_from_keeper, encode_to_keeper,
+    Ceiling, FromKeeper, Held, KeeperSettings, OpenChat, ToKeeper, decode_from_keeper, decode_to_keeper,
+    encode_from_keeper, encode_to_keeper,
 };
 use waja_protocol::{FromWaja, PermissionMode, Permissions, Query, ToWaja, decode_query};
 
@@ -1563,4 +1564,231 @@ fn a_chat_that_a_terminal_has_is_left_alone() {
     let item = home.schedule("a1");
     assert_eq!(item.missed.unwrap().why, "terminal");
     assert!(item.next > seconds(60) && home.said("a1").is_empty());
+}
+
+// ---- when nobody watches ----
+
+/// The same answer, which tells what the request took of the model.
+fn costs(body: &str, input: u64, output: u64) -> String {
+    let usage = json!({"prompt_tokens": input, "completion_tokens": output, "total_tokens": input + output});
+    let last = json!({"choices": [], "usage": usage});
+    assert!(body.contains("data: [DONE]"));
+    body.replace("data: [DONE]", &format!("data: {last}\n\ndata: [DONE]"))
+}
+
+/// With these settings, and with times that are over soon.
+fn soon(settings: Value) -> Value {
+    json!({"settings": settings, "test": {"idle": SOON, "notes": 50}})
+}
+
+impl Home {
+    fn limit(&self, chat: &str) -> Option<Ceiling> {
+        match self.query(&format!("chat {chat}")) {
+            Query::Chat(chat) => chat.limit,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A program in the place of Waja.app, which writes down how it was called.
+    fn app(&self) -> PathBuf {
+        let app = self.machine.root().join("App");
+        std::fs::write(&app, "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/called\"\n").unwrap();
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o700)).unwrap();
+        app
+    }
+
+    fn called(&self) -> String {
+        std::fs::read_to_string(self.machine.root().join("called")).unwrap_or_default()
+    }
+
+    fn is_open(&self) -> bool {
+        self.chats().iter().any(|chat| chat.open)
+    }
+}
+
+#[test]
+fn a_turn_at_its_ceiling_stops_and_can_go_on() {
+    let (mut first, go) = in_two("one ", "");
+    let step = json!({"command": "echo made > made; sleep 300"}).to_string();
+    let step = chat_tool_calls(&[("c1", "terminal", &step)]).body;
+    first.tail = first.tail.map(|(wait, _)| (wait, costs(&step, 700, 400)));
+    let home = Home::new(vec![first, at_once(costs(&chat_text("again").body, 5000, 5000))]);
+    let mut link = Link::with(&home, KEY, soon(json!({"tokens": 1000, "awake": false})));
+    link.welcome();
+    let unasked = Permissions {
+        allow_all_commands: true,
+        ..everything()
+    };
+    link.open(&home, 1, unasked.clone());
+    link.message(1, 1, "go");
+    link.hear(1, is_delta);
+    link.leave();
+    let id = home.chats()[0].id.clone();
+    assert_eq!(home.limit(&id), None);
+    go.send(()).unwrap();
+    home.until("it is stopped", |home| home.limit(&id) == Some(Ceiling::Tokens));
+    home.until("its chat is closed", |home| !home.is_open());
+
+    let mut link = Link::with(&home, KEY, soon(json!({"tokens": 1000, "awake": false})));
+    link.welcome();
+    link.say(&ToKeeper::Open(OpenChat {
+        number: 2,
+        chat: Some(id.clone()),
+        agent: None,
+        cwd: home.machine.root().display().to_string(),
+        every: false,
+        permissions: unasked,
+    }));
+    link.hear(2, is_session);
+    link.chat(2, json!({"continue": {}}));
+    // there is an app now, so it may take what it needs
+    link.hear(2, is_done);
+    assert_eq!(home.limit(&id), None);
+    link.leave();
+}
+
+/// As at the end of a day: the turn does not go on by itself, and what was said is there.
+#[test]
+fn a_signal_to_end_closes_the_chats_as_usual() {
+    let (reply, _go) = in_two("one ", "two");
+    let home = Home::new(vec![runs("echo made > made"), reply]);
+    let mut link = Link::start(&home);
+    link.welcome();
+    link.open(&home, 1, asks());
+    link.message(1, 1, "first");
+    link.hear(1, is_ask);
+    link.open(&home, 2, asks());
+    link.message(2, 1, "second");
+    link.hear(2, is_delta);
+    link.leave();
+    kill(home.pid().parse().unwrap(), "-TERM");
+    within(Duration::from_secs(4), "the keeper ends", || home.is_gone());
+    assert!(!home.is_open());
+    let mut said: Vec<Vec<String>> = home.chats().iter().map(|chat| home.said(&chat.id)).collect();
+    said.sort();
+    assert_eq!(
+        (said[0][0].as_str(), said[1][0].as_str()),
+        ("user: first", "user: second")
+    );
+    let mut link = Link::start(&home);
+    assert_eq!(link.welcome(), []);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!home.is_open() && !home.machine.root().join("made").exists());
+}
+
+#[test]
+fn the_app_is_told_a_count_and_no_words() {
+    let (reply, go) = in_two("one ", "two");
+    let home = Home::new(vec![runs("echo made > made"), reply, runs("echo made > made")]);
+    let mut more = soon(json!({"awake": false}));
+    more["app"] = home.app().display().to_string().into();
+    let mut link = Link::with(&home, KEY, more.clone());
+    link.welcome();
+    link.open(&home, 1, asks());
+    link.message(1, 1, "secret words");
+    link.hear(1, is_ask);
+    link.leave();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(home.called(), "", "the user saw this question before leaving");
+    let mut link = Link::start(&home);
+    let held = link.welcome();
+    link.attach(1, &held[0]);
+    let (_, said) = link.caught(1);
+    link.chat(1, json!({"answer": {"id": asked(&said), "allow": "no"}}));
+    link.hear(1, is_delta);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(home.called(), "", "the app is there");
+    link.leave();
+    go.send(()).unwrap();
+    home.until("it is told", |home| !home.called().is_empty());
+    assert_eq!(home.called(), "--notify waiting=0 done=1\n");
+    let first = home.called();
+    // a question that comes while nobody is there
+    sends(&home, "later", "at 09:00", "secret", 0);
+    let mut link = Link::with(&home, KEY, more);
+    link.welcome();
+    link.say(&ToKeeper::Schedules {});
+    link.leave();
+    home.until("it asks", |home| home.called() != first);
+    assert_eq!(home.called(), first + "--notify waiting=1 done=0\n");
+}
+
+#[test]
+fn chats_go_on_when_the_program_of_the_app_is_gone() {
+    let (reply, go) = in_two("one ", "two");
+    let home = Home::new(vec![reply]);
+    let mut more = soon(json!({"awake": false}));
+    more["app"] = "/not/there/Waja".into();
+    let mut link = Link::with(&home, KEY, more);
+    link.welcome();
+    link.open(&home, 1, asks());
+    link.message(1, 1, "go");
+    link.hear(1, is_delta);
+    link.leave();
+    go.send(()).unwrap();
+    home.until("the keeper ends by itself", Home::is_gone);
+    let id = home.chats()[0].id.clone();
+    assert_eq!(home.said(&id).len(), 2);
+}
+
+/// Where the system has a program for it.
+#[test]
+fn the_computer_stays_awake_only_while_there_is_work() {
+    if !std::path::Path::new("/usr/bin/caffeinate").exists() {
+        return;
+    }
+    let (reply, go) = in_two("one ", "two");
+    let home = Home::new(vec![reply, runs("echo made > made")]);
+    let mut link = Link::with(&home, KEY, soon(json!({"awake": true})));
+    link.welcome();
+    let keeper = home.pid();
+    let awake = || {
+        let found = std::process::Command::new("/usr/bin/pgrep")
+            .args(["-P", &keeper, "-x", "caffeinate"])
+            .output();
+        found.unwrap().status.success()
+    };
+    assert!(!awake());
+    link.open(&home, 1, asks());
+    link.message(1, 1, "go");
+    link.hear(1, is_delta);
+    within(LIMIT, "it is awake", awake);
+    link.say(&ToKeeper::Settings(KeeperSettings {
+        awake: false,
+        ..KeeperSettings::default()
+    }));
+    within(LIMIT, "it was switched off", || !awake());
+    link.say(&ToKeeper::Settings(KeeperSettings::default()));
+    within(LIMIT, "it is awake again", awake);
+    go.send(()).unwrap();
+    link.hear(1, is_done);
+    within(LIMIT, "it may sleep", || !awake());
+    link.message(1, 2, "ask me");
+    link.hear(1, is_ask);
+    within(LIMIT, "who waits for the user does not work", || !awake());
+}
+
+/// A line to a chat and its answer, there and back through the link and the keeper.
+#[test]
+fn a_message_passes_within_ten_milliseconds() {
+    let home = Home::new(vec![]);
+    let mut link = Link::start(&home);
+    link.welcome();
+    link.open(&home, 1, asks());
+    link.hear(1, is_session);
+    let mut took: Vec<Duration> = (1..=200)
+        .map(|id| {
+            let begun = Instant::now();
+            link.chat(1, json!({"turn_access": {"id": id, "generation": 9, "enabled": true}}));
+            link.hear(1, |line| matches!(line, FromWaja::Reply { id: of, .. } if *of == id));
+            begun.elapsed()
+        })
+        .collect();
+    took.sort();
+    assert!(
+        took[100] < Duration::from_millis(10),
+        "{:?}, at most {:?}",
+        took[100],
+        took[199]
+    );
 }

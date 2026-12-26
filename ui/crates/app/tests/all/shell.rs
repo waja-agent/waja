@@ -898,6 +898,7 @@ fn work_that_was_broken_off_can_be_gone_on_with_after_a_start() {
         d.started(vec![item("a1", "One", FOLDER, false)]);
         let (slot, asked) = d.pick("a1");
         let told = encode_query(&Query::Chat(Transcript {
+            limit: None,
             id: "a1".into(),
             title: "One".into(),
             cwd: FOLDER.into(),

@@ -4,6 +4,7 @@
 //!
 //! A reader skips fields and kinds it does not know, as for the messages of the protocol.
 
+use crate::keeper::Ceiling;
 use serde_json::{Map, Value};
 
 use crate::{
@@ -95,6 +96,8 @@ pub struct Transcript {
     pub undone: std::collections::BTreeMap<String, String>,
     /// What the last request held, the largest first. It is empty when there was none.
     pub context: Vec<Share>,
+    /// What stopped its last turn, when it came to a ceiling while no app was there.
+    pub limit: Option<Ceiling>,
 }
 
 /// One piece of a transcript; on the wire an object with one key.
@@ -432,6 +435,7 @@ fn transcript(o: &Object) -> Result<Transcript, String> {
             None => Default::default(),
         },
         context: o.get("context").map(Share::list).unwrap_or_default(),
+        limit: o.get("limit").and_then(Value::as_str).and_then(Ceiling::of),
     })
 }
 
@@ -638,6 +642,9 @@ pub fn encode_query(answer: &Query) -> String {
             }
             if !t.context.is_empty() {
                 chat["context"] = t.context.iter().map(Share::value).collect();
+            }
+            if let Some(limit) = t.limit {
+                chat["limit"] = limit.name().into();
             }
             ("chat", chat)
         }

@@ -2,10 +2,12 @@
 //! the key and what the programs of the chats get as their environment, so it is in no argument, no
 //! variable, no file and no error.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use waja_core::{App, ui};
+use waja_protocol::keeper::{KeeperSettings, ToKeeper, decode_to_keeper};
 use waja_util::{Error, Result};
 
 use super::wire::Key;
@@ -14,6 +16,9 @@ pub struct Boot {
     pub key: Key,
     /// All that the programs of the chats get.
     pub env: Vec<(String, String)>,
+    /// The program of the app, which shows what there is to tell.
+    pub app: Option<PathBuf>,
+    pub settings: KeeperSettings,
     /// Whether the link ends as soon as the keeper is there.
     pub only_start: bool,
     pub times: Times,
@@ -30,6 +35,8 @@ pub struct Times {
     pub idle: Duration,
     /// Until a connection has to be proved.
     pub proof: Duration,
+    /// How long what there is to tell is collected.
+    pub notes: Duration,
 }
 
 impl Default for Times {
@@ -37,6 +44,7 @@ impl Default for Times {
         Self {
             idle: Duration::from_secs(60),
             proof: Duration::from_secs(5),
+            notes: Duration::from_secs(10),
         }
     }
 }
@@ -68,10 +76,16 @@ impl Boot {
         Some(Self {
             key: Key::from_hex(value["key"].as_str()?)?,
             env: env.collect::<Option<_>>()?,
+            app: value["app"].as_str().map(PathBuf::from),
+            settings: match decode_to_keeper(&json!({"settings": value["settings"]}).to_string()) {
+                Ok(ToKeeper::Settings(settings)) => settings,
+                _ => KeeperSettings::default(),
+            },
             only_start: value["only_start"].as_bool().unwrap_or_default(),
             times: Times {
                 idle: time("idle", usual.idle),
                 proof: time("proof", usual.proof),
+                notes: time("notes", usual.notes),
             },
             version: match test["version"].as_str() {
                 Some(other) if cfg!(debug_assertions) => other.into(),

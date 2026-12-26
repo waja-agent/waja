@@ -459,7 +459,8 @@
             "cwd": { "type": "string" },
             "items": { "type": "array", "items": { "$ref": "#/$defs/item" } },
             "context": { "type": "array", "description": "What the last request held, by category, the largest first. It is missing when there was none.", "items": { "$ref": "#/$defs/share" } },
-            "undone": { "type": "object", "description": "By turn: the turns whose changes of files were taken back, each with the id for revert <id>, which does them again. It is missing when there is none." } } } } },
+            "undone": { "type": "object", "description": "By turn: the turns whose changes of files were taken back, each with the id for revert <id>, which does them again. It is missing when there is none." },
+            "limit": { "$ref": "#/$defs/ceiling" } } } } },
         { "required": ["models"], "properties": { "windows":{"type":"object","description":"Advertised positive context capacities by model ID."}, "models": {
           "type": "array", "items": { "type": "string" } } } },
         { "required": ["providers"], "properties": { "providers": {

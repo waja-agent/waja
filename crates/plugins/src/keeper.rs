@@ -3,11 +3,13 @@
 
 mod boot;
 pub mod clock;
+mod door;
 pub mod host;
 pub mod kept;
 mod lines;
 pub mod link;
 pub mod log;
+pub mod meter;
 mod program;
 pub mod wire;
 

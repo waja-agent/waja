@@ -4361,6 +4361,7 @@ fn a_thought_tells_how_long_it_took() {
         worked_ms: None,
     };
     let chat = encode_query(&Query::Chat(Transcript {
+        limit: None,
         id: "a1".into(),
         title: "One".into(),
         cwd: FOLDER.into(),

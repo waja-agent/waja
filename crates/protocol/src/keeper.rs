@@ -204,13 +204,17 @@ impl Ceiling {
         }
     }
 
+    /// The one with this name.
+    pub fn of(name: &str) -> Option<Self> {
+        [Self::Time, Self::Tokens].into_iter().find(|one| one.name() == name)
+    }
+
     fn read(kind: &str, o: &Object, name: &str) -> Result<Option<Self>, String> {
-        Ok(match some_text(kind, o, name)?.as_deref() {
-            None => None,
-            Some("time") => Some(Self::Time),
-            Some("tokens") => Some(Self::Tokens),
-            Some(_) => return Err(format!("{kind}: field {name} must be time or tokens")),
-        })
+        let Some(name_of_it) = some_text(kind, o, name)? else {
+            return Ok(None);
+        };
+        let one = Self::of(&name_of_it).ok_or_else(|| format!("{kind}: field {name} must be time or tokens"))?;
+        Ok(Some(one))
     }
 }
 

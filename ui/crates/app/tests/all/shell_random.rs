@@ -302,6 +302,7 @@ impl World {
                         let items = self.saved.get(id).ok_or(format!("No chat with the id '{id}'"))?;
                         let item = |text: &String| protocol::Item::User { text: text.clone() };
                         Query::Chat(Transcript {
+                            limit: None,
                             id: id.into(),
                             title: format!("The {id}"),
                             cwd: FOLDER.into(),

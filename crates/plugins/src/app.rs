@@ -19,6 +19,7 @@ use waja_protocol::{ChatItem, FolderItem, Item, KeyState, ProviderItem, Query, S
 use waja_util::{Error, Result};
 
 use crate::front;
+use crate::keeper::kept::Kept;
 use crate::swarm::{self, kept::Teams};
 use crate::turns::thoughts;
 
@@ -270,6 +271,7 @@ fn transcript(app: &App, id: &str, until: usize) -> Result<Transcript> {
         id: id.to_string(),
         title: title(&meta, &last),
         cwd: text(&meta, "cwd"),
+        limit: Kept::read(app.home()).limit(id),
         items: items(app, &file, &all, meta.get("work_times"), until)?,
         undone: tools::undone(app, id),
         context: request.map_or_else(Vec::new, |request| sent::shares(&request.sent(app.home()).parts())),
