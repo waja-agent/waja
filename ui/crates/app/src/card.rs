@@ -428,12 +428,22 @@ fn texts(lang: Language, ask: &protocol::Ask) -> Vec<(Option<String>, String)> {
 fn app(ask: &protocol::Ask) -> Option<(&str, &str)> {
     let text = |name: &str| ask.args.get(name).and_then(|value| value.as_str());
     let server = text("server").filter(|_| matches!(ask.tool.as_str(), "mcp" | "websearch"))?;
-    Some((server, text("name").or(text("method"))?))
+    Some((server, request(ask).or(text("name"))?))
+}
+
+/// What is wanted of an app when it is not one of its tools.
+fn request(ask: &protocol::Ask) -> Option<&str> {
+    let method = ask.args.get("method")?.as_str()?;
+    (method != "tools/call").then_some(method)
 }
 
 /// What the tool of an app would get, a line for each. `None` when it gets nothing.
 fn given_to(ask: &protocol::Ask) -> Option<String> {
-    let own = |name: &str| !matches!(name, "server" | "method" | "name" | "arguments");
+    let own = |name: &str| match name {
+        "server" | "method" | "arguments" => false,
+        "name" => request(ask).is_some(), // else it stands in the question
+        _ => true,
+    };
     let inner = ask.args.get("arguments").and_then(|given| given.as_object());
     let all = ask.args.iter().filter(|(name, _)| own(name));
     let lines: Vec<String> = all

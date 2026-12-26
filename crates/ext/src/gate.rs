@@ -866,7 +866,9 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
 const UNATTENDED: &str = "This step requires permission or is restricted. Nothing ran. This job runs without prompts. Do not retry this step or run extra checks just to prove it never ran. Finish independent work and report the limitation.";
 
 /// What the user has set for a tool of an app decides about it. Full access does not loosen that, no model
-/// judges it, and no answer holds for a second call.
+/// judges it, and no answer holds for a second call. A command in the terminal can change what is set, or
+/// speak to the server by itself: it is asked for like any other, and Full access for everything lets it
+/// through.
 async fn app_tool(
     app: &App,
     call: &mut Call<'_, (String, Settings), ToolResult>,
@@ -894,7 +896,10 @@ async fn app_tool(
         Level::Allow => return Ok(()),
         Level::Ask => Reason::App,
     };
-    let mut args = call.args.1.clone();
+    let mut args = match call.args.0.as_str() {
+        "mcp" => tools::integrations::sent(&call.args.1),
+        _ => call.args.1.clone(),
+    };
     args.insert("server".into(), wanted.server.as_str().into());
     if let Some(tool) = &wanted.tool {
         args.insert("name".into(), tool.as_str().into());

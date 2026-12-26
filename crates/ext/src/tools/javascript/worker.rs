@@ -81,10 +81,14 @@ pub(in crate::tools) async fn dispatch(app: &App, name: &str, args: &Settings) -
     if answer[0] != true {
         return Err(err(answer[1].as_str().unwrap_or("External operation failed")));
     }
-    let text = if name == "terminal" {
-        answer[1].as_str().unwrap_or_default().to_owned()
-    } else {
-        answer[1].to_string()
+    let mut said = answer[1].clone();
+    let text = match name {
+        "terminal" => said.as_str().unwrap_or_default().to_owned(),
+        "mcp" => {
+            integrations::told(app, args, &mut said)?;
+            said.to_string()
+        }
+        _ => said.to_string(),
     };
     Ok(Some(ToolResult::text(text)))
 }

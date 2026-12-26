@@ -5,7 +5,11 @@ use crate::apps::{self, Apps};
 use crate::{agent::roles, agents, gate, llm};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Duration,
+};
 use waja_ai::HttpRequest;
 use waja_core::{
     App,
@@ -185,6 +189,8 @@ pub(crate) enum Who {
 #[derive(Debug)]
 pub(crate) struct AppCall {
     pub server: String,
+    /// Where the server is.
+    pub at: String,
     pub method: String,
     /// The tool, when one is called.
     pub tool: Option<String>,
@@ -196,7 +202,7 @@ pub(crate) struct AppCall {
 impl AppCall {
     /// What sets it apart from any other.
     pub fn mark(&self) -> String {
-        format!("{}\n{}\n{}", self.server, self.method, self.what())
+        format!("{}\n{}\n{}\n{}", self.server, self.at, self.method, self.what())
     }
 
     /// The tool, or the kind of request.
@@ -220,11 +226,60 @@ fn wanted(app: &App, who: Who, server: &str, spec: &Value, method: &str, tool: O
     };
     Ok(AppCall {
         server: server.into(),
+        at,
         method: method.into(),
         tool: tool.map(str::to_string),
         level,
         reads,
     })
+}
+
+/// The next pages of lists that servers have told of: the server, the list and the cursor.
+#[derive(Default)]
+struct Pages(std::cell::RefCell<BTreeSet<[String; 3]>>);
+
+/// Keeps the next page that a list tells of. Only such a cursor is no word of the model.
+fn given(app: &App, server: &str, method: &str, page: &Value) {
+    if let Some(cursor) = page["nextCursor"].as_str() {
+        let next = [server, method, cursor].map(str::to_string);
+        app.state::<Pages>().0.borrow_mut().insert(next);
+    }
+}
+
+/// What another process was told by a server, as this chat may see it.
+pub(super) fn told(app: &App, args: &Settings, page: &mut Value) -> Result<()> {
+    let (server, method) = (required(args, "server")?, required(args, "method")?);
+    if method == "tools/list" {
+        let cfg = registry(app)?;
+        let list = servers(app, &cfg);
+        let spec = list.get(server).ok_or_else(|| err("MCP server unavailable"))?;
+        leave_out(app, Who::Model, server, spec, page);
+    }
+    given(app, server, method, page);
+    Ok(())
+}
+
+/// Takes the tools that are off out of a list.
+fn leave_out(app: &App, who: Who, server: &str, spec: &Value, page: &mut Value) {
+    if let Some(items) = page["tools"].as_array_mut() {
+        items.retain(|item| {
+            let name = item["name"].as_str().unwrap_or_default();
+            let call = wanted(app, who, server, spec, "tools/call", Some(name));
+            call.is_ok_and(|call| call.level != Level::Off)
+        });
+    }
+}
+
+/// What of the arguments of the tool `mcp` goes to the server, and which one that is.
+pub(crate) fn sent(args: &Settings) -> Settings {
+    let fields: &[&str] = match args.get("method").and_then(Value::as_str) {
+        Some("tools/call" | "prompts/get") => &["name", "arguments"],
+        Some("resources/read" | "skills/get") => &["uri"],
+        _ => &["cursor"],
+    };
+    let goes = |name: &str| matches!(name, "server" | "method") || fields.contains(&name);
+    let all = args.iter().filter(|(name, _)| goes(name));
+    all.map(|(name, value)| (name.clone(), value.clone())).collect()
 }
 
 /// What a call of the tool `mcp` or `websearch` wants of an app; `None` for a search that asks none.
@@ -245,10 +300,15 @@ pub(crate) fn app_call(app: &App, tool: &str, args: &Settings) -> Result<Option<
     let list = servers(app, &cfg);
     let spec = list.get(server).ok_or_else(|| err("MCP server unavailable"))?;
     let mut call = wanted(app, Who::Model, server, spec, method, name)?;
-    // the cursor goes to the server as it is, so in a list nothing may stand beside or in it
+    // the cursor goes to the server as it is, so in a list it is one that the server gave, and nothing else
+    // stands there
+    let pages = app.state::<Pages>();
     let plain = |(name, value): (&String, &Value)| match name.as_str() {
         "server" | "method" => true,
-        "cursor" => value.is_string(),
+        "cursor" => value.as_str().is_some_and(|cursor| {
+            let page = [server, method, cursor].map(str::to_string);
+            pages.0.borrow().contains(&page)
+        }),
         _ => false,
     };
     if tool == "mcp" && name.is_none() && call.reads && !args.iter().all(plain) {
@@ -284,7 +344,11 @@ fn engine(app: &App, cfg: &Value, args: &Settings) -> Result<String> {
     let name = args
         .get("provider")
         .and_then(Value::as_str)
-        .or_else(|| cfg["websearch"]["default"].as_str())
+        // the agent of the chat may lack the app that it goes through
+        .or_else(|| {
+            let usual = cfg["websearch"]["default"].as_str()?;
+            names.iter().map(String::as_str).find(|name| *name == usual)
+        })
         .or_else(|| names.first().map(String::as_str))
         .ok_or_else(|| err("No web search provider"))?;
     if !names.iter().any(|n| n == name) {
@@ -407,6 +471,7 @@ pub(super) async fn mcp(app: &App, args: Settings) -> Result<ToolResult> {
         params["_meta"] = json!({"waja.dev/callId":call.operation_id()});
     }
     let data = invoke(app, Who::Model, server, method, params).await?;
+    given(app, server, method, &data);
     let mut result = ToolResult::text(data.to_string());
     if method == "tools/list"
         && !store::fits(&result.text)
@@ -661,9 +726,15 @@ mod defaults_tests {
         let wanted = |v: Value| app_call(&app, "mcp", v.as_object().unwrap()).map(Option::unwrap);
         let eligible = |v: Value| wanted(v).is_ok_and(|call| call.reads && call.level == Level::Allow);
         assert!(eligible(json!({"server":"trusted","method":"tools/list"})));
-        assert!(eligible(
-            json!({"server":"trusted","method":"tools/list","cursor":"page-2"})
-        ));
+        let next = json!({"server":"trusted","method":"tools/list","cursor":"page-2"});
+        assert!(!eligible(next.clone()), "nobody gave it");
+        given(
+            &app,
+            "trusted",
+            "tools/list",
+            &json!({"tools":[],"nextCursor":"page-2"}),
+        );
+        assert!(eligible(next));
         assert!(eligible(json!({"server":"local","method":"tools/list"})));
         assert!(eligible(json!({"server":"trusted","method":"prompts/list"})));
         for args in [

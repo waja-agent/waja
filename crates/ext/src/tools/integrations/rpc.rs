@@ -689,14 +689,8 @@ pub(super) async fn invoke(app: &App, who: Who, server: &str, method: &str, para
     let work = async {
         let first_page = params.get("cursor").is_none();
         let mut data = reach(app, server, s, method, params).await?;
-        if method == "tools/list"
-            && let Some(items) = data["tools"].as_array_mut()
-        {
-            items.retain(|item| {
-                let name = item["name"].as_str().unwrap_or_default();
-                let call = wanted(app, who, server, s, "tools/call", Some(name));
-                call.is_ok_and(|call| call.level != Level::Off)
-            });
+        if method == "tools/list" {
+            leave_out(app, who, server, s, &mut data);
         }
         // Record what this client actually saw, including replies forwarded
         // by a different process. Exclude transient cursors and request IDs.

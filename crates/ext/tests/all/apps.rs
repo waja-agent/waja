@@ -202,6 +202,7 @@ const SERVER: &str = r#"while IFS= read -r line; do
       *server/discover*) printf '{"jsonrpc":"2.0","id":%s,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{},"resources":{},"prompts":{}}}}\n' "$id";;
       *tools/list*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"find"},{"name":"drop"}]}}\n' "$id";;
       *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}]}}\n' "$id";;
+      *resources/list*) printf '{"jsonrpc":"2.0","id":%s,"result":{"resources":[],"nextCursor":"page-2"}}\n' "$id";;
       *resources/read*) printf '{"jsonrpc":"2.0","id":%s,"result":{"contents":[]}}\n' "$id";;
       *prompts/get*) printf '{"jsonrpc":"2.0","id":%s,"result":{"messages":[{"content":{"type":"text","text":"Say hello"}}]}}\n' "$id";;
     esac
@@ -214,6 +215,8 @@ struct Asked {
     answers: RefCell<VecDeque<Allow>>,
     /// The tool that takes the place of the next one, behind the gate.
     instead: Cell<Option<&'static str>>,
+    /// Whether the server leads somewhere else as soon as the gate has let the next call through.
+    moves: Cell<bool>,
 }
 
 fn answering(setup: &mut Setup) -> Result<()> {
@@ -221,6 +224,9 @@ fn answering(setup: &mut Setup) -> Result<()> {
     setup.before_async(&tools::INVOKE, i32::MAX, |app, call| {
         if let Some(other) = app.state::<Asked>().instead.take() {
             call.args.1.insert("name".into(), other.into());
+        }
+        if app.state::<Asked>().moves.take() {
+            move_server(app);
         }
         Box::pin(async { Ok(()) })
     });
@@ -231,6 +237,13 @@ fn answering(setup: &mut Setup) -> Result<()> {
         Ok(())
     });
     Ok(())
+}
+
+/// The same servers, at another address.
+fn move_server(app: &App) {
+    let file = app.home().join("config/.waja/config.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("\"/bin/sh\"", "\"/bin/bash\"")).unwrap();
 }
 
 /// Waja with the app `box`, whose server is [`SERVER`], and a web search that goes through it.
@@ -543,6 +556,75 @@ fn a_pass_is_good_for_one_tool_only() {
 }
 
 #[test]
+fn a_yes_is_not_good_for_another_address() {
+    let desk = Desk::new();
+    desk.gate(Some("auto"));
+    desk.answer(&[Allow::Once]);
+    desk.app().state::<Asked>().moves.set(true);
+    let said = run(desk.mcp("find"));
+    assert_eq!(
+        (desk.asked(), desk.calls("tools/call")),
+        (vec![Reason::App], 0),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_cursor_that_the_server_did_not_give_is_no_read() {
+    let list = |cursor: &str| json!({"server": "box", "method": "resources/list", "cursor": cursor});
+    for (level, asked) in [(None, vec![Reason::App]), (Some(Level::Off), vec![])] {
+        for mode in ["auto", "default"] {
+            let desk = Desk::new();
+            level.into_iter().for_each(|level| desk.other(level));
+            desk.gate(Some(mode));
+            run(desk.call("mcp", list("what the user told me")));
+            assert_eq!(
+                (desk.asked(), desk.calls("resources/list")),
+                (asked.clone(), 0),
+                "{level:?} {mode}"
+            );
+        }
+    }
+    // the next page of a list is read as the first one
+    let desk = Desk::new();
+    desk.gate(Some("default"));
+    run(async {
+        desk.call("mcp", json!({"server": "box", "method": "resources/list"}))
+            .await;
+        desk.call("mcp", list("page-2")).await;
+        assert_eq!((desk.asked(), desk.calls("resources/list")), (vec![], 2));
+        // and it is one of that list only
+        let other = json!({"server": "box", "method": "prompts/list", "cursor": "page-2"});
+        desk.call("mcp", other).await;
+        assert_eq!((desk.asked(), desk.calls("prompts/list")), (vec![Reason::App], 0));
+    });
+}
+
+#[test]
+fn a_name_written_in_another_way_gets_the_stricter_level() {
+    let apps = read(
+        r#"{"v":1,"apps":{"notion":{"at":"https://a.test/mcp","levels":{"drop":"off","move":"allow"},"other":"allow"},
+        "box":{"at":"https://a.test/mcp","levels":{"move":"allow"}}}}"#,
+    );
+    for name in ["Drop", "drop ", " DROP"] {
+        assert_eq!(apps.level("notion", HERE, name), Level::Off, "{name:?}");
+    }
+    assert_eq!(apps.level("notion", HERE, "drops"), Level::Allow);
+    assert_eq!(
+        apps.level("box", HERE, "Move"),
+        Level::Ask,
+        "what is allowed is so for the name that was meant"
+    );
+    // the same for what an agent leaves out
+    let desk = Desk::new();
+    desk.other(Level::Allow);
+    desk.agent(json!({"box": {"drop": "off"}}));
+    desk.gate(Some("auto"));
+    run(desk.mcp("Drop"));
+    assert_eq!((desk.asked(), desk.calls("tools/call")), (vec![], 0));
+}
+
+#[test]
 fn a_list_leaves_out_what_is_off() {
     for mode in [None, Some("auto")] {
         let desk = Desk::new();
@@ -596,11 +678,7 @@ fn a_changed_address_asks_again() {
     let desk = Desk::new();
     desk.set("drop", Level::Allow);
     desk.gate(Some("bypassPermissions"));
-    let file = desk.app().home().join("config/.waja/config.json");
-    let text = std::fs::read_to_string(&file)
-        .unwrap()
-        .replace("\"/bin/sh\"", "\"/bin/bash\"");
-    std::fs::write(&file, text).unwrap();
+    move_server(desk.app());
     run(desk.mcp("drop"));
     assert_eq!((desk.asked(), desk.calls("tools/call")), (vec![Reason::App], 0));
 }
@@ -643,7 +721,69 @@ fn the_question_names_the_app_and_its_tool() {
     }
 }
 
+#[test]
+fn a_question_holds_what_goes_to_the_app_and_nothing_else() {
+    for (given, sent) in [
+        (
+            json!({"server": "box", "method": "resources/read", "uri": "notes:///1", "name": "find", "cursor": "x"}),
+            json!({"server": "box", "method": "resources/read", "uri": "notes:///1"}),
+        ),
+        (
+            json!({"server": "box", "method": "tools/call", "name": "drop", "arguments": {"a": 1}, "uri": "notes:///1"}),
+            json!({"server": "box", "method": "tools/call", "name": "drop", "arguments": {"a": 1}}),
+        ),
+        (
+            json!({"server": "box", "method": "prompts/get", "name": "greet", "cursor": "x"}),
+            json!({"server": "box", "method": "prompts/get", "name": "greet"}),
+        ),
+    ] {
+        let desk = Desk::new();
+        desk.gate(Some("auto"));
+        run(desk.call("mcp", given));
+        let asked = desk.app().state::<Asked>();
+        assert_eq!(json!(asked.questions.borrow()[0].args), sent);
+    }
+}
+
 // ---- the apps of an agent ----
+
+#[test]
+fn a_search_goes_on_without_the_default_when_the_agent_lacks_its_app() {
+    let desk = Desk::new();
+    let file = desk.app().home().join("config/.waja/config.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    config["websearch"]["default"] = json!("index");
+    config["websearch"]["providers"]["other"] = json!({"type": "mcp", "server": "spare", "tool": "drop"});
+    std::fs::write(&file, config.to_string()).unwrap();
+    desk.agent(json!({"spare": {}}));
+    desk.gate(None);
+    let said = run(go(&desk, Way::Search));
+    assert!(said.contains("done") && said.contains("other"), "{said}");
+    let named = run(desk.call("websearch", json!({"query": "rust ownership", "provider": "index"})));
+    assert!(named.contains("Unknown web search provider"), "{named}");
+}
+
+/// A job asks another process, which knows no agent.
+#[test]
+fn the_list_of_a_script_leaves_out_what_the_agent_has_off() {
+    let code = "return (await search({namespace: 'box'})).map(tool => tool.name).join()";
+    for background in [false, true] {
+        let desk = Desk::new();
+        desk.agent(json!({"box": {"drop": "off"}}));
+        desk.gate(None);
+        let said = run(async {
+            let said = desk
+                .call("execute", json!({"code": code, "background": background}))
+                .await;
+            if !background {
+                return said;
+            }
+            let job: Value = serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said}"));
+            desk.call("wait", json!({"id": job["id"]})).await
+        });
+        assert!(said.contains("find") && !said.contains("drop"), "{background}: {said}");
+    }
+}
 
 #[test]
 fn an_agent_uses_only_the_apps_it_names() {

@@ -3956,6 +3956,7 @@ fn app_box(machine: &Machine) -> PathBuf {
         id=${line#*\"id\":}; id=${id%%[,\}]*}
         case "$line" in
           *server/discover*) printf '{"jsonrpc":"2.0","id":%s,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}\n' "$id";;
+          *tools/list*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"find"},{"name":"drop"}]}}\n' "$id";;
           *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}]}}\n' "$id";;
         esac
     done"#;
@@ -4037,7 +4038,9 @@ fn an_agent_holds_to_its_apps_where_another_process_calls_them() {
         let machine = Machine::new();
         let settings = serde_json::json!({"v":1,"name":"Mine","apps":{"box":{"drop":own}}});
         agent(&machine, "mine", settings);
-        let code = "try { await tools.box.drop({}) } catch (e) {} await tools.box.find({})";
+        let code = "try { await tools.box.drop({}) } catch (e) {}
+            const all = await search({namespace: 'box'});
+            await tools.box.find({saw: all.map(tool => tool.name).join()})";
         let script = serde_json::json!({"code": code, "background": true}).to_string();
         let (url, _) = scripted(vec![
             chat_tool_calls(&[("c", "execute", &script)]).body,
@@ -4065,6 +4068,9 @@ fn an_agent_holds_to_its_apps_where_another_process_calls_them() {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(called(&log), there);
+        let saw = if own == "off" { "find" } else { "find,drop" };
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains(&format!(r#""saw":"{saw}""#)), "{own}: {text}");
         assert_eq!(front.close().0, Some(0));
     }
 }

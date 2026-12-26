@@ -116,6 +116,11 @@ pub struct Apps {
     known: Cow<'static, [Shipped]>,
 }
 
+/// Whether a server that is not strict about names could take one for the other.
+pub(crate) fn alike(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
 /// Where a server is. One on this computer is known by its command.
 pub fn address(spec: &Value) -> String {
     if spec["type"] == "local" {
@@ -174,12 +179,16 @@ impl Apps {
 
     /// What the user has set, then what Waja knows to read, then what is set for all others, then to ask.
     pub fn level(&self, server: &str, address: &str, tool: &str) -> Level {
-        let set = self.entry(server, address).and_then(|entry| entry.levels.get(tool));
-        match set {
-            Some(level) => *level,
-            None if self.reads(server, address, tool) => Level::Allow,
-            None => self.other(server, address),
+        let set = self.entry(server, address).map(|entry| &entry.levels);
+        if let Some(level) = set.and_then(|set| set.get(tool)) {
+            return *level;
         }
+        let level = match self.reads(server, address, tool) {
+            true => Level::Allow,
+            false => self.other(server, address),
+        };
+        let alike = set.into_iter().flatten().filter(|(name, _)| alike(name, tool));
+        alike.map(|(_, set)| *set).fold(level, Level::max)
     }
 
     /// For a tool that is not known yet.

@@ -24,7 +24,7 @@ use waja_util::{Error, Result};
 use crate::llm::Provider;
 use crate::skills::{self, Skill};
 use crate::tools::{self, Tool};
-use crate::{agent, chat, gate, llm};
+use crate::{agent, apps, chat, gate, llm};
 use files::Agent;
 
 /// The fields of the meta of a chat.
@@ -352,8 +352,11 @@ pub(crate) fn app_level(app: &App, server: &str, tool: Option<&str>, level: Leve
             return Level::Off;
         };
         // the settings were checked: a rule is ask or off
-        let rule = tool.and_then(|tool| tools[tool].as_str()).and_then(Level::of);
-        rule.map_or(level, |rule| level.max(rule))
+        let meant = |name: &str| tool.is_some_and(|tool| apps::alike(name, tool));
+        let rules = tools.as_object().into_iter().flatten();
+        let rules = rules.filter(|(name, _)| meant(name));
+        let rules = rules.filter_map(|(_, rule)| rule.as_str().and_then(Level::of));
+        rules.fold(level, Level::max)
     }))
 }
 

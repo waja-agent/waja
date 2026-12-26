@@ -268,6 +268,11 @@ fn a_question_for_an_app_names_it_and_its_tool() {
     let q = k.question(slot, "mcp", args, "/w", "app");
     let asks = "แอป notion ขอใช้ resources/read";
     assert_eq!(q.texts, [(Some(asks.into()), "uri: notes:///1".into())]);
+    // a name that is no tool does not stand there as one
+    let args = r#"{"server":"notion","method":"prompts/get","name":"weekly","arguments":{"team":"A"}}"#;
+    let q = k.question(slot, "mcp", args, "/w", "app");
+    let asks = "แอป notion ขอใช้ prompts/get";
+    assert_eq!(q.texts, [(Some(asks.into()), "name: weekly\nteam: A".into())]);
 }
 
 /// `waja` types the input when something runs, and runs the command when nothing does.
