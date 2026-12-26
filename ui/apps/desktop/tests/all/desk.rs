@@ -11,7 +11,7 @@ use waja_app::card::Card;
 use waja_app::chat::{From, Sent, Slot, Trouble};
 use waja_app::island::{ACT, FRESH, Island, LEAVE, SAY, Touch};
 use waja_app::look;
-use waja_app::port::{Call, Done, Incoming, Link, Open, Port, ScheduleOrder, Sink, Tie, Tied};
+use waja_app::port::{Call, ConnectApp, Done, Incoming, Link, Open, Port, ScheduleOrder, Sink, Tie, Tied};
 use waja_app::shell::{Action, Background, Event, Page, Settings, Shell, Step, Whose};
 use waja_app::views::island::{self, FOLD, IslandScreen, Told};
 use waja_app::words;
@@ -44,7 +44,11 @@ struct Asked {
     set: Vec<KeeperSettings>,
     /// What a chat may do, each time.
     rights: Vec<Rights>,
+    /// The ways to tell the page to sign in to an app, and what came of it.
+    connects: Vec<(Option<Visit>, Option<Done>)>,
 }
+
+type Visit = Box<dyn FnOnce(String) + Send>;
 
 type Tell = Arc<dyn Fn(Tied) + Send + Sync>;
 
@@ -52,6 +56,15 @@ type Tell = Arc<dyn Fn(Tied) + Send + Sync>;
 struct Fake(Arc<Mutex<Asked>>);
 
 struct FakeLink(Arc<Mutex<Asked>>, usize);
+
+/// Holds the connection of an app.
+struct Holds(Arc<Mutex<Asked>>);
+
+impl Drop for Holds {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().said.push("the app is let go".into());
+    }
+}
 
 impl Port for Fake {
     fn open(&self, open: Open, sink: Sink) -> Result<Box<dyn Link>, String> {
@@ -73,6 +86,22 @@ impl Port for Fake {
         let mut asked = self.0.lock().unwrap();
         asked.said.push(format!("query {what} in {cwd}"));
         asked.calls.push((what, Some(done)));
+    }
+
+    fn connect_app(
+        &self,
+        order: ConnectApp,
+        cwd: &str,
+        visit: Box<dyn FnOnce(String) + Send>,
+        done: Done,
+    ) -> Option<Box<dyn Send>> {
+        let mut asked = self.0.lock().unwrap();
+        if asked.broken.is_some() {
+            return None;
+        }
+        asked.said.push(format!("connect {:?} in {cwd}", order.id));
+        asked.connects.push((Some(visit), Some(done)));
+        Some(Box::new(Holds(self.0.clone())))
     }
 
     fn watch(&self, tell: Tell) {
@@ -165,6 +194,7 @@ impl Bench {
             background: Default::default(),
             every: false,
             allow_all_full_access: false,
+            knows_apps: false,
             permissions: Default::default(),
             made: true,
         };
@@ -624,6 +654,46 @@ fn what_comes_before_the_port_is_there_waits_for_it() {
         said[2..4],
         ["query setup in /home/me/Waja", "query chats in /home/me/Waja"]
     );
+}
+
+fn connects(id: &str) -> Action {
+    Action::ConnectApp(ConnectApp {
+        id: Some(id.into()),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn an_app_is_held_until_its_connection_has_come_to_its_end() {
+    let mut b = Bench::started();
+    b.act(connects("linear"));
+    assert_eq!(b.said(), ["connect Some(\"linear\") in /home/me/Waja"]);
+    let (visit, done) = std::mem::take(&mut b.waja.0.lock().unwrap().connects[0]);
+    visit.unwrap()("https://mcp.example.com/authorize".into());
+    b.run();
+    assert_eq!(b.did(), ["link https://mcp.example.com/authorize"]);
+    assert!(b.said().is_empty(), "it goes on");
+    done.unwrap()(Err("no".into()));
+    b.run();
+    assert_eq!(b.said(), ["the app is let go", "query apps in /home/me/Waja"]);
+    b.act(connects("linear"));
+    b.said();
+    let app = Some("linear".into());
+    b.act(Action::StopConnect { app });
+    assert_eq!(b.said(), ["the app is let go"]);
+}
+
+#[test]
+fn an_app_waits_for_the_port_and_is_told_where_none_can_be_connected() {
+    let mut b = Bench::new();
+    b.act(connects("linear"));
+    b.begin();
+    assert_eq!(b.said()[0], "connect Some(\"linear\") in /home/me/Waja");
+    let mut b = Bench::started();
+    b.waja.0.lock().unwrap().broken = Some("no".into());
+    b.act(connects("linear"));
+    assert!(b.shell.connecting(Some("linear")).is_none());
+    assert!(b.shell.app_refusal(Some("linear")).is_some());
 }
 
 #[test]

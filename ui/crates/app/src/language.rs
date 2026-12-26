@@ -350,6 +350,92 @@ impl Language {
             words::STEP_UNKNOWN => "No result recorded",
             words::ONLY_THE_BEGINNING => "Showing the beginning of a long result",
             words::LINK_NOT_OPENED => "Couldn’t open this link",
+            words::CANNOT_CONNECT => "Apps can’t be connected from here",
+            words::ODD_SIGN_IN => "The app gave a sign-in page that isn’t valid, so it wasn’t opened.",
+            "เชื่อมบริการที่เอเจนต์ใช้ทำงาน" => {
+                "Connect the services your agents work with"
+            }
+            "เชื่อมแล้ว" => "Connected",
+            "งานประจำ" => "Everyday work",
+            "ข้อมูลและโค้ด" => "Data and code",
+            "เพิ่มเอง" => "Add your own",
+            "เพิ่มแอปเอง" => "Add your own app",
+            "กำลังโหลดแอป" => "Loading apps",
+            "กำลังโหลดเครื่องมือ" => "Loading tools",
+            "ปิดข้อความนี้" => "Dismiss this message",
+            "Waja ถามก่อนใช้เครื่องมือของแอปทุกครั้งแล้ว เลือกตัวที่ไม่ต้องถามได้ในหน้าของแอป" => {
+                "Waja now asks before every use of an app’s tools. Choose the ones that need no asking on the app’s page."
+            }
+            "กำลังเชื่อมต่อ" => "Connecting",
+            "เข้าสู่ระบบหมดอายุ" => "Sign-in expired",
+            "ปิดอยู่ใน config.json" => "Off in config.json",
+            "ใช้ไม่ได้" => "Not working",
+            "เชื่อมต่อ" => "Connect",
+            "เชื่อมใหม่" => "Reconnect",
+            "เลิกเชื่อม" => "Disconnect",
+            "มากับ Waja" => "Comes with Waja",
+            "ถามก่อนทุกอย่าง" => "Asks before everything",
+            "ถามก่อนเขียน" => "Asks before writing",
+            "ถามก่อนบางอย่าง" => "Asks before some things",
+            "อ่านอย่างเดียว" => "Reads only",
+            "ไม่ถาม" => "Doesn’t ask",
+            "ปิดทุกเครื่องมือ" => "All tools off",
+            "แอปไม่รับ key นี้ ตรวจว่า key ยังใช้ได้และมีสิทธิ์พอ" => {
+                "The app doesn’t take this key. Check that it is still valid and may do enough."
+            }
+            "แอปนี้ต้องใช้ key" => "This app needs a key",
+            "รอเข้าสู่ระบบนานเกินไป ลองเชื่อมต่ออีกครั้ง" => {
+                "Signing in took too long. Try to connect again."
+            }
+            "ต้องมีที่อยู่" => "An address is needed",
+            "ที่อยู่ต้องขึ้นต้นด้วย https://" => {
+                "The address must begin with https://"
+            }
+            "ชื่อยาวได้ไม่เกิน 80 ตัวอักษร" => {
+                "The name can have at most 80 characters"
+            }
+            "ที่อยู่ (https)" => "Address (https)",
+            "ต่อกับบริการที่มีเซิร์ฟเวอร์ให้เอเจนต์ใช้ ที่อยู่อยู่ในเอกสารของบริการนั้น Waja ไม่รู้จักแอปนี้ จึงถามก่อนใช้ทุกเครื่องมือ" => {
+                "Connects a service that has a server for agents. Its documentation gives the address. Waja doesn’t know this app, so it asks before every tool."
+            }
+            "เข้าสู่ระบบในเบราว์เซอร์ แล้วกลับมาที่นี่" => {
+                "Sign in in the browser, then come back here"
+            }
+            "เปิดเบราว์เซอร์อีกครั้ง" => "Open the browser again",
+            "อนุญาต" => "Allow",
+            "ถามก่อน" => "Ask first",
+            "ตามแอป" => "As the app",
+            "อ่าน" => "Read",
+            "เขียน" => "Write",
+            "เครื่องมือที่ Waja ไม่รู้ว่าอ่านอย่างเดียว นับเป็นเขียนเสมอ" => {
+                "Tools that Waja doesn’t know to only read always count as writing"
+            }
+            "เครื่องมือที่เพิ่มมาทีหลัง" => "Tools added later",
+            "กำลังอ่านรายการเครื่องมือจากแอป" => {
+                "Reading the tools from the app"
+            }
+            "แอปยังไม่ได้บอกว่ามีเครื่องมืออะไร" => {
+                "The app hasn’t told which tools it has"
+            }
+            "ใครใช้ได้" => "Who can use it",
+            "Waja ใช้ได้ทุกแอปที่เชื่อมไว้" => {
+                "Waja itself can use every connected app"
+            }
+            "ยังไม่ได้ให้" => "Not given",
+            "ตั้งไว้เข้มกว่าแอป" => "Stricter than the app",
+            "กุญแจเข้าระบบเก็บในเครื่องนี้ โมเดลและเอเจนต์ไม่เห็น" => {
+                "The sign-in key stays on this computer. Models and agents don’t see it."
+            }
+            "กุญแจเข้าระบบถูกลบจากเครื่องนี้ สิ่งที่ตั้งไว้ให้เครื่องมือยังอยู่ และกลับมาเมื่อเชื่อมใหม่" => {
+                "The sign-in key is deleted from this computer. What you set for the tools stays and comes back when you connect again."
+            }
+            "ยังไม่ได้เชื่อมแอป" => "No app is connected",
+            "เปิด Marketplace" => "Open Marketplace",
+            "ตั้งให้เข้มกว่า" => "Set stricter",
+            "ไม่มีเครื่องมือที่เปิดอยู่" => "No tool is on",
+            "ไม่มีแอป" => "No apps",
+            "แอป" => "Apps",
+            "ตัวอย่างงาน" => "Example tasks",
             words::MESSAGE => "Message",
             words::MESSAGE_HINT => "Ask anything…",
             words::MESSAGE_HINT_BUSY => "Add follow-up…",
@@ -390,10 +476,6 @@ impl Language {
             "เพิ่มเครื่องมือ" => "Add tools",
             "ส่งข้อความในไฟล์ หรืออ้างอิงไฟล์ไบนารีด้วยพาธ" => {
                 "Include text files or reference binary files by path"
-            }
-            "เครื่องมือทั้งหมด" => "All tools",
-            "เลือกเครื่องมือและรายการโปรด" => {
-                "Choose tools and favorites"
             }
             "ลงมือทำตามคำขอและสิทธิ์ที่อนุมัติ" => {
                 "Work on the request within approved permissions"
@@ -562,7 +644,6 @@ impl Language {
             "แชทในโฟลเดอร์ใหม่" => "New chat in folder",
             "แชทใหม่ในโปรเจกต์" => "New chat in project",
             "เอเจนต์" => "Agents",
-            "เครื่องมือ" => "Tools",
             "รูปลักษณ์" => "Appearance",
             "อัตโนมัติ" => "Auto",
             "พร้อมกัน" => "Parallel",
@@ -773,8 +854,6 @@ impl Language {
             }
             "แทนที่" => "Replace",
             "ทุกทักษะ" => "All skills",
-            "อ่านอย่างเดียว" => "Read only",
-            "ใช้ไม่ได้" => "Unusable",
             "กำลังโหลดเอเจนต์" => "Loading agents",
             "ซ่อนเอเจนต์ไว้ทั้งหมด" => "All agents are hidden",
             "ที่ซ่อนไว้" => "Hidden",
@@ -886,13 +965,6 @@ impl Language {
             "เรียงแชทตามเวลาล่าสุด" => "Show recent chats",
             "โปรเจกต์เริ่มต้น" => "Default Project",
             "แนะนำ" => "Recommended",
-            "ค้นหาเครื่องมือ" => "Search tools",
-            "รายการโปรด" => "Favorites",
-            "พัฒนาโปรแกรม" => "Development",
-            "งานทั่วไป" => "General",
-            "เลิกเก็บ" => "Unfavorite",
-            "เก็บ" => "Favorite",
-            "ไม่พบเครื่องมือ" => "No tools found",
             "เลือกธีมและพื้นหลังสำหรับหน้าต่างนี้" => {
                 "Choose a theme and background for this window."
             }
@@ -1037,6 +1109,56 @@ impl Language {
             "1 skill".into()
         } else {
             format!("{count} skills")
+        }
+    }
+    /// How many agents have an app.
+    pub fn use_it(self, count: usize) -> String {
+        match (self.english(), count) {
+            (false, _) => words::use_it(count),
+            (true, 1) => "1 agent".into(),
+            (true, _) => format!("{count} agents"),
+        }
+    }
+    pub fn app_is_connected(self, name: &str) -> String {
+        if !self.english() {
+            words::app_is_connected(name)
+        } else {
+            format!("{name} is connected")
+        }
+    }
+    pub fn changes_nothing(self, name: &str) -> String {
+        if !self.english() {
+            words::changes_nothing(name)
+        } else {
+            format!("Changes nothing in {name}")
+        }
+    }
+    pub fn guide_of(self, name: &str) -> String {
+        if !self.english() {
+            words::guide_of(name)
+        } else {
+            format!("{name} documentation")
+        }
+    }
+    pub fn disconnects_app(self, name: &str) -> String {
+        if !self.english() {
+            words::disconnects_app(name)
+        } else {
+            format!("Disconnect {name}?")
+        }
+    }
+    pub fn app_is_used_by(self, names: &str) -> String {
+        if !self.english() {
+            words::app_is_used_by(names)
+        } else {
+            format!("Agents using it: {names}")
+        }
+    }
+    pub fn not_refreshed(self, why: &str) -> String {
+        if !self.english() {
+            words::not_refreshed(why)
+        } else {
+            format!("Couldn’t read the latest tools from the app: {why}")
         }
     }
     /// So many of all there are.

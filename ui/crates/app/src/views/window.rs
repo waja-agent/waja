@@ -237,6 +237,10 @@ pub trait Host: Any {
     fn visible_time(&self) -> Option<f64> {
         None
     }
+    /// Whether apps can be connected here.
+    fn connects_apps(&self) -> bool {
+        false
+    }
     /// Closes the window in the way of the host. False where it has none of its own.
     fn close_window(&mut self) -> bool {
         false
@@ -278,6 +282,7 @@ impl Default for Screen {
             background: Default::default(),
             every: false,
             allow_all_full_access: false,
+            knows_apps: false,
             permissions: Default::default(),
             made: false,
         };
@@ -389,10 +394,15 @@ pub const SCENES: &[Scene] = &[
     ("window-agent-memory", scenes::agent_memory),
     ("window-agent-note-changed", scenes::agent_note_changed),
     ("window-agent-delete", scenes::agent_delete),
-    ("window-abilities", |s| {
-        scenes::new(s);
-        s.studio.page = Some(super::studio::View::Abilities);
-    }),
+    ("window-agent-form-apps", scenes::agent_form_apps),
+    ("window-market-apps", scenes::market_apps),
+    ("window-market-apps-360", scenes::market_apps),
+    ("window-market-app", scenes::market_app),
+    ("window-market-app-360", scenes::market_app),
+    ("window-market-connecting", scenes::market_connecting),
+    ("window-market-key", scenes::market_key),
+    ("window-market-add-app", scenes::market_add_app),
+    ("window-new-chat-examples", scenes::new),
     ("window-browser", |s| {
         scenes::new(s);
         s.studio.panel = Some(super::panel::Tab::Browser);
@@ -430,6 +440,7 @@ pub const SCENES: &[Scene] = &[
     ("window-log", |s| scenes::timeline(s, true, true)),
     ("window-asks", scenes::asks),
     ("window-asks-secret", scenes::asks_secret),
+    ("window-ask-app", scenes::asks_app),
     ("window-died", scenes::died),
     ("window-error", scenes::error),
     ("window-lost", scenes::lost),
@@ -661,6 +672,7 @@ impl Screen {
         let was_asked = self.asked();
         let (agent, worked) = (self.agent_of_page(), self.ends_work_of_page(&event));
         let read = self.notes_of_page();
+        let market = self.before_market();
         if let Some(host) = &mut self.host {
             host.on(&mut self.shell, event, tx);
             if let Some(id) = worked {
@@ -690,6 +702,7 @@ impl Screen {
         self.goes_on(&stage, by_user, tx);
         self.agent_form_goes_on(tx);
         self.agent_page_goes_on(agent, read, tx);
+        self.market_goes_on(&market, tx);
         self.comes_to_ask();
         self.background_goes_on();
         self.schedules_go_on(tx);
@@ -774,6 +787,11 @@ impl Screen {
             return;
         }
         self.on(Event::User(action), tx);
+    }
+
+    /// Whether the user can connect apps. A picture of the window shows how.
+    pub(super) fn connects_apps(&self) -> bool {
+        self.host.as_ref().is_none_or(|host| host.connects_apps())
     }
 
     /// The system did not open an address.

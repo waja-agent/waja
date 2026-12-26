@@ -580,6 +580,9 @@ mod media;
 mod pairing;
 mod updates;
 impl Host for Glass {
+    fn connects_apps(&self) -> bool {
+        true
+    }
     fn pair(&mut self, action: window::PairAction, generation: u64, folder: &str) -> bool {
         match action {
             window::PairAction::Start | window::PairAction::Remote => {

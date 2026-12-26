@@ -543,6 +543,7 @@ fn asking_before_every_step_is_told_to_the_program() {
         background: Default::default(),
         every: true,
         allow_all_full_access: false,
+        knows_apps: false,
         permissions: Default::default(),
         made: true,
     };
@@ -735,6 +736,7 @@ fn quotes_in_the_place_of_waja_are_written_too() {
         background: Default::default(),
         every: false,
         allow_all_full_access: false,
+        knows_apps: false,
         permissions: Default::default(),
         made: true,
     };

@@ -107,7 +107,8 @@ pub fn page(s: &Screen, look: &Look, dark: bool, size: (f32, f32), (narrow, touc
             .children(foot)
             .children(note)
             .child(write)
-            .children(place);
+            .children(place)
+            .children(super::studio::examples(s, on, chat).map(|all| all.mt(20.)));
         let welcome = col()
             .w_full()
             .items_center()
@@ -448,7 +449,8 @@ fn nothing_yet(s: &Screen, look: &Look, chat: Option<&Chat>, room: f32) -> El {
                     .align(Align::Center),
             )
             .child(folder)
-            .children(choose),
+            .children(choose)
+            .children(super::studio::examples(s, on, chat).map(|all| all.mt(8.))),
     );
     let all = col().w_full().min_h_frac(1.0).children(trust).child(nothing.grow(1.0));
     col()

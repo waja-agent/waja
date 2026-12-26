@@ -38,6 +38,7 @@ struct Fake {
     tried: Rc<Cell<usize>>,
     predict: Rc<Cell<bool>>,
     notifies: Rc<Cell<bool>>,
+    connects: Rc<Cell<bool>>,
     images: rune::ImageCache,
     /// The files there are, by their whole paths.
     files: Rc<RefCell<Vec<String>>>,
@@ -72,6 +73,9 @@ impl Host for Fake {
     fn read_file(&self, path: &str) -> bool {
         self.replies.borrow_mut().push(format!("read {path}"));
         true
+    }
+    fn connects_apps(&self) -> bool {
+        self.connects.get()
     }
     fn reveal(&self, path: &str) -> bool {
         self.replies.borrow_mut().push(format!("reveal {path}"));
@@ -185,6 +189,8 @@ pub struct Window {
     predict: Rc<Cell<bool>>,
     /// Whether the system asks the user when the app wants to notify.
     pub notifies: Rc<Cell<bool>>,
+    /// Whether apps can be connected there.
+    pub connects: Rc<Cell<bool>>,
     files: Rc<RefCell<Vec<String>>>,
     titles: Rc<RefCell<Vec<String>>>,
     now: Rc<Cell<f64>>,
@@ -231,6 +237,7 @@ impl Window {
         let replies = Rc::default();
         let predict = Rc::new(Cell::new(false));
         let notifies = Rc::new(Cell::new(false));
+        let connects = Rc::new(Cell::new(true));
         let (files, titles) = (Rc::default(), Rc::default());
         let host = Fake {
             replies: Rc::clone(&replies),
@@ -240,6 +247,7 @@ impl Window {
             tried: Rc::clone(&tried),
             predict: Rc::clone(&predict),
             notifies: Rc::clone(&notifies),
+            connects: Rc::clone(&connects),
             files: Rc::clone(&files),
             titles: Rc::clone(&titles),
             images: rune::ImageCache::new(std::sync::Arc::new(|| {})),
@@ -251,6 +259,7 @@ impl Window {
             background: Default::default(),
             every: false,
             allow_all_full_access: false,
+            knows_apps: false,
             permissions: Default::default(),
             made,
         };
@@ -268,6 +277,7 @@ impl Window {
             tried,
             predict,
             notifies,
+            connects,
             files,
             titles,
             now,
@@ -4890,17 +4900,8 @@ fn studio_team_is_an_editable_draft_and_never_submits_itself() {
 }
 
 #[test]
-fn studio_filters_tools_and_keeps_the_chat_when_toggling_panes() {
+fn what_was_typed_stays_when_panes_are_toggled() {
     let mut w = Window::new(WIDE, vec![]);
-    w.button("เครื่องมือ");
-    w.button("เก็บ ตรวจโค้ด");
-    w.button("รายการโปรด");
-    assert!(!w.has_button("แปลภาษา"));
-    w.rt.click("search-tools");
-    w.types_anywhere("ทดสอบ");
-    w.settle();
-    assert!(w.says_it("ไม่พบเครื่องมือ"));
-    w.button("ทั้งหมด");
     w.button("วางแผนทดสอบ");
     w.button("ซ่อนแถบซ้าย");
     w.button("แสดงแถบซ้าย");
@@ -4968,11 +4969,13 @@ fn clipboard_copies_selected_messages_from_both_sides() {
 }
 
 #[test]
-fn clipboard_in_tools_and_browser_keeps_the_chat_draft() {
+fn clipboard_in_the_market_and_browser_keeps_the_chat_draft() {
     let mut w = Window::new(WIDE, vec![]);
     w.types("เก็บไว้");
-    w.button("เครื่องมือ");
-    w.rt.click("search-tools");
+    w.button("Marketplace");
+    w.did();
+    w.button("เพิ่มเอง");
+    w.rt.click("app-name");
     w.frame();
     crate::clipboard::round_trip(&mut w.rt, "ทดสอบ");
     assert!(w.did().is_empty());

@@ -3,19 +3,20 @@
 
 use waja_protocol::keeper::Ceiling;
 use waja_protocol::{
-    AgentDetail, AgentItem, AgentNote, AgentSettings, Allow, ChatItem, KeyState, LastRound, Missed, Query,
-    ScheduleItem, Setup, SkillItem, decode_from, encode_query,
+    AgentDetail, AgentItem, AgentNote, AgentSettings, Allow, AppDetail, AppItem, AppState, AppTool, Asks, ChatItem,
+    KeyState, LastRound, Level, Missed, Query, ScheduleItem, Setup, SignIn, SkillItem, decode_from, encode_query,
 };
 
 use super::agents::{Form, Page as AgentPage};
 use super::dashboard::Stage;
+use super::market::Market;
 use super::setup::Moves;
 use super::studio::View;
 use super::sure::{Place, Sure};
 use super::unfit::Unfit;
 use super::window::{Screen, TeamView};
 use crate::chat::{From, Item, Slot};
-use crate::port::{Call, Incoming, Secret, Tie, Tied};
+use crate::port::{Call, ConnectApp, Incoming, Secret, Tie, Tied};
 use crate::shell::{Action, Effect, Event, Page, Settings, Shell, Step};
 use crate::words;
 
@@ -61,6 +62,7 @@ fn begin(s: &mut Screen, chats: Vec<ChatItem>) -> Play<'_> {
         background: Default::default(),
         every: false,
         allow_all_full_access: false,
+        knows_apps: false,
         permissions: Default::default(),
         made: true,
     };
@@ -174,6 +176,17 @@ impl Play<'_> {
         });
         let result = told.map(str::to_string).map_err(str::to_string);
         call.map_or_else(Vec::new, |call| self.on(Event::Called { call, result }))
+    }
+
+    /// `waja` tells of the apps, and all of the first of them.
+    fn told_apps(&mut self) {
+        let asks = self.act(Action::LoadApps);
+        self.answer(&asks, "apps", &encode_query(&Query::Apps(apps())));
+        let (id, fresh) = ("notion".to_owned(), false);
+        let asks = self.act(Action::LoadApp { id, fresh });
+        let whole = encode_query(&Query::App(Box::new(notion())));
+        self.answer(&asks, "app notion", &whole);
+        self.act(Action::KnowApps);
     }
 
     /// `waja` tells of these agents.
@@ -497,6 +510,164 @@ pub fn agent_new(s: &mut Screen) {
 pub fn agent_wrong(s: &mut Screen) {
     let form = new_agent(s, "นักวิจัย");
     s.studio.form = Some(form.wrong_name(s.shell.settings().language));
+}
+
+/// The apps that come with Waja, of which three are connected, and one of the user.
+fn apps() -> Vec<AppItem> {
+    let app = |id: &str, title: &str, says: &str, group: &str, host: &str| AppItem {
+        id: id.into(),
+        title: title.into(),
+        says: says.into(),
+        english: None,
+        host: host.into(),
+        group: group.into(),
+        builtin: group != "yours",
+        sign_in: if id == "github" { SignIn::Key } else { SignIn::Browser },
+        state: AppState::Off,
+        why: None,
+        asks: None,
+        agents: vec![],
+    };
+    let mut all = vec![
+        app("notion", "Notion", "ค้นและแก้หน้า", "work", "mcp.notion.com"),
+        app("linear", "Linear", "งานและรอบการทำงาน", "work", "mcp.linear.app"),
+        app(
+            "atlassian",
+            "Atlassian",
+            "Jira และ Confluence",
+            "work",
+            "mcp.atlassian.com",
+        ),
+        app("monday", "monday", "บอร์ดและรายการงาน", "work", "mcp.monday.com"),
+        app("clickup", "ClickUp", "งาน เอกสาร และเวลา", "work", "mcp.clickup.com"),
+        app("intercom", "Intercom", "บทสนทนากับลูกค้า", "work", "mcp.intercom.com"),
+        app("stripe", "Stripe", "การชำระเงินและลูกค้า", "work", "mcp.stripe.com"),
+        app(
+            "github",
+            "GitHub",
+            "โค้ด issue และ pull request",
+            "code",
+            "api.githubcopilot.com",
+        ),
+        app("sentry", "Sentry", "ข้อผิดพลาดของระบบ", "code", "mcp.sentry.dev"),
+        app("supabase", "Supabase", "ฐานข้อมูลและฟังก์ชัน", "code", "mcp.supabase.com"),
+        app(
+            "context7",
+            "Context7",
+            "เอกสารของไลบรารีรุ่นล่าสุด",
+            "code",
+            "mcp.context7.com",
+        ),
+        app("stock", "คลังสินค้า", "", "yours", "stock.example.com"),
+    ];
+    let sets = [
+        ("notion", AppState::Ready, Asks::Writes, &["analyst", "sales"][..]),
+        ("sentry", AppState::SignIn, Asks::Reads, &["developer"][..]),
+        (
+            "context7",
+            AppState::Ready,
+            Asks::Nothing,
+            &["developer", "lead", "sales"][..],
+        ),
+        ("stock", AppState::Ready, Asks::All, &[][..]),
+    ];
+    for (id, state, asks, agents) in sets {
+        for app in all.iter_mut().filter(|app| app.id == id) {
+            (app.state, app.asks) = (state, Some(asks));
+            app.agents = agents.iter().map(ToString::to_string).collect();
+        }
+    }
+    all
+}
+
+/// Everything about Notion.
+fn notion() -> AppDetail {
+    let tool = |name: &str, title: &str, reads: bool, level: Level| AppTool {
+        name: name.into(),
+        title: title.into(),
+        says: String::new(),
+        reads,
+        level,
+    };
+    AppDetail {
+        item: apps().swap_remove(0),
+        tools: vec![
+            tool("notion-search", "ค้นหาในเวิร์กสเปซ", true, Level::Allow),
+            tool("notion-fetch", "อ่านหน้าและฐานข้อมูล", true, Level::Allow),
+            tool("notion-get-comments", "อ่านความคิดเห็น", true, Level::Allow),
+            tool("notion-create-pages", "สร้างหน้า", false, Level::Ask),
+            tool("notion-update-page", "แก้หน้า", false, Level::Ask),
+            tool("notion-move-pages", "ย้ายหน้า", false, Level::Off),
+        ],
+        other: Level::Ask,
+        seen: Some(1_800_000_000),
+        help: Some("https://developers.notion.com/docs/mcp".into()),
+    }
+}
+
+/// A window whose `waja` has told of the agents, and of the apps, with that of Notion whole.
+fn with_apps(s: &mut Screen) -> Play<'_> {
+    let mut p = with_agents(s);
+    p.knows(agents());
+    p.told_apps();
+    p
+}
+
+pub fn market_apps(s: &mut Screen) {
+    with_apps(s);
+    s.studio.page = Some(View::Market);
+}
+
+pub fn market_app(s: &mut Screen) {
+    with_apps(s);
+    s.studio.page = Some(View::App);
+    s.studio.market = Market::shows("notion");
+}
+
+/// The user signs in in the browser.
+pub fn market_connecting(s: &mut Screen) {
+    let mut p = with_apps(s);
+    let id = Some("linear".to_owned());
+    let begins = p.act(Action::ConnectApp(ConnectApp {
+        id,
+        ..Default::default()
+    }));
+    for effect in begins {
+        if let Effect::ConnectApp { call, .. } = effect {
+            let url = "https://mcp.linear.app/authorize".into();
+            p.on(Event::Visit { call, url });
+        }
+    }
+    s.studio.page = Some(View::App);
+    s.studio.market = Market::shows("linear");
+}
+
+/// An app that is opened with a key, after what was typed was none.
+pub fn market_key(s: &mut Screen) {
+    with_apps(s);
+    s.studio.page = Some(View::App);
+    s.studio.market = Market::asks_key("github");
+}
+
+pub fn market_add_app(s: &mut Screen) {
+    with_apps(s);
+    s.studio.page = Some(View::Market);
+    s.studio.market = Market::adds("ระบบขาย", "https://sales.example.com/mcp");
+}
+
+/// The form of an agent that has an app of which it may do less than others.
+pub fn agent_form_apps(s: &mut Screen) {
+    new_agent(s, "เลขายอดขาย");
+    let mut p = Play { s, slot: 0 };
+    p.told_apps();
+    let made = agent(
+        "sales",
+        "เลขายอดขาย",
+        "สรุปยอดรายสาขาและบอกสาขาที่ต่ำกว่าเป้า",
+        ["rabbit", "leaf"],
+        r#","skills":["skill-0"],"apps":{"notion":{"notion-search":"ask","notion-update-page":"off"}}"#,
+    );
+    s.studio.form = Some(Form::picture(made.settings, TOLD).unfolds("notion"));
 }
 
 /// The page of an agent of the user, that works in one of its chats.
@@ -898,6 +1069,17 @@ pub fn asks(s: &mut Screen) {
     p.says(&ask("python3 -m pip install matplotlib", "change"));
 }
 
+/// A question for a tool of an app.
+pub fn asks_app(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("สรุปยอดเดือนนี้ลงหน้ารายงานใน Notion");
+    p.says(r#"{"step":{"id":9,"state":"running","tool":"mcp","text":"notion-update-page"}}"#);
+    let args = r#"{"server":"notion","method":"tools/call","name":"notion-update-page","arguments":{"page":"รายงานยอดขาย ธันวาคม","content":"บางนา 412,000 บาท"}}"#;
+    p.says(&format!(
+        r#"{{"ask":{{"id":9,"step":9,"tool":"mcp","args":{args},"cwd":"{FOLDER}","reason":"app"}}}}"#
+    ));
+}
+
 /// A question whose answer is on its way.
 pub fn asks_secret(s: &mut Screen) {
     let mut p = play(s);
@@ -1261,6 +1443,7 @@ fn set_up<'a>(s: &'a mut Screen, done: Done, models: Option<Result<&str, &str>>)
         background: Default::default(),
         every: false,
         allow_all_full_access: false,
+        knows_apps: false,
         permissions: Default::default(),
         made: done >= Done::Folder,
     };

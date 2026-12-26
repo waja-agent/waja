@@ -6,6 +6,7 @@ mod agents;
 mod commands;
 mod fields;
 mod held;
+mod market;
 mod schedules;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,6 +24,7 @@ use crate::words;
 pub use agents::Refusal;
 use commands::{Asked, Calls, Failed, Question};
 use fields::Field;
+pub use market::{AppOrder, AppRefusal, Connecting};
 use schedules::Scheduled;
 pub use schedules::Whose;
 use waja_protocol::keeper::{Held, KeeperSettings, Rights};
@@ -53,6 +55,8 @@ pub struct Settings {
     pub compact_at: Option<u8>,
     pub permissions: waja_protocol::Permissions,
     pub background: Background,
+    /// Whether the user knows that Waja asks before the tools of apps are used. It did not always do so.
+    pub knows_apps: bool,
     /// Whether the user has confirmed the folder. It was made then; before, it may not be there.
     pub made: bool,
 }
@@ -202,6 +206,7 @@ pub struct Shell {
     /// Whether the page of the setup came for something that is missing. It goes again when nothing is.
     leads: bool,
     lasting: agents::Lasting,
+    market: market::Market,
     tie: Tie,
     /// Whether there is a keeper in this build: it was told how the app stands to it.
     was_tied: bool,
@@ -253,6 +258,7 @@ impl Shell {
             settles: None,
             leads: false,
             lasting: Default::default(),
+            market: Default::default(),
             tie: Tie::Alone,
             was_tied: false,
             others: vec![],
@@ -571,6 +577,7 @@ impl Shell {
                 self.ask(Question::Schedules, &mut way);
             }
             Event::Incoming { slot, what } => self.incoming(slot, what, &mut way),
+            Event::Visit { call, url } => self.visits(call, url, &mut way),
             Event::Called { call, result } => self.called(call, result, &mut way),
             Event::FolderMade { path, result } => self.folder_made(path, result, &mut way),
             Event::Tied(tied) => self.tied(tied, &mut way),
@@ -811,6 +818,13 @@ impl Shell {
             Action::Release { chat } => self.release(chat, way),
             Action::LoadSchedules => self.ask(Question::Schedules, way),
             Action::Schedule { whose, order } => self.schedule(whose, order),
+            Action::LoadApps => self.ask(Question::Apps, way),
+            Action::LoadApp { id, fresh } => self.load_app(id, fresh, way),
+            Action::ConnectApp(order) => self.connect_app(order, way),
+            Action::StopConnect { app } => self.stop_connect(app.as_deref(), way),
+            Action::SetApp { id, set } => self.set_app(id, set, way),
+            Action::DisconnectApp { id } => self.disconnect_app(id, way),
+            Action::KnowApps => self.settings.knows_apps = true,
             Action::LeaveAgent { slot } => self.leave_agent(slot, way),
             Action::NewAgentChat { agent } => self.new_chat(From::Window, None, Some(agent), way),
             Action::Look { slot } => {

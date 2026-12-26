@@ -1,6 +1,6 @@
 //! Team assignments and local templates. A choice edits the visible draft, never submits it.
 use super::{
-    agents, art, chat, panel,
+    agents, chat, market, panel,
     parts::{self, Kind, icons, lines, small, strong},
     side,
     sure::Sure,
@@ -12,14 +12,17 @@ use crate::{
     shell::{Action, Page},
 };
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{ScrollBar, TextInput};
+use rune_kit::ScrollBar;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum View {
     Agents,
     /// The page of the agent that [`Studio::agent`] names.
     Agent,
-    Abilities,
+    /// The apps that agents work with.
+    Market,
+    /// The page of the app that [`market::Market`](super::market::Market) names.
+    App,
     Team,
     Dashboard,
 }
@@ -66,9 +69,6 @@ pub struct Studio {
     /// The file that is shown in the panel.
     pub(super) open: Option<panel::viewer::Open>,
     pub address: TextEdit,
-    search: TextEdit,
-    saved: Vec<usize>,
-    favorites: bool,
     /// The ids of those that are chosen for a team.
     members: Vec<String>,
     /// Whether the page of the agents shows those that the user has put away.
@@ -83,6 +83,8 @@ pub struct Studio {
     pub(super) refused: Option<String>,
     /// The agent that is made or changed. It stays while something else is shown, with all that was typed.
     pub(super) form: Option<agents::Form>,
+    /// What the user does in the marketplace.
+    pub(super) market: market::Market,
     /// The forms for what is sent at a set time.
     pub(super) schedule: super::schedule::Forms,
     /// The number of the last draft that a model was asked for.
@@ -91,16 +93,8 @@ pub struct Studio {
     pub embedded: bool,
     pub external_links: bool,
     pub web: Option<rune::NativeView>,
-    featured: usize,
 }
 impl Studio {
-    pub(super) fn is_favorite(&self, id: usize) -> bool {
-        self.saved.contains(&id)
-    }
-    pub(super) fn toggle_favorite(&mut self, id: usize) {
-        toggle(&mut self.saved, id)
-    }
-
     pub(super) fn preset(&mut self, ids: &[&str]) {
         self.members = ids.iter().map(|id| id.to_string()).collect();
     }
@@ -130,8 +124,12 @@ impl Screen {
         self.close_panel();
         self.menu = None;
         self.naming = None;
-        if matches!(view, View::Agents | View::Agent) {
+        self.leaves_market();
+        if matches!(view, View::Agents | View::Agent | View::App) {
             self.act(Action::LoadAgents, tx);
+        }
+        if view == View::Market {
+            self.act(Action::LoadApps, tx);
         }
     }
 
@@ -488,210 +486,47 @@ pub(super) const TASKS: [(&str, &str, &rune::Icon); 8] = [
     ("ร่างอีเมล", "ร่างอีเมลภาษาไทยให้สุภาพและกระชับ", &icons::RENAME),
 ];
 
-fn abilities(s: &Screen, on: &Ground, width: f32) -> El {
-    let lang = on.lang;
-    let state = &s.studio;
-    let filter = |favorites, name| {
-        parts::button(
-            on,
-            if favorites == state.favorites {
-                Kind::First
-            } else {
-                Kind::Plain
-            },
-            name,
-        )
-        .small()
-        .on_press(move |s: &mut Screen| s.studio.favorites = favorites)
-        .build()
-    };
-    let i = state.featured;
-    let (name, desc, icon) = TASKS[i];
-    let (name, desc) = (lang.text(name), lang.text(desc));
-    let use_task = move |s: &mut Screen, tx: &mut Tx| {
-        s.insert(
-            &if lang.english() {
-                format!("{desc}\n")
-            } else {
-                format!("ช่วย{desc}\n")
-            },
-            tx,
-        )
-    };
-    let banner = row()
-        .w_full()
-        .radius(16.)
-        .border(1., on.line)
-        .fill(on.field)
-        .children((width > 590.).then(|| {
-            el().w_frac(0.5)
-                .h(192.)
-                .center()
-                .child(art::badge(4, &icons::LIST, 38.).absolute_frac(0.09, 0.15))
-                .child(art::badge(1, &icons::DONE, 30.).absolute_frac(0.15, 0.72))
-                .child(art::badge(2, &icons::FOLDER, 40.).absolute_frac(0.75, 0.1))
-                .child(art::badge(6, &icons::WORLD, 48.).absolute_frac(0.77, 0.57))
-                .corners([16., 0., 0., 16.])
-                .linear_gradient(
-                    2.1,
-                    [(0., rune::Color::srgb(0x358f87)), (1., rune::Color::srgb(0x222044))],
-                )
-                .child(
-                    el().size(164., 164.)
-                        .radius(82.)
-                        .center()
-                        .border(1., rune::Color::WHITE.alpha(0.15))
-                        .child(
-                            el().size(114., 114.)
-                                .radius(57.)
-                                .center()
-                                .border(1., rune::Color::WHITE.alpha(0.24))
-                                .child(
-                                    el().size(76., 76.)
-                                        .radius(19.)
-                                        .center()
-                                        .fill(on.paper)
-                                        .child(art::badge(i, icon, 66.)),
-                                ),
-                        ),
-                )
-        }))
-        .child(
-            col()
-                .grow(1.)
-                .w(0.)
-                .padding(18.)
-                .gap(6.)
-                .items_start()
-                .justify_center()
-                .child(small(lang.text("แนะนำ"), on.mute))
-                .child(text(name).font(look::HEAD).color(on.ink))
-                .child(lines(desc, on.mute))
-                .child(
-                    row()
-                        .items_center()
-                        .gap(8.)
-                        .child(
-                            parts::button(on, Kind::First, lang.text("ใช้คำสั่ง"))
-                                .small()
-                                .on_press(use_task)
-                                .build(),
-                        )
-                        .child(
-                            parts::button(on, Kind::Plain, lang.text(crate::words::NEXT))
-                                .small()
-                                .round(&icons::FOLD)
-                                .on_press(|s: &mut Screen| s.studio.featured = (s.studio.featured + 1) % TASKS.len())
-                                .build(),
-                        ),
-                ),
-        );
-    let search = TextInput::new(&state.search)
-        .label(lang.text("ค้นหาเครื่องมือ"))
-        .placeholder(lang.text("ค้นหาเครื่องมือ"))
-        .width(None)
-        .on_edit(|s: &mut Screen| &mut s.studio.search);
-    let mut content = col()
-        .w_full()
-        .gap(14.)
-        .child(
-            row()
-                .w_full()
-                .gap(6.)
-                .items_center()
-                .child(heading(on, lang.text("เครื่องมือ")).grow(1.))
-                .child(filter(false, lang.text("ทั้งหมด")))
-                .child(filter(true, lang.text("รายการโปรด"))),
-        )
-        .child(banner)
-        .child(
-            el().w_full()
-                .max_w(300.)
-                .child(parts::field(on, search).key("search-tools")),
-        );
-    let query = state.search.text.trim();
-    let mut found = false;
-    for (start, group_name) in [(0, lang.text("พัฒนาโปรแกรม")), (4, lang.text("งานทั่วไป"))]
-    {
-        let matches = (start..start + 4)
-            .filter(|&i| {
-                let (name, desc, _) = TASKS[i];
-                let (name, desc) = (lang.text(name), lang.text(desc));
-                (!state.favorites || state.is_favorite(i))
-                    && (name.to_lowercase().contains(&query.to_lowercase())
-                        || desc.to_lowercase().contains(&query.to_lowercase()))
-            })
-            .collect::<Vec<_>>();
-        if matches.is_empty() {
-            continue;
-        }
-        found = true;
-        content = content.child(group(on, group_name));
-        let cols = if width > 730. { 2 } else { 1 };
-        for pair in matches.chunks(cols) {
-            let buttons = pair.iter().map(|&i| {
-                let (name, desc, icon) = TASKS[i];
-                let (name, desc) = (lang.text(name), lang.text(desc));
-                let save = state.is_favorite(i);
-                let use_it = row()
-                    .grow(1.)
-                    .w(0.)
-                    .items_center()
-                    .gap(10.)
-                    .role("button")
-                    .focusable(true)
-                    .label(name)
-                    .description(desc)
-                    .radius(10.)
-                    .padding(4.)
-                    .hover_fill(on.field)
-                    .on_press(move |s: &mut Screen, tx: &mut Tx| {
-                        s.insert(
-                            &if lang.english() {
-                                format!("{desc}\n")
-                            } else {
-                                format!("ช่วย{desc}\n")
-                            },
-                            tx,
-                        )
-                    })
-                    .child(art::badge(i, icon, 36.))
-                    .child(
-                        col()
-                            .grow(1.)
-                            .w(0.)
-                            .child(strong(name, on.ink))
-                            .child(lines(desc, on.mute).a11y_hidden()),
-                    );
-                row().grow(1.).w(0.).items_center().child(use_it).child(
-                    parts::button(
-                        on,
-                        Kind::Plain,
-                        format!(
-                            "{} {name}",
-                            if save {
-                                lang.text("เลิกเก็บ")
-                            } else {
-                                lang.text("เก็บ")
-                            }
-                        ),
-                    )
-                    .small()
-                    .round(if save { &icons::DONE } else { &icons::NEW })
-                    .on_press(move |s: &mut Screen| s.studio.toggle_favorite(i))
-                    .build(),
-                )
-            });
-            content = content.child(
-                row()
-                    .w_full()
-                    .gap(12.)
-                    .children(buttons)
-                    .children((pair.len()..cols).map(|_| el().grow(1.).w(0.))),
-            );
-        }
+/// What one of [`TASKS`] puts into the field.
+pub(super) fn task_text(on: &Ground, about: &'static str) -> String {
+    let about = on.lang.text(about);
+    if on.lang.english() {
+        format!("{about}\n")
+    } else {
+        format!("ช่วย{about}\n")
     }
-    content.children((!found).then(|| lines(lang.text("ไม่พบเครื่องมือ"), on.mute)))
+}
+
+/// So wide that the eight stand in two even rows.
+const EXAMPLES: f32 = 560.;
+
+/// What a new chat can begin with, below its field, as long as nothing is typed there.
+pub(super) fn examples(s: &Screen, on: &Ground, chat: Option<&Chat>) -> Option<El> {
+    let slot = chat.map(|chat| chat.slot);
+    let free = slot.is_none_or(|slot| s.shell.writable(slot));
+    if !free || !chat.is_none_or(Chat::is_blank) || !s.shell.draft(slot).trim().is_empty() {
+        return None;
+    }
+    let all = TASKS.iter().map(|&(name, about, icon)| {
+        let says = task_text(on, about);
+        parts::button(on, Kind::Plain, on.lang.text(name))
+            .low()
+            .icon(icon)
+            .on_press(move |s: &mut Screen, tx: &mut Tx| s.insert(&says, tx))
+            .build()
+            .description(on.lang.text(about))
+            .help(on.lang.text(about))
+    });
+    let all = row()
+        .key("examples")
+        .role("group")
+        .label(on.lang.text("ตัวอย่างงาน"))
+        .w_full()
+        .max_w(EXAMPLES)
+        .flex_wrap()
+        .justify_center()
+        .gap(8.)
+        .children(all);
+    Some(row().w_full().justify_center().child(all))
 }
 
 pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El {
@@ -702,10 +537,10 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El 
         side::WIDE + 2. * super::panel::SHELL
     };
     let wide = width - beside - 2. * pad;
-    let room = if matches!(view, View::Agents | View::Agent) {
-        agents::ROOM
-    } else {
-        0.
+    let room = match view {
+        View::Agents | View::Agent => agents::ROOM,
+        View::Market | View::App => market::ROOM,
+        _ => 0.,
     };
     let body = match view {
         View::Dashboard => return super::dashboard::page(s, on, wide + 2. * pad, height),
@@ -714,7 +549,8 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El 
         }
         View::Agent if let Some(page) = agents::agent(s, on, (wide, pad)) => return page,
         View::Agents | View::Agent => agents::page(s, on, wide),
-        View::Abilities => abilities(s, on, wide),
+        View::App if let Some(page) = market::app_page(s, on, (wide, pad)) => return page,
+        View::Market | View::App => market::page(s, on, wide),
         View::Team => team(s, on, wide),
     };
     col()
@@ -733,7 +569,6 @@ pub fn page(s: &Screen, on: &Ground, view: View, width: f32, height: f32) -> El 
                 .items_center()
                 .scroll(ScrollSpec::default())
                 .child(body.max_w(match view {
-                    View::Abilities => 896.,
                     View::Team => 700.,
                     _ => 900. + 2. * room,
                 }))

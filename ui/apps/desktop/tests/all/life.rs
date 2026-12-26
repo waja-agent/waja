@@ -305,6 +305,7 @@ fn kept(folder: &str) -> Kept {
             background: Default::default(),
             every: true,
             allow_all_full_access: false,
+            knows_apps: false,
             permissions: Default::default(),
             made: true,
         },
@@ -321,6 +322,7 @@ fn defaults() -> Kept {
         background: Default::default(),
         every: false,
         allow_all_full_access: false,
+        knows_apps: false,
         permissions: Default::default(),
         made: false,
     };
@@ -346,6 +348,7 @@ fn settings_come_back_as_they_were_kept() {
         assert_eq!(keep::read(&path, "/home/me/Waja").team, view);
     }
     kept.settings.compact_at = Some(72);
+    kept.settings.knows_apps = true;
     kept.settings.background = Background {
         leave: Leave::Keep,
         told: true,
@@ -571,6 +574,7 @@ impl Real {
             background: Default::default(),
             every: false,
             allow_all_full_access: false,
+            knows_apps: false,
             permissions: Default::default(),
             made: true,
         };
@@ -689,6 +693,7 @@ fn the_log_holds_kinds_and_times_only() {
         background: Default::default(),
         every: false,
         allow_all_full_access: false,
+        knows_apps: false,
         permissions: Default::default(),
         made: true,
     };
@@ -815,6 +820,7 @@ fn app(folder: &Folder, window: Option<[f64; 4]>) -> rune::App<waja_app::Screen>
         background: Default::default(),
         every: false,
         allow_all_full_access: false,
+        knows_apps: false,
         permissions: Default::default(),
         made: true,
     };

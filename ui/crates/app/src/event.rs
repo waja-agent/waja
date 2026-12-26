@@ -1,10 +1,10 @@
 //! What goes into [`Shell::on`](crate::shell::Shell::on) and what comes out of it.
 
 use waja_protocol::keeper::KeeperSettings;
-use waja_protocol::{AgentSave, Allow, ToWaja};
+use waja_protocol::{AgentSave, Allow, AppSet, ToWaja};
 
 use crate::chat::{From, Slot};
-use crate::port::{AgentOrder, Call, Incoming, Open, ScheduleOrder, Secret, Tied};
+use crate::port::{AgentOrder, Call, ConnectApp, Incoming, Open, ScheduleOrder, Secret, Tied};
 use crate::shell::{Background, Places, Settings, Whose};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +37,12 @@ pub enum Event {
         slot: Slot,
         what: Incoming,
     },
-    /// The answer to [`Effect::Call`].
+    /// The page where the user signs in to the app of an [`Effect::ConnectApp`].
+    Visit {
+        call: u64,
+        url: String,
+    },
+    /// The answer to [`Effect::Call`], and to [`Effect::ConnectApp`].
     Called {
         call: u64,
         result: Result<String, String>,
@@ -205,6 +210,27 @@ pub enum Action {
         whose: Whose,
         order: ScheduleOrder,
     },
+    /// Asks which apps there are.
+    LoadApps,
+    /// Asks for everything about one app. With `fresh` its server tells its tools again, too.
+    LoadApp {
+        id: String,
+        fresh: bool,
+    },
+    ConnectApp(ConnectApp),
+    /// Gives up the connection of this app, or without one of that at an address of the user.
+    StopConnect {
+        app: Option<String>,
+    },
+    SetApp {
+        id: String,
+        set: AppSet,
+    },
+    DisconnectApp {
+        id: String,
+    },
+    /// The user has read that Waja asks before the tools of apps are used.
+    KnowApps,
     /// Goes on with Waja in a chat that `waja` does not know yet, whose agent is gone or broken.
     LeaveAgent {
         slot: Slot,
@@ -314,6 +340,17 @@ pub enum Effect {
         call: u64,
         what: Call,
         cwd: String,
+    },
+    /// Connects an app, as [`Port::connect_app`](crate::port::Port::connect_app) does it. The page to sign
+    /// in comes back as [`Event::Visit`], the end as [`Event::Called`].
+    ConnectApp {
+        call: u64,
+        order: ConnectApp,
+        cwd: String,
+    },
+    /// Gives such a connection up. Nothing comes of it any more.
+    StopConnect {
+        call: u64,
     },
     /// Makes a folder of the user, with those above it, and gives the answer back as
     /// [`Event::FolderMade`]. One that is there already is fine.

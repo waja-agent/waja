@@ -291,6 +291,7 @@ impl World {
                 }
             }
             Effect::SchedulesChanged => {}
+            Effect::ConnectApp { .. } | Effect::StopConnect { .. } => panic!("{told}: nobody connects an app"),
             Effect::StopAll => {
                 assert!(self.keeps && told.contains("Quit"), "{told}");
                 self.keeper.clear();

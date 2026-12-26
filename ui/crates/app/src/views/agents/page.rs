@@ -15,6 +15,7 @@ use crate::{
     views::{
         art,
         dashboard::accent,
+        market,
         parts::{self, Kind, icons, lines, small, strong},
         picker, schedule, side,
         studio::{View, group},
@@ -680,6 +681,17 @@ fn settings(s: &Screen, on: &Ground, agent: &AgentItem, detail: Option<&AgentDet
         Some([]) => lang.text("ไม่มีทักษะ").to_owned(),
         Some(some) => some.iter().map(|name| title(s, name)).collect::<Vec<_>>().join(" · "),
     };
+    let known = |id: &String| {
+        s.shell
+            .app(id)
+            .map_or(id.clone(), |app| parts::honest(market::title(lang, app)))
+    };
+    let apps: Vec<String> = set.apps.keys().map(known).collect();
+    let apps = if apps.is_empty() {
+        lang.text("ไม่มีแอป").to_owned()
+    } else {
+        apps.join(" · ")
+    };
     let files = lang.text(match set.files {
         Files::Edit => "แก้ไฟล์และรันคำสั่งได้",
         Files::Read => "อ่านอย่างเดียว",
@@ -690,6 +702,7 @@ fn settings(s: &Screen, on: &Ground, agent: &AgentItem, detail: Option<&AgentDet
         (Field::Instructions, &icons::RENAME, instructions(lang), told),
         (Field::Model, &icons::CHIP, lang.text(words::MODEL), &*model),
         (Field::Skills, &icons::SKILLS, lang.text("ทักษะ"), &*skills),
+        (Field::Apps, &icons::MARKET, lang.text("แอป"), &*apps),
         (Field::Files, &icons::FOLDER, lang.text("ไฟล์"), files),
         (Field::Approve, &icons::SHIELD, lang.text("การอนุมัติ"), way),
     ];

@@ -10,6 +10,9 @@ pub const COMMAND: &str = "คำสั่ง";
 pub const WAJA_NOT_STARTED: &str = "เปิดโปรแกรม waja ไม่ได้";
 pub const WAJA_SAID_NOTHING: &str = "waja จบการทำงานโดยไม่บอกเหตุผล";
 pub const WAJA_TOO_SLOW: &str = "waja ไม่ตอบภายในเวลาที่กำหนด";
+pub const CANNOT_CONNECT: &str = "เชื่อมแอปจากที่นี่ไม่ได้";
+/// The server of an app gave no address of the web to sign in at.
+pub const ODD_SIGN_IN: &str = "แอปบอกหน้าสำหรับเข้าสู่ระบบมาไม่ถูกต้อง จึงไม่ได้เปิด";
 pub const WAJA_NOT_UNDERSTOOD: &str = "อ่านคำตอบของ waja ไม่ได้";
 pub const ONE_LINE: &str = "ข้อความนี้ต้องอยู่ในบรรทัดเดียว";
 pub const FOLDER_NOT_THERE: &str = "เปิดโฟลเดอร์ที่จะทำงานไม่ได้";
@@ -122,6 +125,33 @@ pub const NOTHING_WORKS: &str = "ว่าง";
 /// How many skills an agent was given.
 pub fn skills(count: usize) -> String {
     format!("{count} ทักษะ")
+}
+
+// The marketplace.
+/// How many agents have an app.
+pub fn use_it(count: usize) -> String {
+    format!("{count} ตัวใช้อยู่")
+}
+pub fn app_is_connected(name: &str) -> String {
+    format!("เชื่อม {name} แล้ว")
+}
+/// Said over the tools of an app that only read.
+pub fn changes_nothing(name: &str) -> String {
+    format!("ไม่เปลี่ยนข้อมูลใน {name}")
+}
+pub fn guide_of(name: &str) -> String {
+    format!("คู่มือของ {name}")
+}
+/// Asks before an app goes, and names the agents that have it.
+pub fn disconnects_app(name: &str) -> String {
+    format!("เลิกเชื่อม {name} ไหม")
+}
+pub fn app_is_used_by(names: &str) -> String {
+    format!("เอเจนต์ที่ใช้อยู่: {names}")
+}
+/// The server of an app did not tell its tools, so those of the last time are shown.
+pub fn not_refreshed(why: &str) -> String {
+    format!("อ่านเครื่องมือล่าสุดจากแอปไม่ได้: {why}")
 }
 
 /// How many questions of the chats of an agent wait for the user.

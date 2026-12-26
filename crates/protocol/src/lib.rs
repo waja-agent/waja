@@ -20,7 +20,7 @@ mod team;
 pub use agents::{
     AgentDetail, AgentItem, AgentNote, AgentSave, AgentSettings, Files, Look, ModelChoice, SkillItem, Wrong,
 };
-pub use apps::{AppDetail, AppItem, AppSet, AppState, AppTool, Level, SignIn, Words};
+pub use apps::{AppDetail, AppItem, AppSet, AppState, AppTool, Asks, Level, SignIn, Words};
 pub use choice::{Answer, Choice, OptionItem, Reply, Selection};
 pub use context::{Held, Piece, PieceText, Share};
 pub use library::{Add, Change, Checked, FoundFile, How, Kind, LibraryItem, SkillDetail, SkillSave, Source};

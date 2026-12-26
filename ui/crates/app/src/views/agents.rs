@@ -297,7 +297,7 @@ pub(super) fn edits(on: &Ground, id: &str) -> El {
 }
 
 /// So many beside each other, and the place of those that are missing in the last row.
-fn grid(columns: usize, apart: f32, below: f32, all: Vec<El>) -> El {
+pub(super) fn grid(columns: usize, apart: f32, below: f32, all: Vec<El>) -> El {
     let mut all = all.into_iter().peekable();
     let mut grid = col().w_full().gap(below);
     while all.peek().is_some() {
@@ -396,7 +396,7 @@ fn quiet(on: &Ground, name: &str) -> El {
         .child(small(name.to_owned(), on.mute).group_color(on.ink))
 }
 
-fn leads(on: &Ground) -> El {
+pub(super) fn leads(on: &Ground) -> El {
     rune::icon(&icons::FOLD, 14.).color(on.icon_mute()).a11y_hidden()
 }
 

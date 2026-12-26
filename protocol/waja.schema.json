@@ -173,6 +173,7 @@
         "sign_in": { "$ref": "#/$defs/sign_in" },
         "state": { "$ref": "#/$defs/app_state" },
         "why": { "type": "string" },
+        "asks": { "type": "string", "enum": ["all", "writes", "some", "reads", "none", "off"], "description": "What is asked for before the app is used. all: every tool. writes: all but those that Waja knows to only read. some: a few, though not every one that may change something. reads: nothing, as only those that read can be used. none: nothing, and they may change something. off: no tool can be used. Missing: it is not connected, or its rules cannot be read." },
         "agents": { "type": "array", "items": { "type": "string" }, "description": "The ids of the agents that have it." } }
     },
     "library_item": {

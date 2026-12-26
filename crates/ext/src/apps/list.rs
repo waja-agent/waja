@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 use waja_core::App;
-use waja_protocol::{AgentSave, AppDetail, AppItem, AppSet, AppState, AppTool, Level, SignIn, Words};
+use waja_protocol::{AgentSave, AppDetail, AppItem, AppSet, AppState, AppTool, Asks, Level, SignIn, Words};
 use waja_util::{Error, Result};
 
 use super::connect::{configured, connected};
@@ -65,6 +65,7 @@ fn not_connected(known: &Shipped, agents: &Agents) -> AppItem {
         sign_in: known.sign_in,
         state: AppState::Off,
         why: None,
+        asks: None,
         agents: having(&known.id, agents),
     }
 }
@@ -93,6 +94,7 @@ fn item(app: &App, id: &str, spec: &Value, rules: &Result<Apps>, agents: &Agents
                 sign_in: SignIn::None,
                 state: AppState::Off,
                 why: None,
+                asks: None,
                 agents: having(id, agents),
             }
         }
@@ -102,13 +104,49 @@ fn item(app: &App, id: &str, spec: &Value, rules: &Result<Apps>, agents: &Agents
     }
     let state = match rules {
         Err(why) => Err(why.to_string()),
-        Ok(_) => state(app, id, spec, known),
+        Ok(rules) => {
+            let tools = tools(rules, id, &at);
+            let tools: Vec<_> = tools.iter().map(|tool| (tool.reads, tool.level)).collect();
+            item.asks = Some(asks(&tools, rules.other(id, &at)));
+            state(app, id, spec, known)
+        }
     };
     match state {
         Ok((state, sign_in)) => (item.state, item.sign_in) = (state, sign_in),
         Err(why) => (item.state, item.why) = (AppState::Broken, Some(why)),
     }
     item
+}
+
+/// The tools that the server had when it was asked last, as they are set.
+fn tools(rules: &Apps, id: &str, at: &str) -> Vec<AppTool> {
+    let seen = rules.entry(id, at).and_then(|entry| entry.seen.as_ref());
+    let tools = seen.into_iter().flat_map(|seen| &seen.tools);
+    tools
+        .map(|tool| AppTool {
+            name: tool.name.clone(),
+            title: tool.title.clone(),
+            says: tool.says.clone(),
+            reads: rules.reads(id, at, &tool.name),
+            level: rules.level(id, at, &tool.name),
+        })
+        .collect()
+}
+
+/// What is asked for with these tools, each with whether it only reads, and with those that come later.
+fn asks(tools: &[(bool, Level)], other: Level) -> Asks {
+    let all = tools.iter().copied().chain([(false, other)]);
+    let used: Vec<_> = all.filter(|(_, level)| *level != Level::Off).collect();
+    let asked = used.iter().any(|(_, level)| *level == Level::Ask);
+    let free = |reads: bool| used.contains(&(reads, Level::Allow));
+    match (asked, free(false), free(true)) {
+        _ if used.is_empty() => Asks::Off,
+        (false, true, _) => Asks::Nothing,
+        (false, false, _) => Asks::Reads,
+        (true, true, _) => Asks::Part,
+        (true, false, true) => Asks::Writes,
+        (true, false, false) => Asks::All,
+    }
 }
 
 /// Whether a server can be used as things stand, or what is wrong with how it is set.
@@ -191,18 +229,9 @@ pub fn detail(app: &App, id: &str) -> Result<AppDetail> {
         });
     };
     let seen = rules.entry(id, &at).and_then(|entry| entry.seen.as_ref());
-    let tools = seen.into_iter().flat_map(|seen| &seen.tools);
     Ok(AppDetail {
         item,
-        tools: tools
-            .map(|tool| AppTool {
-                name: tool.name.clone(),
-                title: tool.title.clone(),
-                says: tool.says.clone(),
-                reads: rules.reads(id, &at, &tool.name),
-                level: rules.level(id, &at, &tool.name),
-            })
-            .collect(),
+        tools: tools(&rules, id, &at),
         other: rules.other(id, &at),
         seen: seen.map(|seen| seen.at),
         help: rules.known(id, &at).map(|known| known.docs.clone()),
@@ -247,4 +276,28 @@ pub fn set(app: &App, id: &str, set: &AppSet) -> Result<()> {
         files::save(app, Some(&agent.id), &form)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_word_tells_the_least_that_is_asked_for() {
+        use Level::{Allow, Ask, Off};
+        for (tools, other, told) in [
+            (vec![], Ask, Asks::All),
+            (vec![(true, Allow), (false, Ask)], Ask, Asks::Writes),
+            (vec![(true, Allow), (false, Off)], Ask, Asks::Writes),
+            (vec![(true, Ask), (false, Ask)], Ask, Asks::All),
+            (vec![(true, Allow), (false, Off)], Off, Asks::Reads),
+            (vec![(true, Allow), (false, Allow)], Ask, Asks::Part),
+            (vec![(true, Allow), (false, Allow)], Off, Asks::Nothing),
+            // what comes later may do anything
+            (vec![(true, Allow), (false, Off)], Allow, Asks::Nothing),
+            (vec![(true, Off), (false, Off)], Off, Asks::Off),
+        ] {
+            assert_eq!(asks(&tools, other), told, "{tools:?} {other:?}");
+        }
+    }
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use rune::SecretString;
 use waja_protocol::keeper::{Ceiling, Held, KeeperSettings, Rights};
-use waja_protocol::{AgentNote, AgentSave, FromWaja, ToWaja};
+use waja_protocol::{AgentNote, AgentSave, AppSet, FromWaja, ToWaja};
 
 /// The chat a [`Link`] is opened for.
 #[derive(Clone, Debug, PartialEq)]
@@ -81,7 +81,7 @@ pub struct Tied {
     pub held: Vec<Held>,
 }
 
-/// The key of a provider on its way to `waja`. It is not printed, and it is wiped out of the memory
+/// The key of a provider or of an app on its way to `waja`. It is not printed, and it is wiped out of the memory
 /// when it has arrived.
 pub struct Secret(String);
 
@@ -96,7 +96,7 @@ impl Secret {
         Secret(text)
     }
 
-    /// The text, for the input of `waja key set` and nothing else.
+    /// The text, for the input of `waja key set` or `waja app connect` and nothing else.
     pub fn reveal(&self) -> &str {
         &self.0
     }
@@ -189,6 +189,30 @@ pub enum Call {
         id: String,
         order: NewSchedule,
     },
+    /// Sets what is asked for before the tools of an app are used, and which agents have it.
+    SetApp {
+        id: String,
+        set: AppSet,
+    },
+    DisconnectApp {
+        id: String,
+    },
+    /// Asks the server of an app for its tools again. It is slow, and changes nothing that the user has set.
+    RefreshApp {
+        id: String,
+    },
+}
+
+/// The app that is to be connected, or to be signed in to again: one that `waja` knows by its `id`, or one
+/// at an address of the user.
+#[derive(Debug, Default)]
+pub struct ConnectApp {
+    pub id: Option<String>,
+    pub url: Option<String>,
+    /// What the user calls the app at `url`.
+    pub title: Option<String>,
+    /// For an app that is opened with a key.
+    pub key: Option<Secret>,
 }
 
 /// What becomes of a message that a chat sends by itself. The time is `every 30m`, `at 09:00` or
@@ -216,9 +240,22 @@ pub trait Port: Send + Sync {
     /// says why the program cannot be started; nothing goes to `sink` then.
     fn open(&self, open: Open, sink: Sink) -> Result<Box<dyn Link>, String>;
     /// Runs a command in the folder `cwd` and returns at once. Those that change something, all but
-    /// [`Call::Query`], run one after another, in the order they were called. `done` is called once,
-    /// whatever happens, and may be called before this returns.
+    /// [`Call::Query`] and [`Call::RefreshApp`], run one after another, in the order they were called.
+    /// `done` is called once, whatever happens, and may be called before this returns.
     fn call(&self, call: Call, cwd: &str, done: Done);
+
+    /// Connects an app, beside all that is called: the user may take minutes to sign in. `visit` is given
+    /// the page where they do, at most once. The end of it goes to `done`, as with [`Port::call`]. Dropping
+    /// what is returned gives the connection up. `None` where no app can be connected; nothing is called then.
+    fn connect_app(
+        &self,
+        _order: ConnectApp,
+        _cwd: &str,
+        _visit: Box<dyn FnOnce(String) + Send>,
+        _done: Done,
+    ) -> Option<Box<dyn Send>> {
+        None
+    }
 
     // ---- the keeper, which a host without one leaves out ----
 

@@ -45,6 +45,7 @@ pub fn screen() -> Screen {
         background: Default::default(),
         every: false,
         allow_all_full_access: false,
+        knows_apps: false,
         permissions: Default::default(),
         made: true, // there is no folder to make
     };
@@ -166,6 +167,8 @@ impl Sample {
                 let done = move |result| locked(&queue).push(Event::Called { call, result });
                 self.port.call(what, &cwd, Box::new(done));
             }
+            // the page says that it cannot connect apps, so nobody asks for it
+            Effect::ConnectApp { .. } | Effect::StopConnect { .. } => {}
             Effect::MakeFolder { path } => locked(&queue).push(Event::FolderMade { path, result: Ok(()) }),
             Effect::Copy(text) => tx.copy(text),
             Effect::OpenLink(url) => {

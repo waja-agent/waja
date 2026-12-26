@@ -40,11 +40,12 @@ use super::studio::View;
 pub fn side(s: &Screen, look: &Look, dark: bool, width: f32) -> El {
     let lang = look.window.lang;
     let on = &look.side;
-    // the page of one agent belongs to that of all
-    let page = s
-        .studio
-        .page
-        .map(|page| if page == View::Agent { View::Agents } else { page });
+    // the page of one agent belongs to that of all, and so does that of an app
+    let page = s.studio.page.map(|page| match page {
+        View::Agent => View::Agents,
+        View::App => View::Market,
+        page => page,
+    });
     let go = |name, icon, view| {
         entry(on, name, icon, 0, page == Some(view), false)
             .on_press(move |s: &mut Screen, tx: &mut Tx| s.visit(view, tx))
@@ -119,7 +120,7 @@ pub fn side(s: &Screen, look: &Look, dark: bool, width: f32) -> El {
         .child(start)
         .child(go(lang.text("เอเจนต์"), &icons::BOT, View::Agents))
         .child(go("Swarm Dashboard", &super::dashboard::ICON, View::Dashboard))
-        .child(go(lang.text("เครื่องมือ"), &icons::GRID, View::Abilities))
+        .child(go("Marketplace", &icons::MARKET, View::Market))
         .child(entry(on, lang.text("รูปลักษณ์"), &icons::PALETTE, 0, false, false).on_press(super::setup::appearance))
         .child(
             entry(

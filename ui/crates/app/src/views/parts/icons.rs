@@ -104,6 +104,8 @@ opencode {
     /// What can be read on its way.
     SHIELD "shield" 16.0 r#"<path d="M7.99981 1.5L2.5 4.5C2.5 9.5 4.49962 13.5 7.99981 13.5C11.5 13.5 13.5 9.5 13.5002 4.5L7.99981 1.5Z" stroke-linecap="round" stroke="currentColor"/><path d="M5.5 7.5L7.5 10L10.5 5.5" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#;
     MORE "more" 16.0 r#"<path d="M5 8C5 8.55228 4.55228 9 4 9C3.44772 9 3 8.55228 3 8C3 7.44772 3.44772 7 4 7C4.55228 7 5 7.44772 5 8Z" fill="currentColor"/><path d="M9 8C9 8.55228 8.55228 9 8 9C7.44772 9 7 8.55228 7 8C7 7.44772 7.44772 7 8 7C8.55228 7 9 7.44772 9 8Z" fill="currentColor"/><path d="M13 8C13 8.55228 12.5523 9 12 9C11.4477 9 11 8.55228 11 8C11 7.44772 11.4477 7 12 7C12.5523 7 13 7.44772 13 8Z" fill="currentColor"/>"#;
+    /// The marketplace, and the apps in it.
+    MARKET "market" 16.0 r#"<path d="M1.5 1.5H6.5V6.5H1.5V1.5ZM1.5 9.5H6.5V14.5H1.5V9.5ZM9.5 9.5H14.5V14.5H9.5V9.5ZM12 1L15 4L12 7L9 4L12 1Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#;
     GRID "grid" 16.0 r#"<path d="M1.5 2.5V13.5H14.5V2.5H1.5Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/><path d="M4.5 6.5V9.5M8 6.5V9.5M11.5 6.5V9.5" stroke-linecap="round" stroke="currentColor"/>"#;
     CHIP "chip" 16.0 r#"<path fill-rule="evenodd" clip-rule="evenodd" d="M14 8C9.83336 8 8 9.83336 8 14C8 9.83336 6.16666 8 2 8C6.16666 8 8 6.16666 8 2C8 6.16666 9.83336 8 14 8Z" stroke="currentColor"/>"#;
     SHIFT "shift" 16.0 r#"<path d="M5.5 13.5H10.5V8.5H13.5L8 2.5L2.5 8.5H5.5V13.5Z" stroke-linejoin="round" stroke="currentColor"/>"#;

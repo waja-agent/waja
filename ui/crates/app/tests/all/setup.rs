@@ -1344,7 +1344,6 @@ fn settings_pages_fit_both_languages_and_narrow_windows() {
             "shortcuts",
             "providers",
             "models",
-            "tools",
             "projects",
             "worktrees",
             "permissions",

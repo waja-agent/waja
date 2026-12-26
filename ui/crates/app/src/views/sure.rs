@@ -65,6 +65,10 @@ pub enum Sure {
     ResetAgent {
         id: String,
     },
+    /// That an app goes, with what opens it.
+    DisconnectApp {
+        id: String,
+    },
     /// To go on without what was typed for an agent, which is lost then.
     Leave(Go),
     /// That something takes the place of what was typed for an agent.
@@ -93,6 +97,7 @@ impl Sure {
             Sure::ToTerminal { stops: true, .. } => &["stop-and-copy"],
             Sure::DeleteAgent { .. } => &["delete-agent"],
             Sure::ResetAgent { .. } => &["reset-agent"],
+            Sure::DisconnectApp { .. } => &["disconnect-app"],
             Sure::Leave(_) => &["throw-away"],
             Sure::Replace(_) => &["replace-words"],
             Sure::Background(asks) => asks.buttons(tie),
@@ -104,7 +109,7 @@ impl Sure {
         match self {
             Sure::Delete { id } | Sure::ToTerminal { id, .. } => Some(id),
             Sure::Background(_) | Sure::FullAccess(_) | Sure::Leave(_) | Sure::Replace(_) => None,
-            Sure::DeleteAgent { .. } | Sure::ResetAgent { .. } => None,
+            Sure::DeleteAgent { .. } | Sure::ResetAgent { .. } | Sure::DisconnectApp { .. } => None,
         }
     }
 }
@@ -139,6 +144,7 @@ impl Screen {
             Sure::Leave(_) => self.has_unsaved_agent(), // it may have been saved meanwhile
             Sure::Replace(_) => self.sees_agent_form(),
             Sure::DeleteAgent { id } | Sure::ResetAgent { id } => self.shell.agent(id).is_some(),
+            Sure::DisconnectApp { id } => self.shell.app(id).is_some_and(super::market::is_there),
             Sure::Background(asks) => asks.holds(self.shell.tie()),
             _ => sure.chat().is_none_or(|id| self.knows(id)),
         })
@@ -280,6 +286,7 @@ impl Screen {
             Some(Sure::ToTerminal { id, stops }) => self.hand_over(id, stops, tx),
             Some(Sure::DeleteAgent { id }) => self.does_to_agent(id, AgentOrder::Delete, tx),
             Some(Sure::ResetAgent { id }) => self.does_to_agent(id, AgentOrder::Reset, tx),
+            Some(Sure::DisconnectApp { id }) => self.disconnects(id, tx),
             Some(Sure::Leave(go)) => self.throw_agent_away(go, tx),
             Some(Sure::Replace(with)) => self.replace_words(with, tx),
             Some(Sure::Background(asks)) => self.answers(asks, key, tx),
@@ -466,6 +473,20 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             ];
             let title = lang.resets_agent(&s.agent_called(id));
             (title, says, Kind::Danger, lang.text("คืนค่าเดิม"))
+        }
+        Sure::DisconnectApp { id } => {
+            let name = s
+                .shell
+                .app(id)
+                .map_or(id.as_str(), |app| super::market::title(lang, app));
+            let who = s.with_app(id);
+            goes = (!who.is_empty())
+                .then(|| lang.app_is_used_by(&who.join(" · ")))
+                .into_iter()
+                .collect();
+            let says = "กุญแจเข้าระบบถูกลบจากเครื่องนี้ สิ่งที่ตั้งไว้ให้เครื่องมือยังอยู่ และกลับมาเมื่อเชื่อมใหม่";
+            let title = lang.disconnects_app(&parts::honest(name));
+            (title, [Some(lang.text(says)), None], Kind::Danger, lang.text("เลิกเชื่อม"))
         }
         Sure::Leave(_) => (
             lang.text("ทิ้งสิ่งที่แก้ไว้ไหม").into(),

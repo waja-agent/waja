@@ -62,6 +62,23 @@ words! {
     }
 }
 
+words! {
+    /// What is asked for before an app is used, all in one word.
+    Asks {
+        All = "all",
+        /// All but those that Waja knows to only read.
+        Writes = "writes",
+        /// Some, though not every one that may change something.
+        Part = "some",
+        /// Nothing, as only those that read can be used.
+        Reads = "reads",
+        /// Nothing, and they may change something.
+        Nothing = "none",
+        /// No tool can be used.
+        Off = "off",
+    }
+}
+
 /// The same in English, for what comes with Waja.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Words {
@@ -86,6 +103,8 @@ pub struct AppItem {
     pub state: AppState,
     /// What is wrong with one that is broken.
     pub why: Option<String>,
+    /// `None` for one that is not connected, or whose rules cannot be read.
+    pub asks: Option<Asks>,
     /// The ids of the agents that have it.
     pub agents: Vec<String>,
 }
@@ -179,6 +198,7 @@ impl AppItem {
             sign_in: SignIn::read(kind, o, "sign_in")?,
             state: AppState::read(kind, o, "state")?,
             why: some_text(kind, o, "why")?,
+            asks: o.get("asks").map(|_| Asks::read(kind, o, "asks")).transpose()?,
             agents: texts(kind, o, "agents")?,
         })
     }
@@ -200,6 +220,9 @@ impl AppItem {
         }
         if let Some(why) = &self.why {
             body["why"] = why.as_str().into();
+        }
+        if let Some(asks) = self.asks {
+            body["asks"] = asks.code().into();
         }
         body
     }

@@ -112,6 +112,7 @@ pub fn read(path: &Path, folder: &str) -> Kept {
         background: background(&all["background"]),
         every: all["every"] == true,
         allow_all_full_access: all["allowAllFullAccess"] == true,
+        knows_apps: all["knowsApps"] == true,
         permissions: waja_protocol::Permissions::read(&all),
         made,
     };
@@ -171,6 +172,7 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
         folder,
         every,
         allow_all_full_access,
+        knows_apps,
         permissions,
         compact_at,
         background,
@@ -186,6 +188,9 @@ pub fn write(path: &Path, kept: &Kept) -> io::Result<()> {
     }
     if allow_all_full_access {
         all["allowAllFullAccess"] = json!(true);
+    }
+    if knows_apps {
+        all["knowsApps"] = json!(true);
     }
     if let Some(percent) = compact_at {
         all["compactAt"] = json!(percent);

@@ -1,6 +1,6 @@
 //! How the form is drawn: who the agent is and what it is told at the left, what it can do at the right, and
 //! below both the buttons, which are always seen.
-use super::{Field, Form, Note, Popup, WAYS};
+use super::{Field, Form, Note, Popup, WAYS, apps::apps};
 use crate::{
     language::Language,
     look::{self, Ground},
@@ -565,6 +565,8 @@ fn card(s: &Screen, on: &Ground, form: &Form) -> El {
         .child(line())
         .child(skills(s, on, form))
         .child(line())
+        .child(apps(s, on, form))
+        .child(line())
         .child(setting(on, edits, means, files))
         .child(line())
         .child(setting(on, own, keeps, memory))
@@ -575,7 +577,7 @@ fn card(s: &Screen, on: &Ground, form: &Form) -> El {
 }
 
 /// Around the track of a switch, which ends where the lists do.
-const ROOM: f32 = 4.;
+pub(super) const ROOM: f32 = 4.;
 
 /// One thing that is set: what it is at the left, and the control at the right.
 fn setting(on: &Ground, name: &str, hint: &'static str, control: El) -> El {

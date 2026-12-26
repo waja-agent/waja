@@ -35,20 +35,6 @@ pub fn wordmark(on: &Ground, high: f32) -> El {
         .children(cells)
 }
 
-const ACCENTS: [u32; 8] = [
-    0x266798, 0x137463, 0x945028, 0x804886, 0x4f568f, 0x387152, 0x385384, 0x823c51,
-];
-
-pub fn badge(i: usize, glyph: &'static Icon, size: f32) -> El {
-    let color = Color::srgb(ACCENTS[i % ACCENTS.len()]);
-    el().size(size, size)
-        .center()
-        .radius(size * 0.25)
-        .gradient(look::toward(color, Color::WHITE, 0.22), color)
-        .border(1., Color::WHITE.alpha(0.15))
-        .child(icon(glyph, size * 0.6).color(Color::WHITE).a11y_hidden())
-}
-
 pub fn bot(size: f32) -> El {
     static BOT: Icon = Icon {
         name: "waja-face",

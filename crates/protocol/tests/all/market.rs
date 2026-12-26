@@ -28,6 +28,7 @@ fn every_answer_of_the_market_is_read_into_its_types() {
     let notion = &apps.unwrap()[0];
     assert_eq!((notion.id.as_str(), notion.sign_in), ("notion", SignIn::Browser));
     assert_eq!((notion.state, notion.builtin), (AppState::Ready, true));
+    assert_eq!((notion.asks, apps.unwrap()[1].asks), (Some(Asks::Writes), None));
     assert_eq!(notion.agents, ["x1y2z3"]);
     assert!(notion.english.as_ref().unwrap().says.starts_with("Search"));
     let detail = answers.iter().find_map(|(_, answer)| match answer {

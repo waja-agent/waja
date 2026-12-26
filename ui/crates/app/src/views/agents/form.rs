@@ -1,5 +1,6 @@
 //! The form in which the user makes and changes an agent. What was typed stays in it, whatever goes wrong and
 //! whatever else is shown, until it is saved or the user throws it away.
+mod apps;
 mod page;
 
 pub(super) use page::{broken, effort, instructions, title};
@@ -28,6 +29,7 @@ pub enum Field {
     Instructions,
     Model,
     Skills,
+    Apps,
     Files,
     Memory,
     Approve,
@@ -41,6 +43,7 @@ impl Field {
             Field::Instructions => "agent-instructions",
             Field::Model => "agent-model-trigger",
             Field::Skills => "agent-skills-trigger",
+            Field::Apps => "agent-apps",
             Field::Files => "agent-files",
             Field::Memory => "agent-memory",
             Field::Approve => "agent-approve-trigger",
@@ -55,6 +58,7 @@ impl Field {
             "instructions" => Field::Instructions,
             "model" => Field::Model,
             "skills" => Field::Skills,
+            "apps" => Field::Apps,
             "files" => Field::Files,
             "memory" => Field::Memory,
             "approve" => Field::Approve,
@@ -149,6 +153,8 @@ pub(in crate::views) struct Form {
     /// Why there is no draft.
     no_draft: Option<String>,
     popup: Option<Popup>,
+    /// The app whose tools are shown.
+    unfolds: Option<String>,
     /// Whether it was saved with the keyboard, which needs a place when that is done.
     by_keys: bool,
 }
@@ -188,6 +194,7 @@ impl Form {
             draft: None,
             no_draft: None,
             popup: None,
+            unfolds: None,
             by_keys: false,
         }
     }
@@ -201,6 +208,12 @@ impl Form {
             settings,
             ..Form::new(None)
         }
+    }
+
+    /// The same, with the tools of this app unfolded.
+    pub(in crate::views) fn unfolds(mut self, app: &str) -> Form {
+        self.unfolds = Some(app.into());
+        self
     }
 
     /// The same, after it could not be saved.
@@ -312,9 +325,9 @@ impl Form {
         newest(&mut mine.approve, &before.approve, &now.approve);
         newest(&mut mine.files, &before.files, &now.files);
         newest(&mut mine.skills, &before.skills, &now.skills);
+        newest(&mut mine.apps, &before.apps, &now.apps);
         newest(&mut mine.memory, &before.memory, &now.memory);
-        // not on the screen, so the user did not change them
-        (mine.apps, mine.steps) = (now.apps, now.steps);
+        mine.steps = now.steps; // not on the screen, so the user did not change it
         for (edit, before, now) in [
             (&mut self.name, shown.name, words.name),
             (&mut self.job, shown.job, words.job),
@@ -383,6 +396,7 @@ impl Screen {
             back: like.clone(),
             ..Form::new(None)
         });
+        self.act(Action::LoadApps, tx);
         match like {
             Some(id) => self.read_agent(id, Reads::Like(Words::default()), tx),
             None => self.act(Action::LoadSkills, tx),
@@ -408,6 +422,7 @@ impl Screen {
         }
         self.visit(View::Agents, tx);
         self.studio.form = Some(Form::new(Some(id.to_owned())));
+        self.act(Action::LoadApps, tx);
         let by_keys = tx.by_keys();
         self.read_agent(id.to_owned(), Reads::Whole { at, by_keys }, tx);
     }

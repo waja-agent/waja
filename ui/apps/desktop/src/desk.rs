@@ -12,6 +12,7 @@ use waja_app::island::{Hands, Island, LEAVE, Touch, is_open, island, until};
 use waja_app::port::{Incoming, Link, Port};
 use waja_app::shell::{Action, Effect, Event, Places, Settings, Shell};
 use waja_app::views::island::{FOLD, Shown};
+use waja_app::words;
 
 use crate::folder;
 use crate::log::{self, Log};
@@ -70,6 +71,8 @@ pub struct Desk {
     /// What `waja` is to be told as soon as it can be.
     early: Vec<Effect>,
     links: BTreeMap<Slot, Box<dyn Link>>,
+    /// The apps that are being connected. One that is dropped is given up.
+    connects: BTreeMap<u64, Box<dyn Send>>,
     post: Post,
     home: String,
     hands: Hands,
@@ -108,6 +111,7 @@ impl Desk {
             port: None,
             early: vec![],
             links: BTreeMap::new(),
+            connects: BTreeMap::new(),
             post,
             home,
             hands: Hands::default(),
@@ -186,6 +190,9 @@ impl Desk {
         } = &event
         {
             self.links.remove(slot); // the shell may open the next one at once
+        }
+        if let Event::Called { call, .. } = &event {
+            self.connects.remove(call); // its program has ended
         }
         if let Some(kind) = log::kind(&event) {
             self.note(kind);
@@ -319,7 +326,11 @@ impl Desk {
         let post = self.post.clone();
         match (effect, self.port.clone()) {
             (
-                effect @ (Effect::Open { .. } | Effect::Send { .. } | Effect::Close { .. } | Effect::Call { .. }),
+                effect @ (Effect::Open { .. }
+                | Effect::Send { .. }
+                | Effect::Close { .. }
+                | Effect::Call { .. }
+                | Effect::ConnectApp { .. }),
                 None,
             ) => self.early.push(effect),
             (Effect::Open { slot, open }, Some(port)) => {
@@ -368,6 +379,23 @@ impl Desk {
             }
             (Effect::Call { call, what, cwd }, Some(port)) => {
                 port.call(what, &cwd, Box::new(move |result| post(Event::Called { call, result })));
+            }
+            (Effect::ConnectApp { call, order, cwd }, Some(port)) => {
+                let (visits, ends) = (post.clone(), post.clone());
+                let visit = Box::new(move |url| visits(Event::Visit { call, url }));
+                let done = Box::new(move |result| ends(Event::Called { call, result }));
+                match port.connect_app(order, &cwd, visit, done) {
+                    Some(connects) => drop(self.connects.insert(call, connects)),
+                    None => {
+                        let result = Err(words::CANNOT_CONNECT.into());
+                        post(Event::Called { call, result });
+                    }
+                }
+            }
+            (Effect::StopConnect { call: gone }, _) => {
+                self.connects.remove(&gone);
+                self.early
+                    .retain(|effect| !matches!(effect, Effect::ConnectApp { call, .. } if *call == gone));
             }
             (Effect::MakeFolder { path }, _) => {
                 let made = {

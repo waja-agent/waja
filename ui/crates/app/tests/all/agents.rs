@@ -1257,7 +1257,11 @@ fn leaving_with_changes_asks_first() {
         ("cancel", |w| w.button("ยกเลิก"), |w| on_page(w, "Ann")),
         ("escape", |w| w.key(Key::Escape), |w| on_page(w, "Ann")),
         ("all agents", |w| w.button("เอเจนต์"), |w| w.has("heading", "เอเจนต์")),
-        ("tools", |w| w.button("เครื่องมือ"), |w| w.has("heading", "เครื่องมือ")),
+        (
+            "the marketplace",
+            |w| w.button("Marketplace"),
+            |w| w.has("heading", "Marketplace"),
+        ),
         (
             "a new chat",
             |w| w.button("สร้างแชทใหม่"),
@@ -2349,7 +2353,7 @@ fn deleting_tells_what_goes_and_what_stays() {
     assert!(w.has("heading", "เอเจนต์") && !w.has_button("แชท · Ann"));
     assert!(w.says_it("Ann ถูกลบแล้ว"), "{:?}", w.texts());
     assert!(w.announced().iter().any(|said| said == "Ann ถูกลบแล้ว"));
-    w.button("เครื่องมือ");
+    w.button("Marketplace");
     w.button("เอเจนต์");
     assert!(!w.says_it("Ann ถูกลบแล้ว"), "it is told once");
 }
@@ -2489,7 +2493,7 @@ fn an_order_that_fails_behind_the_list_is_told_there_once() {
     );
     w.agents(Ok(&agents(list)));
     assert!(w.says_it(WHY), "the list says nothing about it");
-    w.button("เครื่องมือ");
+    w.button("Marketplace");
     w.button("เอเจนต์");
     assert!(!w.says_it(WHY), "it is told once");
 

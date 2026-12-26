@@ -9,6 +9,7 @@ mod island;
 mod island_view;
 mod link;
 mod look;
+mod market;
 mod nested;
 mod parts;
 mod port;

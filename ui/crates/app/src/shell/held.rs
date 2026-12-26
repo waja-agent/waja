@@ -93,6 +93,7 @@ impl Shell {
             return self.close_all(way);
         }
         self.quit = Quit::Leaving;
+        self.stop_connects(way);
         self.wanted = None;
     }
 
@@ -100,6 +101,7 @@ impl Shell {
     /// what runs in the terminals.
     pub(super) fn close_all(&mut self, way: &mut Way) {
         self.quit = Quit::Closing;
+        self.stop_connects(way);
         self.wanted = None;
         let kept = self.tie == Tie::Kept;
         for chat in &mut self.chats {

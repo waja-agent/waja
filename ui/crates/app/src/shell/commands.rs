@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use waja_protocol::{ChatItem, KeyState, Query, Setup, decode_query};
+use waja_protocol::{AppSet, ChatItem, KeyState, Query, Setup, decode_query};
 
 use super::{Quit, Shell};
 use crate::address;
@@ -63,9 +63,30 @@ pub(super) enum Asked {
     },
     /// The change of a schedule: there is one at a time.
     Schedule,
+    /// All that is known of an app. Several can be asked for at a time.
+    App {
+        id: String,
+    },
+    /// The tools of an app, once its server has told them again; and how much was set before that.
+    RefreshApp {
+        id: String,
+        sets: u64,
+    },
+    SetApp {
+        id: String,
+        set: AppSet,
+    },
+    DisconnectApp {
+        id: String,
+    },
 }
 
 impl Asked {
+    /// Whether it only asks. Nobody waits for the answer when the app quits.
+    fn is_question(&self) -> bool {
+        matches!(self, Asked::Question(_) | Asked::App { .. } | Asked::RefreshApp { .. })
+    }
+
     /// The step of the setup that it was called for.
     fn step(&self) -> Option<Step> {
         match self {
@@ -94,6 +115,7 @@ pub(super) enum Question {
     Agent,
     Skills,
     Schedules,
+    Apps,
 }
 
 /// The commands whose answer is still to come, by their numbers.
@@ -139,7 +161,7 @@ impl Calls {
 
     /// Whether something is changed now.
     pub fn change(&self) -> bool {
-        self.0.values().any(|asked| !matches!(asked, Asked::Question(_)))
+        self.0.values().any(|asked| !asked.is_question())
     }
 
     /// Whether a short command gives a chat its name.
@@ -186,6 +208,25 @@ impl Calls {
     pub fn releases(&self, id: &str) -> bool {
         let releases = |asked: &Asked| matches!(asked, Asked::Release { chat } if chat == id);
         self.0.values().any(releases)
+    }
+
+    /// Whether a command about an app is on its way that `is` one of these.
+    pub fn any_app(&self, is: impl Fn(&Asked) -> bool) -> bool {
+        self.0.values().any(is)
+    }
+
+    /// What is being set for an app, the oldest first.
+    pub fn app_sets<'a>(&'a self, app: &'a str) -> impl Iterator<Item = &'a AppSet> {
+        self.0.values().filter_map(move |asked| match asked {
+            Asked::SetApp { id, set } if id == app => Some(set),
+            _ => None,
+        })
+    }
+
+    /// An answer about this app that is still to come is an old one.
+    pub fn forget_app(&mut self, app: &str) {
+        self.0
+            .retain(|_, asked| !matches!(asked, Asked::App { id } if id == app));
     }
 
     pub fn deletes(&self, id: &str) -> bool {
@@ -251,6 +292,7 @@ impl Shell {
             Question::Agent => format!("agent {}", self.loaded_agent()),
             Question::Skills => "skills".into(),
             Question::Schedules => "schedules".into(),
+            Question::Apps => "apps".into(),
             Question::Past(slot) => match self.chat(slot).and_then(|chat| chat.id.as_ref()) {
                 Some(id) => match self.chat(slot).and_then(Chat::beginning) {
                     Some(at) => format!("chat {id} until={at}"),
@@ -302,9 +344,12 @@ impl Shell {
     }
 
     pub(super) fn called(&mut self, call: u64, result: Result<String, String>, way: &mut Way) {
+        if self.app_connected(call, &result, way) {
+            return;
+        }
         let Some(asked) = self.calls.take(call) else { return };
         match asked {
-            Asked::Question(_) if !matches!(self.quit, Quit::No | Quit::Leaving) => {}
+            asked if asked.is_question() && !matches!(self.quit, Quit::No | Quit::Leaving) => {}
             Asked::Question(question) => {
                 if question == Question::Agent {
                     self.agent_is_told();
@@ -360,6 +405,10 @@ impl Shell {
             Asked::Release { chat } => self.released(chat, result, way),
             // one for an agent is answered with what was made
             Asked::Schedule => self.rescheduled(result.and_then(|text| read(&text)).map(drop), way),
+            Asked::App { id } => self.app_told(id, result),
+            Asked::RefreshApp { id, sets } => self.app_refreshed(id, sets, result, way),
+            Asked::SetApp { id, set } => self.app_was_set(id, &set, result, way),
+            Asked::DisconnectApp { id } => self.app_disconnected(id, result, way),
             Asked::Delete { chat } => match result.and_then(|text| done(&text)) {
                 Ok(()) => self.deleted(&chat, way),
                 Err(why) if why.starts_with(&format!("The chat {chat} is deleted, but")) => {
@@ -514,6 +563,7 @@ impl Shell {
             }
             (Question::Providers, Query::Providers(providers)) => self.providers = providers,
             (Question::Schedules, Query::Schedules(all)) => self.learn_schedules(all),
+            (Question::Apps, Query::Apps(apps)) => self.learn_apps(apps),
             (Question::Models, Query::Models(models, windows)) => {
                 self.models = Some(models);
                 self.windows = windows;

@@ -13,6 +13,7 @@ mod follow_up;
 mod image_preview;
 pub mod island;
 pub mod island_scenes;
+mod market;
 mod needs;
 mod panel;
 pub mod parts;

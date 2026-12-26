@@ -4,7 +4,7 @@
 //! (c) 2026 Anomaly).
 use super::{
     parts::{self, icons, line, strong},
-    studio::{TASKS, View},
+    studio::{TASKS, View, task_text},
     window::Screen,
 };
 use crate::{
@@ -257,28 +257,22 @@ fn additions(s: &Screen, on: &Ground) -> rune_kit::Menu {
                 .on_select_tx(|s: &mut Screen, tx: &mut Tx| pick(s, true, tx)),
         )
         .item(
-            MenuItem::new(lang.text("เครื่องมือทั้งหมด"))
-                .icon(&icons::GRID)
-                .help(lang.text("เลือกเครื่องมือและรายการโปรด"))
-                .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.visit(View::Abilities, tx)),
+            MenuItem::new("Marketplace")
+                .icon(&icons::MARKET)
+                .help(lang.text("เชื่อมบริการที่เอเจนต์ใช้ทำงาน"))
+                .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.visit(View::Market, tx)),
         )
         .separator()
         .item(compact_action(s, on))
         .separator();
-    for (name, desc, icon) in TASKS {
-        let (name, desc) = (lang.text(name), lang.text(desc));
+    for (name, about, icon) in TASKS {
+        let says = task_text(on, about).trim_end().to_owned();
         let task = move |s: &mut Screen, tx: &mut Tx| {
             s.studio.composer = None;
-            s.insert(
-                &if lang.english() {
-                    desc.to_string()
-                } else {
-                    format!("ช่วย{desc}")
-                },
-                tx,
-            );
+            s.insert(&says, tx);
         };
-        menu = menu.item(MenuItem::new(name).icon(icon).help(desc).on_select_tx(task));
+        let item = MenuItem::new(lang.text(name)).icon(icon).help(lang.text(about));
+        menu = menu.item(item.on_select_tx(task));
     }
     menu
 }

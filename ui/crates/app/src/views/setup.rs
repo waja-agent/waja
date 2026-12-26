@@ -420,7 +420,7 @@ impl Screen {
 }
 
 /// The key on its way to `waja`, or why it is none. Nobody is told what stood there.
-fn key(typed: &str) -> Result<Secret, &'static str> {
+pub(super) fn key(typed: &str) -> Result<Secret, &'static str> {
     let typed = bare(typed);
     if typed.is_empty() || typed.contains(|c: char| c.is_whitespace() || c.is_control()) {
         Err(words::KEY_ODD)
@@ -432,7 +432,7 @@ fn key(typed: &str) -> Result<Secret, &'static str> {
 }
 
 /// A key without what comes along when it is copied: blanks, line ends and what nobody sees.
-fn bare(typed: &str) -> &str {
+pub(super) fn bare(typed: &str) -> &str {
     typed.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{feff}' | '\u{200b}'))
 }
 

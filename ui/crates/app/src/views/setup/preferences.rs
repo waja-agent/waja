@@ -43,7 +43,6 @@ enum Section {
     Models,
     Projects,
     Worktrees,
-    Tools,
     Permissions,
     Background,
     Pairing,
@@ -113,16 +112,6 @@ impl Section {
                     "เลือกโมเดลเริ่มต้นจากผู้ให้บริการที่เชื่อมต่ออยู่",
                 ],
                 keywords: "inference ai",
-            },
-            Tools => Info {
-                id: "tools",
-                icon: &icons::GRID,
-                title: ["Tools", "เครื่องมือ"],
-                subtitle: [
-                    "Choose favorite prompts for the Tools page in this window.",
-                    "เลือกรายการโปรดสำหรับหน้าเครื่องมือในหน้าต่างนี้",
-                ],
-                keywords: "favorites prompts skills extensions คำสั่ง ทักษะ",
             },
             Worktrees => Info {
                 id: "worktrees",
@@ -362,7 +351,7 @@ fn navigation(s: &Screen, on: &Ground, compact: bool) -> El {
     let mut any = false;
     for sections in [
         &[General, Appearance, Shortcuts][..],
-        &[Providers, Models, Tools, Projects, Worktrees][..],
+        &[Providers, Models, Projects, Worktrees][..],
         &[Permissions, Background, Pairing, Browser][..],
         &[About][..],
     ] {
@@ -1062,21 +1051,6 @@ impl Draw<'_> {
                 let (choices, hint) = crate::views::studio::worktrees(s, on);
                 self.group("Git", vec![col().w_full().py(18.).gap(12.).child(choices).child(hint)])
             }
-            Tools => self.group(
-                on.lang.text("รายการโปรด"),
-                crate::views::studio::TASKS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (title, hint, _))| {
-                        self.toggle(
-                            on.lang.text(title),
-                            on.lang.text(hint),
-                            s.studio.is_favorite(i),
-                            move |s| s.studio.toggle_favorite(i),
-                        )
-                    })
-                    .collect(),
-            ),
             Projects => self.projects(),
             Providers => self.providers(),
             Models => match s.shell.setup() {

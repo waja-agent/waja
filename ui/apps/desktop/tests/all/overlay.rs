@@ -84,6 +84,7 @@ fn run(window: &str, begins: Option<Event>, script: &Value, seconds: f64) -> End
         background: Default::default(),
         every: false,
         allow_all_full_access: false,
+        knows_apps: false,
         permissions: Default::default(),
         made: true,
     };

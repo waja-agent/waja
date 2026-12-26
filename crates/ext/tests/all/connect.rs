@@ -14,7 +14,7 @@ use waja_core::testing::run;
 use waja_ext::agents::files;
 use waja_ext::apps::{self, Connect};
 use waja_ext::{gate, llm, tools};
-use waja_protocol::{AppDetail, AppSet, AppState, Level, SignIn};
+use waja_protocol::{AppDetail, AppSet, AppState, Asks, Level, SignIn};
 use waja_util::{Error, Result};
 
 use crate::support::{T, agent, start};
@@ -456,6 +456,36 @@ fn disconnecting_drops_the_token_and_keeps_the_levels() {
     run(desk.connect(Some("notion"), Connect::default())).unwrap();
     let tools = desk.detail("notion").tools;
     assert_eq!(tools[1].level, Level::Off, "{tools:?}");
+}
+
+#[test]
+fn an_app_tells_in_one_word_what_is_asked_for() {
+    let desk = Desk::new(json!({}));
+    let asks = || {
+        let all = apps::all(desk.app()).unwrap();
+        let notion = all.into_iter().find(|app| app.id == "notion").unwrap();
+        assert_eq!(notion.asks, desk.detail("notion").item.asks);
+        notion.asks
+    };
+    assert_eq!(asks(), None, "it is not connected");
+    run(desk.connect(Some("notion"), Connect::default())).unwrap();
+    assert_eq!(asks(), Some(Asks::All), "nothing is known of these tools");
+    for (levels, other, told) in [
+        ([Level::Allow, Level::Ask], Level::Ask, Asks::Part),
+        ([Level::Allow, Level::Allow], Level::Allow, Asks::Nothing),
+        ([Level::Off, Level::Off], Level::Off, Asks::Off),
+        ([Level::Off, Level::Off], Level::Ask, Asks::All),
+    ] {
+        let set = AppSet {
+            tools: ["search", "move"].map(str::to_string).into_iter().zip(levels).collect(),
+            other: Some(other),
+            ..Default::default()
+        };
+        apps::set(desk.app(), "notion", &set).unwrap();
+        assert_eq!(asks(), Some(told), "{levels:?} {other:?}");
+    }
+    std::fs::write(desk.app().home().join("apps.json"), "{").unwrap();
+    assert_eq!(asks(), None, "no rule can be read");
 }
 
 #[test]

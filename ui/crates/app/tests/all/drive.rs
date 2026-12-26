@@ -34,6 +34,7 @@ impl Drive {
             background: Default::default(),
             every: false,
             allow_all_full_access: false,
+            knows_apps: false,
             permissions: Default::default(),
             made,
         };
@@ -227,6 +228,8 @@ fn word(effect: &Effect) -> Option<String> {
         },
         Effect::Close { .. } => "close".into(),
         Effect::Call { what, .. } => called(what),
+        Effect::ConnectApp { order, .. } => format!("connect {}", order.id.as_deref().unwrap_or("new")),
+        Effect::StopConnect { .. } => "give up connecting".into(),
         Effect::Copy(text) => format!("copy {text}"),
         Effect::OpenLink(url) => format!("link {url}"),
         Effect::MakeFolder { path } => format!("make {path}"),
@@ -253,6 +256,9 @@ fn called(call: &Call) -> String {
         Call::Move { chat } => format!("move {chat}"),
         Call::Rename { chat, title } => format!("rename {chat} {title}"),
         Call::Delete { chat } => format!("delete {chat}"),
+        Call::SetApp { id, .. } => format!("set app {id}"),
+        Call::DisconnectApp { id } => format!("disconnect app {id}"),
+        Call::RefreshApp { id } => format!("refresh app {id}"),
         Call::SaveAgent { id, .. } => format!("save agent {}", id.as_deref().unwrap_or("new")),
         Call::Agent { id, what } => match what {
             AgentOrder::Keep(note) => format!("agent Keep({:?}) {id}", note.key),

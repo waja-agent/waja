@@ -544,6 +544,7 @@ impl App<'_> {
             background: Default::default(),
             every: false,
             allow_all_full_access: false,
+            knows_apps: false,
             permissions: Default::default(),
             made: true,
         };
@@ -833,6 +834,7 @@ impl Whole {
             background: Default::default(),
             every: false,
             allow_all_full_access: false,
+            knows_apps: false,
             permissions: Default::default(),
             made: false,
         };

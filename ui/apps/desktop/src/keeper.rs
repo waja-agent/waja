@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use waja_app::language::Language;
-use waja_app::port::{Call, Done, Incoming, Link, Open, Port, Secret, Sink, Tie, Tied};
+use waja_app::port::{Call, ConnectApp, Done, Incoming, Link, Open, Port, Secret, Sink, Tie, Tied};
 use waja_protocol::ToWaja;
 use waja_protocol::keeper::{
     FromKeeper, KeeperSettings, OpenChat, Rights, ToKeeper, decode_from_keeper, encode_to_keeper,
@@ -189,6 +189,16 @@ impl Port for Keeper {
 
     fn call(&self, call: Call, cwd: &str, done: Done) {
         self.0.processes.call(call, cwd, done);
+    }
+
+    fn connect_app(
+        &self,
+        order: ConnectApp,
+        cwd: &str,
+        visit: Box<dyn FnOnce(String) + Send>,
+        done: Done,
+    ) -> Option<Box<dyn Send>> {
+        self.0.processes.connect_app(order, cwd, visit, done)
     }
 
     fn watch(&self, tell: Tell) {

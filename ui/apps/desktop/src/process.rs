@@ -4,7 +4,7 @@
 //! and ends when the socket is shut, also while something that the child started holds the other end
 //! and goes on. So no thread here waits for anything but the child itself, and none stays behind it.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener};
 use std::os::fd::OwnedFd;
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use waja_app::port::{AgentOrder, Call, Done, Incoming, Link, Open, Port, ScheduleOrder, Sink};
+use waja_app::port::{AgentOrder, Call, ConnectApp, Done, Incoming, Link, Open, Port, ScheduleOrder, Secret, Sink};
 use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_protocol::{ToWaja, decode_from, encode_to};
@@ -30,6 +30,8 @@ const SPEAKS: &str = "waja pipe 2";
 pub(crate) const GRACE: Duration = Duration::from_secs(3);
 /// How long a short command may take: `query models` waits for the provider.
 const CALL: Duration = Duration::from_secs(60);
+/// How long an app may take to be connected. `waja` itself waits three minutes for the user to sign in.
+const SIGN_IN: Duration = Duration::from_secs(300);
 /// How long to wait before a `waja` that did not start is started again.
 const AGAIN: Duration = Duration::from_secs(1);
 
@@ -101,7 +103,8 @@ impl Port for Processes {
 
     fn call(&self, call: Call, cwd: &str, done: Done) {
         let work = (call, cwd.to_string(), done);
-        let back = if matches!(work.0, Call::Query { .. }) {
+        // the server of an app may take its time, and nothing that was set waits for it
+        let back = if matches!(work.0, Call::Query { .. } | Call::RefreshApp { .. }) {
             self.run_beside(work)
         } else {
             self.run_in_turn(work)
@@ -109,6 +112,30 @@ impl Port for Processes {
         if let Err((done, error)) = back {
             done(Err(not_started(error)));
         }
+    }
+
+    fn connect_app(
+        &self,
+        order: ConnectApp,
+        cwd: &str,
+        visit: Box<dyn FnOnce(String) + Send>,
+        done: Done,
+    ) -> Option<Box<dyn Send>> {
+        let (processes, cwd) = (self.clone(), cwd.to_owned());
+        let gives_up = Closing::default();
+        let given_up = gives_up.clone();
+        // a thread that does not start drops what it was given, so it is told whom to answer once it runs
+        let (sends, answers) = mpsc::channel::<Done>();
+        let started = spawn(move || {
+            if let Ok(done) = answers.recv() {
+                done(processes.connect(order, &cwd, visit, &given_up));
+            }
+        });
+        match started {
+            Ok(_) => drop(sends.send(done)),
+            Err(error) => done(Err(not_started(error))),
+        }
+        Some(Box::new(Connection(gives_up)))
     }
 
     fn follow_up(&self, cwd: &str, user: &str, answer: &str, done: Done) -> bool {
@@ -199,6 +226,59 @@ impl Processes {
         next
     }
 
+    /// Connects an app, in a program of its own. It tells first where the user signs in, if they have to,
+    /// and at last what the app is now.
+    fn connect(
+        &self,
+        order: ConnectApp,
+        cwd: &str,
+        visit: Box<dyn FnOnce(String) + Send>,
+        given_up: &Closing,
+    ) -> Result<String, String> {
+        let late = Instant::now() + SIGN_IN;
+        let until = || given_up.get().copied().unwrap_or(late);
+        // the key is on the input alone, and with it what the user wrote
+        let key = order.key.as_ref().map(|key| key.reveal());
+        let given = [
+            ("key", key),
+            ("url", order.url.as_deref()),
+            ("title", order.title.as_deref()),
+        ];
+        let given: BTreeMap<&str, &str> = given
+            .into_iter()
+            .filter_map(|(name, text)| Some((name, text?)))
+            .collect();
+        let given = Secret::new(serde_json::to_string(&given).map_err(|error| error.to_string())?);
+        let args: Vec<&str> = ["app", "connect"].into_iter().chain(order.id.as_deref()).collect();
+        let mut program = self.start_in(&args, Path::new(cwd))?;
+        program.tell(Some(given.reveal()), late);
+        drop((order, given));
+        let (mut visit, mut last) = (Some(visit), Vec::new());
+        let mut heard = |line: &[u8]| {
+            let told: serde_json::Value = serde_json::from_slice(line).unwrap_or_default();
+            match told["visit"]["url"].as_str() {
+                Some(url) => {
+                    if let Some(visit) = visit.take() {
+                        visit(url.to_owned());
+                    }
+                }
+                None if line.is_empty() => {}
+                None => last = line.to_vec(),
+            }
+        };
+        let mut lines = Lines::new(MOST);
+        program.listen(|| Some(until()), |bytes| lines.take(bytes, &mut heard));
+        lines.end(&mut heard);
+        program.ended(until(), &last)
+    }
+
+    /// Starts a program in this folder, or in the home when it cannot be entered.
+    fn start_in(&self, args: &[&str], cwd: &Path) -> Result<Program, String> {
+        let start = |there: &Path| Program::start(&self.program, args, &self.env, there);
+        // the system says whether it can be entered, by not starting the program
+        start(cwd).or_else(|error| self.home().map_or(Err(error), start))
+    }
+
     /// The program and all that it gets as its environment.
     pub(crate) fn starts(&self) -> (&Path, &[(String, String)]) {
         (&self.program, &self.env)
@@ -237,6 +317,7 @@ impl Processes {
                 let (cwd, when, text) = (&order.cwd, &order.when, &order.text);
                 Some(serde_json::json!({"cwd": cwd, "when": when, "text": text}).to_string())
             }
+            Call::SetApp { set, .. } => Some(set.value().to_string()),
             _ => None,
         };
         let (args, input): (Vec<&str>, Option<&str>) = match call {
@@ -270,6 +351,9 @@ impl Processes {
             Call::Release { chat } => (vec!["chat", "release", chat], None),
             Call::Schedule { chat, .. } => (vec!["chat", "schedule", chat], json.as_deref()),
             Call::ScheduleAgent { id, .. } => (vec!["agent", "schedule", id], json.as_deref()),
+            Call::SetApp { id, .. } => (vec!["app", "set", id], json.as_deref()),
+            Call::DisconnectApp { id } => (vec!["app", "disconnect", id], None),
+            Call::RefreshApp { id } => (vec!["app", "refresh", id], None),
         };
         self.run_command(&args, input, cwd, matches!(call, Call::Move { .. }), limit)
     }
@@ -285,13 +369,11 @@ impl Processes {
         let until = Instant::now() + limit;
         let input = input.map(one_line).transpose()?;
         let cwd = Path::new(cwd);
-        let start = |there: &Path| Program::start(&self.program, args, &self.env, there);
-        // the system says whether it can be entered, by not starting the program
         // For a move the working directory *is* the destination, never fall back to HOME.
         let program = if moving {
-            start(cwd)?
+            Program::start(&self.program, args, &self.env, cwd)?
         } else {
-            start(cwd).or_else(|error| self.home().map_or(Err(error), start))?
+            self.start_in(args, cwd)?
         };
         program.answer(input, until)
     }
@@ -400,6 +482,15 @@ impl Link for Chat {
 impl Drop for Chat {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// Holds the connection of an app. It is given up when nobody holds it any more.
+struct Connection(Closing);
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.get_or_init(Instant::now);
     }
 }
 
@@ -588,8 +679,8 @@ impl Program {
         })
     }
 
-    /// Gives the program a line of input, if there is one, and takes its answer.
-    fn answer(mut self, input: Option<&str>, until: Instant) -> Result<String, String> {
+    /// Gives the program a line of input, if there is one, and no more.
+    fn tell(&self, input: Option<&str>, until: Instant) {
         if let Some(line) = input {
             let mut stdin = &*self.input;
             let _ = stdin.set_write_timeout(Some(left(until).max(Duration::from_millis(1))));
@@ -597,6 +688,11 @@ impl Program {
             let _ = stdin.write_all(line.as_bytes()).and_then(|()| stdin.write_all(b"\n"));
         }
         let _ = self.input.shutdown(Shutdown::Both);
+    }
+
+    /// Gives the program a line of input, if there is one, and takes its answer.
+    fn answer(mut self, input: Option<&str>, until: Instant) -> Result<String, String> {
+        self.tell(input, until);
         let mut output = Vec::new();
         self.listen(
             || Some(until),
@@ -606,12 +702,17 @@ impl Program {
                 }
             },
         );
+        self.ended(until, &output)
+    }
+
+    /// What it has printed, once it has ended, or why it failed.
+    fn ended(mut self, until: Instant, output: &[u8]) -> Result<String, String> {
         let status = self.end(until);
         let said = self.said();
         if self.late {
             Err(words::WAJA_TOO_SLOW.into())
         } else if status.is_some_and(|status| status.success()) && output.len() <= MOST {
-            let text = String::from_utf8_lossy(&output);
+            let text = String::from_utf8_lossy(output);
             Ok(text.strip_suffix('\n').unwrap_or(&text).to_string())
         } else {
             Err(said.unwrap_or_else(|| words::WAJA_SAID_NOTHING.into()))

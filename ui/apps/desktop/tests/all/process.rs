@@ -4,11 +4,11 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use waja_app::port::{AgentOrder, Call, Incoming, Link, NewSchedule, Open, Port, ScheduleOrder, Secret};
+use waja_app::port::{AgentOrder, Call, ConnectApp, Incoming, Link, NewSchedule, Open, Port, ScheduleOrder, Secret};
 use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_desktop::process::{Processes, check, threads};
-use waja_protocol::{AgentNote, AgentSave, AgentSettings, Allow, FromWaja, ToWaja, encode_to};
+use waja_protocol::{AgentNote, AgentSave, AgentSettings, Allow, AppSet, FromWaja, Level, ToWaja, encode_to};
 
 use crate::{Folder, Heard, LIMIT, alive, ear, pairs, until};
 
@@ -893,6 +893,149 @@ fn what_changes_something_runs_in_its_order() {
     // and one more begins anew
     call(Call::Model { id: text("m2") });
     assert_eq!(next(), "model");
+}
+
+// ---- an app ----
+
+/// What a connection tells: the page to sign in, and its end.
+#[derive(Debug, PartialEq)]
+enum Told {
+    Visit(String),
+    Done(Result<String, String>),
+}
+
+/// Connects an app with a script, and gives what holds the connection.
+fn connects(processes: &Processes, folder: &Folder, order: ConnectApp) -> (Box<dyn Send>, mpsc::Receiver<Told>) {
+    let (sent, told) = mpsc::channel();
+    let visits = sent.clone();
+    let visit = Box::new(move |url| visits.send(Told::Visit(url)).unwrap());
+    let done = Box::new(move |result| sent.send(Told::Done(result)).unwrap());
+    let holds = processes.connect_app(order, &folder.0.display().to_string(), visit, done);
+    (holds.expect("apps can be connected here"), told)
+}
+
+/// It waits for the browser until the file `go` is there.
+const SIGNS_IN: &str = r#"
+    case "$1 $2" in
+    "app connect")
+        for arg; do printf '%s\n' "$arg"; done > "$here/args"
+        cat > "$here/input"
+        echo '{"visit":{"url":"https://mcp.example.com/authorize?state=1"}}'
+        while [ ! -e "$here/go" ]; do sleep 0.05; done
+        echo '{"app":{"id":"linear"}}';;
+    *) echo "$1 $2";;
+    esac"#;
+
+#[test]
+fn a_change_is_saved_while_an_app_waits_for_the_browser() {
+    let folder = Folder::new();
+    let processes = processes(&folder, SIGNS_IN);
+    let id = || Some("linear".to_string());
+    let order = ConnectApp {
+        id: id(),
+        ..Default::default()
+    };
+    let (_holds, told) = connects(&processes, &folder, order);
+    let page = "https://mcp.example.com/authorize?state=1";
+    assert_eq!(told.recv_timeout(LIMIT), Ok(Told::Visit(page.into())));
+    let model = Call::Model { id: "gpt-5".into() };
+    assert_eq!(called(&processes, model, &folder.0), Ok("model gpt-5".into()));
+    assert!(told.try_recv().is_err(), "it still waits");
+    std::fs::write(folder.file("go"), "").unwrap();
+    let app = r#"{"app":{"id":"linear"}}"#;
+    assert_eq!(told.recv_timeout(LIMIT), Ok(Told::Done(Ok(app.into()))));
+    assert!(told.recv_timeout(LIMIT).is_err(), "it is told once");
+    assert_eq!(folder.read("args"), "app\nconnect\nlinear\n");
+    assert_eq!(folder.read("input"), "{}\n");
+}
+
+#[test]
+fn giving_up_ends_the_program() {
+    let folder = Folder::new();
+    let (holds, told) = connects(&processes(&folder, SIGNS_IN), &folder, ConnectApp::default());
+    assert!(matches!(told.recv_timeout(LIMIT), Ok(Told::Visit(_))));
+    let pid = folder.pids()[0].clone();
+    assert!(alive(&pid));
+    let since = Instant::now();
+    drop(holds);
+    until("the program is gone", || !alive(&pid));
+    assert!(since.elapsed() < ENDS, "it does not wait for the user");
+    assert!(matches!(told.recv_timeout(LIMIT), Ok(Told::Done(Err(_)))));
+}
+
+#[test]
+fn the_key_of_an_app_is_on_no_command_line() {
+    const KEY: &str = "ghp_0123456789";
+    let folder = Folder::new();
+    let body = r#"
+        for arg; do printf '%s\n' "$arg"; done > "$here/args"
+        awk 'BEGIN { for (name in ENVIRON) print ENVIRON[name] }' > "$here/values"
+        cat > "$here/input"
+        echo 'Error: The app does not take this key' >&2
+        exit 1"#;
+    let order = ConnectApp {
+        id: None,
+        url: Some("https://mcp.example.com/mcp".into()),
+        title: Some("งาน \"ของฉัน\"\n".into()),
+        key: Some(Secret::new(KEY.into())),
+    };
+    assert!(!format!("{order:?}").contains(KEY));
+    let (_holds, told) = connects(&processes(&folder, body), &folder, order);
+    let why = "The app does not take this key";
+    assert_eq!(told.recv_timeout(LIMIT), Ok(Told::Done(Err(why.into()))));
+    assert_eq!(folder.read("args"), "app\nconnect\n");
+    assert!(!folder.read("values").contains(KEY));
+    let input = folder.read("input");
+    assert_eq!(input.lines().count(), 1, "{input}");
+    let input: serde_json::Value = serde_json::from_str(&input).unwrap();
+    let url = "https://mcp.example.com/mcp";
+    let title = "งาน \"ของฉัน\"\n";
+    assert_eq!(input, serde_json::json!({"key": KEY, "url": url, "title": title}));
+}
+
+#[test]
+fn what_is_set_for_an_app_goes_over_the_input() {
+    let folder = Folder::new();
+    let processes = processes(
+        &folder,
+        r#"for arg; do printf '%s\n' "$arg"; done > "$here/args"; cat > "$here/input""#,
+    );
+    let id = || "linear".to_string();
+    let set = AppSet {
+        tools: [("list_issues".to_string(), Level::Allow)].into(),
+        other: Some(Level::Off),
+        agents: [("office".to_string(), false)].into(),
+    };
+    let forms: [(Call, &[&str], &str); 3] = [
+        (
+            Call::SetApp { id: id(), set },
+            &["app", "set", "linear"],
+            "{\"tools\":{\"list_issues\":\"allow\"},\"agents\":{\"office\":false},\"other\":\"off\"}\n",
+        ),
+        (Call::DisconnectApp { id: id() }, &["app", "disconnect", "linear"], ""),
+        (Call::RefreshApp { id: id() }, &["app", "refresh", "linear"], ""),
+    ];
+    goes_out(&processes, &folder, forms);
+}
+
+#[test]
+fn a_change_does_not_wait_for_the_server_of_an_app() {
+    let folder = Folder::new();
+    let body = r#"
+        if [ "$2" = refresh ]; then
+            while [ ! -e "$here/go" ]; do sleep 0.05; done
+        fi
+        echo "$1 $2""#;
+    let processes = processes(&folder, body);
+    let (sent, answers) = mpsc::channel();
+    let refresh = Call::RefreshApp { id: "linear".into() };
+    let done = Box::new(move |answer| sent.send(answer).unwrap());
+    processes.call(refresh, &folder.0.display().to_string(), done);
+    let model = Call::Model { id: "gpt-5".into() };
+    assert_eq!(called(&processes, model, &folder.0), Ok("model gpt-5".into()));
+    assert!(answers.try_recv().is_err());
+    std::fs::write(folder.file("go"), "").unwrap();
+    assert_eq!(answers.recv_timeout(LIMIT), Ok(Ok("app refresh".into())));
 }
 
 #[test]
