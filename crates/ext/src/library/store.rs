@@ -305,6 +305,8 @@ pub struct Move {
     comes: bool,
     /// Whether what is in the place goes away.
     goes: bool,
+    /// The hash of what goes, as it was compared. What was changed since is kept.
+    was: Option<String>,
     /// The folder in `library/kept` for what goes, when the user has changed it.
     kept: Option<String>,
     /// What is known of the package in the end; `None` when it is removed.
@@ -343,6 +345,7 @@ impl Move {
             number: number.into(),
             comes: false,
             goes: false,
+            was: None,
             kept: None,
             record: Some(record),
         };
@@ -370,7 +373,8 @@ impl Move {
             old.skipped = Some(marked(&record));
             return Ok(still(id, old));
         }
-        let goes = against.was.is_some();
+        let was = against.was;
+        let goes = was.is_some();
         let kept = (goes && against.edited)
             .then(|| to_keep(app, parts(&id)?.1))
             .transpose()?;
@@ -378,6 +382,7 @@ impl Move {
         Ok(Move {
             comes: true,
             goes,
+            was,
             kept,
             ..still(id, record)
         })
@@ -396,6 +401,7 @@ impl Move {
             number: random_hex(8),
             comes: false,
             goes: now.is_some(),
+            was: now.map(|now| now.hash),
             kept: edited.then(|| to_keep(app, parts(id)?.1)).transpose()?,
             record: None,
         })
@@ -407,7 +413,7 @@ impl Move {
 
     fn value(&self) -> Value {
         json!({"v": 1, "id": self.id, "number": self.number, "comes": self.comes, "goes": self.goes,
-            "kept": self.kept, "record": self.record.as_ref().map(Record::value)})
+            "was": self.was, "kept": self.kept, "record": self.record.as_ref().map(Record::value)})
     }
 
     fn read(value: &Value) -> std::result::Result<Move, String> {
@@ -435,6 +441,7 @@ impl Move {
             number: plain("number")?,
             comes: flag("comes")?,
             goes: flag("goes")?,
+            was: value["was"].as_str().map(str::to_owned),
             kept: (!value["kept"].is_null()).then(|| plain("kept")).transpose()?,
             record: (!value["record"].is_null())
                 .then(|| Record::read(&value["record"]))
@@ -487,18 +494,22 @@ impl Move {
         if there(&old)?.is_none() {
             return Ok(());
         }
-        match &self.kept {
-            Some(kept) => {
-                let folder = app.home().join("library/kept");
-                private(&folder)?;
-                Ok(fs::rename(old, folder.join(kept))?)
-            }
-            None => {
-                // one that cannot be deleted stays there, where nobody looks: no other change waits for it
-                let _ = fs::remove_dir_all(old);
-                Ok(())
-            }
-        }
+        let same = Now::of(&old)?.is_some_and(|now| Some(now.hash) == self.was);
+        // one that cannot be deleted or moved stays there: no other change waits for it
+        let _ = match &self.kept {
+            None if same => fs::remove_dir_all(old).map_err(Error::from),
+            _ => self.keeps(app),
+        };
+        Ok(())
+    }
+
+    /// Moves what went away to the copies that are kept.
+    fn keeps(&self, app: &App) -> Result<()> {
+        let name = match &self.kept {
+            Some(kept) if fs::symlink_metadata(copies(app)?.join(kept)).is_err() => kept.clone(),
+            _ => to_keep(app, parts(&self.id)?.1)?,
+        };
+        Ok(fs::rename(self.old(app), copies(app)?.join(name))?)
     }
 
     /// Puts everything back as it was before the first step.
@@ -506,7 +517,8 @@ impl Move {
         let place = place_of(app, &self.id)?;
         let is_new = || -> Result<bool> {
             let came = self.comes && !stages(app).join(&self.number).join("files").exists();
-            let now = Now::of(&place)?;
+            // what cannot be a package, such as a link, is not the new one
+            let now = Now::of(&place).ok().flatten();
             Ok(came
                 && now
                     .zip(self.record.as_ref())
@@ -521,12 +533,13 @@ impl Move {
             fs::remove_dir_all(out)?;
         }
         if away && fs::symlink_metadata(&place).is_err() {
+            if let Some(above) = place.parent() {
+                fs::create_dir_all(above)?;
+            }
             fs::rename(self.old(app), &place)?;
         } else if away {
-            // somebody else has taken the place
-            let folder = app.home().join("library/kept");
-            private(&folder)?;
-            fs::rename(self.old(app), folder.join(to_keep(app, parts(&self.id)?.1)?))?;
+            // somebody else has taken the place; what cannot be moved stays where it is
+            let _ = self.keeps(app);
         }
         Ok(fs::remove_file(app.home().join(CHANGE))?)
     }
@@ -571,10 +584,16 @@ pub(crate) fn free_skill(app: &App, title: &str) -> Result<PathBuf> {
 pub(crate) fn keep_beside(app: &App, place: &Path) -> Result<()> {
     let name = check::slug(&place.file_name().unwrap_or_default().to_string_lossy());
     let name = if name.is_empty() { "skill" } else { &name };
+    Ok(fs::rename(place, copies(app)?.join(to_keep(app, name)?))?)
+}
+
+/// The folder for what the user has changed or written and that had to go.
+fn copies(app: &App) -> Result<PathBuf> {
     let folder = app.home().join("library/kept");
     private(&app.home().join("library"))?;
+    there(&folder)?;
     private(&folder)?;
-    Ok(fs::rename(place, folder.join(to_keep(app, name)?))?)
+    Ok(folder)
 }
 
 /// A name in `library/kept` that nothing has: that of the package, and the day.
@@ -582,7 +601,8 @@ fn to_keep(app: &App, name: &str) -> Result<String> {
     let day = local_time(app.now());
     let first = format!("{name}-{:04}-{:02}-{:02}", day.year, day.month, day.day);
     let more = (2..).map(|n| format!("{first}-{n}"));
-    let is_free = |name: &String| fs::symlink_metadata(app.home().join("library/kept").join(name)).is_err();
+    let copies = copies(app)?;
+    let is_free = |name: &String| fs::symlink_metadata(copies.join(name)).is_err();
     let mut all = std::iter::once(first.clone()).chain(more);
     all.find(is_free).ok_or_else(|| wrong("no name is free"))
 }

@@ -45,6 +45,13 @@ pub async fn stage(app: &App, text: &str) -> Result<Checked> {
             };
             let there = there.canonicalize().ok().filter(|there| there.is_dir());
             let there = there.ok_or_else(|| Error::Runtime(format!("There is no folder {}", path.display())))?;
+            // removed later, the only copy would go
+            let ours = [paths::personal(app, None).join("skills"), app.home().join("agents")];
+            let mut ours = ours.iter().filter_map(|ours| ours.canonicalize().ok());
+            if ours.any(|ours| there.starts_with(ours)) {
+                let there = there.display();
+                return Err(Error::Runtime(format!("Waja uses this folder already: {there}")));
+            }
             let files = walk(&there, false)?;
             let path = there.display().to_string();
             Held::new(app)?.shows(app, Source::Folder { path }, &files)
@@ -330,7 +337,7 @@ struct Note {
 fn note(app: &App, number: &str) -> Result<Note> {
     let gone = || Error::Runtime("The check is too old. Check it again".into());
     let folder = stages(app).join(number);
-    let named = number.len() == 16 && number.bytes().all(|b| b.is_ascii_hexdigit());
+    let named = number.len() == 16 && number.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     if !named || !leads_nowhere(app)? || folder.is_symlink() || is_old(&folder) {
         return Err(gone());
     }

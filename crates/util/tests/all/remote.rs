@@ -247,6 +247,32 @@ fn a_repository_that_grows_too_large_is_stopped() {
     });
 }
 
+/// The one above is also found once git has ended. This one never ends by itself.
+#[test]
+fn a_repository_that_grows_without_an_end_is_stopped_meanwhile() {
+    let folder = TempDir::new("waja-remote-endless").unwrap();
+    let bin = folder.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let script = r#"#!/bin/sh
+case "$*" in
+  *fetch*) dd if=/dev/zero of=large bs=1048576 count=22 2>/dev/null; exec sleep 60 ;;
+esac
+"#;
+    fs::write(bin.join("git"), script).unwrap();
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o700)).unwrap();
+    let env = [("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.display()))];
+    let since = Instant::now();
+    run(async {
+        let store = folder.path().join("store");
+        let remote = Remote::open(&store, "https://example.invalid/a", "https", &env)
+            .await
+            .unwrap();
+        let why = remote.head().await.unwrap_err().to_string();
+        assert!(why.contains("more than the 20 MB"), "{why}");
+    });
+    assert!(since.elapsed() < Duration::from_secs(30), "{:?}", since.elapsed());
+}
+
 #[test]
 fn what_is_small_only_until_it_is_unpacked_is_not_read() {
     let there = Repository::new();

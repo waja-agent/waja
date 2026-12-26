@@ -1391,3 +1391,171 @@ fn a_package_does_not_hide_a_skill_that_the_user_has_elsewhere() {
     assert_eq!(checked.same.as_deref(), Some("skill/pdf-tools-2"));
     assert_eq!(adds(&t, "from", &TWO), "skill/pdf-tools-2");
 }
+
+// ---- what must not be lost, and must not hold everything up ----
+
+/// The copies that were kept, by what their skill says.
+fn kept(t: &T) -> Vec<String> {
+    let entries = fs::read_dir(t.app.home().join("library/kept")).into_iter().flatten();
+    let mut all: Vec<String> = entries.map(|one| read(&one.unwrap().path().join("SKILL.md"))).collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn an_edit_while_a_package_is_replaced_or_removed_is_kept() {
+    for work in [Work::Update, Work::Remove, Work::UpdateEdited] {
+        let t = work.before();
+        let moves = work.moves(&t);
+        // the user saves the file after everything was compared
+        fs::write(skill(&t, "pdf-tools/SKILL.md"), "just now").unwrap();
+        (0..Move::STEPS).for_each(|step| moves.step(&t.app, step).unwrap());
+        assert_eq!(kept(&t), ["just now"], "{work:?}");
+        assert!(!t.app.home().join("library/change.json").exists());
+    }
+}
+
+/// The new one is in its place and does not count yet. What the user does with it is theirs.
+#[test]
+fn an_edit_of_what_is_only_half_added_is_not_taken_back() {
+    for (work, old) in [(Work::Add, vec![]), (Work::Update, vec![SKILL.to_string()])] {
+        let t = work.before();
+        let moves = work.moves(&t);
+        (0..3).for_each(|step| moves.step(&t.app, step).unwrap());
+        fs::write(skill(&t, "pdf-tools/SKILL.md"), "just now").unwrap();
+        library::settle(&t.app).unwrap();
+        assert_eq!(read(&skill(&t, "pdf-tools/SKILL.md")), "just now", "{work:?}");
+        assert_eq!(kept(&t), old, "{work:?}");
+        assert!(!t.app.home().join("library/change.json").exists());
+    }
+}
+
+/// The library works on after `settle`: a package is added, and removed again.
+fn goes_on(t: &T, what: &str) {
+    library::settle(&t.app).unwrap_or_else(|error| panic!("{what}: {error}"));
+    let other = SKILL.replace("PDF Tools", "Other");
+    let id = adds(t, "other", &[("SKILL.md", &other)]);
+    library::remove(&t.app, &id).unwrap_or_else(|error| panic!("{what}: {error}"));
+}
+
+#[test]
+fn nothing_that_is_found_there_holds_the_library_up_for_good() {
+    // the copies of the user lead elsewhere: it is said before anything is changed
+    let t = Work::UpdateEdited.before();
+    fs::create_dir(t.app.user_home().join("elsewhere")).unwrap();
+    symlink(t.app.user_home().join("elsewhere"), t.app.home().join("library/kept")).unwrap();
+    let checked = holds(&t, &source(&t, "from", &TWO));
+    let add = Add {
+        keep: Some(false),
+        ..yes(&checked)
+    };
+    for error in [
+        library::add(&t.app, &checked.number, &add).unwrap_err(),
+        library::remove(&t.app, "skill/pdf-tools").unwrap_err(),
+    ] {
+        assert!(error.to_string().ends_with("library/kept is a symlink"), "{error}");
+    }
+    assert_eq!(read(&skill(&t, "pdf-tools/SKILL.md")), "mine");
+    goes_on(&t, "kept is a link");
+
+    // it became one when the change had begun
+    let t = Work::UpdateEdited.before();
+    let moves = Work::UpdateEdited.moves(&t);
+    (0..4).for_each(|step| moves.step(&t.app, step).unwrap());
+    let kept = t.app.home().join("library/kept");
+    let _ = fs::remove_dir(&kept);
+    symlink(t.app.user_home(), &kept).unwrap();
+    goes_on(&t, "kept became a link");
+    let old = t.app.home().join("library/old").join(moves.number());
+    assert_eq!(read(&old.join("SKILL.md")), "mine", "it is still there");
+
+    // the name of the copy is taken by then
+    let t = Work::UpdateEdited.before();
+    let moves = Work::UpdateEdited.moves(&t);
+    (0..4).for_each(|step| moves.step(&t.app, step).unwrap());
+    library::remove(&beside(t.app.home()), "skill/none").unwrap_err();
+    assert_eq!(self::kept(&t), ["mine"], "whoever comes next settles it");
+
+    // a link in the place
+    for steps in [1, 2] {
+        let t = Work::Update.before();
+        let moves = Work::Update.moves(&t);
+        (0..steps).for_each(|step| moves.step(&t.app, step).unwrap());
+        let _ = fs::remove_dir_all(skill(&t, "pdf-tools"));
+        symlink(t.app.user_home(), skill(&t, "pdf-tools")).unwrap();
+        goes_on(&t, "a link in the place");
+        if steps == 2 {
+            assert_eq!(self::kept(&t), [SKILL], "the old one is not lost");
+        }
+    }
+
+    // the folder of all skills is gone
+    let t = Work::Update.before();
+    let moves = Work::Update.moves(&t);
+    (0..2).for_each(|step| moves.step(&t.app, step).unwrap());
+    fs::remove_dir_all(skill(&t, "")).unwrap();
+    goes_on(&t, "no folder for skills");
+    assert_eq!(read(&skill(&t, "pdf-tools/SKILL.md")), SKILL);
+}
+
+/// A disk may take both spellings for one folder, and the note of the change takes only one of them.
+#[test]
+fn a_number_is_taken_as_it_was_given() {
+    let t = home();
+    let checked = loop {
+        let checked = holds(&t, &source(&t, "from", &ONE));
+        if checked.number.contains(|c: char| c.is_ascii_lowercase()) {
+            break checked;
+        }
+    };
+    let error = library::add(&t.app, &checked.number.to_uppercase(), &yes(&checked)).unwrap_err();
+    assert_eq!(error.to_string(), "The check is too old. Check it again");
+    library::add(&t.app, &checked.number, &yes(&checked)).unwrap();
+}
+
+/// Removed again, it would be gone with the only copy there is.
+#[test]
+fn a_skill_in_its_place_is_no_package() {
+    let t = home();
+    let mine = skill(&t, "mine");
+    fs::create_dir_all(&mine).unwrap();
+    fs::write(mine.join("SKILL.md"), SKILL).unwrap();
+    fs::create_dir_all(t.app.home().join("agents/a")).unwrap();
+    fs::write(t.app.home().join("agents/a/agent.json"), r#"{"v":1,"name":"a"}"#).unwrap();
+    symlink(&mine, t.app.user_home().join("link")).unwrap();
+    for folder in [
+        mine.clone(),
+        t.app.user_home().join("link"),
+        t.app.home().join("agents/a"),
+    ] {
+        let error = run(library::stage(&t.app, folder.to_str().unwrap())).unwrap_err();
+        assert!(
+            error.to_string().starts_with("Waja uses this folder already: "),
+            "{error}"
+        );
+    }
+    assert!(held(&t).is_empty());
+}
+
+#[test]
+fn a_change_waits_for_another_program_and_finishes_what_it_left() {
+    let t = Work::Remove.before();
+    let lock = waja_core::paths::locked(&t.app).unwrap();
+    std::thread::scope(|scope| {
+        let home = t.app.home().to_owned();
+        let removes = scope.spawn(move || library::remove(&beside(&home), "skill/pdf-tools").unwrap());
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(skill(&t, "pdf-tools").exists() && !removes.is_finished());
+        drop(lock);
+        removes.join().unwrap();
+    });
+    assert!(!skill(&t, "pdf-tools").exists());
+
+    // a check settles what another one left, as it compares with what is installed
+    let t = Work::Update.before();
+    let moves = Work::Update.moves(&t);
+    (0..2).for_each(|step| moves.step(&t.app, step).unwrap());
+    let checked = holds(&t, &source(&t, "from", &TWO));
+    assert!(!t.app.home().join("library/change.json").exists());
+    assert!(checked.replaces.is_some() && !checked.edited, "{checked:?}");
+}
