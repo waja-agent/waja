@@ -67,7 +67,7 @@ Waja starts in English. Choose **English** or **ไทย** under **Settings →
 
 1. Launch Waja to open the main window. It fills the available desktop on first use and remembers later changes to size and position. Select a provider, model and working folder. Enter a key in the app if needed.
 2. Type a task and press Enter. Read the command and working folder before approving it. Choose **Allow once** to allow a single request. You can also use Tab and Enter to choose a button. Enter in a text field never approves a command. [Four modes](#chat-permissions) decide what is asked. See [what the model can reach](#what-the-model-can-reach).
-3. Open the full window for chat history, settings and pending questions. Closing the window leaves Waja running in the background. The island appears during tasks and hides when idle. Choose **Quick panel** from the Waja menu bar icon to open it on demand, or **Quit** to end the app.
+3. Open the full window for chat history, settings and pending questions. Closing the window leaves Waja running in the background. An app signed with a certificate can also go on with its chats and scheduled work after you quit it, see [the keeper](docs/waja-harness.md#13-ตัวดูแลงาน). The island appears during tasks and hides when idle. Choose **Quick panel** from the Waja menu bar icon to open it on demand, or **Quit** to end the app.
 4. To continue in a terminal, open the chat menu and choose **Open in Terminal** and **Copy command**. Review the copied command and paste it in a terminal. It changes to the chat folder and resumes the same chat. **The terminal runs commands without asking for approval.**
 
 ### Projects and questions
@@ -506,9 +506,13 @@ Rules a front end has to know:
 Short commands run once and print one line of JSON on stdout (they are not part of a chat, and each needs its own process):
 
 ```bash
-waja query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder   # seven questions
+waja query chats | chat <id> [until=<at>] | context <id> [<place>] | models | providers | setup | folder
+waja query agents | agent <id> | skills | schedules
 echo "New name" | waja chat rename <id>
 waja chat delete <id>
+echo '{"add":{"when":"daily 09:00","text":"..."}}' | waja chat schedule <id>    # or {"remove":{...}} with the same fields
+echo '{"cwd":"/work/app","when":"every 2h","text":"..."}' | waja agent schedule <id>   # in a new chat of the agent
+waja keeper status | stop                             # what goes on without the app
 printf '%s\n' "$KEY" | waja key set <provider>      # the key comes on stdin, never as an argument
 waja trust only <folder>                              # and: waja trust off only <folder>; for a project folder (one with AGENTS.md, .waja or .agents/skills) at or above the folder it is run in
 ```

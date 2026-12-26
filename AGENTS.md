@@ -29,6 +29,7 @@ cargo build -p waja-cli && cd ui && cargo fmt --check && cargo clippy --workspac
 - `crates/protocol` may depend only on `serde` and `serde_json` (today `serde_json` alone) and must build for `wasm32-unknown-unknown` (`cargo build -p waja-protocol --target wasm32-unknown-unknown`).
 - All tests run offline with a temporary home. Live tests run only when `WAJA_LIVE=1`.
 - MIT license; keep the Agent Zero, s.r.o copyright line in `LICENSE`.
+- The key of the keeper is in the Keychain and on the stdin of `waja --keeper-link` and `waja --keeper` only: never in a file, an argument, the environment or a log.
 - Do not present Waja as Agent Zero: no `a0` preset, no `HTTP-Referer`, `X-Title` or `X-OpenRouter-Categories` headers.
 - A change under assets/ raises the workspace version (pinned by a test): an installed home keeps its assets per version.
 - `ui/`: shipped direct dependencies only from `ui/deps-allow.txt`. Anything else needs the user's approval.
