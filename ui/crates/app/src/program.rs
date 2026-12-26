@@ -301,6 +301,12 @@ impl Program {
         }
     }
 
+    /// Opens a program to which nothing is said yet.
+    pub fn begin(&mut self, slot: Slot, open: Open, way: &mut Way) {
+        *self = Program::Open(Run::new(&open.permissions, open.every));
+        way.effects.push(Effect::Open { slot, open });
+    }
+
     /// Runs a command in a program that is open, and gives its number.
     pub fn command(&mut self, slot: Slot, line: String, way: &mut Way) -> Option<u64> {
         if !matches!(self, Program::Open(_)) {

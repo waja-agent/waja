@@ -389,6 +389,36 @@ pub fn ceiling(why: Ceiling, most: Option<u64>) -> String {
     }
 }
 
+// ---- work at a set time ----
+
+pub const SCHEDULED_WORK: &str = "งานตามเวลา";
+pub const SCHEDULE_WORK: &str = "ตั้งงานตามเวลา";
+pub const SCHEDULE_IT: &str = "ตั้งเวลา";
+pub const NOTHING_SCHEDULED: &str = "ยังไม่มีงานตามเวลา";
+pub const SCHEDULED_ALREADY: &str = "งานที่ตั้งไว้";
+pub const SCHEDULED: &str = "ตั้งเวลาแล้ว";
+pub const UNSCHEDULED: &str = "เอางานตามเวลาออกแล้ว";
+pub const SCHEDULE_TEXT: &str = "ข้อความที่จะส่ง";
+pub const SCHEDULE_KIND: &str = "ส่งเมื่อไร";
+pub const SCHEDULE_UNIT: &str = "หน่วยเวลา";
+pub const TIME: &str = "เวลา";
+pub const EVERY: &str = "ทุก";
+pub const NEXT_ROUND: &str = "รอบถัดไป";
+/// On a message that nobody has typed when it was sent.
+pub const BY_TIME: &str = "ตามเวลา";
+pub const SCHEDULE_MODE: &str = "ใช้โหมดล่าสุดของแชทนี้:";
+pub const SCHEDULE_NEW_MODE: &str = "ใช้โหมดของแชทใหม่:";
+pub const SCHEDULE_ASKS: &str = "ถามก่อนแก้ จนกว่าคุณเปิดแชทแล้วเลือกโหมดอื่น";
+pub const ONLY_WHILE_OPEN: &str = "ทำเฉพาะตอนเปิด Waja";
+pub const MISSED_TERMINAL: &str = "แชทเปิดอยู่ในเทอร์มินัล";
+pub const MISSED_LATE: &str = "เลยเวลาเกิน 12 ชั่วโมง";
+pub const SCHEDULE_NO_TEXT: &str = "พิมพ์ข้อความก่อน";
+pub const SCHEDULE_COMMAND: &str = "ข้อความขึ้นต้นด้วย / ไม่ได้";
+pub const SCHEDULE_TOO_LONG: &str = "ข้อความยาวเกินไป";
+pub const SCHEDULE_CLOCK: &str = "ใส่เวลา 00:00 ถึง 23:59";
+pub const SCHEDULE_COUNT: &str = "ใส่ได้ตั้งแต่ 1 นาที ถึง 30 วัน";
+pub const SCHEDULE_ENDED: &str = "โปรแกรมของแชทนี้ปิดไปก่อน ลองอีกครั้ง";
+
 /// A number with a comma after each thousand.
 pub(crate) fn whole(n: u64) -> String {
     let digits = n.to_string();

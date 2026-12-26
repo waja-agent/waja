@@ -7,7 +7,7 @@ use waja_core::config::Settings;
 use waja_ext::agents::AGENT;
 use waja_ext::schedule::{self, Entry};
 use waja_ext::{agents, chat, session};
-use waja_protocol::ScheduleItem;
+use waja_protocol::{Missed, ScheduleItem};
 use waja_util::{Error, Result};
 
 use super::{text, title};
@@ -39,7 +39,11 @@ fn told(app: &App, kept: &Kept, meta: &Settings, entries: &[Entry]) -> Vec<Sched
         when: entry.when.clone(),
         text: entry.text.clone(),
         next: entry.next,
-        missed: kept.missed(&chat),
+        on: Some(schedule::clock(entry.next)),
+        missed: kept.missed(&chat).map(|missed| Missed {
+            on: Some(schedule::clock(missed.at)),
+            ..missed
+        }),
         last: kept.last(&chat),
     };
     entries.iter().map(item).collect()

@@ -19,6 +19,10 @@ use waja_protocol::PermissionMode as Mode;
 /// What can be chosen, from the most careful to the least.
 const MODES: [Mode; 4] = [Mode::Manual, Mode::AcceptEdits, Mode::Auto, Mode::Bypass];
 
+pub(super) fn mode_name(mode: Mode, on: &Ground) -> &'static str {
+    description(mode, on).0
+}
+
 fn description(mode: Mode, on: &Ground) -> (&'static str, &'static str) {
     let en = on.lang.english();
     match mode {

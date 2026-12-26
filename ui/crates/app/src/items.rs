@@ -1,6 +1,6 @@
 //! What was said and done in one chat, as a list in the order of the screen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -86,6 +86,8 @@ pub struct Items {
     thought: Option<(u64, Option<f64>)>,
     /// First possible item of the current turn, independent of queued input.
     start: u64,
+    /// The messages that the chat has sent by itself.
+    scheduled: BTreeSet<u64>,
     /// Keyed by the final answer, never by the most recent progress message.
     pub(crate) usage: BTreeMap<u64, Measurements>,
     pub(crate) live: Vec<protocol::Sample>,
@@ -181,6 +183,18 @@ impl Items {
             state,
             compose,
         });
+    }
+
+    /// A message that nobody has typed now. The turn has it.
+    pub(crate) fn sent_by_itself(&mut self, id: u64, text: String) {
+        self.say(id, text, protocol::Compose::default());
+        self.mark([id], Sent::Read);
+        self.scheduled.insert(id);
+    }
+
+    /// Whether the message with this number was sent by itself.
+    pub fn is_scheduled(&self, id: u64) -> bool {
+        self.scheduled.contains(&id)
     }
 
     pub(crate) fn mark(&mut self, numbers: impl IntoIterator<Item = u64>, sent: Sent) {

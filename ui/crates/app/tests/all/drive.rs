@@ -209,6 +209,7 @@ fn word(effect: &Effect) -> Option<String> {
         }
         Effect::Attach { key, at: None, .. } => format!("attach {key}"),
         Effect::Attach { key, at: Some(at), .. } => format!("attach {key} at {at}"),
+        Effect::SchedulesChanged => return None,
         Effect::HangUp => "hang up".into(),
         Effect::StopAll => "stop all".into(),
         Effect::Send { message, .. } => match message {
@@ -259,6 +260,8 @@ fn called(call: &Call) -> String {
             _ => format!("agent {what:?} {id}"),
         },
         Call::Release { chat } => format!("release {chat}"),
+        Call::Schedule { chat, order } => format!("schedule {chat} {order:?}"),
+        Call::ScheduleAgent { id, order } => format!("schedule agent {id} {order:?}"),
     }
 }
 
@@ -318,6 +321,7 @@ pub fn item(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
         open,
         agent: None,
         holder: None,
+        mode: None,
     }
 }
 
@@ -331,6 +335,7 @@ pub fn schedules(count: usize) -> String {
         when: "daily 09:00".into(),
         text: "look".into(),
         next: 1_800_000_000,
+        on: Some("2027-01-15 09:00".into()),
         missed: None,
         last: None,
     };

@@ -40,19 +40,28 @@ impl Kept {
 
     /// Whether it asks before every call, and what else it may do.
     pub fn used(&self, chat: &str) -> (bool, Permissions) {
+        self.known(chat).unwrap_or_else(|| {
+            let careful = Permissions {
+                mode: PermissionMode::Manual,
+                ..Permissions::default()
+            };
+            (false, careful)
+        })
+    }
+
+    /// The mode of that, when an app had the chat. One that asks before every call is told as the one that
+    /// asks before every change, which lets no more happen.
+    pub fn mode(&self, chat: &str) -> Option<PermissionMode> {
+        let (every, permissions) = self.known(chat)?;
+        let asks = every || permissions.always_ask;
+        Some(if asks { PermissionMode::Manual } else { permissions.mode })
+    }
+
+    fn known(&self, chat: &str) -> Option<(bool, Permissions)> {
         let chat = self.chat(chat);
-        match (&chat["every"], &chat["permissions"]) {
-            (Value::Bool(every), written) if normal(&Permissions::read(written)) == *written => {
-                (*every, Permissions::read(written))
-            }
-            _ => {
-                let careful = Permissions {
-                    mode: PermissionMode::Manual,
-                    ..Permissions::default()
-                };
-                (false, careful)
-            }
-        }
+        let (every, written) = (chat["every"].as_bool()?, &chat["permissions"]);
+        let read = Permissions::read(written);
+        (normal(&read) == *written).then_some((every, read))
     }
 
     pub fn missed(&self, chat: &str) -> Option<Missed> {
@@ -60,6 +69,7 @@ impl Kept {
         Some(Missed {
             at: missed["at"].as_i64()?,
             why: missed["why"].as_str()?.into(),
+            on: None,
         })
     }
 

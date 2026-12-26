@@ -202,7 +202,7 @@ fn state(s: &Screen, on: &Ground, agent: &AgentItem) -> El {
         .child(text(says).font(look::META).color(ink))
 }
 
-fn begins(s: &mut Screen, action: Action, tx: &mut Tx) {
+pub(super) fn begins(s: &mut Screen, action: Action, tx: &mut Tx) {
     s.act(action, tx);
     s.back_to_field(tx);
 }

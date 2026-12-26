@@ -8,8 +8,8 @@ use waja_app::port::{Call, Incoming, Tie, Tied};
 use waja_app::shell::{Action, Effect, Event, Page};
 use waja_protocol::keeper::Held;
 use waja_protocol::{
-    self as protocol, Allow, Ask, ChatItem, Compose, FromWaja, Query, Reason, Step, StepState, ToWaja, Transcript, Why,
-    encode_query,
+    self as protocol, Allow, Ask, ChatItem, Compose, FromWaja, Query, Reason, ScheduleItem, Step, StepState, ToWaja,
+    Transcript, Why, encode_query,
 };
 
 use crate::drive::{Drive, FOLDER, NO_MODEL, NOTHING, SERVER, SETUP, held};
@@ -99,6 +99,7 @@ impl Program {
 /// How often the runs came to what is interesting.
 #[derive(Debug, Default)]
 struct Seen {
+    woken: usize,
     died: usize,
     not_kept: usize,
     not_started: usize,
@@ -206,6 +207,12 @@ impl World {
     fn on(&mut self, event: Event) {
         let told = format!("{event:?}");
         let effects = self.d.on(event);
+        let sends = |slot: Slot| {
+            let mut all = effects.iter();
+            all.any(|effect| matches!(effect, Effect::Send { slot: whose, .. } if *whose == slot))
+        };
+        let wakes = |effect: &&Effect| matches!(effect, Effect::Open { slot, .. } if !sends(*slot));
+        self.seen.woken += effects.iter().filter(wakes).count();
         for effect in effects {
             assert_eq!(self.seen.quit, 0, "nothing comes behind the end: {effect:?}");
             self.host(effect, &told);
@@ -283,6 +290,7 @@ impl World {
                     }
                 }
             }
+            Effect::SchedulesChanged => {}
             Effect::StopAll => {
                 assert!(self.keeps && told.contains("Quit"), "{told}");
                 self.keeper.clear();
@@ -400,8 +408,26 @@ impl World {
                             open: held(self, id),
                             agent: None,
                             holder: kept(self, id).then(|| "keeper".into()),
+                            mode: None,
                         };
                         Query::Chats(self.saved.keys().map(item).collect())
+                    }
+                    None if what == "schedules" => {
+                        let plan = |id: &String| ScheduleItem {
+                            chat: id.clone(),
+                            title: format!("The {id}"),
+                            agent: None,
+                            cwd: FOLDER.into(),
+                            when: "every 30m".into(),
+                            text: "look".into(),
+                            next: 1,
+                            on: None,
+                            missed: None,
+                            last: None,
+                        };
+                        // every second chat has something to send
+                        let some = |id: &&String| !self.calm && id.ends_with(['0', '2', '4', '6', '8']);
+                        Query::Schedules(self.saved.keys().filter(some).map(plan).collect())
                     }
                     None if what == "setup" => {
                         let ready = !self.dice.once_in(4);
@@ -551,6 +577,16 @@ impl World {
     /// list is the one of `waja`.
     fn settle(&mut self, seed: u64) {
         self.calm = true;
+        // a chat that sends something by itself has no end
+        for step in 0..50_000 {
+            if self.d.shell.schedules().is_empty() {
+                break;
+            }
+            if step % 200 == 0 {
+                self.act(Action::LoadSchedules); // each asks anew, and only the last answer counts
+            }
+            self.step();
+        }
         for _ in 0..50_000 {
             let list: Vec<&String> = self.d.shell.list().iter().map(|item| &item.id).collect();
             let idle = self.keeper.is_empty() && self.moved.is_empty();
@@ -971,7 +1007,7 @@ impl World {
                 }
             }
             None if !self.calm && self.dice.once_in(20) => {
-                program.begin(Why::Background);
+                program.begin([Why::Background, Why::Schedule][self.dice.roll(2) as usize]);
             }
             None if program.runs && self.dice.once_in(if self.calm { 8 } else { 100 }) => program.runs = false,
             None => {}
@@ -1121,8 +1157,13 @@ fn what_has_to_hold_holds_whatever_happens() {
         if world.keeps {
             let (tie, held) = (Tie::Kept, vec![]);
             world.on(Event::Tied(Tied { tie, held }));
+        } else if seed % 4 == 1 {
+            world.on(Event::NoKeeper);
         }
-        for _ in 0..1000 {
+        for step in 0..1000 {
+            if step % 50 == 49 {
+                world.act(Action::LoadSchedules);
+            }
             world.step();
         }
         world.settle(seed);
@@ -1161,6 +1202,7 @@ fn what_has_to_hold_holds_whatever_happens() {
             ("the app took over a round", seen.taken_over),
             ("the next one had begun", seen.moved),
             ("it had ended before", seen.ended_before),
+            ("a chat was opened for its clock", seen.woken),
         ] {
             *all.entry(what.into()).or_default() += count;
         }

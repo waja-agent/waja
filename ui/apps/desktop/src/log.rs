@@ -53,6 +53,7 @@ pub fn kind(event: &Event) -> Option<&'static str> {
         Event::FolderMade { result: Ok(()), .. } => "folder made",
         Event::FolderMade { result: Err(_), .. } => "folder made: failed",
         Event::Tied(_) => "tied",
+        Event::NoKeeper => "no keeper",
         Event::User(action) => return user(action),
         Event::Tick => return None,
     })
@@ -118,6 +119,8 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::SaveAgent { .. } => "save agent",
         Action::OrderAgent { .. } => "change agent",
         Action::Release { .. } => "release chat",
+        Action::LoadSchedules => "load schedules",
+        Action::Schedule { .. } => "change schedule",
         Action::LeaveAgent { .. } => "leave agent",
         Action::NewAgentChat { .. } => "new agent chat",
         Action::Look { .. } => "look",

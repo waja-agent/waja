@@ -61,6 +61,8 @@ pub(super) enum Asked {
     Release {
         chat: String,
     },
+    /// The change of a schedule: there is one at a time.
+    Schedule,
 }
 
 impl Asked {
@@ -356,6 +358,8 @@ impl Shell {
             Asked::SaveAgent { id } => self.agent_saved(id, result, way),
             Asked::Agent { id, what } => self.agent_ordered(id, what, result, way),
             Asked::Release { chat } => self.released(chat, result, way),
+            // one for an agent is answered with what was made
+            Asked::Schedule => self.rescheduled(result.and_then(|text| read(&text)).map(drop), way),
             Asked::Delete { chat } => match result.and_then(|text| done(&text)) {
                 Ok(()) => self.deleted(&chat, way),
                 Err(why) if why.starts_with(&format!("The chat {chat} is deleted, but")) => {
@@ -449,6 +453,7 @@ impl Shell {
 
     fn deleted(&mut self, id: &str, way: &mut Way) {
         self.list.retain(|item| item.id != id);
+        self.schedules_end(|plan| plan.chat == id, way);
         if let Some(slot) = self.slot_of(id) {
             self.chats.retain(|chat| chat.slot != slot);
             self.shown = self.shown.filter(|shown| *shown != slot);
@@ -508,7 +513,7 @@ impl Shell {
                 }
             }
             (Question::Providers, Query::Providers(providers)) => self.providers = providers,
-            (Question::Schedules, Query::Schedules(all)) => self.schedules = all.len(),
+            (Question::Schedules, Query::Schedules(all)) => self.learn_schedules(all),
             (Question::Models, Query::Models(models, windows)) => {
                 self.models = Some(models);
                 self.windows = windows;

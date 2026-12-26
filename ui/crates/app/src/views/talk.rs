@@ -963,9 +963,11 @@ fn user(
         }
     };
     let bubble = (!says.is_empty()).then_some(bubble);
+    let tag = chat.items.is_scheduled(id).then(|| super::schedule::tag(on));
     let said = col()
         .w_frac(SAID)
         .items_end()
+        .children(tag)
         .children(attachments.map(|files| if bubble.is_some() { files.mb(4.0) } else { files }))
         .children(bubble)
         .children(below);

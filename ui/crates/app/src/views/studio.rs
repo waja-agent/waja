@@ -83,6 +83,8 @@ pub struct Studio {
     pub(super) refused: Option<String>,
     /// The agent that is made or changed. It stays while something else is shown, with all that was typed.
     pub(super) form: Option<agents::Form>,
+    /// The forms for what is sent at a set time.
+    pub(super) schedule: super::schedule::Forms,
     /// The number of the last draft that a model was asked for.
     pub(super) drafts: u64,
     swarm: SwarmOptions,

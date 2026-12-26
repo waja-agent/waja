@@ -19,6 +19,7 @@ pub mod parts;
 mod permissions;
 mod picker;
 pub mod question;
+mod schedule;
 pub mod setup;
 mod sheet;
 mod side;

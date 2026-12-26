@@ -4,7 +4,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use waja_app::port::{AgentOrder, Call, Incoming, Link, Open, Port, Secret};
+use waja_app::port::{AgentOrder, Call, Incoming, Link, NewSchedule, Open, Port, ScheduleOrder, Secret};
 use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_desktop::process::{Processes, check, threads};
@@ -695,12 +695,66 @@ fn an_agent_is_saved_over_the_input() {
         ),
         (Call::Release { chat: text("k3j9") }, &["chat", "release", "k3j9"], ""),
     ];
+    goes_out(&processes, &folder, forms);
+}
+
+/// Each call starts `waja` with these arguments, and this goes on its input.
+fn goes_out<const N: usize>(processes: &Processes, folder: &Folder, forms: [(Call, &[&str], &str); N]) {
     for (call, args, input) in forms {
         let name = format!("{call:?}");
-        assert_eq!(called(&processes, call, &folder.0), Ok(String::new()), "{name}");
+        assert_eq!(called(processes, call, &folder.0), Ok(String::new()), "{name}");
         assert_eq!(folder.read("args").lines().collect::<Vec<_>>(), args, "{name}");
         assert_eq!(folder.read("input"), input, "{name}");
     }
+}
+
+/// What the user wrote is on no command line, also when it has several lines.
+#[test]
+fn the_call_reaches_waja_as_one_line() {
+    let folder = Folder::new();
+    let body = r#"
+        for arg; do printf '%s\n' "$arg"; done > "$here/args"
+        cat > "$here/input""#;
+    let processes = processes(&folder, body);
+    let (chat, id) = ("k3j9".to_string(), "x1y2z3".to_string());
+    let (when, text) = ("daily 09:00".to_string(), "Look,\n\"all\"".to_string());
+    let add = ScheduleOrder::Add {
+        when: when.clone(),
+        text: text.clone(),
+    };
+    let remove = ScheduleOrder::Remove {
+        when: when.clone(),
+        text: text.clone(),
+    };
+    let new = NewSchedule {
+        cwd: "/work/a b".into(),
+        when,
+        text,
+    };
+    goes_out(
+        &processes,
+        &folder,
+        [
+            (
+                Call::Schedule {
+                    chat: chat.clone(),
+                    order: add,
+                },
+                &["chat", "schedule", "k3j9"],
+                "{\"add\":{\"when\":\"daily 09:00\",\"text\":\"Look,\\n\\\"all\\\"\"}}\n",
+            ),
+            (
+                Call::Schedule { chat, order: remove },
+                &["chat", "schedule", "k3j9"],
+                "{\"remove\":{\"when\":\"daily 09:00\",\"text\":\"Look,\\n\\\"all\\\"\"}}\n",
+            ),
+            (
+                Call::ScheduleAgent { id, order: new },
+                &["agent", "schedule", "x1y2z3"],
+                "{\"cwd\":\"/work/a b\",\"when\":\"daily 09:00\",\"text\":\"Look,\\n\\\"all\\\"\"}\n",
+            ),
+        ],
+    );
 }
 
 #[test]

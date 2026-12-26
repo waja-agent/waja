@@ -228,6 +228,7 @@ fn title(meta: &Settings, last: &str) -> String {
 
 /// The saved chats, the latest first. One that cannot be read is left out, as `chat::chats` does.
 fn chats(app: &App) -> Vec<ChatItem> {
+    let kept = Kept::read(app.home());
     chat::chats(app)
         .into_iter()
         .filter_map(|listed| {
@@ -243,6 +244,7 @@ fn chats(app: &App) -> Vec<ChatItem> {
                 updated: listed.updated,
                 open: holder.is_some(),
                 agent: meta.get("agent").and_then(Value::as_str).map(str::to_string),
+                mode: kept.mode(&listed.id).map(|mode| mode.code().to_string()),
                 holder: holder.map(|holder| {
                     let name = match holder {
                         session::Holder::Terminal => "terminal",

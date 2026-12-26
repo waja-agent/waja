@@ -352,6 +352,11 @@ pub fn menu(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             item(lang.text(words::TO_TERMINAL), &icons::TERMINAL)
                 .on_select_tx(|s: &mut Screen, tx: &mut Tx| s.ask_before_the_terminal(tx)),
         );
+        let id = menu.id.clone();
+        all = all.item(
+            item(lang.text(words::SCHEDULE_IT), &icons::CLOCK)
+                .on_select_tx(move |s: &mut Screen, tx: &mut Tx| s.schedules_chat(id.clone(), tx)),
+        );
     }
     all.separator()
         .item(

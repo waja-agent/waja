@@ -731,6 +731,7 @@ impl Host {
             .rfind(|plan| plan.round.chat == id && time - plan.round.next > LATE);
         if let Some(plan) = late {
             let missed = Missed {
+                on: None,
                 at: plan.round.next,
                 why: "late".into(),
             };
@@ -757,6 +758,7 @@ impl Host {
     /// the user to see.
     fn miss(&mut self, round: &Round, why: &str) {
         let missed = Missed {
+            on: None,
             at: round.next,
             why: why.into(),
         };

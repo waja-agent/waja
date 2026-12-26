@@ -189,6 +189,20 @@ fn one_can_be_taken_back() {
 }
 
 #[test]
+fn a_message_is_taken_back_by_its_words() {
+    let t = opened(0);
+    run_paused(async {
+        for add in ["every 30m check", "every 30m look\n  twice", "daily 09:00 check"] {
+            schedule(&t, add).await.unwrap();
+        }
+        // their numbers may be others by now, as one that comes once goes
+        schedule(&t, "remove every 30m look\n  twice").await.unwrap();
+        let left = schedule(&t, "remove daily 09:00 check").await.unwrap();
+        assert!(left.starts_with("1. every 30m") && !left.contains("2."), "{left}");
+    });
+}
+
+#[test]
 fn what_cannot_be_scheduled_is_refused() {
     let t = opened(0);
     run_paused(async {
@@ -203,7 +217,10 @@ fn what_cannot_be_scheduled_is_refused() {
             "at 9 x",
             "daily 12:60 x",
             "remove 1",
+            "remove 1 x",
             "remove x",
+            "remove every 30m",
+            "remove every 30m x",
             "tomorrow x",
         ] {
             let refused = schedule(&t, wrong).await;

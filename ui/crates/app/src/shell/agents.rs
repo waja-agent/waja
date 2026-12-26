@@ -362,6 +362,7 @@ impl Shell {
                 list.retain(|agent| agent.id != id);
             }
             self.lasting.missed.insert(id.clone(), true);
+            self.schedules_end(|plan| plan.agent.as_ref() == Some(&id), way);
         }
         self.ask(Question::Agents, way);
         if deleted {
@@ -381,6 +382,7 @@ impl Shell {
                 if let Some(chat) = self.slot_of(&id).and_then(|slot| self.chat_mut(slot)) {
                     chat.agent = None;
                 }
+                self.schedules_end(|plan| plan.chat == id, way);
                 self.ask(Question::Agents, way);
                 self.ask(Question::Chats, way);
             }

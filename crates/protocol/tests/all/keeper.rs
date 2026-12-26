@@ -186,11 +186,12 @@ fn a_ceiling_that_is_missing_is_none_and_the_usual_ones_are_told() {
 fn who_holds_a_chat_and_what_is_scheduled_are_told() {
     let chat =
         |more: &str| format!(r#"{{"chats":[{{"id":"a","title":"t","cwd":"/","updated":1,"open":true{more}}}]}}"#);
-    for (more, holder) in [("", None), (r#","holder":"keeper""#, Some("keeper"))] {
+    let keeper = r#","holder":"keeper","mode":"auto""#;
+    for (more, holder, mode) in [("", None, None), (keeper, Some("keeper"), Some("auto"))] {
         let Ok(Query::Chats(chats)) = decode_query(&chat(more)) else {
             panic!("{more}")
         };
-        assert_eq!(chats[0].holder.as_deref(), holder);
+        assert_eq!((chats[0].holder.as_deref(), chats[0].mode.as_deref()), (holder, mode));
         assert_eq!(encode_query(&Query::Chats(chats)), chat(more));
     }
     let line = r#"{"schedules":[{"chat":"a","title":"t","cwd":"/","when":"every 30m","text":"look","next":1800}]}"#;
@@ -198,6 +199,17 @@ fn who_holds_a_chat_and_what_is_scheduled_are_told() {
         panic!("{line}")
     };
     assert_eq!((items[0].next, &items[0].missed, &items[0].last), (1800, &None, &None));
+    assert_eq!(items[0].on, None);
+    assert_eq!(encode_query(&Query::Schedules(items)), line);
+    let line = r#"{"schedules":[{"chat":"a","title":"t","cwd":"/","when":"daily 09:00","text":"look","next":1800,"on":"2026-12-27 09:00","missed":{"at":90,"why":"late","on":"2026-12-26 09:00"}}]}"#;
+    let Ok(Query::Schedules(items)) = decode_query(line) else {
+        panic!("{line}")
+    };
+    let missed = items[0].missed.as_ref().and_then(|missed| missed.on.as_deref());
+    assert_eq!(
+        (items[0].on.as_deref(), missed),
+        (Some("2026-12-27 09:00"), Some("2026-12-26 09:00"))
+    );
     assert_eq!(encode_query(&Query::Schedules(items)), line);
 }
 

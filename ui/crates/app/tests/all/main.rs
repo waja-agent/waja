@@ -12,6 +12,7 @@ mod look;
 mod nested;
 mod parts;
 mod port;
+mod schedule;
 mod setup;
 mod shell;
 mod shell_random;

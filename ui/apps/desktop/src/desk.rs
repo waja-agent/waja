@@ -165,10 +165,14 @@ impl Desk {
         port.keep(&shell.settings().background.keeper);
         let post = self.post.clone();
         port.watch(Arc::new(move |tied| post(Event::Tied(tied))));
+        let alone = !port.may_have_keeper();
         self.port = Some(port);
         let mut out = vec![];
         for effect in std::mem::take(&mut self.early) {
             self.carry_out(effect, &mut out);
+        }
+        if alone {
+            out.extend(self.on(shell, Event::NoKeeper, now));
         }
         out.extend(self.on(shell, Event::Started, now));
         out
@@ -348,8 +352,9 @@ impl Desk {
                 self.links.clear();
             }
             (Effect::StopAll, Some(port)) => port.stop_all(),
+            (Effect::SchedulesChanged, Some(port)) => port.schedules_changed(),
             // only a port tells of a keeper
-            (Effect::Attach { .. } | Effect::HangUp | Effect::StopAll, None) => {}
+            (Effect::Attach { .. } | Effect::HangUp | Effect::StopAll | Effect::SchedulesChanged, None) => {}
             (Effect::Send { slot, message }, _) => {
                 if let Some(link) = self.links.get(&slot) {
                     link.send(&message);

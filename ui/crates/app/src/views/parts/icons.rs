@@ -42,6 +42,8 @@ waja {
     /// What waits for the user.
     NEEDS "needs" r#"<path d="M12 3a6 6 0 0 1 6 6c0 5 2 7 2 7H4s2-2 2-7a6 6 0 0 1 6-6zM10 20h4"/>"#;
     METER "meter" r#"<circle cx="12" cy="12" r="9" opacity=".48"/><path d="M12 3a9 9 0 0 1 6 2.3"/>"#;
+    /// What is sent at a set time.
+    CLOCK "clock" r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/>"#;
     GOAL "goal" r#"<circle cx="12" cy="12" r="8"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/><circle cx="12" cy="12" r="1"/>"#;
     PARTIAL "partial" r#"<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/>"#;
     SKIPPED "skipped" r#"<path d="M5 5l10 7-10 7zM19 5v14"/>"#;

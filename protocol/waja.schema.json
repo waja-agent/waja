@@ -450,6 +450,7 @@
               "updated": { "type": "integer" },
               "open": { "type": "boolean" },
               "holder": { "type": "string", "enum": ["terminal", "keeper"], "description": "Who holds a chat that is open." },
+              "mode": { "type": "string", "description": "The permission mode that a scheduled round of the chat has: the one that an app had it with last. Missing: no app had it, and it asks before it changes anything." },
               "agent": { "type": "string", "description": "The agent whose chat it is." } } } } } },
         { "required": ["chat"], "properties": { "chat": {
           "type": "object", "required": ["id", "title", "cwd", "items"],
@@ -535,10 +536,12 @@
               "when": { "type": "string", "description": "As it was set, such as every 30m." },
               "text": { "type": "string", "description": "The message that is sent." },
               "next": { "type": "integer", "description": "Unix seconds of the next time." },
+              "on": { "type": "string", "description": "The next time as a clock tells it where waja runs, such as 2026-12-27 09:00." },
               "missed": { "type": "object", "description": "The last time that was passed over.", "required": ["at", "why"],
                 "properties": {
                   "at": { "type": "integer" },
-                  "why": { "type": "string", "description": "terminal: a terminal held the chat. late: more than 12 hours had gone by. Anything else is what waja said." } } },
+                  "why": { "type": "string", "description": "terminal: a terminal held the chat. late: more than 12 hours had gone by. Anything else is what waja said." },
+                  "on": { "type": "string", "description": "at as a clock tells it." } } },
               "last": { "type": "object", "description": "The last round that was sent.", "required": ["at", "tokens"],
                 "properties": { "at": { "type": "integer" }, "tokens": { "type": "integer" } } } } } } } },
         { "required": ["ok"], "properties": { "ok": { "type": "object" } } }

@@ -542,7 +542,11 @@ fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static 
             .child(lines(lang.text(words::RENEW_ENDS), on.mute));
         foot = foot.child(across(room).child(says).child(renew));
     }
-    foot
+    foot.children(
+        chat.id
+            .as_deref()
+            .and_then(|id| super::schedule::strip(s, on, id, room)),
+    )
 }
 
 fn across(room: f32) -> El {

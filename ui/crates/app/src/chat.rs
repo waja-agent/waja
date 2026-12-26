@@ -157,6 +157,8 @@ pub struct Chat {
     undoes: Option<(u64, String)>,
     /// The messages of the user that the program was not given yet, and `continue`, in their order.
     waiting: Vec<Pending>,
+    /// Whether its program is wanted for its own clock: there is something to send, and no keeper does it.
+    pub(crate) wakes: bool,
     past: Past,
     /// The pieces of the last request, once they were asked for.
     pub request: Request,
@@ -293,6 +295,7 @@ impl Chat {
             look: None,
             undoes: None,
             waiting: vec![],
+            wakes: false,
             past: Past::new(true),
             request: Request::default(),
             gone: 0,
@@ -633,6 +636,12 @@ impl Chat {
         self.send(ToWaja::Command { id, line }, permission(way), way);
     }
 
+    /// Changes what it sends by itself, in the program that is there. `None` while that cannot be told.
+    pub(crate) fn schedule(&mut self, line: String, way: &mut Way) -> Option<u64> {
+        let told = !self.is_joined() && !self.program.is_closing();
+        told.then(|| self.program.command(self.slot, line, way)).flatten()
+    }
+
     /// What became of it. A failure changed nothing.
     fn undid(&mut self, turn: String, output: &str, code: i32) {
         let snapshot = output.rsplit_once("Snapshot ").map(|(_, id)| id.trim());
@@ -759,18 +768,23 @@ impl Chat {
     }
 
     fn send(&mut self, message: ToWaja, policy: TurnPolicy, way: &mut Way) {
+        let open = self.open_with(policy, way);
+        self.program.send(self.slot, message, way, || open);
+    }
+
+    fn open_with(&self, policy: TurnPolicy, way: &Way) -> Open {
         let mut permissions = way.permissions.clone();
         permissions.mode = policy.mode;
         permissions.deny_prompts = policy.deny_prompts;
         permissions.allow_all_commands = policy.unrestricted;
-        self.program.send(self.slot, message, way, || Open {
+        Open {
             chat: self.id.clone(),
             cwd: self.cwd.clone(),
             every: policy.every,
             permissions,
             // a saved chat knows its own
             agent: self.agent.clone().filter(|_| self.id.is_none()),
-        });
+        }
     }
 
     /// Whether what the user sends has to wait: for the end of a program, for its word whether it
@@ -895,8 +909,23 @@ impl Chat {
 
     /// When it is to be asked whether something runs in its terminals: nobody uses it then.
     fn due(&self) -> Option<f64> {
-        let idle = !self.works() && self.rests();
+        let idle = !self.works() && self.rests() && !self.wakes;
         idle.then(|| self.program.due(self.used)).flatten()
+    }
+
+    /// Whether a program is to be opened for its own clock. What could not be opened stays closed until the
+    /// user does something there.
+    pub(crate) fn sleeps(&self) -> bool {
+        self.wakes && !self.has_program() && self.trouble.is_none()
+    }
+
+    /// Opens it. Whether what `waja` has kept is to be asked for: a turn may begin at any time from now on.
+    pub(crate) fn wake(&mut self, way: &mut Way) -> bool {
+        let asks = self.asks_for_its_past();
+        let policy = permission(way);
+        let open = self.open_with(policy, way);
+        self.program.begin(self.slot, open, way);
+        asks
     }
 
     /// When [`tick`](Chat::tick) does something next.
@@ -997,7 +1026,15 @@ impl Chat {
                 self.id = Some(id);
                 return new;
             }
-            FromWaja::Turn { why, .. } => self.begin(why, way),
+            FromWaja::Turn { why, text, .. } => {
+                if self.work != Work::Idle {
+                    self.end(way.now, false); // no turn begins within another
+                }
+                if let Some(text) = text.filter(|_| why == Why::Schedule) {
+                    self.items.sent_by_itself(way.number(), text);
+                }
+                self.begin(why, way);
+            }
             FromWaja::Thinking { text } => {
                 self.model_has_it();
                 self.items.think(&text, (!self.is_joined()).then_some(way.now));
@@ -1154,9 +1191,6 @@ impl Chat {
 
     fn begin(&mut self, why: Why, way: &mut Way) {
         let now = way.now;
-        if self.work != Work::Idle {
-            self.end(now, false); // no turn begins within another
-        }
         self.manual_compaction = why == Why::Compact;
         self.swarm.over = !self.swarm.workers.is_empty();
         self.reading = false;

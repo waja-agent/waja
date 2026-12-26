@@ -6,6 +6,7 @@ mod agents;
 mod commands;
 mod fields;
 mod held;
+mod schedules;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,6 +23,8 @@ use crate::words;
 pub use agents::Refusal;
 use commands::{Asked, Calls, Failed, Question};
 use fields::Field;
+use schedules::Scheduled;
+pub use schedules::Whose;
 use waja_protocol::keeper::{Held, KeeperSettings};
 
 /// The first number the app gives. Smaller ones are those of the questions of `waja`: what it
@@ -125,6 +128,8 @@ struct Leaves {
     since: f64,
     /// To begin again as another version.
     updates: bool,
+    /// Whether they hear of the schedules that go on.
+    tells: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -193,7 +198,7 @@ pub struct Shell {
     /// What the keeper holds and the app has not taken over yet.
     others: Vec<Held>,
     /// How much is to be done at a time, as far as it was asked for before the app quits.
-    schedules: usize,
+    scheduled: Scheduled,
     /// The folders whose trust was taken back since the app is there. A program that the keeper holds may
     /// have begun before that.
     distrusted: BTreeSet<String>,
@@ -241,7 +246,7 @@ impl Shell {
             tie: Tie::Alone,
             was_tied: false,
             others: vec![],
-            schedules: 0,
+            scheduled: Scheduled::default(),
             distrusted: BTreeSet::new(),
             calls: Calls::default(),
             failed: Failed::default(),
@@ -522,9 +527,11 @@ impl Shell {
     pub fn until(&self) -> Option<f64> {
         let wanted = self.wanted.as_ref().map(|(_, since)| since + SAYS_ITS_ID);
         let chats = self.chats.iter().filter_map(Chat::until);
-        let schedules = self.asks_quit.filter(|_| self.calls.asks(Question::Schedules));
+        let asks = |leaves: &Leaves| leaves.tells && self.calls.asks(Question::Schedules);
+        let schedules = self.asks_quit.filter(asks);
         let quits = schedules.map(|leaves| leaves.since + TELLS_SCHEDULES);
         let times = chats.chain(wanted).chain(quits).chain(self.failed.until());
+        let times = times.chain(self.wakes_until());
         times.min_by(f64::total_cmp).filter(|_| self.quit == Quit::No)
     }
 
@@ -551,11 +558,13 @@ impl Shell {
                 self.ask(Question::Setup, &mut way);
                 self.ask(Question::Chats, &mut way);
                 self.ask(Question::Agents, &mut way);
+                self.ask(Question::Schedules, &mut way);
             }
             Event::Incoming { slot, what } => self.incoming(slot, what, &mut way),
             Event::Called { call, result } => self.called(call, result, &mut way),
             Event::FolderMade { path, result } => self.folder_made(path, result, &mut way),
             Event::Tied(tied) => self.tied(tied, &mut way),
+            Event::NoKeeper => self.scheduled.no_keeper = true,
             Event::User(action) => self.act(action, &mut way),
             Event::Tick => {
                 for question in self.failed.due(now) {
@@ -568,7 +577,7 @@ impl Shell {
         }
         if let Some(leaves) = self.asks_quit
             && !self.chats.iter().any(Chat::is_looked_at)
-            && (now >= leaves.since + TELLS_SCHEDULES || !self.calls.asks(Question::Schedules))
+            && (!leaves.tells || now >= leaves.since + TELLS_SCHEDULES || !self.calls.asks(Question::Schedules))
         {
             self.quit_or_ask(leaves, &mut way);
         }
@@ -580,6 +589,8 @@ impl Shell {
         self.advance_move(&mut way);
         self.advance_agents(&mut way);
         self.join(&mut way);
+        self.advance_schedule(&mut way);
+        self.wake(&mut way);
         let mut asks = vec![];
         let unsure = self.is_unsure();
         for chat in &mut self.chats {
@@ -614,6 +625,13 @@ impl Shell {
         let Some(chat) = self.chat_mut(slot) else { return };
         match what {
             Incoming::Message(message) => {
+                if self.schedule_answered(slot, &message, way) {
+                    return;
+                }
+                if self.is_a_round(slot, &message) {
+                    self.ask(Question::Schedules, way);
+                }
+                let Some(chat) = self.chat_mut(slot) else { return };
                 if let Some((id, granted)) = chat.access_reply(&message) {
                     if self.pending_access.take_if(|pending| *pending == id).is_some() && granted {
                         self.settings.choose(PermissionMode::Bypass);
@@ -642,6 +660,8 @@ impl Shell {
                 }
             }
             Incoming::Gone { said } => {
+                self.schedule_is_cut_off(slot, way);
+                let Some(chat) = self.chat_mut(slot) else { return };
                 let cut = chat.work != Work::Idle;
                 let Some(gone) = chat.gone(said, way) else { return };
                 if gone.past {
@@ -779,6 +799,8 @@ impl Shell {
             Action::SaveAgent { id, save } => self.save_agent(id, save, way),
             Action::OrderAgent { id, what } => self.order_agent(id, what, way),
             Action::Release { chat } => self.release(chat, way),
+            Action::LoadSchedules => self.ask(Question::Schedules, way),
+            Action::Schedule { whose, order } => self.schedule(whose, order),
             Action::LeaveAgent { slot } => self.leave_agent(slot, way),
             Action::NewAgentChat { agent } => self.new_chat(From::Window, None, Some(agent), way),
             Action::Look { slot } => {
@@ -1199,13 +1221,13 @@ impl Shell {
         for chat in &mut self.chats {
             chat.look(way);
         }
+        let background = &self.settings.background;
+        let tells = self.tie == Tie::Kept && !updates && !background.told && background.leave != Leave::Stop;
         self.asks_quit.get_or_insert(Leaves {
             since: way.now,
             updates,
+            tells,
         });
-        let background = &self.settings.background;
-        let tells = self.tie == Tie::Kept && !updates && !background.told && background.leave != Leave::Stop;
-        self.schedules = 0;
         if tells && !self.chats.iter().any(Chat::works) && !self.calls.asks(Question::Schedules) {
             self.ask(Question::Schedules, way);
         }
@@ -1214,13 +1236,17 @@ impl Shell {
     /// It is known now what goes on, or would end with the app.
     fn quit_or_ask(&mut self, leaves: Leaves, way: &mut Way) {
         self.asks_quit = None;
-        self.calls.forget(Question::Schedules);
+        let told = !self.calls.asks(Question::Schedules); // what was known before may be old
         let working = self.chats.iter().filter(|chat| chat.works()).count();
         let open = self.chats.iter().any(|chat| chat.leaves_open() && !chat.works());
         let works = working > 0 || open;
         // without a keeper the user was never asked what they have chosen
         let chosen = self.tie == Tie::Kept && !leaves.updates;
-        let schedules = self.schedules;
+        let schedules = if leaves.tells && told {
+            self.schedules().len()
+        } else {
+            0
+        };
         match self.settings.background.leave {
             Leave::Stop if chosen => self.close_all(way),
             Leave::Keep if chosen && works => self.leave(way),

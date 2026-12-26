@@ -16,7 +16,7 @@ use crate::{
         art,
         dashboard::accent,
         parts::{self, Kind, icons, lines, small, strong},
-        picker, side,
+        picker, schedule, side,
         studio::{View, group},
         sure::Sure,
         window::Screen,
@@ -128,9 +128,15 @@ impl Screen {
         page.changed.clear();
         self.studio.agent = Some(id.into());
         self.act(Action::LoadAgent { id: id.into() }, tx);
+        self.act(Action::LoadSchedules, tx);
         if by_keys {
             tx.focus_when_shown(FIRST, true);
         }
+    }
+
+    /// Why something that was asked for on the page was not done.
+    pub(in crate::views) fn agent_page_says(&mut self, why: Option<String>) {
+        self.studio.about.why = why;
     }
 
     /// The agent whose page is open, also while the settings are over it.
@@ -369,15 +375,30 @@ pub(in crate::views) fn agent(s: &Screen, on: &Ground, (wide, pad): (f32, f32)) 
     };
     let last = last(s, on, &agent.id);
     let place = detail.map(|detail| place(s, on, detail));
+    let scheduled = schedule::of_agent(s, on, &agent.id, agent.broken.is_some());
     let body = if two {
         row()
             .w_full()
             .gap(APART)
             .items_start()
-            .child(col().grow(1.).w(0.).gap(28.).child(first).children(place))
+            .child(
+                col()
+                    .grow(1.)
+                    .w(0.)
+                    .gap(28.)
+                    .child(first)
+                    .children(scheduled)
+                    .children(place),
+            )
             .child(last.w(beside(wide)))
     } else {
-        col().w_full().gap(28.).child(first).child(last).children(place)
+        col()
+            .w_full()
+            .gap(28.)
+            .child(first)
+            .children(scheduled)
+            .child(last)
+            .children(place)
     };
     let body = col()
         .w_full()

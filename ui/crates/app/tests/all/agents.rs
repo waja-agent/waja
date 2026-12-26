@@ -2327,7 +2327,7 @@ fn deleting_tells_what_goes_and_what_stays() {
         "{:?}",
         w.texts()
     );
-    assert!(!w.says_it("งานตามเวลา"), "there are none");
+    assert!(!w.says_it("งานถูกลบ"), "there are none");
     assert_eq!(focused(&w), words::CANCEL);
     w.button(words::CANCEL);
     assert!(brief(&w.did()).is_empty() && on_page(&w, "Ann"));

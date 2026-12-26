@@ -24,6 +24,7 @@ use waja_ext::{chat, llm, session};
 use waja_protocol::{
     FolderItem, FromWaja, Item, KeyState, Query, StepState, ToWaja, decode_from, decode_query, encode_query, encode_to,
 };
+use waja_util::time::local_time;
 use waja_util::{FileLock, Result};
 
 use crate::schema::{check, load};
@@ -3793,10 +3794,18 @@ fn the_schedules_of_all_chats_are_told_the_next_one_first() {
         item.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         item
     };
-    let (missed, last) = (json!({"at": 90, "why": "terminal"}), json!({"at": 80, "tokens": 7}));
+    let on = |at: i64| {
+        let t = local_time(at);
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            t.year, t.month, t.day, t.hour, t.minute
+        )
+    };
+    let missed = json!({"at": 90, "why": "terminal", "on": on(90)});
+    let last = json!({"at": 80, "tokens": 7});
     let a = |when: &str, text: &str, next: i64| {
-        let more =
-            json!({"title": "the last", "when": when, "text": text, "next": next, "missed": missed, "last": last});
+        let more = json!({"title": "the last", "when": when, "text": text, "next": next, "on": on(next),
+            "missed": missed, "last": last});
         seen("a", more)
     };
     assert_eq!(
@@ -3805,12 +3814,33 @@ fn the_schedules_of_all_chats_are_told_the_next_one_first() {
             a("at 08:00", "soon", 100),
             seen(
                 "b",
-                json!({"title": "Named", "agent": "lead", "when": "every 5m", "text": "middle", "next": 200})
+                json!({"title": "Named", "agent": "lead", "when": "every 5m", "text": "middle", "next": 200,
+                    "on": on(200)})
             ),
             a("daily 09:00", "late", 300),
         ])
     );
     assert_eq!(tree(&home(&world)), before, "it only reads");
+}
+
+#[test]
+fn the_list_tells_how_the_app_had_a_chat_last() {
+    let world = World::new();
+    for id in ["asks", "auto", "never", "odd"] {
+        save_chat(&world, id, json!({}), &["x"], Some(&[user("a")]), 1);
+    }
+    let used = |every: bool| json!({"every": every, "permissions": waja_protocol::Permissions::default().json()});
+    let keeper = json!({"v": 1, "chats": {
+        "asks": used(true), "auto": used(false), "odd": {"every": false, "permissions": {"mode": "later"}}}});
+    fs::write(home(&world).join("keeper.json"), keeper.to_string()).unwrap();
+    let told = answered(&query(&world, "chats"));
+    let mode = |id: &str| {
+        let chats = told["chats"].as_array().unwrap();
+        chats.iter().find(|chat| chat["id"] == id).unwrap()["mode"].clone()
+    };
+    assert_eq!((mode("asks"), mode("auto")), (json!("default"), json!("auto")));
+    // a round of these would ask before it changes anything
+    assert_eq!((mode("never"), mode("odd")), (Value::Null, Value::Null));
 }
 
 #[test]

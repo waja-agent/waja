@@ -601,6 +601,7 @@ fn a_dead_keeper_offers_to_go_on_and_sends_nothing() {
 fn a_chat_of_the_keeper_is_not_open_elsewhere() {
     let by = |id: &str, holder: &str| waja_protocol::ChatItem {
         holder: Some(holder.into()),
+        mode: None,
         ..item(id, id, FOLDER, true)
     };
     let mut d = Drive::new();
@@ -631,6 +632,7 @@ fn without_a_keeper_all_is_as_before() {
     let effects = d.on(Event::Started);
     let by = waja_protocol::ChatItem {
         holder: Some("keeper".into()),
+        mode: None,
         ..item("k", "k", FOLDER, true)
     };
     d.answer(call(&effects, "query chats"), Ok(&chats(vec![by])));

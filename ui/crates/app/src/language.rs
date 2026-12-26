@@ -27,6 +27,37 @@ impl Language {
         }
         match label {
             words::COMMAND => "Command",
+            words::SCHEDULED_WORK => "Scheduled work",
+            words::SCHEDULE_WORK => "Schedule work",
+            words::SCHEDULE_IT => "Schedule",
+            words::NOTHING_SCHEDULED => "Nothing is scheduled",
+            words::SCHEDULED_ALREADY => "Already scheduled",
+            words::SCHEDULED => "Scheduled",
+            words::UNSCHEDULED => "Scheduled work removed",
+            words::SCHEDULE_TEXT => "Message to send",
+            words::SCHEDULE_KIND => "When to send",
+            words::SCHEDULE_UNIT => "Unit of time",
+            words::TIME => "Time",
+            words::EVERY => "Every",
+            words::NEXT_ROUND => "Next round",
+            words::BY_TIME => "Scheduled message",
+            words::SCHEDULE_MODE => "Uses the last mode of this chat:",
+            words::SCHEDULE_NEW_MODE => "Uses the mode of new chats:",
+            words::SCHEDULE_ASKS => "Asks before changes until you open the chat and choose another mode",
+            words::ONLY_WHILE_OPEN => "Runs only while Waja is open",
+            words::MISSED_TERMINAL => "The chat was open in Terminal",
+            words::MISSED_LATE => "More than 12 hours late",
+            words::SCHEDULE_NO_TEXT => "Enter a message first",
+            words::SCHEDULE_COMMAND => "The message can’t start with /",
+            words::SCHEDULE_TOO_LONG => "The message is too long",
+            words::SCHEDULE_CLOCK => "Enter a time from 00:00 to 23:59",
+            words::SCHEDULE_COUNT => "Use 1 minute to 30 days",
+            words::SCHEDULE_ENDED => "This chat’s program closed first. Try again",
+            "ทุกวัน" => "Every day",
+            "ทำซ้ำ" => "Repeat",
+            "ครั้งเดียว" => "Once",
+            "ชั่วโมง" => "hours",
+            "วัน" => "days",
             words::WAJA_NOT_STARTED => "Couldn’t start waja",
             words::WAJA_SAID_NOTHING => "waja quit without an explanation",
             words::WAJA_TOO_SLOW => "waja took too long to respond",
@@ -1310,6 +1341,73 @@ impl Language {
         }
     }
 
+    /// When a message is sent, which `waja` calls `every 30m`, `at 09:00` or `daily 09:00`.
+    pub fn sent_when(self, when: &str) -> String {
+        let en = self.english();
+        let every = |value: &str| {
+            let count = value.get(..value.len().checked_sub(1)?)?;
+            let (one, some, thai) = match value.chars().last()? {
+                'm' => ("minute", "minutes", words::MINUTES),
+                'h' => ("hour", "hours", "ชั่วโมง"),
+                'd' => ("day", "days", "วัน"),
+                _ => return None,
+            };
+            Some(match (en, count) {
+                (true, "1") => format!("Every {one}"),
+                (true, _) => format!("Every {count} {some}"),
+                (false, _) => format!("ทุก {count} {thai}"),
+            })
+        };
+        let known = match when.split_once(' ') {
+            Some(("daily", time)) => Some(format!("{} {time}", if en { "Daily" } else { "ทุกวัน" })),
+            Some(("at", time)) => Some(format!("{} {time}", if en { "Once" } else { "ครั้งเดียว" })),
+            Some(("every", value)) => every(value),
+            _ => None,
+        };
+        known.unwrap_or_else(|| when.to_owned())
+    }
+    /// A time that `waja` has told as `2026-12-27 09:00`.
+    pub fn day_and_time(self, on: &str) -> String {
+        const MONTHS: [(&str, &str); 12] = [
+            ("Jan", "ม.ค."),
+            ("Feb", "ก.พ."),
+            ("Mar", "มี.ค."),
+            ("Apr", "เม.ย."),
+            ("May", "พ.ค."),
+            ("Jun", "มิ.ย."),
+            ("Jul", "ก.ค."),
+            ("Aug", "ส.ค."),
+            ("Sep", "ก.ย."),
+            ("Oct", "ต.ค."),
+            ("Nov", "พ.ย."),
+            ("Dec", "ธ.ค."),
+        ];
+        let read = || {
+            let (date, time) = on.split_once(' ')?;
+            let mut parts = date.split('-').skip(1).map(str::parse::<usize>);
+            let (month, day) = (parts.next()?.ok()?, parts.next()?.ok()?);
+            let (en, th) = MONTHS.get(month.checked_sub(1)?)?;
+            Some(format!("{day} {} {time}", if self.english() { en } else { th }))
+        };
+        read().unwrap_or_else(|| on.to_owned())
+    }
+    pub fn last_round(self, tokens: u64) -> String {
+        let tokens = words::whole(tokens);
+        if self.english() {
+            format!("last round used {tokens} tokens")
+        } else {
+            format!("รอบล่าสุดใช้ {tokens} โทเคน")
+        }
+    }
+    /// Why nothing was sent then.
+    pub fn missed(self, on: Option<&str>, why: &str) -> String {
+        let on = on.map(|on| format!(" {}", self.day_and_time(on))).unwrap_or_default();
+        if self.english() {
+            format!("Missed{on}: {why}")
+        } else {
+            format!("ข้ามรอบ{on}: {why}")
+        }
+    }
     pub fn took(self, seconds: f64) -> String {
         if !self.english() {
             return words::took(seconds);

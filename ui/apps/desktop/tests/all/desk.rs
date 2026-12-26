@@ -11,8 +11,8 @@ use waja_app::card::Card;
 use waja_app::chat::{From, Sent, Slot, Trouble};
 use waja_app::island::{ACT, FRESH, Island, LEAVE, SAY, Touch};
 use waja_app::look;
-use waja_app::port::{Call, Done, Incoming, Link, Open, Port, Sink, Tie, Tied};
-use waja_app::shell::{Action, Background, Event, Page, Settings, Shell, Step};
+use waja_app::port::{Call, Done, Incoming, Link, Open, Port, ScheduleOrder, Sink, Tie, Tied};
+use waja_app::shell::{Action, Background, Event, Page, Settings, Shell, Step, Whose};
 use waja_app::views::island::{self, FOLD, IslandScreen, Told};
 use waja_app::words;
 use waja_desktop::desk::{Desk, Do};
@@ -63,7 +63,11 @@ impl Port for Fake {
     }
 
     fn call(&self, call: Call, cwd: &str, done: Done) {
-        let Call::Query { what } = call else { panic!("{call:?}") };
+        let what = match call {
+            Call::Query { what } => what,
+            Call::Schedule { chat, .. } => format!("schedule of {chat}"),
+            _ => panic!("{call:?}"),
+        };
         let mut asked = self.0.lock().unwrap();
         asked.said.push(format!("query {what} in {cwd}"));
         asked.calls.push((what, Some(done)));
@@ -89,6 +93,10 @@ impl Port for Fake {
 
     fn hang_up(&self) {
         self.0.lock().unwrap().said.push("hang up".into());
+    }
+
+    fn schedules_changed(&self) {
+        self.0.lock().unwrap().said.push("schedules changed".into());
     }
 
     fn stop_all(&self) {
@@ -544,7 +552,8 @@ fn a_kept_chat_is_taken_over_and_left_alone() {
     let slot = b.shell.chats()[0].slot;
     b.act(Action::Stop { slot });
     let said = b.said();
-    assert!(said[0].starts_with("0 <- ") && said[0].contains("stop"), "{said:?}");
+    let stops = |said: &String| said.starts_with("0 <- ") && said.contains("stop");
+    assert!(said.iter().any(stops), "{said:?}");
     b.did();
     b.act(Action::QuitKeeping);
     assert_eq!(b.said(), ["hang up", "0 is let go"], "no chat is closed");
@@ -2059,6 +2068,27 @@ fn nothing_is_drawn_again_when_nothing_is_new() {
 }
 
 /// Before it begins, as it may start the keeper, and again at once when the user sets it.
+#[test]
+fn the_keeper_hears_of_a_schedule_that_was_set() {
+    let mut b = Bench::started();
+    let set = |b: &mut Bench| {
+        b.act(Action::Schedule {
+            whose: Whose::Chat("a1".into()),
+            order: ScheduleOrder::Add {
+                when: "daily 09:00".into(),
+                text: "look".into(),
+            },
+        });
+        b.said();
+    };
+    set(&mut b);
+    b.answer("schedule of a1", Err("No space left"));
+    assert!(!b.said().contains(&"schedules changed".to_string()));
+    set(&mut b);
+    b.answer("schedule of a1", Ok(r#"{"ok":{}}"#));
+    assert!(b.said().contains(&"schedules changed".to_string()));
+}
+
 #[test]
 fn the_keeper_hears_how_it_is_set() {
     let mut b = Bench::started();

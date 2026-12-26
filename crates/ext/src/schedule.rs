@@ -30,7 +30,7 @@ const PACE: Duration = Duration::from_secs(1);
 const DAY: i64 = 24 * 60 * 60;
 const LIMIT: usize = 20;
 const LENGTH: usize = 8192;
-const HOW: &str = "Expected: schedule every 30m <message> | at 09:00 <message> | daily 09:00 <message> | remove <number>. The time between two is 1m to 30d.";
+const HOW: &str = "Expected: schedule every 30m <message> | at 09:00 <message> | daily 09:00 <message> | remove <number> | remove daily 09:00 <message>. The time between two is 1m to 30d.";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -213,7 +213,8 @@ fn next(when: &str, now: i64) -> Option<i64> {
     Some(at + i64::from(today.offset_seconds - local_time(at).offset_seconds))
 }
 
-fn clock(at: i64) -> String {
+/// A time as a clock on the wall here tells it, such as `2026-12-27 09:00`.
+pub fn clock(at: i64) -> String {
     let t = local_time(at);
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}",
@@ -239,8 +240,18 @@ fn command(app: &App, args: &str) -> Result<()> {
     match kind {
         "" => return show(app),
         "remove" => {
-            let at = value.parse::<usize>().ok().filter(|n| (1..=items.len()).contains(n));
-            items.remove(at.ok_or_else(wrong)? - 1);
+            let at = match value.parse::<usize>() {
+                Ok(number) if text.trim().is_empty() => number.checked_sub(1).filter(|at| *at < items.len()),
+                Ok(_) => None,
+                // as it was set: a number may be another one by now, as a message that comes once goes
+                Err(_) => {
+                    let (time, text) = word(text);
+                    let when = format!("{value} {time}");
+                    let same = |item: &Entry| item.when == when && item.text == text.trim();
+                    items.iter().position(same)
+                }
+            };
+            items.remove(at.ok_or_else(wrong)?);
             keep(app, &items)?;
             return show(app);
         }

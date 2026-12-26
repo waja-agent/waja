@@ -4,8 +4,8 @@ use waja_protocol::keeper::KeeperSettings;
 use waja_protocol::{AgentSave, Allow, ToWaja};
 
 use crate::chat::{From, Slot};
-use crate::port::{AgentOrder, Call, Incoming, Open, Secret, Tied};
-use crate::shell::{Background, Places, Settings};
+use crate::port::{AgentOrder, Call, Incoming, Open, ScheduleOrder, Secret, Tied};
+use crate::shell::{Background, Places, Settings, Whose};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -49,6 +49,8 @@ pub enum Event {
     },
     /// How the app stands to the keeper now, and what the keeper holds.
     Tied(Tied),
+    /// This app has no keeper, and none will come.
+    NoKeeper,
     User(Action),
     /// Time went by. Once a second is enough.
     Tick,
@@ -197,6 +199,12 @@ pub enum Action {
     Release {
         chat: String,
     },
+    LoadSchedules,
+    /// Sets or takes away a message that is sent by itself.
+    Schedule {
+        whose: Whose,
+        order: ScheduleOrder,
+    },
     /// Goes on with Waja in a chat that `waja` does not know yet, whose agent is gone or broken.
     LeaveAgent {
         slot: Slot,
@@ -335,6 +343,8 @@ pub enum Effect {
     AskToTerminal {
         slot: Slot,
     },
+    /// The keeper is to look at the schedules again.
+    SchedulesChanged,
     /// Leaves the keeper alone with the chats: no link closes its chat from now on.
     HangUp,
     /// Has the keeper end every chat, also those that are not here.

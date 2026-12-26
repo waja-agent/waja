@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use waja_app::port::{AgentOrder, Call, Done, Incoming, Link, Open, Port, Sink};
+use waja_app::port::{AgentOrder, Call, Done, Incoming, Link, Open, Port, ScheduleOrder, Sink};
 use waja_app::views::unfit::Unfit;
 use waja_app::words;
 use waja_protocol::{ToWaja, decode_from, encode_to};
@@ -67,6 +67,10 @@ struct Changes {
 }
 
 impl Port for Processes {
+    fn may_have_keeper(&self) -> bool {
+        false
+    }
+
     fn open(&self, open: Open, sink: Sink) -> Result<Box<dyn Link>, String> {
         let mut args = vec!["--isolated"];
         if let Some(id) = &open.chat {
@@ -222,6 +226,17 @@ impl Processes {
                 what: AgentOrder::Keep(note) | AgentOrder::Forget(note),
                 ..
             } => Some(serde_json::json!({"value": note.value, "waiting": note.waiting}).to_string()),
+            Call::Schedule { order, .. } => {
+                let (what, when, text) = match order {
+                    ScheduleOrder::Add { when, text } => ("add", when, text),
+                    ScheduleOrder::Remove { when, text } => ("remove", when, text),
+                };
+                Some(serde_json::json!({what: {"when": when, "text": text}}).to_string())
+            }
+            Call::ScheduleAgent { order, .. } => {
+                let (cwd, when, text) = (&order.cwd, &order.when, &order.text);
+                Some(serde_json::json!({"cwd": cwd, "when": when, "text": text}).to_string())
+            }
             _ => None,
         };
         let (args, input): (Vec<&str>, Option<&str>) = match call {
@@ -253,6 +268,8 @@ impl Processes {
                 (args, json.as_deref())
             }
             Call::Release { chat } => (vec!["chat", "release", chat], None),
+            Call::Schedule { chat, .. } => (vec!["chat", "schedule", chat], json.as_deref()),
+            Call::ScheduleAgent { id, .. } => (vec!["agent", "schedule", id], json.as_deref()),
         };
         self.run_command(&args, input, cwd, matches!(call, Call::Move { .. }), limit)
     }

@@ -466,6 +466,10 @@ pub const SCENES: &[Scene] = &[
     ("window-quit-schedules", scenes::quit_schedules),
     ("window-key-lost", scenes::key_lost),
     ("window-chat-ceiling", scenes::ceiling),
+    ("window-agent-schedules", scenes::agent_schedules),
+    ("window-schedule-new", scenes::schedule_new),
+    ("window-schedule-new-360", scenes::schedule_wrong),
+    ("window-chat-schedule", scenes::chat_schedule),
     ("window-settings-background", scenes::settings_background),
     ("window-settings-background-wrong", scenes::settings_background_wrong),
     ("window-settings-background-360", scenes::settings_background_wrong),
@@ -688,6 +692,7 @@ impl Screen {
         self.agent_page_goes_on(agent, read, tx);
         self.comes_to_ask();
         self.background_goes_on();
+        self.schedules_go_on(tx);
         if self.shell.page() != page || self.shell.shown() != shown {
             self.studio.composer = None;
             self.image_preview = None;
@@ -846,8 +851,10 @@ impl Screen {
             || self.open_menu().is_some()
             || asks.is_some()
             || !tx.window_visible();
+        let forms = &self.studio.schedule;
         self.still.look(self.drawn, now, |key| {
-            lies_over && !asks.is_some_and(|asks| asks.contains(&key)) && !dock::in_list(key)
+            let covered = lies_over && !asks.is_some_and(|asks| asks.contains(&key)) && !dock::in_list(key);
+            covered || forms.covers(key)
         });
         self.drawn = now;
     }
@@ -1105,6 +1112,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
     super::agents::overlay(s, on, &mut over);
     side::overlay(s, on, &mut over);
     sure::menu(s, on, &mut over);
+    super::schedule::dialog(s, on, &mut over);
     super::updates::dialog(s, on, &mut over);
     sure::dialog(s, on, &mut over);
     super::context::raw::dialog(s, on, cx.window_size(), &mut over);

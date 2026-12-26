@@ -179,6 +179,32 @@ pub enum Call {
     Release {
         chat: String,
     },
+    /// Changes what a chat that nobody has open sends by itself.
+    Schedule {
+        chat: String,
+        order: ScheduleOrder,
+    },
+    /// Makes a chat of an agent that sends a message by itself.
+    ScheduleAgent {
+        id: String,
+        order: NewSchedule,
+    },
+}
+
+/// What becomes of a message that a chat sends by itself. The time is `every 30m`, `at 09:00` or
+/// `daily 09:00`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScheduleOrder {
+    Add { when: String, text: String },
+    Remove { when: String, text: String },
+}
+
+/// A message in a chat of its own, which works in the folder `cwd`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewSchedule {
+    pub cwd: String,
+    pub when: String,
+    pub text: String,
 }
 
 /// Takes the answer to a [`Call`], on any thread: what it printed, or why it failed.
@@ -195,6 +221,11 @@ pub trait Port: Send + Sync {
     fn call(&self, call: Call, cwd: &str, done: Done);
 
     // ---- the keeper, which a host without one leaves out ----
+
+    /// Whether there may be a keeper. Else the app sees to the schedules as long as it is there.
+    fn may_have_keeper(&self) -> bool {
+        true
+    }
 
     /// Tells from now on how the app stands to the keeper, each time that it changes.
     fn watch(&self, _tell: Arc<dyn Fn(Tied) + Send + Sync>) {}

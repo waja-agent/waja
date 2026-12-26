@@ -3,8 +3,8 @@
 
 use waja_protocol::keeper::Ceiling;
 use waja_protocol::{
-    AgentDetail, AgentItem, AgentNote, AgentSettings, Allow, ChatItem, KeyState, Query, Setup, SkillItem, decode_from,
-    encode_query,
+    AgentDetail, AgentItem, AgentNote, AgentSettings, Allow, ChatItem, KeyState, LastRound, Missed, Query,
+    ScheduleItem, Setup, SkillItem, decode_from, encode_query,
 };
 
 use super::agents::{Form, Page as AgentPage};
@@ -49,6 +49,7 @@ fn kept(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
         open,
         agent: None,
         holder: None,
+        mode: None,
     }
 }
 
@@ -1058,6 +1059,87 @@ pub fn settings_background_wrong(s: &mut Screen) {
     settings_background(s);
     s.login_is(Err("approval".into()));
     s.types_tokens("0");
+}
+
+/// What is sent by itself: how, when, and what became of the last round.
+fn by_itself(chat: &str, when: &str, text: &str, on: &str) -> ScheduleItem {
+    ScheduleItem {
+        chat: chat.into(),
+        title: String::new(),
+        agent: Some("sales".into()),
+        cwd: format!("{HOME}/Waja"),
+        when: when.into(),
+        text: text.into(),
+        next: 0,
+        on: Some(on.into()),
+        missed: None,
+        last: None,
+    }
+}
+
+fn sends(s: &mut Screen, plans: Vec<ScheduleItem>) {
+    let mut p = Play { s, slot: 0 };
+    let effects = p.on(Event::User(Action::LoadSchedules));
+    p.answer(&effects, "schedules", &encode_query(&Query::Schedules(plans)));
+}
+
+/// The page of an agent with work at set times. One round was passed over.
+pub fn agent_schedules(s: &mut Screen) {
+    agent_page(s);
+    tied(s, Tie::Kept);
+    let mut all = vec![
+        by_itself(
+            "c1",
+            "daily 09:00",
+            "สรุปยอดขายของเมื่อวานทุกสาขา แล้วเทียบกับสัปดาห์ก่อน",
+            "2026-12-27 09:00",
+        ),
+        by_itself("c2", "every 30m", "ดูว่ามีออเดอร์ค้างเกิน 2 ชั่วโมงไหม", "2026-12-26 14:30"),
+        by_itself("c3", "at 18:00", "ส่งรายงานปิดวันให้หัวหน้าสาขา", "2026-12-26 18:00"),
+    ];
+    all[0].last = Some(LastRound { at: 0, tokens: 18_240 });
+    all[1].last = Some(LastRound { at: 0, tokens: 2_310 });
+    all[1].missed = Some(Missed {
+        at: 0,
+        why: "terminal".into(),
+        on: Some("2026-12-26 14:00".into()),
+    });
+    sends(s, all);
+}
+
+/// The form for work of an agent at a set time.
+pub fn schedule_new(s: &mut Screen) {
+    agent_schedules(s);
+    s.schedule_for("sales", "สรุปยอดขายของเมื่อวานทุกสาขา แล้วเทียบกับสัปดาห์ก่อน");
+}
+
+/// The form for a chat that sends something already, in an app without a keeper. The time is no time.
+pub fn schedule_wrong(s: &mut Screen) {
+    chat_schedule(s);
+    s.shell.on(Event::NoKeeper, 0.0);
+    s.schedule_wrong("ส่งรายงานปิดวันให้หัวหน้าสาขา", "25:00");
+}
+
+/// A chat that sends something by itself.
+pub fn chat_schedule(s: &mut Screen) {
+    let mut p = play(s);
+    p.turn("ดูว่ามีออเดอร์ค้างเกิน 2 ชั่วโมงไหม");
+    p.says(
+        r#"{"assistant":{"text":"ไม่มีออเดอร์ค้าง ออเดอร์ล่าสุดส่งออกจากคลังเมื่อ 13:48"}}
+           {"done":{}}
+           {"turn":{"why":"schedule","text":"ดูว่ามีออเดอร์ค้างเกิน 2 ชั่วโมงไหม"}}
+           {"assistant":{"text":"มี 1 ออเดอร์: **A-1042** สาขาลาดพร้าว รอของจากคลังตั้งแต่ 12:05"}}
+           {"done":{}}"#,
+    );
+    let slot = p.slot;
+    let id =
+        p.s.shell
+            .chat(slot)
+            .and_then(|chat| chat.id.clone())
+            .unwrap_or_default();
+    let mut one = by_itself(&id, "every 30m", "ดูว่ามีออเดอร์ค้างเกิน 2 ชั่วโมงไหม", "2026-12-26 14:30");
+    one.agent = None;
+    sends(s, vec![one]);
 }
 
 pub fn not_started(s: &mut Screen) {

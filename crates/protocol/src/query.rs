@@ -51,6 +51,9 @@ pub struct ChatItem {
     pub agent: Option<String>,
     /// Who holds it when it is open: `terminal` or `keeper`.
     pub holder: Option<String>,
+    /// The mode that a scheduled round of it has, by its code: the one that an app had it with last. `None`
+    /// when no app had it, and it asks before it changes anything.
+    pub mode: Option<String>,
 }
 
 /// A message that a chat sends by itself.
@@ -65,6 +68,8 @@ pub struct ScheduleItem {
     pub text: String,
     /// Unix seconds.
     pub next: i64,
+    /// The same as a clock tells it where `waja` runs, such as `2026-12-27 09:00`.
+    pub on: Option<String>,
     pub missed: Option<Missed>,
     pub last: Option<LastRound>,
 }
@@ -75,6 +80,8 @@ pub struct Missed {
     pub at: i64,
     /// `terminal`, `late`, or what waja said.
     pub why: String,
+    /// `at` as a clock tells it.
+    pub on: Option<String>,
 }
 
 /// The last round that was sent.
@@ -311,6 +318,7 @@ fn chat_item(o: &Object) -> Result<ChatItem, String> {
         open: flag(kind, o, "open")?,
         agent: some_text(kind, o, "agent")?,
         holder: some_text(kind, o, "holder")?,
+        mode: some_text(kind, o, "mode")?,
     })
 }
 
@@ -325,10 +333,12 @@ fn schedule_item(o: &Object) -> Result<ScheduleItem, String> {
         when: text(kind, o, "when")?,
         text: text(kind, o, "text")?,
         next: time(kind, o, "next")?,
+        on: some_text(kind, o, "on")?,
         missed: match part("missed")? {
             Some(o) => Some(Missed {
                 at: time(kind, o, "at")?,
                 why: text(kind, o, "why")?,
+                on: some_text(kind, o, "on")?,
             }),
             None => None,
         },
@@ -351,12 +361,13 @@ fn schedule_value(item: &ScheduleItem) -> Value {
     put(&mut o, "when", item.when.as_str());
     put(&mut o, "text", item.text.as_str());
     put(&mut o, "next", item.next);
+    put_some(&mut o, "on", &item.on);
     if let Some(missed) = &item.missed {
-        put(
-            &mut o,
-            "missed",
-            row(&[("at", missed.at.into()), ("why", missed.why.as_str().into())]),
-        );
+        let mut told = Object::new();
+        put(&mut told, "at", missed.at);
+        put(&mut told, "why", missed.why.as_str());
+        put_some(&mut told, "on", &missed.on);
+        put(&mut o, "missed", told);
     }
     if let Some(last) = &item.last {
         put(
@@ -624,6 +635,9 @@ pub fn encode_query(answer: &Query) -> String {
                     }
                     if let Some(holder) = &c.holder {
                         chat["holder"] = holder.as_str().into();
+                    }
+                    if let Some(mode) = &c.mode {
+                        chat["mode"] = mode.as_str().into();
                     }
                     chat
                 })

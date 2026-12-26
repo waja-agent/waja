@@ -50,6 +50,7 @@ fn what_became_of_the_rounds_is_told_until_the_next_one() {
     let mut kept = Kept::read(home.path());
     assert_eq!((kept.missed("a"), kept.last("a")), (None, None));
     let missed = Missed {
+        on: None,
         at: 100,
         why: "terminal".into(),
     };
