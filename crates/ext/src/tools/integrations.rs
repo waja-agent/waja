@@ -27,6 +27,8 @@ use rpc::invoke;
 pub(super) use rpc::setup;
 const LIMIT: usize = 2 * 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(30);
+/// What is told of a server that lets nobody in whom it does not know yet.
+pub(crate) const NO_SIGN_IN: &str = "The service has no sign-in that Waja knows";
 /// What a server says that lets nobody in without a sign-in, and what is said once that has ended.
 const UNAUTHORIZED: &str = "MCP needs authorization. Use /mcp auth <server>";
 const EXPIRED: &str = "Authorization expired. Run /mcp auth <server>";

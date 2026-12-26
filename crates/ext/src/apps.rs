@@ -177,6 +177,11 @@ impl Apps {
         self.entries.get(server).filter(|entry| entry.at == address)
     }
 
+    /// Whether a server of this name was at another address when it was there last.
+    fn was_elsewhere(&self, server: &str, address: &str) -> bool {
+        self.entries.get(server).is_some_and(|entry| entry.at != address)
+    }
+
     /// What the user has set, then what Waja knows to read, then what is set for all others, then to ask.
     pub fn level(&self, server: &str, address: &str, tool: &str) -> Level {
         let set = self.entry(server, address).map(|entry| &entry.levels);

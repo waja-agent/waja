@@ -239,7 +239,7 @@ fn one(s: &Screen, on: &Ground, app: &AppItem, wide: f32) -> El {
 /// The button that connects an app, if that is what is to be done with it.
 fn connect(s: &Screen, on: &Ground, app: &AppItem, name: &str) -> Option<El> {
     let (word, icon) = match app.state {
-        AppState::Off if !is_there(app) => ("เชื่อมต่อ", &icons::NEW),
+        AppState::Off => ("เชื่อมต่อ", &icons::NEW),
         AppState::SignIn => ("เชื่อมใหม่", &icons::AGAIN),
         _ => return None,
     };

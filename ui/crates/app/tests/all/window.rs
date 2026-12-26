@@ -2970,6 +2970,14 @@ fn a_question_is_shown_as_on_the_island() {
     assert!(w.says_it(words::FOLDER_UNKNOWN));
 }
 
+#[test]
+fn the_name_of_the_tool_of_an_app_hides_nothing() {
+    let (mut w, slot) = Window::working();
+    let ask = r#"{"ask":{"id":4,"step":3,"tool":"mcp","args":{"server":"no\u200btion","method":"tools/call","name":"\u202eread"},"cwd":"/w","reason":"app"}}"#;
+    w.says(slot, ask);
+    assert!(w.says_it(r"แอป no\u{200b}tion ขอใช้ \u{202e}read"), "{:?}", w.texts());
+}
+
 /// Each button, by the mouse, a key and a screen reader; early and late.
 #[test]
 fn a_question_is_answered_on_purpose_or_not_at_all() {

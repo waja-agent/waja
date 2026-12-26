@@ -32,6 +32,11 @@ pub fn all(app: &App) -> Result<Vec<AppItem>> {
     Ok(all)
 }
 
+/// Whether a server is switched off in the config.
+pub(super) fn is_off(spec: &Value) -> bool {
+    spec["enabled"] == false || spec["disabled"] == true
+}
+
 type Agents = [(String, Result<files::Agent>)];
 
 /// The agents that have the app.
@@ -99,7 +104,7 @@ fn item(app: &App, id: &str, spec: &Value, rules: &Result<Apps>, agents: &Agents
             }
         }
     };
-    if spec["enabled"] == false || spec["disabled"] == true {
+    if is_off(spec) {
         return item;
     }
     let state = match rules {

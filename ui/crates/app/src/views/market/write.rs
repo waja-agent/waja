@@ -145,15 +145,15 @@ impl Form {
     }
 
     fn wrong(&self) -> Option<(Field, &'static str)> {
-        let title = self.typed(Field::Title).trim();
+        // what was not changed may be longer than what is written here
+        let is_long = |field: Field, most: usize| {
+            let typed = self.typed(field);
+            typed != self.before[field as usize] && typed.trim().chars().count() > most
+        };
         let checks = [
-            (title.is_empty(), Field::Title, NO_NAME),
-            (title.chars().count() > TITLE, Field::Title, LONG_NAME),
-            (
-                self.typed(Field::Says).trim().chars().count() > SAYS,
-                Field::Says,
-                LONG_SAYS,
-            ),
+            (self.typed(Field::Title).trim().is_empty(), Field::Title, NO_NAME),
+            (is_long(Field::Title, TITLE), Field::Title, LONG_NAME),
+            (is_long(Field::Says, SAYS), Field::Says, LONG_SAYS),
             (self.typed(Field::Text).len() > TEXT, Field::Text, LONG_TEXT),
         ];
         checks

@@ -519,6 +519,9 @@ impl Language {
                 "The app doesn’t take this key. Check that it is still valid and may do enough."
             }
             "แอปนี้ต้องใช้ key" => "This app needs a key",
+            "แอปนี้ต้องใช้ key หรือวิธีเข้าสู่ระบบที่ Waja ไม่รู้จัก ตั้งใน config.json ตามคู่มือข้อ 3" => {
+                "This app needs a key, or a sign-in that Waja doesn’t know. Set it in config.json as chapter 3 of the guide tells."
+            }
             "รอเข้าสู่ระบบนานเกินไป ลองเชื่อมต่ออีกครั้ง" => {
                 "Signing in took too long. Try to connect again."
             }
@@ -561,6 +564,9 @@ impl Language {
             }
             "กุญแจเข้าระบบถูกลบจากเครื่องนี้ สิ่งที่ตั้งไว้ให้เครื่องมือยังอยู่ และกลับมาเมื่อเชื่อมใหม่" => {
                 "The sign-in key is deleted from this computer. What you set for the tools stays and comes back when you connect again."
+            }
+            "สิ่งที่คุณเขียนเพิ่มไว้ใน config.json จะถูกปิดไว้ ไม่ถูกลบ" => {
+                "What you added in config.json is switched off, not deleted."
             }
             "ยังไม่ได้เชื่อมแอป" => "No app is connected",
             "เปิด Marketplace" => "Open Marketplace",

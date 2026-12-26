@@ -3,6 +3,7 @@
 
 use rune::{El, Key, KeyEvent, PointerPress, TextEdit, Tx, col, row, text};
 use rune_kit::{Dialog, MenuItem, Placement, TextInput};
+use waja_protocol::AppState;
 
 use super::agents::Go;
 use super::background::{self, Asks};
@@ -150,7 +151,7 @@ impl Screen {
             Sure::Leave(_) => self.has_unsaved(), // it may have been saved meanwhile
             Sure::Replace(_) => self.sees_agent_form(),
             Sure::DeleteAgent { id } | Sure::ResetAgent { id } => self.shell.agent(id).is_some(),
-            Sure::DisconnectApp { id } => self.shell.app(id).is_some_and(super::market::is_there),
+            Sure::DisconnectApp { id } => self.shell.app(id).is_some_and(|app| app.state != AppState::Off),
             Sure::DeleteSkill { .. } => self.sees_skill_form(),
             Sure::Background(asks) => asks.holds(self.shell.tie()),
             _ => sure.chat().is_none_or(|id| self.knows(id)),
@@ -494,7 +495,14 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                 .collect();
             let says = "กุญแจเข้าระบบถูกลบจากเครื่องนี้ สิ่งที่ตั้งไว้ให้เครื่องมือยังอยู่ และกลับมาเมื่อเชื่อมใหม่";
             let title = lang.disconnects_app(&parts::honest(name));
-            (title, [Some(lang.text(says)), None], Kind::Danger, lang.text("เลิกเชื่อม"))
+            let is_own = s.shell.app(id).is_some_and(|app| !app.builtin);
+            let stays = is_own.then(|| lang.text("สิ่งที่คุณเขียนเพิ่มไว้ใน config.json จะถูกปิดไว้ ไม่ถูกลบ"));
+            (
+                title,
+                [Some(lang.text(says)), stays],
+                Kind::Danger,
+                lang.text("เลิกเชื่อม"),
+            )
         }
         Sure::DeleteSkill { name } => {
             let (title, copy, who) = s.skill_goes(name);

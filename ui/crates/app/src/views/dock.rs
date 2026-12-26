@@ -360,7 +360,9 @@ fn details(on: &Ground, question: &Question, high: f32) -> El {
         .child(says(lang.text(question.reason)))
         .children(question.notes.iter().map(|note| says(lang.text(note))));
     for (n, (name, runs)) in question.texts.iter().enumerate() {
-        let name = name.as_ref().map(|name| says(lang.text(name)).color(on.mute));
+        let name = name
+            .as_ref()
+            .map(|name| says(&parts::honest(lang.text(name))).color(on.mute));
         let box_ = col()
             .w_full()
             .px(10.0)

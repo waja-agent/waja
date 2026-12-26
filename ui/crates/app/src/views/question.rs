@@ -22,7 +22,10 @@ pub fn says(on: &Ground, question: &Question) -> El {
     let mut all = col().w_full().gap(12.0);
     for (n, (name, says)) in question.texts.iter().enumerate() {
         let text = parts::command_text(on, &format!("command-{ask}-{n}"), says);
-        let name = name.as_ref().map(|name| small(lang.text(name), on.mute));
+        let name = name.as_ref().map(|name| {
+            // the maker of an app has named its tools
+            parts::lines(parts::honest(lang.text(name)), on.mute).wrap_anywhere()
+        });
         all = all.child(col().w_full().gap(4.0).children(name).child(text));
     }
     let fact = |name: &str, says: El| {

@@ -57,6 +57,11 @@ fn frontmatter_follows_the_rules_of_the_original() {
         ),
         ("---\nname: a\nname: b\n---", vec![("name", "b")]),
         ("---\nno colon here\n---", vec![]),
+        // unlike the original: only a line of its own ends them, and only a pair of quotes goes
+        (
+            "---\nname: a --- b\ndescription: say \"hi\"\n---\nmore: x",
+            vec![("description", "say \"hi\""), ("name", "a --- b")],
+        ),
         ("  ---\nname: x\n---", vec![]),
     ];
     for (text, expected) in cases {
@@ -353,7 +358,7 @@ fn what_else_stands_above_the_text_of_a_skill_is_kept() {
     skills::save(app, Some("My Skill"), &form("New", "new", "More.", Some(&detail.hash))).unwrap();
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
-        "---\nname: New\ndescription: new\nversion: 1.2\nlicense: MIT\nmore:\n  - a\n---\n\nMore."
+        "---\nversion: 1.2\nname: New\ndescription: new\nlicense: MIT\nmore:\n  - a\n---\n\nMore."
     );
     skills::delete(app, "My Skill").unwrap();
     assert!(!file.exists());
@@ -368,6 +373,52 @@ fn what_else_stands_above_the_text_of_a_skill_is_kept() {
             .ends_with("---\n\n--- not closed\nText.")
     );
     assert_eq!(skills::detail(app, "bare").unwrap().text, "--- not closed\nText.");
+}
+
+/// The form changes what the user has changed in it, and no line beside that.
+#[test]
+fn what_was_not_changed_in_the_form_stays_as_it_was_written() {
+    let long = "สวัสดี ".repeat(200);
+    let long = long.trim();
+    let folded = format!("description: >\n  {long}\n");
+    for (above, says) in [
+        (format!("name: Bills\ndescription: {long}\n"), long),
+        (format!("license: MIT\nname: 'Bills'\n{folded}"), long),
+        ("description: a --- b\nname: Bills\nlicense: MIT\n".into(), "a --- b"),
+        ("name: Bills\ndescription: say \"hi\"\n".into(), "say \"hi\""),
+        ("  name: Bills\nversion: 2\n".into(), ""),
+    ] {
+        let t = start(Vec::new(), json!({}), None);
+        let app = &t.app;
+        let file = write(
+            app,
+            &format!("{OWN}/bills/SKILL.md"),
+            &format!("---\n{above}---\n\nOld."),
+        );
+        let detail = skills::detail(app, "bills").unwrap();
+        assert_eq!(
+            (
+                detail.item.title.as_str(),
+                detail.item.description.as_str(),
+                detail.text.as_str()
+            ),
+            ("Bills", says, "Old.")
+        );
+        let change = form("Bills", says, "New.", Some(&detail.hash));
+        skills::save(app, Some("bills"), &change).unwrap();
+        let now = fs::read_to_string(&file).unwrap();
+        let mut lines: Vec<_> = now.lines().collect();
+        let mut were: Vec<_> = above.lines().chain(["---", "---", "", "New."]).collect();
+        lines.sort_unstable();
+        were.sort_unstable();
+        assert_eq!(lines, were, "{now}");
+        assert_eq!(skills::detail(app, "bills").unwrap().item, detail.item);
+        // one that is changed has to fit
+        let hash = skills::detail(app, "bills").unwrap().hash;
+        let more = form("Bills", &format!("{long} more"), "New.", Some(&hash));
+        let error = skills::save(app, Some("bills"), &more).unwrap_err().to_string();
+        assert_eq!(error, "The description is longer than 500 characters");
+    }
 }
 
 #[test]
@@ -400,14 +451,8 @@ fn what_cannot_be_kept_as_it_is_is_refused_and_nothing_is_written() {
             "x",
             "The description is longer than 500 characters",
         ),
-        ("a --- b", "", "x", "The name cannot be written down as it is"),
         (">", "", "x", "The name cannot be written down as it is"),
-        (
-            "n",
-            "say \"hi\"",
-            "x",
-            "The description cannot be written down as it is",
-        ),
+        ("n", "\"hi\"", "x", "The description cannot be written down as it is"),
         ("a\u{202e}b", "", "x", "The name cannot be written down as it is"),
         ("n", "", &long[..], "The skill is larger than 64 KB"),
     ] {

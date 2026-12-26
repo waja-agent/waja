@@ -800,6 +800,22 @@ fn a_skill_is_written_changed_and_deleted() {
     assert!(w.has("heading", "Marketplace") && !w.has_button("Weekly"));
 }
 
+/// A description of somebody else may be longer than one that is written here, and need not be cut for that.
+#[test]
+fn a_long_description_that_was_not_changed_is_no_obstacle() {
+    let long = "a ".repeat(400) + "z";
+    let mut item = skill("bills", "Bills", true);
+    item.description = long.clone();
+    let (mut w, _) = opens(WIDE, vec![], vec![item.clone()]);
+    w.button("Bills");
+    let effects = w.did();
+    w.answer(call(&effects, "query skill bills"), Ok(&whole(item, "Old.")));
+    w.settle();
+    w.fills("คำแนะนำ", "New.");
+    w.button(words::SAVE);
+    assert_eq!(saved(&w.did()).2.says, long);
+}
+
 #[test]
 fn a_skill_of_another_place_is_only_read() {
     let theirs = skill("review", "Review", false);

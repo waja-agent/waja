@@ -609,6 +609,54 @@ fn an_app_goes_only_after_its_agents_were_named() {
     );
 }
 
+/// What the user wrote in `config.json` stays there when it is disconnected, and is connected from here again.
+#[test]
+fn a_server_that_is_switched_off_is_connected_again() {
+    let mut w = opens(&whole(own()));
+    w.button("เลิกเชื่อม");
+    assert!(
+        w.says_it("สิ่งที่คุณเขียนเพิ่มไว้ใน config.json จะถูกปิดไว้ ไม่ถูกลบ"),
+        "{:?}",
+        w.texts()
+    );
+    w.click("button", "เลิกเชื่อม");
+    w.settle();
+    let effects = w.did();
+    w.answer(last_call(&effects), Ok(OK));
+    w.settle();
+    let mut left = own();
+    (left.state, left.asks) = (AppState::Off, None);
+    tells(&mut w, vec![left.clone(), linear()]);
+    assert!(w.says_it("ปิดอยู่ใน config.json"));
+    w.button("เชื่อมต่อ · Notes");
+    let effects = w.did();
+    let (call, order) = connects(&effects);
+    assert_eq!(order.id.as_deref(), Some("notes"));
+    w.answer(call, Err("The program was stopped"));
+    w.settle();
+    w.did();
+    // its page is shown now, and has the same way back, and nothing that is done already
+    assert!(w.has_button("เชื่อมต่อ") && !w.has_button("เลิกเชื่อม"), "{:?}", w.texts());
+    w.button("เชื่อมต่อ");
+    assert_eq!(connects(&w.did()).1.id.as_deref(), Some("notes"));
+}
+
+#[test]
+fn an_address_that_waja_cannot_sign_in_to_says_what_to_do() {
+    const WHY: &str = "This app needs a key, or a sign-in that Waja does not know. Set it in config.json";
+    let mut w = market(vec![linear()]);
+    w.button("เชื่อมต่อ · Linear");
+    let call = connects(&w.did()).0;
+    w.answer(call, Err(WHY));
+    w.settle();
+    let says = "แอปนี้ต้องใช้ key หรือวิธีเข้าสู่ระบบที่ Waja ไม่รู้จัก ตั้งใน config.json ตามคู่มือข้อ 3";
+    assert!(w.says_it(says), "{:?}", w.texts());
+    w.act(Action::SetLanguage(Language::English));
+    w.settle();
+    let says = "This app needs a key, or a sign-in that Waja doesn’t know. Set it in config.json as chapter 3 of the guide tells.";
+    assert!(w.says_it(says), "{:?}", w.texts());
+}
+
 #[test]
 fn the_page_leads_to_the_page_of_its_maker() {
     let mut w = opens(&whole(notion()));

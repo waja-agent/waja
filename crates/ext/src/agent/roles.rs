@@ -71,9 +71,7 @@ fn templates(app: &App) -> Result<BTreeMap<String, Value>> {
             }
             let Ok(body) = fs::read_to_string(&path) else { continue };
             let meta = crate::skills::frontmatter(&body);
-            let text = body
-                .strip_prefix("---")
-                .and_then(|b| b.split_once("---"))
+            let text = crate::skills::parts(&body)
                 .map_or(body.as_str(), |(_, body)| body)
                 .trim();
             map.insert(

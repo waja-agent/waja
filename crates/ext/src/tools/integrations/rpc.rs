@@ -688,7 +688,7 @@ pub(super) async fn invoke(app: &App, who: Who, server: &str, method: &str, para
     let cancel = kernel::cancel(app);
     let work = async {
         let first_page = params.get("cursor").is_none();
-        let mut data = reach(app, server, s, method, params).await?;
+        let mut data = reach(app, server, s, None, method, params).await?;
         if method == "tools/list" {
             leave_out(app, who, server, s, &mut data);
         }
@@ -711,8 +711,8 @@ pub(super) async fn invoke(app: &App, who: Who, server: &str, method: &str, para
     }
 }
 
-/// Asks a server for something, with what opens it.
-async fn reach(app: &App, server: &str, s: &Value, method: &str, params: Value) -> Result<Value> {
+/// Asks a server for something, with what opens it. That is `given`, or else what is kept for the server.
+async fn reach(app: &App, server: &str, s: &Value, given: Option<&str>, method: &str, params: Value) -> Result<Value> {
     let mut headers = custom_headers(app, s.get("headers"), true)?;
     let mut token = key(app, s).ok_or_else(|| err("Missing MCP credentials"))?;
     if token.is_empty()
@@ -720,7 +720,10 @@ async fn reach(app: &App, server: &str, s: &Value, method: &str, params: Value) 
         && s["oauth"] != false
         && !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("authorization"))
     {
-        token = oauth::access(app, server, s).await?;
+        token = match given {
+            Some(key) => key.into(),
+            None => oauth::access(app, server, s).await?,
+        };
     }
     if !token.is_empty() {
         headers.push(("Authorization".into(), format!("Bearer {token}")))
@@ -738,14 +741,15 @@ async fn reach(app: &App, server: &str, s: &Value, method: &str, params: Value) 
 }
 
 /// The tools of a server that need not be in the config yet, as it tells of them. Nobody shares the
-/// connection, as another process would look the server up in the config.
-pub(crate) async fn tools_of(app: &App, server: &str, spec: &Value) -> Result<Vec<Value>> {
+/// connection, as another process would look the server up in the config. `key` is tried in place of what is
+/// kept for the server.
+pub(crate) async fn tools_of(app: &App, server: &str, spec: &Value, key: Option<&str>) -> Result<Vec<Value>> {
     let mut spec = spec.clone();
     spec["pool"] = json!(false);
     let work = async {
         let (mut tools, mut params) = (Vec::new(), json!({}));
         for _ in 0..PAGES {
-            let mut page = reach(app, server, &spec, "tools/list", params).await?;
+            let mut page = reach(app, server, &spec, key, "tools/list", params).await?;
             let Some(items) = page["tools"].as_array_mut() else {
                 return Err(err("Invalid tools list"));
             };

@@ -33,6 +33,11 @@ struct Maker {
     broken: Cell<bool>,
     /// Whether a token is given for an older one.
     renews: Cell<bool>,
+    /// Whether it has no page to sign in at.
+    has_no_page: Cell<bool>,
+    /// Where Waja keeps what opens a server, and whether something was there when the server was asked.
+    kept_in: RefCell<Option<std::path::PathBuf>>,
+    kept_early: Cell<bool>,
 }
 
 impl Maker {
@@ -48,6 +53,14 @@ impl Maker {
         self.asked.borrow_mut().push((asked, body.clone()));
         let origin = request.url.split('/').take(3).collect::<Vec<_>>().join("/");
         let path = request.url[origin.len()..].to_string();
+        let kept = self.kept_in.borrow();
+        let files = kept.iter().filter_map(|folder| std::fs::read_dir(folder).ok());
+        if files.flatten().count() > 0 {
+            self.kept_early.set(true);
+        }
+        if self.has_no_page.get() && path.starts_with("/.well-known/") {
+            return (404, json!({}));
+        }
         if path.starts_with("/.well-known/oauth-protected-resource") {
             return (
                 200,
@@ -456,6 +469,107 @@ fn disconnecting_drops_the_token_and_keeps_the_levels() {
     run(desk.connect(Some("notion"), Connect::default())).unwrap();
     let tools = desk.detail("notion").tools;
     assert_eq!(tools[1].level, Level::Off, "{tools:?}");
+}
+
+/// What the user wrote cannot be made again on a screen, so it is only switched off.
+#[test]
+fn a_server_that_the_user_wrote_is_switched_off_and_on_again() {
+    let written = [
+        json!({"type": "local", "command": ["my-server", "--root", "/work"], "environment": {"A": "b"}}),
+        json!({"url": "https://a.test/mcp", "headers": {"X-Team": "one"}, "protocol": "auto"}),
+        json!({"type": "remote", "url": "https://a.test/mcp", "protocol": "auto", "allowed_tools": ["search"]}),
+    ];
+    for nested in [false, true] {
+        for spec in &written {
+            let servers = json!({"files": spec, "old": {"url": "https://old.test/mcp"}});
+            let mcp = if nested { json!({"servers": servers}) } else { servers };
+            let desk = Desk::new(json!({"mcp": mcp}));
+            desk.maker.good.borrow_mut().clear();
+            let there = |desk: &Desk| {
+                let mcp = desk.config()["mcp"].clone();
+                if nested { mcp["servers"].clone() } else { mcp }
+            };
+            apps::disconnect(desk.app(), "files").unwrap();
+            let mut off = spec.clone();
+            off["enabled"] = json!(false);
+            assert_eq!(there(&desk)["files"], off);
+            assert_eq!(desk.state("files"), AppState::Off);
+            if spec["type"] == "local" {
+                continue; // there is no such program here
+            }
+            run(desk.connect(Some("files"), Connect::default())).unwrap();
+            assert_eq!(there(&desk)["files"], *spec);
+            assert_eq!(desk.state("files"), AppState::Ready);
+            assert_eq!(there(&desk)["old"], json!({"url": "https://old.test/mcp"}));
+        }
+    }
+}
+
+#[test]
+fn an_app_that_is_switched_off_in_the_config_is_on_once_it_is_connected() {
+    for off in [json!({"enabled": false}), json!({"disabled": true})] {
+        let mut spec = json!({"url": NOTION, "protocol": "auto", "allowed_tools": ["search"]});
+        spec.as_object_mut().unwrap().extend(off.as_object().unwrap().clone());
+        let desk = Desk::new(json!({"mcp": {"notion": spec}}));
+        // one that does not come through stays as it is
+        run(desk.connect_as(Some("notion"), Connect::default(), "error=access_denied")).unwrap_err();
+        assert_eq!(desk.config()["mcp"]["notion"], spec);
+        run(desk.connect(Some("notion"), Connect::default())).unwrap();
+        assert_eq!(desk.state("notion"), AppState::Ready);
+        let now = json!({"url": NOTION, "protocol": "auto", "allowed_tools": ["search"]});
+        assert_eq!(desk.config()["mcp"]["notion"], now);
+    }
+}
+
+/// An agent names an app by its id, and what was given for one address is not good for another.
+#[test]
+fn the_name_of_an_app_that_was_there_is_not_given_to_another_address() {
+    let desk = Desk::new(json!({}));
+    desk.maker.good.borrow_mut().clear();
+    run(desk.connect(None, at("https://mcp.example.com/mcp"))).unwrap();
+    let agent = files::all(desk.app())[0].0.clone();
+    let set = AppSet {
+        agents: [(agent, true)].into(),
+        ..Default::default()
+    };
+    apps::set(desk.app(), "example", &set).unwrap();
+    apps::disconnect(desk.app(), "example").unwrap();
+    let id = run(desk.connect(None, at("https://mcp.example.org/mcp"))).unwrap();
+    assert_eq!(id, "example-2");
+    assert!(desk.detail(&id).item.agents.is_empty());
+    // the one that was there gets its own back
+    let id = run(desk.connect(None, at("https://mcp.example.com/mcp"))).unwrap();
+    assert_eq!((id.as_str(), desk.detail(&id).item.agents.len()), ("example", 1));
+}
+
+#[test]
+fn an_address_without_a_page_to_sign_in_at_says_that_it_needs_a_key() {
+    let desk = Desk::new(json!({}));
+    desk.maker.has_no_page.set(true);
+    let before = desk.config();
+    let error = run(desk.connect(None, at("https://mcp.example.com/mcp"))).unwrap_err();
+    let error = error.to_string();
+    assert!(
+        error.starts_with("This app needs a key, or a sign-in that Waja does not know"),
+        "{error}"
+    );
+    assert!(error.contains("config.json"), "{error}");
+    assert_eq!(desk.config(), before);
+}
+
+/// The one who waits may give up at any moment, and then nothing puts back what was there.
+#[test]
+fn a_key_is_kept_only_once_the_app_has_taken_it() {
+    let desk = Desk::new(json!({}));
+    *desk.maker.kept_in.borrow_mut() = Some(desk.app().home().join("mcp-auth"));
+    desk.maker.good.borrow_mut().insert(SECRET.into());
+    run(desk.connect(Some("github"), with_key(SECRET))).unwrap();
+    assert!(!desk.maker.kept_early.get());
+    assert_eq!(desk.holding(SECRET), ["mcp-auth"]);
+    // also one that looks like the name of a variable
+    desk.maker.good.borrow_mut().insert("$HOME".into());
+    run(desk.connect(Some("github"), with_key("$HOME"))).unwrap();
+    assert_eq!(desk.state("github"), AppState::Ready);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 use super::{
     Entry, ROOM,
     apps::{APART, TILE, TWO, counted, places},
-    entry, is_ours, is_there, reason, seal,
+    entry, is_ours, reason, seal,
     skills::{above, care, narrowed, offers, says_of, source_of, title_of, updates},
     tag, tile, title,
 };
@@ -262,10 +262,10 @@ fn wanted(s: &Screen, on: &Ground, agent: &str, id: &str) -> El {
             s.act(Action::SetApp { id, set }, tx);
         })
     } else {
-        let word = lang.text(if is_there(app) {
-            "เชื่อมใหม่"
-        } else {
+        let word = lang.text(if app.state == AppState::Off {
             "เชื่อมต่อ"
+        } else {
+            "เชื่อมใหม่"
         });
         parts::button(on, Kind::Plain, word)
             .low()

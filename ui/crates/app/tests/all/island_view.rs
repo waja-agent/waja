@@ -339,6 +339,24 @@ fn a_folder_cannot_hide_characters() {
     assert!(y + h + 60.0 <= island::canvas(NOTCH).1, "{y}");
 }
 
+/// The maker of an app names its tools, so a name hides nothing and pushes nothing out of the island.
+#[test]
+fn the_name_of_a_tool_is_shown_whole_and_honest() {
+    let mut g = Glass::new(NOTCH, true);
+    let mut shown = scenes::ask_short();
+    if let Card::Ask(question) = &mut shown.card {
+        question.texts[0].0 = Some(format!("แอป notion ขอใช้ \u{202e}{}", "read_".repeat(60)));
+    }
+    g.shows(shown);
+    let name = format!(r"แอป notion ขอใช้ \u{{202e}}{}", "read_".repeat(60));
+    let all = g.rt.elements();
+    let shown = all.iter().find(|e| e.text.as_deref() == Some(&*name));
+    let [x, _, w, h] = shown.unwrap_or_else(|| panic!("{all:?}")).rect;
+    let [left, _, wide, _] = g.rect("island");
+    assert!(x >= left && x + w <= left + wide, "{x} {w} in {left} {wide}");
+    assert!(h > 40.0, "it stands in several lines: {h}");
+}
+
 /// The buttons are whole and lie in the island, and nothing lies on them.
 fn question_stands(g: &Glass) {
     let [x, y, w, h] = g.rect("island");

@@ -86,14 +86,21 @@ fn lines(text: &str) -> Vec<&str> {
     found
 }
 
+/// What stands between the `---` lines a markdown file starts with, and the text below them. Only a line
+/// ends it, as a value may hold a `---` too.
+pub(crate) fn parts(text: &str) -> Option<(&str, &str)> {
+    let above = text.strip_prefix("---")?;
+    let (above, end) = above.split_at(above.find("\n---")? + 1);
+    Some((above, end.split_once('\n').unwrap_or_default().1))
+}
+
 /// The `key: value` pairs between the `---` lines a markdown file starts with; indented lines
 /// continue a value.
 pub fn frontmatter(text: &str) -> BTreeMap<String, String> {
     let mut found: Vec<(String, String)> = Vec::new();
     let mut key = String::new();
-    let between = text
-        .strip_prefix("---")
-        .map_or("", |rest| rest.split("---").next().unwrap_or_default());
+    let open = || text.strip_prefix("---").unwrap_or_default();
+    let between = parts(text).map_or_else(open, |(above, _)| above);
     for line in lines(between) {
         if line.chars().next().is_some_and(char::is_whitespace) && !key.is_empty() {
             if let Some((_, value)) = found.iter_mut().find(|(have, _)| *have == key) {
@@ -118,9 +125,15 @@ pub fn frontmatter(text: &str) -> BTreeMap<String, String> {
         .into_iter()
         .map(|(key, value)| {
             let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
-            (key.trim().to_string(), value.trim_matches(['"', '\'']).to_string())
+            (key.trim().to_string(), unquoted(&value).to_string())
         })
         .collect()
+}
+
+/// A value without the quotation marks around it. One that only begins or ends with some keeps them.
+fn unquoted(value: &str) -> &str {
+    let inner = |mark| value.strip_prefix(mark)?.strip_suffix(mark);
+    inner('"').or_else(|| inner('\'')).unwrap_or(value)
 }
 
 /// Top-level skills by folder name. Closer roots win over farther ones and plugins.

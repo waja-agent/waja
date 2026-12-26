@@ -141,6 +141,10 @@ async fn get(app: &App, uri: &str) -> Result<Value> {
     )
     .await
 }
+/// Whether a server has answered that there is nothing to read at an address.
+fn is_no_page(error: &Error) -> bool {
+    matches!(error, Error::Json(_)) || error.to_string().contains("HTTP 4")
+}
 async fn metadata(app: &App, s: &Value) -> Result<Value> {
     let target = url(field(s, "url")?)?;
     let opts = &s["oauth"];
@@ -174,7 +178,9 @@ async fn metadata(app: &App, s: &Value) -> Result<Value> {
         let suffix = issuer.path().trim_end_matches('/');
         let doc = match get(app, &format!("{base}/.well-known/oauth-authorization-server{suffix}")).await {
             Ok(v) => v,
-            Err(_) => get(app, &format!("{base}{suffix}/.well-known/openid-configuration")).await?,
+            Err(_) => get(app, &format!("{base}{suffix}/.well-known/openid-configuration"))
+                .await
+                .map_err(|error| if is_no_page(&error) { err(NO_SIGN_IN) } else { error })?,
         };
         if field(&doc, "issuer")?.trim_end_matches('/') != auth.trim_end_matches('/') {
             return Err(err("OAuth issuer mismatch"));
@@ -352,7 +358,8 @@ pub(crate) async fn login(app: &App, name: &str, s: &Value, visit: &dyn Fn(&str)
     let client = if let Some(id) = opts["client_id"].as_str() {
         id.to_owned()
     } else {
-        let uri = url(field(&doc, "registration_endpoint")?)?;
+        // who knows no newcomers has a client that is made by hand
+        let uri = url(field(&doc, "registration_endpoint").map_err(|_| err(NO_SIGN_IN))?)?;
         if uri.origin() != url(field(&doc, "issuer")?)?.origin() {
             return Err(err("Unexpected registration origin"));
         }

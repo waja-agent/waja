@@ -512,7 +512,8 @@ echo "New name" | waja chat rename <id>
 waja chat delete <id>
 echo '{"add":{"when":"daily 09:00","text":"..."}}' | waja chat schedule <id>    # or {"remove":{...}} with the same fields
 echo '{"cwd":"/work/app","when":"every 2h","text":"..."}' | waja agent schedule <id>   # in a new chat of the agent
-echo '{}' | waja app connect <id>                      # {"key":"..."} for one with a key, {"url":"https://...","title":"..."} without an id
+echo '{}' | waja app connect <id>                      # {"url":"https://...","title":"..."} without an id
+printf '{"key":"%s"}\n' "$KEY" | waja app connect <id>  # for one with a key, which comes on stdin, never as an argument
 echo '{"tools":{"find":"allow"},"other":"ask"}' | waja app set <id>      # allow | ask | off
 waja app refresh | disconnect <id>
 echo '{"source":"https://github.com/..."}' | waja library check          # looks at a skill or an agent, and adds nothing

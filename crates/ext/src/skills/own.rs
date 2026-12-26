@@ -1,5 +1,6 @@
 //! The skills that the user writes and changes. They lie in the config of the user, where packages go too.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -47,6 +48,8 @@ fn yours(app: &App, name: &str) -> Result<PathBuf> {
 pub fn detail(app: &App, name: &str) -> Result<SkillDetail> {
     let skill = one(app, name)?;
     let text = fs::read_to_string(&skill.path)?;
+    // all of it, as a form that shows less would write less
+    let says = frontmatter(&text).remove("description").unwrap_or_default();
     let folder = skill.path.parent().unwrap_or(&skill.path);
     // one that no package could be still has the file that was read
     let files = library::names_in(folder).unwrap_or_else(|_| vec!["SKILL.md".into()]);
@@ -54,7 +57,7 @@ pub fn detail(app: &App, name: &str) -> Result<SkillDetail> {
         item: SkillItem {
             name: name.into(),
             title: skill.title,
-            description: skill.description,
+            description: says,
             yours: skill.path.starts_with(root(app)),
         },
         text: parts(&text).1.into(),
@@ -64,31 +67,43 @@ pub fn detail(app: &App, name: &str) -> Result<SkillDetail> {
     })
 }
 
-/// The lines above the text of a skill, without the `---` around them, and the text.
+/// The lines above the text of a skill, and the text.
 fn parts(text: &str) -> (&str, &str) {
-    let above = text.strip_prefix("---").and_then(|rest| rest.split_once("---"));
-    let Some((above, rest)) = above else {
-        return ("", text);
-    };
-    let (_, rest) = rest.split_once('\n').unwrap_or_default();
-    (above, rest.strip_prefix('\n').unwrap_or(rest))
+    super::parts(text).map_or(("", text), |(above, rest)| {
+        (above, rest.strip_prefix('\n').unwrap_or(rest))
+    })
 }
 
-/// What stands above the text beside the name and the description, line by line.
-fn others(above: &str) -> String {
-    let mut ours = true;
-    let mut kept = String::new();
-    for line in above.lines().filter(|line| !line.trim().is_empty()) {
-        if !line.starts_with(char::is_whitespace) {
-            let name = line.split_once(':').map(|(name, _)| name.trim());
-            ours = matches!(name, Some("name" | "description"));
-        }
-        if !ours {
-            kept += line;
-            kept += "\n";
+/// What the lines above a text say.
+fn told(above: &str) -> BTreeMap<String, String> {
+    frontmatter(&format!("---{above}---\n"))
+}
+
+/// These lines with another value for `name`. All the others stay as they are.
+fn with(above: &str, name: &str, value: &str) -> String {
+    let said = format!("{name}: {value}\n");
+    let (mut lines, mut key, mut is_said) = (String::new(), "", false);
+    for line in above.split_inclusive('\n') {
+        let goes_on = line.starts_with(char::is_whitespace) && !key.is_empty();
+        let of = match line.split_once(':') {
+            _ if goes_on => key,
+            Some((name, _)) => {
+                key = name.trim();
+                key
+            }
+            None => "",
+        };
+        if of != name || line.trim().is_empty() {
+            lines += line;
+        } else if !is_said {
+            lines += &said;
+            is_said = true;
         }
     }
-    kept
+    if !is_said {
+        lines += &said;
+    }
+    lines
 }
 
 /// Writes a form: a new skill without `name`, else a change of the one that was read as `save.hash`. Gives its name.
@@ -97,11 +112,6 @@ pub fn save(app: &App, name: Option<&str>, save: &SkillSave) -> Result<String> {
     let (title, says) = (plain(&save.title), plain(&save.says));
     if title.is_empty() {
         return Err(wrong("A skill needs a name"));
-    }
-    for (what, text, most) in [("name", &title, NAME), ("description", &says, DESCRIPTION)] {
-        if text.chars().count() > most {
-            return Err(wrong(format!("The {what} is longer than {most} characters")));
-        }
     }
     let there = name.map(|name| yours(app, name)).transpose()?;
     let _lock = paths::locked(app)?;
@@ -112,15 +122,30 @@ pub fn save(app: &App, name: Option<&str>, save: &SkillSave) -> Result<String> {
     if there.is_some() && save.hash.as_deref() != Some(&sha256_hex(before.as_bytes())) {
         return Err(wrong("The skill was changed since it was read; read it again"));
     }
-    let above = format!("---\nname: {title}\ndescription: {says}\n");
+    let above = parts(&before).0;
+    let mut above = if above.is_empty() { "\n" } else { above }.to_string();
+    let fields = [("name", &title, NAME), ("description", &says, DESCRIPTION)];
+    for (what, text, most) in fields {
+        // what was not changed may be longer than what is written here, and stands as somebody wrote it
+        if told(&above).get(what).map_or("", String::as_str) == text {
+            continue;
+        }
+        if text.chars().count() > most {
+            return Err(wrong(format!("The {what} is longer than {most} characters")));
+        }
+        if text.contains(unseen) {
+            return Err(wrong(format!("The {what} cannot be written down as it is")));
+        }
+        above = with(&above, what, text);
+    }
     // a value that the lines cannot hold would come back as another one
-    let back = frontmatter(&format!("{above}---\n"));
-    for (what, text) in [("name", &title), ("description", &says)] {
-        if back.get(what) != Some(text) || text.contains(unseen) {
+    let back = told(&above);
+    for (what, text, _) in fields {
+        if back.get(what).map_or("", String::as_str) != text {
             return Err(wrong(format!("The {what} cannot be written down as it is")));
         }
     }
-    let text = format!("{above}{}---\n\n{}", others(parts(&before).0), save.text);
+    let text = format!("---{above}---\n\n{}", save.text);
     if text.len() > KB * 1024 {
         return Err(wrong(format!("The skill is larger than {KB} KB")));
     }

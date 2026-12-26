@@ -180,11 +180,11 @@ fn buttons(s: &Screen, on: &Ground, app: &AppItem) -> El {
     };
     let connect = match app.state {
         _ if !can => None,
-        AppState::Off if !is_there(app) => Some(connect("เชื่อมต่อ", Kind::First, &icons::NEW)),
+        AppState::Off => Some(connect("เชื่อมต่อ", Kind::First, &icons::NEW)),
         AppState::SignIn => Some(connect("เชื่อมใหม่", Kind::First, &icons::AGAIN)),
         _ => None,
     };
-    let away = is_there(app).then(|| {
+    let away = (app.state != AppState::Off).then(|| {
         parts::button(on, Kind::Danger, lang.text("เลิกเชื่อม"))
             .small()
             .off(goes)

@@ -8,9 +8,11 @@ use waja_protocol::SignIn;
 use waja_util::fs::write_atomic;
 use waja_util::{Error, Result};
 
+use super::list::is_off;
 use super::{Apps, Seen, SeenTool, address, change, shipped};
 use crate::agent::roles::valid_name;
-use crate::tools::integrations::{RESERVED, config_file, endpoint, needs_sign_in, oauth, rpc, specs};
+use crate::agents::files;
+use crate::tools::integrations::{NO_SIGN_IN, RESERVED, config_file, endpoint, needs_sign_in, oauth, rpc, specs};
 
 /// How much of what a server says of a tool is kept.
 const SAYS: usize = 1000;
@@ -78,6 +80,17 @@ fn remote(url: &str) -> Value {
     json!({"type": "remote", "url": url, "protocol": "auto"})
 }
 
+/// Whether a server is no more than its address, so that nothing is lost when it is taken out.
+fn is_plain(spec: &Value) -> bool {
+    let Some(all) = spec.as_object() else { return true };
+    all.iter().all(|(name, value)| match name.as_str() {
+        "type" => value == "remote",
+        "protocol" => value == "auto",
+        "url" | "title" => true,
+        _ => false,
+    })
+}
+
 /// A name for a server at this address: that of its host, without what is before and behind it.
 fn name_of(url: &str) -> String {
     let host = reqwest::Url::parse(url).ok();
@@ -130,8 +143,15 @@ fn target(app: &App, id: Option<&str>, input: &Connect) -> Result<Target> {
                 (app.id.clone(), spec)
             } else {
                 let name = name_of(url);
+                let (apps, agents) = (Apps::read(app)?, files::all(app));
+                // an agent that was given what had this name before would have this one too
+                let was_other = |id: &str| {
+                    let mut agents = agents.iter().filter_map(|(_, agent)| agent.as_ref().ok());
+                    apps.was_elsewhere(id, &at)
+                        || apps.entry(id, &at).is_none() && agents.any(|agent| agent.settings.apps.contains_key(id))
+                };
                 // the name of an app of Waja is for that app
-                let free = |id: &String| free(id) && !shipped().iter().any(|app| app.id == *id);
+                let free = |id: &String| free(id) && !shipped().iter().any(|app| app.id == *id) && !was_other(id);
                 let mut names = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name}-{n}")));
                 let id = names.find(free).unwrap_or(name);
                 let title = input.title.as_deref().map(str::trim).filter(|title| !title.is_empty());
@@ -181,6 +201,13 @@ pub async fn connect(
                 servers.insert(id.clone(), new);
                 Ok(())
             })?;
+        } else if is_off(&spec) {
+            edit(app, |servers| {
+                if let Some(spec) = servers.get_mut(&id).and_then(Value::as_object_mut) {
+                    spec.retain(|name, _| !["enabled", "disabled"].contains(&name.as_str()));
+                }
+                Ok(())
+            })?;
         }
         Ok(seen)
     };
@@ -207,13 +234,17 @@ async fn enter(
         if key.is_empty() || key.chars().any(char::is_control) {
             return Err(wrong("A key is one line of text"));
         }
+        let tools = rpc::tools_of(app, id, spec, Some(key))
+            .await
+            .map_err(|error| match error {
+                Error::Interrupted { .. } => error,
+                error if needs_sign_in(&error) => wrong("The app does not take this key"),
+                // a server may repeat what it was sent
+                error => wrong(error.to_string().replace(key, "…")),
+            })?;
+        // only now, as whoever waits may give up at any moment and then nobody takes it away
         oauth::keep_key(app, id, spec, key)?;
-        return tools_of(app, id, spec).await.map_err(|error| match error {
-            Error::Interrupted { .. } => error,
-            error if needs_sign_in(&error) => wrong("The app does not take this key"),
-            // a server may repeat what it was sent
-            error => wrong(error.to_string().replace(key, "…")),
-        });
+        return Ok(tools.iter().filter_map(seen).collect());
     }
     let sign_in = known.map(|known| known.sign_in);
     let (pass, own_key) = oauth::kept(app, id, spec)?;
@@ -229,16 +260,22 @@ async fn enter(
             return Err(wrong(format!("This app needs a key{at}")));
         }
     }
-    oauth::login(app, id, spec, visit).await?;
+    let login = oauth::login(app, id, spec, visit).await;
+    login.map_err(|error| match known {
+        None if error.to_string() == NO_SIGN_IN => {
+            wrong("This app needs a key, or a sign-in that Waja does not know. Set it in config.json")
+        }
+        _ => error,
+    })?;
     tools_of(app, id, spec).await
 }
 
 /// What the server offers, with a token that is changed for a newer one when it is not taken any more.
 async fn tools_of(app: &App, id: &str, spec: &Value) -> Result<Vec<SeenTool>> {
-    let tools = match rpc::tools_of(app, id, spec).await {
+    let tools = match rpc::tools_of(app, id, spec, None).await {
         Err(error) if needs_sign_in(&error) && oauth::kept(app, id, spec)?.0 == oauth::Pass::Good => {
             oauth::renew(app, id, spec).await?;
-            rpc::tools_of(app, id, spec).await?
+            rpc::tools_of(app, id, spec, None).await?
         }
         other => other?,
     };
@@ -280,13 +317,17 @@ pub async fn refresh(app: &App, id: &str) -> Result<()> {
     }
 }
 
-/// Takes an app out of the config, with what opens it. What the user has set for its tools stays, for when
-/// it is connected again.
+/// Takes an app out of the config, with what opens it. One of which more is written there is only switched
+/// off, as nobody could write that again. What the user has set for its tools stays, for when it is connected
+/// again.
 pub fn disconnect(app: &App, id: &str) -> Result<()> {
     let spec = connected(app, id)?;
     oauth::logout(app, id, &spec)?;
     edit(app, |servers| {
-        servers.shift_remove(id);
+        match servers.get_mut(id) {
+            Some(spec) if !is_plain(spec) => spec["enabled"] = json!(false),
+            _ => drop(servers.shift_remove(id)),
+        }
         Ok(())
     })
 }

@@ -210,6 +210,8 @@ pub(super) fn asks(asks: Asks) -> &'static str {
 fn reason(lang: Language, why: &str) -> String {
     let known = if why.contains("The app does not take this key") {
         "แอปไม่รับ key นี้ ตรวจว่า key ยังใช้ได้และมีสิทธิ์พอ"
+    } else if why.starts_with("This app needs a key, or a sign-in") {
+        "แอปนี้ต้องใช้ key หรือวิธีเข้าสู่ระบบที่ Waja ไม่รู้จัก ตั้งใน config.json ตามคู่มือข้อ 3"
     } else if why.starts_with("This app needs a key") {
         "แอปนี้ต้องใช้ key"
     } else if why.contains("OAuth callback timed out") {
