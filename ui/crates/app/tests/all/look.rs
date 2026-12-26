@@ -1,6 +1,7 @@
 //! The colours, the type and the pictures of every state.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rune::color::Color;
 use rune::{A11yAuditOptions, ElementInfo, Env, Runtime, TextStyle};
@@ -297,6 +298,22 @@ fn runtime(scene: fn(&mut Screen), dark: bool, size: (f32, f32)) -> Runtime<Scre
     rt
 }
 
+/// Looks at each of them, several at the same time: one after another the scenes take minutes. One that fails
+/// ends the test, behind what it said.
+pub fn side_by_side<T: Sync>(all: &[T], look: impl Fn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(one) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    look(one);
+                }
+            });
+        }
+    });
+}
+
 fn each_picture(mut f: impl FnMut(&str, Runtime<Screen>)) {
     for (name, scene) in SCENES {
         let size = window::picture_size(name);
@@ -428,7 +445,13 @@ fn every_scene_can_be_read_and_pressed() {
         .with_contrast(false)
         .allow_key("input")
         .allow_key("permission-card");
-    each_picture(|name, rt| {
+    let both: Vec<_> = SCENES
+        .iter()
+        .flat_map(|scene| [(scene, false), (scene, true)])
+        .collect();
+    side_by_side(&both, |((name, scene), dark)| {
+        let rt = runtime(*scene, *dark, window::picture_size(name));
+        let name = format!("{name}-{}", if *dark { "dark" } else { "light" });
         let issues = rt.a11y_audit_with(&options);
         assert!(issues.is_empty(), "{name}: {issues:#?}");
         let all = rt.elements();
@@ -506,7 +529,7 @@ fn the_field_of_a_message_looks_the_same_while_it_is_written_in() {
 
 #[test]
 fn a_scene_is_the_same_every_time() {
-    for (name, scene) in SCENES {
+    side_by_side(SCENES, |(name, scene)| {
         let size = window::picture_size(name);
         let once = || {
             let mut rt = runtime(*scene, true, size);
@@ -534,7 +557,7 @@ fn a_scene_is_the_same_every_time() {
         first.frame(0.5);
         first.frame(2.);
         assert_eq!(still, format!("{:?}", first.instances), "{name} moves");
-    }
+    });
 }
 
 /// `ui/scripts/shots.sh` draws them; whoever adds a scene adds its pictures.

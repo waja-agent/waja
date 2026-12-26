@@ -20,6 +20,7 @@ use crate::drive::{
     DONE, FOLDER, NO_MODEL, NOTHING, OK, SERVER, SETUP, TURN, WAJA, brief, call, chats, held, item, kept, opened,
     session,
 };
+use crate::look::side_by_side;
 
 pub const WIDE: (f32, f32) = (1140.0, 780.0);
 const ASK: &str = r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"rm a"}}
@@ -3880,47 +3881,49 @@ fn what_the_island_tells_is_not_told_twice() {
 
 #[test]
 fn nothing_is_cut_at_360_points() {
-    for (name, scene) in SCENES.iter().filter(|(name, _)| name.starts_with("window")) {
-        for width in [360.0, 500.0, 819.0, 821.0] {
-            let mut screen = Screen::default();
-            scene(&mut screen);
-            let mut rt = window::spec()
-                .with_state(screen)
-                .headless_runtime((width, 700.0), Env::new(false, 2.0));
-            for _ in 0..90 {
-                rt.frame(1.0 / 60.0);
-            }
-            assert!(
-                rt.overflow_warnings().is_empty(),
-                "{name}: {:?}",
-                rt.overflow_warnings()
-            );
-            let all = rt.elements();
-            for e in &all {
-                let [x, _, w, _] = e.rect;
-                // what scrolls sideways by itself can be reached
-                let scrolls = all
-                    .iter()
-                    .any(|o| o.scroll_axes[0] && e.path.starts_with(&format!("{}/", o.path)));
-                // the light comes from beside its words, and is cut to them
-                let scrolls = scrolls || e.path.contains("/light/");
-                assert!(
-                    x >= -0.5 && x + w <= width + 0.5 || scrolls || w == 0.0,
-                    "{name} at {width}: {} {:?} {:?}",
-                    e.path,
-                    e.text,
-                    e.rect
-                );
-                // a text that does not break its lines runs out of its box
-                let wide = e.text_size.map_or(0.0, |size| size[0]);
-                assert!(
-                    wide <= w + 0.5 || e.truncate || scrolls || e.role == "textbox",
-                    "{name} at {width}: {:?} is {wide} wide in {w}",
-                    e.text
-                );
-            }
+    let scenes = SCENES.iter().filter(|(name, _)| name.starts_with("window"));
+    let all: Vec<_> = scenes
+        .flat_map(|scene| [360.0, 500.0, 819.0, 821.0].map(|width| (scene, width)))
+        .collect();
+    side_by_side(&all, |&((name, scene), width)| {
+        let mut screen = Screen::default();
+        scene(&mut screen);
+        let mut rt = window::spec()
+            .with_state(screen)
+            .headless_runtime((width, 700.0), Env::new(false, 2.0));
+        for _ in 0..90 {
+            rt.frame(1.0 / 60.0);
         }
-    }
+        assert!(
+            rt.overflow_warnings().is_empty(),
+            "{name}: {:?}",
+            rt.overflow_warnings()
+        );
+        let all = rt.elements();
+        for e in &all {
+            let [x, _, w, _] = e.rect;
+            // what scrolls sideways by itself can be reached
+            let scrolls = all
+                .iter()
+                .any(|o| o.scroll_axes[0] && e.path.starts_with(&format!("{}/", o.path)));
+            // the light comes from beside its words, and is cut to them
+            let scrolls = scrolls || e.path.contains("/light/");
+            assert!(
+                x >= -0.5 && x + w <= width + 0.5 || scrolls || w == 0.0,
+                "{name} at {width}: {} {:?} {:?}",
+                e.path,
+                e.text,
+                e.rect
+            );
+            // a text that does not break its lines runs out of its box
+            let wide = e.text_size.map_or(0.0, |size| size[0]);
+            assert!(
+                wide <= w + 0.5 || e.truncate || scrolls || e.role == "textbox",
+                "{name} at {width}: {:?} is {wide} wide in {w}",
+                e.text
+            );
+        }
+    });
 }
 
 #[test]
