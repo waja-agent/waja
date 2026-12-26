@@ -592,18 +592,24 @@ impl Screen {
             } => Some((*slot, msg.clone())),
             _ => None,
         };
+        // what the keeper tells of a chat was said before the app came: it is no news, and nothing is
+        // opened or read out for it
+        let old = match &event {
+            Event::Incoming { slot, .. } => self.shell.chat(*slot).is_some_and(crate::chat::Chat::is_joined),
+            _ => false,
+        };
         let browser_event = match &event {
             Event::Incoming {
                 slot,
                 what: Incoming::Message(msg @ (FromWaja::Turn { .. } | FromWaja::Read { .. } | FromWaja::Done {})),
-            } if self.studio.embedded => Some((*slot, msg.clone())),
+            } if self.studio.embedded && !old => Some((*slot, msg.clone())),
             _ => None,
         };
         let done = match &event {
             Event::Incoming {
                 slot,
                 what: Incoming::Message(FromWaja::Done {}),
-            } => Some(*slot),
+            } if !old => Some(*slot),
             _ => None,
         };
         if let Event::Incoming {
@@ -616,7 +622,7 @@ impl Screen {
         }
 
         let from = match &event {
-            Event::Incoming { slot, what } => Some((*slot, News::of(what), self.failed(*slot))),
+            Event::Incoming { slot, what } if !old => Some((*slot, News::of(what), self.failed(*slot))),
             _ => None,
         };
         let goes = matches!(&event, Event::User(action) if goes(action));

@@ -133,6 +133,21 @@ fn no_ceiling_while_an_app_is_there() {
     assert_eq!(m.reached(&settings(60, None), min(1060)), Some(Ceiling::Time));
 }
 
+/// Also while it waits for the user, as an app that stays shows it.
+#[test]
+fn a_turn_tells_how_long_it_has_worked() {
+    let mut m = Meter::default();
+    assert_eq!(m.worked(min(5)), None);
+    m.heard(&turn(), min(5));
+    m.heard(&ask(1), min(6));
+    m.alone(min(7));
+    assert_eq!(m.worked(min(9)), Some(min(4)));
+    m.heard(&done(), min(10));
+    assert_eq!(m.worked(min(100)), Some(min(5)));
+    m.heard(&turn(), min(100));
+    assert_eq!(m.worked(min(101)), Some(min(1)));
+}
+
 #[test]
 fn a_ceiling_can_be_off() {
     let mut m = working_alone();

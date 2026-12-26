@@ -46,6 +46,8 @@ pub enum Ceiling {
 pub struct Held {
     /// The keeper's own number of the chat, good for as long as it is held.
     pub key: u64,
+    /// The one that the app has given it. `None` when the app has not opened it nor attached to it.
+    pub number: Option<u64>,
     pub chat: Option<String>,
     pub agent: Option<String>,
     pub cwd: String,
@@ -150,6 +152,8 @@ pub enum FromKeeper {
     /// What an attach gives is over.
     Caught {
         number: u64,
+        /// How long the last turn has worked by now, or took, in milliseconds.
+        worked: Option<u64>,
     },
     /// Nothing was taken over: the last turn begins at `at` now.
     Moved {
@@ -241,6 +245,7 @@ fn held(kind: &str, value: &Value) -> Result<Held, String> {
         .ok_or_else(|| format!("{kind}: a chat must be an object"))?;
     Ok(Held {
         key: number(kind, o, "key")?,
+        number: some_number(kind, o, "number")?,
         chat: some_text(kind, o, "chat")?,
         agent: some_text(kind, o, "agent")?,
         cwd: text(kind, o, "cwd")?,
@@ -371,6 +376,7 @@ pub fn decode_from_keeper(line: &str) -> Result<FromKeeper, String> {
         },
         "caught" => FromKeeper::Caught {
             number: number(kind, o, "number")?,
+            worked: some_number(kind, o, "worked")?,
         },
         "moved" => FromKeeper::Moved {
             number: number(kind, o, "number")?,
@@ -399,6 +405,7 @@ pub fn decode_from_keeper(line: &str) -> Result<FromKeeper, String> {
 fn held_value(held: &Held) -> Value {
     let mut o = Object::new();
     put(&mut o, "key", held.key);
+    put_some(&mut o, "number", &held.number);
     put_some(&mut o, "chat", &held.chat);
     put_some(&mut o, "agent", &held.agent);
     put(&mut o, "cwd", held.cwd.as_str());
@@ -518,8 +525,9 @@ pub fn encode_from_keeper(message: &FromKeeper) -> String {
             put(&mut o, "line", to_value(line));
             "sent"
         }
-        FromKeeper::Caught { number } => {
+        FromKeeper::Caught { number, worked } => {
             put(&mut o, "number", *number);
+            put_some(&mut o, "worked", worked);
             "caught"
         }
         FromKeeper::Moved { number, at } => {

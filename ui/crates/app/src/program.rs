@@ -156,6 +156,22 @@ pub(crate) enum Refused {
 }
 
 impl Run {
+    /// One that was started with these rights.
+    fn new(permissions: &waja_protocol::Permissions, every: bool) -> Run {
+        let permission = TurnPolicy::new(permissions, every);
+        let bypass_allowed = permission.mode == PermissionMode::Auto
+            && !permission.every
+            && !permission.unrestricted
+            && !permission.deny_prompts
+            && permissions.enabled(PermissionMode::Auto)
+            && permissions.enabled(PermissionMode::Bypass);
+        Run {
+            permission,
+            bypass_allowed,
+            ..Run::default()
+        }
+    }
+
     fn note(&mut self, message: &ToWaja) {
         let (message, compose, goal) = match message {
             ToWaja::Message { id, text, compose, .. } => (Some(*id), compose.clone(), compose.is_goal(text)),
@@ -251,24 +267,33 @@ impl Program {
 
     // ---- its beginning and its end ----
 
+    /// The one that the keeper holds, which was started with these rights.
+    pub fn held(permissions: &waja_protocol::Permissions, every: bool) -> Program {
+        Program::Open(Run::new(permissions, every))
+    }
+
+    /// Takes in a message that was sent before the app came.
+    pub fn was_sent(&mut self, message: &ToWaja) {
+        if let Some(run) = self.run() {
+            run.note(message);
+        }
+    }
+
+    /// So many turns and messages came before those that it tells of.
+    pub fn counts_from(&mut self, generation: u64) {
+        if let Some(run) = self.run() {
+            run.generation = generation;
+        }
+    }
+
     /// Sends a message. Without a program one is opened as `open` says. One that closes takes
     /// nothing any more.
     pub fn send(&mut self, slot: Slot, message: ToWaja, way: &mut Way, open: impl FnOnce() -> Open) {
         if !self.is_there() {
             let open = open();
-            let permission = TurnPolicy::new(&open.permissions, open.every);
-            let bypass_allowed = permission.mode == PermissionMode::Auto
-                && !permission.every
-                && !permission.unrestricted
-                && !permission.deny_prompts
-                && open.permissions.enabled(PermissionMode::Auto)
-                && open.permissions.enabled(PermissionMode::Bypass);
+            let run = Run::new(&open.permissions, open.every);
             way.effects.push(Effect::Open { slot, open });
-            *self = Program::Open(Run {
-                permission,
-                bypass_allowed,
-                ..Run::default()
-            });
+            *self = Program::Open(run);
         }
         if let Program::Open(run) = self {
             run.note(&message);

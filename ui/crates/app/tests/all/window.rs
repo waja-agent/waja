@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use rune::{ElementInfo, Env, Ime, Key, KeyEvent, Mods, Runtime, Tx};
 use waja_app::chat::{Chat, From, Sent, Slot, Trouble, Work};
-use waja_app::port::{Call, Incoming};
+use waja_app::port::{Call, Incoming, Tie, Tied};
 use waja_app::shell::{Action, Effect, Event, Page, Settings, Shell};
 use waja_app::views::chat;
 use waja_app::views::unfit::Unfit;
@@ -17,7 +17,8 @@ use waja_protocol::{self as protocol, ChatItem, FromWaja, Query, ToWaja, Transcr
 
 use crate::agents::{agents, six};
 use crate::drive::{
-    DONE, FOLDER, NO_MODEL, NOTHING, OK, SERVER, SETUP, TURN, WAJA, brief, call, chats, item, kept, opened, session,
+    DONE, FOLDER, NO_MODEL, NOTHING, OK, SERVER, SETUP, TURN, WAJA, brief, call, chats, held, item, kept, opened,
+    session,
 };
 
 pub const WIDE: (f32, f32) = (1140.0, 780.0);
@@ -682,6 +683,78 @@ fn a_conversation_is_shown_in_order() {
         w.place("first question")[0] > w.place("first answer")[0],
         "what the user said stands at the right"
     );
+}
+
+/// The chat is on the screen, and the keeper begins to tell what was said there without the app.
+fn kept_chat(w: &mut Window, id: &str) -> Slot {
+    let held = vec![held(7, id, Some(0))];
+    w.on(Event::Tied(Tied { tie: Tie::Kept, held }));
+    let effects = w.did();
+    let past = call(&effects, &format!("query chat {id} until=0"));
+    w.answer(past, Ok(&kept(id, &[])));
+    w.act(Action::Pick { chat: id.into() });
+    let slot = w.shown();
+    w.says(slot, &session(id));
+    slot
+}
+
+/// The keeper tells it again when the app comes back. It is there to be read, with the time that it took.
+#[test]
+fn what_was_said_while_the_app_was_away_is_no_news() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", "/work", false)]);
+    let slot = kept_chat(&mut w, "a1");
+    w.announced();
+    w.says(slot, TURN);
+    w.says(
+        slot,
+        r#"{"usage":{"waja":{"provider":"p","model":"model1","ms":1000,"decode_ms":500,"kind":"chat","input":120,"output":20}}}"#,
+    );
+    w.says(slot, "{\"assistant\":{\"text\":\"all done\"}}\n{\"done\":{}}");
+    let what = Incoming::Caught { worked: Some(75.0) };
+    w.on(Event::Incoming { slot, what });
+    w.settle();
+    assert_eq!(w.announced(), Vec::<String>::new());
+    assert!(w.says_it("all done"), "{:?}", w.texts());
+    let names: Vec<String> = w.all().into_iter().filter_map(|e| e.accessible_name).collect();
+    assert!(names.iter().any(|name| name.contains(&words::lasted(75))), "{names:?}");
+    // from now on it is
+    w.says(slot, TURN);
+    w.says(slot, "{\"assistant\":{\"text\":\"and this\"}}\n{\"done\":{}}");
+    assert_eq!(w.announced(), ["and this"]);
+}
+
+/// A page that was asked for in an old message was opened then, or nobody wants it any more.
+#[test]
+fn what_was_asked_for_while_the_app_was_away_opens_no_page() {
+    let mut w = Window::new(WIDE, vec![item("a1", "One", "/work", false)]);
+    w.rt.update(|s, _| *s = std::mem::take(s).with_browser(true));
+    let (slot, asks) = (kept_chat(&mut w, "a1"), "open http://localhost:3000");
+    let sent = |w: &mut Window, id: u64| {
+        let what = Incoming::Sent(ToWaja::Message {
+            id,
+            text: asks.into(),
+            hints: vec![],
+            compose: Default::default(),
+        });
+        w.on(Event::Incoming { slot, what });
+        w.says(slot, TURN);
+        w.says(slot, &format!(r#"{{"read":{{"id":{id}}}}}"#));
+    };
+    w.replies.borrow_mut().clear();
+    sent(&mut w, 1_000_002);
+    w.says(slot, DONE);
+    let what = Incoming::Caught { worked: Some(5.0) };
+    w.on(Event::Incoming { slot, what });
+    w.settle();
+    assert!(w.replies.borrow().is_empty(), "{:?}", w.replies.borrow());
+    // now it is
+    w.act(Action::Type {
+        slot: Some(slot),
+        text: asks.into(),
+    });
+    w.act(Action::Send { from: From::Window });
+    w.says(slot, TURN);
+    assert_eq!(*w.replies.borrow(), ["web http://localhost:3000"]);
 }
 
 #[test]

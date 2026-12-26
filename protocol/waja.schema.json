@@ -556,6 +556,7 @@
       "type": "object", "required": ["key", "cwd", "every", "permissions", "working", "waiting", "last_id", "generation"],
       "properties": {
         "key": { "type": "integer", "description": "The keeper's own number of the chat, good for as long as it is held." },
+        "number": { "type": "integer", "description": "The number that the app has given it. Missing: the app has not opened it nor attached to it." },
         "chat": { "type": "string", "description": "Its id. Missing until the chat has one." },
         "agent": { "type": "string" },
         "cwd": { "type": "string" },
@@ -632,7 +633,7 @@
           "type": "object", "required": ["version", "chats"],
           "properties": { "version": { "type": "string" }, "chats": { "type": "array", "items": { "$ref": "#/$defs/held" } } } } } },
         { "required": ["chats"], "properties": { "chats": {
-          "description": "The answer to list. It also comes by itself when a chat that the app has not attached to has changed, as one that the keeper opened for a schedule.",
+          "description": "The answer to list. It also comes by itself when a chat that the app has not attached to has changed, as one that the keeper opened for a schedule. A chat whose round has not begun yet is not told: the app may open it.",
           "type": "object", "required": ["chats"],
           "properties": { "chats": { "type": "array", "items": { "$ref": "#/$defs/held" } } } } } },
         { "required": ["chat"], "properties": { "chat": {
@@ -644,7 +645,10 @@
           "properties": { "number": { "type": "integer" }, "line": { "$ref": "#/$defs/to_waja" } } } } },
         { "required": ["caught"], "properties": { "caught": {
           "description": "What attach gives is over; what follows happens now.",
-          "type": "object", "required": ["number"], "properties": { "number": { "type": "integer" } } } } },
+          "type": "object", "required": ["number"],
+          "properties": {
+            "number": { "type": "integer" },
+            "worked": { "type": "integer", "description": "How long the last turn has worked by now, or took, in milliseconds. Missing: there was none." } } } } },
         { "required": ["moved"], "properties": { "moved": {
           "description": "The place of attach is not the one of the last turn any more, which is at. Nothing was taken over: read the past again and attach once more.",
           "type": "object", "required": ["number"],

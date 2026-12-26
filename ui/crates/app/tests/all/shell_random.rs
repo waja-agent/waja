@@ -4,14 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use waja_app::chat::{Chat, From, Item, Sent, Slot, Trouble, Work};
-use waja_app::port::{Call, Incoming};
+use waja_app::port::{Call, Incoming, Tie, Tied};
 use waja_app::shell::{Action, Effect, Event, Page};
+use waja_protocol::keeper::Held;
 use waja_protocol::{
     self as protocol, Allow, Ask, ChatItem, Compose, FromWaja, Query, Reason, Step, StepState, ToWaja, Transcript, Why,
     encode_query,
 };
 
-use crate::drive::{Drive, FOLDER, NO_MODEL, NOTHING, SERVER, SETUP};
+use crate::drive::{Drive, FOLDER, NO_MODEL, NOTHING, SERVER, SETUP, held};
 
 /// Numbers that only look like chance.
 pub struct Dice(pub u64);
@@ -49,6 +50,8 @@ struct Program {
     id: String,
     /// What it was sent and has not read yet.
     inbox: VecDeque<ToWaja>,
+    /// What the keeper tells of it first, when the app has taken it over.
+    before: VecDeque<Incoming>,
     /// What it said and the app has not heard yet.
     out: VecDeque<FromWaja>,
     turn: Option<Turn>,
@@ -65,8 +68,32 @@ struct Program {
     closed: bool,
     /// Whether it has to go although something runs: its folder is not trusted any more.
     distrusted: bool,
+    /// Whether that was so at any time: the app may have taken it over then.
+    was_distrusted: bool,
     /// It has ended, with this reason. The app hears of it behind all it said.
     dead: Option<Option<String>>,
+}
+
+impl Program {
+    fn new(id: String) -> Program {
+        Program {
+            id,
+            inbox: VecDeque::new(),
+            before: VecDeque::new(),
+            out: VecDeque::new(),
+            turn: None,
+            taken: vec![],
+            queue: VecDeque::new(),
+            joining: 0,
+            steps: 0,
+            asks: 0,
+            runs: false,
+            closed: false,
+            distrusted: false,
+            was_distrusted: false,
+            dead: None,
+        }
+    }
 }
 
 /// How often the runs came to what is interesting.
@@ -86,6 +113,9 @@ struct Seen {
     refused: usize,
     sent_without_trust: usize,
     held: usize,
+    taken_over: usize,
+    moved: usize,
+    ended_before: usize,
     quit: usize,
 }
 
@@ -109,6 +139,18 @@ struct World {
     /// The chats that a terminal has open.
     terminal: BTreeSet<String>,
     calls: Vec<Running>,
+    /// Whether there is a keeper, and the programs that it holds alone: what one has said since its last
+    /// turn began is in `out`, and that turn began behind so many messages.
+    keeps: bool,
+    keeper: BTreeMap<u64, (Program, u64)>,
+    keys: u64,
+    /// The keeper has something to tell, or the app has asked for a chat that has moved.
+    news: bool,
+    moved: VecDeque<(Slot, u64)>,
+    /// The app has left the programs to the keeper.
+    left: bool,
+    /// The app has taken back the trust in the folder of all chats.
+    distrusts: bool,
     /// Every text the user typed and did not write over, with the chat it was in last.
     words: BTreeMap<String, Option<Slot>>,
     typed: usize,
@@ -140,6 +182,13 @@ impl World {
             saved: BTreeMap::new(),
             terminal: BTreeSet::new(),
             calls: vec![],
+            keeps: false,
+            keeper: BTreeMap::new(),
+            keys: 0,
+            news: false,
+            moved: VecDeque::new(),
+            left: false,
+            distrusts: false,
             words: BTreeMap::new(),
             typed: 0,
             kept: BTreeSet::new(),
@@ -190,22 +239,8 @@ impl World {
                 assert!(!self.changes(&id), "{told}: {id} is being changed");
                 assert!(!self.loses_trust(), "{told}: {id} may still find the trust");
                 self.seen.reopened += usize::from(known);
-                let mut program = Program {
-                    id: id.clone(),
-                    inbox: VecDeque::new(),
-                    out: VecDeque::new(),
-                    turn: None,
-                    taken: vec![],
-                    queue: VecDeque::new(),
-                    joining: 0,
-                    steps: 0,
-                    asks: 0,
-                    runs: false,
-                    closed: false,
-                    distrusted: false,
-                    dead: None,
-                };
-                if self.terminal.contains(&id) {
+                let mut program = Program::new(id.clone());
+                if self.terminal.contains(&id) || self.keeper.values().any(|(p, _)| p.id == id) {
                     program.dead = Some(Some(format!("The chat {id} is open in another session")));
                 } else if known && !self.saved.contains_key(&id) {
                     program.dead = Some(Some(format!("No chat with the id '{id}'")));
@@ -223,6 +258,44 @@ impl World {
                 }
                 self.programs.insert(slot, program);
             }
+            Effect::Attach { slot, key, at } => {
+                assert!(!self.programs.contains_key(&slot), "{told}: {slot} has a program");
+                match self.keeper.get(&key) {
+                    Some((_, now)) if at != Some(*now) => {
+                        self.seen.moved += 1;
+                        self.moved.push_back((slot, *now));
+                    }
+                    Some(_) => {
+                        let (mut program, _) = self.keeper.remove(&key).expect("it is there");
+                        let working = program.turn.is_some();
+                        let said = std::mem::take(&mut program.out).into_iter().map(Incoming::Message);
+                        program.before = said.collect();
+                        let worked = Some(5.0);
+                        program.before.push_back(Incoming::Caught { worked });
+                        self.seen.taken_over += usize::from(working);
+                        self.programs.insert(slot, program);
+                    }
+                    None => {
+                        self.seen.ended_before += 1;
+                        let mut program = Program::new(String::new());
+                        program.dead = Some(None);
+                        self.programs.insert(slot, program);
+                    }
+                }
+            }
+            Effect::StopAll => {
+                assert!(self.keeps && told.contains("Quit"), "{told}");
+                self.keeper.clear();
+                self.programs.values_mut().for_each(|program| program.closed = true);
+            }
+            Effect::HangUp => {
+                assert!(self.keeps, "{told}");
+                self.programs.clear();
+                self.moved.clear();
+                self.left = true;
+            }
+            // it has not been taken over, so the keeper does not know whom that is about
+            Effect::Close { slot } if self.moved.iter().any(|(moved, _)| *moved == slot) => {}
             Effect::Send { slot, message } => {
                 let new = matches!(message, ToWaja::Message { .. } | ToWaja::Continue {});
                 let losing = self.loses_trust();
@@ -241,7 +314,9 @@ impl World {
                 let by_user = by_user.iter().any(|action| told.starts_with(&format!("User({action}")));
                 // what it said last counts: a turn may have begun since
                 let free = !program.runs || told.contains("No running terminals");
-                let may = by_user || program.distrusted || free || program.dead.is_some();
+                let again = told.contains("Moved {"); // it was to be closed before it was taken over
+                let may =
+                    by_user || again || program.distrusted || program.was_distrusted || free || program.dead.is_some();
                 assert!(may, "{told}: what runs in {slot} is ended without a word");
                 program.closed = true;
                 self.seen.closed += 1;
@@ -294,12 +369,17 @@ impl World {
         if self.dice.once_in(25) {
             return Ok("{".into());
         }
-        let held = |world: &World, id: &str| world.terminal.contains(id) || world.programs.values().any(|p| p.id == id);
+        let kept = |world: &World, id: &str| world.keeper.values().any(|(p, _)| p.id == id);
+        let held = |world: &World, id: &str| {
+            world.terminal.contains(id) || kept(world, id) || world.programs.values().any(|p| p.id == id)
+        };
         match call {
             Call::Query { what } => {
                 let answer = match what.split_once(' ') {
                     Some((_, id)) => {
+                        let (id, until) = id.split_once(" until=").unwrap_or((id, ""));
                         let items = self.saved.get(id).ok_or(format!("No chat with the id '{id}'"))?;
+                        let items = &items[..until.parse().unwrap_or(items.len())];
                         let item = |text: &String| protocol::Item::User { text: text.clone() };
                         Query::Chat(Transcript {
                             limit: None,
@@ -319,7 +399,7 @@ impl World {
                             updated: 1,
                             open: held(self, id),
                             agent: None,
-                            holder: None,
+                            holder: kept(self, id).then(|| "keeper".into()),
                         };
                         Query::Chats(self.saved.keys().map(item).collect())
                     }
@@ -356,6 +436,9 @@ impl World {
     // ---- what has to hold always ----
 
     fn check(&mut self, told: &str) {
+        if self.left {
+            return; // it knows nothing more of them
+        }
         let shell = &self.d.shell;
         let mut ids = BTreeSet::new();
         let mut found: BTreeMap<String, Vec<Option<Slot>>> = BTreeMap::new();
@@ -412,7 +495,12 @@ impl World {
         let program = self.programs.get(&chat.slot);
         assert!(program.is_some() || !busy, "{told}: work without a program");
         let quiet = program.is_none_or(|p| {
-            p.inbox.is_empty() && p.out.is_empty() && p.turn.is_none() && p.queue.is_empty() && p.dead.is_none()
+            p.inbox.is_empty()
+                && p.before.is_empty()
+                && p.out.is_empty()
+                && p.turn.is_none()
+                && p.queue.is_empty()
+                && p.dead.is_none()
         });
         assert!(!quiet || !busy, "{told}: waja rests and the chat does not: {chat:?}");
         if chat.works() {
@@ -440,6 +528,9 @@ impl World {
 
     /// One thing happens.
     fn step(&mut self) {
+        if self.keeps && self.dice.once_in(6) {
+            self.keep();
+        }
         match self.dice.roll(12) {
             0..=2 if self.calm => self.answer_a_question(),
             0..=2 => self.user(),
@@ -462,7 +553,8 @@ impl World {
         self.calm = true;
         for _ in 0..50_000 {
             let list: Vec<&String> = self.d.shell.list().iter().map(|item| &item.id).collect();
-            if self.programs.is_empty() && self.calls.is_empty() && list.into_iter().eq(self.saved.keys()) {
+            let idle = self.keeper.is_empty() && self.moved.is_empty();
+            if idle && self.programs.is_empty() && self.calls.is_empty() && list.into_iter().eq(self.saved.keys()) {
                 let chats = self.d.shell.chats();
                 assert!(chats.iter().all(|chat| !chat.works()), "seed {seed}: {chats:#?}");
                 self.calm = false;
@@ -470,7 +562,7 @@ impl World {
             }
             // what somebody else deletes shows when the app looks again; a list that failed it asks
             // for by itself
-            if self.programs.is_empty() && self.calls.is_empty() && self.d.shell.list_note().is_none() {
+            if idle && self.programs.is_empty() && self.calls.is_empty() && self.d.shell.list_note().is_none() {
                 let path = self.d.shell.settings().folder.clone();
                 self.act(Action::SetFolder { path });
             }
@@ -604,6 +696,10 @@ impl World {
         let slots: Vec<Slot> = self.programs.keys().copied().collect();
         let Some(slot) = self.dice.pick(&slots) else { return };
         let program = self.programs.get_mut(&slot).expect("it is open");
+        if let Some(what) = program.before.pop_front() {
+            self.on(Event::Incoming { slot, what });
+            return;
+        }
         if let Some(message) = program.out.pop_front() {
             let runs = program.runs && matches!(&message, FromWaja::Reply { output, .. } if output == SERVER);
             let what = Incoming::Message(message);
@@ -639,6 +735,15 @@ impl World {
         } = self.calls.remove(at);
         if what.contains("on: false") && result.as_ref().is_ok_and(|text| text != "{") {
             self.programs.values_mut().for_each(|program| program.distrusted = true);
+            let held = self.keeper.values_mut();
+            held.for_each(|(program, _)| (program.distrusted, program.was_distrusted) = (true, true));
+            self.distrusts = true;
+        }
+        if what.contains("on: true") && result.as_ref().is_ok_and(|text| text != "{") {
+            // those that the app has not taken over yet do not go for that any more
+            let held = self.keeper.values_mut();
+            held.for_each(|(program, _)| program.distrusted = false);
+            self.distrusts = false;
         }
         let failed = result.as_ref().is_ok_and(|text| text == "{")
             || result.as_ref().is_err_and(|why| !why.starts_with("No chat"));
@@ -677,6 +782,7 @@ impl World {
             && self.dice.once_in(3)
             && !self.changes(&id)
             && !self.programs.values().any(|program| program.id == id)
+            && !self.keeper.values().any(|(program, _)| program.id == id)
         {
             if self.dice.once_in(6) {
                 let texts = self.saved.remove(&id).unwrap_or_default(); // or deletes it
@@ -687,6 +793,79 @@ impl World {
                 self.terminal.insert(id);
             }
         }
+    }
+
+    // ---- the keeper ----
+
+    /// The keeper does one thing: it tells the app what it holds, begins a round, or goes on with one.
+    fn keep(&mut self) {
+        if let Some((slot, at)) = self.moved.pop_front_if(|_| self.dice.once_in(2)) {
+            let what = Incoming::Moved { at: Some(at) };
+            self.on(Event::Incoming { slot, what });
+            return;
+        }
+        if self.news && self.dice.once_in(2) {
+            self.news = false;
+            let held = self.keeper.iter().map(|(key, (program, at))| Held {
+                working: program.turn.is_some(),
+                ..held(*key, &program.id, Some(*at))
+            });
+            let held = held.collect();
+            self.on(Event::Tied(Tied { tie: Tie::Kept, held }));
+            return;
+        }
+        let keys: Vec<u64> = self.keeper.keys().copied().collect();
+        if let Some(key) = self.dice.pick(&keys).filter(|_| !self.dice.once_in(4)) {
+            let (mut program, mut at) = self.keeper.remove(&key).expect("it is there");
+            self.news = true;
+            if !program.taken.is_empty() {
+                let text = std::mem::take(&mut program.taken);
+                self.kept.extend(text.iter().cloned());
+                self.saved
+                    .entry(program.id.clone())
+                    .or_default()
+                    .push(text.join("\n\n"));
+            } else if !self.calm && self.dice.once_in(20) {
+                return; // it ends
+            } else if program.turn.is_some() {
+                program.go_on(&mut self.dice);
+            } else if !self.calm {
+                at = self.round(&mut program);
+            }
+            self.keeper.insert(key, (program, at));
+            return;
+        }
+        let saved: Vec<String> = self.saved.keys().cloned().collect();
+        let Some(id) = self.dice.pick(&saved).filter(|_| !self.calm && !self.quitting) else {
+            return;
+        };
+        let taken = self.terminal.contains(&id)
+            || self.changes(&id)
+            || self.programs.values().any(|program| program.id == id)
+            || self.keeper.values().any(|(program, _)| program.id == id);
+        if !taken {
+            let mut program = Program::new(id);
+            program.distrusted = self.distrusts; // as far as the app can know
+            program.was_distrusted = self.distrusts;
+            let at = self.round(&mut program);
+            self.keys += 1;
+            self.keeper.insert(self.keys, (program, at));
+            self.news = true;
+        }
+    }
+
+    /// A round begins. What was said before is in the past of the chat.
+    fn round(&mut self, program: &mut Program) -> u64 {
+        program.out = [FromWaja::Session {
+            id: program.id.clone(),
+            protocol: 2,
+            features: vec![],
+            agent: None,
+        }]
+        .into();
+        program.begin(Why::Schedule);
+        program.taken = vec![format!("round {}", self.dice.0)];
+        self.saved[&program.id].len() as u64
     }
 
     // ---- the programs ----
@@ -938,6 +1117,11 @@ fn what_has_to_hold_holds_whatever_happens() {
     for seed in 1..=48_u64 {
         let mut world = World::new(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed));
         world.on(Event::Started);
+        world.keeps = seed % 2 == 0;
+        if world.keeps {
+            let (tie, held) = (Tie::Kept, vec![]);
+            world.on(Event::Tied(Tied { tie, held }));
+        }
         for _ in 0..1000 {
             world.step();
         }
@@ -947,14 +1131,17 @@ fn what_has_to_hold_holds_whatever_happens() {
         }
         // the app ends in the middle of it, and everything ends with it
         world.quitting = true;
-        world.act(Action::Quit);
+        let keeps = seed % 4 == 0;
+        world.act(if keeps { Action::QuitKeeping } else { Action::Quit });
         for _ in 0..20_000 {
             if world.seen.quit > 0 {
                 break;
             }
             world.step();
         }
-        assert_eq!(world.seen.quit, 1, "seed {seed}: the app ends");
+        // one that leaves the keeper alone waits for what the user has sent, which may wait for them
+        let waits = keeps && world.d.shell.chats().iter().any(Chat::works);
+        assert!(world.seen.quit == 1 || waits, "seed {seed}: the app ends");
         let seen = &world.seen;
         for (what, count) in [
             ("a program died in a turn", seen.died),
@@ -971,6 +1158,9 @@ fn what_has_to_hold_holds_whatever_happens() {
             ("a message waited for the setup", seen.held),
             ("a chat that goes took no text", seen.refused),
             ("a message was sent in a turn without trust", seen.sent_without_trust),
+            ("the app took over a round", seen.taken_over),
+            ("the next one had begun", seen.moved),
+            ("it had ended before", seen.ended_before),
         ] {
             *all.entry(what.into()).or_default() += count;
         }

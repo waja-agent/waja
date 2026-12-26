@@ -152,6 +152,8 @@ impl Desk {
         if shell.ends() {
             return vec![]; // too late
         }
+        let post = self.post.clone();
+        port.watch(Arc::new(move |tied| post(Event::Tied(tied))));
         self.port = Some(port);
         let mut out = vec![];
         for effect in std::mem::take(&mut self.early) {
@@ -317,6 +319,26 @@ impl Desk {
                     }),
                 }
             }
+            (Effect::Attach { slot, key, at }, Some(port)) => {
+                let sink = {
+                    let post = post.clone();
+                    Arc::new(move |what| post(Event::Incoming { slot, what }))
+                };
+                match port.attach(key, at, sink) {
+                    Ok(link) => drop(self.links.insert(slot, link)),
+                    Err(why) => post(Event::Incoming {
+                        slot,
+                        what: Incoming::Gone { said: Some(why) },
+                    }),
+                }
+            }
+            (Effect::HangUp, Some(port)) => {
+                port.hang_up();
+                self.links.clear();
+            }
+            (Effect::StopAll, Some(port)) => port.stop_all(),
+            // only a port tells of a keeper
+            (Effect::Attach { .. } | Effect::HangUp | Effect::StopAll, None) => {}
             (Effect::Send { slot, message }, _) => {
                 if let Some(link) = self.links.get(&slot) {
                     link.send(&message);

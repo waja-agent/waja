@@ -30,7 +30,7 @@ fn said(heard: &Heard) -> Vec<FromWaja> {
     let said = std::mem::take(&mut *heard.lock().unwrap());
     let message = |incoming| match incoming {
         Incoming::Message(message) => message,
-        Incoming::Gone { .. } => panic!("the demo goes on"),
+        other => panic!("the demo goes on: {other:?}"),
     };
     said.into_iter().map(message).collect()
 }

@@ -82,8 +82,8 @@ pub struct Items {
     next: u64,
     reply: Reply,
     /// The number of the thought that the reply began with, until the reply is counted, and when it
-    /// began.
-    thought: Option<(u64, f64)>,
+    /// began, if that is known.
+    thought: Option<(u64, Option<f64>)>,
     /// First possible item of the current turn, independent of queued input.
     start: u64,
     /// Keyed by the final answer, never by the most recent progress message.
@@ -195,6 +195,15 @@ impl Items {
         }
     }
 
+    /// Gives other numbers to the messages of the user.
+    pub(crate) fn renumber(&mut self, mut other: impl FnMut(u64) -> u64) {
+        for item in &mut self.all {
+            if let Item::User { id, .. } = item {
+                *id = other(*id);
+            }
+        }
+    }
+
     /// Takes a lost message out of the list, for it to be sent again.
     pub(crate) fn take_lost(&mut self, number: u64) -> Option<(String, protocol::Compose)> {
         let lost = |item: &Item| matches!(item, Item::User { id, state: Sent::Lost, .. } if *id == number);
@@ -230,7 +239,7 @@ impl Items {
     }
 
     /// A piece of a thought came. A reply has one thought here, also if it is told in parts.
-    pub(crate) fn think(&mut self, more: &str, now: f64) {
+    pub(crate) fn think(&mut self, more: &str, now: Option<f64>) {
         let number = self.thought.map(|(number, _)| number);
         let at = number.and_then(|number| self.numbers.binary_search(&number).ok());
         if let Some(Item::Thought { text, live, .. }) = at.and_then(|at| self.all.get_mut(at)) {
@@ -255,7 +264,7 @@ impl Items {
         if let Some(Item::Thought { live, took, .. }) = at.and_then(|at| self.all.get_mut(at))
             && std::mem::take(live)
         {
-            *took = Some((now - began).max(0.0));
+            *took = began.map(|began| (now - began).max(0.0));
         }
     }
 

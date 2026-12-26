@@ -5,8 +5,12 @@
 //! neither a step that runs nor a question outlives its program here, and none can be taken for one
 //! of the next.
 
+mod joins;
+
 use std::collections::BTreeMap;
 
+use joins::Joins;
+use waja_protocol::keeper::Ceiling;
 use waja_protocol::{self as protocol, Allow, FolderItem, FromWaja, StepState, ToWaja, Transcript, Why};
 
 use crate::event::Way;
@@ -113,12 +117,16 @@ pub struct Chat {
     pub copied: bool,
     /// Whether the last turn broke off, so that there is something to go on with.
     pub broken: bool,
+    /// What stopped its last turn, when it came to a ceiling while no app was there.
+    pub limit: Option<Ceiling>,
     /// The project folders at and above `cwd`, as far as they were asked for.
     pub folders: Vec<FolderItem>,
     spoken: Vec<u64>,
     reading: bool,
     pub(crate) read_back: Option<String>,
     program: Program,
+    /// As long as the app learns from the keeper what its program has said.
+    joins: Option<Joins>,
     access: Option<TurnAccess>,
     /// Whether something was left running in the terminals of its program, as far as that is known.
     left: bool,
@@ -254,11 +262,13 @@ impl Chat {
             note: None,
             copied: false,
             broken: false,
+            limit: None,
             folders: vec![],
             spoken: vec![],
             reading: false,
             read_back: None,
             program: Program::None,
+            joins: None,
             access: None,
             left: false,
             look: None,
@@ -296,13 +306,13 @@ impl Chat {
 
     /// Whether a turn runs, or something was sent that a turn is to begin with.
     pub fn works(&self) -> bool {
-        self.work != Work::Idle || self.program.has_mail() || !self.waiting.is_empty()
+        self.work != Work::Idle || self.program.has_mail() || !self.waiting.is_empty() || self.joins_work()
     }
 
     /// Whether nothing is done in its program, and nothing is expected of it.
     pub(crate) fn rests(&self) -> bool {
         let ordered = self.program.has_mail() || self.program.is_naming() || self.undoes.is_some();
-        self.work == Work::Idle && !ordered && self.asks.is_empty()
+        self.work == Work::Idle && !ordered && self.asks.is_empty() && !self.is_joined()
     }
 
     /// Whether what a turn did to files can be taken back now. While the model works its files are its own.
@@ -455,7 +465,7 @@ impl Chat {
 
     /// Whether nothing is shown of it only because `waja` was asked for what it has kept.
     pub fn is_being_read(&self) -> bool {
-        self.items.is_empty() && self.past.is_asked()
+        self.items.is_empty() && (self.past.is_asked() || self.is_joined())
     }
 
     /// Whether nothing has happened in it yet, so that it can still become another one.
@@ -693,6 +703,9 @@ impl Chat {
 
     /// Names it through its program, or once that is gone. False when it has none.
     pub(crate) fn rename(&mut self, title: &str, way: &mut Way) -> bool {
+        if self.is_named_later(title) {
+            return true;
+        }
         let Some(id) = &self.id else { return false };
         self.program.name(self.slot, id, title, way)
     }
@@ -745,7 +758,12 @@ impl Chat {
     /// ends, for what was said before, or for a program that is trusted.
     fn holds(&self) -> bool {
         let goes = self.program.is_closing() || self.program.is_asked_to_go() || self.program.is_distrusted();
-        goes || self.past.is_asked()
+        goes || self.past.is_asked() || self.is_joined()
+    }
+
+    /// Whether something that the user sent is still to go out.
+    pub(crate) fn is_to_send(&self) -> bool {
+        !self.waiting.is_empty()
     }
 
     /// Does what can be done now, whatever it was that happened. `held` says that a short command has
@@ -763,7 +781,7 @@ impl Chat {
                 }
             }
             // a turn begins with what is in its queue, and that is something new
-            Renewal::Go if self.work == Work::Idle => self.let_go(way),
+            Renewal::Go if self.work == Work::Idle && !self.is_joined() => self.let_go(way),
             _ => {}
         }
         // A message sent to the running process can join its turn. Keep it
@@ -817,6 +835,7 @@ impl Chat {
     pub(crate) fn close(&mut self, then: Then, way: &mut Way) -> bool {
         self.access = None;
         self.lose_waiting();
+        self.attach_now(way);
         self.program.close(self.slot, then, way);
         if self.work != Work::Idle {
             self.work = Work::Stopping;
@@ -884,6 +903,7 @@ impl Chat {
     pub(crate) fn gone(&mut self, said: Option<String>, way: &mut Way) -> Option<Gone> {
         let sent = self.program.has_mail();
         let ended = self.program.gone()?;
+        let cut = self.is_cut_off();
         self.browser = None;
         (self.left, self.look, self.undoes) = (false, None, None);
         self.gone = way.next;
@@ -929,7 +949,7 @@ impl Chat {
         Some(Gone {
             then,
             name: ended.name.filter(|_| stays),
-            past: stays && self.past.is_unsure() && self.asks_for_its_past(),
+            past: stays && (cut || self.past.is_unsure()) && self.asks_for_its_past(),
         })
     }
 
@@ -953,6 +973,7 @@ impl Chat {
                 self.agent = agent;
                 self.access = None;
                 self.program.session(&features);
+                self.joined_session();
                 let new = self.id.as_ref() != Some(&id);
                 self.id = Some(id);
                 return new;
@@ -960,7 +981,7 @@ impl Chat {
             FromWaja::Turn { why, .. } => self.begin(why, way),
             FromWaja::Thinking { text } => {
                 self.model_has_it();
-                self.items.think(&text, way.now);
+                self.items.think(&text, (!self.is_joined()).then_some(way.now));
             }
             FromWaja::Delta { text } => {
                 self.answers(way.now);
@@ -1070,7 +1091,9 @@ impl Chat {
             }
             FromWaja::Done {} => {
                 self.browser = None;
-                if let Work::Busy { since, .. } = self.work {
+                if let Work::Busy { since, .. } = self.work
+                    && !self.joined_turn(true)
+                {
                     self.items.finish_turn(Some((way.now - since).max(0.)));
                 }
                 self.end(way.now, false);
@@ -1124,7 +1147,9 @@ impl Chat {
         if let Some(first) = self.program.begins(why) {
             self.takes(first);
         }
-        if matches!(why, Why::Message | Why::Queue | Why::Continue) {
+        self.limit = None;
+        // one that began before the app came is no news
+        if !self.joined_turn(false) && matches!(why, Why::Message | Why::Queue | Why::Continue) {
             self.turn = Some(Turn {
                 id: way.number(),
                 began: now,
@@ -1298,6 +1323,7 @@ impl Chat {
             self.swarm = self.earlier.pop().unwrap_or_default();
             self.items.undone = told.undone;
             self.items.context = told.context;
+            self.limit = told.limit;
             self.request = Request::default();
         }
         self.named(told.title, told.cwd);

@@ -124,7 +124,7 @@ impl Heard {
     fn message(&self) -> FromWaja {
         match self.next() {
             Incoming::Message(message) => message,
-            Incoming::Gone { said } => panic!("a message, not the end: {said:?}"),
+            other => panic!("a message, not {other:?}"),
         }
     }
 
@@ -139,6 +139,7 @@ impl Heard {
                     assert_eq!(self.0.recv_timeout(LIMIT), Err(mpsc::RecvTimeoutError::Disconnected));
                     return (rest, said);
                 }
+                other => panic!("only a keeper says {other:?}"),
             }
         }
     }

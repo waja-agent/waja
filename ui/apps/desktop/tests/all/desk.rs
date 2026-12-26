@@ -8,15 +8,16 @@ use std::sync::{Arc, Mutex};
 
 use rune::{AppSpec, Env, Key, KeyEvent, Mods, PresentedOutcome, Runtime};
 use waja_app::card::Card;
-use waja_app::chat::{From, Sent, Slot};
+use waja_app::chat::{From, Sent, Slot, Trouble};
 use waja_app::island::{ACT, FRESH, Island, LEAVE, SAY, Touch};
 use waja_app::look;
-use waja_app::port::{Call, Done, Incoming, Link, Open, Port, Sink};
+use waja_app::port::{Call, Done, Incoming, Link, Open, Port, Sink, Tie, Tied};
 use waja_app::shell::{Action, Event, Page, Settings, Shell, Step};
 use waja_app::views::island::{self, FOLD, IslandScreen, Told};
 use waja_app::words;
 use waja_desktop::desk::{Desk, Do};
 use waja_desktop::folder;
+use waja_protocol::keeper::Held;
 use waja_protocol::{Allow, ToWaja, decode_from, encode_to};
 
 use crate::{Folder, until};
@@ -37,7 +38,11 @@ struct Asked {
     calls: Vec<(String, Option<Done>)>,
     /// Why nothing can be opened.
     broken: Option<String>,
+    /// Takes what the keeper holds.
+    tell: Option<Tell>,
 }
+
+type Tell = Arc<dyn Fn(Tied) + Send + Sync>;
 
 #[derive(Clone, Default)]
 struct Fake(Arc<Mutex<Asked>>);
@@ -60,6 +65,28 @@ impl Port for Fake {
         let mut asked = self.0.lock().unwrap();
         asked.said.push(format!("query {what} in {cwd}"));
         asked.calls.push((what, Some(done)));
+    }
+
+    fn watch(&self, tell: Tell) {
+        self.0.lock().unwrap().tell = Some(tell);
+    }
+
+    fn attach(&self, key: u64, at: Option<u64>, sink: Sink) -> Result<Box<dyn Link>, String> {
+        let mut asked = self.0.lock().unwrap();
+        asked.said.push(format!("attach {key} at {at:?}"));
+        if let Some(why) = &asked.broken {
+            return Err(why.clone());
+        }
+        asked.sinks.push(sink);
+        Ok(Box::new(FakeLink(self.0.clone(), asked.sinks.len() - 1)))
+    }
+
+    fn hang_up(&self) {
+        self.0.lock().unwrap().said.push("hang up".into());
+    }
+
+    fn stop_all(&self) {
+        self.0.lock().unwrap().said.push("stop all".into());
     }
 }
 
@@ -458,6 +485,69 @@ fn brief(what: &Do) -> String {
 }
 
 // ---- waja ----
+
+/// The keeper holds one chat, which the app has asked for.
+fn with_a_kept_chat(broken: Option<&str>) -> Bench {
+    let mut b = Bench::started();
+    b.waja.0.lock().unwrap().broken = broken.map(str::to_string);
+    let tell = b.waja.0.lock().unwrap().tell.clone().expect("the port is watched");
+    let held = Held {
+        key: 7,
+        number: None,
+        chat: Some("a1".into()),
+        agent: None,
+        cwd: "/home/me/Waja".into(),
+        every: false,
+        permissions: Default::default(),
+        working: true,
+        waiting: 0,
+        at: Some(0),
+        last_id: 5,
+        generation: 0,
+        limit: None,
+    };
+    let (tie, held) = (Tie::Kept, vec![held]);
+    tell(Tied { tie, held });
+    b.run();
+    b.answer(
+        "chat a1 until=0",
+        Ok(r#"{"chat":{"id":"a1","title":"One","cwd":"/w","items":[]}}"#),
+    );
+    let said = b.said();
+    assert!(said.contains(&"attach 7 at Some(0)".to_string()), "{said:?}");
+    b
+}
+
+#[test]
+fn a_kept_chat_is_taken_over_and_left_alone() {
+    let mut b = with_a_kept_chat(None);
+    b.says(0, r#"{"session":{"id":"a1","protocol":2,"features":[]}}"#);
+    b.says(0, r#"{"turn":{"why":"schedule","at":0}}"#);
+    let sink = b.waja.0.lock().unwrap().sinks[0].clone();
+    sink(Incoming::Caught { worked: Some(3.0) });
+    b.run();
+    let slot = b.shell.chats()[0].slot;
+    b.act(Action::Stop { slot });
+    let said = b.said();
+    assert!(said[0].starts_with("0 <- ") && said[0].contains("stop"), "{said:?}");
+    b.did();
+    b.act(Action::QuitKeeping);
+    assert_eq!(b.said(), ["hang up", "0 is let go"], "no chat is closed");
+    assert!(b.did().contains(&"quit".to_string()));
+
+    let mut b = with_a_kept_chat(None);
+    b.act(Action::Quit);
+    assert_eq!(b.said(), ["stop all"]);
+    b.gone(0, None);
+    assert!(b.did().contains(&"quit".to_string()));
+}
+
+#[test]
+fn a_chat_that_cannot_be_taken_over_says_why() {
+    let b = with_a_kept_chat(Some("the link is gone"));
+    let said = b.shell.chats()[0].trouble.clone();
+    assert_eq!(said, Some(Trouble::Said("the link is gone".into())));
+}
 
 #[test]
 fn a_message_goes_the_whole_way_and_its_answer_comes_back() {

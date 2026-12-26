@@ -10,6 +10,8 @@ use waja_protocol::{FromWaja, Sample};
 #[derive(Default)]
 pub struct Meter {
     working: bool,
+    /// When the last turn began and when it ended.
+    turn: Option<(Duration, Option<Duration>)>,
     alone: bool,
     /// The questions that wait for the user. The time stands still for them.
     open: BTreeSet<u64>,
@@ -38,11 +40,17 @@ impl Meter {
         match line {
             FromWaja::Turn { .. } => {
                 self.working = true;
+                self.turn = Some((now, None));
                 self.open.clear();
                 self.tokens = 0;
                 return self.begin(now);
             }
-            FromWaja::Done {} | FromWaja::Error { .. } => self.working = false,
+            FromWaja::Done {} | FromWaja::Error { .. } => {
+                self.working = false;
+                if let Some((_, ended)) = &mut self.turn {
+                    ended.get_or_insert(now);
+                }
+            }
             FromWaja::Ask(ask) => _ = self.open.insert(ask.id),
             FromWaja::Choice { id, .. } => _ = self.open.insert(*id),
             FromWaja::Asked { id, .. } | FromWaja::Chosen { id } => _ = self.open.remove(id),
@@ -82,6 +90,12 @@ impl Meter {
     /// What the whole turn took of the model, its helpers included.
     pub fn tokens(&self) -> u64 {
         self.tokens
+    }
+
+    /// How long the last turn has worked by now, or took, with the time that it waited.
+    pub fn worked(&self, now: Duration) -> Option<Duration> {
+        let (began, ended) = self.turn?;
+        Some(ended.unwrap_or(now).saturating_sub(began))
     }
 
     fn time(&self, now: Duration) -> Duration {

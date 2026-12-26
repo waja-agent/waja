@@ -3,7 +3,7 @@
 use waja_protocol::{AgentSave, Allow, ToWaja};
 
 use crate::chat::{From, Slot};
-use crate::port::{AgentOrder, Call, Incoming, Open, Secret};
+use crate::port::{AgentOrder, Call, Incoming, Open, Secret, Tied};
 use crate::shell::{Places, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +46,8 @@ pub enum Event {
         path: String,
         result: Result<(), String>,
     },
+    /// How the app stands to the keeper now, and what the keeper holds.
+    Tied(Tied),
     User(Action),
     /// Time went by. Once a second is enough.
     Tick,
@@ -259,7 +261,10 @@ pub enum Action {
     Page(Page),
     /// The user wants to quit. When something works or was left running they are asked first.
     AskQuit,
+    /// Quits, and nothing goes on.
     Quit,
+    /// Quits, and the keeper goes on. Without one it is [`Action::Quit`].
+    QuitKeeping,
 }
 
 /// Something to be done, in the order given.
@@ -270,6 +275,13 @@ pub enum Effect {
     Open {
         slot: Slot,
         open: Open,
+    },
+    /// Takes over the program that the keeper holds under this number. It takes the place of an
+    /// [`Effect::Open`]: when that fails, [`Incoming::Gone`] comes too.
+    Attach {
+        slot: Slot,
+        key: u64,
+        at: Option<u64>,
     },
     /// Only for a chat that is open. After an `Open` that failed there is nobody to send it to.
     Send {
@@ -313,7 +325,11 @@ pub enum Effect {
     AskToTerminal {
         slot: Slot,
     },
-    /// Every program is gone: the app ends.
+    /// Leaves the keeper alone with the chats: no link closes its chat from now on.
+    HangUp,
+    /// Has the keeper end every chat, also those that are not here.
+    StopAll,
+    /// Every program is gone, or left to the keeper: the app ends.
     Quit,
 }
 

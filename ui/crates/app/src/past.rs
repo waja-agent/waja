@@ -45,6 +45,13 @@ impl Past {
         }
     }
 
+    /// Gives other numbers to the messages.
+    pub fn renumber(&mut self, mut other: impl FnMut(u64) -> u64) {
+        for id in self.unsure.iter_mut().chain(&mut self.open) {
+            *id = other(*id);
+        }
+    }
+
     /// A turn took a message.
     pub fn takes(&mut self, number: u64) {
         self.unsure.push(number);

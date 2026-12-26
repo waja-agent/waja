@@ -166,9 +166,15 @@ impl Chat {
         self.doing = Doing::Stops { until, over };
     }
 
+    /// Whether an app is told of it. The app may still open one that waits for its round by itself.
+    fn is_told(&self) -> bool {
+        self.there() && !self.awaits
+    }
+
     fn held(&self, key: u64) -> Held {
         Held {
             key,
+            number: self.number,
             chat: self.open.chat.clone(),
             agent: self.open.agent.clone(),
             cwd: self.open.cwd.clone(),
@@ -338,7 +344,7 @@ impl Host {
     fn others_changed(&mut self) -> bool {
         let mut changed = false;
         for (key, chat) in &mut self.chats {
-            let now = (chat.number.is_none() && chat.there()).then(|| chat.held(*key));
+            let now = (chat.number.is_none() && chat.is_told()).then(|| chat.held(*key));
             if now != chat.told {
                 // one that it has attached to since is no news
                 changed |= now.is_some() || !chat.there();
@@ -349,7 +355,7 @@ impl Host {
     }
 
     fn held(&self) -> Vec<Held> {
-        let there = self.chats.iter().filter(|(_, chat)| chat.there());
+        let there = self.chats.iter().filter(|(_, chat)| chat.is_told());
         there.map(|(key, chat)| chat.held(*key)).collect()
     }
 
@@ -428,18 +434,26 @@ impl Host {
         }
         chat.number = Some(number);
         let (said, limit) = (chat.log.replay(number), chat.limit);
+        let worked = chat.meter.worked(self.began.elapsed());
+        let worked = worked.map(|worked| worked.as_millis() as u64);
         for line in &said {
             self.say(line);
         }
         if let Some(why) = limit {
             self.say(&FromKeeper::Limit { number, why });
         }
-        self.say(&FromKeeper::Caught { number });
+        self.say(&FromKeeper::Caught { number, worked });
     }
 
     // ---- the chats ----
 
     fn open(&mut self, open: OpenChat) {
+        // nothing was said yet in one that waits for its round: the round goes out from that of the app
+        let awaits = |chat: &&mut Chat| chat.awaits && open.chat.is_some() && chat.open.chat == open.chat;
+        if let Some(chat) = self.chats.values_mut().find(awaits) {
+            chat.awaits = false;
+            chat.close();
+        }
         let closes = |chat: &Chat| !chat.there() && open.chat.is_some() && chat.open.chat == open.chat;
         if self.chats.values().any(closes) {
             let link = self.link.as_ref().map_or(0, |link| link.number);

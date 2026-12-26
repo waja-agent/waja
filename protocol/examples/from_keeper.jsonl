@@ -8,6 +8,7 @@
 {"chat":{"number":3,"line":{"turn":{"why":"message","at":12}}}}
 {"chat":{"number":3,"line":{"ask":{"id":4,"tool":"terminal","args":{"command":"make install"},"cwd":"/work/app","reason":"change"}}}}
 {"caught":{"number":3}}
+{"caught":{"number":4,"worked":61500}}
 {"moved":{"number":3,"at":14}}
 {"moved":{"number":4}}
 {"limit":{"number":3,"why":"tokens"}}

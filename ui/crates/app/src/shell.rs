@@ -5,8 +5,9 @@
 mod agents;
 mod commands;
 mod fields;
+mod held;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use waja_protocol::{ChatItem, KeyState, PermissionMode, ProviderItem, Setup};
 
@@ -15,12 +16,13 @@ use crate::chat::{Chat, From, Slot, Trouble, Work};
 use crate::event::Way;
 pub use crate::event::{Action, Effect, Event, Page, Step};
 use crate::link;
-use crate::port::{Call, Incoming, Secret};
+use crate::port::{Call, Incoming, Secret, Tie};
 use crate::program::Then;
 use crate::words;
 pub use agents::Refusal;
 use commands::{Asked, Calls, Failed, Question};
 use fields::Field;
+use waja_protocol::keeper::Held;
 
 /// The first number the app gives. Smaller ones are those of the questions of `waja`: what it
 /// refuses comes back with the number of either.
@@ -100,6 +102,8 @@ enum Quit {
     No,
     /// Every chat was told to close.
     Closing,
+    /// The keeper goes on with the chats, once it has all that the user sent.
+    Leaving,
     Done,
 }
 
@@ -153,6 +157,12 @@ pub struct Shell {
     /// Whether the page of the setup came for something that is missing. It goes again when nothing is.
     leads: bool,
     lasting: agents::Lasting,
+    tie: Tie,
+    /// What the keeper holds and the app has not taken over yet.
+    others: Vec<Held>,
+    /// The folders whose trust was taken back since the app is there. A program that the keeper holds may
+    /// have begun before that.
+    distrusted: BTreeSet<String>,
     calls: Calls,
     failed: Failed,
     /// Whether the user was told that nobody knows how `waja` is set.
@@ -194,6 +204,9 @@ impl Shell {
             settles: None,
             leads: false,
             lasting: Default::default(),
+            tie: Tie::Alone,
+            others: vec![],
+            distrusted: BTreeSet::new(),
             calls: Calls::default(),
             failed: Failed::default(),
             complained: false,
@@ -481,7 +494,7 @@ impl Shell {
     /// to be done.
     pub fn on(&mut self, event: Event, now: f64) -> Vec<Effect> {
         let ends = matches!(event, Event::Incoming { .. } | Event::Called { .. });
-        if self.quit == Quit::Done || (self.quit == Quit::Closing && !ends) {
+        if self.quit == Quit::Done || (self.quit != Quit::No && !ends) {
             return vec![]; // nothing begins any more
         }
         let before = (self.settings.clone(), self.strange.clone());
@@ -503,6 +516,7 @@ impl Shell {
             Event::Incoming { slot, what } => self.incoming(slot, what, &mut way),
             Event::Called { call, result } => self.called(call, result, &mut way),
             Event::FolderMade { path, result } => self.folder_made(path, result, &mut way),
+            Event::Tied(tied) => self.tied(tied, &mut way),
             Event::User(action) => self.act(action, &mut way),
             Event::Tick => {
                 for question in self.failed.due(now) {
@@ -523,6 +537,7 @@ impl Shell {
         way.every = self.settings.every;
         self.advance_move(&mut way);
         self.advance_agents(&mut way);
+        self.join(&mut way);
         let mut asks = vec![];
         let unsure = self.is_unsure();
         for chat in &mut self.chats {
@@ -543,6 +558,10 @@ impl Shell {
         if self.quit == Quit::Closing && !self.chats.iter().any(Chat::has_program) && !self.calls.change() {
             self.quit = Quit::Done;
             way.effects.push(Effect::Quit);
+        }
+        if self.quit == Quit::Leaving && !self.chats.iter().any(Chat::is_to_send) && !self.calls.change() {
+            self.quit = Quit::Done;
+            way.effects.extend([Effect::HangUp, Effect::Quit]);
         }
         self.next = way.next;
         way.effects
@@ -565,6 +584,19 @@ impl Shell {
                     if unknown {
                         self.ask(Question::Past(slot), way); // it could not be read before
                     }
+                }
+            }
+            Incoming::Sent(message) => chat.was_sent(message),
+            Incoming::Limit(limit) => chat.stopped_at(limit),
+            Incoming::Moved { at } => {
+                if chat.moved(at, way) {
+                    self.ask(Question::Past(slot), way);
+                }
+            }
+            Incoming::Caught { worked } => {
+                chat.caught(worked, way);
+                if chat.asks_for_its_past() {
+                    self.ask(Question::Past(slot), way); // it could not be told before
                 }
             }
             Incoming::Gone { said } => {
@@ -808,6 +840,7 @@ impl Shell {
                 self.asks_quit = true;
             }
             Action::Quit => self.close_all(way),
+            Action::QuitKeeping => self.leave(way),
         }
     }
 
@@ -1125,15 +1158,7 @@ impl Shell {
         if working > 0 || open {
             way.effects.push(Effect::AskQuit { working, open });
         } else {
-            self.close_all(way);
-        }
-    }
-
-    fn close_all(&mut self, way: &mut Way) {
-        self.quit = Quit::Closing;
-        self.wanted = None;
-        for chat in &mut self.chats {
-            chat.close(Then::Nothing, way);
+            self.leave(way); // the keeper goes on with what is to come
         }
     }
 }

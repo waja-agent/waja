@@ -52,14 +52,20 @@ pub fn kind(event: &Event) -> Option<&'static str> {
         Event::Called { result: Err(_), .. } => "called: failed",
         Event::FolderMade { result: Ok(()), .. } => "folder made",
         Event::FolderMade { result: Err(_), .. } => "folder made: failed",
+        Event::Tied(_) => "tied",
         Event::User(action) => return user(action),
         Event::Tick => return None,
     })
 }
 
 fn incoming(what: &Incoming) -> Option<&'static str> {
-    let Incoming::Message(message) = what else {
-        return Some("incoming gone");
+    let message = match what {
+        Incoming::Message(message) => message,
+        Incoming::Sent(_) => return Some("incoming sent"),
+        Incoming::Caught { .. } => return Some("incoming caught"),
+        Incoming::Moved { .. } => return Some("incoming moved"),
+        Incoming::Limit(_) => return Some("incoming limit"),
+        Incoming::Gone { .. } => return Some("incoming gone"),
     };
     Some(match message {
         FromWaja::Thinking { .. } | FromWaja::Delta { .. } => return None,
@@ -137,6 +143,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::Page(_) => "page",
         Action::AskQuit => "ask quit",
         Action::Quit => "quit",
+        Action::QuitKeeping => "quit and keep",
     })
 }
 

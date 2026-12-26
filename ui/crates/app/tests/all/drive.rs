@@ -1,8 +1,9 @@
 //! A [`Shell`] with a clock, and short words for what goes in and comes out.
 
 use waja_app::chat::{self, Chat, From, Sent, Slot};
-use waja_app::port::{AgentOrder, Call, Incoming};
+use waja_app::port::{AgentOrder, Call, Incoming, Tie, Tied};
 use waja_app::shell::{Action, Effect, Event, Settings, Shell};
+use waja_protocol::keeper::Held;
 use waja_protocol::{ChatItem, FromWaja, Item, Query, ToWaja, Transcript, decode_from, encode_from, encode_query};
 
 pub const FOLDER: &str = "/home/me/Waja";
@@ -78,6 +79,29 @@ impl Drive {
             said: said.map(str::to_string),
         };
         self.on(Event::Incoming { slot, what })
+    }
+
+    /// The keeper holds these chats.
+    pub fn tied(&mut self, held: Vec<Held>) -> Vec<Effect> {
+        self.on(Event::Tied(Tied { tie: Tie::Kept, held }))
+    }
+
+    /// All that the keeper told of a chat was that, and its last turn has worked for so long.
+    pub fn caught(&mut self, slot: Slot, worked: Option<f64>) -> Vec<Effect> {
+        let what = Incoming::Caught { worked };
+        self.on(Event::Incoming { slot, what })
+    }
+
+    /// The keeper tells of a message that an app before this one sent.
+    pub fn was_sent(&mut self, slot: Slot, id: u64, text: &str) {
+        let what = Incoming::Sent(ToWaja::Message {
+            id,
+            text: text.into(),
+            hints: vec![],
+            compose: Default::default(),
+        });
+        let effects = self.on(Event::Incoming { slot, what });
+        assert!(effects.is_empty(), "{effects:?}");
     }
 
     pub fn answer(&mut self, call: u64, result: Result<&str, &str>) -> Vec<Effect> {
@@ -182,6 +206,10 @@ fn word(effect: &Effect) -> Option<String> {
             let every = if open.every { " every" } else { "" };
             format!("open {} in {}{every}", open.chat.as_deref().unwrap_or("new"), open.cwd)
         }
+        Effect::Attach { key, at: None, .. } => format!("attach {key}"),
+        Effect::Attach { key, at: Some(at), .. } => format!("attach {key} at {at}"),
+        Effect::HangUp => "hang up".into(),
+        Effect::StopAll => "stop all".into(),
         Effect::Send { message, .. } => match message {
             ToWaja::Message { text, .. } => format!("message {text}"),
             ToWaja::BrowserResult { id, .. } => format!("browser_result {id}"),
@@ -253,6 +281,25 @@ pub fn command(effects: &[Effect], wanted: &str) -> u64 {
         _ => None,
     });
     found.unwrap_or_else(|| panic!("no command {wanted}: {:?}", brief(effects)))
+}
+
+/// A chat that the keeper holds, whose last turn began at `at`.
+pub fn held(key: u64, chat: &str, at: Option<u64>) -> Held {
+    Held {
+        key,
+        number: None,
+        chat: Some(chat.into()),
+        agent: None,
+        cwd: FOLDER.into(),
+        every: false,
+        permissions: Default::default(),
+        working: true,
+        waiting: 0,
+        at,
+        last_id: 1_000_002,
+        generation: 0,
+        limit: None,
+    }
 }
 
 pub const DONE: &str = r#"{"done":{}}"#;

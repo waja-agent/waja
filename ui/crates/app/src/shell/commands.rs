@@ -235,7 +235,7 @@ impl Shell {
     }
 
     pub(super) fn ask(&mut self, question: Question, way: &mut Way) {
-        if self.quit != Quit::No {
+        if !matches!(self.quit, Quit::No | Quit::Leaving) {
             return;
         }
         let mut cwd = self.settings.folder.clone();
@@ -248,7 +248,10 @@ impl Shell {
             Question::Agent => format!("agent {}", self.loaded_agent()),
             Question::Skills => "skills".into(),
             Question::Past(slot) => match self.chat(slot).and_then(|chat| chat.id.as_ref()) {
-                Some(id) => format!("chat {id}"),
+                Some(id) => match self.chat(slot).and_then(Chat::beginning) {
+                    Some(at) => format!("chat {id} until={at}"),
+                    None => format!("chat {id}"),
+                },
                 None => return,
             },
             Question::Folder(slot) => {
@@ -297,7 +300,7 @@ impl Shell {
     pub(super) fn called(&mut self, call: u64, result: Result<String, String>, way: &mut Way) {
         let Some(asked) = self.calls.take(call) else { return };
         match asked {
-            Asked::Question(_) if self.quit != Quit::No => {}
+            Asked::Question(_) if !matches!(self.quit, Quit::No | Quit::Leaving) => {}
             Asked::Question(question) => {
                 if question == Question::Agent {
                     self.agent_is_told();
@@ -313,6 +316,10 @@ impl Shell {
             }
             Asked::Trust { folder, on, shown } => match result.and_then(|text| done(&text)) {
                 Ok(()) => {
+                    match on {
+                        true => _ = self.distrusted.remove(&folder),
+                        false => _ = self.distrusted.insert(folder.clone()),
+                    }
                     for chat in self.chats.iter_mut().filter(|chat| chat.is_within(&folder)) {
                         chat.outdate(!on);
                     }
@@ -573,6 +580,9 @@ impl Shell {
     }
 
     fn listed(&mut self, mut list: Vec<ChatItem>, call: u64, way: &mut Way) {
+        for item in &mut list {
+            item.open &= !self.is_free(item);
+        }
         let mut free = vec![];
         for chat in &mut self.chats {
             let Some(item) = list.iter_mut().find(|item| Some(&item.id) == chat.id.as_ref()) else {

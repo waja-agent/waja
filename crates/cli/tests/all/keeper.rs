@@ -16,7 +16,7 @@ use waja_protocol::keeper::{
     Ceiling, FromKeeper, Held, KeeperSettings, OpenChat, ToKeeper, decode_from_keeper, decode_to_keeper,
     encode_from_keeper, encode_to_keeper,
 };
-use waja_protocol::{FromWaja, PermissionMode, Permissions, Query, ToWaja, decode_query};
+use waja_protocol::{FromWaja, PermissionMode, Permissions, Query, ToWaja, Why, decode_query};
 
 use crate::machine::{LIMIT, Machine, alive, configure, kill, os, terminal_monitor, text, written};
 
@@ -311,8 +311,10 @@ impl Link {
             match self.next() {
                 Some(FromKeeper::Chat { line, .. }) => said.push(line),
                 Some(FromKeeper::Sent { line, .. }) => sent.push(line),
-                Some(FromKeeper::Caught { number: at }) => {
+                Some(FromKeeper::Caught { number: at, worked }) => {
                     assert_eq!(at, number);
+                    let turn = said.iter().any(|line| matches!(line, FromWaja::Turn { .. }));
+                    assert_eq!(worked.is_some(), turn);
                     return (sent, said);
                 }
                 other => panic!("{other:?} behind {said:?}"),
@@ -1427,8 +1429,11 @@ fn a_schedule_goes_out_with_no_app() {
     let home = Home::new(vec![at_once(chat_text("รายงาน").body)]);
     sends(&home, "a1", "daily 09:00", "สรุปงาน", 2);
     let home = home.with_keeper();
-    home.until("the chat is opened ahead of its time", |home| home.chats()[0].open);
-    assert_eq!(home.chats()[0].holder.as_deref(), Some("keeper"));
+    // it is open a moment before it says for whom
+    home.until("the chat is opened ahead of its time", |home| {
+        let item = home.chats().remove(0);
+        item.open && item.holder.as_deref() == Some("keeper")
+    });
     home.until("it has its answer", |home| home.said("a1").len() == 2);
     assert_eq!(home.said("a1"), ["user: สรุปงาน", "model: รายงาน"]);
     home.until("the chat is closed", |home| !home.chats()[0].open);
@@ -1511,6 +1516,34 @@ fn an_app_is_told_of_the_chats_that_the_keeper_opens() {
     assert_eq!(home.schedules(), [], "it comes once");
 }
 
+/// The keeper opens the chat half a minute before its time. The user may want it just then.
+#[test]
+fn a_chat_that_waits_for_its_round_is_free_for_the_app() {
+    let home = Home::new(vec![at_once(chat_text("done").body)]);
+    sends(&home, "soon", "at 09:00", "go", 4);
+    let mut link = Link::start(&home);
+    assert_eq!(link.welcome(), []);
+    home.until("the keeper has it", Home::is_open);
+    link.say(&ToKeeper::List {});
+    assert_eq!(link.next(), Some(FromKeeper::Chats(vec![])), "nothing goes on there");
+    link.say(&ToKeeper::Open(OpenChat {
+        number: 1,
+        chat: Some("soon".into()),
+        agent: None,
+        cwd: home.machine.root().display().to_string(),
+        every: false,
+        permissions: asks(),
+    }));
+    let said = link.hear(1, is_done);
+    assert!(is_session(&said[0]), "{said:?}");
+    assert!(
+        said.iter()
+            .any(|line| matches!(line, FromWaja::Turn { why: Why::Schedule, .. })),
+        "{said:?}"
+    );
+    assert_eq!(home.schedules(), [], "it comes once");
+}
+
 #[test]
 fn a_chat_that_cannot_be_opened_is_told_as_missed() {
     let home = Home::new(vec![]);
@@ -1526,8 +1559,10 @@ fn a_chat_that_cannot_be_opened_is_told_as_missed() {
     std::fs::write(home.machine.home().join("chats/broken/messages.jsonl"), "no json\n").unwrap();
     let before = home.schedule("once").next;
     let home = home.with_keeper();
-    home.until("all are missed", |home| {
-        home.schedules().iter().all(|item| item.missed.is_some())
+    home.until("all are missed, and wait for their next time", |home| {
+        let told = |item: &waja_protocol::ScheduleItem| item.missed.is_some();
+        let waits = |item: &waja_protocol::ScheduleItem| item.chat == "once" || item.next > seconds(60);
+        home.schedules().iter().all(|item| told(item) && waits(item))
     });
     for (id, why) in [("gone", "/not/there"), ("once", "/not/there"), ("broken", "Invalid")] {
         let item = home.schedule(id);
@@ -1535,8 +1570,6 @@ fn a_chat_that_cannot_be_opened_is_told_as_missed() {
         assert!(missed.why.contains(why), "{id}: {}", missed.why);
         if id == "once" {
             assert_eq!((item.next, missed.at), (before, before), "it stays for the user to see");
-        } else {
-            assert!(item.next > seconds(60), "{id} waits for its next time");
         }
     }
     home.until("no chat is open", |home| home.chats().iter().all(|chat| !chat.open));
@@ -1560,10 +1593,13 @@ fn a_chat_that_a_terminal_has_is_left_alone() {
     assert_eq!(home.schedule("a1").missed, None, "the terminal may still send it");
     drop(lock);
     link.say(&ToKeeper::Schedules {});
-    home.until("it is missed", |home| home.schedule("a1").missed.is_some());
-    let item = home.schedule("a1");
-    assert_eq!(item.missed.unwrap().why, "terminal");
-    assert!(item.next > seconds(60) && home.said("a1").is_empty());
+    // that is written first, and then its next time
+    home.until("it is missed", |home| {
+        let item = home.schedule("a1");
+        item.missed.is_some() && item.next > seconds(60)
+    });
+    assert_eq!(home.schedule("a1").missed.unwrap().why, "terminal");
+    assert!(home.said("a1").is_empty());
 }
 
 // ---- when nobody watches ----

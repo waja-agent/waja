@@ -5,6 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use rune::SecretString;
+use waja_protocol::keeper::{Ceiling, Held, KeeperSettings};
 use waja_protocol::{AgentNote, AgentSave, FromWaja, ToWaja};
 
 /// The chat a [`Link`] is opened for.
@@ -25,6 +26,19 @@ pub struct Open {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Incoming {
     Message(FromWaja),
+    /// In what the keeper tells of a chat that is attached: a message that an app sent there before.
+    Sent(ToWaja),
+    /// All that was said before is told; what follows happens now.
+    Caught {
+        /// How long the last turn has worked by now, or took, in seconds.
+        worked: Option<f64>,
+    },
+    /// Nothing was attached: its last turn begins at another place by now. The link does nothing.
+    Moved {
+        at: Option<u64>,
+    },
+    /// The keeper has stopped its last turn, while no app was there.
+    Limit(Ceiling),
     /// The program of the chat has ended. It comes once, behind every message. The link may be kept:
     /// it does nothing any more.
     Gone {
@@ -44,6 +58,26 @@ pub trait Link: Send {
     /// Ends the program of the chat, behind the messages that were sent. [`Incoming::Gone`] tells
     /// when it is done.
     fn close(&self);
+}
+
+/// Whether the work goes on when the app is gone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tie {
+    /// The programs of the chats end with the app.
+    #[default]
+    Alone,
+    /// The keeper holds them.
+    Kept,
+    /// There is a keeper, and it does not know this app: so much goes on there. The programs that the app
+    /// starts now end with it.
+    Refused { working: u64, waiting: u64 },
+}
+
+/// How the app stands to the keeper, and the chats that the keeper holds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tied {
+    pub tie: Tie,
+    pub held: Vec<Held>,
 }
 
 /// The key of a provider on its way to `waja`. It is not printed, and it is wiped out of the memory
@@ -158,6 +192,35 @@ pub trait Port: Send + Sync {
     /// [`Call::Query`], run one after another, in the order they were called. `done` is called once,
     /// whatever happens, and may be called before this returns.
     fn call(&self, call: Call, cwd: &str, done: Done);
+
+    // ---- the keeper, which a host without one leaves out ----
+
+    /// Tells from now on how the app stands to the keeper, each time that it changes.
+    fn watch(&self, _tell: Arc<dyn Fn(Tied) + Send + Sync>) {}
+
+    /// Takes over a chat that the keeper holds, when `at` is still the place of its last turn. What was
+    /// said since then goes to `sink`, up to [`Incoming::Caught`].
+    fn attach(&self, _key: u64, _at: Option<u64>, _sink: Sink) -> Result<Box<dyn Link>, String> {
+        Err("There is no keeper".into())
+    }
+
+    /// Leaves the keeper alone with the chats. No link closes its chat any more.
+    fn hang_up(&self) {}
+
+    /// Ends every chat of the keeper, with what runs in their terminals, and the keeper.
+    fn stop_all(&self) {}
+
+    /// Ends every chat as when a program without a keeper quits.
+    fn end(&self) {}
+
+    /// Begins again with a new key, once the keeper that did not know this app has ended.
+    fn renew(&self) {}
+
+    /// What the keeper does while no app is there.
+    fn keep(&self, _settings: &KeeperSettings) {}
+
+    /// Something about a schedule has changed.
+    fn schedules_changed(&self) {}
 
     /// A stateless prediction from recent conversation text, with no tools or chat mutations.
     /// Hosts without a model-backed service may decline it.
