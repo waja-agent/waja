@@ -68,6 +68,8 @@ pub(in crate::views) struct Page {
     why: Option<String>,
     /// The keys of the notes that were written anew after the user could read them.
     changed: BTreeSet<String>,
+    /// The apps that the packages of agents asked for, by the agent, until the user puts them away.
+    pub(in crate::views) wants: BTreeMap<String, Vec<String>>,
 }
 
 /// What the user writes for the memory of an agent.
@@ -83,6 +85,15 @@ impl Page {
     pub(in crate::views) fn unfolded() -> Page {
         Page {
             memory: true,
+            ..Page::default()
+        }
+    }
+
+    /// For a picture of the window: its package asked for these apps.
+    pub(in crate::views) fn wants(agent: &str, apps: &[&str]) -> Page {
+        let apps = apps.iter().map(ToString::to_string).collect();
+        Page {
+            wants: [(agent.to_owned(), apps)].into(),
             ..Page::default()
         }
     }
@@ -405,6 +416,7 @@ pub(in crate::views) fn agent(s: &Screen, on: &Ground, (wide, pad): (f32, f32)) 
         .w_full()
         .max_w(WIDEST)
         .child(head(s, on, agent, wide))
+        .children(market::asked(s, on, agent).map(|asked| asked.mt(22.)))
         .child(body.mt(26.));
     // without the menu at the side nothing else leads back to the list
     let back = s.narrow.get().then(|| {

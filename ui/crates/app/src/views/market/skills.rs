@@ -1,19 +1,19 @@
-//! The page of the marketplace that lists the skills, and what is looked at before one more is added.
+//! The page of the marketplace that lists the skills, and how a package is looked at before it is added.
 use super::{
     Entry, ROOM, Tab,
     apps::{APART, FACES, TILE, TWO, counted, places},
-    entry, faces, head, one_of, review, tag,
+    entry, faces, head, is_ours, one_of, review, tag,
     write::Form,
 };
 use crate::{
     language::Language,
     look::{self, Ground},
-    shell::{Action, Check, Wanted},
+    shell::{Action, Added, Check, Wanted},
     swarm::Status,
     views::{
         agents::{self, grid},
         dashboard::accent,
-        parts::{self, Kind, icons, lines, small},
+        parts::{self, icons, lines, small},
         studio::View,
         window::Screen,
     },
@@ -22,7 +22,7 @@ use crate::{
 use rune::{Color, El, Icon, Key, KeyEvent, LiveRegion, TextEdit, Tx, col, el, row};
 use rune_kit::TextInput;
 use std::collections::BTreeSet;
-use waja_protocol::{AgentItem, Checked, LibraryItem, SkillItem, Source};
+use waja_protocol::{AgentItem, Checked, Files, Kind, LibraryItem, SkillItem, Source};
 
 const SEARCH: &str = "skill-search";
 /// The button that begins a new skill.
@@ -58,6 +58,10 @@ pub(in crate::views) struct Skills {
     pub(in crate::views) form: Option<Form>,
     /// The agents that get the package that is shown.
     pub(super) agents: BTreeSet<String>,
+    /// Whether an agent may change files, once the user has said so. Else it is as the package has it.
+    pub(super) files: Option<Files>,
+    /// An agent that was added, whose page opens as soon as it is told of.
+    opens: Option<String>,
     /// The file of it that is read.
     pub(super) file: Option<review::File>,
     /// Whether it was begun with the keyboard, which needs a place when that is done.
@@ -71,6 +75,12 @@ impl Skills {
             search: TextEdit::new(text),
             ..Default::default()
         }
+    }
+
+    /// For a picture of the window: the agent that is looked at only reads.
+    pub(super) fn only_reads(mut self) -> Skills {
+        self.files = Some(Files::Read);
+        self
     }
 
     /// For a picture of the window: the form.
@@ -116,7 +126,7 @@ pub(super) fn title_of(lang: Language, item: &LibraryItem) -> &str {
     }
 }
 
-fn says_of(lang: Language, item: &LibraryItem) -> &str {
+pub(super) fn says_of(lang: Language, item: &LibraryItem) -> &str {
     match &item.english {
         Some(english) if lang.english() => &english.says,
         _ => &item.says,
@@ -136,10 +146,10 @@ pub(super) fn seen_agents(s: &Screen) -> impl Iterator<Item = &AgentItem> {
 }
 
 impl Screen {
-    /// Whether the page of the skills is what the window shows.
-    pub(super) fn sees_skills(&self) -> bool {
+    /// Whether the window shows a page of the marketplace on which packages are looked at.
+    pub(super) fn sees_packages(&self) -> bool {
         self.studio.page == Some(View::Market)
-            && self.studio.market.tab == Tab::Skills
+            && self.studio.market.tab != Tab::Apps
             && self.shell.page() == crate::shell::Page::Chat
     }
 
@@ -149,9 +159,12 @@ impl Screen {
         }
         self.drops_check(tx);
         self.studio.market.tab = tab;
+        // a word for one list is none for the other
+        let skills = &mut self.studio.market.skills;
+        (skills.search, skills.from) = Default::default();
         let load = match tab {
             Tab::Apps => Action::LoadApps,
-            Tab::Skills => Action::LoadLibrary,
+            Tab::Agents | Tab::Skills => Action::LoadLibrary,
         };
         self.act(load, tx);
     }
@@ -162,6 +175,7 @@ impl Screen {
         let skills = &mut self.studio.market.skills;
         (skills.file, skills.by_keys) = (None, tx.by_keys());
         skills.agents.clear();
+        (skills.files, skills.opens) = (None, None);
         self.act(Action::CheckPackage(what), tx);
         tx.scroll_into_view(STRIP);
         if tx.by_keys() {
@@ -222,6 +236,21 @@ impl Screen {
 
     // ---- what waja answers ----
 
+    /// Leads to the agent that was added, unless the user has gone on to something else.
+    fn opens_new_agent(&mut self, tx: &mut Tx) {
+        let skills = &mut self.studio.market.skills;
+        let Some(id) = skills.opens.take() else { return };
+        let by_keys = skills.by_keys;
+        if !self.sees_packages() {
+            return;
+        }
+        if self.shell.agent(&id).is_some() {
+            self.open_agent(&id, by_keys, tx);
+        } else {
+            self.studio.market.skills.opens = Some(id);
+        }
+    }
+
     pub(super) fn before_skills(&self) -> Before {
         let check = self.shell.check();
         Before {
@@ -234,7 +263,7 @@ impl Screen {
     pub(super) fn skills_go_on(&mut self, before: &Before, tx: &mut Tx) {
         let lang = self.shell.settings().language;
         let now = self.before_skills();
-        if now != *before && self.sees_skills() {
+        if now != *before && self.sees_packages() {
             let check = self.shell.check();
             let why = check.and_then(|check| match (&check.found, &check.refusal) {
                 (_, Some(why)) | (Some(Err(why)), None) => Some(why.as_str()),
@@ -247,7 +276,7 @@ impl Screen {
                 }
             }
         }
-        if let Some(item) = self.shell.take_added() {
+        if let Some(Added { item, wants }) = self.shell.take_added() {
             let skills = &mut self.studio.market.skills;
             skills.file = None;
             skills.agents.clear();
@@ -256,10 +285,25 @@ impl Screen {
             }
             let name = parts::honest(title_of(lang, &item));
             tx.announce(lang.is_added(&name), LiveRegion::Polite);
-            if self.studio.market.skills.by_keys && self.sees_skills() {
-                tx.focus_when_shown(SEARCH, true);
+            match (item.kind, wants) {
+                (Kind::Agent, Some(apps)) => {
+                    skills.opens = Some(item.name.clone());
+                    if !apps.is_empty() {
+                        self.studio.about.wants.insert(item.name, apps);
+                    }
+                    self.act(Action::LoadApps, tx);
+                }
+                (kind, _) => {
+                    if kind == Kind::Skill && self.sees_packages() {
+                        self.studio.market.tab = Tab::Skills; // where it is seen now
+                    }
+                    if self.studio.market.skills.by_keys && self.sees_packages() {
+                        tx.focus_when_shown(SEARCH, true);
+                    }
+                }
             }
         }
+        self.opens_new_agent(tx);
         self.skill_form_goes_on(tx);
     }
 }
@@ -271,19 +315,6 @@ pub(super) fn page(s: &Screen, on: &Ground, wide: f32) -> El {
     let lang = on.lang;
     let columns = if wide >= TWO { 2 } else { 1 };
     let each = if columns == 2 { (wide - APART) / 2. } else { wide };
-    let skills = &s.studio.market.skills;
-    let link = is_link(&skills.search.text);
-    let word = if link {
-        String::new()
-    } else {
-        skills.search.text.trim().to_lowercase()
-    };
-    let finds = |texts: [&str; 3]| texts.iter().any(|text| text.to_lowercase().contains(&word));
-    let comes = |source: Option<&Source>| match (skills.from, source) {
-        (From::All, _) | (From::Waja, Some(Source::Waja { .. })) => true,
-        (From::Others, Some(source)) => !matches!(source, Source::Waja { .. }),
-        _ => false,
-    };
     let part = |name: &'static str, rows: Vec<El>| {
         (!rows.is_empty()).then(|| {
             col()
@@ -295,14 +326,15 @@ pub(super) fn page(s: &Screen, on: &Ground, wide: f32) -> El {
     };
     let mine = mine(s, lang).into_iter().filter(|one| {
         let source = one.item.map(|item| &item.source);
-        comes(source) && finds([&one.title, one.says, one.name])
+        narrowed(s, source, [&one.title, one.says, one.name])
     });
     let mine = mine.map(|one| installed(s, on, &one, each)).collect();
     let told = s.shell.library();
     let new = |group: &str| -> Vec<El> {
         let new = told.unwrap_or_default().iter().filter(|item| {
-            let is_new = !item.installed && item.kind == waja_protocol::Kind::Skill && item.group == group;
-            is_new && comes(Some(&item.source)) && finds([title_of(lang, item), says_of(lang, item), &item.name])
+            let is_new = !item.installed && item.kind == Kind::Skill && item.group == group;
+            let texts = [title_of(lang, item), says_of(lang, item), &item.name];
+            is_new && narrowed(s, Some(&item.source), texts)
         });
         new.map(|item| offered(s, on, item)).collect()
     };
@@ -312,30 +344,57 @@ pub(super) fn page(s: &Screen, on: &Ground, wide: f32) -> El {
         part("พัฒนาโปรแกรม", new("code")),
     ];
     let parts: Vec<El> = parts.into_iter().flatten().collect();
-    let why = s.shell.no_library().filter(|_| told.is_none());
     let nothing = parts.is_empty() && told.is_some();
     let nothing = nothing.then(|| lines(lang.text("ไม่พบทักษะที่ตรงกัน"), on.mute).role("status"));
-    let waits = (told.is_none() && why.is_none()).then(|| places(on, columns, "กำลังโหลดทักษะ"));
-    let write = parts::button(on, Kind::First, lang.text("เขียนทักษะ"))
+    let waits = told.is_none() && s.shell.no_library().is_none();
+    let waits = waits.then(|| places(on, columns, "กำลังโหลดทักษะ"));
+    let write = parts::button(on, parts::Kind::First, lang.text("เขียนทักษะ"))
         .small()
         .icon(&icons::NEW)
         .on_press(|s: &mut Screen, tx: &mut Tx| s.begins_skill(tx))
         .build()
         .key(WRITE);
+    let texts = ["คำแนะนำที่สอนเอเจนต์ให้ทำงานแบบหนึ่ง", "ค้นหาทักษะ หรือวางลิงก์ GitHub"];
+    above(s, on, texts, write, wide, nothing.or(waits), parts)
+}
+
+/// Whether a package is among those that the user looks for. `source` is `None` for what they wrote themself.
+pub(super) fn narrowed(s: &Screen, source: Option<&Source>, texts: [&str; 3]) -> bool {
+    let skills = &s.studio.market.skills;
+    let word = skills.search.text.trim().to_lowercase();
+    let finds = is_link(&word) || texts.iter().any(|text| text.to_lowercase().contains(&word));
+    finds
+        && match skills.from {
+            From::All => true,
+            From::Waja => source.is_some_and(is_ours),
+            From::Others => source.is_some_and(|source| !is_ours(source)),
+        }
+}
+
+/// A list of packages below what is said of it, the field and how the check goes. `button` makes one of the user, and
+/// `instead` stands where the list has nothing.
+pub(super) fn above(
+    s: &Screen,
+    on: &Ground,
+    [says, hint]: [&'static str; 2],
+    button: El,
+    wide: f32,
+    instead: Option<El>,
+    parts: Vec<El>,
+) -> El {
     let (above_field, beside_field) = if wide >= BESIDE {
-        (None, Some(write))
+        (None, Some(button))
     } else {
-        (Some(write), None)
+        (Some(button), None)
     };
-    let says = lang.text("คำแนะนำที่สอนเอเจนต์ให้ทำงานแบบหนึ่ง");
+    let why = s.shell.no_library().filter(|_| s.shell.library().is_none());
     let above = [
-        Some(head(s, on, says, above_field, wide)),
-        Some(search(s, on, beside_field, link)),
+        Some(head(s, on, on.lang.text(says), above_field, wide)),
+        Some(search(s, on, on.lang.text(hint), beside_field)),
         strip(s, on),
         s.shell.has_no_news().then(|| no_news(on)),
         why.map(|why| failed(on, "library-why", parts::honest(why), || Action::LoadLibrary)),
-        nothing,
-        waits,
+        instead,
     ];
     let parts = parts.into_iter().enumerate().map(|(n, part)| {
         let line = (n > 0).then(|| {
@@ -357,11 +416,11 @@ pub(super) fn page(s: &Screen, on: &Ground, wide: f32) -> El {
         .children(parts)
 }
 
-/// The field for a word or a link, and what narrows the list. `write` stands beside them if there is room.
-fn search(s: &Screen, on: &Ground, write: Option<El>, link: bool) -> El {
+/// The field for a word or a link, and what narrows the list. `button` stands beside them if there is room.
+fn search(s: &Screen, on: &Ground, hint: &str, button: Option<El>) -> El {
     let lang = on.lang;
     let skills = &s.studio.market.skills;
-    let hint = lang.text("ค้นหาทักษะ หรือวางลิงก์ GitHub");
+    let link = is_link(&skills.search.text);
     let input = TextInput::new(&skills.search)
         .label(hint)
         .placeholder(hint)
@@ -381,9 +440,9 @@ fn search(s: &Screen, on: &Ground, write: Option<El>, link: bool) -> El {
             s.studio.market.skills.from = from;
         },
     );
-    let line = if let Some(write) = write {
+    let line = if let Some(button) = button {
         let line = row().w_full().gap(8.).items_center();
-        line.child(field.grow(1.).w(0.)).child(from).child(write)
+        line.child(field.grow(1.).w(0.)).child(from).child(button)
     } else {
         col().w_full().gap(8.).child(field.w_full()).child(row().child(from))
     };
@@ -432,7 +491,7 @@ fn strip(s: &Screen, on: &Ground) -> Option<El> {
     };
     let about = called(s, lang, check);
     let away = |word: &'static str| {
-        parts::button(on, Kind::Plain, lang.text(word))
+        parts::button(on, parts::Kind::Plain, lang.text(word))
             .low()
             .on_press(|s: &mut Screen, tx: &mut Tx| s.gives_up_check(tx))
             .build()
@@ -445,7 +504,7 @@ fn strip(s: &Screen, on: &Ground) -> Option<El> {
             row().child(away(words::CANCEL)),
         ),
         Some(why) => {
-            let again = parts::button(on, Kind::Plain, lang.text(words::AGAIN))
+            let again = parts::button(on, parts::Kind::Plain, lang.text(words::AGAIN))
                 .low()
                 .on_press(|s: &mut Screen, tx: &mut Tx| s.checks_again(tx))
                 .build();
@@ -494,7 +553,7 @@ fn no_news(on: &Ground) -> El {
 
 /// What was not told, and the way to ask again.
 fn failed(on: &Ground, key: &'static str, says: String, again: fn() -> Action) -> El {
-    let again = parts::button(on, Kind::Plain, on.lang.text(words::AGAIN))
+    let again = parts::button(on, parts::Kind::Plain, on.lang.text(words::AGAIN))
         .low()
         .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(again(), tx))
         .build();
@@ -534,7 +593,7 @@ fn mine<'a>(s: &'a Screen, lang: Language) -> Vec<Mine<'a>> {
     let mut mine: Vec<Mine> = all.iter().map(one).collect();
     // one that no agent can be given now, as when its file is broken
     let left = s.shell.library().unwrap_or_default().iter().filter(|item| {
-        let is_mine = item.installed && item.kind == waja_protocol::Kind::Skill;
+        let is_mine = item.installed && item.kind == Kind::Skill;
         is_mine && !s.shell.asks_skills() && !all.iter().any(|skill| skill.yours && skill.name == item.name)
     });
     mine.extend(left.map(|item| Mine {
@@ -572,7 +631,7 @@ fn installed(s: &Screen, on: &Ground, one: &Mine, wide: f32) -> El {
             .join(" · "),
     };
     let edited = one.item.is_some_and(|item| item.edited);
-    let ours = one.item.is_some_and(|item| matches!(item.source, Source::Waja { .. }));
+    let ours = one.item.is_some_and(|item| is_ours(&item.source));
     let mut heard = vec![says, used.clone()];
     heard.extend(ours.then(|| lang.text("มากับ Waja").into()));
     heard.extend(edited.then(|| lang.text("แก้แล้ว").into()));
@@ -584,18 +643,7 @@ fn installed(s: &Screen, on: &Ground, one: &Mine, wide: f32) -> El {
             .child(small(used, on.mute))
             .a11y_hidden()
     });
-    let update = newer.zip(one.item).map(|(_, item)| {
-        let id = item.id.clone();
-        let word = lang.text("อัปเดต");
-        let busy = s.shell.check().is_some_and(|check| check.found.is_none());
-        parts::button(on, Kind::Plain, word)
-            .low()
-            .icon(&icons::AGAIN)
-            .off(busy)
-            .on_press(move |s: &mut Screen, tx: &mut Tx| s.checks(Wanted::Update(id.clone()), tx))
-            .build()
-            .label(format!("{word} · {}", one.title))
-    });
+    let update = newer.zip(one.item).map(|(_, item)| updates(s, on, item, &one.title));
     let name = one.name.to_owned();
     let row = Entry {
         key: format!("open-skill-{name}"),
@@ -618,30 +666,57 @@ fn installed(s: &Screen, on: &Ground, one: &Mine, wide: f32) -> El {
 fn offered(s: &Screen, on: &Ground, item: &LibraryItem) -> El {
     let lang = on.lang;
     let name = parts::honest(title_of(lang, item));
-    let source = format!("waja:{}", item.id);
-    let busy = s.shell.check().is_some_and(|check| check.found.is_none());
-    let (one, other) = (source.clone(), source);
-    let word = lang.add();
-    let add = parts::button(on, Kind::Plain, word)
-        .low()
-        .icon(&icons::NEW)
-        .off(busy)
-        .on_press(move |s: &mut Screen, tx: &mut Tx| s.checks(Wanted::Source(one.clone()), tx))
-        .build()
-        .label(format!("{word} · {name}"));
     let says = parts::honest(says_of(lang, item));
     let row = Entry {
         key: format!("look-at-{}", item.id),
         heard: format!("{says} · {}", lang.text("มากับ Waja")),
-        name,
         lead: tile(&item.name, TILE),
         ours: true,
         tag: None,
         below: (says, on.mute),
         after: None,
-        button: Some(add),
+        button: Some(offers(s, on, item, &name)),
+        name,
     };
-    entry(on, row, move |s, tx| s.checks(Wanted::Source(other.clone()), tx))
+    let source = source_of(item);
+    entry(on, row, move |s, tx| s.checks(source.clone(), tx))
+}
+
+/// How a package of Waja is asked for.
+pub(super) fn source_of(item: &LibraryItem) -> Wanted {
+    Wanted::Source(format!("waja:{}", item.id))
+}
+
+/// The button that shows a package before it is added.
+pub(super) fn offers(s: &Screen, on: &Ground, item: &LibraryItem, name: &str) -> El {
+    let source = source_of(item);
+    let word = on.lang.add();
+    let busy = s.shell.check().is_some_and(|check| check.found.is_none());
+    parts::button(on, parts::Kind::Plain, word)
+        .low()
+        .icon(&icons::NEW)
+        .off(busy)
+        .on_press(move |s: &mut Screen, tx: &mut Tx| s.checks(source.clone(), tx))
+        .build()
+        .label(format!("{word} · {name}"))
+}
+
+/// The button that shows what a newer one changes.
+pub(super) fn updates(s: &Screen, on: &Ground, item: &LibraryItem, name: &str) -> El {
+    let id = item.id.clone();
+    let busy = s.shell.check().is_some_and(|check| check.found.is_none());
+    let button = |word: &'static str| {
+        parts::button(on, parts::Kind::Plain, on.lang.text(word))
+            .low()
+            .off(busy)
+            .on_press(move |s: &mut Screen, tx: &mut Tx| s.checks(Wanted::Update(id.clone()), tx))
+    };
+    let (word, button) = if item.edited && item.kind == Kind::Agent {
+        ("ดูสิ่งที่เปลี่ยน", button("ดูสิ่งที่เปลี่ยน"))
+    } else {
+        ("อัปเดต", button("อัปเดต").icon(&icons::AGAIN))
+    };
+    button.build().label(format!("{} · {name}", on.lang.text(word)))
 }
 
 /// The pictures of the skills of Waja, and the colours of all.

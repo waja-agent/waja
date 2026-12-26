@@ -1,7 +1,7 @@
 //! What a package holds, shown before it is added: every file of it can be read, and nothing in it is drawn as
 //! anything but text.
 use super::{
-    skills::{care, has_skill, seen_agents, tile, title_of},
+    skills::{care, has_skill, says_of, seen_agents, tile, title_of},
     tag, title,
 };
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
     shell::{Action, Check, Wanted},
     swarm::Status,
     views::{
-        agents,
+        agents, art,
         dashboard::accent,
         panel::viewer::whole,
         parts::{self, Kind, icons, lines, small, strong},
@@ -23,7 +23,7 @@ use crate::{
 use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, memo, row, text};
 use rune_kit::{Dialog, ScrollBar, diff::FileDiff};
 use std::sync::Arc;
-use waja_protocol::{Add, Checked, FoundFile, How, Source};
+use waja_protocol::{Add, Checked, Files, FoundFile, How, LibraryItem, Source};
 
 const DIALOG: &str = "package";
 /// The buttons that add it. No press counts that was meant for something else.
@@ -59,7 +59,7 @@ impl File {
 }
 
 /// Why something was not done with a package, by how `waja` begins it. What it says behind that is told too.
-const REASONS: [(&str, &str); 26] = [
+const REASONS: [(&str, &str); 25] = [
     ("The package has more than 200 files", "มีไฟล์มากกว่า 200 ไฟล์"),
     ("The package is larger than 5 MB", "ใหญ่เกิน 5 MB"),
     ("The package has a link, which could lead out of it", "มีไฟล์ที่ชี้ไปที่อื่น"),
@@ -121,7 +121,6 @@ const REASONS: [(&str, &str); 26] = [
         "You have changed this package. Say whether your changes stay",
         "คุณแก้แพ็กเกจนี้ไว้ เลือกก่อนว่าจะเก็บของใคร",
     ),
-    ("An agent cannot be added yet", "ยังเพิ่มเอเจนต์จากแพ็กเกจไม่ได้"),
 ];
 
 /// Those after which it has to be looked at again.
@@ -179,7 +178,7 @@ fn size(bytes: u64) -> String {
 impl Screen {
     /// What was found, while it is shown.
     fn package(&self) -> Option<(&Check, &Checked)> {
-        let check = self.shell.check().filter(|_| self.sees_skills())?;
+        let check = self.shell.check().filter(|_| self.sees_packages())?;
         Some((check, check.found.as_ref()?.as_ref().ok()?))
     }
 
@@ -212,10 +211,13 @@ impl Screen {
         let Some((_, found)) = self.package() else { return };
         let new = found.replaces.is_none();
         let agents = self.studio.market.skills.agents.iter().filter(|_| new);
+        // of an agent what was shown, also when the user has not touched it
+        let files = found.settings.as_ref().filter(|_| new);
+        let files = files.map(|settings| self.studio.market.skills.files.unwrap_or(settings.files));
         let add = Add {
             hash: found.hash.clone(),
             agents: agents.cloned().collect(),
-            files: None,
+            files,
             keep,
         };
         self.act(Action::AddPackage(add), tx);
@@ -238,7 +240,8 @@ pub(in crate::views) fn dialog(s: &Screen, on: &Ground, (w, h): (f32, f32), over
         Some(file) => (read(on, file, (h - 220.).clamp(160., 460.), side), None),
         None => {
             let left = col().gap(16.).children(files(on, found)).child(looked_at(on, found));
-            let right: Vec<El> = needs(s, on, found).into_iter().chain(who(s, on, found)).collect();
+            let right = [needs(s, on, found), rights(s, on, found), who(s, on, found)];
+            let right: Vec<El> = right.into_iter().flatten().collect();
             let beside = width >= TWO && !right.is_empty();
             let columns = if beside {
                 row()
@@ -256,7 +259,7 @@ pub(in crate::views) fn dialog(s: &Screen, on: &Ground, (w, h): (f32, f32), over
                 .pt(if width < TWO { 16. } else { 22. })
                 .pb(20.)
                 .gap(18.)
-                .child(head(on, found, &name))
+                .child(head(s, on, found, &name))
                 .children(edited(on, found))
                 .child(columns);
             (body, Some(foot(s, on, check, found, width)))
@@ -286,12 +289,17 @@ pub(in crate::views) fn dialog(s: &Screen, on: &Ground, (w, h): (f32, f32), over
     dialog.build(&on.kit, over);
 }
 
-/// What the package is called. Waja's own have a name in the language of the user.
-fn called(s: &Screen, lang: Language, found: &Checked) -> String {
-    let ours = match &found.source {
-        Source::Waja { id } => s.shell.library().unwrap_or_default().iter().find(|item| item.id == *id),
-        _ => None,
+/// A package of Waja in the list, which has its words in the language of the user.
+fn listed_as<'a>(s: &'a Screen, found: &Checked) -> Option<&'a LibraryItem> {
+    let Source::Waja { id } = &found.source else {
+        return None;
     };
+    s.shell.library()?.iter().find(|item| item.id == *id)
+}
+
+/// What the package is called.
+fn called(s: &Screen, lang: Language, found: &Checked) -> String {
+    let ours = listed_as(s, found);
     parts::honest(ours.map_or(&found.title, |item| title_of(lang, item)))
 }
 
@@ -307,17 +315,24 @@ fn place(lang: Language, found: &Checked) -> String {
         }
         Source::Folder { path } => parts.push(path.clone()),
     }
-    if !found.version.is_empty() {
+    let commit = match &found.source {
+        Source::Git { commit, .. } => Some(commit.chars().take(7).collect::<String>()),
+        _ => None,
+    };
+    // one that tells no version is called by its commit
+    if !found.version.is_empty() && commit.as_ref() != Some(&found.version) {
         parts.push(lang.version_of(&found.version));
     }
-    if let Source::Git { commit, .. } = &found.source {
-        parts.push(commit.chars().take(7).collect());
-    }
+    parts.extend(commit);
     parts::honest(&parts.join(" · "))
 }
 
-fn head(on: &Ground, found: &Checked, name: &str) -> El {
+fn head(s: &Screen, on: &Ground, found: &Checked, name: &str) -> El {
     let lang = on.lang;
+    let picture = match &found.settings {
+        Some(settings) => art::agent(s, &found.name, &settings.look, 48.),
+        None => tile(&found.name, 48.),
+    };
     let ours = matches!(found.source, Source::Waja { .. });
     let mark = if ours {
         tag(on, lang.text("มากับ Waja"), on.mute)
@@ -339,12 +354,14 @@ fn head(on: &Ground, found: &Checked, name: &str) -> El {
         )
         .child(mark);
     let place = place(lang, found);
-    let says = parts::honest(&found.says);
+    // the words of a skill are those that the model reads
+    let ours = listed_as(s, found).filter(|_| found.kind == waja_protocol::Kind::Agent);
+    let says = parts::honest(ours.map_or(&found.says, |item| says_of(lang, item)));
     row()
         .w_full()
         .gap(14.)
         .items_start()
-        .child(tile(&found.name, 48.))
+        .child(picture)
         .child(
             col()
                 .grow(1.)
@@ -412,11 +429,13 @@ fn one(on: &Ground, path: &str, file: Option<&FoundFile>, how: Option<How>) -> E
         How::Changed => (lang.text("แก้"), care(on)),
         How::Removed => (lang.text(words::DELETED), on.bad),
     });
-    let runs = file.is_some_and(|file| file.runs);
+    let unused = file.is_some_and(|file| file.unused);
+    let runs = file.is_some_and(|file| file.runs) && !unused;
     let tags = how
         .map(|(word, ink)| tag(on, word, ink))
         .into_iter()
-        .chain(runs.then(|| tag(on, lang.text("รันโค้ดได้"), care(on))));
+        .chain(runs.then(|| tag(on, lang.text("รันโค้ดได้"), care(on))))
+        .chain(unused.then(|| tag(on, lang.text("ไม่ได้ใช้"), on.mute)));
     let see = file.map(|file| {
         let word = lang.text("ดู");
         let path = file.path.clone();
@@ -435,7 +454,7 @@ fn one(on: &Ground, path: &str, file: Option<&FoundFile>, how: Option<How>) -> E
         .label(shown.clone())
         .w_full()
         .min_h(FILE)
-        .py(5.)
+        .py(2.)
         .gap(9.)
         .items_center()
         .child(rune::icon(icon, 15.).color(on.icon_mute()).a11y_hidden())
@@ -506,7 +525,7 @@ fn looked_at(on: &Ground, found: &Checked) -> El {
             .child(parts::icon(icon, ink))
             .child(lines(says, on.ink).grow(1.).w(0.))
     };
-    let scripts = found.files.iter().filter(|file| file.runs).count();
+    let scripts = found.files.iter().filter(|file| file.runs && !file.unused).count();
     part(on, lang.text("ตรวจแล้ว"))
         .child(line(&icons::DONE, good, lang.text("ไม่พบคีย์หรือรหัสผ่านในไฟล์").into()))
         .child(line(&icons::DONE, good, lang.text("ไม่มีไฟล์ที่ชี้ออกนอกโฟลเดอร์").into()))
@@ -594,9 +613,56 @@ fn needs(s: &Screen, on: &Ground, found: &Checked) -> Option<El> {
     (!found.apps.is_empty()).then(|| part(on, lang.text("บอกว่าต้องใช้")).children(rows))
 }
 
+/// What a new agent may do. The user says whether it changes files. An update changes nothing of this.
+fn rights(s: &Screen, on: &Ground, found: &Checked) -> Option<El> {
+    let lang = on.lang;
+    let settings = found.settings.as_ref().filter(|_| found.replaces.is_none())?;
+    let files = s.studio.market.skills.files.unwrap_or(settings.files);
+    let (name, only) = (lang.text("แก้ไฟล์และรันคำสั่งได้"), lang.text("อ่านอย่างเดียว"));
+    let edits = files == Files::Edit;
+    let turns = switch(on, name, "", edits).on_press(move |s: &mut Screen| {
+        s.studio.market.skills.files = Some(if edits { Files::Read } else { Files::Edit });
+    });
+    let choice = row()
+        .w_full()
+        .min_h(36.)
+        .gap(9.)
+        .items_center()
+        .child(
+            col()
+                .grow(1.)
+                .w(0.)
+                .child(strong(name, on.ink).wrap().a11y_hidden())
+                .children((!edits).then(|| small(only, on.mute))),
+        )
+        .child(turns);
+    let way = agents::WAYS.iter().find(|(way, _)| *way == settings.approve);
+    let skills = match settings.skills.as_deref() {
+        None => lang.text("ทุกทักษะ").to_owned(),
+        Some([]) => lang.text("ไม่มีทักษะ").to_owned(),
+        Some(some) => parts::honest(&some.join(" · ")),
+    };
+    let set = [
+        (
+            lang.text("การอนุมัติ"),
+            lang.text(way.map_or("", |(_, name)| name)).to_owned(),
+        ),
+        (lang.text("ทักษะ"), skills),
+    ];
+    let set = set.into_iter().map(|(name, says)| {
+        col()
+            .w_full()
+            .pt(6.)
+            .child(small(name, on.mute))
+            .child(lines(says, on.ink).wrap_anywhere())
+    });
+    Some(part(on, lang.text("ทำอะไรได้")).child(choice).children(set))
+}
+
 fn who(s: &Screen, on: &Ground, found: &Checked) -> Option<El> {
     let lang = on.lang;
-    if found.replaces.is_some() || found.same.is_some() {
+    let is_skill = found.kind == waja_protocol::Kind::Skill;
+    if !is_skill || found.replaces.is_some() || found.same.is_some() {
         return None; // whoever has it keeps it
     }
     let has_all = |agent: &&waja_protocol::AgentItem| agent.settings.skills.is_none();
@@ -635,6 +701,7 @@ fn who(s: &Screen, on: &Ground, found: &Checked) -> Option<El> {
 
 fn foot(s: &Screen, on: &Ground, check: &Check, found: &Checked, width: f32) -> El {
     let lang = on.lang;
+    let is_agent = found.kind == waja_protocol::Kind::Agent;
     let goes = s.shell.adds_package();
     let stale = check.refusal.as_deref().is_some_and(is_stale);
     let button = |key: &'static str, kind, word: &'static str, keep: Option<bool>| {
@@ -660,9 +727,27 @@ fn foot(s: &Screen, on: &Ground, check: &Check, found: &Checked, width: f32) -> 
             button(TAKE, Kind::First, "ใช้ของใหม่", Some(false)),
         ]
     } else if found.replaces.is_some() {
-        vec![button(ADD, Kind::First, "อัปเดตทักษะ", None)]
+        vec![button(
+            ADD,
+            Kind::First,
+            if is_agent {
+                "อัปเดตเอเจนต์"
+            } else {
+                "อัปเดตทักษะ"
+            },
+            None,
+        )]
     } else {
-        vec![button(ADD, Kind::First, "เพิ่มทักษะ", None)]
+        vec![button(
+            ADD,
+            Kind::First,
+            if is_agent {
+                "เพิ่มเอเจนต์"
+            } else {
+                "เพิ่มทักษะ"
+            },
+            None,
+        )]
     };
     let cancel = (!buttons.is_empty()).then(|| {
         parts::button(on, Kind::Plain, lang.text(words::CANCEL))
@@ -673,8 +758,11 @@ fn foot(s: &Screen, on: &Ground, check: &Check, found: &Checked, width: f32) -> 
     });
     let says = match (&found.same, &check.what) {
         (Some(_), Wanted::Update(_)) => "เป็นรุ่นล่าสุดแล้ว",
+        (Some(_), Wanted::Source(_)) if is_agent => "มีเอเจนต์นี้อยู่แล้ว",
         (Some(_), Wanted::Source(_)) => "มีทักษะนี้อยู่แล้ว",
-        (None, _) => "ทักษะไม่ให้สิทธิ์ใหม่กับเอเจนต์",
+        (None, _) if !is_agent => "ทักษะไม่ให้สิทธิ์ใหม่กับเอเจนต์",
+        (None, _) if found.replaces.is_some() => "อัปเดตไม่เปลี่ยนสิทธิ์และแอปที่ตั้งไว้",
+        (None, _) => "เพิ่มแล้วยังไม่ได้แอปใด เปิดให้ในหน้าของเอเจนต์",
     };
     let icon = if found.same.is_some() {
         &icons::DONE

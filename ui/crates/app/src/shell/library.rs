@@ -31,6 +31,14 @@ pub struct Check {
     pub refusal: Option<String>,
 }
 
+/// A package that was added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub item: LibraryItem,
+    /// The apps that a new agent asks for. `None` for a skill, and for what took the place of an older one.
+    pub wants: Option<Vec<String>>,
+}
+
 /// What `waja` has told of the packages, and what goes on with them.
 #[derive(Debug, Default)]
 pub(super) struct Library {
@@ -44,7 +52,7 @@ pub(super) struct Library {
     silent: bool,
     check: Option<Check>,
     /// What was added last, until somebody has told of it.
-    added: Option<LibraryItem>,
+    added: Option<Added>,
     /// The skill that was loaded last, and all that is known of it.
     loaded: String,
     skill: Option<SkillDetail>,
@@ -89,7 +97,7 @@ impl Shell {
     }
 
     /// What was added last, for who tells of it. It is told once.
-    pub fn take_added(&mut self) -> Option<LibraryItem> {
+    pub fn take_added(&mut self) -> Option<Added> {
         self.library.added.take()
     }
 
@@ -234,10 +242,12 @@ impl Shell {
     pub(super) fn package_added(&mut self, result: Result<String, String>, way: &mut Way) {
         match result.and_then(|text| packages(&text)) {
             Ok(items) => {
-                self.library.check = None;
+                let found = self.library.check.take().and_then(|check| check.found?.ok());
+                let is_new = |found: &Checked| found.kind == Kind::Agent && found.replaces.is_none();
                 if let Some(item) = items.into_iter().next() {
                     self.library.news.retain(|news| news.id != item.id);
-                    self.library.added = Some(item);
+                    let wants = found.filter(is_new).map(|found| found.apps);
+                    self.library.added = Some(Added { item, wants });
                 }
                 self.load_library(way);
                 self.ask(Question::Agents, way);

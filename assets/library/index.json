@@ -564,6 +564,47 @@
       ]
     }
   ],
+  "agents": [
+    {
+      "id": "meeting-helper",
+      "title": {
+        "th": "ผู้ช่วยประชุม",
+        "en": "Meeting helper"
+      },
+      "says": {
+        "th": "เปลี่ยนบันทึกประชุมเป็นรายการงาน พร้อมชื่อคนรับและกำหนดส่ง",
+        "en": "Turn meeting notes into tasks with owners and dates"
+      },
+      "group": "suggested",
+      "version": "1"
+    },
+    {
+      "id": "tester",
+      "title": {
+        "th": "คนทดสอบ",
+        "en": "Tester"
+      },
+      "says": {
+        "th": "ลองใช้งานตามขั้นตอนจริง แล้วรายงานจุดที่พัง พร้อมวิธีทำซ้ำ",
+        "en": "Try the real steps, then report what breaks and how to repeat it"
+      },
+      "group": "suggested",
+      "version": "1"
+    },
+    {
+      "id": "translator",
+      "title": {
+        "th": "นักแปล",
+        "en": "Translator"
+      },
+      "says": {
+        "th": "แปลไทยและอังกฤษโดยรักษาความหมายเดิม",
+        "en": "Translate Thai and English and keep the meaning"
+      },
+      "group": "documents",
+      "version": "1"
+    }
+  ],
   "skills": [
     {
       "id": "meeting-tasks",

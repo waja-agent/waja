@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use waja_core::config::Settings;
 use waja_core::{App, assets, paths};
-use waja_protocol::{AgentSave, AgentSettings};
+use waja_protocol::{AgentSave, AgentSettings, Files, ModelChoice};
 use waja_util::fs::{create_private_dir, write_atomic};
 use waja_util::hash::sha256_hex;
 use waja_util::id::{random_hex, random_id};
 use waja_util::{Error, Result};
+
+use crate::library::{self, check::Found};
 
 /// The agents that come with Waja. Teams saved before there were agents name a role by its place
 /// in this order.
@@ -22,6 +24,12 @@ pub const BUILTIN: [&str; 6] = ["analyst", "lead", "reviewer", "developer", "res
 
 const SETTINGS: &str = "agent.json";
 const INSTRUCTIONS: &str = "AGENT.md";
+/// The two files of an agent.
+pub(crate) const BOTH: [&str; 2] = [SETTINGS, INSTRUCTIONS];
+/// What it remembers, beside them.
+pub(crate) const MEMORY: &str = "memory.json";
+/// The longest name, in characters.
+const NAME: usize = 40;
 const SETTINGS_KB: usize = 64;
 const INSTRUCTIONS_KB: usize = 32;
 
@@ -124,7 +132,7 @@ fn there(path: &Path) -> Result<Option<Metadata>> {
 }
 
 /// A file of the user; a symlink could lead anywhere.
-pub(super) fn own(path: &Path) -> Result<Option<Vec<u8>>> {
+pub(crate) fn own(path: &Path) -> Result<Option<Vec<u8>>> {
     let Some(found) = there(path)? else { return Ok(None) };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     if found.is_symlink() {
@@ -358,7 +366,7 @@ pub(super) fn memory_file(app: &App, id: &str) -> Result<PathBuf> {
         Some(found) if found.is_symlink() => Err(broken("the folder is a symlink")),
         Some(found) if !found.is_dir() => Err(broken("the folder is not a folder")),
         None if !builtin(id) => Err(unknown(id)),
-        _ => Ok(folder.join("memory.json")),
+        _ => Ok(folder.join(MEMORY)),
     }
 }
 
@@ -410,12 +418,45 @@ fn free(app: &App, id: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// The settings as their file has them.
+pub(crate) fn written(settings: &AgentSettings) -> Result<String> {
+    let text = serde_json::to_string_pretty(&settings.value())?;
+    size(SETTINGS, text.as_bytes(), SETTINGS_KB)?;
+    Ok(text)
+}
+
+/// The id and the settings of a new agent that somebody else made. It gets no app and no model, whatever its package
+/// asks for, and `files` is what the user has chosen. A name that another agent has gets a number.
+pub(crate) fn from_package(app: &App, found: &Found, files: Files) -> Result<(String, AgentSettings)> {
+    let settings = found.settings.clone();
+    let settings = settings.ok_or_else(|| broken(format!("{SETTINGS} is missing")))?;
+    check_root(app)?;
+    let agents = all(app);
+    let agents = agents.iter().filter_map(|(_, agent)| agent.as_ref().ok());
+    let names = agents.map(|agent| agent.settings.name.to_lowercase());
+    let taken: BTreeSet<String> = names.chain(["waja".into()]).collect();
+    let numbered = |n: usize| {
+        let end = format!(" {n}");
+        let begin: String = settings.name.chars().take(NAME - end.len()).collect();
+        format!("{}{end}", begin.trim_end())
+    };
+    let mut names = std::iter::once(settings.name.clone()).chain((2..).map(numbered));
+    let name = names.find(|name| !taken.contains(&name.to_lowercase()));
+    let settings = AgentSettings {
+        name: name.unwrap_or_default(),
+        files,
+        apps: Default::default(),
+        model: ModelChoice::default(),
+        ..settings.clone()
+    };
+    Ok((fresh(app)?, settings))
+}
+
 /// Writes a form: a new agent without `id`, else a change of the one that was read as `save.hash`.
 pub fn save(app: &App, id: Option<&str>, save: &AgentSave) -> Result<Agent> {
     // the fields are public: a value made by hand may be past the limits
     let settings = AgentSettings::checked(&save.settings.value()).map_err(|wrong| broken(wrong.to_string()))?;
-    let text = serde_json::to_string_pretty(&settings.value())?;
-    size(SETTINGS, text.as_bytes(), SETTINGS_KB)?;
+    let text = written(&settings)?;
     if save.instructions.len() > INSTRUCTIONS_KB * 1024 {
         return Err(broken(format!("instructions: is larger than {INSTRUCTIONS_KB} KB")));
     }
@@ -498,13 +539,15 @@ pub fn remove(app: &App, id: &str) -> Result<()> {
     removable(app, id)?;
     let folder = folder(app, id)?;
     let found = fs::symlink_metadata(&folder)?;
-    // moved aside first, so that a delete that stops half way leaves no half of an agent
-    let gone = root(app).join(format!(".gone-{}", random_hex(8)));
-    fs::rename(&folder, &gone)?;
-    if found.is_dir() {
-        fs::remove_dir_all(gone)?;
-    } else {
-        fs::remove_file(gone)?;
+    if !found.is_dir() || !library::remove_agent(app, id)? {
+        // moved aside first, so that a delete that stops half way leaves no half of an agent
+        let gone = root(app).join(format!(".gone-{}", random_hex(8)));
+        fs::rename(&folder, &gone)?;
+        if found.is_dir() {
+            fs::remove_dir_all(gone)?;
+        } else {
+            fs::remove_file(gone)?;
+        }
     }
     // the agent is gone by now: a list that cannot be changed keeps an id that no agent gets again
     if let Ok(mut ids) = hidden(app)

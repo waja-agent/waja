@@ -134,7 +134,7 @@ impl Screen {
         }
         if view == View::Market {
             self.act(Action::LoadApps, tx);
-            if self.studio.market.tab == market::Tab::Skills {
+            if self.studio.market.tab != market::Tab::Apps {
                 self.act(Action::LoadLibrary, tx);
             }
         }

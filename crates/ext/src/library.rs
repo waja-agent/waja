@@ -8,7 +8,7 @@ mod store;
 
 pub use list::{again, listed, news};
 pub use store::{Move, Record, add, edited, records, remove, settle};
-pub(crate) use store::{free_skill, keep_beside, unchanged};
+pub(crate) use store::{free_skill, keep_beside, remove_agent, unchanged};
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -19,14 +19,14 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use waja_core::{App, paths};
-use waja_protocol::{Checked, FoundFile, Source};
+use waja_protocol::{Checked, FoundFile, Kind, Source};
 use waja_util::fs::{create_private_dir, write_atomic};
 use waja_util::id::random_hex;
 use waja_util::remote::{Mode, Remote};
 use waja_util::{Error, Result};
 
 use crate::tools::store::private;
-use check::{BYTES, FILES, File, Found, Refused, check, is_script, left_out};
+use check::{BYTES, FILES, File, Found, Refused, check, is_script, left_out, used};
 use source::{Asked, asked, split};
 
 /// How long a package is held that nobody adds.
@@ -246,9 +246,10 @@ impl Held {
         if check::hash(&walk(&folder, true)?) != found.hash {
             return Err(Refused::Broken("this disk does not keep it as it is".into()).into());
         }
-        let commit = match &source {
+        let version = match &source {
             Source::Git { commit, .. } => &commit[..7],
-            _ => "",
+            Source::Waja { id } => list::version(id),
+            Source::Folder { .. } => "",
         };
         let name = called(&found, &source);
         let against = store::against(app, found.kind, &name, &source, files)?;
@@ -257,7 +258,7 @@ impl Held {
         } else {
             found.title
         };
-        let mut shown: Vec<FoundFile> = files.iter().map(shown).collect();
+        let mut shown: Vec<FoundFile> = files.iter().map(|file| shown(found.kind, file)).collect();
         shown.sort_by(|a, b| a.path.cmp(&b.path));
         let checked = Checked {
             number: self.number.clone(),
@@ -266,7 +267,7 @@ impl Held {
             name,
             title,
             says: found.says,
-            version: found.version.unwrap_or_else(|| commit.into()),
+            version: found.version.unwrap_or_else(|| version.into()),
             source,
             files: shown,
             apps: found.apps,
@@ -301,7 +302,7 @@ fn place_name(source: &Source) -> String {
     path.rsplit('/').next().unwrap_or_default().into()
 }
 
-fn shown(file: &File) -> FoundFile {
+fn shown(kind: Kind, file: &File) -> FoundFile {
     let text = std::str::from_utf8(&file.bytes).ok();
     let text = text.filter(|text| text.len() <= SHOWN && !text.contains('\0'));
     FoundFile {
@@ -309,6 +310,7 @@ fn shown(file: &File) -> FoundFile {
         size: file.bytes.len() as u64,
         runs: is_script(file),
         text: text.map(str::to_owned),
+        unused: !used(kind, &file.path),
     }
 }
 

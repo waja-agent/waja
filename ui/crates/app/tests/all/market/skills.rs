@@ -49,6 +49,7 @@ fn tasks() -> LibraryItem {
         edited: false,
         newer: None,
         failed: None,
+        agent: None,
     }
 }
 
@@ -94,6 +95,7 @@ fn file(path: &str, text: Option<&str>) -> FoundFile {
         size: text.map_or(120_000, str::len) as u64,
         runs: path.ends_with(".py"),
         text: text.map(Into::into),
+        unused: false,
     }
 }
 

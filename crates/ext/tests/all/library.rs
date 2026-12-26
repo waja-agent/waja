@@ -21,6 +21,8 @@ use waja_util::{Result, TempDir};
 
 use crate::support::{T, again, start};
 
+mod agents;
+
 const SKILL: &str = "---\nname: PDF Tools\ndescription: Read a PDF.\n---\nOpen the file.\n";
 
 fn home() -> T {
@@ -1115,7 +1117,8 @@ fn a_run_settles_what_was_left() {
 #[test]
 fn every_skill_of_waja_passes_its_own_check() {
     let t = home();
-    let listed = library::listed(&t.app).unwrap();
+    let mut listed = library::listed(&t.app).unwrap();
+    listed.retain(|item| item.kind == Kind::Skill);
     let ids: Vec<_> = listed.iter().map(|item| item.id.as_str()).collect();
     let skills = [
         "skill/meeting-tasks",
@@ -1164,7 +1167,8 @@ fn every_skill_of_waja_passes_its_own_check() {
             .any(|id| path == format!("{}/SKILL.md", id.replacen('/', "s/", 1)))
     };
     let lies = waja_core::assets::LIBRARY.iter().map(|(path, _)| *path);
-    assert!(lies.filter(|path| *path != "index.json").all(named));
+    let lies = lies.filter(|path| *path != "index.json" && !path.starts_with("agents/"));
+    assert!({ lies }.all(named));
 }
 
 #[test]
@@ -1180,7 +1184,7 @@ fn the_library_is_listed_without_the_net() {
     fs::write(skill(&t, "pdf-tools/SKILL.md"), "---\nname: Mine\n---\n").unwrap();
 
     let listed = library::listed(&t.app).unwrap();
-    assert_eq!(listed.len(), 8);
+    assert_eq!(listed.len(), 11);
     let one = |id: &str| listed.iter().find(|item| item.id == id).unwrap();
     let tests = one("skill/write-tests");
     assert!(tests.installed && !tests.edited && tests.newer.is_none());

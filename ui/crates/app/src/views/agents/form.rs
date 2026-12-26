@@ -883,7 +883,7 @@ impl Screen {
 }
 
 /// The ways to approve that an agent can have, the freest first.
-pub(super) const WAYS: [(Option<PermissionMode>, &str); 4] = [
+pub(in crate::views) const WAYS: [(Option<PermissionMode>, &str); 4] = [
     (None, "ตามแชท"),
     (Some(PermissionMode::AcceptEdits), "แก้ไฟล์ได้ ถามเรื่องอื่น"),
     (Some(PermissionMode::Manual), "ถามก่อนแก้"),

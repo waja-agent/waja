@@ -380,6 +380,48 @@ impl Language {
             "ค้นหาทักษะ หรือวางลิงก์ GitHub" => {
                 "Search skills or paste a GitHub link"
             }
+            "เอเจนต์สำเร็จรูป พร้อมคำสั่งและทักษะของตัวเอง" => {
+                "Ready-made agents with their own instructions and skills"
+            }
+            "ค้นหาเอเจนต์ หรือวางลิงก์ GitHub" => {
+                "Search agents or paste a GitHub link"
+            }
+            "มีรุ่นใหม่" => "Newer versions",
+            "งานเอกสาร" => "Documents",
+            "เพิ่มไว้แล้ว" => "Added",
+            "สร้างเอง" => "Make your own",
+            "ไม่พบเอเจนต์ที่ตรงกัน" => "No matching agent",
+            "ดูสิ่งที่เปลี่ยน" => "See what changes",
+            "ไม่ได้ใช้" => "Not used",
+            "ทำอะไรได้" => "What it may do",
+            "เพิ่มเอเจนต์" => "Add agent",
+            "อัปเดตเอเจนต์" => "Update agent",
+            "มีเอเจนต์นี้อยู่แล้ว" => "You have this agent already",
+            "เพิ่มแล้วยังไม่ได้แอปใด เปิดให้ในหน้าของเอเจนต์" => {
+                "It gets no app yet. Turn them on in the agent’s page"
+            }
+            "อัปเดตไม่เปลี่ยนสิทธิ์และแอปที่ตั้งไว้" => {
+                "An update changes none of its rights and apps"
+            }
+            "เอเจนต์นี้บอกว่าต้องใช้แอป" => {
+                "This agent says it needs apps"
+            }
+            "ยังไม่ได้แอปใดจนกว่าคุณจะเปิดให้" => {
+                "It gets none of them until you turn it on"
+            }
+            "ไม่รู้จักแอปนี้" => "Waja does not know this app",
+            "ผู้ช่วยประชุม" => "Meeting helper",
+            "เปลี่ยนบันทึกประชุมเป็นรายการงาน พร้อมชื่อคนรับและกำหนดส่ง" => {
+                "Turn meeting notes into tasks with owners and dates"
+            }
+            "คนทดสอบ" => "Tester",
+            "ลองใช้งานตามขั้นตอนจริง แล้วรายงานจุดที่พัง พร้อมวิธีทำซ้ำ" => {
+                "Try the real steps, then report what breaks and how to repeat it"
+            }
+            "นักแปล" => "Translator",
+            "แปลไทยและอังกฤษโดยรักษาความหมายเดิม" => {
+                "Translate Thai and English and keep the meaning"
+            }
             "ตรวจลิงก์นี้" => "Check this link",
             "ดูว่ามีอะไรข้างในก่อน ยังไม่เพิ่มอะไร" => {
                 "See what is inside first. Nothing is added yet"
@@ -1262,6 +1304,19 @@ impl Language {
             words::has_newer(version)
         } else {
             format!("Newer version {version}")
+        }
+    }
+    /// How many skills an agent brings, and the names of the apps it needs.
+    pub fn brings(self, skills: usize, apps: &[String]) -> String {
+        let needs = match (self.english(), apps) {
+            (false, _) => words::needs_apps(apps),
+            (true, []) => "Needs no app".into(),
+            (true, _) => format!("Needs {}", words::joined(apps, " and ")),
+        };
+        if skills == 0 {
+            needs
+        } else {
+            format!("{} · {needs}", self.skills(skills))
         }
     }
     pub fn version_of(self, version: &str) -> String {

@@ -23,7 +23,7 @@ pub use agents::{
 pub use apps::{AppDetail, AppItem, AppSet, AppState, AppTool, Asks, Level, SignIn, Words};
 pub use choice::{Answer, Choice, OptionItem, Reply, Selection};
 pub use context::{Held, Piece, PieceText, Share};
-pub use library::{Add, Change, Checked, FoundFile, How, Kind, LibraryItem, SkillDetail, SkillSave, Source};
+pub use library::{Add, Change, Checked, FoundFile, How, Kind, LibraryItem, Sketch, SkillDetail, SkillSave, Source};
 pub use sample::Sample;
 pub use team::{Did, Member};
 

@@ -21,7 +21,7 @@ fn settings(name: &str) -> AgentSettings {
     AgentSettings::checked(&serde_json::json!({"v": 1, "name": name})).unwrap()
 }
 
-fn agent(id: &str) -> AgentItem {
+pub fn agent(id: &str) -> AgentItem {
     AgentItem {
         id: id.into(),
         settings: settings("Ann"),

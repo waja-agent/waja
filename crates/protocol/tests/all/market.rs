@@ -50,6 +50,17 @@ fn every_answer_of_the_market_is_read_into_its_types() {
     assert_eq!(checked[0].changes[0].how, How::Changed);
     assert_eq!(checked[1].kind, Kind::Agent);
     assert_eq!(checked[1].settings.as_ref().unwrap().files, Files::Read);
+    let unused: Vec<_> = checked[1].files.iter().map(|file| file.unused).collect();
+    assert_eq!(unused, [false, true]);
+    let sketches = answers.iter().find_map(|(_, answer)| match answer {
+        Query::Library(items) => Some(items.iter().filter_map(|item| item.agent.as_ref()).collect::<Vec<_>>()),
+        _ => None,
+    });
+    let [tester] = sketches.unwrap()[..] else {
+        panic!("one of them is told")
+    };
+    assert_eq!((tester.look.color.as_str(), tester.skills), ("sky", 2));
+    assert_eq!(tester.apps, ["playwright"]);
     assert!(
         answers
             .iter()

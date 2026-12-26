@@ -14,6 +14,7 @@ use crate::agents::{agents, six};
 use crate::drive::{Drive, OK, brief, call};
 use crate::window::{WIDE, Window, last_call};
 
+mod agents;
 mod skills;
 
 const PAGE: &str = "https://example.com/authorize?state=1";

@@ -4,8 +4,8 @@
 use waja_protocol::keeper::Ceiling;
 use waja_protocol::{
     AgentDetail, AgentItem, AgentNote, AgentSettings, Allow, AppDetail, AppItem, AppState, AppTool, Asks, Change,
-    ChatItem, Checked, FoundFile, How, KeyState, Kind, LastRound, Level, LibraryItem, Missed, Query, ScheduleItem,
-    Setup, SignIn, SkillItem, Source, decode_from, encode_query,
+    ChatItem, Checked, FoundFile, How, KeyState, Kind, LastRound, Level, LibraryItem, Look, Missed, Query,
+    ScheduleItem, Setup, SignIn, Sketch, SkillItem, Source, decode_from, encode_query,
 };
 
 use super::agents::{Form, Page as AgentPage};
@@ -716,6 +716,7 @@ fn packages() -> Vec<LibraryItem> {
         edited: name == "sheets",
         newer: (name == "pdf").then(|| "1.4.0".into()),
         failed: None,
+        agent: None,
     };
     let ours = ours.map(|(name, title, says, group)| {
         let id = format!("skill/{name}");
@@ -725,6 +726,106 @@ fn packages() -> Vec<LibraryItem> {
     ours.into_iter().chain(theirs).collect()
 }
 
+/// Those of the agents.
+fn whole_agents() -> Vec<LibraryItem> {
+    let one = |id: &str, title: &str, says: &str, group: &str, look: [&str; 2], skills, apps: &[&str]| LibraryItem {
+        id: format!("agent/{id}"),
+        kind: Kind::Agent,
+        name: id.into(),
+        title: title.into(),
+        says: says.into(),
+        english: None,
+        group: group.into(),
+        version: "1".into(),
+        source: Source::Waja {
+            id: format!("agent/{id}"),
+        },
+        installed: false,
+        edited: false,
+        newer: None,
+        failed: None,
+        agent: Some(Sketch {
+            look: Look {
+                face: look[0].into(),
+                color: look[1].into(),
+            },
+            skills,
+            apps: apps.iter().map(ToString::to_string).collect(),
+        }),
+    };
+    let there = |id: &str, title: &str, says: &str, edited| LibraryItem {
+        installed: true,
+        edited,
+        newer: Some("9c1b2d3".into()),
+        source: on_github(id),
+        agent: None,
+        ..one(id, title, says, "yours", ["", ""], 0, &[])
+    };
+    vec![
+        there("writer", "คนเขียน", "เขียนและเรียบเรียงข้อความ", true),
+        there("sales", "เลขายอดขาย", "สรุปยอดรายสาขา", false),
+        one(
+            "meeting-helper",
+            "ผู้ช่วยประชุม",
+            "เปลี่ยนบันทึกประชุมเป็นรายการงาน พร้อมชื่อคนรับและกำหนดส่ง",
+            "suggested",
+            ["rabbit", "blue"],
+            0,
+            &[],
+        ),
+        one(
+            "tester",
+            "คนทดสอบ",
+            "ลองใช้งานตามขั้นตอนจริง แล้วรายงานจุดที่พัง พร้อมวิธีทำซ้ำ",
+            "suggested",
+            ["bear", "sky"],
+            0,
+            &[],
+        ),
+        one(
+            "translator",
+            "นักแปล",
+            "แปลไทยและอังกฤษโดยรักษาความหมายเดิม",
+            "documents",
+            ["fox", "leaf"],
+            0,
+            &[],
+        ),
+    ]
+}
+
+/// The agent that is behind a link.
+fn bills() -> Checked {
+    let settings = r#"{"v": 1, "name": "ผู้ช่วยบัญชี", "job": "อ่านใบแจ้งหนี้และจดยอดลงตาราง", "files": "edit",
+        "approve": "default", "look": {"face": "cat", "color": "teal"}, "apps": {"notion": {}, "linear": {}}}"#;
+    let settings = AgentSettings::checked(&serde_json::from_str(settings).unwrap()).unwrap();
+    let file = |path: &str, size| FoundFile {
+        path: path.into(),
+        size,
+        runs: path.ends_with(".py"),
+        text: Some("Read every bill.\n".into()),
+        unused: path == "README.md",
+    };
+    Checked {
+        kind: Kind::Agent,
+        name: "bills".into(),
+        title: settings.name.clone(),
+        says: settings.job.clone(),
+        version: "5b26318".into(),
+        source: on_github("bills"),
+        files: vec![
+            file("AGENT.md", 1_640),
+            file("README.md", 902),
+            file("agent.json", 268),
+            file("skills/bills/SKILL.md", 2_310),
+            file("skills/bills/scripts/sum.py", 1_204),
+        ],
+        apps: vec!["linear".into(), "notion".into()],
+        settings: Some(settings),
+        ..pdf()
+    }
+}
+
 /// What is behind [`LINK`].
 fn pdf() -> Checked {
     let file = |path: &str, size, text: Option<&str>| FoundFile {
@@ -732,6 +833,7 @@ fn pdf() -> Checked {
         size,
         runs: path.ends_with(".py"),
         text: text.map(Into::into),
+        unused: false,
     };
     let script = "import sys\n\nfrom pypdf import PdfReader\n\n\ndef pages(path):\n    \"\"\"The text of every page.\"\"\"\n    \
                   for page in PdfReader(path).pages:\n        yield page.extract_text()\n\n\nfor text in pages(sys.argv[1]):\n    \
@@ -774,7 +876,11 @@ fn with_skills(s: &mut Screen) -> Play<'_> {
         skill("sheets", "Spreadsheets", "Open, change and check spreadsheets."),
     ];
     let asks = p.act(Action::LoadLibrary);
-    p.answer(&asks, "library", &encode_query(&Query::Library(packages())));
+    p.answer(
+        &asks,
+        "library",
+        &encode_query(&Query::Library(packages().into_iter().chain(whole_agents()).collect())),
+    );
     p.answer(&asks, "skills", &encode_query(&Query::Skills(skills)));
     p.s.studio.page = Some(View::Market);
     p
@@ -789,6 +895,25 @@ fn looks_at(p: &mut Play, what: Wanted, found: Result<&Checked, &str>) {
             p.on(Event::Called { call, result });
         }
     }
+}
+
+pub fn market_agents(s: &mut Screen) {
+    with_skills(s);
+    s.studio.market = Market::looks_for_agent("");
+}
+
+pub fn market_review_agent(s: &mut Screen) {
+    let mut p = with_skills(s);
+    looks_at(&mut p, Wanted::Source(LINK.into()), Ok(&bills()));
+    s.studio.market = Market::looks_for_agent("").only_reads();
+}
+
+/// The page of an agent that was just added.
+pub fn agent_asks_apps(s: &mut Screen) {
+    with_apps(s);
+    s.studio.page = Some(View::Agent);
+    s.studio.agent = Some("writer".into());
+    s.studio.about = AgentPage::wants("writer", &["notion", "linear"]);
 }
 
 pub fn market_skills(s: &mut Screen) {

@@ -3,7 +3,7 @@ mod form;
 mod page;
 
 pub use form::Field;
-pub(super) use form::{Form, Go, page as form_page};
+pub(super) use form::{Form, Go, WAYS, page as form_page};
 pub(super) use page::{Page, agent};
 
 use super::{
@@ -46,6 +46,19 @@ const JOBS: [(&str, &str); 6] = [
     ("designer", "ออกแบบหน้าจอและลำดับการใช้งาน"),
 ];
 
+/// What those of the marketplace are called, and what they do. An own id tells nothing of them once they are there.
+const MARKET: [(&str, &str); 3] = [
+    ("ผู้ช่วยประชุม", "เปลี่ยนบันทึกประชุมเป็นรายการงาน พร้อมชื่อคนรับและกำหนดส่ง"),
+    ("คนทดสอบ", "ลองใช้งานตามขั้นตอนจริง แล้วรายงานจุดที่พัง พร้อมวิธีทำซ้ำ"),
+    ("นักแปล", "แปลไทยและอังกฤษโดยรักษาความหมายเดิม"),
+];
+
+/// Whether an agent is still called and described as one of the marketplace.
+fn of_market(agent: &AgentItem) -> bool {
+    let both = (agent.settings.name.as_str(), agent.settings.job.as_str());
+    MARKET.contains(&both)
+}
+
 /// The button that begins a new one.
 const MAKE: &str = "make-agent";
 
@@ -78,12 +91,18 @@ fn told<'a>(s: &Screen, words: &'a str, shipped: Option<&str>) -> &'a str {
 
 fn name_of<'a>(s: &Screen, agent: &'a AgentItem) -> &'a str {
     let shipped = PEOPLE.iter().find(|(id, ..)| *id == agent.id);
-    told(s, &agent.settings.name, shipped.map(|(_, name, _)| *name))
+    let name = agent.settings.name.as_str();
+    told(
+        s,
+        name,
+        shipped.map(|(_, name, _)| *name).or(of_market(agent).then_some(name)),
+    )
 }
 
 fn job_of<'a>(s: &Screen, agent: &'a AgentItem) -> &'a str {
     let shipped = JOBS.iter().find(|(id, _)| *id == agent.id);
-    told(s, &agent.settings.job, shipped.map(|(_, job)| *job))
+    let job = agent.settings.job.as_str();
+    told(s, job, shipped.map(|(_, job)| *job).or(of_market(agent).then_some(job)))
 }
 
 /// The name and the look of an agent. `role` is what the chat calls it: without an id that tells which one it
@@ -613,6 +632,20 @@ mod tests {
                 assert_ne!(Language::English.text(words), words, "it is told in English too");
             }
             assert_eq!(old(Language::English.text(name)), Some(id));
+        }
+    }
+
+    #[test]
+    fn those_of_the_marketplace_are_as_waja_has_them() {
+        let list = include_str!("../../../../../assets/library/index.json");
+        let list: serde_json::Value = serde_json::from_str(list).unwrap();
+        let list = list["agents"].as_array().unwrap();
+        assert_eq!(list.len(), MARKET.len());
+        for ((name, job), one) in MARKET.into_iter().zip(list) {
+            for (own, field) in [(name, "title"), (job, "says")] {
+                assert_eq!(own, one[field]["th"]);
+                assert_eq!(Language::English.text(own), one[field]["en"]);
+            }
         }
     }
 }

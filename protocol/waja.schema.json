@@ -192,7 +192,15 @@
         "installed": { "type": "boolean" },
         "edited": { "type": "boolean", "description": "Whether its files are not those that were installed." },
         "newer": { "type": "string", "description": "The version or commit that its source has now. Nothing in the package may have changed by it." },
-        "failed": { "type": "string", "description": "Why its source could not be asked for a newer one." } }
+        "failed": { "type": "string", "description": "Why its source could not be asked for a newer one." },
+        "agent": {
+          "description": "What an agent that comes with Waja is like, while it is not installed.",
+          "type": "object", "required": ["look", "skills", "apps"],
+          "properties": {
+            "look": { "type": "object", "required": ["face", "color"],
+              "properties": { "face": { "type": "string" }, "color": { "type": "string" } } },
+            "skills": { "type": "integer", "description": "How many skills it brings." },
+            "apps": { "type": "array", "items": { "type": "string" }, "description": "The apps it says it needs." } } } }
     },
     "skill_item": {
       "type": "object", "required": ["name", "title", "description"],
@@ -642,6 +650,7 @@
                 "path": { "type": "string" },
                 "size": { "type": "integer" },
                 "runs": { "type": "boolean", "description": "Whether it can run as a program." },
+                "unused": { "type": "boolean", "description": "Whether it is left out when the package is added. Missing: no." },
                 "text": { "type": "string", "description": "What it holds. Missing: it is not text, or too long to be shown." } } } },
             "apps": { "type": "array", "items": { "type": "string" }, "description": "The apps it says it needs. It gets none of them by that." },
             "settings": { "$ref": "#/$defs/agent_settings" },

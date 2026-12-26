@@ -9,15 +9,15 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 use waja_core::{App, paths};
-use waja_protocol::{Add, AgentSave, Change, How, Kind, Source};
+use waja_protocol::{Add, AgentSave, AgentSettings, Change, How, Kind, Source};
 use waja_util::fs::{read_optional, set_private, write_atomic};
 use waja_util::hash::sha256_hex;
 use waja_util::id::random_hex;
 use waja_util::time::local_time;
 use waja_util::{Error, Result};
 
-use super::check::{self, File, check};
-use super::{Note, called, note, stages, walk};
+use super::check::{self, File, SKILLS, check, compared, of_skill, used};
+use super::{Note, called, note, stages, walk, write};
 use crate::agents::files;
 use crate::skills;
 use crate::tools::store::private;
@@ -25,6 +25,8 @@ use crate::tools::store::private;
 const FILE: &str = "library.json";
 /// The change that is being made, beside the packages that are held.
 const CHANGE: &str = "library/change.json";
+/// The folder with an agent as it is to be, beside the files of its package.
+const AGENT: &str = "agent";
 /// How many packages of one name there can be.
 const ALIKE: usize = 20;
 
@@ -39,7 +41,7 @@ pub struct Record {
     pub version: String,
     /// Unix seconds.
     pub at: i64,
-    /// The SHA-256 of what every file held when it was installed.
+    /// The SHA-256 of what every file held when it was installed, as [`compared`] has them.
     pub files: BTreeMap<String, String>,
     /// The version that the user did not want in place of their own changes.
     pub skipped: Option<String>,
@@ -161,6 +163,30 @@ pub(super) fn sums(files: &[File]) -> BTreeMap<String, String> {
     files.iter().map(sum).collect()
 }
 
+/// The files in the place of a package. An agent has others beside them, such as its memory.
+fn read(place: &Path, kind: Kind) -> Result<Vec<File>> {
+    if kind == Kind::Skill {
+        return walk(place, true);
+    }
+    let mut all = Vec::new();
+    for name in files::BOTH {
+        let bytes = files::own(&place.join(name))?;
+        all.extend(bytes.map(|bytes| File {
+            path: name.into(),
+            runs: false,
+            bytes,
+        }));
+    }
+    let skills = place.join(SKILLS);
+    if there(&skills)?.is_some() {
+        all.extend(walk(&skills, true)?.into_iter().map(|file| File {
+            path: format!("{SKILLS}/{}", file.path),
+            ..file
+        }));
+    }
+    Ok(compared(kind, all))
+}
+
 /// What is in the place of a package now.
 pub(super) struct Now {
     /// `None` when it holds what no package can hold, such as a link.
@@ -171,11 +197,11 @@ pub(super) struct Now {
 
 impl Now {
     /// `None` when nothing is there.
-    pub fn of(place: &Path) -> Result<Option<Now>> {
+    pub fn of(place: &Path, kind: Kind) -> Result<Option<Now>> {
         if there(place)?.is_none() {
             return Ok(None);
         }
-        Ok(Some(match walk(place, true) {
+        Ok(Some(match read(place, kind) {
             Ok(files) => Now {
                 hash: check::hash(&files),
                 files: Some(files),
@@ -198,19 +224,28 @@ pub fn edited(app: &App, id: &str) -> Result<bool> {
     let record = records
         .get(id)
         .ok_or_else(|| Error::Lookup(format!("Unknown package: {id}")))?;
-    let now = Now::of(&place_of(app, id)?)?;
+    let now = Now::of(&place_of(app, id)?, parts(id)?.0)?;
     Ok(!now.is_some_and(|now| now.holds(&record.files)))
 }
 
-/// The installed skill that a file is of, by its id, and the name of the file there. `None` unless every file of the
-/// skill is as it was installed, as one can load another; also when nobody can tell. `path` has no links in it.
+/// The installed skill that a file is of, and the name of the file there. `None` unless every file of its package is
+/// as it was installed, as one can load another; also when nobody can tell. `path` has no links in it.
 pub(crate) fn unchanged(app: &App, path: &Path) -> Option<(String, String)> {
-    let skills = paths::personal(app, None).join("skills").canonicalize().ok()?;
-    let (name, file) = path.strip_prefix(skills).ok()?.to_str()?.split_once('/')?;
-    let id = id_of(Kind::Skill, name);
+    let above = |kind| place_of(app, &id_of(kind, "x")).ok()?.parent()?.canonicalize().ok();
+    let within = |kind| path.strip_prefix(above(kind)?).ok()?.to_str()?.split_once('/');
+    let (kind, (name, file)) = [Kind::Skill, Kind::Agent]
+        .into_iter()
+        .find_map(|kind| Some((kind, within(kind)?)))?;
+    let id = id_of(kind, name);
     let record = records(app).ok()?.remove(&id)?;
-    let now = Now::of(&place_of(app, &id).ok()?).ok()??;
-    (record.files.contains_key(file) && now.holds(&record.files)).then(|| (id, file.into()))
+    let now = Now::of(&place_of(app, &id).ok()?, kind).ok()??;
+    if !record.files.contains_key(file) || !now.holds(&record.files) {
+        return None;
+    }
+    match kind {
+        Kind::Skill => Some((id, file.into())),
+        Kind::Agent => of_skill(file).map(|(skill, file)| (format!("{id}/{skill}"), file.into())),
+    }
 }
 
 // ---- a package beside what is installed ----
@@ -240,10 +275,14 @@ pub(super) fn against(app: &App, kind: Kind, name: &str, source: &Source, files:
     let replaced = records
         .iter()
         .find(|(id, record)| of_kind(id) && is_same_source(&record.source, source));
-    let hash = check::hash(files);
+    let files = compared(kind, files.to_vec());
+    let hash = check::hash(&files);
     let Some((id, record)) = replaced else {
-        let elsewhere = elsewhere(app, kind);
-        let same = names(kind, name).find_map(|id| match Now::of(&place_of(app, &id).ok()?) {
+        if kind == Kind::Agent {
+            return Ok(Against::default()); // the user can have as many of them as they like
+        }
+        let elsewhere = elsewhere(app);
+        let same = names(kind, name).find_map(|id| match Now::of(&place_of(app, &id).ok()?, kind) {
             Ok(Some(now)) => (now.hash == hash).then_some(Some(id)),
             Ok(None) => (!elsewhere.contains(&id)).then_some(None), // the first that is free
             Err(_) => None,
@@ -257,10 +296,10 @@ pub(super) fn against(app: &App, kind: Kind, name: &str, source: &Source, files:
         replaces: Some(id.clone()),
         ..Default::default()
     };
-    if let Some(now) = Now::of(&place_of(app, id)?)? {
+    if let Some(now) = Now::of(&place_of(app, id)?, kind)? {
         against.edited = !now.holds(&record.files);
         against.same = (now.hash == hash).then(|| id.clone());
-        against.changes = changes(&sums(now.files.as_deref().unwrap_or_default()), &sums(files));
+        against.changes = changes(&sums(now.files.as_deref().unwrap_or_default()), &sums(&files));
         against.was = Some(now.hash);
     }
     Ok(against)
@@ -325,18 +364,16 @@ impl Move {
             return Err(wrong("The package is not the one that was shown. Check it again"));
         }
         let found = check(&files)?;
-        if found.kind == Kind::Agent {
-            return Err(wrong("An agent cannot be added yet"));
-        }
+        let kind = found.kind;
         let name = called(&found, &checked.source);
-        let against = against(app, found.kind, &name, &checked.source, &files)?;
+        let against = against(app, kind, &name, &checked.source, &files)?;
         if against.replaces != checked.replaces || against.was != was {
             return Err(wrong("What is installed was changed since the check. Check it again"));
         }
         let mut record = Record {
             version: checked.version,
             at: app.now(),
-            files: sums(&files),
+            files: sums(&compared(kind, files.clone())),
             skipped: None,
             source: checked.source,
         };
@@ -349,13 +386,25 @@ impl Move {
             kept: None,
             record: Some(record),
         };
+        // a new agent has of the package what gives it no right; one that is there keeps all but what it is for
+        let new_agent = || {
+            let own = found.settings.as_ref().map(|settings| settings.files);
+            files::from_package(app, &found, add.files.or(own).unwrap_or_default())
+        };
         let mut records = records(app)?;
         let Some(id) = against.replaces else {
             if let Some(id) = against.same {
                 let record = records.remove(&id).unwrap_or(record);
                 return Ok(still(id, record));
             }
-            let id = free(app, found.kind, &name)?;
+            let id = match kind {
+                Kind::Skill => free(app, &name)?,
+                Kind::Agent => {
+                    let (id, settings) = new_agent()?;
+                    makes(app, number, &files, &settings, None)?;
+                    id_of(kind, &id)
+                }
+            };
             let comes = true;
             return Ok(Move {
                 comes,
@@ -378,6 +427,21 @@ impl Move {
         let kept = (goes && against.edited)
             .then(|| to_keep(app, parts(&id)?.1))
             .transpose()?;
+        if kind == Kind::Agent {
+            let settings = if goes {
+                // of one that cannot be used all that can be read, and else what allows least
+                let name = parts(&id)?.1;
+                let now = files::load(app, name).map(|agent| agent.settings);
+                let now = now.unwrap_or_else(|_| files::readable(app, name));
+                let job = found.says.clone();
+                AgentSettings { job, ..now }
+            } else {
+                new_agent()?.1
+            };
+            // it is never there without what it remembers
+            let memory = files::own(&place_of(app, &id)?.join(files::MEMORY))?;
+            makes(app, number, &files, &settings, memory)?;
+        }
         record.skipped = None;
         Ok(Move {
             comes: true,
@@ -394,15 +458,17 @@ impl Move {
         let record = records
             .get(id)
             .ok_or_else(|| Error::Lookup(format!("Unknown package: {id}")))?;
-        let now = Now::of(&place_of(app, id)?)?;
-        let edited = now.as_ref().is_some_and(|now| !now.holds(&record.files));
+        let (kind, name) = parts(id)?;
+        let now = Now::of(&place_of(app, id)?, kind)?;
+        // who deletes an agent is told that all of it goes
+        let edited = kind == Kind::Skill && now.as_ref().is_some_and(|now| !now.holds(&record.files));
         Ok(Move {
             id: id.into(),
             number: random_hex(8),
             comes: false,
             goes: now.is_some(),
             was: now.map(|now| now.hash),
-            kept: edited.then(|| to_keep(app, parts(id)?.1)).transpose()?,
+            kept: edited.then(|| to_keep(app, name)).transpose()?,
             record: None,
         })
     }
@@ -454,6 +520,12 @@ impl Move {
         app.home().join("library/old").join(&self.number)
     }
 
+    /// Where what comes waits: a skill as it is held, an agent as it is to be.
+    fn waits_at(&self, app: &App) -> PathBuf {
+        let agent = matches!(parts(&self.id), Ok((Kind::Agent, _)));
+        stages(app).join(&self.number).join(if agent { AGENT } else { "files" })
+    }
+
     pub fn step(&self, app: &App, step: usize) -> Result<()> {
         let place = place_of(app, &self.id)?;
         match step {
@@ -472,7 +544,7 @@ impl Move {
                 if let Some(above) = place.parent() {
                     fs::create_dir_all(above)?;
                 }
-                Ok(fs::rename(stages(app).join(&self.number).join("files"), &place)?)
+                Ok(fs::rename(self.waits_at(app), &place)?)
             }
             3 => {
                 let mut records = records(app)?;
@@ -494,13 +566,43 @@ impl Move {
         if there(&old)?.is_none() {
             return Ok(());
         }
-        let same = Now::of(&old)?.is_some_and(|now| Some(now.hash) == self.was);
+        let (kind, _) = parts(&self.id)?;
+        let same = Now::of(&old, kind)?.is_some_and(|now| Some(now.hash) == self.was);
+        let all = match kind {
+            Kind::Skill => same,
+            Kind::Agent if self.record.is_none() => true,
+            Kind::Agent => same & self.carries_over(app)?,
+        };
         // one that cannot be deleted or moved stays there: no other change waits for it
         let _ = match &self.kept {
-            None if same => fs::remove_dir_all(old).map_err(Error::from),
+            None if all => fs::remove_dir_all(old).map_err(Error::from),
             _ => self.keeps(app),
         };
         Ok(())
+    }
+
+    /// What an agent has beside its package, such as its memory, stays with it. Whether all of that has moved.
+    fn carries_over(&self, app: &App) -> Result<bool> {
+        let place = place_of(app, &self.id)?;
+        let mut all = true;
+        for entry in fs::read_dir(self.old(app))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let is_package = name == SKILLS || files::BOTH.iter().any(|file| name == *file);
+            if is_package {
+                continue;
+            }
+            let to = place.join(&name);
+            all &= match fs::symlink_metadata(&to) {
+                Err(_) => fs::rename(entry.path(), to).is_ok(),
+                // the memory, which came with the new one and is not to stay in a copy
+                Ok(_) => {
+                    let same = matches!((files::own(&entry.path()), files::own(&to)), (Ok(old), Ok(new)) if old == new);
+                    same && fs::remove_file(entry.path()).is_ok()
+                }
+            };
+        }
+        Ok(all)
     }
 
     /// Moves what went away to the copies that are kept.
@@ -515,10 +617,11 @@ impl Move {
     /// Puts everything back as it was before the first step.
     fn takes_back(&self, app: &App) -> Result<()> {
         let place = place_of(app, &self.id)?;
+        let (kind, _) = parts(&self.id)?;
         let is_new = || -> Result<bool> {
-            let came = self.comes && !stages(app).join(&self.number).join("files").exists();
+            let came = self.comes && !self.waits_at(app).exists();
             // what cannot be a package, such as a link, is not the new one
-            let now = Now::of(&place).ok().flatten();
+            let now = Now::of(&place, kind).ok().flatten();
             Ok(came
                 && now
                     .zip(self.record.as_ref())
@@ -555,17 +658,41 @@ pub(super) fn marked(record: &Record) -> String {
 
 /// The ids of the skills that the user has in another place, such as `~/.agents` or a plugin. A package of the same
 /// name would speak in their place, or they in its.
-fn elsewhere(app: &App, kind: Kind) -> BTreeSet<String> {
-    match kind {
-        Kind::Skill => skills::found(app).keys().map(|name| id_of(kind, name)).collect(),
-        Kind::Agent => BTreeSet::new(),
-    }
+fn elsewhere(app: &App) -> BTreeSet<String> {
+    let found = skills::found(app);
+    found.keys().map(|name| id_of(Kind::Skill, name)).collect()
 }
 
-/// The first id of this name that nothing has.
-fn free(app: &App, kind: Kind, name: &str) -> Result<String> {
-    let elsewhere = elsewhere(app, kind);
-    for id in names(kind, name) {
+/// Writes an agent as it is to be beside the package that is held: with the files that are used, these settings and
+/// what it remembers.
+fn makes(app: &App, number: &str, files: &[File], settings: &AgentSettings, memory: Option<Vec<u8>>) -> Result<()> {
+    let folder = stages(app).join(number).join(AGENT);
+    if there(&folder)?.is_some() {
+        fs::remove_dir_all(&folder)?; // an addition that was refused
+    }
+    let mut all: Vec<File> = files
+        .iter()
+        .filter(|file| used(Kind::Agent, &file.path))
+        .cloned()
+        .collect();
+    for file in all.iter_mut().filter(|file| of_skill(&file.path).is_none()) {
+        file.runs = false;
+        if file.path == files::BOTH[0] {
+            file.bytes = files::written(settings)?.into_bytes();
+        }
+    }
+    all.extend(memory.map(|bytes| File {
+        path: files::MEMORY.into(),
+        runs: false,
+        bytes,
+    }));
+    write(&folder, &all)
+}
+
+/// The first id of this name that no skill has.
+fn free(app: &App, name: &str) -> Result<String> {
+    let elsewhere = elsewhere(app);
+    for id in names(Kind::Skill, name) {
         if there(&place_of(app, &id)?)?.is_none() && !elsewhere.contains(&id) {
             return Ok(id);
         }
@@ -577,7 +704,7 @@ fn free(app: &App, kind: Kind, name: &str) -> Result<String> {
 pub(crate) fn free_skill(app: &App, title: &str) -> Result<PathBuf> {
     let name = Some(check::slug(title)).filter(|name| !name.is_empty());
     let name = name.unwrap_or_else(|| format!("skill-{}", random_hex(3)));
-    place_of(app, &free(app, Kind::Skill, &name)?)
+    place_of(app, &free(app, &name)?)
 }
 
 /// Moves a skill that the library knows nothing of out of the way, to a copy that is kept. The caller has the lock.
@@ -643,11 +770,29 @@ fn gives(app: &App, id: &str, skill: &str) -> Result<()> {
     files::save(app, Some(id), &save).map(|_| ())
 }
 
-/// Removes a package. What the user has changed in it is kept beside.
+/// Removes a skill. What the user has changed in it is kept beside.
 pub fn remove(app: &App, id: &str) -> Result<()> {
+    if parts(id)?.0 == Kind::Agent {
+        // it has chats, schedules and a memory, which nobody was told of here
+        return Err(wrong("An agent goes with agent delete <id>"));
+    }
     let _lock = paths::locked(app)?;
     settled(app)?;
     carry_out(app, &Move::removes(app, id)?)
+}
+
+/// Deletes an agent that came as a package, with all that is known of it here. Whether it was one; also not when the
+/// library cannot be read. The caller has the lock of the home.
+pub(crate) fn remove_agent(app: &App, id: &str) -> Result<bool> {
+    let id = id_of(Kind::Agent, id);
+    if !settled(app)
+        .and_then(|()| records(app))
+        .is_ok_and(|records| records.contains_key(&id))
+    {
+        return Ok(false);
+    }
+    carry_out(app, &Move::removes(app, &id)?)?;
+    Ok(true)
 }
 
 fn carry_out(app: &App, change: &Move) -> Result<()> {

@@ -157,6 +157,22 @@ pub fn is_added(name: &str) -> String {
 pub fn has_newer(version: &str) -> String {
     format!("มีรุ่นใหม่ {version}")
 }
+/// The names in one line, with `last` before the last of them.
+pub fn joined(names: &[String], last: &str) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., end] => format!("{}{last}{end}", first.join(", ")),
+    }
+}
+/// The apps that an agent needs.
+pub fn needs_apps(apps: &[String]) -> String {
+    if apps.is_empty() {
+        "ไม่ต้องใช้แอป".into()
+    } else {
+        format!("ต้องใช้ {}", joined(apps, " และ "))
+    }
+}
 pub fn version_of(version: &str) -> String {
     format!("รุ่น {version}")
 }

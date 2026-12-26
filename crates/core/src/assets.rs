@@ -146,6 +146,30 @@ pub const FILES: &[(&str, &str)] = &[
 pub const LIBRARY: &[(&str, &str)] = &[
     ("index.json", include_str!("../../../assets/library/index.json")),
     (
+        "agents/meeting-helper/AGENT.md",
+        include_str!("../../../assets/library/agents/meeting-helper/AGENT.md"),
+    ),
+    (
+        "agents/meeting-helper/agent.json",
+        include_str!("../../../assets/library/agents/meeting-helper/agent.json"),
+    ),
+    (
+        "agents/tester/AGENT.md",
+        include_str!("../../../assets/library/agents/tester/AGENT.md"),
+    ),
+    (
+        "agents/tester/agent.json",
+        include_str!("../../../assets/library/agents/tester/agent.json"),
+    ),
+    (
+        "agents/translator/AGENT.md",
+        include_str!("../../../assets/library/agents/translator/AGENT.md"),
+    ),
+    (
+        "agents/translator/agent.json",
+        include_str!("../../../assets/library/agents/translator/agent.json"),
+    ),
+    (
         "skills/compare-sources/SKILL.md",
         include_str!("../../../assets/library/skills/compare-sources/SKILL.md"),
     ),

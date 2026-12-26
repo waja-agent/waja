@@ -256,3 +256,38 @@ fn commands_that_change_the_library_are_critical() {
         assert_eq!(judged(command), Some(Reason::Change), "{command}");
     }
 }
+
+/// An agent that came as a package brings skills of its own. What the user sets for it changes none of them.
+#[test]
+fn a_script_of_an_agent_of_a_package_is_an_ordinary_command_too() {
+    let mut home = installed(None);
+    let from = home.t.app.user_home().join("from/agent");
+    fs::create_dir_all(from.join("skills/pdf/scripts")).unwrap();
+    fs::write(from.join("agent.json"), r#"{"v": 1, "name": "Bills"}"#).unwrap();
+    fs::write(from.join("AGENT.md"), "Read bills.\n").unwrap();
+    for (path, text) in FILES.iter().filter(|(path, _)| !path.starts_with("assets")) {
+        fs::write(from.join("skills/pdf").join(path), text).unwrap();
+    }
+    let checked = run(library::stage(&home.t.app, from.to_str().unwrap())).unwrap();
+    let add = Add {
+        hash: checked.hash,
+        ..Default::default()
+    };
+    let id = library::add(&home.t.app, &checked.number, &add).unwrap();
+    let agent = home.t.app.home().canonicalize().unwrap().join("agents");
+    let agent = agent.join(id.strip_prefix("agent/").unwrap());
+    let other = home.path("SKILL.md");
+    home.skill = agent.join("skills/pdf");
+    let command = format!("python3 {}", home.path("scripts/read.py"));
+    assert_eq!(home.judged(&command), Some(Reason::Change));
+    for file in ["agent.json", "AGENT.md", "memory.json"] {
+        let bad = format!("{command} {}", agent.join(file).display());
+        assert_eq!(home.judged(&bad), Some(Reason::Critical), "{bad}");
+    }
+    assert_eq!(home.judged(&format!("{command} {other}")), Some(Reason::Critical));
+    let settings = r#"{"v": 1, "name": "Mine", "files": "read"}"#;
+    fs::write(agent.join("agent.json"), settings).unwrap();
+    assert_eq!(home.judged(&command), Some(Reason::Change));
+    fs::write(home.skill.join("scripts/shared.py"), "print(3)\n").unwrap();
+    assert_eq!(home.judged(&command), Some(Reason::Critical));
+}

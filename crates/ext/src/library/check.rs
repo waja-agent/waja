@@ -1,9 +1,10 @@
 //! Whether a package can be taken, and what is in it. This looks only at names and bytes: nothing here reads a disk
 //! or runs anything.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use serde_json::Value;
 use waja_protocol::{AgentSettings, Kind, unseen};
 use waja_util::Error;
 use waja_util::hash::sha256_hex;
@@ -23,6 +24,8 @@ const VERSION: usize = 40;
 const SKILL: &str = "SKILL.md";
 const AGENT: &str = "agent.json";
 const INSTRUCTIONS: &str = "AGENT.md";
+/// The folder of an agent with the skills that only it has.
+pub(super) const SKILLS: &str = "skills";
 const LFS: &[u8] = b"version https://git-lfs.github.com/spec/";
 /// The endings of files that a program on this computer runs.
 const ENDINGS: [&str; 16] = [
@@ -141,6 +144,8 @@ pub struct Found {
     pub scripts: Vec<String>,
     /// The apps it says it needs.
     pub apps: Vec<String>,
+    /// How many skills an agent brings.
+    pub skills: usize,
     pub settings: Option<AgentSettings>,
     pub hash: String,
 }
@@ -148,6 +153,39 @@ pub struct Found {
 /// What a computer makes by itself, which is no part of a package.
 pub(super) fn left_out(path: &str) -> bool {
     path.split('/').any(|part| matches!(part, "__pycache__" | ".DS_Store"))
+}
+
+/// The skill of an agent that a file is of, and its name in it.
+pub(super) fn of_skill(path: &str) -> Option<(&str, &str)> {
+    path.strip_prefix(SKILLS)?.strip_prefix('/')?.split_once('/')
+}
+
+/// Whether a file of a package is installed. An agent is its two files and its skills.
+pub(super) fn used(kind: Kind, path: &str) -> bool {
+    kind == Kind::Skill || matches!(path, AGENT | INSTRUCTIONS) || of_skill(path).is_some()
+}
+
+/// The files of a package as they are compared with others. Of the settings of an agent that is only what it is for:
+/// all else in them is up to the user.
+pub(super) fn compared(kind: Kind, mut files: Vec<File>) -> Vec<File> {
+    if kind == Kind::Skill {
+        return files;
+    }
+    files.retain(|file| used(kind, &file.path));
+    for file in &mut files {
+        if file.path == AGENT {
+            let settings = serde_json::from_slice::<Value>(&file.bytes);
+            if let Some(job) = settings.ok().filter(Value::is_object).map(|settings| job(&settings)) {
+                file.bytes = job.into_bytes();
+            }
+        }
+        file.runs &= of_skill(&file.path).is_some(); // the others are never written so
+    }
+    files
+}
+
+fn job(settings: &Value) -> String {
+    settings["job"].as_str().unwrap_or_default().into()
 }
 
 /// Whether one of these paths is that of a file that tells what the package is.
@@ -207,6 +245,19 @@ pub fn check(files: &[File]) -> Result<Found, Refused> {
         (None, Some(text)) => skill(text)?,
         (None, None) => return Err(Refused::NoManifest),
     };
+    if found.kind == Kind::Agent {
+        let names: BTreeSet<&str> = files.iter().filter_map(|file| Some(of_skill(&file.path)?.0)).collect();
+        for name in &names {
+            let place = format!("{SKILLS}/{name}");
+            let text = bytes(&format!("{place}/{SKILL}"));
+            let text = text.ok_or_else(|| Refused::Broken(format!("{place} has no {SKILL}")))?;
+            skill(text).map_err(|why| match why {
+                Refused::Broken(why) => Refused::Broken(format!("{place}/{why}")),
+                other => other,
+            })?;
+        }
+        found.skills = names.len();
+    }
     let scripts = files.iter().filter(|file| is_script(file));
     found.scripts = scripts.map(|file| file.path.clone()).collect();
     found.hash = hash(files);
@@ -223,6 +274,7 @@ fn agent(settings: &[u8], instructions: &[u8]) -> Result<Found, Refused> {
         version: None,
         scripts: vec![],
         apps: settings.apps.keys().cloned().collect(),
+        skills: 0,
         settings: Some(settings),
         hash: String::new(),
     })
@@ -248,6 +300,7 @@ fn skill(text: &[u8]) -> Result<Found, Refused> {
         version: Some(field("version", VERSION)).filter(|version| !version.is_empty()),
         scripts: vec![],
         apps: vec![],
+        skills: 0,
         settings: None,
         hash: String::new(),
     })

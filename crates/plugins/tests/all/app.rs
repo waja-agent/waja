@@ -22,7 +22,7 @@ use waja_core::{App, commands, config, kernel, paths};
 use waja_ext::tools::{self, Tool, ToolResult};
 use waja_ext::{chat, llm, session};
 use waja_protocol::{
-    Checked, FolderItem, FromWaja, Item, KeyState, Level, LibraryItem, Query, SkillDetail, StepState, ToWaja,
+    Checked, Files, FolderItem, FromWaja, Item, KeyState, Level, LibraryItem, Query, SkillDetail, StepState, ToWaja,
     decode_from, decode_query, encode_query, encode_to,
 };
 use waja_util::time::local_time;
@@ -4111,6 +4111,52 @@ fn what_the_user_wrote_comes_on_the_input() {
         Query::Ok {}
     );
     assert!(query(&world, "skill bills").error().contains("Unknown skill: bills"));
+}
+
+#[test]
+fn a_whole_agent_is_added_updated_and_deleted_with_commands() {
+    let world = World::new();
+    let folder = world.boot().user_home.join("bills");
+    fs::create_dir_all(&folder).unwrap();
+    let settings = r#"{"v":1,"name":"Bills","job":"Read bills","apps":{"notion":{}}}"#;
+    fs::write(folder.join("agent.json"), settings).unwrap();
+    fs::write(folder.join("AGENT.md"), "Read.\n").unwrap();
+    let source = json!({"source": folder}).to_string();
+    let found = checked(&give(&world, &["library", "check"], &[&source]));
+    assert_eq!(
+        (found.title.as_str(), &found.apps[..]),
+        ("Bills", &["notion".to_string()][..])
+    );
+    let add = json!({"hash": found.hash, "files": "read"}).to_string();
+    let added = library(&give(&world, &["library", "add", &found.number], &[&add]));
+    let [item] = &added[..] else { panic!("{added:?}") };
+    assert_eq!((item.title.as_str(), item.installed), ("Bills", true));
+    let Query::Agent(agent) = query(&world, &format!("agent {}", item.name)).answer() else {
+        panic!("no agent")
+    };
+    assert_eq!(
+        (agent.item.settings.files, agent.item.settings.apps.len()),
+        (Files::Read, 0)
+    );
+
+    fs::write(folder.join("AGENT.md"), "Read all.\n").unwrap();
+    let again = json!({"id": item.id}).to_string();
+    let found = checked(&give(&world, &["library", "check"], &[&again]));
+    assert_eq!((found.replaces.as_deref(), found.edited), (Some(&*item.id), false));
+    let add = json!({"hash": found.hash}).to_string();
+    answered(&give(&world, &["library", "add", &found.number], &[&add]));
+    let Query::Agent(now) = query(&world, &format!("agent {}", item.name)).answer() else {
+        panic!("no agent")
+    };
+    assert_eq!(
+        (&*now.instructions, now.item.settings),
+        ("Read all.\n", agent.item.settings)
+    );
+
+    let said = give(&world, &["library", "remove", &item.id], &[]);
+    assert!(said.error().contains("agent delete"), "{}", said.error());
+    assert_eq!(ask(&world, &["agent", "delete", &item.name]).answer(), Query::Ok {});
+    assert!(!library(&query(&world, "library")).iter().any(|item| item.installed));
 }
 
 #[test]

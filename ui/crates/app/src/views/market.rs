@@ -1,17 +1,19 @@
 //! The marketplace: the apps that agents work with, how one is connected and what is set for its tools, and the
 //! skills that agents are given.
+mod agents;
 mod app;
 mod apps;
 mod review;
 mod skills;
 mod write;
 
+pub(super) use agents::asked;
 pub(super) use app::page as app_page;
 pub(super) use review::dialog;
 pub(super) use write::{Form, page as skill_page};
 
 use super::{
-    agents,
+    agents as people,
     parts::{self, icons, small},
     setup::{self, bare},
     studio::{View, heading},
@@ -27,7 +29,7 @@ use crate::{
 };
 use rune::{Color, El, FocusGroupAxis, FocusGroupMove, LiveRegion, SecretInput, TextEdit, Tx, col, el, row, text};
 use skills::Skills;
-use waja_protocol::{AppItem, AppSet, AppState, Asks, Checked, Level, SignIn};
+use waja_protocol::{AppItem, AppSet, AppState, Asks, Checked, Level, SignIn, Source};
 
 /// The longest name that the user can give an app, as `waja` has it.
 const TITLE: usize = 80;
@@ -52,10 +54,11 @@ const HIGH: f32 = 60.;
 pub(super) enum Tab {
     #[default]
     Apps,
+    Agents,
     Skills,
 }
 
-const TABS: [(&str, Tab); 2] = [("แอป", Tab::Apps), ("ทักษะ", Tab::Skills)];
+const TABS: [(&str, Tab); 3] = [("แอป", Tab::Apps), ("เอเจนต์", Tab::Agents), ("ทักษะ", Tab::Skills)];
 
 /// What the user does in the marketplace.
 #[derive(Default)]
@@ -101,6 +104,20 @@ impl Market {
             skills: Skills::looks_for(text),
             ..Default::default()
         }
+    }
+
+    /// For a picture of the window: the agents, with this in the field.
+    pub(super) fn looks_for_agent(text: &str) -> Market {
+        Market {
+            tab: Tab::Agents,
+            ..Market::looks_for(text)
+        }
+    }
+
+    /// For a picture of the window: the agent that was found only reads.
+    pub(super) fn only_reads(mut self) -> Market {
+        self.skills = self.skills.only_reads();
+        self
     }
 
     /// For a picture of the window: the package that was found goes to this agent.
@@ -251,7 +268,7 @@ impl Screen {
         market.own.take_if(|_| !adds);
     }
 
-    fn open_app(&mut self, id: &str, by_keys: bool, tx: &mut Tx) {
+    pub(super) fn open_app(&mut self, id: &str, by_keys: bool, tx: &mut Tx) {
         self.visit(View::App, tx);
         if self.studio.page != Some(View::App) {
             return; // a form asks first
@@ -548,6 +565,7 @@ impl Screen {
 pub(super) fn page(s: &Screen, on: &Ground, wide: f32) -> El {
     match s.studio.market.tab {
         Tab::Apps => apps::page(s, on, wide),
+        Tab::Agents => agents::page(s, on, wide.min(900.)),
         Tab::Skills => skills::page(s, on, wide.min(900.)),
     }
 }
@@ -643,7 +661,7 @@ fn entry(on: &Ground, one: Entry, press: impl Fn(&mut Screen, &mut Tx) + 'static
         .child(one.lead)
         .child(words)
         .children(one.after)
-        .children(one.button.is_none().then(|| agents::leads(on)));
+        .children(one.button.is_none().then(|| people::leads(on)));
     row()
         .key(format!("row-{}", one.key))
         .role("group")
@@ -769,8 +787,13 @@ fn faces(s: &Screen, ground: Color, ids: &[String]) -> El {
                 .radius(SIZE / 2. + GAP)
                 .fill(ground)
                 .ml(if n == 0 { 0. } else { -7. - GAP })
-                .child(agents::face(s, Some(id), id, SIZE))
+                .child(people::face(s, Some(id), id, SIZE))
         }))
+}
+
+/// Whether a package comes with Waja.
+fn is_ours(source: &Source) -> bool {
+    matches!(source, Source::Waja { .. })
 }
 
 /// Whether an app is in the config of the user, also when it cannot be used.

@@ -25,7 +25,7 @@ use crate::words;
 pub use agents::Refusal;
 use commands::{Asked, Calls, Failed, Question};
 use fields::Field;
-pub use library::{Check, Wanted};
+pub use library::{Added, Check, Wanted};
 pub use market::{AppOrder, AppRefusal, Connecting};
 use schedules::Scheduled;
 pub use schedules::Whose;

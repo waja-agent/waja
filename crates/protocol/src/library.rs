@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::apps::{Words, body, each, texts, words};
 use crate::query::flag;
-use crate::{AgentSettings, Files, Object, SkillItem, field, number, some_text, text};
+use crate::{AgentSettings, Files, Look, Object, SkillItem, field, number, some_text, text};
 
 words! {
     Kind {
@@ -46,6 +46,8 @@ pub struct FoundFile {
     pub runs: bool,
     /// `None` when it is not text, or too long to be shown.
     pub text: Option<String>,
+    /// Whether it is left out when the package is added.
+    pub unused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +103,18 @@ pub struct LibraryItem {
     pub newer: Option<String>,
     /// Why its source could not be asked for a newer one.
     pub failed: Option<String>,
+    /// What an agent that comes with Waja is like, while it is not installed.
+    pub agent: Option<Sketch>,
+}
+
+/// What an agent is like before it is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sketch {
+    pub look: Look,
+    /// How many skills it brings.
+    pub skills: u64,
+    /// The apps it says it needs.
+    pub apps: Vec<String>,
 }
 
 /// What `library add` reads.
@@ -187,6 +201,7 @@ impl Checked {
                 size: number(kind, o, "size")?,
                 runs: flag(kind, o, "runs")?,
                 text: some_text(kind, o, "text")?,
+                unused: o.contains_key("unused") && flag(kind, o, "unused")?,
             })
         };
         let change = |o: &Object| {
@@ -220,6 +235,9 @@ impl Checked {
             let mut one = json!({"path": file.path, "size": file.size, "runs": file.runs});
             if let Some(text) = &file.text {
                 one["text"] = text.as_str().into();
+            }
+            if file.unused {
+                one["unused"] = true.into();
             }
             one
         };
@@ -266,6 +284,7 @@ impl LibraryItem {
             edited: flag(kind, o, "edited")?,
             newer: some_text(kind, o, "newer")?,
             failed: some_text(kind, o, "failed")?,
+            agent: o.get("agent").map(|agent| Sketch::read(kind, agent)).transpose()?,
         })
     }
 
@@ -290,7 +309,33 @@ impl LibraryItem {
                 body[name] = text.as_str().into();
             }
         }
+        if let Some(agent) = &self.agent {
+            body["agent"] = agent.value();
+        }
         body
+    }
+}
+
+impl Sketch {
+    fn read(kind: &str, value: &Value) -> Result<Self, String> {
+        let o = body(kind, value)?;
+        let look = body(kind, field(kind, o, "look")?)?;
+        Ok(Self {
+            look: Look {
+                face: text(kind, look, "face")?,
+                color: text(kind, look, "color")?,
+            },
+            skills: number(kind, o, "skills")?,
+            apps: texts(kind, o, "apps")?,
+        })
+    }
+
+    fn value(&self) -> Value {
+        json!({
+            "look": {"face": self.look.face, "color": self.look.color},
+            "skills": self.skills,
+            "apps": self.apps,
+        })
     }
 }
 

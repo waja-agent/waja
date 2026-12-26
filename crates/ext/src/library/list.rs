@@ -8,14 +8,15 @@ use futures_util::stream::iter;
 use serde_json::Value;
 use waja_core::App;
 use waja_core::assets::LIBRARY;
-use waja_protocol::{Checked, Kind, LibraryItem, Source, Words};
+use waja_protocol::{Checked, Kind, LibraryItem, Sketch, Source, Words};
 use waja_util::remote::Remote;
 use waja_util::{Error, Result};
 
-use super::check::{File, check};
+use super::check::{File, check, compared};
 use super::source::{Asked, asked};
 use super::store::{Now, Record, id_of, parts, place_of, records, sums};
 use super::{Held, no_name, stage, stage_from};
+use crate::agents::files;
 
 /// The group of what does not come with Waja.
 const YOURS: &str = "yours";
@@ -32,8 +33,11 @@ pub(super) struct Ours {
     title: [String; 2],
     says: [String; 2],
     group: String,
-    /// It has to change with the files, as the user may have refused the one before.
+    /// It has to change with the files, as the user may have refused the one before. A skill says it itself, and the
+    /// list says it of an agent.
     version: String,
+    /// What an agent is like.
+    sketch: Option<Sketch>,
 }
 
 /// The packages that come with Waja. The list is part of the program.
@@ -41,10 +45,18 @@ pub(super) fn ours() -> &'static [Ours] {
     static ALL: LazyLock<Vec<Ours>> = LazyLock::new(|| {
         let index = LIBRARY.iter().find(|(name, _)| *name == "index.json");
         let index: Value = serde_json::from_str(index.map_or("", |(_, text)| text)).unwrap_or_default();
-        let skills = index["skills"].as_array().into_iter().flatten();
-        skills.map(|one| Ours::read(Kind::Skill, one)).collect()
+        let all = |name: &str| index[name].as_array().cloned().unwrap_or_default();
+        let agents = all("agents").into_iter().map(|one| Ours::read(Kind::Agent, &one));
+        let skills = all("skills").into_iter().map(|one| Ours::read(Kind::Skill, &one));
+        agents.chain(skills).collect()
     });
     &ALL
+}
+
+/// The version of a package that comes with Waja.
+pub(super) fn version(id: &str) -> &'static str {
+    let found = ours().iter().find(|ours| ours.id == id);
+    found.map_or("", |ours| &ours.version)
 }
 
 impl Ours {
@@ -62,13 +74,23 @@ impl Ours {
         });
         let files: Vec<File> = files.collect();
         let found = check(&files).ok();
+        let sketch = found.as_ref().and_then(|found| {
+            Some(Sketch {
+                look: found.settings.as_ref()?.look.clone(),
+                skills: found.skills as u64,
+                apps: found.apps.clone(),
+            })
+        });
         Ours {
+            sketch,
             id: id_of(kind, &name),
             kind,
             title: both(&one["title"]),
             says: both(&one["says"]),
             group: text(&one["group"]),
-            version: found.and_then(|found| found.version).unwrap_or_default(),
+            version: found
+                .and_then(|found| found.version)
+                .unwrap_or_else(|| text(&one["version"])),
             files,
         }
     }
@@ -94,6 +116,7 @@ impl Ours {
             edited: false,
             newer: None,
             failed: None,
+            agent: self.sketch.clone(),
         }
     }
 }
@@ -121,9 +144,9 @@ pub fn listed(app: &App) -> Result<Vec<LibraryItem>> {
 fn installed(app: &App, id: &str, record: &Record, ours: Option<&Ours>) -> Result<LibraryItem> {
     let (kind, name) = parts(id)?;
     // a link in its place is as good as nothing
-    let now = Now::of(&place_of(app, id)?).ok().flatten();
+    let now = Now::of(&place_of(app, id)?, kind).ok().flatten();
     let edited = !now.as_ref().is_some_and(|now| now.holds(&record.files));
-    let newer = ours.filter(|ours| sums(&ours.files) != record.files);
+    let newer = ours.filter(|ours| sums(&compared(kind, ours.files.clone())) != record.files);
     let newer = newer.map(|ours| ours.version.clone());
     let newer = newer.filter(|version| record.skipped.as_ref() != Some(version));
     let item = LibraryItem {
@@ -140,7 +163,19 @@ fn installed(app: &App, id: &str, record: &Record, ours: Option<&Ours>) -> Resul
         edited,
         newer,
         failed: None,
+        agent: None,
     };
+    if kind == Kind::Agent {
+        // it is called as the user calls it
+        return Ok(match files::load(app, name) {
+            Ok(agent) => LibraryItem {
+                title: agent.settings.name,
+                says: agent.settings.job,
+                ..item
+            },
+            Err(_) => item,
+        });
+    }
     if let Some(ours) = ours.filter(|_| !edited) {
         let LibraryItem {
             title, says, english, ..
