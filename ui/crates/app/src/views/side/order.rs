@@ -323,7 +323,7 @@ pub(super) fn target(mut row: El, s: &Screen, on: &Ground, entries: &[ListRow], 
             };
             item
         }
-        ListRow::Recents(_) | ListRow::Rooms | ListRow::Room(_) => return row,
+        ListRow::Recents(_) | ListRow::Rooms | ListRow::Room(_) | ListRow::Thread(_) => return row,
         ListRow::Pinned | ListRow::Projects => {
             // without a pin the head of the projects is where one is put
             let restore = matches!(entries[n], ListRow::Projects) && matches!(entries[0], ListRow::Pinned);

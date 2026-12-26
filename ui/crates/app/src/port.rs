@@ -22,6 +22,8 @@ pub struct Open {
     pub permissions: waja_protocol::Permissions,
     /// The agent of a new chat. A saved one has its own.
     pub agent: Option<String>,
+    /// Whether it is of a room or a thread. Only whoever runs the rooms may have those open.
+    pub rooms: bool,
 }
 
 /// What comes from an open chat.

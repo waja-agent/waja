@@ -244,7 +244,7 @@ fn mark(on: &Ground, is: bool, round: bool) -> El {
 }
 
 /// An agent in the form, to be ticked or to be the one that answers.
-fn one(s: &Screen, on: &Ground, id: &str, role: &'static str, is: bool, off: bool) -> El {
+pub(super) fn one(s: &Screen, on: &Ground, id: &str, role: &'static str, is: bool, off: bool) -> El {
     let name = agents::who(s, Some(id), id).0;
     let row = row()
         .key(format!("{role}-{id}"))

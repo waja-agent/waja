@@ -188,10 +188,13 @@ pub(super) fn footer(s: &Screen, on: &Ground, chat: &Chat, number: u64, answer: 
     let name = on.lang.text(words::COPY_ANSWER);
     let seen = |always: bool| if always { 1.0 } else { 0.0 };
     let copy = copied::button(on, &key, name, s.copied.has(&key), Size::Small, move || copy.clone());
+    let own = format!("thread-from-answer-{number}");
+    let start = super::room::thread::start_in_chat(s, on, slot, own, answer, last || touch);
     let line = row()
         .items_center()
         .gap(4.)
-        .child(copy.group_opacity(seen(last || touch), 1.0));
+        .child(copy.group_opacity(seen(last || touch), 1.0))
+        .children(start);
     let Some(stats) = chat.items.usage.get(&number) else {
         return line;
     };
@@ -210,18 +213,23 @@ pub(super) fn footer(s: &Screen, on: &Ground, chat: &Chat, number: u64, answer: 
     let title = facts.join(" · ");
     let mut told = row()
         .key(format!("usage-{number}"))
-        .role("button")
         .label(title)
-        .focusable(true)
         .h_full()
         .shrink()
         .min_w(0.)
         .items_center()
         .gap(4.)
-        .radius(look::radius::SMALL)
-        .help(tr(on, "Show usage for this turn", "ดูการใช้งานรอบนี้"))
-        .help_above()
-        .on_press(move |s: &mut Screen, tx: &mut Tx| open(s, slot, Some(number), tx));
+        .radius(look::radius::SMALL);
+    // the page with all of it is that of the chat in the window
+    told = match s.is_beside(slot) {
+        true => told.role("group"),
+        false => told
+            .role("button")
+            .focusable(true)
+            .help(tr(on, "Show usage for this turn", "ดูการใช้งานรอบนี้"))
+            .help_above()
+            .on_press(move |s: &mut Screen, tx: &mut Tx| open(s, slot, Some(number), tx)),
+    };
     for (n, fact) in facts.iter().enumerate() {
         told = told.children((n > 0).then(|| word("·")));
         told = told.child(word(fact).shrink().truncate_fade());

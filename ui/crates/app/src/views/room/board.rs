@@ -3,16 +3,17 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use rune::{Align, El, GrowthSpec, LiveRegion, ScrollSpec, Tx, col, el, memo, row, text};
+use rune::{Align, El, GrowthSpec, Live, LiveRegion, ScrollSpec, Tx, col, el, memo, row, text};
 use rune_kit::ScrollBar;
 use waja_protocol::{BoardLine, Doing, LineEnd, LineKind};
 
-use super::{log, small};
+use super::{begin, log, small, thread};
 use crate::card;
 use crate::chat::Chat;
 use crate::look::{self, Ground, Look};
 use crate::shell::{Action, RoomView};
 use crate::views::parts::{self, Kind, lines, strong};
+use crate::views::still::Place;
 use crate::views::window::Screen;
 use crate::views::{agents, art, choice, dock, side, talk};
 use crate::words;
@@ -69,6 +70,12 @@ fn at_work(s: &Screen, room: &RoomView) -> Vec<String> {
     all
 }
 
+/// The chats of those that do something.
+pub(super) fn members_at_work<'a>(s: &'a Screen, room: &RoomView) -> impl Iterator<Item = &'a Chat> {
+    let all = at_work(s, room).into_iter();
+    all.filter_map(|agent| chat_of(s, &room.item.id, &agent))
+}
+
 fn day(line: &BoardLine) -> Option<&str> {
     line.on.as_deref()?.split(' ').next()
 }
@@ -93,7 +100,7 @@ fn rows(s: &Screen, room: &RoomView) -> Vec<Row> {
     rows
 }
 
-pub(super) fn board(s: &Screen, look: &Look, room: &RoomView, (wide, high): (f32, f32)) -> El {
+pub(super) fn board(s: &Screen, look: &Look, room: &RoomView, (wide, high): (f32, f32), touch: bool) -> El {
     let on = &look.window;
     let rows: Rc<[Row]> = rows(s, room).into();
     if rows.is_empty() {
@@ -111,7 +118,7 @@ pub(super) fn board(s: &Screen, look: &Look, room: &RoomView, (wide, high): (f32
             let what = s
                 .shell
                 .room(&id)
-                .and_then(|room| draw(s, look, &room, &rows[n], (column, high)));
+                .and_then(|room| draw(s, look, &room, &rows[n], (column, high), touch));
             let above = if n == 0 { 0. } else { BETWEEN };
             el().w_full().px(margin).pt(above).children(what)
         },
@@ -161,7 +168,7 @@ fn nothing(s: &Screen, on: &Ground, room: &RoomView) -> El {
     )
 }
 
-fn draw(s: &Screen, look: &Look, room: &RoomView, row: &Row, size: (f32, f32)) -> Option<El> {
+fn draw(s: &Screen, look: &Look, room: &RoomView, row: &Row, size: (f32, f32), touch: bool) -> Option<El> {
     let on = &look.window;
     match row {
         Row::Earlier => Some(earlier(on, room)),
@@ -172,9 +179,22 @@ fn draw(s: &Screen, look: &Look, room: &RoomView, row: &Row, size: (f32, f32)) -
         }
         Row::Line(n, _) => {
             let line = room.lines.get(*n)?;
+            // whoever reads a room only has nobody to give a task to
+            let begins = !room.is_only_read() && !room.goes && line.end.is_none() && !line.text.trim().is_empty();
+            let start = begins.then(|| {
+                let seq = line.seq;
+                thread::start(
+                    on,
+                    format!("thread-from-{seq}"),
+                    touch,
+                    move |s: &mut Screen, tx: &mut Tx| {
+                        begin::from_line(s, seq, tx);
+                    },
+                )
+            });
             Some(match &line.from {
-                None => said(s, on, line),
-                Some(from) => answered(s, on, line, from, size.0),
+                None => said(s, on, line, start),
+                Some(from) => answered(s, on, line, from, start, size.0),
             })
         }
         Row::Now(agent) => Some(now(s, look, room, agent, size)),
@@ -191,17 +211,30 @@ fn earlier(on: &Ground, room: &RoomView) -> El {
     row().w_full().justify_center().child(more)
 }
 
-/// What the user wrote, at the right as in a chat.
-fn said(s: &Screen, on: &Ground, line: &BoardLine) -> El {
+/// What the user wrote, at the right as in a chat, or the thread that they have begun.
+fn said(s: &Screen, on: &Ground, line: &BoardLine, start: Option<El>) -> El {
+    if let Some(card) = thread::begins(s, on, line) {
+        let to = line.to.first().map(String::as_str).unwrap_or_default();
+        let head = row()
+            .flex_wrap()
+            .justify_end()
+            .gap(6.)
+            .items_center()
+            .child(small(on.lang.text("คุณเริ่มเธรดให้"), on.mute))
+            .child(small(format!("@{}", agents::who(s, Some(to), to).0), on.mute));
+        let card = col().w_frac(talk::SAID).gap(6.).items_end().child(head).child(card);
+        return row().w_full().justify_end().child(card);
+    }
     let round = look::radius::ROW;
     let (words, blocks) = talk::own_words(on, &line.text, on.ink, s.studio.embedded);
     let bubble = col().px(12.).py(8.).radius(round).fill(on.said()).child(words);
     let bubble = match blocks {
-        true => row().w_full().justify_end().child(bubble.max_w_frac(1.).shrink()),
-        false => bubble.max_w_frac(1.),
+        true => row().grow(1.).w(0.).justify_end().child(bubble.max_w_frac(1.).shrink()),
+        false => bubble.shrink().min_w(0.),
     };
-    let bubble = col().w_frac(talk::SAID).items_end().child(bubble);
-    row().w_full().justify_end().child(bubble)
+    let said = row().w_frac(talk::SAID).justify_end().items_center().gap(6.);
+    let said = said.children(start).child(bubble);
+    row().w_full().justify_end().child(said).hover_group()
 }
 
 /// The face of an agent, and beside it what it says or does.
@@ -214,10 +247,14 @@ fn beside(s: &Screen, agent: &str, what: El) -> El {
         .child(what.grow(1.).w(0.))
 }
 
-fn answered(s: &Screen, on: &Ground, line: &BoardLine, from: &str, wide: f32) -> El {
+fn answered(s: &Screen, on: &Ground, line: &BoardLine, from: &str, start: Option<El>, wide: f32) -> El {
     let lang = on.lang;
     let name = agents::who(s, Some(from), from).0;
+    let begins = thread::begins(s, on, line);
+    let came_of = line.thread.as_deref().filter(|_| line.kind == LineKind::Result);
     let verb = match line.kind {
+        _ if begins.is_some() => Some("เริ่มเธรดให้"),
+        _ if came_of.is_some() => Some("ส่งผลจากเธรด"),
         _ if line.to.is_empty() => None,
         LineKind::Question => Some("ถาม"),
         LineKind::Reply => Some("ตอบ"),
@@ -249,8 +286,11 @@ fn answered(s: &Screen, on: &Ground, line: &BoardLine, from: &str, wide: f32) ->
             let whole = lang.day_and_time(line.on.as_deref().unwrap_or_default());
             let clock = text(clock.to_owned()).font(look::META).color(on.faint);
             clock.help(whole).a11y_hidden()
-        }));
+        }))
+        .children(start.filter(|_| begins.is_none()));
+    let of = came_of.and_then(|id| thread::way(s, on, id, line.seq));
     let what = match line.end {
+        _ if begins.is_some() => return beside(s, from, col().gap(6.).child(head).children(begins)),
         Some(LineEnd::Failed) => lines(lang.failed_because(&parts::honest(lang.text(&line.text))), on.bad)
             .wrap_anywhere()
             .selectable(true)
@@ -258,7 +298,7 @@ fn answered(s: &Screen, on: &Ground, line: &BoardLine, from: &str, wide: f32) ->
         Some(LineEnd::Stopped) => small(lang.text("หยุดแล้ว"), on.mute),
         None => written(s, on, line, wide - FACE - APART),
     };
-    beside(s, from, col().gap(2.).child(head).child(what))
+    beside(s, from, col().gap(2.).child(head).children(of).child(what)).hover_group()
 }
 
 fn written(s: &Screen, on: &Ground, line: &BoardLine, wide: f32) -> El {
@@ -272,6 +312,23 @@ fn written(s: &Screen, on: &Ground, line: &BoardLine, wide: f32) -> El {
             col().w_full().child(says.render(&on.markdown.clone().text_width(wide)))
         },
     )
+}
+
+/// What a chat asks the user, to be answered there. `view` is what it scrolls in, if it does.
+pub(super) fn asks(
+    s: &Screen,
+    look: &Look,
+    chat: &Chat,
+    (wide, high): (f32, f32),
+    view: Option<&Live<Place>>,
+) -> Option<El> {
+    if let Some(q) = &chat.choice {
+        let here = s.choice_here() == Some(chat.slot);
+        return here.then(|| choice::panel(s, look, chat.slot, q, (wide, high)));
+    }
+    let ask = chat.asks.first()?;
+    let question = card::question(look.window.lang, chat, ask.id, &s.home, false)?;
+    Some(dock::permission(s, look, &question, chat.asks.len(), high, view))
 }
 
 /// What an agent does now. What it asks the user stands below that, and is answered there.
@@ -316,21 +373,7 @@ fn now(s: &Screen, look: &Look, room: &RoomView, agent: &str, (wide, high): (f32
         let step = text(parts::honest(&card::doing(lang, chat)));
         step.font(look::UI).color(on.mute).truncate_fade().w_full()
     });
-    let room_for = wide - FACE - APART;
-    let asks = chat.and_then(|chat| {
-        if let Some(q) = &chat.choice {
-            // one at a time: they have the same keys
-            let mut others = at_work(s, room)
-                .into_iter()
-                .filter_map(|one| chat_of(s, &room.item.id, &one));
-            let first = others.find(|chat| chat.choice.is_some())?.slot;
-            return (first == chat.slot).then(|| choice::panel(s, look, chat.slot, q, (room_for, high)));
-        }
-        let ask = chat.asks.first()?;
-        let question = card::question(lang, chat, ask.id, &s.home, false)?;
-        let many = chat.asks.len();
-        Some(dock::permission(s, look, &question, many, high, Some(&s.view)))
-    });
+    let asks = chat.and_then(|chat| asks(s, look, chat, (wide - FACE - APART, high), Some(&s.view)));
     let what = col()
         .gap(4.)
         .child(head)

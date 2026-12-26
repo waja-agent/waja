@@ -1,13 +1,15 @@
 //! The page of a room: who is in it, what was said there, what goes on, and the field for the user.
 //!
 //! [`board`] draws the lines, [`mention`] the names that can be called, and [`form`] makes a room and
-//! changes it.
+//! changes it. [`thread`] is what stands beside a room or a chat, and [`begin`] the form for a new one.
 
+pub(super) mod begin;
 mod board;
 mod form;
 mod mention;
+pub(super) mod thread;
 
-pub(super) use form::{dialog, form_of};
+pub(super) use form::form_of;
 
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{MenuItem, Placement, TextArea, TextAreaMetrics};
@@ -15,8 +17,8 @@ use rune_kit::{MenuItem, Placement, TextArea, TextAreaMetrics};
 use super::composer::{self, Menu, toggle};
 use super::parts::{self, Kind, icons, line, small};
 use super::sure::Sure;
-use super::window::{NARROW, Screen};
-use super::{agents, panel, permissions, talk};
+use super::window::Screen;
+use super::{agents, permissions, talk};
 use crate::card;
 use crate::chat::{Chat, Slot};
 use crate::look::{self, Ground, Look};
@@ -48,12 +50,13 @@ pub(super) struct Room {
     edit: TextEdit,
     names: mention::Names,
     forms: form::Forms,
+    begin: begin::Begin,
 }
 
 impl Room {
     /// Whether a dialog of the rooms lies over the window.
     pub(super) fn covers(&self) -> bool {
-        self.forms.is_open()
+        self.forms.is_open() || self.begin.is_open()
     }
 }
 
@@ -72,14 +75,30 @@ impl Screen {
 
     /// Whether the conversation of this chat is before the user, also as a part of its room.
     pub(super) fn sees(&self, slot: Slot) -> bool {
+        if self.thread_here() == Some(slot) {
+            return true;
+        }
         match self.shell.page() {
             Page::Chat => self.shell.shown() == Some(slot),
             Page::Room => {
-                let of = |chat: &Chat| chat.room.as_deref() == self.shell.open_room();
+                let of = |chat: &Chat| !chat.thread && chat.room.as_deref() == self.shell.open_room();
                 self.shell.chat(slot).is_some_and(of)
             }
             Page::Needs | Page::Setup => false,
         }
+    }
+
+    /// The chat whose question with answers to choose from is seen. There is one at a time, as they have
+    /// the same keys.
+    pub(super) fn choice_here(&self) -> Option<Slot> {
+        let asks = |slot: &Slot| self.shell.chat(*slot).is_some_and(|chat| chat.choice.is_some());
+        let shown = self.shell.shown().filter(|_| self.shell.page() == Page::Chat);
+        let first = shown.or(self.thread_here()).filter(asks);
+        let first = first.or(self.thread_here().filter(asks));
+        first.or_else(|| {
+            let room = self.room_here()?;
+            board::members_at_work(self, &room).map(|chat| chat.slot).find(asks)
+        })
     }
 
     /// The room in the window, if it is there.
@@ -177,6 +196,12 @@ impl Screen {
     }
 }
 
+/// The dialogs of the rooms and the threads.
+pub(super) fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
+    form::dialog(s, on, over);
+    begin::dialog(s, on, over);
+}
+
 /// For a picture: the keyboard is in the field, behind what is typed.
 pub(super) fn calls(s: &mut Screen) {
     let edit = s.room_edit();
@@ -186,7 +211,9 @@ pub(super) fn calls(s: &mut Screen) {
 
 // ---- the page ----
 
-pub fn page(s: &Screen, look: &Look, size: (f32, f32)) -> El {
+/// The room that is open, on a page of this size. `touch` tells that no pointer can rest on anything.
+/// `inset` is what the buttons of the window take at the start of the head.
+pub fn page(s: &Screen, look: &Look, (wide, high): (f32, f32), (narrow, touch): (bool, bool), inset: f32) -> El {
     let on = &look.window;
     let lang = on.lang;
     let Some(room) = s.room_here() else {
@@ -195,13 +222,6 @@ pub fn page(s: &Screen, look: &Look, size: (f32, f32)) -> El {
             .h_full()
             .center()
             .child(small(lang.text("ไม่มีห้องนี้แล้ว"), on.mute));
-    };
-    let narrow = size.0 < NARROW;
-    let (wide, high) = if narrow {
-        (size.0, size.1 - 60.)
-    } else {
-        let beside = panel::sidebar_width(s, size.0) + 2. * panel::SHELL;
-        (size.0 - beside, size.1 - 2. * panel::SHELL)
     };
     let margin = talk::margin(wide);
     let note = |key, says: &str| parts::why(on, key, says, margin).max_h(if high < LOW { 44. } else { 84. });
@@ -214,14 +234,14 @@ pub fn page(s: &Screen, look: &Look, size: (f32, f32)) -> El {
     col()
         .w_full()
         .h_full()
-        .child(head(s, on, &room, narrow, wide))
+        .child(head(s, on, &room, (narrow, wide), inset))
         .child(el().w_full().h(1.).fill(on.soft_border()))
         .child(
             col()
                 .w_full()
                 .grow(1.)
                 .min_h(0.)
-                .child(board::board(s, look, &room, (wide, high))),
+                .child(board::board(s, look, &room, (wide, high), touch)),
         )
         .children(rests(on, &room, margin))
         .children(notes.into_iter().chain(broken).chain(own))
@@ -233,7 +253,7 @@ pub fn page(s: &Screen, look: &Look, size: (f32, f32)) -> El {
         )
 }
 
-fn head(s: &Screen, on: &Ground, room: &RoomView, narrow: bool, wide: f32) -> El {
+fn head(s: &Screen, on: &Ground, room: &RoomView, (narrow, wide): (bool, f32), inset: f32) -> El {
     /// Below this width the folder has no room beside the name.
     const FOLDER_FROM: f32 = 520.;
     let lang = on.lang;
@@ -307,7 +327,7 @@ fn head(s: &Screen, on: &Ground, room: &RoomView, narrow: bool, wide: f32) -> El
         .key("head")
         .w_full()
         .h(HEAD)
-        .pl(if narrow { 12. } else { 18. })
+        .pl(if narrow { 12. } else { 18. + inset })
         .pr(12.)
         .gap(8.)
         .items_center()
@@ -449,25 +469,7 @@ fn field(s: &Screen, look: &Look, room: &RoomView, high: f32, wide: f32) -> El {
             Some(_) => "ไฟล์ของห้องนี้ใช้ไม่ได้ อ่านได้อย่างเดียว",
             None => "ไม่มีเอเจนต์ในห้องแล้ว อ่านได้อย่างเดียว",
         };
-        let shut = row()
-            .key("shut")
-            .w_full()
-            .min_h(52.)
-            .px(16.)
-            .gap(10.)
-            .items_center()
-            .radius(look::radius::ROW)
-            .fill(look.panel.paper)
-            .child(parts::icon(&icons::ROOM, on.mute))
-            .child(
-                text(lang.text(says))
-                    .font(look::TEXT)
-                    .color(on.ink)
-                    .wrap()
-                    .grow(1.)
-                    .w(0.),
-            );
-        return foot(shut, below);
+        return foot(shut(look, &icons::ROOM, lang.text(says)), below);
     }
     let names = s.names_here();
     let active = names.as_ref().map(mention::Called::active);
@@ -475,20 +477,11 @@ fn field(s: &Screen, look: &Look, room: &RoomView, high: f32, wide: f32) -> El {
         let area = TextArea::new(edit)
             .label(lang.text("ข้อความถึงห้อง"))
             .placeholder(lang.text("ส่งถึงห้อง พิมพ์ @ เพื่อเลือกคนรับ"))
-            .width(None)
-            .plain()
-            .auto_grow(1, most_lines(high))
-            .scroll_bar_styled(on.bar())
             .on_edit(Screen::room_edit)
             .on_change(Screen::typed_in_room)
             .on_submit(Screen::says_in_room)
             .on_key_preview(Screen::names_key);
-        let mut kit = on.kit.clone();
-        kit.metrics.text_area = Some(TextAreaMetrics {
-            style: look::BUBBLE,
-            padding: EDITOR,
-        });
-        (area.build(&kit), edit.text.trim().is_empty())
+        (editor(on, area, high), edit.text.trim().is_empty())
     });
     let area = match active {
         Some(active) => area.active_descendant(active),
@@ -511,30 +504,56 @@ fn field(s: &Screen, look: &Look, room: &RoomView, high: f32, wide: f32) -> El {
             },
         )
     };
-    let bar = row()
-        .w_full()
-        .h(44.)
-        .px(8.)
-        .gap(2.)
-        .items_center()
-        .child(to(s, on, room, wide))
-        .child(permissions::button(s, on, wide < 440.))
-        .child(el().grow(1.))
-        .child(send);
+    let bar = [
+        to(s, on, room, wide),
+        permissions::button(s, on, wide < 440.),
+        el().grow(1.),
+        send,
+    ];
+    foot(paper(on, area.key(FIELD), bar).key(CARD), below)
+}
+
+/// The place for a message, in the way of this page: it grows with what is written, up to a share of the
+/// height.
+fn editor(on: &Ground, area: TextArea, high: f32) -> El {
+    let mut kit = on.kit.clone();
+    kit.metrics.text_area = Some(TextAreaMetrics {
+        style: look::BUBBLE,
+        padding: EDITOR,
+    });
+    area.width(None)
+        .plain()
+        .auto_grow(1, most_lines(high))
+        .scroll_bar_styled(on.bar())
+        .build(&kit)
+}
+
+/// The card around it, with a row of buttons below.
+fn paper<const N: usize>(on: &Ground, area: El, bar: [El; N]) -> El {
+    let bar = row().w_full().h(44.).px(8.).gap(2.).items_center().children(bar);
     let editor = col()
         .w_full()
         .pl(16. - EDITOR)
         .pr(12. - EDITOR)
         .pt(16. - EDITOR)
-        .child(area.key(FIELD).w_full());
-    let card = col()
-        .key(CARD)
+        .child(area.w_full());
+    let card = col().w_full().radius(look::radius::ROW).fill(on.paper);
+    on.raised(card.child(editor).child(bar))
+}
+
+/// What stands in the place of the field where nothing can be written.
+fn shut(look: &Look, icon: &'static rune::Icon, says: &'static str) -> El {
+    let on = &look.write;
+    row()
         .w_full()
+        .min_h(52.)
+        .px(16.)
+        .gap(10.)
+        .items_center()
         .radius(look::radius::ROW)
-        .fill(on.paper)
-        .child(editor)
-        .child(bar);
-    foot(on.raised(card), below)
+        .fill(look.panel.paper)
+        .child(parts::icon(icon, on.mute))
+        .child(text(says).font(look::TEXT).color(on.ink).wrap().grow(1.).w(0.))
 }
 
 /// Who will answer what stands in the field, and the way to choose somebody else.

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use waja_protocol::keeper::{Held, ToKeeper};
-use waja_protocol::{BoardLine, LineKind, Query, RoomDetail, RoomItem, RoomNow, RoomSave, ThreadItem, addressed};
+use waja_protocol::{AgentNow, BoardLine, LineKind, Query, RoomDetail, RoomItem, RoomNow, RoomSave, addressed};
 
 use super::commands::{Asked, Question, done, read};
 use super::{Page, Shell};
@@ -110,6 +110,12 @@ pub(super) struct Rooms {
     deleting: BTreeSet<String>,
 }
 
+impl Rooms {
+    pub fn items_mut(&mut self) -> impl Iterator<Item = &mut RoomItem> {
+        self.list.iter_mut().flatten()
+    }
+}
+
 impl Default for Rooms {
     fn default() -> Self {
         Rooms {
@@ -191,6 +197,18 @@ impl Shell {
         self.rooms.now.iter().find(|now| now.room == id)
     }
 
+    /// What each agent does in each of the rooms.
+    pub(super) fn all_now(&self) -> impl Iterator<Item = &AgentNow> {
+        self.rooms.now.iter().flat_map(|now| &now.agents)
+    }
+
+    /// A line of a board, if it was read.
+    pub(super) fn line_of(&self, room: &str, seq: u64) -> Option<&BoardLine> {
+        let lines = &self.rooms.boards.get(room)?.lines;
+        let at = lines.binary_search_by_key(&seq, |line| line.seq).ok()?;
+        lines.get(at)
+    }
+
     pub fn room(&self, id: &str) -> Option<RoomView<'_>> {
         let item = self.room_item(id)?;
         let board = self.rooms.boards.get(id);
@@ -260,12 +278,11 @@ impl Shell {
     /// How many turns run in the rooms or are to run. The app may not have the chat of each, and may know of
     /// one before it is told what the rooms do.
     pub(super) fn turns_of_rooms(&self) -> usize {
-        let told = || self.rooms.now.iter().flat_map(|now| &now.agents);
         let untold = self.chats.iter().filter(|chat| {
-            let is_told = told().any(|now| now.chat.is_some() && now.chat == chat.id);
+            let is_told = self.all_now().any(|now| now.chat.is_some() && now.chat == chat.id);
             chat.room.is_some() && chat.works() && !is_told
         });
-        told().count() + untold.count()
+        self.all_now().count() + untold.count()
     }
 
     // ---- what the user does ----
@@ -406,19 +423,34 @@ impl Shell {
             RoomNews::Now(now) => self.rooms_do(now, way),
             RoomNews::Line { room, line } => self.said_in_room(&room, line, way),
             RoomNews::Closed { room } => self.delete_room_now(room, way),
-            RoomNews::Refused { room: Some(room), text } => {
-                self.rooms.deleting.remove(&room);
-                let board = self.board(&room);
-                (board.sent, board.note) = (None, Some(text));
+            RoomNews::Refused { room, text } => self.room_refused(room, text, way),
+            RoomNews::ThreadBegan { room, chat, thread } => self.thread_began(room, chat, thread, way),
+        }
+    }
+
+    fn room_refused(&mut self, room: Option<String>, text: String, way: &mut Way) {
+        let thread = self.thread_refused(room.as_deref(), &text);
+        let Some(room) = room else {
+            if !thread {
+                self.tell(self.shown, text);
             }
-            RoomNews::Refused { room: None, text } => self.tell(self.shown, text),
-            RoomNews::ThreadBegan { .. } => {}
+            return;
+        };
+        if !thread {
+            self.rooms.deleting.remove(&room);
+            let board = self.board(&room);
+            (board.sent, board.note) = (None, Some(text));
+        } else if let Some(sent) = &mut self.board(&room).sent {
+            // nobody says which of both it was, but the board tells
+            sent.lost = true;
+            self.read_room(room, None, way);
         }
     }
 
     /// Whoever ran them before may have written what nobody told the app.
     fn rooms_are_in(&mut self, place: RoomsIn, way: &mut Way) {
         self.rooms.place = place;
+        self.threads_change_hands();
         self.ask(Question::Rooms, way);
         let open = self.open_room().map(str::to_string);
         let mut again = vec![];
@@ -442,6 +474,7 @@ impl Shell {
     fn rooms_do(&mut self, now: Vec<RoomNow>, way: &mut Way) {
         let before = std::mem::replace(&mut self.rooms.now, now);
         self.settle_rests(&before);
+        self.threads_do();
         let unknown = |now: &RoomNow| self.room_item(&now.room).is_none();
         if self.rooms.now.iter().any(unknown) && !self.calls.asks(Question::Rooms) {
             self.ask(Question::Rooms, way);
@@ -469,6 +502,7 @@ impl Shell {
             }
             None => self.ask(Question::Rooms, way),
         }
+        self.thread_line(id, &line);
         let Some(board) = self.rooms.boards.get_mut(id) else {
             return;
         };
@@ -484,6 +518,7 @@ impl Shell {
             // a line may have come since `waja` looked
             if let Some(old) = self.room_item(&item.id).filter(|old| old.last > item.last) {
                 (item.last, item.updated) = (old.last, old.updated);
+                item.threads.clone_from(&old.threads);
             }
         }
         self.rooms.list = Some(list);
@@ -525,7 +560,10 @@ impl Shell {
         let Some(list) = &mut self.rooms.list else { return };
         match list.iter_mut().find(|item| item.id == new.id) {
             Some(item) => {
-                (new.last, new.updated) = (new.last.max(item.last), new.updated.max(item.updated));
+                if item.last > new.last {
+                    (new.last, new.updated) = (item.last, new.updated.max(item.updated));
+                    new.threads = std::mem::take(&mut item.threads);
+                }
                 *item = new;
             }
             None => list.insert(0, new),
@@ -578,10 +616,7 @@ impl Shell {
     /// What a chat that is in no list is called: after its thread, or after its room and its agent.
     pub(super) fn name_apart(&self, chat: &Chat) -> Option<String> {
         if chat.thread || chat.parent.is_some() {
-            let own = |thread: &&ThreadItem| Some(&thread.chat) == chat.id.as_ref();
-            let of_rooms = self.rooms().iter().flat_map(|item| &item.threads);
-            let of_chats = self.list.iter().flat_map(|item| &item.threads);
-            return of_rooms.chain(of_chats).find(own).map(|thread| thread.title.clone());
+            return Some(self.thread(chat.id.as_deref()?)?.item.title.clone());
         }
         let item = self.room_item(chat.room.as_deref()?)?;
         let cast = self.cast(item);

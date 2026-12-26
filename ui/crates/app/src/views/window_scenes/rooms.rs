@@ -2,7 +2,8 @@
 
 use waja_protocol::keeper::Held;
 use waja_protocol::{
-    AgentNow, BoardLine, Doing, LineEnd, LineKind, Query, RoomDetail, RoomItem, RoomNow, encode_query,
+    AgentNow, BoardLine, ChatItem, Doing, LineEnd, LineKind, Query, RoomDetail, RoomItem, RoomNow, ThreadItem,
+    ThreadState, encode_query,
 };
 
 use super::{Action, Effect, Event, FOLDER, Incoming, Play, Screen, Sure, Tie, Tied, agents, begin, kept};
@@ -131,39 +132,64 @@ impl Play<'_> {
 
     /// The chat of an agent of the first room has a turn, and says this in it.
     fn member(&mut self, agent: &str, lines: &str) {
-        let id = format!("m-{agent}");
-        let held = Held {
-            key: 7,
-            number: None,
-            chat: Some(id.clone()),
-            agent: Some(agent.into()),
-            cwd: SALES.into(),
-            every: false,
-            permissions: Default::default(),
-            working: true,
-            waiting: 0,
-            at: Some(0),
-            last_id: 0,
-            generation: 0,
-            limit: None,
-            room: Some("r1".into()),
-            thread: false,
-            parent: None,
-        };
+        let held = held(&format!("m-{agent}"), agent);
+        self.goes_on(held, "", lines);
+    }
+
+    /// A chat that belongs to a room or to another chat has a turn. This was said there before it, and this
+    /// is said now.
+    fn goes_on(&mut self, held: Held, before: &str, lines: &str) {
+        let id = held.chat.clone().unwrap_or_default();
+        let agent = held.agent.clone().unwrap_or_default();
+        let knows = self
+            .s
+            .shell
+            .chats()
+            .iter()
+            .any(|chat| chat.id.as_deref() == Some(id.as_str()));
         let asks = self.on(Event::Tied(Tied {
             tie: Tie::Kept,
             held: vec![held],
         }));
-        let past = format!(r#"{{"chat":{{"id":"{id}","title":"","cwd":"{SALES}","items":[]}}}}"#);
-        self.answer(&asks, &format!("chat {id} until=0"), &past);
+        if !knows {
+            let past = format!(r#"{{"chat":{{"id":"{id}","title":"","cwd":"{SALES}","items":[{before}]}}}}"#);
+            self.answer(&asks, &format!("chat {id} until=0"), &on_one_line(&past));
+        }
         let own = |chat: &&crate::chat::Chat| chat.id.as_deref() == Some(id.as_str());
         self.slot = self.s.shell.chats().iter().find(own).map_or(0, |chat| chat.slot);
         let session = r#"{"session":{"id":"ID","protocol":2,"features":["approve","queue"],"agent":"AGENT"}}"#;
-        self.says(&session.replace("ID", &id).replace("AGENT", agent));
+        self.says(&session.replace("ID", &id).replace("AGENT", &agent));
         self.says(r#"{"turn":{"why":"message"}}"#);
         let (slot, what) = (self.slot, Incoming::Caught { worked: Some(1.0) });
         self.on(Event::Incoming { slot, what });
         self.says(lines);
+    }
+}
+
+/// An answer of `waja` is one line.
+fn on_one_line(json: &str) -> String {
+    json.lines().map(str::trim).collect()
+}
+
+/// The program of a chat of the first room.
+fn held(chat: &str, agent: &str) -> Held {
+    Held {
+        key: 7,
+        number: None,
+        chat: Some(chat.into()),
+        agent: Some(agent.into()),
+        cwd: SALES.into(),
+        every: false,
+        permissions: Default::default(),
+        working: true,
+        waiting: 0,
+        at: Some(0),
+        last_id: 0,
+        generation: 0,
+        limit: None,
+        room: Some("r1".into()),
+        thread: false,
+        parent: None,
     }
 }
 
@@ -277,6 +303,145 @@ pub fn new(s: &mut Screen) {
         &["analyst", "writer", "sales"],
         "sales",
     );
+}
+
+const NET: &str = "หักรายการคืนสินค้าออกจากยอดธันวาของทั้ง 12 สาขา แล้วส่งยอดสุทธิกลับพร้อมชื่อไฟล์ที่ใช้";
+const GRAPH: &str = "กราฟแท่ง 12 สาขา สาขาที่ต่ำกว่าเป้าอยู่บนสุด อยู่ใน `กราฟ-สาขา.png`";
+
+fn thread(chat: &str, title: &str, agent: &str, seq: u64) -> ThreadItem {
+    ThreadItem {
+        chat: chat.into(),
+        title: title.into(),
+        agent: agent.into(),
+        seq,
+        state: ThreadState::Open,
+        says: None,
+    }
+}
+
+/// The room with two threads: one asks the user, and the other one is done.
+fn with_threads(s: &mut Screen) -> Play<'_> {
+    use LineKind::{Message, Result};
+    let (mut p, mut sales) = with_rooms(s);
+    let researcher = Some("researcher");
+    let of = |thread: &str, title: Option<&str>, line: BoardLine| BoardLine {
+        thread: Some(thread.into()),
+        title: title.map(Into::into),
+        ..line
+    };
+    let (net, graph) = ("เทียบยอดกับการคืนสินค้า", "ทำกราฟรายสาขา");
+    let mut lines = talk();
+    lines.truncate(1);
+    lines.extend([
+        of(
+            "t-net",
+            Some(net),
+            line(2, "09:13", researcher, &["analyst"], Message, NET),
+        ),
+        of(
+            "t-graph",
+            Some(graph),
+            line(
+                3,
+                "09:13",
+                researcher,
+                &["designer"],
+                Message,
+                "ทำกราฟยอดขายของแต่ละสาขา",
+            ),
+        ),
+        of("t-graph", None, line(4, "09:15", Some("designer"), &[], Result, GRAPH)),
+    ]);
+    let done = ThreadItem {
+        state: ThreadState::Done,
+        says: Some(GRAPH.into()),
+        ..thread("t-graph", graph, "designer", 3)
+    };
+    sales.threads = vec![thread("t-net", net, "analyst", 2), done];
+    p.opens(&sales, lines);
+    p.does(vec![AgentNow {
+        chat: Some("t-net".into()),
+        thread: true,
+        ..now("analyst", Doing::Waits, None, 0)
+    }]);
+    p
+}
+
+/// A thread beside its room, with what it asks.
+pub fn thread_beside(s: &mut Screen) {
+    let mut p = with_threads(s);
+    let held = Held {
+        thread: true,
+        ..held("t-net", "analyst")
+    };
+    let before = format!(
+        r#"{{"heard":{{"from":"researcher","text":"{NET}"}}}},
+           {{"step":{{"tool":"read","text":"read คืนสินค้า.csv","state":"ok","output":""}}}},
+           {{"step":{{"tool":"terminal","text":"python3 net.py","state":"ok","output":""}}}},
+           {{"assistant":{{"text":"รายการคืนมี 214 แถว ใช้รหัสสาขาเดียวกับไฟล์ยอดขาย จับคู่ได้ครบ สาขาบางนาเปลี่ยนมากที่สุด ลดลง 8.2% หลังหักการคืน"}}}}"#
+    );
+    let command = "python3 net.py --write ยอดสุทธิ-ธันวา.csv";
+    p.goes_on(
+        held,
+        &before,
+        &format!(
+            r#"{{"step":{{"id":9,"state":"running","tool":"terminal","text":"{command}"}}}}
+               {{"ask":{{"id":9,"step":9,"tool":"terminal","args":{{"command":"{command}"}},"cwd":"{SALES}","reason":"change"}}}}"#
+        ),
+    );
+    p.act(Action::OpenThread { thread: "t-net".into() });
+}
+
+/// The form for a new thread, from something that an agent has said.
+pub fn thread_new(s: &mut Screen) {
+    let (mut p, sales) = with_rooms(s);
+    p.opens(&sales, talk());
+    room::begin::filled(p.s, 3, "เทียบยอดกับการคืนสินค้า", "analyst", NET);
+}
+
+/// A thread beside the chat that it began from.
+pub fn thread_of_chat(s: &mut Screen) {
+    let done = ThreadItem {
+        state: ThreadState::Done,
+        says: Some(GRAPH.into()),
+        ..thread("t-graph", "ทำกราฟรายสาขา", "designer", 0)
+    };
+    let own = |id, title, agent: Option<&str>, threads| ChatItem {
+        agent: agent.map(Into::into),
+        threads,
+        ..kept(id, title, FOLDER, false)
+    };
+    let chats = vec![
+        own("c1", "ยอดขายเดือนธันวา", Some("analyst"), vec![done]),
+        own("c2", "เทสต์ที่ไม่ผ่าน", Some("developer"), vec![]),
+    ];
+    let mut p = begin(s, chats);
+    p.knows(agents());
+    let asks = p.rooms(RoomNews::In(RoomsIn::Keeper));
+    p.answer(&asks, "rooms", &encode_query(&Query::Rooms(vec![])));
+    let card = format!(
+        r#"{{"thread":{{"chat":"t-graph","title":"ทำกราฟรายสาขา","agent":"designer","seq":0,"state":"done","says":"{GRAPH}"}}}}"#
+    );
+    p.pick(
+        "c1",
+        &on_one_line(&format!(
+            r#"{{"user":{{"text":"ยอดขายเดือนธันวาเทียบกับเป้าเป็นอย่างไร"}}}},
+               {{"assistant":{{"text":"ยอดสุทธิต่ำกว่าเป้า 3 สาขา คือบางนา เชียงใหม่ และขอนแก่น ที่เหลือถึงเป้าทั้งหมด"}}}},
+               {card},
+               {{"user":{{"text":"บางนาต่ำเพราะอะไร"}}}},
+               {{"assistant":{{"text":"มีการคืนสินค้า 41 รายการในสัปดาห์สุดท้าย รวม 33,800 บาท ถ้าไม่นับส่วนนี้ยอดจะเกินเป้า"}}}}"#
+        )),
+    );
+    let asks = p.act(Action::OpenThread {
+        thread: "t-graph".into(),
+    });
+    let past = format!(
+        r#"{{"chat":{{"id":"t-graph","title":"ทำกราฟรายสาขา","cwd":"{FOLDER}","items":[
+            {{"heard":{{"text":"ทำกราฟยอดขายของแต่ละสาขา เทียบกับเป้า"}}}},
+            {{"step":{{"tool":"terminal","text":"python3 graph.py --by branch","state":"ok","output":""}}}},
+            {{"assistant":{{"text":"{GRAPH}"}}}}]}}}}"#
+    );
+    p.answer(&asks, "chat t-graph", &on_one_line(&past));
 }
 
 /// A room in which nobody has said anything.

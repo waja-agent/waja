@@ -20,6 +20,7 @@ fn open(chat: Option<&str>) -> (Box<dyn Link>, Heard) {
         cwd: "/work/app".into(),
         every: false,
         permissions: Default::default(),
+        rooms: false,
     };
     let sink = Arc::new(move |incoming| into.lock().unwrap().push(incoming));
     (Demo.open(open, sink).expect("the demo opens"), heard)
@@ -206,6 +207,7 @@ fn nothing_follows_the_end_when_the_sink_closes() {
             cwd: "/work/app".into(),
             every: false,
             permissions: Default::default(),
+            rooms: false,
         };
         let link: Rc<dyn Link> = Rc::from(Demo.open(open, sink).unwrap());
         LINK.with(|kept| *kept.borrow_mut() = Some(link.clone()));

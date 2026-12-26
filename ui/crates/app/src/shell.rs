@@ -10,15 +10,16 @@ mod library;
 mod market;
 mod rooms;
 mod schedules;
+mod threads;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use waja_protocol::{ChatItem, KeyState, PermissionMode, ProviderItem, Setup};
+use waja_protocol::{ChatItem, FromWaja, KeyState, PermissionMode, ProviderItem, Setup};
 
 use crate::address;
 use crate::chat::{Chat, From, Slot, Trouble, Work};
 use crate::event::Way;
-pub use crate::event::{Action, Effect, Event, Page, Step};
+pub use crate::event::{Action, Effect, Event, Page, Step, ThreadFrom};
 use crate::link;
 use crate::port::{Call, Incoming, Secret, Tie};
 use crate::program::Then;
@@ -31,6 +32,7 @@ pub use market::{AppOrder, AppRefusal, Connecting};
 pub use rooms::RoomView;
 use schedules::Scheduled;
 pub use schedules::Whose;
+pub use threads::{Stands, ThreadView};
 use waja_protocol::keeper::{Held, KeeperSettings, Rights};
 
 /// The first number the app gives. Smaller ones are those of the questions of `waja`: what it
@@ -213,6 +215,7 @@ pub struct Shell {
     market: market::Market,
     library: library::Library,
     rooms: rooms::Rooms,
+    threads: threads::Threads,
     tie: Tie,
     /// Whether there is a keeper in this build: it was told how the app stands to it.
     was_tied: bool,
@@ -267,6 +270,7 @@ impl Shell {
             market: Default::default(),
             library: Default::default(),
             rooms: Default::default(),
+            threads: Default::default(),
             tie: Tie::Alone,
             was_tied: false,
             others: vec![],
@@ -649,7 +653,7 @@ impl Shell {
     }
 
     fn incoming(&mut self, slot: Slot, what: Incoming, way: &mut Way) {
-        let shown = self.shown;
+        let seen = [self.shown, self.open_thread()].contains(&Some(slot));
         let Some(chat) = self.chat_mut(slot) else { return };
         match what {
             Incoming::Message(message) => {
@@ -659,6 +663,7 @@ impl Shell {
                 if self.is_a_round(slot, &message) {
                     self.ask(Question::Schedules, way);
                 }
+                let over = matches!(message, FromWaja::Done {} | FromWaja::Error { .. });
                 let Some(chat) = self.chat_mut(slot) else { return };
                 if let Some((id, granted)) = chat.access_reply(&message) {
                     if self.pending_access.take_if(|pending| *pending == id).is_some() && granted {
@@ -667,8 +672,13 @@ impl Shell {
                 } else if chat.hear(message, way) {
                     self.unite(slot, way);
                     let Some(chat) = self.chat_mut(slot) else { return };
-                    let unknown = shown == Some(slot) && chat.asks_for_its_past();
-                    if !chat.is_apart() {
+                    let unknown = seen && chat.asks_for_its_past();
+                    // that of a thread is in the list with the chat that it began from
+                    let ends = over && chat.parent.is_some() && !chat.is_joined();
+                    if ends {
+                        self.thread_turn_ends(slot);
+                    }
+                    if ends || !self.chat(slot).is_some_and(Chat::is_apart) {
                         self.ask(Question::Chats, way);
                     }
                     if unknown {
@@ -694,7 +704,11 @@ impl Shell {
                 let Some(chat) = self.chat_mut(slot) else { return };
                 let cut = chat.work != Work::Idle;
                 let Some(gone) = chat.gone(said, way) else { return };
-                if chat.is_apart() {
+                if cut {
+                    self.thread_turn_ends(slot);
+                }
+                let chat = self.chat(slot);
+                if chat.is_some_and(|chat| chat.is_apart() && !self.keeps_thread(chat)) {
                     self.chats.retain(|chat| chat.slot != slot); // the keeper tells of it when it is there again
                     return;
                 }
@@ -861,6 +875,15 @@ impl Shell {
             Action::SayInRoom { room } => self.say_in_room(room, way),
             Action::StopRoom { room } => self.stop_room(room, way),
             Action::GoOnRoom { room } => self.go_on_in_room(room, way),
+            Action::BeginThread {
+                from,
+                agent,
+                title,
+                text,
+            } => self.begin_thread(from, agent, title, text, way),
+            Action::OpenThread { thread } => self.open_the_thread(thread, way),
+            Action::CloseThread => self.close_the_thread(),
+            Action::SendIn { slot } => self.send_from(Field::Chat(slot), way),
             Action::Look { slot } => {
                 if let Some(chat) = self.chat_mut(slot) {
                     chat.look(way);
@@ -1001,11 +1024,16 @@ impl Shell {
     fn look_at(&mut self, slot: Slot, way: &mut Way) {
         let Some(chat) = self.chat_mut(slot) else { return };
         chat.turns_to(way.now);
-        if let Some(room) = chat.room.clone() {
-            return self.open_the_room(room, way);
-        }
-        if let Some(parent) = chat.parent.clone() {
-            return self.pick(parent, way.now, way);
+        let (room, parent) = (chat.room.clone(), chat.parent.clone());
+        if room.is_some() || parent.is_some() {
+            let thread = chat.id.clone().filter(|_| chat.thread);
+            if let Some(thread) = thread.filter(|id| self.thread(id).is_some()) {
+                return self.open_the_thread(thread, way);
+            }
+            return match (room, parent) {
+                (Some(room), _) => self.open_the_room(room, way),
+                (None, parent) => self.pick(parent.unwrap_or_default(), way.now, way),
+            };
         }
         let elsewhere = chat.trouble == Some(Trouble::OpenElsewhere);
         if elsewhere {

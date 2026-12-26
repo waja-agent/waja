@@ -507,7 +507,7 @@ pub(super) fn folder_dialog(
 // ---- between the conversation and the field ----
 
 /// What goes on, and what there is to be told of the chat as a whole.
-fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static str, &str) -> El) -> El {
+pub(super) fn foot(s: &Screen, chat: &Chat, look: &Look, room: f32, note: impl Fn(&'static str, &str) -> El) -> El {
     let lang = look.window.lang;
     let on = &look.window;
     let slot = chat.slot;

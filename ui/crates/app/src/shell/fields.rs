@@ -133,6 +133,10 @@ impl Shell {
             (From::Window, Some(slot)) => Field::Chat(slot),
             (From::Window, None) => Field::New,
         };
+        self.send_from(field, way);
+    }
+
+    pub(super) fn send_from(&mut self, field: Field, way: &mut Way) {
         if self.empty_field(field) || self.held.contains(&field) {
             return;
         }

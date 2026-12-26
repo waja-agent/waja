@@ -364,7 +364,7 @@ impl Field {
     fn composer(&self) -> bool {
         let written = ["/message/", "/choice-input/"];
         let in_chat = self.path.contains("/write/") && written.iter().any(|key| self.path.contains(key));
-        in_chat || self.path.contains("/room-message/")
+        in_chat || self.path.contains("/room-message/") || self.path.contains("/thread-message/")
     }
 
     /// Of the line against the worse of its two sides.

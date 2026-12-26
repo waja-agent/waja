@@ -798,6 +798,7 @@ impl Chat {
             permissions,
             // a saved chat knows its own
             agent: self.agent.clone().filter(|_| self.id.is_none()),
+            rooms: self.is_apart(),
         }
     }
 
@@ -1040,12 +1041,14 @@ impl Chat {
                 self.id = Some(id);
                 return new;
             }
-            FromWaja::Turn { why, text, .. } => {
+            FromWaja::Turn { why, text, from, .. } => {
                 if self.work != Work::Idle {
                     self.end(way.now, false); // no turn begins within another
                 }
-                if let Some(text) = text.filter(|_| why == Why::Schedule) {
-                    self.items.sent_by_itself(way.number(), text);
+                match (why, text) {
+                    (Why::Schedule, Some(text)) => self.items.sent_by_itself(way.number(), text),
+                    (Why::Room, Some(text)) => self.items.heard(from, text),
+                    _ => {}
                 }
                 self.begin(why, way);
             }

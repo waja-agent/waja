@@ -255,6 +255,14 @@ fn ordered(order: &ToKeeper) -> String {
         ToKeeper::RoomGoOn { room, .. } => format!("go on in room {room}"),
         ToKeeper::RoomStop { room } => format!("stop room {room}"),
         ToKeeper::RoomClose { room } => format!("close room {room}"),
+        ToKeeper::RoomThread(new) => {
+            let from = match (&new.room, &new.chat, &new.quote) {
+                (Some(room), ..) => format!("{room} from {}", new.seq),
+                (_, Some(chat), Some(quote)) => format!("chat {chat} from \"{quote}\""),
+                other => format!("{other:?}"),
+            };
+            format!("thread in {from} for {}: {}: {}", new.agent, new.title, new.text)
+        }
         ToKeeper::RoomsChanged {} => "rooms changed".into(),
         other => format!("{other:?}"),
     }

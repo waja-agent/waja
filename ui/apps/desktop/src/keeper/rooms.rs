@@ -95,6 +95,14 @@ impl Shared {
             None => return Err(words::ROOMS_BEGIN.into()),
             Some(RoomsIn::App) => {}
         }
+        let inside = self.inside(&mut now)?;
+        inside.asked |= !matches!(order, ToKeeper::RoomStop { .. } | ToKeeper::RoomsChanged {});
+        inside.say(order);
+        Ok(())
+    }
+
+    /// The program that runs the rooms of the app. It begins if it is not there.
+    fn inside<'a>(self: &Arc<Self>, now: &'a mut Now) -> Result<&'a mut Inside, String> {
         if now.inside.is_none() {
             let inside = self.begin_inside(now.number())?;
             if let Some(rights) = &now.rights {
@@ -102,10 +110,34 @@ impl Shared {
             }
             now.inside = Some(inside);
         }
-        if let Some(inside) = &mut now.inside {
-            inside.asked |= !matches!(order, ToKeeper::RoomStop { .. } | ToKeeper::RoomsChanged {});
-            inside.say(order);
+        now.inside.as_mut().ok_or_else(String::new)
+    }
+
+    /// Opens a chat of a room or a thread that has waited. Only whoever runs the rooms may have it.
+    pub(super) fn runs_inside(self: &Arc<Self>, number: u64) -> Result<(), String> {
+        let mut now = self.now();
+        let Some(Way::Waits {
+            open,
+            sink,
+            said,
+            closes,
+        }) = now.chats.remove(&number)
+        else {
+            return Ok(());
+        };
+        if let Some(RoomsIn::Nowhere(why)) = now.rooms_in() {
+            return Err(why);
         }
+        let inside = self.inside(&mut now)?;
+        inside.say(&opens(number, open));
+        for line in said {
+            inside.say(&ToKeeper::Chat { number, line });
+        }
+        if closes {
+            inside.say(&ToKeeper::Close { number });
+        }
+        let inside = true;
+        now.chats.insert(number, Way::Kept { sink, closes, inside });
         Ok(())
     }
 

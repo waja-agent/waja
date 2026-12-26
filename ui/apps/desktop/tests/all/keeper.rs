@@ -137,6 +137,7 @@ const WELCOME: &str = r#"{"welcome":{"version":"1","chats":[]}}"#;
 fn new_chat(cwd: &str) -> Open {
     Open {
         agent: None,
+        rooms: false,
         chat: None,
         cwd: cwd.into(),
         every: false,
@@ -928,6 +929,90 @@ echo '{"chat":{"number":2,"line":{"turn":{"why":"room"}}}}'"#;
         "{said:?}"
     );
     assert!(stage.lines("starts").is_empty(), "no other program has the chat");
+}
+
+/// A program of its own could not tell the board what the thread came to.
+#[test]
+fn a_thread_that_rests_is_opened_where_the_rooms_run() {
+    let thread = |stage: &Stage| Open {
+        chat: Some("t-1".into()),
+        rooms: true,
+        ..new_chat(&stage.cwd())
+    };
+    // by the keeper, if there is one
+    let stage = Stage::new(&System::with_key(KEY), &format!("echo '{WITH_ROOMS}'; {LISTENS}"), NONE);
+    assert_eq!(stage.tie(), Tie::Kept);
+    let (sink, _) = ear();
+    let _chat = stage.keeper().open(thread(&stage), sink).unwrap();
+    until("the keeper is told", || !stage.said().is_empty());
+    assert!(stage.said()[0].contains(r#""chat":"t-1""#), "{:?}", stage.said());
+
+    // else by the program of the app, which begins for it
+    let stage = Stage::with(None, "", NONE, LISTENS_INSIDE);
+    assert_eq!(stage.news(), RoomNews::In(RoomsIn::App));
+    let (sink, heard) = ear();
+    let chat = stage.keeper().open(thread(&stage), sink).unwrap();
+    chat.send(&says(4, "hello"));
+    until("it is told", || stage.lines("inside-said").len() == 2);
+    let said = stage.lines("inside-said");
+    assert!(
+        said[0].starts_with(r#"{"open""#) && said[0].contains(r#""chat":"t-1""#),
+        "{said:?}"
+    );
+    assert!(said[1].contains("hello"), "{said:?}");
+    chat.close();
+    until("it is closed", || stage.lines("inside-said").len() == 3);
+    assert!(stage.lines("starts").is_empty(), "it has no program of its own");
+    drop(heard);
+}
+
+/// The program that runs the rooms may not have told yet that it holds it.
+#[test]
+fn a_thread_that_is_open_keeps_the_rooms_where_they_are() {
+    let status = r#"[ -e "$here/stopped" ] && echo 'The keeper is not running' || echo 'Waja keeper 0.2.4: 1 working, 0 waiting'"#;
+    let link = format!(r#"[ -e "$here/stopped" ] || exit 1; echo '{WITH_ROOMS}'; {LISTENS}"#);
+    let stage = Stage::with(Some(&System::with_key(KEY)), &link, status, LISTENS_INSIDE);
+    assert_eq!(stage.tie(), Tie::Refused { working: 1, waiting: 0 });
+    let (sink, heard) = ear();
+    let other = stage.keeper().open(new_chat(&stage.cwd()), sink).unwrap();
+    stage.keeper().stop_all();
+    until("there is no keeper", || stage.tie() == Tie::Alone);
+    stage.hears(&RoomNews::In(RoomsIn::App));
+    let thread = Open {
+        chat: Some("t-1".into()),
+        rooms: true,
+        ..new_chat(&stage.cwd())
+    };
+    let (sink, _heard) = ear();
+    let _thread = stage.keeper().open(thread, sink).unwrap();
+    until("it is opened there", || stage.lines("inside-said").len() == 1);
+    // it looks again when a chat has ended
+    other.close();
+    assert_eq!(heard.next(), Incoming::Gone { said: None });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!stage.folder.file("inside-gone").exists());
+}
+
+/// An older one takes it for any other chat, and so does the app while it cannot ask.
+#[test]
+fn a_thread_is_not_opened_where_nobody_runs_rooms() {
+    let late = format!("sleep 0.3; echo '{WELCOME}'; {LISTENS}");
+    let stage = Stage::new(&System::with_key(KEY), &late, NONE);
+    let thread = || Open {
+        chat: Some("t-1".into()),
+        rooms: true,
+        ..new_chat("/")
+    };
+    let refused = Incoming::Gone {
+        said: Some(words::ROOMS_AFTER_OLDER.into()),
+    };
+    let (sink, heard) = ear();
+    let _chat = stage.keeper().open(thread(), sink).unwrap();
+    assert_eq!(heard.next(), refused, "it has waited for the keeper");
+    let (sink, _) = ear();
+    let why = stage.keeper().open(thread(), sink).err();
+    assert_eq!(why.as_deref(), Some(words::ROOMS_AFTER_OLDER));
+    assert!(stage.said().is_empty() && stage.lines("starts").is_empty());
 }
 
 #[test]

@@ -72,6 +72,9 @@ impl Shell {
             if let Some(item) = self.list.iter_mut().find(|item| Some(&item.id) == held.chat.as_ref()) {
                 item.open = false; // it is one of the app from now on
             }
+            if let Some(id) = &held.chat {
+                self.thread_is_held(id);
+            }
             let Some(chat) = self.chat_mut(slot) else { continue };
             chat.join(held, way);
             if distrusted.iter().any(|folder| chat.is_within(folder)) {

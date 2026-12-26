@@ -310,6 +310,44 @@ impl Language {
             }
             words::NO_ROOMS => "This build of Waja has no rooms",
             "ห้อง" => "Rooms",
+            "เธรด" => "Thread",
+            "เริ่มเธรด" => "Start a thread",
+            "เริ่มเธรดให้" => "started a thread for",
+            "คุณเริ่มเธรดให้" => "You started a thread for",
+            "ส่งผลจากเธรด" => "brought a result from the thread",
+            "ปิดเธรด" => "Close thread",
+            "หยุดเธรด" => "Stop thread",
+            "กลับไปที่ห้อง" => "Back to the room",
+            "เรื่อง" => "Title",
+            "ให้ใครทำ" => "Who does it",
+            "โจทย์" => "Task",
+            "โจทย์จากคุณ" => "Task from you",
+            "โจทย์ที่ได้รับจาก" => "Task from",
+            "ชื่อเรื่องยาวเกิน 80 ตัวอักษร" => {
+                "The title is longer than 80 characters"
+            }
+            "เริ่ม" => "Start",
+            "รอคุณ" => "Needs you",
+            "ตอบในเธรด" => "Reply in the thread",
+            "เสร็จแล้วส่งผลกลับเข้าห้อง ข้อความในเธรดไม่ไปรบกวนตัวอื่น" => {
+                "The result goes back to the room. What is said here disturbs nobody else."
+            }
+            "เสร็จแล้วส่งผลกลับเข้าแชท" => {
+                "The result goes back to the chat"
+            }
+            "เอเจนต์ของเธรดนี้ถูกลบแล้ว อ่านได้อย่างเดียว" => {
+                "The agent of this thread was deleted. You can only read here."
+            }
+            "ไฟล์ของเอเจนต์ของเธรดนี้ใช้ไม่ได้ อ่านได้อย่างเดียว" => {
+                "The file of this thread’s agent cannot be used. You can only read here."
+            }
+            "เอเจนต์ของเธรดนี้ไม่อยู่ในห้องแล้ว อ่านได้อย่างเดียว" => {
+                "The agent of this thread is not in the room any more. You can only read here."
+            }
+            words::THREAD_UNSURE => {
+                "It is not known whether the thread has started. Look for its card before you start it again."
+            }
+            words::THREAD_NEEDS_SETUP => "Finish the setup of Waja first. Then start the thread again.",
             "สร้างห้อง" => "New room",
             "แก้ห้อง" => "Edit room",
             "ลบห้อง" => "Delete room",
@@ -1474,6 +1512,26 @@ impl Language {
             (true, 1) => "1 agent".into(),
             (true, n) => format!("{n} agents"),
             (false, n) => format!("เอเจนต์ {n} ตัว"),
+        }
+    }
+    /// The way into a thread, and how that stands.
+    pub fn opens_thread(self, title: &str, state: &str) -> String {
+        match self.english() {
+            true => format!("Open thread {title} {state}"),
+            false => format!("เปิดเธรด {title} {state}"),
+        }
+    }
+    pub fn thread_stands(self, title: &str, state: &str) -> String {
+        match self.english() {
+            true => format!("Thread {title} {state}"),
+            false => format!("เธรด {title} {state}"),
+        }
+    }
+    /// Who has given a thread its task.
+    pub fn task_from(self, name: &str) -> String {
+        match self.english() {
+            true => format!("Task from @{name}"),
+            false => format!("โจทย์ที่ได้รับจาก @{name}"),
         }
     }
     /// Who gets a message to a room, and how many others.

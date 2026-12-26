@@ -22,8 +22,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{
-    El, GrowthSpec, Link, LinkPaint, LiveRegion, ScrollSpec, SelectionChange, Span, Spring, SpringPair, Transition, Tx,
-    col, el, memo, row, text,
+    El, GrowthSpec, Link, LinkPaint, Live, LiveRegion, ScrollSpec, SelectionChange, Span, Spring, SpringPair,
+    Transition, Tx, col, el, memo, row, text,
 };
 use rune_kit::markdown::{Block, Dialect, parse_cached_with};
 use rune_kit::{Markdown, MissingImage, ScrollBar};
@@ -33,10 +33,11 @@ use super::chat::{self, log};
 use super::copied::{self, Size};
 use super::crew;
 use super::parts::{self, Kind, icons, line, lines as many, small, strong};
-use super::side_room;
+use super::still::Place;
 use super::window::Screen;
+use super::{room, side_room};
 use crate::card::{self, Again};
-use crate::chat::{Chat, From, Item, Items, Sent, Trouble, Work};
+use crate::chat::{Chat, From, Item, Items, Sent, Slot, Trouble, Work};
 use crate::link;
 use crate::look::{self, Ground, Look};
 use crate::nested::shallow;
@@ -79,6 +80,13 @@ enum Row {
         last: bool,
     },
     Answer(usize),
+    /// What was said to it in a room, or as the task of a thread.
+    Heard(usize),
+    /// The card of a thread that began from the item at `n`: the one at this place among those.
+    Thread {
+        n: usize,
+        at: usize,
+    },
     Compacted {
         manual: bool,
     },
@@ -168,8 +176,17 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
     let (thinks, mut thought_now) = (works && only_thinks(chat), None);
     // the workers of a team are together where the first of them was
     let mut cards = crew::Cards::of(s, chat);
-    let mut n = 0;
+    // the threads that began from an item stand below it, or below the group that it is in
+    let threads = |from: usize, to: usize| {
+        (from..to).flat_map(|n| {
+            let own = items.threads(n).iter().enumerate();
+            own.map(move |(at, thread)| (format!("began-{}", thread.chat), Row::Thread { n, at }))
+        })
+    };
+    let (mut n, mut told) = (0, 0);
     while n < items.len() {
+        threads(told, n).for_each(|(key, row)| add(key, row));
+        told = n;
         while let Some(Line { key, row }) = changed.next_if(|turn| turn.end <= n).map(of_turn) {
             add(key, row);
         }
@@ -217,6 +234,7 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
                 };
                 add(format!("user-{number}"), user);
             }
+            Item::Heard { .. } => add(format!("heard-{number}"), Row::Heard(n)),
             Item::Assistant { .. } => add(format!("answer-{number}"), Row::Answer(n)),
             Item::Thought { live: true, .. } if thinks => {
                 thought_now = Some((format!("thought-{number}"), Row::Thought { n, first: None }));
@@ -231,6 +249,7 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
         }
         n += 1;
     }
+    threads(told, items.len()).for_each(|(key, row)| add(key, row));
     changed.map(of_turn).for_each(|line| add(line.key, line.row));
     if let Some(team) = cards.rest() {
         add(format!("team-{team}"), Row::Team(team));
@@ -252,6 +271,43 @@ fn lines(s: &Screen, chat: &Chat) -> Vec<Line> {
         add("end".into(), Row::End);
     }
     lines
+}
+
+impl Screen {
+    /// Where the conversation of a chat is seen: on the page, or as a thread beside it.
+    pub(super) fn view_of(&self, slot: Slot) -> &Live<Place> {
+        if self.is_beside(slot) {
+            &self.beside.view
+        } else {
+            &self.view
+        }
+    }
+
+    /// Whether the end of it is seen, and whether that is far away.
+    fn ends(&mut self, slot: Slot) -> (&mut bool, &mut bool) {
+        if self.is_beside(slot) {
+            (&mut self.beside.at_end, &mut self.beside.far)
+        } else {
+            (&mut self.at_end, &mut self.far)
+        }
+    }
+
+    fn is_at_end(&self, slot: Slot) -> bool {
+        if self.is_beside(slot) {
+            self.beside.at_end
+        } else {
+            self.at_end
+        }
+    }
+
+    /// How many seconds its turn has taken.
+    fn worked_in(&self, slot: Slot) -> Option<u64> {
+        if self.is_beside(slot) {
+            self.beside.worked
+        } else {
+            self.worked
+        }
+    }
 }
 
 pub(super) fn margin(width: f32) -> f32 {
@@ -282,7 +338,7 @@ fn closes(chat: &Chat, n: usize) -> bool {
     whole
         && match later {
             None => !chat.works(),
-            Some(item) => matches!(item, Item::User { .. }),
+            Some(item) => matches!(item, Item::User { .. } | Item::Heard { .. }),
         }
 }
 
@@ -300,6 +356,7 @@ fn kind(chat: &Chat, row: &Row) -> rhythm::Kind {
         Row::Working { .. } if !chat.compacting => Kind::Line,
         Row::Working { .. } | Row::Compacted { .. } => Kind::Event,
         Row::Plan(_) | Row::Changed(_) | Row::Team(_) | Row::Trust | Row::End => Kind::Card,
+        Row::Heard(_) | Row::Thread { .. } => Kind::Card,
     }
 }
 
@@ -361,6 +418,9 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
     );
     let key = log(slot);
     let end = key.clone();
+    let beside = s.is_beside(slot);
+    let pane = if beside { room::thread::PANE } else { chat::PANE };
+    let far = if beside { s.beside.far } else { s.far };
     let scroll = col()
         .key(key)
         .role("log")
@@ -372,10 +432,10 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
         .pt(16.0)
         .pb(rhythm::END)
         .scroll(ScrollSpec { stick_bottom: true })
-        .drawn_rect_into(&s.view)
-        .on_at_bottom_if(|s: &mut Screen, at_end| std::mem::replace(&mut s.at_end, at_end) != at_end)
-        .on_far_from_bottom_if(FAR, Some(chat::PANE), |s: &mut Screen, far| {
-            std::mem::replace(&mut s.far, far) != far
+        .drawn_rect_into(s.view_of(slot))
+        .on_at_bottom_if(move |s: &mut Screen, at_end| std::mem::replace(s.ends(slot).0, at_end) != at_end)
+        .on_far_from_bottom_if(FAR, Some(pane), move |s: &mut Screen, far| {
+            std::mem::replace(s.ends(slot).1, far) != far
         })
         // what they mark stays under the pointer, whatever comes
         .on_selection_change(move |_: &mut Screen, change: &SelectionChange, tx: &mut Tx| {
@@ -385,7 +445,7 @@ pub fn talk(s: &Screen, chat: &Chat, on: &Ground, dark: bool, size: (f32, f32), 
             tx.live_only();
         })
         .child(rows);
-    let to_end = s.far.then(|| {
+    let to_end = far.then(|| {
         let button = el()
             .role("button")
             .label(lang.text(words::TO_END))
@@ -473,6 +533,16 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
                 says
             }
         }
+        Row::Heard(n) => {
+            let Item::Heard { from, text } = chat.items.get(*n)? else {
+                return None;
+            };
+            room::thread::task(s, on, from.as_deref(), text)
+        }
+        Row::Thread { n, at } => {
+            let item = chat.items.threads(*n).get(*at)?;
+            room::thread::card(s, on, &s.shell.thread(&item.chat)?)
+        }
         Row::Steps(Group { steps, first, open }) => {
             chat.items.get(steps.clone())?;
             activity::fold(on, chat, *first, steps.clone(), *open, touch, wide)
@@ -498,7 +568,8 @@ fn draw(s: &Screen, chat: &Chat, look: &Look, line: &Line, wide: f32, touch: boo
                 deep: deepest,
                 touch,
                 still,
-                now: (first.is_none() && only_thinks(chat) && is_live(&chat.items[*n])).then_some(s.worked),
+                now: (first.is_none() && only_thinks(chat) && is_live(&chat.items[*n]))
+                    .then_some(s.worked_in(chat.slot)),
             };
             thought::thought(s, on, &line.key, chat, *n, how)?
         }
@@ -652,7 +723,8 @@ fn working(s: &Screen, chat: &Chat, on: &Ground, group: Option<&Group>, (wide, t
     } else {
         lang.text("ย้ายไปที่พื้นหลัง")
     };
-    let action = (busy && !asks && (team || shell || others)).then(|| {
+    // a thread is something beside the page already
+    let action = (busy && !asks && !s.is_beside(slot) && (team || shell || others)).then(|| {
         row()
             .key(format!("behind-{}", runs.map_or(0, |(number, _)| number)))
             .transition(Transition::opacity())
@@ -697,7 +769,10 @@ fn working(s: &Screen, chat: &Chat, on: &Ground, group: Option<&Group>, (wide, t
     let doing = (waits || asks || team || !chat.items.thinks()).then_some(doing);
     // it stands still while the user is waited for
     let turns = (busy && !asks).then(|| turns(on));
-    let time = s.worked.filter(|_| busy && !asks).map(|worked| worked_for(on, worked));
+    let time = s
+        .worked_in(slot)
+        .filter(|_| busy && !asks)
+        .map(|worked| worked_for(on, worked));
     let narrow = wide < NARROW;
     let (beside, below) = if narrow { (None, time) } else { (time, None) };
     let head = row()
@@ -944,11 +1019,16 @@ fn user(
                 copied::button(on, &own, name, s.copied.has(&own), Size::Small, move || what.clone())
                     .group_opacity(if touch { 1.0 } else { 0.0 }, 1.0)
             });
+            let own = format!("thread-from-said-{number}");
+            let quote = chat.items.text(id).unwrap_or_default();
+            let start = room::thread::start_in_chat(s, on, slot, own, quote, touch);
             row()
                 .h(rhythm::SAID_FOOT)
                 .items_center()
+                .gap(4.)
                 .hover_group_shared(group)
                 .children(copy)
+                .children(start)
         }),
         Sent::Lost => {
             let again = parts::button(on, Kind::Plain, lang.text(words::SEND_AGAIN))

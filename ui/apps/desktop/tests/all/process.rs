@@ -29,6 +29,7 @@ fn processes(folder: &Folder, body: &str) -> Processes {
 fn new_chat(cwd: &Path) -> Open {
     Open {
         agent: None,
+        rooms: false,
         chat: None,
         cwd: cwd.display().to_string(),
         every: false,
@@ -162,6 +163,7 @@ fn a_chat_is_opened_with_its_options_in_its_folder() {
         let (sink, heard) = ear();
         let open = Open {
             agent: agent.map(str::to_string),
+            rooms: false,
             chat: chat.map(str::to_string),
             cwd: work.display().to_string(),
             every,

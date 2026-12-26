@@ -203,7 +203,7 @@ impl<'a> Cards<'a> {
     pub(super) fn tells(&mut self, n: usize) -> Told {
         let many = |item: &Item| matches!(item, Item::Step { tool, .. } if tool == "delegate_many");
         let team = match &self.items[n] {
-            Item::User { state: Sent::Read, .. } => {
+            Item::User { state: Sent::Read, .. } | Item::Heard { .. } => {
                 self.here = false;
                 None
             }

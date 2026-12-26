@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use waja_app::language::Language;
 use waja_app::port::{Call, ConnectApp, Done, Incoming, Link, Open, Port, RoomsIn, Secret, Sink, Tie, Tied};
+use waja_app::words;
 use waja_protocol::ToWaja;
 use waja_protocol::keeper::{
     FromKeeper, KeeperSettings, OpenChat, Rights, ToKeeper, decode_from_keeper, encode_to_keeper,
@@ -204,6 +205,9 @@ impl Port for Keeper {
         let mut now = self.0.now();
         let number = now.number();
         if now.stands == Stands::Kept {
+            if open.rooms && !now.has_rooms {
+                return Err(words::ROOMS_AFTER_OLDER.into());
+            }
             now.say(&opens(number, open));
             now.chats.insert(number, Way::kept(sink, false));
             return Ok(self.0.link(number));
@@ -563,8 +567,12 @@ impl Shared {
     fn hears(&self, line: FromKeeper) -> Option<End> {
         match line {
             FromKeeper::Welcome { chats, rooms, .. } => {
-                if !self.now().begins(rooms) {
+                let Some(refused) = self.now().begins(rooms) else {
                     return Some(End::Left);
+                };
+                for sink in refused {
+                    let said = Some(words::ROOMS_AFTER_OLDER.into());
+                    sink(Incoming::Gone { said });
                 }
                 self.changed.notify_all();
                 self.tell(Tied {
@@ -696,6 +704,9 @@ impl Shared {
             Some(Way::Waits { open, sink, .. }) => (open.clone(), sink.clone()),
             _ => return Ok(()),
         };
+        if open.rooms {
+            return self.runs_inside(number);
+        }
         let shared = Arc::downgrade(self);
         let link = self.processes.open(
             open,
@@ -775,7 +786,8 @@ impl Now {
         }
         // the same with the rooms: they end first, and only once nothing goes on there
         if let Some(inside) = &self.inside {
-            if inside.rests() {
+            let used = |way: &Way| matches!(way, Way::Kept { inside: true, .. });
+            if inside.rests() && !self.chats.values().any(used) {
                 inside.close();
             }
             return false;
@@ -784,11 +796,13 @@ impl Now {
         true
     }
 
-    /// The keeper is there, and gets the chats that have waited for it. False when the app is about to end.
-    fn begins(&mut self, rooms: bool) -> bool {
+    /// The keeper is there, and gets the chats that have waited for it. Those that it cannot have are told.
+    /// `None` when the app is about to end.
+    fn begins(&mut self, rooms: bool) -> Option<Vec<Sink>> {
         if self.stands == Stands::Left {
-            return false;
+            return None;
         }
+        let mut refused = vec![];
         (self.stands, self.tie, self.has_rooms) = (Stands::Kept, Tie::Kept, rooms);
         // the link told it only to a keeper that it has started
         self.say(&ToKeeper::Settings(self.settings.clone()));
@@ -797,6 +811,10 @@ impl Now {
         }
         for (number, way) in std::mem::take(&mut self.chats) {
             let way = match way {
+                Way::Waits { open, sink, .. } if open.rooms && !rooms => {
+                    refused.push(sink);
+                    continue;
+                }
                 Way::Waits {
                     open,
                     sink,
@@ -817,7 +835,7 @@ impl Now {
             };
             self.chats.insert(number, way);
         }
-        true
+        Some(refused)
     }
 
     /// Those whose chat has ended with the keeper, or with the program that runs the rooms of the app.

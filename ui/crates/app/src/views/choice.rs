@@ -21,7 +21,7 @@ use super::{
 use crate::{
     chat::{PendingChoice, Slot},
     look::{self, Ground, Look, radius},
-    shell::{Action, Page},
+    shell::Action,
     words,
 };
 
@@ -457,18 +457,11 @@ fn number(event: &KeyEvent, tx: &Tx) -> Option<usize> {
 
 /// The keys of a question, while its list has the keyboard or nothing has it.
 pub(super) fn shortcut(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.shell.page() != Page::Chat
-        || s.lists
-        || s.studio.page.is_some()
-        || s.naming.is_some()
-        || s.menu.is_some()
-        || s.studio.composer.is_some()
-    {
+    if s.lists || s.studio.page.is_some() || s.naming.is_some() || s.menu.is_some() || s.studio.composer.is_some() {
         return false;
     }
     let Some(id) = s
-        .shell
-        .shown()
+        .choice_here()
         .and_then(|slot| Some((slot, s.shell.chat(slot)?.choice.as_ref()?.id)))
     else {
         return false;

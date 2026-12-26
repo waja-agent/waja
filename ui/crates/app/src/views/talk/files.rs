@@ -124,7 +124,7 @@ pub(super) fn rows(s: &Screen, on: &Ground, slot: Slot, files: Vec<File>, first:
                         open.insert(id.clone());
                     }
                     // the row stays under the pointer, but at the end of the chat what opens is followed
-                    if beside || shuts || !s.at_end {
+                    if beside || shuts || !s.is_at_end(slot) {
                         tx.keep_on_screen(key_of_head.clone());
                     }
                 });

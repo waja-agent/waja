@@ -33,7 +33,7 @@ pub(super) fn turns(items: &Items, now: usize) -> Vec<Changed> {
     let mut later = true;
     for (n, item) in items.iter().enumerate().take(now) {
         match item {
-            Item::User { .. } => {
+            Item::User { .. } | Item::Heard { .. } => {
                 if let Some(last) = found.last_mut().filter(|_| !later) {
                     last.end = n;
                 }
@@ -94,7 +94,7 @@ impl Changed {
     fn may_be_more(&self, items: &Items) -> bool {
         let begin = items[..self.steps[0]]
             .iter()
-            .rposition(|item| matches!(item, Item::User { .. }));
+            .rposition(|item| matches!(item, Item::User { .. } | Item::Heard { .. }));
         items[begin.unwrap_or(0)..self.end].iter().any(|item| match item {
             Item::Step {
                 tool, turn, changes, ..

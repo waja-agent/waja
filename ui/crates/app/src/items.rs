@@ -5,7 +5,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use rune_kit::diff::{self, FileDiff};
-use waja_protocol::{self as protocol, StepState};
+use waja_protocol::{self as protocol, StepState, ThreadItem};
 
 use crate::event::Way;
 use crate::swarm::Run;
@@ -22,6 +22,11 @@ pub enum Item {
         text: String,
         state: Sent,
         compose: protocol::Compose,
+    },
+    /// What was said to it as a member of a room or as a thread. Nobody is the user, or `waja`.
+    Heard {
+        from: Option<String>,
+        text: String,
     },
     /// What the model said; not `whole` while it comes, or when it broke off.
     Assistant {
@@ -98,6 +103,8 @@ pub struct Items {
     pub(crate) undone: BTreeMap<String, String>,
     /// What the last request held, as `waja` told it, the largest first.
     pub(crate) context: Vec<waja_protocol::Share>,
+    /// The threads that began here, by the number of the item that they stand behind.
+    threads: BTreeMap<u64, Vec<ThreadItem>>,
 }
 #[derive(Debug, Default)]
 pub(crate) struct Measurements {
@@ -173,7 +180,50 @@ impl Items {
         self.all.remove(index)
     }
 
+    // ---- the threads ----
+
+    /// Those that began from the item at `index`.
+    pub fn threads(&self, index: usize) -> &[ThreadItem] {
+        let of = self.numbers.get(index).and_then(|number| self.threads.get(number));
+        of.map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn all_threads(&self) -> impl Iterator<Item = &ThreadItem> {
+        self.threads.values().flatten()
+    }
+
+    pub(crate) fn all_threads_mut(&mut self) -> impl Iterator<Item = &mut ThreadItem> {
+        self.threads.values_mut().flatten()
+    }
+
+    /// One began from what stands last with this text, or from the last of all.
+    pub(crate) fn thread_begins(&mut self, quote: &str, thread: ThreadItem) {
+        let quoted = |item: &Item| match item {
+            Item::User { text, .. } | Item::Assistant { text, .. } => text.trim() == quote.trim(),
+            _ => false,
+        };
+        let at = self.all.iter().rposition(quoted).or(self.all.len().checked_sub(1));
+        self.stands_behind(at, thread);
+    }
+
+    /// Without an item, it stands behind the next one.
+    fn stands_behind(&mut self, at: Option<usize>, thread: ThreadItem) {
+        let number = at.map_or(self.next, |at| self.numbers[at]);
+        self.threads.entry(number).or_default().push(thread);
+    }
+
+    /// Where the answer to the last message begins.
+    pub(crate) fn last_turn(&self) -> usize {
+        let begins = |item: &Item| matches!(item, Item::User { state: Sent::Read, .. } | Item::Heard { .. });
+        self.all.iter().rposition(begins).map_or(0, |at| at + 1)
+    }
+
     // ---- the user ----
+
+    /// What was said to it in a room, or as the task of a thread.
+    pub(crate) fn heard(&mut self, from: Option<String>, text: String) {
+        self.push(Item::Heard { from, text });
+    }
 
     pub(crate) fn say(&mut self, id: u64, text: String, compose: protocol::Compose) {
         let state = Sent::Queued;
@@ -566,6 +616,7 @@ impl Items {
         let here = std::mem::take(&mut self.all);
         self.numbers.clear();
         self.scripts.clear();
+        let threads = std::mem::take(&mut self.threads);
         let (end, rest): (Vec<Item>, Vec<Item>) = here.into_iter().partition(stays);
         let rest: Vec<Item> = rest.into_iter().filter(gone).collect();
         self.usage.clear();
@@ -577,7 +628,7 @@ impl Items {
         for mut item in told {
             // Older transcripts have no timings. Use message boundaries and
             // display an untimed disclosure rather than guessing the duration.
-            if matches!(item, protocol::Item::User { .. }) {
+            if matches!(item, protocol::Item::User { .. } | protocol::Item::Heard { .. }) {
                 self.finish_turn(None);
             }
             let elapsed = match &mut item {
@@ -598,8 +649,9 @@ impl Items {
                 teams.push(Run::kept(limit, members, &numbers));
                 continue;
             }
-            if matches!(item, protocol::Item::Heard { .. } | protocol::Item::Thread(_)) {
-                continue; // no screen shows them yet
+            if let protocol::Item::Thread(thread) = item {
+                self.stands_behind(self.all.len().checked_sub(1), thread);
+                continue;
             }
             let calls = match &mut item {
                 protocol::Item::Step { calls, .. } => std::mem::take(calls),
@@ -616,6 +668,12 @@ impl Items {
             }
         }
         self.finish_turn(None);
+        // one may have begun since `waja` looked
+        for thread in threads.into_values().flatten() {
+            if !self.all_threads().any(|told| told.chat == thread.chat) {
+                self.stands_behind(self.all.len().checked_sub(1), thread);
+            }
+        }
         for item in end {
             self.push(item);
         }
@@ -723,7 +781,8 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             took,
         },
         protocol::Item::Assistant { text, .. } => Item::Assistant { text, whole: true },
-        protocol::Item::Heard { .. } | protocol::Item::Thread(_) | protocol::Item::Team { .. } => {
+        protocol::Item::Heard { from, text } => Item::Heard { from, text },
+        protocol::Item::Thread(_) | protocol::Item::Team { .. } => {
             unreachable!("they are no item of their own")
         }
         protocol::Item::Step {

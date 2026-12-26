@@ -28,6 +28,15 @@ pub enum Step {
     Folder,
 }
 
+/// What a thread begins from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadFrom {
+    /// A line of a board.
+    Room { room: String, seq: u64 },
+    /// A message in the chat of an agent.
+    Chat { slot: Slot, quote: String },
+}
+
 /// Something that happened.
 #[derive(Debug)]
 pub enum Event {
@@ -294,6 +303,22 @@ pub enum Action {
     /// Those that still owe an answer begin again.
     GoOnRoom {
         room: String,
+    },
+    /// Gives an agent a task that begins from something that was said. It opens as soon as it is there.
+    BeginThread {
+        from: ThreadFrom,
+        agent: String,
+        title: String,
+        text: String,
+    },
+    /// Shows a thread beside its room or its chat.
+    OpenThread {
+        thread: String,
+    },
+    CloseThread,
+    /// Sends what stands in the field of a chat that is not the one in the window.
+    SendIn {
+        slot: Slot,
     },
     /// Asks the program of a chat what runs in its terminals. The user is about to be asked whether it may
     /// end: see [`Chat::is_looked_at`](crate::chat::Chat::is_looked_at).

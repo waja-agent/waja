@@ -1,19 +1,20 @@
 //! Rooms: what the app knows of them, what it sends for them, and how they are shown.
 
+use waja_app::chat::Slot;
 use waja_app::port::{Incoming, RoomNews, RoomsIn, Tie, Tied};
-use waja_app::shell::{Action, Effect, Event, Page};
+use waja_app::shell::{Action, Effect, Event, Page, Stands, ThreadFrom};
 use waja_app::words;
-use waja_protocol::keeper::{Held, ToKeeper};
+use waja_protocol::keeper::{Held, NewThread, ToKeeper};
 use waja_protocol::{
-    AgentItem, AgentNow, AgentSettings, Allow, BoardLine, Doing, LineEnd, LineKind, PermissionMode, Query, RoomDetail,
-    RoomItem, RoomNow, RoomSave, encode_query,
+    AgentItem, AgentNow, AgentSettings, Allow, BoardLine, ChatItem, Doing, Item, LineEnd, LineKind, PermissionMode,
+    Query, RoomDetail, RoomItem, RoomNow, RoomSave, ThreadItem, ThreadState, encode_query,
 };
 
 use rune::Key;
 use rune::a11y::Role;
 
 use crate::agents::{agent, agents};
-use crate::drive::{DONE, Drive, FOLDER, OK, SETUP, TURN, brief, call, chats, held, item};
+use crate::drive::{DONE, Drive, FOLDER, OK, SETUP, TURN, brief, call, chats, held, item, transcript};
 use crate::window::{WIDE, Window, sidebar_drag};
 
 const ROOM: &str = "r1";
@@ -526,6 +527,447 @@ fn a_room_and_its_chats_stay_apart_from_what_the_user_does_with_chats() {
     assert_eq!(d.shell.chat(slot).unwrap().title, "ห้อง r1 · แอน");
 }
 
+// ---- threads ----
+
+const THREAD: &str = "t-1";
+
+/// The line with which a thread begins: `from` gives `agent` a task.
+fn begins(seq: u64, from: &str, agent: &str, thread: &str, title: &str) -> BoardLine {
+    BoardLine {
+        kind: LineKind::Message,
+        thread: Some(thread.into()),
+        title: Some(title.into()),
+        ..line(seq, from, &[agent], &format!("โจทย์ของ {title}"))
+    }
+}
+
+/// What a thread came to.
+fn result(seq: u64, agent: &str, thread: &str, end: Option<LineEnd>, text: &str) -> BoardLine {
+    BoardLine {
+        kind: LineKind::Result,
+        thread: Some(thread.into()),
+        end,
+        ..line(seq, agent, &[], text)
+    }
+}
+
+fn thread(chat: &str, title: &str, agent: &str, seq: u64) -> ThreadItem {
+    ThreadItem {
+        chat: chat.into(),
+        title: title.into(),
+        agent: agent.into(),
+        seq,
+        state: ThreadState::Open,
+        says: None,
+    }
+}
+
+/// An agent that does something in this thread.
+fn in_thread(agent: &str, chat: &str, doing: Doing) -> AgentNow {
+    AgentNow {
+        chat: Some(chat.into()),
+        thread: true,
+        doing,
+        ..works(agent)
+    }
+}
+
+/// The program of a thread of the room.
+fn held_thread(key: u64, agent: &str, chat: &str) -> Held {
+    Held {
+        agent: Some(agent.into()),
+        room: Some(ROOM.into()),
+        thread: true,
+        ..held(key, chat, None)
+    }
+}
+
+/// The program of a thread that began from a chat.
+fn held_apart(key: u64, agent: &str, chat: &str, parent: &str) -> Held {
+    Held {
+        agent: Some(agent.into()),
+        parent: Some(parent.into()),
+        thread: true,
+        ..held(key, chat, None)
+    }
+}
+
+impl Drive {
+    fn stands(&self, chat: &str) -> Stands<'_> {
+        self.shell.thread(chat).expect("the thread is known").stands
+    }
+
+    fn told_line(&mut self, line: BoardLine) -> Vec<Effect> {
+        self.news(RoomNews::Line {
+            room: ROOM.into(),
+            line,
+        })
+    }
+
+    fn slot_of(&self, id: &str) -> Slot {
+        let chats = self.shell.chats();
+        chats.iter().find(|chat| chat.id.as_deref() == Some(id)).unwrap().slot
+    }
+}
+
+/// The user begins one from what an agent said, and it opens as soon as it is there.
+#[test]
+fn a_thread_that_the_user_begins_opens_once_it_is_there() {
+    let mut d = opened(room(ROOM, &["ann", "ben"]), &[line(1, "ann", &[], "ยอดนี้ยังไม่หักคืน")]);
+    let from = ThreadFrom::Room {
+        room: ROOM.into(),
+        seq: 1,
+    };
+    let begin = || Action::BeginThread {
+        from: from.clone(),
+        agent: "ben".into(),
+        title: "เทียบยอด".into(),
+        text: "หักคืนแล้วส่งยอดสุทธิ".into(),
+    };
+    let effects = d.act(begin());
+    let [ToKeeper::RoomThread(new)] = orders(&effects)[..] else {
+        panic!("{:?}", brief(&effects))
+    };
+    let expected = NewThread {
+        room: Some(ROOM.into()),
+        chat: None,
+        seq: 1,
+        quote: None,
+        agent: "ben".into(),
+        title: "เทียบยอด".into(),
+        text: "หักคืนแล้วส่งยอดสุทธิ".into(),
+        rights: d.shell.settings().rights(),
+    };
+    assert_eq!(new, &expected);
+    assert!(d.shell.begins_thread());
+    assert!(d.act(begin()).is_empty(), "once");
+    d.news(RoomNews::ThreadBegan {
+        room: Some("r9".into()),
+        chat: None,
+        thread: "t-9".into(),
+    });
+    assert!(d.shell.begins_thread(), "that is one of another room");
+    d.told_line(begins(2, "", "ben", THREAD, "เทียบยอด"));
+    assert_eq!(d.shell.open_thread(), None, "it may be of somebody else");
+    let effects = d.news(RoomNews::ThreadBegan {
+        room: Some(ROOM.into()),
+        chat: None,
+        thread: THREAD.into(),
+    });
+    assert_eq!(brief(&effects), ["show", "query chat t-1"]);
+    assert!(!d.shell.begins_thread());
+    assert_eq!(d.shell.open_thread(), Some(d.slot_of(THREAD)));
+    assert_eq!(d.chat(d.slot_of(THREAD)).title, "เทียบยอด");
+    assert_eq!(d.stands(THREAD), Stands::Works, "it is about to begin");
+    d.news(RoomNews::Now(vec![now(vec![in_thread("ben", THREAD, Doing::Works)])]));
+    d.news(RoomNews::Now(vec![]));
+    assert_eq!(
+        d.stands(THREAD),
+        Stands::Stopped,
+        "nobody works on it, and it came to nothing"
+    );
+    // one that is refused says why, once, and nothing opens
+    d.act(Action::CloseThread);
+    d.act(begin());
+    d.news(RoomNews::Refused {
+        room: Some(ROOM.into()),
+        text: "There is no agent ben".into(),
+    });
+    assert!(!d.shell.begins_thread());
+    assert_eq!(d.shell.take_unbegun_thread().as_deref(), Some("There is no agent ben"));
+    assert_eq!(d.shell.take_unbegun_thread(), None);
+    assert_eq!((d.shell.open_thread(), d.note()), (None, None));
+}
+
+/// Whoever was to begin it is gone, so nobody knows whether it began.
+#[test]
+fn a_thread_that_was_on_its_way_when_the_link_ended_is_not_waited_for() {
+    let mut d = two();
+    let begin = |d: &mut Drive| {
+        let from = ThreadFrom::Room {
+            room: ROOM.into(),
+            seq: 1,
+        };
+        let [agent, title, text] = ["ben", "เทียบยอด", "ทำเลย"].map(String::from);
+        d.act(Action::BeginThread {
+            from,
+            agent,
+            title,
+            text,
+        })
+    };
+    begin(&mut d);
+    d.news(RoomNews::Now(vec![]));
+    d.news(RoomNews::In(RoomsIn::Keeper));
+    assert!(!d.shell.begins_thread());
+    assert_eq!(d.shell.take_unbegun_thread().as_deref(), Some(words::THREAD_UNSURE));
+    // and where nobody runs the rooms, none begins
+    d.news(RoomNews::In(RoomsIn::Nowhere(words::ROOMS_AFTER_OLDER.into())));
+    assert!(orders(&begin(&mut d)).is_empty());
+    assert_eq!(d.shell.take_unbegun_thread().as_deref(), Some(words::ROOMS_AFTER_OLDER));
+}
+
+/// Its last result, unless somebody does something in it now.
+#[test]
+fn how_a_thread_stands_follows_the_board_and_what_goes_on() {
+    let mut d = two();
+    d.told_line(begins(1, "ann", "ben", THREAD, "เทียบยอด"));
+    d.news(RoomNews::Now(vec![now(vec![in_thread("ben", THREAD, Doing::Works)])]));
+    assert_eq!(d.stands(THREAD), Stands::Works);
+    let queued = AgentNow {
+        behind: Some("ann".into()),
+        ..in_thread("ben", THREAD, Doing::Queued)
+    };
+    d.news(RoomNews::Now(vec![now(vec![queued])]));
+    assert_eq!(d.stands(THREAD), Stands::Queued(Some("ann")));
+    d.news(RoomNews::Now(vec![now(vec![in_thread("ben", THREAD, Doing::Waits)])]));
+    assert_eq!(d.stands(THREAD), Stands::Waits);
+    d.told_line(result(2, "ben", THREAD, None, "ยอดสุทธิ 12 สาขา"));
+    d.news(RoomNews::Now(vec![]));
+    assert_eq!(d.stands(THREAD), Stands::Done);
+    let says = |d: &Drive| d.shell.thread(THREAD).unwrap().item.says.clone();
+    assert_eq!(says(&d).as_deref(), Some("ยอดสุทธิ 12 สาขา"));
+    d.told_line(result(3, "ben", THREAD, Some(LineEnd::Failed), "โมเดลไม่ตอบ"));
+    assert_eq!(d.stands(THREAD), Stands::Failed);
+    d.told_line(result(4, "ben", THREAD, Some(LineEnd::Stopped), "Stopped"));
+    assert_eq!(d.stands(THREAD), Stands::Stopped);
+    // a long result is as short on the card as `waja` tells it
+    d.told_line(result(5, "ben", THREAD, None, &"ก".repeat(500)));
+    assert_eq!(says(&d).unwrap().chars().count(), 400);
+}
+
+/// What is written there is sent to its own chat, which whoever runs the rooms opens.
+#[test]
+fn an_answer_in_a_thread_is_for_its_chat_and_not_for_the_room() {
+    let mut d = two();
+    d.told_line(begins(1, "ann", "ben", THREAD, "เทียบยอด"));
+    d.told_line(result(2, "ben", THREAD, None, "เสร็จ"));
+    let effects = d.act(Action::OpenThread { thread: THREAD.into() });
+    d.answer(call(&effects, "query chat t-1"), Ok(&past(THREAD, &[says("เสร็จ")])));
+    let slot = d.slot_of(THREAD);
+    assert!(d.shell.shown() != Some(slot), "it takes the place of no chat");
+    d.types_in_room("ข้อความถึงห้อง");
+    let effects = d.act(Action::Type {
+        slot: Some(slot),
+        text: "แยกตามภาคด้วย".into(),
+    });
+    assert!(effects.is_empty());
+    let effects = d.act(Action::SendIn { slot });
+    let opens = effects.iter().find_map(|effect| match effect {
+        Effect::Open { slot: to, open } if *to == slot => Some(open),
+        _ => None,
+    });
+    let open = opens.expect("its chat is opened");
+    assert_eq!((open.chat.as_deref(), open.rooms), (Some(THREAD), true));
+    assert_eq!(open.cwd, FOLDER);
+    assert!(brief(&effects).contains(&"message แยกตามภาคด้วย".into()), "{effects:?}");
+    assert!(orders(&effects).is_empty());
+    assert_eq!((d.draft(), d.shell.draft(Some(slot))), ("ข้อความถึงห้อง", ""));
+    // its program ends, and what was said there stays before the user
+    d.says(
+        slot,
+        &format!(
+            "{}\n{TURN}",
+            r#"{"session":{"id":"t-1","protocol":2,"features":["approve","queue"],"agent":"ben"}}"#
+        ),
+    );
+    d.says(slot, DONE);
+    d.gone(slot, None);
+    assert_eq!(d.shell.open_thread(), Some(slot));
+}
+
+#[test]
+fn a_thread_is_gone_with_its_room_and_not_with_a_look_at_another_one() {
+    let mut d = two();
+    d.told_line(begins(1, "ann", "ben", THREAD, "เทียบยอด"));
+    d.act(Action::OpenThread { thread: THREAD.into() });
+    assert!(d.shell.open_thread().is_some());
+    d.act(Action::Page(Page::Needs));
+    assert_eq!(d.shell.open_thread(), None);
+    d.act(Action::OpenRoom { room: ROOM.into() });
+    assert!(d.shell.open_thread().is_some(), "it is where it was left");
+    let effects = d.news(RoomNews::In(RoomsIn::Keeper));
+    let both = [d.shell.room(ROOM).unwrap().item.clone(), room("r2", &["ann"])];
+    d.answer(call(&effects, "query rooms"), Ok(&rooms(&both)));
+    d.act(Action::OpenRoom { room: "r2".into() });
+    assert_eq!((d.shell.open_room(), d.shell.open_thread()), (Some("r2"), None));
+    d.act(Action::OpenRoom { room: ROOM.into() });
+    assert!(d.shell.open_thread().is_some());
+    d.act(Action::CloseThread);
+    assert_eq!(d.shell.open_thread(), None);
+    // from anywhere else it leads to its room
+    d.act(Action::Page(Page::Needs));
+    d.act(Action::OpenThread { thread: THREAD.into() });
+    assert_eq!(d.shell.open_room(), Some(ROOM));
+    assert!(d.shell.open_thread().is_some());
+    let none = d.act(Action::OpenThread { thread: "t-9".into() });
+    assert!(none.is_empty(), "nobody knows that one");
+}
+
+/// A chat of an agent, with threads that began from it.
+fn parent(threads: Vec<ThreadItem>) -> ChatItem {
+    ChatItem {
+        agent: Some("ann".into()),
+        threads,
+        ..item("p1", "แชทของแอน", FOLDER, false)
+    }
+}
+
+/// The app has begun, and shows the chat of an agent, in which this was said.
+fn with_chat(threads: Vec<ThreadItem>, items: &[Item]) -> (Drive, Slot) {
+    let mut d = Drive::new();
+    let effects = d.on(Event::Started);
+    d.answer(call(&effects, "query setup"), Ok(SETUP));
+    d.answer(call(&effects, "query agents"), Ok(&agents(cast())));
+    d.answer(call(&effects, "query chats"), Ok(&chats(vec![parent(threads)])));
+    d.tied(vec![]);
+    let effects = d.news(RoomNews::In(RoomsIn::Keeper));
+    d.answer(call(&effects, "query rooms"), Ok(&rooms(&[])));
+    let (slot, effects) = d.pick("p1");
+    d.answer(call(&effects, "query chat p1"), Ok(&past("p1", items)));
+    (d, slot)
+}
+
+/// What `waja` has kept of a chat.
+fn past(id: &str, items: &[Item]) -> String {
+    let mut told = match waja_protocol::decode_query(&transcript(id, &[])) {
+        Ok(Query::Chat(told)) => told,
+        other => panic!("{other:?}"),
+    };
+    told.items = items.to_vec();
+    told.cwd = FOLDER.into();
+    encode_query(&Query::Chat(told))
+}
+
+fn says(text: &str) -> Item {
+    Item::Assistant {
+        text: text.into(),
+        worked_ms: None,
+        samples: vec![],
+    }
+}
+
+fn asks(text: &str) -> Item {
+    Item::User { text: text.into() }
+}
+
+/// It has no board: what it came to is told as soon as it is there.
+#[test]
+fn a_thread_of_a_chat_shows_its_result_at_once() {
+    let (mut d, slot) = with_chat(vec![], &[asks("ดูยอด"), says("ยอดนี้ยังไม่หักคืน"), asks("แล้วไงต่อ")]);
+    let effects = d.act(Action::BeginThread {
+        from: ThreadFrom::Chat {
+            slot,
+            quote: "ยอดนี้ยังไม่หักคืน".into(),
+        },
+        agent: "ben".into(),
+        title: "เทียบยอด".into(),
+        text: "หักคืน".into(),
+    });
+    let [ToKeeper::RoomThread(new)] = orders(&effects)[..] else {
+        panic!("{:?}", brief(&effects))
+    };
+    assert_eq!(
+        (new.room.as_deref(), new.chat.as_deref(), new.seq),
+        (None, Some("p1"), 0)
+    );
+    assert_eq!(new.quote.as_deref(), Some("ยอดนี้ยังไม่หักคืน"));
+    let effects = d.news(RoomNews::ThreadBegan {
+        room: None,
+        chat: Some("p1".into()),
+        thread: THREAD.into(),
+    });
+    assert!(brief(&effects).contains(&"query chats".into()), "{:?}", brief(&effects));
+    let thread_slot = d.slot_of(THREAD);
+    assert_eq!(
+        (d.shell.shown(), d.shell.open_thread()),
+        (Some(slot), Some(thread_slot))
+    );
+    assert_eq!(d.stands(THREAD), Stands::Works);
+    // the card stands behind the message that it began from
+    let cards = |d: &Drive| -> Vec<(usize, String)> {
+        let items = &d.chat(slot).items;
+        (0..items.len())
+            .flat_map(|n| items.threads(n).iter().map(move |one| (n, one.chat.clone())))
+            .collect()
+    };
+    assert_eq!(cards(&d), [(1, THREAD.to_string())]);
+    d.answer(call(&effects, "query chat t-1"), Ok(&past(THREAD, &[])));
+    d.tied(vec![held_apart(9, "ben", THREAD, "p1")]);
+    d.says(
+        thread_slot,
+        &format!(
+            "{}\n{TURN}",
+            r#"{"session":{"id":"t-1","protocol":2,"features":["approve","queue"],"agent":"ben"}}"#
+        ),
+    );
+    d.caught(thread_slot, Some(1.0));
+    assert_eq!(d.stands(THREAD), Stands::Works);
+    d.says(thread_slot, r#"{"assistant":{"text":"ยอดสุทธิ 12 สาขา"}}"#);
+    let effects = d.says(thread_slot, DONE);
+    assert_eq!(d.stands(THREAD), Stands::Done);
+    let says = d.shell.thread(THREAD).unwrap().item.says.clone();
+    assert_eq!(says.as_deref(), Some("ยอดสุทธิ 12 สาขา"));
+    assert!(brief(&effects).contains(&"query chats".into()), "{:?}", brief(&effects));
+    assert_eq!(cards(&d).len(), 1);
+}
+
+/// What `waja` tells of a chat has its threads where they began.
+#[test]
+fn the_threads_of_a_chat_stand_where_they_began() {
+    let first = ThreadItem {
+        state: ThreadState::Done,
+        says: Some("ครบแล้ว".into()),
+        ..thread(THREAD, "เทียบยอด", "ben", 2)
+    };
+    let items = [
+        asks("ดูยอด"),
+        says("ยังไม่หัก"),
+        Item::Thread(first.clone()),
+        asks("ต่อ"),
+        says("ครับ"),
+    ];
+    let (d, slot) = with_chat(vec![first], &items);
+    let items = &d.chat(slot).items;
+    assert_eq!(items.len(), 4, "it is no message of its own");
+    assert_eq!(items.threads(1).len(), 1);
+    assert_eq!(d.stands(THREAD), Stands::Done);
+}
+
+/// The task comes first, with who gave it.
+#[test]
+fn the_past_of_a_thread_begins_with_its_task() {
+    let mut d = two();
+    d.told_line(begins(1, "ann", "ben", THREAD, "เทียบยอด"));
+    let effects = d.act(Action::OpenThread { thread: THREAD.into() });
+    let heard = Item::Heard {
+        from: Some("ann".into()),
+        text: "หักคืน".into(),
+    };
+    d.answer(
+        call(&effects, "query chat t-1"),
+        Ok(&past(THREAD, &[heard, says("เสร็จ")])),
+    );
+    let slot = d.slot_of(THREAD);
+    let task = |d: &Drive| match &d.chat(slot).items[0] {
+        waja_app::chat::Item::Heard { from, text } => (from.clone(), text.clone()),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(task(&d), (Some("ann".into()), "หักคืน".into()));
+    // and the same while it is told
+    let mut d = two();
+    d.told_line(begins(1, "", "ben", THREAD, "เทียบยอด"));
+    let effects = d.tied(vec![held_thread(9, "ben", THREAD)]);
+    d.answer(call(&effects, "query chat t-1"), Ok(&past(THREAD, &[])));
+    let slot = d.slot_of(THREAD);
+    d.says(slot, r#"{"turn":{"why":"room","at":0,"text":"หักคืน"}}"#);
+    let items = &d.chat(slot).items;
+    assert!(
+        matches!(&items[0], waja_app::chat::Item::Heard { from: None, text } if text == "หักคืน"),
+        "{items:?}"
+    );
+}
+
 // ---- the window ----
 
 const FIELD: &str = "room-message";
@@ -807,6 +1249,7 @@ fn a_room_without_agents_is_only_read() {
     let w = seen(&item, &[line(1, "", &["ann"], "ที่เคยคุยไว้")]);
     assert!(w.says_it("ที่เคยคุยไว้") && w.says_it("ไม่มีเอเจนต์ในห้องแล้ว อ่านได้อย่างเดียว"));
     assert!(!w.has("textbox", "ข้อความถึงห้อง"));
+    assert!(!w.has_button("เริ่มเธรด"), "nobody could do it: {:?}", w.texts());
 }
 
 /// Where the rooms run in the app they stop with it, and that is told.
@@ -1060,4 +1503,424 @@ fn what_is_said_in_the_room_is_read_out() {
     let told = w.announced();
     assert_eq!(w.rt.state.shell.chat(slot).unwrap().items.len(), 1);
     assert!(told.contains(&"แอน: เสร็จ แล้ว".to_string()), "{told:?}");
+}
+
+// ---- threads in the window ----
+
+const REPLY: &str = "ตอบในเธรด";
+
+/// What was opened, sent or ordered since this was last asked.
+fn sent(effects: Vec<Effect>) -> Vec<String> {
+    let goes = |effect: &Effect| matches!(effect, Effect::Room(_) | Effect::Open { .. } | Effect::Send { .. });
+    brief(&effects.into_iter().filter(goes).collect::<Vec<_>>())
+}
+
+fn three_with_thread() -> RoomItem {
+    RoomItem {
+        threads: vec![thread(THREAD, "เทียบยอด", "ben", 1)],
+        ..three()
+    }
+}
+
+/// The room with a thread that ann gave to ben, which has come to something.
+fn with_thread(size: (f32, f32)) -> Window {
+    let lines = [
+        line(1, "", &["ann"], "เทียบยอดธันวา"),
+        begins(2, "ann", "ben", THREAD, "เทียบยอดกับการคืนสินค้า"),
+        result(3, "ben", THREAD, None, "ยอดสุทธิครบ 12 สาขา"),
+    ];
+    let done = ThreadItem {
+        state: ThreadState::Done,
+        says: Some("ยอดสุทธิครบ 12 สาขา".into()),
+        ..thread(THREAD, "เทียบยอดกับการคืนสินค้า", "ben", 2)
+    };
+    let item = RoomItem {
+        threads: vec![done],
+        ..three()
+    };
+    seen_at(size, &item, &lines)
+}
+
+/// Opens the thread from its card. This was said there.
+fn opened_thread(w: &mut Window, items: &[Item]) -> Slot {
+    w.did();
+    w.button("เปิดเธรด เทียบยอดกับการคืนสินค้า เสร็จแล้ว");
+    let effects = w.did();
+    w.answer(call(&effects, "query chat t-1"), Ok(&past(THREAD, items)));
+    w.settle();
+    w.rt.state.shell.open_thread().expect("a thread is open")
+}
+
+impl Window {
+    /// Presses the element with this key.
+    fn tap(&mut self, key: &str) {
+        self.rt.click(key);
+        self.settle();
+    }
+
+    /// Whether this is the one that is chosen among those that can be.
+    fn picked(&mut self, name: &str) -> bool {
+        checked(self, Role::RadioButton) == [name]
+    }
+
+    /// What is in the field with this name.
+    fn typed_in(&mut self, name: &str) -> String {
+        let tree = self.rt.accessibility_tree();
+        let own = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(name) && node.value().is_some());
+        let (_, node) = own.unwrap_or_else(|| panic!("no field {name}"));
+        node.value().unwrap_or_default().to_owned()
+    }
+
+    /// The names of the threads in the list, each of which stands below this row.
+    fn below(&self, row: &str) -> Vec<String> {
+        let all = self.all().into_iter().filter(|e| e.role == "option");
+        let below = all.skip_while(|e| e.key.as_deref() != Some(row)).skip(1);
+        let own = below.take_while(|e| e.key.as_deref().is_some_and(|key| key.starts_with("open-thread-")));
+        own.filter_map(|e| e.accessible_name).collect()
+    }
+}
+
+/// The form is about the line, and the thread opens beside the board as soon as it is there.
+#[test]
+fn a_thread_begins_from_a_line_and_opens_beside_the_room() {
+    let mut w = seen(
+        &three(),
+        &[line(1, "", &["ann"], "เทียบยอด"), line(2, "ben", &[], "ยอดนี้ยังไม่หักคืน")],
+    );
+    w.did();
+    w.tap("thread-from-2");
+    assert!(w.has("dialog", "เริ่มเธรด"));
+    assert!(w.says_it("ยอดนี้ยังไม่หักคืน"));
+    assert!(w.picked("เบน"), "who wrote it");
+    assert!(w.is_off("เริ่ม"), "there is no task yet");
+    w.fills("เรื่อง", "เทียบยอดกับการคืนสินค้า");
+    w.fills("โจทย์", "หักการคืนออกแล้วส่งยอดสุทธิ");
+    w.tap("thread-to-t1");
+    w.button("เริ่ม");
+    assert_eq!(
+        w.ordered(),
+        ["thread in r1 from 2 for t1: เทียบยอดกับการคืนสินค้า: หักการคืนออกแล้วส่งยอดสุทธิ"]
+    );
+    assert!(w.has("dialog", "เริ่มเธรด"), "until it is there");
+    w.rooms(RoomNews::Line {
+        room: ROOM.into(),
+        line: begins(3, "", "t1", THREAD, "เทียบยอดกับการคืนสินค้า"),
+    });
+    w.rooms(RoomNews::ThreadBegan {
+        room: Some(ROOM.into()),
+        chat: None,
+        thread: THREAD.into(),
+    });
+    assert!(!w.has("dialog", "เริ่มเธรด"));
+    assert!(
+        w.has("textbox", REPLY) && w.has("textbox", "ข้อความถึงห้อง"),
+        "both are there"
+    );
+    assert!(w.has("heading", "เทียบยอดกับการคืนสินค้า"));
+    assert!(w.says_it("โจทย์จากคุณ"), "{:?}", w.texts());
+    assert!(w.says_it("เสร็จแล้วส่งผลกลับเข้าห้อง ข้อความในเธรดไม่ไปรบกวนตัวอื่น"));
+    w.button("ปิดเธรด");
+    assert!(!w.has("textbox", REPLY));
+}
+
+/// What the user wrote is for the one that answers when nobody is called.
+#[test]
+fn a_thread_from_what_the_user_wrote_is_for_the_lead_and_one_that_is_refused_stays() {
+    let led = RoomItem {
+        lead: Some("t1".into()),
+        ..three()
+    };
+    let mut w = seen(&led, &[line(1, "", &["ben"], "เทียบยอด")]);
+    w.tap("thread-from-1");
+    assert!(w.picked("นักแปล"));
+    w.fills("โจทย์", "ทำเลย");
+    w.did();
+    w.button("เริ่ม");
+    assert_eq!(w.ordered(), ["thread in r1 from 1 for t1: เทียบยอด: ทำเลย"]);
+    w.rooms(RoomNews::Refused {
+        room: Some(ROOM.into()),
+        text: "The disk is full".into(),
+    });
+    assert!(w.has("dialog", "เริ่มเธรด") && w.says_it("The disk is full"));
+    assert_eq!(w.typed_in("โจทย์"), "ทำเลย");
+}
+
+#[test]
+fn a_card_tells_how_its_thread_stands() {
+    let states = [
+        (ThreadState::Open, None, Some(Doing::Works), "กำลังทำ"),
+        (ThreadState::Open, None, Some(Doing::Waits), "รอคุณ"),
+        (ThreadState::Done, Some("ครบ 12 สาขา"), None, "เสร็จแล้ว"),
+        (ThreadState::Failed, Some("โมเดลไม่ตอบ"), None, "ไม่สำเร็จ"),
+        (ThreadState::Stopped, None, None, "หยุดแล้ว"),
+        // nobody works on it, and it came to nothing
+        (ThreadState::Open, None, None, "หยุดแล้ว"),
+    ];
+    for (state, says, doing, word) in states {
+        let item = RoomItem {
+            threads: vec![ThreadItem {
+                state,
+                says: says.map(Into::into),
+                ..thread(THREAD, "เทียบยอด", "ben", 1)
+            }],
+            ..three()
+        };
+        let mut w = seen(&item, &[begins(1, "ann", "ben", THREAD, "เทียบยอด")]);
+        if let Some(doing) = doing {
+            w.rooms(RoomNews::Now(vec![now(vec![in_thread("ben", THREAD, doing)])]));
+        }
+        assert!(
+            w.has_button(&format!("เปิดเธรด เทียบยอด {word}")),
+            "{word}: {:?}",
+            w.texts()
+        );
+        assert!(w.says_it(word), "{word}: {:?}", w.texts());
+        // what it came to, or else what it is to do
+        assert!(w.says_it(says.unwrap_or("โจทย์ของ เทียบยอด")), "{word}: {:?}", w.texts());
+    }
+}
+
+#[test]
+fn an_answer_in_a_thread_goes_to_its_chat_and_not_to_the_room() {
+    let mut w = with_thread(WIDE);
+    let heard = Item::Heard {
+        from: Some("ann".into()),
+        text: "หักการคืนออก".into(),
+    };
+    let slot = opened_thread(&mut w, &[heard, says("ยอดสุทธิครบ 12 สาขา")]);
+    assert!(w.has("group", "โจทย์ที่ได้รับจาก @แอน"), "{:?}", w.texts());
+    w.press("textbox", REPLY);
+    w.types_anywhere("แยกตามภาคด้วย");
+    assert_eq!(w.rt.state.shell.draft(Some(slot)), "แยกตามภาคด้วย");
+    assert_eq!(w.written(), "", "the field of the room is another one");
+    w.key(Key::Enter);
+    assert_eq!(
+        sent(w.did()),
+        [format!("open {THREAD} in {FOLDER}"), "message แยกตามภาคด้วย".into()]
+    );
+    assert!(w.focused().contains("thread-message"), "{}", w.focused());
+    w.press("textbox", "ข้อความถึงห้อง");
+    w.types_anywhere("ขอบคุณ");
+    w.key(Key::Enter);
+    assert_eq!(sent(w.did()), ["say in r1 to ann: ขอบคุณ"]);
+}
+
+#[test]
+fn a_thread_that_waits_for_the_files_says_for_whom() {
+    let mut w = seen(&three_with_thread(), &[begins(1, "", "ben", THREAD, "เทียบยอด")]);
+    let queued = AgentNow {
+        behind: Some("ann".into()),
+        ..in_thread("ben", THREAD, Doing::Queued)
+    };
+    w.rooms(RoomNews::Now(vec![now(vec![queued])]));
+    w.did();
+    w.button("เปิดเธรด เทียบยอด กำลังทำ");
+    let effects = w.did();
+    w.answer(call(&effects, "query chat t-1"), Ok(&past(THREAD, &[])));
+    w.settle();
+    assert!(w.says_it("รอ แอน ทำไฟล์เสร็จ"), "{:?}", w.texts());
+    // it has no past yet, and what it is to do is on the board
+    assert!(
+        w.says_it("โจทย์จากคุณ") && w.says_it("โจทย์ของ เทียบยอด"),
+        "{:?}",
+        w.texts()
+    );
+}
+
+#[test]
+fn a_question_in_a_thread_is_in_what_waits_for_you() {
+    let mut w = seen(&three_with_thread(), &[begins(1, "ann", "ben", THREAD, "เทียบยอด")]);
+    let held = vec![held_thread(9, "ben", THREAD)];
+    w.on(Event::Tied(Tied { tie: Tie::Kept, held }));
+    let effects = w.did();
+    w.answer(call(&effects, "query chat t-1"), Ok(&past(THREAD, &[])));
+    let slot = w.rt.state.shell.chats().iter().find(|chat| chat.thread).unwrap().slot;
+    w.says(slot, &SESSION.replace("c-ann", THREAD).replace("ann", "ben"));
+    w.says(slot, TURN);
+    let what = Incoming::Caught { worked: Some(1.0) };
+    w.on(Event::Incoming { slot, what });
+    w.says(slot, ASK);
+    assert!(w.has_button("เปิดเธรด เทียบยอด รอคุณ"), "{:?}", w.texts());
+    assert!(!w.has_button(words::ALLOW_ONCE), "it is asked in the thread");
+    w.act(Action::Page(Page::Needs));
+    w.settle();
+    w.button("เทียบยอด");
+    let shell = &w.rt.state.shell;
+    assert_eq!((shell.open_room(), shell.open_thread()), (Some(ROOM), Some(slot)));
+    w.wait(1.0);
+    w.did();
+    w.button(words::ALLOW_ONCE);
+    assert_eq!(sent(w.did()), ["answer 4 Once"]);
+}
+
+#[test]
+fn only_threads_that_go_on_stand_in_the_side() {
+    let done = ThreadItem {
+        state: ThreadState::Done,
+        ..thread("t-2", "ทำกราฟ", "ann", 2)
+    };
+    let item = RoomItem {
+        threads: vec![thread(THREAD, "เทียบยอด", "ben", 1), done],
+        ..three()
+    };
+    const ROW: &str = "open-room-r1";
+    let mut w = seen(&item, &[]);
+    assert!(w.below(ROW).is_empty());
+    let doing = |doing| RoomNews::Now(vec![now(vec![in_thread("ben", THREAD, doing)])]);
+    w.rooms(doing(Doing::Works));
+    assert_eq!(w.below(ROW), ["เธรด เทียบยอด กำลังทำ"]);
+    w.rooms(doing(Doing::Waits));
+    assert_eq!(w.below(ROW), ["เธรด เทียบยอด รอคุณ"]);
+    w.act(Action::Page(Page::Needs));
+    w.settle();
+    w.tap("open-thread-t-1");
+    assert_eq!(w.rt.state.shell.open_room(), Some(ROOM));
+    assert!(w.rt.state.shell.open_thread().is_some());
+    w.rooms(RoomNews::Now(vec![]));
+    assert!(w.below(ROW).is_empty());
+}
+
+/// A window with the chat of an agent, in which this was said.
+fn chat_window(size: (f32, f32), agent: Option<&str>, threads: Vec<ThreadItem>, items: &[Item]) -> (Window, Slot) {
+    let own = ChatItem {
+        agent: agent.map(Into::into),
+        ..parent(threads)
+    };
+    let mut w = Window::new(size, vec![own]);
+    w.agents(Ok(&agents(cast())));
+    w.on(Event::Tied(Tied {
+        tie: Tie::Kept,
+        held: vec![],
+    }));
+    w.rooms(RoomNews::In(RoomsIn::Keeper));
+    w.act(Action::Pick { chat: "p1".into() });
+    let effects = w.did();
+    w.answer(call(&effects, "query chat p1"), Ok(&past("p1", items)));
+    w.settle();
+    let slot = w.shown();
+    (w, slot)
+}
+
+#[test]
+fn a_thread_of_a_chat_has_its_card_there_and_opens_beside_it() {
+    let done = ThreadItem {
+        state: ThreadState::Done,
+        says: Some("ครบ 12 สาขา".into()),
+        ..thread(THREAD, "เทียบยอด", "ben", 2)
+    };
+    let items = [asks("ดูยอด"), says("ยังไม่หัก"), Item::Thread(done.clone())];
+    let (mut w, slot) = chat_window(WIDE, Some("ann"), vec![done], &items);
+    assert!(w.says_it("ครบ 12 สาขา"));
+    w.button("เปิดเธรด เทียบยอด เสร็จแล้ว");
+    let effects = w.did();
+    let task = Item::Heard {
+        from: None,
+        text: "หักคืน".into(),
+    };
+    w.answer(
+        call(&effects, "query chat t-1"),
+        Ok(&past(THREAD, &[task, says("ครบ 12 สาขา")])),
+    );
+    w.settle();
+    assert_eq!(w.shown(), slot);
+    assert!(w.has("textbox", REPLY) && w.has("textbox", words::MESSAGE));
+    assert!(w.says_it("โจทย์จากคุณ") && w.says_it("เสร็จแล้วส่งผลกลับเข้าแชท"));
+    // a file that is opened now covers the thread, which is there again behind it
+    w.button("ไฟล์และเบราว์เซอร์");
+    assert!(!w.has("textbox", REPLY));
+    w.key(Key::Escape); // out of the field
+    w.key(Key::Escape);
+    assert!(w.has("textbox", REPLY), "it closes what is seen: {:?}", w.texts());
+    w.button("ไฟล์และเบราว์เซอร์");
+    w.button("ปิดแผง");
+    assert!(w.has("textbox", REPLY));
+    // and a thread that is opened behind the panel comes before it
+    w.button("ไฟล์และเบราว์เซอร์");
+    w.button("เปิดเธรด เทียบยอด เสร็จแล้ว");
+    assert!(w.has("textbox", REPLY));
+    // what is said there is read out as long as nothing covers it
+    let slot = w.rt.state.shell.open_thread().unwrap();
+    w.says(slot, &SESSION.replace("c-ann", THREAD).replace("ann", "ben"));
+    w.says(slot, TURN);
+    let says = |w: &mut Window, text: &str| {
+        w.announced();
+        w.says(slot, &format!(r#"{{"assistant":{{"text":"{text}"}}}}"#));
+        w.announced().iter().any(|told| told.contains(text))
+    };
+    assert!(says(&mut w, "อ่านไฟล์แล้ว"));
+    w.button("ไฟล์และเบราว์เซอร์");
+    assert!(!says(&mut w, "เขียนไฟล์แล้ว"));
+}
+
+/// It is heard like the chat in the window, as long as it is seen.
+#[test]
+fn what_is_said_in_an_open_thread_is_read_out() {
+    let mut w = seen(&three_with_thread(), &[begins(1, "ann", "ben", THREAD, "เทียบยอด")]);
+    let held = vec![held_thread(9, "ben", THREAD)];
+    w.on(Event::Tied(Tied { tie: Tie::Kept, held }));
+    let effects = w.did();
+    w.answer(call(&effects, "query chat t-1"), Ok(&past(THREAD, &[])));
+    let slot = w.rt.state.shell.chats().iter().find(|chat| chat.thread).unwrap().slot;
+    w.says(slot, &SESSION.replace("c-ann", THREAD).replace("ann", "ben"));
+    w.says(slot, TURN);
+    let what = Incoming::Caught { worked: Some(1.0) };
+    w.on(Event::Incoming { slot, what });
+    w.settle();
+    w.announced();
+    w.says(slot, r#"{"assistant":{"text":"อ่านไฟล์แล้ว"}}"#);
+    let told = w.announced();
+    assert!(!told.iter().any(|told| told.contains("อ่านไฟล์แล้ว")), "{told:?}");
+    w.button("เปิดเธรด เทียบยอด กำลังทำ");
+    w.announced();
+    w.says(slot, r#"{"assistant":{"text":"ยอดสุทธิครบ"}}"#);
+    let told = w.announced();
+    assert!(told.iter().any(|told| told.contains("ยอดสุทธิครบ")), "{told:?}");
+}
+
+#[test]
+fn a_chat_of_waja_and_a_thread_begin_no_thread() {
+    let items = [asks("ดูยอด"), says("ยังไม่หัก")];
+    let (w, _) = chat_window(WIDE, None, vec![], &items);
+    assert!(!w.has_button("เริ่มเธรด"));
+    let (mut w, _) = chat_window(WIDE, Some("ann"), vec![], &items);
+    let count = |w: &Window| {
+        w.all()
+            .into_iter()
+            .filter(|e| e.accessible_name.as_deref() == Some("เริ่มเธรด"))
+            .count()
+    };
+    assert_eq!(count(&w), 2, "one for each message");
+    w.did();
+    w.tap("thread-from-answer-1");
+    assert!(w.picked("แอน"));
+    w.fills("โจทย์", "ทำเลย");
+    w.button("เริ่ม");
+    assert_eq!(
+        w.ordered(),
+        ["thread in chat p1 from \"ยังไม่หัก\" for ann: ยังไม่หัก: ทำเลย"]
+    );
+    let mut w = with_thread(WIDE);
+    let before = count(&w);
+    opened_thread(&mut w, &[asks("ต่อ"), says("ได้")]);
+    assert_eq!(count(&w), before, "none in the thread");
+}
+
+/// There is no room for both.
+#[test]
+fn a_narrow_window_shows_the_thread_alone() {
+    let mut w = with_thread((720., 780.));
+    opened_thread(&mut w, &[says("ยอดสุทธิครบ 12 สาขา")]);
+    assert!(w.has("textbox", REPLY) && !w.has("textbox", "ข้อความถึงห้อง"));
+    w.button("กลับไปที่ห้อง");
+    assert!(!w.has("textbox", REPLY) && w.has("textbox", "ข้อความถึงห้อง"));
+    // Escape leads back too
+    w.button("เปิดเธรด เทียบยอดกับการคืนสินค้า เสร็จแล้ว");
+    assert!(w.has("textbox", REPLY));
+    w.key(Key::Escape); // out of the field, as in a chat
+    assert!(w.has("textbox", REPLY));
+    w.key(Key::Escape);
+    assert!(!w.has("textbox", REPLY));
 }

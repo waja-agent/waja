@@ -127,7 +127,7 @@ impl Window {
         self.frame();
     }
 
-    fn is_off(&self, name: &str) -> bool {
+    pub fn is_off(&self, name: &str) -> bool {
         self.rt
             .find_by_role("button", name)
             .unwrap_or_else(|e| panic!("{e}"))

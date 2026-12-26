@@ -88,6 +88,7 @@ impl Machine {
     fn open(&self, chat: Option<&str>, every: bool) -> (Box<dyn Link>, Heard) {
         self.open_with(Open {
             agent: None,
+            rooms: false,
             chat: chat.map(str::to_string),
             cwd: self.work(),
             every,
@@ -102,6 +103,7 @@ impl Machine {
     fn open_freely(&self, chat: Option<&str>, agent: Option<&str>) -> (Box<dyn Link>, Heard) {
         self.open_with(Open {
             agent: agent.map(str::to_string),
+            rooms: false,
             chat: chat.map(str::to_string),
             cwd: self.work(),
             every: false,
@@ -1076,6 +1078,7 @@ impl Away {
         let (sink, heard) = ear();
         let open = Open {
             agent: None,
+            rooms: false,
             chat: None,
             cwd,
             every: false,
@@ -1265,6 +1268,7 @@ fn a_dead_keeper_is_started_again_once() {
     let (sink, heard) = ear();
     let open = Open {
         agent: None,
+        rooms: false,
         chat: None,
         cwd: machine.0.work(),
         every: false,

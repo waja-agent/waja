@@ -15,6 +15,7 @@ fn list(d: &Drive, slot: Slot) -> Vec<String> {
         Item::ManualCompacted => "manually compacted".into(),
         Item::Compacted => "compacted".into(),
         Item::User { text, .. } => format!("user {text}"),
+        Item::Heard { from, text } => format!("heard {}: {text}", from.as_deref().unwrap_or("user")),
         Item::Thought { text, live, took } => match took {
             Some(took) if !live => format!("thought {text} {took}"),
             _ => format!("{} {text}", if *live { "thinks" } else { "thought" }),

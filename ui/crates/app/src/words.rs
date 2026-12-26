@@ -453,6 +453,8 @@ pub const ONLY_SIGNED: &str = "Waja ชุดนี้ทำงานต่อ�
 pub const NO_ROOMS: &str = "Waja ชุดนี้ใช้ห้องไม่ได้";
 pub const ROOMS_AFTER_OLDER: &str = "ห้องใช้ได้เมื่องานที่ค้างจากรุ่นก่อนเสร็จ";
 pub const ROOMS_BEGIN: &str = "ตัวดูแลงานกำลังเริ่ม ลองอีกครั้งในอีกสักครู่";
+pub const THREAD_UNSURE: &str = "ไม่รู้ว่าเธรดเริ่มแล้วหรือยัง ดูการ์ดของเธรดก่อนเริ่มใหม่";
+pub const THREAD_NEEDS_SETUP: &str = "ตั้งค่า Waja ให้พร้อมก่อน แล้วเริ่มเธรดอีกครั้ง";
 pub const NO_KEEPER: &str = "เริ่มตัวดูแลงานไม่ได้ งานจะหยุดเมื่อปิดแอพ เปิด Waja ใหม่เพื่อลองอีกครั้ง";
 /// Why a turn ended while no app was there. The number is missing when the user has taken the ceiling away
 /// since.

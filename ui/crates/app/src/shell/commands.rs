@@ -732,6 +732,8 @@ impl Shell {
             }
         }
         self.list = list;
+        self.threads_told();
+        self.name_members();
     }
 }
 

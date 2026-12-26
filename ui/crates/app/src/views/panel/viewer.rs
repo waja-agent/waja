@@ -75,15 +75,13 @@ impl Screen {
 
     /// Shows the file of this project that has such a name, or lets the user choose among several.
     pub(in crate::views) fn open_named(&mut self, name: &str, line: Option<u32>) -> bool {
-        let folder = self
-            .shell
-            .shown()
-            .and_then(|slot| self.shell.chat(slot))
-            .map(|c| &c.cwd);
+        let of_room = || Some(self.shell.room(self.shell.open_room()?)?.item.folder.clone());
+        let shown = self.shell.shown().and_then(|slot| self.shell.chat(slot));
+        let folder = of_room().or_else(|| shown.map(|chat| chat.cwd.clone()));
         let (Some(folder), Some(host)) = (folder, &self.host) else {
             return false;
         };
-        let found = host.named(folder, name);
+        let found = host.named(&folder, name);
         match found.as_slice() {
             [] => false,
             [one] => self.open_file(one, line),
@@ -181,7 +179,7 @@ pub(super) fn view(s: &Screen, on: &Ground, open: &Open) -> El {
         .px(8.)
         .py(6.)
         .items_center()
-        .child(back)
+        .children(s.shell.open_room().is_none().then_some(back))
         .child(
             col()
                 .grow(1.)

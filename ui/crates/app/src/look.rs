@@ -667,6 +667,12 @@ impl Ground {
         readable(tint, self.paper, self.ink, 4.5)
     }
 
+    /// A word about how something stands, in a colour that says so: the ground behind it, and the word.
+    pub(crate) fn state(&self, tint: Color) -> (Color, Color) {
+        let ground = over(self.paper, tint, if self.kit.dark { 0.16 } else { 0.1 });
+        (ground, readable(tint, ground, self.ink, 4.5))
+    }
+
     /// What lies a little higher than its ground: the field, a card.
     pub(crate) fn raised(&self, what: El) -> El {
         self.lifted(what, 2.0)

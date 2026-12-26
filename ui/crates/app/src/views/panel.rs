@@ -26,6 +26,8 @@ pub mod viewer;
 const HANDLE: f32 = 8.;
 /// Between a sheet and the edge of the window.
 pub(super) const SHELL: f32 = 8.;
+/// What stands above the page of a narrow window.
+const TOP: f32 = 60.;
 /// What the buttons of the window take at the start of a sheet on macOS.
 const LIGHTS: f32 = 70.;
 const LEFT_MIN: f32 = 216.;
@@ -64,10 +66,27 @@ impl Screen {
         }
         self.studio.panes.folded = None;
         self.studio.panel = Some(tab);
+        self.beside.under = true;
+    }
+
+    /// The panel that is seen beside the page. It takes turns with an open thread: what was opened last lies
+    /// over the other one. A room has none but for a file, or for the changes of a turn.
+    pub(super) fn panel_here(&self) -> Option<Tab> {
+        let tab = self.studio.panel?;
+        let under = self.beside.under;
+        let seen = match self.shell.page() {
+            crate::shell::Page::Chat => {
+                let is_seen = tab != Tab::Context || super::context::visible(self);
+                in_chat(self) && is_seen && (under || self.shell.open_thread().is_none())
+            }
+            crate::shell::Page::Room => under && tab == Tab::Files && self.studio.open.is_some(),
+            _ => false,
+        };
+        seen.then_some(tab)
     }
 
     pub(super) fn toggle_panel(&mut self) {
-        if matches!(self.studio.panel, Some(Tab::Files | Tab::Browser)) {
+        if matches!(self.panel_here(), Some(Tab::Files | Tab::Browser)) {
             self.fold_panel();
         } else {
             self.select_panel(self.studio.panes.folded.unwrap_or(Tab::Files));
@@ -79,6 +98,7 @@ impl Screen {
         self.studio.panes.full = false;
         self.studio.panes.request = None;
         self.studio.panes.folded = self.studio.panel.take().filter(|t| *t != Tab::Context);
+        self.beside.under = false;
     }
 
     pub(super) fn close_panel(&mut self) {
@@ -93,12 +113,13 @@ fn in_chat(s: &Screen) -> bool {
     s.shell.page() == crate::shell::Page::Chat && s.studio.page.is_none()
 }
 
+fn in_room(s: &Screen) -> bool {
+    s.shell.page() == crate::shell::Page::Room
+}
+
 fn left_max(s: &Screen, width: f32) -> f32 {
-    let reserve = if matches!(s.studio.panel, Some(Tab::Files | Tab::Browser)) {
-        RIGHT_MIN + HANDLE
-    } else {
-        0.
-    };
+    let pane = matches!(s.panel_here(), Some(Tab::Files | Tab::Browser)) || s.thread_here().is_some();
+    let reserve = if pane { RIGHT_MIN + HANDLE } else { 0. };
     (width - CHAT_MIN - HANDLE - SHELL - reserve).min(420.)
 }
 
@@ -106,7 +127,7 @@ pub(super) fn sidebar_width(s: &Screen, width: f32) -> f32 {
     if width < super::window::NARROW || s.studio.collapsed(s) {
         return 0.;
     }
-    if !in_chat(s) {
+    if !in_chat(s) && !in_room(s) {
         return side::WIDE;
     }
     let max = left_max(s, width);
@@ -117,7 +138,7 @@ pub(super) fn sidebar_width(s: &Screen, width: f32) -> f32 {
 }
 
 pub(super) fn left_handle(s: &Screen, on: &Ground, width: f32, left: f32) -> Option<El> {
-    (left > 0. && in_chat(s)).then(|| handle(on, true, left, left_max(s, width)))
+    (left > 0. && (in_chat(s) || in_room(s))).then(|| handle(on, true, left, left_max(s, width)))
 }
 
 fn handle(on: &Ground, left: bool, width: f32, max: f32) -> El {
@@ -170,7 +191,7 @@ fn handle(on: &Ground, left: bool, width: f32, max: f32) -> El {
 }
 
 pub(super) fn native_browser(s: &Screen) -> bool {
-    in_chat(s) && !s.lists && s.native_title && s.studio.panel == Some(Tab::Browser) && s.studio.web.is_some()
+    !s.lists && s.native_title && s.panel_here() == Some(Tab::Browser) && s.studio.web.is_some()
 }
 
 /// The page as a sheet of the window: a little higher than what it lies on, with round corners.
@@ -178,9 +199,16 @@ pub(super) fn sheet(on: &Ground, page: El) -> El {
     on.raised(page.fill(on.paper).radius(crate::look::radius::ROW))
 }
 
+/// What stands beside the page.
+#[derive(Clone, Copy, PartialEq)]
+enum Beside {
+    Tab(Tab),
+    Thread,
+}
+
 /// How a window that is so wide is shared out between its sheets.
 struct Shares {
-    tab: Option<Tab>,
+    beside: Option<Beside>,
     /// Before the first sheet, at the edges, and all sheets together.
     before: f32,
     shell: f32,
@@ -194,33 +222,33 @@ struct Shares {
 fn shares(s: &Screen, wide: f32) -> Shares {
     let left = sidebar_width(s, wide);
     // on a narrow window the page is all there is, and so is a panel that has the whole window
-    let shell = if wide < super::window::NARROW || s.studio.panes.full {
+    let tab = s.panel_here();
+    let full = s.studio.panes.full && tab.is_some();
+    let shell = if wide < super::window::NARROW || full {
         0.
     } else {
         SHELL
     };
     let before = if left > 0. { left + HANDLE } else { shell };
     let width = wide - before - shell;
-    let tab = s
-        .studio
-        .panel
-        .filter(|tab| *tab != Tab::Context || super::context::visible(s));
+    let thread = s.thread_here().map(|_| Beside::Thread);
+    let beside = tab.map(Beside::Tab).or(thread);
     let max = width - CHAT_MIN - HANDLE;
-    let shared = tab.is_some() && !s.studio.panes.full && max >= RIGHT_MIN;
-    let split = if tab.is_none() {
+    let shared = beside.is_some() && !full && max >= RIGHT_MIN;
+    let split = if beside.is_none() {
         0.
     } else if !shared {
         width
     } else {
-        let default = if tab == Some(Tab::Context) {
-            (width * 0.465).min(640.)
-        } else {
-            (width * 0.42).min(530.)
+        let default = match beside {
+            Some(Beside::Tab(Tab::Context)) => (width * 0.465).min(640.),
+            Some(Beside::Thread) => (width * 0.38).min(480.),
+            _ => (width * 0.42).min(530.),
         };
         s.studio.panes.right.unwrap_or(default).clamp(RIGHT_MIN, max)
     };
     Shares {
-        tab,
+        beside,
         before,
         shell,
         width,
@@ -234,7 +262,7 @@ fn shares(s: &Screen, wide: f32) -> Shares {
 pub(super) fn head_at_edge(s: &Screen, wide: f32) -> bool {
     let shares = shares(s, wide);
     s.native_title
-        && in_chat(s)
+        && (in_chat(s) || in_room(s))
         && wide >= super::window::NARROW
         && sidebar_width(s, wide) == 0.
         && shares.width > shares.split
@@ -243,7 +271,7 @@ pub(super) fn head_at_edge(s: &Screen, wide: f32) -> bool {
 pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool, touch: bool) -> El {
     let on = &look.window;
     let Shares {
-        tab,
+        beside,
         before,
         shell,
         width,
@@ -252,19 +280,31 @@ pub fn layout(s: &Screen, look: &Look, size: (f32, f32), narrow: bool, touch: bo
         shared,
     } = shares(s, size.0);
     let laid = |page: El| if shell == 0. { page } else { sheet(on, page) };
+    let high = size.1 - if narrow { TOP } else { 2. * shell };
     let chat = (width > split).then(|| {
         let wide = width - split - if shared { HANDLE } else { 0. };
+        let inset = if head_at_edge(s, size.0) { LIGHTS } else { 0. };
+        if in_room(s) {
+            let page = super::room::page(s, look, (wide, high), (narrow, touch), inset);
+            return laid(page).grow(1.).w(0.).h_full();
+        }
         let page = chat::page(
             s,
             look,
             on.kit.dark,
             (wide, size.1 - 2. * shell),
             (narrow, touch),
-            if head_at_edge(s, size.0) { LIGHTS } else { 0. },
+            inset,
         );
         laid(page.key(chat::PANE)).grow(1.).w(0.).h_full()
     });
-    let pane = tab.map(|t| laid(pane(s, on, t, split)).w(split).h_full().key("right-pane"));
+    let pane = beside.map(|beside| {
+        let pane = match beside {
+            Beside::Tab(tab) => pane(s, on, tab, split),
+            Beside::Thread => super::room::thread::pane(s, look, (split, high), !shared, touch),
+        };
+        laid(pane).w(split).h_full().key("right-pane")
+    });
     row()
         .w_full()
         .h_full()
@@ -312,14 +352,20 @@ fn pane(s: &Screen, on: &Ground, tab: Tab, width: f32) -> El {
             button
         }
     };
+    // beside a room there is nothing but what was opened there
+    let ways = in_chat(s).then(|| {
+        [
+            select(Tab::Files, lang.text("ไฟล์"), &icons::FOLDER),
+            select(Tab::Browser, lang.text("เบราว์เซอร์"), &icons::WORLD),
+        ]
+    });
     let tabs = row()
         .w_full()
         .gap(6.)
         .items_center()
-        .child(select(Tab::Files, lang.text("ไฟล์"), &icons::FOLDER))
-        .child(select(Tab::Browser, lang.text("เบราว์เซอร์"), &icons::WORLD))
+        .children(ways.into_iter().flatten())
         .child(el().grow(1.))
-        .child(expand(s, on))
+        .children(in_chat(s).then(|| expand(s, on)))
         .child(
             parts::button(on, Kind::Plain, lang.text("ปิดแผง"))
                 .ghost()

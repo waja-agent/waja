@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use rune::{Color, Current, El, GrowthSpec, Icon, PointerPress, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{MenuEntry, MenuItem, Placement, ScrollBar};
-use waja_protocol::Doing;
+use waja_protocol::{Doing, ThreadItem};
 
 use super::agents;
 use super::chat::FIELD;
@@ -21,7 +21,7 @@ use super::window::Screen;
 use crate::card;
 use crate::chat::{Chat, From, Slot, Trouble};
 use crate::look::{self, Ground, Look};
-use crate::shell::{Action, Page, RoomView};
+use crate::shell::{Action, Page, RoomView, Stands, ThreadView};
 use crate::words;
 
 pub(super) const WIDE: f32 = 240.0;
@@ -536,6 +536,7 @@ enum ListRow {
     Pinned,
     Rooms,
     Room(RoomEntry),
+    Thread(ThreadEntry),
     Projects,
     Recents(bool),
     Shortcut { key: String, path: String, target: Target },
@@ -549,6 +550,7 @@ impl ListRow {
             Self::Pinned => "pinned",
             Self::Rooms => "rooms",
             Self::Room(entry) => &entry.key,
+            Self::Thread(entry) => &entry.key,
             Self::Projects => "projects",
             Self::Recents(_) => "recents",
             Self::Shortcut { key, .. } | Self::Project { key, .. } => key,
@@ -587,27 +589,62 @@ fn room_sign(s: &Screen, room: &RoomView) -> Option<RoomSign> {
     }
 }
 
-/// The rooms below their head, once `waja` has told of them.
+struct ThreadEntry {
+    key: String,
+    id: String,
+    title: String,
+    waits: bool,
+    state: &'static str,
+    is_shown: bool,
+}
+
+/// Those of the threads that go on. One that has ended is found by its card.
+fn threads<'a>(s: &Screen, all: impl Iterator<Item = &'a ThreadItem>, filter: Option<Does>) -> Vec<ListRow> {
+    let lang = s.shell.settings().language;
+    let open = s.thread_here().and_then(|slot| s.shell.chat(slot)?.id.as_deref());
+    let threads = all.filter_map(|item| s.shell.thread(&item.chat));
+    let threads = threads.filter(|thread| match filter {
+        None => thread.stands.goes_on(),
+        Some(Does::Waits) => thread.stands == Stands::Waits,
+        Some(Does::Works) => thread.stands.goes_on() && thread.stands != Stands::Waits,
+        Some(Does::InTerminal) => false,
+    });
+    let entry = |thread: ThreadView| ThreadEntry {
+        key: format!("thread-{}", thread.item.chat),
+        id: thread.item.chat.clone(),
+        title: parts::honest(&thread.item.title),
+        waits: thread.stands == Stands::Waits,
+        state: super::room::thread::state(lang, thread.stands),
+        is_shown: open == Some(thread.item.chat.as_str()),
+    };
+    threads.map(|thread| ListRow::Thread(entry(thread))).collect()
+}
+
+/// The rooms below their head, once `waja` has told of them, each with its threads that go on.
 fn rooms(s: &Screen, filter: Option<Does>) -> Vec<ListRow> {
     if !s.shell.knows_rooms() {
         return vec![];
     }
     let shown = s.shell.open_room();
     let all = s.shell.rooms().iter().filter_map(|item| s.shell.room(&item.id));
-    let all = all.map(|room| RoomEntry {
+    let entry = |room: &RoomView| RoomEntry {
         key: format!("room-{}", room.item.id),
         id: room.item.id.clone(),
         name: parts::honest(&room.item.name),
-        sign: room_sign(s, &room),
+        sign: room_sign(s, room),
         is_shown: shown == Some(room.item.id.as_str()),
-    });
+    };
     let fits = |entry: &RoomEntry| match filter {
         None => true,
         Some(Does::Waits) => entry.sign == Some(RoomSign::Waits),
         Some(Does::Works) => entry.sign == Some(RoomSign::Works),
         Some(Does::InTerminal) => false,
     };
-    let mut rows: Vec<ListRow> = all.filter(fits).map(ListRow::Room).collect();
+    let mut rows = vec![];
+    for room in all {
+        rows.extend(Some(entry(&room)).filter(fits).map(ListRow::Room));
+        rows.extend(threads(s, room.item.threads.iter(), filter));
+    }
     if filter.is_none() || !rows.is_empty() {
         rows.insert(0, ListRow::Rooms);
     }
@@ -645,9 +682,21 @@ fn does(chat: &Chat) -> Option<Does> {
     }
 }
 
-/// The chats, the newest first. Those that `waja` does not know yet are newer than all others.
+/// The chats, the newest first, each with its threads that go on. Those that `waja` does not know yet are
+/// newer than all others.
 fn entries(s: &Screen) -> Vec<ListRow> {
-    all_entries(s, true)
+    let mut rows = vec![];
+    for row in all_entries(s, true) {
+        let id = match &row {
+            ListRow::Chat(entry) => entry.id.clone(),
+            _ => None,
+        };
+        rows.push(row);
+        if let Some(id) = id {
+            rows.extend(threads(s, s.shell.threads_of_chat(&id), None));
+        }
+    }
+    rows
 }
 
 fn all_entries(s: &Screen, filtered: bool) -> Vec<ListRow> {
@@ -874,6 +923,7 @@ fn list(s: &Screen, on: &Ground, dark: bool) -> El {
                         .child(line(lang.text("ปักหมุดไว้"), on.heading())),
                     ListRow::Rooms => rooms_head(on, high),
                     ListRow::Room(entry) => room(s, on, entry, high),
+                    ListRow::Thread(entry) => thread(s, on, entry, high),
                     ListRow::Projects => projects(s, on, high),
                     ListRow::Recents(busy) => recents(s, on, *busy, high),
                     ListRow::Shortcut { path, target, .. } => shortcut(s, on, path, target, n, high),
@@ -1106,6 +1156,55 @@ fn rooms_head(on: &Ground, high: f32) -> El {
             action_button(on, "new-room".into(), lang.text("สร้างห้อง").into(), &icons::NEW)
                 .on_press(|s: &mut Screen, tx: &mut Tx| s.new_room(tx)),
         )
+}
+
+/// A thread that goes on, below its room or its chat. That one is what the page shows, so only the words of
+/// an open thread stand out.
+fn thread(s: &Screen, on: &Ground, entry: &ThreadEntry, high: f32) -> El {
+    let hover = s.sidebar.drag.is_none() && s.sidebar.hover.as_ref() == Some(&entry.key);
+    let ink = if entry.is_shown || hover { on.ink } else { on.mute };
+    let id = entry.id.clone();
+    let (key, mounted) = (entry.key.clone(), entry.key.clone());
+    let sign = match entry.waits {
+        true => el().size(7., 7.).radius(3.5).fill(on.wait).a11y_hidden(),
+        false => working(on).a11y_hidden(),
+    };
+    row()
+        .key(format!("open-thread-{}", entry.id))
+        .role("option")
+        .label(on.lang.thread_stands(&entry.title, entry.state))
+        .focusable(true)
+        .w_full()
+        .h(high)
+        .pl(24.)
+        .pr(8.)
+        .gap(8.)
+        .items_center()
+        .radius(look::radius::CONTROL)
+        .fill(if hover { on.hover() } else { Color::TRANSPARENT })
+        .press(on.press())
+        .on_press(move |s: &mut Screen, tx: &mut Tx| s.open_thread(&id, tx))
+        .on_hover_change(move |s: &mut Screen, over: bool, _: &mut Tx| {
+            if over {
+                s.sidebar.hover = Some(key.clone());
+            } else if s.sidebar.hover.as_ref() == Some(&key) {
+                s.sidebar.hover = None;
+            }
+        })
+        .on_unmount(move |s: &mut Screen, _: &mut Tx| {
+            if s.sidebar.hover.as_ref() == Some(&mounted) {
+                s.sidebar.hover = None;
+            }
+        })
+        .child(rune::icon(&icons::THREAD, 16.).color(on.icon_mute()).a11y_hidden())
+        .child(
+            line(entry.title.clone(), ink)
+                .truncate_fade()
+                .grow(1.)
+                .w(0.)
+                .a11y_hidden(),
+        )
+        .child(sign)
 }
 
 fn room(s: &Screen, on: &Ground, entry: &RoomEntry, high: f32) -> El {

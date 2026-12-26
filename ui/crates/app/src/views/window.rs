@@ -90,6 +90,7 @@ pub struct Screen {
     pub home: String,
     pub(super) field: Field,
     pub(super) room: super::room::Room,
+    pub(super) beside: super::room::thread::Beside,
     pub(super) follow_ups: super::follow_up::FollowUps,
     pub(super) titles: super::title::Titles,
     /// How often the host came to know more files by their names.
@@ -139,7 +140,7 @@ pub struct Screen {
     still: Still,
     /// When the window was last drawn, and what it showed then.
     drawn: f64,
-    showed: (Page, Option<Slot>, Option<String>, bool),
+    showed: Showed,
     /// Where those that scroll are seen: in the conversation, or on the page of what waits.
     pub(super) view: Live<Place>,
     /// The link whose address a screen reader has told last.
@@ -150,6 +151,9 @@ pub struct Screen {
     /// no clock.
     pub(super) worked: Option<u64>,
 }
+
+/// The page, the chat, the room and the thread in the window, and whether the list is in their place.
+type Showed = (Page, Option<Slot>, Option<String>, Option<Slot>, bool);
 
 /// The program around the screens. What happens goes to it; it tells the shell, and does what the
 /// shell asks for.
@@ -386,6 +390,10 @@ pub const SCENES: &[Scene] = &[
     ("window-room-asks", scenes::rooms::asks),
     ("window-room-rests", scenes::rooms::rests),
     ("window-room-new", scenes::rooms::new),
+    ("window-room-thread", scenes::rooms::thread_beside),
+    ("window-room-thread-720", scenes::rooms::thread_beside),
+    ("window-room-thread-new", scenes::rooms::thread_new),
+    ("window-chat-thread", scenes::rooms::thread_of_chat),
     ("window-room-empty", scenes::rooms::empty),
     ("window-room-delete", scenes::rooms::delete),
     ("window-agents", scenes::all_agents),
@@ -568,6 +576,7 @@ impl Screen {
             home,
             field: Field::default(),
             room: Default::default(),
+            beside: Default::default(),
             follow_ups: Default::default(),
             titles: Default::default(),
             names_known: 0,
@@ -599,7 +608,7 @@ impl Screen {
             set_up: SetUp::default(),
             still: Still::default(),
             drawn: 0.0,
-            showed: (Page::Chat, None, None, false),
+            showed: (Page::Chat, None, None, None, false),
             view: Live::new([0.0; 4]),
             told: None,
             note: None,
@@ -684,6 +693,11 @@ impl Screen {
         };
         let goes = matches!(&event, Event::User(action) if goes(action));
         let shows = goes && !matches!(&event, Event::User(Action::Page(Page::Needs | Page::Setup)));
+        let to_thread = match &event {
+            Event::User(Action::OpenThread { .. }) => true,
+            Event::User(Action::Show { slot }) => self.shell.chat(*slot).is_some_and(|chat| chat.thread),
+            _ => false,
+        };
         if goes {
             self.studio.page = None;
             self.studio.composer = None;
@@ -732,8 +746,10 @@ impl Screen {
         self.background_goes_on();
         self.schedules_go_on(tx);
         self.room_form_goes_on(tx);
+        self.thread_form_goes_on(tx);
         let other_room = self.shell.open_room() != room.as_deref();
         if self.shell.page() != page || self.shell.shown() != shown || other_room {
+            self.beside.under = false;
             self.studio.composer = None;
             self.image_preview = None;
             self.cancel_control(None);
@@ -774,7 +790,12 @@ impl Screen {
         if let Some(says) = said {
             tx.announce(says, LiveRegion::Polite);
         }
-        if shows && self.shell.page() == Page::Room && !tx.by_keys() {
+        let to_thread = to_thread && self.shell.open_thread().is_some();
+        if to_thread {
+            self.beside.under = false;
+            tx.focus_when_shown(super::room::thread::FIELD, tx.by_keys());
+        }
+        if shows && self.shell.page() == Page::Room && !tx.by_keys() && !to_thread {
             tx.focus_when_shown(super::room::FIELD, false);
         }
         // whoever opens a chat with the keyboard may be on the way to the next one
@@ -803,7 +824,7 @@ impl Screen {
         if on_page && asked.is_some() && free && (was_asked != asked || shown != slot) {
             tx.focus_when_shown(dock::CARD, false);
         }
-        let opened = shows && !tx.by_keys();
+        let opened = shows && !tx.by_keys() && !to_thread;
         let decided = (was_choosing || was_asked.is_some()) && shown == slot && there;
         if on_page
             && chose.is_none()
@@ -846,7 +867,8 @@ impl Screen {
     fn news(&self, slot: Slot, news: News, failed: Option<String>) -> Option<String> {
         let lang = self.shell.settings().language;
         let chat = self.shell.chat(slot).filter(|chat| chat.from == From::Window)?;
-        let seen = chat.room.is_none() && self.sees(slot); // what is said in a room is told from its board
+        // what is said in a room is told from its board
+        let seen = (chat.thread || chat.room.is_none()) && self.sees(slot);
         match news {
             News::Answer(text) if seen => Some(card::plain(&text)).filter(|text| !text.is_empty()),
             News::Question => {
@@ -875,11 +897,20 @@ impl Screen {
         self.still.is_meant(key, tx.clock(), tx)
     }
 
-    /// Counts how long the turn of the shown chat takes, and comes back with the next second. Nothing is
-    /// counted while the user is waited for. Whether the time is another one than before.
+    /// Counts how long the turns of the shown chat and of the thread beside it take, and comes back with the
+    /// next second. Whether a time is another one than before.
     fn count(&mut self, tx: &mut Tx) -> bool {
+        let worked = self.counted(self.shell.shown(), tx);
+        let beside = self.counted(self.thread_here(), tx);
+        let before = (self.worked, self.beside.worked);
+        (self.worked, self.beside.worked) = (worked, beside);
+        before != (worked, beside)
+    }
+
+    /// How many seconds the turn of a chat has taken. Nothing is counted while the user is waited for.
+    fn counted(&self, slot: Option<Slot>, tx: &mut Tx) -> Option<u64> {
         let time = self.host.as_ref().and_then(|host| host.visible_time());
-        let chat = self.shell.shown().and_then(|slot| self.shell.chat(slot));
+        let chat = slot.and_then(|slot| self.shell.chat(slot));
         let since = match chat.filter(|chat| !crate::card::waits(chat)).map(|chat| &chat.work) {
             Some(crate::chat::Work::Busy { since, .. }) => Some(*since),
             _ => None,
@@ -888,15 +919,20 @@ impl Screen {
         if let Some(worked) = worked {
             tx.wake_at(tx.clock() + 1.0 - worked.fract());
         }
-        let worked = worked.map(|worked| worked as u64).filter(|worked| *worked > 0);
-        std::mem::replace(&mut self.worked, worked) != worked
+        worked.map(|worked| worked as u64).filter(|worked| *worked > 0)
     }
 
     /// Looks where the buttons are.
     fn look(&mut self, tx: &Tx) {
         let now = tx.clock();
         let room = self.shell.open_room().map(str::to_owned);
-        let shows = (self.shell.page(), self.shell.shown(), room, self.lists);
+        let shows = (
+            self.shell.page(),
+            self.shell.shown(),
+            room,
+            self.thread_here(),
+            self.lists,
+        );
         if self.showed != shows {
             self.still.turns(now);
             self.showed = shows;
@@ -953,6 +989,9 @@ impl Screen {
 
     /// Something is done, and what comes next is a message. Only a key shows where the keyboard is.
     pub(super) fn back_to_field(&self, tx: &mut Tx) {
+        if self.thread_here().is_some() && tx.focus_within(super::room::thread::PANE) {
+            return tx.focus_when_shown(super::room::thread::FIELD, tx.by_keys());
+        }
         if self.shell.page() == Page::Room {
             return tx.focus_when_shown(super::room::FIELD, tx.by_keys());
         }
@@ -992,6 +1031,7 @@ fn goes(action: &Action) -> bool {
             | Action::NewProjectChat { .. }
             | Action::NewAgentChat { .. }
             | Action::OpenRoom { .. }
+            | Action::OpenThread { .. }
             | Action::Page(_)
     )
 }
@@ -1142,8 +1182,7 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
                 };
                 super::studio::page(s, on, view, size.0, size.1 - top)
             }
-            Page::Chat => super::panel::layout(s, look, size, narrow, cx.hover_none()),
-            Page::Room => super::room::page(s, look, size),
+            Page::Chat | Page::Room => super::panel::layout(s, look, size, narrow, cx.hover_none()),
             Page::Needs => needs::page(s, look, size),
             Page::Setup => setup::page(s, dark, size.0, narrow),
         };
@@ -1155,8 +1194,9 @@ fn app(s: &Screen, look: &Look, cx: &mut Cx<Screen>) -> El {
         } else {
             let left = (sidebar > 0.).then(|| side::side(s, look, dark, sidebar));
             let handle = super::panel::left_handle(s, &look.side, size.0, sidebar);
-            // the pages other than the chat are one sheet each
-            let page = if matches!(s.shell.page(), Page::Chat) && s.studio.page.is_none() {
+            // the pages other than a chat and a room are one sheet each
+            let shares = s.shell.page() == Page::Room || (s.shell.page() == Page::Chat && s.studio.page.is_none());
+            let page = if shares {
                 page.w(0.0).h_full()
             } else {
                 let shell = super::panel::SHELL;
@@ -1234,16 +1274,16 @@ fn on_key(s: &mut Screen, event: &KeyEvent, tx: &mut Tx) -> bool {
         s.back_to_field(tx);
         return true;
     }
-    if event.key == rune::Key::Escape
-        && s.studio.panel.is_some()
-        && s.studio.page.is_none()
-        && s.shell.page() == Page::Chat
-    {
+    if event.key == rune::Key::Escape && s.panel_here().is_some() {
         s.close_panel();
         s.back_to_field(tx);
         return true;
     }
     if super::choice::shortcut(s, event, tx) {
+        return true;
+    }
+    if event.key == rune::Key::Escape && s.thread_here().is_some() {
+        s.close_thread(tx);
         return true;
     }
     // as in opencode's app: the button that stops the work gives way to the one that sends
