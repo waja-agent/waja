@@ -711,6 +711,8 @@ fn agent_with(apps: serde_json::Value) -> AgentDetail {
         chats: 0,
         schedules: 0,
         folder: "/home/me/.waja/agents/x1y2z3".into(),
+        leads: vec![],
+        rooms: 0,
     }
 }
 

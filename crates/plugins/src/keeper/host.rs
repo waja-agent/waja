@@ -186,6 +186,9 @@ impl Chat {
             last_id: self.log.last_id(),
             generation: self.log.generation(),
             limit: self.limit,
+            room: None,
+            thread: false,
+            parent: None,
         }
     }
 }
@@ -343,6 +346,7 @@ impl Host {
             self.say(&FromKeeper::Welcome {
                 version: self.version.clone(),
                 chats: self.held(),
+                rooms: false,
             });
             self.others_changed();
         }
@@ -439,6 +443,12 @@ impl Host {
                 }
                 self.look = Instant::now();
             }
+            ToKeeper::RoomSay { .. }
+            | ToKeeper::RoomThread(_)
+            | ToKeeper::RoomGoOn { .. }
+            | ToKeeper::RoomStop { .. }
+            | ToKeeper::RoomClose { .. }
+            | ToKeeper::RoomsChanged {} => {} // the welcome has told that there are none
             ToKeeper::Hello { .. } | ToKeeper::Proof { .. } | ToKeeper::Unknown(_) => {}
         }
     }

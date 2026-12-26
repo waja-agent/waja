@@ -5,7 +5,8 @@ use std::fmt;
 use serde_json::{Value, json};
 
 use crate::query::flag;
-use crate::{Object, PermissionMode, field, number, some_text, text};
+use crate::room::texts;
+use crate::{Object, PermissionMode, field, number, some_number, some_text, text};
 
 /// Whether an agent may change files.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -279,6 +280,10 @@ pub struct AgentDetail {
     pub notes: Vec<AgentNote>,
     pub chats: u64,
     pub schedules: u64,
+    /// How many rooms it is in.
+    pub rooms: u64,
+    /// The names of the rooms with others in them in which it answers what calls nobody.
+    pub leads: Vec<String>,
     pub folder: String,
 }
 
@@ -352,6 +357,11 @@ impl AgentDetail {
             notes: notes.iter().map(note).collect::<Result<_, _>>()?,
             chats: number(kind, o, "chats")?,
             schedules: number(kind, o, "schedules")?,
+            rooms: some_number(kind, o, "rooms")?.unwrap_or(0),
+            leads: match o.contains_key("leads") {
+                true => texts(kind, o, "leads")?,
+                false => Vec::new(),
+            },
             folder: text(kind, o, "folder")?,
         })
     }
@@ -367,6 +377,12 @@ impl AgentDetail {
             .collect();
         body["chats"] = self.chats.into();
         body["schedules"] = self.schedules.into();
+        if self.rooms > 0 {
+            body["rooms"] = self.rooms.into();
+        }
+        if !self.leads.is_empty() {
+            body["leads"] = self.leads.clone().into();
+        }
         body["folder"] = self.folder.as_str().into();
         body
     }

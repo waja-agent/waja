@@ -598,6 +598,9 @@ impl Items {
                 teams.push(Run::kept(limit, members, &numbers));
                 continue;
             }
+            if matches!(item, protocol::Item::Heard { .. } | protocol::Item::Thread(_)) {
+                continue; // no screen shows them yet
+            }
             let calls = match &mut item {
                 protocol::Item::Step { calls, .. } => std::mem::take(calls),
                 _ => vec![],
@@ -720,7 +723,9 @@ fn kept(item: protocol::Item, way: &mut Way) -> Item {
             took,
         },
         protocol::Item::Assistant { text, .. } => Item::Assistant { text, whole: true },
-        protocol::Item::Team { .. } => unreachable!("each of its members is a step"),
+        protocol::Item::Heard { .. } | protocol::Item::Thread(_) | protocol::Item::Team { .. } => {
+            unreachable!("they are no item of their own")
+        }
         protocol::Item::Step {
             tool,
             text,

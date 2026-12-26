@@ -21,6 +21,7 @@ fn turn(why: Why, at: u64) -> FromWaja {
         why,
         at: Some(at),
         text: None,
+        from: None,
     }
 }
 

@@ -86,6 +86,8 @@ pub(super) fn detail(app: &App, id: &str) -> Result<AgentDetail> {
         notes: notes::all(app, id).unwrap_or_default(),
         chats: own.len() as u64,
         schedules: own.iter().map(|(_, meta)| later(meta) as u64).sum(),
+        rooms: 0,
+        leads: Vec::new(),
         folder: files::folder(app, id)?.display().to_string(),
     })
 }

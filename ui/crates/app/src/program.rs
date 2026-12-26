@@ -181,6 +181,8 @@ impl Run {
             | ToWaja::Choose { .. }
             | ToWaja::Command { .. }
             | ToWaja::Answer { .. }
+            | ToWaja::Room(_)
+            | ToWaja::RoomResult { .. }
             | ToWaja::TurnAccess { .. } => {
                 return;
             }
@@ -406,7 +408,7 @@ impl Program {
                 queue.take(count).for_each(|mail| mail.stage = Stage::Due);
                 None
             }
-            Why::Background | Why::Schedule | Why::Unknown => None,
+            Why::Background | Why::Schedule | Why::Room | Why::Unknown => None,
         }
     }
 

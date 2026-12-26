@@ -506,6 +506,11 @@ impl Shared {
             // it ends now, and what it was to say is only what its end says too
             FromKeeper::Failed { .. } => {}
             FromKeeper::Status { .. } | FromKeeper::Hello { .. } | FromKeeper::Unknown(_) => {}
+            FromKeeper::Rooms(_)
+            | FromKeeper::RoomLine { .. }
+            | FromKeeper::RoomClosed { .. }
+            | FromKeeper::RoomRefused { .. }
+            | FromKeeper::ThreadBegan { .. } => {} // no app asks for a room yet
         }
         None
     }

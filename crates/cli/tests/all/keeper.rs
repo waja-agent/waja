@@ -641,7 +641,8 @@ impl Served {
     fn welcome(&mut self, more: &[FromKeeper]) {
         let version = env!("CARGO_PKG_VERSION").into();
         let chats = vec![];
-        self.say(&[&[FromKeeper::Welcome { version, chats }], more].concat());
+        let rooms = false;
+        self.say(&[&[FromKeeper::Welcome { version, chats, rooms }], more].concat());
     }
 
     fn hear(&mut self) -> ToKeeper {
@@ -1202,7 +1203,7 @@ fn an_older_keeper_retires_once_it_has_no_work() {
 
     let mut link = Link::start(&home);
     let held = match link.next() {
-        Some(FromKeeper::Welcome { version, chats }) => {
+        Some(FromKeeper::Welcome { version, chats, .. }) => {
             assert_eq!(version, "0.0.1");
             chats
         }
@@ -1215,7 +1216,7 @@ fn an_older_keeper_retires_once_it_has_no_work() {
     assert_eq!(link.next(), Some(FromKeeper::Gone { number: 1, said: None }));
     assert_eq!(link.next(), Some(FromKeeper::Retired {}));
     match link.next() {
-        Some(FromKeeper::Welcome { version, chats }) => {
+        Some(FromKeeper::Welcome { version, chats, .. }) => {
             assert_eq!((version.as_str(), chats.len()), (env!("CARGO_PKG_VERSION"), 0));
         }
         other => panic!("{other:?}"),

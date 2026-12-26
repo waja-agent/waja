@@ -30,6 +30,7 @@ fn a_turn_of_an_older_waja_has_no_place() {
         why: Why::Message,
         at: None,
         text: None,
+        from: None,
     };
     assert_eq!(decode_from(line), Ok(turn.clone()));
     assert_eq!(encode_from(&turn), line, "nor does it get one");
@@ -38,6 +39,7 @@ fn a_turn_of_an_older_waja_has_no_place() {
         why: Why::Schedule,
         at: Some(12),
         text: Some("สรุปข่าวเช้า".into()),
+        from: None,
     };
     assert_eq!(decode_from(line), Ok(turn.clone()));
     assert_eq!(encode_from(&turn), line);

@@ -321,6 +321,7 @@ fn turn(why: Why) -> FromWaja {
         why,
         at: None,
         text: None,
+        from: None,
     }
 }
 
@@ -3683,7 +3684,7 @@ fn a_scheduled_message_goes_out_when_the_keeper_says_so() {
     let begun: Vec<_> = sent
         .iter()
         .filter_map(|message| match message {
-            FromWaja::Turn { why, at, text } => Some((*why, at.is_some(), text.clone().unwrap())),
+            FromWaja::Turn { why, at, text, .. } => Some((*why, at.is_some(), text.clone().unwrap())),
             _ => None,
         })
         .collect();

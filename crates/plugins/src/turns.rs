@@ -680,6 +680,7 @@ fn begins(app: &App, why: Why, text: Option<String>) -> FromWaja {
         why,
         at: Some(agent::messages(app).borrow().len() as u64),
         text,
+        from: None,
     }
 }
 

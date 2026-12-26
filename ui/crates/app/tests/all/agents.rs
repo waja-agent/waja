@@ -53,6 +53,8 @@ fn whole(item: AgentItem) -> AgentDetail {
         chats: 0,
         schedules: 0,
         folder: "/home/me/.waja/agents/a".into(),
+        leads: vec![],
+        rooms: 0,
     }
 }
 

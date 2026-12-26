@@ -8,8 +8,9 @@ use crate::keeper::Ceiling;
 use serde_json::{Map, Value};
 
 use crate::{
-    AgentDetail, AgentItem, AppDetail, AppItem, Checked, LibraryItem, Member, Object, Piece, PieceText, Plan, Sample,
-    Share, SkillDetail, SkillItem, StepState, field, number, parse, put, put_some, some_text, text,
+    AgentDetail, AgentItem, AppDetail, AppItem, Checked, LibraryItem, Member, Object, Piece, PieceText, Plan,
+    RoomDetail, RoomItem, Sample, Share, SkillDetail, SkillItem, StepState, ThreadItem, field, number, parse, put,
+    put_some, some_text, text,
 };
 
 /// One answer of `waja query` or of a command that changes something.
@@ -43,6 +44,9 @@ pub enum Query {
     Checked(Box<Checked>),
     /// What the chats send by themselves, the next one first.
     Schedules(Vec<ScheduleItem>),
+    /// The one with the newest line first.
+    Rooms(Vec<RoomItem>),
+    Room(Box<RoomDetail>),
     /// What was asked for is done, and kept.
     Ok {},
     /// A kind this version does not know; its name.
@@ -66,6 +70,8 @@ pub struct ChatItem {
     /// The mode that a scheduled round of it has, by its code: the one that an app had it with last. `None`
     /// when no app had it, and it asks before it changes anything.
     pub mode: Option<String>,
+    /// The threads that began from it.
+    pub threads: Vec<ThreadItem>,
 }
 
 /// A message that a chat sends by itself.
@@ -129,6 +135,14 @@ pub enum Item {
     User {
         text: String,
     },
+    /// What began a turn in a room and was not said by the user.
+    Heard {
+        /// The agent that said it. `None`: waja did.
+        from: Option<String>,
+        text: String,
+    },
+    /// A thread that began from the message before it.
+    Thread(ThreadItem),
     /// What the model thought before what follows, where the provider tells it.
     Thought {
         text: String,
@@ -282,9 +296,20 @@ const KINDS: &[&str] = &[
     "library",
     "checked",
     "schedules",
+    "rooms",
+    "room",
     "ok",
 ];
-const ITEM_KINDS: &[&str] = &["user", "thought", "assistant", "step", "compacted", "team"];
+const ITEM_KINDS: &[&str] = &[
+    "user",
+    "heard",
+    "thread",
+    "thought",
+    "assistant",
+    "step",
+    "compacted",
+    "team",
+];
 
 // ---- reading ----
 
@@ -320,7 +345,7 @@ fn key_state(kind: &str, o: &Object, name: &str) -> Result<KeyState, String> {
     })
 }
 
-fn time(kind: &str, o: &Object, name: &str) -> Result<i64, String> {
+pub(crate) fn time(kind: &str, o: &Object, name: &str) -> Result<i64, String> {
     field(kind, o, name)?
         .as_i64()
         .ok_or_else(|| format!("{kind}: field {name} must be an integer"))
@@ -337,6 +362,7 @@ fn chat_item(o: &Object) -> Result<ChatItem, String> {
         agent: some_text(kind, o, "agent")?,
         holder: some_text(kind, o, "holder")?,
         mode: some_text(kind, o, "mode")?,
+        threads: ThreadItem::list(kind, o)?,
     })
 }
 
@@ -412,6 +438,11 @@ fn item(value: &Value) -> Result<Option<Item>, String> {
         "user" => Item::User {
             text: text(kind, o, "text")?,
         },
+        "heard" => Item::Heard {
+            from: some_text(kind, o, "from")?,
+            text: text(kind, o, "text")?,
+        },
+        "thread" => Item::Thread(ThreadItem::read(kind, o)?),
         "thought" => Item::Thought {
             text: text(kind, o, "text")?,
             took: o.get("took").and_then(Value::as_f64),
@@ -548,6 +579,8 @@ pub fn decode_query(line: &str) -> Result<Query, String> {
         "library" => Query::Library(list(kind, value, |o| LibraryItem::read(kind, o))?),
         "checked" => Query::Checked(Box::new(Checked::read(kind, object(kind, value)?)?)),
         "schedules" => Query::Schedules(list(kind, value, schedule_item)?),
+        "rooms" => Query::Rooms(list(kind, value, |o| RoomItem::read(kind, o))?),
+        "room" => Query::Room(Box::new(RoomDetail::read(kind, object(kind, value)?)?)),
         "ok" => object(kind, value).map(|_| Query::Ok {})?,
         _ => unreachable!("kind is one of KINDS"),
     })
@@ -584,6 +617,14 @@ fn item_value(item: &Item) -> Value {
             ("compacted", body)
         }
         Item::User { text } => ("user", row(&[("text", text.as_str().into())])),
+        Item::Heard { from, text } => {
+            let mut body = row(&[("text", text.as_str().into())]);
+            if let Some(from) = from {
+                body["from"] = from.as_str().into();
+            }
+            ("heard", body)
+        }
+        Item::Thread(thread) => ("thread", thread.value()),
         Item::Thought { text, took } => {
             let mut fields = vec![("text", text.as_str().into())];
             fields.extend(took.map(|took| ("took", took.into())));
@@ -664,6 +705,9 @@ pub fn encode_query(answer: &Query) -> String {
                     }
                     if let Some(mode) = &c.mode {
                         chat["mode"] = mode.as_str().into();
+                    }
+                    if !c.threads.is_empty() {
+                        chat["threads"] = c.threads.iter().map(ThreadItem::value).collect();
                     }
                     chat
                 })
@@ -754,6 +798,8 @@ pub fn encode_query(answer: &Query) -> String {
         Query::Library(items) => ("library", items.iter().map(LibraryItem::value).collect()),
         Query::Checked(checked) => ("checked", checked.value()),
         Query::Schedules(items) => ("schedules", items.iter().map(schedule_value).collect()),
+        Query::Rooms(rooms) => ("rooms", rooms.iter().map(RoomItem::value).collect()),
+        Query::Room(detail) => ("room", detail.value()),
         Query::Ok {} => ("ok", Value::Object(Map::new())),
         Query::Unknown(name) => (name.as_str(), Value::Object(Map::new())),
     };

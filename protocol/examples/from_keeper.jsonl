@@ -18,3 +18,12 @@
 {"replaced":{}}
 {"retired":{}}
 {"failed":{"text":"The keeper has gone"}}
+{"welcome":{"version":"0.2.6","chats":[{"key":11,"chat":"m1e2m3","agent":"a4b5c6","cwd":"/work/report","every":false,"permissions":{"defaultMode":"auto","permissions":{}},"working":true,"waiting":0,"last_id":1,"generation":1,"room":"r4k8m2"},{"key":12,"chat":"t7h8r9","agent":"x1y2z3","cwd":"/work/report","every":false,"permissions":{"defaultMode":"auto","permissions":{}},"working":false,"waiting":0,"last_id":1,"generation":1,"thread":true,"parent":"k3j9x0a1bc"}],"rooms":true}}
+{"rooms":{"rooms":[]}}
+{"rooms":{"rooms":[{"room":"r4k8m2","turns":3,"rests":false,"agents":[{"agent":"x1y2z3","chat":"m4e5m6","doing":"waits","holds_up":1},{"agent":"a4b5c6","doing":"queued","behind":"x1y2z3","holds_up":0},{"agent":"d7e8f9","chat":"t4h5r6","thread":true,"doing":"works","holds_up":0}]},{"room":"r0r0r0","turns":0,"rests":true,"agents":[]}]}}
+{"room_line":{"room":"r4k8m2","line":{"seq":9,"at":1800000210,"from":"x1y2z3","to":["a4b5c6"],"kind":"question","text":"ยอดนี้ถูกไหม"}}}
+{"room_closed":{"room":"r4k8m2"}}
+{"room_refused":{"room":"r4k8m2","text":"The disk is full"}}
+{"room_refused":{"text":"Rooms are open in another Waja"}}
+{"thread_began":{"room":"r4k8m2","thread":"t1h2r3"}}
+{"thread_began":{"chat":"k3j9x0a1bc","thread":"t7h8r9"}}

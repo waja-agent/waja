@@ -15,6 +15,7 @@ mod context;
 pub mod keeper;
 mod library;
 mod query;
+mod room;
 mod sample;
 mod team;
 pub use agents::{
@@ -24,6 +25,10 @@ pub use apps::{AppDetail, AppItem, AppSet, AppState, AppTool, Asks, Level, SignI
 pub use choice::{Answer, Choice, OptionItem, Reply, Selection};
 pub use context::{Held, Piece, PieceText, Share};
 pub use library::{Add, Change, Checked, FoundFile, How, Kind, LibraryItem, Sketch, SkillDetail, SkillSave, Source};
+pub use room::{
+    AgentNow, BoardLine, Doing, LineEnd, LineKind, RoomCause, RoomDetail, RoomItem, RoomNow, RoomOrder, RoomSave,
+    RoomTurn, ThreadItem, ThreadState, addressed, mention,
+};
 pub use sample::Sample;
 pub use team::{Did, Member};
 
@@ -47,8 +52,10 @@ pub enum FromWaja {
         why: Why,
         /// How many messages the chat had before it: `query chat <id> until=<at>` gives that past.
         at: Option<u64>,
-        /// With [`Why::Schedule`]: the message that was sent.
+        /// With [`Why::Schedule`]: the message that was sent. With [`Why::Room`]: what was said to the agent.
         text: Option<String>,
+        /// With [`Why::Room`]: the agent that said it. `None`: the user did, or waja.
+        from: Option<String>,
     },
     /// A piece of what the model thinks before it answers or calls a tool. It is never part of an
     /// answer. The thought is over when anything else of the turn comes.
@@ -119,6 +126,11 @@ pub enum FromWaja {
     /// The answer to [`ToWaja::Due`]: whether the message of a schedule is sent now.
     Due {
         sent: bool,
+    },
+    /// The agent wants something of its room. The turn waits for [`ToWaja::RoomResult`].
+    Room {
+        id: u64,
+        order: RoomOrder,
     },
     /// A line that cannot be used, and why.
     Bad {
@@ -319,6 +331,14 @@ pub enum ToWaja {
     },
     /// The time of the chat's schedule has come and there is room for it.
     Due {},
+    /// A turn of an agent in a room, or in a thread. Only the keeper sends it.
+    Room(RoomTurn),
+    /// The answer to [`FromWaja::Room`].
+    RoomResult {
+        id: u64,
+        ok: bool,
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -464,6 +484,8 @@ pub enum Why {
     Compact,
     /// A message that the chat sends by itself.
     Schedule,
+    /// The keeper gives it, see [`ToWaja::Room`].
+    Room,
     Unknown,
 }
 
@@ -557,6 +579,7 @@ const FROM_KINDS: &[&str] = &[
     "bad",
     "note",
     "due",
+    "room",
 ];
 const TO_KINDS: &[&str] = &[
     "message",
@@ -568,6 +591,8 @@ const TO_KINDS: &[&str] = &[
     "compact",
     "command",
     "due",
+    "room",
+    "room_result",
 ];
 
 // ---- reading ----
@@ -652,6 +677,7 @@ fn why(s: &str) -> Why {
         "continue" => Why::Continue,
         "compact" => Why::Compact,
         "schedule" => Why::Schedule,
+        "room" => Why::Room,
         _ => Why::Unknown,
     }
 }
@@ -717,6 +743,7 @@ fn from_object(message: &Object) -> Result<FromWaja, String> {
             why: why(word(kind, o, "why")?),
             at: some_number(kind, o, "at")?,
             text: some_text(kind, o, "text")?,
+            from: some_text(kind, o, "from")?,
         },
         "thinking" => FromWaja::Thinking {
             text: text(kind, o, "text")?,
@@ -818,6 +845,10 @@ fn from_object(message: &Object) -> Result<FromWaja, String> {
         "due" => FromWaja::Due {
             sent: query::flag(kind, o, "sent")?,
         },
+        "room" => FromWaja::Room {
+            id: number(kind, o, "id")?,
+            order: RoomOrder::read(kind, o)?,
+        },
         "bad" => FromWaja::Bad {
             id: some_number(kind, o, "id")?,
             text: text(kind, o, "text")?,
@@ -871,6 +902,12 @@ fn to_object(message: &Object) -> Result<ToWaja, String> {
                 .get("ok")
                 .and_then(Value::as_bool)
                 .ok_or("browser_result: expected ok flag")?,
+            text: text(kind, o, "text")?,
+        },
+        "room" => ToWaja::Room(RoomTurn::read(kind, o)?),
+        "room_result" => ToWaja::RoomResult {
+            id: number(kind, o, "id")?,
+            ok: query::flag(kind, o, "ok")?,
             text: text(kind, o, "text")?,
         },
         "choose" => ToWaja::Choose {
@@ -948,6 +985,7 @@ fn why_word(w: Why) -> &'static str {
         Why::Continue => "continue",
         Why::Compact => "compact",
         Why::Schedule => "schedule",
+        Why::Room => "room",
         Why::Unknown => "unknown",
     }
 }
@@ -995,10 +1033,11 @@ fn from_value(message: &FromWaja) -> Value {
             put_some(&mut o, "agent", agent);
             "session"
         }
-        FromWaja::Turn { why, at, text } => {
+        FromWaja::Turn { why, at, text, from } => {
             put(&mut o, "why", why_word(*why));
             put_some(&mut o, "at", at);
             put_some(&mut o, "text", text);
+            put_some(&mut o, "from", from);
             "turn"
         }
         FromWaja::Thinking { text } => {
@@ -1117,6 +1156,11 @@ fn from_value(message: &FromWaja) -> Value {
             put(&mut o, "sent", *sent);
             "due"
         }
+        FromWaja::Room { id, order } => {
+            put(&mut o, "id", *id);
+            order.write(&mut o);
+            "room"
+        }
         FromWaja::Bad { id, text } => {
             put_some(&mut o, "id", id);
             put(&mut o, "text", text.as_str());
@@ -1192,6 +1236,16 @@ fn to_value(message: &ToWaja) -> Value {
             put(&mut o, "ok", *ok);
             put(&mut o, "text", text.as_str());
             "browser_result"
+        }
+        ToWaja::Room(turn) => {
+            turn.write(&mut o);
+            "room"
+        }
+        ToWaja::RoomResult { id, ok, text } => {
+            put(&mut o, "id", *id);
+            put(&mut o, "ok", *ok);
+            put(&mut o, "text", text.as_str());
+            "room_result"
         }
         ToWaja::Choose { id, reply, more } => {
             put(&mut o, "id", *id);

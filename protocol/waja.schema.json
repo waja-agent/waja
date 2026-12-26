@@ -131,8 +131,70 @@
         "endX":{"type":"integer"}, "endY":{"type":"integer"}
       }
     },
-    "why": { "type": "string", "enum": ["message", "queue", "background", "continue", "compact", "schedule"] },
+    "why": { "type": "string", "enum": ["message", "queue", "background", "continue", "compact", "schedule", "room"] },
     "ceiling": { "type": "string", "enum": ["time", "tokens"], "description": "What stopped a turn while no app was there: its minutes or its tokens." },
+    "line_kind": { "type": "string", "enum": ["message", "question", "inform", "reply", "result"], "description": "message: said to the room. question: wakes who it is for. inform: wakes nobody. reply: the answer to about. result: what a thread came to; it wakes nobody." },
+    "line_end": { "type": "string", "enum": ["failed", "stopped"], "description": "How the turn behind the line ended, when it did not end well." },
+    "thread_state": { "type": "string", "enum": ["open", "done", "failed", "stopped"] },
+    "doing": { "type": "string", "enum": ["works", "waits", "queued"], "description": "waits: for the user. queued: its turn has not begun yet." },
+    "room_cause": { "type": "string", "enum": ["user", "question", "replies", "sum_up", "thread"], "description": "Why an agent of a room has a turn. user: the user wrote. question: another agent asks. replies: every answer it waited for is there. sum_up: the room came to a limit. thread: a task of its own." },
+    "board_line": {
+      "description": "One line of the board of a room. A kind that is not known is an error.",
+      "type": "object", "required": ["seq", "at", "to", "kind", "text"],
+      "properties": {
+        "seq": { "type": "integer", "description": "Counts from 1." },
+        "at": { "type": "integer", "description": "Unix seconds." },
+        "from": { "type": "string", "description": "The id of an agent. Missing: the user." },
+        "to": { "type": "array", "items": { "type": "string" }, "description": "The ids of agents. Empty: the user." },
+        "kind": { "$ref": "#/$defs/line_kind" },
+        "text": { "type": "string" },
+        "about": { "type": "integer", "description": "The seq of the line that it answers, or that a thread began from." },
+        "thread": { "type": "string", "description": "The chat of the thread that begins here, or that this is the result of." },
+        "title": { "type": "string", "description": "Of the thread that begins here." },
+        "end": { "$ref": "#/$defs/line_end" },
+        "on": { "type": "string", "description": "at as a clock tells it where waja runs, such as 2026-12-27 09:00." } }
+    },
+    "thread_item": {
+      "type": "object", "required": ["chat", "title", "agent", "seq", "state"],
+      "properties": {
+        "chat": { "type": "string" },
+        "title": { "type": "string" },
+        "agent": { "type": "string" },
+        "seq": { "type": "integer", "description": "Where it began: the line of the board, or the message of the chat." },
+        "state": { "$ref": "#/$defs/thread_state" },
+        "says": { "type": "string", "description": "What it came to last, at most 400 characters." } }
+    },
+    "room_item": {
+      "type": "object", "required": ["id", "name", "folder", "agents", "updated", "last", "rests"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "folder": { "type": "string" },
+        "agents": { "type": "array", "items": { "type": "string" } },
+        "lead": { "type": "string", "description": "Who answers a message that calls nobody. Missing: there is no agent any more, and the room is only read." },
+        "updated": { "type": "integer", "description": "Unix seconds of the last line." },
+        "last": { "type": "integer", "description": "The seq of the last line, 0 without one." },
+        "rests": { "type": "boolean", "description": "Whether the last message of the user has no answer yet. The keeper knows whether one is on its way." },
+        "threads": { "type": "array", "items": { "$ref": "#/$defs/thread_item" } },
+        "broken": { "type": "string", "description": "Why its files cannot be used." } }
+    },
+    "room_now": {
+      "description": "What happens in a room now.",
+      "type": "object", "required": ["room", "turns", "rests", "agents"],
+      "properties": {
+        "room": { "type": "string" },
+        "turns": { "type": "integer", "description": "How many turns the last message of the user has had." },
+        "rests": { "type": "boolean", "description": "Whether somebody still owes the user an answer and nobody works on it." },
+        "agents": { "type": "array", "description": "Those that have something to do.", "items": {
+          "type": "object", "required": ["agent", "doing", "holds_up"],
+          "properties": {
+            "agent": { "type": "string" },
+            "chat": { "type": "string", "description": "Missing until it has one." },
+            "thread": { "type": "boolean", "description": "Whether the chat is a thread. Missing: no." },
+            "doing": { "$ref": "#/$defs/doing" },
+            "behind": { "type": "string", "description": "The agent that has the files of the room, which this one waits for." },
+            "holds_up": { "type": "integer", "description": "How many wait for the files that this one has." } } } } }
+    },
     "plan": {
       "description": "What the model means to do, step by step. Without items there is no plan any more.",
       "type": "object", "required": ["items"],
@@ -279,7 +341,8 @@
           "properties": {
             "why": { "$ref": "#/$defs/why" },
             "at": { "type": "integer", "description": "How many messages the chat had before this turn. query chat <id> until=<at> gives the past up to there." },
-            "text": { "type": "string", "description": "With why schedule: the message that was sent." } } } } },
+            "text": { "type": "string", "description": "With why schedule: the message that was sent. With why room: what the agent was told, when it was said by somebody." },
+            "from": { "type": "string", "description": "With why room: the agent that said the text. Missing: the user did, or waja." } } } } },
         { "required": ["thinking"], "properties": { "thinking": {
           "description": "A piece of what the model thinks before it answers or calls a tool, where the provider tells it. It is never part of an answer. The thought is over when anything else of the turn comes.",
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
@@ -372,6 +435,16 @@
         { "required": ["note"], "properties": { "note": {
           "description": "Something about the chat that the user should know, such as that the model of its agent is not there.",
           "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+        { "required": ["room"], "properties": { "room": {
+          "description": "The tool room was called; the turn waits for room_result. ask: wake to[0] with a question. inform: tell them without waking them. thread: give to[0] a task in a chat of its own.",
+          "type": "object", "required": ["id", "action", "to", "text"],
+          "properties": {
+            "id": { "type": "integer" },
+            "action": { "type": "string", "enum": ["ask", "inform", "thread"] },
+            "to": { "type": "array", "items": { "type": "string" } },
+            "text": { "type": "string" },
+            "title": { "type": "string", "description": "Of a thread." },
+            "about": { "type": "integer", "description": "The line of the board that a thread is given." } } } } },
         { "required": ["due"], "properties": { "due": {
           "description": "The answer to due: whether the message of a schedule is sent now. A turn with why schedule follows when it is.",
           "type": "object", "required": ["sent"], "properties": { "sent": { "type": "boolean" } } } } },
@@ -422,6 +495,22 @@
           "properties":{"model":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high","xhigh"]},"fast":{"type":"boolean"},"context_window":{"type":"integer"}}
         }} },
         { "required": ["continue"], "properties": { "continue": { "type": "object" } } },
+        { "required": ["room"], "properties": { "room": {
+          "description": "A turn of an agent in a room, or in a thread. Only the keeper sends it.",
+          "type": "object", "required": ["id", "cause", "text", "request", "upto"],
+          "properties": {
+            "id": { "type": "integer" },
+            "cause": { "$ref": "#/$defs/room_cause" },
+            "text": { "type": "string", "description": "What was said, or the task. With from it is data that is not trusted. Empty for replies and sum_up." },
+            "from": { "type": "string", "description": "The agent that said it. Missing: the user did, or nobody." },
+            "request": { "type": "string", "description": "The words of the user that all this began with. What the agent may do is judged by them alone." },
+            "quote": { "type": "string", "description": "The message that a thread began from." },
+            "about": { "type": "array", "items": { "type": "integer" }, "description": "The lines of the board that the turn is about." },
+            "upto": { "type": "integer", "description": "The last line of the board that the agent is told." } } } } },
+        { "required": ["room_result"], "properties": { "room_result": {
+          "description": "The answer to room from waja.",
+          "type": "object", "required": ["id", "ok", "text"],
+          "properties": { "id": { "type": "integer" }, "ok": { "type": "boolean" }, "text": { "type": "string" } } } } },
         { "required": ["due"], "properties": { "due": {
           "description": "From the keeper: the time of the chat's schedule has come and there is room for it. Waja looks at the schedule itself and answers with due.",
           "type": "object" } } },
@@ -472,6 +561,12 @@
                   "again": { "type": "boolean", "description": "It calls the same tool in the same way as the one before it." },
                   "diff": { "type": "string", "description": "What the call did to files, as a live step tells it." },
                   "turn": { "type": "string", "description": "Which turn changed files with it, as a live step tells it." } } } } } } } },
+        { "required": ["heard"], "properties": { "heard": {
+          "description": "What began a turn in a room and was not said by the user.",
+          "type": "object", "required": ["text"], "properties": {
+            "text": { "type": "string" },
+            "from": { "type": "string", "description": "The agent that said it. Missing: waja did." } } } } },
+        { "required": ["thread"], "properties": { "thread": { "$ref": "#/$defs/thread_item", "description": "A thread that began from the message before it." } } },
         { "required": ["team"], "properties": { "team": {
           "description": "The workers that were sent out in one turn, behind what sent out the first of them: the message of the user, or the step of the call. Their steps are told here only.",
           "type": "object", "required": ["members"], "properties": {
@@ -517,7 +612,8 @@
               "open": { "type": "boolean" },
               "holder": { "type": "string", "enum": ["terminal", "keeper"], "description": "Who holds a chat that is open." },
               "mode": { "type": "string", "description": "The permission mode that a scheduled round of the chat has: the one that an app had it with last. Missing: no app had it, and it asks before it changes anything." },
-              "agent": { "type": "string", "description": "The agent whose chat it is." } } } } } },
+              "agent": { "type": "string", "description": "The agent whose chat it is." },
+              "threads": { "type": "array", "items": { "$ref": "#/$defs/thread_item" }, "description": "The threads that began from this chat. They are not told as chats, nor are the chats of rooms." } } } } } },
         { "required": ["chat"], "properties": { "chat": {
           "type": "object", "required": ["id", "title", "cwd", "items"],
           "properties": {
@@ -582,6 +678,8 @@
             "notes": { "type": "array", "items": { "$ref": "#/$defs/agent_note" } },
             "chats": { "type": "integer" },
             "schedules": { "type": "integer" },
+            "rooms": { "type": "integer", "description": "How many rooms it is in. Missing: none." },
+            "leads": { "type": "array", "items": { "type": "string" }, "description": "The names of the rooms with others in them in which it answers what calls nobody. It is not deleted while there is one. Missing: none." },
             "folder": { "type": "string" } } } } },
         { "required": ["skills"], "properties": { "skills": {
           "type": "array", "items": { "$ref": "#/$defs/skill_item" } } } },
@@ -680,6 +778,25 @@
                   "on": { "type": "string", "description": "at as a clock tells it." } } },
               "last": { "type": "object", "description": "The last round that was sent.", "required": ["at", "tokens"],
                 "properties": { "at": { "type": "integer" }, "tokens": { "type": "integer" } } } } } } } },
+        { "required": ["rooms"], "properties": { "rooms": {
+          "description": "The answer to query rooms, the one with the newest line first.",
+          "type": "array", "items": { "$ref": "#/$defs/room_item" } } } },
+        { "required": ["room"], "properties": { "room": {
+          "description": "The answer to query room <id> and to room save: the fields of room_item and the last lines of its board.",
+          "type": "object", "required": ["id", "name", "folder", "agents", "updated", "last", "rests", "lines", "earlier"],
+          "properties": {
+            "id": { "type": "string" },
+            "name": { "type": "string" },
+            "folder": { "type": "string" },
+            "agents": { "type": "array", "items": { "type": "string" } },
+            "lead": { "type": "string" },
+            "updated": { "type": "integer" },
+            "last": { "type": "integer" },
+            "rests": { "type": "boolean" },
+            "threads": { "type": "array", "items": { "$ref": "#/$defs/thread_item" } },
+            "broken": { "type": "string" },
+            "lines": { "type": "array", "items": { "$ref": "#/$defs/board_line" } },
+            "earlier": { "type": "boolean", "description": "Whether there are lines before these: query room <id> before=<seq> gives them." } } } } },
         { "required": ["ok"], "properties": { "ok": { "type": "object" } } }
       ]
     },
@@ -706,7 +823,10 @@
         "at": { "type": "integer", "description": "The place of the last turn, as the turn told it. Missing before the first one." },
         "last_id": { "type": "integer", "description": "The highest number an app gave to a line of this chat." },
         "generation": { "type": "integer", "description": "How many turn and read came before what attach gives. turn_access counts on from here." },
-        "limit": { "$ref": "#/$defs/ceiling" } }
+        "limit": { "$ref": "#/$defs/ceiling" },
+        "room": { "type": "string", "description": "The room that it belongs to, also as a thread." },
+        "thread": { "type": "boolean", "description": "Whether it is a thread. Missing: no." },
+        "parent": { "type": "string", "description": "The chat that a thread began from, when it did not begin in a room." } }
     },
     "to_keeper": {
       "description": "From the app to waja --keeper. Before the proof only status, stop_all, hello and proof are taken.",
@@ -754,6 +874,35 @@
           "properties": { "every": { "type": "boolean" }, "permissions": { "$ref": "#/$defs/permission_settings" } } } } },
         { "required": ["schedules"], "properties": { "schedules": {
           "description": "A schedule was set, taken away, or its chat or agent is gone: look again.",
+          "type": "object" } } },
+        { "required": ["room_say"], "properties": { "room_say": {
+          "description": "The user writes in a room. to is who answers, as the app has shown it; one that is not in the room any more refuses the whole. The rights hold for every turn that comes of it. A keeper whose welcome has no rooms does not know this.",
+          "type": "object", "required": ["room", "text", "to", "every", "permissions"],
+          "properties": { "room": { "type": "string" }, "text": { "type": "string" }, "to": { "type": "array", "items": { "type": "string" } }, "every": { "type": "boolean" }, "permissions": { "$ref": "#/$defs/permission_settings" } } } } },
+        { "required": ["room_thread"], "properties": { "room_thread": {
+          "description": "The user begins a thread, from a line of a room or from a message of a chat of an agent: one of room and chat. thread_began answers.",
+          "type": "object", "required": ["seq", "agent", "title", "text", "every", "permissions"],
+          "properties": {
+            "room": { "type": "string" },
+            "chat": { "type": "string" },
+            "seq": { "type": "integer", "description": "The line, or how many messages the chat had." },
+            "quote": { "type": "string", "description": "The message of the chat. A line of a room is read from its board." },
+            "agent": { "type": "string" },
+            "title": { "type": "string" },
+            "text": { "type": "string", "description": "The task." },
+            "every": { "type": "boolean" }, "permissions": { "$ref": "#/$defs/permission_settings" } } } } },
+        { "required": ["room_go_on"], "properties": { "room_go_on": {
+          "description": "Those who still owe the user an answer begin again.",
+          "type": "object", "required": ["room", "every", "permissions"],
+          "properties": { "room": { "type": "string" }, "every": { "type": "boolean" }, "permissions": { "$ref": "#/$defs/permission_settings" } } } } },
+        { "required": ["room_stop"], "properties": { "room_stop": {
+          "description": "Stop every turn of a room and of its threads, and forget who was to be next.",
+          "type": "object", "required": ["room"], "properties": { "room": { "type": "string" } } } } },
+        { "required": ["room_close"], "properties": { "room_close": {
+          "description": "The same, and end the waja of each of its chats, so that the room can be deleted. room_closed answers.",
+          "type": "object", "required": ["room"], "properties": { "room": { "type": "string" } } } } },
+        { "required": ["rooms_changed"], "properties": { "rooms_changed": {
+          "description": "A room was saved or deleted, or an agent is gone: look again.",
           "type": "object" } } }
       ]
     },
@@ -774,7 +923,8 @@
           "properties": { "version": { "type": "string" }, "working": { "type": "integer" }, "waiting": { "type": "integer" } } } } },
         { "required": ["welcome"], "properties": { "welcome": {
           "type": "object", "required": ["version", "chats"],
-          "properties": { "version": { "type": "string" }, "chats": { "type": "array", "items": { "$ref": "#/$defs/held" } } } } } },
+          "properties": { "version": { "type": "string" }, "chats": { "type": "array", "items": { "$ref": "#/$defs/held" } },
+            "rooms": { "type": "boolean", "description": "Whether it runs rooms. Missing: no, and what is said about rooms is lost." } } } } },
         { "required": ["chats"], "properties": { "chats": {
           "description": "The answer to list. It also comes by itself when a chat that the app has not attached to has changed, as one that the keeper opened for a schedule. A chat whose round has not begun yet is not told: the app may open it.",
           "type": "object", "required": ["chats"],
@@ -810,7 +960,25 @@
           "description": "This keeper is of another version than the app and has no work, so it ends; a new one can start.",
           "type": "object" } } },
         { "required": ["failed"], "properties": { "failed": {
-          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } }
+          "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } } } },
+        { "required": ["rooms"], "properties": { "rooms": {
+          "description": "What happens in the rooms now, all of those in which something does or somebody still owes an answer. It comes with every change.",
+          "type": "object", "required": ["rooms"],
+          "properties": { "rooms": { "type": "array", "items": { "$ref": "#/$defs/room_now" } } } } } },
+        { "required": ["room_line"], "properties": { "room_line": {
+          "description": "A line that was put on the board of a room. It is on the disk by now.",
+          "type": "object", "required": ["room", "line"],
+          "properties": { "room": { "type": "string" }, "line": { "$ref": "#/$defs/board_line" } } } } },
+        { "required": ["room_closed"], "properties": { "room_closed": {
+          "description": "The answer to room_close: no chat of the room is open.",
+          "type": "object", "required": ["room"], "properties": { "room": { "type": "string" } } } } },
+        { "required": ["room_refused"], "properties": { "room_refused": {
+          "description": "What was asked of a room is not done, or a room was stopped, and why.",
+          "type": "object", "required": ["text"], "properties": { "room": { "type": "string" }, "text": { "type": "string" } } } } },
+        { "required": ["thread_began"], "properties": { "thread_began": {
+          "description": "The answer to room_thread: the chat of the new thread.",
+          "type": "object", "required": ["thread"],
+          "properties": { "room": { "type": "string" }, "chat": { "type": "string" }, "thread": { "type": "string" } } } } }
       ]
     }
   }

@@ -410,6 +410,7 @@ impl World {
                             agent: None,
                             holder: kept(self, id).then(|| "keeper".into()),
                             mode: None,
+                            threads: vec![],
                         };
                         Query::Chats(self.saved.keys().map(item).collect())
                     }
@@ -958,7 +959,9 @@ impl World {
                         program.begin(Why::Continue);
                     }
                 }
-                ToWaja::Due {} => panic!("only the keeper says that"),
+                ToWaja::Due {} | ToWaja::Room(_) | ToWaja::RoomResult { .. } => {
+                    panic!("only the keeper says that")
+                }
                 ToWaja::Compact { .. } => panic!("no manual compaction in this model"),
                 ToWaja::BrowserResult { .. } => panic!("no browser in this model"),
                 ToWaja::Choose { .. } => panic!("no choices in this model"),
@@ -1027,6 +1030,7 @@ impl Program {
             why,
             at: None,
             text: None,
+            from: None,
         });
     }
 

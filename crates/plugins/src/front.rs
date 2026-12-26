@@ -328,6 +328,7 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             });
             Ok(())
         }
+        ToWaja::Room(_) | ToWaja::RoomResult { .. } => Err(Error::Runtime("This chat is in no room".into())),
         // at once, also while another command is answered
         ToWaja::Command { id, line } if name(app, &line) == "stop" => reply(app, id, line).await,
         ToWaja::Command { id, line } => {

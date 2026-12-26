@@ -322,6 +322,7 @@ fn chats(app: &App) -> Vec<ChatItem> {
                     };
                     name.to_string()
                 }),
+                threads: Vec::new(),
                 id: listed.id,
             })
         })

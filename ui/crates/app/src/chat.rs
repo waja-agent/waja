@@ -1091,6 +1091,7 @@ impl Chat {
                 }
             }
             FromWaja::Browser { id, .. } => self.browser = Some(id),
+            FromWaja::Room { .. } => {} // the keeper answers it
             FromWaja::Choice { id, prompt, more } => {
                 if matches!(self.work, Work::Busy { .. }) {
                     self.answers(way.now);

@@ -16,3 +16,10 @@
 {"schedules":{}}
 {"detach":{}}
 {"end":{}}
+{"room_say":{"room":"r4k8m2","text":"สรุปยอดธันวา","to":["x1y2z3"],"every":false,"permissions":{"defaultMode":"auto","permissions":{}}}}
+{"room_thread":{"room":"r4k8m2","seq":9,"agent":"a4b5c6","title":"ตรวจตัวเลข","text":"ตรวจทุกแถว","every":false,"permissions":{"defaultMode":"auto","permissions":{}}}}
+{"room_thread":{"chat":"k3j9x0a1bc","seq":4,"quote":"ยอดรวม 12","agent":"x1y2z3","title":"เทียบปีก่อน","text":"เทียบกับปีก่อน","every":true,"permissions":{"defaultMode":"auto","permissions":{}}}}
+{"room_go_on":{"room":"r4k8m2","every":false,"permissions":{"defaultMode":"auto","permissions":{}}}}
+{"room_stop":{"room":"r4k8m2"}}
+{"room_close":{"room":"r4k8m2"}}
+{"rooms_changed":{}}

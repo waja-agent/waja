@@ -104,11 +104,11 @@ impl Log {
                 self.last_id = self.last_id.max(*id);
                 self.asked.insert(*id);
             }
-            ToWaja::Continue {} | ToWaja::Compact { .. } | ToWaja::Due {} => self.expects = true,
+            ToWaja::Continue {} | ToWaja::Compact { .. } | ToWaja::Due {} | ToWaja::Room(_) => self.expects = true,
             // that waja has it is certain, so nobody is asked again
             ToWaja::Answer { id, .. } => self.closed(|open| matches!(open, FromWaja::Ask(ask) if ask.id == *id)),
             // this one may be refused; the chat tells when it was taken
-            ToWaja::Choose { .. } | ToWaja::BrowserResult { .. } => {}
+            ToWaja::Choose { .. } | ToWaja::BrowserResult { .. } | ToWaja::RoomResult { .. } => {}
         }
     }
 
@@ -133,7 +133,11 @@ impl Log {
                 return;
             }
             // Asked of the app that is there now; one that comes later must not do it after all.
-            FromWaja::Browser { .. } | FromWaja::Reply { .. } | FromWaja::Due { .. } | FromWaja::Unknown(_) => return,
+            FromWaja::Browser { .. }
+            | FromWaja::Room { .. }
+            | FromWaja::Reply { .. }
+            | FromWaja::Due { .. }
+            | FromWaja::Unknown(_) => return,
             FromWaja::Turn { why, at, .. } => self.begin(*why, *at),
             FromWaja::Delta { text } | FromWaja::Thinking { text } if self.joined(line, text) => return,
             FromWaja::Asked { id, .. } => {

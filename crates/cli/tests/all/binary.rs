@@ -749,6 +749,7 @@ fn begins(said: Option<FromWaja>, wanted: Why) {
             why,
             at: Some(_),
             text: None,
+            from: None,
         }) => assert_eq!(why, wanted),
         other => panic!("no turn: {other:?}"),
     }

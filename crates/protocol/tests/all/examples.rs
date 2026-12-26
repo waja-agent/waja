@@ -96,6 +96,11 @@ fn every_enum_value_of_the_schema_has_an_example() {
         "app_state",
         "package",
         "change",
+        "line_kind",
+        "line_end",
+        "thread_state",
+        "room_cause",
+        "doing",
     ] {
         for option in schema["$defs"][name]["enum"].as_array().unwrap() {
             assert!(
@@ -141,7 +146,8 @@ fn unknown_fields_kinds_and_values_are_passed_over() {
         Ok(FromWaja::Turn {
             why: Why::Unknown,
             at: None,
-            text: None
+            text: None,
+            from: None,
         })
     );
     assert_eq!(

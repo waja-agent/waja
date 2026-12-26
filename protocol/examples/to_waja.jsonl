@@ -15,3 +15,9 @@
 {"compact":{"model":"m1","context_window":64000}}
 {"message":{"compact_at":75,"id":5,"text":"continue the report"}}
 {"due":{}}
+{"room":{"id":1,"cause":"user","text":"สรุปยอดธันวา","request":"สรุปยอดธันวา","upto":8}}
+{"room":{"id":2,"cause":"question","text":"ยอดนี้ถูกไหม","from":"x1y2z3","request":"สรุปยอดธันวา","about":[9],"upto":9}}
+{"room":{"id":3,"cause":"replies","text":"","request":"สรุปยอดธันวา","about":[10,11],"upto":11}}
+{"room":{"id":4,"cause":"sum_up","text":"","request":"สรุปยอดธันวา","upto":20}}
+{"room":{"id":5,"cause":"thread","text":"ตรวจทุกแถว","from":"x1y2z3","request":"สรุปยอดธันวา","quote":"ยอดรวม 12","upto":0}}
+{"room_result":{"id":1,"ok":true,"text":"Sent. End your part now, the answer will wake you."}}

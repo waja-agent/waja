@@ -223,6 +223,7 @@ fn word(effect: &Effect) -> Option<String> {
             ToWaja::Answer { id, allow } => format!("answer {id} {allow:?}"),
             ToWaja::Continue {} => "continue".into(),
             ToWaja::Due {} => "due".into(),
+            ToWaja::Room(_) | ToWaja::RoomResult { .. } => panic!("only the keeper says that"),
             ToWaja::Compact { .. } => "compact".into(),
             ToWaja::Command { line, .. } => format!("command {line}"),
         },
@@ -319,6 +320,9 @@ pub fn held(key: u64, chat: &str, at: Option<u64>) -> Held {
         last_id: 1_000_002,
         generation: 0,
         limit: None,
+        parent: None,
+        room: None,
+        thread: false,
     }
 }
 
@@ -335,6 +339,7 @@ pub fn item(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
         agent: None,
         holder: None,
         mode: None,
+        threads: vec![],
     }
 }
 

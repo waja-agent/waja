@@ -564,6 +564,9 @@ fn with_a_kept_chat(broken: Option<&str>) -> Bench {
         last_id: 5,
         generation: 0,
         limit: None,
+        parent: None,
+        room: None,
+        thread: false,
     };
     let (tie, held) = (Tie::Kept, vec![held]);
     tell(Tied { tie, held });

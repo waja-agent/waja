@@ -52,6 +52,7 @@ fn kept(id: &str, title: &str, cwd: &str, open: bool) -> ChatItem {
         agent: None,
         holder: None,
         mode: None,
+        threads: vec![],
     }
 }
 
@@ -1034,6 +1035,8 @@ fn sales(s: &mut Screen) -> Play<'_> {
         chats: 3,
         schedules: 1,
         folder: format!("{HOME}/.waja/agents/sales"),
+        leads: vec![],
+        rooms: 0,
     };
     p.answer(&asks, "agent sales", &encode_query(&Query::Agent(Box::new(detail))));
     p.s.studio.page = Some(View::Agent);

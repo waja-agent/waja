@@ -8,9 +8,10 @@
 use serde_json::Value;
 
 use crate::query::flag;
+use crate::room::{some_flag, texts};
 use crate::{
-    FromWaja, Object, PermissionMode, Permissions, ToWaja, field, from_object, from_value, kind_of, number, parse, put,
-    put_some, some_number, some_text, text, to_object, to_value, wrap,
+    BoardLine, FromWaja, Object, PermissionMode, Permissions, RoomNow, ToWaja, field, from_object, from_value, kind_of,
+    number, parse, put, put_some, some_number, some_text, text, to_object, to_value, wrap,
 };
 
 /// What the keeper does while no app is there.
@@ -105,6 +106,11 @@ pub struct Held {
     /// How many `turn` and `read` came before what an attach gives; `turn_access` counts on from it.
     pub generation: u64,
     pub limit: Option<Ceiling>,
+    /// The room that it belongs to, also as a thread.
+    pub room: Option<String>,
+    pub thread: bool,
+    /// The chat that a thread began from, when it did not begin in a room.
+    pub parent: Option<String>,
 }
 
 /// A chat that the app wants to be started.
@@ -117,6 +123,23 @@ pub struct OpenChat {
     pub cwd: String,
     pub every: bool,
     pub permissions: Permissions,
+}
+
+/// A thread that the user begins, from a line of a room or from a message of a chat of an agent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewThread {
+    /// One of `room` and `chat`.
+    pub room: Option<String>,
+    pub chat: Option<String>,
+    /// The line, or how many messages the chat had.
+    pub seq: u64,
+    /// The message of the chat. A line of a room is read from its board.
+    pub quote: Option<String>,
+    pub agent: String,
+    pub title: String,
+    /// The task.
+    pub text: String,
+    pub rights: Rights,
 }
 
 /// From the app. Before the proof only `status`, `stop_all`, `hello` and `proof` are taken.
@@ -155,6 +178,32 @@ pub enum ToKeeper {
     Rights(Rights),
     /// Something about a schedule has changed.
     Schedules {},
+    /// The user writes in a room. Of what is said about rooms a keeper whose `welcome` has no `rooms` knows
+    /// nothing.
+    RoomSay {
+        room: String,
+        text: String,
+        /// Who answers, as the app has shown it.
+        to: Vec<String>,
+        rights: Rights,
+    },
+    /// The user begins a thread.
+    RoomThread(NewThread),
+    /// Those who still owe the user an answer begin again.
+    RoomGoOn {
+        room: String,
+        rights: Rights,
+    },
+    /// Stops every turn of a room and of its threads, and forgets who was to be next.
+    RoomStop {
+        room: String,
+    },
+    /// The same, and ends the waja of each of its chats.
+    RoomClose {
+        room: String,
+    },
+    /// A room was saved or deleted, or an agent is gone.
+    RoomsChanged {},
     /// A kind this version does not know; its name.
     Unknown(String),
 }
@@ -182,6 +231,8 @@ pub enum FromKeeper {
     Welcome {
         version: String,
         chats: Vec<Held>,
+        /// Whether it runs rooms.
+        rooms: bool,
     },
     Chats(Vec<Held>),
     Chat {
@@ -218,6 +269,28 @@ pub enum FromKeeper {
     Failed {
         text: String,
     },
+    /// What happens in the rooms, all of those in which something does or somebody still owes an answer.
+    Rooms(Vec<RoomNow>),
+    /// A line that was put on the board of a room. It is on the disk by now.
+    RoomLine {
+        room: String,
+        line: BoardLine,
+    },
+    /// No chat of the room is open.
+    RoomClosed {
+        room: String,
+    },
+    /// What was asked of a room is not done, or a room was stopped, and why.
+    RoomRefused {
+        room: Option<String>,
+        text: String,
+    },
+    /// The chat of a thread that the user began.
+    ThreadBegan {
+        room: Option<String>,
+        chat: Option<String>,
+        thread: String,
+    },
     /// A kind this version does not know; its name.
     Unknown(String),
 }
@@ -236,12 +309,35 @@ const TO_KINDS: &[&str] = &[
     "end",
     "settings",
     "rights",
-    "rights",
     "schedules",
+    "room_say",
+    "room_thread",
+    "room_go_on",
+    "room_stop",
+    "room_close",
+    "rooms_changed",
 ];
 const FROM_KINDS: &[&str] = &[
-    "status", "hello", "refused", "welcome", "chats", "chat", "sent", "caught", "moved", "limit", "gone", "stopped",
-    "replaced", "retired", "failed",
+    "status",
+    "hello",
+    "refused",
+    "welcome",
+    "chats",
+    "chat",
+    "sent",
+    "caught",
+    "moved",
+    "limit",
+    "gone",
+    "stopped",
+    "replaced",
+    "retired",
+    "failed",
+    "rooms",
+    "room_line",
+    "room_closed",
+    "room_refused",
+    "thread_began",
 ];
 
 // ---- reading ----
@@ -303,6 +399,16 @@ fn held(kind: &str, value: &Value) -> Result<Held, String> {
         last_id: number(kind, o, "last_id")?,
         generation: number(kind, o, "generation")?,
         limit: Ceiling::read(kind, o, "limit")?,
+        room: some_text(kind, o, "room")?,
+        thread: some_flag(kind, o, "thread")?,
+        parent: some_text(kind, o, "parent")?,
+    })
+}
+
+fn rights(kind: &str, o: &Object) -> Result<Rights, String> {
+    Ok(Rights {
+        every: flag(kind, o, "every")?,
+        permissions: permissions(kind, o)?,
     })
 }
 
@@ -380,11 +486,35 @@ pub fn decode_to_keeper(line: &str) -> Result<ToKeeper, String> {
             tokens: some_number(kind, o, "tokens")?,
             awake: flag(kind, o, "awake")?,
         }),
-        "rights" => ToKeeper::Rights(Rights {
-            every: flag(kind, o, "every")?,
-            permissions: permissions(kind, o)?,
-        }),
+        "rights" => ToKeeper::Rights(rights(kind, o)?),
         "schedules" => ToKeeper::Schedules {},
+        "room_say" => ToKeeper::RoomSay {
+            room: text(kind, o, "room")?,
+            text: text(kind, o, "text")?,
+            to: texts(kind, o, "to")?,
+            rights: rights(kind, o)?,
+        },
+        "room_thread" => ToKeeper::RoomThread(NewThread {
+            room: some_text(kind, o, "room")?,
+            chat: some_text(kind, o, "chat")?,
+            seq: number(kind, o, "seq")?,
+            quote: some_text(kind, o, "quote")?,
+            agent: text(kind, o, "agent")?,
+            title: text(kind, o, "title")?,
+            text: text(kind, o, "text")?,
+            rights: rights(kind, o)?,
+        }),
+        "room_go_on" => ToKeeper::RoomGoOn {
+            room: text(kind, o, "room")?,
+            rights: rights(kind, o)?,
+        },
+        "room_stop" => ToKeeper::RoomStop {
+            room: text(kind, o, "room")?,
+        },
+        "room_close" => ToKeeper::RoomClose {
+            room: text(kind, o, "room")?,
+        },
+        "rooms_changed" => ToKeeper::RoomsChanged {},
         _ => unreachable!("kind is one of TO_KINDS"),
     })
 }
@@ -414,6 +544,7 @@ pub fn decode_from_keeper(line: &str) -> Result<FromKeeper, String> {
         "welcome" => FromKeeper::Welcome {
             version: text(kind, o, "version")?,
             chats: chats(kind, o)?,
+            rooms: some_flag(kind, o, "rooms")?,
         },
         "chats" => FromKeeper::Chats(chats(kind, o)?),
         "chat" => FromKeeper::Chat {
@@ -446,6 +577,23 @@ pub fn decode_from_keeper(line: &str) -> Result<FromKeeper, String> {
         "failed" => FromKeeper::Failed {
             text: text(kind, o, "text")?,
         },
+        "rooms" => FromKeeper::Rooms(RoomNow::list(kind, o)?),
+        "room_line" => FromKeeper::RoomLine {
+            room: text(kind, o, "room")?,
+            line: BoardLine::of(kind, inside(kind, o)?)?,
+        },
+        "room_closed" => FromKeeper::RoomClosed {
+            room: text(kind, o, "room")?,
+        },
+        "room_refused" => FromKeeper::RoomRefused {
+            room: some_text(kind, o, "room")?,
+            text: text(kind, o, "text")?,
+        },
+        "thread_began" => FromKeeper::ThreadBegan {
+            room: some_text(kind, o, "room")?,
+            chat: some_text(kind, o, "chat")?,
+            thread: text(kind, o, "thread")?,
+        },
         _ => unreachable!("kind is one of FROM_KINDS"),
     })
 }
@@ -467,7 +615,15 @@ fn held_value(held: &Held) -> Value {
     put(&mut o, "last_id", held.last_id);
     put(&mut o, "generation", held.generation);
     put_some(&mut o, "limit", &held.limit.map(Ceiling::name));
+    put_some(&mut o, "room", &held.room);
+    put_some(&mut o, "thread", &held.thread.then_some(true));
+    put_some(&mut o, "parent", &held.parent);
     Value::Object(o)
+}
+
+fn put_rights(o: &mut Object, rights: &Rights) {
+    put(o, "every", rights.every);
+    put(o, "permissions", permissions_value(&rights.permissions));
 }
 
 fn put_status(o: &mut Object, version: &str, working: u64, waiting: u64) {
@@ -525,11 +681,42 @@ pub fn encode_to_keeper(message: &ToKeeper) -> String {
             "settings"
         }
         ToKeeper::Rights(rights) => {
-            put(&mut o, "every", rights.every);
-            put(&mut o, "permissions", permissions_value(&rights.permissions));
+            put_rights(&mut o, rights);
             "rights"
         }
         ToKeeper::Schedules {} => "schedules",
+        ToKeeper::RoomSay { room, text, to, rights } => {
+            put(&mut o, "room", room.as_str());
+            put(&mut o, "text", text.as_str());
+            put(&mut o, "to", to.clone());
+            put_rights(&mut o, rights);
+            "room_say"
+        }
+        ToKeeper::RoomThread(thread) => {
+            put_some(&mut o, "room", &thread.room);
+            put_some(&mut o, "chat", &thread.chat);
+            put(&mut o, "seq", thread.seq);
+            put_some(&mut o, "quote", &thread.quote);
+            put(&mut o, "agent", thread.agent.as_str());
+            put(&mut o, "title", thread.title.as_str());
+            put(&mut o, "text", thread.text.as_str());
+            put_rights(&mut o, &thread.rights);
+            "room_thread"
+        }
+        ToKeeper::RoomGoOn { room, rights } => {
+            put(&mut o, "room", room.as_str());
+            put_rights(&mut o, rights);
+            "room_go_on"
+        }
+        ToKeeper::RoomStop { room } => {
+            put(&mut o, "room", room.as_str());
+            "room_stop"
+        }
+        ToKeeper::RoomClose { room } => {
+            put(&mut o, "room", room.as_str());
+            "room_close"
+        }
+        ToKeeper::RoomsChanged {} => "rooms_changed",
         ToKeeper::Unknown(name) => name.as_str(),
     };
     wrap(kind, o).to_string()
@@ -561,9 +748,10 @@ pub fn encode_from_keeper(message: &FromKeeper) -> String {
             put_status(&mut o, version, *working, *waiting);
             "refused"
         }
-        FromKeeper::Welcome { version, chats } => {
+        FromKeeper::Welcome { version, chats, rooms } => {
             put(&mut o, "version", version.as_str());
             put(&mut o, "chats", chats.iter().map(held_value).collect::<Vec<_>>());
+            put_some(&mut o, "rooms", &rooms.then_some(true));
             "welcome"
         }
         FromKeeper::Chats(chats) => {
@@ -606,6 +794,30 @@ pub fn encode_from_keeper(message: &FromKeeper) -> String {
         FromKeeper::Failed { text } => {
             put(&mut o, "text", text.as_str());
             "failed"
+        }
+        FromKeeper::Rooms(rooms) => {
+            put(&mut o, "rooms", rooms.iter().map(RoomNow::value).collect::<Vec<_>>());
+            "rooms"
+        }
+        FromKeeper::RoomLine { room, line } => {
+            put(&mut o, "room", room.as_str());
+            put(&mut o, "line", line.value());
+            "room_line"
+        }
+        FromKeeper::RoomClosed { room } => {
+            put(&mut o, "room", room.as_str());
+            "room_closed"
+        }
+        FromKeeper::RoomRefused { room, text } => {
+            put_some(&mut o, "room", room);
+            put(&mut o, "text", text.as_str());
+            "room_refused"
+        }
+        FromKeeper::ThreadBegan { room, chat, thread } => {
+            put_some(&mut o, "room", room);
+            put_some(&mut o, "chat", chat);
+            put(&mut o, "thread", thread.as_str());
+            "thread_began"
         }
         FromKeeper::Unknown(name) => name.as_str(),
     };

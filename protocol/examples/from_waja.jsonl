@@ -135,3 +135,9 @@
 {"turn":{"why":"schedule","at":34,"text":"สรุปข่าวเช้า"}}
 {"done":{}}
 {"due":{"sent":false}}
+{"turn":{"why":"room","at":4,"text":"ยอดนี้ถูกไหม","from":"x1y2z3"}}
+{"room":{"id":1,"action":"ask","to":["a4b5c6"],"text":"ยอดนี้ถูกไหม"}}
+{"room":{"id":2,"action":"inform","to":["a4b5c6","d7e8f9"],"text":"ส่งงานแล้ว"}}
+{"room":{"id":3,"action":"thread","to":["a4b5c6"],"title":"ตรวจตัวเลข","text":"ตรวจทุกแถว","about":8}}
+{"room":{"id":4,"action":"thread","to":["a4b5c6"],"title":"ตรวจตัวเลข","text":"ตรวจทุกแถว"}}
+{"done":{}}

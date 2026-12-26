@@ -194,6 +194,7 @@ impl Link for Chat {
             }
             (ToWaja::Compact { .. }, _) => bad(None, "Context compaction requires a connected model."),
             (ToWaja::Due {}, _) => self.tell(FromWaja::Due { sent: false }),
+            (ToWaja::Room(_) | ToWaja::RoomResult { .. }, _) => bad(None, "This chat is in no room"),
             (ToWaja::Continue {}, Some(_)) => bad(None, "A message is being answered"),
             (ToWaja::Answer { id, allow }, Some(asking)) if *id == asking.0 => {
                 if *allow == Allow::No && !self.refuses() {
