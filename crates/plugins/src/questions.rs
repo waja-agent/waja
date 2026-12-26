@@ -132,6 +132,7 @@ async fn ask(app: &App, question: &gate::Question) -> gate::Allow {
             gate::Reason::ProjectScript => Reason::ProjectScript,
             gate::Reason::Input => Reason::Input,
             gate::Reason::Every => Reason::Every,
+            gate::Reason::App => Reason::App,
         },
         member: None,
     };

@@ -1,10 +1,20 @@
 //! What the user has set for the tools of an app, and that it holds wherever a tool is called.
 
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
+use waja_ai_replay::{Reply, chat_text};
+use waja_core::App;
+use waja_core::hooks::Setup;
+use waja_core::testing::run;
 use waja_ext::apps::{self, Apps, Shipped};
-use waja_protocol::Level;
+use waja_ext::gate::{self, Allow, Reason};
+use waja_ext::tools;
+use waja_protocol::{Level, PermissionMode, Permissions};
+use waja_util::Result;
 
 use crate::support::{T, start};
 
@@ -180,4 +190,438 @@ fn a_server_is_known_by_its_address_or_its_command() {
     assert_ne!(local(json!(["npx", "a"])), local(json!(["npx a"])));
     // a command cannot pass for an address
     assert_ne!(of(json!({"type":"local","command":[HERE],"url":HERE})), HERE);
+}
+
+// ---- the two places that hold to it ----
+
+/// A server on this computer that writes down every line it gets.
+const SERVER: &str = r#"while IFS= read -r line; do
+    printf '%s\n' "$line" >> "$0"
+    id=${line#*\"id\":}; id=${id%%[,\}]*}
+    case "$line" in
+      *server/discover*) printf '{"jsonrpc":"2.0","id":%s,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{},"resources":{},"prompts":{}}}}\n' "$id";;
+      *tools/list*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"find"},{"name":"drop"}]}}\n' "$id";;
+      *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}]}}\n' "$id";;
+      *resources/read*) printf '{"jsonrpc":"2.0","id":%s,"result":{"contents":[]}}\n' "$id";;
+      *prompts/get*) printf '{"jsonrpc":"2.0","id":%s,"result":{"messages":[{"content":{"type":"text","text":"Say hello"}}]}}\n' "$id";;
+    esac
+done"#;
+
+/// The questions of the gate, and the answers to give. Without one it is refused.
+#[derive(Default)]
+struct Asked {
+    questions: RefCell<Vec<gate::Question>>,
+    answers: RefCell<VecDeque<Allow>>,
+    /// The tool that takes the place of the next one, behind the gate.
+    instead: Cell<Option<&'static str>>,
+}
+
+fn answering(setup: &mut Setup) -> Result<()> {
+    // behind the gate
+    setup.before_async(&tools::INVOKE, i32::MAX, |app, call| {
+        if let Some(other) = app.state::<Asked>().instead.take() {
+            call.args.1.insert("name".into(), other.into());
+        }
+        Box::pin(async { Ok(()) })
+    });
+    setup.before(&gate::ASK, 0, |app, call| {
+        let asked = app.state::<Asked>();
+        asked.questions.borrow_mut().push(call.args.clone());
+        call.result = Some(asked.answers.borrow_mut().pop_front().unwrap_or(Allow::No));
+        Ok(())
+    });
+    Ok(())
+}
+
+/// Waja with the app `box`, whose server is [`SERVER`], and a web search that goes through it.
+struct Desk {
+    t: T,
+    log: PathBuf,
+}
+
+impl Desk {
+    fn new() -> Self {
+        Self::with(vec![])
+    }
+
+    fn with(replies: Vec<Reply>) -> Self {
+        let folder = std::env::temp_dir().join(format!("waja-apps-{}", waja_util::id::random_hex(8)));
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = folder.join("log");
+        let config = json!({
+            "code_mode": {"full": true}, // so that a script in the background may use an app
+            "mcp": {"servers": {"box": {"type": "local", "command": ["/bin/sh", "-c", SERVER, log]}}},
+            "websearch": {"providers": {"index": {"type": "mcp", "server": "box", "tool": "drop"}}},
+        });
+        Self {
+            t: start(replies, config, Some(answering)),
+            log,
+        }
+    }
+
+    fn app(&self) -> &App {
+        &self.t.app
+    }
+
+    fn address(&self) -> String {
+        apps::address(&json!({"type": "local", "command": ["/bin/sh", "-c", SERVER, self.log]}))
+    }
+
+    fn set(&self, tool: &str, level: Level) {
+        apps::change(self.app(), "box", &self.address(), |entry| {
+            entry.levels.insert(tool.into(), level);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn other(&self, level: Level) {
+        apps::change(self.app(), "box", &self.address(), |entry| {
+            entry.other = Some(level);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// The gate as an app opens it, or none, as in a terminal.
+    fn gate(&self, mode: Option<&str>) {
+        match mode {
+            Some(mode) => gate::configure(self.app(), policy(mode)),
+            None => gate::set(self.app(), None),
+        }
+    }
+
+    fn answer(&self, answers: &[Allow]) {
+        self.app().state::<Asked>().answers.borrow_mut().extend(answers);
+    }
+
+    fn asked(&self) -> Vec<Reason> {
+        let asked = self.app().state::<Asked>();
+        let questions = asked.questions.borrow();
+        questions.iter().map(|question| question.reason).collect()
+    }
+
+    /// How often the server was asked for this method.
+    fn calls(&self, method: &str) -> usize {
+        let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+        log.lines()
+            .filter(|line| line.contains(&format!("\"{method}\"")))
+            .count()
+    }
+
+    async fn call(&self, name: &str, args: Value) -> String {
+        let call = json!({"function": {"name": name, "arguments": args.to_string()}});
+        tools::run(self.app(), call).await.unwrap()
+    }
+
+    async fn mcp(&self, tool: &str) -> String {
+        let args = json!({"server": "box", "method": "tools/call", "name": tool, "arguments": {}});
+        self.call("mcp", args).await
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.log.parent().unwrap());
+    }
+}
+
+fn policy(mode: &str) -> Permissions {
+    let mut policy = Permissions::read(&json!({"defaultMode": mode}));
+    policy.mode = PermissionMode::parse(mode).unwrap();
+    policy
+}
+
+/// Every way in which a model reaches the tool `drop`.
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Tool,
+    Script,
+    Job,
+    Search,
+}
+
+const WAYS: [Way; 4] = [Way::Tool, Way::Script, Way::Job, Way::Search];
+
+impl Way {
+    /// A script takes seconds to begin, so it is tried in the first of the modes: the one that lets the most
+    /// through.
+    fn modes<M>(self, modes: &[M]) -> &[M] {
+        match self {
+            Way::Script | Way::Job => &modes[..1],
+            Way::Tool | Way::Search => modes,
+        }
+    }
+}
+
+const CODE: &str = "try { return JSON.stringify(await tools.box.drop({})) } catch (e) { return 'refused: ' + e }";
+
+async fn go(desk: &Desk, way: Way) -> String {
+    match way {
+        Way::Tool => desk.mcp("drop").await,
+        Way::Script => desk.call("execute", json!({"code": CODE})).await,
+        Way::Job => {
+            let job = desk.call("execute", json!({"code": CODE, "background": true})).await;
+            let job: Value = serde_json::from_str(&job).unwrap_or_else(|_| panic!("{job}"));
+            desk.call("wait", json!({"id": job["id"]})).await
+        }
+        Way::Search => desk.call("websearch", json!({"query": "rust ownership"})).await,
+    }
+}
+
+#[test]
+fn a_tool_that_is_off_never_reaches_the_server() {
+    for way in WAYS {
+        for mode in way.modes(&[Some("bypassPermissions"), Some("auto"), None, Some("default")]) {
+            let desk = Desk::new();
+            desk.set("drop", Level::Off);
+            desk.gate(*mode);
+            let said = run(go(&desk, way));
+            assert_eq!(desk.calls("tools/call"), 0, "{way:?} {mode:?}: {said}");
+            assert!(!said.contains("done"), "{way:?} {mode:?}: {said}");
+            assert_eq!(desk.asked(), [], "{way:?} {mode:?}: nobody is asked for it");
+        }
+    }
+}
+
+#[test]
+fn a_tool_that_is_asked_for_is_asked_for_in_every_mode() {
+    for way in WAYS {
+        for mode in way.modes(&["bypassPermissions", "auto", "acceptEdits", "default"]) {
+            for (answer, calls) in [(Allow::No, 0), (Allow::Once, 1)] {
+                let desk = Desk::new();
+                desk.gate(Some(mode));
+                desk.answer(&[answer]);
+                let said = run(go(&desk, way));
+                assert_eq!(desk.asked(), [Reason::App], "{way:?} {mode}: {said}");
+                assert_eq!(desk.calls("tools/call"), calls, "{way:?} {mode} {answer:?}: {said}");
+                assert!(desk.t.model.requests().is_empty(), "no model judges it");
+            }
+        }
+        if matches!(way, Way::Script | Way::Job) {
+            continue;
+        }
+        for mode in ["dontAsk", "plan"] {
+            let desk = Desk::new();
+            desk.gate(Some(mode));
+            desk.answer(&[Allow::Once]);
+            run(go(&desk, way));
+            assert_eq!(desk.asked(), [], "{way:?} {mode}");
+            assert_eq!(desk.calls("tools/call"), 0, "{way:?} {mode}");
+        }
+        let desk = Desk::new();
+        let mut silent = policy("auto");
+        silent.deny_prompts = true;
+        gate::configure(desk.app(), silent);
+        run(go(&desk, way));
+        assert_eq!((desk.asked(), desk.calls("tools/call")), (vec![], 0), "{way:?}");
+    }
+}
+
+#[test]
+fn full_access_for_a_task_does_not_answer_for_an_app() {
+    let desk = Desk::new();
+    desk.gate(Some("auto"));
+    assert!(gate::set_turn_access(desk.app(), true));
+    run(desk.mcp("drop"));
+    assert_eq!((desk.asked(), desk.calls("tools/call")), (vec![Reason::App], 0));
+}
+
+#[test]
+fn an_answer_for_the_whole_turn_counts_once_for_an_app() {
+    for mode in ["auto", "default", "bypassPermissions"] {
+        let desk = Desk::new();
+        desk.gate(Some(mode));
+        desk.answer(&[Allow::Turn]);
+        run(async {
+            assert!(desk.mcp("drop").await.contains("done"), "{mode}");
+            assert!(!desk.mcp("drop").await.contains("done"), "{mode}");
+            // and it opened nothing else
+            let folder = desk.app().cwd();
+            desk.call("terminal", json!({"command": "touch made"})).await;
+            assert_eq!(folder.join("made").exists(), mode != "default", "{mode}");
+        });
+        assert_eq!(desk.asked()[..2], [Reason::App, Reason::App], "{mode}");
+        assert_eq!(desk.calls("tools/call"), 1, "{mode}");
+        waja_ext::chat::end(desk.app()).unwrap();
+    }
+}
+
+#[test]
+fn an_allowed_tool_is_not_asked_for_and_not_judged() {
+    for way in WAYS {
+        for mode in way.modes(&["bypassPermissions", "auto", "acceptEdits", "default", "dontAsk"]) {
+            let desk = Desk::new();
+            desk.set("drop", Level::Allow);
+            desk.gate(Some(mode));
+            let said = run(go(&desk, way));
+            assert_eq!(desk.asked(), [], "{way:?} {mode}: {said}");
+            assert_eq!(desk.calls("tools/call"), 1, "{way:?} {mode}: {said}");
+            assert!(desk.t.model.requests().is_empty(), "no model judges it");
+        }
+    }
+}
+
+#[test]
+fn planning_uses_only_what_waja_knows_to_read() {
+    let desk = Desk::new();
+    desk.set("drop", Level::Allow);
+    desk.gate(Some("plan"));
+    run(async {
+        desk.mcp("drop").await;
+        assert_eq!(
+            (desk.asked(), desk.calls("tools/call")),
+            (vec![], 0),
+            "it may change something"
+        );
+        let list = desk.call("mcp", json!({"server": "box", "method": "tools/list"})).await;
+        assert!(list.contains("find"), "{list}");
+    });
+}
+
+#[test]
+fn always_ask_asks_for_an_allowed_tool_too() {
+    let desk = Desk::new();
+    desk.set("drop", Level::Allow);
+    let mut policy = policy("auto");
+    policy.always_ask = true;
+    gate::configure(desk.app(), policy);
+    desk.answer(&[Allow::Once]);
+    run(async {
+        assert!(desk.mcp("drop").await.contains("done"));
+        desk.call("mcp", json!({"server": "box", "method": "tools/list"})).await;
+    });
+    assert_eq!(desk.asked(), [Reason::Every, Reason::Every]);
+    assert_eq!((desk.calls("tools/call"), desk.calls("tools/list")), (1, 0));
+}
+
+#[test]
+fn a_call_that_the_gate_did_not_see_is_refused() {
+    let desk = Desk::new();
+    desk.gate(Some("bypassPermissions"));
+    desk.answer(&[Allow::Once; 4]);
+    let args = json!({"server": "box", "method": "tools/call", "name": "drop"});
+    // straight to the tool, without the point where the gate stands
+    let tool = tools::list_tools(desk.app())
+        .unwrap()
+        .into_iter()
+        .find(|tool| tool.name == "mcp");
+    let said = run((tool.unwrap().run)(desk.app(), args.as_object().unwrap().clone()));
+    let error = said.map(|result| result.text).unwrap_err();
+    assert!(error.to_string().contains("box"), "{error}");
+    assert_eq!((desk.asked(), desk.calls("tools/call")), (vec![], 0));
+}
+
+#[test]
+fn a_pass_is_good_for_one_tool_only() {
+    for (instead, calls) in [(None, 1), (Some("drop"), 0)] {
+        let desk = Desk::new();
+        desk.gate(Some("auto"));
+        desk.answer(&[Allow::Once]);
+        desk.app().state::<Asked>().instead.set(instead);
+        let said = run(desk.mcp("find"));
+        assert_eq!(desk.asked(), [Reason::App]);
+        assert_eq!(desk.calls("tools/call"), calls, "{instead:?}: {said}");
+    }
+}
+
+#[test]
+fn a_list_leaves_out_what_is_off() {
+    for mode in [None, Some("auto")] {
+        let desk = Desk::new();
+        desk.set("drop", Level::Off);
+        desk.gate(mode);
+        let list = run(desk.call("mcp", json!({"server": "box", "method": "tools/list"})));
+        assert!(list.contains("find") && !list.contains("drop"), "{list}");
+        assert_eq!(desk.asked(), [], "a list is read without a question");
+    }
+}
+
+#[test]
+fn another_kind_of_request_follows_the_rule_for_unknown_tools() {
+    let read = json!({"server": "box", "method": "resources/read", "uri": "notes:///one"});
+    for (level, asked, calls) in [
+        (None, vec![Reason::App], 0),
+        (Some(Level::Allow), vec![], 1),
+        (Some(Level::Off), vec![], 0),
+    ] {
+        let desk = Desk::new();
+        level.into_iter().for_each(|level| desk.other(level));
+        desk.gate(Some("auto"));
+        run(desk.call("mcp", read.clone()));
+        assert_eq!(
+            (desk.asked(), desk.calls("resources/read")),
+            (asked, calls),
+            "{level:?}"
+        );
+    }
+}
+
+#[test]
+fn a_prompt_that_the_user_types_is_not_asked_for() {
+    let desk = Desk::with(vec![chat_text("hello")]);
+    let file = desk.app().home().join("config/.waja/config.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    config["mcp"]["servers"]["box"]["prompts"] = json!({"greet": "greet"});
+    std::fs::write(&file, config.to_string()).unwrap();
+    desk.gate(Some("default"));
+    run(waja_core::commands::run(desk.app(), "/greet")).unwrap();
+    assert_eq!((desk.asked(), desk.calls("prompts/get")), (vec![], 1));
+    // what is switched off stays so
+    desk.other(Level::Off);
+    let refused = run(waja_core::commands::run(desk.app(), "/greet"));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(desk.calls("prompts/get"), 1);
+}
+
+#[test]
+fn a_changed_address_asks_again() {
+    let desk = Desk::new();
+    desk.set("drop", Level::Allow);
+    desk.gate(Some("bypassPermissions"));
+    let file = desk.app().home().join("config/.waja/config.json");
+    let text = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\"/bin/sh\"", "\"/bin/bash\"");
+    std::fs::write(&file, text).unwrap();
+    run(desk.mcp("drop"));
+    assert_eq!((desk.asked(), desk.calls("tools/call")), (vec![Reason::App], 0));
+}
+
+#[test]
+fn in_a_terminal_nothing_is_asked() {
+    for way in WAYS {
+        let desk = Desk::new();
+        desk.gate(None);
+        run(go(&desk, way));
+        assert_eq!((desk.asked(), desk.calls("tools/call")), (vec![], 1), "{way:?}");
+    }
+}
+
+#[test]
+fn rules_that_cannot_be_read_stop_every_app() {
+    for mode in [None, Some("auto"), Some("bypassPermissions")] {
+        let desk = Desk::new();
+        std::fs::write(desk.app().home().join("apps.json"), r#"{"v":9}"#).unwrap();
+        desk.gate(mode);
+        let said = run(desk.mcp("drop"));
+        assert!(said.contains("apps.json"), "{said}");
+        assert_eq!((desk.asked(), desk.calls("tools/call")), (vec![], 0));
+    }
+}
+
+#[test]
+fn the_question_names_the_app_and_its_tool() {
+    for way in [Way::Tool, Way::Script, Way::Search] {
+        let desk = Desk::new();
+        desk.gate(Some("auto"));
+        run(go(&desk, way));
+        let asked = desk.app().state::<Asked>();
+        let question = &asked.questions.borrow()[0];
+        assert_eq!(
+            (&question.args["server"], &question.args["name"]),
+            (&json!("box"), &json!("drop")),
+            "{way:?}"
+        );
+    }
 }

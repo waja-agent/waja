@@ -361,7 +361,7 @@ pub(crate) fn question(lang: Language, chat: &Chat, id: u64, home: &str, named: 
     Some(Question {
         slot: chat.slot,
         ask: id,
-        texts: texts(&ask.what),
+        texts: texts(lang, &ask.what),
         folder: tilde(&ask.what.cwd, home),
         reason: match ask.what.reason {
             Reason::Change => words::WHY_CHANGE,
@@ -398,7 +398,10 @@ pub(crate) fn question(lang: Language, chat: &Chat, id: u64, home: &str, named: 
 
 /// What a call does. The terminal types the input when something runs there, and runs the command
 /// when nothing does, so both are told when both are there.
-fn texts(ask: &protocol::Ask) -> Vec<(Option<String>, String)> {
+fn texts(lang: Language, ask: &protocol::Ask) -> Vec<(Option<String>, String)> {
+    if let Some((server, tool)) = app(ask) {
+        return vec![(Some(lang.app_asks(server, tool)), given_to(ask).unwrap_or(tool.into()))];
+    }
     let text = |name: &str| {
         let value = ask.args.get(name).filter(|value| !value.is_null())?;
         Some(value.as_str().map_or_else(|| value.to_string(), str::to_string))
@@ -421,9 +424,37 @@ fn texts(ask: &protocol::Ask) -> Vec<(Option<String>, String)> {
     }
 }
 
+/// The app that a call goes to, and its tool, or the kind of request when it is none.
+fn app(ask: &protocol::Ask) -> Option<(&str, &str)> {
+    let text = |name: &str| ask.args.get(name).and_then(|value| value.as_str());
+    let server = text("server").filter(|_| matches!(ask.tool.as_str(), "mcp" | "websearch"))?;
+    Some((server, text("name").or(text("method"))?))
+}
+
+/// What the tool of an app would get, a line for each. `None` when it gets nothing.
+fn given_to(ask: &protocol::Ask) -> Option<String> {
+    let own = |name: &str| !matches!(name, "server" | "method" | "name" | "arguments");
+    let inner = ask.args.get("arguments").and_then(|given| given.as_object());
+    let all = ask.args.iter().filter(|(name, _)| own(name));
+    let lines: Vec<String> = all
+        .chain(inner.into_iter().flatten())
+        .map(|(name, value)| match value.as_str() {
+            Some(text) => format!("{name}: {text}"),
+            None => format!("{name}: {value}"),
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// The first line of it all, for a row.
-fn row(ask: &Ask) -> String {
-    let texts: Vec<String> = texts(&ask.what).into_iter().map(|(_, text)| line(&text)).collect();
+fn row(lang: Language, ask: &Ask) -> String {
+    if let Some((server, tool)) = app(&ask.what) {
+        return line(&lang.app_asks(server, tool));
+    }
+    let texts: Vec<String> = texts(lang, &ask.what)
+        .into_iter()
+        .map(|(_, text)| line(&text))
+        .collect();
     texts.join(" ")
 }
 
@@ -567,7 +598,7 @@ fn panel(shell: &Shell, home: &str, now: f64) -> Panel {
     let waits = all.iter().take(LAST).map(|(chat, ask)| Waits {
         ask: ask.id,
         title: title(lang, chat),
-        text: row(ask),
+        text: row(lang, ask),
     });
     let works = shell
         .chats()

@@ -21,7 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use waja_protocol::{PermissionMode, Permissions};
+use waja_protocol::{Level, PermissionMode, Permissions};
 
 use regex_lite::{Captures, Regex};
 use waja_core::config::Settings;
@@ -32,6 +32,7 @@ use waja_util::{Error, Result};
 use crate::agent;
 use crate::ground::Place;
 use crate::terminal::{self, flag, string};
+use crate::tools::integrations::AppCall;
 use crate::tools::{self, ToolResult};
 
 pub(crate) fn protected(name: &str) -> bool {
@@ -66,6 +67,8 @@ pub enum Reason {
     Input,
     /// Every call is, see [`Approve::All`].
     Every,
+    /// The user has set that this tool of an app is asked for each time.
+    App,
 }
 
 /// The user's answer.
@@ -102,6 +105,9 @@ pub const PLUGIN: Plugin = Plugin { id: "gate", setup };
 
 /// The folder that was in the question of a step which was allowed, among its extras.
 const FOLDER: &str = "gate.folder";
+
+/// What an app was let through for in a step, among its extras.
+const APP: &str = "gate.app";
 
 /// A command that only reads, on macOS and on Linux.
 struct Read {
@@ -548,6 +554,12 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
     // a policy tells by itself that every call is asked for
     let approve = permissions.as_ref().map_or(approve, |_| Approve::Changes);
     let unrestricted = permissions.as_ref().is_some_and(|p| open(app, &state, p));
+    if matches!(tool.as_str(), "mcp" | "websearch")
+        && tools::native(app, tool)?
+        && let Some(wanted) = tools::integrations::app_call(app, tool, args)?
+    {
+        return app_tool(app, call, wanted, permissions.as_ref(), approve).await;
+    }
     let cwd = folder.unwrap_or_default();
     let own = own::Own::new(app);
     let steers = tool == "terminal" && !unrestricted && {
@@ -626,7 +638,6 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
         match tool.as_str() {
             // A Code Mode envelope has no authority. Its children are gated individually.
             "execute" | "wait" => return Ok(()),
-            "mcp" if automatic && tools::integrations::auto_catalog(app, args)? => return Ok(()),
             // What an agent notes itself waits for the user, so nobody is asked when it is noted. While
             // planning nothing is written, as with any note.
             "memory"
@@ -845,13 +856,84 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             });
         }
         Allow::No if permissions.as_ref().is_some_and(|p| p.deny_prompts) => {
-            call.result = Some(ToolResult::blocked(
-                "This step requires permission or is restricted. Nothing ran. This job runs without prompts. Do not retry this step or run extra checks just to prove it never ran. Finish independent work and report the limitation.",
-            ));
+            call.result = Some(ToolResult::blocked(UNATTENDED));
         }
         Allow::No => refuse(call),
     }
     Ok(())
+}
+
+const UNATTENDED: &str = "This step requires permission or is restricted. Nothing ran. This job runs without prompts. Do not retry this step or run extra checks just to prove it never ran. Finish independent work and report the limitation.";
+
+/// What the user has set for a tool of an app decides about it. Full access does not loosen that, no model
+/// judges it, and no answer holds for a second call.
+async fn app_tool(
+    app: &App,
+    call: &mut Call<'_, (String, Settings), ToolResult>,
+    wanted: AppCall,
+    permissions: Option<&Permissions>,
+    approve: Approve,
+) -> Result<()> {
+    let state = app.state::<State>();
+    let planning = permissions.is_some_and(|p| p.mode == PermissionMode::Plan);
+    let every = permissions.map_or(approve == Approve::All && !state.allowed.get(), |p| p.always_ask);
+    let reason = match wanted.level {
+        Level::Off => {
+            call.result = Some(ToolResult::blocked(format!(
+                "The user has switched off {} of the app {}. Nothing ran. Do not try another way to it. Finish independent work and say what is missing.",
+                wanted.what(),
+                wanted.server
+            )));
+            return Ok(());
+        }
+        Level::Allow if planning && !wanted.reads => {
+            refuse(call);
+            return Ok(());
+        }
+        Level::Allow if every => Reason::Every,
+        Level::Allow => return Ok(()),
+        Level::Ask => Reason::App,
+    };
+    let mut args = call.args.1.clone();
+    args.insert("server".into(), wanted.server.as_str().into());
+    if let Some(tool) = &wanted.tool {
+        args.insert("name".into(), tool.as_str().into());
+    }
+    let question = Question {
+        step: tools::step().map(|step| step.id),
+        tool: call.args.0.clone(),
+        args,
+        cwd: app.cwd(),
+        reason,
+    };
+    let cancel = kernel::cancel(app);
+    let allow = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
+        allow = modes::decide(app, question, permissions, false, false) => allow?,
+    };
+    match allow {
+        Allow::No if permissions.is_some_and(|p| p.deny_prompts) => {
+            call.result = Some(ToolResult::blocked(UNATTENDED));
+            return Ok(());
+        }
+        Allow::No => {
+            refuse(call);
+            return Ok(());
+        }
+        Allow::Turn if reason == Reason::Every => state.allowed.set(true),
+        Allow::Turn | Allow::Once => {}
+    }
+    if let Some(step) = tools::step() {
+        step.extras.borrow_mut().insert(APP.into(), wanted.mark().into());
+    }
+    Ok(())
+}
+
+/// Whether the step that runs was let through for this call. It holds for one.
+pub(crate) fn passed(call: &AppCall) -> bool {
+    let mark = tools::step().and_then(|step| step.extras.borrow_mut().remove(APP));
+    mark.is_some_and(|mark| mark == call.mark())
 }
 
 fn pin(cwd: &std::path::Path) {

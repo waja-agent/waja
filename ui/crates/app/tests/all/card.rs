@@ -246,6 +246,30 @@ fn a_question_holds_all_that_a_person_decides_by() {
     }
 }
 
+/// A question for an app names the app and what it would do there, not the tool of waja behind it.
+#[test]
+fn a_question_for_an_app_names_it_and_its_tool() {
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    let args =
+        r#"{"server":"notion","method":"tools/call","name":"move-pages","arguments":{"page":"Notes","to":["A","B"]}}"#;
+    let q = k.question(slot, "mcp", args, "/w", "app");
+    let asks = "แอป notion ขอใช้ move-pages";
+    assert_eq!(q.texts, [(Some(asks.into()), "page: Notes\nto: [\"A\",\"B\"]".into())]);
+    assert!(!q.whole_turn, "it is asked for each time");
+    // a search that goes through an app, a tool without arguments, and what is no tool
+    let args = r#"{"query":"rust","server":"notion","name":"find"}"#;
+    let q = k.question(slot, "websearch", args, "/w", "app");
+    assert_eq!(q.texts, [(Some("แอป notion ขอใช้ find".into()), "query: rust".into())]);
+    let args = r#"{"server":"notion","method":"tools/call","name":"sync"}"#;
+    let q = k.question(slot, "mcp", args, "/w", "every");
+    assert_eq!(q.texts, [(Some("แอป notion ขอใช้ sync".into()), "sync".into())]);
+    let args = r#"{"server":"notion","method":"resources/read","uri":"notes:///1"}"#;
+    let q = k.question(slot, "mcp", args, "/w", "app");
+    let asks = "แอป notion ขอใช้ resources/read";
+    assert_eq!(q.texts, [(Some(asks.into()), "uri: notes:///1".into())]);
+}
+
 /// `waja` types the input when something runs, and runs the command when nothing does.
 #[test]
 fn what_is_typed_and_what_is_more_than_a_command_is_told_too() {

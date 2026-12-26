@@ -1239,6 +1239,12 @@ impl Language {
             format!("{working} tasks are running, but Waja can’t verify itself to them")
         }
     }
+    pub fn app_asks(self, app: &str, tool: &str) -> String {
+        if self.english() {
+            return format!("The app {app} wants to use {tool}");
+        }
+        words::app_asks(app, tool)
+    }
     pub fn ceiling(self, why: Ceiling, most: Option<u64>) -> String {
         if !self.english() {
             return words::ceiling(why, most);

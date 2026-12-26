@@ -51,6 +51,9 @@ pub const WHY_REVIEW: &str = "ต้องตรวจคำสั่งนี�
 pub const WHY_SECRET: &str = "อาจเผยข้อมูลลับจากไฟล์หรือตัวแปรระบบ";
 pub const WHY_INPUT: &str = "พิมพ์เข้าโปรแกรมที่รันอยู่";
 pub const WHY_EVERY: &str = "ตั้งไว้ให้ถามทุกคำสั่ง";
+pub fn app_asks(app: &str, tool: &str) -> String {
+    format!("แอป {app} ขอใช้ {tool}")
+}
 pub const WHY_APP: &str = "ตั้งไว้ให้ถามก่อนใช้เครื่องมือนี้ของแอป";
 pub const WHY_UNKNOWN: &str = "แอพรุ่นนี้ไม่รู้จักเหตุผล";
 pub const RUNS: &str = "คำสั่งที่จะรัน";

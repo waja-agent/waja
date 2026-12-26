@@ -97,9 +97,9 @@ fn guarded(reason: Reason) -> bool {
 }
 
 /// What nobody can tell from the call: a command that is not plain, what is typed into a program that
-/// runs, and the tools of a server or an extension.
+/// runs, and the tools of an extension. Those of an app never come here: the user has set what holds for them.
 fn opaque(app: &App, q: &Question) -> Result<bool> {
-    let foreign = q.tool == "mcp" || q.tool != "terminal" && !crate::tools::native(app, &q.tool)?;
+    let foreign = q.tool != "terminal" && !crate::tools::native(app, &q.tool)?;
     let plain = !matches!(q.reason, Reason::Secret | Reason::Critical | Reason::Every);
     Ok(matches!(q.reason, Reason::Review | Reason::Input) || foreign && plain)
 }
@@ -150,6 +150,14 @@ async fn judged(app: &App, q: &Question) -> Result<bool> {
 async fn evaluate(app: &App, q: Question, p: &Permissions, automatic: bool, refused: &Cell<bool>) -> Result<Allow> {
     if automatic {
         return auto(app, q, p, refused).await;
+    }
+    // No mode and no grant answers for the user what the user has set to be asked each time.
+    if q.reason == Reason::App {
+        if p.deny_prompts || matches!(p.mode, Mode::DontAsk | Mode::Plan) {
+            return Ok(Allow::No);
+        }
+        let answer = ask(app, q, refused).await?;
+        return Ok(if answer == Allow::Turn { Allow::Once } else { answer });
     }
     let command = string(&q.args, "command");
     let terminal = q.tool == "terminal";

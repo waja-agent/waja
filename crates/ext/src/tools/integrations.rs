@@ -1,6 +1,7 @@
 //! Remote services are configured by the host. Model input can select a
 //! registered service and operation, but can never supply an endpoint or key.
 use super::{Tool, ToolResult, required, store};
+use crate::apps::{self, Apps};
 use crate::{agent::roles, gate, llm};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -11,6 +12,7 @@ use waja_core::{
     config::{self, Settings},
     kernel, paths,
 };
+use waja_protocol::Level;
 use waja_util::{Error, Result};
 
 mod modern;
@@ -135,22 +137,99 @@ fn servers<'a>(app: &App, cfg: &'a Value) -> BTreeMap<String, &'a Value> {
         .map(|(n, s)| (n.clone(), s))
         .collect()
 }
-/// Auto may read any enabled personal server's catalog. Only the opaque
-/// pagination cursor can accompany the server and method.
-pub(crate) fn auto_catalog(app: &App, args: &Settings) -> Result<bool> {
-    if args.get("method").and_then(Value::as_str) != Some("tools/list")
-        || args
-            .keys()
-            .any(|k| !matches!(k.as_str(), "server" | "method" | "cursor"))
-        || args.get("cursor").is_some_and(|v| !v.is_string())
-    {
-        return Ok(false);
+/// Who wants something of a server.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Who {
+    Model,
+    /// It is a command that the user typed.
+    User,
+}
+
+/// What a model wants of an app, and what the user has set for that.
+#[derive(Debug)]
+pub(crate) struct AppCall {
+    pub server: String,
+    pub method: String,
+    /// The tool, when one is called.
+    pub tool: Option<String>,
+    pub level: Level,
+    /// Whether Waja knows that it changes nothing.
+    pub reads: bool,
+}
+
+impl AppCall {
+    /// What sets it apart from any other.
+    pub fn mark(&self) -> String {
+        format!("{}\n{}\n{}", self.server, self.method, self.what())
     }
-    let Some(name) = args.get("server").and_then(Value::as_str) else {
-        return Ok(false);
+
+    /// The tool, or the kind of request.
+    pub fn what(&self) -> &str {
+        self.tool.as_deref().unwrap_or(&self.method)
+    }
+}
+
+/// Lists tell what a server has. Everything else but a tool follows what is set for tools that are not known.
+fn wanted(app: &App, server: &str, spec: &Value, method: &str, tool: Option<&str>) -> Result<AppCall> {
+    let (apps, at) = (Apps::read(app)?, apps::address(spec));
+    let (level, reads) = match tool {
+        Some(tool) => (apps.level(server, &at, tool), apps.reads(server, &at, tool)),
+        None if method.ends_with("/list") || method == "ping" => (Level::Allow, true),
+        None => (apps.other(server, &at), false),
     };
+    Ok(AppCall {
+        server: server.into(),
+        method: method.into(),
+        tool: tool.map(str::to_string),
+        level,
+        reads,
+    })
+}
+
+/// What a call of the tool `mcp` or `websearch` wants of an app; `None` for a search that asks none.
+pub(crate) fn app_call(app: &App, tool: &str, args: &Settings) -> Result<Option<AppCall>> {
     let cfg = registry(app)?;
-    Ok(servers(app, &cfg).contains_key(name))
+    let (server, method, name) = if tool == "websearch" {
+        let engine = &cfg["websearch"]["providers"][engine(app, &cfg, args)?];
+        if engine["type"] != "mcp" {
+            return Ok(None);
+        }
+        let named = |field: &str| engine[field].as_str().unwrap_or_default();
+        (named("server"), "tools/call", Some(named("tool")))
+    } else {
+        let method = required(args, "method")?;
+        let name = (method == "tools/call").then(|| required(args, "name")).transpose()?;
+        (required(args, "server")?, method, name)
+    };
+    let list = servers(app, &cfg);
+    let spec = list.get(server).ok_or_else(|| err("MCP server unavailable"))?;
+    let mut call = wanted(app, server, spec, method, name)?;
+    // the cursor goes to the server as it is, so in a list nothing may stand beside or in it
+    let plain = |(name, value): (&String, &Value)| match name.as_str() {
+        "server" | "method" => true,
+        "cursor" => value.is_string(),
+        _ => false,
+    };
+    if tool == "mcp" && name.is_none() && call.reads && !args.iter().all(plain) {
+        let apps = Apps::read(app)?;
+        (call.level, call.reads) = (apps.other(server, &apps::address(spec)), false);
+    }
+    Ok(Some(call))
+}
+
+/// The search provider that a call names, or the first one there is.
+fn engine(app: &App, cfg: &Value, args: &Settings) -> Result<String> {
+    let names = engines(app, cfg);
+    let name = args
+        .get("provider")
+        .and_then(Value::as_str)
+        .or_else(|| cfg["websearch"]["default"].as_str())
+        .or_else(|| names.first().map(String::as_str))
+        .ok_or_else(|| err("No web search provider"))?;
+    if !names.iter().any(|n| n == name) {
+        return Err(err("Unknown web search provider"));
+    }
+    Ok(name.into())
 }
 fn engines(app: &App, cfg: &Value) -> Vec<String> {
     let allowed = servers(app, cfg);
@@ -204,7 +283,7 @@ pub(crate) async fn discover(app: &App, server: &str) -> Result<()> {
     let mut names = Vec::new();
     let mut params = json!({});
     for _ in 0..8 {
-        let page = invoke(app, server, "prompts/list", params).await?;
+        let page = invoke(app, Who::User, server, "prompts/list", params).await?;
         for item in page["prompts"].as_array().ok_or_else(|| err("Invalid prompts list"))? {
             if let Some(name) = item["name"].as_str()
                 && roles::valid_name(&format!("{server}-{name}"))
@@ -266,7 +345,7 @@ pub(super) async fn mcp(app: &App, args: Settings) -> Result<ToolResult> {
     {
         params["_meta"] = json!({"waja.dev/callId":call.operation_id()});
     }
-    let data = invoke(app, server, method, params).await?;
+    let data = invoke(app, Who::Model, server, method, params).await?;
     let mut result = ToolResult::text(data.to_string());
     if method == "tools/list"
         && !store::fits(&result.text)
@@ -304,6 +383,7 @@ pub(crate) async fn prompt(app: &App, name: &str, args: &str) -> Result<String> 
     };
     let out = invoke(
         app,
+        Who::User,
         &server,
         "prompts/get",
         json!({"name":command,"arguments":arguments}),
@@ -327,21 +407,13 @@ pub(super) async fn search(app: &App, args: Settings) -> Result<ToolResult> {
         return Err(err("Use a short public search query"));
     }
     let cfg = registry(app)?;
-    let names = engines(app, &cfg);
-    let name = args
-        .get("provider")
-        .and_then(Value::as_str)
-        .or_else(|| cfg["websearch"]["default"].as_str())
-        .or_else(|| names.first().map(String::as_str))
-        .ok_or_else(|| err("No web search provider"))?;
-    if !names.iter().any(|n| n == name) {
-        return Err(err("Unknown web search provider"));
-    }
-    let engine = &cfg["websearch"]["providers"][name];
+    let name = engine(app, &cfg, &args)?;
+    let engine = &cfg["websearch"]["providers"][&name];
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(5).clamp(1, 10);
     let value = if engine["type"] == "mcp" {
         invoke(
             app,
+            Who::Model,
             engine["server"].as_str().unwrap(),
             "tools/call",
             json!({"name":engine["tool"],"arguments":{"query":q,"limit":limit}}),
@@ -500,7 +572,7 @@ pub(crate) fn versions(app: &App, names: &[String]) -> Result<BTreeMap<String, S
 mod defaults_tests {
     use super::*;
     #[test]
-    fn catalog_reads_cover_enabled_servers_and_pagination_only() {
+    fn a_list_is_a_read_and_nothing_beside_it() {
         use waja_core::{boot, testing::World};
         let world = World::new();
         let app = boot::boot(
@@ -525,12 +597,21 @@ mod defaults_tests {
             .to_string(),
         )
         .unwrap();
-        let eligible = |v: Value| auto_catalog(&app, v.as_object().unwrap()).unwrap();
+        let wanted = |v: Value| app_call(&app, "mcp", v.as_object().unwrap()).map(Option::unwrap);
+        let eligible = |v: Value| wanted(v).is_ok_and(|call| call.reads && call.level == Level::Allow);
         assert!(eligible(json!({"server":"trusted","method":"tools/list"})));
         assert!(eligible(
             json!({"server":"trusted","method":"tools/list","cursor":"page-2"})
         ));
         assert!(eligible(json!({"server":"local","method":"tools/list"})));
+        assert!(eligible(json!({"server":"trusted","method":"prompts/list"})));
+        for args in [
+            json!({}),
+            json!({"server":"trusted"}),
+            json!({"server":"trusted","method":"tools/call"}),
+        ] {
+            assert!(wanted(args).is_err());
+        }
         for args in [
             json!({"server":"trusted","method":"tools/list","cursor":{}}),
             json!({"server":"trusted","method":"tools/list","cursor":"page-2","name":"write"}),
@@ -538,7 +619,7 @@ mod defaults_tests {
             json!({"server":"off","method":"tools/list"}),
             json!({"server":"disabled","method":"tools/list"}),
             json!({"server":"trusted","method":"tools/call"}),
-            json!({"server":"trusted","method":"prompts/list"}),
+            json!({"server":"trusted","method":"resources/read","uri":"a"}),
             json!({"server":"unknown","method":"tools/list"}),
         ] {
             assert!(!eligible(args));
