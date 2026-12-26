@@ -5,5 +5,7 @@ mod support;
 mod binary;
 mod e2e;
 mod harness;
+mod keeper;
+mod machine;
 mod structure;
 mod table;

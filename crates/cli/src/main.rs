@@ -119,6 +119,19 @@ async fn run(process: Process) -> i32 {
             Err(error) => failed(&error),
         };
     }
+    if matches!(boot.argv.as_slice(),[arg,_] if arg=="--keeper") {
+        let scope = boot.argv[1].clone();
+        return match waja_plugins::keeper::host::serve(&App::new(boot), &scope).await {
+            Ok(()) => 0,
+            Err(error) => failed(&error),
+        };
+    }
+    if boot.argv == ["--keeper-link"] {
+        return match waja_plugins::keeper::link::serve(&App::new(boot)).await {
+            Ok(()) => 0,
+            Err(error) => failed(&error),
+        };
+    }
     if boot.argv == ["--mcp-pool-host"] || boot.argv == ["--job-call"] {
         let external = boot.argv == ["--job-call"];
         let app = App::new(boot);

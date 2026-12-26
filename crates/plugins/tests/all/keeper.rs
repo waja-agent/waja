@@ -49,15 +49,18 @@ fn the_bytes_on_the_wire_are_as_the_plan_has_them() {
         nonce: nonce.into(),
     };
     let (app, keeper) = (side("1.0.0", KEY), side("1.1.0", OTHER));
-    let mut session = Session::new(&key(KEY), &app, &keeper, Side::App);
     let secret: Vec<u8> = (0..32).collect();
-    let text = format!("app\nwaja keeper 1\n1.0.0\n{KEY}\n1.1.0\n{OTHER}");
-    let way = hmac_sha256(&secret, text.as_bytes());
-    assert_eq!(session.proof(), hex(&hmac_sha256(&way, b"proof")));
-    for n in 0..2u64 {
-        let signed = [&n.to_be_bytes()[..], b"line"].concat();
-        let wanted = format!("{} line", hex(&hmac_sha256(&way, &signed)));
-        assert_eq!(session.seal("line"), wanted);
+    // an app and a keeper of two versions have to agree on them
+    for (side, name) in [(Side::App, "app"), (Side::Keeper, "keeper")] {
+        let mut session = Session::new(&key(KEY), &app, &keeper, side);
+        let text = format!("{name}\nwaja keeper 1\n1.0.0\n{KEY}\n1.1.0\n{OTHER}");
+        let way = hmac_sha256(&secret, text.as_bytes());
+        assert_eq!(session.proof(), hex(&hmac_sha256(&way, b"proof")));
+        for n in 0..2u64 {
+            let signed = [&n.to_be_bytes()[..], b"line"].concat();
+            let wanted = format!("{} line", hex(&hmac_sha256(&way, &signed)));
+            assert_eq!(session.seal("line"), wanted);
+        }
     }
 }
 
@@ -94,8 +97,10 @@ fn a_line_that_was_changed_or_is_not_signed_ends_it() {
     ];
     for change in changes {
         let (mut app, mut keeper) = pair(KEY);
-        let changed = change(&app.seal(line));
+        let good = app.seal(line);
+        let changed = change(&good);
         assert!(keeper.open(&changed).is_err(), "{changed}");
+        assert!(keeper.open(&good).is_err(), "the right one comes too late: {changed}");
         assert!(keeper.open(&app.seal(line)).is_err(), "and it stays so");
     }
     // a change that is refused does not say which byte was wrong
@@ -195,6 +200,10 @@ fn two_homes_have_two_folders() {
     };
     let (a, b) = (home("a"), home("b"));
     assert_ne!(folder(&a).unwrap(), folder(&b).unwrap());
+    // and a later version looks for a keeper at the same place
+    let name = waja_util::hash::sha256_hex(a.canonicalize().unwrap().to_str().unwrap().as_bytes());
+    let wanted = format!("/tmp/waja-keeper-{}", &name[..32]);
+    assert_eq!(folder(&a).unwrap(), Path::new(&wanted));
     let link = root.path().join("link");
     std::os::unix::fs::symlink(&a, &link).unwrap();
     assert_eq!(folder(&a).unwrap(), folder(&link).unwrap(), "one home by two names");

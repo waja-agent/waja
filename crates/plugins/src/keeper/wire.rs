@@ -13,8 +13,12 @@ use waja_util::{Error, Result};
 
 /// The most bytes of a line before the proof.
 pub const BEFORE_PROOF: usize = 4096;
-/// And after it.
-pub const LINE: usize = 16 * 1024 * 1024;
+/// The most bytes of a line of a chat, as many as the app takes of one.
+pub const LINE: usize = 64 * 1024 * 1024;
+/// The most bytes of a line after the proof: one of a chat, with what is around it and the signature.
+pub const SIGNED: usize = LINE + 1024;
+/// The name of the socket in its folder.
+pub const SOCKET: &str = "keeper";
 
 /// What the app keeps in the keychain and gives the keeper when it starts it.
 #[derive(Clone)]

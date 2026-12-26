@@ -64,6 +64,21 @@ impl Pipe {
     }
 }
 
+/// A program that is talked to over all three of its streams. It is killed when nobody holds it.
+pub fn piped(program: &Path, args: &[String], env: &[(String, String)], cwd: &Path) -> Result<Child> {
+    let child = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    Ok(child)
+}
+
 /// What became of a [`filter`].
 pub struct Filtered {
     pub ok: bool,

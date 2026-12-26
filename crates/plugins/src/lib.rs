@@ -20,4 +20,5 @@ pub static PLUGINS: &[Plugin] = &[
     pipe::PLUGIN,
     front::PLUGIN,
     app::PLUGIN,
+    keeper::PLUGIN,
 ];

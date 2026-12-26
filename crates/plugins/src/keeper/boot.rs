@@ -1,0 +1,87 @@
+//! What the app gives its link, and the link the keeper that it starts: one line through a pipe. It holds
+//! the key and what the programs of the chats get as their environment, so it is in no argument, no
+//! variable, no file and no error.
+
+use std::time::Duration;
+
+use serde_json::Value;
+use waja_core::{App, ui};
+use waja_util::{Error, Result};
+
+use super::wire::Key;
+
+pub struct Boot {
+    pub key: Key,
+    /// All that the programs of the chats get.
+    pub env: Vec<(String, String)>,
+    /// Whether the link ends as soon as the keeper is there.
+    pub only_start: bool,
+    pub times: Times,
+    /// The version it says it has; a test may play another one.
+    pub version: String,
+    /// The line, for the keeper that is started with it.
+    line: String,
+}
+
+/// How long the keeper waits for this and that. Only a debug build takes others from the boot line.
+#[derive(Clone, Copy)]
+pub struct Times {
+    /// Until a keeper with nothing to do ends, and until it asks again whether a command still runs.
+    pub idle: Duration,
+    /// Until a connection has to be proved.
+    pub proof: Duration,
+}
+
+impl Default for Times {
+    fn default() -> Self {
+        Self {
+            idle: Duration::from_secs(60),
+            proof: Duration::from_secs(5),
+        }
+    }
+}
+
+impl Boot {
+    /// Reads the first line of the input.
+    pub async fn read(app: &App) -> Result<Self> {
+        let line = ui::read_line(app).await?;
+        let read = line.and_then(|line| Self::of(line, app.version()));
+        // what is wrong with it is not said: the line holds the key
+        read.ok_or_else(|| Error::Runtime("The first line is not what the app sends".into()))
+    }
+
+    fn of(line: String, version: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(&line).ok()?;
+        let env = value["env"]
+            .as_array()?
+            .iter()
+            .map(|pair| match pair.as_array()?.as_slice() {
+                [Value::String(name), Value::String(value)] => Some((name.clone(), value.clone())),
+                _ => None,
+            });
+        let test = &value["test"];
+        let time = |name: &str, usual: Duration| match test[name].as_u64() {
+            Some(shorter) if cfg!(debug_assertions) => Duration::from_millis(shorter),
+            _ => usual,
+        };
+        let usual = Times::default();
+        Some(Self {
+            key: Key::from_hex(value["key"].as_str()?)?,
+            env: env.collect::<Option<_>>()?,
+            only_start: value["only_start"].as_bool().unwrap_or_default(),
+            times: Times {
+                idle: time("idle", usual.idle),
+                proof: time("proof", usual.proof),
+            },
+            version: match test["version"].as_str() {
+                Some(other) if cfg!(debug_assertions) => other.into(),
+                _ => version.into(),
+            },
+            line,
+        })
+    }
+
+    pub fn line(&self) -> &str {
+        &self.line
+    }
+}

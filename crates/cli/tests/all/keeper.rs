@@ -1,0 +1,1091 @@
+//! The keeper and its link as real processes, with a model on localhost. Each machine has a home and so a
+//! keeper of its own; what is left of it is ended when the test is over.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use waja_ai_replay::{chat_text, chat_tool_calls};
+use waja_plugins::keeper::wire::{self, Hello, Key, Session, Side};
+use waja_protocol::keeper::{FromKeeper, Held, OpenChat, ToKeeper, decode_from_keeper, encode_to_keeper};
+use waja_protocol::{FromWaja, PermissionMode, Permissions, Query, ToWaja, decode_query};
+
+use crate::machine::{LIMIT, Machine, alive, configure, kill, os, terminal_monitor, text, written};
+
+const KEY: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+const OTHER_KEY: &str = "0202020202020202020202020202020202020202020202020202020202020202";
+/// What the tests shorten the minutes of the keeper to.
+const SOON: u64 = 300;
+
+// ---- a machine with a keeper ----
+
+/// Ends the keeper of a machine with all its chats when the test is over, however it ends.
+struct Home {
+    machine: Machine,
+}
+
+impl Home {
+    /// With a model that answers in this order, and then `ok` for ever.
+    fn new(replies: Vec<Reply>) -> Home {
+        let home = Home {
+            machine: Machine::new(),
+        };
+        std::fs::create_dir_all(home.machine.home()).unwrap();
+        configure(&home.machine, &model(replies));
+        home
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.folder().join("keeper")
+    }
+
+    fn folder(&self) -> PathBuf {
+        wire::folder(&self.machine.home()).unwrap()
+    }
+
+    /// The process that listens at the socket.
+    fn pid(&self) -> String {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let socket = self.socket();
+        let pid = runtime.block_on(async move {
+            let stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+            stream.peer_cred().unwrap().pid()
+        });
+        pid.expect("a process").to_string()
+    }
+
+    /// `waja keeper <what>`: the exit code and what it printed.
+    fn keeper(&self, what: &'static str) -> (Option<i32>, String) {
+        let output = self.machine.waja(&os(&["keeper", what])).output().unwrap();
+        (output.status.code(), text(&output.stdout) + &text(&output.stderr))
+    }
+
+    fn chats(&self) -> Vec<waja_protocol::ChatItem> {
+        match self.query("chats") {
+            Query::Chats(chats) => chats,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn query(&self, what: &str) -> Query {
+        let query = self
+            .machine
+            .waja(&os(&["query"]))
+            .args(what.split_whitespace())
+            .output()
+            .unwrap();
+        decode_query(text(&query.stdout).trim_end()).unwrap()
+    }
+
+    /// Waits until something is so.
+    fn until(&self, what: &str, so: impl Fn(&Home) -> bool) {
+        within(LIMIT, what, || so(self));
+    }
+
+    fn is_gone(&self) -> bool {
+        !self.folder().exists()
+    }
+}
+
+fn within(limit: Duration, what: &str, so: impl Fn() -> bool) {
+    let deadline = Instant::now() + limit;
+    while !so() {
+        assert!(Instant::now() < deadline, "not within {limit:?}: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        if let Ok(mut stream) = UnixStream::connect(self.socket()) {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+            let _ = stream.write_all(b"{\"stop_all\":{}}\n");
+            let _ = stream.read(&mut [0; 64]);
+        }
+    }
+}
+
+// ---- a model ----
+
+/// An answer of the model, of which the end may wait until the test lets it go.
+struct Reply {
+    head: String,
+    tail: Option<(mpsc::Receiver<()>, String)>,
+}
+
+fn at_once(body: String) -> Reply {
+    Reply { head: body, tail: None }
+}
+
+/// A text of which the second half comes when the test says so.
+fn in_two(first: &str, second: &str) -> (Reply, mpsc::Sender<()>) {
+    let (go, wait) = mpsc::channel();
+    let whole = chat_text(first).body;
+    let begin = whole.split_once("\n\n").unwrap().0.to_string() + "\n\n";
+    let tail = Some((wait, chat_text(second).body));
+    (Reply { head: begin, tail }, go)
+}
+
+fn model(replies: Vec<Reply>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen on localhost");
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut replies = replies.into_iter();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let reply = replies.next().unwrap_or_else(|| at_once(chat_text("ok").body));
+            std::thread::spawn(move || answer(&mut stream, reply));
+        }
+    });
+    url
+}
+
+fn answer(stream: &mut std::net::TcpStream, reply: Reply) {
+    let mut asked = BufReader::new(stream.try_clone().unwrap());
+    let (mut line, mut length) = (String::new(), 0);
+    while asked.read_line(&mut line).is_ok_and(|count| count > 2) {
+        if let Some(count) = line.to_lowercase().strip_prefix("content-length:") {
+            length = count.trim().parse().unwrap();
+        }
+        line.clear();
+    }
+    let _ = asked.read_exact(&mut vec![0; length]);
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+    let _ = stream.write_all((head.to_string() + &reply.head).as_bytes());
+    if let Some((wait, rest)) = reply.tail {
+        let _ = wait.recv_timeout(LIMIT * 2);
+        let _ = stream.write_all(rest.as_bytes());
+    }
+}
+
+fn runs(command: &str) -> Reply {
+    let arguments = json!({"command": command}).to_string();
+    at_once(chat_tool_calls(&[("c1", "terminal", &arguments)]).body)
+}
+
+// ---- a link ----
+
+/// `waja --keeper-link`, as the app has it.
+struct Link {
+    child: Child,
+    input: Option<ChildStdin>,
+    lines: mpsc::Receiver<String>,
+}
+
+impl Link {
+    fn start(home: &Home) -> Link {
+        Link::with(home, KEY, json!({}))
+    }
+
+    /// With this in the first line, beside what is always there.
+    fn with(home: &Home, key: &str, more: Value) -> Link {
+        let root = home.machine.root().display().to_string();
+        let mut first = json!({
+            "key": key,
+            "env": [["HOME", root], ["PATH", "/usr/bin:/bin"], ["CUSTOM_API_KEY", "test"], ["WAJA_APP_BROWSER", "1"]],
+            "app": null,
+            "settings": {"minutes": 60, "tokens": 1_000_000, "awake": false},
+            "only_start": false,
+        });
+        for (name, value) in more.as_object().unwrap() {
+            first[name] = value.clone();
+        }
+        let mut child = home
+            .machine
+            .waja(&os(&["--keeper-link"]))
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (sent, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sent.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut link = Link {
+            input: child.stdin.take(),
+            child,
+            lines,
+        };
+        link.write(&first.to_string());
+        link
+    }
+
+    fn write(&mut self, line: &str) {
+        let input = self.input.as_mut().expect("the input is open");
+        writeln!(input, "{line}")
+            .and_then(|()| input.flush())
+            .expect("write to the link");
+    }
+
+    fn say(&mut self, line: &ToKeeper) {
+        self.write(&encode_to_keeper(line));
+    }
+
+    fn chat(&mut self, number: u64, line: Value) {
+        self.write(&json!({"chat": {"number": number, "line": line}}).to_string());
+    }
+
+    fn message(&mut self, number: u64, id: u64, text: &str) {
+        self.chat(number, json!({"message": {"id": id, "text": text}}));
+    }
+
+    fn open(&mut self, home: &Home, number: u64, permissions: Permissions) {
+        self.say(&ToKeeper::Open(OpenChat {
+            number,
+            chat: None,
+            agent: None,
+            cwd: home.machine.root().display().to_string(),
+            every: false,
+            permissions,
+        }));
+    }
+
+    /// The next line; `None` once the link has ended.
+    fn next(&mut self) -> Option<FromKeeper> {
+        self.next_behind(&[])
+    }
+
+    fn next_behind(&mut self, said: &[FromWaja]) -> Option<FromKeeper> {
+        match self.lines.recv_timeout(LIMIT) {
+            Ok(line) => Some(decode_from_keeper(&line).unwrap_or_else(|error| panic!("{error}: {line}"))),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let said = said.iter().filter(|line| !matches!(line, FromWaja::Usage(_)));
+                panic!("no line within {LIMIT:?} behind {:?}", said.collect::<Vec<_>>())
+            }
+        }
+    }
+
+    fn welcome(&mut self) -> Vec<Held> {
+        match self.next() {
+            Some(FromKeeper::Welcome { chats, .. }) => chats,
+            other => panic!("no welcome: {other:?}"),
+        }
+    }
+
+    /// What a chat says until one of its lines is the one that is looked for, which comes last.
+    fn hear(&mut self, number: u64, last: impl Fn(&FromWaja) -> bool) -> Vec<FromWaja> {
+        let mut said = Vec::new();
+        loop {
+            match self.next_behind(&said) {
+                Some(FromKeeper::Chat { number: from, line }) if from == number => {
+                    said.push(line);
+                    if last(said.last().unwrap()) {
+                        return said;
+                    }
+                }
+                Some(FromKeeper::Chat { .. }) => {}
+                other => panic!("{other:?} behind {said:?}"),
+            }
+        }
+    }
+
+    /// All that comes until the last of what an attach gives.
+    fn caught(&mut self, number: u64) -> (Vec<ToWaja>, Vec<FromWaja>) {
+        let (mut sent, mut said) = (Vec::new(), Vec::new());
+        loop {
+            match self.next() {
+                Some(FromKeeper::Chat { line, .. }) => said.push(line),
+                Some(FromKeeper::Sent { line, .. }) => sent.push(line),
+                Some(FromKeeper::Caught { number: at }) => {
+                    assert_eq!(at, number);
+                    return (sent, said);
+                }
+                other => panic!("{other:?} behind {said:?}"),
+            }
+        }
+    }
+
+    /// Attaches to the only chat that is held.
+    fn attach(&mut self, number: u64, held: &Held) {
+        self.say(&ToKeeper::Attach {
+            number,
+            key: held.key,
+            at: held.at,
+        });
+    }
+
+    /// Waits for a question of a chat and allows what it asks for.
+    fn allow(&mut self, number: u64) {
+        let said = self.hear(number, is_ask);
+        self.chat(number, json!({"answer": {"id": asked(&said), "allow": "once"}}));
+    }
+
+    /// Closes the input, which hangs up, and waits for the end.
+    fn leave(mut self) {
+        drop(self.input.take());
+        while self.next().is_some() {}
+        assert_eq!(self.child.wait().unwrap().code(), Some(0));
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn is_ask(line: &FromWaja) -> bool {
+    matches!(line, FromWaja::Ask(_))
+}
+
+fn is_done(line: &FromWaja) -> bool {
+    matches!(line, FromWaja::Done {})
+}
+
+fn is_session(line: &FromWaja) -> bool {
+    matches!(line, FromWaja::Session { .. })
+}
+
+fn is_delta(line: &FromWaja) -> bool {
+    matches!(line, FromWaja::Delta { .. })
+}
+
+fn asked(said: &[FromWaja]) -> u64 {
+    match said.last() {
+        Some(FromWaja::Ask(ask)) => ask.id,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What does not differ between two runs of the same: no times and ids, the pieces of a text put together,
+/// and no question that has been answered.
+fn same(said: Vec<FromWaja>) -> Vec<Value> {
+    let mut lines: Vec<Value> = Vec::new();
+    let mut open: Vec<u64> = Vec::new();
+    for line in &said {
+        if let FromWaja::Asked { id, .. } = line {
+            open.push(*id);
+        }
+    }
+    for mut line in said {
+        match &mut line {
+            FromWaja::Session { id, .. } => id.clear(),
+            FromWaja::Step(step) => step.took = None,
+            FromWaja::Ask(ask) if open.contains(&ask.id) => continue,
+            FromWaja::Asked { .. } | FromWaja::Usage(_) => continue,
+            _ => {}
+        }
+        let line: Value = serde_json::from_str(&waja_protocol::encode_from(&line)).unwrap();
+        if let (Some(last), Some(more)) = (lines.last_mut(), line["delta"].as_str())
+            && let Some(text) = last["delta"].as_str()
+        {
+            let whole = text.to_string() + more;
+            last["delta"] = whole.into();
+            continue;
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+// ---- the tests ----
+
+/// The work of these two tests: a command that is asked for, then an answer in two halves.
+fn work() -> (Home, mpsc::Sender<()>) {
+    let (halves, go) = in_two("one ", "two");
+    (Home::new(vec![runs("echo made > made"), halves]), go)
+}
+
+#[test]
+fn an_app_that_comes_back_in_a_turn_misses_and_repeats_nothing() {
+    // an app that stays
+    let (home, go) = work();
+    let mut link = Link::start(&home);
+    assert_eq!(link.welcome(), []);
+    link.open(&home, 1, asks());
+    link.message(1, 1, "go");
+    let mut stayed = link.hear(1, is_ask);
+    link.chat(1, json!({"answer": {"id": asked(&stayed), "allow": "once"}}));
+    stayed.extend(link.hear(1, is_delta));
+    go.send(()).unwrap();
+    stayed.extend(link.hear(1, is_done));
+    link.leave();
+
+    // one that leaves twice
+    let (home, go) = work();
+    let mut link = Link::start(&home);
+    link.welcome();
+    link.open(&home, 1, asks());
+    link.message(1, 1, "go");
+    link.hear(1, is_ask);
+    link.leave();
+    assert_eq!(home.keeper("status").1.trim_end(), counts(1, 1));
+
+    let mut link = Link::start(&home);
+    let held = link.welcome();
+    assert_eq!(held.len(), 1);
+    assert_eq!((held[0].at, held[0].last_id, held[0].generation), (Some(0), 1, 0));
+    assert_eq!((held[0].working, held[0].waiting), (true, 1));
+    link.attach(7, &held[0]);
+    let (sent, said) = link.caught(7);
+    assert!(
+        matches!(&sent[..], [ToWaja::Message { id: 1, text, .. }] if text == "go"),
+        "{sent:?}"
+    );
+    assert!(is_session(&said[0]) && is_ask(said.last().unwrap()));
+    let question = json!({"answer": {"id": asked(&said), "allow": "once"}});
+    link.chat(7, question.clone());
+    link.chat(7, question); // of which nothing is heard
+    let live = link.hear(7, is_delta);
+    assert!(
+        !live.iter().any(|line| matches!(line, FromWaja::Bad { .. })),
+        "{live:?}"
+    );
+    link.child.kill().unwrap(); // the app dies
+    drop(link);
+
+    let mut link = Link::start(&home);
+    let held = link.welcome();
+    assert_eq!((held[0].working, held[0].waiting), (true, 0));
+    link.attach(2, &held[0]);
+    let (_, mut back) = link.caught(2);
+    go.send(()).unwrap();
+    back.extend(link.hear(2, is_done));
+    assert_eq!(same(back), same(stayed));
+    assert_eq!(
+        std::fs::read_to_string(home.machine.root().join("made")).unwrap(),
+        "made\n"
+    );
+    link.leave();
+}
+
+fn counts(working: u64, waiting: u64) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    format!("Waja keeper {version}: {working} working, {waiting} waiting")
+}
+
+#[test]
+fn a_turn_that_begins_before_the_attach_is_told_as_moved() {
+    let (second, end) = in_two("three ", "four");
+    let home = Home::new(vec![at_once(chat_text("one two").body), second]);
+    let mut link = Link::start(&home);
+    link.welcome();
+    link.open(&home, 1, asks());
+    link.message(1, 1, "go");
+    link.hear(1, is_done);
+    link.say(&ToKeeper::List {});
+    let Some(FromKeeper::Chats(mut held)) = link.next() else {
+        panic!("no list")
+    };
+    let old = held.remove(0);
+    assert_eq!((old.at, old.working, old.last_id), (Some(0), false, 1));
+    link.message(1, 2, "and on");
+    link.hear(1, is_delta);
+
+    // the app has read the past up to the turn before
+    link.attach(3, &old);
+    let Some(FromKeeper::Moved {
+        number: 3,
+        at: Some(at),
+    }) = link.next()
+    else {
+        panic!("it was taken over")
+    };
+    assert!(at > 1);
+    link.message(3, 9, "lost"); // nothing was taken over
+    link.attach(3, &Held { at: Some(at), ..old });
+    let (sent, said) = link.caught(3);
+    assert!(matches!(&sent[..], [ToWaja::Message { id: 2, .. }]), "{sent:?}");
+    assert!(is_session(&said[0]) && is_delta(said.last().unwrap()), "{said:?}");
+    let id = home.chats()[0].id.clone();
+    let Query::Chat(past) = home.query(&format!("chat {id} until={at}")) else {
+        panic!("no past")
+    };
+    assert_eq!(past.items.len(), 2, "{:?}", past.items);
+    end.send(()).unwrap();
+    link.hear(3, is_done);
+    link.leave();
+}
+
+/// A connection of the test's own.
+struct Raw(BufReader<UnixStream>);
+
+impl Raw {
+    fn new(home: &Home) -> Raw {
+        let stream = UnixStream::connect(home.socket()).unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        Raw(BufReader::new(stream))
+    }
+
+    fn write(&mut self, line: &str) {
+        let _ = self.0.get_mut().write_all(format!("{line}\n").as_bytes()); // it may be closed by now
+    }
+
+    /// The next line; `None` when the keeper has closed the connection.
+    fn line(&mut self) -> Option<String> {
+        let mut line = String::new();
+        match self.0.read_line(&mut line) {
+            Ok(0) => None,
+            Ok(_) => Some(line.trim_end().to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => None,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// Says hello and gives what the keeper answers.
+    fn hello(&mut self, hello: &Hello) -> (Hello, String) {
+        self.write(&encode_to_keeper(&ToKeeper::Hello {
+            version: hello.version.clone(),
+            nonce: hello.nonce.clone(),
+        }));
+        match decode_from_keeper(&self.line().unwrap()).unwrap() {
+            FromKeeper::Hello { version, nonce, mac } => (Hello { version, nonce }, mac),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn proof(&mut self, mac: String) -> Option<String> {
+        self.write(&encode_to_keeper(&ToKeeper::Proof { mac }));
+        self.line()
+    }
+}
+
+/// A chat that waits for the user to allow a command.
+fn with_a_question() -> (Home, Link) {
+    let home = Home::new(vec![runs("echo made > made")]);
+    let mut link = Link::start(&home);
+    link.welcome();
+    link.open(&home, 1, asks());
+    link.message(1, 1, "secret words");
+    link.hear(1, is_ask);
+    (home, link)
+}
+
+#[test]
+fn without_the_key_only_two_things_are_done() {
+    let (home, link) = with_a_question();
+    let allow = json!({"chat": {"number": 1, "line": {"answer": {"id": 1, "allow": "once"}}}}).to_string();
+
+    // how much there is, never what
+    let mut raw = Raw::new(&home);
+    raw.write(r#"{"status":{}}"#);
+    let status = raw.line().unwrap();
+    assert!(!status.contains("secret") && !status.contains("home"), "{status}");
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    let (working, waiting) = (1, 1);
+    let told = FromKeeper::Status {
+        version: version.clone(),
+        working,
+        waiting,
+    };
+    assert_eq!(decode_from_keeper(&status).unwrap(), told);
+
+    // anything else before the proof ends it
+    for line in [
+        allow.as_str(),
+        r#"{"list":{}}"#,
+        r#"{"end":{}}"#,
+        r#"{"detach":{}}"#,
+        "what",
+        "",
+    ] {
+        let mut raw = Raw::new(&home);
+        raw.write(line);
+        assert_eq!(raw.line(), None, "{line}");
+    }
+    let mut raw = Raw::new(&home);
+    raw.write(&"x".repeat(10_000));
+    assert_eq!(raw.line(), None, "a long line");
+
+    // another key
+    let refused = FromKeeper::Refused {
+        version: version.clone(),
+        working,
+        waiting,
+    };
+    let mine = Hello::new(&version);
+    let mut raw = Raw::new(&home);
+    let (theirs, mac) = raw.hello(&mine);
+    let wrong = Session::new(&Key::from_hex(OTHER_KEY).unwrap(), &mine, &theirs, Side::App);
+    assert!(!wrong.proves(&mac));
+    assert_eq!(decode_from_keeper(&raw.proof(wrong.proof()).unwrap()).unwrap(), refused);
+    raw.write(&allow);
+    assert_eq!(raw.line(), None);
+
+    // a proof that was good once
+    let key = Key::from_hex(KEY).unwrap();
+    let mut raw = Raw::new(&home);
+    let (theirs, mac) = raw.hello(&mine);
+    let good = Session::new(&key, &mine, &theirs, Side::App);
+    assert!(good.proves(&mac));
+    let old = good.proof();
+    drop(raw); // before it is used, so that the link stays
+    let mut raw = Raw::new(&home);
+    raw.hello(&mine);
+    assert_eq!(decode_from_keeper(&raw.proof(old).unwrap()).unwrap(), refused);
+
+    // a hello that reads in two ways
+    let mut raw = Raw::new(&home);
+    raw.write(&json!({"hello": {"version": "1\n2", "nonce": mine.nonce}}).to_string());
+    assert_eq!(raw.line(), None);
+
+    // lines that are not signed, behind a good proof
+    drop(link);
+    for forged in [allow.clone(), format!("{} {allow}", "0".repeat(64))] {
+        let mut raw = Raw::new(&home);
+        let (theirs, _) = raw.hello(&mine);
+        let mut good = Session::new(&key, &mine, &theirs, Side::App);
+        let welcome = raw.proof(good.proof()).unwrap();
+        assert!(matches!(
+            decode_from_keeper(good.open(&welcome).unwrap()).unwrap(),
+            FromKeeper::Welcome { .. }
+        ));
+        raw.write(&forged);
+        assert_eq!(raw.line(), None);
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!home.machine.root().join("made").exists());
+    assert_eq!(home.keeper("status"), (Some(0), counts(1, 1) + "\n"));
+}
+
+/// Somebody moves the folder of the socket away, stands between the app and the keeper, and passes on all
+/// that they say, the proofs too. A line of its own is not taken by either.
+#[test]
+fn who_stands_between_the_two_cannot_answer_for_the_user() {
+    let (home, link) = with_a_question();
+    link.leave();
+    let folder = home.folder();
+    let moved = PathBuf::from(format!("{}-moved", folder.display()));
+    std::fs::rename(&folder, &moved).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let listener = UnixListener::bind(home.socket()).unwrap();
+    let there = moved.join("keeper");
+    let (inject, forged) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let (app, _) = listener.accept().unwrap();
+        let keeper = UnixStream::connect(there).unwrap();
+        let mut back = (keeper.try_clone().unwrap(), app.try_clone().unwrap());
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut back.0, &mut back.1);
+            let _ = back.1.shutdown(std::net::Shutdown::Both);
+        });
+        let (mut from, mut to) = (app, keeper.try_clone().unwrap());
+        std::thread::spawn(move || std::io::copy(&mut from, &mut to));
+        for line in forged {
+            let _ = (&keeper).write_all(line.as_bytes());
+        }
+    });
+    let mut link = Link::start(&home);
+    let held = link.welcome();
+    link.attach(1, &held[0]);
+    let (_, said) = link.caught(1);
+    let allow = json!({"chat": {"number": 1, "line": {"answer": {"id": asked(&said), "allow": "once"}}}});
+    inject.send(format!("{allow}\n")).unwrap();
+    // the keeper hangs up, and the link says so
+    let mut rest = Vec::new();
+    while let Some(line) = link.next() {
+        rest.push(line);
+    }
+    assert!(matches!(rest.last(), Some(FromKeeper::Failed { .. })), "{rest:?}");
+    assert!(!home.machine.root().join("made").exists());
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::rename(&moved, &folder).unwrap();
+    assert_eq!(home.keeper("status").1.trim_end(), counts(1, 1));
+}
+
+#[test]
+fn who_proves_nothing_is_sent_away_and_cannot_keep_others_out() {
+    let home = Home::new(vec![]);
+    let test = json!({"test": {"proof": SOON}});
+    let mut link = Link::with(&home, KEY, test);
+    link.welcome();
+    let mut many: Vec<Raw> = (0..8).map(|_| Raw::new(&home)).collect();
+    std::thread::sleep(Duration::from_millis(50)); // they are seen by now
+    assert_eq!(Raw::new(&home).line(), None, "the ninth at once");
+    for raw in &mut many {
+        assert_eq!(raw.line(), None, "and the others soon");
+    }
+    let mut raw = Raw::new(&home);
+    raw.write(r#"{"status":{}}"#);
+    assert!(raw.line().is_some());
+}
+
+#[test]
+fn a_killed_keeper_leaves_no_chat_after_four_seconds() {
+    let (reply, _go) = in_two("one ", "two");
+    let home = Home::new(vec![reply]);
+    let mut link = Link::start(&home);
+    link.welcome();
+    link.open(&home, 1, asks());
+    link.message(1, 1, "go");
+    link.hear(1, is_delta);
+    assert_eq!(home.chats()[0].holder.as_deref(), Some("keeper"));
+    kill(home.pid().parse().unwrap(), "-KILL");
+    assert_eq!(link.next(), Some(FromKeeper::Gone { number: 1, said: None }));
+    assert!(matches!(link.next(), Some(FromKeeper::Failed { .. })));
+    assert_eq!(link.next(), None);
+    within(Duration::from_secs(4), "the chat ends", || !home.chats()[0].open);
+    assert_eq!(home.keeper("status"), (Some(0), "The keeper is not running\n".into()));
+    // what it left behind is in nobody's way
+    let mut link = Link::start(&home);
+    assert_eq!(link.welcome(), []);
+}
+
+fn with_snapshots(home: &Home) {
+    let file = home.machine.home().join("config/.waja/config.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    config["code_mode"] = json!({"full": true, "snapshots": true});
+    std::fs::write(&file, config.to_string()).unwrap();
+}
+
+/// Asks before a command that changes something.
+fn asks() -> Permissions {
+    Permissions {
+        mode: PermissionMode::Manual,
+        ..Default::default()
+    }
+}
+
+fn everything() -> Permissions {
+    Permissions {
+        mode: PermissionMode::Bypass,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn stop_all_ends_the_terminals_with_an_owner_of_their_own() {
+    let home = Home::new(vec![runs("echo $$ > pid; sleep 300")]);
+    with_snapshots(&home);
+    let mut link = Link::start(&home);
+    link.welcome();
+    link.open(&home, 1, everything());
+    link.message(1, 1, "go");
+    link.allow(1);
+    let shell = written(&home.machine.root().join("pid"));
+    assert!(alive(&shell));
+    link.leave();
+    assert_eq!(home.keeper("stop"), (Some(0), "The keeper has ended\n".into()));
+    assert!(home.is_gone());
+    within(LIMIT, "the shell ends", || !alive(&shell));
+    assert!(!home.chats()[0].open);
+    assert_eq!(home.keeper("stop"), (Some(0), "The keeper is not running\n".into()));
+}
+
+#[test]
+fn an_app_ends_all_and_hears_when_it_is_done() {
+    for (line, name) in [(ToKeeper::StopAll {}, "stop_all"), (ToKeeper::End {}, "end")] {
+        let (reply, _go) = in_two("one ", "two");
+        let home = Home::new(vec![reply]);
+        let mut link = Link::start(&home);
+        link.welcome();
+        link.open(&home, 1, asks());
+        link.message(1, 1, "go");
+        link.hear(1, is_delta);
+        link.say(&line);
+        let mut rest = Vec::new();
+        while let Some(line) = link.next() {
+            rest.push(line);
+        }
+        assert_eq!(rest.pop(), Some(FromKeeper::Stopped {}), "{name}");
+        assert!(
+            rest.contains(&FromKeeper::Gone { number: 1, said: None }),
+            "{name}: {rest:?}"
+        );
+        assert!(home.is_gone() && !home.chats()[0].open, "{name}");
+        assert_eq!(link.child.wait().unwrap().code(), Some(0), "{name}");
+    }
+}
+
+#[test]
+fn the_second_app_takes_the_place_of_the_first() {
+    let (home, mut first) = with_a_question();
+    let mut second = Link::start(&home);
+    let held = second.welcome();
+    assert_eq!(first.next(), Some(FromKeeper::Replaced {}));
+    // what the first one still says is for nobody, though it uses the same number
+    let answer = json!({"chat": {"number": 1, "line": {"answer": {"id": 1, "allow": "once"}}}});
+    let _ = writeln!(first.input.as_mut().unwrap(), "{answer}");
+    assert_eq!(first.next(), None);
+    second.attach(1, &held[0]);
+    let (_, said) = second.caught(1);
+    assert!(is_ask(said.last().unwrap()));
+    assert_eq!(home.keeper("status").1.trim_end(), counts(1, 1));
+    assert!(!home.machine.root().join("made").exists());
+}
+
+#[test]
+fn a_keeper_with_nothing_to_do_ends() {
+    let (reply, go) = in_two("one ", "two");
+    let home = Home::new(vec![reply]);
+    let mut link = Link::with(&home, KEY, json!({"test": {"idle": SOON}}));
+    link.welcome();
+    link.open(&home, 1, asks());
+    link.message(1, 1, "go");
+    link.hear(1, is_delta);
+    std::thread::sleep(Duration::from_millis(SOON * 2));
+    link.leave();
+    std::thread::sleep(Duration::from_millis(SOON * 2));
+    assert!(!home.is_gone(), "it has work");
+    go.send(()).unwrap();
+    home.until("the keeper ends", Home::is_gone);
+    let Query::Chat(chat) = home.query(&format!("chat {}", home.chats()[0].id)) else {
+        panic!("no chat")
+    };
+    assert_eq!(chat.items.len(), 2, "the answer is there: {:?}", chat.items);
+}
+
+#[test]
+fn a_command_that_runs_on_keeps_its_chat() {
+    let command = "echo $$ > pid; while [ ! -e go ]; do sleep 0.05; done";
+    let arguments = json!({"command": command, "background": true}).to_string();
+    let call = chat_tool_calls(&[("c1", "terminal", &arguments)]).body;
+    let home = Home::new(vec![at_once(call)]);
+    let mut link = Link::with(&home, KEY, json!({"test": {"idle": SOON}}));
+    link.welcome();
+    link.open(&home, 1, everything());
+    link.message(1, 1, "go");
+    link.allow(1);
+    link.hear(1, is_done);
+    let shell = written(&home.machine.root().join("pid"));
+    link.leave();
+    std::thread::sleep(Duration::from_millis(SOON * 3));
+    assert!(home.chats()[0].open && alive(&shell));
+    assert_eq!(home.keeper("status").1.trim_end(), counts(1, 0));
+    std::fs::write(home.machine.root().join("go"), "").unwrap();
+    home.until("the keeper ends", Home::is_gone);
+    assert!(!home.chats()[0].open);
+}
+
+/// Without an app there is no browser. The turn hears it at once, and a later app does not do it after all.
+#[test]
+fn a_browser_step_is_answered_when_there_is_no_app() {
+    let step = json!({"action": "read", "target": 0, "text": "", "description": "Read the page"}).to_string();
+    let home = Home::new(vec![
+        runs("while [ ! -e go ]; do sleep 0.02; done"),
+        at_once(chat_tool_calls(&[("c2", "browser", &step)]).body),
+    ]);
+    let mut link = Link::start(&home);
+    link.welcome();
+    link.open(&home, 1, everything());
+    link.message(1, 1, "go");
+    link.allow(1);
+    link.leave();
+    std::fs::write(home.machine.root().join("go"), "").unwrap();
+    home.until("the turn ends", |home| {
+        home.keeper("status").1.trim_end() != counts(1, 0)
+    });
+    let Query::Chat(chat) = home.query(&format!("chat {}", home.chats()[0].id)) else {
+        panic!("no chat")
+    };
+    let said = format!("{:?}", chat.items);
+    assert!(said.contains("Waja is closed"), "{said}");
+}
+
+#[test]
+fn a_saved_prompt_does_not_keep_a_chat_open() {
+    let home = Home::new(vec![runs("echo $PPID > owner")]);
+    with_snapshots(&home);
+    let mut link = Link::with(&home, KEY, json!({"test": {"idle": SOON}}));
+    link.welcome();
+    link.open(&home, 1, everything());
+    link.message(1, 1, "go");
+    link.allow(1);
+    link.hear(1, is_done);
+    // its owner is lost, and the prompt is kept for the next command
+    let owner = written(&home.machine.root().join("owner"));
+    kill(terminal_monitor(&owner), "-KILL");
+    kill(owner.parse().unwrap(), "-KILL");
+    within(LIMIT, "the owner ends", || !alive(&owner));
+    link.chat(1, json!({"command": {"id": 2, "line": "terminals"}}));
+    let said = link.hear(1, |line| matches!(line, FromWaja::Reply { .. }));
+    let Some(FromWaja::Reply { output, .. }) = said.last() else {
+        panic!("no reply")
+    };
+    assert!(output.contains("[saved prompt"), "{output:?}");
+    link.leave();
+    home.until("the keeper ends", Home::is_gone);
+}
+
+#[test]
+fn an_older_keeper_retires_once_it_has_no_work() {
+    let (reply, go) = in_two("one ", "two");
+    let home = Home::new(vec![reply]);
+    let old = json!({"test": {"version": "0.0.1"}});
+    let mut link = Link::with(&home, KEY, old);
+    link.welcome();
+    link.open(&home, 1, asks());
+    link.message(1, 1, "go");
+    link.hear(1, is_delta);
+    link.leave();
+    let before = home.pid();
+
+    let mut link = Link::start(&home);
+    let held = match link.next() {
+        Some(FromKeeper::Welcome { version, chats }) => {
+            assert_eq!(version, "0.0.1");
+            chats
+        }
+        other => panic!("{other:?}"),
+    };
+    link.attach(1, &held[0]);
+    link.caught(1);
+    go.send(()).unwrap();
+    link.hear(1, is_done);
+    assert_eq!(link.next(), Some(FromKeeper::Gone { number: 1, said: None }));
+    assert_eq!(link.next(), Some(FromKeeper::Retired {}));
+    match link.next() {
+        Some(FromKeeper::Welcome { version, chats }) => {
+            assert_eq!((version.as_str(), chats.len()), (env!("CARGO_PKG_VERSION"), 0));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_ne!(home.pid(), before);
+    // and the new one takes chats
+    link.open(&home, 1, asks());
+    link.hear(1, is_session);
+    link.leave();
+}
+
+#[test]
+fn two_links_at_once_start_one_keeper() {
+    let home = Home::new(vec![]);
+    let mut links = [Link::start(&home), Link::start(&home), Link::start(&home)];
+    for link in &mut links {
+        link.welcome();
+    }
+    let pid = home.pid();
+    let mut there = 0;
+    for link in &mut links {
+        let _ = writeln!(link.input.as_mut().unwrap(), "{}", encode_to_keeper(&ToKeeper::List {}));
+        there += usize::from(matches!(link.next(), Some(FromKeeper::Chats(_))));
+    }
+    assert_eq!(there, 1, "one app at a time");
+    assert_eq!(home.pid(), pid);
+    std::thread::sleep(Duration::from_millis(1100)); // those that lost look for a second whether it ends
+}
+
+#[test]
+fn a_link_that_only_starts_the_keeper_ends_at_once() {
+    let home = Home::new(vec![]);
+    let mut link = Link::with(&home, KEY, json!({"only_start": true}));
+    link.welcome();
+    assert_eq!(link.next(), None);
+    assert_eq!(link.child.wait().unwrap().code(), Some(0));
+    assert_eq!(home.keeper("status").1.trim_end(), counts(0, 0));
+}
+
+#[test]
+fn an_app_with_another_key_hears_how_much_there_is_and_may_stop_it() {
+    let (home, link) = with_a_question();
+    link.leave();
+    let mut link = Link::with(&home, OTHER_KEY, json!({}));
+    let version = env!("CARGO_PKG_VERSION").to_string();
+    assert_eq!(
+        link.next(),
+        Some(FromKeeper::Refused {
+            version: version.clone(),
+            working: 1,
+            waiting: 1
+        })
+    );
+    link.say(&ToKeeper::List {}); // of which it hears nothing
+    link.say(&ToKeeper::Status {});
+    assert_eq!(
+        link.next(),
+        Some(FromKeeper::Status {
+            version,
+            working: 1,
+            waiting: 1
+        })
+    );
+    link.say(&ToKeeper::StopAll {});
+    assert_eq!(link.next(), Some(FromKeeper::Stopped {}));
+    assert_eq!(link.next(), None);
+    assert!(home.is_gone() && !home.machine.root().join("made").exists());
+    let mut link = Link::with(&home, OTHER_KEY, json!({}));
+    assert_eq!(link.welcome(), []);
+}
+
+#[test]
+fn a_chat_that_cannot_begin_says_why() {
+    let home = Home::new(vec![]);
+    let mut link = Link::start(&home);
+    link.welcome();
+    let open = |chat: Option<&str>, cwd: PathBuf| {
+        ToKeeper::Open(OpenChat {
+            number: 4,
+            chat: chat.map(str::to_string),
+            agent: None,
+            cwd: cwd.display().to_string(),
+            every: false,
+            permissions: asks(),
+        })
+    };
+    link.say(&open(None, home.machine.root().join("nowhere")));
+    match link.next() {
+        Some(FromKeeper::Gone { number: 4, said }) => assert!(said.unwrap().contains("nowhere")),
+        other => panic!("{other:?}"),
+    }
+    link.say(&open(Some("nochat"), home.machine.root()));
+    match link.next() {
+        Some(FromKeeper::Gone { number: 4, said }) => assert!(said.unwrap().contains("nochat")),
+        other => panic!("{other:?}"),
+    }
+    // the same number is free again, and a chat that is closed can be opened at once
+    link.say(&open(None, home.machine.root()));
+    let said = link.hear(4, is_session);
+    let Some(FromWaja::Session { id, .. }) = said.first() else {
+        panic!("{said:?}")
+    };
+    link.message(4, 1, "go");
+    link.hear(4, is_done);
+    link.say(&ToKeeper::Close { number: 4 });
+    link.say(&ToKeeper::Open(OpenChat {
+        number: 5,
+        chat: Some(id.clone()),
+        agent: None,
+        cwd: home.machine.root().display().to_string(),
+        every: false,
+        permissions: asks(),
+    }));
+    assert_eq!(link.next(), Some(FromKeeper::Gone { number: 4, said: None }));
+    link.hear(5, is_session);
+}
+
+/// What the app asks for is not kept in a file, an argument or the environment of a chat.
+#[test]
+fn the_key_stays_in_the_pipes() {
+    let home = Home::new(vec![runs("env > seen; ps -ww -o args= -p $PPID >> seen")]);
+    let mut link = Link::start(&home);
+    link.welcome();
+    link.open(&home, 1, everything());
+    link.message(1, 1, "go");
+    link.allow(1); // the environment is secret in every mode
+    link.hear(1, is_done);
+    let seen = std::fs::read_to_string(home.machine.root().join("seen")).unwrap();
+    assert!(seen.contains("pipe 2 keeper"), "{}", seen.len());
+    assert!(!seen.contains(KEY));
+    let mut folders = vec![home.machine.root(), home.folder()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                let text = std::fs::read(entry.path()).unwrap();
+                assert!(
+                    !String::from_utf8_lossy(&text).contains(KEY),
+                    "{}",
+                    entry.path().display()
+                );
+            }
+        }
+    }
+}

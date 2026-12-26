@@ -30,8 +30,8 @@ pub fn interrupts() -> Result<LocalBoxStream<'static, ()>> {
     Ok(stream.boxed_local())
 }
 
-/// One item per SIGTERM and SIGHUP, neither of which ends the process any more: it is asked to end
-/// and does it itself. Must be called inside a tokio runtime.
+/// An item when a SIGTERM or a SIGHUP came, neither of which ends the process any more: it is asked to
+/// end and does it itself. Several that come at once may be one item. Must be called inside a tokio runtime.
 pub fn endings() -> Result<LocalBoxStream<'static, ()>> {
     let both = (signal(SignalKind::terminate())?, signal(SignalKind::hangup())?);
     let stream = futures_util::stream::unfold(both, |(mut term, mut hup)| async move {
