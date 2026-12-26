@@ -15,6 +15,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use waja_core::config::Settings;
 use waja_core::hooks::{Call, Plugin, Setup};
 use waja_core::{App, Sink, commands, kernel, plugins, ui};
+use waja_ext::schedule::{self, Due};
 use waja_ext::{agent, agents, chat, commands as life, gate, input, session, tools};
 use waja_protocol::{Compose, FromWaja, Hint, ToWaja, VERSION, Why, decode_to, encode_from, number_of};
 use waja_util::{Error, Result};
@@ -191,6 +192,9 @@ pub async fn serve(app: &App, channel: Rc<dyn Channel>, open: Open) -> Result<()
         gate::set(app, open.approve);
     }
     app.set_stdout(Rc::new(chat::Recorder::new(app, Rc::new(Nowhere), "out")));
+    if open.keeper {
+        schedule::kept_from_outside(app);
+    }
     kernel::start(app).await?;
     if open.keeper {
         session::held_by_keeper(app)?;
@@ -299,8 +303,11 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             turns::start(app, Why::Continue, None).await
         }
         ToWaja::Due {} => {
-            tell(app, || FromWaja::Due { sent: false });
-            Ok(())
+            let sent = due(app).await;
+            tell(app, || FromWaja::Due {
+                sent: matches!(sent, Ok(true)),
+            });
+            sent.map(|_| ())
         }
         ToWaja::BrowserResult { id, ok, text } => {
             crate::browser::reply(app, id, ok, text);
@@ -326,6 +333,27 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
         ToWaja::Command { id, line } => {
             let _ = queue.send((id, line)); // nobody takes it only once serving ends
             Ok(())
+        }
+    }
+}
+
+/// Sends the message of the chat's schedule that is due, when no turn runs or is about to. Those that are
+/// too late are passed over and told.
+async fn due(app: &App) -> Result<bool> {
+    if idle(app).is_err() || turns::waiting(app) {
+        return Ok(false); // it stays due
+    }
+    loop {
+        match schedule::take(app)? {
+            Due::Nothing => return Ok(false),
+            Due::Late(entry) => tell(app, || FromWaja::Note {
+                text: schedule::missed(&entry),
+            }),
+            Due::Now(entry) => {
+                schedule::announce(app, &entry)?;
+                turns::scheduled(app, entry).await?;
+                return Ok(true);
+            }
         }
     }
 }
@@ -379,6 +407,7 @@ async fn reply(app: &App, id: u64, line: String) -> Result<()> {
         let start = Start {
             why: Why::Continue,
             message: None,
+            entry: None,
         };
         START.scope(start, session::receive(app, request)).await
     };

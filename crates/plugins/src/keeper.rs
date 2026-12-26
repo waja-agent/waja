@@ -2,7 +2,9 @@
 //! talks with it through a link of its own, see [`link`]; `waja keeper` asks it what needs no key.
 
 mod boot;
+pub mod clock;
 pub mod host;
+pub mod kept;
 mod lines;
 pub mod link;
 pub mod log;

@@ -16,6 +16,7 @@ use tokio::sync::Notify;
 use waja_core::App;
 use waja_core::hooks::Setup;
 use waja_core::kernel::{self, Outcome, Turn};
+use waja_ext::schedule::{self, Entry};
 use waja_ext::{agent, agents, chat, gate, llm, tools};
 use waja_protocol::{Compose, FromWaja, Hint, Mode, Step, StepState, Why};
 use waja_util::text::shorten;
@@ -52,6 +53,8 @@ struct Told {
     /// The message it was started with, until it enters the conversation. If it never does, it goes
     /// with the turn.
     message: Option<Message>,
+    /// The message of the schedule that it answers.
+    entry: Option<Entry>,
     /// How many messages at the front of the queue were handed to it and have not entered yet.
     joining: usize,
     /// Requests already waiting behind this turn cannot interrupt it.
@@ -128,6 +131,8 @@ impl Message {
 pub(crate) struct Start {
     pub(crate) why: Why,
     pub(crate) message: Option<Message>,
+    /// The message of the schedule that it answers.
+    pub(crate) entry: Option<Entry>,
 }
 
 tokio::task_local! {
@@ -553,7 +558,25 @@ fn thinks(app: &App, change: impl FnOnce(&mut thoughts::Thoughts, tokio::time::I
 pub(crate) async fn start(app: &App, why: Why, message: Option<Message>) -> Result<()> {
     let text = message.as_ref().map_or(String::new(), |message| message.text.clone());
     let turn = kernel::answer(app, &text, true);
-    START.scope(Start { why, message }, turn).await.map(|_| ())
+    let start = Start {
+        why,
+        message,
+        entry: None,
+    };
+    START.scope(start, turn).await.map(|_| ())
+}
+
+/// Starts the turn of a scheduled message and does not wait for its end.
+pub(crate) async fn scheduled(app: &App, entry: Entry) -> Result<()> {
+    let text = entry.text.clone();
+    let message = Message::new(text.clone(), &[], Compose::default()).await?;
+    let turn = kernel::answer(app, &text, true);
+    let start = Start {
+        why: Why::Schedule,
+        message: Some(message),
+        entry: Some(entry),
+    };
+    START.scope(start, turn).await.map(|_| ())
 }
 
 /// Leaves a message for the turn that runs, or for the one behind it.
@@ -640,7 +663,7 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
                 // no turn was told of, so the front end would wait for these messages for ever
                 Err(error) if state.began.get() == before && !matches!(error, Error::Exit(_)) => {
                     next_request(app);
-                    tell(app, || begins(app, Why::Queue));
+                    tell(app, || begins(app, Why::Queue, None));
                     tell(app, || FromWaja::Error {
                         text: error.to_string(),
                     });
@@ -652,11 +675,11 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
 }
 
 /// A turn at the place where the conversation stands now, which no message of it has entered yet.
-fn begins(app: &App, why: Why) -> FromWaja {
+fn begins(app: &App, why: Why, text: Option<String>) -> FromWaja {
     FromWaja::Turn {
         why,
         at: Some(agent::messages(app).borrow().len() as u64),
-        text: None,
+        text,
     }
 }
 
@@ -669,7 +692,9 @@ fn began(app: &App) {
     let start = START.try_with(Start::clone).unwrap_or(Start {
         why: Why::Background,
         message: None,
+        entry: None,
     });
+    let text = start.entry.as_ref().map(|entry| entry.text.clone());
     *app.state::<State>().told.borrow_mut() = Some(Told {
         interactive: matches!(start.why, Why::Message | Why::Queue | Why::Continue),
         entering: true,
@@ -682,11 +707,12 @@ fn began(app: &App) {
         options: start.message.as_ref().map(|m| m.options.clone()).unwrap_or_default(),
         turn: turn.clone(),
         message: start.message,
+        entry: start.entry,
         joining: 0,
         queued_at_start: state.queue.borrow().len(),
     });
     next_request(app);
-    tell(app, || begins(app, start.why));
+    tell(app, || begins(app, start.why, text));
     let app = app.rc();
     tokio::task::spawn_local(async move {
         turn.wait().await;
@@ -834,6 +860,10 @@ pub(crate) fn ended(app: &App) {
     }
     if let Some(told) = told {
         remember_thoughts(app, &told.thoughts);
+        // before the end is told: the keeper then looks when the next round is
+        if let Some(entry) = &told.entry {
+            let _ = schedule::answered(app, entry);
+        }
     }
     if let Outcome::Failed(text) = &outcome {
         // the line a terminal session writes for it; the front end is told, also when this fails

@@ -4,6 +4,7 @@ use crate::support::{T, again, run_paused, start};
 use serde_json::{Value, json};
 use waja_ai_replay::{chat_text, chat_tool_calls};
 use waja_core::{boot::Table, commands, kernel};
+use waja_ext::schedule::{self, Due, Entry};
 use waja_ext::tools::{self, Tool, ToolResult};
 use waja_ext::{agent, chat};
 use waja_util::time::local_time;
@@ -213,4 +214,138 @@ fn what_cannot_be_scheduled_is_refused() {
         }
         assert!(!chat::meta(&t.app).contains_key("schedules"));
     });
+}
+
+// ---- with a clock outside ----
+
+/// A chat with these schedules, opened again by the keeper this many seconds later.
+fn kept(schedules: &[&str], later: i64) -> T {
+    let t = opened(0);
+    run_paused(async {
+        for args in schedules {
+            schedule(&t, args).await.unwrap();
+        }
+    });
+    let id = chat::open_id(&t.app).unwrap();
+    t.world.clock.set(t.world.clock.get() + later);
+    let t = again(t, &TABLE, &[], vec![]);
+    chat::load(&t.app, &id, false).unwrap();
+    t.world.out.take();
+    schedule::kept_from_outside(&t.app);
+    t
+}
+
+fn entries(t: &T) -> Vec<Entry> {
+    schedule::of(&chat::meta(&t.app))
+}
+
+fn now(t: &T) -> i64 {
+    t.world.clock.get()
+}
+
+const HOUR: i64 = 60 * 60;
+
+#[test]
+fn with_a_clock_outside_nothing_goes_out_by_itself() {
+    let t = kept(&["every 30m check", "at 00:00 ring", "daily 12:00 news"], 26 * HOUR);
+    let before = entries(&t);
+    run_paused(async {
+        kernel::start(&t.app).await.unwrap();
+        assert_eq!(t.world.out.take(), "", "nothing is passed over as the chat opens");
+        pass(&t, HOUR).await;
+        assert_eq!(asked(&t), 0);
+        assert!(entries(&t) == before);
+        let told = schedule(&t, "every 10m more").await.unwrap();
+        assert!(told.contains("also while the app is closed"), "{told}");
+        pass(&t, HOUR).await;
+        assert_eq!(asked(&t), 0);
+    });
+}
+
+#[test]
+fn an_hour_late_goes_out_once() {
+    let minutes = |t: &T, minutes| in_minutes(t, minutes);
+    let time = minutes(&opened(0), 60);
+    let t = kept(&[&format!("at {time} ring"), &format!("daily {time} news")], 2 * HOUR);
+    let Due::Now(entry) = schedule::take(&t.app).unwrap() else {
+        panic!("it is due")
+    };
+    assert_eq!((entry.text.as_str(), entry.next), ("ring", now(&t) - HOUR));
+    let Due::Now(entry) = schedule::take(&t.app).unwrap() else {
+        panic!("this one too")
+    };
+    assert_eq!(entry.text, "news");
+    assert!(matches!(schedule::take(&t.app).unwrap(), Due::Nothing));
+    let left = entries(&t);
+    assert_eq!(
+        (left.len(), left[0].text.as_str(), left[0].next),
+        (1, "news", now(&t) + 23 * HOUR)
+    );
+}
+
+#[test]
+fn thirteen_hours_late_is_skipped_and_told() {
+    let time = in_minutes(&opened(0), 60);
+    let t = kept(&[&format!("at {time} ring"), &format!("daily {time} news")], 14 * HOUR);
+    for text in ["ring", "news"] {
+        let Due::Late(entry) = schedule::take(&t.app).unwrap() else {
+            panic!("{text} is too late")
+        };
+        assert_eq!((entry.text.as_str(), entry.next), (text, now(&t) - 13 * HOUR));
+    }
+    assert!(matches!(schedule::take(&t.app).unwrap(), Due::Nothing));
+    assert_eq!(entries(&t).len(), 1, "one that comes again waits for its next time");
+    assert_eq!(entries(&t)[0].next, now(&t) + 11 * HOUR);
+    // twelve hours to the second is not too late
+    let t = kept(&["every 30m check"], 30 * 60 + schedule::LATE);
+    assert!(matches!(schedule::take(&t.app).unwrap(), Due::Now(_)));
+    let t = kept(&["every 30m check"], 30 * 60 + schedule::LATE + 1);
+    assert!(matches!(schedule::take(&t.app).unwrap(), Due::Late(_)));
+}
+
+#[test]
+fn a_night_of_half_hours_is_one_round() {
+    let t = kept(&["every 30m check"], 8 * HOUR);
+    let Due::Now(entry) = schedule::take(&t.app).unwrap() else {
+        panic!("it is due")
+    };
+    assert!(matches!(schedule::take(&t.app).unwrap(), Due::Nothing));
+    assert_eq!(entries(&t)[0].next, now(&t) + HOUR / 2);
+    // its answer took two hours, and is not followed by the next one at once
+    t.world.clock.set(now(&t) + 2 * HOUR);
+    schedule::answered(&t.app, &entry).unwrap();
+    assert_eq!(entries(&t)[0].next, now(&t) + HOUR / 2);
+    assert!(matches!(schedule::take(&t.app).unwrap(), Due::Nothing));
+}
+
+#[test]
+fn what_is_added_by_a_form_follows_the_same_rules() {
+    let (mut list, now) = (Vec::new(), 1_700_000_000);
+    for (when, text) in [
+        ("every 0m", "x"),
+        ("tomorrow", "x"),
+        ("daily 9", "x"),
+        ("every 30m", " "),
+        ("every 30m", "/clear"),
+        ("every 30m", &"x".repeat(8193)),
+    ] {
+        assert!(
+            schedule::add(&mut list, when, text, now).is_err(),
+            "{when} {}",
+            text.len()
+        );
+    }
+    assert!(list.is_empty());
+    for n in 0..20 {
+        schedule::add(&mut list, "every  30m", &format!(" {n} "), now).unwrap();
+    }
+    assert!(
+        list[3]
+            == Entry {
+                when: "every 30m".into(),
+                text: "3".into(),
+                next: now + 1800
+            }
+    );
+    assert!(schedule::add(&mut list, "every 30m", "one more", now).is_err());
 }

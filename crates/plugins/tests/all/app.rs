@@ -2951,7 +2951,7 @@ fn a_key_is_not_read_where_the_input_is_taken() {
 
 #[test]
 fn words_that_are_no_command_name_the_forms_there_are() {
-    const CHAT: &str = "Error: It is chat rename <id> [name], chat move <id>, chat release <id>, or chat delete <id>\n";
+    const CHAT: &str = "Error: It is chat rename <id> [name], chat move <id>, chat release <id>, chat schedule <id>, or chat delete <id>\n";
     const KEY: &str = "Error: It is key set <provider>, with the key on piped input\n";
     let world = World::new();
     save_chat(&world, "one", json!({}), &["x"], None, 1_700_000_000);
@@ -3052,10 +3052,10 @@ fn the_commands_that_change_something_are_in_the_help() {
     let world = World::new();
     let help = ask(&world, &["help"]).out;
     for (command, options) in [
-        ("/chat ", "[rename | move | release | delete]"),
+        ("/chat ", "[rename | move | release | schedule | delete]"),
         (
             "/agent ",
-            "[save | delete | reset | hide | show | keep | forget | remember]",
+            "[save | delete | reset | hide | show | keep | forget | remember | schedule]",
         ),
         ("/key ", "[set]"),
         ("/trust ", "[off | only]"),
@@ -3746,4 +3746,193 @@ fn until_is_a_number_of_messages() {
         assert_ne!(said.code, 0, "{bad}");
         assert!(said.out.is_empty() && !said.err.is_empty(), "{bad}");
     }
+}
+
+// ---- schedules ----
+
+/// The answer of `query schedules`, each item as its chat, time, and text.
+fn planned(world: &World) -> Vec<(String, String, String)> {
+    let value = answered(&query(world, "schedules"));
+    let items = value["schedules"].as_array().unwrap().iter();
+    let part = |item: &Value, name: &str| item[name].as_str().unwrap().to_string();
+    items
+        .map(|item| (part(item, "chat"), part(item, "when"), part(item, "text")))
+        .collect()
+}
+
+fn plan(chat: &str, when: &str, text: &str) -> (String, String, String) {
+    (chat.into(), when.into(), text.into())
+}
+
+#[test]
+fn the_schedules_of_all_chats_are_told_the_next_one_first() {
+    let world = World::new();
+    assert_eq!(planned(&world), []);
+    let entry = |when: &str, text: &str, next: i64| json!({"when": when, "text": text, "next": next});
+    let chat = |id: &str, meta: Value| save_chat(&world, id, meta, &["the last\nwords"], Some(&[user("hi")]), 1);
+    chat(
+        "a",
+        json!({"schedules": [entry("daily 09:00", "late", 300), entry("at 08:00", "soon", 100)]}),
+    );
+    chat(
+        "b",
+        json!({"agent": "lead", "title": "Named", "schedules": [entry("every 5m", "middle", 200)]}),
+    );
+    chat("none", json!({}));
+    chat(
+        "worker",
+        json!({"parent_chat": "a", "schedules": [entry("every 5m", "never", 1)]}),
+    );
+    let keeper = json!({"v": 1, "chats": {"a": {
+        "missed": {"at": 90, "why": "terminal"}, "last": {"at": 80, "tokens": 7}}}});
+    fs::write(home(&world).join("keeper.json"), keeper.to_string()).unwrap();
+    let before = tree(&home(&world));
+    let value = answered(&query(&world, "schedules"));
+    let seen = |chat: &str, more: Value| {
+        let mut item = json!({"chat": chat, "title": "the last words", "cwd": "/work"});
+        item.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        item
+    };
+    let (missed, last) = (json!({"at": 90, "why": "terminal"}), json!({"at": 80, "tokens": 7}));
+    let a = |when: &str, text: &str, next: i64| {
+        let more =
+            json!({"title": "the last", "when": when, "text": text, "next": next, "missed": missed, "last": last});
+        seen("a", more)
+    };
+    assert_eq!(
+        value["schedules"],
+        json!([
+            a("at 08:00", "soon", 100),
+            seen(
+                "b",
+                json!({"title": "Named", "agent": "lead", "when": "every 5m", "text": "middle", "next": 200})
+            ),
+            a("daily 09:00", "late", 300),
+        ])
+    );
+    assert_eq!(tree(&home(&world)), before, "it only reads");
+}
+
+#[test]
+fn a_schedule_is_added_to_a_chat_and_taken_away() {
+    let world = World::new();
+    save_chat(
+        &world,
+        "one",
+        json!({"title": "T"}),
+        &["x"],
+        Some(&[user("a")]),
+        1_700_000_000,
+    );
+    let change = |what: Value| give(&world, &["chat", "schedule", "one"], &[&what.to_string()]);
+    done(change(json!({"add": {"when": "every 30m", "text": " check "}})));
+    done(change(json!({"add": {"when": "daily 09:00", "text": "report"}})));
+    let next = meta_of(&world, "one")["schedules"][0]["next"].as_i64().unwrap();
+    assert_eq!(next, world.clock.get() + 1800);
+    let mut all = planned(&world);
+    all.sort();
+    assert_eq!(
+        all,
+        [plan("one", "daily 09:00", "report"), plan("one", "every 30m", "check")]
+    );
+    let before = tree(&home(&world).join("chats"));
+    for (what, why) in [
+        (json!({"add": {"when": "every 0m", "text": "x"}}), "every 30m"),
+        (json!({"add": {"when": "every 5m", "text": "/clear"}}), "every 30m"),
+        (json!({"add": {"when": "every 5m"}}), "It is"),
+        (json!({"remove": {"when": "every 5m", "text": "check"}}), "no such"),
+        (json!({}), "It is"),
+        (json!([]), "It is"),
+    ] {
+        let said = change(what.clone());
+        assert!(said.error().contains(why), "{what}: {}", said.error());
+    }
+    assert!(
+        give(&world, &["chat", "schedule", "one"], &["no"])
+            .error()
+            .contains("not JSON")
+    );
+    assert!(
+        give(&world, &["chat", "schedule", "two"], &["{}"])
+            .error()
+            .contains("No chat")
+    );
+    assert!(
+        ask(&world, &["chat", "schedule", "one", "more"])
+            .error()
+            .contains("chat schedule")
+    );
+    assert_eq!(tree(&home(&world).join("chats")), before);
+    done(change(json!({"remove": {"when": "every 30m", "text": "check"}})));
+    assert_eq!(planned(&world), [plan("one", "daily 09:00", "report")]);
+    done(change(json!({"remove": {"when": "daily 09:00", "text": "report"}})));
+    assert_eq!(meta_of(&world, "one").get("schedules"), None);
+}
+
+#[test]
+fn a_schedule_is_not_set_in_a_chat_that_is_open() {
+    let world = World::new();
+    save_chat(&world, "busy", json!({}), &["x"], Some(&[user("a")]), 1);
+    save_chat(
+        &world,
+        "worker",
+        json!({"parent_chat": "busy"}),
+        &["x"],
+        Some(&[user("a")]),
+        1,
+    );
+    let add = json!({"add": {"when": "every 30m", "text": "check"}}).to_string();
+    let (other, _) = launch(&world, &[], None, &[], None);
+    session::claim(&other, "busy", false).unwrap();
+    let said = give(&world, &["chat", "schedule", "busy"], &[&add]);
+    assert_eq!(said.error(), "Error: The chat busy is open in another session\n");
+    let said = give(&world, &["chat", "schedule", "worker"], &[&add]);
+    assert!(said.error().contains("one of a worker"), "{}", said.error());
+    assert_eq!(planned(&world), []);
+}
+
+#[test]
+fn a_schedule_of_an_agent_has_a_chat_of_its_own() {
+    let world = World::new();
+    let work = home(&world).parent().unwrap().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let cwd = work.to_str().unwrap();
+    let form = json!({"cwd": cwd, "when": "daily 09:00", "text": "Write the report\nof today"});
+    let value = answered(&give(&world, &["agent", "schedule", "lead"], &[&form.to_string()]));
+    let made = value["schedules"].as_array().unwrap();
+    assert_eq!(made.len(), 1);
+    let id = made[0]["chat"].as_str().unwrap();
+    assert_eq!((&made[0]["agent"], &made[0]["cwd"]), (&json!("lead"), &json!(cwd)));
+    assert_eq!(made[0]["title"], "Write the report");
+    let meta = meta_of(&world, id);
+    assert_eq!((&meta["agent"], &meta["cwd"]), (&json!("lead"), &json!(cwd)));
+    assert_eq!(planned(&world), [plan(id, "daily 09:00", "Write the report\nof today")]);
+    // it can be opened
+    let (app, _) = launch(&world, &[], None, &[], None);
+    chat::load(&app, id, false).unwrap();
+    assert_eq!(waja_ext::agents::current(&app).unwrap().unwrap().id, "lead");
+    drop(app);
+
+    let chats = tree(&home(&world).join("chats"));
+    let bad = |name: &str, value: Value| {
+        let mut form = form.clone();
+        form[name] = value;
+        form.to_string()
+    };
+    for (agent, input, why) in [
+        ("nobody", form.to_string(), "Unknown agent"),
+        ("lead", bad("when", json!("now")), "every 30m"),
+        ("lead", bad("text", json!("")), "every 30m"),
+        ("lead", bad("cwd", json!("/not/there")), "is not there"),
+        ("lead", bad("cwd", json!("work")), "is not there"),
+        ("lead", bad("cwd", json!(1)), "It is"),
+    ] {
+        let said = give(&world, &["agent", "schedule", agent], &[&input]);
+        assert!(said.error().contains(why), "{input}: {}", said.error());
+    }
+    assert_eq!(
+        tree(&home(&world).join("chats")),
+        chats,
+        "nothing is left of what was refused"
+    );
 }

@@ -3639,3 +3639,120 @@ fn a_chat_that_the_keeper_holds_says_so_while_it_is_held() {
     session::claim(&other, &id, false).unwrap();
     assert_eq!(session::holder(&t.app, &id).unwrap(), Some(session::Holder::Terminal));
 }
+
+/// A chat of the keeper with these schedules, which came due this many seconds ago.
+fn scheduled(schedules: &[(&str, &str, i64)], replies: Vec<Reply>) -> T {
+    let t = wired(replies);
+    t.app.state::<Wire>().keeper.set(true);
+    let now = t.world.clock.get();
+    let entry = |&(when, text, ago): &(&str, &str, i64)| json!({"when": when, "text": text, "next": now - ago});
+    let list: Vec<Value> = schedules.iter().map(entry).collect();
+    chat::update(&t.app, waja_ext::schedule::KEY, Some(list.into())).unwrap();
+    t
+}
+
+fn left(t: &T) -> Vec<(String, i64)> {
+    let entries = waja_ext::schedule::of(&chat::meta(&t.app)).into_iter();
+    entries
+        .map(|entry| (entry.text, entry.next - t.world.clock.get()))
+        .collect()
+}
+
+#[test]
+fn a_scheduled_message_goes_out_when_the_keeper_says_so() {
+    let list = [("every 30m", "ตรวจงาน", 60), ("at 09:00", "ปลุก", 5)];
+    let t = scheduled(&list, vec![chat_text("a"), chat_text("b")]);
+    front(&t, async |wire| {
+        wire.until("the session begins", |sent| !sent.is_empty()).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(wire.sent().len(), 1, "nothing goes out by itself");
+        wire.say(&ToWaja::Due {});
+        wire.ends(1).await;
+        assert_eq!(left(&t), [("ตรวจงาน".to_string(), 1800), ("ปลุก".to_string(), -5)]);
+        wire.say(&ToWaja::Due {});
+        wire.ends(2).await;
+        assert_eq!(left(&t), [("ตรวจงาน".to_string(), 1800)], "one that comes once is gone");
+        wire.say(&ToWaja::Due {});
+        wire.until("the last answer", |sent| sent.contains(&FromWaja::Due { sent: false }))
+            .await;
+        let whole = past(&t, "").await;
+        assert_eq!(texts(&whole), ["ตรวจงาน", "a", "ปลุก", "b"]);
+    });
+    let sent = t.app.state::<Wire>().sent.borrow().clone();
+    let begun: Vec<_> = sent
+        .iter()
+        .filter_map(|message| match message {
+            FromWaja::Turn { why, at, text } => Some((*why, at.is_some(), text.clone().unwrap())),
+            _ => None,
+        })
+        .collect();
+    let of = |text: &str| (Why::Schedule, true, text.to_string());
+    assert_eq!(begun, [of("ตรวจงาน"), of("ปลุก")]);
+    let answers = sent.iter().filter(|message| matches!(message, FromWaja::Due { .. }));
+    let answers: Vec<_> = answers.cloned().collect();
+    let due = |sent| FromWaja::Due { sent };
+    assert_eq!(answers, [due(true), due(true), due(false)]);
+}
+
+#[test]
+fn a_message_that_is_too_late_is_a_note() {
+    let day = 24 * 60 * 60;
+    let list = [
+        ("at 09:00", "ปลุก", day),
+        ("daily 09:00", "ข่าว", day),
+        ("every 30m", "ตรวจงาน", 60),
+    ];
+    let t = scheduled(&list, vec![chat_text("a")]);
+    front(&t, async |wire| {
+        wire.say(&ToWaja::Due {});
+        wire.ends(1).await;
+        let told = notes(&wire.sent());
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(
+            told[0].starts_with("Scheduled message missed, ") && told[0].ends_with(": ปลุก"),
+            "{told:?}"
+        );
+        assert!(told[1].ends_with(": ข่าว"));
+        let texts: Vec<_> = left(&t).into_iter().map(|(text, _)| text).collect();
+        assert_eq!(texts, ["ข่าว", "ตรวจงาน"]);
+    });
+}
+
+#[test]
+fn a_scheduled_message_does_not_come_between_a_turn() {
+    let t = scheduled(
+        &[("every 5m", "ตรวจงาน", 60)],
+        vec![chat_tool_calls(&[("c1", "hold", "{}")]), chat_text("a"), chat_text("b")],
+    );
+    front(&t, async |wire| {
+        wire.message("งานของผู้ใช้");
+        wire.running("hold").await;
+        wire.say(&ToWaja::Due {});
+        wire.until("it is told", |sent| sent.contains(&FromWaja::Due { sent: false }))
+            .await;
+        assert_eq!(left(&t), [("ตรวจงาน".to_string(), -60)], "it is due still");
+        wire.go.cancel();
+        wire.ends(1).await;
+        wire.say(&ToWaja::Due {});
+        wire.ends(2).await;
+    });
+}
+
+/// The next one is not due at once when its answer took longer than the time between two, by the time the
+/// keeper hears of the end.
+#[test]
+fn the_next_round_is_counted_from_the_end_of_a_long_answer() {
+    let t = scheduled(
+        &[("every 5m", "ตรวจงาน", 0)],
+        vec![chat_tool_calls(&[("c1", "hold", "{}")]), chat_text("a")],
+    );
+    front(&t, async |wire| {
+        wire.say(&ToWaja::Due {});
+        wire.running("hold").await;
+        t.world.clock.set(t.world.clock.get() + 1200);
+        assert_eq!(left(&t), [("ตรวจงาน".to_string(), -900)]);
+        wire.go.cancel();
+        wire.ends(1).await;
+        assert_eq!(left(&t), [("ตรวจงาน".to_string(), 300)]);
+    });
+}

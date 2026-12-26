@@ -631,6 +631,7 @@
           "type": "object", "required": ["version", "chats"],
           "properties": { "version": { "type": "string" }, "chats": { "type": "array", "items": { "$ref": "#/$defs/held" } } } } } },
         { "required": ["chats"], "properties": { "chats": {
+          "description": "The answer to list. It also comes by itself when a chat that the app has not attached to has changed, as one that the keeper opened for a schedule.",
           "type": "object", "required": ["chats"],
           "properties": { "chats": { "type": "array", "items": { "$ref": "#/$defs/held" } } } } } },
         { "required": ["chat"], "properties": { "chat": {

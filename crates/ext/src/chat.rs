@@ -584,6 +584,17 @@ pub fn folders(app: &App) -> Vec<String> {
     names
 }
 
+/// What the user said last in a chat, but for commands; nothing when it cannot be read.
+pub fn last(app: &App, id: &str) -> String {
+    let inputs = folder(app, id).and_then(|path| history(&path)).unwrap_or_default();
+    last_of(&inputs)
+}
+
+fn last_of(inputs: &[String]) -> String {
+    let said = inputs.iter().rev().find(|text| !text.starts_with('/'));
+    said.cloned().unwrap_or_default()
+}
+
 /// Saved chats, latest first: by the full modification time of `scrollback.jsonl`, then by id.
 /// A chat whose files cannot be read or are not valid is left out.
 pub fn chats(app: &App) -> Vec<Listed> {
@@ -597,12 +608,7 @@ pub fn chats(app: &App) -> Vec<Listed> {
         let Ok(time) = fs::metadata(path.join("scrollback.jsonl")).and_then(|file| file.modified()) else {
             continue;
         };
-        let last = inputs
-            .iter()
-            .rev()
-            .find(|text| !text.starts_with('/'))
-            .cloned()
-            .unwrap_or_default();
+        let last = last_of(&inputs);
         found.push((
             time,
             Listed {

@@ -1357,3 +1357,210 @@ fn the_key_stays_in_the_pipes() {
         }
     }
 }
+
+// ---- rounds ----
+
+/// Seconds from now, as a schedule has them.
+fn seconds(more: i64) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    now.as_secs() as i64 + more
+}
+
+/// A saved chat that sends this at that time, given in seconds from now. Its folder is that of the user.
+fn sends(home: &Home, id: &str, when: &str, text: &str, more: i64) {
+    let folder = home.machine.home().join("chats").join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let cwd = home.machine.root().display().to_string();
+    let entry = json!({"when": when, "text": text, "next": seconds(more)});
+    let meta = json!({"id": id, "created": "2026-12-26 10:00:00", "cwd": cwd, "schedules": [entry]});
+    for (name, text) in [
+        ("meta.json", meta.to_string()),
+        ("inputs.json", "[]".into()),
+        ("scrollback.jsonl", String::new()),
+        ("messages.jsonl", String::new()),
+    ] {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
+}
+
+impl Home {
+    fn schedules(&self) -> Vec<waja_protocol::ScheduleItem> {
+        match self.query("schedules") {
+            Query::Schedules(items) => items,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The only one of a chat.
+    fn schedule(&self, chat: &str) -> waja_protocol::ScheduleItem {
+        let mut items = self.schedules().into_iter().filter(|item| item.chat == chat);
+        items.next().unwrap_or_else(|| panic!("{chat} has none"))
+    }
+
+    /// What a chat said, as `role: text`.
+    fn said(&self, chat: &str) -> Vec<String> {
+        let Query::Chat(chat) = self.query(&format!("chat {chat}")) else {
+            panic!("no chat")
+        };
+        let text = |item: &waja_protocol::Item| match item {
+            waja_protocol::Item::User { text } => format!("user: {text}"),
+            waja_protocol::Item::Assistant { text, .. } => format!("model: {text}"),
+            other => format!("{other:?}"),
+        };
+        chat.items.iter().map(text).collect()
+    }
+
+    /// Starts a keeper and hangs up.
+    fn with_keeper(self) -> Home {
+        let mut link = Link::with(&self, KEY, json!({"test": {"idle": SOON}}));
+        link.welcome();
+        link.leave();
+        self
+    }
+}
+
+#[test]
+fn a_schedule_goes_out_with_no_app() {
+    let home = Home::new(vec![at_once(chat_text("รายงาน").body)]);
+    sends(&home, "a1", "daily 09:00", "สรุปงาน", 2);
+    let home = home.with_keeper();
+    home.until("the chat is opened ahead of its time", |home| home.chats()[0].open);
+    assert_eq!(home.chats()[0].holder.as_deref(), Some("keeper"));
+    home.until("it has its answer", |home| home.said("a1").len() == 2);
+    assert_eq!(home.said("a1"), ["user: สรุปงาน", "model: รายงาน"]);
+    home.until("the chat is closed", |home| !home.chats()[0].open);
+    let item = home.schedule("a1");
+    assert!(item.next > seconds(0), "it waits for the next day");
+    assert!(item.last.is_some() && item.missed.is_none(), "{item:?}");
+    // it stays for the next day, until there is none
+    std::thread::sleep(Duration::from_millis(SOON * 2));
+    assert!(!home.is_gone());
+    let mut link = Link::start(&home);
+    assert_eq!(link.welcome(), []);
+    let meta = home.machine.home().join("chats/a1/meta.json");
+    let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&meta).unwrap()).unwrap();
+    value.as_object_mut().unwrap().shift_remove("schedules");
+    std::fs::write(meta, value.to_string()).unwrap();
+    link.say(&ToKeeper::Schedules {});
+    link.leave();
+    home.until("the keeper ends", Home::is_gone);
+}
+
+/// The one that the app opened last with every right may do its work. The other one, of which nobody has
+/// said anything, asks.
+#[test]
+fn a_scheduled_round_has_the_permissions_of_the_last_use() {
+    let made = |name: &str| runs(&format!("echo made > {name}"));
+    let home = Home::new(vec![made("first"), at_once(chat_text("ok").body), made("second")]);
+    let mut link = Link::with(&home, KEY, json!({"test": {"idle": SOON}}));
+    link.welcome();
+    let unasked = Permissions {
+        allow_all_commands: true,
+        ..everything()
+    };
+    sends(&home, "free", "every 30m", "go", 1000);
+    sends(&home, "new", "every 30m", "go", 1000);
+    link.say(&ToKeeper::Open(OpenChat {
+        number: 1,
+        chat: Some("free".into()),
+        agent: None,
+        cwd: home.machine.root().display().to_string(),
+        every: false,
+        permissions: unasked,
+    }));
+    link.hear(1, is_session);
+    link.say(&ToKeeper::Close { number: 1 });
+    assert_eq!(link.next(), Some(FromKeeper::Gone { number: 1, said: None }));
+    sends(&home, "free", "every 30m", "go", 0);
+    link.say(&ToKeeper::Schedules {});
+    link.leave();
+    let root = home.machine.root();
+    home.until("it does its work", |_| root.join("first").exists());
+    home.until("its chat is closed", |home| home.chats().iter().all(|chat| !chat.open));
+    sends(&home, "new", "every 30m", "go", 0);
+    let mut link = Link::start(&home);
+    link.welcome();
+    link.say(&ToKeeper::Schedules {});
+    link.leave();
+    home.until("it asks", |home| home.keeper("status").1.trim_end() == counts(1, 1));
+    assert!(!root.join("second").exists());
+}
+
+/// What the app does not know by itself: a chat works, and it did not open it.
+#[test]
+fn an_app_is_told_of_the_chats_that_the_keeper_opens() {
+    let (reply, go) = in_two("one ", "two");
+    let home = Home::new(vec![reply]);
+    sends(&home, "a1", "at 09:00", "go", 1);
+    let mut link = Link::start(&home);
+    link.welcome(); // which may have it already
+    let mut told = |so: &dyn Fn(&[Held]) -> bool| loop {
+        match link.next() {
+            Some(FromKeeper::Chats(chats)) if so(&chats) => return chats,
+            Some(FromKeeper::Chats(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    let chats = told(&|chats| chats.iter().any(|chat| chat.working && chat.at.is_some()));
+    assert_eq!((chats.len(), chats[0].chat.as_deref()), (1, Some("a1")));
+    go.send(()).unwrap();
+    told(&|chats| chats.iter().all(|chat| !chat.working));
+    assert_eq!(home.schedules(), [], "it comes once");
+}
+
+#[test]
+fn a_chat_that_cannot_be_opened_is_told_as_missed() {
+    let home = Home::new(vec![]);
+    sends(&home, "gone", "daily 09:00", "x", 0);
+    sends(&home, "once", "at 09:00", "x", 0);
+    sends(&home, "broken", "every 30m", "x", 0);
+    for id in ["gone", "once"] {
+        let file = home.machine.home().join(format!("chats/{id}/meta.json"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        let there = home.machine.root().display().to_string();
+        std::fs::write(&file, text.replace(&there, "/not/there")).unwrap();
+    }
+    std::fs::write(home.machine.home().join("chats/broken/messages.jsonl"), "no json\n").unwrap();
+    let before = home.schedule("once").next;
+    let home = home.with_keeper();
+    home.until("all are missed", |home| {
+        home.schedules().iter().all(|item| item.missed.is_some())
+    });
+    for (id, why) in [("gone", "/not/there"), ("once", "/not/there"), ("broken", "Invalid")] {
+        let item = home.schedule(id);
+        let missed = item.missed.unwrap();
+        assert!(missed.why.contains(why), "{id}: {}", missed.why);
+        if id == "once" {
+            assert_eq!((item.next, missed.at), (before, before), "it stays for the user to see");
+        } else {
+            assert!(item.next > seconds(60), "{id} waits for its next time");
+        }
+    }
+    home.until("no chat is open", |home| home.chats().iter().all(|chat| !chat.open));
+}
+
+#[test]
+fn a_chat_that_a_terminal_has_is_left_alone() {
+    let home = Home::new(vec![]);
+    sends(&home, "a1", "daily 09:00", "x", 1);
+    let locks = home.machine.home().join("locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    let lock = waja_util::FileLock::try_exclusive(&locks.join("a1.lock"))
+        .unwrap()
+        .unwrap();
+    let mut link = Link::start(&home);
+    link.welcome();
+    std::thread::sleep(Duration::from_millis(2500));
+    link.say(&ToKeeper::Schedules {});
+    link.say(&ToKeeper::List {});
+    assert_eq!(link.next(), Some(FromKeeper::Chats(vec![])));
+    assert_eq!(home.schedule("a1").missed, None, "the terminal may still send it");
+    drop(lock);
+    link.say(&ToKeeper::Schedules {});
+    home.until("it is missed", |home| home.schedule("a1").missed.is_some());
+    let item = home.schedule("a1");
+    assert_eq!(item.missed.unwrap().why, "terminal");
+    assert!(item.next > seconds(60) && home.said("a1").is_empty());
+}

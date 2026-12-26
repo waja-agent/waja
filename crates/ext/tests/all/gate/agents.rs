@@ -444,6 +444,9 @@ fn a_terminal_session_is_not_asked_whatever_the_agent_says() {
 
 /// What changes Waja: by its name, by its path, and behind what the gate looks through for others too.
 const CHANGES: &[&str] = &[
+    "waja chat schedule a1",
+    "waja agent schedule lead",
+    "echo '{}' | waja agent schedule lead",
     "waja agent save",
     "/usr/local/bin/waja agent save",
     "./target/debug/waja agent save",
@@ -503,6 +506,7 @@ const CHANGES: &[&str] = &[
 /// What names Waja and changes nothing of it.
 const READS: &[&str] = &[
     "waja query agents",
+    "waja query schedules",
     "waja query chats | head -5",
     "/usr/local/bin/waja query agents",
     "waja keeper status",

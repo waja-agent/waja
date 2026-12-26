@@ -17,7 +17,7 @@ use waja_core::config::Settings;
 use waja_core::hooks::{Plugin, Setup};
 use waja_core::kernel::{self, Outcome, Turn};
 use waja_core::{App, Sink, Source, ui};
-use waja_ext::{agent, agents, chat, gate, input, progress, session, tools};
+use waja_ext::{agent, agents, chat, gate, input, progress, schedule, session, tools};
 use waja_util::{Error, Result};
 
 use crate::front;
@@ -49,6 +49,12 @@ impl Drop for Open {
     }
 }
 
+/// Whether the keeper has started the program with these arguments.
+fn is_kept(argv: &[String]) -> bool {
+    let mut words = argv.iter().skip_while(|word| *word != "pipe").skip(1);
+    words.next().is_some_and(|word| word == "2") && words.any(|word| word == "keeper")
+}
+
 fn setup(setup: &mut Setup) -> Result<()> {
     commands::register(
         setup,
@@ -63,6 +69,13 @@ fn setup(setup: &mut Setup) -> Result<()> {
             )],
         },
     );
+    // `resume <id>` starts the session ahead of the command behind it
+    setup.before(&kernel::START, front::FIRST, |app, _| {
+        if is_kept(&app.argv()) {
+            schedule::kept_from_outside(app);
+        }
+        Ok(())
+    });
     // nothing is shown or read the usual way while a pipe is open
     setup.before(&progress::BEGIN, 0, |app, call| {
         if is_open(app) {

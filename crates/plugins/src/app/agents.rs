@@ -11,7 +11,9 @@ use waja_ext::{chat, schedule, session, skills};
 use waja_protocol::{AgentDetail, AgentItem, AgentSave, Query, SkillItem, encode_query};
 use waja_util::{Error, Result};
 
-const USAGE: &str = "It is agent save [<id>], agent delete | reset | hide | show <id>, agent keep | forget <id> <key>, or agent remember <id>";
+use super::schedules;
+
+const USAGE: &str = "It is agent save [<id>], agent delete | reset | hide | show <id>, agent keep | forget <id> <key>, agent remember <id>, or agent schedule <id>";
 
 /// The line of the input that a command reads. A terminal would show what is typed there, and the
 /// input of a session is not one command's.
@@ -106,6 +108,10 @@ pub(super) fn command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>>
         match words.as_slice() {
             ["save"] => return save(app, None).await,
             ["save", id] => return save(app, Some(id)).await,
+            ["schedule", id] => {
+                let made = schedules::make(app, id, &given(app).await?)?;
+                return ui::write(app, &encode_query(&Query::Schedules(made)));
+            }
             ["delete", id] => delete(app, id)?,
             ["reset", id] => files::reset(app, id)?,
             ["hide", id] => files::set_hidden(app, id, true)?,
@@ -118,6 +124,11 @@ pub(super) fn command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>>
         }
         ui::write(app, &encode_query(&Query::Ok {}))
     })
+}
+
+/// The JSON that a command reads.
+pub(super) async fn given(app: &App) -> Result<Value> {
+    json_line(&line(app).await?)
 }
 
 fn json_line(line: &str) -> Result<Value> {

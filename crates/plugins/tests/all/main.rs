@@ -10,5 +10,7 @@ mod app;
 mod front;
 mod gemini;
 mod keeper;
+mod keeper_clock;
+mod keeper_kept;
 mod keeper_log;
 mod pipe;
