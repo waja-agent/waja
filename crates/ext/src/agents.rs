@@ -395,13 +395,13 @@ impl Bound {
     }
 
     /// Whether the model may be given this tool. One that only reads gets what is known to read, and
-    /// nothing that merely has the name of it. The tools that ask the user and hand work to others come
+    /// nothing that merely has the name of it. The tools that ask the user or a room and hand work to others come
     /// from outside this crate, so they are known by their names alone.
     fn offers(&self, tool: &Tool) -> bool {
         let name = tool.name.as_str();
         !self.reads_only()
             || tools::plan_reader(tool)
-            || matches!(name, "ask_user" | "delegate" | "delegate_many")
+            || matches!(name, "ask_user" | "delegate" | "delegate_many" | "room")
             || (matches!(
                 name,
                 "read_output" | "todo" | "skill" | "reference" | "websearch" | "memory" | "mcp"

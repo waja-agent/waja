@@ -22,11 +22,15 @@ use waja_ext::gate::{self, Approve};
 use waja_ext::tools::{self, Tool, ToolResult};
 use waja_ext::{agent, agents, chat, commands as life, input, llm, session, terminal};
 use waja_plugins::front::{self, Channel, Open};
-use waja_protocol::{Allow, Ask, FromWaja, Hint, Reason, Step, StepState, ToWaja, Why, decode_from, encode_to};
+use waja_protocol::{
+    Allow, Ask, FromWaja, Hint, PermissionMode, Reason, Step, StepState, ToWaja, Why, decode_from, encode_to,
+};
 use waja_util::{Cancel, Error, Result};
 
 use crate::schema;
 use crate::support::{T, URL, again, beside, lock_free, run_paused, start_with};
+
+mod rooms;
 
 const TABLE: Table = Table {
     modules: waja_ext::MODULES,

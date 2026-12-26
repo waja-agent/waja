@@ -103,6 +103,9 @@ fn command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             "resume" if saved(app).is_none() => return Err(Error::Runtime("No pending goal".into())),
             _ => {}
         }
+        if chat::in_room(&chat::meta(app)).is_some() {
+            return Err(Error::Runtime("There is no goal in a room".into()));
+        }
         if kernel::busy(app) {
             return Err(Error::Runtime(
                 "Finish or pause the current turn before starting a goal".into(),

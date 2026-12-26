@@ -457,6 +457,12 @@ pub(crate) fn task(app: &App) -> String {
     app.state::<State>().task.borrow().clone()
 }
 
+/// What the user asked for, when the message of the turn that has begun is not in their words. It counts until
+/// the next message. With an empty one every call that would be judged by it is asked for.
+pub fn asked_for(app: &App, request: &str) {
+    app.state::<State>().task.replace(request.to_string());
+}
+
 /// Child sessions inherit the policy, never a grant for this turn.
 pub fn policy(app: &App) -> Option<Approve> {
     app.state::<State>().approve.get()
@@ -537,6 +543,9 @@ async fn check(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) -
             refuse(call);
         }
         return Ok(());
+    }
+    if tool == "room" && crate::chat::meta(app).contains_key(crate::chat::ROOM) {
+        return Ok(()); // it touches nothing but the board, and who is asked has a gate of its own
     }
     // This tool only collects a reply. Any later tool call still goes through the gate.
     if tool == "ask_user" {

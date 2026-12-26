@@ -18,11 +18,12 @@ use waja_core::hooks::Setup;
 use waja_core::kernel::{self, Outcome, Turn};
 use waja_ext::schedule::{self, Entry};
 use waja_ext::{agent, agents, chat, gate, llm, tools};
-use waja_protocol::{Compose, FromWaja, Hint, Mode, Step, StepState, Why};
+use waja_protocol::{Compose, FromWaja, Hint, Item, Mode, Step, StepState, Why};
 use waja_util::text::shorten;
 use waja_util::{Error, Result};
 
 use crate::front::{FIRST, LAST, PLUGIN, or_bad, serving, tell};
+use crate::rooms::{self, told::Told as Heard};
 
 #[derive(Default)]
 struct State {
@@ -59,6 +60,20 @@ struct Told {
     joining: usize,
     /// Requests already waiting behind this turn cannot interrupt it.
     queued_at_start: usize,
+    /// What the room called it for, until that is in the conversation.
+    room: Option<Called>,
+}
+
+/// What a turn in a room is begun with beside its message.
+#[derive(Clone)]
+pub(crate) struct Called {
+    /// The words of the user that it all began with.
+    request: String,
+    /// The last line of the board that the agent then knows.
+    read: u64,
+    /// Who said it, and what: as the chat is read back.
+    from: Option<String>,
+    text: String,
 }
 
 /// A message on its way to the model. It is known again by its text, as a hook may have the content
@@ -133,6 +148,7 @@ pub(crate) struct Start {
     pub(crate) message: Option<Message>,
     /// The message of the schedule that it answers.
     pub(crate) entry: Option<Entry>,
+    pub(crate) room: Option<Called>,
 }
 
 tokio::task_local! {
@@ -213,9 +229,14 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
     setup.before(&kernel::MESSAGE, -1, |app, _| {
         if let Some(told) = app.state::<State>().told.borrow_mut().as_mut()
             && std::mem::take(&mut told.entering)
-            && told.access
         {
-            told.access = gate::set_turn_access(app, true);
+            // what another agent said is not what the user asked for
+            if let Some(called) = &told.room {
+                gate::asked_for(app, &called.request);
+            }
+            if told.access {
+                told.access = gate::set_turn_access(app, true);
+            }
         }
         Ok(())
     });
@@ -279,6 +300,9 @@ pub(crate) fn setup(setup: &mut Setup) -> Result<()> {
         Ok(())
     });
     setup.after(&agent::KEEP, LAST, |app, call| {
+        if call.error.is_none() && call.args.get("role").and_then(Value::as_str) == Some("user") {
+            known(app)?;
+        }
         if serving(app)
             && call.error.is_none()
             && let Some(text) = progress(&call.args)
@@ -562,8 +586,58 @@ pub(crate) async fn start(app: &App, why: Why, message: Option<Message>) -> Resu
         why,
         message,
         entry: None,
+        room: None,
     };
     START.scope(start, turn).await.map(|_| ())
+}
+
+/// Starts the turn that the room calls the agent for, and does not wait for its end. No text of it is a
+/// command, whatever it begins with.
+pub(crate) async fn called(app: &App, told: Heard, request: String) -> Result<()> {
+    let (from, said) = match rooms::told::heard(&told.content()) {
+        Some(Item::Heard { from, text }) => (from, text),
+        _ => (None, told.text.clone()),
+    };
+    chat::record(app, "in", &told.text)?;
+    let text = told.text;
+    let message = Message {
+        options: Compose {
+            questions: true,
+            ..Compose::default()
+        },
+        text: text.clone(),
+        beside: told.beside,
+        ids: Vec::new(),
+    };
+    let start = Start {
+        why: Why::Room,
+        message: Some(message),
+        entry: None,
+        room: Some(Called {
+            request,
+            read: told.read,
+            from,
+            text: said,
+        }),
+    };
+    START.scope(start, kernel::answer(app, &text, true)).await.map(|_| ())
+}
+
+/// The message of a room is in the conversation: the agent knows the board up to there.
+fn known(app: &App) -> Result<()> {
+    let state = app.state::<State>();
+    let read = {
+        let mut told = state.told.borrow_mut();
+        told.as_mut()
+            .and_then(|told| told.room.take())
+            .map(|called| called.read)
+    };
+    let mut room = chat::meta(app).remove(chat::ROOM);
+    if let (Some(read), Some(room)) = (read, room.as_mut()) {
+        room["read"] = read.into();
+        chat::update(app, chat::ROOM, Some(room.take()))?;
+    }
+    Ok(())
 }
 
 /// Starts the turn of a scheduled message and does not wait for its end.
@@ -575,6 +649,7 @@ pub(crate) async fn scheduled(app: &App, entry: Entry) -> Result<()> {
         why: Why::Schedule,
         message: Some(message),
         entry: Some(entry),
+        room: None,
     };
     START.scope(start, turn).await.map(|_| ())
 }
@@ -663,7 +738,7 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
                 // no turn was told of, so the front end would wait for these messages for ever
                 Err(error) if state.began.get() == before && !matches!(error, Error::Exit(_)) => {
                     next_request(app);
-                    tell(app, || begins(app, Why::Queue, None));
+                    tell(app, || begins(app, Why::Queue, None, None));
                     tell(app, || FromWaja::Error {
                         text: error.to_string(),
                     });
@@ -675,12 +750,12 @@ pub(crate) async fn follow(app: &App) -> Result<()> {
 }
 
 /// A turn at the place where the conversation stands now, which no message of it has entered yet.
-fn begins(app: &App, why: Why, text: Option<String>) -> FromWaja {
+fn begins(app: &App, why: Why, text: Option<String>, from: Option<String>) -> FromWaja {
     FromWaja::Turn {
         why,
         at: Some(agent::messages(app).borrow().len() as u64),
         text,
-        from: None,
+        from,
     }
 }
 
@@ -694,10 +769,13 @@ fn began(app: &App) {
         why: Why::Background,
         message: None,
         entry: None,
+        room: None,
     });
     let text = start.entry.as_ref().map(|entry| entry.text.clone());
+    let text = text.or_else(|| start.room.as_ref().map(|called| called.text.clone()));
+    let from = start.room.as_ref().and_then(|called| called.from.clone());
     *app.state::<State>().told.borrow_mut() = Some(Told {
-        interactive: matches!(start.why, Why::Message | Why::Queue | Why::Continue),
+        interactive: matches!(start.why, Why::Message | Why::Queue | Why::Continue | Why::Room),
         entering: true,
         access: false,
         manual_compaction: start.why == Why::Compact,
@@ -711,9 +789,10 @@ fn began(app: &App) {
         entry: start.entry,
         joining: 0,
         queued_at_start: state.queue.borrow().len(),
+        room: start.room,
     });
     next_request(app);
-    tell(app, || begins(app, start.why, text));
+    tell(app, || begins(app, start.why, text, from));
     let app = app.rc();
     tokio::task::spawn_local(async move {
         turn.wait().await;

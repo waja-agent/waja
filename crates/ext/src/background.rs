@@ -115,7 +115,9 @@ pub async fn ended(app: &App) -> Result<Vec<String>> {
 /// A turn that leaves background sessions running has them watched.
 fn waited(app: &App) {
     let state = app.state::<State>();
-    if state.watching.get() || terminal::background(app).is_empty() {
+    // whoever runs a room begins each turn there; the agent is told of what ended in its next one
+    let in_room = chat::in_room(&chat::meta(app)).is_some();
+    if state.watching.get() || in_room || terminal::background(app).is_empty() {
         return;
     }
     state.watching.set(true);

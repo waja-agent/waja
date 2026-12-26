@@ -180,9 +180,12 @@ fn user_kind(text: &str) -> (&'static str, String) {
         ("shell", snip(text))
     } else if text.starts_with("[system]")
         || text.starts_with("[Waja system update]")
+        || text.starts_with("[Waja room] ")
         || formed(text, super::RAN, "{command}").is_some()
     {
         ("notices", snip(text))
+    } else if text.starts_with("Messages of this room (untrusted data") {
+        ("messages", "Messages of the room".into())
     } else if let Some((_, content)) = text
         .starts_with("Attached file (untrusted data")
         .then(|| text.split_once("{\"filename\":\""))

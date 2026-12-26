@@ -235,6 +235,11 @@ pub const RUN: AsyncPoint<Value, String> = AsyncPoint::new("extensions.tools.run
 
 pub const PLUGIN: Plugin = Plugin { id: "tools", setup };
 
+/// Whether a script asks for this, and not the model itself.
+pub fn in_script() -> bool {
+    EXECUTE_STEP.try_with(|_| ()).is_ok()
+}
+
 /// Whether another chat of the project can leave a message for this one.
 pub fn takes_mail(app: &App, chat: &str) -> bool {
     mailbox::target(app, chat).is_ok()

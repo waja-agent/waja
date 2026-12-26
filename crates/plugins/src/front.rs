@@ -6,7 +6,7 @@
 //! goes out through the channel. Every hook here does nothing when no front end is served. The
 //! turns, and what is told of them, are in `turns`; what the user is asked for is in `questions`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use futures_util::future::LocalBoxFuture;
@@ -21,6 +21,7 @@ use waja_protocol::{Compose, FromWaja, Hint, ToWaja, VERSION, Why, decode_to, en
 use waja_util::{Error, Result};
 
 use crate::questions;
+use crate::rooms;
 use crate::turns::{self, Message, START, Start};
 
 pub const PLUGIN: Plugin = Plugin {
@@ -62,12 +63,15 @@ pub struct Open {
 struct State {
     /// The way to the front end that is served.
     channel: RefCell<Option<Rc<dyn Channel>>>,
+    /// Whether that is the keeper.
+    keeper: Cell<bool>,
 }
 
 fn setup(setup: &mut Setup) -> Result<()> {
     crate::swarm::setup(setup);
     turns::setup(setup)?;
     questions::setup(setup);
+    rooms::tool::setup(setup);
     // the input is the channel's, and there is no screen
     setup.before(&ui::READ, 0, |app, call| {
         if serving(app) {
@@ -109,6 +113,11 @@ fn stay<A, R>(app: &App, _: &mut Call<'_, A, R>) -> Result<()> {
 /// Whether a front end is served on this app.
 pub fn serving(app: &App) -> bool {
     app.state::<State>().channel.borrow().is_some()
+}
+
+/// Whether the front end that is served is the keeper, which also runs the rooms.
+pub(crate) fn kept(app: &App) -> bool {
+    serving(app) && app.state::<State>().keeper.get()
 }
 
 /// Sends the message that `message` makes, while a front end is served.
@@ -192,6 +201,7 @@ pub async fn serve(app: &App, channel: Rc<dyn Channel>, open: Open) -> Result<()
         gate::set(app, open.approve);
     }
     app.set_stdout(Rc::new(chat::Recorder::new(app, Rc::new(Nowhere), "out")));
+    app.state::<State>().keeper.set(open.keeper);
     if open.keeper {
         schedule::kept_from_outside(app);
     }
@@ -255,6 +265,9 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             }
             if text.trim().is_empty() {
                 return Err(Error::Runtime("The message is empty".into()));
+            }
+            if compose.is_goal(&text) && chat::in_room(&chat::meta(app)).is_some() {
+                return Err(Error::Runtime("There is no goal in a room".into()));
             }
             if (text.starts_with("@ทีม ") || text.starts_with("@team ")) && (kernel::busy(app) || turns::waiting(app))
             {
@@ -328,7 +341,18 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
             });
             Ok(())
         }
-        ToWaja::Room(_) | ToWaja::RoomResult { .. } => Err(Error::Runtime("This chat is in no room".into())),
+        ToWaja::Room(turn) => {
+            idle(app)?;
+            if turns::waiting(app) {
+                return Err(Error::Runtime(BUSY.into()));
+            }
+            let told = rooms::told::told(app, &turn)?;
+            turns::called(app, told, turn.request).await
+        }
+        ToWaja::RoomResult { id, ok, text } => {
+            rooms::tool::reply(app, id, ok, text);
+            Ok(())
+        }
         // at once, also while another command is answered
         ToWaja::Command { id, line } if name(app, &line) == "stop" => reply(app, id, line).await,
         ToWaja::Command { id, line } => {
@@ -341,6 +365,9 @@ async fn take(app: &App, line: &str, queue: &UnboundedSender<Line>) -> Result<()
 /// Sends the message of the chat's schedule that is due, when no turn runs or is about to. Those that are
 /// too late are passed over and told.
 async fn due(app: &App) -> Result<bool> {
+    if chat::in_room(&chat::meta(app)).is_some() {
+        return Err(Error::Runtime("There is no schedule in a room".into()));
+    }
     if idle(app).is_err() || turns::waiting(app) {
         return Ok(false); // it stays due
     }
@@ -409,6 +436,7 @@ async fn reply(app: &App, id: u64, line: String) -> Result<()> {
             why: Why::Continue,
             message: None,
             entry: None,
+            room: None,
         };
         START.scope(start, session::receive(app, request)).await
     };

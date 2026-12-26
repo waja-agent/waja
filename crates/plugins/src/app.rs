@@ -417,7 +417,10 @@ fn items(app: &App, file: &Path, all: &[Settings], times: Option<&Value>, until:
         at += 1;
         match role(message) {
             "user" => {
-                if let Some(text) = typed(message.get("content").unwrap_or(&Value::Null)) {
+                let content = message.get("content").unwrap_or(&Value::Null);
+                if let Some(heard) = crate::rooms::told::heard(content) {
+                    found.push(heard);
+                } else if let Some(text) = typed(content) {
                     found.push(Item::User { text });
                     teams.message(at - 1, message, &mut found);
                 }
