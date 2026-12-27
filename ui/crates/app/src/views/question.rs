@@ -4,7 +4,7 @@ use rune::{El, col, row};
 
 use super::parts::{self, small};
 use crate::card::Question;
-use crate::look::Ground;
+use crate::look::{self, Ground};
 use crate::words;
 
 pub fn head(question: &Question) -> &'static str {
@@ -13,6 +13,13 @@ pub fn head(question: &Question) -> &'static str {
     } else {
         words::MAY_IT
     }
+}
+
+/// Why it is asked, a line for each reason. A rule is in the words of a file, and shown as honestly as a command.
+pub fn reasons(on: &Ground, question: &Question) -> Vec<El> {
+    let (ask, why) = (question.ask, question.why(on.lang));
+    let line = |(n, says): (usize, String)| parts::told(on, format!("why-{ask}-{n}"), &says, false);
+    why.into_iter().enumerate().map(line).collect()
 }
 
 /// All that a person decides by: what would run or be typed, whole, where, and why it is asked.
@@ -47,7 +54,7 @@ pub fn says(on: &Ground, question: &Question) -> El {
         .child(fact(lang.text(words::FOLDER), folder))
         .child(fact(
             lang.text(words::WHY),
-            small(lang.text(question.reason), on.ink).wrap(),
+            col().children(reasons(on, question).into_iter().map(|says| says.font(look::SMALL))),
         ));
     for (n, note) in question.notes.iter().enumerate() {
         let note = fact(lang.text(words::ALSO), small(lang.text(note), on.ink));

@@ -201,6 +201,7 @@ impl Screen {
             tx.announce(wrong, LiveRegion::Assertive);
         }
         self.asks_for_plans(tx);
+        self.asks_for_rules(tx);
     }
 
     /// The window is not seen any more.

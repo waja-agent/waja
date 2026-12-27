@@ -218,7 +218,7 @@ pub(super) fn permission(
     let card = card(on)
         .role("region")
         .label(format!("{}: {}", lang.text(words::NEEDS_YOU), lang.text(head)))
-        .description(given.unwrap_or_else(|| lang.text(question.reason).into()))
+        .description(given.unwrap_or_else(|| parts::honest(&question.why(lang).join(". "))))
         .child(details(on, question, (high * PART).min(DETAILS)))
         .child(footer);
     on.raised(card)
@@ -357,7 +357,7 @@ fn details(on: &Ground, question: &Question, high: f32) -> El {
     let mut list = col()
         .w_full()
         .gap(6.0)
-        .child(says(lang.text(question.reason)))
+        .children(super::question::reasons(on, question))
         .children(question.notes.iter().map(|note| says(lang.text(note))));
     for (n, (name, runs)) in question.texts.iter().enumerate() {
         let name = name

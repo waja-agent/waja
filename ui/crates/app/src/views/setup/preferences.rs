@@ -2,6 +2,7 @@
 mod devices;
 pub(in crate::views) mod plans;
 mod qr;
+mod rules;
 use super::{Draw, NOTHING, Screen};
 use crate::views::agents::Go;
 use crate::views::parts::{self, Kind, icons, lines, small, strong};
@@ -139,7 +140,7 @@ impl Section {
                 icon: &icons::SHIELD,
                 title: ["Permissions", "สิทธิ์การทำงาน"],
                 subtitle: ["Choose when Waja asks for approval.", "เลือกว่าจะให้ Waja ขออนุญาตเมื่อใด"],
-                keywords: "auto manual full access commands ask คำสั่ง อนุญาต ถาม",
+                keywords: "auto manual full access commands ask rules allow deny settings.json claude คำสั่ง อนุญาต ถาม กฎ ห้าม",
             },
             Pairing => Info {
                 id: "pairing",
@@ -222,6 +223,9 @@ impl Section {
         if self == Providers {
             s.act(Action::ReadQuota, tx);
         }
+        if self == Permissions {
+            s.act(Action::ReadRules, tx);
+        }
     }
 }
 
@@ -239,6 +243,11 @@ impl Navigation {
     /// For a picture of the window.
     pub(in crate::views) fn providers(&mut self) {
         self.current = Providers;
+    }
+
+    /// For a picture of the window.
+    pub(in crate::views) fn permissions(&mut self) {
+        self.current = Permissions;
     }
 
     /// For a picture of the window.
@@ -1055,7 +1064,11 @@ impl Draw<'_> {
             General => self.general(width),
             Appearance => self.appearance(),
             Shortcuts => self.shortcuts(),
-            Permissions => self.group("", vec![self.asks()]),
+            Permissions => col()
+                .w_full()
+                .gap(28.)
+                .child(self.group("", vec![self.asks()]))
+                .child(self.rules()),
             Worktrees => {
                 let (choices, hint) = crate::views::studio::worktrees(s, on);
                 self.group("Git", vec![col().w_full().py(18.).gap(12.).child(choices).child(hint)])

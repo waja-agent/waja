@@ -270,11 +270,11 @@ Rules:
 **Files:** `ui/crates/app/src/{port,event,shell,card,words,language}.rs`, `ui/crates/app/src/shell/rules.rs` (new), `ui/crates/app/src/views/setup/preferences/rules.rs` (new), `ui/crates/app/src/views/permissions.rs`, `ui/apps/desktop/src/process.rs`, scenes, `ui/shots/`
 
 - Settings → **สิทธิ์การทำงาน**: the group **กฎจากไฟล์**, one block for each file with its path, its rules with the effect in words (ห้าม, ถามก่อน, อนุญาต), those that are skipped with the reason, a broken file in the colour of what goes wrong, and **อ่านใหม่**. Nothing there can be changed. With no file: "ยังไม่มีกฎ" and the path where to write one.
-- The card of a question: "ตามกฎ {rule} ใน {file}" when `rule` is among the arguments, and then no button for the whole turn.
+- The card of a question: "ตามกฎ {rule} ใน {file}" when `rule` is among the arguments, and then no button for the whole turn. An argument `rule` that the agent has given itself is told as `given rule`, so that no card names a rule that is none.
 - The words on Full access say that rules still hold.
 
-- [ ] Tests: the page asks once and again on **อ่านใหม่**; each kind and state; a card with and without `rule`; English and Thai.
-- [ ] Scenes `window-settings-rules`, `-none`, `-broken` and `window-ask-rule`, dark, light and 360. Look at them, send them to the user, both gates, commit "Show the permission rules and where they come from"
+- [x] Tests: the page asks once and again on **อ่านใหม่**; each kind and state; a card with and without `rule`; English and Thai.
+- [x] Scenes `window-settings-rules`, `-none`, `-broken` and `window-ask-rule`, dark, light and 360. Look at them, send them to the user, both gates, commit "Show the permission rules and where they come from"
 
 ### Task 10: The guide and the last look
 

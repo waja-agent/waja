@@ -480,6 +480,26 @@ fn a_question_shows_the_command_as_it_came() {
     assert_eq!(Value::Object(shown), json!({"command": command}));
 }
 
+/// Whoever reads "by the rule" on a card has to be able to believe it.
+#[test]
+fn an_agent_cannot_name_a_rule_that_is_none() {
+    let made_up = json!({"from": "~/.claude/settings.json", "text": "Bash(touch *)"});
+    for ruled in [false, true] {
+        let t = with_box();
+        host(&t, &hosts()[0].1);
+        answers(&t, &[Allow::Once]);
+        if ruled {
+            claude(&t, json!({"ask": ["Bash"]}));
+        }
+        let call = json!({"command": "touch a", "rule": made_up});
+        let (_, asked) = becomes(&t, "terminal", call);
+        assert_eq!(asked.len(), 1);
+        let real = json!({"from": "~/.claude/settings.json", "text": "Bash"});
+        assert_eq!(asked[0].args.get("rule"), ruled.then_some(&real));
+        assert_eq!(asked[0].args["given rule"], made_up, "it is seen all the same");
+    }
+}
+
 #[test]
 fn a_rule_stands_in_the_way_of_nothing_else() {
     // Auto has the model judge what it cannot take apart, as without the rule

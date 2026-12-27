@@ -240,6 +240,8 @@ pub enum Action {
     },
     /// Asks each plan of the user for what is left of it.
     ReadQuota,
+    /// Asks for the permission rules that hold in the folder for new chats.
+    ReadRules,
     /// Signs in to a provider that takes no key. The user does that in the browser.
     SignIn {
         provider: String,

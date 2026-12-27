@@ -1463,6 +1463,7 @@ fn when_waja_asks_counts_for_the_next_chats() {
     w.did();
     w.button("สิทธิ์การทำงาน");
     assert!(w.says_it(words::ASKS_FROM_NOW));
+    assert_eq!(brief(&w.did()), ["query permissions"]);
     w.button("Auto");
     w.button("Manual");
     let effects = w.did();

@@ -1815,6 +1815,104 @@ impl Language {
             (false, false) => "รีเซ็ตแล้ว กดอ่านใหม่".into(),
         }
     }
+    /// That a permission rule of the user has something asked. `from` is its file.
+    pub fn by_rule(self, rule: &str, from: &str) -> String {
+        match (from, self.english()) {
+            ("Waja", true) => "This may change the files with permission rules, so it is asked about each time".into(),
+            ("Waja", false) => "คำสั่งนี้อาจแก้ไฟล์ที่เก็บกฎสิทธิ์ จึงต้องถามทุกครั้ง".into(),
+            ("the settings of the app", false) => format!("ตามกฎ {rule} ในการตั้งค่าของแอป"),
+            (_, true) => format!("By the rule {rule} in {from}"),
+            (_, false) => format!("ตามกฎ {rule} ใน {from}"),
+        }
+    }
+    /// That everything is asked about because the rules in a file cannot be read.
+    pub fn by_broken_rules(self, why: &str, from: &str) -> String {
+        let why = self.rule_fault(why);
+        if self.english() {
+            format!("The rules in {from} cannot be read ({why}), so every step is asked about")
+        } else {
+            format!("อ่านกฎใน {from} ไม่ได้ ({why}) จึงต้องถามทุกครั้ง")
+        }
+    }
+    /// The same in the settings, below the name of the file.
+    pub fn broken_rules(self, why: &str) -> String {
+        let why = self.rule_fault(why);
+        if self.english() {
+            format!("This file cannot be read ({why}). Waja asks before every step until that is mended.")
+        } else {
+            format!("อ่านไฟล์นี้ไม่ได้ ({why}) Waja จึงถามก่อนทุกขั้นตอนจนกว่าจะแก้")
+        }
+    }
+    /// How many rules of a file are not shown.
+    pub fn more_rules(self, count: usize) -> String {
+        if self.english() {
+            format!("and {count} more in the file")
+        } else {
+            format!("และอีก {count} ข้อในไฟล์")
+        }
+    }
+    /// In which folder the rules hold.
+    pub fn rules_in(self, folder: &str) -> String {
+        if self.english() {
+            format!("Rules that hold in {folder}. A chat in another folder also has the rules of its own project.")
+        } else {
+            format!("กฎที่ใช้ใน {folder} แชทในโฟลเดอร์อื่นใช้กฎของโปรเจกต์นั้นด้วย")
+        }
+    }
+    /// What is wrong with a permission rule or with the file that it stands in. `waja` tells that in English.
+    pub fn rule_fault(self, why: &str) -> String {
+        if self.english() {
+            return why.to_owned();
+        }
+        let known = match why {
+            "a bracket does not end" => "วงเล็บไม่ปิด",
+            "it does not begin with the name of a tool" => "ไม่ได้ขึ้นต้นด้วยชื่อเครื่องมือ",
+            "nothing stands in its brackets" => "ในวงเล็บไม่มีอะไร",
+            "a pattern for tools cannot allow" => "ใช้ * แทนชื่อเครื่องมือในกฎที่อนุญาตไม่ได้",
+            "a pattern for tools cannot allow without the name of one app" => "กฎที่อนุญาตเครื่องมือของแอปด้วย * ต้องระบุชื่อแอป",
+            "Waja takes no exceptions with !" => "Waja ไม่รับข้อยกเว้นที่ขึ้นต้นด้วย !",
+            "a rule for the tools of an app takes no brackets" => "กฎของเครื่องมือในแอปใส่วงเล็บไม่ได้",
+            "Waja has no rules for a single value of a call" => "Waja ไม่มีกฎสำหรับค่าเดียวของคำสั่ง",
+            "a site is written WebFetch(domain:example.com)" => "เว็บไซต์ต้องเขียนเป็น WebFetch(domain:example.com)",
+            "its domain is none" => "โดเมนไม่ถูกต้อง",
+            "its path steps back" => "พาธมี .. ซึ่งใช้ไม่ได้",
+            "it names no path" => "ไม่ได้ระบุพาธ",
+            "a [ in its path does not end" => "[ ในพาธไม่ปิด",
+            "its path has a class like [:alpha:]" => "พาธใช้กลุ่มอักษรแบบ [:alpha:] ไม่ได้",
+            "Waja does not know such a rule" => "Waja ไม่รู้จักกฎแบบนี้",
+            "it holds something that is no text" => "มีค่าที่ไม่ใช่ข้อความ",
+            "it is no list" => "ไม่ใช่รายการ",
+            "it is no file" => "ไม่ใช่ไฟล์",
+            "it is larger than 1 MB" => "ใหญ่เกิน 1 MB",
+            "it is a link that leads nowhere" => "เป็นลิงก์ที่ปลายทางไม่มีอยู่",
+            "it cannot be opened" => "เปิดไม่ได้",
+            "it is no JSON object" => "เนื้อหาไม่ใช่ออบเจ็กต์ JSON",
+            "permissions is no object" => "permissions ไม่ใช่ออบเจ็กต์",
+            _ => "",
+        };
+        if !known.is_empty() {
+            return known.into();
+        }
+        if let Some((line, column)) = why.strip_prefix("line ").and_then(|at| at.split_once(", column ")) {
+            return format!("บรรทัด {line} คอลัมน์ {column}");
+        }
+        if let Some(tool) = why.strip_prefix("Waja has no tool ") {
+            return format!("Waja ไม่มีเครื่องมือ {tool}");
+        }
+        if let Some(rule) = why.strip_prefix("a path is allowed with ") {
+            return format!("ถ้าจะอนุญาตตามพาธ ให้เขียนเป็น {rule}");
+        }
+        for (end, says) in [
+            (" takes no brackets", "ใส่วงเล็บไม่ได้"),
+            (" holds something that is no text", "มีค่าที่ไม่ใช่ข้อความ"),
+            (" is no list", "ไม่ใช่รายการ"),
+        ] {
+            if let Some(name) = why.strip_suffix(end) {
+                return format!("{name} {says}");
+            }
+        }
+        why.to_owned()
+    }
     /// How long ago numbers were read.
     pub fn read_ago(self, seconds: i64) -> String {
         match (self.english(), seconds < 60) {

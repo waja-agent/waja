@@ -10,12 +10,13 @@ mod library;
 mod market;
 mod plans;
 mod rooms;
+mod rules;
 mod schedules;
 mod threads;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use waja_protocol::{ChatItem, FromWaja, KeyState, PermissionMode, ProviderItem, Setup};
+use waja_protocol::{ChatItem, FromWaja, KeyState, PermissionMode, ProviderItem, RuleFile, Setup};
 
 use crate::address;
 use crate::chat::{Chat, From, Slot, Trouble, Work};
@@ -216,6 +217,8 @@ pub struct Shell {
     lasting: agents::Lasting,
     market: market::Market,
     plans: plans::Plans,
+    /// The files with permission rules, `None` until they were told once.
+    rules: Option<Vec<RuleFile>>,
     library: library::Library,
     rooms: rooms::Rooms,
     threads: threads::Threads,
@@ -272,6 +275,7 @@ impl Shell {
             lasting: Default::default(),
             market: Default::default(),
             plans: Default::default(),
+            rules: None,
             library: Default::default(),
             rooms: Default::default(),
             threads: Default::default(),
@@ -868,6 +872,7 @@ impl Shell {
             Action::SetApp { id, set } => self.set_app(id, set, way),
             Action::DisconnectApp { id } => self.disconnect_app(id, way),
             Action::ReadQuota => self.read_quota(way),
+            Action::ReadRules => self.read_rules(way),
             Action::SignIn { provider } => self.sign_in(provider, way),
             Action::StopSignIn => self.stop_sign_in(way),
             Action::SignOut { provider } => self.sign_out(provider, way),
@@ -1157,6 +1162,7 @@ impl Shell {
     /// New chats begin in another folder, and so does one that nothing was said in.
     fn set_folder(&mut self, path: String, way: &mut Way) {
         let old = std::mem::replace(&mut self.settings.folder, path.clone());
+        self.forget_rules();
         self.ask(Question::Setup, way); // they are asked for in this folder
         self.ask(Question::Chats, way);
         for chat in &mut self.chats {

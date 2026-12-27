@@ -746,7 +746,8 @@ fn name(lang: crate::language::Language, card: &Card) -> String {
         // the command and the folder are read where they stand, with what they hide
         Card::Ask(question) => {
             let title = question.title.as_deref().unwrap_or_default();
-            format!("{} {} {title}", lang.text(words::NEEDS_YOU), lang.text(question.reason))
+            let why = parts::honest(&question.why(lang).join(". "));
+            format!("{} {why} {title}", lang.text(words::NEEDS_YOU))
         }
         Card::Say(said) => format!("{} {}", said.head, said.text),
         Card::Panel(panel) => {

@@ -3,6 +3,7 @@
 use waja_app::card::{Again, Card, Mark, Question, Said, card};
 use waja_app::chat::{From, Slot};
 use waja_app::island::Island;
+use waja_app::language::Language;
 use waja_app::shell::Action;
 use waja_app::words;
 use waja_protocol::Allow;
@@ -244,6 +245,62 @@ fn a_question_holds_all_that_a_person_decides_by() {
             "it is not known, and the one of the chat is not taken for it"
         );
     }
+}
+
+/// The rule stands beside what is asked for, and is none of it. Such a question is asked each time.
+#[test]
+fn a_question_by_a_rule_names_it_and_its_file() {
+    let mut k = Desk::new();
+    let slot = k.works("a1");
+    let by = |rule: &str| format!(r#"{{"command":"git push","rule":{rule}}}"#);
+    let long = format!(r#"{{"from":"~/a","text":"{}"}}"#, "x".repeat(5000));
+    for (rule, says) in [
+        (
+            r#"{"from":"~/.claude/settings.json","text":"Bash(git push *)"}"#,
+            "ตามกฎ Bash(git push *) ใน ~/.claude/settings.json".to_string(),
+        ),
+        (
+            r#"{"from":"the settings of the app","text":"Bash(a\nb)"}"#,
+            "ตามกฎ Bash(a b) ในการตั้งค่าของแอป".into(),
+        ),
+        (
+            r#"{"from":"Waja","text":"Edit(the files with permission rules)"}"#,
+            "คำสั่งนี้อาจแก้ไฟล์ที่เก็บกฎสิทธิ์ จึงต้องถามทุกครั้ง".into(),
+        ),
+        (
+            r#"{"from":"~/.waja/config.json","broken":"line 3, column 5"}"#,
+            "อ่านกฎใน ~/.waja/config.json ไม่ได้ (บรรทัด 3 คอลัมน์ 5) จึงต้องถามทุกครั้ง".into(),
+        ),
+        (&long, format!("ตามกฎ {}… ใน ~/a", "x".repeat(300))),
+    ] {
+        let q = k.question(slot, "terminal", &by(rule), "/w", "review");
+        assert_eq!(q.texts, [(None, "git push".into())]);
+        assert_eq!(q.why(Language::Thai), [says], "{rule}");
+        assert!(!q.whole_turn);
+    }
+    // it does not hide what else there is to say, nor does it make a question last longer
+    let rule = r#"{"from":"~/a","text":"Bash"}"#;
+    let q = k.question(slot, "terminal", &by(rule), "/w", "critical");
+    assert_eq!(q.why(Language::Thai), ["ตามกฎ Bash ใน ~/a", words::WHY_CRITICAL]);
+    let q = k.question(slot, "terminal", &by(rule), "/w", "change");
+    assert!(!q.whole_turn);
+    // neither among the arguments of another tool nor of an app
+    let q = k.question(
+        slot,
+        "edit",
+        &format!(r#"{{"path":"a","rule":{rule}}}"#),
+        "/w",
+        "review",
+    );
+    assert_eq!(q.texts, [(Some("edit".into()), "path: a".into())]);
+    let args = format!(r#"{{"server":"notion","method":"tools/call","name":"sync","rule":{rule}}}"#);
+    let q = k.question(slot, "mcp", &args, "/w", "app");
+    assert_eq!(q.texts, [(Some("แอป notion ขอใช้ sync".into()), "sync".into())]);
+    // one that this version does not understand is shown as it is, and asks each time too
+    let q = k.question(slot, "edit", r#"{"path":"a","rule":{"on":1}}"#, "/w", "change");
+    assert_eq!(q.texts, [(Some("edit".into()), "path: a\nrule: {\"on\":1}".into())]);
+    assert_eq!(q.why(Language::Thai), [words::WHY_CHANGE]);
+    assert!(!q.whole_turn);
 }
 
 /// A question for an app names the app and what it would do there, not the tool of waja behind it.

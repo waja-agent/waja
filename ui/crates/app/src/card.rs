@@ -87,6 +87,8 @@ pub struct Question {
     /// Where it would run; empty when that is not known.
     pub folder: String,
     pub reason: &'static str,
+    /// The permission rule of the user that has it asked, if one does.
+    pub rule: Option<ByRule>,
     /// What else happens with it.
     pub notes: Vec<&'static str>,
     /// The chat, when the panel goes to another one.
@@ -97,6 +99,56 @@ pub struct Question {
     pub open: bool,
     /// The answer that was given, until `waja` has it.
     pub answered: Option<Allow>,
+}
+
+/// A permission rule that has a question asked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ByRule {
+    /// Its file, as the user knows it.
+    from: String,
+    /// The rule as it is written, or why the file with it could not be read.
+    says: Result<String, String>,
+}
+
+impl ByRule {
+    /// The one that `waja` tells of. `None` too when this version does not understand it.
+    fn of(ask: &protocol::Ask) -> Option<ByRule> {
+        let told = ask.args.get(RULE)?;
+        let text = |name: &str| told.get(name).and_then(|value| value.as_str());
+        let says = match (text("text"), text("broken")) {
+            (Some(rule), None) => Ok(short(rule)),
+            (None, Some(why)) => Err(short(why)),
+            _ => return None,
+        };
+        let from = line(text("from")?);
+        Some(ByRule { from, says })
+    }
+}
+
+/// The argument of a question that tells of a rule.
+const RULE: &str = "rule";
+/// The most characters of a rule that are shown.
+const LENGTH: usize = 300;
+
+/// The beginning of a text as one line.
+pub(crate) fn short(text: &str) -> String {
+    let mut chars = text.chars();
+    let start: String = chars.by_ref().take(LENGTH).collect();
+    let more = if chars.next().is_some() { "…" } else { "" };
+    line(&start) + more
+}
+
+impl Question {
+    /// Why it is asked. A rule comes first, and leaves out what says no more than that it is asked.
+    pub fn why(&self, lang: Language) -> Vec<String> {
+        let rule = self.rule.as_ref().map(|rule| match &rule.says {
+            Ok(text) => lang.by_rule(text, &rule.from),
+            Err(why) => lang.by_broken_rules(why, &rule.from),
+        });
+        let plain = self.reason == words::WHY_REVIEW && rule.is_some();
+        let reason = (!plain).then(|| lang.text(self.reason).to_owned());
+        rule.into_iter().chain(reason).collect()
+    }
 }
 
 /// The end of a turn.
@@ -373,6 +425,7 @@ pub(crate) fn question(lang: Language, chat: &Chat, id: u64, home: &str, named: 
         ask: id,
         texts: texts(lang, &ask.what),
         folder: tilde(&ask.what.cwd, home),
+        rule: ByRule::of(&ask.what),
         reason: match ask.what.reason {
             Reason::Change => words::WHY_CHANGE,
             Reason::Secret => words::WHY_SECRET,
@@ -396,11 +449,12 @@ pub(crate) fn question(lang: Language, chat: &Chat, id: u64, home: &str, named: 
                 })
             })
             .or_else(|| named.then(|| title(lang, chat))),
-        // a reason that this version does not know may be one that is asked about each time
-        whole_turn: !matches!(
-            ask.what.reason,
-            Reason::Secret | Reason::Unknown | Reason::Critical | Reason::External | Reason::Review | Reason::App
-        ),
+        // a reason that this version does not know may be one that is asked about each time, and a rule is
+        whole_turn: !ask.what.args.contains_key(RULE)
+            && !matches!(
+                ask.what.reason,
+                Reason::Secret | Reason::Unknown | Reason::Critical | Reason::External | Reason::Review | Reason::App
+            ),
         open: ask.answered.is_none() && matches!(chat.work, Work::Busy { .. }),
         answered: ask.answered,
     })
@@ -424,7 +478,8 @@ fn texts(lang: Language, ask: &protocol::Ask) -> Vec<(Option<String>, String)> {
             vec![(Some(words::RUNS.into()), command), (Some(words::TYPES.into()), input)]
         }
         _ => {
-            let all = ask.args.keys().map(|name| {
+            let ruled = ByRule::of(ask).is_some();
+            let all = ask.args.keys().filter(|name| !(ruled && *name == RULE)).map(|name| {
                 let value = text(name).unwrap_or_default();
                 format!("{name}: {value}")
             });
@@ -451,6 +506,7 @@ fn request(ask: &protocol::Ask) -> Option<&str> {
 fn given_to(ask: &protocol::Ask) -> Option<String> {
     let own = |name: &str| match name {
         "server" | "method" | "arguments" => false,
+        RULE => ByRule::of(ask).is_none(),
         "name" => request(ask).is_some(), // else it stands in the question
         _ => true,
     };

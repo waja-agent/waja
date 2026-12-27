@@ -118,6 +118,8 @@ const APP: &str = "gate.app";
 
 /// Where a question tells of the rule that has it asked, among its arguments.
 const RULE: &str = "rule";
+/// Under which an argument of that name is told that the agent has given: it may not pass for one.
+const NO_RULE: &str = "given rule";
 
 /// Where a landing tells the rules, and nobody else, the whole paths of the files it writes. Whoever adds the tool
 /// sets it, never the model.
@@ -619,7 +621,7 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
     if tool == "mcp" {
         args = tools::integrations::sent(&args);
     }
-    args.insert(RULE.into(), verdict.told());
+    tell_rule(&mut args, Some(&verdict));
     let is_command = tool == "terminal";
     args.remove(PATHS);
     let question = Question {
@@ -946,9 +948,7 @@ async fn judge_call(app: &App, call: &mut Case, ruled: Option<&Verdict>) -> Resu
         reason,
     };
     question.args.remove(PATHS);
-    if let Some(rule) = ruled {
-        question.args.insert(RULE.into(), rule.told());
-    }
+    tell_rule(&mut question.args, ruled);
     if review && can_prompt(app) && permissions.as_ref().is_none_or(|p| p.mode != PermissionMode::Plan) {
         if tool == "revert" {
             tools::describe_revert(app, &mut question.args)?;
@@ -1034,6 +1034,16 @@ async fn judge_call(app: &App, call: &mut Case, ruled: Option<&Verdict>) -> Resu
 
 const UNATTENDED: &str = "This step requires permission or is restricted. Nothing ran. This job runs without prompts. Do not retry this step or run extra checks just to prove it never ran. Finish independent work and report the limitation.";
 
+/// Tells in a question which rule has it asked.
+fn tell_rule(args: &mut Settings, verdict: Option<&Verdict>) {
+    if let Some(given) = args.remove(RULE) {
+        args.insert(NO_RULE.into(), given);
+    }
+    if let Some(verdict) = verdict {
+        args.insert(RULE.into(), verdict.told());
+    }
+}
+
 /// What the user has set for a tool of an app decides about it. Full access does not loosen that, no model
 /// judges it, and no answer holds for a second call. A command in the terminal can change what is set, or
 /// speak to the server by itself: it is asked for like any other, and Full access for everything lets it
@@ -1074,9 +1084,7 @@ async fn app_tool(
     if let Some(tool) = &wanted.tool {
         args.insert("name".into(), tool.as_str().into());
     }
-    if let Some(rule) = ruled {
-        args.insert(RULE.into(), rule.told());
-    }
+    tell_rule(&mut args, ruled);
     let question = Question {
         step: tools::step().map(|step| step.id),
         tool: call.args.0.clone(),

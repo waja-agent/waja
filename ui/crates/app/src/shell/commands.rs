@@ -151,6 +151,8 @@ pub(super) enum Question {
     Rooms,
     /// What is left of the plans.
     Quota,
+    /// The permission rules.
+    Rules,
 }
 
 /// The commands whose answer is still to come, by their numbers.
@@ -305,7 +307,7 @@ impl Failed {
         self.0.insert(question, (why, now + pause));
     }
 
-    fn remove(&mut self, question: Question) {
+    pub fn remove(&mut self, question: Question) {
         self.0.remove(&question);
     }
 
@@ -357,6 +359,7 @@ impl Shell {
             Question::Skill => format!("skill {}", self.loaded_skill()),
             Question::Rooms => "rooms".into(),
             Question::Quota => "quota".into(),
+            Question::Rules => "permissions".into(),
             Question::Past(slot) => match self.chat(slot).and_then(|chat| chat.id.as_ref()) {
                 Some(id) => match self.chat(slot).and_then(Chat::beginning) {
                     Some(at) => format!("chat {id} until={at}"),
@@ -643,6 +646,7 @@ impl Shell {
             (Question::Skill, Query::Skill(skill)) => self.learn_skill(*skill),
             (Question::Rooms, Query::Rooms(rooms)) => self.learn_rooms(rooms),
             (Question::Quota, Query::Quota(plans)) => self.learn_quota(plans),
+            (Question::Rules, Query::Permissions(files)) => self.rules = Some(files),
             (Question::Models, Query::Models(models, windows)) => {
                 self.models = Some(models);
                 self.windows = windows;

@@ -14,6 +14,7 @@ pub use super::crew::TeamView;
 use super::dashboard::Stage;
 use super::island::{IslandScreen, Shown};
 pub use super::panel::viewer::Unread;
+use super::parts;
 use super::setup::SetUp;
 pub use super::side::order::{ChatSort, SidebarOrder};
 use super::still::{self, Knows, Place, Still};
@@ -514,6 +515,10 @@ pub const SCENES: &[Scene] = &[
     ("window-settings-plans-claude-360", scenes::plans::claude),
     ("window-settings-plans-claude-off", scenes::plans::claude_off),
     ("window-settings-plans-claude-out", scenes::plans::claude_signed_out),
+    ("window-settings-rules", scenes::rules::rules),
+    ("window-settings-rules-none", scenes::rules::none),
+    ("window-settings-rules-broken", scenes::rules::broken),
+    ("window-ask-rule", scenes::rules::asks),
     ("window-setup-sign-in", scenes::plans::sign_in),
     ("window-setup-sign-in-waits", scenes::plans::signing_in),
     ("window-setup-sign-in-failed", scenes::plans::not_signed_in),
@@ -551,6 +556,10 @@ pub const SCENES: &[Scene] = &[
     ("window-settings-plans-360", scenes::plans::plans),
     ("window-settings-plans-none-360", scenes::plans::none),
     ("window-setup-sign-in-waits-360", scenes::plans::signing_in),
+    ("window-settings-rules-360", scenes::rules::rules),
+    ("window-settings-rules-none-360", scenes::rules::none),
+    ("window-settings-rules-broken-360", scenes::rules::broken),
+    ("window-ask-rule-360", scenes::rules::asks),
 ];
 
 /// The size of the picture of a scene. One whose name ends in a number is as wide as that.
@@ -895,11 +904,11 @@ impl Screen {
             News::Answer(text) if seen => Some(card::plain(&text)).filter(|text| !text.is_empty()),
             News::Question => {
                 let question = card::question(lang, chat, chat.asks.last()?.id, &self.home, true)?;
-                let title = question.title.unwrap_or_default();
+                let title = question.title.as_deref().unwrap_or_default();
                 Some(format!(
                     "{}: {title} {}",
                     lang.text(words::NEEDS_YOU),
-                    lang.text(question.reason)
+                    parts::honest(&question.why(lang).join(". "))
                 ))
             }
             News::Other if seen => self.failed(slot).filter(|now| failed.as_ref() != Some(now)),

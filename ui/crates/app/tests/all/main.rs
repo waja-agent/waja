@@ -15,6 +15,7 @@ mod parts;
 mod plans;
 mod port;
 mod room;
+mod rules;
 mod schedule;
 mod setup;
 mod shell;

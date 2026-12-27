@@ -151,6 +151,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::SetApp { .. } => "change app",
         Action::DisconnectApp { .. } => "disconnect app",
         Action::ReadQuota => "read quota",
+        Action::ReadRules => "read permission rules",
         Action::SignIn { .. } => "sign in",
         Action::StopSignIn => "stop signing in",
         Action::SignOut { .. } => "sign out",

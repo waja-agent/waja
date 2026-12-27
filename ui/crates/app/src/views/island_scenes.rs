@@ -125,6 +125,7 @@ fn question(command: &str, folder: &str, reason: &'static str) -> Question {
         texts: vec![(None, command.into())],
         folder: folder.into(),
         reason,
+        rule: None,
         notes: vec![],
         title: None,
         whole_turn: true,

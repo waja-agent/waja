@@ -69,9 +69,9 @@ fn description(mode: Mode, on: &Ground) -> (&'static str, &'static str) {
         Mode::Bypass => (
             "Full access",
             if en {
-                "Run every command and read, write or delete any file without asking."
+                "Run every command and read, write or delete any file without asking, unless your rules deny it or ask first."
             } else {
-                "รันทุกคำสั่ง อ่าน เขียน และลบไฟล์ได้ทุกที่โดยไม่ถาม"
+                "รันทุกคำสั่ง อ่าน เขียน และลบไฟล์ได้ทุกที่โดยไม่ถาม เว้นแต่กฎของคุณห้ามหรือให้ถาม"
             },
         ),
     }
@@ -374,9 +374,9 @@ pub(super) fn warning(on: &Ground, title: &str, actions: El, sure: &Sure) -> El 
     let rule = || el().w_full().h(1.).fill(on.line);
     let blue = Color::srgb(if on.kit.dark { 0x63bcff } else { 0x0065aa });
     let intro = if en {
-        "Once you confirm, Waja and its subagents run every command and read, write or delete any file your system allows without asking."
+        "Once you confirm, Waja and its subagents run every command and read, write or delete any file your system allows without asking, unless your rules deny it or ask first."
     } else {
-        "เมื่อยืนยันแล้ว Waja และเอเจนต์ย่อยจะรันทุกคำสั่ง อ่าน เขียน และลบไฟล์ได้ทุกที่ที่ระบบอนุญาตโดยไม่ถาม"
+        "เมื่อยืนยันแล้ว Waja และเอเจนต์ย่อยจะรันทุกคำสั่ง อ่าน เขียน และลบไฟล์ได้ทุกที่ที่ระบบอนุญาตโดยไม่ถาม เว้นแต่กฎของคุณห้ามหรือให้ถาม"
     };
     let risk = if en {
         "Use only in an isolated environment. Untrusted instructions can cause data loss or expose private information."

@@ -3,6 +3,7 @@
 
 pub mod plans;
 pub mod rooms;
+pub mod rules;
 
 use waja_protocol::keeper::Ceiling;
 use waja_protocol::{
