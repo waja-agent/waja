@@ -1,6 +1,7 @@
-//! The team of a chat on a page of its own, in the look of its card: the office, the lanes of time, or who
-//! gave work to whom, and beside it all that is known of one worker. The sample is local, explicitly
+//! The team of a chat on a page of its own, in the look of its card: the office, the lanes of time, who gave
+//! work to whom, or what was said, and beside it all that is known of one worker. The sample is local, explicitly
 //! selected, and never participates in chat, permissions or execution.
+mod board;
 mod detail;
 mod graph;
 mod monitor;
@@ -13,12 +14,13 @@ use super::{
     window::Screen,
 };
 use crate::{
-    chat::Chat,
+    chat::{Chat, Slot},
     language::Language,
     look::{self, Ground},
+    shell::{Action, Page, Shell},
     swarm::{Run, Status, Worker},
 };
-use rune::{Color, El, ScrollSpec, col, el, row, text};
+use rune::{Color, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::ScrollBar;
 
 pub(super) static ICON: rune::Icon = rune::Icon {
@@ -33,11 +35,14 @@ pub(super) enum Stage {
     Office,
     Monitor,
     Workflow,
+    Board,
 }
 
 #[derive(Default)]
 pub(super) struct Options {
     sample: Option<Run>,
+    /// The chat that it is about, when that is not the one in the window: one of a room, or a thread.
+    chat: Option<Slot>,
     /// The team that was asked for. Else it is the last one.
     team: Option<u64>,
     selected: Option<u64>,
@@ -50,12 +55,20 @@ pub(super) struct Options {
 
 impl Options {
     /// Tells of this worker, whatever else goes on.
-    pub(super) fn shows(&mut self, team: u64, id: u64) {
-        (self.team, self.selected) = (Some(team), Some(id));
+    pub(super) fn shows(&mut self, chat: Slot, team: u64, id: u64) {
+        (self.chat, self.team, self.selected) = (Some(chat), Some(team), Some(id));
     }
 
     pub(super) fn select(&mut self, id: u64) {
         (self.selected, self.whole) = (Some(id), None);
+    }
+
+    /// Nothing is chosen of the team of this chat.
+    pub(super) fn about(chat: Option<Slot>) -> Options {
+        Options {
+            chat,
+            ..Default::default()
+        }
     }
 
     pub(super) fn preview(&mut self, lang: Language) {
@@ -194,6 +207,33 @@ pub(super) fn accent(on: &Ground, status: Status) -> Color {
         Status::Stopped => on.mute,
     }
 }
+/// The chat whose team is told of.
+pub(super) fn subject<'a>(opts: &Options, shell: &'a Shell) -> Option<&'a Chat> {
+    let own = opts.chat.and_then(|slot| shell.chat(slot));
+    own.or_else(|| shell.chat(shell.shown()?))
+}
+
+impl Screen {
+    /// The chat with a team that the user has before them beside the one in the window: a thread, or an agent
+    /// of the room that is open, first one that works. It stays the same while its team is told of.
+    pub(super) fn other_team(&self) -> Option<Slot> {
+        if self.shell.page() == Page::Chat && self.studio.page == Some(super::studio::View::Dashboard) {
+            return self.studio.dashboard.chat;
+        }
+        let has = |chat: &&Chat| chat.teams().next().is_some();
+        let of = |slot: Option<Slot>| slot.and_then(|slot| self.shell.chat(slot));
+        let shown = of(self.shell.shown()).filter(|_| self.shell.page() == Page::Chat);
+        if shown.as_ref().is_some_and(has) {
+            return None;
+        }
+        let room = self.shell.open_room();
+        let all = self.shell.chats().iter();
+        let of_room = all.filter(|chat| room.is_some() && chat.room.as_deref() == room);
+        let of_room = of_room.filter(has).max_by_key(|chat| chat.works());
+        of(self.thread_here()).filter(has).or(of_room).map(|chat| chat.slot)
+    }
+}
+
 /// The team to tell of, and whether it is the sample.
 pub(super) fn shown<'a>(opts: &'a Options, chat: Option<&'a Chat>) -> Option<(&'a Run, bool)> {
     let working = chat.is_some_and(|c| c.works());
@@ -234,7 +274,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     const BELOW: f32 = 12.;
     let lang = on.lang;
     let opts = &s.studio.dashboard;
-    let chat = s.shell.shown().and_then(|slot| s.shell.chat(slot));
+    let chat = subject(opts, &s.shell);
     let found = shown(opts, chat);
     let sample = found.is_some_and(|(_, sample)| sample);
     let pad = if width >= 800. { 24. } else { 12. };
@@ -262,7 +302,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                 .on_press(|s: &mut Screen| s.studio.dashboard = Options::default())
                 .build()
         }))
-        .child(back(on, if found.is_some() && !sample { asks } else { 0 }));
+        .child(back(s, on, chat, if found.is_some() && !sample { asks } else { 0 }));
     let page = col()
         .w_full()
         .h_full()
@@ -315,7 +355,9 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
             .border(1., on.border())
             .clip_rounded(look::radius::FIELD)
     };
-    let split = room >= SPLIT;
+    let stage = s.crew.stage();
+    // what was said takes the place of the details
+    let split = room >= SPLIT && stage != Stage::Board;
     if !split && let Some(w) = chosen {
         return page
             .child(
@@ -344,7 +386,7 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
             .center()
             .child(small(lang.text("ไม่มีงานในสถานะนี้"), on.mute))
     };
-    let stage = match s.crew.stage() {
+    let stage = match stage {
         Stage::Office => office(&team, about, meant, nothing, wide, high),
         Stage::Monitor => {
             let workers: Vec<&Worker> = run.workers.iter().filter(|w| meant(w)).collect();
@@ -375,6 +417,10 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
                 .child(crew::facts(on, run).px(IN + 6.).h(above))
                 .child(graph)
         }
+        Stage::Board => {
+            let workers: Vec<&Worker> = run.workers.iter().filter(|w| meant(w)).collect();
+            board::surface(&team, chat, &workers, nothing, wide, wide >= SPLIT)
+        }
     };
     let details = beside.map(|w| {
         row()
@@ -395,8 +441,19 @@ pub(super) fn page(s: &Screen, on: &Ground, width: f32, height: f32) -> El {
     )
 }
 
-/// The way to the chat, and how many requests wait there for the user.
-fn back(on: &Ground, asks: usize) -> El {
+/// The way to the chat, and how many requests wait there for the user, or to its room. A thread is still open
+/// beside either.
+fn back(s: &Screen, on: &Ground, chat: Option<&Chat>, asks: usize) -> El {
+    let room = chat.and_then(|chat| s.shell.room(chat.room.as_deref()?));
+    if let Some(room) = room {
+        let id = room.item.id.clone();
+        let name = on.lang.to_room(&parts::honest(&room.item.name));
+        return parts::button(on, Kind::First, name)
+            .small()
+            .icon(&icons::ROOM)
+            .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::OpenRoom { room: id.clone() }, tx))
+            .build();
+    }
     let (kind, words) = match (asks, on.lang.english()) {
         (0, _) => (Kind::Plain, on.lang.text("กลับแชท").to_owned()),
         (_, true) => (Kind::First, format!("Review {asks} in chat")),
@@ -431,7 +488,12 @@ fn nobody(on: &Ground, chat: Option<&Chat>, room: f32) -> El {
         .children((!working).then(|| {
             parts::button(on, Kind::First, lang.text("ดูตัวอย่าง 32 ตัว"))
                 .small()
-                .on_press(move |s: &mut Screen| s.studio.dashboard.preview(lang))
+                .on_press(move |s: &mut Screen| {
+                    s.studio.dashboard.preview(lang);
+                    if s.crew.stage() == Stage::Board {
+                        s.studio.dashboard.selected = None;
+                    }
+                })
                 .build()
         }))
 }
@@ -442,6 +504,9 @@ fn head(team: &Team, counts: &[Count], wide: f32) -> (El, f32) {
     const CHIP: f32 = 28.;
     /// Beside the words of a count: the dot, its gap and the ends.
     const DOT: f32 = 29.;
+    /// What the views take in the line, with what is free beside them, and what a time may take.
+    const VIEWS: f32 = 164.;
+    const TIME: f32 = 96.;
     let (s, on, run) = (team.s, team.on, team.run);
     let (title, time) = if team.sample {
         let many = run.workers.len();
@@ -454,6 +519,8 @@ fn head(team: &Team, counts: &[Count], wide: f32) -> (El, f32) {
     } else {
         (crew::title(on, run), crew::time(on, run, team.times.now))
     };
+    let long = rune::text::measure(&title, &[], look::medium(look::SMALL), None).0;
+    let time = time.filter(|_| team.sample || long + TIME + VIEWS <= wide);
     let picked = s.studio.dashboard.filter;
     let chip = |count: &Count| {
         let group = count.group;
@@ -488,7 +555,12 @@ fn head(team: &Team, counts: &[Count], wide: f32) -> (El, f32) {
             .items_center()
     };
     let one = |stage: Stage, name: &'static str, icon: &'static rune::Icon| {
-        crew::tab(on, name, icon, s.crew.stage() == stage).on_press(move |s: &mut Screen| s.crew.stage = Some(stage))
+        crew::tab(on, name, icon, s.crew.stage() == stage).on_press(move |s: &mut Screen| {
+            s.crew.stage = Some(stage);
+            if stage == Stage::Board {
+                s.studio.dashboard.selected = None; // the details would cover it
+            }
+        })
     };
     let views = crew::switch(
         on,
@@ -496,6 +568,7 @@ fn head(team: &Team, counts: &[Count], wide: f32) -> (El, f32) {
             one(Stage::Office, "Agent Office", &icons::OFFICE),
             one(Stage::Monitor, "Agent Monitor", &icons::LANES),
             one(Stage::Workflow, tr(on, "Workflow", "สายงาน"), &ICON),
+            one(Stage::Board, tr(on, "Board", "กระดาน"), &icons::CHAT),
         ],
     );
     let first = row()

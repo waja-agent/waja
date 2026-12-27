@@ -9,6 +9,7 @@ mod form;
 mod mention;
 pub(super) mod thread;
 
+pub(super) use board::told;
 pub(super) use form::form_of;
 
 use rune::{El, TextEdit, Tx, col, el, row, text};

@@ -7819,8 +7819,89 @@ fn phase(id: u64, phase: &str) -> String {
     format!(r#"{{"agent":{{"id":{id},"depth":1,"limit":32,"phase":"{phase}"}}}}"#)
 }
 
+/// What is written on the board, from above.
+fn on_the_board(w: &Window) -> Vec<String> {
+    let all = w.all().into_iter().filter(|e| e.role == "group");
+    let names = all.filter_map(|e| e.accessible_name);
+    names.filter(|name| name.contains('@')).collect()
+}
+
+#[test]
+fn a_plain_team_shows_what_was_handed_out_and_brought_back() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, &hires(4, "นักพัฒนา", "เขียนตัวกรอง"));
+    w.says(
+        slot,
+        r#"{"step":{"id":3,"state":"ok","output":"พบ **3** แหล่ง","took":2.5}}
+        {"step":{"id":4,"state":"failed","output":"ไม่มีสิทธิ์อ่าน","took":3.5}}"#,
+    );
+    w.button("Swarm Dashboard");
+    w.button("กระดาน");
+    let said = [
+        "Waja มอบงานให้ @นักวิจัย",
+        "Waja มอบงานให้ @นักพัฒนา",
+        "นักวิจัย ส่งผลให้ @Waja",
+        "นักพัฒนา ส่งผลให้ @Waja",
+    ];
+    assert_eq!(on_the_board(&w), said);
+    assert!(w.says_it("พบ 3 แหล่ง") && w.says_it("ไม่มีสิทธิ์อ่าน") && w.says_it("งาน") && w.says_it("1 / 2"));
+    // they do not talk with each other
+    assert!(!w.says_it("ถาม ปลุกคนรับให้ตอบ") && !w.says_it("ถามคนเดิมได้ 3 ครั้งต่องาน"));
+    // all of a task is behind it
+    w.button("หาต้นทาง เสร็จแล้ว");
+    assert!(w.says_it("งานที่ได้รับ") && w.says_it("#3 · 1/2"), "{:?}", w.texts());
+    w.button("กลับไปดูทุกงาน");
+    assert_eq!(on_the_board(&w), said);
+}
+
+#[test]
+fn a_worker_that_still_works_has_no_answer_there() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.says(slot, r#"{"step":{"id":3,"state":"running","output":"อ่านไปแล้ว 2 หน้า"}}"#);
+    w.button("Swarm Dashboard");
+    w.button("กระดาน");
+    assert_eq!(on_the_board(&w), ["Waja มอบงานให้ @นักวิจัย"]);
+    w.says(slot, r#"{"step":{"id":3,"state":"ok","output":"พบแล้ว","took":2.5}}"#);
+    assert_eq!(on_the_board(&w).len(), 2);
+}
+
+#[test]
+fn the_fourth_view_is_reached_with_the_keyboard() {
+    let (mut w, slot) = Window::working();
+    w.says(slot, &hires(3, "นักวิจัย", "หาต้นทาง"));
+    w.button("Swarm Dashboard");
+    let at = |w: &Window| {
+        let found = w.all().into_iter().find(|e| e.focused);
+        found.and_then(|e| e.accessible_name).unwrap_or_default()
+    };
+    let mut passed = vec![];
+    while at(&w) != "กระดาน" && passed.len() < 80 {
+        w.key(Key::Tab);
+        passed.push(at(&w));
+    }
+    assert!(passed.ends_with(&["สายงาน".into(), "กระดาน".into()]), "{passed:?}");
+    assert!(on_the_board(&w).is_empty(), "a look at it changes nothing");
+    w.key(Key::Enter);
+    assert_eq!(on_the_board(&w), ["Waja มอบงานให้ @นักวิจัย"], "{:?}", w.texts());
+}
+
+#[test]
+fn the_sample_has_a_board_too() {
+    let mut w = Window::new(WIDE, vec![]);
+    w.button("Swarm Dashboard");
+    w.button("ดูตัวอย่าง 32 ตัว");
+    w.button("กระดาน");
+    assert!(!on_the_board(&w).is_empty());
+    w.button("Swarm Dashboard");
+    w.button("ดูตัวอย่าง 32 ตัว");
+    assert!(!on_the_board(&w).is_empty(), "no details cover it: {:?}", w.texts());
+    assert!(w.did().is_empty());
+}
+
 /// The middle of the feet of a worker, in points of the drawn picture.
-fn stands(w: &Window, name: &str) -> [f32; 2] {
+pub fn stands(w: &Window, name: &str) -> [f32; 2] {
     let office = w.rt.find_by_role("group", "สำนักงานของทีม").unwrap().rect;
     let [x, y, wide, high] = w.rt.find_by_role("button", name).unwrap().rect;
     let one = office[2] / 2000.;
@@ -7830,7 +7911,7 @@ fn stands(w: &Window, name: &str) -> [f32; 2] {
     ]
 }
 
-fn near(at: [f32; 2], place: [f32; 2]) -> bool {
+pub fn near(at: [f32; 2], place: [f32; 2]) -> bool {
     (at[0] - place[0]).hypot(at[1] - place[1]) < 6.
 }
 

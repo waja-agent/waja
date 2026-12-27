@@ -6,7 +6,9 @@ use waja_protocol::{
     ThreadState, encode_query,
 };
 
-use super::{Action, Effect, Event, FOLDER, Incoming, Play, Screen, Sure, Tie, Tied, agents, begin, kept};
+use super::{
+    Action, Effect, Event, FOLDER, Incoming, Page, Play, Screen, Stage, Sure, Tie, Tied, View, agents, begin, kept,
+};
 use crate::port::{RoomNews, RoomsIn};
 use crate::views::room;
 
@@ -103,6 +105,13 @@ fn now(agent: &str, doing: Doing, behind: Option<&str>, holds_up: u64) -> AgentN
 }
 
 impl Play<'_> {
+    /// There is a room with this name in which this agent answers what calls nobody.
+    pub(super) fn led_by(&mut self, agent: &str, name: &str) {
+        let room = item("r1", name, SALES, &[agent, "analyst"], 0);
+        let asks = self.rooms(RoomNews::In(RoomsIn::Keeper));
+        self.answer(&asks, "rooms", &encode_query(&Query::Rooms(vec![room])));
+    }
+
     fn rooms(&mut self, news: RoomNews) -> Vec<Effect> {
         self.on(Event::Rooms(news))
     }
@@ -232,6 +241,33 @@ pub fn room(s: &mut Screen) {
         "designer",
         r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"python3 graph.py --net"}}"#,
     );
+}
+
+/// The team of an agent of the room on a page of its own, with what was said in the room beside it.
+pub fn team(s: &mut Screen) {
+    let (mut p, sales) = with_rooms(s);
+    p.opens(&sales, talk());
+    p.does(vec![now("designer", Doing::Works, None, 0)]);
+    let before = r#"{"heard":{"from":"researcher","text":"ทำกราฟแท่ง 12 สาขาจากยอดสุทธิ แล้วตรวจสีให้อ่านง่าย"}}"#;
+    let start = |id: u64, role: &str, task: &str| {
+        format!(
+            r#"{{"step":{{"id":{id},"state":"running","tool":"delegate","text":"L1 · {role}"}}}}
+               {{"agent":{{"id":{id},"depth":1,"limit":32,"phase":"start","role":"{role}","agent":"{role}","task":"{task}"}}}}"#
+        )
+    };
+    let lines = [
+        start(10, "analyst", "คิดยอดสุทธิของแต่ละสาขา"),
+        start(11, "developer", "เขียนสคริปต์วาดกราฟ"),
+        start(12, "checker", "ตรวจสีและตัวหนังสือในกราฟ"),
+        r#"{"step":{"id":10,"state":"ok","output":"ครบ 12 สาขา ต่ำกว่าเป้า 3 สาขา","took":14.2}}
+           {"agent":{"id":11,"depth":1,"limit":32,"phase":"model"}}"#
+            .to_owned(),
+    ];
+    p.goes_on(held("m-designer", "designer"), before, &lines.join("\n"));
+    p.act(Action::Page(Page::Chat));
+    p.s.studio.dashboard = crate::views::dashboard::Options::about(Some(p.slot));
+    p.s.studio.page = Some(View::Dashboard);
+    p.s.crew.stage = Some(Stage::Board);
 }
 
 /// The names that can be called, with one that is picked.

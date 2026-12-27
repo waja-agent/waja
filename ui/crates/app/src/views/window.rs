@@ -19,7 +19,7 @@ pub use super::side::order::{ChatSort, SidebarOrder};
 use super::still::{self, Knows, Place, Still};
 use super::sure::{Menu, Naming, Sure};
 use super::unfit::{self, Unfit};
-use super::{chat, dock, island_scenes, needs, setup, sheet, side, sure, window_scenes as scenes};
+use super::{chat, dashboard, dock, island_scenes, needs, setup, sheet, side, sure, window_scenes as scenes};
 use crate::card;
 use crate::chat::{From, Slot};
 use crate::link;
@@ -379,6 +379,9 @@ pub const SCENES: &[Scene] = &[
     ("window-dashboard-workflow-360", |s| {
         scenes::dashboard(s, 32, Stage::Workflow)
     }),
+    ("window-dashboard-board", |s| scenes::dashboard(s, 8, Stage::Board)),
+    ("window-dashboard-board-room", scenes::rooms::team),
+    ("window-dashboard-board-360", |s| scenes::dashboard(s, 8, Stage::Board)),
     ("window-swarm", |s| {
         scenes::new(s);
         s.studio.page = Some(super::studio::View::Team);
@@ -411,6 +414,7 @@ pub const SCENES: &[Scene] = &[
     ("window-agent-memory", scenes::agent_memory),
     ("window-agent-note-changed", scenes::agent_note_changed),
     ("window-agent-delete", scenes::agent_delete),
+    ("window-agent-delete-rooms", scenes::agent_delete_rooms),
     ("window-agent-form-apps", scenes::agent_form_apps),
     ("window-market-apps", scenes::market_apps),
     ("window-market-apps-360", scenes::market_apps),
@@ -682,9 +686,10 @@ impl Screen {
             slot,
             what: Incoming::Message(FromWaja::Turn { .. }),
         } = &event
-            && self.shell.shown() == Some(*slot)
+            && dashboard::subject(&self.studio.dashboard, &self.shell).is_some_and(|chat| chat.slot == *slot)
         {
-            self.studio.dashboard = Default::default();
+            // its team is another one now
+            self.studio.dashboard = dashboard::Options::about(Some(*slot));
         }
 
         let from = match &event {

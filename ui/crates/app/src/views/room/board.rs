@@ -201,6 +201,14 @@ fn draw(s: &Screen, look: &Look, room: &RoomView, row: &Row, size: (f32, f32), t
     }
 }
 
+/// A line of the board, to be read somewhere else.
+pub(in crate::views) fn told(s: &Screen, on: &Ground, line: &BoardLine, wide: f32) -> El {
+    match &line.from {
+        None => said(s, on, line, None),
+        Some(from) => answered(s, on, line, from, None, wide),
+    }
+}
+
 fn earlier(on: &Ground, room: &RoomView) -> El {
     let id = room.item.id.clone();
     let more = parts::button(on, Kind::Plain, on.lang.text("ดูก่อนหน้านี้"))

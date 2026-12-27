@@ -991,6 +991,11 @@ pub fn agent_form_apps(s: &mut Screen) {
 
 /// The page of an agent of the user, that works in one of its chats.
 fn sales(s: &mut Screen) -> Play<'_> {
+    sales_in(s, vec![], 0)
+}
+
+/// The same while it is in so many rooms, and answers in those with these names what calls nobody.
+fn sales_in(s: &mut Screen, leads: Vec<String>, rooms: u64) -> Play<'_> {
     let own = |id, title, cwd, agent: &str| ChatItem {
         agent: Some(agent.into()),
         ..kept(id, title, cwd, false)
@@ -1038,8 +1043,8 @@ fn sales(s: &mut Screen) -> Play<'_> {
         chats: 3,
         schedules: 1,
         folder: format!("{HOME}/.waja/agents/sales"),
-        leads: vec![],
-        rooms: 0,
+        leads,
+        rooms,
     };
     p.answer(&asks, "agent sales", &encode_query(&Query::Agent(Box::new(detail))));
     p.s.studio.page = Some(View::Agent);
@@ -1065,6 +1070,14 @@ pub fn agent_note_changed(s: &mut Screen) {
 pub fn agent_delete(s: &mut Screen) {
     let mut p = sales(s);
     p.says(r#"{"done":{}}"#);
+    p.s.sure = Some(Sure::DeleteAgent { id: "sales".into() });
+}
+
+/// It is in two rooms, and answers in one of them what calls nobody.
+pub fn agent_delete_rooms(s: &mut Screen) {
+    let mut p = sales_in(s, vec!["ยอดขายธันวา".into()], 2);
+    p.says(r#"{"done":{}}"#);
+    p.led_by("sales", "ยอดขายธันวา");
     p.s.sure = Some(Sure::DeleteAgent { id: "sales".into() });
 }
 

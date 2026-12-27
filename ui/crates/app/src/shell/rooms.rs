@@ -108,6 +108,8 @@ pub(super) struct Rooms {
     unsaved: Option<String>,
     /// Those that are deleted once nobody runs them.
     deleting: BTreeSet<String>,
+    /// Those that are closed so that one of their agents can go.
+    closing: BTreeSet<String>,
 }
 
 impl Rooms {
@@ -127,6 +129,7 @@ impl Default for Rooms {
             saved: None,
             unsaved: None,
             deleting: BTreeSet::new(),
+            closing: BTreeSet::new(),
         }
     }
 }
@@ -334,6 +337,39 @@ impl Shell {
         self.close_or_delete(id, way);
     }
 
+    // ---- when an agent goes ----
+
+    /// The rooms that this agent is in.
+    fn rooms_of_agent(&self, id: &str) -> Vec<String> {
+        let own = self
+            .rooms()
+            .iter()
+            .filter(|room| room.agents.iter().any(|one| one == id));
+        own.map(|room| room.id.clone()).collect()
+    }
+
+    /// Whether anybody does something in one of them, which would end with the room.
+    pub(super) fn rooms_of_agent_work(&self, id: &str) -> bool {
+        let own = self.rooms_of_agent(id);
+        let works = |now: &RoomNow| own.contains(&now.room) && !now.agents.is_empty();
+        self.rooms.now.iter().any(works)
+    }
+
+    /// Nobody holds the chats of its rooms then.
+    pub(super) fn close_rooms_of(&mut self, agent: &str, way: &mut Way) {
+        if matches!(self.rooms.place, RoomsIn::Nowhere(_)) {
+            return;
+        }
+        for room in self.rooms_of_agent(agent) {
+            self.rooms.closing.insert(room.clone());
+            way.effects.push(Effect::Room(ToKeeper::RoomClose { room }));
+        }
+    }
+
+    pub(super) fn closes_rooms(&self) -> bool {
+        !self.rooms.closing.is_empty()
+    }
+
     fn close_or_delete(&mut self, id: String, way: &mut Way) {
         match self.rooms.place {
             RoomsIn::Nowhere(_) => self.delete_room_now(id, way),
@@ -422,7 +458,10 @@ impl Shell {
             RoomNews::In(place) => self.rooms_are_in(place, way),
             RoomNews::Now(now) => self.rooms_do(now, way),
             RoomNews::Line { room, line } => self.said_in_room(&room, line, way),
-            RoomNews::Closed { room } => self.delete_room_now(room, way),
+            RoomNews::Closed { room } => {
+                self.rooms.closing.remove(&room);
+                self.delete_room_now(room, way);
+            }
             RoomNews::Refused { room, text } => self.room_refused(room, text, way),
             RoomNews::ThreadBegan { room, chat, thread } => self.thread_began(room, chat, thread, way),
         }
@@ -436,7 +475,10 @@ impl Shell {
             }
             return;
         };
-        if !thread {
+        if !thread && self.rooms.closing.remove(&room) {
+            self.rooms.closing.clear();
+            self.keeps_agent(text);
+        } else if !thread {
             self.rooms.deleting.remove(&room);
             let board = self.board(&room);
             (board.sent, board.note) = (None, Some(text));
@@ -468,6 +510,13 @@ impl Shell {
         }
         for id in self.rooms.deleting.clone() {
             self.close_or_delete(id, way);
+        }
+        let nobody = matches!(self.rooms.place, RoomsIn::Nowhere(_));
+        for room in std::mem::take(&mut self.rooms.closing) {
+            if !nobody {
+                self.rooms.closing.insert(room.clone());
+                way.effects.push(Effect::Room(ToKeeper::RoomClose { room }));
+            }
         }
     }
 
@@ -604,7 +653,7 @@ impl Shell {
     }
 
     /// Whoever runs them has to look at them again, also when it is not clear what has changed.
-    fn rooms_changed(&mut self, way: &mut Way) {
+    pub(super) fn rooms_changed(&mut self, way: &mut Way) {
         self.ask(Question::Rooms, way);
         if !matches!(self.rooms.place, RoomsIn::Nowhere(_)) {
             way.effects.push(Effect::Room(ToKeeper::RoomsChanged {}));

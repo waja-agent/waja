@@ -311,6 +311,20 @@ impl Language {
             words::NO_ROOMS => "This build of Waja has no rooms",
             "ห้อง" => "Rooms",
             "เธรด" => "Thread",
+            "เป้าหมาย" => "Goal",
+            "งาน" => "Tasks",
+            "มอบงานให้" => "gave work to",
+            "ส่งผลให้" => "reported to",
+            "ปลุกคนรับให้ตอบ" => "wakes who gets it for an answer",
+            "อ่านในรอบถัดไป ไม่ปลุก" => {
+                "is read in the next turn and wakes nobody"
+            }
+            "ถามคนเดิมได้ 3 ครั้งต่องาน" => {
+                "The same one can be asked 3 times in a task"
+            }
+            "หยุดงานในห้องของเอเจนต์นี้ก่อนลบ" => {
+                "Stop the work in the rooms of this agent before you delete it"
+            }
             "เริ่มเธรด" => "Start a thread",
             "เริ่มเธรดให้" => "started a thread for",
             "คุณเริ่มเธรดให้" => "You started a thread for",
@@ -1512,6 +1526,34 @@ impl Language {
             (true, 1) => "1 agent".into(),
             (true, n) => format!("{n} agents"),
             (false, n) => format!("เอเจนต์ {n} ตัว"),
+        }
+    }
+    /// The way to a room.
+    pub fn to_room(self, name: &str) -> String {
+        match self.english() {
+            true => format!("Go to room {name}"),
+            false => format!("ไปที่ห้อง {name}"),
+        }
+    }
+    /// How many rooms an agent is in that is about to be deleted.
+    pub fn leaves_rooms(self, many: u64) -> String {
+        match (self.english(), many) {
+            (true, 1) => "It is in 1 room and will be taken out of it".into(),
+            (true, many) => format!("It is in {many} rooms and will be taken out of them"),
+            (false, many) => format!("อยู่ใน {many} ห้อง จะถูกเอาออก"),
+        }
+    }
+    /// The rooms in which somebody else has to answer before an agent can go.
+    pub fn needs_another_lead(self, rooms: &str) -> String {
+        match self.english() {
+            true => format!("Choose who else answers in {rooms} first"),
+            false => format!("เลือกคนตอบแทนในห้อง {rooms} ก่อน"),
+        }
+    }
+    pub fn changes_room(self, name: &str) -> String {
+        match self.english() {
+            true => format!("Edit room {name}"),
+            false => format!("แก้ห้อง {name}"),
         }
     }
     /// The way into a thread, and how that stands.

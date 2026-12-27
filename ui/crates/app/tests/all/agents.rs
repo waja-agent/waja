@@ -3,16 +3,17 @@
 use rune::{Color, ElementInfo, Key};
 use waja_app::chat::{From, Slot};
 use waja_app::language::Language;
-use waja_app::port::{Call, Open};
+use waja_app::port::{Call, Open, RoomNews, RoomsIn};
 use waja_app::shell::{Action, Closed, Effect, Event};
 use waja_app::views::agents::Field;
 use waja_app::words;
 use waja_protocol::{
-    AgentDetail, AgentItem, AgentNote, AgentSave, AgentSettings, ChatItem, Files, ModelChoice, PermissionMode, Query,
-    SkillItem, ToWaja, encode_query,
+    AgentDetail, AgentItem, AgentNote, AgentNow, AgentSave, AgentSettings, ChatItem, Doing, Files, ModelChoice,
+    PermissionMode, Query, RoomItem, RoomNow, SkillItem, ToWaja, encode_query,
 };
 
 use crate::drive::{DONE, Drive, FOLDER, OK, TURN, brief, call, chats, item, opened};
+use crate::room::room;
 use crate::window::{WIDE, Window, last_call};
 
 const ID: &str = "x1y2z3";
@@ -264,7 +265,7 @@ fn deleting_waits_for_the_programs_of_its_chats() {
     assert_eq!(brief(&effects), ["agent Delete x1y2z3"]);
     assert!(d.act(delete()).is_empty());
     let effects = d.answer(call(&effects, "agent Delete x1y2z3"), Ok(OK));
-    assert_eq!(brief(&effects), ["query agents", "query chats"]);
+    assert_eq!(brief(&effects), ["query agents", "query chats", "query rooms"]);
     assert_eq!(d.shell.agent(ID), None);
     assert_eq!(d.shell.closed(one), Some(Closed::AgentGone));
 }
@@ -2408,6 +2409,171 @@ fn deleting_tells_that_the_open_chats_are_closed() {
         .collect();
     assert_eq!(closed, [slot], "{effects:?}");
     assert!(!brief(&effects).iter().any(|call| call.starts_with("agent Delete")));
+}
+
+/// The page of an agent whose rooms run in the app.
+fn opens_in_rooms(detail: &AgentDetail, rooms: &[RoomItem]) -> Window {
+    let mut w = opens(detail);
+    w.on(Event::Rooms(RoomNews::In(RoomsIn::App)));
+    let effects = w.did();
+    let told = encode_query(&Query::Rooms(rooms.to_vec()));
+    w.answer(call(&effects, "query rooms"), Ok(&told));
+    w.settle();
+    w
+}
+
+#[test]
+fn the_rooms_of_an_agent_are_counted_before_it_goes() {
+    let mut ann = whole(ann());
+    ann.rooms = 2;
+    let rooms = [
+        room("r1", &["lead", ID]),
+        room("r2", &["lead", ID]),
+        room("r3", &["lead"]),
+    ];
+    let mut w = opens_in_rooms(&ann, &rooms);
+    menu(&mut w);
+    w.did();
+    w.press("menuitem", "ลบเอเจนต์");
+    reads(&mut w, &ann);
+    assert!(w.says_it("อยู่ใน 2 ห้อง จะถูกเอาออก"), "{:?}", w.texts());
+    w.button("ลบเอเจนต์");
+    // nobody may hold a chat of it, and those of a room are held by whoever runs that
+    assert_eq!(brief(&w.did()), ["close room r1", "close room r2"]);
+    let closed = |w: &mut Window, room: &str| {
+        w.on(Event::Rooms(RoomNews::Closed { room: room.into() }));
+        w.did()
+    };
+    assert!(brief(&closed(&mut w, "r1")).is_empty(), "the other one still runs");
+    // whoever runs them now was not told of it
+    w.on(Event::Rooms(RoomNews::In(RoomsIn::Keeper)));
+    let again = brief(&w.did());
+    assert!(again.contains(&"close room r2".to_string()), "{again:?}");
+    assert!(
+        !again
+            .iter()
+            .any(|told| told.contains("r1") || told.starts_with("agent")),
+        "{again:?}"
+    );
+    let deletes = closed(&mut w, "r2");
+    assert_eq!(brief(&deletes), [format!("agent Delete {ID}")]);
+    w.answer(last_call(&deletes), Ok(OK));
+    let after = brief(&w.did());
+    for says in ["query rooms", "rooms changed"] {
+        assert!(after.iter().any(|told| told == says), "{says}: {after:?}");
+    }
+}
+
+/// Nobody holds a chat of it there.
+#[test]
+fn an_agent_goes_at_once_where_nobody_runs_rooms() {
+    let mut ann = whole(ann());
+    ann.rooms = 1;
+    let mut w = opens_in_rooms(&ann, &[room("r1", &["lead", ID])]);
+    let nobody = || Event::Rooms(RoomNews::In(RoomsIn::Nowhere("not here".into())));
+    menu(&mut w);
+    w.did();
+    w.press("menuitem", "ลบเอเจนต์");
+    reads(&mut w, &ann);
+    w.button("ลบเอเจนต์");
+    assert_eq!(brief(&w.did()), ["close room r1"]);
+    w.on(nobody());
+    let deletes = format!("agent Delete {ID}");
+    assert!(brief(&w.did()).contains(&deletes));
+
+    let mut w = opens_in_rooms(&ann, &[room("r1", &["lead", ID])]);
+    w.on(nobody());
+    menu(&mut w);
+    w.did();
+    w.press("menuitem", "ลบเอเจนต์");
+    reads(&mut w, &ann);
+    w.button("ลบเอเจนต์");
+    assert_eq!(brief(&w.did()), [deletes]);
+}
+
+/// These work in the room `r1` now.
+fn at_work(agents: &[&str]) -> Event {
+    let now = |agent: &&str| AgentNow {
+        agent: (*agent).into(),
+        chat: None,
+        thread: false,
+        doing: Doing::Works,
+        behind: None,
+        holds_up: 0,
+    };
+    Event::Rooms(RoomNews::Now(vec![RoomNow {
+        room: "r1".into(),
+        turns: 1,
+        rests: false,
+        agents: agents.iter().map(now).collect(),
+    }]))
+}
+
+/// The app has no chat of it when it was opened after the work began.
+#[test]
+fn an_agent_that_works_in_a_room_is_told_to_work() {
+    let mut w = opens_in_rooms(&whole(ann()), &[room("r1", &["lead", ID])]);
+    w.on(at_work(&["lead"]));
+    w.settle();
+    assert!(w.says_it("ว่าง"), "{:?}", w.texts());
+    w.on(at_work(&["lead", ID]));
+    w.settle();
+    assert!(w.says_it("กำลังทำงาน") && !w.says_it("ว่าง"), "{:?}", w.texts());
+}
+
+#[test]
+fn an_agent_whose_room_is_not_closed_is_not_deleted() {
+    let mut ann = whole(ann());
+    ann.rooms = 1;
+    let mut w = opens_in_rooms(&ann, &[room("r1", &["lead", ID])]);
+    let asks = |w: &mut Window| {
+        menu(w);
+        w.did();
+        w.press("menuitem", "ลบเอเจนต์");
+        reads(w, &ann);
+        w.button("ลบเอเจนต์");
+    };
+    // while anybody works there nothing is closed
+    w.on(at_work(&["lead"]));
+    asks(&mut w);
+    assert!(brief(&w.did()).is_empty());
+    assert!(w.says_it("หยุดงานในห้องของเอเจนต์นี้ก่อนลบ"), "{:?}", w.texts());
+    w.on(at_work(&[]));
+    asks(&mut w);
+    assert_eq!(brief(&w.did()), ["close room r1"]);
+    w.on(Event::Rooms(RoomNews::Refused {
+        room: Some("r1".into()),
+        text: "The disk is full".into(),
+    }));
+    assert!(brief(&w.did()).iter().all(|told| !told.starts_with("agent")));
+    assert!(w.says_it("The disk is full"), "{:?}", w.texts());
+}
+
+#[test]
+fn an_agent_that_leads_a_room_is_not_deleted_from_its_page() {
+    let mut ann = whole(ann());
+    (ann.rooms, ann.leads) = (2, vec!["ห้อง r1".into()]);
+    // another room may have the same name
+    let other = RoomItem {
+        name: "ห้อง r1".into(),
+        ..room("r0", &["lead", ID])
+    };
+    let rooms = [other, room("r1", &[ID, "lead"]), room("r2", &[ID])];
+    let mut w = opens_in_rooms(&ann, &rooms);
+    menu(&mut w);
+    w.did();
+    w.press("menuitem", "ลบเอเจนต์");
+    reads(&mut w, &ann);
+    assert!(w.says_it("เลือกคนตอบแทนในห้อง ห้อง r1 ก่อน"), "{:?}", w.texts());
+    w.button("ลบเอเจนต์");
+    assert!(brief(&w.did()).is_empty(), "somebody else has to answer there first");
+    assert!(!w.has_button("แก้ห้อง ห้อง r2"), "nobody else could");
+    w.button("แก้ห้อง ห้อง r1");
+    assert!(w.has("dialog", "แก้ห้อง"), "{:?}", w.texts());
+    assert!(!w.says_it("ลบ Ann?"));
+    w.button(words::SAVE);
+    let saves = brief(&w.did());
+    assert!(saves.contains(&"save room r1".to_string()), "{saves:?}");
 }
 
 #[test]

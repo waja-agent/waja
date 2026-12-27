@@ -15,7 +15,7 @@ use rune::a11y::Role;
 
 use crate::agents::{agent, agents};
 use crate::drive::{DONE, Drive, FOLDER, OK, SETUP, TURN, brief, call, chats, held, item, transcript};
-use crate::window::{WIDE, Window, sidebar_drag};
+use crate::window::{WIDE, Window, near, sidebar_drag, stands};
 
 const ROOM: &str = "r1";
 const ASK: &str = r#"{"step":{"id":1,"state":"running","tool":"terminal","text":"rm a"}}
@@ -39,7 +39,7 @@ fn cast() -> Vec<AgentItem> {
     vec![named("ann", "แอน"), named("ben", "เบน"), named("t1", "นักแปล")]
 }
 
-fn room(id: &str, agents: &[&str]) -> RoomItem {
+pub fn room(id: &str, agents: &[&str]) -> RoomItem {
     RoomItem {
         id: id.into(),
         name: format!("ห้อง {id}"),
@@ -1923,4 +1923,109 @@ fn a_narrow_window_shows_the_thread_alone() {
     assert!(w.has("textbox", REPLY));
     w.key(Key::Escape);
     assert!(!w.has("textbox", REPLY));
+}
+
+// ---- the team of an agent, with what was said beside it ----
+
+const TEAM: &str = r#"{"step":{"id":3,"state":"running","tool":"delegate","text":"L1 · developer"}}
+    {"agent":{"id":3,"depth":1,"limit":32,"phase":"start","agent":"developer","role":"นักพัฒนา","task":"เขียนตัวกรอง"}}"#;
+
+/// Who works for the room has nobody else to answer to: what was said stands on the board of the room.
+#[test]
+fn a_team_in_a_room_shows_the_board_of_the_room() {
+    let lines = [
+        line(1, "", &["ann"], "เทียบยอดธันวา"),
+        line(2, "ann", &["ben"], "หักการคืนแล้วหรือยัง"),
+    ];
+    let mut w = seen(&three(), &lines);
+    w.member_works(7, "ann", TEAM);
+    w.button("Swarm Dashboard");
+    assert!(w.says_it("เขียนตัวกรอง"), "it is about the team of ann: {:?}", w.texts());
+    w.button("กระดาน");
+    assert!(w.says_it("หักการคืนแล้วหรือยัง") && w.says_it("เทียบยอดธันวา"));
+    assert!(w.says_it("ถาม ปลุกคนรับให้ตอบ") && w.says_it("แจ้งไว้ อ่านในรอบถัดไป ไม่ปลุก"));
+    assert!(w.says_it("ถามคนเดิมได้ 3 ครั้งต่องาน"));
+    assert!(!w.says_it("มอบงานให้"), "{:?}", w.texts());
+    // what is said now comes there too
+    w.rooms(RoomNews::Line {
+        room: ROOM.into(),
+        line: line(3, "ben", &["ann"], "ยังไม่ได้หัก"),
+    });
+    assert!(w.says_it("ยังไม่ได้หัก"));
+    assert!(!w.has_button("กลับแชท"));
+    w.button("ไปที่ห้อง ห้อง r1");
+    assert!(w.has("textbox", "ข้อความถึงห้อง"));
+}
+
+/// Of those that have a team the one is told of that works.
+#[test]
+fn the_team_that_works_is_the_one_that_is_told_of() {
+    let mut w = seen(&three(), &[]);
+    let done = r#"
+        {"step":{"id":3,"state":"ok","output":"ครบ"}}
+        {"done":{}}"#;
+    let ann = w.member_works(7, "ann", TEAM);
+    let ben = w.member_works(8, "ben", &TEAM.replace("เขียนตัวกรอง", "อ่านรายงาน"));
+    w.says(ben, done);
+    w.button("Swarm Dashboard");
+    assert!(w.says_it("เขียนตัวกรอง") && !w.says_it("อ่านรายงาน"), "{:?}", w.texts());
+    // whoever is in the office there goes where the work is
+    w.button("Agent Office");
+    let phase = r#"{"agent":{"id":3,"depth":1,"limit":32,"phase":"checking"}}"#;
+    w.on(Event::Incoming {
+        slot: ann,
+        what: Incoming::Message(waja_protocol::decode_from(phase).unwrap()),
+    });
+    w.wait(1.2);
+    let on_the_way = stands(&w, "นักพัฒนา · ตรวจคำตอบ");
+    w.wait(2.5);
+    let there = stands(&w, "นักพัฒนา · ตรวจคำตอบ");
+    assert!(!near(on_the_way, there), "{on_the_way:?} {there:?}");
+    // it stays the one that is told of, also when its next team begins
+    w.says(ann, done);
+    w.says(ann, TURN);
+    w.button("Swarm Dashboard");
+    assert!(w.says_it("รอหัวหน้าทีม"), "{:?}", w.texts());
+    w.says(ann, &TEAM.replace("เขียนตัวกรอง", "ตรวจตัวเลข"));
+    assert!(w.says_it("ตรวจตัวเลข"), "{:?}", w.texts());
+}
+
+#[test]
+fn the_team_of_a_thread_leads_back_to_it() {
+    // in a room
+    let mut w = with_thread(WIDE);
+    let slot = opened_thread(&mut w, &[says("ยอดสุทธิครบ 12 สาขา")]);
+    let works = |w: &mut Window, slot, held| {
+        let held = vec![held];
+        w.on(Event::Tied(Tied { tie: Tie::Kept, held }));
+        w.says(slot, &SESSION.replace("c-ann", THREAD).replace("ann", "ben"));
+        w.says(slot, TURN);
+        let what = Incoming::Caught { worked: Some(1.0) };
+        w.on(Event::Incoming { slot, what });
+        w.says(slot, TEAM);
+    };
+    works(&mut w, slot, held_thread(9, "ben", THREAD));
+    w.button("Swarm Dashboard");
+    w.button("กระดาน");
+    assert!(w.says_it("เขียนตัวกรอง") && w.says_it("เทียบยอดธันวา"), "{:?}", w.texts());
+    w.button("ไปที่ห้อง ห้อง r1");
+    assert!(w.has("textbox", REPLY) && w.has("textbox", "ข้อความถึงห้อง"));
+
+    // and beside a chat, where nobody wakes anybody
+    let own = vec![thread(THREAD, "เทียบยอด", "ben", 2)];
+    let items = [asks("ดูยอด"), says("ยังไม่หัก"), Item::Thread(own[0].clone())];
+    let (mut w, chat) = chat_window(WIDE, Some("ann"), own, &items);
+    w.act(Action::OpenThread { thread: THREAD.into() });
+    let effects = w.did();
+    let past = past(THREAD, &[asks("หักคืน")]);
+    w.answer(call(&effects, "query chat t-1"), Ok(&past));
+    w.settle();
+    let slot = w.rt.state.shell.open_thread().unwrap();
+    works(&mut w, slot, held_apart(9, "ben", THREAD, "p1"));
+    w.button("Swarm Dashboard");
+    w.button("กระดาน");
+    assert!(w.has("group", "เบน มอบงานให้ @นักพัฒนา"), "{:?}", w.texts());
+    assert!(w.says_it("หักคืน") && !w.says_it("ถามคนเดิมได้ 3 ครั้งต่องาน"));
+    w.button("กลับแชท");
+    assert!(w.shown() == chat && w.has("textbox", REPLY));
 }

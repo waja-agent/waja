@@ -244,10 +244,14 @@ impl Screen {
 
 /// Lets everyone in the office go on, and comes back when the next one has something to do.
 pub(super) fn poll(s: &mut Screen, tx: &mut Tx) -> bool {
-    let shown = s.shell.shown();
-    let chat = shown.and_then(|slot| s.shell.chat(slot));
+    let page = s.studio.page.filter(|_| s.shell.page() == Page::Chat);
+    let chat = match page {
+        Some(View::Dashboard) => dashboard::subject(&s.studio.dashboard, &s.shell),
+        _ => s.shell.shown().and_then(|slot| s.shell.chat(slot)),
+    };
+    let shown = chat.map(|chat| chat.slot);
     let (mut sample, mut open) = (false, vec![]);
-    match s.studio.page.filter(|_| s.shell.page() == Page::Chat) {
+    match page {
         Some(View::Dashboard) if s.crew.stage() == Stage::Office => {
             if let Some((run, example)) = dashboard::shown(&s.studio.dashboard, chat) {
                 (sample, open) = (example, vec![run]);
@@ -390,7 +394,7 @@ pub(super) fn card(s: &Screen, on: &Ground, chat: &Chat, team: u64, wide: f32, t
             .child(head(s, on, chat, run, &counts, open, inner, touch))
             .child(shares(&counts))
             .children(seen)
-            .children(about.filter(|_| open).map(|w| strip(s, on, run, w, inner))),
+            .children(about.filter(|_| open).map(|w| strip(s, on, (chat.slot, run), w, inner))),
     )
 }
 
@@ -512,7 +516,7 @@ fn head(s: &Screen, on: &Ground, chat: &Chat, run: &Run, counts: &[Count], open:
 const TRAIL: usize = 5;
 
 /// The worker that was chosen: what it is to do, what came of it, and the way to all of it.
-fn strip(s: &Screen, on: &Ground, run: &Run, w: &Worker, wide: f32) -> El {
+fn strip(s: &Screen, on: &Ground, (slot, run): (Slot, &Run), w: &Worker, wide: f32) -> El {
     let ink = accent(on, w.status);
     let now = s.host.as_ref().and_then(|host| host.visible_time());
     let whole = w.lasted(now);
@@ -539,7 +543,7 @@ fn strip(s: &Screen, on: &Ground, run: &Run, w: &Worker, wide: f32) -> El {
         .small()
         .on_press(move |s: &mut Screen, tx: &mut Tx| {
             s.visit(View::Dashboard, tx);
-            s.studio.dashboard.shows(team, id);
+            s.studio.dashboard.shows(slot, team, id);
         })
         .build();
     let head = row()

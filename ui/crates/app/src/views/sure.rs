@@ -439,7 +439,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
     let works = of.is_some_and(Chat::works);
     // a chat that works says so, and that tells enough
     let open = (!works && of.is_some_and(Chat::leaves_open)).then_some(lang.text(words::OPEN_STOPS));
-    let mut goes = vec![];
+    let (mut goes, mut leads) = (vec![], vec![]);
     let (title, says, kind, name) = match sure {
         Sure::FullAccess(_) => {
             let (title, label) = if lang.english() {
@@ -473,6 +473,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         }
         Sure::DeleteAgent { id } => {
             goes = with_agent(s, on, id);
+            leads = led_by(s, id);
             let closes = "แชทที่เปิดอยู่จะถูกปิด รวมถึงสิ่งที่ยังรันในเทอร์มินัลของแชทนั้น";
             let closes = s.shell.deleting_closes(id).then(|| lang.text(closes));
             (
@@ -570,6 +571,7 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
         .build();
     // what goes with an agent is told first, as it is now
     let waits = matches!(sure, Sure::DeleteAgent { .. }) && (s.shell.asks_agent() || s.shell.no_agent().is_some());
+    let waits = waits || !leads.is_empty();
     let does_it = parts::button(on, kind, name).off(waits);
     let full = matches!(sure, Sure::FullAccess(_));
     let does_it = if full { does_it.icon(&icons::WARNING) } else { does_it }
@@ -598,6 +600,20 @@ pub fn dialog(s: &Screen, on: &Ground, over: &mut Vec<El>) {
             .children(chat.map(|title| parts::strong(title, on.mute).truncate_middle().w_full()))
             .children(says.into_iter().flatten().map(line))
             .children(goes.iter().map(|says| line(says)))
+            .children((!leads.is_empty()).then(|| {
+                let names: Vec<&str> = leads.iter().map(|(name, _)| name.as_str()).collect();
+                line(&lang.needs_another_lead(&names.join(", ")))
+            }))
+            .children(leads.into_iter().filter_map(|(name, id)| {
+                let id = id?;
+                let way = parts::button(on, Kind::Plain, lang.changes_room(&name))
+                    .icon(&icons::ROOM)
+                    .on_press(move |s: &mut Screen, tx: &mut Tx| {
+                        s.sure = None;
+                        s.edit_room(&id, tx);
+                    });
+                Some(way.build().max_w_frac(1.))
+            }))
             .child(actions)
     };
     // a dialog keeps its presses and its keys to itself
@@ -626,7 +642,21 @@ fn with_agent(s: &Screen, on: &Ground, id: &str) -> Vec<String> {
     };
     let chats = (detail.chats > 0).then(|| lang.chats_stay(detail.chats));
     let schedules = (detail.schedules > 0).then(|| lang.schedules_go(detail.schedules));
-    chats.into_iter().chain(schedules).collect()
+    let rooms = (detail.rooms > 0).then(|| lang.leaves_rooms(detail.rooms));
+    chats.into_iter().chain(schedules).chain(rooms).collect()
+}
+
+/// The names of the rooms with others in them in which this agent answers what calls nobody, and which room
+/// that is, if the app knows it. The agent cannot go before somebody else does that.
+fn led_by(s: &Screen, id: &str) -> Vec<(String, Option<String>)> {
+    let names = s.shell.agent_detail(id).map(|detail| detail.leads.as_slice());
+    let own = |name: &String| {
+        let mut all = s.shell.rooms().iter();
+        let room = all.find(|room| room.name == *name && room.lead.as_deref() == Some(id))?;
+        Some(room.id.clone())
+    };
+    let names = names.unwrap_or_default().iter();
+    names.map(|name| (parts::honest(name), own(name))).collect()
 }
 
 impl Screen {

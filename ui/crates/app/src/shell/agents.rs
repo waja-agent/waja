@@ -98,7 +98,7 @@ impl Shell {
             let own = chat.agent.as_deref() == Some(id) && chat.works();
             own || chat.workers_of(id).any(Worker::active)
         };
-        self.chats.iter().any(works)
+        self.chats.iter().any(works) || self.all_now().any(|now| now.agent == id)
     }
 
     /// Why the agents are not told.
@@ -217,11 +217,32 @@ impl Shell {
             });
             return;
         }
+        // whoever runs its rooms holds its chats there, and closes a room as a whole
+        if self.rooms_of_agent_work(&id) {
+            self.lasting.refusal = Some(Refusal {
+                agent: Some(id),
+                what: Some(AgentOrder::Delete),
+                why: "หยุดงานในห้องของเอเจนต์นี้ก่อนลบ".into(),
+            });
+            return;
+        }
         let own = |chat: &Chat| chat.agent.as_deref() == Some(id.as_str());
         for chat in self.chats.iter_mut().filter(|chat| own(chat)) {
             chat.close(Then::Nothing, way);
         }
+        self.close_rooms_of(&id, way);
         self.lasting.deleting = Some(id);
+    }
+
+    /// One of the rooms that had to be closed for that is not.
+    pub(super) fn keeps_agent(&mut self, why: String) {
+        if let Some(id) = self.lasting.deleting.take() {
+            self.lasting.refusal = Some(Refusal {
+                agent: Some(id),
+                what: Some(AgentOrder::Delete),
+                why,
+            });
+        }
     }
 
     /// Makes a chat whose agent is gone or broken one of Waja. A broken one may still have a program,
@@ -286,7 +307,7 @@ impl Shell {
         self.seek_agents(way);
         if let Some(id) = self.lasting.deleting.take() {
             let held = |chat: &Chat| chat.agent.as_deref() == Some(id.as_str()) && chat.has_program();
-            if self.chats.iter().any(held) {
+            if self.chats.iter().any(held) || self.closes_rooms() {
                 self.lasting.deleting = Some(id);
             } else {
                 self.call_agent(id, AgentOrder::Delete, way);
@@ -372,6 +393,7 @@ impl Shell {
         self.ask(Question::Agents, way);
         if deleted {
             self.ask(Question::Chats, way);
+            self.rooms_changed(way); // it is in none any more
         } else if self.lasting.loaded == id {
             self.lasting.unseen.extend(worked.then_some(what));
             self.ask(Question::Agent, way); // what was read of it may be old now
