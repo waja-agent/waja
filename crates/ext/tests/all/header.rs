@@ -179,7 +179,7 @@ fn skills_are_counted_as_built_in_or_custom() {
     let install = paths::root(app);
     std::fs::create_dir_all(install.join("skills/builtin")).unwrap();
     std::fs::write(install.join("skills/builtin/SKILL.md"), "").unwrap();
-    write(app, ".waja/config/.waja/skills/mine/SKILL.md", "");
+    write(app, ".waja/skills/mine/SKILL.md", "");
     run(kernel::run(app, vec!["help".into()])).unwrap();
     let rows = header::rows(app).unwrap();
     assert_eq!(row(&rows, "Skills"), "1 built-in, 1 custom");

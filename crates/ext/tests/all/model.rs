@@ -22,7 +22,7 @@ fn command(app: &App, line: &str) -> Result<()> {
 }
 
 fn saved(t: &T) -> Value {
-    let file = t.world.boot().home.join("config/.waja/config.json");
+    let file = t.world.boot().home.join("config.json");
     serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
 }
 

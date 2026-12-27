@@ -927,7 +927,7 @@ fn the_first_use_with_the_real_waja() {
     let machine = Machine::new();
     let (url, requests) = provider(RIGHT);
     let folder = machine.folder.file("Waja");
-    let kept = machine.folder.file("home/config/.waja/.env");
+    let kept = machine.folder.file("home/.env");
     let mut app = Whole::new(&machine);
 
     app.until("the providers are told", |s| !s.shell.providers().is_empty());

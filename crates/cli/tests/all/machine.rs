@@ -161,7 +161,7 @@ pub fn configure(machine: &Machine, url: &str) {
         "model": "m1",
         "providers": {"custom": {"key": "$CUSTOM_API_KEY", "url": url}},
     });
-    let folder = machine.home().join("config/.waja");
+    let folder = machine.home();
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("config.json"), config.to_string()).unwrap();
 }

@@ -6,7 +6,7 @@ use waja_util::Result;
 
 use crate::app::{App, Boot};
 use crate::hooks::{Plugin, Point, Setup};
-use crate::{assets, config, kernel, plugins};
+use crate::{assets, config, kernel, paths, plugins};
 
 /// Applies launch settings before plugins are selected; returns the arguments it leaves.
 pub const CONFIGURE: Point<Vec<String>, Vec<String>> = Point::new("core.extensions.configure");
@@ -26,11 +26,12 @@ const CORE: Plugin = Plugin {
     },
 };
 
-/// The program: the installation, then core, the modules, the launch settings, the plugins that
+/// The program: the config of the user at its place, the installation, then core, the modules, the launch settings, the plugins that
 /// are on, and `extra` last (id `test`). A failing setup is skipped and reported; broken plugin
 /// toggles fail the boot.
 pub fn boot(boot: Boot, table: &Table, extra: Option<fn(&mut Setup) -> Result<()>>) -> Result<Rc<App>> {
     let app = App::new(boot);
+    paths::settle(&app);
     assets::materialize(&app)?;
     app.register(&CORE);
     for module in table.modules {

@@ -39,7 +39,7 @@ fn agents_files_of_cwd_parents_and_config_roots() {
         write(app, "work/project/.waja/AGENTS.md", "project config"),
         write(app, "work/project/AGENTS.md", "project"),
         write(app, "AGENTS.md", "home"),
-        write(app, ".waja/config/.waja/AGENTS.md", "user config"),
+        write(app, ".waja/AGENTS.md", "user config"),
     ];
     let inside = |files: Vec<std::path::PathBuf>| -> Vec<_> {
         files.into_iter().filter(|f| f.starts_with(app.user_home())).collect()
@@ -195,7 +195,7 @@ fn a_chat_is_told_when_its_context_or_directory_changes() {
     let project = write(app, "work/project/AGENTS.md", "project");
     write(app, "work/project/.waja/AGENTS.md", "project config");
     write(app, "AGENTS.md", "home");
-    write(app, ".waja/config/.waja/AGENTS.md", "user config");
+    write(app, ".waja/AGENTS.md", "user config");
     paths::set_trust(app, &cwd, true).unwrap();
     paths::set_trust(app, app.user_home(), true).unwrap();
     let own = write(app, &format!("{}/AGENTS.md", mine(app, &cwd)), "mine");
@@ -253,7 +253,7 @@ fn a_chat_is_told_when_its_context_or_directory_changes() {
     for file in [
         &own,
         &app.user_home().join("AGENTS.md"),
-        &app.user_home().join(".waja/config/.waja/AGENTS.md"),
+        &app.user_home().join(".waja/AGENTS.md"),
     ] {
         std::fs::remove_file(file).unwrap(); // nothing is left to say
     }

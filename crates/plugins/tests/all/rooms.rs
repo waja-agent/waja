@@ -711,7 +711,7 @@ fn a_deleted_room_takes_its_chats_and_no_work_files() {
 #[test]
 fn a_chat_of_a_room_has_no_schedule_and_no_mail() {
     let m = with_a_room(&["researcher"]);
-    let folder = m.app.home().join("config/.waja");
+    let folder = m.app.home().to_path_buf();
     fs::create_dir_all(&folder).unwrap();
     fs::write(
         folder.join("config.json"),

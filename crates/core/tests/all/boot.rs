@@ -60,7 +60,7 @@ const TABLE: Table = Table {
 
 /// The user's global config root of the app a world boots.
 fn global(world: &World) -> std::path::PathBuf {
-    let root = world.boot().home.join("config/.waja");
+    let root = world.boot().home;
     std::fs::create_dir_all(&root).unwrap();
     root
 }

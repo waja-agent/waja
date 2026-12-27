@@ -140,7 +140,7 @@ fn closest_config_wins_key_by_key_and_is_the_one_saved_to() {
 fn settings_are_the_process_own_until_it_starts_again() {
     let t = start(Vec::new(), json!({}), None);
     config::save(&t.app, object(json!({"model": "mine"})), true).unwrap();
-    let file = t.app.home().join("config/.waja/config.json");
+    let file = t.app.home().join("config.json");
     let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     saved["model"] = json!("theirs"); // another process saves
     std::fs::write(&file, saved.to_string()).unwrap();

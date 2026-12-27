@@ -54,7 +54,7 @@ pub fn start_with(
         panic!("the test config is a JSON object");
     };
     config::merge(base, more);
-    let folder = world.boot().home.join("config/.waja");
+    let folder = world.boot().home;
     std::fs::create_dir_all(&folder).expect("make the global config root");
     let text = serde_json::to_string_pretty(&settings).expect("a JSON value serializes");
     std::fs::write(folder.join("config.json"), text).expect("write the test config");

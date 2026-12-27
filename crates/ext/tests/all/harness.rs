@@ -253,7 +253,7 @@ fn change_and_revocation_of_namespaces_preserve_prompt_prefix() {
     run(async {
         let app = &t.app;
         agent::turn(app, "start").await.unwrap();
-        let path = app.home().join("config/.waja/config.json");
+        let path = app.home().join("config.json");
         let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         settings["mcp"]["servers"]["docs"]["disabled"] = true.into();
         settings["mcp"]["servers"]["library"] = json!({"url":"https://library.invalid/mcp"});

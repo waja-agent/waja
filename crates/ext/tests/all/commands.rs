@@ -227,6 +227,7 @@ fn init_in_wajas_own_folder_uses_the_global_config() {
     app.set_cwd(app.user_home().to_path_buf()); // where `<cwd>/.waja` is the home
     command(app, "init").unwrap();
     let global = paths::personal(app, None);
+    assert_eq!(global, app.home());
     assert!(t.world.out.text().ends_with(&format!(
         "Config files stored in {}\nCurrent configs hierarchy:\n - ~ (read-write)\n",
         global.display()
@@ -242,7 +243,6 @@ fn init_in_wajas_own_folder_uses_the_global_config() {
         )
     );
     assert!(!paths::personal(app, Some(&app.cwd())).exists());
-    assert!(!app.home().join("skills").exists());
     assert_eq!(paths::trust(app, &app.cwd()), None);
 }
 

@@ -160,7 +160,7 @@ fn a_turn_with_several_tool_calls_runs_end_to_end_and_resumes() {
 #[test]
 fn a_broken_config_ends_the_program_with_its_path() {
     let world = World::new();
-    let folder = world.boot().home.join("config/.waja");
+    let folder = world.boot().home;
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("config.json");
     std::fs::write(&file, "{\"model\": ").unwrap();

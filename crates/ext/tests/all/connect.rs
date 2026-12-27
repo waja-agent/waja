@@ -184,7 +184,7 @@ impl Desk {
     }
 
     fn config(&self) -> Value {
-        let file = self.app().home().join("config/.waja/config.json");
+        let file = self.app().home().join("config.json");
         serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
     }
 
@@ -202,7 +202,7 @@ impl Desk {
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap().flatten() {
                 let path = entry.path();
-                if path.is_dir() {
+                if path.is_dir() && !path.is_symlink() {
                     folders.push(path);
                 } else if std::fs::read(&path).is_ok_and(|b| String::from_utf8_lossy(&b).contains(text)) {
                     let parent = path.parent().unwrap().file_name().unwrap();

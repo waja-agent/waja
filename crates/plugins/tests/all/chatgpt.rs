@@ -267,7 +267,7 @@ fn signed_in(lasts: i64) -> World {
 }
 
 fn configure(world: &World, settings: Value) {
-    let folder = world.boot().home.join("config/.waja");
+    let folder = world.boot().home;
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("config.json"), settings.to_string()).unwrap();
 }

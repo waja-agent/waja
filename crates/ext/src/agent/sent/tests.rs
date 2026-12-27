@@ -32,7 +32,7 @@ fn two(kind: &str, title: &str) -> (String, String) {
 
 #[test]
 fn the_system_prompt_is_told_by_its_sections() {
-    let files = "<file path=\"/me/.waja/config/.waja/AGENTS.md\">\nall\n\n<cwd>\nnot a section\n</cwd>\n</file>\n\n<file path=\"/work/AGENTS.md\">\nhere\n</file>";
+    let files = "<file path=\"/me/.waja/AGENTS.md\">\nall\n\n<cwd>\nnot a section\n</cwd>\n</file>\n\n<file path=\"/work/AGENTS.md\">\nhere\n</file>";
     let text = format!(
         "base\n\n<cwd>\n/work\n</cwd>\n\n<skills>\na | b\n</skills>\n\n<context>\nObey:\n{files}\n</context>\n\n<instructions_0a>\nOnly for files under /work/x. More specific instructions take precedence. From /work/x/AGENTS.md\nmore\n</instructions_0a>\n\nfor this model\n\n<code_mode>\ntools\n</code_mode>"
     );
@@ -46,7 +46,7 @@ fn the_system_prompt_is_told_by_its_sections() {
             three("system", "Base prompt", "system"),
             three("system", "cwd", "system.cwd"),
             three("skills", "skills", "system.skills"),
-            three("rules_global", "/me/.waja/config/.waja/AGENTS.md", "system.context"),
+            three("rules_global", "/me/.waja/AGENTS.md", "system.context"),
             three("rules", "/work/AGENTS.md", "system.context"),
             three("rules", "/work/x/AGENTS.md", "system.instructions_0a"),
             three("system", "Model guidance", "system"),

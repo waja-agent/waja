@@ -408,7 +408,9 @@ Open [the local demo](http://127.0.0.1:8080/) in a browser. The debug build is l
 
 ## Set up a provider
 
-Waja keeps its settings and chats in `~/.waja`. Set `WAJA_HOME` to use another folder.
+Waja keeps its settings and chats in `~/.waja`. Set `WAJA_HOME` to use another folder. Your own `config.json`, `.env`, `AGENTS.md`, `skills/`, `prompts/`, `plugins/`, `commands/` and `references/` are directly in it.
+
+Earlier versions had these in `~/.waja/config/.waja/`. The first start of this version moves them and leaves a link there, so that an earlier version goes on with the same files. The files that were in use go on being used. If `~/.waja` had a file or folder of the same name, which no version read until now, it is laid aside in `~/.waja/config/.waja-before/`, and `waja` names it at each start in the terminal until you remove it. When you had made `~/.waja/config/.waja` a link to a folder elsewhere, nothing moves and that folder stays in use.
 
 ### LiteLLM (the first choice)
 
@@ -423,7 +425,7 @@ waja model <id>
 `waja models` lists what the proxy offers. Give the key in one of two ways:
 
 - the environment variable `LITELLM_API_KEY`, or
-- a line `LITELLM_API_KEY=...` in the file `.env` in `config/.waja/` of the Waja home (`~/.waja/config/.waja/.env`; make the folder if it is not there). A variable that is already set in the environment is not replaced by the file.
+- a line `LITELLM_API_KEY=...` in the file `.env` of the Waja home (`~/.waja/.env`). A variable that is already set in the environment is not replaced by the file.
 
 Set the key yourself, in your own terminal or editor. Do not put it on a command line, in a config file under version control, or in a chat.
 

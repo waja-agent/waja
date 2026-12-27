@@ -77,7 +77,7 @@ pub fn closest(app: &App) -> PathBuf {
     let roots = paths::roots(app, None, false);
     match roots.first() {
         Some(first) if *first != paths::root(app) => {
-            if first.starts_with(app.home().join("config")) {
+            if *first == paths::global(app) || first.starts_with(app.home().join("config")) {
                 first.clone()
             } else {
                 paths::personal(app, first.parent())

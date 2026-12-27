@@ -147,8 +147,12 @@ fn checked(found: &Checked) -> String {
 }
 
 fn whole(item: SkillItem, text: &str) -> String {
+    whole_in("/home/me/.waja", item, text)
+}
+
+fn whole_in(root: &str, item: SkillItem, text: &str) -> String {
     encode_query(&Query::Skill(Box::new(SkillDetail {
-        folder: format!("/home/me/.waja/config/.waja/skills/{}", item.name),
+        folder: format!("{root}/skills/{}", item.name),
         item,
         text: text.into(),
         hash: "abc123".into(),
@@ -507,8 +511,8 @@ const REFUSED: [(&str, &str); 24] = [
     ),
     ("There is no folder /work/pdf", "ไม่พบโฟลเดอร์ /work/pdf"),
     (
-        "Waja uses this folder already: /home/me/.waja/config/.waja/skills/pdf",
-        "Waja ใช้โฟลเดอร์นี้อยู่แล้ว: /home/me/.waja/config/.waja/skills/pdf",
+        "Waja uses this folder already: /home/me/.waja/skills/pdf",
+        "Waja ใช้โฟลเดอร์นี้อยู่แล้ว: /home/me/.waja/skills/pdf",
     ),
     (
         "Give a link such as https://github.com/owner/repository/tree/main/folder, or a folder of this computer",
@@ -798,6 +802,24 @@ fn a_skill_is_written_changed_and_deleted() {
     w.settle();
     answers(&mut w, vec![tasks()], vec![]);
     assert!(w.has("heading", "Marketplace") && !w.has_button("Weekly"));
+}
+
+#[test]
+fn the_copy_of_a_skill_is_in_the_home_wherever_the_skill_is() {
+    // in the home itself, and in the folder of earlier versions that is a link of the user
+    for root in ["/home/me/.waja", "/home/me/.waja/config/.waja"] {
+        let weekly = skill("weekly", "Weekly", true);
+        let (mut w, _) = opens(WIDE, vec![], vec![weekly.clone()]);
+        w.button("Weekly");
+        let effects = w.did();
+        w.answer(
+            call(&effects, "query skill weekly"),
+            Ok(&whole_in(root, weekly, "Read the notes.")),
+        );
+        w.settle();
+        w.button("ลบทักษะ");
+        assert!(w.says_it("สำเนาอยู่ที่ ~/.waja/library/kept"), "{root}: {:?}", w.texts());
+    }
 }
 
 /// A description of somebody else may be longer than one that is written here, and need not be cut for that.

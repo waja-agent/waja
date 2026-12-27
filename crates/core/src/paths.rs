@@ -10,6 +10,11 @@ use waja_util::{Error, FileLock, Result};
 
 use crate::App;
 
+mod moved;
+
+pub(crate) use moved::settle;
+pub use moved::{global, left};
+
 /// The name of a project's config folder.
 pub const DIR: &str = ".waja";
 
@@ -51,11 +56,29 @@ pub fn find(app: &App, program: &str) -> Option<PathBuf> {
 }
 
 /// The user's own config root for a folder, `<home>/config/<the folder's path>/.waja`; without a
-/// folder the global one.
+/// folder, and for `/`, the [`global`] one.
 pub fn personal(app: &App, folder: Option<&Path>) -> PathBuf {
     let folder = folder.unwrap_or(Path::new("/"));
     let relative = folder.strip_prefix("/").unwrap_or(folder);
+    if relative.as_os_str().is_empty() {
+        return global(app);
+    }
     app.home().join("config").join(relative).join(DIR)
+}
+
+/// Whether a folder is the home of Waja, by whatever name. What lies there is the user's own and no project's.
+pub fn is_home(app: &App, folder: &Path) -> bool {
+    same(folder, app.home())
+}
+
+/// Whether a folder is a home of Waja: that of this one, or `~/.waja`, which is that of another one when
+/// `WAJA_HOME` names this. The settings and keys there are not those of a project.
+pub fn is_a_home(app: &App, folder: &Path) -> bool {
+    is_home(app, folder) || same(folder, &app.user_home().join(DIR))
+}
+
+fn same(one: &Path, other: &Path) -> bool {
+    one == other || matches!((one.canonicalize(), other.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Folders from `cwd` upwards that bring instructions, config or shared skills, closest first.
@@ -63,8 +86,8 @@ pub fn projects(app: &App, cwd: Option<&Path>) -> Vec<PathBuf> {
     let cwd = cwd.map_or_else(|| app.cwd(), Path::to_path_buf);
     cwd.ancestors()
         .filter(|d| {
-            d.join("AGENTS.md").is_file()
-                || (d.join(DIR) != app.home() && d.join(DIR).is_dir())
+            (d.join("AGENTS.md").is_file() && !is_a_home(app, d))
+                || (d.join(DIR).is_dir() && !is_a_home(app, &d.join(DIR)))
                 || (*d != app.user_home() && d.join(".agents/skills").is_dir())
         })
         .map(Path::to_path_buf)
@@ -161,7 +184,7 @@ pub fn roots(app: &App, cwd: Option<&Path>, skills: bool) -> Vec<PathBuf> {
     for d in cwd.ancestors() {
         found.push(personal(app, Some(d)));
         if trusted.contains(d) {
-            if d.join(DIR) != app.home() {
+            if !is_a_home(app, &d.join(DIR)) {
                 found.push(d.join(DIR));
             }
             if skills && d != app.user_home() {

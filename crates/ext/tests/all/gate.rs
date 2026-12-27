@@ -1096,6 +1096,7 @@ fn secrets_are_asked_for_however_they_are_written() {
             "cat .env",
             "cat .ENV",
             "cat .e''nv",
+            "cat ~/.waja/.env",
             "cat ~/.waja/config/.waja/.env",
             "ls ~/.ssh",
             "head id_rsa",

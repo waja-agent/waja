@@ -5,5 +5,6 @@ mod commands;
 mod config;
 mod hooks;
 mod kernel;
+mod moved;
 mod paths;
 mod ui;

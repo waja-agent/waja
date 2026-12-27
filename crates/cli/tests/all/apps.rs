@@ -140,7 +140,7 @@ fn a_sign_in_that_is_ended_leaves_nothing() {
     assert!(line.contains("visit"), "{line}");
     waja.kill().unwrap();
     waja.wait().unwrap();
-    assert!(!machine.home().join("config/.waja/config.json").exists());
+    assert!(!machine.home().join("config.json").exists());
     let kept = std::fs::read_dir(machine.home().join("mcp-auth"));
     assert_eq!(kept.map_or(0, |files| files.count()), 0);
 }

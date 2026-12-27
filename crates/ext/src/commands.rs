@@ -136,18 +136,19 @@ fn init(app: &App, args: &str) -> Result<()> {
         return Err(Error::Runtime("Use init, init shared or init agents".into()));
     }
     let cwd = app.cwd();
-    let own = cwd.join(paths::DIR) == app.home(); // the home folder: its config is the global one
-    if own && !args.is_empty() {
+    let shared = cwd.join(paths::DIR);
+    let own = paths::is_home(app, &shared); // the home folder: its config is the global one
+    if !args.is_empty() && paths::is_a_home(app, &shared) {
         return Err(Error::Runtime(format!(
             "{} is Waja's own folder. Config files of this directory are stored in {}",
-            app.home().display(),
-            paths::personal(app, None).display()
+            shared.display(),
+            paths::personal(app, if own { None } else { Some(&cwd) }).display()
         )));
     }
     let root = if args.is_empty() {
         paths::personal(app, if own { None } else { Some(&cwd) })
     } else {
-        cwd.join(paths::DIR)
+        shared
     };
     for name in ["extensions", "skills"] {
         std::fs::create_dir_all(root.join(name))?;

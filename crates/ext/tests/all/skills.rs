@@ -73,7 +73,7 @@ fn frontmatter_follows_the_rules_of_the_original() {
 fn closest_skill_wins_and_frontmatter_is_read() {
     let t = start(Vec::new(), json!({}), None);
     let app = &t.app;
-    let global = |rest: &str| format!(".waja/config/.waja/{rest}");
+    let global = |rest: &str| format!(".waja/{rest}");
     write(
         app,
         &global("skills/pdf/SKILL.md"),
@@ -119,7 +119,7 @@ fn shared_skills_follow_folder_trust_and_precedence() {
     let home = write(app, ".agents/skills/shared/SKILL.md", "");
     let parent = write(app, "work/.agents/skills/shared/SKILL.md", "");
     assert_eq!(skills::discover(app)["shared"].path, home, "from a folder outside home");
-    let global = write(app, ".waja/config/.waja/skills/shared/SKILL.md", "");
+    let global = write(app, ".waja/skills/shared/SKILL.md", "");
     let cwd = go(app, "work/project");
     let work = cwd.parent().unwrap().to_path_buf();
     assert_eq!(paths::projects(app, None), std::slice::from_ref(&work));
@@ -143,7 +143,7 @@ fn a_long_description_is_cut_by_characters() {
     let t = start(Vec::new(), json!({}), None);
     let app = &t.app;
     let text = format!("---\ndescription: {}\n---", "สวัสดี".repeat(200));
-    write(app, ".waja/config/.waja/skills/thai/SKILL.md", &text);
+    write(app, ".waja/skills/thai/SKILL.md", &text);
     let found = skills::discover(app);
     let description = &found["thai"].description;
     assert_eq!(description.chars().count(), DESCRIPTION);
@@ -154,16 +154,8 @@ fn a_long_description_is_cut_by_characters() {
 fn a_skill_that_is_not_text_is_left_out() {
     let t = start(Vec::new(), json!({}), None);
     let app = &t.app;
-    write_bytes(
-        app,
-        ".waja/config/.waja/skills/binary/SKILL.md",
-        &[0xff, 0xfe, 0x00, b'-'],
-    );
-    write(
-        app,
-        ".waja/config/.waja/skills/fine/SKILL.md",
-        "---\ndescription: ok\n---",
-    );
+    write_bytes(app, ".waja/skills/binary/SKILL.md", &[0xff, 0xfe, 0x00, b'-']);
+    write(app, ".waja/skills/fine/SKILL.md", "---\ndescription: ok\n---");
     let found = skills::discover(app);
     assert_eq!(found.keys().collect::<Vec<_>>(), ["fine"]);
 }
@@ -174,7 +166,7 @@ fn skills_are_empty_until_the_run_starts() {
     let app = &t.app;
     let file = write(
         app,
-        ".waja/config/.waja/skills/one/SKILL.md",
+        ".waja/skills/one/SKILL.md",
         "---\nname: One\ndescription: first\n---",
     );
     assert!(skills::skills(app).is_empty());
@@ -200,7 +192,7 @@ fn every_part_of_a_config_root_works_from_deep_inside_nested_roots() {
     let t = start(Vec::new(), json!({}), None);
     let app = &t.app;
     for (level, root) in [
-        ("home", ".waja/config/.waja"),
+        ("home", ".waja"),
         ("work", "work/.waja"),
         ("project", "work/project/.waja"),
     ] {
@@ -227,7 +219,7 @@ fn every_part_of_a_config_root_works_from_deep_inside_nested_roots() {
         );
         write(app, &format!("{root}/AGENTS.md"), level);
     }
-    write(app, ".waja/config/.waja/prompts/system.md", "system of home");
+    write(app, ".waja/prompts/system.md", "system of home");
     write(
         app,
         "work/.waja/plugins/acme/tools/skills/shared/SKILL.md",
@@ -290,7 +282,7 @@ fn form(title: &str, says: &str, text: &str, hash: Option<&str>) -> SkillSave {
     }
 }
 
-const OWN: &str = ".waja/config/.waja/skills";
+const OWN: &str = ".waja/skills";
 
 #[test]
 fn a_skill_is_written_read_changed_and_deleted() {

@@ -102,7 +102,7 @@ fn a_pipe_that_is_not_isolated_is_refused() {
 #[test]
 fn a_broken_config_ends_the_program_and_names_the_file() {
     let machine = Machine::new();
-    let folder = machine.home().join("config/.waja");
+    let folder = machine.home();
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("config.json");
     std::fs::write(&file, "{\"model\": ").unwrap();
@@ -112,6 +112,41 @@ fn a_broken_config_ends_the_program_and_names_the_file() {
     assert!(err.starts_with("Error: "), "{err:?}");
     assert!(err.contains(&file.display().to_string()), "{err:?}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"model\": ");
+}
+
+#[test]
+fn the_config_of_an_earlier_version_moves_and_what_is_laid_aside_is_named() {
+    let machine = Machine::new();
+    let home = machine.home();
+    let old = home.join("config/.waja");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("config.json"), r#"{"model": "of old"}"#).unwrap();
+    let run = |args: &[&'static str]| {
+        let output = finish(machine.waja(&os(args)).spawn().unwrap());
+        assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+        text(&output.stderr)
+    };
+    assert_eq!(run(&["help"]), "");
+    let file = home.join("config.json");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"model": "of old"}"#);
+    assert_eq!(std::fs::read_link(&old).unwrap(), Path::new(".."));
+
+    std::fs::remove_file(&old).unwrap();
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("config.json"), r#"{"model": "older"}"#).unwrap();
+    let aside = home.join("config/.waja-before/config.json");
+    let said = format!(
+        "Not used, and laid aside when the settings moved to {}: {}. Take over what you need, then remove them.\n",
+        home.display(),
+        aside.display()
+    );
+    assert_eq!(run(&["query", "chats"]), "", "a front end asks that often");
+    assert_eq!(run(&["help"]), said);
+    assert_eq!(run(&["help"]), said, "until the user has taken it away");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"model": "older"}"#);
+    assert_eq!(std::fs::read_to_string(&aside).unwrap(), r#"{"model": "of old"}"#);
+    std::fs::remove_file(aside).unwrap();
+    assert_eq!(run(&["help"]), "");
 }
 
 #[test]
@@ -851,7 +886,7 @@ fn a_leader_calls_its_team_directly_in_full_code_mode() {
     replies.extend(vec![waja_ai_replay::chat_text("PASS").body; 4]);
     let (url, requests) = scripted(replies);
     configure(&machine, &url);
-    let cfg = machine.home().join("config/.waja/config.json");
+    let cfg = machine.home().join("config.json");
     let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&cfg).unwrap()).unwrap();
     config["code_mode"] = json!({"full":true});
     std::fs::write(cfg, config.to_string()).unwrap();
@@ -2453,7 +2488,7 @@ fn model_profiles_follow_per_message_overrides_and_custom_prompts() {
         let machine = Machine::new();
         let (url, requests) = model(waja_ai_replay::chat_text("ok").body);
         configure(&machine, &url);
-        let dir = machine.home().join("config/.waja");
+        let dir = machine.home();
         let path = dir.join("config.json");
         let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         v["model_profiles"] = serde_json::json!({"alias":"gpt","custom/alias":"kimi","gpt-disabled":"none"});
@@ -3039,7 +3074,7 @@ fn strict_messages_dispatch_scoped_prompts_and_leave_admin_commands_literal() {
 #[test]
 fn mcp_pool_coalesces_clients_isolates_credentials_and_disconnects() {
     let user = Machine::new();
-    let config = user.home().join("config/.waja");
+    let config = user.home();
     std::fs::create_dir_all(&config).unwrap();
     let script = r#"
         test -z "$UNRELATED_SECRET" || exit 2
@@ -3166,7 +3201,7 @@ fn saved_interactive_terminal_keeps_the_original_shell_after_client_death() {
         waja_ai_replay::chat_text("answered").body,
     ]);
     configure(&machine, &url);
-    let cfg = machine.home().join("config/.waja/config.json");
+    let cfg = machine.home().join("config.json");
     let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
     config["providers"]["custom"]["key"] = json!("test");
     config["code_mode"] = json!({"full":true});
@@ -3223,7 +3258,7 @@ fn terminal_across_modes(machine: &Machine, calls: &[serde_json::Value]) -> (Fro
         .collect();
     let (url, requests) = scripted(replies);
     configure(machine, &url);
-    let cfg = machine.home().join("config/.waja/config.json");
+    let cfg = machine.home().join("config.json");
     let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&cfg).unwrap()).unwrap();
     config["providers"]["custom"]["key"] = json!("test");
     config["code_mode"] = json!({"full":true});
@@ -3354,7 +3389,7 @@ fn saved_interactive_terminal_restores_only_prompt_data_after_owner_loss() {
         waja_ai_replay::chat_text("done").body,
     ]);
     configure(&machine, &url);
-    let cfg = machine.home().join("config/.waja/config.json");
+    let cfg = machine.home().join("config.json");
     let mut config: serde_json::Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
     config["providers"]["custom"]["key"] = json!("test");
     config["code_mode"] = json!({"full":true,"snapshots":true});
@@ -4030,7 +4065,7 @@ fn app_box(machine: &Machine) -> PathBuf {
         esac
     done"#;
     let log = machine.root().join("box.log");
-    let file = machine.home().join("config/.waja/config.json");
+    let file = machine.home().join("config.json");
     let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     config["code_mode"] = serde_json::json!({"full": true});
     config["mcp"]["servers"]["box"] = serde_json::json!({"type": "local", "command": ["/bin/sh", "-c", SERVER, log]});

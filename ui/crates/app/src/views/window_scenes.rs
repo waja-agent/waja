@@ -1844,7 +1844,7 @@ pub fn key_failed(s: &mut Screen) {
     let key = Secret::new(String::new());
     let provider = "litellm".into();
     let effects = p.act(Action::SetKey { provider, key });
-    p.fails(&effects, "config/.waja/.env: Permission denied (os error 13)");
+    p.fails(&effects, "~/.waja/.env: Permission denied (os error 13)");
 }
 
 pub fn models(s: &mut Screen) {

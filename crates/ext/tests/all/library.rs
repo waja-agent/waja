@@ -611,7 +611,7 @@ fn state(t: &T) -> State {
         }
     }
     let mut all = State::new();
-    for folder in ["config/.waja/skills", "agents", "library/kept", "library/old"] {
+    for folder in ["skills", "agents", "library/kept", "library/old"] {
         walk(t.app.home(), &t.app.home().join(folder), &mut all);
     }
     for file in ["library.json", "library/change.json"] {
@@ -660,7 +660,7 @@ fn adds(t: &T, folder: &str, files: &[(&str, &str)]) -> String {
 }
 
 fn skill(t: &T, name: &str) -> PathBuf {
-    t.app.home().join("config/.waja/skills").join(name)
+    t.app.home().join("skills").join(name)
 }
 
 fn read(path: &Path) -> String {
@@ -835,7 +835,7 @@ fn only_what_was_shown_is_added() {
         .join("library/stage")
         .join(&checked.number)
         .join("check.json");
-    fs::write(&note, read(&note).replace("\"pdf-tools\"", "\"../../../agents/lead\"")).unwrap();
+    fs::write(&note, read(&note).replace("\"pdf-tools\"", "\"../agents/lead\"")).unwrap();
     let id = library::add(&t.app, &checked.number, &yes(&checked)).unwrap();
     assert_eq!(id, "skill/pdf-tools");
 }

@@ -125,7 +125,7 @@ fn home(world: &World) -> PathBuf {
 }
 
 fn configure(world: &World, settings: Value) {
-    let folder = home(world).join("config/.waja");
+    let folder = home(world);
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join("config.json"), settings.to_string()).unwrap();
 }
@@ -1757,12 +1757,12 @@ fn every_answer_matches_the_schema() {
     }
 }
 
-/// Every file under `dir`: its kind, bytes and time of change, by path.
+/// Every file under `dir`: its kind, bytes and time of change, by path. No link is followed: one leads to the home.
 fn tree(dir: &Path) -> BTreeMap<PathBuf, (bool, Vec<u8>, std::time::SystemTime)> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, (bool, Vec<u8>, std::time::SystemTime)>) {
         for entry in fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
-            let meta = fs::metadata(&path).unwrap();
+            let meta = fs::symlink_metadata(&path).unwrap();
             let relative = path.strip_prefix(root).unwrap().to_path_buf();
             let bytes = if meta.is_file() {
                 fs::read(&path).unwrap()
@@ -1828,7 +1828,12 @@ fn a_query_changes_nothing_in_the_home_but_what_every_start_writes() {
         assert_eq!(after.get(path), Some(was), "{} changed", path.display());
     }
     for path in after.keys().filter(|path| !before.contains_key(*path)) {
-        assert!(path.starts_with("app"), "{} is new", path.display());
+        let link = Path::new("config/.waja"); // for earlier versions
+        assert!(
+            path.starts_with("app") || link.starts_with(path),
+            "{} is new",
+            path.display()
+        );
     }
     assert!(!home(&world).join("locks/two.lock").exists());
 }
@@ -2755,7 +2760,7 @@ fn a_change_that_cannot_be_written_is_not_made() {
     });
     assert_eq!(read_json(&folder.join("meta.json"))["title"], "Old");
 
-    let root = home(&world).join("config/.waja");
+    let root = home(&world);
     fs::write(root.join(".env"), "A=1\n").unwrap();
     mode(&root, 0o500);
     let said = give(&world, &["key", "set", "litellm"], &["sk-abc-123"]);
@@ -2766,7 +2771,7 @@ fn a_change_that_cannot_be_written_is_not_made() {
 }
 
 fn env_file(world: &World) -> PathBuf {
-    home(world).join("config/.waja/.env")
+    home(world).join(".env")
 }
 
 /// Every file under the home that holds `text`.
@@ -2805,7 +2810,7 @@ fn a_key_is_kept_private() {
     );
     let mode = |file: &Path| fs::metadata(file).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&file), 0o600);
-    assert_eq!(holding(&world, "abc"), [Path::new("config/.waja/.env")]);
+    assert_eq!(holding(&world, "abc"), [Path::new(".env")]);
     // a program that starts now has it
     let Query::Providers(all) = query(&world, "providers").answer() else {
         panic!("not providers")
@@ -3465,7 +3470,7 @@ fn a_note_is_kept_or_dropped_only_as_it_was_read() {
 fn skills_are_listed_for_the_form() {
     let world = World::new();
     for (name, title) in [("one", "First"), ("two", "Second")] {
-        let folder = home(&world).join("config/.waja/skills").join(name);
+        let folder = home(&world).join("skills").join(name);
         fs::create_dir_all(&folder).unwrap();
         let text = format!("---\nname: {title}\ndescription: Does {name}.\n---\nBody\n");
         fs::write(folder.join("SKILL.md"), text).unwrap();
@@ -4173,7 +4178,7 @@ fn a_skill_is_written_and_deleted_with_commands() {
     };
     assert_eq!(all, std::slice::from_ref(&made.item));
     // a folder that the user named by hand
-    let folder = home(&world).join("config/.waja/skills");
+    let folder = home(&world).join("skills");
     fs::rename(folder.join(&made.item.name), folder.join("My Bills")).unwrap();
     assert_eq!(skill(&query(&world, "skill My Bills")).text, made.text);
     assert_eq!(

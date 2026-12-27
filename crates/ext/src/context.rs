@@ -44,7 +44,9 @@ pub fn files(app: &App, cwd: Option<&Path>) -> Vec<PathBuf> {
     for dir in cwd.ancestors() {
         let mut folders = vec![paths::personal(app, Some(dir))];
         if trusted.contains(dir) {
-            folders.push(dir.join(paths::DIR));
+            if !paths::is_a_home(app, &dir.join(paths::DIR)) {
+                folders.push(dir.join(paths::DIR)); // the one of the home is for all folders
+            }
             folders.push(dir.to_path_buf());
         }
         for folder in folders {
@@ -112,7 +114,9 @@ pub(crate) fn visited(app: &App, file: &Path) -> Result<()> {
 fn candidates(app: &App, dir: &Path) -> Vec<PathBuf> {
     let mut files = vec![paths::personal(app, Some(dir)).join("AGENTS.md")];
     if paths::trust(app, dir) == Some(true) {
-        files.push(dir.join(paths::DIR).join("AGENTS.md"));
+        if !paths::is_a_home(app, &dir.join(paths::DIR)) {
+            files.push(dir.join(paths::DIR).join("AGENTS.md"));
+        }
         files.push(dir.join("AGENTS.md"));
     }
     files

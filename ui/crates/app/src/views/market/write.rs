@@ -389,7 +389,9 @@ impl Screen {
         let copy = if stays {
             let folder = detail.map_or("", |detail| detail.folder.as_str());
             let home = folder
-                .strip_suffix(&format!("/config/.waja/skills/{name}"))
+                .strip_suffix(&format!("/skills/{name}"))
+                // where earlier versions had it, and where a link of the user may have it still
+                .map(|root| root.strip_suffix("/config/.waja").unwrap_or(root))
                 .unwrap_or("~/.waja");
             lang.copy_is_at(&tilde(&format!("{home}/library/kept"), &self.home))
         } else {

@@ -560,7 +560,7 @@ fn a_killed_keeper_leaves_no_chat_after_four_seconds() {
 }
 
 fn with_snapshots(home: &Home) {
-    let file = home.machine.home().join("config/.waja/config.json");
+    let file = home.machine.home().join("config.json");
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     config["code_mode"] = json!({"full": true, "snapshots": true});
     std::fs::write(&file, config.to_string()).unwrap();

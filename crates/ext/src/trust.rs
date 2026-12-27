@@ -14,7 +14,7 @@ use crate::{commands as life, session};
 
 pub const PLUGIN: Plugin = Plugin { id: "trust", setup };
 
-/// The commands that say nothing of what is not decided on: `trust` decides, and the others are
+/// The commands that say nothing of what is not decided on, nor of what is left of the move of the config: `trust` decides, and the others are
 /// asked often by a front end, which reads only their answer and shows stderr as the error.
 const QUIET: &[&str] = &["trust", "query", "chat", "key"];
 /// What a front end reads when one folder was decided: the answer `ok` of `waja_protocol::Query`.
@@ -26,6 +26,9 @@ fn setup(setup: &mut Setup) -> Result<()> {
         let first = call.args.first().map_or("", |arg| arg.trim_start_matches(['/', '-']));
         if call.result.is_some() || QUIET.contains(&first) {
             return Ok(());
+        }
+        if let Some(text) = paths::left(app) {
+            warn(app, text)?;
         }
         ask(app)
     });
@@ -61,6 +64,11 @@ fn ask(app: &App) -> Result<()> {
         new.join(", "),
         paths::command(app)
     );
+    warn(app, text)
+}
+
+/// One line on stderr.
+fn warn(app: &App, text: String) -> Result<()> {
     ui::write_with(
         app,
         Write {

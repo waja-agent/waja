@@ -545,8 +545,8 @@ fn an_agent_that_reads_gets_only_what_is_known_to_read() {
         Some(with_strangers),
     );
     let app = &t.app;
-    write(app, ".waja/config/.waja/skills/one/SKILL.md", "One.");
-    write(app, ".waja/config/.waja/references/rates.md", "7");
+    write(app, ".waja/skills/one/SKILL.md", "One.");
+    write(app, ".waja/references/rates.md", "7");
     run(kernel::run(app, vec!["help".into()])).unwrap();
     tools::offer_todo(app, true);
     let all = offered(app);
@@ -612,7 +612,7 @@ fn a_worker_gets_no_more_than_those_who_called_it() {
     let t = home();
     let app = &t.app;
     for (name, skill) in [("one", "One."), ("two", "Two.")] {
-        write(app, &format!(".waja/config/.waja/skills/{name}/SKILL.md"), skill);
+        write(app, &format!(".waja/skills/{name}/SKILL.md"), skill);
     }
     run(kernel::run(app, vec!["help".into()])).unwrap();
     agent(&t, "edits", json!({"v":1,"name":"a","skills":["one","two"]}));
@@ -670,7 +670,7 @@ fn an_agent_sees_only_its_skills_in_the_prompt_and_in_the_tool() {
         let t = home();
         let app = &t.app;
         for name in ["one", "two"] {
-            let file = format!(".waja/config/.waja/skills/{name}/SKILL.md");
+            let file = format!(".waja/skills/{name}/SKILL.md");
             write(app, &file, &format!("---\nname: Skill {name}\n---\nDo {name}."));
         }
         run(kernel::run(app, vec!["help".into()])).unwrap();
@@ -699,11 +699,7 @@ fn a_skill_of_an_agent_is_its_own() {
     let t = home();
     let app = &t.app;
     for name in ["one", "two"] {
-        write(
-            app,
-            &format!(".waja/config/.waja/skills/{name}/SKILL.md"),
-            "Of everybody.",
-        );
+        write(app, &format!(".waja/skills/{name}/SKILL.md"), "Of everybody.");
     }
     agent(&t, "mine", json!({"v":1,"name":"a","skills":["two","own"]}));
     agent(&t, "other", json!({"v":1,"name":"b"}));
@@ -902,7 +898,7 @@ fn a_chat_whose_agent_is_gone_or_broken_begins_no_turn() {
     for (id, text, why) in cases {
         let t = start(vec![chat_text("one"), chat_text("never")], json!({}), Some(with_count));
         let app = &t.app;
-        write(app, ".waja/config/.waja/skills/one/SKILL.md", "One.");
+        write(app, ".waja/skills/one/SKILL.md", "One.");
         run(kernel::run(app, vec!["help".into()])).unwrap();
         agent(&t, "mine", json!({"v":1,"name":"a","files":"read"}));
         agent(&t, "boss", json!({"v":1,"name":"b"}));
@@ -1241,7 +1237,7 @@ fn a_skill_that_is_gone_is_told_once_and_the_turn_goes_on() {
     let said = "The skill gone of this agent is not there any more.";
     let t = start(vec![chat_text("one"), chat_text("two")], json!({}), None);
     let app = &t.app;
-    write(app, ".waja/config/.waja/skills/one/SKILL.md", "One.");
+    write(app, ".waja/skills/one/SKILL.md", "One.");
     run(kernel::run(app, vec!["help".into()])).unwrap();
     agent(&t, "mine", json!({"v":1,"name":"a","skills":["one","gone"]}));
     agents::bind(app, "mine", &[]).unwrap();

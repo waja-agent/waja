@@ -241,7 +241,7 @@ fn answering(setup: &mut Setup) -> Result<()> {
 
 /// The same servers, at another address.
 fn move_server(app: &App) {
-    let file = app.home().join("config/.waja/config.json");
+    let file = app.home().join("config.json");
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, text.replace("\"/bin/sh\"", "\"/bin/bash\"")).unwrap();
 }
@@ -659,7 +659,7 @@ fn another_kind_of_request_follows_the_rule_for_unknown_tools() {
 #[test]
 fn a_prompt_that_the_user_types_is_not_asked_for() {
     let desk = Desk::with(vec![chat_text("hello")]);
-    let file = desk.app().home().join("config/.waja/config.json");
+    let file = desk.app().home().join("config.json");
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     config["mcp"]["servers"]["box"]["prompts"] = json!({"greet": "greet"});
     std::fs::write(&file, config.to_string()).unwrap();
@@ -750,7 +750,7 @@ fn a_question_holds_what_goes_to_the_app_and_nothing_else() {
 #[test]
 fn a_search_goes_on_without_the_default_when_the_agent_lacks_its_app() {
     let desk = Desk::new();
-    let file = desk.app().home().join("config/.waja/config.json");
+    let file = desk.app().home().join("config.json");
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     config["websearch"]["default"] = json!("index");
     config["websearch"]["providers"]["other"] = json!({"type": "mcp", "server": "spare", "tool": "drop"});

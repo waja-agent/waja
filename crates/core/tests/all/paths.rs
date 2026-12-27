@@ -18,8 +18,8 @@ fn another_home_is_an_instance_of_its_own() {
     let mut boot = two.boot();
     boot.home = two.dir.path().join("dev");
     let (first, second) = (App::new(one.boot()), App::new(boot));
-    assert_eq!(paths::personal(&first, None), first.home().join("config/.waja"));
-    assert_eq!(paths::personal(&second, None), second.home().join("config/.waja"));
+    assert_eq!(paths::personal(&first, None), first.home());
+    assert_eq!(paths::personal(&second, None), second.home());
     assert_ne!(paths::personal(&first, None), paths::personal(&second, None));
     assert_ne!(paths::root(&first), paths::root(&second));
     assert_eq!(paths::root(&second), second.home().join("app").join(second.version()));
@@ -33,7 +33,7 @@ fn roots_closest_first_then_home_then_installation() {
     let work = user.join("work");
     let cwd = work.join("project");
     let own = paths::personal(&app, None);
-    assert_eq!(own, app.home().join("config/.waja"));
+    assert_eq!(own, app.home());
     let installation = paths::root(&app);
     dirs(&[
         &cwd.join(DIR),
@@ -76,7 +76,14 @@ fn roots_closest_first_then_home_then_installation() {
     std::fs::write(user.join("AGENTS.md"), "").unwrap();
     assert_eq!(paths::projects(&app, Some(&cwd)), [cwd.clone(), work, user.clone()]);
     paths::set_trust(&app, &user, true).unwrap();
-    assert!(!paths::roots(&app, Some(&cwd), false).contains(&app.home().to_path_buf()));
+    let homes = |roots: Vec<PathBuf>| roots.iter().filter(|root| *root == app.home()).count();
+    let roots = paths::roots(&app, Some(&cwd), false);
+    assert_eq!(roots[roots.len() - 2..], [own.clone(), installation.clone()]);
+    assert_eq!(
+        homes(roots),
+        1,
+        "it is for all folders, and not that of the folder it lies in"
+    );
     let outside = world.dir.path().join("elsewhere");
     dirs(&[&outside]);
     assert_eq!(paths::roots(&app, Some(&outside), false), [own, installation]);
@@ -91,10 +98,11 @@ fn skills_roots_add_agents_folders() {
     dirs(&[&cwd.join(".agents/skills"), &user.join(".agents")]);
     assert_eq!(paths::projects(&app, Some(&cwd)), std::slice::from_ref(&cwd));
     paths::set_trust(&app, &cwd, true).unwrap();
-    assert!(paths::roots(&app, Some(&cwd), false).is_empty());
+    let own = app.home().to_path_buf();
+    assert_eq!(paths::roots(&app, Some(&cwd), false), std::slice::from_ref(&own));
     assert_eq!(
         paths::roots(&app, Some(&cwd), true),
-        [cwd.join(".agents"), user.join(".agents")]
+        [cwd.join(".agents"), own, user.join(".agents")]
     );
 }
 

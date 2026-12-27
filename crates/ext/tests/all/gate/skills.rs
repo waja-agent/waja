@@ -50,7 +50,7 @@ fn installed(mode: Option<PermissionMode>) -> Home {
             },
         ),
     }
-    let skill = t.app.home().canonicalize().unwrap().join("config/.waja/skills/pdf");
+    let skill = t.app.home().canonicalize().unwrap().join("skills/pdf");
     Home { t, skill }
 }
 
@@ -95,7 +95,7 @@ fn a_script_of_a_skill_is_an_ordinary_command_until_it_is_changed() {
     ] {
         assert_eq!(home.judged(&good), Some(Reason::Change), "{good}");
     }
-    let above = home.path("../../../../apps.json");
+    let above = home.path("../../apps.json");
     let other = home.path("../other/SKILL.md");
     for bad in [
         format!("python3 {run} > {run}"),

@@ -256,7 +256,7 @@ fn the_key_of_opencode_goes_nowhere_else() {
         "https://opencode.ai.evil.test/",
     ] {
         let world = World::new();
-        let folder = world.boot().home.join("config/.waja");
+        let folder = world.boot().home;
         std::fs::create_dir_all(&folder).unwrap();
         let config = json!({"providers": {"waja-go": {"url": url}}});
         std::fs::write(folder.join("config.json"), config.to_string()).unwrap();
