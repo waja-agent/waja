@@ -4,6 +4,7 @@
 //! `"api": "responses"`. The pass of the user goes to OpenAI alone: a config that gives `chatgpt` another
 //! address gets none.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use futures_util::future::LocalBoxFuture;
@@ -34,6 +35,10 @@ const SPENT_SAYS: &str =
 const BARRED: &str = "subscription_sharing_user_not_eligible";
 const BARRED_SAYS: &str = "Your ChatGPT plan cannot be used in other programs (subscription_sharing_user_not_eligible)";
 
+/// The pass that went with the last request. When it is refused another process may have kept a newer one.
+#[derive(Default)]
+struct Sent(RefCell<Option<String>>);
+
 fn setup(setup: &mut Setup) -> Result<()> {
     let preset = json!({
         "title": "ChatGPT",
@@ -49,7 +54,9 @@ fn setup(setup: &mut Setup) -> Result<()> {
     llm::add_api(setup.app(), API, responses);
     setup.before(&llm::AUTH, 0, |app, call| {
         if signed_in_to(&call.args) && call.result.is_none() {
-            let pass = sign_in::pass(app).map(|pass| ("Authorization".to_string(), format!("Bearer {pass}")));
+            let pass = sign_in::pass(app);
+            app.state::<Sent>().0.replace(pass.clone());
+            let pass = pass.map(|pass| ("Authorization".to_string(), format!("Bearer {pass}")));
             call.result = Some(BTreeMap::from_iter(pass));
         }
         Ok(())
@@ -137,7 +144,8 @@ fn responses(app: &App, exchange: Exchange) -> LocalBoxFuture<'_, Result<Message
         };
         let mut done = llm::stream(app, &exchange, &Responses, None).await;
         if own && refused(&done, 401) {
-            sign_in::fresh(app, sign_in::pass(app).as_deref()).await?;
+            let sent = app.state::<Sent>().0.borrow().clone();
+            sign_in::fresh(app, sent.as_deref()).await?;
             done = llm::stream(app, &exchange, &Responses, None).await;
         }
         if refused(&done, 400) && sends_kept(&exchange) {

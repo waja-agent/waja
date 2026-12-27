@@ -36,6 +36,8 @@ const HELD: Duration = Duration::from_secs(60);
 const GOODBYE: Duration = Duration::from_secs(10);
 /// A pass that has fewer seconds left is renewed before it is used.
 const SPARE: i64 = 60;
+/// How long a renewal that has begun is still waited for once the user stops the turn. It goes on by itself.
+const STOPPED: Duration = Duration::from_secs(2);
 
 /// What OpenAI says when a pass cannot be renewed any more.
 const GONE: [&str; 6] = [
@@ -92,7 +94,8 @@ fn keep(app: &App, kept: &Value) -> Result<()> {
     set_private(&file)
 }
 
-/// The lock of what is kept. It is waited for without holding up the rest of this process, which may have it.
+/// The lock of what is kept. It is waited for without holding up the rest of this process, which may have it,
+/// and until the user stops the turn.
 async fn lock(app: &App) -> Result<FileLock> {
     let folder = folder(app);
     match create_private_dir(&folder) {
@@ -108,7 +111,11 @@ async fn lock(app: &App) -> Result<FileLock> {
         }
     };
     let late = || Error::Unavailable("Another Waja has held the ChatGPT sign-in for a minute".into());
-    tokio::time::timeout(HELD, taken).await.map_err(|_| late())?
+    let cancel = kernel::cancel(app);
+    tokio::select! {
+        taken = tokio::time::timeout(HELD, taken) => taken.map_err(|_| late())?,
+        () = cancel.cancelled() => Err(Error::Interrupted { partial: None }),
+    }
 }
 
 /// What opens the plan, as it is kept now; `None` when the user is not signed in.
@@ -130,12 +137,32 @@ pub(crate) async fn fresh(app: &App, refused: Option<&str>) -> Result<()> {
         Some(kept) if good(&kept) => return Ok(()),
         Some(_) => {}
     }
-    let _lock = lock(app).await?;
+    let lock = lock(app).await?;
     // another one may have renewed it, or signed out, while this one waited
-    let mut kept = kept(app).filter(signed_in).ok_or_else(|| error(SIGNED_OUT))?;
+    let kept = kept(app).filter(signed_in).ok_or_else(|| error(SIGNED_OUT))?;
     if good(&kept) {
         return Ok(());
     }
+    // OpenAI takes the old pass back as it gives out the next, so whoever asked and gives up, as after a time
+    // limit, must not take the answer along
+    let own = app.rc();
+    let renewal = tokio::task::spawn_local(async move {
+        let _lock = lock;
+        renew(&own, kept).await
+    });
+    let cancel = kernel::cancel(app);
+    let stopped = async {
+        cancel.cancelled().await;
+        tokio::time::sleep(STOPPED).await;
+    };
+    tokio::select! {
+        done = renewal => done.map_err(|_| error("The ChatGPT sign-in could not be renewed"))?,
+        () = stopped => Err(Error::Interrupted { partial: None }),
+    }
+}
+
+/// Gets the next pass and keeps it. The caller has the lock.
+async fn renew(app: &App, mut kept: Value) -> Result<()> {
     let (Some(client), Some(refresh)) = (text(&kept, "client"), text(&kept, "refresh")) else {
         sign_off(app, &mut kept)?;
         return Err(error(SIGNED_OUT));
@@ -208,21 +235,36 @@ fn host() -> String {
     )
 }
 
+/// Who this Waja is to OpenAI, for a try to sign in: its id, if it has one, and the name of the home. OpenAI may
+/// have forgotten the id, and then shows a page that never comes back. So the try after one that led nowhere is
+/// that of a newcomer.
+async fn begin(app: &App) -> Result<(Option<String>, String)> {
+    let _lock = lock(app).await?;
+    let mut kept = kept(app).unwrap_or_else(|| json!({}));
+    let known = text(&kept, "client").filter(|_| kept["tried"] != true);
+    let known = known.map(str::to_owned);
+    let host = text(&kept, "host").map_or_else(host, str::to_owned);
+    if known.is_some() {
+        kept["tried"] = true.into();
+        keep(app, &kept)?;
+    }
+    Ok((known, host))
+}
+
+/// The page came back, so OpenAI knows the id.
+async fn came_back(app: &App) -> Result<()> {
+    let _lock = lock(app).await?;
+    let Some(Value::Object(mut kept)) = kept(app) else {
+        return Ok(()); // it was signed out
+    };
+    kept.remove("tried");
+    keep(app, &kept.into())
+}
+
 /// Lets the user sign in at the page that `visit` is given. Until that is done nothing of what was kept is
 /// lost.
 pub(crate) async fn connect(app: &App, visit: &dyn Fn(&str) -> Result<()>) -> Result<()> {
-    let mut before = kept(app).unwrap_or_else(|| json!({}));
-    // OpenAI may have forgotten who this is, and shows a page that never comes back: the try after one that
-    // led nowhere is that of a newcomer
-    let known = text(&before, "client")
-        .filter(|_| before["tried"] != true)
-        .map(str::to_owned);
-    let host = text(&before, "host").map_or_else(host, str::to_owned);
-    if known.is_some() {
-        let _lock = lock(app).await?;
-        before["tried"] = true.into();
-        keep(app, &before)?;
-    }
+    let (known, host) = begin(app).await?;
 
     let listener = match TcpListener::bind(("127.0.0.1", PORT)).await {
         Ok(listener) => listener,
@@ -254,6 +296,9 @@ pub(crate) async fn connect(app: &App, visit: &dyn Fn(&str) -> Result<()>) -> Re
         brought = tokio::time::timeout(PATIENCE, signin::callback(listener, &redirect, &state)) =>
             brought.map_err(|_| error("Nobody signed in to ChatGPT within 15 minutes"))??,
     };
+    if known.is_some() {
+        came_back(app).await?;
+    }
     let code = brought.get("code").filter(|code| !code.is_empty());
     let code = code.ok_or_else(|| error("The ChatGPT sign-in was declined"))?;
     let given = brought.get("client_id").filter(|id| !id.is_empty() && *id != NEWCOMER);
@@ -287,16 +332,29 @@ pub(crate) async fn connect(app: &App, visit: &dyn Fn(&str) -> Result<()>) -> Re
     let said = said.filter(|said| is_for(said, client, &nonce, app.now()));
     let subject = said.as_ref().and_then(|said| text(said, "sub"));
     let subject = subject.ok_or_else(|| error(NOT_UNDERSTOOD))?;
-    if known.is_some() && text(&before, "subject").is_some_and(|before| before != subject) {
-        return Err(error("That is another ChatGPT account. Sign out first to change it"));
-    }
     let mut now = json!({"host": host, "client": client, "subject": subject});
     take(app, &mut now, &answer)?;
     if text(&now, "refresh").is_none() {
         return Err(error(NOT_UNDERSTOOD));
     }
-    let _lock = lock(app).await?;
-    keep(app, &now)
+
+    let lock = lock(app).await?;
+    let before = kept(app).filter(|before| text(before, "access").is_some());
+    if before
+        .as_ref()
+        .is_some_and(|before| text(before, "subject") != Some(subject))
+    {
+        drop(lock);
+        give_back(app, &now).await;
+        return Err(error("That is another ChatGPT account. Sign out first to change it"));
+    }
+    keep(app, &now)?;
+    drop(lock);
+    // with the same id it is the same right, only renewed
+    if let Some(before) = before.filter(|before| text(before, "client") != Some(client)) {
+        give_back(app, &before).await;
+    }
+    Ok(())
 }
 
 /// Whether an ID token is of OpenAI, for this client and this sign-in, and has not ended.
@@ -322,12 +380,17 @@ pub(crate) async fn disconnect(app: &App) -> Result<()> {
         _ => {}
     }
     if let Some(before) = before {
-        let _ = tokio::time::timeout(GOODBYE, give_back(app, &before)).await;
+        give_back(app, &before).await;
     }
     Ok(())
 }
 
-async fn give_back(app: &App, kept: &Value) -> Option<()> {
+/// Tells OpenAI that a pass is not used any more, if it can be told soon.
+async fn give_back(app: &App, kept: &Value) {
+    let _ = tokio::time::timeout(GOODBYE, revoke(app, kept)).await;
+}
+
+async fn revoke(app: &App, kept: &Value) -> Option<()> {
     let (client, refresh) = (text(kept, "client")?, text(kept, "refresh")?);
     let (_, about) = signin::get(app, ABOUT).await.ok()?;
     let place = text(&about, "revocation_endpoint").filter(|url| url.starts_with(&format!("{ISSUER}/")))?;

@@ -5,8 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::StreamExt;
@@ -20,6 +21,7 @@ use waja_core::{App, kernel};
 use waja_ext::llm::{self, Messages, TextSink};
 use waja_ext::signin;
 use waja_protocol::{KeyState, Query, decode_query};
+use waja_util::lock::FileLock;
 use waja_util::{Error, Result};
 
 const TABLE: Table = Table {
@@ -365,21 +367,99 @@ fn a_later_sign_in_is_of_the_same_waja_and_the_same_user() {
     assert!(!page.contains_key("agent_name_hint"));
     assert_eq!(page["ext_agent_host_id"], host.as_str().unwrap());
 
+    // another one is refused however often they try, and what they gave is given back
     *openai.says.borrow_mut() = json!({"sub": "user-2"});
     let before = kept(&world);
-    let (said, _) = again("code=c");
-    assert!(said.err.contains("another ChatGPT account"), "{}", said.err);
-    assert_eq!(kept(&world)["access"], before["access"]);
+    for times in 1..3 {
+        let (said, page) = again("code=c");
+        assert!(said.err.contains("another ChatGPT account"), "{}", said.err);
+        assert_eq!(page["client_id"], "oaiapp_1");
+        assert_eq!(kept(&world), before);
+        assert_eq!(openai.to(REVOKE).len(), times);
+    }
 
-    // the one after that starts anew, in case OpenAI has forgotten the id
-    let (said, page) = again("code=c&client_id=oaiapp_2");
-    assert_eq!(said.last(), Query::Ok {});
-    assert_eq!(page["client_id"], "dynamic_agent_client");
+    // unless the first one is not signed in any more
+    let mut ended = before;
+    for name in ["access", "refresh", "expires"] {
+        ended.as_object_mut().unwrap().remove(name);
+    }
+    std::fs::write(file(&world), ended.to_string()).unwrap();
+    assert_eq!(again("code=c").0.last(), Query::Ok {});
     assert_eq!(
-        (&kept(&world)["client"], &kept(&world)["subject"]),
-        (&json!("oaiapp_2"), &json!("user-2"))
+        (&kept(&world)["subject"], &kept(&world)["host"]),
+        (&json!("user-2"), &host)
     );
-    assert_eq!(kept(&world)["host"], host);
+    assert_eq!(openai.to(REVOKE).len(), 2);
+}
+
+/// Holds the lock beside the kept file, as another process that renews does.
+fn hold(world: &World) -> FileLock {
+    let lock = file(world).with_file_name("chatgpt.lock");
+    FileLock::try_exclusive(&lock).unwrap().unwrap()
+}
+
+/// Begins to sign in while another process holds the lock and does `meanwhile`, and gives up at the page.
+fn gives_up(world: &World, openai: &Rc<OpenAi>, meanwhile: impl Fn()) -> Option<Value> {
+    let lock = hold(world);
+    let app = start(world, openai, &["account", "connect", "chatgpt"]);
+    run(async {
+        let other = async {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            meanwhile();
+            drop(lock);
+            while world.out.text().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            _ = kernel::run(&app, app.argv()) => panic!("nobody signed in"),
+            () = other => {}
+        }
+    });
+    world.out.take();
+    serde_json::from_str(&std::fs::read_to_string(file(world)).ok()?).ok()
+}
+
+/// Another process has renewed the pass, or was told the next one.
+fn renewed(file: &Path) {
+    let mut now: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    now["access"] = "access-secret-9".into();
+    now["refresh"] = "refresh-secret-9".into();
+    std::fs::write(file, now.to_string()).unwrap();
+}
+
+/// OpenAI may have forgotten the id: its page never comes back then.
+#[test]
+fn the_try_after_one_that_led_nowhere_is_that_of_a_newcomer() {
+    let (world, openai) = (signed_in(600), OpenAi::new());
+    let before = kept(&world);
+    let now = gives_up(&world, &openai, || {}).unwrap();
+    assert_eq!(
+        (&now["access"], &now["refresh"]),
+        (&before["access"], &before["refresh"])
+    );
+    let said = waja(&world, &openai, &["account", "connect", "chatgpt"], |page| {
+        assert_eq!(page["client_id"], "dynamic_agent_client");
+        assert_eq!(page["ext_agent_host_id"], before["host"].as_str().unwrap());
+        format!("code=c&client_id=oaiapp_2&state={}", page["state"])
+    });
+    assert_eq!(said.last(), Query::Ok {});
+    let now = kept(&world);
+    assert_eq!((&now["client"], now.get("tried")), (&json!("oaiapp_2"), None));
+    let back = openai.to(REVOKE);
+    assert_eq!(back.len(), 1, "the pass of the old id is not needed any more");
+    assert_eq!(form(&back[0])["token"], before["refresh"].as_str().unwrap());
+}
+
+#[test]
+fn a_sign_in_that_is_given_up_undoes_nothing_that_another_process_did() {
+    let (world, openai) = (signed_in(600), OpenAi::new());
+    let now = gives_up(&world, &openai, || renewed(&file(&world))).unwrap();
+    assert_eq!(now["refresh"], "refresh-secret-9");
+
+    let world = signed_in(600);
+    let now = gives_up(&world, &openai, || std::fs::remove_file(file(&world)).unwrap());
+    assert_eq!(now, None, "it was signed out");
 }
 
 #[test]
@@ -582,6 +662,73 @@ fn a_pass_that_ends_is_renewed_once_by_whoever_comes_first() {
         (&now["refresh"], &now["subject"]),
         (&json!("refresh-secret-1"), &json!("user-1"))
     );
+}
+
+/// OpenAI that gives out the next pass at once and is slow to say so.
+struct Slow(Rc<OpenAi>);
+
+impl Transport for Slow {
+    fn send(&self, request: HttpRequest) -> LocalBoxFuture<'_, std::result::Result<HttpResponse, LlmError>> {
+        async move {
+            let renews = request.url == TOKEN;
+            let answer = self.0.send(request).await;
+            if renews {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            answer
+        }
+        .boxed_local()
+    }
+}
+
+/// The old pass is worth nothing by then.
+#[test]
+fn a_renewal_is_kept_also_when_nobody_waits_for_it_any_more() {
+    let (world, openai) = (signed_in(0), OpenAi::new());
+    let app = start(&world, &openai, &[]);
+    llm::set_transport(&app, Rc::new(Slow(openai.clone())));
+    let (provider, _) = llm::current(&app).unwrap();
+    run(async {
+        let soon = Duration::from_millis(100);
+        assert!(tokio::time::timeout(soon, llm::models(&app, &provider)).await.is_err());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    });
+    assert_eq!(openai.given.get(), 1);
+    assert_eq!(kept(&world)["refresh"], "refresh-secret-1");
+}
+
+#[test]
+fn a_stop_ends_the_wait_for_another_process() {
+    let (world, openai) = (signed_in(0), OpenAi::new());
+    let _lock = hold(&world);
+    let app = start(&world, &openai, &[]);
+    let (provider, _) = llm::current(&app).unwrap();
+    run(async {
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            kernel::cancel(&app).cancel();
+        };
+        let asked = tokio::time::timeout(Duration::from_secs(5), llm::models(&app, &provider));
+        let (asked, ()) = tokio::join!(asked, stop);
+        let ended = matches!(asked, Ok(Err(Error::Interrupted { .. })));
+        assert!(ended, "{asked:?}");
+    });
+}
+
+#[test]
+fn a_refused_pass_that_another_process_has_renewed_is_not_renewed_again() {
+    let (world, openai) = (signed_in(600), OpenAi::new());
+    let app = start(&world, &openai, &[]);
+    let place = file(&world);
+    openai.refuse(move |request, _| {
+        let old = header(request, "authorization").is_some_and(|pass| pass.ends_with("-0"));
+        old.then(|| {
+            renewed(&place);
+            (401, "no".into())
+        })
+    });
+    assert_eq!(say(&app, hi()).unwrap(), "hello");
+    assert_eq!(openai.to(TOKEN).len(), 0);
 }
 
 #[test]
