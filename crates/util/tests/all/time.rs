@@ -1,5 +1,5 @@
 use std::time::{Duration, Instant};
-use waja_util::time::{local_time, now_unix, thread_time};
+use waja_util::time::{local_time, now_unix, rfc3339, thread_time};
 
 /// Days since 1970-01-01 for a civil date (proleptic Gregorian).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
@@ -46,4 +46,34 @@ fn weekday_zero_is_monday() {
 #[test]
 fn now_unix_is_after_2024() {
     assert!(now_unix() > 1_700_000_000);
+}
+
+#[test]
+fn a_written_time_is_read_in_its_zone() {
+    for (text, seconds) in [
+        ("1970-01-01T00:00:00Z", 0),
+        ("2027-01-15T09:00:00.000Z", 1_800_003_600),
+        ("2027-01-15T16:00:00+07:00", 1_800_003_600),
+        ("2027-01-15T05:30:00.5-03:30", 1_800_003_600),
+        ("2024-02-29T23:59:59Z", 1_709_251_199),
+        ("2024-03-01T00:00:00Z", 1_709_251_200),
+        ("2000-12-31T00:00:00Z", 978_220_800),
+        ("1969-12-31T23:59:59Z", -1),
+    ] {
+        assert_eq!(rfc3339(text), Some(seconds), "{text}");
+    }
+    for text in [
+        "",
+        "soon",
+        "2027-01-15",
+        "2027-01-15T09:00:00",
+        "2027-13-15T09:00:00Z",
+        "2027-01-15T24:00:00Z",
+        "2027-01-15T09:00:00+0700",
+        "2027-01-15T09:00:00.000Zx",
+        "2027-01-1\u{e9}T09:00:00Z",
+        "+027-01-15T09:00:00Z",
+    ] {
+        assert_eq!(rfc3339(text), None, "{text}");
+    }
 }

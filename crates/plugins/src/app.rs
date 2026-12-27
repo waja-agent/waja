@@ -24,6 +24,7 @@ use waja_util::{Error, Result};
 
 use crate::front;
 use crate::keeper::kept::Kept;
+use crate::quota;
 use crate::swarm::{self, kept::Teams};
 use crate::turns::thoughts;
 
@@ -40,7 +41,7 @@ mod title;
 
 pub const PLUGIN: Plugin = Plugin { id: "waja/app", setup };
 
-const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | skill <name> | schedules | rooms | room <id> [before=<line>] | apps | app <id> | library | draft-agent";
+const USAGE: &str = "It is query chats | chat <id> | context <id> [<place>] | models | providers | quota | setup | folder | agents | agent <id> | skills | skill <name> | schedules | rooms | room <id> [before=<line>] | apps | app <id> | library | draft-agent";
 const CHAT_USAGE: &str =
     "It is chat rename <id> [name], chat move <id>, chat release <id>, chat schedule <id>, or chat delete <id>";
 const KEY_USAGE: &str = "It is key set <provider>, with the key on piped input";
@@ -56,7 +57,7 @@ fn setup(setup: &mut Setup) -> Result<()> {
         setup,
         Command {
             name: "query",
-            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | setup | folder | agents | agent <id> | skills | skill <name> | schedules | rooms | room <id> [before=<line>] | apps | app <id> | library | draft-agent",
+            description: "Print what a front end shows as one line of JSON: query chats | chat <id> | context <id> [<place>] | models | providers | quota | setup | folder | agents | agent <id> | skills | skill <name> | schedules | rooms | room <id> [before=<line>] | apps | app <id> | library | draft-agent",
             run: query_command,
             aliases: &[],
             options: &[
@@ -64,6 +65,10 @@ fn setup(setup: &mut Setup) -> Result<()> {
                 ("chat", "What one chat said: chat <id>"),
                 ("models", "The models the provider offers"),
                 ("providers", "The providers to choose from"),
+                (
+                    "quota",
+                    "What is left of the plans of the user, asked of who gives them",
+                ),
                 ("setup", "Whether a message can be sent"),
                 ("folder", "The project folders and their trust"),
                 ("agents", "The agents"),
@@ -263,6 +268,7 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["context"] => return Err(wrong("query context needs the id of a chat")),
             ["models"] => Query::Models(models(app).await?, llm::model_windows(app)),
             ["providers"] => Query::Providers(providers(app)?),
+            ["quota"] => Query::Quota(quota::all(app).await?),
             ["setup"] => Query::Setup(setup_of(app)?),
             ["folder"] => Query::Folder(folder(app)),
             ["chat"] => return Err(wrong("query chat needs the id of a chat")),
@@ -271,8 +277,8 @@ fn query_command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
             ["room"] => return Err(wrong("query room needs the id of a room")),
             ["skill"] => return Err(wrong("query skill needs the name of a skill")),
             [
-                question @ ("chats" | "models" | "providers" | "setup" | "folder" | "agents" | "skills" | "schedules"
-                | "rooms" | "apps" | "library"),
+                question @ ("chats" | "models" | "providers" | "quota" | "setup" | "folder" | "agents" | "skills"
+                | "schedules" | "rooms" | "apps" | "library"),
                 ..,
             ] => {
                 return Err(wrong(&format!("query {question} takes nothing more")));

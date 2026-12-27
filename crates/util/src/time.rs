@@ -29,6 +29,45 @@ pub fn thread_time() -> Duration {
     Duration::new(time.tv_sec.unsigned_abs(), time.tv_nsec.unsigned_abs() as u32)
 }
 
+/// The Unix seconds of a time such as `2027-01-15T09:00:00.000Z` or `2027-01-15T16:00:00+07:00` (RFC 3339), less
+/// what stands behind the point; `None` when it is no such time.
+pub fn rfc3339(text: &str) -> Option<i64> {
+    let number = |from: usize, to: usize| {
+        let digits = text.get(from..to).filter(|t| t.bytes().all(|b| b.is_ascii_digit()))?;
+        digits.parse::<i64>().ok()
+    };
+    let signs = [(4, b'-'), (7, b'-'), (13, b':'), (16, b':')];
+    let bytes = text.as_bytes();
+    if !signs.iter().all(|(at, sign)| bytes.get(*at) == Some(sign))
+        || !matches!(bytes.get(10), Some(b'T' | b't' | b' '))
+    {
+        return None;
+    }
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let mut zone = text.get(19..)?;
+    if let Some(rest) = zone.strip_prefix('.') {
+        zone = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    let offset = match zone.as_bytes() {
+        [b'Z' | b'z'] => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let from = text.len() - 5;
+            let ahead = number(from, from + 2)? * 3600 + number(from + 3, from + 5)? * 60;
+            if *sign == b'-' { -ahead } else { ahead }
+        }
+        _ => return None,
+    };
+    // the days since 1970-01-01 of a year that begins in March, so that a leap day is its last
+    let year = if month <= 2 { year - 1 } else { year };
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + day_of_year - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
+}
+
 /// `unix_seconds` in the machine's local zone.
 #[allow(unsafe_code)]
 pub fn local_time(unix_seconds: i64) -> LocalTime {

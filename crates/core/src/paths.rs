@@ -1,6 +1,7 @@
 //! Where Waja lives and which config roots apply to a folder.
 
 use std::collections::HashSet;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -40,6 +41,13 @@ pub fn command(app: &App) -> String {
 /// would mean the process's working folder, which is not the app's.
 fn entries(path: &str) -> impl Iterator<Item = &Path> {
     path.split(':').map(Path::new).filter(|dir| dir.is_absolute())
+}
+
+/// The program of this name on the app's `PATH`.
+pub fn find(app: &App, program: &str) -> Option<PathBuf> {
+    let path = app.env("PATH")?;
+    let runs = |file: &PathBuf| std::fs::metadata(file).is_ok_and(|about| about.is_file() && about.mode() & 0o111 != 0);
+    entries(&path).map(|dir| dir.join(program)).find(runs)
 }
 
 /// The user's own config root for a folder, `<home>/config/<the folder's path>/.waja`; without a
