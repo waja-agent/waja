@@ -980,6 +980,18 @@ fn a_provider_is_signed_in_to_and_out_of_by_its_name() {
 }
 
 #[test]
+fn claude_code_is_switched_on_and_off() {
+    let folder = Folder::new();
+    let body = r#"printf '%s\n' "$*" >> "$here/args"; echo '{"ok":{}}'"#;
+    let processes = processes(&folder, body);
+    for on in [true, false] {
+        let done = called(&processes, Call::LetClaude { on }, &folder.0);
+        assert_eq!(done, Ok(r#"{"ok":{}}"#.into()));
+    }
+    assert_eq!(folder.read("args"), "claude on\nclaude off\n");
+}
+
+#[test]
 fn giving_up_ends_the_program() {
     let folder = Folder::new();
     let (holds, told) = connects(&processes(&folder, SIGNS_IN), &folder, ConnectApp::default());

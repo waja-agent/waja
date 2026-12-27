@@ -284,6 +284,7 @@ fn called(call: &Call) -> String {
         Call::SetApp { id, .. } => format!("set app {id}"),
         Call::DisconnectApp { id } => format!("disconnect app {id}"),
         Call::SignOut { provider } => format!("sign out of {provider}"),
+        Call::LetClaude { on } => format!("claude {}", if *on { "on" } else { "off" }),
         Call::RefreshApp { id } => format!("refresh app {id}"),
         Call::CheckPackage { source } => format!("check {source}"),
         Call::CheckUpdate { id } => format!("check update {id}"),

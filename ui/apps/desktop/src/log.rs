@@ -154,6 +154,7 @@ fn user(action: &Action) -> Option<&'static str> {
         Action::SignIn { .. } => "sign in",
         Action::StopSignIn => "stop signing in",
         Action::SignOut { .. } => "sign out",
+        Action::LetClaude { .. } => "let agents work with Claude Code",
         Action::KnowApps => "know apps",
         Action::LoadLibrary => "load library",
         Action::LookForNews => "look for news",

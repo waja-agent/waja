@@ -1001,6 +1001,14 @@ impl Language {
             "ค่าหลัก" => "Default",
             "ตามค่าหลักของ Waja" => "The default of Waja",
             "เลือกไว้ให้เอเจนต์นี้" => "Chosen for this agent",
+            "ทำงานด้วย" => "Works with",
+            "โมเดลที่เลือกด้านล่าง" => "The model chosen below",
+            "ใช้เมื่อหัวหน้าทีมส่งงานให้ และไม่ได้ใช้ทักษะกับแอปของ Waja แชทกับเอเจนต์นี้โดยตรงยังใช้โมเดลของ Waja" => {
+                "For the work that a team leader hands to it, without the skills and apps of Waja. A chat with the agent itself still uses the model of Waja."
+            }
+            "ยังไม่ได้เปิดให้เอเจนต์ใช้ Claude Code บันทึกเอเจนต์นี้ แล้วเปิดใน ตั้งค่า → ผู้ให้บริการ" => {
+                "Agents may not work with Claude Code yet. Save this agent, then switch it on in Settings → Providers."
+            }
             "ทักษะ" => "Skills",
             "เพิ่มทักษะ" => "Add skill",
             "เอาออก" => "Remove",
@@ -1859,6 +1867,8 @@ impl Language {
             "The provider waja-go has another address in the config" => {
                 "ที่อยู่ของ Waja Go ถูกเปลี่ยนในการตั้งค่า จึงไม่ส่ง key ไปถามโควต้า"
             }
+            "Claude Code tells what is left only while it works" => "ตัวเลขจะขึ้นหลังเอเจนต์ทำงานด้วย Claude Code ครั้งแรก",
+            "Claude Code did not answer" => "Claude Code ไม่ตอบ ลองอ่านใหม่",
             "OpenCode Zen does not tell what is left" => "ผู้ให้บริการไม่เปิดให้อ่านยอดคงเหลือ",
             _ => return None,
         };

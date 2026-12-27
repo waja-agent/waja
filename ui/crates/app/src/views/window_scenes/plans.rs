@@ -51,13 +51,45 @@ pub fn plans(s: &mut Screen) {
     let plans = format!(
         r#"{{"quota":[{{"id":"codex","title":"ChatGPT","state":"ok","read":{read},"windows":[{codex}]}},
 {{"id":"opencode-go","title":"OpenCode Go","state":"ok","read":{read},"windows":[{go}]}},
-{{"id":"opencode-zen","title":"OpenCode Zen","state":"unreadable","windows":[],"why":"OpenCode Zen does not tell what is left"}}]}}"#
+{{"id":"opencode-zen","title":"OpenCode Zen","state":"unreadable","windows":[],"why":"OpenCode Zen does not tell what is left"}},
+{{"id":"claude-code","title":"Claude Code","state":"ok","read":{},"windows":[{}]}}]}}"#,
+        NOW - 3 * hours,
+        [window("five_hour", 22, 2 * hours), window("week", 45, 4 * days)].join(",")
     );
     told(s, LITELLM, "set", &plans);
 }
 
-const NOTHING: &str = r#"{"quota":[{"id":"codex","title":"ChatGPT","state":"missing","windows":[],"why":"The Codex CLI tells what is left, and it is not installed","help":"npm install -g @openai/codex"},
-{"id":"opencode-go","title":"OpenCode Go","state":"signed_out","windows":[],"why":"There is no key of OpenCode Go","help":"https://opencode.ai/auth"}]}"#;
+pub(super) const NOTHING: &str = r#"{"quota":[{"id":"codex","title":"ChatGPT","state":"missing","windows":[],"why":"The Codex CLI tells what is left, and it is not installed","help":"npm install -g @openai/codex"},
+{"id":"opencode-go","title":"OpenCode Go","state":"signed_out","windows":[],"why":"There is no key of OpenCode Go","help":"https://opencode.ai/auth"},
+{"id":"claude-code","title":"Claude Code","state":"off","windows":[],"why":"No agent works with Claude Code"}]}"#;
+
+/// The plan of Claude Code alone, as the others would leave no room for it in the picture.
+fn alone(s: &mut Screen, plan: &str) {
+    let plans = format!(r#"{{"quota":[{{"id":"claude-code","title":"Claude Code",{plan}}}]}}"#);
+    told(s, LITELLM, "missing", &plans);
+}
+
+/// An agent has worked with it some hours ago, and one stretch is over since.
+pub fn claude(s: &mut Screen) {
+    let windows = [window("five_hour", 81, -900), window("week", 45, 4 * 24 * 3600)].join(",");
+    let read = NOW - 5 * 3600;
+    alone(s, &format!(r#""state":"ok","read":{read},"windows":[{windows}]"#));
+}
+
+pub fn claude_off(s: &mut Screen) {
+    alone(
+        s,
+        r#""state":"off","windows":[],"why":"No agent works with Claude Code""#,
+    );
+}
+
+/// It is switched on, and nobody is signed in to it.
+pub fn claude_signed_out(s: &mut Screen) {
+    alone(
+        s,
+        r#""state":"signed_out","windows":[],"why":"Claude Code is not signed in","help":"claude auth login""#,
+    );
+}
 
 /// Nothing is connected yet.
 pub fn none(s: &mut Screen) {

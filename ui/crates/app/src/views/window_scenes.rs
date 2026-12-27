@@ -512,6 +512,16 @@ pub fn agent_new(s: &mut Screen) {
     s.studio.form = Some(form);
 }
 
+/// The form of an agent that works with Claude Code, which the user has not allowed yet.
+pub fn agent_claude(s: &mut Screen) {
+    let form = new_agent(s, "เลขายอดขาย");
+    s.studio.form = Some(form.with_claude());
+    let slot = Slot::default();
+    let mut p = Play { s, slot };
+    let asks = p.act(Action::ReadQuota);
+    p.answer(&asks, "quota", plans::NOTHING);
+}
+
 /// The same with a name that another one has.
 pub fn agent_wrong(s: &mut Screen) {
     let form = new_agent(s, "นักวิจัย");

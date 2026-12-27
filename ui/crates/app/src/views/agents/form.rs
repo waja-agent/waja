@@ -27,6 +27,7 @@ pub enum Field {
     Name,
     Job,
     Instructions,
+    Runs,
     Model,
     Skills,
     Apps,
@@ -41,6 +42,7 @@ impl Field {
             Field::Name => "agent-name",
             Field::Job => "agent-job",
             Field::Instructions => "agent-instructions",
+            Field::Runs => "agent-runs-trigger",
             Field::Model => "agent-model-trigger",
             Field::Skills => "agent-skills-trigger",
             Field::Apps => "agent-apps",
@@ -56,6 +58,7 @@ impl Field {
             "name" => Field::Name,
             "job" => Field::Job,
             "instructions" => Field::Instructions,
+            "runs" => Field::Runs,
             "model" => Field::Model,
             "skills" => Field::Skills,
             "apps" => Field::Apps,
@@ -123,6 +126,7 @@ enum Popup {
     },
     Models(Option<Sub>),
     Skills,
+    Runs,
     Approve,
 }
 
@@ -214,6 +218,12 @@ impl Form {
     /// The same, with the tools of this app unfolded.
     pub(in crate::views) fn unfolds(mut self, app: &str) -> Form {
         self.unfolds = Some(app.into());
+        self
+    }
+
+    /// The same, of an agent that works with Claude Code.
+    pub(in crate::views) fn with_claude(mut self) -> Form {
+        self.settings.runs = Runs::Claude;
         self
     }
 
@@ -647,6 +657,23 @@ impl Screen {
         }
     }
 
+    /// Who does the work of the agent. Claude Code takes the model that is set there.
+    fn choose_program(&mut self, runs: Runs, tx: &mut Tx) {
+        self.choose_for_agent(|settings| {
+            settings.runs = runs;
+            if runs == Runs::Claude {
+                settings.model = ModelChoice::default();
+            }
+        });
+        self.asks_for_plans(tx);
+    }
+
+    /// Whether the form shows an agent that works with Claude Code: then it matters whether it may.
+    pub(in crate::views) fn sees_agent_of_claude(&self) -> bool {
+        let form = self.studio.form.as_ref().filter(|_| self.sees_agent_form());
+        form.is_some_and(|form| !form.is_unread() && form.settings.runs == Runs::Claude)
+    }
+
     fn choose_for_agent(&mut self, choose: impl FnOnce(&mut AgentSettings)) {
         if let Some(form) = self.studio.form.as_mut().filter(|form| !form.is_busy()) {
             choose(&mut form.settings);
@@ -689,7 +716,7 @@ impl Screen {
         match popup {
             Popup::Models(_) => self.act(Action::LoadModels, tx),
             Popup::Skills => self.act(Action::LoadSkills, tx),
-            Popup::Others { .. } | Popup::Approve => {}
+            Popup::Others { .. } | Popup::Approve | Popup::Runs => {}
         }
     }
 

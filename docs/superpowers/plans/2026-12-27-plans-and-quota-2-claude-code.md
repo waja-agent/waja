@@ -121,7 +121,7 @@ Rules:
 **Files:** `ui/crates/app/src/views/setup/preferences/plans.rs`, `ui/crates/app/src/views/agents/form.rs`, `shell/plans.rs`, `event.rs`, `port.rs`, `words.rs`, `language.rs`, `ui/apps/desktop/src/process.rs`, `log.rs`, scenes, `ui/shots/`, `README.md`, `docs/waja-harness.md`
 
 - The row of Claude Code in "แผนและโควต้า": the switch **ให้เอเจนต์ทำงานด้วย Claude Code** with the words of the spec (7.1) and a link to the terms, then the numbers or what to do.
-- In the form of an agent **ทำงานด้วย**: `Waja` or `Claude Code`, the latter with "ใช้เมื่อหัวหน้าทีมส่งงานให้ แชทกับเอเจนต์นี้โดยตรงยังใช้โมเดลของ Waja". With Claude Code the choice of a model is not shown, and it is emptied. While the switch is off, the choice says so and leads to the settings.
+- In the form of an agent **ทำงานด้วย**: `Waja` or `Claude Code`, the latter with "ใช้เมื่อหัวหน้าทีมส่งงานให้ แชทกับเอเจนต์นี้โดยตรงยังใช้โมเดลของ Waja". With Claude Code the choice of a model is not shown, and it is emptied. While the switch is off, the form says so and names the place in the settings (a button would ask to throw away what was typed). Whether it is on is read from the state `off` of the quota, so the protocol needs nothing new.
 
-- [ ] Tests, pictures in both grounds and at 360, both gates, commit "Choose Claude Code for an agent"
+- [x] Tests, pictures in both grounds and at 360, both gates, commit "Choose Claude Code for an agent"
 - [ ] Review of the whole branch. Then the user tries it with their own accounts.

@@ -9,7 +9,7 @@ use waja_app::views::agents::Field;
 use waja_app::words;
 use waja_protocol::{
     AgentDetail, AgentItem, AgentNote, AgentNow, AgentSave, AgentSettings, ChatItem, Doing, Files, ModelChoice,
-    PermissionMode, Query, RoomItem, RoomNow, SkillItem, ToWaja, encode_query,
+    PermissionMode, Query, RoomItem, RoomNow, Runs, SkillItem, ToWaja, encode_query,
 };
 
 use crate::drive::{DONE, Drive, FOLDER, OK, TURN, brief, call, chats, item, opened};
@@ -1489,7 +1489,7 @@ fn escape_closes_what_lies_over_the_form_and_not_the_form() {
     let lists = |w: &Window| w.all().iter().any(|e| e.role == "menu");
     let mut w = form(&whole(ann()));
     w.fills("คำสั่ง", "My own words");
-    for opens in ["ค่าหลัก · โมเดล", "ตามแชท · การอนุมัติ", "เพิ่มทักษะ"]
+    for opens in ["ค่าหลัก · โมเดล", "ตามแชท · การอนุมัติ", "เพิ่มทักษะ", "Waja · ทำงานด้วย"]
     {
         w.button(opens);
         w.settle();
@@ -2891,4 +2891,61 @@ fn a_page_of_an_agent_fits_a_small_window() {
             assert_eq!(whole, 2, "a note is shown to its end");
         }
     }
+}
+
+// ---- who does its work ----
+
+const OFF: &str = r#"{"quota":[{"id":"claude-code","title":"Claude Code","state":"off","windows":[]}]}"#;
+const SHUT: &str = "ยังไม่ได้เปิดให้เอเจนต์ใช้ Claude Code บันทึกเอเจนต์นี้ แล้วเปิดใน ตั้งค่า → ผู้ให้บริการ";
+
+#[test]
+fn an_agent_can_be_set_to_work_with_claude_code() {
+    let mut w = form(&rich());
+    assert!(w.says_it("โมเดลที่เลือกด้านล่าง") && w.says_it("เลือกไว้ให้เอเจนต์นี้"));
+    w.did();
+    w.button("Waja · ทำงานด้วย");
+    w.press("menuitemradio", "Claude Code");
+    w.settle();
+    assert!(
+        w.has_button("Claude Code · ทำงานด้วย") && !w.says_it("เลือกไว้ให้เอเจนต์นี้"),
+        "{:?}",
+        w.texts()
+    );
+    assert!(w.says_it("ใช้เมื่อหัวหน้าทีมส่งงานให้ และไม่ได้ใช้ทักษะกับแอปของ Waja แชทกับเอเจนต์นี้โดยตรงยังใช้โมเดลของ Waja"));
+
+    // whether that is allowed is asked now, and where to allow it is told
+    let asked = call(&w.did(), "query quota");
+    assert!(!w.says_it(SHUT));
+    w.answer(asked, Ok(OFF));
+    w.settle();
+    assert!(w.says_it(SHUT) && w.did().is_empty());
+    let (_, save) = saves(&mut w, "บันทึก");
+    assert_eq!(
+        (save.settings.runs, save.settings.model),
+        (Runs::Claude, ModelChoice::default())
+    );
+    assert_eq!(save.settings.steps, Some(12));
+}
+
+#[test]
+fn an_agent_that_works_with_claude_code_can_be_taken_back() {
+    let mut own = rich();
+    own.item.settings.runs = Runs::Claude;
+    own.item.settings.model = ModelChoice::default();
+    let mut w = opens(&own);
+    w.did();
+    w.button("ทำงานด้วย · Claude Code");
+    reads(&mut w, &own);
+    assert_eq!(
+        focused(&w),
+        "Claude Code · ทำงานด้วย",
+        "the page of the agent leads there"
+    );
+    w.did();
+    w.button("Claude Code · ทำงานด้วย");
+    w.press("menuitemradio", "Waja");
+    w.settle();
+    assert!(w.says_it("โมเดลที่เลือกด้านล่าง") && w.has_button("ค่าหลัก · โมเดล"));
+    let (_, save) = saves(&mut w, "บันทึก");
+    assert_eq!(save.settings.runs, Runs::Waja);
 }

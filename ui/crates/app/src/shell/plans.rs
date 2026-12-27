@@ -1,7 +1,7 @@
 //! The plans of the user as the app knows them: what is left of each, and the sign-in to a provider that takes
 //! no key.
 
-use waja_protocol::Quota;
+use waja_protocol::{Quota, QuotaState};
 
 use super::Shell;
 use super::commands::{Asked, Question, done};
@@ -9,6 +9,9 @@ use crate::event::{Effect, Way};
 use crate::link;
 use crate::port::{Call, ConnectApp};
 use crate::words;
+
+/// The plan of who is signed in to Claude Code. What it tells is off as long as no agent may work with that.
+pub const CLAUDE: &str = "claude-code";
 
 /// A provider that the user signs in to now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,8 +28,10 @@ pub(super) struct Plans {
     left: Option<Vec<Quota>>,
     /// It is no call of the shell: the user may leave it open for minutes, and nothing waits for it.
     signing: Option<Signing>,
-    /// The provider that was not signed in to or out of last, and why.
+    /// The provider that was not signed in to or out of last, or the program that was not switched, and why.
     refusal: Option<(String, String)>,
+    /// What the user has said of Claude Code, until the plans are told anew.
+    claude: Option<bool>,
 }
 
 impl Shell {
@@ -53,6 +58,13 @@ impl Shell {
             .any_app(|asked| matches!(asked, Asked::SignOut { provider: one } if one == provider))
     }
 
+    /// Whether agents may work with the Claude Code of the user. `None` until that was told.
+    pub fn lets_claude(&self) -> Option<bool> {
+        let plan = |plans: &[Quota]| plans.iter().find(|plan| plan.id == CLAUDE).map(|plan| plan.state);
+        let told = self.quota().and_then(plan).map(|state| state != QuotaState::Off);
+        self.plans.claude.or(told)
+    }
+
     /// Why the user was not signed in to this provider, or out of it.
     pub fn sign_in_refusal(&self, provider: &str) -> Option<&str> {
         let refusal = self.plans.refusal.as_ref().filter(|(of, _)| of == provider);
@@ -73,6 +85,31 @@ impl Shell {
 
     pub(super) fn learn_quota(&mut self, plans: Vec<Quota>) {
         self.plans.left = Some(plans);
+        if !self.is_letting_claude() {
+            self.plans.claude = None;
+        }
+    }
+
+    fn is_letting_claude(&self) -> bool {
+        self.calls.any_app(|asked| matches!(asked, Asked::LetClaude))
+    }
+
+    /// What was said last holds: one after another, as each is a command of its own.
+    pub(super) fn let_claude(&mut self, on: bool, way: &mut Way) {
+        if self.is_letting_claude() {
+            return;
+        }
+        self.plans.refusal = None;
+        self.plans.claude = Some(on);
+        self.call_anywhere(Call::LetClaude { on }, Asked::LetClaude, way);
+    }
+
+    pub(super) fn claude_was_let(&mut self, result: Result<String, String>, way: &mut Way) {
+        if let Err(why) = result.and_then(|text| done(&text)) {
+            self.plans.refusal = Some((CLAUDE.into(), why));
+            self.plans.claude = None;
+        }
+        self.ask(Question::Quota, way); // an answer to an older question tells of the time before
     }
 
     /// One sign-in at a time: a new one takes the place of what the user has left open.

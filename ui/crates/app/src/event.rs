@@ -248,6 +248,10 @@ pub enum Action {
     SignOut {
         provider: String,
     },
+    /// Lets agents work with the Claude Code of the user, or does not.
+    LetClaude {
+        on: bool,
+    },
     /// The user has read that Waja asks before the tools of apps are used.
     KnowApps,
     /// Asks which packages and which skills there are, and now and then whether there are newer ones.

@@ -82,6 +82,7 @@ pub(super) enum Asked {
     SignOut {
         provider: String,
     },
+    LetClaude,
     /// A package that is looked at: there is one at a time.
     Check,
     News,
@@ -473,6 +474,7 @@ impl Shell {
             Asked::SetApp { id, set } => self.app_was_set(id, &set, result, way),
             Asked::DisconnectApp { id } => self.app_disconnected(id, result, way),
             Asked::SignOut { provider } => self.signed_out(provider, result, way),
+            Asked::LetClaude => self.claude_was_let(result, way),
             Asked::Check => self.package_checked(result),
             Asked::News => self.news_told(result),
             Asked::AddPackage => self.package_added(result, way),

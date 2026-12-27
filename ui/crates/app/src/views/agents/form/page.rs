@@ -16,7 +16,7 @@ use crate::{
 };
 use rune::{Color, El, FocusGroupMove, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Menu, MenuEntry, MenuItem, Placement, ScrollBar, TextArea, TextAreaMetrics, TextInput};
-use waja_protocol::{AgentItem, Files};
+use waja_protocol::{AgentItem, Files, Runs};
 
 /// The button that saves.
 pub(super) const SAVE: &str = "save-agent";
@@ -498,6 +498,21 @@ fn card(s: &Screen, on: &Ground, form: &Form) -> El {
         let name = lang.text(words::MODEL);
         setting(on, name, hint, drops(on, MODEL, name, value, open, Popup::Models(None)))
     };
+    let by_claude = settings.runs == Runs::Claude;
+    let works = lang.text("ทำงานด้วย");
+    let means = lang.text(if by_claude {
+        "ใช้เมื่อหัวหน้าทีมส่งงานให้ และไม่ได้ใช้ทักษะกับแอปของ Waja แชทกับเอเจนต์นี้โดยตรงยังใช้โมเดลของ Waja"
+    } else {
+        "โมเดลที่เลือกด้านล่าง"
+    });
+    let open = form.popup == Some(Popup::Runs);
+    let program = drops(on, RUNS, works, program(settings.runs).into(), open, Popup::Runs);
+    let program = setting(on, works, means, program);
+    let shut = (by_claude && s.shell.lets_claude() == Some(false)).then(|| {
+        let why = "ยังไม่ได้เปิดให้เอเจนต์ใช้ Claude Code บันทึกเอเจนต์นี้ แล้วเปิดใน ตั้งค่า → ผู้ให้บริการ";
+        let why = text(lang.text(why)).font(look::META).color(on.bad).wrap().w_full();
+        row().key("agent-claude-off").role("status").w_full().pb(12.).child(why)
+    });
     let edits = lang.text("แก้ไฟล์และรันคำสั่ง");
     let means = lang.text("เมื่อคุณเลือกอนุญาตทุกคำสั่ง ตัวนี้รันได้ทุกอย่างที่บัญชีของคุณทำได้");
     let files = switch(on, edits, means, settings.files == Files::Edit)
@@ -561,8 +576,11 @@ fn card(s: &Screen, on: &Ground, form: &Form) -> El {
                 .wrap()
                 .w_full(),
         )
-        .child(model)
+        .child(program)
+        .children(shut)
         .child(line())
+        .children((!by_claude).then(|| model.key("model")))
+        .children((!by_claude).then(|| line().key("below-model")))
         .child(skills(s, on, form))
         .child(line())
         .child(apps(s, on, form))
@@ -598,9 +616,18 @@ fn setting(on: &Ground, name: &str, hint: &'static str, control: El) -> El {
         .child(control)
 }
 
+const RUNS: &str = "agent-runs";
 const MODEL: &str = "agent-model";
 const APPROVE: &str = "agent-approve";
 const SKILLS: &str = "agent-skills";
+
+/// The names of programs, which are the same in every language.
+fn program(runs: Runs) -> &'static str {
+    match runs {
+        Runs::Waja => "Waja",
+        Runs::Claude => "Claude Code",
+    }
+}
 
 /// A button that opens a list, with what is chosen there on it.
 fn drops(on: &Ground, key: &'static str, name: &str, value: String, open: bool, popup: Popup) -> El {
@@ -747,6 +774,17 @@ pub(in crate::views) fn overlay(s: &Screen, on: &Ground, over: &mut Vec<El>) {
                     s.closes_popup();
                 }))
             })
+        }
+        Some(Popup::Runs) => {
+            [Runs::Waja, Runs::Claude]
+                .into_iter()
+                .fold(list(RUNS, "ทำงานด้วย"), |menu, runs| {
+                    let item = MenuItem::new(program(runs)).radio(form.settings.runs == runs);
+                    menu.item(item.on_select_tx(move |s: &mut Screen, tx: &mut Tx| {
+                        s.choose_program(runs, tx);
+                        s.closes_popup();
+                    }))
+                })
         }
         Some(Popup::Skills) => all_skills(s, on, form, list(SKILLS, "ทักษะ").placement(Placement::BottomStart)),
         Some(Popup::Models(open)) => models(s, on, form, open, list(MODEL, words::MODEL)),

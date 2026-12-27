@@ -48,7 +48,7 @@ fn focused(w: &Window) -> Option<String> {
 }
 
 /// Whether a switch or a box with this name is on, as a screen reader is told.
-fn checked(w: &Window, name: &str) -> Option<bool> {
+pub fn checked(w: &Window, name: &str) -> Option<bool> {
     let tree = w.rt.accessibility_tree();
     let mut found = tree.nodes.iter().filter(|(_, node)| node.label() == Some(name));
     found.find_map(|(_, node)| Some(format!("{:?}", node.toggled()?) == "True"))

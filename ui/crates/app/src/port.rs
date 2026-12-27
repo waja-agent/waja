@@ -243,6 +243,10 @@ pub enum Call {
     SignOut {
         provider: String,
     },
+    /// Lets agents work with the Claude Code of the user, or does not.
+    LetClaude {
+        on: bool,
+    },
     /// Asks the server of an app for its tools again. It is slow, and changes nothing that the user has set.
     RefreshApp {
         id: String,

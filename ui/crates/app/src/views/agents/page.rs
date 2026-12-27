@@ -31,7 +31,7 @@ use std::{
 
 use rune::{Color, El, Icon, LiveRegion, ScrollSpec, Span, TextEdit, Tx, col, el, rich, row, text};
 use rune_kit::{Menu, MenuItem, Placement, ScrollBar, TextInput};
-use waja_protocol::{AgentDetail, AgentItem, AgentNote, Files, FromWaja};
+use waja_protocol::{AgentDetail, AgentItem, AgentNote, Files, FromWaja, Runs};
 
 const WIDEST: f32 = 900.;
 /// From this width on the last chats stand beside what is set.
@@ -712,7 +712,10 @@ fn settings(s: &Screen, on: &Ground, agent: &AgentItem, detail: Option<&AgentDet
     let way = lang.text(way.map_or("", |(_, name)| name));
     let rows = [
         (Field::Instructions, &icons::RENAME, instructions(lang), told),
-        (Field::Model, &icons::CHIP, lang.text(words::MODEL), &*model),
+        match set.runs {
+            Runs::Waja => (Field::Model, &icons::CHIP, lang.text(words::MODEL), &*model),
+            Runs::Claude => (Field::Runs, &icons::CHIP, lang.text("ทำงานด้วย"), "Claude Code"),
+        },
         (Field::Skills, &icons::SKILLS, lang.text("ทักษะ"), &*skills),
         (Field::Apps, &icons::MARKET, lang.text("แอป"), &*apps),
         (Field::Files, &icons::FOLDER, lang.text("ไฟล์"), files),

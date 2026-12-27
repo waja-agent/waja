@@ -371,6 +371,7 @@ impl Processes {
             Call::SetApp { id, .. } => (vec!["app", "set", id], json.as_deref()),
             Call::DisconnectApp { id } => (vec!["app", "disconnect", id], None),
             Call::SignOut { provider } => (vec!["account", "disconnect", provider], None),
+            Call::LetClaude { on } => (vec!["claude", if *on { "on" } else { "off" }], None),
             Call::RefreshApp { id } => (vec!["app", "refresh", id], None),
             Call::CheckPackage { .. } | Call::CheckUpdate { .. } => (vec!["library", "check"], json.as_deref()),
             Call::News => (vec!["library", "news"], None),

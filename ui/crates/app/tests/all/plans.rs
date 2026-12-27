@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use waja_app::shell::{Action, Effect, Event, Page};
 use waja_app::words;
 
+use crate::background::checked;
 use crate::drive::{Drive, OK, SETUP, brief, call};
 use crate::window::{WIDE, Window};
 
@@ -17,7 +18,8 @@ const SIGNED_IN: &str =
     r#"{"setup":{"provider":"chatgpt","model":"gpt-5","url":"https://api.openai.com/v1","key":"set","ready":true}}"#;
 const NOTHING: &str = r#"{"quota":[
     {"id":"codex","title":"ChatGPT","state":"missing","windows":[],"why":"The Codex CLI tells what is left, and it is not installed","help":"npm install -g @openai/codex"},
-    {"id":"opencode-go","title":"OpenCode Go","state":"signed_out","windows":[],"why":"There is no key of OpenCode Go","help":"https://opencode.ai/auth"}]}"#;
+    {"id":"opencode-go","title":"OpenCode Go","state":"signed_out","windows":[],"why":"There is no key of OpenCode Go","help":"https://opencode.ai/auth"},
+    {"id":"claude-code","title":"Claude Code","state":"off","windows":[],"why":"No agent works with Claude Code"}]}"#;
 
 fn providers(chatgpt: &str) -> String {
     format!(
@@ -154,6 +156,86 @@ fn the_plans_fit_both_languages_and_a_narrow_window() {
             assert!(issues.is_empty(), "{size:?} {language:?} {issues:?}");
         }
     }
+}
+
+// ---- Claude Code ----
+
+/// The plans with this one of Claude Code.
+fn with_claude(plan: &str) -> String {
+    format!(r#"{{"quota":[{{"id":"claude-code","title":"Claude Code","windows":[],{plan}}}]}}"#)
+}
+
+fn is_on(w: &Window) -> bool {
+    checked(w, "ให้เอเจนต์ทำงานด้วย Claude Code").expect("the switch")
+}
+
+#[test]
+fn claude_code_is_off_until_the_user_has_switched_it_on() {
+    let mut w = told(WIDE, "set", NOTHING);
+    assert!(!is_on(&w));
+    assert!(w.says_it("ใช้แผน Claude ของคุณผ่านโปรแกรม Claude Code ในเครื่อง เอกสารของ Anthropic ไม่ได้บอกชัดว่าให้แอปอื่นสั่งแบบนี้ได้ อ่านเงื่อนไขก่อนเปิด"));
+    assert!(!w.says_it("No agent works with Claude Code"));
+    press(&mut w, "claude-terms");
+    assert_eq!(
+        brief(&w.did()),
+        ["link https://code.claude.com/docs/en/legal-and-compliance"]
+    );
+    press(&mut w, "let-claude");
+    let effects = w.did();
+    assert_eq!(brief(&effects), ["claude on"]);
+    assert!(is_on(&w), "it is seen at once");
+    press(&mut w, "let-claude");
+    assert!(w.did().is_empty() && is_on(&w), "one after another");
+    w.answer(call(&effects, "claude on"), Ok(OK));
+    let asks = w.did();
+    assert_eq!(brief(&asks), ["query quota"]);
+    let out = r#""state":"signed_out","why":"Claude Code is not signed in","help":"claude auth login""#;
+    w.answer(call(&asks, "query quota"), Ok(&with_claude(out)));
+    w.settle();
+    assert!(is_on(&w) && w.says_it("ยังไม่ได้ล็อกอิน Claude Code เปิดเทอร์มินัลแล้วรัน") && w.says_it("claude auth login"));
+}
+
+#[test]
+fn a_switch_that_failed_goes_back_and_says_why() {
+    let mut w = told(WIDE, "set", NOTHING);
+    press(&mut w, "let-claude");
+    let on = call(&w.did(), "claude on");
+    w.answer(on, Err("The disk is full"));
+    w.settle();
+    assert!(!is_on(&w) && w.says_it("The disk is full"), "{:?}", w.texts());
+}
+
+/// What is told of the time before the switch does not turn it back.
+#[test]
+fn an_older_answer_does_not_count_against_the_switch() {
+    let mut d = knows();
+    let asked = d.act(Action::ReadQuota);
+    let on = d.act(Action::LetClaude { on: true });
+    d.answer(call(&asked, "query quota"), Ok(NOTHING));
+    assert_eq!(d.shell.lets_claude(), Some(true));
+    let again = d.answer(call(&on, "claude on"), Ok(OK));
+    assert_eq!(d.shell.lets_claude(), Some(true));
+    let ok = with_claude(r#""state":"unreadable","why":"Claude Code tells what is left only while it works""#);
+    d.answer(call(&again, "query quota"), Ok(&ok));
+    assert_eq!(d.shell.lets_claude(), Some(true));
+}
+
+#[test]
+fn the_numbers_of_claude_code_are_those_of_its_last_work() {
+    let read = now() - 3 * 3600;
+    let plan = format!(
+        r#"{{"quota":[{{"id":"claude-code","title":"Claude Code","state":"ok","read":{read},"windows":[
+        {{"name":"five_hour","used":81,"resets":{}}},{{"name":"week","used":45}}]}}]}}"#,
+        now() - 60
+    );
+    let w = told(WIDE, "set", &plan);
+    assert!(
+        w.says_it("เหลือ 55%") && w.says_it("ตัวเลขจากงานล่าสุดของเอเจนต์ · อ่านเมื่อ 3 ชม.ที่แล้ว"),
+        "{:?}",
+        w.texts()
+    );
+    assert!(w.says_it("รีเซ็ตแล้ว"));
+    assert!(!w.says_it("รีเซ็ตแล้ว กดอ่านใหม่"), "reading again brings no new numbers");
 }
 
 // ---- signing in ----
@@ -303,6 +385,6 @@ fn a_question_is_asked_once_until_it_is_answered() {
     let asked = call(&effects, "query quota");
     assert!(d.act(Action::ReadQuota).is_empty());
     d.answer(asked, Ok(NOTHING));
-    assert_eq!(d.shell.quota().map(<[_]>::len), Some(2));
+    assert_eq!(d.shell.quota().map(<[_]>::len), Some(3));
     call(&d.act(Action::ReadQuota), "query quota");
 }

@@ -30,7 +30,7 @@ use commands::{Asked, Calls, Failed, Question};
 use fields::Field;
 pub use library::{Added, Check, Wanted};
 pub use market::{AppOrder, AppRefusal, Connecting};
-pub use plans::Signing;
+pub use plans::{CLAUDE, Signing};
 pub use rooms::RoomView;
 use schedules::Scheduled;
 pub use schedules::Whose;
@@ -871,6 +871,7 @@ impl Shell {
             Action::SignIn { provider } => self.sign_in(provider, way),
             Action::StopSignIn => self.stop_sign_in(way),
             Action::SignOut { provider } => self.sign_out(provider, way),
+            Action::LetClaude { on } => self.let_claude(on, way),
             Action::KnowApps => self.settings.knows_apps = true,
             Action::LoadLibrary => self.load_library(way),
             Action::LookForNews => self.look_for_news(way),

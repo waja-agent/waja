@@ -3,9 +3,9 @@
 use rune::{El, LiveRegion, Tx, col, el, row, text};
 use waja_protocol::{KeyState, Quota, QuotaState, QuotaWindow, Setup};
 
-use super::{Draw, Screen, tr};
+use super::{Draw, Screen, switch, tr};
 use crate::look;
-use crate::shell::{Action, Page, Step};
+use crate::shell::{Action, CLAUDE, Page, Step};
 use crate::views::parts::{self, Kind, icons, lines, small, strong};
 use crate::words;
 
@@ -14,6 +14,8 @@ use crate::words;
 const CHATGPT: &str = "chatgpt";
 const CODEX: &str = "codex";
 const USAGE: &str = "https://chatgpt.com/settings/usage";
+/// The terms that whoever lets agents work with Claude Code should know.
+const TERMS: &str = "https://code.claude.com/docs/en/legal-and-compliance";
 const GO: &str = "opencode-go";
 const GO_PROVIDER: &str = "waja-go";
 /// So little of a plan is told in the colour of what goes wrong, too.
@@ -30,7 +32,7 @@ impl Screen {
     pub(in crate::views) fn asks_for_plans(&mut self, tx: &mut Tx) {
         let shell = &self.shell;
         let knows = shell.quota().is_some() || shell.reads_quota() || shell.no_quota().is_some();
-        if sees_plans(self) && !knows {
+        if (sees_plans(self) || self.sees_agent_of_claude()) && !knows {
             self.act(Action::ReadQuota, tx);
         }
     }
@@ -130,14 +132,53 @@ impl Draw<'_> {
             .py(16.)
             .gap(10.)
             .child(head)
-            .children(plan.windows.iter().map(|window| self.window(window)))
-            .child(lines(self.plan_says(plan), on.mute))
+            .children((plan.id == CLAUDE).then(|| self.lets_claude()))
+            .children(plan.windows.iter().map(|window| self.window(window, plan.id != CLAUDE)))
+            .children(
+                Some(self.plan_says(plan))
+                    .filter(|says| !says.is_empty())
+                    .map(|says| lines(says, on.mute)),
+            )
             .children(command.map(|command| parts::command_text(on, &format!("help-{}", plan.id), command)))
             .children((plan.id == CODEX && plan.state != QuotaState::Ok).then(|| row().child(self.usage_page())))
             .children(
                 self.refusal(CHATGPT)
                     .filter(|_| plan.id == CODEX && self.s.step().is_none()),
             )
+    }
+
+    /// Whether agents may work with the Claude Code of the user, and what they should know before that.
+    fn lets_claude(&self) -> El {
+        let on = self.on;
+        let name = tr(on, "Let agents work with Claude Code", "ให้เอเจนต์ทำงานด้วย Claude Code");
+        let means = tr(
+            on,
+            "Uses your Claude plan through the Claude Code program on this computer. The documents of Anthropic do not clearly say that another app may drive it like this. Read the terms before you switch it on.",
+            "ใช้แผน Claude ของคุณผ่านโปรแกรม Claude Code ในเครื่อง เอกสารของ Anthropic ไม่ได้บอกชัดว่าให้แอปอื่นสั่งแบบนี้ได้ อ่านเงื่อนไขก่อนเปิด",
+        );
+        let lets = self.s.shell.lets_claude() == Some(true);
+        let control = switch(on, name, means, lets)
+            .on_press(move |s: &mut Screen, tx: &mut Tx| s.act(Action::LetClaude { on: !lets }, tx))
+            .key("let-claude");
+        let copy = col()
+            .grow(1.)
+            .w(0.)
+            .gap(2.)
+            .child(lines(name, on.ink))
+            .child(lines(means, on.mute));
+        let terms = parts::button(on, Kind::Plain, tr(on, "Read the terms", "อ่านเงื่อนไข"))
+            .low()
+            .on_press(|s: &mut Screen, tx: &mut Tx| s.act(Action::OpenLink { url: TERMS.into() }, tx))
+            .build()
+            .key("claude-terms");
+        let why = self.s.shell.sign_in_refusal(CLAUDE);
+        let why = why.map(|why| parts::why(on, "note-claude", &parts::honest(on.lang.text(why)), 0.));
+        col()
+            .w_full()
+            .gap(10.)
+            .child(row().w_full().gap(16.).items_center().child(copy).child(control))
+            .child(row().child(terms))
+            .children(why)
     }
 
     /// What the user can do about a plan: sign in or out, or give a key.
@@ -207,8 +248,11 @@ impl Draw<'_> {
         match plan.state {
             QuotaState::Ok => {
                 let read = plan.read.map(|read| on.lang.read_ago(self.now() - read));
-                let whose = (plan.id == CODEX)
-                    .then(|| tr(on, "From the account of the Codex CLI", "ตัวเลขตามบัญชีของ Codex CLI").to_owned());
+                let whose = match plan.id.as_str() {
+                    CODEX => Some(tr(on, "From the account of the Codex CLI", "ตัวเลขตามบัญชีของ Codex CLI").to_owned()),
+                    CLAUDE => Some(tr(on, "From the last work of an agent", "ตัวเลขจากงานล่าสุดของเอเจนต์").to_owned()),
+                    _ => None,
+                };
                 let line: Vec<String> = whose.into_iter().chain(read).collect();
                 says.push(line.join(" · "));
             }
@@ -221,6 +265,19 @@ impl Draw<'_> {
     fn why_not(&self, plan: &Quota) -> String {
         let on = self.on;
         let known = match (plan.id.as_str(), plan.state) {
+            // the switch tells it, also while what it does is not told yet
+            (CLAUDE, QuotaState::Off) => "",
+            (CLAUDE, _) if self.s.shell.lets_claude() == Some(false) => "",
+            (CLAUDE, QuotaState::Missing) => tr(
+                on,
+                "Claude Code is not installed. Open a terminal and run",
+                "ยังไม่ได้ติดตั้ง Claude Code เปิดเทอร์มินัลแล้วรัน",
+            ),
+            (CLAUDE, QuotaState::SignedOut) => tr(
+                on,
+                "Claude Code is not signed in. Open a terminal and run",
+                "ยังไม่ได้ล็อกอิน Claude Code เปิดเทอร์มินัลแล้วรัน",
+            ),
             (CODEX, QuotaState::Missing) => tr(
                 on,
                 "The quota can be read once the Codex CLI is installed and signed in with the same account.",
@@ -239,12 +296,16 @@ impl Draw<'_> {
         known.to_owned()
     }
 
-    /// One stretch of a plan: how much of it is left, and when it begins anew.
-    fn window(&self, window: &QuotaWindow) -> El {
+    /// One stretch of a plan: how much of it is left, and when it begins anew. `again` is whether its numbers can
+    /// be asked for.
+    fn window(&self, window: &QuotaWindow, again: bool) -> El {
         let on = self.on;
         let name = on.lang.window_of(&window.name, window.minutes);
         let now = self.now();
-        let resets = window.resets.map(|at| on.lang.resets_in(at - now));
+        let resets = window.resets.map(|at| match at <= now && !again {
+            true => tr(on, "Reset since", "รีเซ็ตแล้ว").to_owned(),
+            false => on.lang.resets_in(at - now),
+        });
         // the numbers are those of a stretch that is over
         let over = window.resets.is_some_and(|at| at <= now);
         let left = if over { 100 } else { window.left() };

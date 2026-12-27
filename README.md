@@ -20,6 +20,7 @@ Open:
 
 - `anthropic` and `gemini` are written from the official documentation and tested offline against it. They have not been run against the live API.
 - Signing in with ChatGPT and the quota of OpenCode Go are written from the official documentation and tested offline. Neither has been run with a real account yet. The quota of ChatGPT has been read once through a real Codex CLI.
+- Work with Claude Code is tested offline with a program that stands for it, and by hand with the real Claude Code 2.1.358 against a pretended API on this computer. It has not been run with a real Claude account yet, so the numbers of that plan have not been seen from a real one either.
 - Linux x86_64 has only been run in emulation (Rosetta on a Mac), and the whole gate has not passed there in one run: 1051 tests passed and 22 failed. Of these, 21 pass when nothing else runs beside them, and one showed a fault that is fixed now.
 - The gate of `ui/` has not passed on Linux in one run. On aarch64 the 17 tests that failed pass since the fixes and with the packages they need. On x86_64 it has not been run. See `docs/p1-results.md`.
 
@@ -448,6 +449,23 @@ waja models
 
 Waja signs in under its own name through the sign-in that OpenAI offers to other programs. It does not read the files of the Codex CLI. What it uses counts against the limits of your plan. The tokens are kept in `model-auth/chatgpt.json` in the Waja home, readable by your user only, and go to OpenAI alone. **Sign out** (ออกจากระบบ) or `waja account disconnect chatgpt` deletes them. You can also withdraw the permission in the settings of ChatGPT.
 
+### Agents that work with Claude Code
+
+An agent of a team can do its work with the [Claude Code](https://code.claude.com/docs/en/overview) that you have installed and signed in to, on your Claude plan. This is off until you switch it on.
+
+> The documents of Anthropic do not clearly say that another app may drive Claude Code like this. Read [the terms](https://code.claude.com/docs/en/legal-and-compliance) before you switch it on. What it uses counts against the limits of your plan.
+
+1. Install it with `npm install -g @anthropic-ai/claude-code` and sign in with `claude auth login`. Waja does not sign in for you and does not read its files.
+2. Switch on [**Let agents work with Claude Code**](ui/shots/window-settings-plans-claude-off-light.png) (ให้เอเจนต์ทำงานด้วย Claude Code) in **Settings → Providers**, or run `waja claude on`. `waja claude off` takes it back.
+3. In the form of an agent choose [**Works with**](ui/shots/window-agent-claude-light.png) (ทำงานด้วย) → **Claude Code**. In `agent.json` that is `"runs": "claude"`.
+
+A team leader then hands work to this agent as to any other, for instance with `@team sequential Ada`. A chat with the agent itself still uses the model of Waja.
+
+- Waja starts the unmodified program `claude` without your settings, hooks and plugins, and with its tools for files, searches and commands only. An agent that may only read gets no tool that writes or runs commands. Skills and apps of Waja are not there.
+- Before Claude Code uses a tool it asks Waja, and Waja decides by the mode of the chat as for its own tools: the same questions, the same refusals. In a session in the terminal Waja asks nothing, and so nothing is asked there either.
+- None of the keys in the environment go to it, `ANTHROPIC_API_KEY` included, so the work never turns to paid use of the API by that.
+- It hands no work on, and no other model steps in when it fails or when the limit of the plan is reached. The leader is told why.
+
 ### What is left of your plans
 
 **Settings → Providers → Plans and quota** (แผนและโควต้า) shows [how much of each plan is left](ui/shots/window-settings-plans-light.png) and when it is reset. The numbers are read when you open the page or press **Refresh** (อ่านใหม่), and the page says how old they are.
@@ -455,6 +473,7 @@ Waja signs in under its own name through the sign-in that OpenAI offers to other
 - **ChatGPT**: read through the [Codex CLI](https://github.com/openai/codex), because OpenAI offers other programs no way to ask. Install it and run `codex login` with the same account. The numbers are those of the account that the Codex CLI is signed in with, even if Waja is signed in with another one.
 - **OpenCode Go**: read from OpenCode with the key of the provider `waja-go`.
 - **OpenCode Zen**: OpenCode does not tell what is left.
+- **Claude Code**: it tells [its limits](ui/shots/window-settings-plans-claude-light.png) only while it works, so the numbers are those of the last work of an agent. They are kept in `claude-code-quota.json` in the Waja home.
 
 `waja query quota` prints the same as JSON.
 
@@ -543,6 +562,7 @@ echo '{}' | waja app connect <id>                      # {"url":"https://...","t
 printf '{"key":"%s"}\n' "$KEY" | waja app connect <id>  # for one with a key, which comes on stdin, never as an argument
 echo '{"tools":{"find":"allow"},"other":"ask"}' | waja app set <id>      # allow | ask | off
 waja app refresh | disconnect <id>
+waja claude on | off                                  # whether agents may work with Claude Code
 echo '{"source":"https://github.com/..."}' | waja library check          # looks at a skill or an agent, and adds nothing
 echo '{"hash":"..."}' | waja library add <number>      # what was looked at, within an hour
 waja library news | remove <id>
