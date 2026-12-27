@@ -281,6 +281,6 @@ Rules:
 **Files:** `README.md`, `docs/waja-harness.md`, `docs/superpowers/plans/2026-12-27-permission-rules.md`
 
 - `README.md`: the files, the tools, the order, what a rule cannot see, `claudeFiles`; the passages on Full access, on `permissions.rules`, on the terminal that asks nothing, and "does not read its files" under Claude Code, which is then true of all but `permissions`. A note for who updates: rules in `~/.claude/settings.json` hold in Waja from now on, and an `ask` is a refusal in the terminal.
-- [ ] By hand, with a temporary home and `env -i`: the built `waja` in the terminal with a pretended provider, a `deny` in `$HOME/.claude/settings.json`, and the real Claude Code against the pretended API with the same file.
-- [ ] Both gates, commit "Tell how permission rules work"
+- [x] By hand, with a temporary home and `env -i`: the built `waja` in the terminal with a pretended provider, a `deny` in `$HOME/.claude/settings.json`, and the real Claude Code against the pretended API with the same file.
+- [x] Both gates, commit "Tell how permission rules work"
 - [ ] One review of the whole branch; fix what is real.

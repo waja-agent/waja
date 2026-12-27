@@ -286,11 +286,11 @@ The picker has four modes: **Manual**, **Accept edits**, **Auto** and **Full acc
 
 #### Full access
 
-Select **Full access** in chat or in **Settings → Permissions** and confirm once. Waja then runs every command and reads, writes or deletes any file without permission prompts or approval checks, inside and outside the project. The desktop app remembers the choice after a restart and does not ask again. It applies to new messages in all chats and their workers. Running and queued tasks keep their original permissions, except the task you confirm it for. Choose another mode to turn it off. The agent can still ask what you want when a decision is yours. A tool of an app that is set to ask first in the Marketplace still asks. A terminal command can change that setting, and Full access lets such a command through.
+Select **Full access** in chat or in **Settings → Permissions** and confirm once. Waja then runs every command and reads, writes or deletes any file without permission prompts or approval checks, inside and outside the project, unless one of your [permission rules](#permission-rules) denies it or asks first. The desktop app remembers the choice after a restart and does not ask again. It applies to new messages in all chats and their workers. Running and queued tasks keep their original permissions, except the task you confirm it for. Choose another mode to turn it off. The agent can still ask what you want when a decision is yours. A tool of an app that is set to ask first in the Marketplace still asks. A terminal command can change that setting, and Full access lets such a command through.
 
 **Risk of data loss or disclosure.** The agent and its workers can run arbitrary programs, send data and read, overwrite or delete any file your account can access, including outside the project. Only use this in an environment you trust. System permissions, command failures, cancellation and separate Waja Control confirmations still apply.
 
-กด **Full access** ในแชท หรือไปที่ **ตั้งค่า → การขออนุญาต** แล้วยืนยันครั้งเดียว มีผลกับข้อความใหม่และเอเจนต์ย่อยทุกแชทจนกว่าจะเลือกโหมดอื่น เอเจนต์สามารถแก้ไขหรือลบไฟล์นอกโปรเจกต์และส่งข้อมูลออกไปได้ตามสิทธิ์ของระบบ
+กด **Full access** ในแชท หรือไปที่ **ตั้งค่า → การขออนุญาต** แล้วยืนยันครั้งเดียว มีผลกับข้อความใหม่และเอเจนต์ย่อยทุกแชทจนกว่าจะเลือกโหมดอื่น เว้นแต่[กฎของคุณ](#permission-rules)ห้ามหรือให้ถาม เอเจนต์สามารถแก้ไขหรือลบไฟล์นอกโปรเจกต์และส่งข้อมูลออกไปได้ตามสิทธิ์ของระบบ
 
 Settings saved by an earlier version become one of the four modes. Full access that still asked about some steps returns to Auto until you confirm it anew. **Allow all commands and files** becomes Full access. Plan and Don’t ask become Manual. **Run without prompts** is gone.
 
@@ -311,9 +311,9 @@ Waja saves the selection on this Mac for new messages in all chats after the run
 | Accept edits | `acceptEdits` | Also allow simple local `mkdir`, `touch`, file `cp` and `mv`, and literal single-quoted `echo` writes. Paths with links, hidden names or shell expansions need review, and so does any file outside the project. |
 | Plan (hosts only) | `plan` | The host permits workspace readers and recognized read-only terminal commands in Build and Goal. A Plan message also excludes the terminal. |
 | Don’t ask (hosts only) | `dontAsk` | Run known reads and pre-approved actions. Refuse calls that would prompt. |
-| Full access | `bypassPermissions` | Confirm once. Every command and file access runs without asking. |
+| Full access | `bypassPermissions` | Confirm once. Every command and file access runs without asking, unless a [permission rule](#permission-rules) denies it or asks first. |
 
-The desktop file `~/Library/Application Support/Waja/settings.json` contains `defaultMode` and a `permissions` object. Close Waja before editing the file. Set `permissions.disableAutoMode` or `permissions.disableBypassPermissionsMode` to `"disable"` to hide the corresponding option and fall back to Manual if selected. Set `permissions.denyInsteadOfPrompting` to `true` to refuse calls needing approval. The optional `additionalDirectories` list takes absolute directory paths. The `allow` list accepts exact shell rules such as `"Bash(make test)"` in the working directory. Review these rules carefully. `permissions.alwaysAsk` requests approval even for ordinary reads.
+The desktop file `~/Library/Application Support/Waja/settings.json` contains `defaultMode` and a `permissions` object. Close Waja before editing the file. Set `permissions.disableAutoMode` or `permissions.disableBypassPermissionsMode` to `"disable"` to hide the corresponding option and fall back to Manual if selected. Set `permissions.denyInsteadOfPrompting` to `true` to refuse calls needing approval. The optional `additionalDirectories` list takes absolute directory paths. The lists `allow`, `ask` and `deny` take [permission rules](#permission-rules). Review what you allow carefully. `permissions.alwaysAsk` requests approval even for ordinary reads.
 
 These checks apply to chat tool invocations. They cannot constrain a program once it starts, protect against every unexpected shell behavior, or replace macOS permissions. Waja Control retains its own screen-sharing and action confirmations.
 
@@ -321,7 +321,7 @@ These checks apply to chat tool invocations. They cannot constrain a program onc
 
 For a long task, choose **Auto**. It stops only for the steps in [the table below](#commands-that-need-a-separate-decision). Set `permissions.denyInsteadOfPrompting` to refuse those steps as well. The agent can then finish independent work and report what remains. An unattended job cannot switch to Full access mid-run.
 
-The file tools `read`, `write`, `edit`, `glob`, `grep` and `revert` reach files outside the project. Manual and Accept edits ask you for each such call. Auto asks only for files that may hold keys, the settings of the Waja app, `.git` and `.waja`, and places whose files start programs. Full access never asks. In every other mode the file tools refuse Waja's own home folder. When a path leads somewhere else through a link, the card shows the real place. Plan and Don’t ask refuse files outside the project.
+The file tools `read`, `write`, `edit`, `glob`, `grep` and `revert` reach files outside the project. Manual and Accept edits ask you for each such call. Auto asks only for files that may hold keys, the settings of the Waja app, `.git` and `.waja`, and places whose files start programs. Full access asks only when a [permission rule](#permission-rules) says so. In every other mode the file tools refuse Waja's own home folder. When a path leads somewhere else through a link, the card shows the real place. Plan and Don’t ask refuse files outside the project.
 
 Auto and Full access recognize [local inspection commands](docs/command-catalog.md) across projects in any programming language. Waja checks the whole pipeline, arguments and paths. Project builds, tests and edits can run code and still go through the selected mode's checks. See [the Waja permission guide](docs/command-research.md) for examples and limits.
 
@@ -353,7 +353,7 @@ Auto runs the built-in `memory` and `revert` tools directly. Saving or forgettin
 
 #### Commands that need a separate decision
 
-The desktop checks every visible shell subcommand, including pipelines and `&&` lists, before the read shortcut, Auto classifier, saved permissions or a grant for the rest of the turn. The permission card shows why a command needs review. Interactive approvals for protected calls cover one call only. Auto asks you about them, except for a path outside the working folder, which it allows, and a shell command to review, which the model judges first. Plan and Don’t ask refuse them, as does `denyInsteadOfPrompting`. Full access runs them all.
+The desktop checks every visible shell subcommand, including pipelines and `&&` lists, before the read shortcut, Auto classifier, saved permissions or a grant for the rest of the turn. The permission card shows why a command needs review. Interactive approvals for protected calls cover one call only. Auto asks you about them, except for a path outside the working folder, which it allows, and a shell command to review, which the model judges first. Plan and Don’t ask refuse them, as does `denyInsteadOfPrompting`. Full access runs them all, unless a [permission rule](#permission-rules) denies one or asks first.
 
 | Reason | Examples |
 |---|---|
@@ -367,11 +367,62 @@ The desktop checks every visible shell subcommand, including pipelines and `&&` 
 
 The [scanner](crates/ext/src/gate/shell.rs) checks visible command names and path arguments. It cannot predict what an executable, alias, glob or script will do.
 
-Optional `permissions.rules` entries apply to the `shell` action. Resources are normalized commands, in which `*` stands for any text and `?` for one character; a prefix ending in ` *` also matches the prefix itself. Use narrow patterns. For example:
+#### Permission rules
+
+Write down what Waja must never do, what it has to ask you about and what it may do without a question. Rules are written as in [Claude Code](https://code.claude.com/docs/en/permissions). They hold in the app, in a terminal session, for every worker and for agents that work with Claude Code. Your own go into `~/.waja/config.json`:
 
 ```json
 {
-  "defaultMode": "auto",
+  "permissions": {
+    "deny": ["Read(.env)", "Bash(npm publish *)"],
+    "ask": ["Bash(git push *)", "WebFetch"],
+    "allow": ["Bash(npm run *)", "Edit(src/**)"]
+  }
+}
+```
+
+> **When you update to this version:** the `deny` and `ask` rules that you have in `~/.claude/settings.json` for Claude Code hold in Waja from now on. In a terminal session nobody can be asked, so an `ask` is a refusal there. To leave the files of Claude Code out, set `"claudeFiles": false` in `permissions` of `~/.waja/config.json`.
+
+A `deny` from any file wins over everything, then `ask`, then `allow`, however narrow each one is.
+
+- **`deny`**: nothing runs, in every mode, Full access included. The agent is told which rule in which file it was, and not to try another way.
+- **`ask`**: you are asked for each call, also in Auto and Full access. [The card](ui/shots/window-ask-rule-light.png) names the rule and its file, and has no button for the whole task. Where nobody can answer (a terminal session, Don’t ask, `denyInsteadOfPrompting`) the call is refused.
+- **`allow`**: answers for ordinary changes and for files outside the project. Secrets, deletions, the files of Waja itself, commands that Waja cannot look into, Plan, Always ask and a tool of an app that is set to ask first go on as without the rule. Each part of `a && b` needs a rule of its own.
+
+| Rule | What it is about |
+|---|---|
+| `Bash`, `Bash(npm run *)` | Commands, and text typed into a running program. `*` stands for any text. A space and `*` at the end match the command without arguments too. |
+| `Read(path)` | Reading and searching a file, also by a command that names it |
+| `Edit(path)` | Changing a file, also by a command that writes to it. `Edit` alone in `ask` and `deny` is about every command that is known to write. |
+| `Write(path)`, `Glob(path)`, `Grep(path)` | As `Edit(path)` and `Read(path)`, in `ask` and `deny` only |
+| `WebFetch`, `WebFetch(domain:example.com)`, `WebSearch` | Opening an address, also in the browser, and searching the web |
+| `mcp__notion`, `mcp__notion__search` | The tools of an app or an MCP server, or one of them |
+| `Skill(name)`, `Agent(name)` | Using a skill, and handing work to an agent |
+| `*`, `mcp__*` | Everything, and every app, in `ask` and `deny` only |
+
+Paths are patterns as in `.gitignore`: `//etc/hosts` counts from the root of the disk, `~/notes/**` from your home folder, `src/**` from the working folder, and `/docs/**` from where the rule stands, which is `~/.claude` for `~/.claude/settings.json` and else the working folder. A name alone, such as `.env`, matches in every folder.
+
+Waja reads these files anew for each message:
+
+| File | What counts |
+|---|---|
+| `~/.waja/config.json` | `deny`, `ask`, `allow` |
+| `.waja/config.json` of a project | `deny` and `ask`. `allow` once you trust the project |
+| `~/.claude/settings.json`, and `.claude/settings.json` and `.claude/settings.local.json` of the project | `deny` and `ask` |
+| `managed-settings.json` of your organization for Claude Code | `deny` and `ask` |
+
+- Of the files of Claude Code only `permissions` is read. What you allowed there, you allowed Claude Code and not the model that Waja uses, so `allow` does not count.
+- [**Settings → Permissions**](ui/shots/window-settings-rules-light.png) (สิทธิ์การทำงาน) shows every file with its rules, and `waja query permissions` prints the same as JSON.
+- A rule that Waja does not understand is skipped and shown there with the reason. A terminal session tells of it when it starts.
+- When [a file cannot be read](ui/shots/window-settings-rules-broken-light.png), nobody knows what it forbids. Every call is asked for until you mend it, and refused in a terminal session.
+- As soon as there is one `deny` or `ask`, changing one of these files is asked for in every mode, or an agent could take its own limits away.
+
+**A rule sees the text of a command, not what a program does.** It does not see a name that is put together from variables, a file that a script opens by itself, or what `grep -r` finds from a folder above. `Bash(git push --force *)` does not match `git push origin main --force`, so deny or ask about `Bash(git push *)`. Rules are no sandbox. Claude Code has the same limits.
+
+If order is to decide, use `rules`. There the last rule that matches wins within the file, and the result then counts as a `deny`, `ask` or `allow` of that file:
+
+```json
+{
   "permissions": {
     "rules": [
       { "action": "shell", "resource": "git *", "effect": "ask" },
@@ -382,7 +433,9 @@ Optional `permissions.rules` entries apply to the `shell` action. Resources are 
 }
 ```
 
-The last matching rule wins per subcommand. A deny blocks the entire call, an ask requires a one-time decision and an allow must cover every subcommand to pre-approve the call. Ordinary unmatched commands follow the selected mode. An allow cannot override protected operations or Plan. If shell syntax cannot be checked and a deny rule exists, Waja blocks the command. Invalid rule lists fail closed. Workers inherit these restrictions, including when Always ask is selected.
+The `action` is `shell`, `read`, `edit`, `webfetch`, `websearch`, `skill`, `subagent`, `<server>_<tool>` or a pattern such as `*`. In `resource`, `*` stands for any text and `?` for one character.
+
+The settings file of the desktop app takes the same lists. Its `rules` for `shell` are stricter: with a `deny` among them Waja blocks every command whose syntax it cannot check, a list that is wrong denies everything, and Full access keeps its narrower checks.
 
 ### English and Thai dictation
 
@@ -457,14 +510,14 @@ An agent of a team can do its work with the [Claude Code](https://code.claude.co
 
 > The documents of Anthropic do not clearly say that another app may drive Claude Code like this. Read [the terms](https://code.claude.com/docs/en/legal-and-compliance) before you switch it on. What it uses counts against the limits of your plan.
 
-1. Install it with `npm install -g @anthropic-ai/claude-code` and sign in with `claude auth login`. Waja does not sign in for you and does not read its files.
+1. Install it with `npm install -g @anthropic-ai/claude-code` and sign in with `claude auth login`. Waja does not sign in for you. Of its files it reads only the [permission rules](#permission-rules) in the settings, unless you switch that off.
 2. Switch on [**Let agents work with Claude Code**](ui/shots/window-settings-plans-claude-off-light.png) (ให้เอเจนต์ทำงานด้วย Claude Code) in **Settings → Providers**, or run `waja claude on`. `waja claude off` takes it back.
 3. In the form of an agent choose [**Works with**](ui/shots/window-agent-claude-light.png) (ทำงานด้วย) → **Claude Code**. In `agent.json` that is `"runs": "claude"`.
 
 A team leader then hands work to this agent as to any other, for instance with `@team sequential Ada`. A chat with the agent itself still uses the model of Waja.
 
-- Waja starts the unmodified program `claude` without your settings, hooks and plugins, and with its tools for files, searches and commands only. An agent that may only read gets no tool that writes or runs commands. Skills and apps of Waja are not there.
-- Before Claude Code uses a tool it asks Waja, and Waja decides by the mode of the chat as for its own tools: the same questions, the same refusals. In a session in the terminal Waja asks nothing, and so nothing is asked there either.
+- Waja starts the unmodified program `claude` without your settings, hooks and plugins, and with its tools for files, searches and commands only. An agent that may only read gets no tool that writes or runs commands. Skills and apps of Waja are not there. The `deny` and `ask` rules in your settings of Claude Code hold all the same, because Waja judges each call by them.
+- Before Claude Code uses a tool it asks Waja, and Waja decides by the mode of the chat as for its own tools: the same questions, the same refusals. In a session in the terminal Waja asks nothing, and so nothing is asked there either. What your [permission rules](#permission-rules) deny or ask about is refused.
 - None of the keys in the environment go to it, `ANTHROPIC_API_KEY` included, so the work never turns to paid use of the API by that.
 - It hands no work on, and no other model steps in when it fails or when the limit of the plan is reached. The leader is told why.
 
@@ -581,8 +634,8 @@ The messages are defined in `protocol/waja.schema.json` (JSON Schema 2020-12), w
 
 ## What the model can reach
 
-- The commands of the model run in a real shell, as you. There is no sandbox. In a terminal session, and in `pipe` without a number, Waja does not ask before a command runs.
-- With `pipe 2 approve=...` the front end asks you before a command runs. That is a question of the screen, not a sandbox: it is not part of the chat, so the same chat opened in a terminal does not ask. The terminal does not ask at all.
+- The commands of the model run in a real shell, as you. There is no sandbox. In a terminal session, and in `pipe` without a number, Waja does not ask before a command runs. What your [permission rules](#permission-rules) deny or ask about is refused.
+- With `pipe 2 approve=...` the front end asks you before a command runs. That is a question of the screen, not a sandbox: it is not part of the chat, so the same chat opened in a terminal does not ask. The terminal does not ask at all, and refuses what a permission rule asks about.
 - That shell has the environment Waja was started with, and the values of the `.env` files Waja read. The keys of your providers are among them, so the model can read them.
 - What a command prints goes into the conversation, which is sent to the provider with the next request, and into the saved chat when there is one.
 - A project folder you trust can change the settings, among them the address that the key of a provider is sent to. Trust only folders whose `.waja` you have read.
