@@ -638,7 +638,7 @@
               "url": { "type": "string" },
               "key": { "$ref": "#/$defs/key_state" },
               "ask_url": { "type": "boolean" },
-              "sign_in": { "type": "boolean", "description": "Whether the user signs in (provider connect <name>) in place of giving a key. Then key says whether they are signed in. Missing: no." } } } } } },
+              "sign_in": { "type": "boolean", "description": "Whether the user signs in (account connect <name>) in place of giving a key. Then key says whether they are signed in. Missing: no." } } } } } },
         { "required": ["quota"], "properties": { "quota": {
           "description": "The answer to query quota: what is left of the plans of the user, each asked by itself. One that cannot be read says so and holds up no other.",
           "type": "array", "items": {

@@ -48,7 +48,7 @@ const GONE: [&str; 6] = [
 ];
 
 const SIGNED_OUT: &str =
-    "You are not signed in to ChatGPT. Sign in in the settings, or with waja provider connect chatgpt";
+    "You are not signed in to ChatGPT. Sign in in the settings, or with waja account connect chatgpt";
 const NOT_UNDERSTOOD: &str = "OpenAI answered the sign-in with something else than expected";
 
 fn error(why: &str) -> Error {

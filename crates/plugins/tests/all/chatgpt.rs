@@ -242,7 +242,7 @@ fn lets_in(page: &BTreeMap<String, String>) -> String {
 }
 
 fn connect(world: &World, openai: &Rc<OpenAi>) -> Said {
-    waja(world, openai, &["provider", "connect", "chatgpt"], lets_in)
+    waja(world, openai, &["account", "connect", "chatgpt"], lets_in)
 }
 
 fn file(world: &World) -> PathBuf {
@@ -352,7 +352,7 @@ fn a_later_sign_in_is_of_the_same_waja_and_the_same_user() {
     let host = kept(&world)["host"].clone();
     let again = |brings: &str| {
         let seen = RefCell::new(BTreeMap::new());
-        let said = waja(&world, &openai, &["provider", "connect", "chatgpt"], |page| {
+        let said = waja(&world, &openai, &["account", "connect", "chatgpt"], |page| {
             *seen.borrow_mut() = page.clone();
             format!("{brings}&state={}", page["state"])
         });
@@ -423,7 +423,7 @@ fn a_sign_in_that_goes_wrong_keeps_nothing_and_tells_no_secret() {
 #[test]
 fn a_user_who_declines_and_a_code_that_is_refused_keep_nothing() {
     let (world, openai) = (World::new(), OpenAi::new());
-    let argv = ["provider", "connect", "chatgpt"];
+    let argv = ["account", "connect", "chatgpt"];
     let said = waja(&world, &openai, &argv, |page| {
         format!("error=access_denied&state={}", page["state"])
     });
@@ -445,19 +445,29 @@ fn a_user_who_declines_and_a_code_that_is_refused_keep_nothing() {
 fn only_a_provider_that_is_signed_in_to_can_be_connected() {
     let (world, openai) = (World::new(), OpenAi::new());
     for argv in [
-        &["provider"][..],
-        &["provider", "connect"],
-        &["provider", "connect", "anthropic"],
+        &["account"][..],
+        &["account", "connect"],
+        &["account", "connect", "anthropic"],
     ] {
         let said = waja(&world, &openai, argv, lets_in);
         assert!(said.code != 0 && said.out.is_empty(), "{argv:?}");
     }
 }
 
+/// The command that chooses a provider stays what it is.
+#[test]
+fn the_provider_is_chosen_by_name() {
+    let (world, openai) = (World::new(), OpenAi::new());
+    let said = waja(&world, &openai, &["provider", "chatgpt"], lets_in);
+    assert_eq!((said.code, said.err.as_str()), (0, ""));
+    assert_eq!(waja(&world, &openai, &["provider"], lets_in).out.trim(), "chatgpt");
+    assert_eq!(key(&world, &openai), (KeyState::Missing, true));
+}
+
 #[test]
 fn signing_out_forgets_everything_and_tells_openai() {
     let (world, openai) = (signed_in(600), OpenAi::new());
-    let out = || waja(&world, &openai, &["provider", "disconnect", "chatgpt"], lets_in);
+    let out = || waja(&world, &openai, &["account", "disconnect", "chatgpt"], lets_in);
     assert_eq!(out().last(), Query::Ok {});
     assert!(!file(&world).exists());
     let form = form(&openai.to(REVOKE)[0]);
@@ -475,7 +485,7 @@ fn signing_out_forgets_everything_and_tells_openai() {
 fn signing_out_works_without_openai() {
     let (world, openai) = (signed_in(600), OpenAi::new());
     openai.refuse(|_, _| Some((500, String::new())));
-    let said = waja(&world, &openai, &["provider", "disconnect", "chatgpt"], lets_in);
+    let said = waja(&world, &openai, &["account", "disconnect", "chatgpt"], lets_in);
     assert_eq!(said.last(), Query::Ok {});
     assert!(!file(&world).exists());
 }

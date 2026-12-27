@@ -70,13 +70,13 @@
 
 **ล็อกอิน** ตาม [เอกสารของ OpenAI](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
 
-1. กด **ล็อกอินด้วย ChatGPT** แอปรัน `waja provider connect chatgpt` บรรทัดแรกที่ตอบคือ `visit` พร้อม URL แบบเดียวกับ `app connect` แล้วแอปเปิดเบราว์เซอร์
+1. กด **ล็อกอินด้วย ChatGPT** แอปรัน `waja account connect chatgpt` บรรทัดแรกที่ตอบคือ `visit` พร้อม URL แบบเดียวกับ `app connect` แล้วแอปเปิดเบราว์เซอร์
 2. ครั้งแรกใช้ `client_id=dynamic_agent_client`, `agent_name_hint=Waja` และ `ext_agent_host_id` เป็น `urn:uuid:` ที่สุ่มครั้งเดียวต่อบ้าน ครั้งต่อไปใช้ client id ที่ OpenAI ออกให้
 3. PKCE S256, `state`, `nonce` รับกลับที่ `http://127.0.0.1:1455/auth/callback` ถ้าพอร์ตไม่ว่างใช้พอร์ตอื่น รอไม่เกิน 15 นาที
 4. ต้องได้ scope `chatgpt.tokens.use.direct` ไม่งั้นไม่บันทึกอะไรและบอกว่าไม่ได้อนุญาตให้ใช้แผน
 5. ตรวจ `iss`, `aud`, `exp`, `nonce` ของ ID token **ไม่ตรวจลายเซ็น RS256** เพราะ token มาจาก OpenAI ตรงผ่าน TLS (OpenID Connect Core 3.1.3.7 ยอมกรณีนี้) และการตรวจต้องเพิ่ม dependency
 
-**Token** อยู่ใน `~/.waja/model-auth/chatgpt.json` (โฟลเดอร์ 0700 ไฟล์ 0600) ไม่อยู่ใน `config.json`, argv, environment, ข้อผิดพลาด, log หรือ `query` ใด ต่ออายุภายใต้ lock ของบ้าน เพราะลูกมือหลายตัวใช้ไฟล์เดียวกัน `provider disconnect chatgpt` ลบไฟล์นี้
+**Token** อยู่ใน `~/.waja/model-auth/chatgpt.json` (โฟลเดอร์ 0700 ไฟล์ 0600) ไม่อยู่ใน `config.json`, argv, environment, ข้อผิดพลาด, log หรือ `query` ใด ต่ออายุภายใต้ lock ของบ้าน เพราะลูกมือหลายตัวใช้ไฟล์เดียวกัน `account disconnect chatgpt` ลบไฟล์นี้
 
 **เรียกโมเดล**
 
@@ -181,7 +181,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 ## 9. Protocol (รุ่น 2 เพิ่มอย่างเดียว)
 
 - `query quota` ตอบ `quota`: รายการของ `id`, `title`, `state` (`ok`, `signed_out`, `missing`, `off`, `unreadable`), `windows` (`name`, `minutes`, `used`, `resets`), `read`, `why`, `help`
-- `waja provider connect | disconnect chatgpt` ตอบ `visit` แล้ว `ok`
+- `waja account connect | disconnect chatgpt` ตอบ `visit` แล้ว `ok`
 - `providers` ได้ช่อง `sign_in` เมื่อผู้ให้บริการใช้การล็อกอินแทน key
 - `agent_settings` ได้ช่อง `runs`
 

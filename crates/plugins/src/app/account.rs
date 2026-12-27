@@ -1,4 +1,4 @@
-//! What a front end does with a provider that the user signs in to: `provider connect | disconnect <name>`.
+//! What a front end does with a provider that the user signs in to: `account connect | disconnect <provider>`.
 
 use futures_util::future::LocalBoxFuture;
 use waja_core::{App, ui};
@@ -8,7 +8,7 @@ use waja_util::{Error, Result};
 
 use crate::chatgpt::{self, sign_in};
 
-const USAGE: &str = "It is provider connect | disconnect <name>";
+const USAGE: &str = "It is account connect | disconnect <provider>";
 
 pub(super) fn command(app: &App, args: String) -> LocalBoxFuture<'_, Result<()>> {
     Box::pin(async move {

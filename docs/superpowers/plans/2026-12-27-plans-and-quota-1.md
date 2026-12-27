@@ -88,7 +88,7 @@ ProviderItem.sign_in: bool // เขียนเฉพาะเมื่อ true
 ### Task 3: ผู้ให้บริการ `chatgpt`
 
 **Files:**
-- Create: `crates/ext/src/signin.rs` (ย้าย `base64` และการรับ callback มาจาก `tools/integrations/oauth.rs`), `crates/plugins/src/chatgpt.rs`, `crates/plugins/src/chatgpt/sign_in.rs`, `crates/plugins/src/app/provider.rs`, `crates/plugins/tests/all/chatgpt.rs`
+- Create: `crates/ext/src/signin.rs` (ย้าย `base64` และการรับ callback มาจาก `tools/integrations/oauth.rs`), `crates/plugins/src/chatgpt.rs`, `crates/plugins/src/chatgpt/sign_in.rs`, `crates/plugins/src/app/account.rs`, `crates/plugins/tests/all/chatgpt.rs`
 - Modify: `crates/ext/src/llm.rs`, `crates/ext/src/lib.rs`, `crates/ext/src/tools/integrations/oauth.rs`, `crates/plugins/src/app.rs`, `crates/plugins/src/lib.rs`
 
 **Interfaces (Produces):**
