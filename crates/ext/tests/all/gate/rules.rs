@@ -289,3 +289,348 @@ fn the_files_are_read_anew_for_each_message() {
     );
     assert_eq!(count(&t), before + 2);
 }
+
+// What the rules do to a call.
+
+/// The hosts that a call is judged under: each mode, Full access for everything, and no gate at all.
+fn hosts() -> Vec<(&'static str, Option<Permissions>)> {
+    let mode = |mode| {
+        Some(Permissions {
+            mode,
+            ..Default::default()
+        })
+    };
+    let full = Permissions {
+        mode: PermissionMode::Bypass,
+        allow_all_commands: true,
+        ..Default::default()
+    };
+    vec![
+        ("manual", mode(PermissionMode::Manual)),
+        ("edits", mode(PermissionMode::AcceptEdits)),
+        ("auto", mode(PermissionMode::Auto)),
+        ("bypass", mode(PermissionMode::Bypass)),
+        ("full", Some(full)),
+        ("plan", mode(PermissionMode::Plan)),
+        ("silent", mode(PermissionMode::DontAsk)),
+        ("none", None),
+    ]
+}
+
+fn host(t: &T, host: &Option<Permissions>) {
+    match host {
+        Some(policy) => gate::configure(&t.app, policy.clone()),
+        None => gate::set(&t.app, None),
+    }
+}
+
+/// The settings of Claude Code of the user, with this in `permissions`.
+fn claude(t: &T, permissions: Value) {
+    with(&t.app.user_home().join(".claude/settings.json"), permissions);
+    next_message(t);
+}
+
+fn questions(t: &T) -> Vec<Question> {
+    t.app.state::<Asked>().questions.borrow().clone()
+}
+
+/// What becomes of a call: the text in place of a tool that did not run, and the questions.
+fn becomes(t: &T, tool: &str, args: Value) -> (Option<String>, Vec<Question>) {
+    let before = questions(t).len();
+    let said = run(tools::invoke(&t.app, tool, object(args)));
+    // a tool that fails was let through
+    let refused = said.ok().filter(|said| {
+        said.text == REFUSED || said.text.contains("Nothing ran") || said.text.contains("not allow this")
+    });
+    (refused.map(|said| said.text), questions(t).split_off(before))
+}
+
+/// A call of each kind, the rule that is about it, and whether it only reads.
+fn calls() -> Vec<(&'static str, &'static str, Value, bool)> {
+    vec![
+        ("Bash(echo *)", "terminal", json!({"command": "echo hi"}), true),
+        ("Bash(touch *)", "terminal", json!({"command": "touch made"}), false),
+        ("Read(a.txt)", "read", json!({"path": "a.txt"}), true),
+        ("Read(a.txt)", "terminal", json!({"command": "cat a.txt"}), true),
+        (
+            "Edit(a.txt)",
+            "edit",
+            json!({"path": "a.txt", "old_text": "x", "new_text": "y"}),
+            false,
+        ),
+        ("Edit(made)", "terminal", json!({"command": "touch made"}), false),
+        (
+            "WebFetch(domain:a.test)",
+            "fetch",
+            json!({"url": "https://a.test/x"}),
+            false,
+        ),
+        (
+            "mcp__box__drop",
+            "mcp",
+            json!({"server": "box", "method": "tools/call", "name": "drop", "arguments": {}}),
+            false,
+        ),
+        // there is none of this name, and Plan does not know what it is then
+        ("Skill(pdf)", "skill", json!({"name": "pdf"}), false),
+        (
+            "Agent(coder)",
+            "delegate",
+            json!({"agent": "coder", "task": "x"}),
+            false,
+        ),
+    ]
+}
+
+fn with_box() -> T {
+    let servers = json!({"mcp": {"servers": {"box": {"url": "https://box.test/mcp"}}}});
+    let t = start(vec![], servers, Some(answering));
+    t.app.set_env("PATH", Some("/usr/bin:/bin"));
+    put(&t.app.cwd().join("a.txt"), "x\n");
+    t
+}
+
+#[test]
+fn a_denial_holds_in_every_mode() {
+    for (name, policy) in hosts() {
+        let t = with_box();
+        host(&t, &policy);
+        for (rule, tool, args, _) in calls() {
+            claude(&t, json!({"deny": [rule]}));
+            let (refused, asked) = becomes(&t, tool, args.clone());
+            let refused = refused.unwrap_or_else(|| panic!("{name}: {rule} for {tool} runs"));
+            let begins = format!("Refused by the rule {rule} in ~/.claude/settings.json. Nothing ran.");
+            assert!(refused.starts_with(&begins), "{name}: {refused}");
+            assert!(asked.is_empty(), "{name}: {rule}");
+        }
+        assert!(!made(&t, "made"));
+        chat::end(&t.app).unwrap();
+    }
+}
+
+#[test]
+fn what_has_to_be_asked_is_asked_once_in_every_mode() {
+    for (name, policy) in hosts() {
+        let t = with_box();
+        host(&t, &policy);
+        for (rule, tool, args, reads) in calls() {
+            claude(&t, json!({"ask": [rule]}));
+            let (refused, asked) = becomes(&t, tool, args.clone());
+            let refused = refused.unwrap_or_else(|| panic!("{name}: {rule} for {tool} runs"));
+            let asks = match name {
+                "silent" | "none" => false,
+                "plan" => reads,
+                _ => true,
+            };
+            assert_eq!(asked.len(), usize::from(asks), "{name}: {rule} for {tool}: {refused}");
+            if let [asked] = asked.as_slice() {
+                let told = json!({"from": "~/.claude/settings.json", "text": rule});
+                assert_eq!(asked.args["rule"], told, "{name}");
+                assert_eq!(refused, REFUSED);
+            }
+            if matches!(name, "silent" | "none") {
+                assert!(
+                    refused.contains("leave this step to the user"),
+                    "{name}: {rule}: {refused}"
+                );
+                assert!(refused.contains(rule), "{name}: {refused}");
+            }
+        }
+        // allowed, it runs, and only this once whatever the answer was
+        if matches!(name, "manual" | "auto" | "full") {
+            claude(&t, json!({"ask": ["Bash(touch *)"]}));
+            for made_now in ["one", "two"] {
+                answers(&t, &[Allow::Turn]);
+                let (refused, asked) = becomes(&t, "terminal", json!({"command": format!("touch {made_now}")}));
+                assert_eq!((refused, asked.len()), (None, 1), "{name}");
+                assert!(made(&t, made_now), "{name}");
+            }
+        }
+        chat::end(&t.app).unwrap();
+    }
+}
+
+#[test]
+fn a_denial_weighs_more_than_a_question_and_both_more_than_a_grant() {
+    let t = with_box();
+    host(&t, &hosts()[4].1);
+    own(
+        &t,
+        json!({"allow": ["Bash(echo *)"], "deny": ["Bash(echo no*)"], "ask": ["Bash"]}),
+    );
+    claude(&t, json!({"ask": ["Bash(echo no*)"]}));
+    let (refused, _) = becomes(&t, "terminal", json!({"command": "echo no"}));
+    assert!(refused.unwrap().contains("Bash(echo no*) in ~/.waja/config.json"));
+    assert_eq!(becomes(&t, "terminal", json!({"command": "echo yes"})).1.len(), 1);
+}
+
+#[test]
+fn a_question_shows_the_command_as_it_came() {
+    let t = with_box();
+    host(&t, &hosts()[2].1);
+    let command = "du -h -d 1 .";
+    answers(&t, &[Allow::Once]);
+    claude(&t, json!({"ask": ["Bash(du *)"]}));
+    let (refused, asked) = becomes(&t, "terminal", json!({"command": command}));
+    assert_eq!(refused, None);
+    let mut shown = asked[0].args.clone();
+    shown.remove("rule");
+    assert_eq!(Value::Object(shown), json!({"command": command}));
+}
+
+#[test]
+fn a_rule_stands_in_the_way_of_nothing_else() {
+    // Auto has the model judge what it cannot take apart, as without the rule
+    let t = begin(vec![chat_text("ALLOW")], Some(answering));
+    host(&t, &hosts()[2].1);
+    with(
+        &t.app.user_home().join(".claude/settings.json"),
+        json!({"deny": ["Bash(rm *)", "Read(.env)"]}),
+    );
+    gate::asked_for(&t.app, "show the names");
+    let (refused, asked) = becomes(
+        &t,
+        "terminal",
+        json!({"command": "for f in $(ls); do echo \"$f\"; done"}),
+    );
+    assert_eq!((refused, asked.len()), (None, 0));
+    chat::end(&t.app).unwrap();
+
+    let t = with_box();
+    host(&t, &hosts()[4].1);
+    claude(&t, json!({"deny": ["Bash(rm *)", "Read(.env)"]}));
+    let commit = json!({"command": "echo git commit -m \"take .env out of the docs\""});
+    assert_eq!(becomes(&t, "terminal", commit).0, None);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_has_everything_asked_for_until_it_can() {
+    for (name, policy) in hosts() {
+        let t = with_box();
+        tools::offer_todo(&t.app, true);
+        host(&t, &policy);
+        let file = t.app.user_home().join(".claude/settings.json");
+        put(&file, "{\"permissions\": made-up");
+        next_message(&t);
+        let look = || becomes(&t, "read", json!({"path": "a.txt"}));
+        let (refused, asked) = look();
+        if matches!(name, "silent" | "none") {
+            let refused = refused.unwrap();
+            assert!(asked.is_empty());
+            assert!(
+                refused.starts_with("~/.claude/settings.json cannot be read (line 1, column"),
+                "{refused}"
+            );
+            assert!(!refused.contains("made-up"));
+        } else {
+            assert_eq!(asked.len(), 1, "{name}");
+            assert_eq!(asked[0].args["rule"]["from"], "~/.claude/settings.json");
+        }
+        // what asks by itself is let be
+        assert!(becomes(&t, "todo", json!({"items": []})).1.is_empty());
+        fs::write(&file, "{}").unwrap();
+        next_message(&t);
+        assert_eq!((look().0, look().1.len()), (None, 0), "{name}");
+        chat::end(&t.app).unwrap();
+    }
+}
+
+#[test]
+fn nobody_takes_a_rule_out_unasked() {
+    let settings = ".claude/settings.json";
+    let calls = [
+        ("edit", json!({"path": settings, "old_text": "rm", "new_text": "xx"})),
+        ("write", json!({"path": ".claude/settings.local.json", "content": "{}"})),
+        ("write", json!({"path": "~/.claude/settings.json", "content": "{}"})),
+        ("terminal", json!({"command": format!("sed -i '' s/rm/xx/ {settings}")})),
+        (
+            "terminal",
+            json!({"command": format!("git checkout HEAD -- {settings}")}),
+        ),
+        ("terminal", json!({"command": "rm -rf .claude"})),
+        (
+            "terminal",
+            json!({"command": "cd .claude && echo '{}' > settings.json"}),
+        ),
+        ("terminal", json!({"command": "mv x ~/.waja/config.json"})),
+        ("terminal", json!({"command": "echo {} > $HOME/.waja/trust.json"})),
+    ];
+    for (name, policy) in hosts() {
+        let t = with_box();
+        host(&t, &policy);
+        with(&t.app.cwd().join(settings), json!({"deny": ["Bash(shutdown *)"]}));
+        next_message(&t);
+        for (tool, args) in &calls {
+            let before = questions(&t).len();
+            // as another program does it, as Waja's own tools do not work on hidden files
+            let refused = run(gate::foreign(&t.app, None, tool, object(args.clone()))).unwrap();
+            assert!(refused.is_some(), "{name}: {args} runs");
+            let asked = questions(&t).len() - before;
+            let asks = !matches!(name, "plan" | "silent" | "none");
+            assert!(
+                asked == usize::from(asks) || refused.unwrap().contains("Waja itself"),
+                "{name}: {args}: {asked}"
+            );
+        }
+        // to look at them is free, and so is all beside them
+        let look = |command: &str| becomes(&t, "terminal", json!({"command": command}));
+        if name == "full" {
+            assert_eq!(look(&format!("cat {settings}")).0, None);
+            assert_eq!(look("mkdir -p .claude/skills/x && touch .claude/skills/x/y").0, None);
+        }
+        chat::end(&t.app).unwrap();
+    }
+}
+
+#[test]
+fn a_script_is_held_to_the_rules_too() {
+    let t = with_box();
+    host(&t, &hosts()[4].1);
+    claude(&t, json!({"deny": ["Read(a.txt)"]}));
+    let steps = json!({"steps": [{"as": "a", "tool": "read", "args": {"path": "a.txt"}}]});
+    let said = run(tools::invoke(&t.app, "execute", object(steps)));
+    let said = said.map_or_else(|error| error.to_string(), |said| said.text);
+    assert!(said.contains("Refused by the rule Read(a.txt)"), "{said}");
+}
+
+#[test]
+fn a_search_passes_over_what_may_not_be_read() {
+    let t = with_box();
+    let cwd = t.app.cwd();
+    for name in ["src/open.rs", "src/closed.rs", "closed/b.rs", "asked/c.rs"] {
+        put(&cwd.join(name), "needle\n");
+    }
+    symlink("closed.rs", cwd.join("src/link.rs")).unwrap();
+    host(&t, &hosts()[4].1);
+    let rules = json!({"deny": ["Read(src/closed.rs)", "Read(closed/**)"], "ask": ["Read(asked/**)"]});
+    claude(&t, rules);
+    let said = |tool: &str, args: Value| run(tools::invoke(&t.app, tool, object(args))).unwrap().text;
+    let left_out = "[Files that a rule of the user keeps from being read are left out]";
+    assert_eq!(
+        said("grep", json!({"pattern": "needle"})),
+        format!("src/open.rs:1:needle\n{left_out}")
+    );
+    assert_eq!(
+        said("glob", json!({"pattern": "**/*.rs"})),
+        format!("src/open.rs\n{left_out}")
+    );
+    // who was asked for the folder is not asked for each file
+    answers(&t, &[Allow::Once]);
+    assert_eq!(
+        said("grep", json!({"pattern": "needle", "path": "asked"})),
+        "asked/c.rs:1:needle"
+    );
+    // another program would not pass over them
+    let foreign = |tool: &str, args: Value| run(gate::foreign(&t.app, None, tool, object(args))).unwrap();
+    for (tool, args) in [
+        ("grep", json!({"pattern": "needle", "include": "*.rs"})),
+        ("grep", json!({"pattern": "needle", "path": "src", "include": "*.rs"})),
+        ("glob", json!({"pattern": "**/*.rs"})),
+    ] {
+        let refused = foreign(tool, args.clone()).unwrap_or_else(|| panic!("{args}"));
+        assert!(refused.contains("Give glob with the extension"), "{refused}");
+    }
+    assert_eq!(foreign("grep", json!({"pattern": "x", "include": "*.md"})), None);
+    let refused = foreign("grep", json!({"pattern": "x", "path": "closed"})).unwrap();
+    assert!(refused.starts_with("Refused by the rule Read(closed/**)"), "{refused}");
+}

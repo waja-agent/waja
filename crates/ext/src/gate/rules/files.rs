@@ -13,7 +13,8 @@ use waja_core::{App, config, paths};
 use waja_protocol::{ActionRule, PermissionEffect as Effect, Permissions};
 
 use super::super::State;
-use super::{Anchors, Rule};
+use super::paths::Places;
+use super::{Anchors, Rule, What};
 
 /// The most bytes of a file with rules.
 const MOST: u64 = 1024 * 1024;
@@ -151,27 +152,53 @@ impl Source {
 /// What was found last, and when: at another message, in another folder or with another policy of the app it is
 /// looked for anew.
 #[derive(Default)]
-struct Found(RefCell<Option<(Moment, Rc<Vec<Source>>)>>);
+struct Known(RefCell<Option<(Moment, Rc<Found>)>>);
+
+pub(super) struct Found {
+    pub sources: Rc<Vec<Source>>,
+    /// What asks for a change of the files that rules are read from. They need not be there yet.
+    pub watch: Rule,
+}
 
 type Moment = (u64, PathBuf, Option<Permissions>);
 
 /// Those that hold now, read anew when a message or another folder of work has come since.
 pub fn sources(app: &App) -> Rc<Vec<Source>> {
+    found(app).sources.clone()
+}
+
+pub(super) fn found(app: &App) -> Rc<Found> {
     let state = app.state::<State>();
     let moment = (state.turn.get(), app.cwd(), state.host.borrow().clone());
-    let found = app.state::<Found>();
-    if let Some((then, sources)) = &*found.0.borrow()
+    let known = app.state::<Known>();
+    if let Some((then, found)) = &*known.0.borrow()
         && *then == moment
     {
-        return sources.clone();
+        return found.clone();
     }
-    let sources = Rc::new(find(app, Path::new(SYSTEM)));
-    found.0.replace(Some((moment, sources.clone())));
-    sources
+    let Finder { sources, mut files, .. } = look(app, Path::new(SYSTEM));
+    files.push(app.home().join("trust.json"));
+    let found = Rc::new(Found {
+        sources: Rc::new(sources),
+        watch: Rule {
+            effect: Effect::Ask,
+            text: "Edit(the files with permission rules)".into(),
+            what: What::Files {
+                writes: true,
+                places: Places::of(&files),
+            },
+        },
+    });
+    known.0.replace(Some((moment, found.clone())));
+    found
 }
 
 /// All there are, those that count most ahead: `system` is where an organization puts its files.
 pub fn find(app: &App, system: &Path) -> Vec<Source> {
+    look(app, system).sources
+}
+
+fn look(app: &App, system: &Path) -> Finder {
     let cwd = app.cwd();
     let home = app.user_home().to_path_buf();
     let anchors = |source: &Path| Anchors {
@@ -182,6 +209,7 @@ pub fn find(app: &App, system: &Path) -> Vec<Source> {
     let here = anchors(&cwd);
     let mut finder = Finder {
         sources: Vec::new(),
+        files: Vec::new(),
         seen: Vec::new(),
         claude: true,
     };
@@ -238,12 +266,14 @@ pub fn find(app: &App, system: &Path) -> Vec<Source> {
             finder.sources.push(hidden);
         }
     }
-    finder.sources
+    finder
 }
 
 struct Finder {
     sources: Vec<Source>,
-    /// The files that were looked at, by where they lie.
+    /// The files that were looked for.
+    files: Vec<PathBuf>,
+    /// Those that were looked at, by where they lie.
     seen: Vec<PathBuf>,
     /// Whether the files of Claude Code count.
     claude: bool,
@@ -254,6 +284,7 @@ impl Finder {
     /// Claude Code off.
     fn look(&mut self, mut source: Source, at: &Anchors, decides: bool) {
         let Some(file) = &source.file else { return };
+        self.files.push(file.clone());
         let lies = file.canonicalize().unwrap_or_else(|_| file.clone());
         if self.seen.contains(&lies) {
             return;

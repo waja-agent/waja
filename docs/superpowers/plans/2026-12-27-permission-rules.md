@@ -181,8 +181,8 @@ Rules:
 ```rust
 pub(crate) struct Verdict { pub effect: Effect, pub rule: String, pub from: String }
 pub(super) fn verdict(app: &App, tool: &str, args: &Settings) -> Result<Option<Verdict>>;
-/// Whether a `Read` rule denies this file: a search passes over it.
-pub(crate) fn hides(app: &App, path: &Path) -> bool;
+/// The files that a search in `base` passes over: those that a `Read` rule denies, and those it asks for, unless it asked for `base` itself.
+impl Hidden { pub fn of(app: &App, base: &Path) -> Hidden; pub fn has(&self, path: &Path) -> bool; }
 ```
 
 The body of `check` becomes `judge_call(app, call, verdict) -> Result<bool>`, which tells whether the user was asked. `check` is then:
@@ -195,11 +195,13 @@ Rules:
 - With no gate, `DontAsk` or `deny_prompts`, an `Ask` is refused with words that tell the model to leave the step to the user.
 - A broken file is an `Ask` for every call, with the file in the place of the rule.
 - As soon as one `ask` or `deny` holds, the files of the spec's table are under a built-in `ask` for whatever writes to them or names them in a command that is no known read. They need not exist yet.
-- `grep` and `glob` pass over what `hides` tells. `foreign::sweep` answers `NARROWER` when it meets such a file.
+- `grep` and `glob` pass over what `Hidden` has. `foreign::meets_kept` refuses a search of another program that may meet such a file.
+- `land` counts as a tool that writes: `Edit(path)` is about the files it would land.
+- An `Ask` is not about what asks for itself or only shows something: `ask_user`, `env_status`, `execute`, `room`, `todo`, `wait`, and a call of the terminal that only waits.
 - The refusal: `Refused by the rule {rule} in {from}. Nothing ran. Do not try another way to the same end. Finish what is independent of it and tell the user.`
 
-- [ ] Tests, each with Manual, AcceptEdits, Auto, Plan, DontAsk, Full access and no gate: `deny` and `ask` for `Bash`, `Read`, `Edit`, `WebFetch`, `mcp__`, `Skill`, `Agent`; one question and not two when the present gate asks as well; the disk scan that Waja rewrites for itself is asked for as it came; Review Focus 1–4; a child of `execute`; the pretended `claude` of `crates/cli/tests/all/claude.rs` meets a `deny` from `~/.claude/settings.json`.
-- [ ] Run them, see them fail, implement, gate, commit "Hold to deny and ask rules in every mode". **Review this one with Tasks 6 and 7 alone, by somebody who looks for a way around it.**
+- [x] Tests, each with Manual, AcceptEdits, Auto, Plan, DontAsk, Full access and no gate: `deny` and `ask` for `Bash`, `Read`, `Edit`, `WebFetch`, `mcp__`, `Skill`, `Agent`; one question and not two when the present gate asks as well; the disk scan that Waja rewrites for itself is asked for as it came; Review Focus 1–4; a child of `execute`; the pretended `claude` of `crates/cli/tests/all/claude.rs` meets a `deny` from `~/.claude/settings.json`.
+- [x] Run them, see them fail, implement, gate, commit "Hold to deny and ask rules in every mode". **Review this one with Tasks 6 and 7 alone, by somebody who looks for a way around it.**
 
 ### Task 6: `allow` and `rules`
 

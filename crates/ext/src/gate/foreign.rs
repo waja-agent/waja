@@ -12,7 +12,7 @@ use waja_core::config::Settings;
 use waja_protocol::Permissions;
 use waja_util::{Error, Result};
 
-use super::{Case, Reason, State, check, hidden, open, own, shell, string};
+use super::{Case, Reason, State, check, hidden, open, own, rules::Hidden, shell, string};
 use crate::tools::{self, Step, ToolResult};
 use crate::{agents, ground};
 
@@ -38,6 +38,9 @@ const KINDS: [(&str, &[&str]); 6] = [
 
 /// For a search that may show keys though nobody looks for them. It costs the user no question.
 const NARROWER: &str = "This search may meet files with keys, or too many to tell. Give glob with the extension of the files you look for, such as *.rs, or a folder without such files";
+
+/// The same for files that a rule keeps from being read.
+const KEPT: &str = "A rule of the user keeps files from being read that this search may meet. Nothing ran. Give glob with the extension of the files you look for, such as *.rs, or a folder without such files";
 
 /// What begins a pattern in a path.
 const WILD: [char; 6] = ['*', '?', '[', '{', '!', '('];
@@ -190,6 +193,51 @@ pub(super) fn way(app: &App, policy: Option<&Permissions>, tool: &str, args: &Se
         vec![real]
     };
     Ok(Way { reason, leads })
+}
+
+/// The place that a call names.
+pub(super) fn names(app: &App, tool: &str, args: &Settings) -> Result<PathBuf> {
+    Ok(target(app, &app.cwd().canonicalize()?, tool, args).0)
+}
+
+/// Why a search does not run that may meet what a rule keeps from being read: the program would not pass over it.
+pub(super) fn meets_kept(app: &App, tool: &str, args: &Settings) -> Result<Option<&'static str>> {
+    if !matches!(tool, "grep" | "glob") {
+        return Ok(None);
+    }
+    let Some(real) = own::leads(&names(app, tool, args)?) else {
+        return Ok(None);
+    };
+    let kept = Hidden::of(app, &real);
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    let filter = match tool {
+        "grep" => Filter::of(args),
+        _ => ends(&string(args, "pattern")).map_or(Filter::Unknown, Filter::Endings),
+    };
+    let (mut folders, mut left) = (vec![real], MOST);
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            left -= 1;
+            if left == 0 {
+                // only names come of a pattern, and what stands in a file of a search
+                return Ok((tool == "grep").then_some(KEPT));
+            }
+            let path = entry.path();
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if (is_folder || filter.leaves(&entry.file_name().to_string_lossy())) && kept.has(&path) {
+                // with a filter it is what lies in the folder that counts
+                if !is_folder || matches!(filter, Filter::All | Filter::Unknown) {
+                    return Ok(Some(KEPT));
+                }
+            }
+            if is_folder && entry.file_name() != ".git" {
+                folders.push(path);
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// What a call names: the path, or the folder that its pattern looks in, and whether the pattern may leave that

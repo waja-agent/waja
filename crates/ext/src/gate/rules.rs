@@ -4,6 +4,7 @@
 mod files;
 mod paths;
 pub(super) mod text;
+mod verdict;
 
 use std::path::{Path, PathBuf};
 
@@ -11,9 +12,11 @@ use regex_lite::Regex;
 use reqwest::Url;
 use waja_protocol::PermissionEffect as Effect;
 
-use super::{Word, known_read};
+use super::{READS, Word, only_reads};
 pub use files::{Kind, Source, find, sources};
 use paths::Places;
+pub(super) use verdict::verdict;
+pub(crate) use verdict::{Hidden, Verdict};
 
 /// Where the paths of a rule begin.
 #[derive(Clone, Debug)]
@@ -285,7 +288,7 @@ fn names<'a>(deed: &Deed<'a>) -> Vec<&'a str> {
             "grep" => vec!["Grep"],
             "write" => vec!["Write", "Edit"],
             "edit" | "patch" => vec!["Edit", "MultiEdit"],
-            "revert" => vec!["Edit"],
+            "revert" | "land" => vec!["Edit"],
             tool => vec![tool],
         },
         Deed::Url(_) => vec!["WebFetch"],
@@ -374,7 +377,7 @@ fn in_command(command: &str, folder: &Path, home: &Path, changed: bool) -> Vec<P
         if !changed {
             names.extend(part.from.iter().map(String::as_str));
         }
-        if !(changed && only_reads(part.innermost())) {
+        if !(changed && reads(part.innermost())) {
             names.extend(part.names());
         }
         for name in names.into_iter().flat_map(paths::braces) {
@@ -390,13 +393,14 @@ fn in_command(command: &str, folder: &Path, home: &Path, changed: bool) -> Vec<P
     found
 }
 
-fn only_reads(words: &[String]) -> bool {
+/// Whether a command changes none of the files that it names.
+fn reads(words: &[String]) -> bool {
     let bare = |word: &String| Word {
         text: word.clone(),
         quoted: word.len(),
         single_quoted: false,
     };
-    known_read(&words.iter().map(bare).collect::<Vec<_>>())
+    only_reads(&words.iter().map(bare).collect::<Vec<_>>(), READS).is_some()
 }
 
 #[cfg(test)]
@@ -509,6 +513,8 @@ mod tests {
             ("Edit(src/**)", files("read", &["src/a"]), false, false, false),
             ("Edit(src/**)", runs("cat src/a"), false, false, false),
             ("Edit(src/**)", runs("cat src/a | grep x"), false, false, false),
+            ("Edit(.env)", runs("cat .env"), false, false, false),
+            ("Edit(.env)", runs("cat .env | tee .env"), true, true, false),
             ("Edit(src/**)", runs("sed -i s/a/b/ src/a"), true, true, false),
             ("Edit(src/**)", runs("cat a > src/a"), true, true, false),
             ("Edit(src/**)", runs("ls | tee src/a"), true, true, false),

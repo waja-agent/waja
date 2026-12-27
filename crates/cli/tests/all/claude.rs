@@ -468,6 +468,30 @@ fn what_the_user_refuses_does_not_happen() {
     assert_eq!(front.close().0, Some(0));
 }
 
+/// It is started without the settings of the user, so Waja holds it to what they forbid there.
+#[test]
+fn a_rule_in_the_settings_of_claude_code_holds() {
+    for mode in ["default", "auto", "bypassPermissions"] {
+        let mut claude = Claude::new(WRITES);
+        let folder = claude.machine.root().join(".claude");
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = json!({"env": {"A": "s3cret-in-env"}, "permissions": {"deny": ["Edit(note.txt)"]}});
+        std::fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+        let mut front = claude.team(mode, SHARED, vec![chat_text("PASS")]);
+        let (asks, rest) = through(&mut front, "once");
+        assert!(asks.is_empty(), "{mode}: {asks:?}");
+        let verdicts = claude.wrote("verdicts");
+        let refused = "Refused by the rule Edit(note.txt) in ~/.claude/settings.json";
+        assert!(verdicts.contains(refused), "{mode}: {verdicts}");
+        assert!(!claude.machine.root().join("project/note.txt").exists(), "{mode}");
+        assert!(
+            !format!("{rest:?}{verdicts}{}", claude.wrote("said")).contains("s3cret"),
+            "{mode}"
+        );
+        assert_eq!(front.close().0, Some(0));
+    }
+}
+
 /// It would read the file by itself, so each way to it has to be asked for, in Auto too.
 #[test]
 fn a_file_with_keys_is_asked_for_whatever_tool_it_uses() {

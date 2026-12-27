@@ -54,13 +54,17 @@ pub(super) fn resolve(app: &App, name: &Path) -> Result<PathBuf> {
     }
 }
 
-/// Where a name leads once `~` and the links are followed.
-fn place(app: &App, name: &Path) -> Option<PathBuf> {
-    let named = match (name.strip_prefix("~"), app.env("HOME")) {
+/// The whole path of a name, `~` being the home of the user.
+fn whole(app: &App, name: &Path) -> PathBuf {
+    match (name.strip_prefix("~"), app.env("HOME")) {
         (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => app.cwd().join(name),
-    };
-    gate::real(&named).filter(|path| !path.components().any(|part| part == Component::ParentDir))
+    }
+}
+
+/// Where a name leads once `~` and the links are followed.
+fn place(app: &App, name: &Path) -> Option<PathBuf> {
+    gate::real(&whole(app, name)).filter(|path| !path.components().any(|part| part == Component::ParentDir))
 }
 
 /// The files that a call is about, as it names them.
@@ -76,6 +80,15 @@ fn names(app: &App, tool: &str, args: &Settings) -> Vec<PathBuf> {
         "revert" => snapshot::names(app, args),
         _ => vec![],
     }
+}
+
+/// The same by their whole paths. A search that names no folder is about that of the work.
+pub(crate) fn named(app: &App, tool: &str, args: &Settings) -> Vec<PathBuf> {
+    let mut names = names(app, tool, args);
+    if names.is_empty() && matches!(tool, "glob" | "grep") {
+        names.push(".".into());
+    }
+    names.iter().map(|name| whole(app, name)).collect()
 }
 
 /// Refuses a call about a file that is Waja's `own`, as the tool itself would, before anybody is asked for it.
@@ -467,6 +480,8 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
     let query = if grep { Some(regex(pattern)?) } else { None };
     let cancel = kernel::cancel(app);
     let own = own(app, &root);
+    let kept = gate::Hidden::of(app, &base);
+    let mut left_out = false;
     let mut dirs = vec![base.clone()];
     let mut output = Vec::new();
     let mut visited = 0;
@@ -505,6 +520,10 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
                 && !name.starts_with(".env.")
                 && entry.file_type().is_ok_and(|t| t.is_file());
             if protected(name) && !visible_dot || own(&path) {
+                continue;
+            }
+            if kept.has(&path) {
+                left_out = true;
                 continue;
             }
             let Ok(kind) = entry.file_type() else { continue };
@@ -565,6 +584,9 @@ pub(super) async fn search(app: &App, args: Settings, grep: bool) -> Result<Tool
     }
     if output.is_empty() {
         output.push("No matches".into());
+    }
+    if left_out {
+        output.push("[Files that a rule of the user keeps from being read are left out]".into());
     }
     Ok(ToolResult::text(output.join("\n")))
 }

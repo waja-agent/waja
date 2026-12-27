@@ -43,11 +43,27 @@ pub(super) async fn decide(
     automatic: bool,
     required: bool,
 ) -> Result<Allow> {
+    let answer = answer(app, q, policy, automatic, required).await?;
+    // what has to be asked each time is allowed for one
+    Ok(if required && answer == Allow::Turn {
+        Allow::Once
+    } else {
+        answer
+    })
+}
+
+async fn answer(
+    app: &App,
+    q: Question,
+    policy: Option<&Permissions>,
+    automatic: bool,
+    required: bool,
+) -> Result<Allow> {
     let refused = Cell::new(false);
     let Some(p) = policy else {
         return ask(app, q, &refused).await;
     };
-    let evaluate = |q| evaluate(app, q, p, automatic, &refused);
+    let evaluate = |q| evaluate(app, q, p, automatic, required, &refused);
     let settled = automatic && !guarded(q.reason) && !opaque(app, &q)?;
     if settled || p.always_ask || required || p.deny_prompts || p.mode == Mode::DontAsk {
         return evaluate(q).await;
@@ -147,7 +163,15 @@ async fn judged(app: &App, q: &Question) -> Result<bool> {
     }
 }
 
-async fn evaluate(app: &App, q: Question, p: &Permissions, automatic: bool, refused: &Cell<bool>) -> Result<Allow> {
+/// `required` tells that a rule has the user asked: then no mode and no earlier answer does it in their place.
+async fn evaluate(
+    app: &App,
+    q: Question,
+    p: &Permissions,
+    automatic: bool,
+    required: bool,
+    refused: &Cell<bool>,
+) -> Result<Allow> {
     if automatic {
         return auto(app, q, p, refused).await;
     }
@@ -176,13 +200,13 @@ async fn evaluate(app: &App, q: Question, p: &Permissions, automatic: bool, refu
         if p.deny_prompts || p.mode == Mode::DontAsk {
             return Ok(Allow::No);
         }
-        return if p.mode == Mode::Bypass || state.project_scripts.get() {
+        return if !required && (p.mode == Mode::Bypass || state.project_scripts.get()) {
             Ok(Allow::Once)
         } else {
             ask(app, q, refused).await
         };
     }
-    if !critical && (!p.always_ask || state.allowed.get()) {
+    if !critical && !required && (!p.always_ask || state.allowed.get()) {
         if p.mode == Mode::Bypass || state.allowed.get() {
             return Ok(Allow::Once);
         }

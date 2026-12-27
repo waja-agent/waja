@@ -84,6 +84,27 @@ impl Places {
         Ok(Places { below, allows })
     }
 
+    /// These files alone, by name and by where they lie, and the folders they are in, but nothing else there.
+    pub fn of(files: &[PathBuf]) -> Places {
+        let alone = Regex::new("^$").expect("a valid pattern");
+        let mut below: Vec<(PathBuf, Regex)> = Vec::new();
+        let all = files
+            .iter()
+            .flat_map(|file| [Some(file.as_path()), file.parent()])
+            .flatten();
+        for path in all.flat_map(|path| [Some(path.to_path_buf()), resolve(path)]).flatten() {
+            if !below.iter().any(|(known, _)| *known == path) {
+                below.push((path, alone.clone()));
+            }
+        }
+        Places { below, allows: false }
+    }
+
+    /// Whether a path is one of them by its name, for one that no link leads away from.
+    pub fn name(&self, path: &Path) -> bool {
+        self.has(&straight(path))
+    }
+
     /// Whether a path, from the root of the disk, is one of them: as it is named or by where it leads. One that is
     /// allowed has to be both.
     pub fn have(&self, path: &Path) -> bool {

@@ -17,8 +17,9 @@ mod modes;
 mod own;
 mod project_script;
 mod routine;
-#[allow(dead_code)] // the gate asks it from the commit on that finds the files with rules
 mod rules;
+pub(crate) use rules::Hidden;
+use rules::Verdict;
 pub use rules::{Kind, Source, find, sources};
 mod shell;
 mod status;
@@ -26,7 +27,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use waja_protocol::{Level, PermissionMode, Permissions};
+use waja_protocol::{Level, PermissionEffect as Effect, PermissionMode, Permissions};
 
 use regex_lite::{Captures, Regex};
 use waja_core::config::Settings;
@@ -113,6 +114,9 @@ const FOLDER: &str = "gate.folder";
 
 /// What an app was let through for in a step, among its extras.
 const APP: &str = "gate.app";
+
+/// Where a question tells of the rule that has it asked, among its arguments.
+const RULE: &str = "rule";
 
 /// A command that only reads, on macOS and on Linux.
 struct Read {
@@ -568,16 +572,81 @@ async fn hook(app: &App, call: &mut Call<'_, (String, Settings), ToolResult>) ->
     checked
 }
 
-/// Asks for a call that has to be asked for, and answers in place of the tool when it is refused.
+/// Asks for a call that has to be asked for, and answers in place of the tool when it is refused. What the rules
+/// of the user say comes ahead of all else, also where the gate is off or everything is allowed.
 async fn check(app: &App, call: &mut Case) -> Result<()> {
     // Only this gate can label a validated storage scan. Never accept the
     // internal flag from model arguments, even when approvals are disabled.
     if call.args.0 == "terminal" {
         call.args.1.remove(terminal::STORAGE_SCAN);
     }
+    let (tool, args) = &call.args;
+    let verdict = rules::verdict(app, tool, args, call.foreign)?;
+    if let Some(denied) = verdict.as_ref().filter(|verdict| verdict.effect == Effect::Deny) {
+        call.result = Some(ToolResult::blocked(denied.refusal()));
+        return Ok(());
+    }
+    if call.foreign
+        && let Some(why) = foreign::meets_kept(app, tool, args)?
+    {
+        call.result = Some(ToolResult::blocked(why));
+        return Ok(());
+    }
+    let Some(verdict) = verdict else {
+        return judge_call(app, call, None).await.map(|_| ());
+    };
+    // what is judged may put another command in the place of this one
+    let asked_for = call.args.clone();
+    if judge_call(app, call, Some(&verdict)).await? || call.result.is_some() {
+        return Ok(());
+    }
+    if !answers(app) {
+        call.result = Some(ToolResult::blocked(verdict.refusal()));
+        return Ok(());
+    }
+    let (tool, mut args) = asked_for;
+    let folder = match tool.as_str() {
+        "terminal" if !call.foreign => terminal::folder(app, &args).unwrap_or_default(),
+        _ => app.cwd(),
+    };
+    if tool == "mcp" {
+        args = tools::integrations::sent(&args);
+    }
+    args.insert(RULE.into(), verdict.told());
+    let is_command = tool == "terminal";
+    let question = Question {
+        step: tools::step().map(|step| step.id),
+        tool,
+        args,
+        cwd: folder.clone(),
+        reason: Reason::Review,
+    };
+    let cancel = kernel::cancel(app);
+    let allow = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
+        allow = ASK.call(app, question, |_, _| Box::pin(async { Ok(Allow::No) })) => allow?,
+    };
+    match allow {
+        Allow::No => refuse(call),
+        // for this one call, whatever the answer was meant for
+        Allow::Once | Allow::Turn if is_command => pin(&folder),
+        Allow::Once | Allow::Turn => {}
+    }
+    Ok(())
+}
+
+/// Whether there is somebody to ask: the gate is on, and the session may ask.
+fn answers(app: &App) -> bool {
+    app.state::<State>().approve.get().is_some() && can_prompt(app)
+}
+
+/// Judges a call by the mode of the session, and tells whether the user was asked. With a rule that has the user
+/// asked, nothing else answers a question here.
+async fn judge_call(app: &App, call: &mut Case, ruled: Option<&Verdict>) -> Result<bool> {
     let state = app.state::<State>();
     let Some(approve) = state.approve.get() else {
-        return Ok(());
+        return Ok(false);
     };
     let (tool, args) = &call.args;
     if tool == status::NAME {
@@ -585,17 +654,17 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
         if !automatic_tools(app) {
             refuse(call);
         }
-        return Ok(());
+        return Ok(false);
     }
     if tool == "room" && crate::chat::meta(app).contains_key(crate::chat::ROOM) {
-        return Ok(()); // it touches nothing but the board, and who is asked has a gate of its own
+        return Ok(false); // it touches nothing but the board, and who is asked has a gate of its own
     }
     // This tool only collects a reply. Any later tool call still goes through the gate.
     if tool == "ask_user" {
         if !can_prompt(app) {
             refuse(call)
         }
-        return Ok(());
+        return Ok(false);
     }
     let folder = match tool.as_str() {
         "terminal" if !call.foreign => terminal::folder(app, args),
@@ -612,7 +681,7 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
         && tools::native(app, tool)?
         && let Some(wanted) = tools::integrations::app_call(app, tool, args)?
     {
-        return app_tool(app, call, wanted, permissions.as_ref(), approve).await;
+        return app_tool(app, call, wanted, permissions.as_ref(), approve, ruled).await;
     }
     let cwd = folder.unwrap_or_default();
     let own = own::Own::new(app);
@@ -633,7 +702,7 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
         None if steers => shell::Check::Ask(Reason::Critical),
         _ => shell::Check::Normal,
     };
-    let required = matches!(check, shell::Check::Require(_));
+    let required = ruled.is_some() || matches!(check, shell::Check::Require(_));
     if tool == "terminal"
         && automatic_tools
         && matches!(
@@ -650,7 +719,7 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
             call.result = Some(ToolResult::skipped(
                 "Nothing ran. macOS du cannot combine -d with -a or -s. Use du -h -d 1 . or du -sh -- ~/* instead.",
             ));
-            return Ok(());
+            return Ok(false);
         }
         if let Some(script) = disk::read_only(
             &command,
@@ -663,18 +732,18 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
             }
             call.args.1.insert(terminal::STORAGE_SCAN.into(), true.into());
             call.args.1.insert("command".into(), script.into());
-            return Ok(());
+            return Ok(false);
         }
         if unrestricted && let Some(script) = fallback::prepare(&command) {
             call.args.1.insert("command".into(), script.into());
-            return Ok(());
+            return Ok(false);
         }
     }
     // Only a trusted host can authorize this path: with the policy of the session, or for the task that runs.
     // Commands outside the diagnostic helpers run as supplied, with normal
     // terminal scheduling, exit codes and cancellation. No per-cwd grant.
     if unrestricted {
-        return Ok(());
+        return Ok(false);
     }
     let automatic = permissions
         .as_ref()
@@ -706,7 +775,7 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
     let assessment = if native {
         match tool.as_str() {
             // A Code Mode envelope has no authority. Its children are gated individually.
-            "execute" | "wait" => return Ok(()),
+            "execute" | "wait" => return Ok(false),
             // What an agent notes itself waits for the user, so nobody is asked when it is noted. While
             // planning nothing is written, as with any note.
             "memory"
@@ -714,12 +783,12 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
                     && string(args, "action") != "list"
                     && permissions.as_ref().is_none_or(|p| p.mode != PermissionMode::Plan) =>
             {
-                return Ok(());
+                return Ok(false);
             }
             // Only the built-ins may use their own note and snapshot checks directly in Auto.
             "memory" | "revert" if automatic && matches!(beyond, None | Some(Reason::External)) => {
                 let_through();
-                return Ok(());
+                return Ok(false);
             }
             // It changes nothing but the plan shown in the chat.
             "todo" => None,
@@ -756,7 +825,7 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
     let reason = match (check, assessment) {
         (shell::Check::Deny, _) => {
             refuse(call);
-            return Ok(());
+            return Ok(false);
         }
         (_, Some(Reason::Secret)) => Reason::Secret,
         // Only upgrade an unrecognized local read, never a secret, an
@@ -773,7 +842,7 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
                 call.args.1.insert("command".into(), script.into());
             }
             pin(&cwd);
-            return Ok(());
+            return Ok(false);
         }
         (shell::Check::Ask(Reason::Review), Some(Reason::Change))
             if permissions.as_ref().is_some_and(|p| {
@@ -796,7 +865,7 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
                     .is_some_and(|p| p.mode != PermissionMode::Plan && !p.always_ask) =>
         {
             pin(&cwd);
-            return Ok(());
+            return Ok(false);
         }
         (_, Some(reason)) => reason,
         (_, None)
@@ -811,11 +880,11 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
                 pin(&cwd);
             }
             let_through();
-            return Ok(());
+            return Ok(false);
         }
     };
     if permissions.is_none() && state.allowed.get() && !matches!(reason, Reason::Secret | Reason::Critical) {
-        return Ok(());
+        return Ok(false);
     }
     let review =
         native && (reason == Reason::Critical || beyond.is_some()) && matches!(tool.as_str(), "memory" | "revert");
@@ -840,14 +909,14 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
         call.result = Some(ToolResult::blocked(format!(
             "{mode} blocked an environment probe. Nothing ran. Use env_status for one required variable name at a time. Never print the value or ask for credentials."
         )));
-        return Ok(());
+        return Ok(false);
     }
     if reason == Reason::Review && automatic_tools && detached(&string(args, "command")) {
         let mode = active_mode();
         call.result = Some(ToolResult::skipped(format!(
             "{mode} skipped an unsupported detached command. Nothing ran. {TERMINAL_SESSIONS} Continue only within the requested scope. If the site is outside the allowed folders, report the missing access."
         )));
-        return Ok(());
+        return Ok(false);
     }
     let mut question = Question {
         step: tools::step().map(|step| step.id),
@@ -856,6 +925,9 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
         cwd: cwd.clone(),
         reason,
     };
+    if let Some(rule) = ruled {
+        question.args.insert(RULE.into(), rule.told());
+    }
     if review && can_prompt(app) && permissions.as_ref().is_none_or(|p| p.mode != PermissionMode::Plan) {
         if tool == "revert" {
             tools::describe_revert(app, &mut question.args)?;
@@ -881,6 +953,13 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
     };
     if allow != Allow::No {
         let_through();
+    }
+    match (allow, ruled) {
+        (Allow::No, Some(rule)) if !answers(app) => {
+            call.result = Some(ToolResult::blocked(rule.refusal()));
+            return Ok(true);
+        }
+        _ => {}
     }
     match allow {
         Allow::Once => pin(&cwd),
@@ -929,7 +1008,7 @@ async fn check(app: &App, call: &mut Case) -> Result<()> {
         }
         Allow::No => refuse(call),
     }
-    Ok(())
+    Ok(true)
 }
 
 const UNATTENDED: &str = "This step requires permission or is restricted. Nothing ran. This job runs without prompts. Do not retry this step or run extra checks just to prove it never ran. Finish independent work and report the limitation.";
@@ -944,7 +1023,8 @@ async fn app_tool(
     wanted: AppCall,
     permissions: Option<&Permissions>,
     approve: Approve,
-) -> Result<()> {
+    ruled: Option<&Verdict>,
+) -> Result<bool> {
     let state = app.state::<State>();
     let planning = permissions.is_some_and(|p| p.mode == PermissionMode::Plan);
     let every = permissions.map_or(approve == Approve::All && !state.allowed.get(), |p| p.always_ask);
@@ -955,14 +1035,14 @@ async fn app_tool(
                 wanted.what(),
                 wanted.server
             )));
-            return Ok(());
+            return Ok(false);
         }
         Level::Allow if planning && !wanted.reads => {
             refuse(call);
-            return Ok(());
+            return Ok(false);
         }
         Level::Allow if every => Reason::Every,
-        Level::Allow => return Ok(()),
+        Level::Allow => return Ok(false),
         Level::Ask => Reason::App,
     };
     let mut args = match call.args.0.as_str() {
@@ -972,6 +1052,9 @@ async fn app_tool(
     args.insert("server".into(), wanted.server.as_str().into());
     if let Some(tool) = &wanted.tool {
         args.insert("name".into(), tool.as_str().into());
+    }
+    if let Some(rule) = ruled {
+        args.insert(RULE.into(), rule.told());
     }
     let question = Question {
         step: tools::step().map(|step| step.id),
@@ -984,24 +1067,31 @@ async fn app_tool(
     let allow = tokio::select! {
         biased;
         () = cancel.cancelled() => return Err(Error::Interrupted { partial: None }),
-        allow = modes::decide(app, question, permissions, false, false) => allow?,
+        allow = modes::decide(app, question, permissions, false, ruled.is_some()) => allow?,
     };
     match allow {
+        Allow::No
+            if !answers(app)
+                && let Some(rule) = ruled =>
+        {
+            call.result = Some(ToolResult::blocked(rule.refusal()));
+            return Ok(true);
+        }
         Allow::No if permissions.is_some_and(|p| p.deny_prompts) => {
             call.result = Some(ToolResult::blocked(UNATTENDED));
-            return Ok(());
+            return Ok(true);
         }
         Allow::No => {
             refuse(call);
-            return Ok(());
+            return Ok(true);
         }
-        Allow::Turn if reason == Reason::Every => state.allowed.set(true),
+        Allow::Turn if reason == Reason::Every && ruled.is_none() => state.allowed.set(true),
         Allow::Turn | Allow::Once => {}
     }
     if let Some(step) = tools::step() {
         step.extras.borrow_mut().insert(APP.into(), wanted.mark().into());
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Whether the step that runs was let through for this call. It holds for one.
@@ -1402,6 +1492,14 @@ fn known_read(words: &[Word]) -> bool {
 }
 
 fn known_read_in(words: &[Word], reads: &[Read]) -> bool {
+    match only_reads(words, reads) {
+        Some(shows_hidden) => !shows_hidden,
+        None => false,
+    }
+}
+
+/// Whether one of `reads` shows a hidden file here; `None` for any other command.
+fn only_reads(words: &[Word], reads: &[Read]) -> Option<bool> {
     // a quoted name is none of the table
     let named = |read: &&Read| {
         let mut names = read.name.split(' ').enumerate();
@@ -1411,11 +1509,9 @@ fn known_read_in(words: &[Word], reads: &[Read]) -> bool {
                 .is_some_and(|word| word.bare() == name && word.text == name)
         })
     };
-    let Some(read) = reads.iter().find(named) else {
-        return false;
-    };
+    let read = reads.iter().find(named)?;
     if !words.iter().all(|word| plain(read, word)) {
-        return false;
+        return None;
     }
     let (mut operands, mut values) = (Vec::new(), Vec::new());
     let mut words = words
@@ -1427,12 +1523,10 @@ fn known_read_in(words: &[Word], reads: &[Read]) -> bool {
             operands.push(word);
             continue;
         }
-        let Some(option) = option(read, word) else {
-            return false;
-        };
+        let option = option(read, word)?;
         // macOS takes an option behind an operand for an operand
         if read.most != ANY && !operands.is_empty() {
-            return false;
+            return None;
         }
         match option {
             Takes::Nothing if word.starts_with("--exclude-dir=") => {}
@@ -1445,7 +1539,7 @@ fn known_read_in(words: &[Word], reads: &[Read]) -> bool {
                     .strip_prefix('-')
                     .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
                 {
-                    return false;
+                    return None;
                 }
                 if !pattern {
                     values.push(value);
@@ -1454,7 +1548,7 @@ fn known_read_in(words: &[Word], reads: &[Read]) -> bool {
         }
     }
     let hides = read.operands != Words && operands.iter().chain(&values).any(|word| hidden(word));
-    !hides && operands.len() <= read.most && fits(read.name, &operands, &values)
+    (operands.len() <= read.most && fits(read.name, &operands, &values)).then_some(hides)
 }
 
 /// What an option takes as its value.
